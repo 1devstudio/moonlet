@@ -447,6 +447,7 @@ Link styles.css.
             "- **Read a component's `.prompt.md` before you use it**, and use its classes instead of raw elements",
             "- **Keep `data-mid` on every element** of the body",
             "- **Write one page per variant**: `pages/index.html` first",
+            "- **Write one page per state the user reaches by a click**",
             "- **Run the check after each change**",
         ] {
             assert!(launch.prompt.contains(rule), "{rule}");
