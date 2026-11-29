@@ -41,21 +41,3 @@ export function HomeNav() {
     </header>
   );
 }
-
-/** A button that copies `text` to the clipboard and says so for two seconds. */
-export function CopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <button
-      className="button button--sm"
-      onClick={() => {
-        navigator.clipboard?.writeText(text).then(() => {
-          setCopied(true);
-          setTimeout(() => setCopied(false), 2000);
-        });
-      }}
-    >
-      {copied ? "Copied" : "Copy"}
-    </button>
-  );
-}

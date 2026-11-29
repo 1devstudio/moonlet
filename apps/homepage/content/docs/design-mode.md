@@ -83,9 +83,9 @@ Edit is locked while the agent is working. Comments still work.
 
 ### Move around the canvas and play a page
 
-On the canvas the page is a picture: scrolling moves the canvas, a pinch or ⌘ + scroll zooms toward the pointer, Space + drag pans, and a double-click switches between Fit and 100%. Drag the frame's bottom edge to change the page's height.
+In View mode the page on the canvas is a picture: scrolling moves the canvas, a pinch or ⌘ + scroll zooms toward the pointer, Space + drag pans, and a double-click switches between Fit and 100%. Drag the frame's bottom edge to change the page's height. In Comment and Edit, clicks go to the page so you can pick elements, but scrolling and pinching still move the canvas.
 
-**Play** (P) shows the page live, filling the app window: links, menus, scripts and scrolling work. **Fill** lays it out at the window's size and **Fit** at the canvas's viewport, scaled to fit; a pinch switches between them. ← and → go through the design's pages, **Download** saves the page as one standalone `.html` file, and Esc returns to the canvas.
+**Play** (P) shows the page live, filling the app window: links, menus, scripts and scrolling work. **Fill** lays it out at the window's size and **Fit** at the canvas's viewport, scaled to fit; a pinch switches between them. ← and → go through the design's pages, **Download** saves the page as one standalone `.html` file, and Esc or the back arrow returns to the canvas.
 
 ### History
 

@@ -1,6 +1,7 @@
 // The homepage (X85), built from docs/design/marketing-homepage-for-moonlet/pages/index.html.
 import { REPO } from "@/lib/docs";
-import { CopyButton, HomeNav } from "@/components/HomeNav";
+import { CopyButton } from "@/components/CopyButton";
+import { HomeNav } from "@/components/HomeNav";
 import "./home.css";
 
 const INSTALL = `curl -fsSL ${REPO}/releases/latest/download/install.sh | sh`;
@@ -242,7 +243,7 @@ export default function Home() {
               <div className="route__label">Its host picks where</div>
               <div className="route__card route__card--router">
                 <div className="route__machine"><svg className="icon worker-icon" width="14" height="14" viewBox="0 0 24 24"><path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"/></svg><span className="route__name">macbook</span><span className="badge">This Mac</span></div>
-                <p className="route__text">All 4 of its slots are in use, so it picks the host with the most free slots. The agent stays here, and the output comes back to it.</p>
+                <p className="route__text">All 4 of its slots are in use, so it picks the host with the smallest share of its slots in use. The agent stays here, and the output comes back to it.</p>
               </div>
             </div>
 

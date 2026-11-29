@@ -71,7 +71,7 @@ A call is routed when its command begins with an approved entry's words, and whe
 | `pnpm test src/*.ts` | no: a glob |
 | `pnpm test \| sh` | no: `sh` is not a filter moonlet runs |
 
-When a line with an approved command stays where it is because of its form, the agent is told once per session what form would be routed, and the session's **Jobs** tab lists the line with the reason.
+When a line with an approved command stays where it is because of its form, the agent is told what form would be routed, the first time in a session for each reason, and the session's **Jobs** tab lists the line with the reason.
 
 A call that is not routed runs where the agent is, as it would without moonlet.
 
@@ -83,13 +83,14 @@ The candidates are:
 - the other hosts of your account with **Takes heavy commands from other hosts** on, in **Settings › Machines › Workers** or on each host's row in **Settings › Machines › Hosts**;
 - cloud machines that are ready, see [Cloud workers](/docs/cloud-workers).
 
-The first time you turn on **Use for heavy commands** for a tailnet host such as build-box, a dialog asks for a pairing code from the central host. Get one with **Let another Mac connect** in moonlet on studio-mini, or `moonletd pair` there.
+A tailnet host linked from this Mac, such as build-box, has its own switch, **Use for heavy commands**, under its row on the Hosts page. The first time you turn it on, a dialog asks for a pairing code from the central host. Get one with **Let another Mac connect** in moonlet on studio-mini, or `moonletd pair` there.
 
 Each host has slots: how many heavy commands it runs side by side. The **Run at most** row sets them, from 1 to 64, and the default is 2. One slot suits a laptop on battery. A host has room when it has a free slot, whatever its load average. moonlet picks:
 
-1. the session's own host, while it has a free slot;
-2. another host, the one with the smallest share of its slots in use first;
-3. a ready cloud machine.
+1. a ready cloud machine, when the session asked for the cloud (see [Cloud workers](/docs/cloud-workers));
+2. the session's own host, while it has a free slot;
+3. another host, the one with the smallest share of its slots in use first;
+4. a ready cloud machine.
 
 When every slot is taken, the command waits up to a minute for one to free, in the order commands came, then runs on the session's host anyway. **Run on studio-mini now** in the Jobs tab, with the session host's name, starts a waiting command on the session's host at once.
 

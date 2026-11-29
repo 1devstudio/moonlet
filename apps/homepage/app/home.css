@@ -158,7 +158,7 @@
 .home .footer__in { display: flex; align-items: center; gap: var(--space-6); }
 .home .footer__in span:first-child { margin-right: auto; }
 
-/* Added with the homepage update: status lines, phone menu, product and review shots, copy button. */
+/* Status lines, the phone menu, the product and review shots, the copy button. */
 .home .brand { text-decoration: none; }
 .home .nav__menu { display: none; }
 .home .cta { flex-wrap: wrap; }
@@ -190,7 +190,8 @@
 /* Tablet: up to 1024px. Columns stack, the mesh keeps its picture at a fixed width. */
 @media (max-width: 1024px) {
   .home .nav__links { display: none; }
-  .home .nav__end .nav__menu { display: inline-flex; }
+  /* Four classes, so it beats the phone rule that hides ghost buttons. */
+  .home .nav .nav__end .nav__menu { display: inline-flex; }
   .home .nav__links { position: absolute; top: 100%; left: 0; right: 0; flex-direction: column; gap: 0; padding: var(--space-2) var(--space-6) var(--space-4); border-bottom: 1px solid var(--color-border); background: var(--color-bg); font-size: var(--ui-text-15); }
   .home .nav--open .nav__links { display: flex; }
   .home .nav__links a { padding: var(--space-2-5) 0; }
@@ -259,7 +260,6 @@
   .home .footer__in { flex-wrap: wrap; gap: var(--space-4); }
   .home .footer__in span:first-child { flex-basis: 100%; }
   .home .nav__end .button--primary { display: none; }
-  .home .nav__end .nav__menu { display: inline-flex; }
   .home .product__body { grid-template-columns: 1fr; }
   .home .product__side { border-right: 0; border-bottom: 1px solid var(--color-border); }
   .home .status { flex-direction: column; align-items: flex-start; }

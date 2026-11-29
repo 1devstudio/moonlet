@@ -63,7 +63,7 @@ Left out of `index.html` (2026-11-29):
 - the version and release date in the hero note and the footer, and the version in the early-release badge: the page is built once and would show a stale version after each release. **Release notes** in the footer links the releases;
 - a real screenshot of the app in place of the drawn window (m516): none is taken yet.
 
-In `index.html` the design hid **Menu** at 640 px with the other ghost buttons; the site keeps it.
+In `index.html` the design hid **Menu** at 640 px with the other ghost buttons; the site keeps it, and hides the top bar's **Download for macOS** there instead, since the hero's is just below. The hero note keeps the site's "Free" in place of the version.
 
 Left out of `docs.html`:
 - the Hosts settings figure (m134): the steps above it say the same, and a drawn settings screen goes stale;

@@ -14,7 +14,7 @@ An **artifact** is a plan or a design that moonlet keeps for you:
 
 Each artifact has one **home**: the session that wrote the plan or made the design, or the workspace for a design made in Design mode. It changes only in its home. Other sessions read it, but they never change it.
 
-A plan is named after its session, and follows the session's renames until you rename the plan yourself. A session's plans stay readable after the session is archived. When you archive a session, its designs become workspace designs.
+A plan is named after its session, and follows the session's renames until you rename the plan yourself. A session's plans stay readable after the session is archived. When you archive a session and its worktree is removed, its designs become workspace designs.
 
 ## Find an artifact
 
@@ -41,13 +41,13 @@ A session refers to an artifact until it is archived. For now, a session can onl
 
 ## Start a session from one
 
-**Start session** in an artifact's view opens the New session composer with the artifact attached, and names the session after it, such as "Implement Add search to the product list" or "Build Checkout flow". Type anything to add, or leave the prompt empty: the first message asks the agent to implement the plan or build the design. Only Claude and Codex sessions on the artifact's host can start from one.
+**Start session** in an artifact's view (any artifact but a design already merged into its project) opens the New session composer with the artifact attached, and names the session after it, such as "Implement Add search to the product list" or "Build Checkout flow". Type anything to add, or leave the prompt empty: the first message asks the agent to implement the plan or build the design. Only Claude and Codex sessions on the artifact's host can start from one.
 
 ## Copy and move
 
 From an artifact's **⋯** menu:
 
-- **Copy to workspace…** copies a plan or a design into another workspace, as that workspace's own;
+- **Copy to workspace…** copies a plan or a design, except one merged into its project, into another workspace, as that workspace's own;
 - **Move to workspace…** moves a workspace artifact, and the sessions that use it keep reading it.
 
 A session design that other sessions use shows "Used by 2 other sessions", with **Move to workspace**, so it can live on after its session.

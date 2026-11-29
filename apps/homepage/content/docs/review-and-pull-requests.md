@@ -89,7 +89,7 @@ The **Checks** tab shows the pull request's state, its review decision and its C
 
 ### Auto-fix
 
-With **Settings › Git › Auto-fix pull requests** on, the session's host watches its pull requests and hands the work back to the agent. It is off by default, and covers pull requests opened after you turn it on. **Auto-fix this PR**, in the session's ⋯ menu, turns it on or off for one pull request.
+With **Settings › Git › Auto-fix pull requests** on, the session's host watches its pull requests and hands the work back to the agent. It is off by default, covers pull requests opened after you turn it on, and only your own: pull requests whose author is the signed-in `gh` user. **Auto-fix this PR**, in the session's ⋯ menu, turns it on or off for one pull request.
 
 - When the checks on the latest commit have all finished and some failed, the session's Claude gets a message labelled **Auto-fix** naming the failed checks, with their links, and asking it to fix them and push.
 - A new review or comment from someone with a role in the repository (owner, member or collaborator) goes to the agent the same way, to change the code and answer on GitHub. Comments from anyone else are left out and counted in the message.
@@ -99,7 +99,7 @@ The agent works as you: its pushes, and its replies through `gh`, show under you
 
 ### Archive when the pull request merges
 
-With **Settings › Git › Archive when its pull request merges** on, the session's host archives a session within a few minutes of its pull request merging, as **Archive** would, even while the app is closed. **Also when its pull request is closed without merging** does the same for a closed one. A session with uncommitted files, or with commits that are only on this machine, is never archived this way: its merged icon turns amber and its tooltip says why. An archived session reads "Archived when #12 merged" and can be restored.
+With **Settings › Git › Archive when its pull request merges** on, the session's host archives a session within a few minutes of its pull request merging, as **Archive** would, even while the app is closed. **Also when its pull request is closed without merging** does the same for a closed one. It waits while an agent in the session is working or waiting for you, or one of its heavy commands runs. A session with uncommitted files, or with commits that are only on this machine, is not archived: its merged icon turns amber and its tooltip says why. Commit and push, and the next check archives it. An archived session reads "Archived when #12 merged" and can be restored.
 
 ### Stacked pull requests
 
