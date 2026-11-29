@@ -62,7 +62,7 @@ moonlet treats the machines you own as one **account**: your MacBook, an always-
 - Every member of the account keeps the same workspaces and sections.
 - The machine running an agent sends the central host a checkpoint of the worktree and the transcript after every tool call.
 - Close the MacBook's lid and the central host carries on from the last checkpoint. Type into the session on another Mac and it moves there once the current turn ends.
-- Commands you mark as heavy, such as a test suite, run on the least busy machine, or on a cloud machine that moonlet creates for the job.
+- Commands you mark as heavy, such as a test suite, run on a machine with a free slot, or on a cloud machine that moonlet creates for the job.
 
 Start with [Add an always-on host](/docs/add-an-always-on-host), then read [Sessions that follow you](/docs/sessions-that-follow-you), [Heavy commands](/docs/heavy-commands) and [Cloud workers](/docs/cloud-workers).
 

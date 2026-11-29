@@ -87,6 +87,20 @@ Once the pull request exists, the PR button opens it in your browser. A pull req
 
 The **Checks** tab shows the pull request's state, its review decision and its CI checks. It refreshes every 30 seconds while you look at it. Commit statuses, such as a review bot's, count as checks too.
 
+### Auto-fix
+
+With **Settings › Git › Auto-fix pull requests** on, the session's host watches its pull requests and hands the work back to the agent. It is off by default, and covers pull requests opened after you turn it on. **Auto-fix this PR**, in the session's ⋯ menu, turns it on or off for one pull request.
+
+- When the checks on the latest commit have all finished and some failed, the session's Claude gets a message labelled **Auto-fix** naming the failed checks, with their links, and asking it to fix them and push.
+- A new review or comment from someone with a role in the repository (owner, member or collaborator) goes to the agent the same way, to change the code and answer on GitHub. Comments from anyone else are left out and counted in the message.
+- After three failed tries in a row, auto-fix stops for that pull request and a toast says so.
+
+The agent works as you: its pushes, and its replies through `gh`, show under your GitHub account.
+
+### Archive when the pull request merges
+
+With **Settings › Git › Archive when its pull request merges** on, the session's host archives a session within a few minutes of its pull request merging, as **Archive** would, even while the app is closed. **Also when its pull request is closed without merging** does the same for a closed one. A session with uncommitted files, or with commits that are only on this machine, is never archived this way: its merged icon turns amber and its tooltip says why. An archived session reads "Archived when #12 merged" and can be restored.
+
 ### Stacked pull requests
 
 When the session's pull request is part of a GitHub stack, made with `gh stack`, a chip next to the PR button shows its place, such as `3/5`. Click it to list the stack's pull requests and open one in the browser.
