@@ -5,6 +5,7 @@
 - **PRD refs:** the README's pitch (one mesh of machines and the phone, design systems and prototypes, start from a task, free and open source)
 - **Related ADRs:** none
 - **Design:** `docs/design/marketing-homepage-for-moonlet/` (pages `index.html` and `docs.html`)
+- **Changed by:** the homepage update of 2026-11-29 (`index.html` redrawn: what moonlet is, review and pull requests, slot-based routing, the release status, a phone menu)
 
 ## Summary
 
@@ -30,10 +31,11 @@ User decisions (2026-11-05): the code lives in `apps/homepage` in this repo; Nex
 
 ### The homepage (`index.html`)
 
-- [x] `/` renders the design's homepage sections in its order: top bar (`index.html` m2), hero (m17), mesh (m107), hosts and workers (m406), design (m148), tasks (m225), free and open source (m371), get started (m352), footer (m363). (manual: the screenshots in the test plan)
-- [x] The top bar's **Docs** link and the closing section's **Read the docs** button open `/docs`. The section links scroll to `#mesh`, `#phone`, `#design`, `#tasks` and `#open-source`.
+- [x] `/` renders the design's homepage sections in its order: top bar (`index.html` m2), hero (m17), what moonlet is (m516), mesh (m107), hosts and workers (m406), review and pull requests (m665), design (m148), tasks (m225), free and open source (m371), get started (m352), footer (m363). (manual: the screenshots in the test plan)
+- [x] The top bar's **Docs** link and the hero's and closing section's **Read the docs** buttons open `/docs`. The section links scroll to `#product`, `#mesh`, `#review`, `#design`, `#tasks` and `#open-source`, and the brand to the top.
+- [x] The hero says what each machine needs (m513): Tailscale, linking `/docs/installation`, and that the iPhone app is built from source, linking `/docs/pair-your-phone`. The open-source section says moonlet is an early release (m768) and links the specs. The closing section lists what the Mac needs (m772), and **Copy** copies the Linux install line (m360). (manual: screenshots, 2026-11-29)
 - [x] **Download for macOS** links to `https://github.com/1devstudio/moonlet/releases/latest`, **GitHub** and **View the source** to `https://github.com/1devstudio/moonlet`, **Read the contributing guide** to the repo's `CONTRIBUTING.md`.
-- [x] At 1024 px and below, and at 640 px and below, the page follows the design's two breakpoints (the hero stacks, then everything is one column).
+- [x] At 1024 px and below, and at 640 px and below, the page follows the design's two breakpoints (the hero stacks, then everything is one column). At 1024 px and below the section links fold into **Menu** (m512), which opens and closes them, and picking a link closes it; at 640 px it is the top bar's only button. (manual: clicked in headless Chrome at 390 px, 2026-11-29)
 
 ### The docs (`docs.html`)
 
@@ -56,6 +58,12 @@ User decisions (2026-11-05): the code lives in `apps/homepage` in this repo; Nex
 ## UI
 
 The two pages of the design, at its three widths (1440, 834 and 390 px). The page CSS is the design's, split into a shared file (`app/globals.css`: base rules, the top bar, the wrap) and one file per page, scoped to it (`app/home.css` under `.home`, `app/docs/docs.css` under `.docs-site`).
+
+Left out of `index.html` (2026-11-29):
+- the version and release date in the hero note and the footer, and the version in the early-release badge: the page is built once and would show a stale version after each release. **Release notes** in the footer links the releases;
+- a real screenshot of the app in place of the drawn window (m516): none is taken yet.
+
+In `index.html` the design hid **Menu** at 640 px with the other ghost buttons; the site keeps it.
 
 Left out of `docs.html`:
 - the Hosts settings figure (m134): the steps above it say the same, and a drawn settings screen goes stale;

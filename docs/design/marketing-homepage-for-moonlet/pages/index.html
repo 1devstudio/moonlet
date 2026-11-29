@@ -183,11 +183,49 @@ body { font-size: var(--ui-text-15); line-height: var(--leading-normal); }
 .footer__in { display: flex; align-items: center; gap: var(--space-6); }
 .footer__in span:first-child { margin-right: auto; }
 
+/* Added for the update: status, phone menu, product shot, review shot, copy button. */
+.brand { text-decoration: none; }
+.nav__menu { display: none; }
+.cta { flex-wrap: wrap; }
+.cta__sub { flex-basis: 100%; margin: 0; color: var(--color-faint); font-size: var(--ui-text-12-5); }
+.cta__sub a, .status a { color: var(--color-muted); text-decoration: underline; text-underline-offset: var(--space-0-5); }
+.product { margin-top: var(--space-12); }
+.product__body { display: grid; grid-template-columns: calc(var(--space-12) * 6) 1fr calc(var(--space-12) * 7.5); min-height: calc(var(--space-12) * 9); }
+.product__side { padding: var(--space-3) var(--space-2); border-right: 1px solid var(--color-border); background: var(--color-panel); }
+.product__group { padding: var(--space-2) var(--space-2) var(--space-1); color: var(--color-faint); font-size: var(--ui-text-11); font-weight: var(--font-weight-semibold); letter-spacing: 0.06em; text-transform: uppercase; }
+.product__chat { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-5); background: var(--color-bg); }
+.product__chat .canvas__bubble { align-self: flex-end; max-width: 80%; }
+.product__chat .permission-card { margin-top: auto; }
+.product__changes { padding: var(--space-4); border-left: 1px solid var(--color-border); background: var(--color-bg); }
+.product__file { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-2); font-family: var(--font-mono); font-size: var(--ui-text-12); color: var(--color-muted); }
+.product__file span:last-child { margin-left: auto; color: var(--color-faint); }
+.product .diff-block { margin: 0 0 var(--space-4); }
+.also { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-6); color: var(--color-faint); font-size: var(--ui-text-12-5); }
+.review { display: grid; grid-template-columns: 1fr calc(var(--space-12) * 7); }
+.review__diff { padding: var(--space-4); background: var(--color-bg); border-right: 1px solid var(--color-border); min-width: 0; }
+.review__diff .diff-block { margin: 0; }
+.review__diff .comment-box { position: static; width: auto; margin-top: var(--space-3); }
+.review__note { display: flex; align-items: flex-start; gap: var(--space-2); margin-top: var(--space-3); padding: var(--space-2-5) var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-panel-2); color: var(--color-muted); font-size: var(--ui-text-12-5); line-height: var(--leading-relaxed); }
+.review__note strong { color: var(--color-fg); font-weight: var(--font-weight-medium); }
+.review .checks-panel { width: auto; }
+.status { display: flex; align-items: center; gap: var(--space-3); margin-top: var(--space-6); padding: var(--space-3) var(--space-4); border: 1px solid var(--color-border); border-radius: var(--radius-lg); color: var(--color-muted); font-size: var(--ui-text-13-5); }
+.needs { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2); margin-top: var(--space-5); }
+.install .button { font-family: var(--font-sans); }
+
 /* Tablet: up to 1024px. Columns stack, the mesh keeps its picture at a fixed width. */
 @media (max-width: 1024px) {
   .nav__links { display: none; }
   .hero { padding: var(--space-12) 0; }
   .hero__grid { grid-template-columns: 1fr; gap: var(--space-12); }
+  .nav__menu { display: inline-flex; }
+  .nav__links { position: absolute; top: 100%; left: 0; right: 0; flex-direction: column; gap: 0; padding: var(--space-2) var(--space-6) var(--space-4); border-bottom: 1px solid var(--color-border); background: var(--color-bg); font-size: var(--ui-text-15); }
+  .nav--open .nav__links { display: flex; }
+  .nav__links a { padding: var(--space-2-5) 0; }
+  .product__body { grid-template-columns: calc(var(--space-12) * 4.5) 1fr; }
+  .product__changes { display: none; }
+  .review { grid-template-columns: 1fr; }
+  .review__diff { border-right: 0; border-bottom: 1px solid var(--color-border); }
+
   .h1 { font-size: var(--space-12); }
   .mesh { width: calc(var(--space-12) * 12.5); max-width: 100%; margin: 0 auto; }
   .handover { grid-template-columns: repeat(2, 1fr); margin-top: var(--space-12); }
@@ -246,17 +284,22 @@ body { font-size: var(--ui-text-15); line-height: var(--leading-normal); }
   .install b { overflow-wrap: anywhere; }
   .footer__in { flex-wrap: wrap; gap: var(--space-4); }
   .footer__in span:first-child { flex-basis: 100%; }
+  .nav__end .button--primary { display: none; }
+  .product__body { grid-template-columns: 1fr; }
+  .product__side { border-right: 0; border-bottom: 1px solid var(--color-border); }
+  .status { flex-direction: column; align-items: flex-start; }
 }
 </style>
 </head>
-<body data-mid="m1">
+<body id="top" data-mid="m1">
 
 <header class="nav" data-mid="m2">
   <div class="wrap nav__in" data-mid="m3">
-    <div class="brand" data-mid="m4"><span class="brand__mark" data-mid="m5"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" data-mid="m6"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg></span>moonlet</div>
+    <a class="brand" href="#top" data-mid="m4"><span class="brand__mark" data-mid="m5"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" data-mid="m6"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg></span>moonlet</a>
     <nav class="nav__links" data-mid="m7">
+      <a href="#product" data-mid="m510">Product</a>
       <a href="#mesh" data-mid="m8">Mesh</a>
-      <a href="#phone" data-mid="m9">Phone</a>
+      <a href="#review" data-mid="m511">Review</a>
       <a href="#design" data-mid="m10">Design</a>
       <a href="#tasks" data-mid="m11">Tasks</a>
       <a href="#open-source" data-mid="m370">Open source</a>
@@ -264,6 +307,7 @@ body { font-size: var(--ui-text-15); line-height: var(--leading-normal); }
     </nav>
     <div class="nav__end" data-mid="m13">
       <button class="button button--ghost" data-mid="m14">GitHub</button>
+      <button class="button button--ghost nav__menu" aria-label="Menu" onclick="this.closest('.nav').classList.toggle('nav--open')" data-mid="m512">Menu</button>
       <button class="button button--primary" data-mid="m15">Download for macOS</button>
     </div>
   </div>
@@ -276,13 +320,14 @@ body { font-size: var(--ui-text-15); line-height: var(--leading-normal); }
   <div class="wrap" data-mid="m18">
     <div class="hero__grid" data-mid="m19">
       <div data-mid="m20">
-        <span class="eyebrow" data-mid="m21">Free and open source · macOS, Linux, iPhone</span>
+        <span class="eyebrow" data-mid="m21">Free and open source · early release · macOS and Linux</span>
         <h1 class="h1" data-mid="m22">Your agents, on every machine you own. <em data-mid="m23">Close the lid. They keep going.</em></h1>
         <p class="lede" data-mid="m24">moonlet links your MacBook, an always-on Mac mini or Linux box, and your iPhone into one mesh. Start a session at your desk, close the lid, and carry on from your phone. It comes back to the Mac when you type there again.</p>
         <div class="cta" data-mid="m25">
           <button class="button button--primary" data-mid="m26">Download for macOS</button>
-          <button class="button" data-mid="m27">Pair your phone</button>
-          <span class="cta__note" data-mid="m28">Free · Apple Silicon · macOS 14 or later</span>
+          <button class="button" data-mid="m27">Read the docs</button>
+          <span class="cta__note" data-mid="m28">v0.2.1 · Apple Silicon · macOS 14 or later</span>
+          <p class="cta__sub" data-mid="m513">Linking machines needs <a href="#" data-mid="m514">Tailscale</a> on each. The iPhone app has no public download yet: <a href="#" data-mid="m515">build it from source</a>.</p>
         </div>
       </div>
 
@@ -358,6 +403,74 @@ body { font-size: var(--ui-text-15); line-height: var(--leading-normal); }
   </div>
 </section>
 
+<!-- What moonlet is. At build, the drawn window is replaced by a real screenshot of the app. -->
+<section class="section" id="product" data-mid="m516">
+  <div class="wrap" data-mid="m517">
+    <div class="section__head" data-mid="m518">
+      <span class="eyebrow" data-mid="m519">What moonlet is</span>
+      <h2 class="h2" data-mid="m520">One window for every coding agent you run.</h2>
+      <p class="lede" data-mid="m521">Every session is a git worktree on its own branch, with its agent, terminals and diff. Run Claude Code, Codex or your own command in as many as you like, and see at once which one needs you.</p>
+    </div>
+
+    <div class="shot product" aria-label="The moonlet app: sessions, a chat and its changes" data-mid="m522">
+      <div class="shot__bar" data-mid="m523"><span class="shot__dots" data-mid="m524"><i data-mid="m525"></i><i data-mid="m526"></i><i data-mid="m527"></i></span><span class="shot__title" data-mid="m528">moonlet · Storefront</span></div>
+      <div class="product__body" data-mid="m529">
+        <div class="product__side" data-mid="m530">
+          <div class="product__group" data-mid="m531">Storefront</div>
+          <div class="session-row session-row--selected" data-mid="m532"><span class="session-row__glyph" data-mid="m533"><span class="state-glyph state-glyph--15" data-mid="m534"><span class="moonlet-dots" data-mid="m535"><i data-mid="m536"></i><i data-mid="m537"></i><i data-mid="m538"></i></span></span></span><span class="session-row__name" data-mid="m539">Checkout retries</span><span class="session-row__badge" data-mid="m540">+212 -30</span></div>
+          <div class="session-row" data-mid="m541"><span class="session-row__glyph" data-mid="m542"><span class="state-glyph state-glyph--15" data-mid="m543"><span class="state-glyph__dot state-glyph__dot--blocked" data-mid="m544"></span></span></span><span class="session-row__name" data-mid="m545">Search ranking spike</span><span class="session-row__badge" data-mid="m546">needs you</span></div>
+          <div class="session-row" data-mid="m547"><span class="session-row__glyph" data-mid="m548"><span class="state-glyph state-glyph--15" data-mid="m549"><span class="state-glyph__dot state-glyph__dot--done" data-mid="m550"></span></span></span><span class="session-row__name" data-mid="m551">Search on the product list</span><span class="session-row__badge" data-mid="m552">#41</span></div>
+          <div class="session-row" data-mid="m553"><span class="session-row__glyph" data-mid="m554"><span class="state-glyph state-glyph--15" data-mid="m555"><span class="state-glyph__dot state-glyph__dot--done" data-mid="m556"></span></span></span><span class="session-row__name" data-mid="m557">Saved addresses</span><span class="session-row__badge" data-mid="m558">+88 -4</span></div>
+          <div class="product__group" data-mid="m559">Payments service</div>
+          <div class="session-row" data-mid="m560"><span class="session-row__glyph" data-mid="m561"><span class="state-glyph state-glyph--15" data-mid="m562"><span class="moonlet-dots" data-mid="m563"><i data-mid="m564"></i><i data-mid="m565"></i><i data-mid="m566"></i></span></span></span><span class="session-row__name" data-mid="m567">Webhook signatures</span><span class="session-row__badge" data-mid="m568">+40 -12</span></div>
+          <div class="session-row" data-mid="m569"><span class="session-row__glyph" data-mid="m570"><span class="state-glyph state-glyph--15" data-mid="m571"><span class="state-glyph__dot state-glyph__dot--done" data-mid="m572"></span></span></span><span class="session-row__name" data-mid="m573">Retry policy docs</span><span class="session-row__badge" data-mid="m574">#17</span></div>
+        </div>
+        <div class="product__chat" data-mid="m575">
+          <div class="canvas__bubble" data-mid="m576">Retry a declined card up to three times, with a test</div>
+          <div class="canvas__reply" data-mid="m577">The retry policy is in <span class="mono" data-mid="m578">payments/retry.ts</span>. I will use it from the checkout and add a test for a declined card.</div>
+          <div class="tool-row" data-mid="m579"><button class="tool-row__header" data-mid="m580"><svg class="icon tool-row__icon" width="14" height="14" viewBox="0 0 24 24" data-mid="m581"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/></svg><span class="tool-row__name" data-mid="m582">Edit</span><span class="tool-row__summary" data-mid="m583">src/checkout/pay.ts</span></button></div>
+          <div class="tool-row" data-mid="m584"><button class="tool-row__header" data-mid="m585"><svg class="icon tool-row__icon" width="14" height="14" viewBox="0 0 24 24" data-mid="m586"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/></svg><span class="tool-row__name" data-mid="m587">Write</span><span class="tool-row__summary" data-mid="m588">src/checkout/pay.test.ts</span></button></div>
+          <div class="permission-card" data-mid="m589">
+            <div class="permission-card__title" data-mid="m590"><svg class="icon" width="15" height="15" viewBox="0 0 24 24" data-mid="m591"><circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg><span data-mid="m592">Allow Bash?</span></div>
+            <div class="permission-card__summary" data-mid="m593"><code data-mid="m594">pnpm --filter storefront test</code></div>
+            <div class="permission-card__actions" data-mid="m595"><button class="button button--sm button--primary" data-mid="m596">Allow</button><button class="button button--sm" data-mid="m597">Always allow</button><button class="button button--sm button--ghost" data-mid="m598">Deny</button></div>
+          </div>
+        </div>
+        <div class="product__changes" data-mid="m599">
+          <div class="product__file" data-mid="m600"><span data-mid="m601">src/checkout/pay.ts</span><span data-mid="m602">+9 -2</span></div>
+          <pre class="diff-block code-hl" data-mid="m603"><div class="diff-block__line diff-block__line--hunk" data-mid="m604"> </div><div class="diff-block__line" data-mid="m605"> <span class="hljs-keyword" data-mid="m606">export</span> <span class="hljs-keyword" data-mid="m607">async</span> <span class="hljs-keyword" data-mid="m608">function</span> <span class="hljs-title" data-mid="m609">pay</span>(order: <span class="hljs-type" data-mid="m610">Order</span>) {</div><div class="diff-block__line diff-block__line--del" data-mid="m611">-  <span class="hljs-keyword" data-mid="m612">return</span> charge(order);</div><div class="diff-block__line diff-block__line--add" data-mid="m613">+  <span class="hljs-keyword" data-mid="m614">return</span> retry(() =&gt; charge(order), {</div><div class="diff-block__line diff-block__line--add" data-mid="m615">+    times: <span class="hljs-number" data-mid="m616">3</span>,</div><div class="diff-block__line diff-block__line--add" data-mid="m617">+    when: isDeclined,</div><div class="diff-block__line diff-block__line--add" data-mid="m618">+  });</div><div class="diff-block__line" data-mid="m619"> }</div></pre>
+          <div class="product__file" data-mid="m620"><span data-mid="m621">src/checkout/pay.test.ts</span><span data-mid="m622">new</span></div>
+          <pre class="diff-block code-hl" data-mid="m623"><div class="diff-block__line diff-block__line--add" data-mid="m624">+test(<span class="hljs-string" data-mid="m625">"retries a declined card"</span>, <span class="hljs-keyword" data-mid="m626">async</span> () =&gt; {</div><div class="diff-block__line diff-block__line--add" data-mid="m627">+  declineTimes(<span class="hljs-number" data-mid="m628">2</span>);</div><div class="diff-block__line diff-block__line--add" data-mid="m629">+  expect(<span class="hljs-keyword" data-mid="m630">await</span> pay(order)).toBe(<span class="hljs-string" data-mid="m631">"paid"</span>);</div><div class="diff-block__line diff-block__line--add" data-mid="m632">+});</div></pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="features features--4" data-mid="m633">
+      <article class="feature" data-mid="m634">
+        <span class="feature__icon" data-mid="m635"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" data-mid="m636"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg></span>
+        <h3 class="feature__title" data-mid="m637">A worktree for every session</h3>
+        <p class="feature__text" data-mid="m638">Agents never share a checkout. Each session has its own branch, terminals and setup script, and you can fork one with its uncommitted changes.</p>
+      </article>
+      <article class="feature" data-mid="m639">
+        <span class="feature__icon" data-mid="m640"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" data-mid="m641"><circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg></span>
+        <h3 class="feature__title" data-mid="m642">You see who needs you</h3>
+        <p class="feature__text" data-mid="m643">Each row shows working, needs input, done or failed. <kbd class="kbd" data-mid="m644">⌘K</kbd> lists every blocked agent, and a notification tells you when one stops.</p>
+      </article>
+      <article class="feature" data-mid="m645">
+        <span class="feature__icon" data-mid="m646"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" data-mid="m647"><path d="m4 17 6-6-6-6"/><path d="M12 19h8"/></svg></span>
+        <h3 class="feature__title" data-mid="m648">Sessions you cannot lose</h3>
+        <p class="feature__text" data-mid="m649">A background daemon owns every terminal. Quit the app, update it or restart the Mac: the screen and scrollback are there when you come back.</p>
+      </article>
+      <article class="feature" data-mid="m650">
+        <span class="feature__icon" data-mid="m651"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" data-mid="m652"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></svg></span>
+        <h3 class="feature__title" data-mid="m653">Plans and designs to reuse</h3>
+        <p class="feature__text" data-mid="m654">Every plan an agent proposes and every design is kept as an artifact. Type <kbd class="kbd" data-mid="m655">@</kbd> in any chat to attach one, or start a new session from it.</p>
+      </article>
+    </div>
+    <div class="also" data-mid="m656"><span data-mid="m657">Also in the app</span><span class="badge" data-mid="m658">Open a file by name ⌘P</span><span class="badge" data-mid="m659">Pin and group sessions</span><span class="badge" data-mid="m660">Archive or move several at once</span><span class="badge" data-mid="m661">Claude usage limits in the footer</span><span class="badge" data-mid="m662">A Claude login per workspace</span><span class="badge" data-mid="m663">CLI and socket API</span></div>
+  </div>
+</section>
+
 <!-- The mesh, in detail -->
 <section class="section" id="mesh" data-mid="m107">
   <div class="wrap" data-mid="m108">
@@ -380,12 +493,12 @@ body { font-size: var(--ui-text-15); line-height: var(--leading-normal); }
       <article class="feature" data-mid="m124">
         <span class="feature__icon" data-mid="m125"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" data-mid="m126"><path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4"/><path d="M4 17h16"/></svg></span>
         <h3 class="feature__title" data-mid="m127">Sessions follow you</h3>
-        <p class="feature__text" data-mid="m128">Close the lid and the central host continues. Type on another Mac and the session moves there. <strong data-mid="m129">Move to</strong> a machine pins it there when you want it to stay put.</p>
+        <p class="feature__text" data-mid="m128">Close the lid and the central host continues. Type on another Mac and the session moves there. <strong data-mid="m129">Run only on</strong> a machine pins it there when you want it to stay put.</p>
       </article>
       <article class="feature" id="phone" data-mid="m130">
         <span class="feature__icon" data-mid="m131"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" data-mid="m132"><rect width="14" height="20" x="5" y="2" rx="2"/><path d="M12 18h.01"/></svg></span>
         <h3 class="feature__title" data-mid="m133">Switch to your phone in one step</h3>
-        <p class="feature__text" data-mid="m134">Scan a code to pair. The iPhone app lists every session wherever it runs, answers prompts and plans, and opens chat, terminal, changes and PR.</p>
+        <p class="feature__text" data-mid="m134">Scan a code to pair. The iPhone app lists every session wherever it runs, answers prompts and plans, and opens chat, terminal, changes and PR. <span class="badge" data-mid="m664">Build from source for now</span></p>
       </article>
       <article class="feature" data-mid="m135">
         <span class="feature__icon" data-mid="m136"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" data-mid="m137"><rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
@@ -395,7 +508,7 @@ body { font-size: var(--ui-text-15); line-height: var(--leading-normal); }
       <article class="feature" data-mid="m142">
         <span class="feature__icon" data-mid="m143"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" data-mid="m144"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg></span>
         <h3 class="feature__title" data-mid="m145">Heavy work goes to free machines</h3>
-        <p class="feature__text" data-mid="m146">Test suites run on the least busy machine, or on a cloud machine made for the job and removed when idle. Follow each run in <strong data-mid="m147">Jobs</strong>.</p>
+        <p class="feature__text" data-mid="m146">Test suites run on a machine with a free slot, or on a cloud machine made for the job and removed when idle. Follow each run in <strong data-mid="m147">Jobs</strong>.</p>
       </article>
     </div>
   </div>
@@ -407,10 +520,10 @@ body { font-size: var(--ui-text-15); line-height: var(--leading-normal); }
     <div class="section__head" data-mid="m408">
       <span class="eyebrow" data-mid="m409">Hosts and workers</span>
       <h2 class="h2" data-mid="m410">Heavy work goes where there is room.</h2>
-      <p class="lede" data-mid="m411">Hosts run your agents. Workers lend their CPU. When an agent runs a command you marked as heavy, moonlet sends it to the least busy machine, and makes a cloud worker when every machine is full.</p>
+      <p class="lede" data-mid="m411">Hosts run your agents. Workers lend their CPU. A command you marked as heavy stays on the session's own machine while it has a free slot. When it is full, the command goes to a host that has one, and to a cloud worker when every host is full.</p>
     </div>
 
-    <div class="route" aria-label="A heavy command routed to the least busy machine" data-mid="m412">
+    <div class="route" aria-label="A heavy command sent to a host with a free slot" data-mid="m412">
       <svg class="route__lines" viewBox="0 0 1200 560" preserveAspectRatio="none" aria-hidden="true" data-mid="m413">
         <path class="route__line route__line--live" d="M276 286 H372"/>
         <path class="route__line" d="M600 286 C636 286 636 108 684 108"/>
@@ -429,16 +542,16 @@ body { font-size: var(--ui-text-15); line-height: var(--leading-normal); }
       </div>
 
       <div class="route__router" data-mid="m433">
-        <div class="route__label" data-mid="m434">The central host routes it</div>
+        <div class="route__label" data-mid="m434">Its host picks where</div>
         <div class="route__card route__card--router" data-mid="m435">
-          <div class="route__machine" data-mid="m436"><svg class="icon worker-icon" width="14" height="14" viewBox="0 0 24 24" data-mid="m437"><rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></svg><span class="route__name" data-mid="m438">studio-mini</span><span class="badge" data-mid="m439">Central host</span></div>
-          <p class="route__text" data-mid="m440">Picks the free machine with the lowest load. The agent stays where it is, and the output comes back to it.</p>
+          <div class="route__machine" data-mid="m436"><svg class="icon worker-icon" width="14" height="14" viewBox="0 0 24 24" data-mid="m437"><path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"/></svg><span class="route__name" data-mid="m438">macbook</span><span class="badge" data-mid="m439">This Mac</span></div>
+          <p class="route__text" data-mid="m440">All 4 of its slots are in use, so it picks the host with the most free slots. The agent stays here, and the output comes back to it.</p>
         </div>
       </div>
 
       <div class="route__group route__group--hosts" data-mid="m441">
-        <div class="route__group-head" data-mid="m442"><span class="route__group-title" data-mid="m443">Hosts</span><span class="route__group-note" data-mid="m444">run sessions and agents, and take heavy work too</span></div>
-        <div class="route__row" data-mid="m445"><svg class="icon worker-icon" width="14" height="14" viewBox="0 0 24 24" data-mid="m446"><path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"/></svg><span class="route__name" data-mid="m447">macbook</span><span class="badge" data-mid="m448">This Mac</span><span class="load-bar" data-mid="m449"><span class="load-bar__text" data-mid="m450">3 of 4</span><span class="load-bar__track" data-mid="m451"><span class="load-bar__fill" style="width:75%" data-mid="m452"></span></span></span></div>
+        <div class="route__group-head" data-mid="m442"><span class="route__group-title" data-mid="m443">Hosts</span><span class="route__group-note" data-mid="m444">run sessions and agents, and take heavy work too · slots in use</span></div>
+        <div class="route__row" data-mid="m445"><svg class="icon worker-icon" width="14" height="14" viewBox="0 0 24 24" data-mid="m446"><path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"/></svg><span class="route__name" data-mid="m447">macbook</span><span class="badge" data-mid="m448">This Mac</span><span class="load-bar" data-mid="m449"><span class="load-bar__text load-bar__text--busy" data-mid="m450">4 of 4</span><span class="load-bar__track" data-mid="m451"><span class="load-bar__fill load-bar__fill--busy" style="width:100%" data-mid="m452"></span></span></span></div>
         <div class="route__row" data-mid="m453"><svg class="icon worker-icon" width="14" height="14" viewBox="0 0 24 24" data-mid="m454"><rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></svg><span class="route__name" data-mid="m455">studio-mini</span><span class="badge" data-mid="m456">Central host</span><span class="load-bar" data-mid="m457"><span class="load-bar__text load-bar__text--busy" data-mid="m458">4 of 4</span><span class="load-bar__track" data-mid="m459"><span class="load-bar__fill load-bar__fill--busy" style="width:100%" data-mid="m460"></span></span></span></div>
         <div class="route__row route__row--picked" data-mid="m461"><svg class="icon worker-icon" width="14" height="14" viewBox="0 0 24 24" data-mid="m462"><rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></svg><span class="route__name" data-mid="m463">vps-fsn</span><span class="badge" data-mid="m464">Linux</span><span class="load-bar" data-mid="m465"><span class="load-bar__text" data-mid="m466">1 of 8</span><span class="load-bar__track" data-mid="m467"><span class="load-bar__fill" style="width:12%" data-mid="m468"></span></span></span><span class="route__runs" data-mid="m469"><span class="job-dot job-dot--going" aria-hidden="true" data-mid="m470"></span>Runs here</span></div>
       </div>
@@ -460,7 +573,49 @@ body { font-size: var(--ui-text-15); line-height: var(--leading-normal); }
     <div class="route-notes" data-mid="m500">
       <div class="route-note" data-mid="m501"><span class="route-note__title" data-mid="m502">Hosts</span><p class="route-note__text" data-mid="m503">Your MacBook, a Mac mini, a Linux VPS. Each keeps the whole account and can run sessions.</p></div>
       <div class="route-note" data-mid="m504"><span class="route-note__title" data-mid="m505">Workers</span><p class="route-note__text" data-mid="m506">Cloud machines on Hetzner or Google Cloud, made for heavy commands and billed by your own provider.</p></div>
-      <div class="route-note" data-mid="m507"><span class="route-note__title" data-mid="m508">Jobs</span><p class="route-note__text" data-mid="m509">Every routed command is a job in the session's Jobs tab: where it ran, its output and what came back.</p></div>
+      <div class="route-note" data-mid="m507"><span class="route-note__title" data-mid="m508">Jobs</span><p class="route-note__text" data-mid="m509">Every routed command is a job in the session's Jobs tab: where it ran, its output and what came back. With every slot taken, a command waits up to a minute for one.</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- Review and pull requests -->
+<section class="section" id="review" data-mid="m665">
+  <div class="wrap split" data-mid="m666">
+    <div data-mid="m667">
+      <span class="eyebrow" data-mid="m668">Review and pull requests</span>
+      <h2 class="h2" data-mid="m669">Review the work. moonlet minds the pull request.</h2>
+      <p class="lede" data-mid="m670">Read the diff beside the chat, send comments on lines back to the agent, and open the pull request without leaving the app.</p>
+      <ol class="steps" data-mid="m671">
+        <li class="steps__item" data-mid="m672"><span class="steps__n" data-mid="m673">1</span><div data-mid="m674"><div class="steps__title" data-mid="m675">Review in place</div><p class="steps__text" data-mid="m676">Changes against the base branch, with hunks to stage or revert, a file tree and an editor. A comment on a line goes to the agent as its next message.</p></div></li>
+        <li class="steps__item" data-mid="m677"><span class="steps__n" data-mid="m678">2</span><div data-mid="m679"><div class="steps__title" data-mid="m680">Open the pull request</div><p class="steps__text" data-mid="m681">Created through your own <span class="mono" data-mid="m682">gh</span> login. Its checks and review state show in the session, and its number in the sidebar.</p></div></li>
+        <li class="steps__item" data-mid="m683"><span class="steps__n" data-mid="m684">3</span><div data-mid="m685"><div class="steps__title" data-mid="m686">Failed checks go back to the agent</div><p class="steps__text" data-mid="m687">Turn on auto-fix and a failed check or a reviewer's comment is sent to the session's Claude, which fixes it, pushes and answers on GitHub. It stops after three failed tries.</p></div></li>
+        <li class="steps__item" data-mid="m688"><span class="steps__n" data-mid="m689">4</span><div data-mid="m690"><div class="steps__title" data-mid="m691">Merged means archived</div><p class="steps__text" data-mid="m692">A session can archive itself once its pull request merges. One with uncommitted files or unpushed commits is left alone and marked instead.</p></div></li>
+      </ol>
+    </div>
+
+    <div class="shot" aria-label="A session's changes and its pull request" data-mid="m693">
+      <div class="shot__bar" data-mid="m694"><span class="shot__dots" data-mid="m695"><i data-mid="m696"></i><i data-mid="m697"></i><i data-mid="m698"></i></span><span class="shot__title" data-mid="m699">Search on the product list · feat/search</span></div>
+      <div class="review" data-mid="m700">
+        <div class="review__diff" data-mid="m701">
+          <div class="product__file" data-mid="m702"><span data-mid="m703">src/products/ProductList.tsx</span><span data-mid="m704">+3 -1</span></div>
+          <pre class="diff-block code-hl" data-mid="m705"><div class="diff-block__line diff-block__line--hunk" data-mid="m706"> </div><div class="diff-block__line" data-mid="m707"> <span class="hljs-keyword" data-mid="m708">export</span> <span class="hljs-keyword" data-mid="m709">function</span> <span class="hljs-title" data-mid="m710">ProductList</span>(p: <span class="hljs-type" data-mid="m711">Props</span>) {</div><div class="diff-block__line diff-block__line--del" data-mid="m712">-  <span class="hljs-keyword" data-mid="m713">const</span> items = products;</div><div class="diff-block__line diff-block__line--add" data-mid="m714">+  <span class="hljs-keyword" data-mid="m715">const</span> [q, setQ] = useState(<span class="hljs-string" data-mid="m716">""</span>);</div><div class="diff-block__line diff-block__line--add" data-mid="m717">+  <span class="hljs-keyword" data-mid="m718">const</span> items = products.filter(byName(q));</div></pre>
+          <div class="comment-box" role="dialog" aria-label="Comment" data-mid="m719">
+            <div class="comment-box__head" data-mid="m720"><span class="pin-badge" data-mid="m721">1</span><span class="comment-box__label" data-mid="m722">ProductList.tsx · line 14</span><button class="comment-box__close" aria-label="Close" data-mid="m723">×</button></div>
+            <div class="comment-box__text" data-mid="m724">Debounce this, the list has 4,000 products</div>
+            <div class="comment-box__foot" data-mid="m725"><span class="comment-box__hint" data-mid="m726">⌘↵ sends to the chat</span><button class="button button--sm button--ghost" data-mid="m727">Keep</button><button class="button button--sm button--primary" data-mid="m728">Send</button></div>
+          </div>
+          <div class="review__note" data-mid="m729"><span class="job-dot job-dot--going" aria-hidden="true" data-mid="m730"></span><span data-mid="m731"><strong data-mid="m732">Auto-fix · try 1 of 3.</strong> test (storefront) failed. moonlet sent the failure to this session's Claude.</span></div>
+        </div>
+        <div class="checks-panel" data-mid="m733">
+          <section class="checks-panel__section" data-mid="m734"><h3 class="checks-panel__heading" data-mid="m735">Branch</h3><div class="checks-panel__lines" data-mid="m736"><div data-mid="m737"><span class="checks-panel__mono" data-mid="m738">feat/search</span> → <span class="checks-panel__mono checks-panel__mono--muted" data-mid="m739">main</span></div><div data-mid="m740">5 changed files · ↑3 ↓0 vs origin/feat/search</div></div></section>
+          <section class="checks-panel__section" data-mid="m741"><h3 class="checks-panel__heading" data-mid="m742">Pull request</h3><div class="checks-panel__pr" data-mid="m743"><button class="checks-panel__pr-title" data-mid="m744"><svg class="icon checks-panel__pr-icon checks-panel__pr-icon--open" width="13" height="13" viewBox="0 0 24 24" data-mid="m745"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" x2="6" y1="9" y2="21"/></svg><span class="checks-panel__pr-name" data-mid="m746">#41 Add search to the product list</span></button><div class="checks-panel__pr-state" data-mid="m747">open · changes requested</div><div class="checks-panel__checks" data-mid="m748">
+            <button class="checks-panel__check" data-mid="m749"><svg class="icon check-icon check-icon--pass" width="13" height="13" viewBox="0 0 24 24" data-mid="m750"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg><span class="checks-panel__check-name" data-mid="m751">lint</span></button>
+            <button class="checks-panel__check" data-mid="m752"><svg class="icon check-icon check-icon--fail" width="13" height="13" viewBox="0 0 24 24" data-mid="m753"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg><span class="checks-panel__check-name" data-mid="m754">test (storefront)</span></button>
+            <button class="checks-panel__check" data-mid="m755"><svg class="icon spin check-icon check-icon--pending" width="13" height="13" viewBox="0 0 24 24" data-mid="m756"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg><span class="checks-panel__check-name" data-mid="m757">build</span></button>
+          </div></div></section>
+          <section class="checks-panel__section" data-mid="m758"><h3 class="checks-panel__heading" data-mid="m759">Commits on this branch</h3><div class="checks-panel__commits" data-mid="m760"><div class="checks-panel__commit" data-mid="m761"><span class="checks-panel__sha" data-mid="m762">a41f9c2</span><span class="checks-panel__subject" data-mid="m763">Debounce the search input</span></div><div class="checks-panel__commit" data-mid="m764"><span class="checks-panel__sha" data-mid="m765">7be03d1</span><span class="checks-panel__subject" data-mid="m766">Add SearchBox component and tests</span></div></div></section>
+        </div>
+      </div>
     </div>
   </div>
 </section>
@@ -479,7 +634,7 @@ body { font-size: var(--ui-text-15); line-height: var(--leading-normal); }
         </li>
         <li class="steps__item" data-mid="m160">
           <span class="steps__n" data-mid="m161">2</span>
-          <div data-mid="m162"><div class="steps__title" data-mid="m163">Design mode <kbd class="kbd" data-mid="m164">⌃⌘D</kbd></div><p class="steps__text" data-mid="m165">Describe a screen and an agent builds it live on a canvas. Chat, pin comments on elements, or move and restyle them yourself. Every turn is a snapshot.</p></div>
+          <div data-mid="m162"><div class="steps__title" data-mid="m163">Design mode <kbd class="kbd" data-mid="m164">⌃⌘D</kbd></div><p class="steps__text" data-mid="m165">Describe a screen and an agent builds it live on a canvas. Chat, pin comments on elements, or move and restyle them yourself. Every turn is a snapshot, and <strong data-mid="m767">Play</strong> shows the prototype full screen.</p></div>
         </li>
         <li class="steps__item" data-mid="m166">
           <span class="steps__n" data-mid="m167">3</span>
@@ -642,6 +797,7 @@ body { font-size: var(--ui-text-15); line-height: var(--leading-normal); }
         <p class="feature__text" data-mid="m397">Every feature has a public spec, and the big decisions are written down as ADRs. Bug reports, ideas and pull requests are welcome.</p>
       </article>
     </div>
+    <div class="status" data-mid="m768"><span class="badge" data-mid="m769">Early release · 0.2</span><span data-mid="m770">moonlet is in early development. Linking several machines is the newest part, so expect rough edges there. <a href="#" data-mid="m771">See what each feature's spec says is done.</a></span></div>
     <div class="repo" data-mid="m398">
       <span class="board-tile board-tile--26 board-tile--github" aria-hidden="true" data-mid="m399"><span class="board-tile__gh" data-mid="m400">GH</span></span>
       <div class="repo__body" data-mid="m401">
@@ -655,16 +811,17 @@ body { font-size: var(--ui-text-15); line-height: var(--leading-normal); }
 </section>
 
 <!-- Closing call to action -->
-<section class="closing" id="docs" data-mid="m352">
+<section class="closing" id="get-started" data-mid="m352">
   <div class="wrap" data-mid="m353">
     <span class="eyebrow" data-mid="m354">Get started</span>
     <h2 class="h2" data-mid="m355">Start on the Mac. Carry on anywhere.</h2>
-    <p class="lede" data-mid="m356">Install the app on your Mac, add an always-on machine when you want one, and pair your phone.</p>
+    <p class="lede" data-mid="m356">Install the app on your Mac and start a session. Add an always-on machine and your phone when you want them.</p>
     <div class="cta" data-mid="m357">
       <button class="button button--primary" data-mid="m358">Download for macOS</button>
       <button class="button" data-mid="m359">Read the docs</button>
     </div>
-    <div class="install" data-mid="m360"><span data-mid="m361">Linux host</span><b data-mid="m362">curl -fsSL https://github.com/1devstudio/moonlet/releases/latest/download/install.sh | sh</b></div>
+    <div class="needs" data-mid="m772"><span class="badge" data-mid="m773">Apple Silicon</span><span class="badge" data-mid="m774">macOS 14 or later</span><span class="badge" data-mid="m775">Claude Code or Codex on your PATH</span><span class="badge" data-mid="m776">Tailscale, for more than one machine</span></div>
+    <div class="install" data-mid="m360"><span data-mid="m361">Linux host</span><b data-mid="m362">curl -fsSL https://github.com/1devstudio/moonlet/releases/latest/download/install.sh | sh</b><button class="button button--sm" data-mid="m777">Copy</button></div>
   </div>
 </section>
 
@@ -672,9 +829,10 @@ body { font-size: var(--ui-text-15); line-height: var(--leading-normal); }
 
 <footer class="footer" data-mid="m363">
   <div class="wrap footer__in" data-mid="m364">
-    <span data-mid="m365">moonlet · MIT or Apache-2.0</span>
+    <span data-mid="m365">moonlet 0.2.1 · 27 November 2026 · MIT or Apache-2.0</span>
+    <a href="#" data-mid="m778">Docs</a>
     <a href="#" data-mid="m366">GitHub</a>
-    <a href="#" data-mid="m367">Releases</a>
+    <a href="#" data-mid="m367">Release notes</a>
     <a href="#" data-mid="m368">Specs</a>
     <a href="#" data-mid="m369">Security</a>
   </div>

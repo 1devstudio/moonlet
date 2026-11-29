@@ -1,54 +1,40 @@
 // The homepage (X85), built from docs/design/marketing-homepage-for-moonlet/pages/index.html.
 import { REPO } from "@/lib/docs";
+import { CopyButton, HomeNav } from "@/components/HomeNav";
 import "./home.css";
+
+const INSTALL = `curl -fsSL ${REPO}/releases/latest/download/install.sh | sh`;
 
 export default function Home() {
   return (
-    <div className="home">
-      
-      
-      <header className="nav">
-        <div className="wrap nav__in">
-          <div className="brand"><img className="brand__logo" src="/moonlet-icon.svg" alt="" width={32} height={32} />moonlet</div>
-          <nav className="nav__links">
-            <a href="#mesh">Mesh</a>
-            <a href="#phone">Phone</a>
-            <a href="#design">Design</a>
-            <a href="#tasks">Tasks</a>
-            <a href="#open-source">Open source</a>
-            <a href="/docs">Docs</a>
-          </nav>
-          <div className="nav__end">
-            <a className="button button--ghost" href={REPO}>GitHub</a>
-            <a className="button button--primary" href={`${REPO}/releases/latest`}>Download for macOS</a>
-          </div>
-        </div>
-      </header>
-      
+    <div className="home" id="top">
+      <HomeNav />
+
       <main>
-      
+
       {/* Hero: one mesh of machines, and the phone */}
       <section className="hero">
         <div className="wrap">
           <div className="hero__grid">
             <div>
-              <span className="eyebrow">Free and open source · macOS, Linux, iPhone</span>
+              <span className="eyebrow">Free and open source · early release · macOS and Linux</span>
               <h1 className="h1">Your agents, on every machine you own. <em>Close the lid. They keep going.</em></h1>
               <p className="lede">moonlet links your MacBook, an always-on Mac mini or Linux box, and your iPhone into one mesh. Start a session at your desk, close the lid, and carry on from your phone. It comes back to the Mac when you type there again.</p>
               <div className="cta">
                 <a className="button button--primary" href={`${REPO}/releases/latest`}>Download for macOS</a>
-                <a className="button" href="/docs/pair-your-phone">Pair your phone</a>
+                <a className="button" href="/docs">Read the docs</a>
                 <span className="cta__note">Free · Apple Silicon · macOS 14 or later</span>
+                <p className="cta__sub">Linking machines needs <a href="/docs/installation">Tailscale</a> on each. The iPhone app has no public download yet: <a href="/docs/pair-your-phone">build it from source</a>.</p>
               </div>
             </div>
-      
+
             <div className="mesh" aria-label="Three machines in one mesh">
               <svg className="mesh__lines" viewBox="0 0 600 528" preserveAspectRatio="none" aria-hidden="true">
                 <line x1="150" y1="130" x2="450" y2="250"/>
                 <line className="mesh__live" x1="450" y1="250" x2="270" y2="430"/>
                 <line x1="150" y1="130" x2="270" y2="430"/>
               </svg>
-      
+
               <div className="machine machine--mac machine--asleep">
                 <div className="machine__head">
                   <svg className="icon machine__icon" width="14" height="14" viewBox="0 0 24 24"><path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"/></svg>
@@ -58,7 +44,7 @@ export default function Home() {
                 <div className="session-row" role="button"><span className="session-row__glyph"><svg className="icon branch-icon" width="15" height="15" viewBox="0 0 24 24" strokeWidth="1.75"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg></span><span className="session-row__name">Checkout retries</span><span className="session-row__badge">moved</span></div>
                 <div className="machine__note"><svg className="icon" width="12" height="12" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>Handed over at 18:42 when the lid closed</div>
               </div>
-      
+
               <div className="machine machine--central">
                 <div className="machine__head">
                   <svg className="icon machine__icon" width="14" height="14" viewBox="0 0 24 24"><rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></svg>
@@ -69,7 +55,7 @@ export default function Home() {
                 <div className="session-row" role="button"><span className="session-row__glyph"><span className="state-glyph state-glyph--15"><span className="state-glyph__dot state-glyph__dot--done"></span></span></span><span className="session-row__name">Search on the product list</span><span className="session-row__badge">+88 -4</span></div>
                 <div className="machine__note"><svg className="icon" width="12" height="12" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>Continued from the last checkpoint</div>
               </div>
-      
+
               <div className="machine machine--phone">
                 <div className="machine__head">
                   <svg className="icon machine__icon" width="14" height="14" viewBox="0 0 24 24"><rect width="14" height="20" x="5" y="2" rx="2"/><path d="M12 18h.01"/></svg>
@@ -88,7 +74,7 @@ export default function Home() {
               </div>
             </div>
           </div>
-      
+
           <ol className="handover" aria-label="One evening with moonlet">
             <li className="handover__step">
               <span className="handover__time">18:30 · macbook</span>
@@ -113,7 +99,75 @@ export default function Home() {
           </ol>
         </div>
       </section>
-      
+
+      {/* What moonlet is. At build, the drawn window is replaced by a real screenshot of the app. */}
+      <section className="section" id="product">
+        <div className="wrap">
+          <div className="section__head">
+            <span className="eyebrow">What moonlet is</span>
+            <h2 className="h2">One window for every coding agent you run.</h2>
+            <p className="lede">Every session is a git worktree on its own branch, with its agent, terminals and diff. Run Claude Code, Codex or your own command in as many as you like, and see at once which one needs you.</p>
+          </div>
+
+          <div className="shot product" aria-label="The moonlet app: sessions, a chat and its changes">
+            <div className="shot__bar"><span className="shot__dots"><i></i><i></i><i></i></span><span className="shot__title">moonlet · Storefront</span></div>
+            <div className="product__body">
+              <div className="product__side">
+                <div className="product__group">Storefront</div>
+                <div className="session-row session-row--selected"><span className="session-row__glyph"><span className="state-glyph state-glyph--15"><span className="moonlet-dots"><i></i><i></i><i></i></span></span></span><span className="session-row__name">Checkout retries</span><span className="session-row__badge">+212 -30</span></div>
+                <div className="session-row"><span className="session-row__glyph"><span className="state-glyph state-glyph--15"><span className="state-glyph__dot state-glyph__dot--blocked"></span></span></span><span className="session-row__name">Search ranking spike</span><span className="session-row__badge">needs you</span></div>
+                <div className="session-row"><span className="session-row__glyph"><span className="state-glyph state-glyph--15"><span className="state-glyph__dot state-glyph__dot--done"></span></span></span><span className="session-row__name">Search on the product list</span><span className="session-row__badge">#41</span></div>
+                <div className="session-row"><span className="session-row__glyph"><span className="state-glyph state-glyph--15"><span className="state-glyph__dot state-glyph__dot--done"></span></span></span><span className="session-row__name">Saved addresses</span><span className="session-row__badge">+88 -4</span></div>
+                <div className="product__group">Payments service</div>
+                <div className="session-row"><span className="session-row__glyph"><span className="state-glyph state-glyph--15"><span className="moonlet-dots"><i></i><i></i><i></i></span></span></span><span className="session-row__name">Webhook signatures</span><span className="session-row__badge">+40 -12</span></div>
+                <div className="session-row"><span className="session-row__glyph"><span className="state-glyph state-glyph--15"><span className="state-glyph__dot state-glyph__dot--done"></span></span></span><span className="session-row__name">Retry policy docs</span><span className="session-row__badge">#17</span></div>
+              </div>
+              <div className="product__chat">
+                <div className="canvas__bubble">Retry a declined card up to three times, with a test</div>
+                <div className="canvas__reply">The retry policy is in <span className="mono">payments/retry.ts</span>. I will use it from the checkout and add a test for a declined card.</div>
+                <div className="tool-row"><button className="tool-row__header"><svg className="icon tool-row__icon" width="14" height="14" viewBox="0 0 24 24"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/></svg><span className="tool-row__name">Edit</span><span className="tool-row__summary">src/checkout/pay.ts</span></button></div>
+                <div className="tool-row"><button className="tool-row__header"><svg className="icon tool-row__icon" width="14" height="14" viewBox="0 0 24 24"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/></svg><span className="tool-row__name">Write</span><span className="tool-row__summary">src/checkout/pay.test.ts</span></button></div>
+                <div className="permission-card">
+                  <div className="permission-card__title"><svg className="icon" width="15" height="15" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg><span>Allow Bash?</span></div>
+                  <div className="permission-card__summary"><code>pnpm --filter storefront test</code></div>
+                  <div className="permission-card__actions"><button className="button button--sm button--primary">Allow</button><button className="button button--sm">Always allow</button><button className="button button--sm button--ghost">Deny</button></div>
+                </div>
+              </div>
+              <div className="product__changes">
+                <div className="product__file"><span>src/checkout/pay.ts</span><span>+9 -2</span></div>
+                <pre className="diff-block code-hl"><div className="diff-block__line diff-block__line--hunk"> </div><div className="diff-block__line"> <span className="hljs-keyword">export</span> <span className="hljs-keyword">async</span> <span className="hljs-keyword">function</span> <span className="hljs-title">pay</span>(order: <span className="hljs-type">Order</span>{") {"}</div><div className="diff-block__line diff-block__line--del">-  <span className="hljs-keyword">return</span> charge(order);</div><div className="diff-block__line diff-block__line--add">+  <span className="hljs-keyword">return</span>{" retry(() => charge(order), {"}</div><div className="diff-block__line diff-block__line--add">+    times: <span className="hljs-number">3</span>,</div><div className="diff-block__line diff-block__line--add">+    when: isDeclined,</div><div className="diff-block__line diff-block__line--add">{"+  });"}</div><div className="diff-block__line">{" }"}</div></pre>
+                <div className="product__file"><span>src/checkout/pay.test.ts</span><span>new</span></div>
+                <pre className="diff-block code-hl"><div className="diff-block__line diff-block__line--add">+test(<span className="hljs-string">"retries a declined card"</span>, <span className="hljs-keyword">async</span>{" () => {"}</div><div className="diff-block__line diff-block__line--add">+  declineTimes(<span className="hljs-number">2</span>);</div><div className="diff-block__line diff-block__line--add">+  expect(<span className="hljs-keyword">await</span> pay(order)).toBe(<span className="hljs-string">"paid"</span>);</div><div className="diff-block__line diff-block__line--add">{"+});"}</div></pre>
+              </div>
+            </div>
+          </div>
+
+          <div className="features features--4">
+            <article className="feature">
+              <span className="feature__icon"><svg className="icon" width="16" height="16" viewBox="0 0 24 24"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg></span>
+              <h3 className="feature__title">A worktree for every session</h3>
+              <p className="feature__text">Agents never share a checkout. Each session has its own branch, terminals and setup script, and you can fork one with its uncommitted changes.</p>
+            </article>
+            <article className="feature">
+              <span className="feature__icon"><svg className="icon" width="16" height="16" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg></span>
+              <h3 className="feature__title">You see who needs you</h3>
+              <p className="feature__text">Each row shows working, needs input, done or failed. <kbd className="kbd">⌘K</kbd> lists every blocked agent, and a notification tells you when one stops.</p>
+            </article>
+            <article className="feature">
+              <span className="feature__icon"><svg className="icon" width="16" height="16" viewBox="0 0 24 24"><path d="m4 17 6-6-6-6"/><path d="M12 19h8"/></svg></span>
+              <h3 className="feature__title">Sessions you cannot lose</h3>
+              <p className="feature__text">A background daemon owns every terminal. Quit the app, update it or restart the Mac: the screen and scrollback are there when you come back.</p>
+            </article>
+            <article className="feature">
+              <span className="feature__icon"><svg className="icon" width="16" height="16" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></svg></span>
+              <h3 className="feature__title">Plans and designs to reuse</h3>
+              <p className="feature__text">Every plan an agent proposes and every design is kept as an artifact. Type <kbd className="kbd">@</kbd> in any chat to attach one, or start a new session from it.</p>
+            </article>
+          </div>
+          <div className="also"><span>Also in the app</span><span className="badge">Open a file by name ⌘P</span><span className="badge">Pin and group sessions</span><span className="badge">Archive or move several at once</span><span className="badge">Claude usage limits in the footer</span><span className="badge">A Claude login per workspace</span><span className="badge">CLI and socket API</span></div>
+        </div>
+      </section>
+
       {/* The mesh, in detail */}
       <section className="section" id="mesh">
         <div className="wrap">
@@ -141,7 +195,7 @@ export default function Home() {
             <article className="feature" id="phone">
               <span className="feature__icon"><svg className="icon" width="16" height="16" viewBox="0 0 24 24"><rect width="14" height="20" x="5" y="2" rx="2"/><path d="M12 18h.01"/></svg></span>
               <h3 className="feature__title">Switch to your phone in one step</h3>
-              <p className="feature__text">Scan a code to pair. The iPhone app lists every session wherever it runs, answers prompts and plans, and opens chat, terminal, changes and PR.</p>
+              <p className="feature__text">Scan a code to pair. The iPhone app lists every session wherever it runs, answers prompts and plans, and opens chat, terminal, changes and PR. <span className="badge">Build from source for now</span></p>
             </article>
             <article className="feature">
               <span className="feature__icon"><svg className="icon" width="16" height="16" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
@@ -151,22 +205,22 @@ export default function Home() {
             <article className="feature">
               <span className="feature__icon"><svg className="icon" width="16" height="16" viewBox="0 0 24 24"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg></span>
               <h3 className="feature__title">Heavy work goes to free machines</h3>
-              <p className="feature__text">Test suites run on the least busy machine, or on a cloud machine made for the job and removed when idle. Follow each run in <strong>Jobs</strong>.</p>
+              <p className="feature__text">Test suites run on a machine with a free slot, or on a cloud machine made for the job and removed when idle. Follow each run in <strong>Jobs</strong>.</p>
             </article>
           </div>
         </div>
       </section>
-      
+
       {/* Hosts and workers: where heavy work runs */}
       <section className="section" id="workers">
         <div className="wrap">
           <div className="section__head">
             <span className="eyebrow">Hosts and workers</span>
             <h2 className="h2">Heavy work goes where there is room.</h2>
-            <p className="lede">Hosts run your agents. Workers lend their CPU. When an agent runs a command you marked as heavy, moonlet sends it to the least busy machine, and makes a cloud worker when every machine is full.</p>
+            <p className="lede">Hosts run your agents. Workers lend their CPU. A command you marked as heavy stays on the session's own machine while it has a free slot. When it is full, the command goes to a host that has one, and to a cloud worker when every host is full.</p>
           </div>
-      
-          <div className="route" aria-label="A heavy command routed to the least busy machine">
+
+          <div className="route" aria-label="A heavy command sent to a host with a free slot">
             <svg className="route__lines" viewBox="0 0 1200 560" preserveAspectRatio="none" aria-hidden="true">
               <path className="route__line route__line--live" d="M276 286 H372"/>
               <path className="route__line" d="M600 286 C636 286 636 108 684 108"/>
@@ -174,7 +228,7 @@ export default function Home() {
               <path className="route__line route__line--live" d="M600 286 C636 286 636 212 684 212"/>
               <path className="route__line route__line--cloud" d="M600 286 C636 286 636 420 684 420"/>
             </svg>
-      
+
             <div className="route__source">
               <div className="route__label">An agent runs</div>
               <div className="route__card">
@@ -183,22 +237,22 @@ export default function Home() {
                 <div className="route__tag"><span className="job-dot job-dot--going" aria-hidden="true"></span>Heavy command, approved by you</div>
               </div>
             </div>
-      
+
             <div className="route__router">
-              <div className="route__label">The central host routes it</div>
+              <div className="route__label">Its host picks where</div>
               <div className="route__card route__card--router">
-                <div className="route__machine"><svg className="icon worker-icon" width="14" height="14" viewBox="0 0 24 24"><rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></svg><span className="route__name">studio-mini</span><span className="badge">Central host</span></div>
-                <p className="route__text">Picks the free machine with the lowest load. The agent stays where it is, and the output comes back to it.</p>
+                <div className="route__machine"><svg className="icon worker-icon" width="14" height="14" viewBox="0 0 24 24"><path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"/></svg><span className="route__name">macbook</span><span className="badge">This Mac</span></div>
+                <p className="route__text">All 4 of its slots are in use, so it picks the host with the most free slots. The agent stays here, and the output comes back to it.</p>
               </div>
             </div>
-      
+
             <div className="route__group route__group--hosts">
-              <div className="route__group-head"><span className="route__group-title">Hosts</span><span className="route__group-note">run sessions and agents, and take heavy work too</span></div>
-              <div className="route__row"><svg className="icon worker-icon" width="14" height="14" viewBox="0 0 24 24"><path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"/></svg><span className="route__name">macbook</span><span className="badge">This Mac</span><span className="load-bar"><span className="load-bar__text">3 of 4</span><span className="load-bar__track"><span className="load-bar__fill" style={{ width: "75%" }}></span></span></span></div>
+              <div className="route__group-head"><span className="route__group-title">Hosts</span><span className="route__group-note">run sessions and agents, and take heavy work too · slots in use</span></div>
+              <div className="route__row"><svg className="icon worker-icon" width="14" height="14" viewBox="0 0 24 24"><path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"/></svg><span className="route__name">macbook</span><span className="badge">This Mac</span><span className="load-bar"><span className="load-bar__text load-bar__text--busy">4 of 4</span><span className="load-bar__track"><span className="load-bar__fill load-bar__fill--busy" style={{ width: "100%" }}></span></span></span></div>
               <div className="route__row"><svg className="icon worker-icon" width="14" height="14" viewBox="0 0 24 24"><rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></svg><span className="route__name">studio-mini</span><span className="badge">Central host</span><span className="load-bar"><span className="load-bar__text load-bar__text--busy">4 of 4</span><span className="load-bar__track"><span className="load-bar__fill load-bar__fill--busy" style={{ width: "100%" }}></span></span></span></div>
               <div className="route__row route__row--picked"><svg className="icon worker-icon" width="14" height="14" viewBox="0 0 24 24"><rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></svg><span className="route__name">vps-fsn</span><span className="badge">Linux</span><span className="load-bar"><span className="load-bar__text">1 of 8</span><span className="load-bar__track"><span className="load-bar__fill" style={{ width: "12%" }}></span></span></span><span className="route__runs"><span className="job-dot job-dot--going" aria-hidden="true"></span>Runs here</span></div>
             </div>
-      
+
             <div className="route__group route__group--workers">
               <div className="route__group-head"><span className="route__group-title">Workers</span><span className="route__group-note">lend their CPU, and never hold your account</span></div>
               <div className="machine-card">
@@ -212,15 +266,57 @@ export default function Home() {
               </div>
             </div>
           </div>
-      
+
           <div className="route-notes">
             <div className="route-note"><span className="route-note__title">Hosts</span><p className="route-note__text">Your MacBook, a Mac mini, a Linux VPS. Each keeps the whole account and can run sessions.</p></div>
             <div className="route-note"><span className="route-note__title">Workers</span><p className="route-note__text">Cloud machines on Hetzner or Google Cloud, made for heavy commands and billed by your own provider.</p></div>
-            <div className="route-note"><span className="route-note__title">Jobs</span><p className="route-note__text">Every routed command is a job in the session's Jobs tab: where it ran, its output and what came back.</p></div>
+            <div className="route-note"><span className="route-note__title">Jobs</span><p className="route-note__text">Every routed command is a job in the session's Jobs tab: where it ran, its output and what came back. With every slot taken, a command waits up to a minute for one.</p></div>
           </div>
         </div>
       </section>
-      
+
+      {/* Review and pull requests */}
+      <section className="section" id="review">
+        <div className="wrap split">
+          <div>
+            <span className="eyebrow">Review and pull requests</span>
+            <h2 className="h2">Review the work. moonlet minds the pull request.</h2>
+            <p className="lede">Read the diff beside the chat, send comments on lines back to the agent, and open the pull request without leaving the app.</p>
+            <ol className="steps">
+              <li className="steps__item"><span className="steps__n">1</span><div><div className="steps__title">Review in place</div><p className="steps__text">Changes against the base branch, with hunks to stage or revert, a file tree and an editor. A comment on a line goes to the agent as its next message.</p></div></li>
+              <li className="steps__item"><span className="steps__n">2</span><div><div className="steps__title">Open the pull request</div><p className="steps__text">Created through your own <span className="mono">gh</span> login. Its checks and review state show in the session, and its number in the sidebar.</p></div></li>
+              <li className="steps__item"><span className="steps__n">3</span><div><div className="steps__title">Failed checks go back to the agent</div><p className="steps__text">Turn on auto-fix and a failed check or a reviewer's comment is sent to the session's Claude, which fixes it, pushes and answers on GitHub. It stops after three failed tries.</p></div></li>
+              <li className="steps__item"><span className="steps__n">4</span><div><div className="steps__title">Merged means archived</div><p className="steps__text">A session can archive itself once its pull request merges. One with uncommitted files or unpushed commits is left alone and marked instead.</p></div></li>
+            </ol>
+          </div>
+
+          <div className="shot" aria-label="A session's changes and its pull request">
+            <div className="shot__bar"><span className="shot__dots"><i></i><i></i><i></i></span><span className="shot__title">Search on the product list · feat/search</span></div>
+            <div className="review">
+              <div className="review__diff">
+                <div className="product__file"><span>src/products/ProductList.tsx</span><span>+3 -1</span></div>
+                <pre className="diff-block code-hl"><div className="diff-block__line diff-block__line--hunk"> </div><div className="diff-block__line"> <span className="hljs-keyword">export</span> <span className="hljs-keyword">function</span> <span className="hljs-title">ProductList</span>(p: <span className="hljs-type">Props</span>{") {"}</div><div className="diff-block__line diff-block__line--del">-  <span className="hljs-keyword">const</span> items = products;</div><div className="diff-block__line diff-block__line--add">+  <span className="hljs-keyword">const</span> [q, setQ] = useState(<span className="hljs-string">""</span>);</div><div className="diff-block__line diff-block__line--add">+  <span className="hljs-keyword">const</span> items = products.filter(byName(q));</div></pre>
+                <div className="comment-box" role="dialog" aria-label="Comment">
+                  <div className="comment-box__head"><span className="pin-badge">1</span><span className="comment-box__label">ProductList.tsx · line 14</span><button className="comment-box__close" aria-label="Close">×</button></div>
+                  <div className="comment-box__text">Debounce this, the list has 4,000 products</div>
+                  <div className="comment-box__foot"><span className="comment-box__hint">⌘↵ sends to the chat</span><button className="button button--sm button--ghost">Keep</button><button className="button button--sm button--primary">Send</button></div>
+                </div>
+                <div className="review__note"><span className="job-dot job-dot--going" aria-hidden="true"></span><span><strong>Auto-fix · try 1 of 3.</strong> test (storefront) failed. moonlet sent the failure to this session's Claude.</span></div>
+              </div>
+              <div className="checks-panel">
+                <section className="checks-panel__section"><h3 className="checks-panel__heading">Branch</h3><div className="checks-panel__lines"><div><span className="checks-panel__mono">feat/search</span> → <span className="checks-panel__mono checks-panel__mono--muted">main</span></div><div>5 changed files · ↑3 ↓0 vs origin/feat/search</div></div></section>
+                <section className="checks-panel__section"><h3 className="checks-panel__heading">Pull request</h3><div className="checks-panel__pr"><button className="checks-panel__pr-title"><svg className="icon checks-panel__pr-icon checks-panel__pr-icon--open" width="13" height="13" viewBox="0 0 24 24"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" x2="6" y1="9" y2="21"/></svg><span className="checks-panel__pr-name">#41 Add search to the product list</span></button><div className="checks-panel__pr-state">open · changes requested</div><div className="checks-panel__checks">
+                  <button className="checks-panel__check"><svg className="icon check-icon check-icon--pass" width="13" height="13" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg><span className="checks-panel__check-name">lint</span></button>
+                  <button className="checks-panel__check"><svg className="icon check-icon check-icon--fail" width="13" height="13" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg><span className="checks-panel__check-name">test (storefront)</span></button>
+                  <button className="checks-panel__check"><svg className="icon spin check-icon check-icon--pending" width="13" height="13" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg><span className="checks-panel__check-name">build</span></button>
+                </div></div></section>
+                <section className="checks-panel__section"><h3 className="checks-panel__heading">Commits on this branch</h3><div className="checks-panel__commits"><div className="checks-panel__commit"><span className="checks-panel__sha">a41f9c2</span><span className="checks-panel__subject">Debounce the search input</span></div><div className="checks-panel__commit"><span className="checks-panel__sha">7be03d1</span><span className="checks-panel__subject">Add SearchBox component and tests</span></div></div></section>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* Design systems and quick prototypes */}
       <section className="section" id="design">
         <div className="wrap split">
@@ -235,7 +331,7 @@ export default function Home() {
               </li>
               <li className="steps__item">
                 <span className="steps__n">2</span>
-                <div><div className="steps__title">Design mode <kbd className="kbd">⌃⌘D</kbd></div><p className="steps__text">Describe a screen and an agent builds it live on a canvas. Chat, pin comments on elements, or move and restyle them yourself. Every turn is a snapshot.</p></div>
+                <div><div className="steps__title">Design mode <kbd className="kbd">⌃⌘D</kbd></div><p className="steps__text">Describe a screen and an agent builds it live on a canvas. Chat, pin comments on elements, or move and restyle them yourself. Every turn is a snapshot, and <strong>Play</strong> shows the prototype full screen.</p></div>
               </li>
               <li className="steps__item">
                 <span className="steps__n">3</span>
@@ -243,7 +339,7 @@ export default function Home() {
               </li>
             </ol>
           </div>
-      
+
           <div className="shot" aria-label="Design mode">
             <div className="shot__bar">
               <span className="shot__dots"><i></i><i></i><i></i></span>
@@ -284,7 +380,7 @@ export default function Home() {
           </div>
         </div>
       </section>
-      
+
       {/* Start from a task */}
       <section className="section" id="tasks">
         <div className="wrap split split--flip">
@@ -339,7 +435,7 @@ export default function Home() {
               </div>
             </div>
           </div>
-      
+
           <div>
             <span className="eyebrow">Start from a task</span>
             <h2 className="h2">Pick an issue. The session starts from it.</h2>
@@ -367,7 +463,7 @@ export default function Home() {
           </div>
         </div>
       </section>
-      
+
       {/* Free and open source */}
       <section className="section" id="open-source">
         <div className="wrap">
@@ -398,6 +494,7 @@ export default function Home() {
               <p className="feature__text">Every feature has a public spec, and the big decisions are written down as ADRs. Bug reports, ideas and pull requests are welcome.</p>
             </article>
           </div>
+          <div className="status"><span className="badge">Early release</span><span>moonlet is in early development. Linking several machines is the newest part, so expect rough edges there. <a href={`${REPO}/blob/main/docs/specs/README.md`}>See what each feature&apos;s spec says is done.</a></span></div>
           <div className="repo">
             <span className="board-tile board-tile--26 board-tile--github" aria-hidden="true"><span className="board-tile__gh">GH</span></span>
             <div className="repo__body">
@@ -409,33 +506,34 @@ export default function Home() {
           </div>
         </div>
       </section>
-      
+
       {/* Closing call to action */}
       <section className="closing" id="get-started">
         <div className="wrap">
           <span className="eyebrow">Get started</span>
           <h2 className="h2">Start on the Mac. Carry on anywhere.</h2>
-          <p className="lede">Install the app on your Mac, add an always-on machine when you want one, and pair your phone.</p>
+          <p className="lede">Install the app on your Mac and start a session. Add an always-on machine and your phone when you want them.</p>
           <div className="cta">
             <a className="button button--primary" href={`${REPO}/releases/latest`}>Download for macOS</a>
             <a className="button" href="/docs">Read the docs</a>
           </div>
-          <div className="install"><span>Linux host</span><b>curl -fsSL https://github.com/1devstudio/moonlet/releases/latest/download/install.sh | sh</b></div>
+          <div className="needs"><span className="badge">Apple Silicon</span><span className="badge">macOS 14 or later</span><span className="badge">Claude Code or Codex on your PATH</span><span className="badge">Tailscale, for more than one machine</span></div>
+          <div className="install"><span>Linux host</span><b>{INSTALL}</b><CopyButton text={INSTALL} /></div>
         </div>
       </section>
-      
+
       </main>
-      
+
       <footer className="footer">
         <div className="wrap footer__in">
           <span>moonlet · MIT or Apache-2.0</span>
+          <a href="/docs">Docs</a>
           <a href={REPO}>GitHub</a>
-          <a href={`${REPO}/releases`}>Releases</a>
+          <a href={`${REPO}/releases`}>Release notes</a>
           <a href={`${REPO}/blob/main/docs/specs/README.md`}>Specs</a>
           <a href={`${REPO}/blob/main/SECURITY.md`}>Security</a>
         </div>
       </footer>
-      
     </div>
   );
 }
