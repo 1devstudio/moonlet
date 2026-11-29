@@ -19,6 +19,7 @@ These terms mean the same thing in the app, the docs and the protocol. The full 
 | **Project** | A git repository folder on disk, on this Mac or on a remote host. |
 | **Session** | One piece of work inside a project, in one workspace: a git worktree on its own branch, plus the agents and shells working in it. You create one from the composer ("What do you want to work on?"). |
 | **Project identity** | What makes two folders on different hosts the same project: the repository's origin and its first commit, never its path. |
+| **Artifact** | A plan an agent proposed or a design you made, kept with its versions. It changes only in its home, a session or the workspace; other sessions read a live, read-only copy. See [Plans and designs](/docs/artifacts). |
 
 ## Terminals and agents
 

@@ -65,7 +65,7 @@ commands = ["pnpm test", "pnpm build"]
 outputs = ["coverage"]
 ```
 
-An approved command runs on the least busy machine, and its output comes back to the agent. See [Heavy commands](/docs/heavy-commands).
+An approved command runs on a machine with a free slot, and its output comes back to the agent. See [Heavy commands](/docs/heavy-commands).
 
 ## Take access back
 

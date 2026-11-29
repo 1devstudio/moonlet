@@ -81,6 +81,12 @@ You can iterate in three ways, and mix them:
 
 Edit is locked while the agent is working. Comments still work.
 
+### Move around the canvas and play a page
+
+In View mode the page on the canvas is a picture: scrolling moves the canvas, a pinch or ⌘ + scroll zooms toward the pointer, Space + drag pans, and a double-click switches between Fit and 100%. Drag the frame's bottom edge to change the page's height. In Comment and Edit, clicks go to the page so you can pick elements, but scrolling and pinching still move the canvas.
+
+**Play** (P) shows the page live, filling the app window: links, menus, scripts and scrolling work. **Fill** lays it out at the window's size and **Fit** at the canvas's viewport, scaled to fit; a pinch switches between them. ← and → go through the design's pages, **Download** saves the page as one standalone `.html` file, and Esc or the back arrow returns to the canvas.
+
 ### History
 
 Every agent turn and every burst of hand edits is a **snapshot**. Open History, pick a snapshot to preview it read only, then **Back to current** or **Restore**.
@@ -100,6 +106,8 @@ From there the flow is design, then spec, then code:
 The prototype, its spec and the code ship in the same pull request. After the merge, the design shows under **In projects**, where **Use as a start** copies it into a new workspace design.
 
 The slash menu also offers `/moonlet-design new`, which starts a separate workspace design, and `/moonlet-design sync`, which syncs the project's design system.
+
+Every design is also an artifact: other sessions can attach it, read it and start from it. See [Plans and designs](/docs/artifacts).
 
 ## On every machine
 

@@ -14,8 +14,10 @@
 @import "components/chat/markdown/markdown.css";
 @import "components/chat/tool-row/tool-row.css";
 @import "components/chat/permission-card/permission-card.css";
+@import "components/chat/diff-block/diff-block.css";
 @import "components/sidebar/session-row/session-row.css";
 @import "components/panels/machine-card/machine-card.css";
+@import "components/panels/checks-panel/checks-panel.css";
 @import "components/settings/settings-card/settings-card.css";
 @import "components/tasks/task-card/task-card.css";
 @import "components/design/pin-badge/pin-badge.css";

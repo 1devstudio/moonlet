@@ -91,7 +91,7 @@ Project settings edits the copy in the project's main checkout, and that is the 
 
 ## Heavy commands
 
-A `[heavy]` table lists commands, such as a test suite, that run on the least busy machine of your account instead of the one running the agent:
+A `[heavy]` table lists commands, such as a test suite, that may run on another machine of your account with a free slot when the session's own host has none:
 
 ```toml
 [heavy]
