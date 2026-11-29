@@ -36,6 +36,9 @@ describe("the bridge's messages (X65)", () => {
     expect(bridgeMessage({ type: "bridge.rects", rects: [{ mid: "m12", x: 0, y: 0, w: -1, h: 40 }] })).toBeNull();
     expect(bridgeMessage({ type: "bridge.key", key: "c" })).toEqual({ type: "key", key: "c", shift: false, alt: false, meta: false });
     expect(bridgeMessage({ type: "bridge.key", key: "q" })).toBeNull();
+    expect(bridgeMessage({ type: "bridge.space", down: true })).toEqual({ type: "space", down: true });
+    expect(bridgeMessage({ type: "bridge.space", down: false })).toEqual({ type: "space", down: false });
+    expect(bridgeMessage({ type: "bridge.space", down: "yes" })).toBeNull();
   });
 
   it("tells the page its mode, and the pinned elements once each", () => {
@@ -760,6 +763,24 @@ describe("the bridge script in a page (X65)", () => {
     tell(pinsMessage(["m12"]), win);
     mouse(win, "click", el("m13"));
     expect(posted.map((m) => (m as { type: string }).type)).toEqual(["mids", "tree"]);
+  });
+
+  it("reports Space held and let go in the page, so the canvas pans (X121), and keeps it from the page, but not Space typed in a field, with a modifier, or repeated", () => {
+    const { win, doc, tell, of } = framed('<input data-mid="m5"><button data-mid="m6">Go</button>');
+    tell(modeMessage("comment"));
+    const press = (on: Element, type: "keydown" | "keyup", init: KeyboardEventInit = {}) => on.dispatchEvent(new win.KeyboardEvent(type, { key: " ", code: "Space", bubbles: true, cancelable: true, ...init }));
+    const button = doc.querySelector("button")!;
+    expect(press(button, "keydown")).toBe(false);
+    press(button, "keydown", { repeat: true });
+    press(button, "keyup");
+    press(doc.querySelector("input")!, "keydown");
+    press(doc.querySelector("input")!, "keyup");
+    press(doc.body, "keydown", { shiftKey: true });
+    press(doc.body, "keydown", { metaKey: true });
+    expect(of("space")).toEqual([
+      { type: "space", down: true },
+      { type: "space", down: false },
+    ]);
   });
 
   it("reports C and Esc pressed in the page, but not C typed in a field", () => {

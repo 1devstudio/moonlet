@@ -11,7 +11,8 @@ import type { RowLabel } from "../../lib/design";
 import { cardGroups, cardUrl, changedBanner, fixMessage, fixState, headerLine, listedCards, problemsLabel, rendersHere, statusLine, variantsLabel, visibleCards } from "../../lib/designView";
 import { canvasScale, fitBox, sizeText } from "../../lib/designViewport";
 import { useSize } from "../../lib/useSize";
-import { CardFrame, ZoomBar } from "./Frame";
+import { CardFrame, PanLayer, ZoomBar } from "./Frame";
+import { useCanvasGestures } from "./useCanvasGestures";
 import { askAgent, syncSystem, cardRev, cardRevsOf, cardsOf, loadCards, openCard, shownCard, stopAgent, useDesign } from "../../lib/designStore";
 import { workspaceProjects } from "../../lib/tasksStore";
 import { useNow } from "../../lib/useNow";
@@ -254,6 +255,8 @@ function CardPage({ host, workspace, sys, rev, card, agent, inset }: { host: str
   // Fitted until the user zooms.
   const [zoom, setZoom] = useState<number | null>(null);
   const scale = canvasScale(zoom, card.viewport, fitBox([cw, ch]));
+  // Pinch, ⌘ + scroll, Space + drag and a double-click, as on a design's canvas (X121).
+  const gestures = useCanvasGestures({ canvas, viewport: card.viewport, scale, zoom, fitted: canvasScale(null, card.viewport, fitBox([cw, ch])), max: 4, setZoom });
   const [asking, setAsking] = useState(false);
   const fix = fixState(agent, asking);
   const askToFix = async () => {
@@ -297,12 +300,15 @@ function CardPage({ host, workspace, sys, rev, card, agent, inset }: { host: str
               <ZoomBar scale={scale} fitted={zoom === null} max={4} onZoom={setZoom} />
             </span>
           </div>
-          <div ref={canvas} className="flex min-h-0 flex-1 overflow-auto bg-bg [background-image:radial-gradient(var(--color-border)_1px,transparent_1px)] [background-size:16px_16px]">
-            {scale > 0 && (
-              <div className="m-auto shrink-0 rounded-md border border-border-strong shadow-2xl">
-                <CardFrame url={cardUrl(workspace, sys.slug, card.path, rev)} title={card.name} viewport={card.viewport} scale={scale} interactive />
-              </div>
-            )}
+          <div className="relative flex min-h-0 flex-1">
+            <div ref={canvas} className="flex min-h-0 min-w-0 flex-1 overflow-auto bg-bg [background-image:radial-gradient(var(--color-border)_1px,transparent_1px)] [background-size:16px_16px]">
+              {scale > 0 && (
+                <div className="m-auto shrink-0 rounded-md border border-border-strong shadow-2xl">
+                  <CardFrame url={cardUrl(workspace, sys.slug, card.path, rev)} title={card.name} viewport={card.viewport} scale={scale} />
+                </div>
+              )}
+            </div>
+            {gestures.panning && <PanLayer onPointerDown={gestures.startPan} />}
           </div>
         </div>
         <aside aria-label="Card" className="w-[300px] shrink-0 overflow-y-auto border-l border-border">

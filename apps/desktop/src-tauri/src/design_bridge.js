@@ -625,6 +625,16 @@
     },
     true,
   );
+  // As the app's isTyping (src/lib/designCanvas.ts), without its
+  // terminals: a page has none.
+  const typingIn = (t) => !!(t && t.nodeType === 1 && t.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])'));
+  addEventListener(
+    "keyup",
+    (e) => {
+      if (e.key === " " && !typingIn(e.target)) post({ type: "bridge.space", down: false });
+    },
+    true,
+  );
   addEventListener(
     "keydown",
     (e) => {
@@ -642,10 +652,13 @@
         return;
       }
       if (e.ctrlKey) return;
-      // As the app's isTyping (src/lib/designCanvas.ts), without its
-      // terminals: a page has none.
-      const t = e.target;
-      const typing = !!(t && t.nodeType === 1 && t.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])'));
+      if (e.key === " " && !e.metaKey && !e.altKey && !e.shiftKey && !typingIn(e.target)) {
+        // Space held pans the canvas (X121): the page does not scroll or press.
+        e.preventDefault();
+        if (!e.repeat) post({ type: "bridge.space", down: true });
+        return;
+      }
+      const typing = typingIn(e.target);
       // With ⌥ held, e.key is a composed character; the key's place says
       // which it is, as the app's keyId reads it.
       const key = e.altKey && e.code && e.code.startsWith("Key") ? e.code.slice(3).toLowerCase() : e.key.length === 1 ? e.key.toLowerCase() : e.key;

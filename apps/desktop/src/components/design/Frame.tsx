@@ -5,6 +5,7 @@ import { Loader2, Minus, Plus } from "lucide-react";
 import { useCallback, useEffect, useRef, type Ref } from "react";
 import { frameFit, frameKey, zoomStep } from "../../lib/designView";
 import { asksZoom, zoomMessage } from "../../lib/designZoom";
+import { gestureFrom, gestureMessage, type Scrolls } from "../../lib/designGestures";
 import { useFrameTurn } from "../../lib/useFrameTurn";
 import { cx } from "../../lib/cx";
 import { IconButton } from "../ui";
@@ -18,7 +19,9 @@ import { IconButton } from "../ui";
  *  centred in what shows. `frameRef`: the frame, for a page's bridge
  *  (X65); `onLoad`: its load, which tells whether the page loaded (X65
  *  entry 13). Above 100% the frame is the zoomed size and its page draws
- *  itself at the zoom, which keeps it sharp (X110, `frameFit`). */
+ *  itself at the zoom, which keeps it sharp (X110, `frameFit`). Not
+ *  `interactive`, the page takes no pointer at all; either way its wheel
+ *  events move the canvas, unless it `scrolls` itself, in Play (X121). */
 export function CardFrame({
   url,
   title,
@@ -28,6 +31,7 @@ export function CardFrame({
   live = true,
   loader = true,
   maxHeight = Infinity,
+  scrolls = "canvas",
   frameRef,
   onLoad,
 }: {
@@ -39,6 +43,7 @@ export function CardFrame({
   live?: boolean;
   loader?: boolean;
   maxHeight?: number;
+  scrolls?: Scrolls;
   frameRef?: Ref<HTMLIFrameElement>;
   onLoad?: () => void;
 }) {
@@ -54,13 +59,20 @@ export function CardFrame({
   message.current = told;
   const tellZoom = useCallback(() => frame.current?.contentWindow?.postMessage(message.current, "*"), []);
   useEffect(tellZoom, [told, tellZoom]);
+  // Where its scrolling goes (X121), told when its gesture script asks and on
+  // every load: the canvas, or in Play the page itself.
+  const scrollsTo = useRef(scrolls);
+  scrollsTo.current = scrolls;
+  const tellScrolls = useCallback(() => frame.current?.contentWindow?.postMessage(gestureMessage(scrollsTo.current), "*"), []);
+  useEffect(tellScrolls, [scrolls, tellScrolls]);
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
       if (asksZoom(e, frame.current?.contentWindow)) tellZoom();
+      else if (gestureFrom(e, frame.current?.contentWindow)?.kind === "ask") tellScrolls();
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [tellZoom]);
+  }, [tellZoom, tellScrolls]);
   const setFrame = useCallback(
     (el: HTMLIFrameElement | null) => {
       frame.current = el;
@@ -83,6 +95,7 @@ export function CardFrame({
           onLoad={() => {
             turn.loaded();
             tellZoom();
+            tellScrolls();
             onLoad?.();
           }}
           className={cx("absolute left-0 top-0 border-0 bg-transparent", !interactive && "pointer-events-none", hidden && "invisible")}
@@ -114,5 +127,69 @@ export function ZoomBar({ scale, fitted, max, keys = false, onZoom }: { scale: n
         <Plus size={13} />
       </IconButton>
     </span>
+  );
+}
+
+/** Over a canvas while Space is held (X121): the page included, a drag
+ *  anywhere on it pans the canvas. */
+export function PanLayer({ onPointerDown }: { onPointerDown: (e: React.PointerEvent) => void }) {
+  return <div aria-hidden className="absolute inset-0 z-10 cursor-grab data-[grabbing]:cursor-grabbing" onPointerDown={onPointerDown} />;
+}
+
+/** A press of the left button followed until it lets go, a drag: `move` with
+ *  the px moved from the press, then `end` with them. */
+export function followPointer(e: React.PointerEvent, move: (dx: number, dy: number) => void, end: (dx: number, dy: number) => void) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  const el = e.currentTarget as HTMLElement;
+  const [x, y] = [e.clientX, e.clientY];
+  // A pointer the system no longer knows (a synthetic one) has no capture;
+  // the drag still follows the element's own events.
+  try {
+    el.setPointerCapture(e.pointerId);
+  } catch {
+    /* no capture */
+  }
+  const onMove = (m: PointerEvent) => move(m.clientX - x, m.clientY - y);
+  const onEnd = (m: PointerEvent) => {
+    el.removeEventListener("pointermove", onMove);
+    el.removeEventListener("pointerup", onEnd);
+    el.removeEventListener("pointercancel", onEnd);
+    end(m.clientX - x, m.clientY - y);
+  };
+  el.addEventListener("pointermove", onMove);
+  el.addEventListener("pointerup", onEnd);
+  el.addEventListener("pointercancel", onEnd);
+}
+
+/** A step of the frame's bottom edge dragged. */
+export type DragStep = "start" | "move" | "end";
+
+/** The frame's bottom edge on the canvas (X121): dragged, it changes the
+ *  page's viewport height, reporting the px dragged from where it started;
+ *  double-clicked, it fits the page's height. */
+export function HeightHandle({ height, onDrag, onFit }: { height: number; onDrag: (step: DragStep, dy: number) => void; onFit: () => void }) {
+  // The latest, as the zoom may change during the drag.
+  const drag = useRef(onDrag);
+  drag.current = onDrag;
+  const start = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    drag.current("start", 0);
+    followPointer(e, (_, dy) => drag.current("move", dy), (_, dy) => drag.current("end", dy));
+  };
+  return (
+    <div
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label="Frame height"
+      aria-valuenow={height}
+      title="Drag to change the height · double-click to fit the page"
+      data-no-zoom=""
+      onPointerDown={start}
+      onDoubleClick={onFit}
+      className="group absolute -bottom-2 left-0 right-0 z-10 flex h-4 cursor-ns-resize items-center justify-center"
+    >
+      <span className="h-1 w-10 rounded-full bg-border-strong opacity-0 transition-opacity group-hover:opacity-100" />
+    </div>
   );
 }

@@ -18,6 +18,8 @@ import { errorToast, toast } from "../../lib/store";
 import { useSize } from "../../lib/useSize";
 import { IconButton, TRAFFIC_LIGHTS } from "../ui";
 import { CardFrame } from "./Frame";
+import { useFrameGestures } from "./useCanvasGestures";
+import { NO_PINCH, playPinch, wheelDeltaY } from "../../lib/designGestures";
 
 /** The page `start` of the design `slug` at `place` played over the whole
  *  window, through `pages`; a snapshot's (`snapshot`) when one is
@@ -82,6 +84,28 @@ export function Play({
     return () => window.removeEventListener("keydown", onKey, true);
   }, [pages, page, onClose]);
 
+  // A pinch shows Fill or Fit (X121), over the page too.
+  const pinched = useRef(NO_PINCH);
+  const onPinch = (deltaY: number) => {
+    const step = playPinch(pinched.current, deltaY, performance.now());
+    pinched.current = step.state;
+    if (step.fit) setFit(step.fit);
+  };
+  useFrameGestures(areaRef, (g) => g.kind === "wheel" && g.zoom && onPinch(g.deltaY));
+  const pinch = useRef(onPinch);
+  pinch.current = onPinch;
+  useEffect(() => {
+    const el = areaRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      pinch.current(wheelDeltaY(e));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [areaRef]);
+
   const download = () =>
     void invoke<Downloaded>("design_download", { host, file: playFile(place, slug, page, snapshot), name: pageFile(page) }).then((d) => {
       const note = downloadNote(d);
@@ -112,7 +136,7 @@ export function Play({
         </div>
       </div>
       <div ref={areaRef} className="flex min-h-0 flex-1 items-center justify-center overflow-hidden">
-        {area[0] > 0 && <CardFrame key={`${page}@${snapshot}`} url={url} title={`${pageFile(page)} played`} viewport={frame.size} scale={frame.scale} interactive loader={false} />}
+        {area[0] > 0 && <CardFrame key={`${page}@${snapshot}`} url={url} title={`${pageFile(page)} played`} viewport={frame.size} scale={frame.scale} interactive scrolls="page" loader={false} />}
       </div>
     </div>,
     document.body,

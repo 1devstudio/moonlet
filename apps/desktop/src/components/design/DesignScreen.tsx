@@ -71,7 +71,9 @@ import { CopyOnHover } from "../CopyOnHover";
 import { Menu } from "../Menu";
 import { AgentView } from "../AgentView";
 import { useSize } from "../../lib/useSize";
-import { CardFrame, ZoomBar } from "./Frame";
+import { CardFrame, HeightHandle, PanLayer, ZoomBar, type DragStep } from "./Frame";
+import { useCanvasGestures } from "./useCanvasGestures";
+import { HEIGHT_ASK, clampHeight, frameHeight, pageTakesPointer } from "../../lib/designGestures";
 import { Play } from "./Play";
 import { CommentBox, CommentsTab, PinLayer, designMessage, type BoxTarget } from "./Comments";
 import { Breadcrumb, EditsChip, LayersTab } from "./Editor";
@@ -356,8 +358,29 @@ export function DesignCanvas({
   const page = canvasPage(picked, names);
   // On another member's design a viewport picked shows here only (X71).
   const [localViewport, setLocalViewport] = useState<string | null>(null);
-  const viewport = viewportOf(localViewport ? { ...design, viewport: localViewport } : design);
+  const savedViewport = viewportOf(localViewport ? { ...design, viewport: localViewport } : design);
+  // The frame's height while its bottom edge is dragged (X121).
+  const [dragHeight, setDragHeight] = useState<number | null>(null);
+  const viewport: Size = dragHeight === null ? savedViewport : [savedViewport[0], dragHeight];
   const scale = canvasScale(zoom, viewport, fitBox([cw, ch]));
+  // Pinch, ⌘ + scroll, Space + drag and a double-click (X121); none while
+  // the page plays full screen.
+  const gestures = useCanvasGestures({
+    canvas: canvasRef,
+    viewport,
+    scale,
+    zoom,
+    fitted: canvasScale(null, viewport, fitBox([cw, ch])),
+    max: 2,
+    // Overview shows every page at its own scale: nothing to zoom there.
+    enabled: playing === null && page !== null,
+    setZoom,
+    onHeight: (height) => {
+      if (!heightAsked.current) return;
+      heightAsked.current = false;
+      if (clampHeight(height) !== savedViewport[1]) resizeHeight(clampHeight(height));
+    },
+  });
   const writing = writingPage(lastWritten, working);
   // Whether the page framed with the bridge loaded (lib/designLoad.ts), and
   // its first parse error, which the bar says only when it did not.
@@ -594,11 +617,37 @@ export function DesignCanvas({
     [],
   );
 
-  const setViewport = (size: Size) => {
-    setZoom(null);
+  const setViewport = (size: Size, keepZoom = false) => {
+    if (!keepZoom) setZoom(null);
     // Another member's design keeps its own: the pick shows here only.
     if (design.owner) return setLocalViewport(viewportText(size));
     void saveViewport(host, place, design.slug, viewportText(size)).catch(errorToast);
+  };
+  // The frame's height, dragged or fitted to the page (X121): a custom size,
+  // kept as the viewport menu's are, at the zoom it was changed at.
+  const resizeHeight = (height: number) => {
+    const size: Size = [savedViewport[0], height];
+    updateSettings({ designViewports: withCustomViewport(useStore.getState().settings.designViewports, size) });
+    setViewport(size, true);
+  };
+  const heightDrag = useRef(0);
+  const onHeightDrag = (step: DragStep, dy: number) => {
+    if (step === "start") {
+      heightDrag.current = savedViewport[1];
+      if (zoom === null) setZoom(scale);
+    } else if (step === "move") setDragHeight(frameHeight(heightDrag.current, dy, scale));
+    else {
+      const height = frameHeight(heightDrag.current, dy, scale);
+      setDragHeight(null);
+      if (height !== savedViewport[1]) resizeHeight(height);
+    }
+  };
+  // Asked for once per double-click: a height the page sends unasked is never taken.
+  const heightAsked = useRef(false);
+  const fitHeight = () => {
+    if (zoom === null) setZoom(scale);
+    heightAsked.current = true;
+    bridge.current?.(HEIGHT_ASK);
   };
   const sendPins = (pins: DesignComment[]) => {
     if (agent === null) return toast("The design's agent is not running", "error");
@@ -811,10 +860,12 @@ export function DesignCanvas({
             </>
           )}
         </div>
+        {/* The canvas, and over it while Space is held, the layer a drag pans with (X121). */}
+        <div className="relative flex min-h-0 flex-1">
         <div
           ref={canvasRef}
           {...{ [NEAR_ROOT]: "" }}
-          className="flex min-h-0 flex-1 overflow-auto bg-bg [background-image:radial-gradient(var(--color-border)_1px,transparent_1px)] [background-size:16px_16px]"
+          className="flex min-h-0 min-w-0 flex-1 overflow-auto bg-bg [background-image:radial-gradient(var(--color-border)_1px,transparent_1px)] [background-size:16px_16px]"
         >
           {page === null ? (
             <Overview
@@ -859,6 +910,9 @@ export function DesignCanvas({
               onKeep={onKeep}
               onSend={onSend}
               onCloseBox={() => setBox(null)}
+              onHeightDrag={onHeightDrag}
+              onFitHeight={fitHeight}
+              onSpace={gestures.holdSpace}
             />
           ) : (
             scale > 0 && (
@@ -869,6 +923,8 @@ export function DesignCanvas({
               </div>
             )
           )}
+        </div>
+        {gestures.panning && <PanLayer onPointerDown={gestures.startPan} />}
         </div>
         </div>
       </div>
@@ -1001,6 +1057,9 @@ function PageFrame({
   onKeep,
   onSend,
   onCloseBox,
+  onHeightDrag,
+  onFitHeight,
+  onSpace,
 }: {
   host: string;
   place: DesignPlace;
@@ -1035,6 +1094,11 @@ function PageFrame({
   onKeep: (comment: string) => void;
   onSend: (comment: string) => void;
   onCloseBox: () => void;
+  /** The frame's bottom edge dragged, and double-clicked (X121). */
+  onHeightDrag: (step: DragStep, dy: number) => void;
+  onFitHeight: () => void;
+  /** Space held or let go in the page (X121). */
+  onSpace: (down: boolean) => void;
 }) {
   const rev = useDesign((d) => pageRevOf(d, host, place, design.slug, page));
   const frame = useRef<HTMLIFrameElement>(null);
@@ -1056,8 +1120,8 @@ function PageFrame({
   // The elements whose boxes the page reports: the pins', and the open box's.
   const wanted = useMemo(() => [...pins.map((p) => p.mid), ...(box ? [box.element.mid] : [])], [pins, box]);
   const wantedKey = wanted.join(" ");
-  const latest = useRef({ mode, wanted, selected, selectedOff, rev, onPick, onKey, onTree, onSelected, onText, onComputed, onDrag, onDragged });
-  latest.current = { mode, wanted, selected, selectedOff, rev, onPick, onKey, onTree, onSelected, onText, onComputed, onDrag, onDragged };
+  const latest = useRef({ mode, wanted, selected, selectedOff, rev, onPick, onKey, onTree, onSelected, onText, onComputed, onDrag, onDragged, onSpace });
+  latest.current = { mode, wanted, selected, selectedOff, rev, onPick, onKey, onTree, onSelected, onText, onComputed, onDrag, onDragged, onSpace };
   const tell = (message: unknown) => frame.current?.contentWindow?.postMessage(message, "*");
   useEffect(() => {
     bridge.current = tell;
@@ -1107,6 +1171,7 @@ function PageFrame({
         }
       } else if (m.type === "tree") latest.current.onTree(m.layers);
       else if (m.type === "scroll") scrolled.current = { x: m.x, y: m.y };
+      else if (m.type === "space") latest.current.onSpace(m.down);
       else if (m.type === "selected") {
         if (m.mid !== latest.current.selected) latest.current.onSelected(m.mid);
       } else if (m.type === "text") latest.current.onText(m.mid, m.text);
@@ -1151,8 +1216,9 @@ function PageFrame({
     <div className="relative m-auto shrink-0 rounded-md border border-border-strong shadow-2xl">
       {/* A frame of its own for each framing, so an earlier framing's page
           (its load, its bridge's messages) is never taken for this one's. */}
-      <CardFrame key={frameKey} url={pageUrl(place, design.slug, page, rev, true)} title={pageFile(page)} viewport={viewport} scale={scale} interactive loader={false} frameRef={frame} onLoad={() => onLoadEvent({ kind: "load", visible: document.visibilityState === "visible", frame: frameKey })} />
+      <CardFrame key={frameKey} url={pageUrl(place, design.slug, page, rev, true)} title={pageFile(page)} viewport={viewport} scale={scale} interactive={pageTakesPointer(mode)} loader={false} frameRef={frame} onLoad={() => onLoadEvent({ kind: "load", visible: document.visibilityState === "visible", frame: frameKey })} />
       <PinLayer pins={pins} rects={rects} scale={scale} size={[viewport[0] * scale, viewport[1] * scale]} open={box?.pin?.n ?? null} onOpen={onOpenPin} />
+      <HeightHandle height={viewport[1]} onDrag={onHeightDrag} onFit={onFitHeight} />
       {box && (
         <CommentBox
           key={box.pin ? `pin-${box.pin.n}` : `new-${box.element.mid}`}
@@ -1207,7 +1273,7 @@ function Overview({
 function SnapshotFrame({ place, design, snapshot, page, viewport, scale }: { place: DesignPlace; design: Design; snapshot: DesignSnapshot; page: string; viewport: Size; scale: number }) {
   return (
     <div className="relative m-auto shrink-0 rounded-md border-2 border-preview shadow-2xl">
-      <CardFrame key={`${snapshot.n}/${page}`} url={snapshotPageUrl(place, design.slug, snapshot.n, page)} title={`${pageFile(page)} at snapshot ${snapshot.n}`} viewport={viewport} scale={scale} interactive loader={false} />
+      <CardFrame key={`${snapshot.n}/${page}`} url={snapshotPageUrl(place, design.slug, snapshot.n, page)} title={`${pageFile(page)} at snapshot ${snapshot.n}`} viewport={viewport} scale={scale} loader={false} />
     </div>
   );
 }
