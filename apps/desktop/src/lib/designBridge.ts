@@ -71,6 +71,8 @@ export type BridgeMessage =
   | { type: "pick"; element: PickedElement }
   | { type: "rects"; rects: ({ mid: string } & Rect)[] }
   | { type: "key"; key: PageKey; shift: boolean; alt: boolean; meta: boolean }
+  /** Space held (down) or let go in the page: the canvas pans (X121). */
+  | { type: "space"; down: boolean }
   /** The selection's computed style, the Inspector's properties of it. */
   | { type: "computed"; mid: string; style: Record<string, string> }
   /** Where the element dragged (`mid`), or (null) a snippet dragged from
@@ -219,6 +221,8 @@ export function bridgeMessage(data: unknown): BridgeMessage | null {
       const place = d.place === null ? null : placeOf(d.place);
       return d.place !== null && !place ? null : { type: "drop", place };
     }
+    case "bridge.space":
+      return typeof d.down === "boolean" ? { type: "space", down: d.down } : null;
     case "bridge.key":
       return (PAGE_KEYS as readonly unknown[]).includes(d.key) ? { type: "key", key: d.key as PageKey, shift: d.shift === true, alt: d.alt === true, meta: d.meta === true } : null;
     default:

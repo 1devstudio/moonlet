@@ -187,8 +187,12 @@ const RELEASE: &str = include_str!("design_release.js");
 /// (X110), served after the release script in every page.
 const ZOOM: &str = include_str!("design_zoom.js");
 
+/// The script that passes a page's wheel events on to the canvas (X121), served after the zoom script in every page.
+const GESTURE: &str = include_str!("design_gesture.js");
+
 /// The scripts served first, in this order, in an HTML page asked for at
-/// `url` on `place`: the release script, the zoom script (X110), then the render page's measuring
+/// `url` on `place`: the release script, the zoom script (X110), the
+/// gesture script (X121), then the render page's measuring
 /// script or the canvas's bridge; never the bridge for a project design,
 /// which is only ever shown, read only (X65).
 pub fn scripts_for(place: &Place, url: &str) -> Vec<&'static str> {
@@ -198,7 +202,7 @@ pub fn scripts_for(place: &Place, url: &str) -> Vec<&'static str> {
         _ if bridging(url) => Some(BRIDGE),
         _ => None,
     };
-    [RELEASE, ZOOM].into_iter().chain(other).collect()
+    [RELEASE, ZOOM, GESTURE].into_iter().chain(other).collect()
 }
 
 /// Whether `url`'s query has the parameter `name`.
@@ -769,7 +773,7 @@ mod tests {
         // A key that names no folder serves nothing.
         assert!(!serves_at("19a1c555a197e847.p-p1a2b3c4d5e6", "settings-page/pages/index.html"));
         let url = "moonlet-design://19a1c555a197e847s9ff8f03cf1cd3824.p-p1a2b3c4d5e6/settings-page/pages/index.html?moonlet-bridge=1";
-        assert_eq!(scripts_for(&target(url).unwrap().place, url), vec![RELEASE, ZOOM]);
+        assert_eq!(scripts_for(&target(url).unwrap().place, url), vec![RELEASE, ZOOM, GESTURE]);
     }
 
     #[test]
@@ -930,19 +934,19 @@ mod tests {
         // page and a project design's page, which gets no bridge.
         assert_eq!(
             scripts("moonlet-design://0f3c2a1b4d5e6f70.w1/systems/s/components/buttons/button/button.html?v=2"),
-            vec![RELEASE, ZOOM]
+            vec![RELEASE, ZOOM, GESTURE]
         );
         assert_eq!(
             scripts("moonlet-design://w1/systems/s/components/buttons/button/button.html?moonlet-render=3"),
-            vec![RELEASE, ZOOM, MEASURE]
+            vec![RELEASE, ZOOM, GESTURE, MEASURE]
         );
         assert_eq!(
             scripts("moonlet-design://0f3c2a1b4d5e6f70.w1/designs/settings-page/pages/index.html?moonlet-bridge=1"),
-            vec![RELEASE, ZOOM, BRIDGE]
+            vec![RELEASE, ZOOM, GESTURE, BRIDGE]
         );
         assert_eq!(
             scripts("moonlet-design://19a1c555a197e847s9ff8f03cf1cd3824.p-p1a2b3c4d5e6/settings-page/pages/index.html?moonlet-bridge=1"),
-            vec![RELEASE, ZOOM]
+            vec![RELEASE, ZOOM, GESTURE]
         );
         // The page clears itself when its window asks, and says so.
         assert!(RELEASE.contains("`moonlet:release`"));
@@ -955,6 +959,10 @@ mod tests {
         // has no quote either.
         assert!(ZOOM.contains("`moonlet:zoom?`"));
         assert!(!ZOOM.contains(['"', '\'']));
+        // Then the gesture script (X121): it passes on wheel events, and has no
+        // quote either.
+        assert!(GESTURE.contains("`moonlet:wheel="));
+        assert!(!GESTURE.contains(['"', '\'']));
     }
 
     #[test]
