@@ -19,7 +19,7 @@ import { useSize } from "../../lib/useSize";
 import { IconButton, TRAFFIC_LIGHTS } from "../ui";
 import { CardFrame } from "./Frame";
 import { useFrameGestures } from "./useCanvasGestures";
-import { NO_PINCH, playPinch } from "../../lib/designGestures";
+import { NO_PINCH, playPinch, wheelDeltaY } from "../../lib/designGestures";
 
 /** The page `start` of the design `slug` at `place` played over the whole
  *  window, through `pages`; a snapshot's (`snapshot`) when one is
@@ -100,7 +100,7 @@ export function Play({
     const onWheel = (e: WheelEvent) => {
       if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
-      pinch.current(e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY);
+      pinch.current(wheelDeltaY(e));
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);

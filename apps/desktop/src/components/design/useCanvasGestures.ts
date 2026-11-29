@@ -5,9 +5,10 @@
 // events come from its gesture script (src-tauri/src/design_gesture.js).
 
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { anchorScroll, gestureFrom, pinchZoom, smartZoom, spacePans, type Gesture, type Size } from "../../lib/designGestures";
+import { anchorScroll, gestureFrom, pinchZoom, smartZoom, spacePans, wheelDeltaY, type Gesture, type Size } from "../../lib/designGestures";
 import { isTyping } from "../../lib/designCanvas";
 import { keyId } from "../../lib/runActions";
+import { followPointer } from "./Frame";
 
 /** Calls `on` with each gesture a frame inside `container` passes on, and
  *  that frame, whose page sent it. */
@@ -120,7 +121,7 @@ export function useCanvasGestures({
     const onWheel = (e: WheelEvent) => {
       if (!latest.current.enabled || !(e.ctrlKey || e.metaKey)) return;
       e.preventDefault();
-      pinch(e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY, [e.clientX, e.clientY]);
+      pinch(wheelDeltaY(e), [e.clientX, e.clientY]);
     };
     const onDoubleClick = (e: MouseEvent) => {
       // On the canvas or the page's picture: never on a pin, a box or a handle.
@@ -163,28 +164,13 @@ export function useCanvasGestures({
   const startPan = (e: React.PointerEvent) => {
     const el = canvas.current;
     if (!el) return;
-    e.preventDefault();
-    const start = { x: e.clientX, y: e.clientY, left: el.scrollLeft, top: el.scrollTop };
+    const start = { left: el.scrollLeft, top: el.scrollTop };
     const layer = e.currentTarget as HTMLElement;
-    try {
-      layer.setPointerCapture(e.pointerId);
-    } catch {
-      /* a pointer the system no longer knows has no capture */
-    }
     layer.dataset.grabbing = "";
-    const move = (m: PointerEvent) => {
-      el.scrollLeft = start.left - (m.clientX - start.x);
-      el.scrollTop = start.top - (m.clientY - start.y);
-    };
-    const end = () => {
-      delete layer.dataset.grabbing;
-      layer.removeEventListener("pointermove", move);
-      layer.removeEventListener("pointerup", end);
-      layer.removeEventListener("pointercancel", end);
-    };
-    layer.addEventListener("pointermove", move);
-    layer.addEventListener("pointerup", end);
-    layer.addEventListener("pointercancel", end);
+    followPointer(e, (dx, dy) => {
+      el.scrollLeft = start.left - dx;
+      el.scrollTop = start.top - dy;
+    }, () => delete layer.dataset.grabbing);
   };
   // Space held or let go in the page, which has the keyboard (its bridge says so).
   const holdSpace = (down: boolean) => setPanning(down && latest.current.enabled);

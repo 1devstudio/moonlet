@@ -100,4 +100,16 @@ describe("Gestures on a design's canvas", () => {
     await expect($('//button[@aria-label="Viewport"]')).toHaveText(expect.stringContaining(`Custom 1440×${height}`));
     await browser.waitUntil(() => readFileSync(join(dir(), "design.toml"), "utf8").includes(`viewport = "1440x${height}"`), { timeoutMsg: "the height was not saved" });
   });
+
+  it("fits the frame to the page's height on a double-click on its edge, and never takes a height the page sends unasked", async () => {
+    const before = (await handle().getAttribute("aria-valuenow")) ?? "";
+    // A page that tells the canvas a height of its own as it loads.
+    writeFileSync(pageFile("index"), page("Settings").replace("</body>", `<script>addEventListener("load", () => parent.postMessage("moonlet:height=3000", "*"));</script></body>`));
+    await browser.pause(2_000);
+    await expect(handle()).toHaveAttribute("aria-valuenow", before);
+    // A short page: fitted, the frame shrinks to the least height there is.
+    await browser.execute(() => document.querySelector('[role="separator"][aria-label="Frame height"]')!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+    await expect(handle()).toHaveAttribute("aria-valuenow", "100");
+    await browser.waitUntil(() => readFileSync(join(dir(), "design.toml"), "utf8").includes('viewport = "1440x100"'), { timeoutMsg: "the fitted height was not saved" });
+  });
 });

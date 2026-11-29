@@ -9,6 +9,14 @@ const MIN_ZOOM = 0.25;
 /** The most of one wheel event's deltaY a pinch takes. */
 const PINCH_CAP = 50;
 
+/** A mouse wheel's line, in px, as the page's gesture script counts it. */
+const LINE = 16;
+
+/** A wheel event's deltaY in px: a mouse wheel's lines are 16 px each. */
+export function wheelDeltaY(e: { deltaY: number; deltaMode: number }): number {
+  return e.deltaMode === 1 ? e.deltaY * LINE : e.deltaY;
+}
+
 /** The zoom after one pinch (or ⌘ + scroll) event of `deltaY` at `zoom`:
  *  e^(−deltaY/100), its deltaY capped at 50, within 25% and `max`. */
 export function pinchZoom(zoom: number, deltaY: number, max: number): number {
@@ -69,7 +77,8 @@ export function gestureFrom(e: { source: unknown; data: unknown }, frame: unknow
 
 /** Where a frame's page scrolls: on the canvas, every wheel event over it
  *  moves or zooms the canvas; in Play, the page scrolls itself. */
-export function gestureMessage(scrolls: "canvas" | "page"): string {
+export type Scrolls = "canvas" | "page";
+export function gestureMessage(scrolls: Scrolls): string {
   return `moonlet:gesture=${scrolls}`;
 }
 

@@ -71,7 +71,7 @@ import { CopyOnHover } from "../CopyOnHover";
 import { Menu } from "../Menu";
 import { AgentView } from "../AgentView";
 import { useSize } from "../../lib/useSize";
-import { CardFrame, HeightHandle, PanLayer, ZoomBar } from "./Frame";
+import { CardFrame, HeightHandle, PanLayer, ZoomBar, type DragStep } from "./Frame";
 import { useCanvasGestures } from "./useCanvasGestures";
 import { HEIGHT_ASK, clampHeight, frameHeight, pageTakesPointer } from "../../lib/designGestures";
 import { Play } from "./Play";
@@ -372,9 +372,12 @@ export function DesignCanvas({
     zoom,
     fitted: canvasScale(null, viewport, fitBox([cw, ch])),
     max: 2,
-    enabled: playing === null,
+    // Overview shows every page at its own scale: nothing to zoom there.
+    enabled: playing === null && page !== null,
     setZoom,
     onHeight: (height) => {
+      if (!heightAsked.current) return;
+      heightAsked.current = false;
       if (clampHeight(height) !== savedViewport[1]) resizeHeight(clampHeight(height));
     },
   });
@@ -628,7 +631,7 @@ export function DesignCanvas({
     setViewport(size, true);
   };
   const heightDrag = useRef(0);
-  const onHeightDrag = (step: "start" | "move" | "end", dy: number) => {
+  const onHeightDrag = (step: DragStep, dy: number) => {
     if (step === "start") {
       heightDrag.current = savedViewport[1];
       if (zoom === null) setZoom(scale);
@@ -639,8 +642,11 @@ export function DesignCanvas({
       if (height !== savedViewport[1]) resizeHeight(height);
     }
   };
+  // Asked for once per double-click: a height the page sends unasked is never taken.
+  const heightAsked = useRef(false);
   const fitHeight = () => {
     if (zoom === null) setZoom(scale);
+    heightAsked.current = true;
     bridge.current?.(HEIGHT_ASK);
   };
   const sendPins = (pins: DesignComment[]) => {
@@ -1089,7 +1095,7 @@ function PageFrame({
   onSend: (comment: string) => void;
   onCloseBox: () => void;
   /** The frame's bottom edge dragged, and double-clicked (X121). */
-  onHeightDrag: (step: "start" | "move" | "end", dy: number) => void;
+  onHeightDrag: (step: DragStep, dy: number) => void;
   onFitHeight: () => void;
   /** Space held or let go in the page (X121). */
   onSpace: (down: boolean) => void;

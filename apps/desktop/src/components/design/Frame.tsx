@@ -5,7 +5,7 @@ import { Loader2, Minus, Plus } from "lucide-react";
 import { useCallback, useEffect, useRef, type Ref } from "react";
 import { frameFit, frameKey, zoomStep } from "../../lib/designView";
 import { asksZoom, zoomMessage } from "../../lib/designZoom";
-import { gestureFrom, gestureMessage } from "../../lib/designGestures";
+import { gestureFrom, gestureMessage, type Scrolls } from "../../lib/designGestures";
 import { useFrameTurn } from "../../lib/useFrameTurn";
 import { cx } from "../../lib/cx";
 import { IconButton } from "../ui";
@@ -43,7 +43,7 @@ export function CardFrame({
   live?: boolean;
   loader?: boolean;
   maxHeight?: number;
-  scrolls?: "canvas" | "page";
+  scrolls?: Scrolls;
   frameRef?: Ref<HTMLIFrameElement>;
   onLoad?: () => void;
 }) {
@@ -136,32 +136,46 @@ export function PanLayer({ onPointerDown }: { onPointerDown: (e: React.PointerEv
   return <div aria-hidden className="absolute inset-0 z-10 cursor-grab data-[grabbing]:cursor-grabbing" onPointerDown={onPointerDown} />;
 }
 
+/** A press of the left button followed until it lets go, a drag: `move` with
+ *  the px moved from the press, then `end` with them. */
+export function followPointer(e: React.PointerEvent, move: (dx: number, dy: number) => void, end: (dx: number, dy: number) => void) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  const el = e.currentTarget as HTMLElement;
+  const [x, y] = [e.clientX, e.clientY];
+  // A pointer the system no longer knows (a synthetic one) has no capture;
+  // the drag still follows the element's own events.
+  try {
+    el.setPointerCapture(e.pointerId);
+  } catch {
+    /* no capture */
+  }
+  const onMove = (m: PointerEvent) => move(m.clientX - x, m.clientY - y);
+  const onEnd = (m: PointerEvent) => {
+    el.removeEventListener("pointermove", onMove);
+    el.removeEventListener("pointerup", onEnd);
+    el.removeEventListener("pointercancel", onEnd);
+    end(m.clientX - x, m.clientY - y);
+  };
+  el.addEventListener("pointermove", onMove);
+  el.addEventListener("pointerup", onEnd);
+  el.addEventListener("pointercancel", onEnd);
+}
+
+/** A step of the frame's bottom edge dragged. */
+export type DragStep = "start" | "move" | "end";
+
 /** The frame's bottom edge on the canvas (X121): dragged, it changes the
  *  page's viewport height, reporting the px dragged from where it started;
- *  double-clicked, it fits the page's whole height. */
-export function HeightHandle({ height, onDrag, onFit }: { height: number; onDrag: (step: "start" | "move" | "end", dy: number) => void; onFit: () => void }) {
+ *  double-clicked, it fits the page's height. */
+export function HeightHandle({ height, onDrag, onFit }: { height: number; onDrag: (step: DragStep, dy: number) => void; onFit: () => void }) {
+  // The latest, as the zoom may change during the drag.
+  const drag = useRef(onDrag);
+  drag.current = onDrag;
   const start = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
-    e.preventDefault();
-    const handle = e.currentTarget;
-    const y = e.clientY;
-    // A pointer the system no longer knows (a synthetic one) has no capture.
-    try {
-      handle.setPointerCapture(e.pointerId);
-    } catch {
-      /* the drag still follows the handle's own events */
-    }
-    onDrag("start", 0);
-    const move = (m: PointerEvent) => onDrag("move", m.clientY - y);
-    const end = (m: PointerEvent) => {
-      handle.removeEventListener("pointermove", move);
-      handle.removeEventListener("pointerup", end);
-      handle.removeEventListener("pointercancel", end);
-      onDrag("end", m.clientY - y);
-    };
-    handle.addEventListener("pointermove", move);
-    handle.addEventListener("pointerup", end);
-    handle.addEventListener("pointercancel", end);
+    drag.current("start", 0);
+    followPointer(e, (_, dy) => drag.current("move", dy), (_, dy) => drag.current("end", dy));
   };
   return (
     <div

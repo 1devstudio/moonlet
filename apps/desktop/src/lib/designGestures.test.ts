@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { JSDOM } from "jsdom";
 import gesture from "../../src-tauri/src/design_gesture.js?raw";
-import { NO_PINCH, anchorScroll, frameHeight, gestureFrom, pageTakesPointer, pinchZoom, playPinch, smartZoom, spacePans, type PinchState } from "./designGestures";
+import { NO_PINCH, anchorScroll, frameHeight, wheelDeltaY, gestureFrom, pageTakesPointer, pinchZoom, playPinch, smartZoom, spacePans, type PinchState } from "./designGestures";
 
 describe("a pinch on the canvas (X121)", () => {
   it("zooms smoothly, e^(−deltaY/100) per event, from 25% to the canvas's maximum", () => {
@@ -11,6 +11,11 @@ describe("a pinch on the canvas (X121)", () => {
     expect(pinchZoom(1.95, -10, 2)).toBe(2);
     expect(pinchZoom(0.26, 30, 2)).toBe(0.25);
     expect(pinchZoom(3.9, -10, 4)).toBe(4);
+  });
+
+  it("reads a wheel event's deltaY in px, a mouse wheel's lines 16 px each", () => {
+    expect(wheelDeltaY({ deltaY: -2.5, deltaMode: 0 })).toBe(-2.5);
+    expect(wheelDeltaY({ deltaY: 3, deltaMode: 1 })).toBe(48);
   });
 
   it("takes at most 50 of a single event's deltaY, so a mouse wheel's notch is no leap", () => {
@@ -162,12 +167,13 @@ describe("the gesture script in a page (X121)", () => {
     expect(posted).toEqual(["moonlet:wheel=0,40,0,0,0", "moonlet:wheel=0,-3,5,6,1", "moonlet:wheel=0,40,0,0,0"]);
   });
 
-  it("tells the app the page's whole height when asked, the taller of the page and its body", () => {
+  it("tells the app the page's whole height when asked: its body's, with its margins, so a frame can shrink to a short page too", () => {
     const { doc, tell, posted } = framed(`<p>Hi</p>`);
+    doc.body.style.margin = "24px 0 16px";
     Object.defineProperty(doc.documentElement, "scrollHeight", { configurable: true, value: 900 });
-    Object.defineProperty(doc.body, "scrollHeight", { configurable: true, value: 2400 });
+    Object.defineProperty(doc.body, "scrollHeight", { configurable: true, value: 600 });
     posted.length = 0;
     tell("moonlet:height?");
-    expect(posted).toEqual(["moonlet:height=2400"]);
+    expect(posted).toEqual(["moonlet:height=640"]);
   });
 });
