@@ -27,6 +27,11 @@ describe("sessionTabs (X62)", () => {
     expect(sessionTabs([])).toEqual(["chat", "terminal", "changes", "pr"]);
     expect(sessionTabs([job()])).toEqual(["chat", "terminal", "changes", "pr", "jobs"]);
   });
+
+  it("adds Task after Chat when the session's task is on a board (X76)", () => {
+    expect(sessionTabs([], true)).toEqual(["chat", "task", "terminal", "changes", "pr"]);
+    expect(sessionTabs([job()], true)).toEqual(["chat", "task", "terminal", "changes", "pr", "jobs"]);
+  });
 });
 
 describe("jobFooter (X62, X63)", () => {

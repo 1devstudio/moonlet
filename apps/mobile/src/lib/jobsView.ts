@@ -6,9 +6,10 @@ import { jobWaitNote } from "@desktop/lib/jobs";
 import type { Job } from "@desktop/lib/protocol";
 import type { SessionTab } from "./app";
 
-/** The session's tabs: Jobs only while it has jobs. */
-export function sessionTabs(jobs: Job[]): SessionTab[] {
-  const tabs: SessionTab[] = ["chat", "terminal", "changes", "pr"];
+/** The session's tabs: Task after Chat when its task is on a board (X76),
+ * Jobs only while it has jobs. */
+export function sessionTabs(jobs: Job[], task = false): SessionTab[] {
+  const tabs: SessionTab[] = task ? ["chat", "task", "terminal", "changes", "pr"] : ["chat", "terminal", "changes", "pr"];
   return jobs.length ? [...tabs, "jobs"] : tabs;
 }
 

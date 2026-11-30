@@ -4,7 +4,7 @@ import { DEFAULT_RULES } from "@desktop/lib/keepInStep";
 import type { Task } from "@desktop/lib/tasks";
 import type { TaskSnapshot } from "@desktop/lib/taskSnapshot";
 import type { PullRequest } from "@desktop/lib/protocol";
-import { boardScreen, firstColumn, noBoardsLine, phoneBoards, sessionBoards, switcher, syncLine } from "./board";
+import { boardScreen, firstColumn, noBoardsLine, phoneBoards, sessionBoards, sessionTaskOnBoard, switcher, syncLine } from "./board";
 import { MIN, NOW, data, project, session, terminal, workspace } from "./fixtures";
 
 const LINEAR = "linear:acme";
@@ -101,6 +101,19 @@ describe("phoneBoards (X76)", () => {
     expect(shown.map((b) => [b.key, b.host, b.snapshot.from])).toEqual([["acc/personal/moon", "air", "air"]]);
     // A session on the older member finds that board too, for its task line and Link.
     expect(sessionBoards({ ...hosts, air, box: other }, d, "mac", { workspace_id: "personal" }).map((b) => b.key)).toEqual(["acc/personal/moon"]);
+  });
+});
+
+describe("sessionTaskOnBoard (X76)", () => {
+  const remote = session("remote", "Remote hosts sidebar", { branch: "moon-142-remote-hosts", project_id: "moonlet" });
+
+  it("finds the session's task on its workspace's board by URL, for the session's Task tab", () => {
+    expect(sessionTaskOnBoard(hosts, { mac: mac() }, "mac", remote, "https://linear.app/acme/issue/MOON-142")).toEqual({ board: "mac/personal/moon", task: "linear:acme MOON-142" });
+  });
+
+  it("finds nothing for a task on no board, or a session in no workspace, so the session has no Task tab", () => {
+    expect(sessionTaskOnBoard(hosts, { mac: mac() }, "mac", remote, "https://linear.app/acme/issue/MOON-999")).toBeNull();
+    expect(sessionTaskOnBoard(hosts, { mac: mac() }, "mac", { ...remote, workspace_id: null }, "https://linear.app/acme/issue/MOON-142")).toBeNull();
   });
 });
 

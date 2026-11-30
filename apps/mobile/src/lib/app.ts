@@ -75,7 +75,7 @@ export const emptyData = (): HostData => ({ terminals: {}, sessions: [], project
 export type Tab = "inbox" | "sessions" | "tasks" | "new" | "hosts";
 /** The tab bar, left to right: New in the middle (X40). */
 export const TABS: Tab[] = ["inbox", "sessions", "new", "tasks", "hosts"];
-export type SessionTab = "chat" | "terminal" | "changes" | "pr" | "jobs";
+export type SessionTab = "chat" | "task" | "terminal" | "changes" | "pr" | "jobs";
 
 /** A screen over the tabs. */
 export type Screen =
@@ -87,8 +87,8 @@ export type Screen =
   | { kind: "agent"; host: string; terminal: number }
   | { kind: "diff"; host: string; id: string; path: string; against: "base" | "head" }
   | { kind: "plan"; host: string; terminal: number; ask: string; from?: Screen }
-  /** A task on a board (X76): the board's key (`PhoneBoard.key`) and the task's `connection key`; `from`, the screen it was opened from. */
-  | { kind: "task"; board: string; task: string; created?: boolean; from?: Screen };
+  /** A task on a board (X76): the board's key (`PhoneBoard.key`) and the task's `connection key`. */
+  | { kind: "task"; board: string; task: string; created?: boolean };
 
 export type NotifyKey = "blocked" | "done" | "error" | "checks";
 
@@ -173,11 +173,8 @@ export function useShownWorkspace(): WorkspaceRef | null {
   return shownWorkspace(kept, hostWorkspaces(hosts, data));
 }
 
-/** A task's Back: to the screen it was opened from, such as a session, else to the tab under it (X76). */
-export function taskBack() {
-  const s = get().screen;
-  set({ screen: s?.kind === "task" ? (s.from ?? null) : null });
-}
+/** A task's Back: to the tab under it (X76). A session shows its task in its own Task tab. */
+export const taskBack = () => set({ screen: null });
 
 export const showTab = (tab: Tab) => set({ tab, screen: null, ...(tab !== "new" && { newFrom: null, newIn: null }) });
 

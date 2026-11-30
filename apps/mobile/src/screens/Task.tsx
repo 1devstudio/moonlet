@@ -127,57 +127,35 @@ function Comments({ b, t }: { b: PhoneBoard; t: Detail }) {
   );
 }
 
-export function TaskScreen({ board, task, created }: { board: string; task: string; created?: boolean }) {
+const GONE = "This task is not on the board any more, or its host is offline.";
+
+/** The task's detail from its board, live with its sessions. */
+function useTaskDetail(board: string, task: string) {
   const hosts = useApp((s) => s.hosts);
   const data = useApp((s) => s.data);
-  const notNow = useApp((s) => s.settings.notNow);
   const moving = useTaskMoves();
-  const failures = useTaskFailures();
   const now = useNow();
-  const [moveOpen, setMoveOpen] = useState(false);
-  const [cleaning, setCleaning] = useState(false);
-  const [activity, setActivity] = useState(false);
-  const [copied, setCopied] = useState(false);
   const b = phoneBoards(hosts, data, null).find((x) => x.key === board) ?? null;
   const d = b ? data[b.host] : undefined;
   const sessions = b && d ? d.sessions.filter((s) => s.workspace_id === b.workspace) : [];
   const details = useSessionsDetails(b?.host ?? null, sessions);
   const t = b && d ? taskDetail(b, task, d, details, moving, now) : null;
-  const back = taskBack;
+  return b && t ? { b, t } : null;
+}
 
-  if (!b || !t) {
-    return (
-      <div className="p-6 text-muted" style={{ paddingTop: "calc(var(--safe-top) + 20px)" }}>
-        <button type="button" onClick={back} className="mb-4 flex items-center gap-1 text-fg">
-          <ChevronLeft size={22} /> Back
-        </button>
-        <p>{created ? `Created ${task.slice(task.indexOf(" ") + 1)}. It shows here once moonlet on the Mac shares the board.` : "This task is not on the board any more, or its host is offline."}</p>
-      </div>
-    );
-  }
+/** Everything under the task's header: on its own screen and in a session's Task tab. */
+function TaskBody({ board, task, b, t }: { board: string; task: string; b: PhoneBoard; t: Detail }) {
+  const notNow = useApp((s) => s.settings.notNow);
+  const moving = useTaskMoves();
+  const failures = useTaskFailures();
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [cleaning, setCleaning] = useState(false);
+  const [activity, setActivity] = useState(false);
   const category = syncedColumns(b.board, null).find((c) => c.name === t.state)?.category;
   const sync = t.outOfSync && !notNow?.[t.outOfSync.key] ? t.outOfSync : null;
-  const copy = () => {
-    void navigator.clipboard?.writeText(t.key).then(() => setCopied(true), () => {});
-    setTimeout(() => setCopied(false), 1500);
-  };
 
   return (
-    <div className="flex h-full flex-col">
-      <header className="flex flex-none items-center gap-2 px-3 pb-2" style={{ paddingTop: "calc(var(--safe-top) + 10px)" }}>
-        <button type="button" aria-label="Back" onClick={back} className="flex h-10 w-9 items-center justify-center text-fg">
-          <ChevronLeft size={22} />
-        </button>
-        <TrackerMark mark={t.mark} />
-        <span className="font-mono text-[15px] font-semibold">{t.key}</span>
-        <button type="button" aria-label={copied ? "Copied" : `Copy ${t.key}`} onClick={copy} className="flex h-9 w-9 items-center justify-center text-muted">
-          {copied ? <Check size={15} /> : <Copy size={15} />}
-        </button>
-        <span className="flex-1" />
-        <button type="button" onClick={() => void openUrl(t.url).catch(console.error)} className="flex h-10 items-center gap-1.5 text-[13.5px] text-muted">
-          Open in {trackerName(t.task.connection)} <ExternalLink size={13} />
-        </button>
-      </header>
+    <>
       <main className="scroll flex min-h-0 flex-1 flex-col gap-5 px-4 pb-8">
         <div className="flex flex-col gap-3">
           <h1 className="m-0 text-[22px] leading-tight font-semibold">{t.title}</h1>
@@ -345,6 +323,66 @@ export function TaskScreen({ board, task, created }: { board: string; task: stri
       </main>
       {moveOpen && <MoveSheet b={b} t={t} onClose={() => setMoveOpen(false)} />}
       {cleaning && t.card && <CleanUpSheet c={t.card} b={b} onClose={() => setCleaning(false)} />}
+    </>
+  );
+}
+
+/** A session's Task tab (X76): the task's detail without its own header. */
+export function TaskTab({ board, task }: { board: string; task: string }) {
+  const found = useTaskDetail(board, task);
+  if (!found) return <p className="p-6 text-muted">{GONE}</p>;
+  const { t } = found;
+  return (
+    <div className="flex h-full flex-col">
+      {/* The session's header has the key; the tracker link stays reachable here. */}
+      <div className="flex flex-none justify-end px-4">
+        <button type="button" onClick={() => void openUrl(t.url).catch(console.error)} className="flex h-9 items-center gap-1.5 text-[13.5px] text-muted">
+          Open in {trackerName(t.task.connection)} <ExternalLink size={13} />
+        </button>
+      </div>
+      <TaskBody board={board} task={task} b={found.b} t={t} />
+    </div>
+  );
+}
+
+export function TaskScreen({ board, task, created }: { board: string; task: string; created?: boolean }) {
+  const found = useTaskDetail(board, task);
+  const [copied, setCopied] = useState(false);
+  const back = taskBack;
+
+  if (!found) {
+    return (
+      <div className="p-6 text-muted" style={{ paddingTop: "calc(var(--safe-top) + 20px)" }}>
+        <button type="button" onClick={back} className="mb-4 flex items-center gap-1 text-fg">
+          <ChevronLeft size={22} /> Back
+        </button>
+        <p>{created ? `Created ${task.slice(task.indexOf(" ") + 1)}. It shows here once moonlet on the Mac shares the board.` : GONE}</p>
+      </div>
+    );
+  }
+  const { b, t } = found;
+  const copy = () => {
+    void navigator.clipboard?.writeText(t.key).then(() => setCopied(true), () => {});
+    setTimeout(() => setCopied(false), 1500);
+  };
+
+  return (
+    <div className="flex h-full flex-col">
+      <header className="flex flex-none items-center gap-2 px-3 pb-2" style={{ paddingTop: "calc(var(--safe-top) + 10px)" }}>
+        <button type="button" aria-label="Back" onClick={back} className="flex h-10 w-9 items-center justify-center text-fg">
+          <ChevronLeft size={22} />
+        </button>
+        <TrackerMark mark={t.mark} />
+        <span className="font-mono text-[15px] font-semibold">{t.key}</span>
+        <button type="button" aria-label={copied ? "Copied" : `Copy ${t.key}`} onClick={copy} className="flex h-9 w-9 items-center justify-center text-muted">
+          {copied ? <Check size={15} /> : <Copy size={15} />}
+        </button>
+        <span className="flex-1" />
+        <button type="button" onClick={() => void openUrl(t.url).catch(console.error)} className="flex h-10 items-center gap-1.5 text-[13.5px] text-muted">
+          Open in {trackerName(t.task.connection)} <ExternalLink size={13} />
+        </button>
+      </header>
+      <TaskBody board={board} task={task} b={b} t={t} />
     </div>
   );
 }

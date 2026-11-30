@@ -64,6 +64,17 @@ export function sessionBoards(hosts: Record<string, InboxHost>, data: Record<str
   return phoneBoards(hosts, data, { host, id: s.workspace_id, account: data[host]?.account ?? "" });
 }
 
+/** The session's task on a board of its workspace, by the task's URL (a
+ * GitHub key shows shortened, #12): what its Task tab opens. Null when no
+ * board the phone sees has it, so the session has no Task tab. */
+export function sessionTaskOnBoard(hosts: Record<string, InboxHost>, data: Record<string, HostData>, host: string, s: Pick<Session, "workspace_id">, url: string): { board: string; task: string } | null {
+  for (const b of sessionBoards(hosts, data, host, s)) {
+    const t = b.snapshot.tasks.find((x) => x.url === url);
+    if (t) return { board: b.key, task: taskId(t) };
+  }
+  return null;
+}
+
 /** What the phone has loaded of each session: its PR and diff stat. */
 export interface Details {
   prs: Record<string, PullRequest | null | undefined>;
