@@ -75,7 +75,7 @@ export const emptyData = (): HostData => ({ terminals: {}, sessions: [], project
 export type Tab = "inbox" | "sessions" | "tasks" | "new" | "hosts";
 /** The tab bar, left to right: New in the middle (X40). */
 export const TABS: Tab[] = ["inbox", "sessions", "new", "tasks", "hosts"];
-export type SessionTab = "chat" | "terminal" | "changes" | "pr" | "jobs";
+export type SessionTab = "chat" | "task" | "terminal" | "changes" | "pr" | "jobs";
 
 /** A screen over the tabs. */
 export type Screen =

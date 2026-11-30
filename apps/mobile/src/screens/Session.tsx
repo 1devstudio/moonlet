@@ -1,4 +1,4 @@
-// A session (X40): its header and the Chat, Terminal, Changes and PR tabs.
+// A session (X40): its header and the Chat, Task, Terminal, Changes, PR and Jobs tabs.
 
 import { type ReactNode, useEffect, useState } from "react";
 import { Archive, ChevronLeft, Link2, MoreHorizontal, X } from "lucide-react";
@@ -28,11 +28,15 @@ import { TerminalTab } from "./Terminal";
 import { ChangesTab } from "./Changes";
 import { PrTab } from "./Pr";
 import { JobsTab } from "./Jobs";
+import { TaskTab } from "./Task";
 import { jobsTabCount } from "@desktop/lib/jobs";
 import { useSessionJobs } from "@desktop/lib/jobsStore";
 import { sessionTabs, shownTab } from "../lib/jobsView";
 
-const TAB_LABEL: Record<SessionTab, string> = { chat: "Chat", terminal: "Terminal", changes: "Changes", pr: "PR", jobs: "Jobs" };
+/** The segmented control's columns for 4, 5 or 6 tabs; six share the spare room evenly so long labels keep apart. */
+const GRID_COLS: Record<number, string> = { 4: "grid-cols-4", 5: "grid-cols-5", 6: "grid-cols-[repeat(6,auto)]" };
+
+const TAB_LABEL: Record<SessionTab, string> = { chat: "Chat", task: "Task", terminal: "Terminal", changes: "Changes", pr: "PR", jobs: "Jobs" };
 
 /** Archiving, as the host's Git settings say (X55): what happens to the
  * folder and branch, and work that is only on the host. */
@@ -181,17 +185,17 @@ export function SessionScreen({ host, id, tab }: { host: string; id: string; tab
     pr: dot ? <span className="h-[7px] w-[7px] rounded-full" style={{ background: CHECK_COLOR[dot] }} /> : null,
     jobs: jobsTabCount(jobs) || null,
   };
-  const tabs = sessionTabs(jobs);
+  // The task on a board, found by its URL: a GitHub key shows shortened (#12).
+  const taskBoard = task ? sessionBoards(hosts, data, host, session).find((x) => x.snapshot.tasks.some((t) => t.url === task.url)) : undefined;
+  const boardTask = taskBoard?.snapshot.tasks.find((x) => x.url === task?.url);
+  const onBoard = taskBoard && boardTask ? { board: taskBoard.key, task: taskId(boardTask) } : null;
+  const tabs = sessionTabs(jobs, !!onBoard);
   const shown = shownTab(tab, tabs);
   const go = (t: SessionTab) => showScreen({ kind: "session", host, id, tab: t });
-  // The task in the app when a board has it, else in its tracker.
+  // The task in its tab when a board has it, else in its tracker.
   const openTask = () => {
-    if (!task) return;
-    // By its URL: a GitHub key shows shortened (#12).
-    const b = sessionBoards(hosts, data, host, session).find((x) => x.snapshot.tasks.some((t) => t.url === task.url));
-    const t = b?.snapshot.tasks.find((x) => x.url === task.url);
-    if (b && t) showScreen({ kind: "task", board: b.key, task: taskId(t), from: { kind: "session", host, id, tab } });
-    else void openUrl(task.url).catch(console.error);
+    if (onBoard) go("task");
+    else if (task) void openUrl(task.url).catch(console.error);
   };
 
   return (
@@ -219,14 +223,14 @@ export function SessionScreen({ host, id, tab }: { host: string; id: string; tab
         </button>
       </header>
       {/* The design's segmented tabs; Chat carries a dot while the session needs the user. */}
-      <nav className={cx("mx-4 mb-2 grid flex-none rounded-[12px] border border-border bg-panel p-[3px]", tabs.length > 4 ? "grid-cols-5" : "grid-cols-4")}>
+      <nav className={cx("mx-4 mb-2 grid flex-none rounded-[12px] border border-border bg-panel p-[3px]", GRID_COLS[tabs.length])}>
         {tabs.map((id) => ({ id, label: TAB_LABEL[id] })).map((t) => (
           <button
             key={t.id}
             type="button"
             aria-current={shown === t.id ? "page" : undefined}
             onClick={() => go(t.id)}
-            className={cx("flex h-9 items-center justify-center gap-1 rounded-[9px]", tabs.length > 4 ? "text-[13px]" : "gap-1.5 text-[14px]", shown === t.id ? "bg-border-strong font-semibold text-fg" : "text-muted")}
+            className={cx("flex h-9 min-w-0 items-center justify-center gap-1 rounded-[9px]", tabs.length > 5 ? "text-[12px]" : tabs.length > 4 ? "text-[13px]" : "gap-1.5 text-[14px]", shown === t.id ? "bg-border-strong font-semibold text-fg" : "text-muted")}
           >
             {t.label}
             {t.id === "chat" && shown !== "chat" && sessionState(d, session) === "blocked" && <span className="h-[7px] w-[7px] rounded-full bg-blocked" />}
@@ -267,6 +271,7 @@ export function SessionScreen({ host, id, tab }: { host: string; id: string; tab
       )}
       <div className="min-h-0 flex-1">
         {shown === "chat" && <ChatTab host={host} session={session} />}
+        {shown === "task" && onBoard && <TaskTab board={onBoard.board} task={onBoard.task} />}
         {shown === "terminal" && <TerminalTab host={host} session={session} />}
         {shown === "changes" && <ChangesTab host={host} session={session} />}
         {shown === "pr" && <PrTab host={host} session={session} />}
