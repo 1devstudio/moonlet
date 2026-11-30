@@ -127,6 +127,8 @@ function Comments({ b, t }: { b: PhoneBoard; t: Detail }) {
   );
 }
 
+const GONE = "This task is not on the board any more, or its host is offline.";
+
 /** The task's detail from its board, live with its sessions. */
 function useTaskDetail(board: string, task: string) {
   const hosts = useApp((s) => s.hosts);
@@ -328,10 +330,17 @@ function TaskBody({ board, task, b, t }: { board: string; task: string; b: Phone
 /** A session's Task tab (X76): the task's detail without its own header. */
 export function TaskTab({ board, task }: { board: string; task: string }) {
   const found = useTaskDetail(board, task);
-  if (!found) return <p className="p-6 text-muted">This task is not on the board any more, or its host is offline.</p>;
+  if (!found) return <p className="p-6 text-muted">{GONE}</p>;
+  const { t } = found;
   return (
-    <div className="flex h-full flex-col pt-2">
-      <TaskBody board={board} task={task} b={found.b} t={found.t} />
+    <div className="flex h-full flex-col">
+      {/* The session's header has the key; the tracker link stays reachable here. */}
+      <div className="flex flex-none justify-end px-4">
+        <button type="button" onClick={() => void openUrl(t.url).catch(console.error)} className="flex h-9 items-center gap-1.5 text-[13.5px] text-muted">
+          Open in {trackerName(t.task.connection)} <ExternalLink size={13} />
+        </button>
+      </div>
+      <TaskBody board={board} task={task} b={found.b} t={t} />
     </div>
   );
 }
@@ -347,7 +356,7 @@ export function TaskScreen({ board, task, created }: { board: string; task: stri
         <button type="button" onClick={back} className="mb-4 flex items-center gap-1 text-fg">
           <ChevronLeft size={22} /> Back
         </button>
-        <p>{created ? `Created ${task.slice(task.indexOf(" ") + 1)}. It shows here once moonlet on the Mac shares the board.` : "This task is not on the board any more, or its host is offline."}</p>
+        <p>{created ? `Created ${task.slice(task.indexOf(" ") + 1)}. It shows here once moonlet on the Mac shares the board.` : GONE}</p>
       </div>
     );
   }

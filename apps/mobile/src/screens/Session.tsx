@@ -9,8 +9,7 @@ import { unpushedParams } from "@desktop/lib/gitSettings";
 import { type SessionTab, showScreen, useApp } from "../lib/app";
 import { sessionState } from "../lib/inbox";
 import { sessionTask } from "../lib/sessionList";
-import { sessionBoards } from "../lib/board";
-import { taskId } from "@desktop/lib/tasks";
+import { sessionBoards, sessionTaskOnBoard } from "../lib/board";
 import { LinkSheet } from "../components/LinkSheet";
 import { sessionLine, shellTerminals } from "../lib/chatView";
 import { useGitStatus, usePr } from "../lib/rowDetails";
@@ -33,8 +32,13 @@ import { jobsTabCount } from "@desktop/lib/jobs";
 import { useSessionJobs } from "@desktop/lib/jobsStore";
 import { sessionTabs, shownTab } from "../lib/jobsView";
 
-/** The segmented control's columns for 4, 5 or 6 tabs; six share the spare room evenly so long labels keep apart. */
-const GRID_COLS: Record<number, string> = { 4: "grid-cols-4", 5: "grid-cols-5", 6: "grid-cols-[repeat(6,auto)]" };
+/** The segmented control for 4, 5 or 6 tabs: its columns and type. Six share
+ * the spare room evenly, so long labels keep apart. */
+const TAB_GRID: Record<number, { cols: string; text: string }> = {
+  4: { cols: "grid-cols-4", text: "gap-1.5 text-[14px]" },
+  5: { cols: "grid-cols-5", text: "text-[13px]" },
+  6: { cols: "grid-cols-[repeat(6,auto)]", text: "text-[12px]" },
+};
 
 const TAB_LABEL: Record<SessionTab, string> = { chat: "Chat", task: "Task", terminal: "Terminal", changes: "Changes", pr: "PR", jobs: "Jobs" };
 
@@ -185,10 +189,7 @@ export function SessionScreen({ host, id, tab }: { host: string; id: string; tab
     pr: dot ? <span className="h-[7px] w-[7px] rounded-full" style={{ background: CHECK_COLOR[dot] }} /> : null,
     jobs: jobsTabCount(jobs) || null,
   };
-  // The task on a board, found by its URL: a GitHub key shows shortened (#12).
-  const taskBoard = task ? sessionBoards(hosts, data, host, session).find((x) => x.snapshot.tasks.some((t) => t.url === task.url)) : undefined;
-  const boardTask = taskBoard?.snapshot.tasks.find((x) => x.url === task?.url);
-  const onBoard = taskBoard && boardTask ? { board: taskBoard.key, task: taskId(boardTask) } : null;
+  const onBoard = task ? sessionTaskOnBoard(hosts, data, host, session, task.url) : null;
   const tabs = sessionTabs(jobs, !!onBoard);
   const shown = shownTab(tab, tabs);
   const go = (t: SessionTab) => showScreen({ kind: "session", host, id, tab: t });
@@ -223,14 +224,14 @@ export function SessionScreen({ host, id, tab }: { host: string; id: string; tab
         </button>
       </header>
       {/* The design's segmented tabs; Chat carries a dot while the session needs the user. */}
-      <nav className={cx("mx-4 mb-2 grid flex-none rounded-[12px] border border-border bg-panel p-[3px]", GRID_COLS[tabs.length])}>
+      <nav className={cx("mx-4 mb-2 grid flex-none rounded-[12px] border border-border bg-panel p-[3px]", TAB_GRID[tabs.length].cols)}>
         {tabs.map((id) => ({ id, label: TAB_LABEL[id] })).map((t) => (
           <button
             key={t.id}
             type="button"
             aria-current={shown === t.id ? "page" : undefined}
             onClick={() => go(t.id)}
-            className={cx("flex h-9 min-w-0 items-center justify-center gap-1 rounded-[9px]", tabs.length > 5 ? "text-[12px]" : tabs.length > 4 ? "text-[13px]" : "gap-1.5 text-[14px]", shown === t.id ? "bg-border-strong font-semibold text-fg" : "text-muted")}
+            className={cx("flex h-9 min-w-0 items-center justify-center gap-1 rounded-[9px]", TAB_GRID[tabs.length].text, shown === t.id ? "bg-border-strong font-semibold text-fg" : "text-muted")}
           >
             {t.label}
             {t.id === "chat" && shown !== "chat" && sessionState(d, session) === "blocked" && <span className="h-[7px] w-[7px] rounded-full bg-blocked" />}
