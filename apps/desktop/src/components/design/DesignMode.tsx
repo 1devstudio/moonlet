@@ -69,6 +69,9 @@ function agentWorking(s: ReturnType<typeof useStore.getState>, host: string, id:
 const openNewSystem = (ws: { host: string; id: string } | null) => ws && useStore.setState({ dialog: { kind: "new-design-system", host: ws.host, workspace: ws.id } });
 
 
+/** A system or design row: the sessions list's row height, font and inset. */
+const LIST_ROW = "relative flex h-ui-38 w-full items-center gap-2.5 rounded-md px-2 text-left ui-text-14";
+
 function Heading({ label, add, open }: { label: string; add?: { title: string; run: () => void }; open?: { title: string; current: boolean; run: () => void } }) {
   return (
     <div className="mx-2 mt-3 flex h-7 items-center px-2">
@@ -155,10 +158,12 @@ export function DesignSidebar() {
                 key={sys.slug}
                 aria-current={current ? "page" : undefined}
                 onClick={() => ws && showSystem(ws.host, ws.id, sys.slug)}
-                className={cx("relative flex h-[30px] w-full items-center gap-2.5 rounded-md px-2 text-left ui-text-13 text-fg", current ? "bg-selected" : "hover:bg-panel-2")}
+                className={cx(LIST_ROW, current ? "bg-selected text-fg" : "text-[#cfcfcf] hover:bg-tab-hover")}
               >
                 {current && <span className="absolute inset-y-0 left-0 w-[2px] bg-accent" />}
-                <SwatchBook size={14} className="shrink-0 text-muted" />
+                <span className="flex w-[15px] shrink-0 justify-center">
+                  <SwatchBook size={14} className="text-muted" />
+                </span>
                 <span className="min-w-0 flex-1 truncate">
                   {sys.name}
                   {from && <span className="ml-1.5 ui-text-11.5 text-faint">{from}</span>}
@@ -189,10 +194,10 @@ export function DesignSidebar() {
                   ev.preventDefault();
                   setMenu({ x: ev.clientX, y: ev.clientY, on, ws: { host: ws.host, id: ws.id }, design: d, label: offered.label });
                 }}
-                className={cx("relative flex h-[30px] w-full items-center gap-2.5 rounded-md px-2 text-left ui-text-13 text-fg", current ? "bg-selected" : "hover:bg-panel-2")}
+                className={cx(LIST_ROW, current ? "bg-selected text-fg" : "text-[#cfcfcf] hover:bg-tab-hover")}
               >
                 {current && <span className="absolute inset-y-0 left-0 w-[2px] bg-accent" />}
-                <span className="flex w-[14px] shrink-0 justify-center">{label.state ? <StateGlyph state={label.state} size={14} /> : <span className="h-1.5 w-1.5 rounded-full bg-idle" />}</span>
+                <span className="flex w-[15px] shrink-0 justify-center">{label.state ? <StateGlyph state={label.state} size={14} /> : <span className="h-1.5 w-1.5 rounded-full bg-idle" />}</span>
                 <span className="min-w-0 flex-1 truncate">
                   {d.name}
                   {copyLabel(d) && <span className="ml-1.5 ui-text-11.5 text-faint">{ownerWorking(d, "design") ?? copyLabel(d)}</span>}
@@ -218,10 +223,10 @@ export function DesignSidebar() {
                     aria-current={current ? "page" : undefined}
                     title="Shared with every workspace"
                     onClick={() => ws && showDesign(ws.host, ws.id, d.slug, true)}
-                    className={cx("relative flex h-[30px] w-full items-center gap-2.5 rounded-md px-2 text-left ui-text-13 text-fg", current ? "bg-selected" : "hover:bg-panel-2")}
+                    className={cx(LIST_ROW, current ? "bg-selected text-fg" : "text-[#cfcfcf] hover:bg-tab-hover")}
                   >
                     {current && <span className="absolute inset-y-0 left-0 w-[2px] bg-accent" />}
-                    <span className="flex w-[14px] shrink-0 justify-center">{label.state ? <StateGlyph state={label.state} size={14} /> : <Share2 size={12} className="text-muted" />}</span>
+                    <span className="flex w-[15px] shrink-0 justify-center">{label.state ? <StateGlyph state={label.state} size={14} /> : <Share2 size={12} className="text-muted" />}</span>
                     <span className="min-w-0 flex-1 truncate">{d.name}</span>
                     <span title={d.error ?? d.needs_you?.text} className={cx("shrink-0 ui-text-11.5 tabular-nums", TONES[label.tone])}>
                       {label.text}
