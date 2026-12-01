@@ -91,9 +91,16 @@ describe("installDemo (X123)", () => {
   it("leaves the demo when the demo Mac is forgotten", async () => {
     let left = 0;
     installDemo(() => left++);
+    await invoke("mac_forget", { id: "demo-build-box" });
+    expect(left).toBe(0);
     await invoke("mac_forget", { id: "demo-mac" });
     expect(left).toBe(1);
     expect(core).toEqual([]);
+  });
+
+  it("leaves every call to the core when the demo is not installed", async () => {
+    expect(await invoke("host_list")).toBe("from the core");
+    expect(core).toEqual([{ cmd: "host_list", args: {} }]);
   });
 
   it("works without a Tauri core, as in a desktop browser", async () => {

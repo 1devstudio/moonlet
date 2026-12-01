@@ -60,6 +60,12 @@ describe("the demo Mac (X123)", () => {
     expect(events.filter((e) => e.name === "terminal.updated").map((e) => (e.data as { agent_state: string }).agent_state)).toEqual(["working", "done"]);
   });
 
+  it("Always on the ask runs the tool too", () => {
+    call("demo-mac", "chat.permission", { id: 3, ask: "demo-ask-1", decision: "always" });
+    vi.advanceTimersByTime(3_000);
+    expect(chat(3)).toMatchObject({ status: "done", pending: [] });
+  });
+
   it("denying the ask stops the turn", () => {
     call("demo-mac", "chat.permission", { id: 3, ask: "demo-ask-1", decision: "deny" });
     const st = chat(3);
@@ -102,10 +108,13 @@ describe("the demo Mac (X123)", () => {
     expect(call<string>("demo-mac", "git.diff", { path: s.path, file: "src/checkout/total.ts" })).toContain("+  // Sum in cents, round once");
   });
 
-  it("stages and commits", () => {
+  it("stages, unstages and commits", () => {
     const s = named("demo-mac", "Fix checkout total rounding");
     call("demo-mac", "git.stage", { path: s.path, files: ["src/checkout/total.ts"] });
     expect(call<GitStatus>("demo-mac", "git.status", { path: s.path }).files.map((f) => f.staged)).toEqual([true, false]);
+    call("demo-mac", "git.unstage", { path: s.path, files: ["src/checkout/total.ts"] });
+    expect(call<GitStatus>("demo-mac", "git.status", { path: s.path }).files.map((f) => f.staged)).toEqual([false, false]);
+    call("demo-mac", "git.stage", { path: s.path, files: ["src/checkout/total.ts"] });
     call("demo-mac", "git.commit", { path: s.path, message: "Round the total once" });
     expect(call<GitStatus>("demo-mac", "git.status", { path: s.path }).files.map((f) => f.path)).toEqual(["src/checkout/total.test.ts"]);
     expect(call<{ subject: string }[]>("demo-mac", "git.log", { path: s.path, base: "main" })[0].subject).toBe("Round the total once");
@@ -124,6 +133,16 @@ describe("the demo Mac (X123)", () => {
       ["pnpm test src/checkout", "running"],
       ["pnpm build", "done"],
     ]);
+  });
+
+  it("links two sessions to tasks on the board", () => {
+    const keys = call<{ workspace: string; snapshot: { tasks: { key: string }[] } }[]>("demo-mac", "tasks.snapshot")[0].snapshot.tasks.map((t) => t.key);
+    const linked = call<Session[]>("demo-mac", "session.list").flatMap((s) => (s.task ? [[s.name, s.task.key]] : []));
+    expect(linked).toEqual([
+      ["Fix checkout total rounding", "SHOP-212"],
+      ["Add dark mode to settings", "SHOP-215"],
+    ]);
+    expect(keys).toEqual(expect.arrayContaining(["SHOP-212", "SHOP-215"]));
   });
 
   it("moves a task on the board and tells the phone", () => {

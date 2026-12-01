@@ -33,6 +33,9 @@ export const DEMO_REPLY =
 
 type Params = Record<string, unknown>;
 
+/** `chat.permission`'s answer, as the phone sends it. */
+type Decision = "allow" | "always" | "deny";
+
 const counts = (diff: string) => {
   let additions = 0;
   let deletions = 0;
@@ -113,7 +116,7 @@ export class DemoMac {
       case "chat.send":
         return this.send(host, h, p.id as number, p.text as string);
       case "chat.permission":
-        return this.permit(host, h, p.id as number, p.ask as string, p.decision as string);
+        return this.permit(host, h, p.id as number, p.ask as string, p.decision as Decision);
       case "chat.interrupt":
         return this.interrupt(host, h, p.id as number);
       case "chat.settings":
@@ -122,7 +125,7 @@ export class DemoMac {
       case "chat.aside":
         return { text: "In the demo there is no agent to ask. On your own Mac, Claude answers side questions here without stopping its turn.", cost_usd: 0, duration_ms: 400 };
       case "git.status":
-        return this.status(session(), (p.base as string | undefined) ?? "HEAD");
+        return this.status(h, session(), (p.base as string | undefined) ?? "HEAD");
       case "git.diff":
         return h.files[session().id]?.find((f) => f.path === p.file)?.diff ?? "";
       case "git.stage":
@@ -236,7 +239,7 @@ export class DemoMac {
     return true;
   }
 
-  private permit(host: string, h: DemoHost, id: number, askId: string, decision: string) {
+  private permit(host: string, h: DemoHost, id: number, askId: string, decision: Decision) {
     const st = this.chat(h, id);
     const ask = st.pending.find((a) => a.id === askId);
     if (!ask) throw new DemoError("not_found", "That request was already answered.");
@@ -281,8 +284,8 @@ export class DemoMac {
     return (h.files[s.id] ?? []).filter((f) => paths.includes(f.path));
   }
 
-  private status(s: Session, against: string): GitStatus {
-    const files: FileChange[] = (this.world[this.hostOf(s)].files[s.id] ?? []).map((f) => ({
+  private status(h: DemoHost, s: Session, against: string): GitStatus {
+    const files: FileChange[] = (h.files[s.id] ?? []).map((f) => ({
       path: f.path,
       status: f.status,
       staged: f.staged,
@@ -301,10 +304,6 @@ export class DemoMac {
       additions: files.reduce((n, f) => n + f.additions, 0),
       deletions: files.reduce((n, f) => n + f.deletions, 0),
     };
-  }
-
-  private hostOf(s: Session): string {
-    return Object.keys(this.world).find((k) => this.world[k].sessions.includes(s))!;
   }
 
   private commit(h: DemoHost, s: Session, message: string) {

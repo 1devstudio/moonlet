@@ -1,8 +1,9 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
-import App from "./App";
+// First, so an enter or leave of demo mode (X123) settles before the app's store reads storage.
 import { inDemo, leaveDemo } from "./lib/demo";
+import App from "./App";
 import { installDemo } from "./lib/demoIpc";
 import "./index.css";
 

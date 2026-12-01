@@ -9,8 +9,10 @@ import { RESET_FLAG } from "@desktop/lib/daemon";
 import { routeCalls } from "./tauriCore";
 import { routeEvents } from "./tauriEvent";
 import { DemoError, DemoMac } from "./demoMac";
+import { DEMO_MAC } from "./demoData";
 
-/** The core's events that come from hosts: the demo Mac sends these. */
+/** The core's events that come from hosts. The demo Mac sends only
+ * `daemon-event` (its hosts stay connected), but real ones of both must not reach the app. */
 const HOST_EVENTS = new Set(["daemon-event", "host-status"]);
 
 /** The core's commands that reach hosts: the demo Mac answers these. */
@@ -44,7 +46,7 @@ function standInCore() {
 
 /** Puts the demo Mac between the app and its core. Call before the app starts.
  * `leave`: Forget on the demo Mac leaves the demo. */
-export function installDemo(leave: () => void = () => {}): DemoMac {
+export function installDemo(leave: () => void = () => {}) {
   standInCore();
   const listeners = new Map<string, Set<(e: { event: string; id: number; payload: unknown }) => void>>();
   let eventIds = 1;
@@ -79,7 +81,8 @@ export function installDemo(leave: () => void = () => {}): DemoMac {
       case "pair":
         throw { code: "failed", message: PAIR_REFUSED };
       case "mac_forget":
-        leave();
+        // Forgetting the demo Mac is leaving the demo; build-box has no Forget.
+        if (a.id === DEMO_MAC) leave();
         return null;
       default:
         return null;
@@ -94,5 +97,4 @@ export function installDemo(leave: () => void = () => {}): DemoMac {
     set.add(handler);
     return () => void set.delete(handler);
   });
-  return mac;
 }

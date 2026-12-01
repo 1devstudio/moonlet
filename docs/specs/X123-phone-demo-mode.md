@@ -25,35 +25,35 @@ The phone app does nothing until it pairs with a Mac that runs `moonletd` on the
 ### Way in and way out
 
 - [x] The first pairing screen (no Mac paired) offers **Try the demo**. The Pair a Mac screen reached from Hosts does not. (by eye, macOS build)
-- [x] **Try the demo** keeps a copy of the phone's own settings (every `moonlet.*` value in the webview's storage), turns Face ID before Allow off for the demo, marks demo mode on and reloads the app. **Leave the demo** puts the settings back exactly as they were, drops anything the demo saved, marks demo mode off and reloads. (`demo.test.ts` "runs with Face ID off, and puts the phone's own settings back on leaving", "entering twice keeps the first copy of the phone's settings")
+- [x] **Try the demo** keeps a copy of the phone's own settings (every `moonlet.*` value in the webview's storage), turns Face ID before Allow off for the demo, marks demo mode on and reloads the app. **Leave the demo** puts the settings back exactly as they were, drops anything the demo saved, marks demo mode off and reloads. Values kept under the app's old `jaunt.*` names are put aside too, since storage reads fall back to them. Both only mark the way and reload; the swap happens as the app starts again, before its store reads storage, so a demo reply landing after Leave can't write over the restored settings. (`demo.test.ts` "runs with Face ID off, and puts the phone's own settings back on leaving", "keeps values the app wrote under its old jaunt name out of the demo too", "puts the settings back only once the app starts again, after anything the demo wrote last", "entering twice keeps the first copy of the phone's settings", "leaving when not in the demo changes nothing")
 - [x] Demo mode survives a restart of the app until the user leaves it. (`demo.test.ts` "is off until entered, and on across restarts until left")
-- [x] While in demo mode, every tab screen shows "Demo · sample data" with **Leave** above the tab bar, and the Hosts screen offers **Leave the demo** in place of Pair a Mac. **Forget** on Demo Mac leaves the demo too. (by eye; `demoIpc.test.ts` "leaves the demo when the demo Mac is forgotten")
+- [x] While in demo mode, every tab screen shows "Demo · sample data" with **Leave** above the tab bar, and the Hosts screen offers **Leave the demo** in place of Pair a Mac. **Forget** on Demo Mac leaves the demo too. (by eye; `demoIpc.test.ts` "leaves the demo when the demo Mac is forgotten"; forgetting build-box does not)
 
 ### One seam: the demo Mac answers in place of the phone's core
 
 - [x] In demo mode the app's calls to its core for hosts (`host_list`, `rpc`, `send_input`, `host_subscribe`, `host_reconnect`, `pair`, `mac_forget`) and its `daemon-event` and `host-status` listeners go to the demo Mac. Every other call (logging, haptics, Face ID, the camera) still goes to the core. The seam is in `apps/mobile/src/lib/tauriCore.ts` and `tauriEvent.ts`, which the phone's `vite.config.ts` puts in place of `@tauri-apps/api/core` and `@tauri-apps/api/event` for every import (the desktop's shared code and the plugins too): the core defines `window.__TAURI_INTERNALS__.invoke` read only, so it cannot be replaced in the page. No screen checks for demo mode except the way in and the way out above. (`demoIpc.test.ts` "answers the host list and daemon calls from the demo Mac", "passes every other command on to the core", both over a core whose internals are read only)
-- [x] Demo data never mixes with real Macs: in demo mode `host_list` lists only the demo hosts, real daemon events and host statuses are not listened to, and pairing is refused with "Leave the demo to pair your Mac." Outside demo mode the demo Mac is not installed at all. (`demoIpc.test.ts` "refuses to pair a real Mac while in the demo", "sends the demo Mac's events to the app, and never listens to the real ones")
-- [x] A method the demo Mac does not know fails with `unknown_method`, as an old daemon's would, so the screen shows what it shows for an old Mac rather than crashing. (`demoMac.test.ts` "fails a method it does not know as an old daemon would"; `demoIpc.test.ts` "fails an unknown method with its code…")
-- [x] In a desktop browser (no Tauri core), demo mode runs too, for development and screenshots: set `moonlet.demo.on` to `"1"` in the page's storage and reload. (`demoIpc.test.ts` "works without a Tauri core, as in a desktop browser")
+- [x] Demo data never mixes with real Macs: in demo mode `host_list` lists only the demo hosts, real daemon events and host statuses are not listened to, and pairing is refused with "Leave the demo to pair your Mac." Outside demo mode the demo Mac is not installed at all. (`demoIpc.test.ts` "refuses to pair a real Mac while in the demo", "sends the demo Mac's events to the app, and never listens to the real ones", "leaves every call to the core when the demo is not installed")
+- [x] A method the demo Mac does not know fails with `unknown_method`, as an old daemon's would, so the screen shows what it shows for an old Mac rather than crashing. (`demoMac.test.ts` "fails a method it does not know as an old daemon would"; `demoIpc.test.ts` "fails an unknown method with its code, as rpc reads a daemon's error")
+- [x] In a desktop browser (no Tauri core), demo mode runs too, for development and screenshots: set `moonlet.demo.on` to `"1"` in the page's storage and reload. (`demoIpc.test.ts` "works without a Tauri core, as in a desktop browser": `installDemo` stands in for the missing core; the flag-and-reload path itself was checked by eye)
 
 ### What the demo Mac has
 
-- [x] Two connected hosts: "Demo Mac" and "build-box", an SSH host reached through it. (`demoMac.test.ts` "lists two connected hosts…")
+- [x] Two connected hosts: "Demo Mac" and "build-box", an SSH host reached through it. (`demoMac.test.ts` "lists two connected hosts, build-box reached through Demo Mac")
 - [x] Workspaces "Personal" and "Acme" on Demo Mac, with sections and projects `storefront` and `docs-site`; "build-box" has project `data-pipeline` in its own workspace.
-- [x] Sessions in each state: one working (chat with Read, Grep, Edit with a diff and a running Bash tool), one needing input (a pending Bash permission ask), one done with a pull request, one idle on build-box. Sessions show their branches, changes and PR in the session rows. (`demoMac.test.ts` "has a working session, one that needs input, and a done one")
+- [x] Sessions in each state: one working (chat with Read, Grep, Edit with a diff and a running Bash tool), one needing input (a pending Bash permission ask), one done with a pull request, one idle on build-box. Sessions show their branches, changes and PR in the session rows. (`demoMac.test.ts` "has a working session, one that needs input, and a done one"; the rows by eye in a browser)
 - [x] Each session's Changes lists files with additions and deletions, and each file opens a diff. (`demoMac.test.ts` "shows a session's changes and each file's diff")
 - [x] The done session's PR is #128, open, with three passing checks and approved review. (`demoMac.test.ts` "has the done session's PR with passing checks") It is the bottom of a stack of two; the PR tab names only the PR a PR is stacked on, so it shows no stack line.
-- [x] A tasks board for Personal with Todo, In Progress, In Review and Done columns and a handful of tasks, two linked to sessions.
+- [x] A tasks board for Personal with Todo, In Progress, In Review and Done columns and a handful of tasks, two linked to sessions. (`demoMac.test.ts` "links two sessions to tasks on the board"; the board by eye)
 - [x] The working session has jobs: `pnpm test` running on build-box and `pnpm build` done. (`demoMac.test.ts` "lists the working session's jobs")
-- [x] The working session's terminal tab shows a shell with two finished commands, as Blocks (the screen carries OSC 133 marks). (`demoMac.test.ts` "shows a shell's screen on attach…"; `demoIpc.test.ts` "streams a terminal's screen…")
+- [x] The working session's terminal tab shows a shell with two finished commands, as Blocks (the screen carries OSC 133 marks). (`demoMac.test.ts` "shows a shell's screen on attach and echoes what is typed"; `demoIpc.test.ts` "streams a terminal's screen and echoes typing through its host's channel")
 
 ### What the demo Mac does
 
-- [x] **Allow** (or Always) on the pending ask removes the card, runs the tool in the chat (running, then ok with output), adds Claude's closing message and leaves the session done. **Deny** removes the card and adds a message that Claude stopped. (`demoMac.test.ts` "allowing the pending ask runs the tool and finishes the turn", "denying the ask stops the turn")
+- [x] **Allow** (or Always) on the pending ask removes the card, runs the tool in the chat (running, then ok with output), adds Claude's closing message and leaves the session done. **Deny** removes the card and adds a message that Claude stopped. (`demoMac.test.ts` "allowing the pending ask runs the tool and finishes the turn", "Always on the ask runs the tool too", "denying the ask stops the turn")
 - [x] A message sent to any chat shows at once as the user's, the chat turns working, and within about a second and a half Claude's canned reply arrives and the chat goes back to idle. A tool still running then finishes with the turn. (`demoMac.test.ts` "answers a message with the demo's reply")
 - [x] Stop on a working chat ends its turn. (`demoMac.test.ts` "stopping a working chat ends its turn")
 - [x] Moving a task on the board moves it on the demo Mac's board, which the phone then shows. (`demoMac.test.ts` "moves a task on the board and tells the phone"; by eye)
-- [x] Staging, unstaging, committing, archiving and starting a new session answer as a Mac would, changing the demo's data (a new session shows in Sessions, an archived one goes). A new session is named after its prompt's first line, and its prompt gets the demo's reply. (`demoMac.test.ts` "stages and commits", "starts and archives sessions")
+- [x] Staging, unstaging, committing, archiving and starting a new session answer as a Mac would, changing the demo's data (a new session shows in Sessions, an archived one goes). A new session is named after its prompt's first line, and its prompt gets the demo's reply. (`demoMac.test.ts` "stages, unstages and commits", "starts and archives sessions")
 - [x] A command typed in the terminal shows as a block that says commands don't run in the demo. (`demoMac.test.ts` "shows a shell's screen on attach and echoes what is typed")
 
 ## UI
@@ -78,12 +78,12 @@ None. The demo Mac lives in the phone app's web code and answers the same method
 
 ## Data and config
 
-- `moonlet.demo.on` in the webview's storage: `"1"` while in demo mode.
-- `moonlet.demo.saved`: the phone's own `moonlet.*` values, kept while the demo runs.
+- `moonlet.demo.on` in the webview's storage: `"1"` while in demo mode; `"entering"` or `"leaving"` from the tap until the app starts again.
+- `moonlet.demo.saved`: the phone's own `moonlet.*` and `jaunt.*` values, kept while the demo runs.
 
 ## Security considerations
 
-The demo Mac holds only made-up data written into the app (Acme-style names). It reaches no network, and while it runs the phone listens to no real Mac. The Keychain's device tokens are not touched, so a Mac paired before is still paired after leaving the demo (the entry is only offered when none is).
+The demo Mac holds only made-up data written into the app (Acme-style names) and reaches no network. While it runs, the app hears no real Mac: real host events and statuses are not listened to and host calls never reach the core. The Rust core itself is not told about the demo, so it would still connect to Macs saved on the phone. The entry is only offered when none is, so in practice there are none; someone who sets `moonlet.demo.on` by hand on a paired phone gets the demo on screen while the core keeps its connections underneath. The Keychain's device tokens are not touched.
 
 ## App Review notes
 
