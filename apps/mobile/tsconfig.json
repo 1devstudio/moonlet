@@ -14,7 +14,7 @@
     "noEmit": true,
     "types": ["vite/client"],
     "resolveJsonModule": true,
-    "paths": { "@desktop/*": ["../desktop/src/*"] }
+    "paths": { "@desktop/*": ["../desktop/src/*"], "tauri-real:*": ["./node_modules/@tauri-apps/api/*"] }
   },
   "include": ["src", "vite.config.ts"]
 }

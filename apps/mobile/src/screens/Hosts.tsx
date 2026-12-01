@@ -2,10 +2,11 @@
 // another Mac, and the phone's notification and Face ID settings.
 
 import { useEffect, useState } from "react";
-import { Check, Laptop, QrCode, RotateCw, Server } from "lucide-react";
+import { Check, Laptop, LogOut, QrCode, RotateCw, Server } from "lucide-react";
 import { ROW_STYLES, rowStyle } from "@desktop/lib/sessionRows";
 import { type NotifyKey, forgetMac, reconnect, showScreen, updateSettings, useApp } from "../lib/app";
 import { hostMeta, hostRoute, hostWord } from "../lib/hosts";
+import { inDemo, leaveDemo } from "../lib/demo";
 import { HOST_COLOR } from "../lib/palette";
 import { Btn, StateGlyph, Switch, Title, cx } from "../components/ui";
 
@@ -67,13 +68,24 @@ export function HostsScreen() {
           );
         })}
 
-        <button type="button" onClick={() => showScreen({ kind: "pair" })} className="flex min-h-14 items-center gap-3 rounded-[14px] border border-dashed border-border-strong px-3.5 text-left">
-          <QrCode size={20} className="text-muted" />
-          <span className="flex flex-1 flex-col gap-0.5">
-            <span className="text-[15px] font-medium">Pair a Mac</span>
-            <span className="text-[12.5px] text-muted">On the Mac: Settings › Phones › Pair a phone</span>
-          </span>
-        </button>
+        {inDemo() ? (
+          // The demo's way out (X123): back to pairing a real Mac.
+          <button type="button" onClick={() => leaveDemo()} className="flex min-h-14 items-center gap-3 rounded-[14px] border border-dashed border-border-strong px-3.5 text-left">
+            <LogOut size={20} className="text-muted" />
+            <span className="flex flex-1 flex-col gap-0.5">
+              <span className="text-[15px] font-medium">Leave the demo</span>
+              <span className="text-[12.5px] text-muted">Back to pairing your own Mac</span>
+            </span>
+          </button>
+        ) : (
+          <button type="button" onClick={() => showScreen({ kind: "pair" })} className="flex min-h-14 items-center gap-3 rounded-[14px] border border-dashed border-border-strong px-3.5 text-left">
+            <QrCode size={20} className="text-muted" />
+            <span className="flex flex-1 flex-col gap-0.5">
+              <span className="text-[15px] font-medium">Pair a Mac</span>
+              <span className="text-[12.5px] text-muted">On the Mac: Settings › Phones › Pair a phone</span>
+            </span>
+          </button>
+        )}
 
         <div className="eyebrow mt-3">Notify me when</div>
         <div className="flex flex-col rounded-[14px] border border-border bg-panel">
