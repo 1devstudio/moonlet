@@ -2,10 +2,11 @@
 // another Mac, and the phone's notification and Face ID settings.
 
 import { useEffect, useState } from "react";
-import { Check, Laptop, QrCode, RotateCw, Server } from "lucide-react";
+import { Check, Laptop, LogOut, QrCode, RotateCw, Server } from "lucide-react";
 import { ROW_STYLES, rowStyle } from "@desktop/lib/sessionRows";
 import { type NotifyKey, forgetMac, reconnect, showScreen, updateSettings, useApp } from "../lib/app";
 import { hostMeta, hostRoute, hostWord } from "../lib/hosts";
+import { inDemo, leaveDemo } from "../lib/demo";
 import { HOST_COLOR } from "../lib/palette";
 import { Btn, StateGlyph, Switch, Title, cx } from "../components/ui";
 
@@ -67,13 +68,12 @@ export function HostsScreen() {
           );
         })}
 
-        <button type="button" onClick={() => showScreen({ kind: "pair" })} className="flex min-h-14 items-center gap-3 rounded-[14px] border border-dashed border-border-strong px-3.5 text-left">
-          <QrCode size={20} className="text-muted" />
-          <span className="flex flex-1 flex-col gap-0.5">
-            <span className="text-[15px] font-medium">Pair a Mac</span>
-            <span className="text-[12.5px] text-muted">On the Mac: Settings › Phones › Pair a phone</span>
-          </span>
-        </button>
+        {inDemo() ? (
+          // The demo's way out (X123): back to pairing a real Mac.
+          <HostAction Icon={LogOut} title="Leave the demo" line="Back to pairing your own Mac" onClick={() => leaveDemo()} />
+        ) : (
+          <HostAction Icon={QrCode} title="Pair a Mac" line="On the Mac: Settings › Phones › Pair a phone" onClick={() => showScreen({ kind: "pair" })} />
+        )}
 
         <div className="eyebrow mt-3">Notify me when</div>
         <div className="flex flex-col rounded-[14px] border border-border bg-panel">
@@ -122,5 +122,18 @@ function ForgetButton({ id, name }: { id: string; name: string }) {
     <Btn tone={sure ? "secondary" : "ghost"} className={cx("h-9 rounded-[9px] text-[13.5px]", sure && "text-error")} onClick={() => (sure ? void forgetMac(id) : setSure(true))}>
       {sure ? `Forget ${name}` : "Forget"}
     </Btn>
+  );
+}
+
+/** The dashed row under the hosts: Pair a Mac, or Leave the demo. */
+function HostAction({ Icon, title, line, onClick }: { Icon: typeof QrCode; title: string; line: string; onClick: () => void }) {
+  return (
+    <button type="button" onClick={onClick} className="flex min-h-14 items-center gap-3 rounded-[14px] border border-dashed border-border-strong px-3.5 text-left">
+      <Icon size={20} className="text-muted" />
+      <span className="flex flex-1 flex-col gap-0.5">
+        <span className="text-[15px] font-medium">{title}</span>
+        <span className="text-[12.5px] text-muted">{line}</span>
+      </span>
+    </button>
   );
 }

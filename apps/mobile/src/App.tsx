@@ -13,6 +13,7 @@ import { SessionScreen } from "./screens/Session";
 import { DiffScreen } from "./screens/Diff";
 import { AgentScreen } from "./screens/Agent";
 import { PairScreen, PairedScreen } from "./screens/Pair";
+import { inDemo, leaveDemo } from "./lib/demo";
 
 export default function App() {
   const ready = useApp((s) => s.ready);
@@ -56,8 +57,22 @@ export default function App() {
         {tab === "tasks" && <TasksScreen />}
         {tab === "new" && <NewSessionScreen />}
       </main>
+      {inDemo() && <DemoStrip />}
       <TabBar badge={inbox.needs.length} />
       {screen?.kind === "plan" && <PlanSheet host={screen.host} terminal={screen.terminal} ask={screen.ask} />}
+    </div>
+  );
+}
+
+/** Says the data is the demo's, with the way out (X123). */
+function DemoStrip() {
+  return (
+    <div className="flex h-8 flex-none items-center gap-2 border-t border-border bg-panel px-4 text-[12.5px] text-muted">
+      <span className="size-1.5 rounded-full bg-accent" />
+      Demo · sample data
+      <button type="button" onClick={() => leaveDemo()} className="ml-auto font-medium text-fg">
+        Leave
+      </button>
     </div>
   );
 }

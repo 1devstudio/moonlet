@@ -36,6 +36,7 @@ import { withSetupCommand } from "./setups";
 import { type Change, accountAfterError, applyChanges, eventChanges, gitAfterError } from "./events";
 import { parseCopyHost } from "@desktop/lib/copyHost";
 import { copyData, followedHost } from "./copies";
+import { DEFAULT_SETTINGS, SETTINGS } from "./settingsStore";
 
 /** A host as the phone's core lists it (`host_list`). */
 export interface HostEntry extends HostInfo {
@@ -114,7 +115,6 @@ export interface Settings {
   collapsed?: Record<string, true>;
 }
 
-const SETTINGS = "mobile.settings";
 const SEEN = "mobile.seen";
 
 function loadJson<T>(name: string, fallback: T): T {
@@ -151,7 +151,7 @@ export const useApp = create<AppState>(() => ({
   screen: null,
   newFrom: null,
   newIn: null,
-  settings: loadJson<Settings>(SETTINGS, { workspace: null, notifyOff: ["checks"], faceId: true }),
+  settings: loadJson<Settings>(SETTINGS, DEFAULT_SETTINGS),
   ready: false,
   signIns: [],
 }));

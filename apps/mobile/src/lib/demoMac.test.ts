@@ -1,0 +1,177 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChatState, GitStatus, PullRequest, Session } from "@desktop/lib/protocol";
+import { checksSummary } from "./checks";
+import { DemoMac } from "./demoMac";
+
+const NOW = 1_780_000_000_000;
+
+type Sent = { host: string; name: string; data: unknown };
+let events: Sent[];
+let output: { host: string; terminal: number; reset: boolean; text: string }[];
+let mac: DemoMac;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+  events = [];
+  output = [];
+  mac = new DemoMac({ event: (e) => events.push(e), output: (host, terminal, reset, text) => output.push({ host, terminal, reset, text }) });
+});
+
+const call = <T>(host: string, method: string, params: Record<string, unknown> = {}) => mac.call(host, method, params) as T;
+const chat = (id: number) => call<ChatState>("demo-mac", "chat.state", { id });
+const named = (host: string, name: string) => call<Session[]>(host, "session.list").find((s) => s.name === name)!;
+
+describe("the demo Mac (X123)", () => {
+  it("lists two connected hosts, build-box reached through Demo Mac", () => {
+    expect(mac.hosts().map((h) => [h.id, h.label, h.status, h.via])).toEqual([
+      ["demo-mac", "Demo Mac", "connected", null],
+      ["demo-build-box", "build-box", "connected", "Demo Mac"],
+    ]);
+  });
+
+  it("has a working session, one that needs input, and a done one", () => {
+    const states = call<{ id: number; state: ChatState }[]>("demo-mac", "chat.summaries").map((c) => [c.id, c.state.status, c.state.pending.map((p) => p.summary)]);
+    expect(states).toEqual([
+      [1, "working", []],
+      [3, "blocked", ["pnpm add @radix-ui/react-switch"]],
+      [4, "done", []],
+      [5, "idle", []],
+    ]);
+    expect(named("demo-mac", "Upgrade to React 19").pr).toBe(128);
+  });
+
+  it("fails a method it does not know as an old daemon would", () => {
+    expect(() => call("demo-mac", "design.system.sync")).toThrow(expect.objectContaining({ code: "unknown_method" }));
+  });
+
+  it("allowing the pending ask runs the tool and finishes the turn", () => {
+    expect(call("demo-mac", "chat.permission", { id: 3, ask: "demo-ask-1", decision: "allow" })).toBe(true);
+    expect(chat(3).pending).toEqual([]);
+    expect(chat(3).status).toBe("working");
+    vi.advanceTimersByTime(3_000);
+    const st = chat(3);
+    expect(st.status).toBe("done");
+    const tail = st.items.slice(-2);
+    expect(tail[0].tool).toMatchObject({ name: "Bash", summary: "pnpm add @radix-ui/react-switch", status: "ok" });
+    expect(tail[1]).toMatchObject({ kind: "assistant", text: "Added `@radix-ui/react-switch`. Settings › Appearance now has a Dark mode switch, saved with the other settings." });
+    // The phone heard every step, and the terminal's state.
+    expect(events.filter((e) => e.name === "chat.state").map((e) => (e.data as { state: ChatState }).state.status)).toEqual(["working", "working", "done"]);
+    expect(events.filter((e) => e.name === "terminal.updated").map((e) => (e.data as { agent_state: string }).agent_state)).toEqual(["working", "done"]);
+  });
+
+  it("Always on the ask runs the tool too", () => {
+    call("demo-mac", "chat.permission", { id: 3, ask: "demo-ask-1", decision: "always" });
+    vi.advanceTimersByTime(3_000);
+    expect(chat(3)).toMatchObject({ status: "done", pending: [] });
+  });
+
+  it("denying the ask stops the turn", () => {
+    call("demo-mac", "chat.permission", { id: 3, ask: "demo-ask-1", decision: "deny" });
+    const st = chat(3);
+    expect(st.pending).toEqual([]);
+    expect(st.status).toBe("idle");
+    expect(st.items.at(-1)).toMatchObject({ kind: "assistant", text: "Okay, I won't add the package. Tell me how you'd like the switch built instead." });
+  });
+
+  it("answers a message with the demo's reply", () => {
+    call("demo-mac", "chat.send", { id: 4, text: "Can you also check the tax line?", images: [] });
+    expect(chat(4).items.at(-1)).toMatchObject({ kind: "user", text: "Can you also check the tax line?" });
+    expect(chat(4).status).toBe("working");
+    vi.advanceTimersByTime(1_500);
+    const st = chat(4);
+    expect(st.status).toBe("idle");
+    expect(st.items.at(-1)!.text).toBe(
+      "This is the moonlet demo, so no agent is running here. With your own Mac paired, Claude Code on that Mac would get this message and work on it, and its reply would show here.",
+    );
+    // A tool running when the message came finished with the turn.
+    call("demo-mac", "chat.send", { id: 1, text: "And the tax line?", images: [] });
+    vi.advanceTimersByTime(1_500);
+    expect(chat(1).items.filter((x) => x.tool?.status === "running")).toEqual([]);
+    expect(events.filter((e) => e.name === "chat.item").slice(0, 2).map((e) => (e.data as { item: { kind: string } }).item.kind)).toEqual(["user", "assistant"]);
+  });
+
+  it("stopping a working chat ends its turn", () => {
+    call("demo-mac", "chat.interrupt", { id: 1 });
+    expect(chat(1).status).toBe("idle");
+    expect(chat(1).items.at(-1)).toMatchObject({ kind: "system", text: "Interrupted" });
+  });
+
+  it("shows a session's changes and each file's diff", () => {
+    const s = named("demo-mac", "Fix checkout total rounding");
+    const st = call<GitStatus>("demo-mac", "git.status", { path: s.path, base: "main" });
+    expect(st.files.map((f) => [f.path, f.additions, f.deletions, f.staged])).toEqual([
+      ["src/checkout/total.ts", 4, 3, false],
+      ["src/checkout/total.test.ts", 8, 0, false],
+    ]);
+    expect([st.additions, st.deletions]).toEqual([12, 3]);
+    expect(call<string>("demo-mac", "git.diff", { path: s.path, file: "src/checkout/total.ts" })).toContain("+  // Sum in cents, round once");
+  });
+
+  it("stages, unstages and commits", () => {
+    const s = named("demo-mac", "Fix checkout total rounding");
+    call("demo-mac", "git.stage", { path: s.path, files: ["src/checkout/total.ts"] });
+    expect(call<GitStatus>("demo-mac", "git.status", { path: s.path }).files.map((f) => f.staged)).toEqual([true, false]);
+    call("demo-mac", "git.unstage", { path: s.path, files: ["src/checkout/total.ts"] });
+    expect(call<GitStatus>("demo-mac", "git.status", { path: s.path }).files.map((f) => f.staged)).toEqual([false, false]);
+    call("demo-mac", "git.stage", { path: s.path, files: ["src/checkout/total.ts"] });
+    call("demo-mac", "git.commit", { path: s.path, message: "Round the total once" });
+    expect(call<GitStatus>("demo-mac", "git.status", { path: s.path }).files.map((f) => f.path)).toEqual(["src/checkout/total.test.ts"]);
+    expect(call<{ subject: string }[]>("demo-mac", "git.log", { path: s.path, base: "main" })[0].subject).toBe("Round the total once");
+  });
+
+  it("has the done session's PR with passing checks", () => {
+    const s = named("demo-mac", "Upgrade to React 19");
+    expect(call("demo-mac", "gh.pr_status", { path: s.path })).toMatchObject({ number: 128, state: "OPEN", review_decision: "APPROVED", checks: [{ name: "test", conclusion: "success" }, { name: "lint", conclusion: "success" }, { name: "build", conclusion: "success" }] });
+    // As the PR tab reads them.
+    expect(checksSummary(call<PullRequest>("demo-mac", "gh.pr_status", { path: s.path }).checks)).toBe("all passing");
+    expect(call("demo-mac", "gh.pr_status", { path: named("demo-mac", "Add dark mode to settings").path })).toBeNull();
+  });
+
+  it("lists the working session's jobs", () => {
+    expect(call<{ command: string; state: { kind: string } }[]>("demo-mac", "job.list", { session: "fix-rounding" }).map((j) => [j.command, j.state.kind])).toEqual([
+      ["pnpm test src/checkout", "running"],
+      ["pnpm build", "done"],
+    ]);
+  });
+
+  it("links two sessions to tasks on the board", () => {
+    const keys = call<{ workspace: string; snapshot: { tasks: { key: string }[] } }[]>("demo-mac", "tasks.snapshot")[0].snapshot.tasks.map((t) => t.key);
+    const linked = call<Session[]>("demo-mac", "session.list").flatMap((s) => (s.task ? [[s.name, s.task.key]] : []));
+    expect(linked).toEqual([
+      ["Fix checkout total rounding", "SHOP-212"],
+      ["Add dark mode to settings", "SHOP-215"],
+    ]);
+    expect(keys).toEqual(expect.arrayContaining(["SHOP-212", "SHOP-215"]));
+  });
+
+  it("moves a task on the board and tells the phone", () => {
+    const action = { kind: "move", board: "storefront", task: "linear:acme SHOP-219", column: "In Progress", status: "s-progress" };
+    call("demo-mac", "tasks.request", { workspace: "personal", action });
+    const changed = events.find((e) => e.name === "tasks.changed")!.data as { workspace: string; snapshot: { tasks: { key: string; tracker: { state: string } }[] } };
+    expect(changed.workspace).toBe("personal");
+    expect(changed.snapshot.tasks.find((t) => t.key === "SHOP-219")!.tracker.state).toBe("s-progress");
+  });
+
+  it("starts and archives sessions", () => {
+    const s = call<Session>("demo-mac", "session.create", { project_id: "storefront", name: "Saved carts", branch: "saved-carts", agent: "claude", workspace_id: "personal" });
+    expect(call<Session[]>("demo-mac", "session.list").map((x) => x.name)).toContain("Saved carts");
+    expect(s.terminals).toHaveLength(1);
+    const started = call<Session>("demo-mac", "session.create", { project_id: "storefront", prompt: "Show delivery dates\non the product page" });
+    expect(started.name).toBe("Show delivery dates");
+    expect(chat(started.terminals[0]).items.map((x) => x.text)).toEqual(["Show delivery dates\non the product page"]);
+    expect(events.map((e) => e.name)).toContain("sessions.changed");
+    call("demo-mac", "session.archive", { id: s.id });
+    expect(call<Session[]>("demo-mac", "session.list").map((x) => x.name)).not.toContain("Saved carts");
+  });
+
+  it("shows a shell's screen on attach and echoes what is typed", () => {
+    call("demo-mac", "terminal.attach", { id: 2 });
+    expect(output[0]).toMatchObject({ host: "demo-mac", terminal: 2, reset: true });
+    expect(output[0].text).toContain("git status --short");
+    mac.input("demo-mac", 2, "ls\r");
+    expect(output.slice(1).map((o) => o.text).join("")).toBe(
+      "ls\r\n\x1b]133;C\x07Commands don't run in the demo. On your own Mac this is the session's shell.\r\n\x1b]133;D;0\x07\x1b]133;A\x07\x1b[32m~/storefront\x1b[0m ❯ \x1b]133;B\x07",
+    );
+  });
+});

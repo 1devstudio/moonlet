@@ -1,7 +1,10 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
+// First, so an enter or leave of demo mode (X123) settles before the app's store reads storage.
+import { inDemo, leaveDemo } from "./lib/demo";
 import App from "./App";
+import { installDemo } from "./lib/demoIpc";
 import "./index.css";
 
 // Webview problems go to the app log.
@@ -15,6 +18,9 @@ for (const level of ["warn", "error"] as const) {
 }
 window.addEventListener("error", (e) => console.error(e.error ?? e.message));
 window.addEventListener("unhandledrejection", (e) => console.error(e.reason));
+
+// Demo mode (X123): the demo Mac answers in place of real Macs.
+if (inDemo()) installDemo(() => leaveDemo());
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

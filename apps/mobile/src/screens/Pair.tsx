@@ -7,6 +7,7 @@ import { pairMac, showScreen, showTab } from "../lib/app";
 import { deviceName, onPhone, scanQr, tap } from "../lib/native";
 import { parsePairLink } from "@desktop/lib/pairLink";
 import { useBusy } from "../lib/busy";
+import { enterDemo } from "../lib/demo";
 import { Btn, Moon } from "../components/ui";
 
 /** "Paired with studio-mac", then on to the Inbox. */
@@ -86,6 +87,15 @@ export function PairScreen({ first }: { first: boolean }) {
       {error && (
         <p role="alert" className="m-0 text-[13px] leading-snug text-error">
           {error}
+        </p>
+      )}
+      {first && (
+        // No Mac yet: look around the app on a demo Mac first (X123).
+        <p className="m-0 pb-6 text-center text-[13.5px] text-muted">
+          No Mac yet?{" "}
+          <button type="button" disabled={busy} onClick={() => enterDemo()} className="-my-3.5 inline-block px-1 py-3.5 font-medium text-fg underline underline-offset-2 disabled:opacity-40">
+            Try the demo
+          </button>
         </p>
       )}
     </div>
