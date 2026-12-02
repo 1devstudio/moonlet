@@ -101,6 +101,12 @@ pub const TEAM_UPDATE: &str = "team.update";
 pub const TEAM_LET_GO: &str = "team.let_go";
 /// `{ id }` → `{ chat }`: the teammate's chat, started when it has none.
 pub const TEAM_CHAT: &str = "team.chat";
+/// [`TeamTerminal`] → [`WorkspaceSnapshot`]s: the boards of the workspace the
+/// caller's terminal belongs to, a teammate's chat or a session's (X127).
+pub const TEAM_TASKS: &str = "team.tasks";
+/// [`TeamTaskRequest`] → the app's result: a teammate's chat asks the app
+/// to move a task, comment on it or read its comments (X127).
+pub const TEAM_TASK_REQUEST: &str = "team.task_request";
 pub const WORKSPACE_CREATE: &str = "workspace.create";
 pub const WORKSPACE_LIST: &str = "workspace.list";
 pub const WORKSPACE_UPDATE: &str = "workspace.update";
@@ -2138,6 +2144,22 @@ pub struct TeamUpdate {
     pub all_projects: Option<bool>,
     #[serde(default)]
     pub paused: Option<bool>,
+    #[serde(default)]
+    pub board_changes: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamTerminal {
+    pub terminal: TerminalId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamTaskRequest {
+    pub terminal: TerminalId,
+    /// The secret the teammate's chat carries in `MOONLET_TEAMMATE_TOKEN`.
+    #[serde(default)]
+    pub token: String,
+    pub action: serde_json::Value,
 }
 
 /// `project.list`'s params: all absent for every project.

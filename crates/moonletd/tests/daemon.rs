@@ -7966,3 +7966,73 @@ async fn an_agents_cli_finds_artifacts_and_refers_its_own_session_to_one() {
         assert!(refused.is_err_and(|e| e.to_string().starts_with("forbidden")), "{terminal}");
     }
 }
+
+/// X127: a teammate's chat reads its workspace's boards, and changes tasks
+/// through the app only once its Board changes are on.
+#[tokio::test]
+async fn a_teammate_reads_the_board_and_changes_tasks_only_when_allowed() {
+    use moonlet_proto::types::{Teammate, Workspace};
+    use serde_json::{Value, json};
+    let d = fake_claude_daemon("#!/bin/sh\nprintf %s \"$MOONLET_TEAMMATE_TOKEN\" > token\nsleep 20\n").await;
+    let mut app = d.app().await;
+    let ws: Vec<Workspace> = app.request(methods::WORKSPACE_LIST, ()).await.unwrap();
+    let mira: Teammate = app
+        .request(methods::TEAM_HIRE, json!({"workspace": ws[0].id, "name": "Mira", "role": "CTO"}))
+        .await
+        .unwrap();
+    assert!(!mira.board_changes);
+    let chat: Value = app.request(methods::TEAM_CHAT, json!({"id": mira.id})).await.unwrap();
+    let chat = chat["chat"].as_u64().unwrap();
+    let _: bool = app
+        .request(methods::TASKS_SET_SNAPSHOT, json!({"workspace": ws[0].id, "snapshot": {"version": 1, "tasks": [{"key": "ACME-212"}]}}))
+        .await
+        .unwrap();
+
+    // The chat's own `moonlet`, a local client that is not the app.
+    let mut cli = Client::connect(&d.socket, "moonlet-cli").await.unwrap();
+    let boards: Value = cli.request(methods::TEAM_TASKS, json!({"terminal": chat})).await.unwrap();
+    assert_eq!(boards, json!([{"workspace": ws[0].id, "snapshot": {"version": 1, "tasks": [{"key": "ACME-212"}]}}]));
+    let err = cli.request::<_, Value>(methods::TEAM_TASKS, json!({"terminal": 9999})).await.unwrap_err();
+    assert!(err.to_string().contains("no terminal 9999"), "{err}");
+
+    // The secret the chat's agent was started with proves a request is its own.
+    let token_file = d.home.path().join(".moonlet/team").join(&mira.id).join("token");
+    let mut token = String::new();
+    for _ in 0..200 {
+        token = std::fs::read_to_string(&token_file).unwrap_or_default();
+        if token.len() == 64 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(token.len(), 64, "the chat's agent got no secret");
+    let action = json!({"kind": "move", "board": "b1", "task": "linear:acme ACME-212", "column": "Testing"});
+    let forged = json!({"terminal": chat, "token": "guess", "action": action});
+    let err = cli.request::<_, Value>(methods::TEAM_TASK_REQUEST, forged).await.unwrap_err();
+    assert!(err.to_string().contains("this is not Mira's chat"), "{err}");
+    let move_it = json!({"terminal": chat, "token": token, "action": action});
+    let err = cli.request::<_, Value>(methods::TEAM_TASK_REQUEST, move_it.clone()).await.unwrap_err();
+    assert!(err.to_string().contains("Mira may not change tasks. Turn on Board changes in Mira's profile."), "{err}");
+    // Only moves, comments and reading comments, whatever is on.
+    let create = json!({"terminal": chat, "token": token, "action": {"kind": "create", "board": "b1"}});
+    let err = cli.request::<_, Value>(methods::TEAM_TASK_REQUEST, create).await.unwrap_err();
+    assert!(err.to_string().contains("a teammate cannot ask for create"), "{err}");
+
+    let _: Teammate = app.request(methods::TEAM_UPDATE, json!({"id": mira.id, "board_changes": true})).await.unwrap();
+    let asking = tokio::spawn(async move { cli.request::<_, Value>(methods::TEAM_TASK_REQUEST, move_it).await });
+    let ev = loop {
+        let f = tokio::time::timeout(Duration::from_secs(10), app.next_frame()).await.expect("no tasks.request").unwrap().unwrap();
+        if let Frame::Json(Message::Event { name, data }) = f
+            && name == "tasks.request"
+        {
+            break data;
+        }
+    };
+    assert_eq!(ev["workspace"], json!(ws[0].id));
+    assert_eq!(ev["action"], json!({"kind": "move", "board": "b1", "task": "linear:acme ACME-212", "column": "Testing"}));
+    let _: bool = app
+        .request(methods::TASKS_ANSWER, json!({"request_id": ev["request_id"], "ok": true, "result": {"moved": "Testing"}}))
+        .await
+        .unwrap();
+    assert_eq!(asking.await.unwrap().unwrap(), json!({"moved": "Testing"}));
+}

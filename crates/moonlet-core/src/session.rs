@@ -694,7 +694,12 @@ impl SessionManager {
         if let Some(ids) = &req.project_ids {
             self.check_team_projects(&now.workspace, ids)?;
         }
+        let pausing = req.paused == Some(true) && !now.paused;
         let t = self.team.update(req)?;
+        // Pausing stops the turn it is in the middle of.
+        if let (true, Some(chat), Some(chats)) = (pausing, t.chat, self.chats.get()) {
+            let _ = chats.interrupt(chat);
+        }
         self.emit_team();
         Ok(t)
     }
@@ -762,12 +767,11 @@ impl SessionManager {
             agent: "claude".into(),
             model: t.model.clone(),
             effort: t.effort.clone(),
-            // No mode of its own: Claude's default, which asks.
-            mode: Some(launch.mode.clone()).filter(|m| !m.is_empty()),
+            mode: Some(launch.mode.clone()),
             name: launch.title.clone(),
             title: Some(launch.title.clone()),
             session_id: None,
-            env: Default::default(),
+            env: BTreeMap::from([(crate::team::TOKEN_ENV.to_string(), self.team.token(&t.id)?)]),
             add_dirs: vec![],
             settings: Some(launch.settings.clone()),
             workspace: Some(t.workspace.clone()),
@@ -792,6 +796,32 @@ impl SessionManager {
         all.into_iter()
             .filter(|p| crate::team::may_work_in(t, &p.id, st.holds_project(&t.workspace, &p.id, None)))
             .collect()
+    }
+
+    /// The workspace whose boards terminal `t` reads (X127): its teammate's,
+    /// or its session's.
+    pub fn board_workspace(&self, t: TerminalId) -> Result<String> {
+        if let Some(m) = self.teammate_of(t) {
+            return Ok(m.workspace);
+        }
+        let info = self.terminals.list().into_iter().find(|i| i.id == t).with_context(|| format!("no terminal {t}"))?;
+        info.session_id
+            .as_deref()
+            .and_then(|id| self.session(id).ok())
+            .and_then(|s| s.workspace_id)
+            .context("this terminal belongs to no workspace")
+    }
+
+    /// The workspace in which the teammate whose chat is `t` may send the
+    /// app a task request of `kind` (X127); refused for any other terminal.
+    pub fn teammate_task_workspace(&self, t: TerminalId, token: &str, kind: &str) -> Result<String> {
+        let m = self.teammate_of(t).context("only a teammate's chat changes tasks this way")?;
+        // Proven by the secret only that chat's agent was given.
+        if !self.team.holds_token(&m.id, token) {
+            bail!("this is not {}'s chat", m.name);
+        }
+        crate::team::may_ask_task(&m, kind)?;
+        Ok(m.workspace)
     }
 
     /// Refuses a message to a paused teammate's chat.
@@ -1876,19 +1906,22 @@ impl SessionManager {
                 })
             }
         });
-        if let Some((parent_mode, _, _)) = &parent_run {
+        // The teammate whose chat asks (X127). Its sessions run in its own
+        // mode at most, whatever mode its chat is in.
+        let from_chat = parent.as_ref().and_then(|p| self.teammate_of(p.id));
+        // A session the teammate started asks under the same limits, so
+        // they hold however many sessions deep the work goes.
+        let teammate = from_chat.clone().or_else(|| {
+            let started_by = parent.as_ref()?.session_id.as_deref().and_then(|id| self.session(id).ok())?.teammate?;
+            self.team.get(&started_by)
+        });
+        if let (None, Some((parent_mode, _, _))) = (&from_chat, &parent_run) {
             req.mode = Some(crate::chat::spawned_mode(req.mode.as_deref(), parent_mode.as_deref())?);
         }
-        // The teammate whose chat asks (X127): it keeps to its projects,
-        // and its sessions are its workspace's.
-        // A session the teammate started asks under the same limits, so
-        // the limit holds however many sessions deep the work goes.
-        let teammate = parent.as_ref().and_then(|p| {
-            self.teammate_of(p.id).or_else(|| {
-                let started_by = p.session_id.as_deref().and_then(|id| self.session(id).ok())?.teammate?;
-                self.team.get(&started_by)
-            })
-        });
+        if let Some(t) = &teammate {
+            req.mode = Some(crate::chat::spawned_mode(req.mode.as_deref(), t.mode.as_deref())?);
+        }
+        // It keeps to its projects, and its sessions are its workspace's.
         if let Some(t) = &teammate {
             if t.paused {
                 bail!("{} is paused", t.name);
@@ -5624,5 +5657,26 @@ mod tests {
         mgr.hire_teammate(TeamHire { workspace: lab.id.clone(), name: "Otto".into(), role: "QA".into(), ..Default::default() }).unwrap();
         mgr.delete_workspace(&lab.id).unwrap();
         assert!(mgr.list_team().is_empty());
+    }
+
+    /// X127: the chat asks before anything outside its rules, and the
+    /// teammate's own mode caps its sessions.
+    #[tokio::test]
+    async fn a_teammates_chat_is_manual_and_its_sessions_run_in_its_mode_at_most() {
+        let (repo, _home, mgr, chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let t = mgr
+            .hire_teammate(TeamHire { workspace: ws, name: "Quinn".into(), role: "QA".into(), mode: Some("acceptEdits".into()), ..Default::default() })
+            .unwrap();
+        let chat = mgr.teammate_chat(&t.id, Path::new("/opt/moonlet")).unwrap();
+        assert_eq!(chats.state(chat).unwrap().mode.as_deref(), Some("manual"));
+        let s = mgr.create_session(spawn_req(&r.id, "Inherits", None, Some(chat))).await.unwrap();
+        assert_eq!(s.mode.as_deref(), Some("acceptEdits"));
+        let err = mgr.create_session(spawn_req(&r.id, "Wider", Some("auto"), Some(chat))).await.unwrap_err();
+        assert_eq!(err.to_string(), "permission mode auto is more permissive than the parent's acceptEdits");
+        // A request to change tasks is the chat's own only with its secret.
+        let err = mgr.teammate_task_workspace(chat, "guess", "comments").unwrap_err();
+        assert_eq!(err.to_string(), "this is not Quinn's chat");
     }
 }

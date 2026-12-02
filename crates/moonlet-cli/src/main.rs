@@ -10,6 +10,7 @@ mod exec;
 mod hook;
 mod ps;
 mod session;
+mod task;
 mod term;
 mod worker;
 
@@ -138,6 +139,12 @@ enum Cmd {
     Session {
         #[command(subcommand)]
         action: SessionAction,
+    },
+    /// The boards of this workspace: list tasks, and, from a teammate's
+    /// chat, move one or comment on it (X127).
+    Task {
+        #[command(subcommand)]
+        action: TaskAction,
     },
     /// Design systems built from a project's code (X64), and designs made on them (X65).
     Design {
@@ -374,6 +381,25 @@ enum ProjectAction {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum TaskAction {
+    /// List each board's columns and tasks, as moonlet last synced them.
+    Ls {
+        /// Only the board of this name.
+        #[arg(long)]
+        board: Option<String>,
+        /// The whole snapshot as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Move a task to a column of its board, by the column's name.
+    Move { key: String, column: Vec<String> },
+    /// Comment on a task.
+    Comment { key: String, text: Vec<String> },
+    /// Print a task's comments.
+    Comments { key: String },
 }
 
 #[derive(Subcommand)]
@@ -876,6 +902,38 @@ async fn run(cmd: Cmd, socket: PathBuf) -> Result<()> {
         }
         Cmd::Design { action } => design_cmd(&socket, action).await?,
         Cmd::Artifact { action } => artifact_cmd(&socket, action).await?,
+        Cmd::Task { action } => {
+            let Some(terminal) = terminal_from_env() else {
+                bail!("moonlet task runs inside a moonlet session or a teammate's chat");
+            };
+            let mut c = connect(&socket).await?;
+            let shared: Vec<methods::WorkspaceSnapshot> = c.request(methods::TEAM_TASKS, methods::TeamTerminal { terminal }).await.map_err(plain)?;
+            let Some(snapshot) = shared.into_iter().next().map(|s| s.snapshot) else {
+                bail!("moonlet has shared no board of this workspace yet. Open Tasks in moonlet on the Mac.");
+            };
+            let ask = |kind: &str, key: &str, more: serde_json::Value| -> Result<methods::TeamTaskRequest> {
+                let (board, id) = task::locate(&snapshot, key)?;
+                let mut action = serde_json::json!({ "kind": kind, "board": board, "task": id });
+                action.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap_or_default());
+                let token = std::env::var(moonlet_core::team::TOKEN_ENV).unwrap_or_default();
+                Ok(methods::TeamTaskRequest { terminal, token, action })
+            };
+            let request = match action {
+                TaskAction::Ls { json: true, .. } => {
+                    println!("{}", serde_json::to_string_pretty(&snapshot)?);
+                    return Ok(());
+                }
+                TaskAction::Ls { board, .. } => {
+                    print!("{}", task::list(&snapshot, board.as_deref())?);
+                    return Ok(());
+                }
+                TaskAction::Move { key, column } => ask("move", &key, serde_json::json!({ "column": column.join(" ") }))?,
+                TaskAction::Comment { key, text } => ask("comment", &key, serde_json::json!({ "body": text.join(" ") }))?,
+                TaskAction::Comments { key } => ask("comments", &key, serde_json::json!({}))?,
+            };
+            let result: serde_json::Value = c.request(methods::TEAM_TASK_REQUEST, request).await.map_err(plain)?;
+            println!("{}", serde_json::to_string_pretty(&result)?);
+        }
         Cmd::Project {
             action: ProjectAction::Ls { json },
         } => {

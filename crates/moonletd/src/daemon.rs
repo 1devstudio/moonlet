@@ -542,6 +542,9 @@ const LOCAL_METHODS: &[&str] = &[
     m::PROJECT_IDENTITY,
     m::WORKER_LIST,
     m::SYNC_LIST,
+    // `moonlet task …` from a teammate's chat or a session's agent (X127).
+    m::TEAM_TASKS,
+    m::TEAM_TASK_REQUEST,
 ];
 
 /// What a local connection that did not prove it is the app hears when it
@@ -1976,6 +1979,25 @@ impl Daemon {
             return Err(RpcError::new("invalid_params", "an archived session's plan is read only"));
         }
         Ok(())
+    }
+
+    /// Asks the app to act on a task of `workspace` and waits for its
+    /// answer (X76). One app does it, the longest connected: two would
+    /// create two issues. Registered under the apps' lock, so the app
+    /// leaving ends it.
+    async fn ask_app_for_task(&self, workspace: String, action: Value) -> HandlerResult {
+        let started = {
+            let apps = self.apps.lock().unwrap();
+            apps.iter().next().map(|(id, tx)| (*id, tx.clone(), self.task_relay.start(*id, workspace, action)))
+        };
+        let Some((app, tx, waiting)) = started else {
+            return Err(RpcError::new("failed", "Open moonlet on the Mac to change tasks."));
+        };
+        if !tx.send(moonlet_proto::Frame::Json(Message::event(m::EV_TASKS_REQUEST, &waiting.event))) {
+            self.task_relay.closed(app);
+        }
+        let result = self.task_relay.wait(waiting).await.map_err(|e| RpcError::new("failed", e.to_string()))?;
+        ok(result)
     }
 
     async fn handle_call(self: &Arc<Self>, conn: &Arc<Conn>, method: &str, p: Value) -> HandlerResult {
@@ -8795,22 +8817,23 @@ impl Daemon {
                 self.terminals.emit(Message::event(m::EV_TASKS_CHANGED, &r));
                 ok(true)
             }
+            m::TEAM_TASKS => {
+                let r: m::TeamTerminal = params(p)?;
+                let workspace = w.board_workspace(r.terminal).map_err(internal)?;
+                self.prune_boards();
+                ok(self.task_snapshots.get(Some(&workspace)))
+            }
+            // The app acts as the user on the tracker for a teammate whose
+            // Board changes the user turned on (X127).
+            m::TEAM_TASK_REQUEST => {
+                let r: m::TeamTaskRequest = params(p)?;
+                let kind = r.action.get("kind").and_then(|k| k.as_str()).unwrap_or_default().to_string();
+                let workspace = w.teammate_task_workspace(r.terminal, &r.token, &kind).map_err(|e| RpcError::new("forbidden", e.to_string()))?;
+                self.ask_app_for_task(workspace, r.action).await
+            }
             m::TASKS_REQUEST => {
                 let r: m::TasksRequest = params(p)?;
-                // One app does it, the longest connected: two would create two issues.
-                // Registered under the apps' lock, so the app leaving ends it (X76).
-                let started = {
-                    let apps = self.apps.lock().unwrap();
-                    apps.iter().next().map(|(id, tx)| (*id, tx.clone(), self.task_relay.start(*id, r.workspace, r.action)))
-                };
-                let Some((app, tx, waiting)) = started else {
-                    return Err(RpcError::new("failed", "Open moonlet on the Mac to change tasks."));
-                };
-                if !tx.send(moonlet_proto::Frame::Json(Message::event(m::EV_TASKS_REQUEST, &waiting.event))) {
-                    self.task_relay.closed(app);
-                }
-                let result = self.task_relay.wait(waiting).await.map_err(|e| RpcError::new("failed", e.to_string()))?;
-                ok(result)
+                self.ask_app_for_task(r.workspace, r.action).await
             }
             m::TASKS_ANSWER => {
                 let r: m::TasksAnswer = params(p)?;

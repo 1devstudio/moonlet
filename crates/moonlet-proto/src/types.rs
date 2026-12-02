@@ -1045,6 +1045,9 @@ pub struct Teammate {
     pub all_projects: bool,
     #[serde(default)]
     pub paused: bool,
+    /// It may move tasks and comment on them, as the user, through the app.
+    #[serde(default)]
+    pub board_changes: bool,
     /// Its chat's terminal, once started.
     #[serde(default)]
     pub chat: Option<u32>,

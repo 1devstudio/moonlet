@@ -15,7 +15,16 @@ use serde::{Deserialize, Serialize};
 struct Saved {
     #[serde(default)]
     teammates: Vec<Teammate>,
+    /// Each teammate's secret, by id: its chat's agent gets it in
+    /// [`TOKEN_ENV`] and the `moonlet` it runs sends it back, so a request
+    /// to change tasks comes from that chat and not from a process that
+    /// only names its terminal. Never sent to an app.
+    #[serde(default)]
+    tokens: std::collections::BTreeMap<String, String>,
 }
+
+/// The variable a teammate's chat carries its secret in.
+pub const TOKEN_ENV: &str = "MOONLET_TEAMMATE_TOKEN";
 
 pub struct Team {
     file: PathBuf,
@@ -66,6 +75,7 @@ impl Team {
             all_projects: req.all_projects.unwrap_or(req.project_ids.is_empty()),
             project_ids: req.project_ids,
             paused: false,
+            board_changes: false,
             chat: None,
             hired_at: now,
         };
@@ -112,9 +122,35 @@ impl Team {
         if let Some(paused) = req.paused {
             t.paused = paused;
         }
+        if let Some(on) = req.board_changes {
+            t.board_changes = on;
+        }
         saved.teammates[at] = t.clone();
         self.save(&saved)?;
         Ok(t)
+    }
+
+    /// The teammate's secret, made the first time it is asked for.
+    pub fn token(&self, id: &str) -> Result<String> {
+        let mut saved = self.saved.lock().unwrap();
+        position(&saved.teammates, id)?;
+        if let Some(t) = saved.tokens.get(id) {
+            return Ok(t.clone());
+        }
+        let token = format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
+        saved.tokens.insert(id.to_string(), token.clone());
+        self.save(&saved)?;
+        Ok(token)
+    }
+
+    /// Whether `token` is the secret of teammate `id`.
+    pub fn holds_token(&self, id: &str, token: &str) -> bool {
+        let saved = self.saved.lock().unwrap();
+        !token.is_empty() && saved.tokens.get(id).is_some_and(|t| t == token)
     }
 
     /// Records the teammate's chat, or that it has none any more.
@@ -131,6 +167,7 @@ impl Team {
         let mut saved = self.saved.lock().unwrap();
         let at = position(&saved.teammates, id)?;
         let t = saved.teammates.remove(at);
+        saved.tokens.remove(id);
         self.save(&saved)?;
         Ok(t)
     }
@@ -143,6 +180,9 @@ impl Team {
             .into_iter()
             .partition(|t| live.contains(&t.workspace));
         saved.teammates = kept;
+        for t in &gone {
+            saved.tokens.remove(&t.id);
+        }
         if !gone.is_empty() {
             self.save(&saved)?;
         }
@@ -194,6 +234,32 @@ pub fn may_work_in(t: &Teammate, project: &str, held: bool) -> bool {
     held && (t.all_projects || t.project_ids.iter().any(|p| p == project))
 }
 
+/// What a teammate's chat may ask the app to do with a task.
+const TASK_READS: [&str; 1] = ["comments"];
+const TASK_CHANGES: [&str; 2] = ["move", "comment"];
+
+/// Whether teammate `t` may send the app a task request of `kind`: reading
+/// comments always, a move or a comment once its Board changes are on, and
+/// nothing else.
+pub fn may_ask_task(t: &Teammate, kind: &str) -> Result<()> {
+    if t.paused {
+        bail!("{} is paused", t.name);
+    }
+    if TASK_READS.contains(&kind) {
+        return Ok(());
+    }
+    if !TASK_CHANGES.contains(&kind) {
+        bail!("a teammate cannot ask for {kind}");
+    }
+    if !t.board_changes {
+        bail!(
+            "{0} may not change tasks. Turn on Board changes in {0}'s profile.",
+            t.name
+        );
+    }
+    Ok(())
+}
+
 /// The launch of a teammate's chat in its folder `dir`. `projects` are the
 /// names of the projects it may work in, and `bin` the real path of the
 /// `moonlet` binary: a command naming it another way is never allowed by a
@@ -202,7 +268,11 @@ pub fn chat_launch(t: &Teammate, projects: &[String], dir: &Path, bin: &Path) ->
     let bin = bin.display();
     let settings = serde_json::json!({
         "permissions": {
-            "allow": [format!("Bash({bin} session:*)"), format!("Bash({bin} project:*)")],
+            "allow": [
+                format!("Bash({bin} session:*)"),
+                format!("Bash({bin} project:*)"),
+                format!("Bash({bin} task:*)"),
+            ],
             "deny": ["Edit", "Write", "NotebookEdit"],
         }
     });
@@ -222,9 +292,16 @@ pub fn chat_launch(t: &Teammate, projects: &[String], dir: &Path, bin: &Path) ->
          - `project ls` lists the projects you may work in.\n\
          - `session new <project> <prompt>` starts a session whose agent does the work.\n\
          - `session ls` lists the sessions, `session wait <id>` waits for one, \
-         `session read <id>` prints its agent's last reply, and `session send <id> <text>` answers it.\n\n\
+         `session read <id>` prints its agent's last reply, and `session send <id> <text>` answers it.\n\
+         - `task ls` lists the workspace's boards and tasks, `task comments <key>` prints a task's comments, \
+         and `task move <key> <column>` and `task comment <key> <text>` change a task{}.\n\n\
          Projects you may work in: {}.\n\n\
          Say hello in one line, then wait for the first request.",
+        if t.board_changes {
+            ""
+        } else {
+            ", once the user turns on Board changes in your profile"
+        },
         if projects.is_empty() {
             "none yet".to_string()
         } else {
@@ -236,7 +313,9 @@ pub fn chat_launch(t: &Teammate, projects: &[String], dir: &Path, bin: &Path) ->
         add_dirs: vec![],
         settings: settings.to_string(),
         title: t.name.clone(),
-        mode: t.mode.clone().unwrap_or_default(),
+        // The chat asks before anything its rules do not allow, whatever
+        // mode the teammate's sessions run in.
+        mode: "manual".into(),
         prompt,
     }
 }
@@ -427,7 +506,7 @@ mod tests {
         );
         assert_eq!(launch.cwd, "/home/team/t1");
         assert_eq!(launch.title, "Mira");
-        assert_eq!(launch.mode, "");
+        assert_eq!(launch.mode, "manual");
         assert!(launch.prompt.starts_with(
             "You are Mira, Staff manager on this moonlet workspace's team.\n\nYour standing instructions:\nKeep the board tidy.\n\n"
         ), "{}", launch.prompt);
@@ -445,9 +524,80 @@ mod tests {
             "{}",
             launch.prompt
         );
+        assert!(
+            launch.prompt.contains(
+                "`task move <key> <column>` and `task comment <key> <text>` change a task, once the user turns on Board changes in your profile.\n"
+            ),
+            "{}",
+            launch.prompt
+        );
         assert_eq!(
             launch.settings,
-            r#"{"permissions":{"allow":["Bash(/opt/moonlet session:*)","Bash(/opt/moonlet project:*)"],"deny":["Edit","Write","NotebookEdit"]}}"#
+            r#"{"permissions":{"allow":["Bash(/opt/moonlet session:*)","Bash(/opt/moonlet project:*)","Bash(/opt/moonlet task:*)"],"deny":["Edit","Write","NotebookEdit"]}}"#
+        );
+    }
+
+    #[test]
+    fn a_teammates_secret_is_its_own_and_goes_with_it() {
+        let (dir, team) = team();
+        team.hire(mira(), "t1".into(), 1).unwrap();
+        team.hire(
+            TeamHire {
+                name: "Otto".into(),
+                ..mira()
+            },
+            "t2".into(),
+            2,
+        )
+        .unwrap();
+        let token = team.token("t1").unwrap();
+        assert_eq!(token.len(), 64);
+        assert_eq!(team.token("t1").unwrap(), token);
+        assert!(team.holds_token("t1", &token));
+        assert!(!team.holds_token("t2", &token));
+        assert!(!team.holds_token("t1", ""));
+        assert!(!team.holds_token("t1", "guess"));
+        // Kept over a restart, never listed, gone with the teammate.
+        let again = Team::load(dir.path().join("team.json"));
+        assert!(again.holds_token("t1", &token));
+        assert!(
+            !serde_json::to_string(&again.list())
+                .unwrap()
+                .contains(&token)
+        );
+        again.let_go("t1").unwrap();
+        assert!(!again.holds_token("t1", &token));
+    }
+
+    #[test]
+    fn a_teammate_changes_tasks_only_with_board_changes_on() {
+        let (_dir, team) = team();
+        let t = team.hire(mira(), "t1".into(), 1).unwrap();
+        assert!(may_ask_task(&t, "comments").is_ok());
+        assert_eq!(
+            refusal(may_ask_task(&t, "move")),
+            "Mira may not change tasks. Turn on Board changes in Mira's profile."
+        );
+        assert_eq!(
+            refusal(may_ask_task(&t, "create")),
+            "a teammate cannot ask for create"
+        );
+        let on = TeamUpdate {
+            id: "t1".into(),
+            board_changes: Some(true),
+            ..Default::default()
+        };
+        let t = team.update(on).unwrap();
+        assert!(may_ask_task(&t, "move").is_ok());
+        assert!(may_ask_task(&t, "comment").is_ok());
+        let paused = TeamUpdate {
+            id: "t1".into(),
+            paused: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(
+            refusal(may_ask_task(&team.update(paused).unwrap(), "comments")),
+            "Mira is paused"
         );
     }
 }

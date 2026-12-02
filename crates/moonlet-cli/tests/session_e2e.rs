@@ -347,3 +347,49 @@ async fn moonlet_ps_lists_a_sessions_processes_and_moonlet_kill_stops_one() {
     assert_eq!(String::from_utf8_lossy(&refused.stdout), "nothing to stop\n");
     assert_eq!(String::from_utf8_lossy(&refused.stderr), "moonlet: not processes of this session: 1\n");
 }
+
+/// X127: `moonlet task ls` prints the boards the app shared for the
+/// caller's workspace, and only a teammate's chat changes a task.
+#[tokio::test]
+async fn an_agent_lists_the_tasks_of_its_workspaces_boards() {
+    let d = Daemon::start().await;
+    let api = d.home.path().join("code/api");
+    git_repo(&api);
+    let mut c = Client::connect_app(&d.socket, d.home.path()).await.unwrap();
+    let api_p: Project = c.request(methods::PROJECT_ADD, serde_json::json!({"path": api})).await.unwrap();
+    let s: Session = c
+        .request(methods::SESSION_CREATE, serde_json::json!({"project_id": api_p.id, "name": "Billing export", "agent": "none"}))
+        .await
+        .unwrap();
+    let agent = Some(s.terminals[0]);
+
+    let out = d.moonlet(agent, &["task", "ls"]);
+    assert!(!out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "moonlet: moonlet has shared no board of this workspace yet. Open Tasks in moonlet on the Mac.\n"
+    );
+
+    let snapshot = serde_json::json!({
+        "version": 1,
+        "boards": [{"id": "b1", "name": "Acme", "columns": [{"name": "Todo"}, {"name": "Testing"}]}],
+        "tasks": [{"connection": "linear:acme", "key": "ACME-187", "title": "Export orders as CSV", "column": "in_progress", "assignees": ["alex"], "tracker": {"id": "x", "state": "Testing", "source": "ACME"}}],
+        "boardData": {"b1": {"keys": ["linear:acme ACME-187"]}}
+    });
+    let _: bool = c
+        .request(methods::TASKS_SET_SNAPSHOT, serde_json::json!({"workspace": s.workspace_id, "snapshot": snapshot}))
+        .await
+        .unwrap();
+    let out = d.moonlet(agent, &["task", "ls"]);
+    assert_eq!(
+        stdout(&out),
+        "# Acme\nColumns: Todo, Testing\nKEY          STATE            ASSIGNEES        TITLE\nACME-187     Testing          alex             Export orders as CSV\n"
+    );
+
+    // A session's agent reads the board; changing a task is a teammate's.
+    let out = d.moonlet(agent, &["task", "move", "ACME-187", "Todo"]);
+    assert!(!out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "moonlet: only a teammate's chat changes tasks this way\n");
+    let out = d.moonlet(None, &["task", "ls"]);
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "moonlet: moonlet task runs inside a moonlet session or a teammate's chat\n");
+}

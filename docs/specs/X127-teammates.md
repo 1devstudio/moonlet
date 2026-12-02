@@ -37,17 +37,28 @@ Chat
 
 - [ ] `team.chat` on a teammate with no chat starts one in the teammate's folder and returns its id; a second call returns the same chat.
 - [ ] The chat's first prompt holds the teammate's name, role, standing instructions and the names of its projects.
-- [ ] The chat's settings allow the `session` and `project` commands of moonlet's own binary, and deny `Edit`, `Write` and `NotebookEdit`.
+- [ ] The chat's settings allow the `session`, `project` and `task` commands of moonlet's own binary, and deny `Edit`, `Write` and `NotebookEdit`.
+- [ ] The chat runs in Manual mode, whatever mode the teammate's sessions run in: it asks before anything its rules do not allow.
+- [ ] Pausing a teammate stops the turn its chat is in.
 - [ ] A paused teammate's chat refuses a new message with "<name> is paused", and a paused teammate starts no session.
 
 Delegation
 
 - [ ] A session a teammate's chat starts carries the teammate's id in `teammate`, and is its workspace's.
+- [ ] It runs in the teammate's mode when none is asked for, and never in a more permissive one.
 - [ ] A teammate's chat starting a session in a project outside its projects is refused, naming the project.
 - [ ] A teammate with no project limit (`all_projects`) may start a session in any project of its workspace, and in no other workspace's.
 - [ ] A project named for a teammate must be in the teammate's workspace.
 - [ ] A session a teammate started asks under the teammate's limits too: the sessions it starts keep to the teammate's projects, carry the teammate, and are refused while the teammate is paused. Once the teammate is let go, they are the user's.
 - [ ] `moonlet project ls` run from a teammate's chat lists only the projects the teammate may work in.
+
+Boards
+
+- [ ] `moonlet task ls` from a teammate's chat, or from a session's terminal, prints each board of that workspace with its columns and its tasks: key, state, assignees and title. `--board <name>` prints one board, `--json` the whole snapshot.
+- [ ] With no board shared for the workspace it says to open Tasks in moonlet on the Mac; outside a moonlet terminal it says where it runs.
+- [ ] `moonlet task comments <key>` from a teammate's chat prints the task's comments.
+- [ ] `moonlet task move <key> <column>` and `moonlet task comment <key> <text>` are refused with "<name> may not change tasks. Turn on Board changes in <name>'s profile." until the teammate's Board changes are on; then the app makes the change, as it does for a phone (X76).
+- [ ] Any other request, a paused teammate's, one from a terminal that is no teammate's chat, and one without the chat's own secret are refused.
 
 Sidebar (pages of the `team` design)
 
@@ -73,6 +84,10 @@ As drawn in the `team` design: `empty`, `hire`, `hire--projects-open`, `index`, 
 - `team.chat { id }` → `{ chat }`: the teammate's chat, started when it has none
 - Event `team.changed {}`
 - `Session.teammate`: the id of the teammate whose chat started the session.
+- `team.tasks { terminal }` → `WorkspaceSnapshot[]`: the boards of the workspace the terminal belongs to.
+- `team.task_request { terminal, token, action }` → the app's result; `action` is X76's `move`, `comment` or `comments`.
+- `team.update` also takes `board_changes`.
+- CLI: `moonlet task ls [--board <name>] [--json]`, `moonlet task move <key> <column>`, `moonlet task comment <key> <text>`, `moonlet task comments <key>`.
 - `session.create { spawned_by }` (X22): when the terminal is a teammate's chat, the teammate's limits apply.
 - `project.list { terminal? }`: for a teammate's chat, only the projects the teammate may work in. `moonlet project ls` and `moonlet session new` send the caller's terminal.
 
@@ -80,7 +95,8 @@ As drawn in the `team` design: `empty`, `hire`, `hire--projects-open`, `index`, 
 
 ## Data and config
 
-- `team.json` beside `state.json`: the teammates of this host. It is written whole on each change.
+- `team.json` beside `state.json`: the teammates of this host, and each one's secret. It is written whole on each change, readable by the user only.
+- `MOONLET_TEAMMATE_TOKEN` in a teammate's chat: its secret.
 - `<moonlet home>/team/<teammate id>/`: the teammate's folder, where its chat runs. It holds no repository.
 
 ## Security considerations
@@ -89,13 +105,15 @@ As drawn in the `team` design: `empty`, `hire`, `hire--projects-open`, `index`, 
 - A session a teammate starts runs in a mode no more permissive than the teammate's own (as X22 does for a parent session).
 - The chat's settings deny the file-editing tools, so a teammate cannot change code outside a session.
 - A teammate's instructions are the user's own text and go into the prompt as written.
+- The chat runs in Manual mode, so a command that is not one of the allowed `moonlet` commands asks the user first. This is what keeps a teammate from calling `moonlet` without naming its terminal, which would skip its project limit.
+- Changing a task acts as the user on the tracker. It is off for each teammate until the user turns on its Board changes, and the request must carry the secret the daemon gave that chat alone: naming the chat's terminal is not enough. A process of the same user that reads the chat's environment could still send it.
+- Known gaps, as in X22: `moonlet session read` and `send` reach any session of the host, not only those in the teammate's projects, and the terminal a `session.create` names is not proven.
 
 ## Out of scope
 
 - Phase 2: teammate asks teammate (`moonlet team ask`), the Work tab, Take over.
 - Phase 3: routines, events and schedules, limits on sessions and spend, board changes that ask first.
 - Phase 4: the phone pages, the team overview.
-- Asking about boards (`moonlet task ls`, moving and commenting on tasks): the next slice of this phase, with its own criteria.
 - Editing a teammate's name, role, instructions and projects after hiring (the Profile tab); `team.update` already takes them.
 - Memory (`MEMORY.md`, `TEAM.md`, the daily log, nightly consolidation) and sharing a teammate between hosts.
 - Session labels and the pinned section, which have their own designs.
@@ -105,6 +123,8 @@ As drawn in the `team` design: `empty`, `hire`, `hire--projects-open`, `index`, 
 - Unit (`moonlet-core/src/team.rs`): hire, update, let go, the refusals, reload from the file, `may_work_in`.
 - Unit (`moonlet-core/src/team.rs`): the first prompt and the settings of a teammate's chat, as literals.
 - Daemon (`moonletd/tests/team.rs`): the RPCs, `team.changed`, and a restart.
+- Daemon (`moonletd/tests/daemon.rs`): a teammate reads the board, and changes a task only with Board changes on and its secret.
+- CLI (`moonlet-cli/src/task.rs`, `tests/session_e2e.rs`): the listing, finding a task by key, and `moonlet task ls` from a session.
 - Unit (`moonlet-core/src/session.rs`): the chat starts once in the teammate's folder; a session from it carries `teammate`; a project outside the list, and a paused teammate, are refused; hiring checks the workspace and projects; a deleted workspace takes its teammates.
 - Desktop (`apps/desktop/src/lib/team.test.ts`): the rows of the Team section, the row's end icon, whether Hire may be pressed, the roles and colours, who started a session, the header's line.
 - e2e (`apps/desktop/e2e/specs/team.e2e.ts`): hire a teammate, see it in the sidebar and on its page, pause it, let it go.
