@@ -739,6 +739,9 @@ impl SessionManager {
     /// session, in the teammate's folder and its workspace's Claude profile.
     /// `bin` is the real path of the `moonlet` binary its rules allow.
     pub fn teammate_chat(&self, id: &str, bin: &Path) -> Result<TerminalId> {
+        // One at a time: two windows opening the teammate start one chat.
+        static STARTING: Mutex<()> = Mutex::new(());
+        let _one = STARTING.lock().unwrap_or_else(|e| e.into_inner());
         let t = self.team.get(id).with_context(|| format!("no teammate {id}"))?;
         if let Some(chat) = t.chat {
             if self.terminals.list().iter().any(|i| i.id == chat && i.chat) {
@@ -1878,7 +1881,14 @@ impl SessionManager {
         }
         // The teammate whose chat asks (X127): it keeps to its projects,
         // and its sessions are its workspace's.
-        let teammate = parent.as_ref().and_then(|p| self.teammate_of(p.id));
+        // A session the teammate started asks under the same limits, so
+        // the limit holds however many sessions deep the work goes.
+        let teammate = parent.as_ref().and_then(|p| {
+            self.teammate_of(p.id).or_else(|| {
+                let started_by = p.session_id.as_deref().and_then(|id| self.session(id).ok())?.teammate?;
+                self.team.get(&started_by)
+            })
+        });
         if let Some(t) = &teammate {
             if t.paused {
                 bail!("{} is paused", t.name);
@@ -5562,6 +5572,49 @@ mod tests {
         assert_eq!(mgr.hire_teammate(hire("nope", vec![])).unwrap_err().to_string(), "no such workspace");
         let ws = mgr.list_workspaces()[0].id.clone();
         assert_eq!(mgr.hire_teammate(hire(&ws, vec!["p404".into()])).unwrap_err().to_string(), "no project p404");
+    }
+
+    #[tokio::test]
+    async fn a_session_a_teammate_started_keeps_to_the_teammates_projects() {
+        let (repo, _home, mgr, _chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let other = crate::git::tests::repo().await;
+        let o = mgr.add_project(&other.path().display().to_string()).await.unwrap();
+        let (t, chat) = teammate(&mgr, vec![r.id.clone()]).await;
+        let first = mgr.create_session(spawn_req(&r.id, "Search bug", None, Some(chat))).await.unwrap();
+        // The session's own agent asks for the next ones.
+        let agent = first.terminals[0];
+        let err = mgr.create_session(spawn_req(&o.id, "Elsewhere", None, Some(agent))).await.unwrap_err();
+        assert_eq!(err.to_string(), format!("Mira may not work in {}", o.name));
+        let second = mgr.create_session(spawn_req(&r.id, "Search tests", None, Some(agent))).await.unwrap();
+        assert_eq!(second.teammate.as_deref(), Some(t.id.as_str()));
+        mgr.update_teammate(TeamUpdate { id: t.id.clone(), paused: Some(true), ..Default::default() }).unwrap();
+        let err = mgr.create_session(spawn_req(&r.id, "Paused", None, Some(agent))).await.unwrap_err();
+        assert_eq!(err.to_string(), "Mira is paused");
+        // Let go, the sessions are the user's, with no limit.
+        mgr.let_go_teammate(&t.id).unwrap();
+        mgr.create_session(spawn_req(&o.id, "Elsewhere", None, Some(agent))).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_teammates_projects_are_its_workspaces() {
+        let (repo, _home, mgr) = setup().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let lab = workspace(&mgr, "Lab", vec![]);
+        let err = mgr
+            .hire_teammate(TeamHire { workspace: lab.id.clone(), name: "Otto".into(), role: "QA".into(), project_ids: vec![r.id.clone()], ..Default::default() })
+            .unwrap_err();
+        assert_eq!(err.to_string(), format!("{} is not in this workspace", r.name));
+    }
+
+    #[tokio::test]
+    async fn a_workspace_merged_away_lets_its_teammates_go() {
+        let (_repo, _home, mgr) = setup().await;
+        let lab = workspace(&mgr, "Lab", vec![]);
+        mgr.hire_teammate(TeamHire { workspace: lab.id.clone(), name: "Otto".into(), role: "QA".into(), ..Default::default() }).unwrap();
+        let personal = mgr.list_workspaces()[0].id.clone();
+        mgr.merge_workspace(&lab.id, &personal).unwrap();
+        assert!(mgr.list_team().is_empty());
     }
 
     #[tokio::test]

@@ -38,7 +38,16 @@ export interface HireForm {
   instructions: string;
   color: WorkspaceColor;
   projects: string[];
+  /** The permission mode of the sessions the teammate starts. */
+  mode: string;
 }
+
+/** The modes a teammate's sessions may run in, the first picked at first. */
+export const SESSION_MODES: readonly { id: string; label: string }[] = [
+  { id: "acceptEdits", label: "Accept edits" },
+  { id: "manual", label: "Manual" },
+  { id: "auto", label: "Auto" },
+];
 
 export const canHire = (f: Pick<HireForm, "name" | "role">) => !!f.name.trim() && !!f.role.trim();
 
@@ -51,6 +60,7 @@ export function hireParams(workspace: string, f: HireForm): TeamHire {
     color: f.color,
     project_ids: f.projects,
     all_projects: f.projects.length === 0,
+    mode: f.mode,
   };
 }
 
@@ -92,3 +102,15 @@ export function workspaceProjects<P extends { id: string }>(ws: { section_ids: s
   const ids = [...new Set(ws.section_ids.flatMap((id) => sections.find((sec) => sec.id === id)?.project_ids ?? []))];
   return ids.flatMap((id) => projects.find((p) => p.id === id) ?? []);
 }
+
+/** The form once a role is picked: its role and what it does filled in, or
+ *  both left to the user for Blank. */
+export function withTemplate(f: HireForm, role: string): HireForm {
+  const t = ROLE_TEMPLATES.find((r) => r.role === role);
+  if (!t) return f;
+  return { ...f, role: t.role === "Blank" ? "" : t.role, instructions: t.instructions };
+}
+
+/** Whether the app asks the daemon for the teammate's chat: when it has
+ *  none, or the one recorded is no terminal any more (`known`), unless paused. */
+export const chatToStart = (t: Teammate, known: boolean): boolean => !t.paused && !(t.chat != null && known);

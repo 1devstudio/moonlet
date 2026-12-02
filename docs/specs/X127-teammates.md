@@ -46,6 +46,7 @@ Delegation
 - [ ] A teammate's chat starting a session in a project outside its projects is refused, naming the project.
 - [ ] A teammate with no project limit (`all_projects`) may start a session in any project of its workspace, and in no other workspace's.
 - [ ] A project named for a teammate must be in the teammate's workspace.
+- [ ] A session a teammate started asks under the teammate's limits too: the sessions it starts keep to the teammate's projects, carry the teammate, and are refused while the teammate is paused. Once the teammate is let go, they are the user's.
 - [ ] `moonlet project ls` run from a teammate's chat lists only the projects the teammate may work in.
 
 Sidebar (pages of the `team` design)
@@ -53,7 +54,7 @@ Sidebar (pages of the `team` design)
 - [ ] `empty`: a workspace with no teammate shows **Team** with the **+** button and no rows. (The page's centre card with role buttons is not built in this phase.)
 - [ ] `index`: teammates are listed in the order hired, each with its mark (its initial on its colour), name and role.
 - [ ] `index`: a teammate's row ends with one icon: working dots while its chat runs a turn, a question bubble when it waits for an answer (m49), zzz when it rests (m65), a pause icon when paused.
-- [ ] `hire`: Hire is disabled until the name and the role are filled in; the projects field (m355, m356) is a dropdown listing the workspace's projects, with "All projects" picked at first.
+- [ ] `hire`: Hire is disabled until the name and the role are filled in; the projects field (m355, m356) is a dropdown listing the workspace's projects, with "All projects" picked at first. The dialog also picks the permission mode of the teammate's sessions, Accept edits at first, whatever role is picked.
 - [ ] `hire`: the eight roles (m305) each fill in the role and what the teammate does; Blank leaves both to the user. A new teammate's mark takes the next of the five colours.
 - [ ] `index`: the teammate's page header (m136) shows its mark, name, and "<role> · <workspace> workspace · <projects>", with Pause and, under More, Let go. `paused`: Pause reads Resume.
 - [ ] `session`: a session a teammate started shows the teammate's mark on its row (m90) and a bar "Started by <name>" over its chat (m150) with "Open <name>". Once the teammate is let go, neither shows.

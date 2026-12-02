@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { cx } from "../lib/cx";
 import type { AgentState, Session, Teammate, WorkspaceColor } from "../lib/protocol";
 import { errorMessage, shownWorkspace, useStore } from "../lib/store";
-import { ROLE_TEMPLATES, type HireForm, type TeamEnd, canHire, hireParams, nextColor, startedBy, teamRows, teammateMeta, workspaceProjects } from "../lib/team";
+import { ROLE_TEMPLATES, type HireForm, type TeamEnd, canHire, hireParams, SESSION_MODES, chatToStart, nextColor, startedBy, teamRows, teammateMeta, withTemplate, workspaceProjects } from "../lib/team";
 import { hire, letGo, openTeammate, setPaused, startChat, teamOf, useTeam } from "../lib/teamStore";
 import { AgentView } from "./AgentView";
 import { Menu } from "./Menu";
@@ -136,7 +136,7 @@ function TeammateChat({ host, t }: { host: string; t: Teammate }) {
   const [error, setError] = useState<string | null>(null);
   const [tries, setTries] = useState(0);
   const known = useStore((s) => t.chat != null && !!s.terminals[host]?.[t.chat]);
-  const waits = t.chat == null && !t.paused;
+  const waits = chatToStart(t, known);
   useEffect(() => {
     if (!waits) return;
     setError(null);
@@ -193,12 +193,6 @@ export function TeammateView({ host, id }: { host: string; id: string }) {
   );
 }
 
-const MODES: readonly { id: string; label: string }[] = [
-  { id: "acceptEdits", label: "Accept edits" },
-  { id: "manual", label: "Manual" },
-  { id: "auto", label: "Auto" },
-];
-
 export function HireDialog({ host, workspace, role: asked }: { host: string; workspace: string; role?: string }) {
   const close = () => useStore.setState({ dialog: null });
   const ws = useStore((s) => s.workspaces[host]?.find((w) => w.id === workspace));
@@ -208,19 +202,17 @@ export function HireDialog({ host, workspace, role: asked }: { host: string; wor
   const projects = useMemo(() => (ws ? workspaceProjects(ws, sections ?? [], allProjects ?? []) : []), [ws, sections, allProjects]);
   const first = ROLE_TEMPLATES.find((t) => t.role === asked) ?? ROLE_TEMPLATES[0];
   const [template, setTemplate] = useState(first.role);
-  const [form, setForm] = useState<HireForm>({ name: "", role: first.role, instructions: first.instructions, color: nextColor(count) as WorkspaceColor, projects: [] });
-  const [mode, setMode] = useState(MODES[0].id);
+  const [form, setForm] = useState<HireForm>({ name: "", role: first.role, instructions: first.instructions, color: nextColor(count) as WorkspaceColor, projects: [], mode: SESSION_MODES[0].id });
   const [busy, setBusy] = useState(false);
   const who = form.name.trim() || "the teammate";
   const pick = (role: string) => {
-    const t = ROLE_TEMPLATES.find((r) => r.role === role)!;
     setTemplate(role);
-    setForm((f) => ({ ...f, role: role === "Blank" ? "" : t.role, instructions: t.instructions }));
+    setForm((f) => withTemplate(f, role));
   };
   const submit = async () => {
     if (!canHire(form) || busy) return;
     setBusy(true);
-    const t = await hire(host, { ...hireParams(workspace, form), mode });
+    const t = await hire(host, hireParams(workspace, form));
     setBusy(false);
     if (t) close();
   };
@@ -263,21 +255,20 @@ export function HireDialog({ host, workspace, role: asked }: { host: string; wor
         <Field label="Name">
           <input autoFocus aria-label="Name" className={inputCls} value={form.name} placeholder="Quinn" onChange={(e) => setForm({ ...form, name: e.target.value })} onKeyDown={(e) => e.key === "Enter" && void submit()} />
         </Field>
-        {template === "Blank" ? (
+        {template === "Blank" && (
           <Field label="Role">
             <input aria-label="Role name" className={inputCls} value={form.role} placeholder="Release manager" onChange={(e) => setForm({ ...form, role: e.target.value })} />
           </Field>
-        ) : (
-          <Field label={`Permission mode of ${who}'s sessions`}>
-            <select aria-label="Permission mode" className={selectCls} value={mode} onChange={(e) => setMode(e.target.value)}>
-              {MODES.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-          </Field>
         )}
+        <Field label={`Permission mode of ${who}'s sessions`}>
+          <select aria-label="Permission mode" className={selectCls} value={form.mode} onChange={(e) => setForm({ ...form, mode: e.target.value })}>
+            {SESSION_MODES.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+        </Field>
       </div>
       <Field label={`What ${who} does`}>
         <textarea aria-label="Instructions" rows={4} className={cx(inputCls, "resize-none")} value={form.instructions} onChange={(e) => setForm({ ...form, instructions: e.target.value })} />

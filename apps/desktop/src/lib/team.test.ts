@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Session, Teammate } from "./protocol";
-import { ROLE_TEMPLATES, canHire, hireParams, nextColor, startedBy, teamRows, teammateMeta, workspaceProjects } from "./team";
+import { ROLE_TEMPLATES, SESSION_MODES, canHire, chatToStart, hireParams, withTemplate, nextColor, startedBy, teamRows, teammateMeta, workspaceProjects } from "./team";
 
 const mate = (over: Partial<Teammate>): Teammate => ({
   id: "t1",
@@ -47,7 +47,7 @@ describe("the Hire dialog", () => {
   });
 
   it("sends every project when none is picked, else the picked ones", () => {
-    const form = { name: " Quinn ", role: "QA", instructions: "Test what lands in Testing.", color: "sand" as const, projects: [] as string[] };
+    const form = { name: " Quinn ", role: "QA", instructions: "Test what lands in Testing.", color: "sand" as const, projects: [] as string[], mode: "manual" };
     expect(hireParams("w1", form)).toEqual({
       workspace: "w1",
       name: "Quinn",
@@ -56,8 +56,41 @@ describe("the Hire dialog", () => {
       color: "sand",
       project_ids: [],
       all_projects: true,
+      mode: "manual",
     });
     expect(hireParams("w1", { ...form, projects: ["p1"] })).toMatchObject({ project_ids: ["p1"], all_projects: false });
+  });
+});
+
+describe("the Hire dialog's roles and modes", () => {
+  const form = { name: "Quinn", role: "CTO", instructions: "Lead.", color: "sand" as const, projects: ["p1"], mode: "auto" };
+
+  it("fills in a picked role and what it does, and keeps the rest", () => {
+    expect(withTemplate(form, "QA")).toEqual({ ...form, role: "QA", instructions: "You are the team's QA. When work is ready for testing, start a session on its branch that runs the app and the tests and tries to break the feature. Report what you found. Never fix the code yourself: send it back with clear steps." });
+  });
+
+  it("leaves the role and what it does to the user for Blank", () => {
+    expect(withTemplate(form, "Blank")).toEqual({ ...form, role: "", instructions: "" });
+  });
+
+  it("offers the three modes a session may run in, Accept edits first", () => {
+    expect(SESSION_MODES).toEqual([
+      { id: "acceptEdits", label: "Accept edits" },
+      { id: "manual", label: "Manual" },
+      { id: "auto", label: "Auto" },
+    ]);
+  });
+});
+
+describe("a teammate's chat", () => {
+  it("is started when the teammate has none, or the one recorded is gone", () => {
+    expect(chatToStart(mate({ chat: null }), false)).toBe(true);
+    expect(chatToStart(mate({ chat: 7 }), false)).toBe(true);
+    expect(chatToStart(mate({ chat: 7 }), true)).toBe(false);
+  });
+
+  it("is not started while the teammate is paused", () => {
+    expect(chatToStart(mate({ chat: null, paused: true }), false)).toBe(false);
   });
 });
 

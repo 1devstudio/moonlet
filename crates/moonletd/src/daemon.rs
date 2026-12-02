@@ -8508,7 +8508,9 @@ impl Daemon {
             }
             m::PROJECT_LIST => {
                 // A teammate's chat sees the projects it may work in (X127).
-                let r: m::ProjectList = serde_json::from_value(p).unwrap_or_default();
+                // Callers from before teammates send no params; a terminal
+                // that cannot be read is refused, not taken as no teammate.
+                let r: m::ProjectList = if p.is_null() { m::ProjectList::default() } else { params(p)? };
                 ok(w.projects_for(r.terminal))
             }
             m::PROJECT_IDENTITY => {
