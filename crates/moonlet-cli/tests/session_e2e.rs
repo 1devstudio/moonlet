@@ -59,11 +59,16 @@ impl Daemon {
 
     /// A daemon whose login shell finds the fake `claude` first on PATH.
     async fn with_fake_claude() -> Daemon {
+        Self::with_claude(FAKE_CLAUDE).await
+    }
+
+    /// As [`Self::with_fake_claude`], `script` standing in for `claude`.
+    async fn with_claude(script: &str) -> Daemon {
         use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
         let bin = home.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        std::fs::write(bin.join("claude"), FAKE_CLAUDE).unwrap();
+        std::fs::write(bin.join("claude"), script).unwrap();
         std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(home.path().join(".profile"), "PATH=\"$HOME/bin:$PATH\"; export PATH\n").unwrap();
         let h = home.path().display().to_string();
@@ -392,4 +397,79 @@ async fn an_agent_lists_the_tasks_of_its_workspaces_boards() {
     assert_eq!(String::from_utf8_lossy(&out.stderr), "moonlet: only a teammate's chat changes tasks this way\n");
     let out = d.moonlet(None, &["task", "ls"]);
     assert_eq!(String::from_utf8_lossy(&out.stderr), "moonlet: moonlet task runs inside a moonlet session or a teammate's chat\n");
+}
+
+/// Waits for `file` to end with an `exit=` line, and returns what it holds.
+async fn finished(file: &Path) -> String {
+    for _ in 0..300 {
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        if text.contains("exit=") {
+            return text;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{} was never finished", file.display());
+}
+
+#[tokio::test]
+async fn a_teammates_chat_moves_a_task_once_board_changes_are_on() {
+    use moonlet_proto::{Frame, Message};
+    use serde_json::{Value, json};
+    // A `claude` that, at each message, moves a task with the chat's own
+    // `moonlet` and keeps what that printed.
+    let moonlet = Path::new(env!("CARGO_BIN_EXE_moonlet")).canonicalize().unwrap();
+    let script = format!(
+        r#"#!/bin/sh
+n=0
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"initialize"'*) echo '{{"type":"system","subtype":"init","session_id":"sess-1","model":"fake"}}' ;;
+    *'"type":"user"'*)
+      n=$((n+1))
+      "{}" task move ACME-187 Testing > "$HOME/moved$n.tmp" 2>&1
+      echo "exit=$?" >> "$HOME/moved$n.tmp"
+      mv "$HOME/moved$n.tmp" "$HOME/moved$n"
+      echo '{{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0,"usage":{{"input_tokens":1,"output_tokens":1}}}}' ;;
+  esac
+done
+"#,
+        moonlet.display()
+    );
+    let d = Daemon::with_claude(&script).await;
+    let mut c = Client::connect_app(&d.socket, d.home.path()).await.unwrap();
+    let ws: Value = c.request(methods::WORKSPACE_LIST, ()).await.unwrap();
+    let ws = ws[0]["id"].as_str().unwrap().to_string();
+    let snapshot = json!({
+        "version": 1,
+        "boards": [{"id": "b1", "name": "Acme", "columns": [{"name": "Todo"}, {"name": "Testing"}]}],
+        "tasks": [{"connection": "linear:acme", "key": "ACME-187", "title": "Export orders as CSV"}],
+        "boardData": {"b1": {"keys": ["linear:acme ACME-187"]}}
+    });
+    let _: bool = c.request(methods::TASKS_SET_SNAPSHOT, json!({"workspace": ws, "snapshot": snapshot})).await.unwrap();
+    let mira: Value = c.request(methods::TEAM_HIRE, json!({"workspace": ws, "name": "Mira", "role": "CTO"})).await.unwrap();
+
+    // The chat's first message: Board changes are off.
+    let chat: Value = c.request(methods::TEAM_CHAT, json!({"id": mira["id"]})).await.unwrap();
+    assert_eq!(
+        finished(&d.home.path().join("moved1")).await,
+        "moonlet: Mira may not change tasks. Turn on Board changes in Mira's profile.\nexit=1\n"
+    );
+
+    // On, the app is asked to make the change, and its answer is printed.
+    let _: Value = c.request(methods::TEAM_UPDATE, json!({"id": mira["id"], "board_changes": true})).await.unwrap();
+    let _: Value = c.request(methods::CHAT_SEND, json!({"id": chat["chat"], "text": "Move it"})).await.unwrap();
+    let ev = loop {
+        let f = tokio::time::timeout(Duration::from_secs(15), c.next_frame()).await.expect("no tasks.request").unwrap().unwrap();
+        if let Frame::Json(Message::Event { name, data }) = f
+            && name == "tasks.request"
+        {
+            break data;
+        }
+    };
+    assert_eq!(ev["action"], json!({"kind": "move", "board": "b1", "task": "linear:acme ACME-187", "column": "Testing"}));
+    let _: bool = c
+        .request(methods::TASKS_ANSWER, json!({"request_id": ev["request_id"], "ok": true, "result": {"moved": "Testing"}}))
+        .await
+        .unwrap();
+    assert_eq!(finished(&d.home.path().join("moved2")).await, "{\n  \"moved\": \"Testing\"\n}\nexit=0\n");
 }

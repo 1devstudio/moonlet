@@ -332,6 +332,11 @@ impl ChatManager {
         self.chats.lock().unwrap().contains_key(&id)
     }
 
+    /// The process of the agent `id` runs now, when it runs one.
+    pub fn agent_pid(&self, id: TerminalId) -> Option<u32> {
+        self.get(id).ok()?.inner.lock().unwrap().pid
+    }
+
     pub fn create(&self, req: ChatCreate) -> Result<TerminalInfo> {
         self.create_from(req, None, false)
     }

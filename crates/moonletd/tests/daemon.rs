@@ -8010,29 +8010,10 @@ async fn a_teammate_reads_the_board_and_changes_tasks_only_when_allowed() {
     let forged = json!({"terminal": chat, "token": "guess", "action": action});
     let err = cli.request::<_, Value>(methods::TEAM_TASK_REQUEST, forged).await.unwrap_err();
     assert!(err.to_string().contains("this is not Mira's chat"), "{err}");
-    let move_it = json!({"terminal": chat, "token": token, "action": action});
-    let err = cli.request::<_, Value>(methods::TEAM_TASK_REQUEST, move_it.clone()).await.unwrap_err();
-    assert!(err.to_string().contains("Mira may not change tasks. Turn on Board changes in Mira's profile."), "{err}");
-    // Only moves, comments and reading comments, whatever is on.
-    let create = json!({"terminal": chat, "token": token, "action": {"kind": "create", "board": "b1"}});
-    let err = cli.request::<_, Value>(methods::TEAM_TASK_REQUEST, create).await.unwrap_err();
-    assert!(err.to_string().contains("a teammate cannot ask for create"), "{err}");
-
+    // Even with the secret, and Board changes on, a process the chat did
+    // not start is refused: the secret alone proves nothing.
     let _: Teammate = app.request(methods::TEAM_UPDATE, json!({"id": mira.id, "board_changes": true})).await.unwrap();
-    let asking = tokio::spawn(async move { cli.request::<_, Value>(methods::TEAM_TASK_REQUEST, move_it).await });
-    let ev = loop {
-        let f = tokio::time::timeout(Duration::from_secs(10), app.next_frame()).await.expect("no tasks.request").unwrap().unwrap();
-        if let Frame::Json(Message::Event { name, data }) = f
-            && name == "tasks.request"
-        {
-            break data;
-        }
-    };
-    assert_eq!(ev["workspace"], json!(ws[0].id));
-    assert_eq!(ev["action"], json!({"kind": "move", "board": "b1", "task": "linear:acme ACME-212", "column": "Testing"}));
-    let _: bool = app
-        .request(methods::TASKS_ANSWER, json!({"request_id": ev["request_id"], "ok": true, "result": {"moved": "Testing"}}))
-        .await
-        .unwrap();
-    assert_eq!(asking.await.unwrap().unwrap(), json!({"moved": "Testing"}));
+    let move_it = json!({"terminal": chat, "token": token, "action": action});
+    let err = cli.request::<_, Value>(methods::TEAM_TASK_REQUEST, move_it).await.unwrap_err();
+    assert!(err.to_string().contains("this is not Mira's chat"), "{err}");
 }

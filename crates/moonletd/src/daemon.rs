@@ -8828,7 +8828,16 @@ impl Daemon {
             m::TEAM_TASK_REQUEST => {
                 let r: m::TeamTaskRequest = params(p)?;
                 let kind = r.action.get("kind").and_then(|k| k.as_str()).unwrap_or_default().to_string();
-                let workspace = w.teammate_task_workspace(r.terminal, &r.token, &kind).map_err(|e| RpcError::new("forbidden", e.to_string()))?;
+                // The secret sits in files and environments other agents of
+                // this user can read, so the caller must also be a process
+                // the chat's own agent started.
+                let agent = self.chats.agent_pid(r.terminal);
+                let lineage = match conn.peer_pid {
+                    Some(pid) => crate::signin::lineage(pid, std::process::id()).await,
+                    None => Vec::new(),
+                };
+                let token = if agent.is_some_and(|a| lineage.contains(&a)) { r.token.as_str() } else { "" };
+                let workspace = w.teammate_task_workspace(r.terminal, token, &kind).map_err(|e| RpcError::new("forbidden", e.to_string()))?;
                 self.ask_app_for_task(workspace, r.action).await
             }
             m::TASKS_REQUEST => {

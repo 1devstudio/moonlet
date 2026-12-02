@@ -58,7 +58,7 @@ Boards
 - [ ] With no board shared for the workspace it says to open Tasks in moonlet on the Mac; outside a moonlet terminal it says where it runs.
 - [ ] `moonlet task comments <key>` from a teammate's chat prints the task's comments.
 - [ ] `moonlet task move <key> <column>` and `moonlet task comment <key> <text>` are refused with "<name> may not change tasks. Turn on Board changes in <name>'s profile." until the teammate's Board changes are on; then the app makes the change, as it does for a phone (X76).
-- [ ] Any other request, a paused teammate's, one from a terminal that is no teammate's chat, and one without the chat's own secret are refused.
+- [ ] Any other request, a paused teammate's, one from a terminal that is no teammate's chat, one without the chat's own secret, and one from a process the chat's agent did not start are refused.
 
 Sidebar (pages of the `team` design)
 
@@ -106,8 +106,8 @@ As drawn in the `team` design: `empty`, `hire`, `hire--projects-open`, `index`, 
 - The chat's settings deny the file-editing tools, so a teammate cannot change code outside a session.
 - A teammate's instructions are the user's own text and go into the prompt as written.
 - The chat runs in Manual mode, so a command that is not one of the allowed `moonlet` commands asks the user first. This is what keeps a teammate from calling `moonlet` without naming its terminal, which would skip its project limit.
-- Changing a task acts as the user on the tracker. It is off for each teammate until the user turns on its Board changes, and the request must carry the secret the daemon gave that chat alone: naming the chat's terminal is not enough. A process of the same user that reads the chat's environment could still send it.
-- Known gaps, as in X22: `moonlet session read` and `send` reach any session of the host, not only those in the teammate's projects, and the terminal a `session.create` names is not proven.
+- Changing a task acts as the user on the tracker. It is off for each teammate until the user turns on its Board changes, and the request must carry the secret the daemon gave that chat, and come from a process the chat's agent started (the daemon follows the caller's parents up to that agent). Naming the chat's terminal is not enough, and neither is the secret, which sits in `team.json` and the chat's environment where another agent of the same user could read it.
+- Known gaps, as in X22: `moonlet session read` and `send` reach any session of the host, not only those in the teammate's projects, and the terminal a `session.create` or a `team.tasks` names is not proven, so a process of the same user can read the board of another workspace of this host.
 
 ## Out of scope
 
