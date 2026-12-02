@@ -72,9 +72,18 @@ Sidebar (pages of the `team` design)
 - [ ] `session`: a session a teammate started shows the teammate's mark on its row (m90) and a bar "Started by <name>" over its chat (m150) with "Open <name>". Once the teammate is let go, neither shows.
 - [ ] UI text names the teammate, and never uses a pronoun for it.
 
+Profile (page `index--profile`)
+
+- [ ] The teammate's page shows its Profile beside the chat; the header's **Profile** button hides and shows it.
+- [ ] Name, Role and "What <name> does" are saved when the user leaves the field. An unchanged field saves nothing, and an emptied name or role goes back to what it was.
+- [ ] Projects shows a switch for each project of the workspace, on where the teammate may work. Turning one saves the list in the workspace's order.
+- [ ] **New projects** on gives every project of the workspace, and those added later: the project switches are then on and cannot be turned. Turned off, the teammate keeps the projects there now.
+- [ ] **Board changes** turns the teammate's task changes on and off.
+- [ ] **Let go** lets the teammate go, as More › Let go does.
+
 ## UI
 
-As drawn in the `team` design: `empty`, `hire`, `hire--projects-open`, `index`, `session`, `paused`. A teammate's page has no right panel in this phase: the Work, Routines, Memory and Profile tabs, the ask card, the limit card, the team overview, the Tasks marks, Take over, and the Hire dialog's Reports to and Model fields belong to later phases.
+As drawn in the `team` design: `empty`, `hire`, `hire--projects-open`, `index`, `session`, `paused`. The Profile is a column beside the chat, not a tab: the Work, Routines and Memory tabs, the Profile's Reports to and Model fields and its per-board switches, the ask card, the limit card, the team overview, the Tasks marks, Take over, and the Hire dialog's Reports to and Model fields belong to later phases.
 
 ## Protocol and RPCs
 
@@ -92,7 +101,7 @@ As drawn in the `team` design: `empty`, `hire`, `hire--projects-open`, `index`, 
 - `session.create { spawned_by }` (X22): when the terminal is a teammate's chat, the teammate's limits apply.
 - `project.list { terminal? }`: for a teammate's chat, only the projects the teammate may work in. `moonlet project ls` and `moonlet session new` send the caller's terminal.
 
-`Teammate`: `id`, `workspace`, `name`, `role`, `instructions`, `color`, `model`, `effort`, `mode`, `project_ids`, `all_projects`, `paused`, `chat`, `hired_at`.
+`Teammate`: `id`, `workspace`, `name`, `role`, `instructions`, `color`, `model`, `effort`, `mode`, `project_ids`, `all_projects`, `paused`, `board_changes`, `chat`, `hired_at`.
 
 ## Data and config
 
@@ -116,7 +125,7 @@ As drawn in the `team` design: `empty`, `hire`, `hire--projects-open`, `index`, 
 - Phase 2: teammate asks teammate (`moonlet team ask`), the Work tab, Take over.
 - Phase 3: routines, events and schedules, limits on sessions and spend, board changes that ask first.
 - Phase 4: the phone pages, the team overview.
-- Editing a teammate's name, role, instructions and projects after hiring (the Profile tab); `team.update` already takes them.
+- A changed name, role or instructions reaching a chat that already runs: they count from the teammate's next chat.
 - Memory (`MEMORY.md`, `TEAM.md`, the daily log, nightly consolidation) and sharing a teammate between hosts.
 - Session labels and the pinned section, which have their own designs.
 
@@ -129,7 +138,8 @@ As drawn in the `team` design: `empty`, `hire`, `hire--projects-open`, `index`, 
 - CLI (`moonlet-cli/src/task.rs`, `tests/session_e2e.rs`): the listing, finding a task by key, and `moonlet task ls` from a session.
 - Unit (`moonlet-core/src/session.rs`): the chat starts once in the teammate's folder; a session from it carries `teammate`; a project outside the list, and a paused teammate, are refused; hiring checks the workspace and projects; a deleted workspace takes its teammates.
 - Desktop (`apps/desktop/src/lib/team.test.ts`): the rows of the Team section, the row's end icon, whether Hire may be pressed, the roles and colours, who started a session, the header's line.
-- e2e (`apps/desktop/e2e/specs/team.e2e.ts`): hire a teammate, see it in the sidebar and on its page, pause it, let it go.
+- Desktop (`apps/desktop/src/lib/team.test.ts`): the Profile's project switches, turning one, New projects on and off, what leaving a field saves.
+- e2e (`apps/desktop/e2e/specs/team.e2e.ts`): hire a teammate, see it in the sidebar and on its page, change its role, projects and Board changes in the Profile, pause it, let it go.
 
 ## Open questions
 

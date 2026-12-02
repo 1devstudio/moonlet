@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Session, Teammate } from "./protocol";
-import { ROLE_TEMPLATES, SESSION_MODES, canHire, chatToStart, hireParams, withTemplate, nextColor, startedBy, teamRows, teammateMeta, workspaceProjects } from "./team";
+import { ROLE_TEMPLATES, SESSION_MODES, canHire, chatToStart, hireParams, nextColor, profileEdit, projectSwitches, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects } from "./team";
 
 const mate = (over: Partial<Teammate>): Teammate => ({
   id: "t1",
@@ -145,5 +145,46 @@ describe("workspaceProjects", () => {
       { id: "p4", name: "elsewhere" },
     ];
     expect(workspaceProjects({ section_ids: ["s1", "s2"] }, sections, projects).map((p) => p.name)).toEqual(["storefront", "api", "docs"]);
+  });
+});
+
+describe("a teammate's Profile", () => {
+  const projects = [
+    { id: "p1", name: "storefront" },
+    { id: "p2", name: "api" },
+    { id: "p3", name: "docs" },
+  ];
+
+  it("shows a switch per project of the workspace, all on and locked while every project is allowed", () => {
+    expect(projectSwitches(mate({ all_projects: false, project_ids: ["p2"] }), projects)).toEqual([
+      { id: "p1", name: "storefront", on: false, locked: false },
+      { id: "p2", name: "api", on: true, locked: false },
+      { id: "p3", name: "docs", on: false, locked: false },
+    ]);
+    expect(projectSwitches(mate({ all_projects: true }), projects).map((p) => [p.on, p.locked])).toEqual([
+      [true, true],
+      [true, true],
+      [true, true],
+    ]);
+  });
+
+  it("turns one project on or off, keeping the workspace's order", () => {
+    const t = mate({ all_projects: false, project_ids: ["p3"] });
+    expect(toggleProject(t, projects, "p1")).toEqual({ id: "t1", project_ids: ["p1", "p3"] });
+    expect(toggleProject(t, projects, "p3")).toEqual({ id: "t1", project_ids: [] });
+  });
+
+  it("allows every project, and going back keeps the ones there now", () => {
+    expect(setAllProjects(mate({ all_projects: false, project_ids: ["p1"] }), projects, true)).toEqual({ id: "t1", all_projects: true });
+    expect(setAllProjects(mate({ all_projects: true }), projects, false)).toEqual({ id: "t1", all_projects: false, project_ids: ["p1", "p2", "p3"] });
+  });
+
+  it("saves a changed field trimmed, and nothing when it is unchanged or empty where one is needed", () => {
+    const t = mate({ instructions: "Lead." });
+    expect(profileEdit(t, "name", " Mia ")).toEqual({ id: "t1", name: "Mia" });
+    expect(profileEdit(t, "name", "Mira")).toBeNull();
+    expect(profileEdit(t, "name", "  ")).toBeNull();
+    expect(profileEdit(t, "role", "")).toBeNull();
+    expect(profileEdit(t, "instructions", "")).toEqual({ id: "t1", instructions: "" });
   });
 });

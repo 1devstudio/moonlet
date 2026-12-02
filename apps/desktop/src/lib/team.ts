@@ -114,3 +114,32 @@ export function withTemplate(f: HireForm, role: string): HireForm {
 /** Whether the app asks the daemon for the teammate's chat: when it has
  *  none, or the one recorded is no terminal any more (`known`), unless paused. */
 export const chatToStart = (t: Teammate, known: boolean): boolean => !t.paused && !(t.chat != null && known);
+
+/** A change `team.update` takes. */
+export type TeamPatch = { id: string } & Partial<Pick<Teammate, "name" | "role" | "instructions" | "mode" | "project_ids" | "all_projects" | "paused" | "board_changes">>;
+
+/** The Profile's switch per project of the workspace: on where the teammate
+ *  may work, and locked on while it may work in every project. */
+export function projectSwitches(t: Teammate, projects: readonly { id: string; name: string }[]): { id: string; name: string; on: boolean; locked: boolean }[] {
+  return projects.map((p) => ({ id: p.id, name: p.name, on: t.all_projects || t.project_ids.includes(p.id), locked: t.all_projects }));
+}
+
+/** Turns one project's switch, the list kept in the workspace's order. */
+export function toggleProject(t: Teammate, projects: readonly { id: string }[], id: string): TeamPatch {
+  const on = new Set(t.project_ids);
+  if (!on.delete(id)) on.add(id);
+  return { id: t.id, project_ids: projects.map((p) => p.id).filter((p) => on.has(p)) };
+}
+
+/** Every project, new ones too; turned off, the teammate keeps the ones there now. */
+export function setAllProjects(t: Teammate, projects: readonly { id: string }[], all: boolean): TeamPatch {
+  return all ? { id: t.id, all_projects: true } : { id: t.id, all_projects: false, project_ids: projects.map((p) => p.id) };
+}
+
+/** What leaving a Profile field saves: nothing when unchanged, or when a
+ *  name or a role is left empty. */
+export function profileEdit(t: Teammate, field: "name" | "role" | "instructions", value: string): TeamPatch | null {
+  const v = value.trim();
+  if (v === t[field] || (!v && field !== "instructions")) return null;
+  return { id: t.id, [field]: v };
+}

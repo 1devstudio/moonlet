@@ -11,6 +11,8 @@ interface Teammate {
   name: string;
   role: string;
   all_projects: boolean;
+  project_ids: string[];
+  board_changes?: boolean;
 }
 
 const row = (name: string) => $(`//section[@aria-label="Team"]//div[@role="button"][@data-teammate="${name}"]`);
@@ -39,6 +41,22 @@ describe("team", () => {
     await expect($('//header[@aria-label="Teammate"]')).toHaveText(expect.stringContaining("QA · Personal workspace · all projects"));
     const team = rpc<Teammate[]>(w, "team.list", {});
     expect(team.map((t) => [t.name, t.role, t.all_projects])).toEqual([["Quinn", "QA", true]]);
+
+    // The Profile beside the chat changes the teammate: its role, its
+    // projects and whether it may change tasks.
+    const profile = '//aside[@aria-label="Profile"]';
+    await fill(`${profile}//input[@aria-label="Role"]`, "Tester");
+    await $(`${profile}//textarea`).click();
+    await expect(row("Quinn")).toHaveText(expect.stringContaining("Tester"));
+    const every = $(`${profile}//div[span[normalize-space()="New projects"]]/following-sibling::button[@role="switch"]`);
+    await expect(every).toHaveAttribute("aria-checked", "true");
+    await every.click();
+    await expect(every).toHaveAttribute("aria-checked", "false");
+    const changes = $(`${profile}//div[span[normalize-space()="Board changes"]]/following-sibling::button[@role="switch"]`);
+    await changes.click();
+    await expect(changes).toHaveAttribute("aria-checked", "true");
+    const [quinn] = rpc<Teammate[]>(w, "team.list", {});
+    expect([quinn.role, quinn.all_projects, quinn.board_changes]).toEqual(["Tester", false, true]);
 
     // Paused, its row ends with the pause icon; let go, it leaves the list.
     await $(sel.button("Pause")).click();
