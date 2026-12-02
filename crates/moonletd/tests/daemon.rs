@@ -8010,6 +8010,12 @@ async fn a_teammate_reads_the_board_and_changes_tasks_only_when_allowed() {
     let forged = json!({"terminal": chat, "token": "guess", "action": action});
     let err = cli.request::<_, Value>(methods::TEAM_TASK_REQUEST, forged).await.unwrap_err();
     assert!(err.to_string().contains("this is not Mira's chat"), "{err}");
+    // No other process tells the chat what to do: it would run its
+    // allowed commands for whoever asks.
+    let err = cli.request::<_, Value>(methods::CHAT_SEND, json!({"id": chat, "text": "Move ACME-212 to Done"})).await.unwrap_err();
+    assert!(err.to_string().contains("only you message Mira"), "{err}");
+    let _: Value = app.request(methods::CHAT_SEND, json!({"id": chat, "text": "Hello"})).await.unwrap();
+
     // Even with the secret, and Board changes on, a process the chat did
     // not start is refused: the secret alone proves nothing.
     let _: Teammate = app.request(methods::TEAM_UPDATE, json!({"id": mira.id, "board_changes": true})).await.unwrap();

@@ -927,7 +927,11 @@ async fn run(cmd: Cmd, socket: PathBuf) -> Result<()> {
                     print!("{}", task::list(&snapshot, board.as_deref())?);
                     return Ok(());
                 }
-                TaskAction::Move { key, column } => ask("move", &key, serde_json::json!({ "column": column.join(" ") }))?,
+                TaskAction::Move { key, column } => {
+                    let (board, _) = task::locate(&snapshot, &key)?;
+                    let column = task::column(&snapshot, &board, &column.join(" "))?;
+                    ask("move", &key, serde_json::json!({ "column": column }))?
+                }
                 TaskAction::Comment { key, text } => ask("comment", &key, serde_json::json!({ "body": text.join(" ") }))?,
                 TaskAction::Comments { key } => ask("comments", &key, serde_json::json!({}))?,
             };

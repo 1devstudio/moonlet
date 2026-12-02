@@ -118,6 +118,28 @@ pub fn locate(snapshot: &Value, key: &str) -> Result<(String, String)> {
     }
 }
 
+/// The column of `board` that `name` means, as the board writes it: the
+/// app matches a column by its exact name.
+pub fn column(snapshot: &Value, board: &str, name: &str) -> Result<String> {
+    let Some(board) = boards(snapshot).find(|b| text(b, &["id"]) == Some(board)) else {
+        bail!("no such board");
+    };
+    let columns: Vec<&str> = board["columns"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| text(c, &["name"]))
+        .collect();
+    match columns.iter().find(|c| c.eq_ignore_ascii_case(name)) {
+        Some(c) => Ok(c.to_string()),
+        None => bail!(
+            "{} has no {name} column. Its columns: {}",
+            text(board, &["name"]).unwrap_or_default(),
+            columns.join(", ")
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,6 +193,16 @@ mod tests {
         assert_eq!(
             list(&json!({"boards": []}), None).unwrap_err().to_string(),
             "this workspace has no board in moonlet"
+        );
+    }
+
+    #[test]
+    fn a_column_is_named_as_its_board_writes_it() {
+        let board = "linear:acme/ACME@local/w1";
+        assert_eq!(column(&snapshot(), board, "in PROGRESS").unwrap(), "In progress");
+        assert_eq!(
+            column(&snapshot(), board, "Shipped").unwrap_err().to_string(),
+            "Acme has no Shipped column. Its columns: Todo, In progress, Testing, Done"
         );
     }
 

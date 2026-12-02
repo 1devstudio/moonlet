@@ -39,7 +39,8 @@ Chat
 - [ ] The chat's first prompt holds the teammate's name, role, standing instructions and the names of its projects.
 - [ ] The chat's settings allow the `session`, `project` and `task` commands of moonlet's own binary, and deny `Edit`, `Write` and `NotebookEdit`.
 - [ ] The chat runs in Manual mode, whatever mode the teammate's sessions run in: it asks before anything its rules do not allow.
-- [ ] Pausing a teammate stops the turn its chat is in.
+- [ ] Pausing a teammate stops the turn its chat is in, and drops the messages queued behind it.
+- [ ] A message to a teammate's chat from a local process that is not the app is refused with "only you message <name>".
 - [ ] A paused teammate's chat refuses a new message with "<name> is paused", and a paused teammate starts no session.
 
 Delegation
@@ -57,7 +58,7 @@ Boards
 - [ ] `moonlet task ls` from a teammate's chat, or from a session's terminal, prints each board of that workspace with its columns and its tasks: key, state, assignees and title. `--board <name>` prints one board, `--json` the whole snapshot.
 - [ ] With no board shared for the workspace it says to open Tasks in moonlet on the Mac; outside a moonlet terminal it says where it runs.
 - [ ] `moonlet task comments <key>` from a teammate's chat prints the task's comments.
-- [ ] `moonlet task move <key> <column>` and `moonlet task comment <key> <text>` are refused with "<name> may not change tasks. Turn on Board changes in <name>'s profile." until the teammate's Board changes are on; then the app makes the change, as it does for a phone (X76).
+- [ ] `moonlet task move <key> <column>` and `moonlet task comment <key> <text>` are refused with "<name> may not change tasks. Turn on Board changes in <name>'s profile." until the teammate's Board changes are on; then the app makes the change, as it does for a phone (X76). A column is named without regard to case; one the board does not have is refused, listing the board's columns.
 - [ ] Any other request, a paused teammate's, one from a terminal that is no teammate's chat, one without the chat's own secret, and one from a process the chat's agent did not start are refused.
 
 Sidebar (pages of the `team` design)
@@ -107,6 +108,7 @@ As drawn in the `team` design: `empty`, `hire`, `hire--projects-open`, `index`, 
 - A teammate's instructions are the user's own text and go into the prompt as written.
 - The chat runs in Manual mode, so a command that is not one of the allowed `moonlet` commands asks the user first. This is what keeps a teammate from calling `moonlet` without naming its terminal, which would skip its project limit.
 - Changing a task acts as the user on the tracker. It is off for each teammate until the user turns on its Board changes, and the request must carry the secret the daemon gave that chat, and come from a process the chat's agent started (the daemon follows the caller's parents up to that agent). Naming the chat's terminal is not enough, and neither is the secret, which sits in `team.json` and the chat's environment where another agent of the same user could read it.
+- The chat runs its allowed `moonlet` commands without asking, so whoever may message it may make it change tasks. Only the app and the phone may: `chat.send` from any other local process is refused for a teammate's chat.
 - Known gaps, as in X22: `moonlet session read` and `send` reach any session of the host, not only those in the teammate's projects, and the terminal a `session.create` or a `team.tasks` names is not proven, so a process of the same user can read the board of another workspace of this host.
 
 ## Out of scope

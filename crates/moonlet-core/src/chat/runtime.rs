@@ -2130,6 +2130,9 @@ while IFS= read -r line; do
     *'"subtype":"mcp_status"'*)
       id=$(printf '%s' "$line" | sed 's/.*"request_id":"\([^"]*\)".*/\1/')
       echo '{"type":"control_response","response":{"subtype":"success","request_id":"'"$id"'","response":{"mcpServers":[{"name":"linear","status":"needs-auth","config":{"type":"http","url":"https://mcp.linear.app/mcp"},"scope":"user","tools":[]}]}}}' ;;
+    *'"subtype":"cancel_async_message"'*)
+      id=$(printf '%s' "$line" | sed 's/.*"message_uuid":"\([^"]*\)".*/\1/')
+      echo '{"type":"command_lifecycle","command_uuid":"'"$id"'","state":"cancelled"}' ;;
     *'run a command'*)
       echo '{"type":"control_request","request_id":"b1","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"t1","input":{"command":"npm test"}}}' ;;
     *'propose a plan'*)

@@ -2185,6 +2185,7 @@ impl Daemon {
             m::CHAT_SEND => {
                 let r: m::ChatSend = params(p)?;
                 self.not_a_copys_agent(r.id)?;
+                self.only_the_user_messages_a_teammate(conn, r.id)?;
                 self.sessions.check_teammate_takes_messages(r.id).map_err(internal)?;
                 self.keep_before_message(r.id).await;
                 self.chats.send(r.id, &r.text, &r.images).map_err(internal)?;
@@ -2204,6 +2205,7 @@ impl Daemon {
             }
             m::CHAT_SEND_NOW => {
                 let r: m::ChatSendNow = params(p)?;
+                self.sessions.check_teammate_takes_messages(r.id).map_err(internal)?;
                 self.chats.send_now(r.id, r.message.as_deref()).map_err(internal)?;
                 ok(true)
             }
@@ -7584,6 +7586,16 @@ impl Daemon {
     /// the console or by root (`moonletd proxy`, which vouches for the app on
     /// an SSH host, or `pair` and `tailnet` on a host without the app).
     /// Anything it cannot tell is not the app.
+    /// Refuses a message to a teammate's chat from a local process that is
+    /// not the app (X127): the chat runs its allowed commands unasked, so
+    /// whoever may message it may make it change tasks.
+    fn only_the_user_messages_a_teammate(&self, conn: &Conn, chat: moonlet_proto::TerminalId) -> Result<(), RpcError> {
+        match self.sessions.teammate_of(chat) {
+            Some(t) if unproven_local(conn) => Err(RpcError::new("forbidden", format!("only you message {}", t.name))),
+            _ => Ok(()),
+        }
+    }
+
     pub fn proves_app(&self, sent: Option<&str>, peer_pid: Option<u32>) -> bool {
         use moonlet_core::app_token::{self, Peer};
         let Some(sent) = sent else { return false };

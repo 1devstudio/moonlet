@@ -391,6 +391,9 @@ async fn an_agent_lists_the_tasks_of_its_workspaces_boards() {
         "# Acme\nColumns: Todo, Testing\nKEY          STATE            ASSIGNEES        TITLE\nACME-187     Testing          alex             Export orders as CSV\n"
     );
 
+    let out = d.moonlet(agent, &["task", "ls", "--json"]);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&stdout(&out)).unwrap(), snapshot);
+
     // A session's agent reads the board; changing a task is a teammate's.
     let out = d.moonlet(agent, &["task", "move", "ACME-187", "Todo"]);
     assert!(!out.status.success());
@@ -412,11 +415,11 @@ async fn finished(file: &Path) -> String {
 }
 
 #[tokio::test]
-async fn a_teammates_chat_moves_a_task_once_board_changes_are_on() {
+async fn a_teammates_chat_changes_tasks_once_board_changes_are_on() {
     use moonlet_proto::{Frame, Message};
     use serde_json::{Value, json};
-    // A `claude` that, at each message, moves a task with the chat's own
-    // `moonlet` and keeps what that printed.
+    // A `claude` that, at each message, runs the `moonlet task` command
+    // the test left for it and keeps what that printed.
     let moonlet = Path::new(env!("CARGO_BIN_EXE_moonlet")).canonicalize().unwrap();
     let script = format!(
         r#"#!/bin/sh
@@ -426,9 +429,9 @@ while IFS= read -r line; do
     *'"subtype":"initialize"'*) echo '{{"type":"system","subtype":"init","session_id":"sess-1","model":"fake"}}' ;;
     *'"type":"user"'*)
       n=$((n+1))
-      "{}" task move ACME-187 Testing > "$HOME/moved$n.tmp" 2>&1
-      echo "exit=$?" >> "$HOME/moved$n.tmp"
-      mv "$HOME/moved$n.tmp" "$HOME/moved$n"
+      "{}" task $(cat "$HOME/args") > "$HOME/ran$n.tmp" 2>&1
+      echo "exit=$?" >> "$HOME/ran$n.tmp"
+      mv "$HOME/ran$n.tmp" "$HOME/ran$n"
       echo '{{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0,"usage":{{"input_tokens":1,"output_tokens":1}}}}' ;;
   esac
 done
@@ -447,29 +450,36 @@ done
     });
     let _: bool = c.request(methods::TASKS_SET_SNAPSHOT, json!({"workspace": ws, "snapshot": snapshot})).await.unwrap();
     let mira: Value = c.request(methods::TEAM_HIRE, json!({"workspace": ws, "name": "Mira", "role": "CTO"})).await.unwrap();
+    let args = d.home.path().join("args");
 
     // The chat's first message: Board changes are off.
+    std::fs::write(&args, "move ACME-187 testing").unwrap();
     let chat: Value = c.request(methods::TEAM_CHAT, json!({"id": mira["id"]})).await.unwrap();
     assert_eq!(
-        finished(&d.home.path().join("moved1")).await,
+        finished(&d.home.path().join("ran1")).await,
         "moonlet: Mira may not change tasks. Turn on Board changes in Mira's profile.\nexit=1\n"
     );
 
-    // On, the app is asked to make the change, and its answer is printed.
+    // On, the app is asked to make each change, and its answer is printed.
     let _: Value = c.request(methods::TEAM_UPDATE, json!({"id": mira["id"], "board_changes": true})).await.unwrap();
-    let _: Value = c.request(methods::CHAT_SEND, json!({"id": chat["chat"], "text": "Move it"})).await.unwrap();
-    let ev = loop {
-        let f = tokio::time::timeout(Duration::from_secs(15), c.next_frame()).await.expect("no tasks.request").unwrap().unwrap();
-        if let Frame::Json(Message::Event { name, data }) = f
-            && name == "tasks.request"
-        {
-            break data;
-        }
-    };
-    assert_eq!(ev["action"], json!({"kind": "move", "board": "b1", "task": "linear:acme ACME-187", "column": "Testing"}));
-    let _: bool = c
-        .request(methods::TASKS_ANSWER, json!({"request_id": ev["request_id"], "ok": true, "result": {"moved": "Testing"}}))
-        .await
-        .unwrap();
-    assert_eq!(finished(&d.home.path().join("moved2")).await, "{\n  \"moved\": \"Testing\"\n}\nexit=0\n");
+    let asks = [
+        ("move ACME-187 testing", json!({"kind": "move", "board": "b1", "task": "linear:acme ACME-187", "column": "Testing"}), json!({"moved": "Testing"}), "{\n  \"moved\": \"Testing\"\n}\nexit=0\n"),
+        ("comment ACME-187 Ready for review", json!({"kind": "comment", "board": "b1", "task": "linear:acme ACME-187", "body": "Ready for review"}), json!(true), "true\nexit=0\n"),
+        ("comments ACME-187", json!({"kind": "comments", "board": "b1", "task": "linear:acme ACME-187"}), json!(["Ready for review"]), "[\n  \"Ready for review\"\n]\nexit=0\n"),
+    ];
+    for (n, (command, action, answer, printed)) in asks.into_iter().enumerate() {
+        std::fs::write(&args, command).unwrap();
+        let _: Value = c.request(methods::CHAT_SEND, json!({"id": chat["chat"], "text": "Go on"})).await.unwrap();
+        let ev = loop {
+            let f = tokio::time::timeout(Duration::from_secs(15), c.next_frame()).await.expect("no tasks.request").unwrap().unwrap();
+            if let Frame::Json(Message::Event { name, data }) = f
+                && name == "tasks.request"
+            {
+                break data;
+            }
+        };
+        assert_eq!(ev["action"], action, "{command}");
+        let _: bool = c.request(methods::TASKS_ANSWER, json!({"request_id": ev["request_id"], "ok": true, "result": answer})).await.unwrap();
+        assert_eq!(finished(&d.home.path().join(format!("ran{}", n + 2))).await, printed, "{command}");
+    }
 }

@@ -696,8 +696,12 @@ impl SessionManager {
         }
         let pausing = req.paused == Some(true) && !now.paused;
         let t = self.team.update(req)?;
-        // Pausing stops the turn it is in the middle of.
+        // Pausing stops the turn it is in the middle of, and drops the
+        // messages that waited behind it: they would run as the next turn.
         if let (true, Some(chat), Some(chats)) = (pausing, t.chat, self.chats.get()) {
+            for waiting in chats.state(chat).map(|st| st.queued).unwrap_or_default() {
+                let _ = chats.unqueue(chat, &waiting.id);
+            }
             let _ = chats.interrupt(chat);
         }
         self.emit_team();
@@ -5648,6 +5652,29 @@ mod tests {
         let personal = mgr.list_workspaces()[0].id.clone();
         mgr.merge_workspace(&lab.id, &personal).unwrap();
         assert!(mgr.list_team().is_empty());
+    }
+
+    #[tokio::test]
+    async fn pausing_a_teammate_stops_its_turn_and_drops_what_waited_behind_it() {
+        let (_repo, _home, mgr, chats) = structured().await;
+        let ws = mgr.list_workspaces()[0].id.clone();
+        // The stand-in agent asks to run a command when told to, so the
+        // chat's first turn stays open.
+        let t = mgr
+            .hire_teammate(TeamHire { workspace: ws, name: "Mira".into(), role: "CTO".into(), instructions: "run a command".into(), ..Default::default() })
+            .unwrap();
+        let chat = mgr.teammate_chat(&t.id, Path::new("/opt/moonlet")).unwrap();
+        wait_until("the chat asks", || chats.state(chat).unwrap().pending.len() == 1).await;
+        chats.send(chat, "and then this", &[]).unwrap();
+        assert_eq!(chats.state(chat).unwrap().queued.len(), 1);
+
+        mgr.update_teammate(TeamUpdate { id: t.id.clone(), paused: Some(true), ..Default::default() }).unwrap();
+        wait_until("the turn stops", || {
+            let st = chats.state(chat).unwrap();
+            st.pending.is_empty() && st.status != "working" && st.status != "blocked"
+        })
+        .await;
+        assert_eq!(chats.state(chat).unwrap().queued.len(), 0, "a queued message would run as the next turn");
     }
 
     #[tokio::test]
