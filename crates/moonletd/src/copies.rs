@@ -22,6 +22,8 @@ use serde_json::{Value, json};
 
 use crate::link::WorkerLink;
 
+pub mod sessions;
+
 /// An item's account record, as read from its fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rec {
@@ -402,6 +404,8 @@ pub struct DesignCopies {
     busy: Mutex<Option<OnBusy>>,
     /// Items whose folders changed since the last round.
     dirty: Mutex<BTreeSet<Item>>,
+    /// Sessions whose designs changed since the last round (X128).
+    session_dirty: Mutex<BTreeSet<String>>,
     /// The link changed: offer every owned tree whole next round.
     reoffer: std::sync::atomic::AtomicBool,
     /// When a round last read every owned folder.
@@ -425,6 +429,7 @@ impl DesignCopies {
             lost: Mutex::new(None),
             busy: Mutex::new(None),
             dirty: Mutex::new(BTreeSet::new()),
+            session_dirty: Mutex::new(BTreeSet::new()),
             reoffer: std::sync::atomic::AtomicBool::new(true),
             full_at: Mutex::new(None),
         })
@@ -568,6 +573,10 @@ impl DesignCopies {
                 }
             }
             self.save(&kept)?;
+        }
+        // Session designs (X128), whose owner is their session's member.
+        if let Err(e) = self.session_round(&mut round, &kept).await {
+            tracing::warn!("session design copies: {e:#}");
         }
         // Tried again next round, until every tree reached the central host.
         if reoffer && !round.offered {

@@ -3574,6 +3574,17 @@ impl Daemon {
         if !DESIGN_ADDRESSED.contains(&method) && !DESIGN_SELF_GATED.contains(&method) {
             self.workspace_exists(&workspace)?;
         }
+        // Another member's session's design is read only here (X128).
+        if !ON_COPIES.contains(&method)
+            && p.get("slug").is_some()
+            && let Some(session) = p.get("session").and_then(Value::as_str)
+            && let Some((_, owner, _)) = self.session_copy_owner(session)
+        {
+            return Err(RpcError::new(
+                "not_owner",
+                format!("this design is a copy from {owner}: its session runs there"),
+            ));
+        }
         // Another member's design system or design is read only here (X71).
         if let Some(item) = changed_item(method, &p)
             && let Some((_, owner, _)) = self.copies.owner_of(&item)
@@ -3880,9 +3891,11 @@ impl Daemon {
                     .map(|d| {
                         let d = self.design_info(d, &terminals);
                         let place = if d.shared { LIBRARY } else { r.workspace.as_str() };
-                        let owner = (d.kind == moonlet_proto::types::DesignKind::Workspace)
-                            .then(|| owners.get(&moonlet_core::design::replica::Item::design(place, &d.slug)).cloned())
-                            .flatten();
+                        let owner = match (&d.kind, &d.session) {
+                            (moonlet_proto::types::DesignKind::Workspace, _) => owners.get(&moonlet_core::design::replica::Item::design(place, &d.slug)).cloned(),
+                            (moonlet_proto::types::DesignKind::Session, Some(s)) => self.session_copy_owner(s),
+                            _ => None,
+                        };
                         let mut v = serde_json::to_value(&d).unwrap_or_default();
                         add_owner(&mut v, owner);
                         v
@@ -4402,6 +4415,14 @@ impl Daemon {
                 blocking(move || store.workspace_design(&workspace, &slug)).await
             }
             m::DesignRef::Session { session, slug } => {
+                // Another member's session: this member's copy, read only (X128).
+                if self.session_copy_owner(&session).is_some() {
+                    return blocking(move || {
+                        let shelf = store.copy_shelf(&session)?;
+                        moonlet_core::design::session::session_design_on(&session, &[shelf], &slug)
+                    })
+                    .await;
+                }
                 let (s, shelves) = self.design_session(&session)?;
                 self.workspace_exists(s.workspace_id.as_deref().unwrap_or_default())?;
                 blocking(move || moonlet_core::design::session::session_design_on(&session, &shelves, &slug)).await
@@ -4528,7 +4549,13 @@ impl Daemon {
             return;
         }
         let (terminals, workspace, session) = (self.terminals.clone(), s.workspace_id.clone(), s.id.clone());
+        let copies = self.copies.clone();
         let watching = moonlet_core::design::watch::start_session(worktree, folder, move |changes| {
+            // Its copies on the other members follow (X128).
+            if !changes.is_empty() {
+                copies.session_changed(&session);
+                copies.kick();
+            }
             for c in changes {
                 let data = serde_json::json!({"workspace": workspace, "system": null, "design": c.design, "session": session, "paths": c.paths});
                 terminals.emit(Message::event(m::EV_DESIGN_CHANGED, data));
@@ -4691,7 +4718,55 @@ impl Daemon {
                 Err(e) => tracing::warn!("cannot list the designs of session {id}: {}", e.message),
             }
         }
+        // Then the copies of other members' sessions' designs (X128).
+        let copies = self.copies.clone();
+        let owners = tokio::task::spawn_blocking(move || copies.session_copy_owners()).await.unwrap_or_default();
+        for (session, (ws, _, _)) in owners {
+            if ws != workspace || self.sessions.session(&session).is_ok() {
+                continue;
+            }
+            let project = self.copied_session_project(&session);
+            let (store, ws, id) = (self.design.clone(), workspace.to_string(), session.clone());
+            let listed = blocking(move || {
+                let shelf = store.copy_shelf(&session)?;
+                let mut out = store.session_designs(&session, &shelf.root, &shelf.folder, &ws)?;
+                for d in &mut out {
+                    d.project = project.clone();
+                }
+                Ok(out)
+            })
+            .await;
+            match listed {
+                Ok(list) => out.extend(list),
+                Err(e) => tracing::warn!("cannot list the copied designs of session {id}: {}", e.message),
+            }
+        }
         out
+    }
+
+    /// This member's project of another member's session (X128): the one
+    /// with the identity its account record names.
+    fn copied_session_project(&self, session: &str) -> Option<String> {
+        let record = self.sessions.session_record(session)?;
+        let project = record.get("project")?;
+        let identity = moonlet_proto::types::ProjectIdentity {
+            origin: project.get("origin").and_then(Value::as_str).map(String::from),
+            root: project.get("root").and_then(Value::as_str).map(String::from),
+        };
+        self.sessions
+            .list_projects()
+            .into_iter()
+            .find(|p| moonlet_core::identity::same_project(&p.identity, &identity))
+            .map(|p| p.id)
+    }
+
+    /// Who runs a session this member holds copies of the designs of
+    /// (X128), when it runs elsewhere: `{worker, name}`.
+    fn session_copy_owner(&self, session: &str) -> Option<(String, String, bool)> {
+        if self.sessions.session(session).is_ok() {
+            return None;
+        }
+        self.copies.session_copy_owners().remove(session).map(|(_, worker, name)| (worker, name, false))
     }
 
     /// The projects in a workspace's sections, each once.
@@ -5547,6 +5622,8 @@ impl Daemon {
             })
             .collect();
         self.took_with.lock().unwrap().insert(session.to_string(), held);
+        // Its designs' copies here become its own (X128).
+        self.copies.kick();
         Ok(s)
     }
 
@@ -5772,6 +5849,8 @@ impl Daemon {
         stop_in_give("half-given");
         self.sessions.give_up_session(&r.session).map_err(internal)?;
         self.took_with.lock().unwrap().remove(&r.session);
+        // Its designs here become copies (X128).
+        self.copies.kick();
         Ok(m::SessionTaken { epoch: epoch + 1, chats: states, transcripts })
     }
 
@@ -6776,6 +6855,7 @@ impl Daemon {
             one.kept.remove(&s.id);
             self.session_copies.forget_sent(&s.id);
             tracing::info!(session = %s.id, %owner, "another member runs this session now; its worktree stays, as a copy of it");
+            self.copies.kick();
             // Its worktree, where it is, becomes the live copy (X60): the
             // new owner's files replace the ones there, whose gap was kept;
             // one changed there from now on keeps its version.

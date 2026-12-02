@@ -2891,6 +2891,101 @@ async fn a_session_handed_to_another_member_keeps_its_designs_on_the_member_it_l
     );
 }
 
+/// Writes the design system "moonlet-desktop" into `d`'s library, and gives
+/// the folder of session `session`'s own designs (X101), made with the
+/// record of its workspace beside it.
+fn session_designs_folder(d: &Daemon, session: &str, workspace: &str) -> PathBuf {
+    let design = d.home.path().join("design");
+    for (path, text) in [
+        ("library/systems/moonlet-desktop/styles.css", "@import \"tokens/colors.css\";\n".to_string()),
+        ("library/systems/moonlet-desktop/tokens/colors.css", ":root { --color-accent: #3b82f6; }\n".to_string()),
+        (&format!(".sessions/{session}.toml"), format!("workspace = \"{workspace}\"\n")),
+    ] {
+        std::fs::create_dir_all(design.join(path).parent().unwrap()).unwrap();
+        std::fs::write(design.join(path), text).unwrap();
+    }
+    let mine = design.join(".sessions").join(session);
+    std::fs::create_dir_all(mine.join("designs")).unwrap();
+    std::fs::create_dir_all(mine.join(".moonlet/design")).unwrap();
+    mine
+}
+
+/// Writes design "Team" into the session designs folder `mine`, its page
+/// saying `text`.
+fn write_team(mine: &Path, text: &str) {
+    for (path, body) in [
+        ("designs/team/design.toml", "name = \"Team\"\nsystem = \"moonlet-desktop\"\n".to_string()),
+        ("designs/team/pages/index.html", format!("<link rel=\"stylesheet\" href=\"../system/styles.css\">\n<body data-mid=\"m1\">{text}</body>\n")),
+        (".moonlet/design/team/comments.json", "[]\n".to_string()),
+    ] {
+        std::fs::create_dir_all(mine.join(path).parent().unwrap()).unwrap();
+        std::fs::write(mine.join(path), body).unwrap();
+    }
+}
+
+/// `d`'s listing of design "Team" of `workspace`, once it has one.
+async fn listed_team(d: &Daemon, workspace: &str) -> Option<Value> {
+    let list = d.try_call("design.list", json!({ "workspace": workspace })).await.ok()?;
+    list.as_array()?.iter().find(|x| x["name"] == "Team").cloned()
+}
+
+/// X128: a session design made on the MacBook is copied to studio-mini, read
+/// only there and up to date; once the session moves to studio-mini, the
+/// design is the session's own there.
+#[tokio::test]
+async fn a_session_design_is_copied_to_the_other_member_and_is_its_own_once_the_session_moves_there() {
+    let origin = Origin::new();
+    let (mini, book, network, made, _agent) = idle_session_through_a_network(&origin, &[], &[]).await;
+    let workspace = made["workspace_id"].as_str().expect("a workspace").to_string();
+    let session = made["id"].as_str().unwrap().to_string();
+    let mine = session_designs_folder(&book, &session, &workspace);
+    // A design call watches the session's designs (X65).
+    let _: Vec<Value> = book.call("design.list", json!({ "workspace": workspace })).await;
+    write_team(&mine, "first");
+
+    within(Duration::from_secs(20), "the design copied to studio-mini", || async {
+        listed_team(&mini, &workspace).await.is_some_and(|d| d["owner"]["name"].as_str().is_some_and(|n| n.contains("MacBook")))
+    })
+    .await;
+    let team = listed_team(&mini, &workspace).await.unwrap();
+    assert_eq!((&team["kind"], &team["session"]), (&json!("session"), &json!(session)), "{team}");
+
+    // An edit on the MacBook reaches the copy.
+    write_team(&mine, "second");
+    within(Duration::from_secs(20), "the edit in studio-mini's copy", || async {
+        let copy = mini.home.path().join(format!("design/.copies/sessions/{session}/designs/team/pages/index.html"));
+        std::fs::read_to_string(copy).is_ok_and(|t| t.contains("second"))
+    })
+    .await;
+    // The copy is read only.
+    let refused = mini
+        .try_call("design.viewport", json!({ "session": session, "slug": "team", "viewport": "390x844" }))
+        .await
+        .unwrap_err();
+    assert!(refused.starts_with("not_owner"), "{refused}");
+
+    // The MacBook sleeps and studio-mini continues the session: the
+    // design is its own there, in the session's own folder.
+    let _: Value = book.call("power.simulate", json!({ "event": "sleep" })).await;
+    network.cut(true);
+    within(Duration::from_secs(10), "the MacBook listed asleep", || async {
+        listed_owner(&mini, &made).await["asleep"] == json!(true)
+    })
+    .await;
+    let _: Value = mini.call("session.continue_here", json!({ "session": session })).await;
+    let theirs = mini.home.path().join(format!("design/.sessions/{session}/designs/team/pages/index.html"));
+    within(Duration::from_secs(40), "the design in the session's own folder on studio-mini", || async {
+        std::fs::read_to_string(&theirs).is_ok_and(|t| t.contains("second"))
+    })
+    .await;
+    let team = listed_team(&mini, &workspace).await.expect("still listed");
+    assert_eq!(team["owner"], Value::Null, "{team}");
+    assert!(!mini.home.path().join(format!("design/.copies/sessions/{session}")).exists(), "the copy stayed");
+    let _: Value = mini
+        .call("design.viewport", json!({ "session": session, "slug": "team", "viewport": "390x844" }))
+        .await;
+}
+
 #[tokio::test]
 async fn a_mac_removed_while_it_said_it_sleeps_is_no_longer_listed_asleep() {
     let origin = Origin::new();
