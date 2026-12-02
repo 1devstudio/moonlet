@@ -2990,8 +2990,10 @@ async fn a_session_design_is_copied_to_the_other_member_and_is_its_own_once_the_
         std::fs::read_to_string(&theirs).is_ok_and(|t| t.contains("second"))
     })
     .await;
-    let team = listed_team(&mini, &workspace).await.expect("still listed");
-    assert_eq!(team["owner"], Value::Null, "{team}");
+    within(Duration::from_secs(10), "the design listed as studio-mini's own", || async {
+        listed_team(&mini, &workspace).await.is_some_and(|t| t["owner"].is_null())
+    })
+    .await;
     assert!(!mini.home.path().join(format!("design/.copies/sessions/{session}")).exists(), "the copy stayed");
     let _: Value = mini
         .call("design.viewport", json!({ "session": session, "slug": "team", "viewport": "390x844" }))

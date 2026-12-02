@@ -380,8 +380,10 @@ impl Replicas {
         let (own, side) = (under("files"), under("side"));
         let at = at.clone();
         tokio::task::spawn_blocking(move || {
-            put_folder(&at.root, &at.dir, &own)?;
-            put_folder(&at.root, &at.side, &side)
+            // Its comments and history first: a design is listed once both
+            // folders are there, so it never shows half made.
+            put_folder(&at.root, &at.side, &side)?;
+            put_folder(&at.root, &at.dir, &own)
         })
         .await?
     }
