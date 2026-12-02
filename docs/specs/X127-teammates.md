@@ -1,0 +1,113 @@
+# X127 — Teammates
+
+- **Status:** draft
+- **Priority / phase:** P1 · phase 1 of 4
+- **PRD refs:** none
+- **Related ADRs:** none
+- **Design:** team (session design; phone pages in team-on-the-phone)
+
+## Summary
+
+A teammate is a long-lived agent that belongs to a workspace, not to a project. It has a name, a role and standing instructions, and one chat that never ends. The user asks it things ("what is in Testing today?", "pick up ACME-212"), and it answers from the boards and gets the work done by starting sessions in the projects it may work in. A teammate never edits code itself: it delegates to sessions and follows them.
+
+This spec covers phase 1: hiring, changing and letting go of a teammate, its chat, and delegation to sessions within its projects. Later phases are listed under Out of scope.
+
+## User journey
+
+1. In the sidebar the user clicks **+** beside **Team** and fills in the Hire dialog: name, role, instructions, model, and the projects the teammate may work in.
+2. The teammate appears under **Team**. Clicking it opens its chat.
+3. The user writes "Start a session in storefront to fix the search bug". The teammate starts the session with `moonlet session new`, and reports back in the chat.
+4. The session's row in the sidebar carries the teammate's mark, and its header says who started it.
+5. The user changes the teammate's projects or instructions in its Profile, pauses it, or lets it go.
+
+## Behaviour and acceptance criteria
+
+Teammates
+
+- [ ] `team.hire` with a name, a role and a workspace returns the teammate, and `team.list` then lists it.
+- [ ] A name that is empty, or already used by a teammate of the same workspace, is refused.
+- [ ] A workspace or a project that does not exist is refused.
+- [ ] `team.update` changes the name, role, instructions, colour, model, mode, projects and paused state, each only when given.
+- [ ] `team.let_go` removes the teammate from `team.list`. The sessions it started stay, as the user's.
+- [ ] Each of the three changes sends `team.changed` to every connected app.
+- [ ] Teammates outlive a daemon restart.
+- [ ] Deleting or merging away a workspace lets go of its teammates.
+
+Chat
+
+- [ ] `team.chat` on a teammate with no chat starts one in the teammate's folder and returns its id; a second call returns the same chat.
+- [ ] The chat's first prompt holds the teammate's name, role, standing instructions and the names of its projects.
+- [ ] The chat's settings allow the `session` and `project` commands of moonlet's own binary, and deny `Edit`, `Write` and `NotebookEdit`.
+- [ ] A paused teammate's chat refuses a new message with "<name> is paused", and a paused teammate starts no session.
+
+Delegation
+
+- [ ] A session a teammate's chat starts carries the teammate's id in `teammate`, and is its workspace's.
+- [ ] A teammate's chat starting a session in a project outside its projects is refused, naming the project.
+- [ ] A teammate with no project limit (`all_projects`) may start a session in any project of its workspace, and in no other workspace's.
+- [ ] A project named for a teammate must be in the teammate's workspace.
+- [ ] `moonlet project ls` run from a teammate's chat lists only the projects the teammate may work in.
+
+Sidebar (pages of the `team` design)
+
+- [ ] `empty`: a workspace with no teammate shows **Team** with the **+** button and no rows. (The page's centre card with role buttons is not built in this phase.)
+- [ ] `index`: teammates are listed in the order hired, each with its mark (its initial on its colour), name and role.
+- [ ] `index`: a teammate's row ends with one icon: working dots while its chat runs a turn, a question bubble when it waits for an answer (m49), zzz when it rests (m65), a pause icon when paused.
+- [ ] `hire`: Hire is disabled until the name and the role are filled in; the projects field (m355, m356) is a dropdown listing the workspace's projects, with "All projects" picked at first.
+- [ ] `hire`: the eight roles (m305) each fill in the role and what the teammate does; Blank leaves both to the user. A new teammate's mark takes the next of the five colours.
+- [ ] `index`: the teammate's page header (m136) shows its mark, name, and "<role> · <workspace> workspace · <projects>", with Pause and, under More, Let go. `paused`: Pause reads Resume.
+- [ ] `session`: a session a teammate started shows the teammate's mark on its row (m90) and a bar "Started by <name>" over its chat (m150) with "Open <name>". Once the teammate is let go, neither shows.
+- [ ] UI text names the teammate, and never uses a pronoun for it.
+
+## UI
+
+As drawn in the `team` design: `empty`, `hire`, `hire--projects-open`, `index`, `session`, `paused`. A teammate's page has no right panel in this phase: the Work, Routines, Memory and Profile tabs, the ask card, the limit card, the team overview, the Tasks marks, Take over, and the Hire dialog's Reports to and Model fields belong to later phases.
+
+## Protocol and RPCs
+
+- `team.list {}` → `Teammate[]`
+- `team.hire { workspace, name, role, instructions?, color?, model?, effort?, mode?, project_ids?, all_projects? }` → `Teammate`
+- `team.update { id, name?, role?, instructions?, color?, model?, effort?, mode?, project_ids?, all_projects?, paused? }` → `Teammate`
+- `team.let_go { id }` → `{}`
+- `team.chat { id }` → `{ chat }`: the teammate's chat, started when it has none
+- Event `team.changed {}`
+- `Session.teammate`: the id of the teammate whose chat started the session.
+- `session.create { spawned_by }` (X22): when the terminal is a teammate's chat, the teammate's limits apply.
+- `project.list { terminal? }`: for a teammate's chat, only the projects the teammate may work in. `moonlet project ls` and `moonlet session new` send the caller's terminal.
+
+`Teammate`: `id`, `workspace`, `name`, `role`, `instructions`, `color`, `model`, `effort`, `mode`, `project_ids`, `all_projects`, `paused`, `chat`, `hired_at`.
+
+## Data and config
+
+- `team.json` beside `state.json`: the teammates of this host. It is written whole on each change.
+- `<moonlet home>/team/<teammate id>/`: the teammate's folder, where its chat runs. It holds no repository.
+
+## Security considerations
+
+- A teammate's reach is its project list, checked by the daemon on `session.create`, not by the prompt. The daemon knows the teammate by the terminal of its chat, which the daemon itself recorded.
+- A session a teammate starts runs in a mode no more permissive than the teammate's own (as X22 does for a parent session).
+- The chat's settings deny the file-editing tools, so a teammate cannot change code outside a session.
+- A teammate's instructions are the user's own text and go into the prompt as written.
+
+## Out of scope
+
+- Phase 2: teammate asks teammate (`moonlet team ask`), the Work tab, Take over.
+- Phase 3: routines, events and schedules, limits on sessions and spend, board changes that ask first.
+- Phase 4: the phone pages, the team overview.
+- Asking about boards (`moonlet task ls`, moving and commenting on tasks): the next slice of this phase, with its own criteria.
+- Editing a teammate's name, role, instructions and projects after hiring (the Profile tab); `team.update` already takes them.
+- Memory (`MEMORY.md`, `TEAM.md`, the daily log, nightly consolidation) and sharing a teammate between hosts.
+- Session labels and the pinned section, which have their own designs.
+
+## Test plan
+
+- Unit (`moonlet-core/src/team.rs`): hire, update, let go, the refusals, reload from the file, `may_work_in`.
+- Unit (`moonlet-core/src/team.rs`): the first prompt and the settings of a teammate's chat, as literals.
+- Daemon (`moonletd/tests/team.rs`): the RPCs, `team.changed`, and a restart.
+- Unit (`moonlet-core/src/session.rs`): the chat starts once in the teammate's folder; a session from it carries `teammate`; a project outside the list, and a paused teammate, are refused; hiring checks the workspace and projects; a deleted workspace takes its teammates.
+- Desktop (`apps/desktop/src/lib/team.test.ts`): the rows of the Team section, the row's end icon, whether Hire may be pressed, the roles and colours, who started a session, the header's line.
+- e2e (`apps/desktop/e2e/specs/team.e2e.ts`): hire a teammate, see it in the sidebar and on its page, pause it, let it go.
+
+## Open questions
+
+- Should the teammate's chat run on the host that hired it only, or move with the workspace? Phase 1 keeps it on the host that hired it.

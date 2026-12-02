@@ -33,6 +33,7 @@ pub mod job_summary;
 pub mod node;
 pub mod paths;
 pub mod pr_cache;
+pub mod team;
 pub mod profiles;
 pub mod repo_clone;
 pub mod project_config;

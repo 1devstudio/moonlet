@@ -2163,6 +2163,7 @@ impl Daemon {
             m::CHAT_SEND => {
                 let r: m::ChatSend = params(p)?;
                 self.not_a_copys_agent(r.id)?;
+                self.sessions.check_teammate_takes_messages(r.id).map_err(internal)?;
                 self.keep_before_message(r.id).await;
                 self.chats.send(r.id, &r.text, &r.images).map_err(internal)?;
                 ok(true)
@@ -5620,6 +5621,7 @@ impl Daemon {
                 mode: None,
                 pr: None,
                 spawned_by: None,
+                teammate: None,
                 task: None,
                 task_unlinked: false,
                 cloud: false,
@@ -5967,6 +5969,7 @@ impl Daemon {
                 mode: None,
                 pr: None,
                 spawned_by: None,
+                teammate: None,
                 task: None,
                 task_unlinked: false,
                 cloud: false,
@@ -8216,6 +8219,7 @@ impl Daemon {
                     mode: None,
                     pr: None,
                     spawned_by: None,
+                    teammate: None,
                     task: None,
                     task_unlinked: false,
                     cloud: false,
@@ -8317,6 +8321,19 @@ impl Daemon {
                 };
                 self.terminals.emit(Message::event(m::EV_CLAUDE_UPDATE_DONE, &result));
                 ok(result)
+            }
+            m::TEAM_LIST => ok(w.list_team()),
+            m::TEAM_HIRE => ok(w.hire_teammate(params(p)?).map_err(internal)?),
+            m::TEAM_UPDATE => ok(w.update_teammate(params(p)?).map_err(internal)?),
+            m::TEAM_LET_GO => {
+                let r: m::TeamId = params(p)?;
+                w.let_go_teammate(&r.id).map_err(internal)?;
+                ok(serde_json::json!({}))
+            }
+            m::TEAM_CHAT => {
+                let r: m::TeamId = params(p)?;
+                let bin = moonlet_cli_path().map_err(internal)?;
+                ok(m::TeamChat { chat: w.teammate_chat(&r.id, &bin).map_err(internal)? })
             }
             m::WORKSPACE_LIST => ok(w.list_workspaces()),
             m::WORKSPACE_CREATE => ok(w.create_workspace(params(p)?).map_err(internal)?),
@@ -8489,7 +8506,11 @@ impl Daemon {
                 let r: m::ProjectAdd = params(p)?;
                 ok(w.add_project(&r.path).await.map_err(internal)?)
             }
-            m::PROJECT_LIST => ok(w.list_projects()),
+            m::PROJECT_LIST => {
+                // A teammate's chat sees the projects it may work in (X127).
+                let r: m::ProjectList = serde_json::from_value(p).unwrap_or_default();
+                ok(w.projects_for(r.terminal))
+            }
             m::PROJECT_IDENTITY => {
                 let r: m::GitPath = params(p)?;
                 ok(moonlet_core::identity::identity(&path(&r.path)).await)

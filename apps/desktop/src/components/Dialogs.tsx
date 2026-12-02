@@ -1,3 +1,4 @@
+import { HireDialog } from "./Team";
 import { AddBoardDialog } from "./tasks/AddBoard";
 import { JobLeftoverCompare, SyncCompare } from "./SyncCompare";
 import { AddProjectDialog } from "./AddProject";
@@ -207,6 +208,8 @@ export function Dialogs() {
       return <NewSectionDialog />;
     case "new-workspace":
       return <NewWorkspaceDialog />;
+    case "hire":
+      return <HireDialog key={`${dialog.host}/${dialog.workspace}/${dialog.role ?? ""}`} host={dialog.host} workspace={dialog.workspace} role={dialog.role} />;
     case "new-session":
       return <Composer host={dialog.host} project={dialog.project} workspace={dialog.workspace} task={dialog.task} worktree={dialog.worktree} design={dialog.design} artifact={dialog.artifact} />;
     case "link-task":

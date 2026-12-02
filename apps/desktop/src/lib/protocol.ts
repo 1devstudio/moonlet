@@ -790,6 +790,8 @@ export interface Session {
   effort?: string | null;
   /** The session whose agent started this one (X22). */
   spawned_by?: string | null;
+  /** The teammate whose chat started this one (X127). */
+  teammate?: string | null;
   /** The tracker issue linked by hand or started from (X46). */
   task?: TaskRef | null;
   /** The user unlinked the task: no linking from the branch or PR either (X46). */
@@ -987,6 +989,42 @@ export interface ProfileInfo extends ClaudeProfile {
 }
 
 export type WorkspaceColor = "clay" | "blue" | "violet" | "sand" | "grey";
+
+/** A long-lived agent of a workspace (X127): it answers in one chat and gets
+ *  work done by starting sessions in the projects it may work in. */
+export interface Teammate {
+  id: string;
+  workspace: string;
+  name: string;
+  role: string;
+  /** The standing instructions its chat starts with. */
+  instructions: string;
+  color: WorkspaceColor;
+  model?: string | null;
+  effort?: string | null;
+  mode?: string | null;
+  /** The projects it may work in, when `all_projects` is off. */
+  project_ids: string[];
+  all_projects: boolean;
+  paused: boolean;
+  /** Its chat's terminal, once started. */
+  chat?: number | null;
+  hired_at: number;
+}
+
+/** `team.hire`. */
+export interface TeamHire {
+  workspace: string;
+  name: string;
+  role: string;
+  instructions?: string;
+  color?: WorkspaceColor;
+  model?: string | null;
+  effort?: string | null;
+  mode?: string | null;
+  project_ids?: string[];
+  all_projects?: boolean;
+}
 
 /** A named set of projects shown as one sidebar block (X5's workspace, X32). */
 export interface Section {
@@ -1685,6 +1723,11 @@ export const M = {
   ghIssueComments: "gh.issue_comments",
   ghIssueComment: "gh.issue_comment",
   ghWhoami: "gh.whoami",
+  teamList: "team.list",
+  teamHire: "team.hire",
+  teamUpdate: "team.update",
+  teamLetGo: "team.let_go",
+  teamChat: "team.chat",
   workspaceList: "workspace.list",
   workspaceCreate: "workspace.create",
   workspaceUpdate: "workspace.update",
@@ -1848,6 +1891,7 @@ export const EV = {
   projectsChanged: "projects.changed",
   sessionsChanged: "sessions.changed",
   workspacesChanged: "workspaces.changed",
+  teamChanged: "team.changed",
   accountInfo: "account.info",
   sectionsChanged: "sections.changed",
   profilesChanged: "profiles.changed",

@@ -1,0 +1,116 @@
+import { describe, expect, it } from "vitest";
+import type { Session, Teammate } from "./protocol";
+import { ROLE_TEMPLATES, canHire, hireParams, nextColor, startedBy, teamRows, teammateMeta, workspaceProjects } from "./team";
+
+const mate = (over: Partial<Teammate>): Teammate => ({
+  id: "t1",
+  workspace: "w1",
+  name: "Mira",
+  role: "CTO",
+  instructions: "",
+  color: "violet",
+  project_ids: [],
+  all_projects: true,
+  paused: false,
+  chat: null,
+  hired_at: 1,
+  ...over,
+});
+
+describe("teamRows", () => {
+  it("lists a workspace's teammates in the order hired, each with its mark", () => {
+    const team = [mate({}), mate({ id: "t2", name: "quinn", role: "QA", color: "sand" }), mate({ id: "t3", workspace: "w2", name: "Otto" })];
+    expect(teamRows(team, "w1", {})).toEqual([
+      { id: "t1", name: "Mira", role: "CTO", color: "violet", initial: "M", end: "rest" },
+      { id: "t2", name: "quinn", role: "QA", color: "sand", initial: "Q", end: "rest" },
+    ]);
+  });
+
+  it("ends a row with what its teammate is doing", () => {
+    const team = [
+      mate({ id: "a", chat: 1 }),
+      mate({ id: "b", chat: 2 }),
+      mate({ id: "c", chat: 3 }),
+      mate({ id: "d", chat: 4, paused: true }),
+      mate({ id: "e", chat: 9 }),
+    ];
+    const states = { 1: "working", 2: "blocked", 3: "done", 4: "working" } as const;
+    expect(teamRows(team, "w1", states).map((r) => r.end)).toEqual(["working", "ask", "rest", "paused", "rest"]);
+  });
+});
+
+describe("the Hire dialog", () => {
+  it("may hire once the name and the role are filled in", () => {
+    expect(canHire({ name: "", role: "QA" })).toBe(false);
+    expect(canHire({ name: "Quinn", role: "  " })).toBe(false);
+    expect(canHire({ name: " Quinn ", role: "QA" })).toBe(true);
+  });
+
+  it("sends every project when none is picked, else the picked ones", () => {
+    const form = { name: " Quinn ", role: "QA", instructions: "Test what lands in Testing.", color: "sand" as const, projects: [] as string[] };
+    expect(hireParams("w1", form)).toEqual({
+      workspace: "w1",
+      name: "Quinn",
+      role: "QA",
+      instructions: "Test what lands in Testing.",
+      color: "sand",
+      project_ids: [],
+      all_projects: true,
+    });
+    expect(hireParams("w1", { ...form, projects: ["p1"] })).toMatchObject({ project_ids: ["p1"], all_projects: false });
+  });
+});
+
+describe("a session a teammate started", () => {
+  const session = (teammate?: string) => ({ id: "s1", teammate }) as Session;
+
+  it("says who started it, by name", () => {
+    expect(startedBy(session("t1"), [mate({})])).toEqual({ id: "t1", name: "Mira", color: "violet", initial: "M", text: "Started by Mira" });
+  });
+
+  it("is the user's own once the teammate is let go, and when no teammate started it", () => {
+    expect(startedBy(session("gone"), [mate({})])).toBeNull();
+    expect(startedBy(session(), [mate({})])).toBeNull();
+  });
+});
+
+describe("teammateMeta", () => {
+  it("names the role, the workspace and the projects", () => {
+    expect(teammateMeta(mate({}), "Personal", [])).toBe("CTO · Personal workspace · all projects");
+    const names = [
+      { id: "p1", name: "storefront" },
+      { id: "p2", name: "api" },
+    ];
+    expect(teammateMeta(mate({ all_projects: false, project_ids: ["p2", "p1"] }), "Personal", names)).toBe("CTO · Personal workspace · api, storefront");
+    expect(teammateMeta(mate({ all_projects: false, project_ids: [] }), "Personal", names)).toBe("CTO · Personal workspace · no projects");
+  });
+});
+
+describe("the Hire dialog's roles", () => {
+  it("offers the eight roles of the design, Blank last and empty", () => {
+    expect(ROLE_TEMPLATES.map((t) => t.role)).toEqual(["CTO", "QA", "Designer", "DB expert", "Frontend", "Backend", "Reviewer", "Blank"]);
+    expect(ROLE_TEMPLATES[7]).toEqual({ role: "Blank", hint: "Write your own", instructions: "" });
+    expect(ROLE_TEMPLATES[1].hint).toBe("Tests what is ready");
+  });
+
+  it("gives each new teammate the next colour, round again after five", () => {
+    expect([0, 1, 2, 3, 4, 5].map(nextColor)).toEqual(["violet", "sand", "blue", "grey", "clay", "violet"]);
+  });
+});
+
+describe("workspaceProjects", () => {
+  it("lists a workspace's projects once each, in the order of its sections", () => {
+    const sections = [
+      { id: "s2", project_ids: ["p3", "p1"] },
+      { id: "s1", project_ids: ["p1", "p2"] },
+      { id: "s9", project_ids: ["p4"] },
+    ];
+    const projects = [
+      { id: "p1", name: "storefront" },
+      { id: "p2", name: "api" },
+      { id: "p3", name: "docs" },
+      { id: "p4", name: "elsewhere" },
+    ];
+    expect(workspaceProjects({ section_ids: ["s1", "s2"] }, sections, projects).map((p) => p.name)).toEqual(["storefront", "api", "docs"]);
+  });
+});

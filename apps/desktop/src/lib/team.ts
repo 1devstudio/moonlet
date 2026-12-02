@@ -1,0 +1,94 @@
+// Teammates (X127): the rows of the sidebar's Team section, the Hire
+// dialog's checks, and who started a session.
+import type { AgentState, Session, TeamHire, Teammate, WorkspaceColor } from "./protocol";
+
+/** What a teammate's row ends with: an icon each. */
+export type TeamEnd = "working" | "ask" | "rest" | "paused";
+
+export interface TeamRow {
+  id: string;
+  name: string;
+  role: string;
+  color: WorkspaceColor;
+  initial: string;
+  end: TeamEnd;
+}
+
+const initial = (name: string) => name.trim().charAt(0).toUpperCase();
+
+function end(t: Teammate, state: AgentState | undefined): TeamEnd {
+  if (t.paused) return "paused";
+  if (state === "working") return "working";
+  if (state === "blocked") return "ask";
+  return "rest";
+}
+
+/** The Team section of `workspace`, in the order hired. `states` is each
+ *  chat terminal's agent state. */
+export function teamRows(team: readonly Teammate[], workspace: string, states: Readonly<Record<number, AgentState | undefined>>): TeamRow[] {
+  return team
+    .filter((t) => t.workspace === workspace)
+    .map((t) => ({ id: t.id, name: t.name, role: t.role, color: t.color, initial: initial(t.name), end: end(t, t.chat == null ? undefined : states[t.chat]) }));
+}
+
+/** What the Hire dialog holds. No project picked means all of them. */
+export interface HireForm {
+  name: string;
+  role: string;
+  instructions: string;
+  color: WorkspaceColor;
+  projects: string[];
+}
+
+export const canHire = (f: Pick<HireForm, "name" | "role">) => !!f.name.trim() && !!f.role.trim();
+
+export function hireParams(workspace: string, f: HireForm): TeamHire {
+  return {
+    workspace,
+    name: f.name.trim(),
+    role: f.role.trim(),
+    instructions: f.instructions.trim(),
+    color: f.color,
+    project_ids: f.projects,
+    all_projects: f.projects.length === 0,
+  };
+}
+
+/** The teammate that started `s` and the line saying so; null for a session
+ *  of the user's own, as one is once its teammate is let go. */
+export function startedBy(s: Pick<Session, "teammate">, team: readonly Teammate[]): { id: string; name: string; color: WorkspaceColor; initial: string; text: string } | null {
+  const t = s.teammate ? team.find((m) => m.id === s.teammate) : undefined;
+  return t ? { id: t.id, name: t.name, color: t.color, initial: initial(t.name), text: `Started by ${t.name}` } : null;
+}
+
+/** The line under a teammate's name: role, workspace and where it may work. */
+export function teammateMeta(t: Teammate, workspace: string, projects: readonly { id: string; name: string }[]): string {
+  const names = t.project_ids.flatMap((id) => projects.find((p) => p.id === id)?.name ?? []);
+  const reach = t.all_projects ? "all projects" : names.length ? names.join(", ") : "no projects";
+  return `${t.role} · ${workspace} workspace · ${reach}`;
+}
+
+/** The roles the Hire dialog offers: each fills in the role and what the
+ *  teammate does. Blank leaves both to the user. */
+export const ROLE_TEMPLATES: readonly { role: string; hint: string; instructions: string }[] = [
+  { role: "CTO", hint: "Plans and delegates", instructions: "You lead the team. Break each request into tasks, start a session for each in the right project, follow them, and report what is done and what is stuck. Never write the code yourself." },
+  { role: "QA", hint: "Tests what is ready", instructions: "You are the team's QA. When work is ready for testing, start a session on its branch that runs the app and the tests and tries to break the feature. Report what you found. Never fix the code yourself: send it back with clear steps." },
+  { role: "Designer", hint: "Designs before code", instructions: "You are the team's designer. For work that changes what the user sees, start a session that prototypes it as a design first, and hand the design to whoever builds it." },
+  { role: "DB expert", hint: "Schemas, migrations", instructions: "You are the team's database expert. Review schema changes and migrations for safety and speed, by starting sessions that read and test them, and say plainly what must change before they run." },
+  { role: "Frontend", hint: "Builds the UI", instructions: "You are the team's frontend engineer. Get UI work done by starting sessions in the frontend projects, one per task, and follow each until its pull request is ready for review." },
+  { role: "Backend", hint: "Builds the services", instructions: "You are the team's backend engineer. Get service and API work done by starting sessions in the backend projects, one per task, and follow each until its pull request is ready for review." },
+  { role: "Reviewer", hint: "Reviews pull requests", instructions: "You review the team's pull requests. For each one, start a session that reads the change and runs its tests, and report the problems worth fixing, most serious first." },
+  { role: "Blank", hint: "Write your own", instructions: "" },
+];
+
+const COLORS: readonly WorkspaceColor[] = ["violet", "sand", "blue", "grey", "clay"];
+
+/** The mark colour of a workspace's next teammate, it having `count` already. */
+export const nextColor = (count: number): WorkspaceColor => COLORS[count % COLORS.length];
+
+/** The projects a workspace's sections hold, each once, in sidebar order:
+ *  what the Hire dialog offers. */
+export function workspaceProjects<P extends { id: string }>(ws: { section_ids: string[] }, sections: readonly { id: string; project_ids: string[] }[], projects: readonly P[]): P[] {
+  const ids = [...new Set(ws.section_ids.flatMap((id) => sections.find((sec) => sec.id === id)?.project_ids ?? []))];
+  return ids.flatMap((id) => projects.find((p) => p.id === id) ?? []);
+}

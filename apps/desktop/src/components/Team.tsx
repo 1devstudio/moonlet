@@ -1,0 +1,310 @@
+// Teammates (X127): the sidebar's Team section, a teammate's page with its
+// chat, the Hire dialog, and the line saying who started a session.
+import { ChevronDown, ChevronRight, MessageCircleQuestion, MoreHorizontal, Pause, Plus } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { cx } from "../lib/cx";
+import type { AgentState, Session, Teammate, WorkspaceColor } from "../lib/protocol";
+import { errorMessage, shownWorkspace, useStore } from "../lib/store";
+import { ROLE_TEMPLATES, type HireForm, type TeamEnd, canHire, hireParams, nextColor, startedBy, teamRows, teammateMeta, workspaceProjects } from "../lib/team";
+import { hire, letGo, openTeammate, setPaused, startChat, teamOf, useTeam } from "../lib/teamStore";
+import { AgentView } from "./AgentView";
+import { Menu } from "./Menu";
+import { WorkspaceMark } from "./WorkspaceSwitcher";
+import { Button, Dialog, Empty, Field, IconButton, Pane, inputCls, selectCls } from "./ui";
+
+/** Three z's, as the design draws a resting teammate. */
+function Zzz({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3 12h7l-7 8h7" />
+      <path d="M13 4h5l-5 6h5" />
+      <path d="M18 14h3l-3 4h3" />
+    </svg>
+  );
+}
+
+const END_LABEL: Record<TeamEnd, string> = { working: "Working", ask: "Needs input", rest: "Resting", paused: "Paused" };
+
+function RowEnd({ end }: { end: TeamEnd }) {
+  const label = END_LABEL[end];
+  if (end === "working") {
+    return (
+      <span role="img" aria-label={label} title={label} className="inline-flex h-[15px] w-[15px] shrink-0 items-center justify-center">
+        <span className="moonlet-dots">
+          <i />
+          <i />
+          <i />
+        </span>
+      </span>
+    );
+  }
+  return (
+    <span role="img" aria-label={label} title={label} className={cx("flex shrink-0", end === "ask" ? "text-blocked" : "text-faint")}>
+      {end === "ask" ? <MessageCircleQuestion size={13} /> : end === "paused" ? <Pause size={13} /> : <Zzz />}
+    </span>
+  );
+}
+
+/** Each chat terminal's agent state on `host`. */
+function useChatStates(host: string | undefined): Record<number, AgentState | undefined> {
+  const terminals = useStore((s) => (host ? s.terminals[host] : undefined));
+  return useMemo(() => Object.fromEntries(Object.values(terminals ?? {}).map((t) => [t.id, t.agent_state])), [terminals]);
+}
+
+/** The Team section at the top of the sidebar: the shown workspace's
+ *  teammates, and Hire. */
+export function TeamSection() {
+  const shown = useStore((s) => shownWorkspace(s));
+  const team = useTeam((s) => teamOf(s, shown?.host));
+  const open = useTeam((s) => s.open);
+  const states = useChatStates(shown?.host);
+  const [collapsed, setCollapsed] = useState(false);
+  if (!shown) return null;
+  const rows = teamRows(team, shown.id, states);
+  return (
+    <section aria-label="Team" className="mb-3">
+      <div className="group mx-2 flex h-ui-38 items-center gap-1 rounded-lg bg-bg pl-2.5 pr-1.5">
+        <button className="flex min-w-0 flex-1 items-center gap-1.5 text-left" onClick={() => setCollapsed(!collapsed)}>
+          <span className="truncate ui-text-14 font-semibold text-muted group-hover:text-fg">Team</span>
+          {collapsed ? <ChevronRight size={13} className="text-faint" /> : <ChevronDown size={13} className="text-faint opacity-0 group-hover:opacity-100" />}
+        </button>
+        <IconButton title="Hire a teammate" className="h-7 w-7" onClick={() => useStore.setState({ dialog: { kind: "hire", host: shown.host, workspace: shown.id } })}>
+          <Plus size={16} />
+        </IconButton>
+      </div>
+      {!collapsed && rows.length > 0 && (
+        <div className="pt-1">
+          {rows.map((r) => {
+            const selected = open?.host === shown.host && open.id === r.id;
+            return (
+              <div
+                key={r.id}
+                role="button"
+                aria-current={selected || undefined}
+                data-teammate={r.name}
+                className={cx("group relative mx-2 flex h-ui-38 cursor-default items-center gap-2.5 rounded-md pl-2 pr-2 text-left transition-colors", selected ? "bg-bg" : "hover:bg-tab-hover")}
+                onClick={() => openTeammate(shown.host, r.id)}
+              >
+                <span className="flex w-[18px] shrink-0 justify-center">
+                  <WorkspaceMark name={r.name} color={r.color} size={18} />
+                </span>
+                <span className={cx("min-w-0 flex-1 truncate ui-text-14", selected ? "text-fg" : "text-[#cfcfcf]")}>
+                  {r.name} <span className="ui-text-11.5 text-faint">{r.role}</span>
+                </span>
+                <RowEnd end={r.end} />
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** The mark of the teammate that started a session, on its sidebar row. */
+export function StartedByMark({ host, s }: { host: string; s: Session }) {
+  const team = useTeam((t) => teamOf(t, host));
+  const who = startedBy(s, team);
+  if (!who) return null;
+  return (
+    <span title={who.text} aria-label={who.text} className="flex shrink-0">
+      <WorkspaceMark name={who.name} color={who.color} size={14} />
+    </span>
+  );
+}
+
+/** The bar over a session a teammate started: who, and a way to its page. */
+export function StartedByBar({ host, s }: { host: string; s: Session }) {
+  const team = useTeam((t) => teamOf(t, host));
+  const who = startedBy(s, team);
+  if (!who) return null;
+  return (
+    <div aria-label={who.text} className="flex h-ui-34 shrink-0 items-center gap-2 border-b border-border px-4 ui-text-12 text-muted">
+      <WorkspaceMark name={who.name} color={who.color} size={14} />
+      <span>
+        Started by <span className="font-medium text-fg">{who.name}</span>. {who.name} follows this session and may message it.
+      </span>
+      <span className="flex-1" />
+      <Button size="sm" variant="ghost" onClick={() => openTeammate(host, who.id)}>
+        Open {who.name}
+      </Button>
+    </div>
+  );
+}
+
+function TeammateChat({ host, t }: { host: string; t: Teammate }) {
+  const [error, setError] = useState<string | null>(null);
+  const [tries, setTries] = useState(0);
+  const known = useStore((s) => t.chat != null && !!s.terminals[host]?.[t.chat]);
+  const waits = t.chat == null && !t.paused;
+  useEffect(() => {
+    if (!waits) return;
+    setError(null);
+    startChat(host, t.id).catch((e) => setError(errorMessage(e)));
+  }, [host, t.id, waits, tries]);
+  if (t.chat != null && known) return <AgentView host={host} id={t.chat} wsId="" focused visible />;
+  if (error) {
+    return (
+      <Empty title={`${t.name}'s chat did not start`}>
+        <span>{error}</span>
+        <Button size="sm" onClick={() => setTries(tries + 1)}>
+          Try again
+        </Button>
+      </Empty>
+    );
+  }
+  if (t.paused) return <Empty title={`${t.name} is paused`}>Resume {t.name} to start the chat.</Empty>;
+  return <Empty title={`Starting ${t.name}…`} />;
+}
+
+/** A teammate's page: who it is, and its one chat. */
+export function TeammateView({ host, id }: { host: string; id: string }) {
+  const t = useTeam((s) => teamOf(s, host).find((m) => m.id === id));
+  const workspace = useStore((s) => s.workspaces[host]?.find((w) => w.id === t?.workspace)?.name ?? "");
+  const projects = useStore((s) => s.projects[host]);
+  if (!t) return null;
+  return (
+    <div className="flex h-full min-w-0 flex-col">
+      <header data-tauri-drag-region="deep" aria-label="Teammate" className="drag flex h-ui-44 shrink-0 items-center gap-3 pl-3 pr-[6px]">
+        <WorkspaceMark name={t.name} color={t.color} size={26} />
+        <div className="flex min-w-0 flex-1 flex-col">
+          <h1 className="truncate ui-text-14 font-semibold leading-tight text-fg">{t.name}</h1>
+          <span className="truncate ui-text-12 leading-tight text-muted">{teammateMeta(t, workspace, projects ?? [])}</span>
+        </div>
+        <Button size="sm" variant={t.paused ? "primary" : undefined} className="no-drag" onClick={() => setPaused(host, t.id, !t.paused)}>
+          {t.paused ? "Resume" : "Pause"}
+        </Button>
+        <Menu
+          align="right"
+          items={[{ label: `Let ${t.name} go`, danger: true, onSelect: () => void letGo(host, t) }]}
+          trigger={(open) => (
+            <IconButton title="More" className="no-drag h-7 w-7" onClick={open}>
+              <MoreHorizontal size={16} />
+            </IconButton>
+          )}
+        />
+      </header>
+      <Pane className="flex flex-col">
+        <div className="relative min-h-0 flex-1">
+          <TeammateChat key={t.id} host={host} t={t} />
+        </div>
+      </Pane>
+    </div>
+  );
+}
+
+const MODES: readonly { id: string; label: string }[] = [
+  { id: "acceptEdits", label: "Accept edits" },
+  { id: "manual", label: "Manual" },
+  { id: "auto", label: "Auto" },
+];
+
+export function HireDialog({ host, workspace, role: asked }: { host: string; workspace: string; role?: string }) {
+  const close = () => useStore.setState({ dialog: null });
+  const ws = useStore((s) => s.workspaces[host]?.find((w) => w.id === workspace));
+  const sections = useStore((s) => s.sections[host]);
+  const allProjects = useStore((s) => s.projects[host]);
+  const count = useTeam((s) => teamOf(s, host).filter((t) => t.workspace === workspace).length);
+  const projects = useMemo(() => (ws ? workspaceProjects(ws, sections ?? [], allProjects ?? []) : []), [ws, sections, allProjects]);
+  const first = ROLE_TEMPLATES.find((t) => t.role === asked) ?? ROLE_TEMPLATES[0];
+  const [template, setTemplate] = useState(first.role);
+  const [form, setForm] = useState<HireForm>({ name: "", role: first.role, instructions: first.instructions, color: nextColor(count) as WorkspaceColor, projects: [] });
+  const [mode, setMode] = useState(MODES[0].id);
+  const [busy, setBusy] = useState(false);
+  const who = form.name.trim() || "the teammate";
+  const pick = (role: string) => {
+    const t = ROLE_TEMPLATES.find((r) => r.role === role)!;
+    setTemplate(role);
+    setForm((f) => ({ ...f, role: role === "Blank" ? "" : t.role, instructions: t.instructions }));
+  };
+  const submit = async () => {
+    if (!canHire(form) || busy) return;
+    setBusy(true);
+    const t = await hire(host, { ...hireParams(workspace, form), mode });
+    setBusy(false);
+    if (t) close();
+  };
+  const picked = form.projects.flatMap((id) => projects.find((p) => p.id === id)?.name ?? []);
+  return (
+    <Dialog
+      title="Hire a teammate"
+      width={620}
+      onClose={close}
+      footer={
+        <>
+          <Button variant="ghost" onClick={close}>
+            Cancel
+          </Button>
+          <Button variant="primary" disabled={!canHire(form) || busy} onClick={() => void submit()}>
+            {form.name.trim() ? `Hire ${form.name.trim()}` : "Hire"}
+          </Button>
+        </>
+      }
+    >
+      <div className="mb-3">
+        <span className="mb-1 block ui-text-11.5 font-medium text-muted">Role</span>
+        <div role="radiogroup" aria-label="Role" className="grid grid-cols-4 gap-2">
+          {ROLE_TEMPLATES.map((t) => (
+            <button
+              key={t.role}
+              type="button"
+              role="radio"
+              aria-checked={template === t.role}
+              className={cx("flex flex-col gap-0.5 rounded-md border px-2.5 py-2 text-left ui-text-12.5 text-fg", template === t.role ? "border-accent bg-selected" : "border-border bg-panel-2")}
+              onClick={() => pick(t.role)}
+            >
+              <span>{t.role}</span>
+              <span className="ui-text-11 text-faint">{t.hint}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Name">
+          <input autoFocus aria-label="Name" className={inputCls} value={form.name} placeholder="Quinn" onChange={(e) => setForm({ ...form, name: e.target.value })} onKeyDown={(e) => e.key === "Enter" && void submit()} />
+        </Field>
+        {template === "Blank" ? (
+          <Field label="Role">
+            <input aria-label="Role name" className={inputCls} value={form.role} placeholder="Release manager" onChange={(e) => setForm({ ...form, role: e.target.value })} />
+          </Field>
+        ) : (
+          <Field label={`Permission mode of ${who}'s sessions`}>
+            <select aria-label="Permission mode" className={selectCls} value={mode} onChange={(e) => setMode(e.target.value)}>
+              {MODES.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
+      </div>
+      <Field label={`What ${who} does`}>
+        <textarea aria-label="Instructions" rows={4} className={cx(inputCls, "resize-none")} value={form.instructions} onChange={(e) => setForm({ ...form, instructions: e.target.value })} />
+      </Field>
+      <div className="mb-3">
+        <span className="mb-1 block ui-text-11.5 font-medium text-muted">Projects {who} may work in</span>
+        <Menu
+          width={300}
+          items={[
+            { label: "All projects", checked: form.projects.length === 0, onSelect: () => setForm({ ...form, projects: [] }) },
+            ...(projects.length ? [{ kind: "divider" as const }] : []),
+            ...projects.map((p) => ({
+              label: p.name,
+              checked: form.projects.includes(p.id),
+              onSelect: () => setForm({ ...form, projects: form.projects.includes(p.id) ? form.projects.filter((id) => id !== p.id) : [...form.projects, p.id] }),
+            })),
+          ]}
+          trigger={(open) => (
+            <button type="button" aria-label="Projects" aria-haspopup="menu" className={cx(selectCls, "text-left")} onClick={open}>
+              {picked.length ? picked.join(", ") : "All projects"}
+            </button>
+          )}
+        />
+        <span className="mt-1 block ui-text-11 text-faint">
+          Projects of the {ws?.name ?? ""} workspace. {who === "the teammate" ? "The teammate" : who} cannot start sessions anywhere else.
+        </span>
+      </div>
+    </Dialog>
+  );
+}

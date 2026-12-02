@@ -91,6 +91,16 @@ pub const PROJECT_COPIED_FILES_SET: &str = "project.copied_files.set";
 pub const PROJECT_WORKTREES: &str = "project.worktrees";
 /// `{id, path}`: removes a linked worktree no session uses (X45 Clean up).
 pub const PROJECT_WORKTREE_REMOVE: &str = "project.worktree_remove";
+/// `{}` → `Teammate[]`: this host's teammates, in the order hired (X127).
+pub const TEAM_LIST: &str = "team.list";
+/// [`TeamHire`] → `Teammate`.
+pub const TEAM_HIRE: &str = "team.hire";
+/// [`TeamUpdate`] → `Teammate`: changes what is given.
+pub const TEAM_UPDATE: &str = "team.update";
+/// `{ id }` → `{}`: the sessions the teammate started stay.
+pub const TEAM_LET_GO: &str = "team.let_go";
+/// `{ id }` → `{ chat }`: the teammate's chat, started when it has none.
+pub const TEAM_CHAT: &str = "team.chat";
 pub const WORKSPACE_CREATE: &str = "workspace.create";
 pub const WORKSPACE_LIST: &str = "workspace.list";
 pub const WORKSPACE_UPDATE: &str = "workspace.update";
@@ -811,6 +821,8 @@ pub const EV_TERMINAL_RESYNC: &str = "terminal.resync";
 pub const EV_AGENT_ATTENTION: &str = "agent.attention";
 pub const EV_PROJECTS_CHANGED: &str = "projects.changed";
 pub const EV_SESSIONS_CHANGED: &str = "sessions.changed";
+/// A teammate was hired, changed or let go (X127).
+pub const EV_TEAM_CHANGED: &str = "team.changed";
 pub const EV_WORKSPACES_CHANGED: &str = "workspaces.changed";
 pub const EV_SECTIONS_CHANGED: &str = "sections.changed";
 pub const EV_PROFILES_CHANGED: &str = "profiles.changed";
@@ -2079,6 +2091,72 @@ pub struct SessionUpdate {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionFork {
     pub id: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TeamHire {
+    pub workspace: String,
+    pub name: String,
+    pub role: String,
+    #[serde(default)]
+    pub instructions: String,
+    #[serde(default)]
+    pub color: Option<crate::types::WorkspaceColor>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub project_ids: Vec<String>,
+    /// Absent means every project, unless `project_ids` names some.
+    #[serde(default)]
+    pub all_projects: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TeamUpdate {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub instructions: Option<String>,
+    #[serde(default)]
+    pub color: Option<crate::types::WorkspaceColor>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub project_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub all_projects: Option<bool>,
+    #[serde(default)]
+    pub paused: Option<bool>,
+}
+
+/// `project.list`'s params: all absent for every project.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProjectList {
+    /// The caller's terminal: a teammate's chat is listed only the projects
+    /// the teammate may work in (X127).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<TerminalId>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamId {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamChat {
+    pub chat: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
