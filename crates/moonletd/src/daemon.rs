@@ -739,8 +739,9 @@ fn changed_item(method: &str, p: &Value) -> Option<moonlet_core::design::replica
 }
 
 /// The session whose design a design call names, when the call is one a
-/// copy refuses (X128): `session` beside `slug`, or in `design` for a
-/// design's check that fixes its ids.
+/// copy refuses (X128): `session` beside `slug`, as the call's handler
+/// reads it, or in `design` for a design's check that fixes its ids, the
+/// one call that names its design there.
 fn changed_session(method: &str, p: &Value) -> Option<String> {
     if ON_COPIES.contains(&method) {
         return None;
@@ -751,10 +752,8 @@ fn changed_session(method: &str, p: &Value) -> Option<String> {
         let fix = p.get("fix").and_then(Value::as_bool).unwrap_or(false);
         return fix.then(|| session(design)).flatten();
     }
-    match p.get("design").filter(|d| d.is_object()) {
-        Some(design) => session(design).or_else(|| session(p)),
-        None => p.get("slug").and_then(|_| session(p)),
-    }
+    // Every other call names its design at the top, as its handler reads it.
+    p.get("slug").and_then(|_| session(p))
 }
 
 /// Adds who owns an item to its listing (X71): `owner` is null for this
