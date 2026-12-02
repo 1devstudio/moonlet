@@ -2986,6 +2986,27 @@ async fn a_session_design_is_copied_to_the_other_member_and_is_its_own_once_the_
         .await;
 }
 
+/// X128: archiving a session on its member turns its designs into
+/// workspace designs there (X101), and their session design copies go
+/// from the other member.
+#[tokio::test]
+async fn archiving_a_session_removes_its_design_copies_from_the_other_member() {
+    let origin = Origin::new();
+    let (mini, book, _network, made, _agent) = idle_session_through_a_network(&origin, &[], &[]).await;
+    let workspace = made["workspace_id"].as_str().expect("a workspace").to_string();
+    let session = made["id"].as_str().unwrap().to_string();
+    let mine = session_designs_folder(&book, &session, &workspace);
+    let _: Vec<Value> = book.call("design.list", json!({ "workspace": workspace })).await;
+    write_team(&mine, "first");
+    let copy = mini.home.path().join(format!("design/.copies/sessions/{session}"));
+    within(Duration::from_secs(20), "the design copied to studio-mini", || async { copy.join("designs/team/design.toml").is_file() }).await;
+
+    let _: Value = book.call("session.archive", json!({ "id": session })).await;
+    within(Duration::from_secs(40), "the copy gone from studio-mini", || async { !copy.exists() }).await;
+    let listed = listed_team(&mini, &workspace).await;
+    assert!(listed.as_ref().is_none_or(|d| d["kind"] != "session"), "{listed:?}");
+}
+
 #[tokio::test]
 async fn a_mac_removed_while_it_said_it_sleeps_is_no_longer_listed_asleep() {
     let origin = Origin::new();
