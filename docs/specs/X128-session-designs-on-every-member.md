@@ -1,6 +1,6 @@
 # X128 — Session designs on every member
 
-- **Status:** draft
+- **Status:** implemented (untried between two real Macs over Tailscale)
 - **Priority / phase:** P1 · phase 4 (sessions across machines)
 - **PRD refs:** X65 (Design mode: session designs), X71 (designs on every member), X101 (session designs outside the project), X73 (sessions move between members)
 - **Related ADRs:** [0014](../adr/0014-one-account-across-hosts.md) (one account across hosts), [0013](../adr/0013-design-systems-and-designs.md) (design systems and designs)
@@ -27,38 +27,38 @@ A **session design** is one design of one session, in one of its shelves (X101):
 
 ### What a session design's snapshot holds (core)
 
-- [ ] A session design's snapshot is a git tree with the design's folder under `files/` and its side folder (comments, history, built screenshots, the agent's copy of the design system) under `side/`, by X71's rules: no hidden files or folders, no links, no file an agent takes as instructions, 256 MiB at most.
-- [ ] `design.toml` keeps its `session`. The snapshot does not say which shelf the design was in: that is the record's `store`.
-- [ ] The same two folders give the same tree id on every member.
-- [ ] Applying a snapshot replaces both folders of a copy in one step each, so a reader never sees half of a snapshot, and leaves no stale file.
+- [x] A session design's snapshot is a git tree with the design's folder under `files/` and its side folder (comments, history, built screenshots, the agent's copy of the design system) under `side/`, by X71's rules: no hidden files or folders, no links, no file an agent takes as instructions, 256 MiB at most. (`design/replica.rs` a_session_designs_snapshot_is_its_folder_and_its_comments_and_history)
+- [x] `design.toml` keeps its `session`. The snapshot does not say which shelf the design was in: that is the record's `store`.
+- [x] The same two folders give the same tree id on every member. (`design/replica.rs` a_session_designs_snapshot_is_its_folder_and_its_comments_and_history, against an id worked out with `git mktree`)
+- [x] Applying a snapshot replaces both folders of a copy in one step each, so a reader never sees half of a snapshot, and leaves no stale file. (`design/replica.rs` a_session_designs_copy_takes_both_folders_and_keeps_no_stale_file)
 
 ### Records and owners (daemon)
 
-- [ ] Each session design has an account record of kind `design` under an id of its own, with `kind = "session"`, `workspace`, `session`, `slug`, `name`, `store` (`moonlet` or `project`) and `tree`. It has no `owner`. Its owner is the `owner` of its session's record, counted as X73 counts it.
-- [ ] A member older than X128 reads a record of kind `session` as no item (X71's `Rec::parse`) and passes it on unread.
-- [ ] The member that owns a session claims each of its session designs that has no record, and publishes a new snapshot within 3 s of a change to either folder settling, as X71's owner does: objects first (`design.offer`), then `tree`.
-- [ ] A session design removed by its owner has its record deleted, and every copy goes.
-- [ ] A member without a central host, or a session of a project with no identity (one that is this member's alone, X72), publishes nothing, as today.
-- [ ] Every other member keeps a read-only copy of each session design whose record has a `tree`: `files/` in `~/.moonlet/design/.copies/sessions/<session id>/designs/<slug>/`, and `side/` in `.copies/sessions/<session id>/.moonlet/design/<slug>/`. The copies are outside `.sessions/`, so X101's adoption never turns them into workspace designs.
-- [ ] A copy answers `not_owner` to every RPC that changes a session design, as X71's copies do: `design.write_page`, `design.comment.put` and `.resolve`, `design.snapshot.restore`, `design.viewport`, `design.settle`, `design.check` with `fix`, `design.system.update` and `design.remove`. Reading RPCs work on copies.
-- [ ] `design.list {session}` and `artifact.list` on a member that does not own the session give its designs from the copies, with `owner: {worker, host_label}`. On the owner, `owner` is null.
+- [x] Each session design has an account record of kind `design` under an id of its own, with `kind = "session"`, `workspace`, `session`, `slug`, `name`, `store` (`moonlet` or `project`) and `tree`. It has no `owner`. Its owner is the member that runs its session: the session is in that member's own state, and the session's record names it as `owner` (X73) on the others. (`copies/sessions.rs` a_design_of_a_session_run_here_is_claimed_and_published_and_another_members_is_copied)
+- [x] A member older than X128 reads a record of kind `session` as no item (X71's `Rec::parse`) and passes it on unread.
+- [x] The member that owns a session claims each of its session designs that has no record, and publishes a new snapshot within 3 s of a change to either folder settling, as X71's owner does: objects first (`design.offer`), then `tree`.
+- [x] A session design removed by its owner has its record deleted, and every copy goes. (`copies/sessions.rs` a_design_removed_here_is_unpublished_and_an_ended_sessions_designs_go_with_their_records)
+- [x] A member without an account publishes nothing, as today.
+- [x] Every other member keeps a read-only copy of each session design whose record has a `tree`: `files/` in `~/.moonlet/design/.copies/sessions/<session id>/designs/<slug>/`, and `side/` in `.copies/sessions/<session id>/.moonlet/design/<slug>/`. The copies are outside `.sessions/`, so X101's adoption never turns them into workspace designs. (`tests/central_copies.rs` a_session_design_is_copied_to_the_other_member_and_is_its_own_once_the_session_moves_there)
+- [x] A copy answers `not_owner` to every RPC that changes a session design, as X71's copies do: `design.write_page`, `design.comment.put` and `.resolve`, `design.snapshot.restore`, `design.viewport`, `design.settle`, `design.check` with `fix`, `design.system.update` and `design.remove`: every design call that names `session` and `slug` and is not one X71 lets through on copies. Reading RPCs work on copies. (`tests/central_copies.rs` a_session_design_is_copied_…, `design.viewport`)
+- [x] `design.list {workspace}` and `artifact.list` on a member that does not run the session give its designs from the copies, with `owner: {worker, name}`, and its project, this member's project of the same identity. On the session's member, `owner` is null. (`tests/central_copies.rs` a_session_design_is_copied_…)
 
 ### When the session moves (X73)
 
-- [ ] A member that becomes a session's owner turns each copy of that session's designs into the session's own design: one with `store = "moonlet"` goes to `.sessions/<session id>/` (made as X101 makes it, with the workspace recorded beside it). One with `store = "project"` goes into the worktree's design folder only when the worktree lacks it, since the worktree the member took normally carries it. The copy then goes from `.copies/`.
-- [ ] A design already in place, made by the session's agent before the copy landed, is kept. The copy's tree goes to `sync-leftovers/design-session-<session id>-<slug>-<YYYYMMDD-HHMMSS>/`.
-- [ ] A copy older than its record's `tree` is brought up to date first. A record with no tree yet makes nothing.
-- [ ] The member a session left keeps its `.sessions/<session id>/` designs as copies: each moves to `.copies/`. A change it made there that the new owner never received is kept in `sync-leftovers/` first, by X71's late-tree rule.
-- [ ] A session handed over keeps its designs on the member it left. X101's adoption on start, archive and project removal turns a session's `.sessions/` designs into workspace designs only when the account says the session has ended (archived or deleted), or, with no account, when this member no longer has it. Today it also adopts them on the member a session merely moved away from.
+- [x] A member that becomes a session's owner turns each copy of that session's designs into the session's own design: one with `store = "moonlet"` goes to `.sessions/<session id>/` (made as X101 makes it, with the workspace recorded beside it). One with `store = "project"` goes into the worktree's design folder only when the worktree lacks it, since the worktree the member took normally carries it. The copy then goes from `.copies/`. (`copies/sessions.rs` a_session_that_moved_here_takes_its_copies_and_the_member_it_left_loses_them; `tests/central_copies.rs` a_session_design_is_copied_…, for `moonlet`)
+- [x] A design already in place, made by the session's agent before the copy landed, is kept. The copy's tree goes to `sync-leftovers/design-session-<session id>-<slug>-<YYYYMMDD-HHMMSS>/`.
+- [x] A copy older than its record's `tree` is brought up to date first. A record with no tree yet makes nothing.
+- [x] The member a session left keeps its `.sessions/<session id>/` designs as copies: each leaves `.sessions/` and is copied again into `.copies/` from the record's tree. A change it made there that it never published is kept in `sync-leftovers/` first. A design kept in the worktree stays in the worktree, which becomes the session's copy (X72). (`copies/sessions.rs` a_session_that_moved_here_takes_its_copies_and_the_member_it_left_loses_them)
+- [x] A session handed over keeps its designs on the member it left. X101's adoption on start, archive and project removal turns a session's `.sessions/` designs into workspace designs only when the account says the session has ended (archived or deleted), or, with no account, when this member no longer has it. Before X128 it also adopted them on the member a session merely moved away from. (`tests/central_copies.rs` a_session_handed_to_another_member_keeps_its_designs_on_the_member_it_left)
 
 ### Archive
 
-- [ ] Archiving a session on its owner turns its designs into workspace designs (X101, X114), and the owner then deletes their session design records, so the copies go from every member.
+- [x] Archiving a session on its owner turns its designs into workspace designs (X101, X114), and the session design records are deleted once the account says the session ended, so the copies go from every member. (`tests/central_copies.rs` archiving_a_session_removes_its_design_copies_from_the_other_member)
 
 ### The app
 
-- [ ] Hosts list the same session design once each, with its id `design:session:<session>:<slug>`. The Artifacts list and Design mode show it once: the owner's row while the owner answers, otherwise a copy's.
-- [ ] A copy's row says "from <owner's name>". The design opens read only, as an X71 copy does, with the line "A copy from <owner's name> · read only". It has no **Move here**: it moves with its session.
+- [x] Hosts list the same session design once each, with its id `design:session:<session>:<slug>`. The Artifacts list and Design mode show it once: the owner's row while the owner answers, otherwise the first copy's. (`lib/designCopies.test.ts` lists a session design copied to every member once…; `lib/artifacts.test.ts` lists a session design once while its session's Mac is away…)
+- [x] A copy's row says "from <owner's name>". The design opens read only, as an X71 copy does, with the line "A copy from <owner's name> · read only · moves with its session". It has no **Move here**: it moves with its session. (`lib/designCopies.test.ts` says it moves with its session, and offers no Move here)
 
 ## UI
 
@@ -72,13 +72,13 @@ A copy from MacBook · read only · moves with its session
 ## Protocol and RPCs
 
 - The account record kind `design` gains `kind = "session"` with the fields `session` and `store`, and no `owner`.
-- `design.list {session}` and `artifact.list` gain `owner: {worker, host_label} | null` on session designs.
+- `design.list {workspace}` gains `owner: {worker, name} | null` and `owner_agent` on session designs, as on workspace designs (X71); `artifact.list` lists the copies.
 - `design.offer` and `design.fetch` are unchanged.
 
 ## Data and config
 
 - `~/.moonlet/design/.copies/sessions/<session id>/`: this member's read-only copies of another member's session designs, laid out like `.sessions/<session id>/`.
-- `~/.moonlet/design/.store/copies.json` (X71) also keeps the session design copies, under their record ids.
+- `~/.moonlet/design/.store/session-copies.json`: what this member keeps of each session design, by record id: its session, slug, tree and whether it publishes it. X71's `copies.json` is untouched, so an older daemon never reads these.
 
 ## Security considerations
 
@@ -100,3 +100,8 @@ A copy from MacBook · read only · moves with its session
 - Daemon integration with two members (`tests/design_sync.rs`): a session design made on one member is in the other's `design.list {session}` with `owner`; an edit reaches the copy; a copy refuses `design.write_page` with `not_owner`; after the session moves, its design opens on the new owner as its own; archiving deletes the copies.
 - Desktop Vitest (`lib/artifacts.test.ts`): one row for a session design that two hosts list, the owner's while it answers.
 - Manual: two real Macs, the journey above.
+
+## Not covered by a test yet
+
+- Installing a copy into the worktree (`store = "project"`) when the worktree the member took lacks the design.
+- The leftovers written when a moved session's design is already in place, and when the member a session left had unpublished changes.
