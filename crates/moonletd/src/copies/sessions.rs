@@ -151,8 +151,11 @@ pub fn plan(
         match runs(&r.session) {
             Runs::Here if here => steps.push(Step::Publish { id: id.clone() }),
             Runs::Here if owned => steps.push(Step::Unpublish { id: id.clone() }),
+            // Only a copy this member held while the session ran elsewhere
+            // becomes its own: a record alone never writes into a session
+            // that runs here.
             Runs::Here => {
-                if let Some(tree) = &r.tree {
+                if let Some(tree) = r.tree.as_ref().filter(|_| local.is_some_and(|l| !l.owned && l.tree.is_some())) {
                     steps.push(Step::Install { id: id.clone(), tree: tree.clone() });
                 }
             }
@@ -256,10 +259,19 @@ impl DesignCopies {
     }
 
     /// The place a session that runs here keeps design `r` in: its own
-    /// folder, made when missing, or its worktree's design folder.
+    /// folder, made when missing, when its project here keeps its session
+    /// designs in moonlet (X101), else its worktree's design folder. This
+    /// member's project decides, never the record.
     fn own_at(&self, r: &Rec) -> Result<DesignAt> {
         let s = self.sessions.session(&r.session)?;
-        let shelf = match r.store {
+        let in_moonlet = self
+            .sessions
+            .list_projects()
+            .into_iter()
+            .find(|p| p.id == s.project_id)
+            .is_some_and(|p| moonlet_core::design::session::keeps_in_moonlet(&moonlet_core::session::read_config(Path::new(&p.path))));
+        let store = if in_moonlet { Store::Moonlet } else { Store::Project };
+        let shelf = match store {
             Store::Moonlet => {
                 let dir = self.store.make_session_dir(&r.session, s.workspace_id.as_deref().unwrap_or(&r.workspace))?;
                 Shelf { root: dir, folder: moonlet_core::design::session::MOONLET_FOLDER.to_string() }
@@ -596,6 +608,10 @@ mod tests {
             plan(&records, &kept, &BTreeMap::new(), runs),
             [Step::Install { id: "d-1".into(), tree: "t1".into() }, Step::Lost { id: "d-2".into() }]
         );
+        // A record for a session that runs here, never copied here, writes
+        // nothing into it.
+        let stranger = BTreeMap::from([("d-5".to_string(), rec("s-labels", "planted", Some("t5")))]);
+        assert_eq!(plan(&stranger, &BTreeMap::new(), &BTreeMap::new(), runs), []);
     }
 
     #[test]
