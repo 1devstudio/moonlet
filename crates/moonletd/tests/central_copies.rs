@@ -2837,6 +2837,60 @@ async fn continue_on_the_central_host_takes_an_idle_session_at_once_after_the_ma
     assert!(own.iter().any(|s| s["id"] == made["id"]), "studio-mini runs it now");
 }
 
+/// X128: a session handed to another member lives on there, so the member
+/// it left keeps the designs it kept in moonlet (X101) and never makes
+/// them workspace designs, as it does for a session that ended.
+#[tokio::test]
+async fn a_session_handed_to_another_member_keeps_its_designs_on_the_member_it_left() {
+    let origin = Origin::new();
+    let (mini, book, network, made, _agent) = idle_session_through_a_network(&origin, &[], &[]).await;
+    let workspace = made["workspace_id"].as_str().expect("a workspace").to_string();
+    let session = made["id"].as_str().unwrap().to_string();
+    let design = book.home.path().join("design");
+    for (path, text) in [
+        ("library/systems/moonlet-desktop/styles.css", "@import \"tokens/colors.css\";\n"),
+        ("library/systems/moonlet-desktop/tokens/colors.css", ":root { --color-accent: #3b82f6; }\n"),
+        (&format!(".sessions/{session}.toml"), &format!("workspace = \"{workspace}\"\n")),
+        (&format!(".sessions/{session}/designs/team/design.toml"), "name = \"Team\"\nsystem = \"moonlet-desktop\"\n"),
+        (
+            &format!(".sessions/{session}/designs/team/pages/index.html"),
+            "<link rel=\"stylesheet\" href=\"../system/styles.css\">\n<body data-mid=\"m1\">team</body>\n",
+        ),
+    ] {
+        std::fs::create_dir_all(design.join(path).parent().unwrap()).unwrap();
+        std::fs::write(design.join(path), text).unwrap();
+    }
+
+    // The MacBook goes to sleep and studio-mini continues the session.
+    let _: Value = book.call("power.simulate", json!({ "event": "sleep" })).await;
+    network.cut(true);
+    within(Duration::from_secs(10), "the MacBook listed asleep", || async {
+        listed_owner(&mini, &made).await["asleep"] == json!(true)
+    })
+    .await;
+    let _: Value = mini.call("session.continue_here", json!({ "session": session })).await;
+    network.cut_back();
+    let _: Value = book.call("power.simulate", json!({ "event": "wake" })).await;
+    within(Duration::from_secs(30), "the MacBook no longer running it", || async {
+        let own: Vec<Value> = book.call("session.list", json!({})).await;
+        own.iter().all(|s| s["id"] != made["id"])
+    })
+    .await;
+
+    // Archiving another session on the MacBook adopts the designs of the
+    // sessions that ended: not those of the one that moved.
+    let other: Value = book
+        .call("session.create", json!({ "project_id": made["project_id"], "name": "other", "agent": "none" }))
+        .await;
+    let _: Value = book.call("session.archive", json!({ "id": other["id"] })).await;
+    let list: Vec<Value> = book.call("design.list", json!({ "workspace": workspace })).await;
+    assert!(list.iter().all(|d| d["name"] != "Team"), "made a workspace design: {list:?}");
+    assert_eq!(
+        std::fs::read_to_string(design.join(format!(".sessions/{session}/designs/team/design.toml"))).unwrap(),
+        "name = \"Team\"\nsystem = \"moonlet-desktop\"\n"
+    );
+}
+
 #[tokio::test]
 async fn a_mac_removed_while_it_said_it_sleeps_is_no_longer_listed_asleep() {
     let origin = Origin::new();

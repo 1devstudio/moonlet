@@ -4563,9 +4563,14 @@ impl Daemon {
     pub async fn adopt_session_designs(&self) {
         let store = self.design.clone();
         let Ok(dirs) = blocking(move || store.session_dirs()).await else { return };
+        let ended = self.sessions.ended_sessions();
         for id in dirs {
-            if self.sessions.session(&id).is_ok_and(|s| !s.archived) {
-                continue;
+            match self.sessions.session(&id) {
+                Ok(s) if !s.archived => continue,
+                // One handed to another member lives on there (X128): its
+                // designs stay until the account says it ended.
+                Err(_) if self.sessions.session_record(&id).is_some() && !ended.contains(&id) => continue,
+                _ => {}
             }
             let (store, session) = (self.design.clone(), id.clone());
             match blocking(move || store.adopt_session_designs(&session, now_ms())).await {
