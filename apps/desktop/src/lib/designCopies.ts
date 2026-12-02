@@ -29,7 +29,22 @@ export function designHost(ref: WorkspaceRef, hosts: HostWorkspaces[], localUp =
 export function sessionDesignsAcross<D>(hosts: string[], listOf: (host: string) => D[] | undefined): { host: string; design: D }[] | undefined {
   const lists = hosts.map((host) => ({ host, list: listOf(host) }));
   if (lists.every((l) => l.list === undefined)) return undefined;
-  return lists.flatMap(({ host, list }) => (list ?? []).map((design) => ({ host, design })));
+  const all = lists.flatMap(({ host, list }) => (list ?? []).map((design) => ({ host, design })));
+  // Each member holds a copy of every session design (X128): one is
+  // listed, its session's Mac's own while it answers, else the first copy.
+  const key = (d: D) => {
+    const x = d as { session?: string | null; slug?: string };
+    return `${x.session ?? ""}/${x.slug ?? ""}`;
+  };
+  const owned = new Set(all.filter(({ design }) => !(design as Owned).owner).map(({ design }) => key(design)));
+  const seen = new Set<string>();
+  return all.filter(({ design }) => {
+    const k = key(design);
+    if ((design as Owned).owner && owned.has(k)) return false;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
 }
 
 /** `from studio-mini` for a copy; null for this host's own. */
@@ -37,9 +52,17 @@ export function copyLabel(item: Owned): string | null {
   return item.owner ? `from ${item.owner.name}` : null;
 }
 
-/** The line a copy's view shows above its content. */
-export function copyNotice(item: Owned): string | null {
-  return item.owner ? `A copy from ${item.owner.name} · read only` : null;
+/** The line a copy's view shows above its content. A session design's
+ *  copy moves with its session (X128). */
+export function copyNotice(item: Owned & { kind?: string }): string | null {
+  if (!item.owner) return null;
+  return `A copy from ${item.owner.name} · read only${item.kind === "session" ? " · moves with its session" : ""}`;
+}
+
+/** Whether a copy offers **Move here**: not a session design's, which
+ *  follows its session to whichever Mac runs it (X128). */
+export function canMoveHere(item: Owned & { kind?: string }): boolean {
+  return item.kind !== "session";
 }
 
 /** `Syncing on studio-mini` while the owner's agent works on a copy. */

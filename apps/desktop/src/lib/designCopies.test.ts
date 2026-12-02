@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { copyLabel, copyNotice, designHost, moveConfirm, ownerWorking, sessionDesignsAcross } from "./designCopies";
+import { canMoveHere, copyLabel, copyNotice, designHost, moveConfirm, ownerWorking, sessionDesignsAcross } from "./designCopies";
 import type { HostWorkspaces } from "./workspaces";
 
 const host = (id: string, account: string | undefined, ids: string[]): HostWorkspaces => ({
@@ -78,5 +78,23 @@ describe("session designs across members (X71)", () => {
       { host: "studio-mini", design: d("s-7", "billing") },
     ]);
     expect(sessionDesignsAcross(["lab-vps"], (h) => lists[h])).toBeUndefined();
+  });
+
+  it("lists a session design copied to every member once: from its session's Mac while it answers, else one copy (X128)", () => {
+    const own = { session: "s-labels", slug: "team", owner: null };
+    const copy = { session: "s-labels", slug: "team", owner: { worker: "w-book", name: "MacBook" } };
+    const lists: Record<string, object[] | undefined> = { local: [copy], "studio-mini": [own], "lab-vps": [copy] };
+    expect(sessionDesignsAcross(["local", "studio-mini", "lab-vps"], (h) => lists[h])).toEqual([{ host: "studio-mini", design: own }]);
+    // studio-mini is away: this Mac's copy, once.
+    expect(sessionDesignsAcross(["local", "lab-vps"], (h) => lists[h])).toEqual([{ host: "local", design: copy }]);
+  });
+});
+
+describe("a copy of a session design (X128)", () => {
+  it("says it moves with its session, and offers no Move here", () => {
+    const copy = { kind: "session", owner: { worker: "w-book", name: "MacBook" } };
+    expect(copyNotice(copy)).toBe("A copy from MacBook · read only · moves with its session");
+    expect(canMoveHere(copy)).toBe(false);
+    expect(canMoveHere({ kind: "workspace", owner: { worker: "w-book", name: "MacBook" } })).toBe(true);
   });
 });

@@ -1,13 +1,13 @@
-// A copy of another member's design system or design (X71): what it is,
-// and Move here.
+// A copy of another member's design system or design (X71), or session
+// design (X128): what it is, and Move here.
 
 import { Lock } from "lucide-react";
-import { copyNotice, ownerWorking, type Owned } from "../../lib/designCopies";
+import { canMoveHere, copyNotice, ownerWorking, type Owned } from "../../lib/designCopies";
 import { moveHere } from "../../lib/designStore";
 import { errorToast } from "../../lib/store";
 import { Button } from "../ui";
 
-export function CopyBar({ host, workspace, kind, item }: { host: string; workspace: string; kind: "system" | "design"; item: { slug: string; name: string } & Owned }) {
+export function CopyBar({ host, workspace, kind, item }: { host: string; workspace: string; kind: "system" | "design"; item: { slug: string; name: string; kind?: string } & Owned }) {
   const notice = copyNotice(item);
   if (!notice) return null;
   const working = ownerWorking(item, kind);
@@ -18,9 +18,11 @@ export function CopyBar({ host, workspace, kind, item }: { host: string; workspa
         {notice}
         {working && <span className="ml-2 text-working">{working}</span>}
       </span>
-      <Button size="sm" onClick={() => void moveHere(host, workspace, kind, item).catch(errorToast)}>
-        Move here
-      </Button>
+      {canMoveHere(item) && (
+        <Button size="sm" onClick={() => void moveHere(host, workspace, kind, item).catch(errorToast)}>
+          Move here
+        </Button>
+      )}
     </div>
   );
 }
