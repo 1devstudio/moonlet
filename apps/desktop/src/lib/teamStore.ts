@@ -5,7 +5,7 @@ import { create } from "zustand";
 import { onDaemonEvent, onHostStatus, rpc } from "./daemon";
 import { EV, M, type TeamHire, type Teammate } from "./protocol";
 import { errorToast, toast, useStore } from "./store";
-import type { TeamPatch } from "./team";
+import { type TeamPatch, patched } from "./team";
 
 interface TeamState {
   /** Teammates per host, in the order hired. */
@@ -55,10 +55,17 @@ export async function hire(host: string, req: TeamHire): Promise<Teammate | null
   }
 }
 
-export const setPaused = (host: string, id: string, paused: boolean) => void rpc(host, M.teamUpdate, { id, paused }).catch(errorToast);
+export const setPaused = (host: string, id: string, paused: boolean) => updateTeammate(host, { id, paused });
 
-/** Saves a change to a teammate; `team.changed` brings it back to the list. */
-export const updateTeammate = (host: string, patch: TeamPatch) => void rpc(host, M.teamUpdate, patch).catch(errorToast);
+/** Saves a change to a teammate, shown at once. A change the daemon
+ *  refuses is undone by reading the team again. */
+export function updateTeammate(host: string, patch: TeamPatch) {
+  useTeam.setState((s) => ({ team: { ...s.team, [host]: patched(teamOf(s, host), patch) } }));
+  void rpc(host, M.teamUpdate, patch).catch((e) => {
+    errorToast(e);
+    void loadTeam(host);
+  });
+}
 
 export async function letGo(host: string, t: Teammate) {
   try {

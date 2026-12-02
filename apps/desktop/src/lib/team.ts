@@ -120,9 +120,20 @@ export type TeamPatch = { id: string } & Partial<Pick<Teammate, "name" | "role" 
 
 /** The Profile's switch per project of the workspace: on where the teammate
  *  may work, and locked on while it may work in every project. */
-export function projectSwitches(t: Teammate, projects: readonly { id: string; name: string }[]): { id: string; name: string; on: boolean; locked: boolean }[] {
-  return projects.map((p) => ({ id: p.id, name: p.name, on: t.all_projects || t.project_ids.includes(p.id), locked: t.all_projects }));
+export function projectSwitches(t: Teammate, projects: readonly { id: string; name: string }[]): { id: string; name: string; on: boolean; locked: boolean; hint: string | undefined }[] {
+  return projects.map((p) => {
+    const on = t.all_projects || t.project_ids.includes(p.id);
+    return { id: p.id, name: p.name, on, locked: t.all_projects, hint: on ? undefined : "No access" };
+  });
 }
+
+/** The team with `patch` applied to its teammate: the app shows a change
+ *  before the daemon confirms it, so two quick changes do not undo each other. */
+export const patched = (team: readonly Teammate[], patch: TeamPatch): Teammate[] => team.map((t) => (t.id === patch.id ? { ...t, ...patch } : t));
+
+/** The mode the Profile shows: a teammate hired with none has its sessions
+ *  run in Manual at most. */
+export const sessionMode = (t: Teammate): string => t.mode ?? "manual";
 
 /** Turns one project's switch, the list kept in the workspace's order. */
 export function toggleProject(t: Teammate, projects: readonly { id: string }[], id: string): TeamPatch {

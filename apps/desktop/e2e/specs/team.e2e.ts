@@ -1,8 +1,8 @@
 // Teammates (X127): hire one from the sidebar's Team section, see it listed
 // and its page open, and let it go.
 
-import { $, expect } from "@wdio/globals";
-import { fill, rpc, sel, world } from "../fixtures";
+import { $, browser, expect } from "@wdio/globals";
+import { choose, fill, rpc, sel, world } from "../fixtures";
 
 const w = world();
 
@@ -13,6 +13,7 @@ interface Teammate {
   all_projects: boolean;
   project_ids: string[];
   board_changes?: boolean;
+  mode?: string | null;
 }
 
 const row = (name: string) => $(`//section[@aria-label="Team"]//div[@role="button"][@data-teammate="${name}"]`);
@@ -55,8 +56,21 @@ describe("team", () => {
     const changes = $(`${profile}//div[span[normalize-space()="Board changes"]]/following-sibling::button[@role="switch"]`);
     await changes.click();
     await expect(changes).toHaveAttribute("aria-checked", "true");
+    // An emptied role goes back to what it was; the mode of Quinn's sessions is picked here too.
+    await fill(`${profile}//input[@aria-label="Role"]`, " ");
+    await $(`${profile}//textarea`).click();
+    await expect($(`${profile}//input[@aria-label="Role"]`)).toHaveValue("Tester");
+    await choose(`${profile}//select[@aria-label="Permission mode"]`, "manual");
+    await browser.waitUntil(() => rpc<Teammate[]>(w, "team.list", {})[0].mode === "manual");
     const [quinn] = rpc<Teammate[]>(w, "team.list", {});
-    expect([quinn.role, quinn.all_projects, quinn.board_changes]).toEqual(["Tester", false, true]);
+    expect([quinn.role, quinn.all_projects, quinn.board_changes, quinn.mode]).toEqual(["Tester", false, true, "manual"]);
+
+    // The header's Profile button hides the Profile and shows it again.
+    const toggle = '//header[@aria-label="Teammate"]//button[normalize-space()="Profile"]';
+    await $(toggle).click();
+    await expect($(profile)).not.toBeDisplayed();
+    await $(toggle).click();
+    await expect($(profile)).toBeDisplayed();
 
     // Paused, its row ends with the pause icon; let go, it leaves the list.
     await $(sel.button("Pause")).click();
@@ -64,6 +78,16 @@ describe("team", () => {
     await $('//header[@aria-label="Teammate"]//button[@title="More"]').click();
     await $(sel.button("Let Quinn go")).click();
     await expect(row("Quinn")).not.toBeDisplayed();
+    expect(rpc<Teammate[]>(w, "team.list", {})).toEqual([]);
+  });
+
+  it("lets a teammate go from its Profile", async () => {
+    const ws = rpc<{ id: string }[]>(w, "workspace.list", {});
+    rpc(w, "team.hire", { workspace: ws[0].id, name: "Otto", role: "Reviewer" });
+    await expect(row("Otto")).toBeDisplayed();
+    await row("Otto").click();
+    await $('//aside[@aria-label="Profile"]//button[normalize-space()="Let go"]').click();
+    await expect(row("Otto")).not.toBeDisplayed();
     expect(rpc<Teammate[]>(w, "team.list", {})).toEqual([]);
   });
 });

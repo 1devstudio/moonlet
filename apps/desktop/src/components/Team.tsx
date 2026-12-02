@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { cx } from "../lib/cx";
 import type { AgentState, Session, Teammate, WorkspaceColor } from "../lib/protocol";
 import { errorMessage, shownWorkspace, useStore } from "../lib/store";
-import { ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, canHire, chatToStart, hireParams, nextColor, profileEdit, projectSwitches, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects } from "../lib/team";
+import { ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, canHire, chatToStart, hireParams, nextColor, profileEdit, projectSwitches, sessionMode, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects } from "../lib/team";
 import { hire, letGo, openTeammate, setPaused, startChat, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
 import { AgentView } from "./AgentView";
 import { Menu } from "./Menu";
@@ -204,7 +204,7 @@ export function TeammateView({ host, id }: { host: string; id: string }) {
 /** A Profile field saved when the user leaves it. */
 function ProfileField({ host, t, field, label, hint, area }: { host: string; t: Teammate; field: "name" | "role" | "instructions"; label: string; hint?: string; area?: boolean }) {
   const [value, setValue] = useState(t[field]);
-  // Another app's change shows here, unless this field is being typed in.
+  // A change made elsewhere, or one the daemon refused and undid, shows here.
   useEffect(() => setValue(t[field]), [t[field]]);
   const save = () => {
     const patch = profileEdit(t, field, value);
@@ -235,7 +235,7 @@ function Profile({ host, t, workspace }: { host: string; t: Teammate; workspace:
         </div>
         <ProfileField host={host} t={t} field="instructions" label={`What ${t.name} does`} hint={`${t.name}'s standing instructions. A change counts from ${t.name}'s next chat.`} area />
         <Field label={`Permission mode of ${t.name}'s sessions`}>
-          <select aria-label="Permission mode" className={selectCls} value={t.mode ?? SESSION_MODES[0].id} onChange={(e) => updateTeammate(host, { id: t.id, mode: e.target.value })}>
+          <select aria-label="Permission mode" className={selectCls} value={sessionMode(t)} onChange={(e) => updateTeammate(host, { id: t.id, mode: e.target.value })}>
             {SESSION_MODES.map((m) => (
               <option key={m.id} value={m.id}>
                 {m.label}
@@ -247,9 +247,9 @@ function Profile({ host, t, workspace }: { host: string; t: Teammate; workspace:
       <Section title="Projects" hint={`Where ${t.name} may start sessions, in the ${workspace} workspace.`}>
         <Card>
           {projectSwitches(t, projects).map((p) => (
-            <SwitchRow key={p.id} label={p.name} hint={p.on ? undefined : "No access"} on={p.on} disabled={p.locked} onChange={() => updateTeammate(host, toggleProject(t, projects, p.id))} />
+            <SwitchRow key={p.id} label={p.name} hint={p.hint} on={p.on} disabled={p.locked} onChange={() => updateTeammate(host, toggleProject(t, projects, p.id))} />
           ))}
-          <SwitchRow label="New projects" hint={`Every project of ${workspace}, and those added later.`} on={t.all_projects} onChange={(on) => updateTeammate(host, setAllProjects(t, projects, on))} />
+          <SwitchRow label="New projects" hint={`Every project of ${workspace}, and those added later.`} on={t.all_projects} disabled={!sections} onChange={(on) => updateTeammate(host, setAllProjects(t, projects, on))} />
         </Card>
       </Section>
       <Section title="Boards" hint={`${t.name} reads the boards of ${workspace}.`}>

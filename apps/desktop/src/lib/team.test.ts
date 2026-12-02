@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Session, Teammate } from "./protocol";
-import { ROLE_TEMPLATES, SESSION_MODES, canHire, chatToStart, hireParams, nextColor, profileEdit, projectSwitches, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects } from "./team";
+import { ROLE_TEMPLATES, SESSION_MODES, canHire, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects } from "./team";
 
 const mate = (over: Partial<Teammate>): Teammate => ({
   id: "t1",
@@ -157,9 +157,9 @@ describe("a teammate's Profile", () => {
 
   it("shows a switch per project of the workspace, all on and locked while every project is allowed", () => {
     expect(projectSwitches(mate({ all_projects: false, project_ids: ["p2"] }), projects)).toEqual([
-      { id: "p1", name: "storefront", on: false, locked: false },
-      { id: "p2", name: "api", on: true, locked: false },
-      { id: "p3", name: "docs", on: false, locked: false },
+      { id: "p1", name: "storefront", on: false, locked: false, hint: "No access" },
+      { id: "p2", name: "api", on: true, locked: false, hint: undefined },
+      { id: "p3", name: "docs", on: false, locked: false, hint: "No access" },
     ]);
     expect(projectSwitches(mate({ all_projects: true }), projects).map((p) => [p.on, p.locked])).toEqual([
       [true, true],
@@ -177,6 +177,18 @@ describe("a teammate's Profile", () => {
   it("allows every project, and going back keeps the ones there now", () => {
     expect(setAllProjects(mate({ all_projects: false, project_ids: ["p1"] }), projects, true)).toEqual({ id: "t1", all_projects: true });
     expect(setAllProjects(mate({ all_projects: true }), projects, false)).toEqual({ id: "t1", all_projects: false, project_ids: ["p1", "p2", "p3"] });
+  });
+
+  it("shows a change at once, so the next one builds on it", () => {
+    const t = mate({ all_projects: false, project_ids: [] });
+    const other = mate({ id: "t2", name: "Quinn" });
+    const [first] = patched([t, other], toggleProject(t, projects, "p1"));
+    expect(patched([first, other], toggleProject(first, projects, "p2"))).toEqual([{ ...t, project_ids: ["p1", "p2"] }, other]);
+  });
+
+  it("shows Manual as the mode of a teammate hired with none: its sessions run in Manual at most", () => {
+    expect(sessionMode(mate({ mode: null }))).toBe("manual");
+    expect(sessionMode(mate({ mode: "auto" }))).toBe("auto");
   });
 
   it("saves a changed field trimmed, and nothing when it is unchanged or empty where one is needed", () => {

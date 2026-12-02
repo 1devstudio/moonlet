@@ -78,7 +78,9 @@ Profile (page `index--profile`)
 - [ ] Name, Role and "What <name> does" are saved when the user leaves the field. An unchanged field saves nothing, and an emptied name or role goes back to what it was.
 - [ ] Projects shows a switch for each project of the workspace, on where the teammate may work. Turning one saves the list in the workspace's order.
 - [ ] **New projects** on gives every project of the workspace, and those added later: the project switches are then on and cannot be turned. Turned off, the teammate keeps the projects there now.
+- [ ] "Permission mode of <name>'s sessions" changes the mode the teammate's sessions run in at most. A teammate hired with no mode shows Manual.
 - [ ] **Board changes** turns the teammate's task changes on and off.
+- [ ] A change shows at once, so a second one made before the daemon answers builds on the first. One the daemon refuses (a name already taken) is undone, and the field shows the saved value again.
 - [ ] **Let go** lets the teammate go, as More › Let go does.
 
 ## UI
