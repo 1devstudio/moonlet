@@ -2146,6 +2146,12 @@ pub struct TeamUpdate {
     pub paused: Option<bool>,
     #[serde(default)]
     pub board_changes: Option<bool>,
+    /// The permission mode of the teammate's own chat.
+    #[serde(default)]
+    pub chat_mode: Option<String>,
+    /// Replaces the folders it may write files in.
+    #[serde(default)]
+    pub write_dirs: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

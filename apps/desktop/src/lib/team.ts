@@ -49,6 +49,15 @@ export const SESSION_MODES: readonly { id: string; label: string }[] = [
   { id: "auto", label: "Auto" },
 ];
 
+/** The modes a teammate's own chat runs in. Manual asks before anything
+ *  its rules do not allow; Accept edits writes in its folders unasked; Auto
+ *  decides alone what is safe to run. */
+export const CHAT_MODES: readonly { id: string; label: string }[] = [
+  { id: "manual", label: "Manual" },
+  { id: "acceptEdits", label: "Accept edits" },
+  { id: "auto", label: "Auto" },
+];
+
 export const canHire = (f: Pick<HireForm, "name" | "role">) => !!f.name.trim() && !!f.role.trim();
 
 export function hireParams(workspace: string, f: HireForm): TeamHire {
@@ -116,7 +125,7 @@ export function withTemplate(f: HireForm, role: string): HireForm {
 export const chatToStart = (t: Teammate, known: boolean): boolean => !t.paused && !(t.chat != null && known);
 
 /** A change `team.update` takes. */
-export type TeamPatch = { id: string } & Partial<Pick<Teammate, "name" | "role" | "instructions" | "mode" | "project_ids" | "all_projects" | "paused" | "board_changes">>;
+export type TeamPatch = { id: string } & Partial<Pick<Teammate, "name" | "role" | "instructions" | "mode" | "project_ids" | "all_projects" | "paused" | "board_changes" | "chat_mode" | "write_dirs">>;
 
 /** The Profile's switch per project of the workspace: on where the teammate
  *  may work, and locked on while it may work in every project. */
@@ -134,6 +143,29 @@ export const patched = (team: readonly Teammate[], patch: TeamPatch): Teammate[]
 /** The mode the Profile shows: a teammate hired with none has its sessions
  *  run in Manual at most. */
 export const sessionMode = (t: Teammate): string => t.mode ?? "manual";
+
+/** The mode of the teammate's own chat, as the Profile shows it. */
+export const chatMode = (t: Teammate): string => t.chat_mode ?? "manual";
+
+/** What the mode lets the teammate's chat do without asking. */
+export function chatModeHint(name: string, mode: string): string {
+  if (mode === "auto") return `${name} decides alone what is safe to run. A command ${name} runs can write outside its folders.`;
+  if (mode === "acceptEdits") return `${name} also runs file commands such as mkdir and mv in its folders without asking.`;
+  return `${name} asks before anything but its moonlet commands, reading the web and writing in its folders.`;
+}
+
+const folder = (path: string) => path.trim().replace(/(.)\/+$/, "$1");
+
+/** Gives the teammate one more folder to write in: nothing for an empty
+ *  path or a folder it already has. */
+export function addWriteDir(t: Teammate, path: string): TeamPatch | null {
+  const dir = folder(path);
+  const now = t.write_dirs ?? [];
+  if (!dir || now.some((d) => folder(d) === dir)) return null;
+  return { id: t.id, write_dirs: [...now, dir] };
+}
+
+export const removeWriteDir = (t: Teammate, path: string): TeamPatch => ({ id: t.id, write_dirs: (t.write_dirs ?? []).filter((d) => d !== path) });
 
 /** Turns one project's switch, the list kept in the workspace's order. */
 export function toggleProject(t: Teammate, projects: readonly { id: string }[], id: string): TeamPatch {

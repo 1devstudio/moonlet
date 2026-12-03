@@ -1,6 +1,9 @@
 // Teammates (X127): hire one from the sidebar's Team section, see it listed
 // and its page open, and let it go.
 
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { $, browser, expect } from "@wdio/globals";
 import { choose, fill, rpc, sel, world } from "../fixtures";
 
@@ -12,6 +15,8 @@ interface Teammate {
   role: string;
   all_projects: boolean;
   project_ids: string[];
+  chat_mode?: string | null;
+  write_dirs?: string[];
   board_changes?: boolean;
   mode?: string | null;
 }
@@ -64,6 +69,19 @@ describe("team", () => {
     await browser.waitUntil(() => rpc<Teammate[]>(w, "team.list", {})[0].mode === "manual");
     const [quinn] = rpc<Teammate[]>(w, "team.list", {});
     expect([quinn.role, quinn.all_projects, quinn.board_changes, quinn.mode]).toEqual(["Tester", false, true, "manual"]);
+
+    // Quinn's own chat gets its mode and a folder to write in.
+    await choose(`${profile}//select[@aria-label="Chat mode"]`, "acceptEdits");
+    await expect($(profile)).toHaveText(expect.stringContaining("Quinn also runs file commands such as mkdir and mv in its folders without asking."));
+    const notes = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "quinn-notes-"));
+    await fill(`${profile}//input[@aria-label="Folder path"]`, notes);
+    await $(`${profile}//button[normalize-space()="Add"]`).click();
+    await expect($(`${profile}//ul[@aria-label="Write folders"]`)).toHaveText(expect.stringContaining(notes));
+    await browser.waitUntil(() => rpc<Teammate[]>(w, "team.list", {})[0].write_dirs?.length === 1);
+    const [writer] = rpc<Teammate[]>(w, "team.list", {});
+    expect([writer.chat_mode, writer.write_dirs]).toEqual(["acceptEdits", [notes]]);
+    await $(`${profile}//button[@aria-label="Remove ${notes}"]`).click();
+    await browser.waitUntil(() => !rpc<Teammate[]>(w, "team.list", {})[0].write_dirs?.length);
 
     // The header's Profile button hides the Profile and shows it again.
     const toggle = '//header[@aria-label="Teammate"]//button[normalize-space()="Profile"]';

@@ -8367,7 +8367,10 @@ impl Daemon {
             }
             m::TEAM_LIST => ok(w.list_team()),
             m::TEAM_HIRE => ok(w.hire_teammate(params(p)?).map_err(internal)?),
-            m::TEAM_UPDATE => ok(w.update_teammate(params(p)?).map_err(internal)?),
+            m::TEAM_UPDATE => {
+                let bin = moonlet_cli_path().map_err(internal)?;
+                ok(w.update_teammate(params(p)?, &bin).map_err(internal)?)
+            }
             m::TEAM_LET_GO => {
                 let r: m::TeamId = params(p)?;
                 w.let_go_teammate(&r.id).map_err(internal)?;

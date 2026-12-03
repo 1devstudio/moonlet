@@ -8,7 +8,7 @@
 
 ## Summary
 
-A teammate is a long-lived agent that belongs to a workspace, not to a project. It has a name, a role and standing instructions, and one chat that never ends. The user asks it things ("what is in Testing today?", "pick up ACME-212"), and it answers from the boards and gets the work done by starting sessions in the projects it may work in. A teammate never edits code itself: it delegates to sessions and follows them.
+A teammate is a long-lived agent that belongs to a workspace, not to a project. It has a name, a role and standing instructions, and one chat that never ends. The user asks it things ("what is in Testing today?", "pick up ACME-212"), and it answers from the boards and gets the work done by starting sessions in the projects it may work in. A teammate never edits code itself: it delegates to sessions and follows them. It writes files only in its own folder and in the folders the user gives it.
 
 This spec covers phase 1: hiring, changing and letting go of a teammate, its chat, and delegation to sessions within its projects. Later phases are listed under Out of scope.
 
@@ -37,8 +37,13 @@ Chat
 
 - [ ] `team.chat` on a teammate with no chat starts one in the teammate's folder and returns its id; a second call returns the same chat.
 - [ ] The chat's first prompt holds the teammate's name, role, standing instructions and the names of its projects.
-- [ ] The chat's settings allow the `session`, `project` and `task` commands of moonlet's own binary, and deny `Edit`, `Write` and `NotebookEdit`.
-- [ ] The chat runs in Manual mode, whatever mode the teammate's sessions run in: it asks before anything its rules do not allow.
+- [ ] The chat's settings allow the `session`, `project` and `task` commands of moonlet's own binary, reading the web (`WebFetch`, `WebSearch`), and editing files in the teammate's own folder.
+- [ ] The chat's settings deny editing in every folder of code on the host: each project's folder and the folder of the sessions' worktrees, by the path given and by its real path.
+- [ ] The chat runs in the mode the user picked for it, whatever mode the teammate's sessions run in. With none picked it runs in Manual: it asks before anything its rules do not allow.
+- [ ] Each folder the user gave the teammate is allowed for editing and added to the chat's directories, and the first prompt names it. A folder of code the user gave it a folder in, or that lies in one, is not denied.
+- [ ] `team.update` refuses an unknown chat mode ("unknown permission mode: <mode>"), a path that is not a folder ("not a folder: <path>"), a folder that holds the user's home folder ("<path> holds your home folder: pick a folder inside it"), and a folder in moonlet's own ("<path> is moonlet's own folder"). A folder is saved by its real path, once.
+- [ ] A changed chat mode or folder list reaches a chat that already runs: it counts from the chat's next message.
+- [ ] A `moonlet` command run by a process the chat's agent started is the teammate's, whatever terminal it names and when it names none: `project ls` lists the teammate's projects only, and `session new` keeps to them.
 - [ ] Pausing a teammate stops the turn its chat is in, and drops the messages queued behind it.
 - [ ] A message to a teammate's chat from a local process that is not the app is refused with "only you message <name>".
 - [ ] A paused teammate's chat refuses a new message with "<name> is paused", and a paused teammate starts no session.
@@ -80,6 +85,8 @@ Profile (page `index--profile`)
 - [ ] **New projects** on gives every project of the workspace, and those added later: the project switches are then on and cannot be turned. Turned off, the teammate keeps the projects there now.
 - [ ] "Permission mode of <name>'s sessions" changes the mode the teammate's sessions run in at most. A teammate hired with no mode shows Manual.
 - [ ] **Board changes** turns the teammate's task changes on and off.
+- [ ] "Mode of <name>'s chat" offers Manual, Accept edits and Auto, shows Manual until the user picks another, and says below what the picked mode lets the teammate do unasked.
+- [ ] "Folders <name> may write to" lists the folders, each with **Remove**. A path typed in the field is added by **Add** or Enter; an empty path, or a folder already listed, adds nothing.
 - [ ] A change shows at once, so a second one made before the daemon answers builds on the first. One the daemon refuses (a name already taken) is undone, and the field shows the saved value again.
 - [ ] **Let go** lets the teammate go, as More › Let go does.
 
@@ -98,12 +105,13 @@ As drawn in the `team` design: `empty`, `hire`, `hire--projects-open`, `index`, 
 - `Session.teammate`: the id of the teammate whose chat started the session.
 - `team.tasks { terminal }` → `WorkspaceSnapshot[]`: the boards of the workspace the terminal belongs to.
 - `team.task_request { terminal, token, action }` → the app's result; `action` is X76's `move`, `comment` or `comments`.
-- `team.update` also takes `board_changes`.
+- `team.update` also takes `board_changes`, `chat_mode` and `write_dirs` (the whole list).
 - CLI: `moonlet task ls [--board <name>] [--json]`, `moonlet task move <key> <column>`, `moonlet task comment <key> <text>`, `moonlet task comments <key>`.
 - `session.create { spawned_by }` (X22): when the terminal is a teammate's chat, the teammate's limits apply.
 - `project.list { terminal? }`: for a teammate's chat, only the projects the teammate may work in. `moonlet project ls` and `moonlet session new` send the caller's terminal.
+- For `session.create`, `project.list` and `team.tasks`, the daemon finds the caller's own terminal from its process: the chat or terminal whose agent or shell is among the caller's parents. That one counts over the terminal the request names.
 
-`Teammate`: `id`, `workspace`, `name`, `role`, `instructions`, `color`, `model`, `effort`, `mode`, `project_ids`, `all_projects`, `paused`, `board_changes`, `chat`, `hired_at`.
+`Teammate`: `id`, `workspace`, `name`, `role`, `instructions`, `color`, `model`, `effort`, `mode`, `project_ids`, `all_projects`, `paused`, `board_changes`, `chat_mode`, `write_dirs`, `chat`, `hired_at`.
 
 ## Data and config
 
@@ -115,12 +123,14 @@ As drawn in the `team` design: `empty`, `hire`, `hire--projects-open`, `index`, 
 
 - A teammate's reach is its project list, checked by the daemon on `session.create`, not by the prompt. The daemon knows the teammate by the terminal of its chat, which the daemon itself recorded.
 - A session a teammate starts runs in a mode no more permissive than the teammate's own (as X22 does for a parent session).
-- The chat's settings deny the file-editing tools, so a teammate cannot change code outside a session.
+- The chat's settings deny editing in the folders of code, so a teammate cannot change code outside a session with the editing tools. A deny rule beats every allow rule, so no mode lifts it. A folder of code the user gives the teammate as a folder to write in is the user's own exception.
+- The folders a teammate may write in are the user's choice, and two kinds are refused: one that holds the user's home folder, where agent settings and shell profiles live, and moonlet's own, where `team.json` and the approvals live. A file written there would change what an agent may do.
+- The mode of the chat is the user's choice, as for a session. In Manual and Accept edits a command that is not allowed asks first. In Auto the chat decides alone what is safe to run, and a shell command it runs can write outside its folders: the editing rules bind the editing tools, not the shell. Auto trusts the teammate as it trusts a session in Auto.
 - A teammate's instructions are the user's own text and go into the prompt as written.
-- The chat runs in Manual mode, so a command that is not one of the allowed `moonlet` commands asks the user first. This is what keeps a teammate from calling `moonlet` without naming its terminal, which would skip its project limit.
+- The daemon knows a teammate's command by its process, not by the terminal it names: a `moonlet` command the chat's agent started is the teammate's even when it names another terminal or none, so no mode lets a teammate skip its project limit that way. A process that leaves the agent's process tree (a double fork) is no longer known as the teammate's; this is as far as a process check goes for one user's processes.
 - Changing a task acts as the user on the tracker. It is off for each teammate until the user turns on its Board changes, and the request must carry the secret the daemon gave that chat, and come from a process the chat's agent started (the daemon follows the caller's parents up to that agent). Naming the chat's terminal is not enough, and neither is the secret, which sits in `team.json` and the chat's environment where another agent of the same user could read it.
 - The chat runs its allowed `moonlet` commands without asking, so whoever may message it may make it change tasks. Only the app and the phone may: `chat.send` from any other local process is refused for a teammate's chat.
-- Known gaps, as in X22: `moonlet session read` and `send` reach any session of the host, not only those in the teammate's projects, and the terminal a `session.create` or a `team.tasks` names is not proven, so a process of the same user can read the board of another workspace of this host.
+- Known gaps, as in X22: `moonlet session read` and `send` reach any session of the host, not only those in the teammate's projects, and for a caller that no chat or terminal started, the terminal a `session.create` or a `team.tasks` names is not proven, so a process of the same user can read the board of another workspace of this host.
 
 ## Out of scope
 
@@ -134,15 +144,21 @@ As drawn in the `team` design: `empty`, `hire`, `hire--projects-open`, `index`, 
 ## Test plan
 
 - Unit (`moonlet-core/src/team.rs`): hire, update, let go, the refusals, reload from the file, `may_work_in`.
-- Unit (`moonlet-core/src/team.rs`): the first prompt and the settings of a teammate's chat, as literals.
+- Unit (`moonlet-core/src/team.rs`): the first prompt and the settings of a teammate's chat, as literals; its mode and its write folders in the launch.
+- Unit (`moonlet-core/src/session.rs`): the refusals of a chat mode and of a write folder, and a running chat taking a change.
+- Daemon (`moonletd/tests/team.rs`): the chat mode and write folders saved over a restart.
+- CLI (`tests/session_e2e.rs`): a command from the chat's process tree is the teammate's, whatever terminal it names.
 - Daemon (`moonletd/tests/team.rs`): the RPCs, `team.changed`, and a restart.
 - Daemon (`moonletd/tests/daemon.rs`): a teammate reads the board, and changes a task only with Board changes on and its secret.
 - CLI (`moonlet-cli/src/task.rs`, `tests/session_e2e.rs`): the listing, finding a task by key, and `moonlet task ls` from a session.
 - Unit (`moonlet-core/src/session.rs`): the chat starts once in the teammate's folder; a session from it carries `teammate`; a project outside the list, and a paused teammate, are refused; hiring checks the workspace and projects; a deleted workspace takes its teammates.
 - Desktop (`apps/desktop/src/lib/team.test.ts`): the rows of the Team section, the row's end icon, whether Hire may be pressed, the roles and colours, who started a session, the header's line.
 - Desktop (`apps/desktop/src/lib/team.test.ts`): the Profile's project switches, turning one, New projects on and off, what leaving a field saves.
-- e2e (`apps/desktop/e2e/specs/team.e2e.ts`): hire a teammate, see it in the sidebar and on its page, change its role, projects and Board changes in the Profile, pause it, let it go.
+- Desktop (`apps/desktop/src/lib/team.test.ts`): the chat's modes and the line under each, adding and removing a write folder.
+- e2e (`apps/desktop/e2e/specs/team.e2e.ts`): hire a teammate, see it in the sidebar and on its page, change its role, projects, Board changes, chat mode and write folders in the Profile, pause it, let it go.
 
 ## Open questions
+
+- Connectors (MCP servers such as a tracker's) in a teammate's chat still ask each time in Manual. A list of connectors a teammate may use unasked is not built.
 
 - Should the teammate's chat run on the host that hired it only, or move with the workspace? Phase 1 keeps it on the host that hired it.

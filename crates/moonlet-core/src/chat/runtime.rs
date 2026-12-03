@@ -913,6 +913,23 @@ impl ChatManager {
         Ok(inner.state.clone())
     }
 
+    /// Replaces what a chat was started with (X127): its mode, the
+    /// directories it may work in and its own settings. It
+    /// applies from the next message, which restarts the agent.
+    pub fn relaunch(&self, id: TerminalId, mode: String, add_dirs: Vec<String>, settings: String) -> Result<ChatState> {
+        check_mode(Some(&mode))?;
+        let chat = self.get(id)?;
+        let mut inner = chat.inner.lock().unwrap();
+        inner.cfg.mode = Some(mode.clone());
+        inner.state.mode = Some(mode);
+        inner.cfg.add_dirs = add_dirs.clone();
+        inner.state.add_dirs = add_dirs;
+        inner.cfg.settings = Some(settings);
+        inner.restart = true;
+        self.apply(&chat, &mut inner, vec![Out::State]);
+        Ok(inner.state.clone())
+    }
+
     /// A directory the agent may work in (X29). It applies from the next
     /// message, which restarts the agent with it; adding one twice does
     /// nothing.

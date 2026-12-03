@@ -84,6 +84,34 @@ async fn a_teammate_is_hired_changed_and_let_go_and_outlives_a_restart() {
     assert!(team.is_empty());
 }
 
+#[tokio::test]
+async fn a_teammates_chat_mode_and_write_folders_are_saved() {
+    let mut d = Daemon::start(tempfile::tempdir().unwrap(), &[]).await;
+    let ws: Vec<Workspace> = d.call(methods::WORKSPACE_LIST, json!({})).await;
+    let mira: Teammate = d
+        .call(methods::TEAM_HIRE, json!({"workspace": ws[0].id, "name": "Mira", "role": "CTO"}))
+        .await;
+    assert_eq!((mira.chat_mode.as_deref(), mira.write_dirs.len()), (None, 0));
+
+    let docs = tempfile::tempdir().unwrap();
+    let dir = docs.path().canonicalize().unwrap().display().to_string();
+    let changed: Teammate = d
+        .call(methods::TEAM_UPDATE, json!({"id": mira.id, "chat_mode": "auto", "write_dirs": [dir]}))
+        .await;
+    assert_eq!(changed.chat_mode.as_deref(), Some("auto"));
+    assert_eq!(changed.write_dirs, vec![dir.clone()]);
+
+    let err = d
+        .try_call(methods::TEAM_UPDATE, json!({"id": mira.id, "write_dirs": ["notes"]}))
+        .await
+        .unwrap_err();
+    assert!(err.contains("not a folder: notes"), "{err}");
+
+    d.restart().await;
+    let team: Vec<Teammate> = d.call(methods::TEAM_LIST, json!({})).await;
+    assert_eq!((team[0].chat_mode.as_deref(), &team[0].write_dirs), (Some("auto"), &vec![dir]));
+}
+
 /// Waits until `app` is told the team changed.
 async fn hears_team_changed(app: &mut moonlet_core::client::Client) {
     let deadline = Instant::now() + Duration::from_secs(5);

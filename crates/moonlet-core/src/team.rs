@@ -76,6 +76,8 @@ impl Team {
             project_ids: req.project_ids,
             paused: false,
             board_changes: false,
+            chat_mode: None,
+            write_dirs: Vec::new(),
             chat: None,
             hired_at: now,
         };
@@ -124,6 +126,12 @@ impl Team {
         }
         if let Some(on) = req.board_changes {
             t.board_changes = on;
+        }
+        if req.chat_mode.is_some() {
+            t.chat_mode = req.chat_mode;
+        }
+        if let Some(dirs) = req.write_dirs {
+            t.write_dirs = dirs;
         }
         saved.teammates[at] = t.clone();
         self.save(&saved)?;
@@ -260,22 +268,43 @@ pub fn may_ask_task(t: &Teammate, kind: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether `inner` is `outer` or a folder inside it.
+fn within(inner: &str, outer: &str) -> bool {
+    Path::new(inner).starts_with(outer)
+}
+
+/// Claude's rule for editing anything in the folder `dir`, an absolute path.
+fn edit_in(dir: &str) -> String {
+    format!("Edit(/{}/**)", dir.trim_end_matches('/'))
+}
+
 /// The launch of a teammate's chat in its folder `dir`. `projects` are the
-/// names of the projects it may work in, and `bin` the real path of the
-/// `moonlet` binary: a command naming it another way is never allowed by a
-/// rule.
-pub fn chat_launch(t: &Teammate, projects: &[String], dir: &Path, bin: &Path) -> Launch {
+/// names of the projects it may work in, `code` the folders that hold code
+/// on this host (the projects and the sessions' worktrees), and `bin` the
+/// real path of the `moonlet` binary: a command naming it another way is
+/// never allowed by a rule.
+///
+/// It may write in its own folder and in the folders the user gave it, and
+/// never in a folder of code: a deny rule beats every allow, so a folder of
+/// code the user gave it a folder in is left to the chat's mode instead.
+pub fn chat_launch(t: &Teammate, projects: &[String], code: &[String], dir: &Path, bin: &Path) -> Launch {
     let bin = bin.display();
-    let settings = serde_json::json!({
-        "permissions": {
-            "allow": [
-                format!("Bash({bin} session:*)"),
-                format!("Bash({bin} project:*)"),
-                format!("Bash({bin} task:*)"),
-            ],
-            "deny": ["Edit", "Write", "NotebookEdit"],
-        }
-    });
+    let own = dir.display().to_string();
+    let mut allow = vec![
+        format!("Bash({bin} session:*)"),
+        format!("Bash({bin} project:*)"),
+        format!("Bash({bin} task:*)"),
+        "WebFetch".to_string(),
+        "WebSearch".to_string(),
+        edit_in(&own),
+    ];
+    allow.extend(t.write_dirs.iter().map(|d| edit_in(d)));
+    let deny: Vec<String> = code
+        .iter()
+        .filter(|c| !t.write_dirs.iter().any(|w| within(w, c) || within(c, w)))
+        .map(|c| edit_in(c))
+        .collect();
+    let settings = serde_json::json!({ "permissions": { "allow": allow, "deny": deny } });
     let mut prompt = format!(
         "You are {}, {} on this moonlet workspace's team.\n\n",
         t.name, t.role
@@ -287,7 +316,8 @@ pub fn chat_launch(t: &Teammate, projects: &[String], dir: &Path, bin: &Path) ->
         ));
     }
     prompt.push_str(&format!(
-        "You never edit code yourself. You get work done by starting sessions and following them, \
+        "You never edit code yourself. You may write files in your own folder `{own}`{}.\n\
+         You get work done by starting sessions and following them, \
          with the moonlet command at `{bin}`, always run by that path:\n\
          - `project ls` lists the projects you may work in.\n\
          - `session new <project> <prompt>` starts a session whose agent does the work.\n\
@@ -297,6 +327,10 @@ pub fn chat_launch(t: &Teammate, projects: &[String], dir: &Path, bin: &Path) ->
          and `task move <key> <column>` and `task comment <key> <text>` change a task{}.\n\n\
          Projects you may work in: {}.\n\n\
          Say hello in one line, then wait for the first request.",
+        match t.write_dirs.as_slice() {
+            [] => String::new(),
+            dirs => format!(", and in {}", dirs.iter().map(|d| format!("`{d}`")).collect::<Vec<_>>().join(" and ")),
+        },
         if t.board_changes {
             ""
         } else {
@@ -310,12 +344,12 @@ pub fn chat_launch(t: &Teammate, projects: &[String], dir: &Path, bin: &Path) ->
     ));
     Launch {
         cwd: dir.display().to_string(),
-        add_dirs: vec![],
+        add_dirs: t.write_dirs.clone(),
         settings: settings.to_string(),
         title: t.name.clone(),
-        // The chat asks before anything its rules do not allow, whatever
-        // mode the teammate's sessions run in.
-        mode: "manual".into(),
+        // Manual unless the user picked another: the chat then asks before
+        // anything its rules do not allow.
+        mode: t.chat_mode.clone().unwrap_or_else(|| "manual".into()),
         prompt,
     }
 }
@@ -501,6 +535,7 @@ mod tests {
         let launch = chat_launch(
             &t,
             &["storefront".to_string(), "api".to_string()],
+            &["/code/storefront".to_string(), "/home/worktrees".to_string()],
             Path::new("/home/team/t1"),
             Path::new("/opt/moonlet"),
         );
@@ -533,7 +568,46 @@ mod tests {
         );
         assert_eq!(
             launch.settings,
-            r#"{"permissions":{"allow":["Bash(/opt/moonlet session:*)","Bash(/opt/moonlet project:*)","Bash(/opt/moonlet task:*)"],"deny":["Edit","Write","NotebookEdit"]}}"#
+            r#"{"permissions":{"allow":["Bash(/opt/moonlet session:*)","Bash(/opt/moonlet project:*)","Bash(/opt/moonlet task:*)","WebFetch","WebSearch","Edit(//home/team/t1/**)"],"deny":["Edit(//code/storefront/**)","Edit(//home/worktrees/**)"]}}"#
+        );
+        assert_eq!(launch.add_dirs, Vec::<String>::new());
+        assert!(
+            launch.prompt.contains("You never edit code yourself. You may write files in your own folder `/home/team/t1`.\n"),
+            "{}",
+            launch.prompt
+        );
+    }
+
+    #[test]
+    fn a_teammates_chat_runs_in_its_own_mode_and_writes_in_the_folders_it_is_given() {
+        let (_dir, team) = team();
+        team.hire(mira(), "t1".into(), 1).unwrap();
+        let t = team
+            .update(TeamUpdate {
+                id: "t1".into(),
+                chat_mode: Some("auto".into()),
+                write_dirs: Some(vec!["/Users/alex/notes".into(), "/code/storefront/docs".into()]),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(t.chat_mode.as_deref(), Some("auto"));
+        assert_eq!(t.write_dirs, ["/Users/alex/notes", "/code/storefront/docs"]);
+        let code = ["/code/storefront".to_string(), "/code/api".to_string(), "/home/worktrees".to_string()];
+        let launch = chat_launch(&t, &[], &code, Path::new("/home/team/t1"), Path::new("/opt/moonlet"));
+        assert_eq!(launch.mode, "auto");
+        assert_eq!(launch.add_dirs, ["/Users/alex/notes", "/code/storefront/docs"]);
+        // A folder of code is closed to it, unless the user gave it a
+        // folder there: a deny would close that one too.
+        assert_eq!(
+            launch.settings,
+            r#"{"permissions":{"allow":["Bash(/opt/moonlet session:*)","Bash(/opt/moonlet project:*)","Bash(/opt/moonlet task:*)","WebFetch","WebSearch","Edit(//home/team/t1/**)","Edit(//Users/alex/notes/**)","Edit(//code/storefront/docs/**)"],"deny":["Edit(//code/api/**)","Edit(//home/worktrees/**)"]}}"#
+        );
+        assert!(
+            launch
+                .prompt
+                .contains("You may write files in your own folder `/home/team/t1`, and in `/Users/alex/notes` and `/code/storefront/docs`.\n"),
+            "{}",
+            launch.prompt
         );
     }
 
