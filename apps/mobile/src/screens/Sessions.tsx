@@ -2,7 +2,7 @@
 // desktop sidebar draws them, with chips for what needs the user, what works
 // and what waits.
 
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ArrowDown, ChevronRight, Loader2, MoreHorizontal, Plus, Search, Server, ShieldAlert, X } from "lucide-react";
 import { rpc } from "@desktop/lib/daemon";
 import { M, type Project } from "@desktop/lib/protocol";
@@ -93,10 +93,21 @@ function Row({ r, cell, nested }: { r: SessionRow; cell?: RowCell; nested: boole
   const { took, ...press } = useLongPress(() => setMenu(true));
   // The session the main area shows beside the sidebar (X126).
   const open = useApp((s) => s.screen?.kind === "session" && s.screen.host === sessionHost(r.host, r.session) && s.screen.id === r.session.id);
+  // The session the user came Back from: marked, and scrolled to on the phone.
+  const marked = useApp((s) => s.marked?.host === sessionHost(r.host, r.session) && s.marked.id === r.session.id);
+  const box = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (marked && !open) box.current?.scrollIntoView({ block: "nearest" });
+  }, [marked, open]);
   const prState = pr?.state.toLowerCase();
   const badge = rowBadge(r, stat, pr?.state);
   return (
-    <div ref={ref}>
+    <div
+      ref={(el) => {
+        box.current = el;
+        ref(el);
+      }}
+    >
       <RowView
         touch
         role="button"
@@ -104,7 +115,7 @@ function Row({ r, cell, nested }: { r: SessionRow; cell?: RowCell; nested: boole
         {...press}
         style={{ WebkitTouchCallout: "none", WebkitUserSelect: "none" }}
         onClick={() => !took() && !open && showScreen(rowTarget(r))}
-        selected={menu || open}
+        selected={menu || open || marked}
         aria-current={open ? "true" : undefined}
         nested={nested}
         cell={cell}
