@@ -82,4 +82,4 @@ The record lives in `account.json` with the rest of the account (X68). The deskt
 
 ## Open questions
 
-- None.
+- **Should the default mode be refereed like a permission (X89)?** (open, 2026-12-03) The record is not among the ones the central host referees, so a member whose log another process can write could make `auto` or `acceptEdits` the default on every Mac. What that gains it today: the mode a form proposes, which the user sees before starting, and the mode of Design mode agents, which start without a form and started in Accept edits before a default existed (X7). Refereeing it would cost the asks flow for every change made in a member's app, and a change made while the central host is away would wait for it; and a member that is fully taken over can forge asks as well (X89, open). Left as it is until decided.
