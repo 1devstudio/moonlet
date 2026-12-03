@@ -5,7 +5,7 @@ import { agentOnScreen, goToAgent, useStore } from "./store";
 import { designCanvasKey, pageKey, pageOfKey, commentsOf, historyOf, keepComment, loadComments, loadHistory, sendComments, sendingOf, resolveComment, sessionDesignsOf, shownSessionDesign, showSessionDesign, unseenOf, updateSystem, justOpened, tookOpened, pickDesignTab, kitRevOf, builtRevOf } from "./designStore";
 import { cardUrl } from "./designView";
 import { pageRevReader, startFromProjectDesign } from "./designStore";
-import { adoptDesign, createDesign, syncSystem } from "./designStore";
+import { adoptDesign, agentStarting, createDesign, newConversation, openDesignAgent, startDesignAgent, syncSystem } from "./designStore";
 import { moveToWorkspace, openDesign, shareDesign, unshareDesign, shownDesignPlace } from "./designStore";
 import { cardRevOf, cardsOf, checkDesign, createFromNewDesign, createSystem, designsOf, detectStack, latestOf, loadCards, loadDesigns, loadSystems, openCard, saveViewport, pageRevOf, problemsOf, shownCard, shownDesign, shownSystem, showDesign, showSystem, startDesign, systemNameOf, systemsOf, useDesign } from "./designStore";
 
@@ -318,6 +318,56 @@ describe("a Design mode agent's permission mode", () => {
       ["design.adopt", "auto"],
       ["design.adopt", "auto"],
     ]);
+  });
+
+  it("starts a design's agent that is not running in it too, then lists the designs again so its chat shows", async () => {
+    useStore.setState((st) => ({ settings: { ...st.settings, defaultMode: "auto" } }));
+    answers["design.agent.start"] = () => design({ agent: 12 });
+    answers["design.list"] = () => [design({ agent: 12 })];
+    await startDesignAgent("local", "w-1devstudio", "settings-page");
+    expect(calls.filter((c) => c.method !== "design.check").map((c) => [c.method, c.params])).toEqual([
+      ["design.agent.start", { workspace: "w-1devstudio", slug: "settings-page", mode: "auto" }],
+      ["design.list", { workspace: "w-1devstudio" }],
+    ]);
+  });
+
+  it("opens a design's chat as the design opens: its agent starts once, never for a copy or a running agent, and not again after a start that failed", async () => {
+    useStore.setState((st) => ({ toasts: [], settings: { ...st.settings, defaultMode: "auto" } }));
+    answers["design.list"] = () => [design({ agent: 12 })];
+    answers["design.agent.start"] = () => {
+      throw new Error("agent: moonlet CLI not found");
+    };
+    await openDesignAgent("local", "w-1devstudio", design({ agent: null }), null);
+    await openDesignAgent("local", "w-1devstudio", design({ agent: null }), null);
+    await openDesignAgent("local", "w-1devstudio", design({ slug: "pricing", agent: 12 }), 12);
+    await openDesignAgent("local", "w-1devstudio", design({ slug: "checkout", agent: null, owner: { worker: "mini", name: "Mac mini" } }), null);
+    expect(calls.filter((c) => c.method === "design.agent.start").map((c) => c.params)).toEqual([{ workspace: "w-1devstudio", slug: "settings-page", mode: "auto" }]);
+    expect(useStore.getState().toasts.map((t) => t.text)).toEqual(["Settings page's agent did not start: agent: moonlet CLI not found"]);
+  });
+
+  it("says a design's agent is starting until the last of two starts at once is over", async () => {
+    const answered: ((v: unknown) => void)[] = [];
+    answers["design.agent.start"] = () => new Promise((r) => answered.push(r));
+    answers["design.list"] = () => [design({ agent: 12 })];
+    const starting = () => agentStarting(useDesign.getState(), "local", "w-1devstudio", "settings-page");
+    const first = startDesignAgent("local", "w-1devstudio", "settings-page");
+    const second = startDesignAgent("local", "w-1devstudio", "settings-page");
+    await settle();
+    expect(starting()).toBe(true);
+    answered[0](design({ agent: 12 }));
+    await first;
+    expect(starting()).toBe(true);
+    answered[1](design({ agent: 12 }));
+    await second;
+    expect(starting()).toBe(false);
+  });
+
+  it("starts a new conversation with New conversation, in the mode a new agent gets", async () => {
+    useStore.setState((st) => ({ settings: { ...st.settings, defaultMode: "auto" } }));
+    answers["design.agent.start"] = () => design({ agent: 13 });
+    answers["design.list"] = () => [design({ agent: 13 })];
+    await newConversation("local", "w-1devstudio", "settings-page");
+    expect(calls.find((c) => c.method === "design.agent.start")?.params).toEqual({ workspace: "w-1devstudio", slug: "settings-page", mode: "auto", fresh: true });
   });
 
   it("is Manual when Settings names no mode Claude knows", async () => {

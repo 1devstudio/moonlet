@@ -150,6 +150,27 @@ impl Store {
         if bytes.is_some() && record != moved_record {
             fsx::remove_file_inside(root, &record)?;
         }
+        // A design's kept conversation (X65) goes with it, never another's
+        // left at its new name. The design has moved by now: a conversation
+        // that cannot follow is lost, not the move.
+        let (kept, moved_kept) = (super::designs::conversation_file(&record), super::designs::conversation_file(&moved_record));
+        if kept != moved_kept {
+            let moved = if kept.is_file() {
+                // Where no design had a record yet, its folder is not there.
+                let folder = match moved_kept.parent().and_then(|p| p.strip_prefix(root).ok()) {
+                    Some(rel) => fsx::make_dirs_inside(root, rel),
+                    None => Ok(()),
+                };
+                folder.and_then(|()| fsx::rename_inside(root, &kept, &moved_kept).map(|_| ()))
+            } else if moved_kept.is_file() {
+                fsx::remove_file_inside(root, &moved_kept)
+            } else {
+                Ok(())
+            };
+            if let Err(e) = moved {
+                tracing::warn!("the kept conversation of design {slug} did not move with it: {e:#}");
+            }
+        }
         Ok(())
     }
 

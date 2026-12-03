@@ -584,4 +584,51 @@ mod tests {
         );
         assert_eq!(store.designs(LIBRARY).unwrap().len(), 1);
     }
+
+    /// X65: a design's kept conversation goes with it when it is shared,
+    /// to its new slug, and back; one left at that slug by an earlier
+    /// design is never taken for its; removing the design deletes it.
+    #[test]
+    fn a_designs_kept_conversation_moves_with_it_and_is_removed_with_it() {
+        use crate::design::designs::KeptConversation;
+        use moonlet_proto::types::ChatState;
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        store.create_system("a1b2c3d4e5f6", "Acme web", vec![], Cover::Core, 1).unwrap();
+        store.create_design("a1b2c3d4e5f6", "Pricing", "acme-web", "a pricing page", 2).unwrap();
+        store.create_design(LIBRARY, "Pricing", "acme-web", "", 3).unwrap();
+        let conversation = |id: &str| KeptConversation {
+            cwd: "/Users/alex/.moonlet/design/a1b2c3d4e5f6/designs/pricing".into(),
+            claude: Some("/Users/alex/.claude".into()),
+            state: ChatState { agent_session: Some(id.into()), ..Default::default() },
+        };
+        let kept_id = |ws: &str, slug: &str| {
+            let at = store.workspace_design(ws, slug).unwrap();
+            store.kept_conversation(&at).unwrap().and_then(|k| k.state.agent_session)
+        };
+        let at = store.workspace_design("a1b2c3d4e5f6", "pricing").unwrap();
+        store.keep_conversation(&at, &conversation("c-pricing")).unwrap();
+        // An earlier "Pricing 2" of the library left one behind.
+        std::fs::create_dir_all(home.path().join("design/library/.records/designs")).unwrap();
+        std::fs::write(home.path().join("design/library/.records/designs/pricing-2.chat.json"), serde_json::to_vec(&conversation("c-old")).unwrap()).unwrap();
+
+        let shared = store.share_design("a1b2c3d4e5f6", "pricing").unwrap();
+
+        assert_eq!(shared, "pricing-2");
+        assert_eq!(kept_id(LIBRARY, "pricing-2").as_deref(), Some("c-pricing"));
+        assert_eq!(kept_id(LIBRARY, "pricing"), None);
+
+        let back = store.unshare_design("pricing-2", "f6e5d4c3b2a1").unwrap();
+        assert_eq!(kept_id("f6e5d4c3b2a1", &back).as_deref(), Some("c-pricing"));
+
+        // A design without one takes none left at its new name.
+        store.create_design("a1b2c3d4e5f6", "Checkout", "acme-web", "", 5).unwrap();
+        std::fs::write(home.path().join("design/library/.records/designs/checkout.chat.json"), serde_json::to_vec(&conversation("c-old")).unwrap()).unwrap();
+        assert_eq!(store.share_design("a1b2c3d4e5f6", "checkout").unwrap(), "checkout");
+        assert_eq!(kept_id(LIBRARY, "checkout"), None);
+
+        let at = store.workspace_design("f6e5d4c3b2a1", &back).unwrap();
+        store.remove_design(&at).unwrap();
+        assert!(!home.path().join("design/f6e5d4c3b2a1/.records/designs/pricing-2.chat.json").exists());
+    }
 }

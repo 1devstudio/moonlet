@@ -1823,6 +1823,7 @@ export const M = {
   designShare: "design.share",
   designUnshare: "design.unshare",
   designAdopt: "design.adopt",
+  designAgentStart: "design.agent.start",
   // Artifacts (X114)
   artifactList: "artifact.list",
   artifactRead: "artifact.read",

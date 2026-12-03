@@ -3481,7 +3481,8 @@ async fn a_new_design_starts_its_agent_in_its_folder_on_its_design_system() {
         let p = dir.join(name);
         move || std::fs::read_to_string(&p).unwrap_or_default()
     };
-    let user = until_contains(file("claude-user"), "A settings page with General and Git sections").await;
+    let user = until_contains(file("claude-user"), "design check --fix").await;
+    assert!(user.contains("A settings page with General and Git sections"), "{user}");
     let args = file("claude-args")();
     assert!(args.contains("--permission-mode acceptEdits"), "{args}");
     assert!(args.contains(&format!("--add-dir {real_system}")), "{args}");
@@ -3934,6 +3935,211 @@ async fn a_designs_agent_comes_back_after_a_restart() {
     );
     let list: serde_json::Value = c.request(methods::DESIGN_LIST, serde_json::json!({"workspace": ws})).await.unwrap();
     assert_eq!(list[0]["agent"].as_u64(), Some(agent as u64), "{list}");
+}
+
+/// A workspace design whose agent is not running (its chat closed, or the
+/// design moved in without one) gets it back with `design.agent.start`: one
+/// agent, in the mode the app gives, told its pages are written already.
+/// Only the app starts it, and a running agent is given back, not doubled.
+#[tokio::test]
+async fn a_designs_agent_that_is_not_running_starts_again_from_its_pages() {
+    let d = fake_claude_daemon(FAKE_CLAUDE).await;
+    let mut c = d.client().await;
+    let ws = workspace_with_system(&d, &mut c).await;
+    let created: serde_json::Value = c
+        .request(methods::DESIGN_CREATE, serde_json::json!({"workspace": ws, "name": "Settings page", "system": "moonlet-desktop", "brief": "A left nav"}))
+        .await
+        .unwrap();
+    let first = created["agent"].as_u64().expect("an agent") as u32;
+    let dir = d.home.path().join(".moonlet/design").join(&ws).join("designs/settings-page");
+    let user = dir.join("claude-user");
+    until_contains(move || std::fs::read_to_string(&user).unwrap_or_default(), "A left nav").await;
+    std::fs::write(dir.join("pages/index.html"), "<main data-mid=\"m1\">Settings</main>\n").unwrap();
+    let _: bool = c.request(methods::TERMINAL_KILL, TerminalKill { id: first, remove: true }).await.unwrap();
+    std::fs::remove_file(dir.join("claude-user")).unwrap();
+    let list: serde_json::Value = c.request(methods::DESIGN_LIST, serde_json::json!({"workspace": ws})).await.unwrap();
+    assert_eq!(list[0]["agent"], serde_json::Value::Null, "{list}");
+
+    let design = serde_json::json!({"workspace": ws, "slug": "settings-page"});
+    let mut agent = Client::connect(&d.socket, "moonlet-cli").await.unwrap();
+    let err = agent.request::<_, serde_json::Value>(methods::DESIGN_AGENT_START, &design).await.unwrap_err();
+    assert_eq!(err.to_string(), "forbidden: only the moonlet app does that");
+
+    let started: serde_json::Value = c
+        .request(methods::DESIGN_AGENT_START, serde_json::json!({"workspace": ws, "slug": "settings-page", "mode": "auto"}))
+        .await
+        .unwrap();
+    let again = started["agent"].as_u64().expect("an agent") as u32;
+    assert_ne!(again, first);
+    let user = dir.join("claude-user");
+    let told = until_contains(move || std::fs::read_to_string(&user).unwrap_or_default(), "design check --fix").await;
+    assert!(told.contains("its pages are written already. Read them, then wait for what the user asks. Its brief was: A left nav"), "{told}");
+    let args = std::fs::read_to_string(dir.join("claude-args")).unwrap();
+    assert!(args.lines().last().unwrap().contains("--permission-mode auto "), "{args}");
+
+    let twice: serde_json::Value = c.request(methods::DESIGN_AGENT_START, &design).await.unwrap();
+    assert_eq!(twice["agent"].as_u64(), Some(again as u64));
+    let terminals: Vec<TerminalInfo> = c.request(methods::TERMINAL_LIST, ()).await.unwrap();
+    assert_eq!(terminals.iter().filter(|t| t.chat).count(), 1, "{terminals:?}");
+    let list: serde_json::Value = c.request(methods::DESIGN_LIST, serde_json::json!({"workspace": ws})).await.unwrap();
+    assert_eq!(list[0]["agent"].as_u64(), Some(again as u64), "{list}");
+}
+
+/// A design's conversation outlives the chat the daemon stops when the
+/// design moves (here: shared into the library). Starting its agent again
+/// goes on from it: its messages show, its transcript is where Claude Code
+/// looks for the new folder, and its next message resumes it. New
+/// conversation (`fresh`) starts over with the brief instead.
+#[tokio::test]
+async fn a_moved_designs_agent_goes_on_from_its_conversation_and_new_conversation_starts_over() {
+    let (d, mut c, slug, old_cwd, projects) = shared_design_with_conversation(true).await;
+    let new = d.home.path().join(".moonlet/design/library/designs").join(&slug);
+    let design = serde_json::json!({"workspace": "library", "slug": slug});
+    let started: serde_json::Value = c.request(methods::DESIGN_AGENT_START, &design).await.unwrap();
+    let again = started["agent"].as_u64().expect("an agent") as u32;
+    let terminals: Vec<TerminalInfo> = c.request(methods::TERMINAL_LIST, ()).await.unwrap();
+    let new_cwd = terminals.iter().find(|t| t.id == again).unwrap().cwd.clone();
+    assert_ne!(new_cwd, old_cwd);
+    let state: moonlet_proto::types::ChatState = c.request(methods::CHAT_STATE, serde_json::json!({"id": again})).await.unwrap();
+    assert_eq!(state.agent_session.as_deref(), Some(CONVERSATION));
+    assert!(state.items.iter().any(|i| i.kind == "user" && i.text == "Make the nav darker"), "{:?}", state.items);
+    assert_eq!(
+        std::fs::read_to_string(projects.join(claude_folder_of(&new_cwd)).join(format!("{CONVERSATION}.jsonl"))).unwrap(),
+        "{\"type\":\"user\"}\n"
+    );
+    let _: bool = c.request(methods::CHAT_SEND, serde_json::json!({"id": again, "text": "Bigger buttons", "images": []})).await.unwrap();
+    // It went on: the user's message was the first it was sent, never its brief again.
+    let user = new.join("claude-user");
+    let sent = until_contains(move || std::fs::read_to_string(&user).unwrap_or_default(), "Bigger buttons").await;
+    assert!(!sent.contains("design check --fix"), "{sent}");
+    let args = new.join("claude-args");
+    let args = until_contains(move || std::fs::read_to_string(&args).unwrap_or_default(), "--resume").await;
+    assert!(args.lines().last().unwrap().contains(&format!("--resume {CONVERSATION}")), "{args}");
+
+    // New conversation, once that turn is over: the brief again, in a conversation of its own.
+    until_turn_over(&mut c, again).await;
+    let user = new.join("claude-user");
+    let _ = std::fs::remove_file(&user);
+    let _ = std::fs::remove_file(new.join("claude-args"));
+    let fresh: serde_json::Value = c.request(methods::DESIGN_AGENT_START, serde_json::json!({"workspace": "library", "slug": slug, "fresh": true})).await.unwrap();
+    let newest = fresh["agent"].as_u64().expect("an agent") as u32;
+    assert_ne!(newest, again);
+    let told = until_contains(move || std::fs::read_to_string(&user).unwrap_or_default(), "design check --fix").await;
+    assert!(told.contains("A left nav"), "{told}");
+    let args = std::fs::read_to_string(new.join("claude-args")).unwrap();
+    assert!(!args.contains("--resume"), "{args}");
+    let terminals: Vec<TerminalInfo> = c.request(methods::TERMINAL_LIST, ()).await.unwrap();
+    assert_eq!(terminals.iter().filter(|t| t.chat).map(|t| t.id).collect::<Vec<_>>(), vec![newest]);
+}
+
+/// The folder under `projects/` where Claude Code keeps the conversations
+/// had in folder `cwd` (resolved already): every character but a letter or
+/// a digit as `-`, as Claude Code names it.
+fn claude_folder_of(cwd: &str) -> String {
+    cwd.chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' }).collect()
+}
+
+/// The conversation of the design agents [`shared_design_with_conversation`] starts.
+const CONVERSATION: &str = "0b7e6c1a-6f5d-4a59-9a43-2f1d3c4b5a69";
+
+/// A design, "Settings page", whose agent was sent its brief and "Make the
+/// nav darker" in conversation [`CONVERSATION`], then shared into the
+/// library, which stops its chat. Its transcript is where Claude Code keeps
+/// it when `transcript`. Gives the daemon, its client, the design's slug
+/// in the library, the folder its agent worked in, and Claude Code's
+/// `projects` folder.
+async fn shared_design_with_conversation(transcript: bool) -> (HomeDaemon, Client, String, String, PathBuf) {
+    let d = fake_claude_daemon(&FAKE_CLAUDE.replace("\"session_id\":\"s1\"", &format!("\"session_id\":\"{CONVERSATION}\""))).await;
+    let mut c = d.client().await;
+    let ws = workspace_with_system(&d, &mut c).await;
+    let created: serde_json::Value = c
+        .request(methods::DESIGN_CREATE, serde_json::json!({"workspace": ws, "name": "Settings page", "system": "moonlet-desktop", "brief": "A left nav"}))
+        .await
+        .unwrap();
+    let first = created["agent"].as_u64().expect("an agent") as u32;
+    let old = d.home.path().join(".moonlet/design").join(&ws).join("designs/settings-page");
+    let user = old.join("claude-user");
+    until_contains(move || std::fs::read_to_string(&user).unwrap_or_default(), "design check --fix").await;
+    until_turn_over(&mut c, first).await;
+    let _: bool = c.request(methods::CHAT_SEND, serde_json::json!({"id": first, "text": "Make the nav darker", "images": []})).await.unwrap();
+    let user = old.join("claude-user");
+    until_contains(move || std::fs::read_to_string(&user).unwrap_or_default(), "Make the nav darker").await;
+    until_turn_over(&mut c, first).await;
+    // Claude Code keeps the conversation under its working directory's project folder.
+    let terminals: Vec<TerminalInfo> = c.request(methods::TERMINAL_LIST, ()).await.unwrap();
+    let old_cwd = terminals.iter().find(|t| t.id == first).unwrap().cwd.clone();
+    let projects = d.home.path().join(".claude/projects");
+    if transcript {
+        std::fs::create_dir_all(projects.join(claude_folder_of(&old_cwd))).unwrap();
+        std::fs::write(projects.join(claude_folder_of(&old_cwd)).join(format!("{CONVERSATION}.jsonl")), "{\"type\":\"user\"}\n").unwrap();
+    }
+
+    let slug: String = c.request(methods::DESIGN_SHARE, serde_json::json!({"workspace": ws, "slug": "settings-page"})).await.unwrap();
+    let list: serde_json::Value = c.request(methods::DESIGN_LIST, serde_json::json!({"workspace": "library"})).await.unwrap();
+    assert_eq!(list[0]["agent"], serde_json::Value::Null, "{list}");
+
+    // What its agent was sent moved with the folder.
+    std::fs::remove_file(d.home.path().join(".moonlet/design/library/designs").join(&slug).join("claude-user")).unwrap();
+    (d, c, slug, old_cwd, projects)
+}
+
+/// A moved design whose transcript Claude Code no longer has goes on with
+/// its messages, in a new conversation: its next message does not resume one.
+#[tokio::test]
+async fn a_moved_designs_agent_whose_transcript_is_gone_keeps_its_messages_in_a_new_conversation() {
+    let (d, mut c, slug, _, _) = shared_design_with_conversation(false).await;
+    let started: serde_json::Value = c.request(methods::DESIGN_AGENT_START, serde_json::json!({"workspace": "library", "slug": slug})).await.unwrap();
+    let again = started["agent"].as_u64().expect("an agent") as u32;
+    let state: moonlet_proto::types::ChatState = c.request(methods::CHAT_STATE, serde_json::json!({"id": again})).await.unwrap();
+    assert_eq!(state.agent_session, None);
+    assert!(state.items.iter().any(|i| i.kind == "user" && i.text == "Make the nav darker"), "{:?}", state.items);
+    let _: bool = c.request(methods::CHAT_SEND, serde_json::json!({"id": again, "text": "Bigger buttons", "images": []})).await.unwrap();
+    let new = d.home.path().join(".moonlet/design/library/designs").join(&slug);
+    let user = new.join("claude-user");
+    until_contains(move || std::fs::read_to_string(&user).unwrap_or_default(), "Bigger buttons").await;
+    let args = std::fs::read_to_string(new.join("claude-args")).unwrap();
+    assert!(!args.lines().last().unwrap().contains("--resume"), "{args}");
+}
+
+/// New conversation is refused while the design's agent works: it would
+/// cut its turn off. The agent stays.
+#[tokio::test]
+async fn new_conversation_is_refused_while_the_designs_agent_works() {
+    // A `claude` that takes every message and never ends its turn.
+    let d = fake_claude_daemon(&FAKE_CLAUDE.replace(
+        r#"      echo '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1}}' ;;"#,
+        "      ;;",
+    ))
+    .await;
+    let mut c = d.client().await;
+    let ws = workspace_with_system(&d, &mut c).await;
+    let created: serde_json::Value = c
+        .request(methods::DESIGN_CREATE, serde_json::json!({"workspace": ws, "name": "Settings page", "system": "moonlet-desktop", "brief": "A left nav"}))
+        .await
+        .unwrap();
+    let agent = created["agent"].as_u64().expect("an agent") as u32;
+    let dir = d.home.path().join(".moonlet/design").join(&ws).join("designs/settings-page");
+    let user = dir.join("claude-user");
+    until_contains(move || std::fs::read_to_string(&user).unwrap_or_default(), "A left nav").await;
+    let err = c
+        .request::<_, serde_json::Value>(methods::DESIGN_AGENT_START, serde_json::json!({"workspace": ws, "slug": "settings-page", "fresh": true}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.to_string(), "busy: Claude is working on the design: start a new conversation once it stops");
+    let list: serde_json::Value = c.request(methods::DESIGN_LIST, serde_json::json!({"workspace": ws})).await.unwrap();
+    assert_eq!(list[0]["agent"].as_u64(), Some(agent as u64), "{list}");
+}
+
+/// Waits until chat `id` is not working, for up to 10 s.
+async fn until_turn_over(c: &mut Client, id: u32) {
+    for _ in 0..100 {
+        let state: moonlet_proto::types::ChatState = c.request(methods::CHAT_STATE, serde_json::json!({"id": id})).await.unwrap();
+        if state.status != "working" {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("chat {id} is still working");
 }
 
 /// A `claude` for Design mode's agents: it records its arguments

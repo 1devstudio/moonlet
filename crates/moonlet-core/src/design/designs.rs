@@ -18,6 +18,23 @@ use super::fsx;
 use super::place::{DesignAt, Place};
 use super::store::Store;
 
+/// The conversation of a design's agent kept while no chat has it (see
+/// [`Store::keep_conversation`]).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeptConversation {
+    /// The folder its chat worked in, where Claude Code kept its transcript.
+    pub cwd: String,
+    /// The Claude Code folder of its profile then, where that transcript is.
+    #[serde(default)]
+    pub claude: Option<String>,
+    pub state: moonlet_proto::types::ChatState,
+}
+
+/// Where the conversation kept for the design of record `record` is.
+pub(super) fn conversation_file(record: &std::path::Path) -> PathBuf {
+    record.with_extension("chat.json")
+}
+
 /// A design asked for on a design system the workspace does not have.
 #[derive(Debug, thiserror::Error)]
 #[error("no design system \"{0}\"")]
@@ -229,6 +246,45 @@ impl Store {
         )
     }
 
+    /// Keeps the conversation of a workspace design's agent whose chat is
+    /// about to stop (X65), for its next start to go on from: the chat's
+    /// state and the folder it worked in. Kept beside its record, moved
+    /// with it, and replaced by a later one.
+    pub fn keep_conversation(&self, at: &DesignAt, kept: &KeptConversation) -> Result<()> {
+        let Place::Workspace(workspace) = &at.place else {
+            bail!("a session design's agent is its session's");
+        };
+        let path = conversation_file(&self.design_record_path(workspace, &at.slug)?);
+        fsx::write_inside(&self.workspace(workspace)?, &path, &serde_json::to_vec(kept)?)
+    }
+
+    /// The conversation kept for a workspace design (see
+    /// [`Self::keep_conversation`]), if any.
+    pub fn kept_conversation(&self, at: &DesignAt) -> Result<Option<KeptConversation>> {
+        let Place::Workspace(workspace) = &at.place else {
+            return Ok(None);
+        };
+        let path = conversation_file(&self.design_record_path(workspace, &at.slug)?);
+        match std::fs::read(&path) {
+            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes).with_context(|| format!("cannot read {}", path.display()))?)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(anyhow::Error::from(e).context(format!("cannot read {}", path.display()))),
+        }
+    }
+
+    /// Forgets the conversation kept for a workspace design: its agent goes
+    /// on from it, or starts a new one.
+    pub fn forget_conversation(&self, at: &DesignAt) -> Result<()> {
+        let Place::Workspace(workspace) = &at.place else {
+            return Ok(());
+        };
+        let path = conversation_file(&self.design_record_path(workspace, &at.slug)?);
+        if path.exists() {
+            fsx::remove_file_inside(&self.workspace(workspace)?, &path)?;
+        }
+        Ok(())
+    }
+
     /// Saves the viewport the design was last shown at (`WxH`, in px) in its
     /// `design.toml`, leaving the rest of the file as the agent wrote it, also
     /// when the agent writes it while the viewport is saved.
@@ -257,10 +313,9 @@ impl Store {
                 .with_context(|| format!("cannot remove {}", dir.display()))?;
         }
         if let Place::Workspace(workspace) = &at.place {
-            let _ = fsx::remove_file_inside(
-                &self.workspace(workspace)?,
-                &self.design_record_path(workspace, &at.slug)?,
-            );
+            let record = self.design_record_path(workspace, &at.slug)?;
+            let _ = fsx::remove_file_inside(&self.workspace(workspace)?, &conversation_file(&record));
+            let _ = fsx::remove_file_inside(&self.workspace(workspace)?, &record);
         }
         Ok(())
     }

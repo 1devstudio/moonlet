@@ -9,6 +9,8 @@
 
 use std::path::Path;
 
+use anyhow::Result;
+
 /// The folder under `projects/` Claude Code uses for a working directory.
 /// A path that exists is resolved first, as Claude Code does.
 pub fn project_folder(path: &Path) -> String {
@@ -17,6 +19,42 @@ pub fn project_folder(path: &Path) -> String {
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect()
+}
+
+/// Copies conversation `id`'s transcript, `<id>.jsonl` and its `<id>/`
+/// folder, from project folder `from` to `to`, where Claude Code looks
+/// for a fork's conversations (X112) or a moved design's (X65). A conversation not saved yet has
+/// nothing to copy.
+pub fn copy_transcript(from: &Path, to: &Path, id: &str) -> Result<()> {
+    if !is_uuid(id) {
+        return Ok(());
+    }
+    let file = from.join(format!("{id}.jsonl"));
+    if !file.is_file() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(to)?;
+    std::fs::copy(&file, to.join(format!("{id}.jsonl")))?;
+    let dir = from.join(id);
+    if dir.is_dir() {
+        copy_tree(&dir, &to.join(id))?;
+    }
+    Ok(())
+}
+
+/// Copies folder `from` into `to`, files and folders only: links are left out.
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let kind = e.file_type()?;
+        if kind.is_dir() {
+            copy_tree(&e.path(), &to.join(e.file_name()))?;
+        } else if kind.is_file() {
+            std::fs::copy(e.path(), to.join(e.file_name()))?;
+        }
+    }
+    Ok(())
 }
 
 /// Whether `name` is one of conversation `id`'s transcript files, relative

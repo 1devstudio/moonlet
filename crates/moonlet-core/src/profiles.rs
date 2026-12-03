@@ -29,6 +29,19 @@ pub fn parse_auth_status(text: &str) -> Result<ProfileAccount> {
 /// The variable Claude Code reads its config folder from.
 pub const CONFIG_DIR_VAR: &str = "CLAUDE_CONFIG_DIR";
 
+/// The folder Claude Code keeps its conversations in for an agent: the
+/// profile's folder `chosen` when it has one, else the daemon's own
+/// `CLAUDE_CONFIG_DIR` from `base_env`, else `~/.claude`.
+pub fn claude_folder(chosen: Option<&str>, base_env: &std::collections::BTreeMap<String, String>) -> std::path::PathBuf {
+    if let Some(dir) = chosen.filter(|d| !d.is_empty()) {
+        return crate::terminal::expand_home(dir);
+    }
+    if let Some(dir) = base_env.get(CONFIG_DIR_VAR).filter(|d| !d.is_empty()) {
+        return crate::terminal::expand_home(dir);
+    }
+    base_env.get("HOME").map(std::path::PathBuf::from).or_else(dirs::home_dir).unwrap_or_default().join(".claude")
+}
+
 /// Creates a profile folder, private as Claude keeps settings and history in
 /// it. An existing folder is left as it is.
 pub fn ensure_folder(dir: &Path) -> Result<()> {

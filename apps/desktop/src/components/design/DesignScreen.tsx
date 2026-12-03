@@ -6,7 +6,7 @@
 // previewed on the canvas, read only.
 
 import { LIBRARY } from "../../lib/designLibrary";
-import { ArrowRight, ChevronDown, Play as PlayIcon, GitBranch, History as HistoryIcon, LayoutGrid, Loader2, Lock, MessageSquare, MoreHorizontal, PanelLeftClose, PanelLeftOpen, PanelRight, Share2, SwatchBook, Trash2, Undo2 } from "lucide-react";
+import { ArrowRight, ChevronDown, Play as PlayIcon, GitBranch, History as HistoryIcon, LayoutGrid, Loader2, Lock, MessageSquare, MessageSquarePlus, MoreHorizontal, PanelLeftClose, PanelLeftOpen, PanelRight, Share2, SwatchBook, Trash2, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type Dispatch, type MutableRefObject, type ReactNode, type RefObject, type SetStateAction } from "react";
 import { errorToast, toast, updateSettings, useStore } from "../../lib/store";
 import { chatHasItem, chatKey, revealInChat, useChat } from "../../lib/chat";
@@ -27,6 +27,10 @@ import {
   reloadPage,
   removeDesign,
   shareDesign,
+  agentStarting,
+  newConversation,
+  openDesignAgent,
+  startDesignAgent,
   unshareDesign,
   kitRevOf,
   resolveComment,
@@ -139,6 +143,23 @@ export function DesignScreen({ host, workspace, viewedIn = workspace, design, in
     const ok = await askConfirm({ title: `Move ${design.name} into ${viewedName}?`, message: "It is no longer listed in the other workspaces.", action: "Stop sharing" });
     if (ok) void unshareDesign(host, viewedIn, design.slug).catch(errorToast);
   };
+  // Opening the design opens its chat (X65): its agent starts, going on
+  // from its last conversation when there is one. Start agent tries again
+  // after a start that failed; New conversation starts over.
+  const starting = useDesign((d) => agentStarting(d, host, workspace, design.slug));
+  useEffect(() => {
+    void openDesignAgent(host, workspace, design, agent);
+    // The design's own, not each new listing of it.
+  }, [host, workspace, design.slug, design.owner, agent]);
+  const startAgent = () => void startDesignAgent(host, workspace, design.slug).catch(errorToast);
+  const startOver = async () => {
+    const ok = await askConfirm({
+      title: "Start a new conversation?",
+      message: `Claude starts ${design.name} over from its brief and pages. The current conversation is closed.`,
+      action: "New conversation",
+    });
+    if (ok) void newConversation(host, workspace, design.slug).catch(errorToast);
+  };
   const remove = async () => {
     const ok = await askConfirm({ title: `Remove ${design.name}?`, message: `Its folder, designs/${design.slug}, its pages and its agent's chat are deleted.`, action: "Remove", variant: "danger" });
     if (ok) void removeDesign(host, workspace, design.slug).catch(errorToast);
@@ -169,6 +190,7 @@ export function DesignScreen({ host, workspace, viewedIn = workspace, design, in
                   </IconButton>
                 )}
                 items={[
+                  { label: "New conversation", icon: <MessageSquarePlus size={14} />, onSelect: () => void startOver() },
                   shared
                     ? { label: "Stop sharing", icon: <Share2 size={14} />, onSelect: () => void unshare() }
                     : { label: "Share with every workspace", icon: <Share2 size={14} />, onSelect: () => void share() },
@@ -212,7 +234,14 @@ export function DesignScreen({ host, workspace, viewedIn = workspace, design, in
                 sendText={(text, images) => sendWithEdits(host, workspace, design.slug, agent, text, images)}
               />
             ) : (
-              <p className="p-5 ui-text-13 text-muted">This design's agent is not running.</p>
+              <div className="flex flex-col items-start gap-3 p-5">
+                <p className="ui-text-13 text-muted">{starting ? "Starting this design's agent…" : "This design's agent is not running."}</p>
+                {!design.owner && (
+                  <Button size="sm" variant="primary" disabled={starting} onClick={startAgent}>
+                    <AgentIcon agent="claude" size={12} /> {starting ? "Starting…" : "Start agent"}
+                  </Button>
+                )}
+              </div>
             )}
           </div>
           </div>
