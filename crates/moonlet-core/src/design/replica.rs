@@ -19,7 +19,9 @@ use serde::{Deserialize, Serialize};
 
 use moonlet_proto::types::ProjectIdentity;
 
+use super::fsx;
 use super::library::LIBRARY;
+use super::place::DesignAt;
 use super::store::Store;
 
 /// What kind of item a key names.
@@ -148,6 +150,20 @@ impl Replicas {
             let (me, item) = (self.clone(), item.clone());
             tokio::task::spawn_blocking(move || me.contents(&item)).await??
         };
+        self.write(&contents).await
+    }
+
+    /// Writes a session design's folders as a tree (X128) and gives its id:
+    /// its own folder under `files/`, its comments and history under
+    /// `side/`. Its `design.toml` keeps its session.
+    pub async fn snapshot_session(&self, at: &DesignAt) -> Result<String> {
+        let at = at.clone();
+        let contents = tokio::task::spawn_blocking(move || session_contents(&at)).await??;
+        self.write(&contents).await
+    }
+
+    /// Writes `contents`, by their paths, as a tree and gives its id.
+    async fn write(&self, contents: &BTreeMap<String, Vec<u8>>) -> Result<String> {
         self.init().await?;
         let oids: BTreeMap<&String, String> =
             contents.iter().map(|(p, b)| (p, blob_id(b))).collect();
@@ -162,7 +178,7 @@ impl Replicas {
             .into_iter()
             .collect();
         let mut files = crate::sync::Files::new();
-        for (path, bytes) in &contents {
+        for (path, bytes) in contents {
             let oid = &oids[path];
             if !have.contains(oid) {
                 let written = crate::sync::hash_bytes(&self.repo, bytes).await?;
@@ -335,6 +351,41 @@ impl Replicas {
         tokio::task::spawn_blocking(move || me.put(&item2, &files, record.as_ref())).await?
     }
 
+    /// Replaces a session design's copy at `at` with tree `tree` (X128):
+    /// its own folder takes `files/`, its comments and history folder
+    /// `side/`, each in one step.
+    pub async fn apply_session(&self, at: &DesignAt, tree: &str) -> Result<()> {
+        if !super::store::is_name(&at.slug) || at.slug.starts_with('.') {
+            bail!("bad design \"{}\"", at.slug);
+        }
+        self.check(tree).await?;
+        let files = self.files(tree).await?;
+        if files.contains_key(RECORD) {
+            bail!("a design's snapshot has no record.toml, and this one has");
+        }
+        // Its settings as moonlet reads them: one it cannot read never
+        // replaces a copy it can.
+        let readable = files
+            .get(&format!("files/{}", super::designs::DESIGN_FILE))
+            .is_some_and(|b| toml::from_str::<super::designs::DesignConfig>(&String::from_utf8_lossy(b)).is_ok());
+        if !readable {
+            bail!("cannot read {} in the snapshot", super::designs::DESIGN_FILE);
+        }
+        let under = |top: &str| -> BTreeMap<String, Vec<u8>> {
+            files
+                .iter()
+                .filter_map(|(path, bytes)| Some((path.strip_prefix(&format!("{top}/"))?.to_string(), bytes.clone())))
+                .collect()
+        };
+        let (own, side) = (under("files"), under("side"));
+        let at = at.clone();
+        tokio::task::spawn_blocking(move || {
+            put_folder(&at.root, &at.dir, &own)?;
+            put_folder(&at.root, &at.side, &side)
+        })
+        .await?
+    }
+
     /// Puts `files` in place of the item's folder: written beside it first,
     /// then swapped in, so a reader sees the old folder or the new one.
     /// This member's own hidden files in the old folder (`.cache/`,
@@ -491,7 +542,7 @@ async fn check_in(repo: &Path, tree: &str) -> Result<()> {
         if e.mode != "100644" {
             bail!("{path} is not a file");
         }
-        if path != RECORD && !path.starts_with("files/") {
+        if path != RECORD && !path.starts_with("files/") && !path.starts_with("side/") {
             bail!("{path} is not a design file");
         }
         if path
@@ -657,6 +708,49 @@ fn parse_batch(mut out: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
         out = out.get(end + 2 + size..).unwrap_or_default();
     }
     Ok(objects)
+}
+
+/// Puts `files` in place of the folder `rel` inside `root`: written beside
+/// it under a hidden name first, then swapped in, so a reader sees the old
+/// folder or the new one. Where folders cannot be swapped, the old one is
+/// moved aside under a hidden name first and removed after.
+fn put_folder(root: &Path, rel: &Path, files: &BTreeMap<String, Vec<u8>>) -> Result<()> {
+    let parent = rel.parent().unwrap_or(Path::new(""));
+    fsx::make_dirs_inside(root, parent)?;
+    let name = format!(".incoming-{}", uuid::Uuid::new_v4());
+    let staged = parent.join(&name);
+    fsx::write_tree(root, parent, Path::new(&name), files, true)?;
+    let target = root.join(rel);
+    if std::fs::symlink_metadata(&target).is_err() {
+        fsx::rename_inside(root, &root.join(&staged), &target)?;
+    } else if fsx::swap_inside(root, &staged, rel)? {
+        fsx::remove_dir_inside(root, &root.join(&staged))?;
+    } else {
+        let old = root.join(parent).join(format!("{name}-old"));
+        fsx::rename_inside(root, &target, &old)?;
+        fsx::rename_inside(root, &root.join(&staged), &target)?;
+        fsx::remove_dir_inside(root, &old)?;
+    }
+    Ok(())
+}
+
+/// The files of a session design's snapshot (X128): its own folder under
+/// `files/`, its comments and history under `side/`, with no hidden file,
+/// no link and no instructions for an agent.
+fn session_contents(at: &DesignAt) -> Result<BTreeMap<String, Vec<u8>>> {
+    let mut out = BTreeMap::new();
+    for (top, rel) in [("files", &at.dir), ("side", &at.side)] {
+        for (path, bytes) in fsx::read_tree(&at.root, rel)? {
+            if !instructs_agent(&path) {
+                out.insert(format!("{top}/{path}"), bytes);
+            }
+        }
+    }
+    let total: u64 = out.values().map(|b| b.len() as u64).sum();
+    if total > MAX_BYTES {
+        bail!("{total} bytes is more than a design may hold ({MAX_BYTES})");
+    }
+    Ok(out)
 }
 
 /// The id git gives `bytes` as a blob (SHA-1).
@@ -1179,5 +1273,60 @@ mod tests {
             }
         }
         out
+    }
+
+    /// "Team", a session design kept in a worktree (X128), with a hidden
+    /// file of moonlet's own in it, and its comments and history.
+    fn team(root: &Path) -> super::super::place::DesignAt {
+        write(root, "docs/design/team/design.toml", "name = \"Team\"\nsystem = \"acme-web\"\nsession = \"s-7f3a\"\n");
+        write(root, "docs/design/team/pages/index.html", "<main>Team</main>\n");
+        write(root, "docs/design/team/.cache/shot.png", "png");
+        write(root, ".moonlet/design/team/comments.json", "[]\n");
+        write(root, ".moonlet/design/team/history/1.html", "<main>Old</main>\n");
+        super::super::place::DesignAt::of_session(root, "docs/design", ".moonlet/design", "s-7f3a", "team")
+    }
+
+    // The id was worked out with git itself: `git hash-object -w` for each
+    // file, then `git mktree` for each folder.
+    #[tokio::test]
+    async fn a_session_designs_snapshot_is_its_folder_and_its_comments_and_history() {
+        let (home, worktree) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let replicas = Replicas::new(home.path());
+        let tree = replicas.snapshot_session(&team(worktree.path())).await.unwrap();
+        assert_eq!(tree, "ac0d54551c8e3533923c8095b5ff88ca83809fb5");
+        let files = replicas.files(&tree).await.unwrap();
+        assert_eq!(
+            files.keys().cloned().collect::<Vec<_>>(),
+            ["files/design.toml", "files/pages/index.html", "side/comments.json", "side/history/1.html"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_session_designs_copy_takes_both_folders_and_keeps_no_stale_file() {
+        let (home, worktree, copies) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let replicas = Replicas::new(home.path());
+        let tree = replicas.snapshot_session(&team(worktree.path())).await.unwrap();
+        write(copies.path(), "designs/team/pages/gone.html", "<main>Gone</main>\n");
+        write(copies.path(), ".moonlet/design/team/history/0.html", "<main>Gone</main>\n");
+        let copy = super::super::place::DesignAt::of_session(copies.path(), "designs", ".moonlet/design", "s-7f3a", "team");
+        replicas.apply_session(&copy, &tree).await.unwrap();
+        let read = |rel: &str| fsx::read_tree(copies.path(), Path::new(rel)).unwrap();
+        assert_eq!(
+            read("designs/team"),
+            BTreeMap::from([
+                ("design.toml".to_string(), b"name = \"Team\"\nsystem = \"acme-web\"\nsession = \"s-7f3a\"\n".to_vec()),
+                ("pages/index.html".to_string(), b"<main>Team</main>\n".to_vec()),
+            ])
+        );
+        assert_eq!(
+            read(".moonlet/design/team"),
+            BTreeMap::from([
+                ("comments.json".to_string(), b"[]\n".to_vec()),
+                ("history/1.html".to_string(), b"<main>Old</main>\n".to_vec()),
+            ])
+        );
+        // What it held is gone, with nothing hidden left beside it.
+        let names: Vec<String> = std::fs::read_dir(copies.path().join("designs")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["team"]);
     }
 }
