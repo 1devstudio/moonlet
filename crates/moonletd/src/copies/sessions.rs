@@ -143,6 +143,10 @@ pub fn plan(
     }
     for (id, r) in records {
         if first.get(&(r.session.as_str(), r.slug.as_str())) != Some(&id) {
+            // A second record this member made for one design: it goes.
+            if kept.get(id).is_some_and(|l| l.owned) && runs(&r.session) == Runs::Here {
+                steps.push(Step::Unpublish { id: id.clone() });
+            }
             continue;
         }
         let local = kept.get(id);
@@ -222,27 +226,40 @@ impl DesignCopies {
 
     /// Who runs session `id`, as this member knows it: its own state for a
     /// session here, else the account's record.
-    fn runs(&self, me: &str, ended: &BTreeSet<String>, id: &str) -> Runs {
+    /// A session still here that the account says another member owns is
+    /// on its way out, and one whose designs could not be read (`unread`)
+    /// may hold any: neither publishes nor unpublishes.
+    fn runs(&self, me: &str, ended: &BTreeSet<String>, unread: &BTreeSet<String>, id: &str) -> Runs {
+        let owner = self.sessions.session_record(id).and_then(|r| r.get("owner").and_then(Value::as_str).map(String::from));
         if let Ok(s) = self.sessions.session(id) {
-            return if s.archived { Runs::Ended } else { Runs::Here };
+            return match owner {
+                _ if s.archived => Runs::Ended,
+                Some(o) if o != me => Runs::Unknown,
+                _ if unread.contains(id) => Runs::Unknown,
+                _ => Runs::Here,
+            };
         }
         if ended.contains(id) {
             return Runs::Ended;
         }
-        match self.sessions.session_record(id).and_then(|r| r.get("owner").and_then(Value::as_str).map(String::from)) {
+        match owner {
             Some(owner) if owner != me => Runs::Elsewhere(owner),
             _ => Runs::Unknown,
         }
     }
 
-    /// The designs of the sessions this member runs, by session and slug.
-    fn found(&self) -> BTreeMap<(String, String), Found> {
+    /// The designs of the sessions this member runs, by session and slug,
+    /// and the sessions whose designs could not be listed.
+    fn found(&self) -> (BTreeMap<(String, String), Found>, BTreeSet<String>) {
         let mut out = BTreeMap::new();
+        let mut unread = BTreeSet::new();
         for s in self.sessions.list_sessions().into_iter().filter(|s| !s.archived) {
             let config = moonlet_core::session::read_config(Path::new(&s.path));
-            let Ok(folder) = moonlet_core::design::session::design_folder(&config) else { continue };
-            let shelves = self.store.session_shelves(&s.id, Path::new(&s.path), &folder);
-            let Ok(ats) = self.store.session_design_ats_on(&s.id, &shelves) else { continue };
+            let shelves = moonlet_core::design::session::design_folder(&config).map(|folder| self.store.session_shelves(&s.id, Path::new(&s.path), &folder));
+            let Ok(ats) = shelves.and_then(|shelves| self.store.session_design_ats_on(&s.id, &shelves)) else {
+                unread.insert(s.id.clone());
+                continue;
+            };
             let own = self.store.session_dir(&s.id).ok();
             for at in ats {
                 let store = if Some(&at.root) == own.as_ref() { Store::Moonlet } else { Store::Project };
@@ -250,7 +267,7 @@ impl DesignCopies {
                 out.insert((s.id.clone(), at.slug.clone()), Found { at, store, workspace });
             }
         }
-        out
+        (out, unread)
     }
 
     /// Where this member's copy of a session design is.
@@ -290,11 +307,11 @@ impl DesignCopies {
         let me = round.me.to_string();
         let records = self.session_records();
         let mut kept = self.load_sessions()?;
-        let found = self.found();
+        let (found, unread) = self.found();
         let mine: BTreeMap<(String, String), Store> = found.iter().map(|(k, f)| (k.clone(), f.store)).collect();
         let ended = self.sessions.ended_sessions();
         let dirty = std::mem::take(&mut *self.session_dirty.lock().unwrap());
-        for step in plan(&records, &kept, &mine, |id| self.runs(&me, &ended, id)) {
+        for step in plan(&records, &kept, &mine, |id| self.runs(&me, &ended, &unread, id)) {
             let done = self.session_step(round, &step, &records, &found, &dirty, items, &mut kept).await;
             if let Err(e) = done {
                 tracing::warn!(?step, "session design copies: {e:#}");
@@ -352,6 +369,11 @@ impl DesignCopies {
                 let r = records.get(id).context("no record")?;
                 self.fetch(tree, items).await?;
                 let at = self.own_at(r)?;
+                // One its agent made meanwhile stays: the next round
+                // publishes it, the copy's tree going to the leftovers.
+                if at.folder().exists() {
+                    return Ok(());
+                }
                 self.replicas.apply_session(&at, tree).await?;
                 self.remove_session_copy(&r.session, &r.slug).await?;
                 kept.insert(id.clone(), Kept { session: r.session.clone(), slug: r.slug.clone(), tree: Some(tree.clone()), owned: true });
@@ -449,6 +471,10 @@ impl DesignCopies {
             let name = self.store.design_config(&f.at).map(|c| c.name).unwrap_or_default();
             self.sessions.set_design(id, &[("tree", json!(tree)), ("name", json!(name))]);
         }
+        // A copy held from before its session moved here is no longer needed.
+        if local.as_ref().is_some_and(|l| !l.owned) {
+            self.remove_session_copy(&session, &f.at.slug).await?;
+        }
         let (session, slug) = local.map(|l| (l.session, l.slug)).unwrap_or((session, f.at.slug.clone()));
         kept.insert(id.to_string(), Kept { session, slug, tree: Some(tree), owned: true });
         Ok(())
@@ -467,7 +493,7 @@ impl DesignCopies {
         let mut out = BTreeMap::new();
         for (id, _) in kept.iter().filter(|(_, l)| !l.owned && l.tree.is_some()) {
             let Some(r) = records.get(id) else { continue };
-            if let Runs::Elsewhere(owner) = self.runs(&me, &ended, &r.session) {
+            if let Runs::Elsewhere(owner) = self.runs(&me, &ended, &BTreeSet::new(), &r.session) {
                 let name = names.get(&owner).cloned().unwrap_or_else(|| owner.clone());
                 out.insert(r.session.clone(), (r.workspace.clone(), owner, name));
             }
@@ -634,5 +660,23 @@ mod tests {
                 Step::Drop { id: "d-9".into(), unrecord: false },
             ]
         );
+    }
+
+    #[test]
+    fn a_session_whose_designs_cannot_be_read_unpublishes_nothing_and_a_second_record_of_mine_goes() {
+        let records = BTreeMap::from([
+            ("d-1".to_string(), rec("s-labels", "team", Some("t1"))),
+            ("d-2".to_string(), rec("s-labels", "team", Some("t2"))),
+            ("d-3".to_string(), rec("s-unread", "old", Some("t3"))),
+        ]);
+        let kept = BTreeMap::from([
+            ("d-1".to_string(), kept("s-labels", "team", Some("t1"), true)),
+            ("d-2".to_string(), kept("s-labels", "team", Some("t2"), true)),
+            ("d-3".to_string(), kept("s-unread", "old", Some("t3"), true)),
+        ]);
+        let mine = BTreeMap::from([(("s-labels".to_string(), "team".to_string()), Store::Moonlet)]);
+        // `s-unread` runs here, but its designs could not be listed.
+        let runs = |s: &str| if s == "s-unread" { Runs::Unknown } else { runs(s) };
+        assert_eq!(plan(&records, &kept, &mine, runs), [Step::Publish { id: "d-1".into() }, Step::Unpublish { id: "d-2".into() }]);
     }
 }

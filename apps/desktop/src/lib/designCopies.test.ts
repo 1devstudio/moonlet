@@ -92,7 +92,7 @@ describe("session designs across members (X71)", () => {
 
 describe("a copy of a session design (X128)", () => {
   it("says it moves with its session, and offers no Move here", () => {
-    const copy = { kind: "session", owner: { worker: "w-book", name: "MacBook" } };
+    const copy = { kind: "session" as const, owner: { worker: "w-book", name: "MacBook" } };
     expect(copyNotice(copy)).toBe("A copy from MacBook · read only · moves with its session");
     expect(canMoveHere(copy)).toBe(false);
     expect(canMoveHere({ kind: "workspace", owner: { worker: "w-book", name: "MacBook" } })).toBe(true);

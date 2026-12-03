@@ -2,6 +2,7 @@
 // owner, where its agent runs, and a read-only copy on every other member.
 // What the app reads from where, and what a copy says.
 
+import type { DesignKind } from "./protocol";
 import { accountOf, type HostWorkspaces, type WorkspaceRef } from "./workspaces";
 
 /** Who owns a listed design system or design: `owner` is null for the
@@ -54,14 +55,14 @@ export function copyLabel(item: Owned): string | null {
 
 /** The line a copy's view shows above its content. A session design's
  *  copy moves with its session (X128). */
-export function copyNotice(item: Owned & { kind?: string }): string | null {
+export function copyNotice(item: Owned & { kind?: DesignKind }): string | null {
   if (!item.owner) return null;
   return `A copy from ${item.owner.name} · read only${item.kind === "session" ? " · moves with its session" : ""}`;
 }
 
 /** Whether a copy offers **Move here**: not a session design's, which
  *  follows its session to whichever Mac runs it (X128). */
-export function canMoveHere(item: Owned & { kind?: string }): boolean {
+export function canMoveHere(item: Owned & { kind?: DesignKind }): boolean {
   return item.kind !== "session";
 }
 

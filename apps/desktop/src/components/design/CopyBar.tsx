@@ -3,11 +3,12 @@
 
 import { Lock } from "lucide-react";
 import { canMoveHere, copyNotice, ownerWorking, type Owned } from "../../lib/designCopies";
+import type { DesignKind } from "../../lib/protocol";
 import { moveHere } from "../../lib/designStore";
 import { errorToast } from "../../lib/store";
 import { Button } from "../ui";
 
-export function CopyBar({ host, workspace, kind, item }: { host: string; workspace: string; kind: "system" | "design"; item: { slug: string; name: string; kind?: string } & Owned }) {
+export function CopyBar({ host, workspace, kind, item }: { host: string; workspace: string; kind: "system" | "design"; item: { slug: string; name: string; kind?: DesignKind } & Owned }) {
   const notice = copyNotice(item);
   if (!notice) return null;
   const working = ownerWorking(item, kind);
