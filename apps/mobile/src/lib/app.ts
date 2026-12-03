@@ -37,6 +37,7 @@ import { type Change, accountAfterError, applyChanges, eventChanges, gitAfterErr
 import { parseCopyHost } from "@desktop/lib/copyHost";
 import { copyData, followedHost } from "./copies";
 import { DEFAULT_SETTINGS, SETTINGS } from "./settingsStore";
+import { keepPageInPlace } from "./keyboard";
 
 /** A host as the phone's core lists it (`host_list`). */
 export interface HostEntry extends HostInfo {
@@ -410,6 +411,8 @@ export async function startApp() {
   // Where the user is (X75): sign-ins open here while they use the phone.
   for (const ev of ["pointerdown", "keydown"] as const) window.addEventListener(ev, active, { capture: true, passive: true });
   active();
+  // A page iOS moved up for the keyboard goes back when typing ends.
+  keepPageInPlace();
   // Back from the background: retry hosts that dropped meanwhile at once.
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible") return;

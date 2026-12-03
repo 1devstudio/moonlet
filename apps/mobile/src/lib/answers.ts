@@ -8,6 +8,7 @@ import { changeSetupCommand, dropSetup, refreshSetups, useApp } from "./app";
 import { setupAnswer, setupError } from "./setups";
 import { needsFaceId } from "./cards";
 import { sendFor } from "./held";
+import { closeKeyboard } from "./keyboard";
 import { confirmWithFaceId, tap } from "./native";
 
 async function gate(answer: Parameters<typeof needsFaceId>[0], reason: string): Promise<boolean> {
@@ -15,8 +16,11 @@ async function gate(answer: Parameters<typeof needsFaceId>[0], reason: string): 
   return confirmWithFaceId(reason);
 }
 
-/** Asks for Face ID when `kind` needs it, sends the answer, and taps. */
+/** Asks for Face ID when `kind` needs it, sends the answer, and taps. The
+ *  keyboard closes first: the card with the field typed in goes once the
+ *  answer is sent, and iOS would leave the page moved up (keyboard.ts). */
 async function answer(kind: Parameters<typeof needsFaceId>[0], reason: string, send: () => Promise<unknown>, feel: "success" | "warning"): Promise<boolean> {
+  closeKeyboard();
   if (!(await gate(kind, reason))) return false;
   await send();
   void tap(feel);
