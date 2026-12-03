@@ -8,6 +8,7 @@ import { changeSetupCommand, dropSetup, refreshSetups, useApp } from "./app";
 import { setupAnswer, setupError } from "./setups";
 import { needsFaceId } from "./cards";
 import { sendFor } from "./held";
+import { closeKeyboard } from "./keyboard";
 import { confirmWithFaceId, tap } from "./native";
 
 async function gate(answer: Parameters<typeof needsFaceId>[0], reason: string): Promise<boolean> {
@@ -15,8 +16,11 @@ async function gate(answer: Parameters<typeof needsFaceId>[0], reason: string): 
   return confirmWithFaceId(reason);
 }
 
-/** Asks for Face ID when `kind` needs it, sends the answer, and taps. */
+/** Asks for Face ID when `kind` needs it, sends the answer, and taps. The
+ *  keyboard closes first: the card with the field typed in goes once the
+ *  answer is sent, and iOS would leave the page moved up (keyboard.ts). */
 async function answer(kind: Parameters<typeof needsFaceId>[0], reason: string, send: () => Promise<unknown>, feel: "success" | "warning"): Promise<boolean> {
+  closeKeyboard();
   if (!(await gate(kind, reason))) return false;
   await send();
   void tap(feel);
@@ -38,7 +42,7 @@ export async function answerPlan(host: string, terminal: number, ask: string, ch
   return answer(choice === "keepPlanning" ? "feedback" : "approve", "Start the agent on its plan", () => permit(host, terminal, { id: terminal, ask, ...params }), "success");
 }
 
-/** Answers Claude's questions (`AskUserQuestion`); the answers steer it, so they wait for Face ID too. */
+/** Answers Claude's questions (`AskUserQuestion`), without Face ID. */
 export const answerQuestion = (host: string, terminal: number, ask: string, answers: Record<string, string>) =>
   answer("question", "Answer the agent's question", () => permit(host, terminal, { id: terminal, ask, decision: "allow", answers }), "success");
 

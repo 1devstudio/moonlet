@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 // First, so an enter or leave of demo mode (X123) settles before the app's store reads storage.
 import { inDemo, leaveDemo } from "./lib/demo";
 import App from "./App";
+import { Crash } from "./components/Crash";
 import { installDemo } from "./lib/demoIpc";
 import "./index.css";
 
@@ -24,6 +25,8 @@ if (inDemo()) installDemo(() => leaveDemo());
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App />
+    <Crash>
+      <App />
+    </Crash>
   </StrictMode>,
 );
