@@ -271,6 +271,14 @@ pub fn may_ask_task(t: &Teammate, kind: &str) -> Result<()> {
 /// The files Claude reads its settings, memory and MCP servers from.
 const AGENT_FILES: [&str; 4] = [".claude/**", "CLAUDE.md", "CLAUDE.local.md", ".mcp.json"];
 
+/// `name` as a pattern that matches it in any letter case: the Mac's disk
+/// takes `.Claude` for `.claude`, whatever case a rule's matcher keeps to.
+fn any_case(name: &str) -> String {
+    name.chars()
+        .map(|c| if c.is_ascii_alphabetic() { format!("[{}{}]", c.to_ascii_lowercase(), c.to_ascii_uppercase()) } else { c.to_string() })
+        .collect()
+}
+
 /// Whether `inner` is `outer` or a folder inside it.
 fn within(inner: &str, outer: &str) -> bool {
     Path::new(inner).starts_with(outer)
@@ -309,11 +317,15 @@ pub fn chat_launch(t: &Teammate, projects: &[String], code: &[String], dir: &Pat
     // it whatever it asked for at its next start.
     let mut deny: Vec<String> = std::iter::once(&own)
         .chain(&t.write_dirs)
-        .flat_map(|d| AGENT_FILES.map(|f| format!("Edit(/{}/**/{f})", d.trim_end_matches('/'))))
+        .flat_map(|d| AGENT_FILES.into_iter().flat_map(move |f| [f.to_string(), any_case(f)]).map(move |f| format!("Edit(/{}/**/{f})", d.trim_end_matches('/'))))
         .collect();
     // A folder of code stays closed inside a folder the chat was given.
     // Only a folder the user gave it inside the code opens that code's rule.
-    deny.extend(code.iter().filter(|c| !t.write_dirs.iter().any(|w| within(w, c))).map(|c| edit_in(c)));
+    // A folder given around the code keeps it closed whatever else was
+    // given: its allow rule would open all of the code.
+    let around = |c: &str| t.write_dirs.iter().any(|w| w != c && within(c, w));
+    let inside = |c: &str| t.write_dirs.iter().any(|w| within(w, c));
+    deny.extend(code.iter().filter(|c| around(c) || !inside(c)).map(|c| edit_in(c)));
     let settings = serde_json::json!({ "permissions": { "allow": allow, "deny": deny } });
     let mut prompt = format!(
         "You are {}, {} on this moonlet workspace's team.\n\n",
@@ -578,7 +590,7 @@ mod tests {
         );
         assert_eq!(
             launch.settings,
-            r#"{"permissions":{"allow":["Bash(/opt/moonlet session:*)","Bash(/opt/moonlet project:*)","Bash(/opt/moonlet task:*)","WebFetch","WebSearch","Edit(//home/team/t1/**)"],"deny":["Edit(//home/team/t1/**/.claude/**)","Edit(//home/team/t1/**/CLAUDE.md)","Edit(//home/team/t1/**/CLAUDE.local.md)","Edit(//home/team/t1/**/.mcp.json)","Edit(//code/storefront/**)","Edit(//home/worktrees/**)"]}}"#
+            r#"{"permissions":{"allow":["Bash(/opt/moonlet session:*)","Bash(/opt/moonlet project:*)","Bash(/opt/moonlet task:*)","WebFetch","WebSearch","Edit(//home/team/t1/**)"],"deny":["Edit(//home/team/t1/**/.claude/**)","Edit(//home/team/t1/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//home/team/t1/**/CLAUDE.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//home/team/t1/**/CLAUDE.local.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//home/team/t1/**/.mcp.json)","Edit(//home/team/t1/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//code/storefront/**)","Edit(//home/worktrees/**)"]}}"#
         );
         assert_eq!(launch.add_dirs, Vec::<String>::new());
         assert!(
@@ -612,7 +624,7 @@ mod tests {
         // every folder it writes in.
         assert_eq!(
             launch.settings,
-            r#"{"permissions":{"allow":["Bash(/opt/moonlet session:*)","Bash(/opt/moonlet project:*)","Bash(/opt/moonlet task:*)","WebFetch","WebSearch","Edit(//home/team/t1/**)","Edit(//Users/alex/notes/**)","Edit(//code/storefront/docs/**)"],"deny":["Edit(//home/team/t1/**/.claude/**)","Edit(//home/team/t1/**/CLAUDE.md)","Edit(//home/team/t1/**/CLAUDE.local.md)","Edit(//home/team/t1/**/.mcp.json)","Edit(//Users/alex/notes/**/.claude/**)","Edit(//Users/alex/notes/**/CLAUDE.md)","Edit(//Users/alex/notes/**/CLAUDE.local.md)","Edit(//Users/alex/notes/**/.mcp.json)","Edit(//code/storefront/docs/**/.claude/**)","Edit(//code/storefront/docs/**/CLAUDE.md)","Edit(//code/storefront/docs/**/CLAUDE.local.md)","Edit(//code/storefront/docs/**/.mcp.json)","Edit(//code/api/**)","Edit(//Users/alex/notes/site/**)","Edit(//home/worktrees/**)"]}}"#
+            r#"{"permissions":{"allow":["Bash(/opt/moonlet session:*)","Bash(/opt/moonlet project:*)","Bash(/opt/moonlet task:*)","WebFetch","WebSearch","Edit(//home/team/t1/**)","Edit(//Users/alex/notes/**)","Edit(//code/storefront/docs/**)"],"deny":["Edit(//home/team/t1/**/.claude/**)","Edit(//home/team/t1/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//home/team/t1/**/CLAUDE.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//home/team/t1/**/CLAUDE.local.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//home/team/t1/**/.mcp.json)","Edit(//home/team/t1/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//Users/alex/notes/**/.claude/**)","Edit(//Users/alex/notes/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//Users/alex/notes/**/CLAUDE.md)","Edit(//Users/alex/notes/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//Users/alex/notes/**/CLAUDE.local.md)","Edit(//Users/alex/notes/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//Users/alex/notes/**/.mcp.json)","Edit(//Users/alex/notes/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//code/storefront/docs/**/.claude/**)","Edit(//code/storefront/docs/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//code/storefront/docs/**/CLAUDE.md)","Edit(//code/storefront/docs/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//code/storefront/docs/**/CLAUDE.local.md)","Edit(//code/storefront/docs/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//code/storefront/docs/**/.mcp.json)","Edit(//code/storefront/docs/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//code/api/**)","Edit(//Users/alex/notes/site/**)","Edit(//home/worktrees/**)"]}}"#
         );
         assert!(
             launch
@@ -621,6 +633,22 @@ mod tests {
             "{}",
             launch.prompt
         );
+    }
+
+    #[test]
+    fn code_stays_closed_inside_a_folder_a_teammate_was_given() {
+        let (_dir, team) = team();
+        team.hire(mira(), "t1".into(), 1).unwrap();
+        let dirs = vec!["/code".to_string(), "/code/storefront/docs".to_string()];
+        let t = team.update(TeamUpdate { id: "t1".into(), write_dirs: Some(dirs), ..Default::default() }).unwrap();
+        let code = ["/code/storefront", "/code/api"].map(String::from);
+        let launch = chat_launch(&t, &[], &code, Path::new("/home/team/t1"), Path::new("/opt/moonlet"));
+        let rules: serde_json::Value = serde_json::from_str(&launch.settings).unwrap();
+        let deny: Vec<&str> = rules["permissions"]["deny"].as_array().unwrap().iter().filter_map(|r| r.as_str()).collect();
+        // The folder given inside storefront does not open it: /code, given
+        // too, would then let the chat edit all of it.
+        assert!(deny.contains(&"Edit(//code/storefront/**)"), "{deny:?}");
+        assert!(deny.contains(&"Edit(//code/api/**)"), "{deny:?}");
     }
 
     #[test]

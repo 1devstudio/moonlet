@@ -41,7 +41,8 @@ Chat
 - [ ] The chat's settings deny editing in every folder of code on the host: each project's folder and the folder of the sessions' worktrees, by the path given and by its real path.
 - [ ] The chat runs in the mode the user picked for it, whatever mode the teammate's sessions run in. With none picked it runs in Manual: it asks before anything its rules do not allow.
 - [ ] Each folder the user gave the teammate is allowed for editing and added to the chat's directories, and the first prompt names it. A folder of code the user gave it a folder in is not denied; a folder of code that lies inside a folder it was given stays denied.
-- [ ] In its own folder and in each folder it was given, the chat's settings deny editing what Claude reads its rules from: `.claude/`, `CLAUDE.md`, `CLAUDE.local.md` and `.mcp.json`, at any depth.
+- [ ] In its own folder and in each folder it was given, the chat's settings deny editing what Claude reads its rules from: `.claude/`, `CLAUDE.md`, `CLAUDE.local.md` and `.mcp.json`, at any depth and in any letter case.
+- [ ] A folder of code stays denied when a folder the teammate was given holds it, whatever other folder it was given inside that code.
 - [ ] `team.update` refuses an unknown chat mode ("unknown permission mode: <mode>"), a path that is not a folder ("not a folder: <path>"), a folder that holds the user's home folder ("<path> holds your home folder: pick a folder inside it"), and a folder in moonlet's own ("<path> is moonlet's own folder"). A folder is saved by its real path, once.
 - [ ] A changed chat mode or folder list reaches a chat that already runs: it counts from the chat's next message.
 - [ ] A `moonlet` command run by a process the chat's agent started is the teammate's, whatever terminal it names and when it names none: `project ls` lists the teammate's projects only, and `session new` keeps to them.
