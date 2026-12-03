@@ -785,3 +785,46 @@ async fn a_sessions_agent_finds_and_attaches_artifacts_with_moonlet_artifact() {
     assert!(!lost.status.success());
     assert!(String::from_utf8_lossy(&lost.stderr).contains("session"), "{}", String::from_utf8_lossy(&lost.stderr));
 }
+
+/// X129: a session's agent saves the plan it wrote as a plan artifact of
+/// its session with `moonlet artifact save`, keyed by the file's name or
+/// `--name`; from stdin it needs `--name`.
+#[tokio::test]
+async fn a_sessions_agent_saves_its_plan_with_artifact_save() {
+    use moonlet_proto::types::{Section, Session};
+    let d = Daemon::start().await;
+    let repo = d.home.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join("README.md"), "# moonlet\n").unwrap();
+    for args in [vec!["init", "-q", "-b", "main"], vec!["add", "-A"], vec!["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]] {
+        assert!(Command::new("git").args(&args).current_dir(&repo).output().unwrap().status.success());
+    }
+    let mut c = Client::connect_app(&d.socket, d.home.path()).await.unwrap();
+    let ws: Workspace = c.request(methods::WORKSPACE_CREATE, serde_json::json!({"name": "1devstudio", "color": "clay"})).await.unwrap();
+    let sec: Section = c.request(methods::SECTION_CREATE, serde_json::json!({"workspace_id": ws.id, "name": "Apps"})).await.unwrap();
+    let project: Project = c.request(methods::SECTION_ADD_PROJECT, serde_json::json!({"id": sec.id, "path": repo})).await.unwrap();
+    let session: Session = c
+        .request(methods::SESSION_CREATE, serde_json::json!({"project_id": project.id, "name": "Checkout API", "agent": "none", "workspace_id": ws.id}))
+        .await
+        .unwrap();
+    let (worktree, terminal) = (PathBuf::from(&session.path), session.terminals[0]);
+    std::fs::create_dir_all(worktree.join("notes")).unwrap();
+    std::fs::write(worktree.join("notes/shop-142-plan.md"), "# Checkout writes\n\nStep one.\n").unwrap();
+
+    let saved = json(&d.moonlet_as(&worktree, terminal, &["artifact", "save", "notes/shop-142-plan.md"]));
+    let id = format!("plan:{}:shop-142-plan", session.id);
+    assert_eq!(saved, serde_json::json!({"id": id, "version": 1}));
+    let shown = d.moonlet_as(&worktree, terminal, &["artifact", "show", &id]);
+    assert_eq!(text(&shown), "# Checkout writes\n\nStep one.\n");
+
+    let named = json(&d.moonlet_as(&worktree, terminal, &["artifact", "save", "notes/shop-142-plan.md", "--name", "shop-142"]));
+    assert_eq!(named, serde_json::json!({"id": format!("plan:{}:shop-142", session.id), "version": 1}));
+
+    let no_name = d.moonlet_as(&worktree, terminal, &["artifact", "save", "-"]);
+    assert!(!no_name.status.success());
+    assert!(String::from_utf8_lossy(&no_name.stderr).contains("--name"), "{}", String::from_utf8_lossy(&no_name.stderr));
+
+    // Outside a session's terminal it says where it runs.
+    let outside = d.moonlet(&worktree, &["artifact", "save", "notes/shop-142-plan.md"]);
+    assert!(String::from_utf8_lossy(&outside.stderr).contains("save runs in a moonlet session's terminal"), "{}", String::from_utf8_lossy(&outside.stderr));
+}

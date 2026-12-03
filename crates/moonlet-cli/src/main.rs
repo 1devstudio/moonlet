@@ -218,6 +218,16 @@ enum ArtifactAction {
     /// Refer this session to an artifact: prints the folder of its read-only
     /// copy, which always holds its latest version, and the line to read it by.
     Attach { id: String },
+    /// Keep a plan you wrote as a plan artifact of this session (X129):
+    /// prints its id and the new version's number (null when unchanged).
+    /// Saving again under the same name adds a version.
+    Save {
+        /// The plan's markdown file, or `-` for stdin.
+        file: String,
+        /// The plan's name; the file's name without its extension by default.
+        #[arg(long)]
+        name: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1142,6 +1152,21 @@ async fn artifact_cmd(socket: &std::path::Path, action: ArtifactAction) -> Resul
         ArtifactAction::Attach { id } => {
             let (session, terminal) = here_session(&mut c).await.map_err(|_| anyhow::anyhow!("attach runs in a moonlet session's terminal"))?;
             let out: serde_json::Value = c.request(methods::ARTIFACT_ATTACH, serde_json::json!({"session": session.id, "id": id, "terminal": terminal})).await?;
+            println!("{}", serde_json::to_string_pretty(&out)?);
+        }
+        ArtifactAction::Save { file, name } => {
+            let key = moonlet_core::artifact::save_key(name.as_deref(), &file).context("name the plan with --name")?;
+            let text = if file == "-" {
+                let mut t = String::new();
+                std::io::Read::read_to_string(&mut std::io::stdin(), &mut t).context("reading the plan from stdin")?;
+                t
+            } else {
+                std::fs::read_to_string(&file).with_context(|| format!("reading {file}"))?
+            };
+            let (session, terminal) = here_session(&mut c).await.map_err(|_| anyhow::anyhow!("save runs in a moonlet session's terminal"))?;
+            let out: serde_json::Value = c
+                .request(methods::ARTIFACT_SAVE, serde_json::json!({"session": session.id, "key": key, "text": text, "terminal": terminal}))
+                .await?;
             println!("{}", serde_json::to_string_pretty(&out)?);
         }
     }

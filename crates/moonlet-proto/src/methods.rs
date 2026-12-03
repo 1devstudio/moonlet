@@ -493,6 +493,12 @@ pub const ARTIFACT_EDIT: &str = "artifact.edit";
 /// [`ArtifactAttach`]; the answer is `{folder, line}`, the line the
 /// message sent with it carries.
 pub const ARTIFACT_ATTACH: &str = "artifact.attach";
+/// Keeps `text` as a version of the plan `key` of a session, marked
+/// `saved`: a plan its agent wrote (X129). The app may save for any
+/// session; an agent's CLI only for its own, named by its terminal. Refused
+/// for an archived session. Params: [`ArtifactSave`]; the answer is
+/// `{id, version}`, `version` being `null` when the text was the latest.
+pub const ARTIFACT_SAVE: &str = "artifact.save";
 /// Copies an artifact into another workspace as that workspace's own: a
 /// design with its pages, labels, brief, assets and comments, a plan with
 /// its latest version. App only. Params: [`ArtifactTo`]; the answer is the
@@ -2525,6 +2531,17 @@ pub struct ArtifactTo {
 pub struct ArtifactAttach {
     pub session: String,
     pub id: String,
+    /// The agent's CLI: its terminal, which must be the session's.
+    #[serde(default)]
+    pub terminal: Option<crate::TerminalId>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArtifactSave {
+    pub session: String,
+    /// The plan's key, letters, digits, `_` and `-` only.
+    pub key: String,
+    pub text: String,
     /// The agent's CLI: its terminal, which must be the session's.
     #[serde(default)]
     pub terminal: Option<crate::TerminalId>,

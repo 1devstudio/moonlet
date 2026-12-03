@@ -627,6 +627,24 @@ mod tests {
         }
     }
 
+    /// X129: the installed moonlet skill tells the agent to keep every plan
+    /// it writes as an artifact, in Plan mode too, not in a scratch file.
+    #[test]
+    fn the_moonlet_skill_tells_the_agent_to_save_its_plans_as_artifacts() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = paths(dir.path());
+        install(&p, Path::new("/Applications/moonlet.app/Contents/MacOS/moonlet"), true, true).unwrap();
+        let skill = std::fs::read_to_string(&p.claude_skill).unwrap();
+        for said in [
+            "\"$MOONLET_BIN\" artifact save <file> --name <name>",
+            "In Plan mode too",
+            "not in `/tmp` or a `tmp/` folder",
+        ] {
+            assert!(skill.contains(said), "{said}");
+        }
+        assert!(skill.contains("save a plan you write as an artifact"), "the description names it");
+    }
+
     /// X64: the moonlet-design skill and its card formats install, report and
     /// uninstall with the moonlet skill.
     #[test]

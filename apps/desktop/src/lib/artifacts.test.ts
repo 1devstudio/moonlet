@@ -179,8 +179,8 @@ describe("planReadOnly", () => {
 });
 
 describe("stateLabel", () => {
-  it("says a version edited by hand was edited by the user", () => {
-    expect(["pending", "approved", "rejected", "edited"].map((s) => stateLabel(s as never))).toEqual(["pending", "approved", "rejected", "edited by you"]);
+  it("says who edited or saved a version", () => {
+    expect(["pending", "approved", "rejected", "edited", "saved"].map((s) => stateLabel(s as never))).toEqual(["pending", "approved", "rejected", "edited by you", "saved by the agent"]);
   });
 });
 
