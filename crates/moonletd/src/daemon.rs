@@ -7586,6 +7586,15 @@ impl Daemon {
     /// the console or by root (`moonletd proxy`, which vouches for the app on
     /// an SSH host, or `pair` and `tailnet` on a host without the app).
     /// Anything it cannot tell is not the app.
+    /// The chat or terminal of this daemon the calling process was started
+    /// from (X127), found by following its parents: what a request says of
+    /// its own terminal is the caller's word, this is not. None for the app
+    /// and for a process no terminal of this daemon started.
+    async fn calling_terminal(&self, conn: &Conn) -> Option<moonlet_proto::TerminalId> {
+        let lineage = crate::signin::lineage(conn.peer_pid?, std::process::id()).await;
+        self.chats.chat_of_process(&lineage).or_else(|| self.terminals.terminal_of_process(&lineage))
+    }
+
     /// Refuses a message to a teammate's chat from a local process that is
     /// not the app (X127): the chat runs its allowed commands unasked, so
     /// whoever may message it may make it change tasks.
@@ -8545,7 +8554,7 @@ impl Daemon {
                 // Callers from before teammates send no params; a terminal
                 // that cannot be read is refused, not taken as no teammate.
                 let r: m::ProjectList = if p.is_null() { m::ProjectList::default() } else { params(p)? };
-                ok(w.projects_for(r.terminal))
+                ok(w.projects_for(self.calling_terminal(conn).await.or(r.terminal)))
             }
             m::PROJECT_IDENTITY => {
                 let r: m::GitPath = params(p)?;
@@ -8605,6 +8614,11 @@ impl Daemon {
             }
             m::SESSION_CREATE => {
                 let mut req: m::SessionCreate = params(p)?;
+                // Who asks is the process's own chat or terminal, whatever
+                // the request names (X127).
+                if let Some(own) = self.calling_terminal(conn).await {
+                    req.spawned_by = Some(own);
+                }
                 let Some(pick) = req.design.clone() else {
                     return ok(w.create_session(req).await.map_err(internal)?);
                 };
@@ -8831,7 +8845,7 @@ impl Daemon {
             }
             m::TEAM_TASKS => {
                 let r: m::TeamTerminal = params(p)?;
-                let workspace = w.board_workspace(r.terminal).map_err(internal)?;
+                let workspace = w.board_workspace(self.calling_terminal(conn).await.unwrap_or(r.terminal)).map_err(internal)?;
                 self.prune_boards();
                 ok(self.task_snapshots.get(Some(&workspace)))
             }

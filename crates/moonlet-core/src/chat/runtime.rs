@@ -332,6 +332,13 @@ impl ChatManager {
         self.chats.lock().unwrap().contains_key(&id)
     }
 
+    /// The chat whose agent is one of `pids`: the chat a process was
+    /// started from, given the process and its parents.
+    pub fn chat_of_process(&self, pids: &[u32]) -> Option<TerminalId> {
+        let chats = self.chats.lock().unwrap();
+        chats.iter().find(|(_, c)| c.inner.lock().unwrap().pid.is_some_and(|p| pids.contains(&p))).map(|(id, _)| *id)
+    }
+
     /// The process of the agent `id` runs now, when it runs one.
     pub fn agent_pid(&self, id: TerminalId) -> Option<u32> {
         self.get(id).ok()?.inner.lock().unwrap().pid
