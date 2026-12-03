@@ -3413,13 +3413,13 @@ impl Daemon {
                 // here; the one that sent them already has them.
                 let taken = self.sessions.apply_account(r.changes);
                 // A project's approval or copied files the member's app
-                // made count on the others once this host makes them its
-                // own; any other change of the member's to them counts on
+                // made, or the default mode of a new session (X122), count
+                // on the others once this host makes them its own; any other change of the member's to them counts on
                 // that member alone (X89, X74).
                 if !r.asks.is_empty() {
                     let made = self.sessions.take_over(&worker, &r.asks);
                     if made > 0 {
-                        tracing::info!(worker = %worker, "took over {made} of a member's changes to a project's approval or copied files");
+                        tracing::info!(worker = %worker, "took over {made} of a member's changes to a project's approval or copied files, or the default mode");
                     }
                 }
                 // A workspace another member removed or merged takes its boards along (X76).

@@ -91,6 +91,9 @@ export interface Settings {
   notifyWhenFocused: boolean;
   /** Permission mode a new Claude session starts in (X7). */
   defaultMode: string;
+  /** This app has read the account's defaults once, and so has handed its
+   * own mode over if the account wanted one (X122). */
+  modeHandedOver?: boolean;
   /** Sound per attention event, "" for off (X10). */
   sounds: SoundSettings;
   /** Desktop notification per attention event; a missing one is on (X47). */
@@ -1152,8 +1155,12 @@ export async function loadClaudeDefaults() {
   try {
     const d = await rpc<ClaudeDefaults>("local", M.claudeDefaults);
     set({ claudeDefaults: d });
+    // Once: a mode this app kept from before must not come back later,
+    // over one picked since on another Mac that has not arrived here yet.
+    if (get().settings.modeHandedOver) return;
     const mode = modeToHandOver(d, get().settings.defaultMode);
     if (mode) set({ claudeDefaults: await rpc<ClaudeDefaults>("local", M.claudeSetDefaults, { mode }) });
+    updateSettings({ modeHandedOver: true });
   } catch (e) {
     if (e instanceof DaemonError && e.code === "unknown_method") set({ claudeDefaults: null });
   }

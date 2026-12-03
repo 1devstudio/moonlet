@@ -20,7 +20,7 @@ import type { CloudInfo } from "../lib/protocol";
 import { Menu, type MenuItem } from "./Menu";
 import { AgentIcon, BoardTile, IconButton, cx } from "./ui";
 import { EFFORTS, type ModelChoice, agentEfforts, claudeModelLabel, effortAfter, modelMenu } from "../lib/agents";
-import { type AgentChoice, startChoice } from "../lib/claudeDefaults";
+import { type AgentChoice, startChoice, withAgent } from "../lib/claudeDefaults";
 import { useClaudeModels } from "../lib/claudeModelsStore";
 import { useClaudeCommands } from "../lib/claudeCommandsStore";
 import { withCompletion } from "../lib/chat";
@@ -293,14 +293,8 @@ function ModelPicker({ agents, choice, onChange, label, effortLabel, models }: {
               <Opt
                 key={a}
                 checked={choice.agent === a}
-                onClick={() =>
-                  onChange({
-                    agent: a,
-                    // Back to Claude: the account's defaults (X122).
-                    model: a === "claude" ? (choice.agent === "claude" ? choice.model : startWithNow().model) : null,
-                    effort: a === "claude" ? (choice.agent === "claude" ? choice.effort : startWithNow().effort) : a === "codex" ? (choice.effort ?? "high") : null,
-                  })
-                }
+                // Back to Claude: the account's defaults (X122).
+                onClick={() => onChange(withAgent(choice, a, startWithNow()))}
               >
                 <AgentIcon agent={a} size={14} /> {a === "claude" ? "Claude Code" : a === "codex" ? "Codex" : a}
               </Opt>

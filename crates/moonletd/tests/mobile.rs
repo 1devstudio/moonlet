@@ -1086,6 +1086,8 @@ async fn a_phone_reads_the_claude_defaults_and_does_not_set_them() {
     hello(&mut phone, "moonlet-mobile").await;
     let mut app = mac.app().await;
     let _: Value = app.request("claude.set_defaults", json!({ "model": "opus", "mode": "plan" })).await.unwrap();
+    // The phone hears the change, with the whole.
+    assert_eq!(phone_event(&mut phone, "claude.defaults_changed").await, json!({ "model": "opus", "mode": "plan" }));
 
     let Message::Response { result: Some(got), .. } = call_with(&mut phone, 1, "claude.defaults", json!({})).await else {
         panic!("a phone cannot read the defaults")

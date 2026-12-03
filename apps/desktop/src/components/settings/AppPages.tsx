@@ -549,7 +549,7 @@ function ChromeRow() {
 /** The account's default model and effort for a new Claude session (X122):
  * the models Claude Code offers on this Mac, and the efforts of the chosen
  * one. Disabled on a daemon from before, which keeps none. */
-function ModelRows({ model, effort }: { model: string; effort: string }) {
+function ModelAndEffortRows({ model, effort }: { model: string; effort: string }) {
   const known = useStore((s) => s.claudeDefaults !== null);
   const models = useClaudeModels("local", undefined);
   const menu = modelMenu(models);
@@ -557,6 +557,8 @@ function ModelRows({ model, effort }: { model: string; effort: string }) {
   // A default set on another Mac that this one does not list still shows.
   const choices = offered.some((m) => m.id === model) ? offered : [{ id: model, label: claudeModelLabel(models, model) }, ...offered];
   const efforts = agentEfforts("claude", models, model);
+  // An effort this model lacks, set on another Mac: what a new session gets instead.
+  const shownEffort = (models.length ? effortAfter(models, model, effort) : effort) ?? "";
   const pickModel = (id: string) => {
     const next = models.length ? effortAfter(models, id, effort) : effort;
     void setClaudeDefaults(next && next !== effort ? { model: id, effort: next } : { model: id });
@@ -573,7 +575,7 @@ function ModelRows({ model, effort }: { model: string; effort: string }) {
         </select>
       </Row>
       <Row setting="default-effort" label="Default effort" htmlFor="default-effort" hint={efforts.length ? "How hard Claude thinks. A model that lacks it starts at High." : "This model has no effort levels."}>
-        <select id="default-effort" className={cx(selectCls, "w-[220px] shrink-0")} disabled={!known || !efforts.length} value={effort} onChange={(e) => void setClaudeDefaults({ effort: e.target.value })}>
+        <select id="default-effort" className={cx(selectCls, "w-[220px] shrink-0")} disabled={!known || !efforts.length} value={shownEffort} onChange={(e) => void setClaudeDefaults({ effort: e.target.value })}>
           {efforts.map((e) => (
             <option key={e.id} value={e.id}>
               {e.label}
@@ -597,7 +599,7 @@ export function AgentsPage() {
     <>
       <PageHeading title="Agents">How new Claude sessions start and how their conversation reads. A project's own agents are in its project settings.</PageHeading>
       <Section title="New Claude sessions" hint="The same on every Mac of your account and on the phone. Each new session can still pick its own.">
-        <ModelRows model={start.model} effort={start.effort} />
+        <ModelAndEffortRows model={start.model} effort={start.effort} />
       </Section>
       <section aria-labelledby={modeId} className="flex flex-col gap-2.5" data-setting="default-mode">
         <div className="flex flex-col gap-1 px-0.5">

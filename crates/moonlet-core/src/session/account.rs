@@ -818,8 +818,8 @@ impl SessionManager {
     /// value it has, stays as it is; one that does not fit is refused, and
     /// nothing is set.
     pub fn set_claude_defaults(&self, set: &moonlet_proto::types::ClaudeDefaults) -> Result<moonlet_proto::types::ClaudeDefaults> {
-        let fields = [("model", &set.model), ("effort", &set.effort), ("mode", &set.mode)];
-        for (field, value) in fields {
+        let given = [("model", &set.model), ("effort", &set.effort), ("mode", &set.mode)];
+        for (field, value) in given {
             if let Some(v) = value
                 && !claude_default_fits(field, v)
             {
@@ -831,10 +831,11 @@ impl SessionManager {
             let a = account.as_mut().context("the defaults of a new session are kept in the account")?;
             let had = claude_defaults_in(&a.log);
             let mut log = a.log.clone();
-            let changes: Vec<Change> = [("model", &set.model, &had.model), ("effort", &set.effort, &had.effort), ("mode", &set.mode, &had.mode)]
+            let changes: Vec<Change> = given
                 .into_iter()
-                .filter(|(_, value, had)| value.is_some() && value != had)
-                .map(|(field, value, _)| log.set(now_ms(), CLAUDE_DEFAULTS, NEW_SESSION, field, json!(value)))
+                .zip([&had.model, &had.effort, &had.mode])
+                .filter(|((_, value), had)| value.is_some() && value != had)
+                .map(|((field, value), _)| log.set(now_ms(), CLAUDE_DEFAULTS, NEW_SESSION, field, json!(value)))
                 .collect();
             if changes.is_empty() {
                 return Ok(had);
@@ -2728,24 +2729,28 @@ mod tests {
     async fn a_value_a_claude_default_already_has_makes_no_change() {
         let (_h, book) = member("book").await;
         book.set_claude_defaults(&defaults(Some("opus"), None, None)).unwrap();
-        let sent = Arc::new(Mutex::new(Vec::new()));
-        let out = sent.clone();
-        book.on_account_change(move |c| out.lock().unwrap().extend(c));
+        // What another member, up to date until here, would be sent next.
+        let seen = book.account_version();
         book.set_claude_defaults(&defaults(Some("opus"), None, None)).unwrap();
-        assert_eq!(sent.lock().unwrap().len(), 0);
+        assert_eq!(book.account_changes_for(&seen).len(), 0);
         book.set_claude_defaults(&defaults(Some("opus"), Some("max"), None)).unwrap();
-        let fields: Vec<String> = sent.lock().unwrap().iter().map(|c: &Change| serde_json::to_value(&c.op).unwrap()["set"]["field"].as_str().unwrap().to_string()).collect();
-        assert_eq!(fields, ["effort"]);
+        let ops: Vec<serde_json::Value> = book.account_changes_for(&seen).iter().map(|c| serde_json::to_value(&c.op).unwrap()).collect();
+        assert_eq!(ops, [serde_json::json!({ "set": { "field": "effort", "value": "max" } })]);
     }
 
     #[tokio::test]
     async fn a_claude_default_that_does_not_fit_is_refused() {
         let (_h, book) = member("book").await;
         book.set_claude_defaults(&defaults(Some("claude-opus-4-5[1m]"), Some("high"), Some("manual"))).unwrap();
+        let hundred = "opus-".repeat(20);
+        book.set_claude_defaults(&defaults(Some(&hundred), None, None)).unwrap();
+        book.set_claude_defaults(&defaults(Some("claude-opus-4-5[1m]"), None, None)).unwrap();
+        let too_long = format!("{hundred}x");
         for bad in [
             defaults(None, None, Some("bypassPermissions")),
             defaults(None, Some("extreme"), None),
             defaults(Some(""), None, None),
+            defaults(Some(&too_long), None, None),
             defaults(Some("opus --dangerously-skip-permissions"), None, None),
             // One bad field refuses the others given with it.
             defaults(Some("haiku"), None, Some("bypassPermissions")),

@@ -323,8 +323,8 @@ export async function loadHost(host: string) {
   }
 }
 
-/** The host's data; `git` left out and `account` "keep" when their replies
- * failed, so what was already loaded stays. */
+/** The host's data; `git` and `claude` left out and `account` "keep" when
+ * their replies failed, so what was already loaded stays. */
 async function fetchHostData(host: string): Promise<Omit<HostData, "git" | "claude" | "account"> & { git?: HostData["git"]; claude?: HostData["claude"]; account: string | null | "keep" }> {
   const call = <T>(method: string, params: object = {}) => rpc<T>(host, method, params);
   const [terminals, sessions, projects, workspaces, sections, reads, chats, git, account, copies, setups, tasks, macOpen, claude] = await Promise.all([

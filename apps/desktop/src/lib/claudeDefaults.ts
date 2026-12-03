@@ -50,6 +50,14 @@ export function startChoice(remembered: Partial<AgentChoice> | null, d: StartWit
   return { agent, model: remembered?.model ?? null, effort: remembered?.effort ?? null };
 }
 
+/** The choice once `agent` is picked in New session's menu: Claude, picked
+ * from another agent, starts from the defaults; Codex keeps the effort the
+ * form had, else High; a project's own agent has neither. */
+export function withAgent(choice: AgentChoice, agent: string, d: StartWith): AgentChoice {
+  if (agent === "claude") return choice.agent === "claude" ? choice : { agent, model: d.model, effort: d.effort };
+  return { agent, model: null, effort: agent === "codex" ? (choice.effort ?? "high") : null };
+}
+
 /** A form's model, effort and mode: what the user picked in it, else the
  * defaults, with an effort `models` say the model offers (X105); none for a
  * model without efforts. */

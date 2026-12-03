@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formValues, modeToHandOver, startChoice, startWith } from "./claudeDefaults";
+import { formValues, modeToHandOver, startChoice, startWith, withAgent } from "./claudeDefaults";
 import type { ClaudeModel } from "./protocol";
 
 const models: ClaudeModel[] = [
@@ -46,6 +46,18 @@ describe("what a new Claude session starts with (X122)", () => {
     expect(startChoice({ agent: "codex", model: null, effort: "medium" }, d)).toEqual({ agent: "codex", model: null, effort: "medium" });
     expect(startChoice({ agent: "none", model: null, effort: null }, d)).toEqual({ agent: "none", model: null, effort: null });
     expect(startChoice({ agent: "aider" }, d)).toEqual({ agent: "aider", model: null, effort: null });
+  });
+
+  it("takes the defaults when the form goes back to Claude", () => {
+    const d = { model: "opus", effort: "xhigh", mode: "auto" };
+    expect(withAgent({ agent: "codex", model: null, effort: "low" }, "claude", d)).toEqual({ agent: "claude", model: "opus", effort: "xhigh" });
+    expect(withAgent({ agent: "none", model: null, effort: null }, "claude", d)).toEqual({ agent: "claude", model: "opus", effort: "xhigh" });
+    // Claude picked again while on Claude: what the form has stays.
+    expect(withAgent({ agent: "claude", model: "haiku", effort: "low" }, "claude", d)).toEqual({ agent: "claude", model: "haiku", effort: "low" });
+    // Codex keeps the form's effort, else High; a project's own agent has none.
+    expect(withAgent({ agent: "claude", model: "opus", effort: "max" }, "codex", d)).toEqual({ agent: "codex", model: null, effort: "max" });
+    expect(withAgent({ agent: "none", model: null, effort: null }, "codex", d)).toEqual({ agent: "codex", model: null, effort: "high" });
+    expect(withAgent({ agent: "claude", model: "opus", effort: "max" }, "aider", d)).toEqual({ agent: "aider", model: null, effort: null });
   });
 
   it("follows the defaults until the user picks", () => {
