@@ -2,14 +2,14 @@
 // desktop sidebar draws them, with chips for what needs the user, what works
 // and what waits.
 
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { ArrowDown, ChevronRight, Loader2, MoreHorizontal, Plus, Search, Server, ShieldAlert, X } from "lucide-react";
 import { rpc } from "@desktop/lib/daemon";
 import { M, type Project } from "@desktop/lib/protocol";
 import { baseChip } from "@desktop/lib/baseSync";
 import { numberColumn, rowStyle, taskGroups } from "@desktop/lib/sessionRows";
 import { cellOf, ProjectMarkView, RowGlyph, RowView, TaskGroupList, type RowCell } from "@desktop/components/SessionRowView";
-import { newSessionIn, showScreen, updateSettings, useApp, useShownWorkspace } from "../lib/app";
+import { dropScroll, newSessionIn, showScreen, takeScroll, updateSettings, useApp, useShownWorkspace } from "../lib/app";
 import { useBase, useGitStatus, usePr, useSeen } from "../lib/rowDetails";
 import { type ChipId, type ProjectGroup, type SessionRow, type SessionSection, chips, filterGroups, foldsAfterTap, rowBadge, rowGlyph, rowPinned, rowTarget, sessionSections } from "../lib/sessionList";
 import { useBusy } from "../lib/busy";
@@ -93,10 +93,23 @@ function Row({ r, cell, nested }: { r: SessionRow; cell?: RowCell; nested: boole
   const { took, ...press } = useLongPress(() => setMenu(true));
   // The session the main area shows beside the sidebar (X126).
   const open = useApp((s) => s.screen?.kind === "session" && s.screen.host === sessionHost(r.host, r.session) && s.screen.id === r.session.id);
+  // The session the user came Back from, or opened beside the sidebar: scrolled into view (X40).
+  const target = useApp((s) => s.scrollTo?.host === sessionHost(r.host, r.session) && s.scrollTo.id === r.session.id);
+  const box = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (target && takeScroll(sessionHost(r.host, r.session), r.session.id)) box.current?.scrollIntoView({ block: "nearest" });
+  }, [target, r.host, r.session]);
+  const boxRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      box.current = el;
+      ref(el);
+    },
+    [ref],
+  );
   const prState = pr?.state.toLowerCase();
   const badge = rowBadge(r, stat, pr?.state);
   return (
-    <div ref={ref}>
+    <div ref={boxRef}>
       <RowView
         touch
         role="button"
@@ -218,6 +231,11 @@ export function SessionsScreen({ nav }: { nav?: ReactNode } = {}) {
   const all = sections.flatMap((s) => s.groups);
   const rows = all.flatMap((g) => g.rows);
   const filtered = filterGroups(all, chip, query ?? "");
+  // Rows take their scroll target first (a child's effects run before its
+  // parent's); one no row took, as in a folded group, is dropped, so a
+  // later unfold does not jump to it.
+  const scrollTo = useApp((st) => st.scrollTo);
+  useEffect(() => dropScroll(), [scrollTo]);
   const search = (
     <button type="button" aria-label="Search sessions" onClick={() => setQuery(query === null ? "" : null)} className="pointer-hover flex h-9 w-9 items-center justify-center rounded-md text-muted">
       {query === null ? <Search size={20} /> : <X size={20} />}

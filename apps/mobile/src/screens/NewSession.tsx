@@ -10,7 +10,7 @@ import { useClaudeModels } from "@desktop/lib/claudeModelsStore";
 import { ModelChoices } from "../components/ModelChoices";
 import { type IssueRef, M, type Project, type ProjectConfig, type Session } from "@desktop/lib/protocol";
 import { type Attachment, type PickerList, type PickerTab, pickerBranches, pickerHint, pickerSearch } from "@desktop/lib/composer";
-import { loadHost, showScreen, showTab, useApp, useShownWorkspace } from "../lib/app";
+import { loadHost, openStarted, showTab, useApp, useShownWorkspace } from "../lib/app";
 import { hostsApi } from "@desktop/lib/daemon";
 import { taskId, trackerOf } from "@desktop/lib/tasks";
 import { phoneBoards } from "../lib/board";
@@ -288,11 +288,10 @@ export function NewSessionScreen() {
       // The Mac records it and runs Keep in step's "session starts" (X46).
       // Its failure shows on the task's card and detail.
       if (fromBoard && fromTask) void startedOnMac(fromBoard, fromTask, s.name, assign && !!preset?.assign);
-      useApp.setState({ newFrom: null });
       setPrompt("");
       setPicked(null);
       setPr(null);
-      showScreen({ kind: "session", host: choice.host, id: s.id, tab: "chat" });
+      openStarted(choice.host, s.id);
     });
   };
 

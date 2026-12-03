@@ -129,3 +129,34 @@ describe("newSessionIn (X118)", () => {
     expect(useApp.getState()).toMatchObject({ tab: "new", screen: null, newFrom: null, newIn: { host: "mac", project: "storefront" } });
   });
 });
+
+describe("a started session's Back (X40)", () => {
+  it("goes to Sessions, to be scrolled to the new session, not back to the New session form", async () => {
+    const { openStarted, showScreen } = await import("./app");
+    useApp.setState({ tab: "new", screen: null, scrollTo: null });
+    openStarted("mac", "s-42");
+    expect(useApp.getState()).toMatchObject({ tab: "sessions", screen: { kind: "session", host: "mac", id: "s-42", tab: "chat" } });
+    showScreen(null);
+    expect(useApp.getState()).toMatchObject({ tab: "sessions", screen: null, scrollTo: { host: "mac", id: "s-42" } });
+  });
+
+  it("scrolls to nothing once another tab is shown", async () => {
+    const { openStarted, showScreen, showTab } = await import("./app");
+    openStarted("mac", "s-42");
+    showScreen(null);
+    showTab("inbox");
+    expect(useApp.getState().scrollTo).toBeNull();
+  });
+});
+
+describe("takeScroll (X40)", () => {
+  it("scrolls to the session Back came from once, and to no other", async () => {
+    const { openStarted, showScreen, takeScroll } = await import("./app");
+    openStarted("mac", "s-42");
+    showScreen(null);
+    expect(takeScroll("mac", "s-7")).toBe(false);
+    expect(takeScroll("mini", "s-42")).toBe(false);
+    expect(takeScroll("mac", "s-42")).toBe(true);
+    expect(takeScroll("mac", "s-42")).toBe(false);
+  });
+});
