@@ -11,7 +11,7 @@ import { pasteLookup, typedTask } from "../lib/taskLinking";
 import { composerOptions, composerPick, composerProjects, composerTarget, composerWorkspace, wsKey } from "../lib/workspaces";
 import { afterCreate, attachments, branchRow, composerSlash, firstMessage, slashKey, linkMenu, newBranch, paragraphs, pickerBranches, pickerHint, pickerSearch, placeholder, sessionName, showsLinkSlot, suggestedTask, type Attachment, type PickerList, type PickerTab } from "../lib/composer";
 import { M, type ClaudeModel, type IssueRef, type Project, type ProjectConfig, type Session } from "../lib/protocol";
-import { errorMessage, errorToast, hostWorkspaces, selectSession, shownWorkspace, useStore } from "../lib/store";
+import { errorMessage, errorToast, hostWorkspaces, selectSession, shownWorkspace, startWithNow, useStore } from "../lib/store";
 import { syncOffered } from "../lib/sync";
 import { declineSync, keepInSync, projectKeepsNew, useSync } from "../lib/syncStore";
 import { cloudOffered } from "../lib/cloudMachines";
@@ -19,7 +19,8 @@ import { useCloud } from "../lib/cloudStore";
 import type { CloudInfo } from "../lib/protocol";
 import { Menu, type MenuItem } from "./Menu";
 import { AgentIcon, BoardTile, IconButton, cx } from "./ui";
-import { EFFORTS, type ModelChoice, agentEfforts, claudeModelLabel, effortAfter, modelMenu, resolveMode } from "../lib/agents";
+import { EFFORTS, type ModelChoice, agentEfforts, claudeModelLabel, effortAfter, modelMenu } from "../lib/agents";
+import { type AgentChoice, startChoice, withAgent } from "../lib/claudeDefaults";
 import { useClaudeModels } from "../lib/claudeModelsStore";
 import { useClaudeCommands } from "../lib/claudeCommandsStore";
 import { withCompletion } from "../lib/chat";
@@ -36,21 +37,19 @@ import { viewportOf } from "../lib/designViewport";
 import { CardFrame } from "./design/Frame";
 
 
-interface Choice {
-  agent: string;
-  model: string | null;
-  effort: string | null;
-}
+type Choice = AgentChoice;
 
-const defaultChoice: Choice = { agent: "claude", model: "sonnet", effort: "high" };
-
-function loadChoice(projectId: string): Choice {
+/** What New session opens with for a project: the agent it remembered, and
+ * for Claude the account's default model and effort every time (X122). */
+function loadChoice(projectId: string | null): Choice {
+  let remembered: Partial<Choice> | null = null;
   try {
-    const raw = localStorage.getItem(`moonlet.composer.${projectId}`);
-    return raw ? { ...defaultChoice, ...JSON.parse(raw) } : defaultChoice;
+    const raw = projectId === null ? null : localStorage.getItem(`moonlet.composer.${projectId}`);
+    remembered = raw ? JSON.parse(raw) : null;
   } catch {
-    return defaultChoice;
+    /* storage unavailable, or not ours */
   }
+  return startChoice(remembered, startWithNow());
 }
 
 function saveChoice(projectId: string, c: Choice) {
@@ -294,13 +293,8 @@ function ModelPicker({ agents, choice, onChange, label, effortLabel, models }: {
               <Opt
                 key={a}
                 checked={choice.agent === a}
-                onClick={() =>
-                  onChange({
-                    agent: a,
-                    model: a === "claude" ? (choice.agent === "claude" ? choice.model : "sonnet") : null,
-                    effort: a === "claude" || a === "codex" ? (choice.effort ?? "high") : null,
-                  })
-                }
+                // Back to Claude: the account's defaults (X122).
+                onClick={() => onChange(withAgent(choice, a, startWithNow()))}
               >
                 <AgentIcon agent={a} size={14} /> {a === "claude" ? "Claude Code" : a === "codex" ? "Codex" : a}
               </Opt>
@@ -456,10 +450,10 @@ export function Composer({
   }, [current?.host, current?.project.id, cloudHost]); // eslint-disable-line react-hooks/exhaustive-deps
   const cloudShown = !!current && current.host === cloudHost && cloudOffered(cloudProjects, current.project.identity);
   const [taskBranch, setTaskBranch] = useState<string | null>(null);
-  // Starts at the Settings default every time; not remembered per project (X7).
-  const [mode, setMode] = useState(() => resolveMode(useStore.getState().settings.defaultMode));
+  // Starts at the account's default every time; not remembered per project (X7, X122).
+  const [mode, setMode] = useState(() => startWithNow().mode);
   const modeMenu = useModeMenu(mode, setMode);
-  const [choice, setChoice] = useState<Choice>(() => (initial ? loadChoice(initial.project.id) : defaultChoice));
+  const [choice, setChoice] = useState<Choice>(() => loadChoice(initial ? initial.project.id : null));
   const [config, setConfig] = useState<ProjectConfig | null>(null);
   // Build it's lines name the project's design folder: Create waits for its config.
   const [configRead, setConfigRead] = useState(false);

@@ -269,6 +269,75 @@ async fn another_members_change_says_workspaces_changed_to_this_macs_app() {
     }
 }
 
+/// X122: the model, effort and mode a new Claude session starts with are
+/// the account's, so the same in every Mac's app.
+#[tokio::test]
+async fn claude_defaults_set_in_one_macs_app_reach_the_other_macs_app() {
+    let (mini, addr) = central().await;
+    let book = mac(BOOK, "Alex's MacBook Pro").await;
+    let air = mac(AIR, "Alex's MacBook Air").await;
+    link(&book, &mini, &addr, "Alex's MacBook Pro").await;
+    link(&air, &mini, &addr, "Alex's MacBook Air").await;
+    within(Duration::from_secs(10), "every Personal on the Air", || async { air.names().await.len() == 3 }).await;
+    // Nothing is set at first.
+    assert_eq!(air.call::<Value>("claude.defaults", json!({})).await, json!({}));
+    let mut app = Client::connect_app(&air.socket, air.home.path()).await.unwrap();
+    let mut own = Client::connect_app(&book.socket, book.home.path()).await.unwrap();
+    let set: Value = book.call("claude.set_defaults", json!({ "model": "opus", "effort": "xhigh", "mode": "auto" })).await;
+    let all = json!({ "model": "opus", "effort": "xhigh", "mode": "auto" });
+    assert_eq!(set, all);
+    // The MacBook's own app, another window of it, hears it at once; the
+    // Air's once the change came through the central host.
+    for (app, whose) in [(&mut own, "the MacBook's"), (&mut app, "the Air's")] {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let frame = tokio::time::timeout_at(deadline.into(), app.next_frame())
+                .await
+                .unwrap_or_else(|_| panic!("no claude.defaults_changed in {whose} app"))
+                .unwrap()
+                .unwrap();
+            if let Frame::Json(Message::Event { name, data }) = frame
+                && name == "claude.defaults_changed"
+                && data == all
+            {
+                break;
+            }
+        }
+    }
+    assert_eq!(air.call::<Value>("claude.defaults", json!({})).await, all);
+    assert_eq!(mini.call::<Value>("claude.defaults", json!({})).await, all);
+    // One the daemon does not take changes nothing.
+    let e = book.try_call("claude.set_defaults", json!({ "mode": "bypassPermissions" })).await.unwrap_err();
+    assert!(e.starts_with("invalid_params"), "{e}");
+    assert_eq!(book.call::<Value>("claude.defaults", json!({})).await, all);
+}
+
+/// X122: the default mode acts as a permission. One a member's log holds
+/// without its app having set it is no other Mac's default; the model,
+/// written the same way, is.
+#[tokio::test]
+async fn a_default_mode_written_into_a_members_log_is_not_the_other_macs_default() {
+    let (mini, addr) = central().await;
+    let mut book = mac(BOOK, "Alex's MacBook Pro").await;
+    let air = mac(AIR, "Alex's MacBook Air").await;
+    link(&book, &mini, &addr, "Alex's MacBook Pro").await;
+    link(&air, &mini, &addr, "Alex's MacBook Air").await;
+    within(Duration::from_secs(10), "every Personal on the Air", || async { air.names().await.len() == 3 }).await;
+    let _: Value = mini.call("claude.set_defaults", json!({ "mode": "plan" })).await;
+    within(Duration::from_secs(5), "Plan on the Air", || async { air.call::<Value>("claude.defaults", json!({})).await == json!({ "mode": "plan" }) }).await;
+
+    write_into_own_log(&mut book, "claude_defaults", "new_session", "mode", json!("auto")).await;
+    write_into_own_log(&mut book, "claude_defaults", "new_session", "model", json!("haiku")).await;
+    // The model arrives, so the mode written before it did too: it does not count.
+    for d in [&air, &mini] {
+        within(Duration::from_secs(15), "the model on the others", || async {
+            d.call::<Value>("claude.defaults", json!({})).await["model"] == "haiku"
+        })
+        .await;
+        assert_eq!(d.call::<Value>("claude.defaults", json!({})).await, json!({ "model": "haiku", "mode": "plan" }));
+    }
+}
+
 #[tokio::test]
 async fn a_member_that_missed_a_change_has_it_at_its_next_exchange() {
     let (mini, addr) = central().await;

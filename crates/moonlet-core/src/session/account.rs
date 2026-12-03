@@ -39,6 +39,7 @@ const SESSION: RecordKind = RecordKind::Session;
 const PROJECT_FILES: RecordKind = RecordKind::ProjectFiles;
 /// A sign-in of Settings › Machines › Sign-ins (X75).
 const SIGN_IN: RecordKind = RecordKind::SignIn;
+const CLAUDE_DEFAULTS: RecordKind = RecordKind::ClaudeDefaults;
 /// A member's worker settings, by worker id (X89).
 const WORKER: RecordKind = RecordKind::Worker;
 
@@ -63,11 +64,14 @@ const SETUP_REPORT: [&str; 6] = ["state", "project", "identity", "command", "exi
 /// heavy commands, which heavy commands and setup commands are approved,
 /// and which files go between members although git ignores them (X89,
 /// X74, X60).
-const PERMISSIONS: [RecordKind; 4] = [WORKER, HEAVY_APPROVAL, PROJECT_FILES, SETUP_APPROVAL];
+/// The default mode of a new Claude session is one too (X122): it says
+/// how much Claude does without asking on every member. Its record's model
+/// and effort are not, and count from every member.
+const PERMISSIONS: [RecordKind; 5] = [WORKER, HEAVY_APPROVAL, PROJECT_FILES, SETUP_APPROVAL, CLAUDE_DEFAULTS];
 /// The permissions a member asks its central host to make its own, once
 /// its app made one: those of a project, for the whole account. A host's
 /// worker settings are its own and the central host's to change.
-const ASKED: [RecordKind; 3] = [HEAVY_APPROVAL, PROJECT_FILES, SETUP_APPROVAL];
+const ASKED: [RecordKind; 4] = [HEAVY_APPROVAL, PROJECT_FILES, SETUP_APPROVAL, CLAUDE_DEFAULTS];
 
 /// Who refereeing permissions in `log` counts as: this member, and the
 /// central host that referees them; `None` while the central host wrote no
@@ -156,6 +160,9 @@ fn permission_fits(c: &Change) -> bool {
             value.as_array().is_some_and(|l| l.iter().all(|p| p.as_str().is_some_and(|p| crate::copied_files::check_pattern(p).is_ok())))
         }
         (k, "cloud") if k == PROJECT_FILES.as_str() => value.is_boolean(),
+        // Only the mode of a new session's defaults is asked for (X122).
+        (k, "mode") if k == CLAUDE_DEFAULTS.as_str() => value.as_str().is_some_and(|v| claude_default_fits("mode", v)),
+        (k, _) if k == CLAUDE_DEFAULTS.as_str() => false,
         (k, command) if k == SETUP_APPROVAL.as_str() => !command.trim().is_empty() && *value == Value::Bool(true),
         _ => false,
     }
@@ -189,6 +196,39 @@ fn sign_ins_in(log: &Log) -> Vec<moonlet_proto::types::SignIn> {
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out.into_iter().map(|(_, e)| e).collect()
+}
+
+/// The one record of [`CLAUDE_DEFAULTS`] (X122).
+const NEW_SESSION: &str = "new_session";
+
+/// Whether `value` can be the default `field` of a new Claude session
+/// (X122): one of the four modes, never `bypassPermissions`; one of the
+/// efforts; a model's name as Claude Code writes them.
+fn claude_default_fits(field: &str, value: &str) -> bool {
+    match field {
+        "mode" => ["auto", "manual", "acceptEdits", "plan"].contains(&value),
+        "effort" => ["low", "medium", "high", "xhigh", "max"].contains(&value),
+        "model" => (1..=100).contains(&value.len()) && value.chars().all(|c| c.is_ascii_alphanumeric() || "._-:[]".contains(c)),
+        _ => false,
+    }
+}
+
+/// The defaults in `log` (X122): each field's value when it fits, else as
+/// never set. The mode acts as a permission: once the central host
+/// referees those, it counts only from the central host and from this
+/// member, whose own app set it. The model and effort count from every
+/// member.
+fn claude_defaults_in(log: &Log) -> moonlet_proto::types::ClaudeDefaults {
+    let fits = |record: Map<String, Record>, f: &str| {
+        let value = record.get(NEW_SESSION).and_then(|r| r.get(f)).and_then(Value::as_str);
+        value.filter(|v| claude_default_fits(f, v)).map(str::to_string)
+    };
+    let all = log.records(CLAUDE_DEFAULTS);
+    moonlet_proto::types::ClaudeDefaults {
+        model: fits(all.clone(), "model"),
+        effort: fits(all, "effort"),
+        mode: fits(permission_records(log, CLAUDE_DEFAULTS), "mode"),
+    }
 }
 
 /// The sign-ins every account starts with (X75), under ids of their own so
@@ -765,6 +805,54 @@ impl SessionManager {
         };
         self.account_changed(changes);
         Ok(())
+    }
+
+    /// What a new Claude session starts with (X122); nothing set without
+    /// an account.
+    pub fn claude_defaults(&self) -> moonlet_proto::types::ClaudeDefaults {
+        self.with_log(claude_defaults_in)
+    }
+
+    /// Sets the fields `set` gives as this member's changes (X122), sends
+    /// them on, and returns the whole. A field given as `None`, or with the
+    /// value it has, stays as it is; one that does not fit is refused, and
+    /// nothing is set.
+    pub fn set_claude_defaults(&self, set: &moonlet_proto::types::ClaudeDefaults) -> Result<moonlet_proto::types::ClaudeDefaults> {
+        let given = [("model", &set.model), ("effort", &set.effort), ("mode", &set.mode)];
+        for (field, value) in given {
+            if let Some(v) = value
+                && !claude_default_fits(field, v)
+            {
+                bail!("{v:?} cannot be the default {field} of a new session");
+            }
+        }
+        let (changes, now) = {
+            let mut account = self.account.lock().unwrap();
+            let a = account.as_mut().context("the defaults of a new session are kept in the account")?;
+            let had = claude_defaults_in(&a.log);
+            let mut log = a.log.clone();
+            let changes: Vec<Change> = given
+                .into_iter()
+                .zip([&had.model, &had.effort, &had.mode])
+                .filter(|((_, value), had)| value.is_some() && value != had)
+                .map(|((field, value), _)| log.set(now_ms(), CLAUDE_DEFAULTS, NEW_SESSION, field, json!(value)))
+                .collect();
+            if changes.is_empty() {
+                return Ok(had);
+            }
+            // The mode, set for this member's app, is asked of the central
+            // host, which makes it every member's.
+            let mode: Vec<Change> = changes.iter().filter(|c| matches!(&c.op, ChangeOp::Set { field, .. } if field == "mode")).cloned().collect();
+            if !mode.is_empty() {
+                ask(&mut log, &mode);
+            }
+            write_private(&a.path, &log)?;
+            let now = claude_defaults_in(&log);
+            a.log = log;
+            (changes, now)
+        };
+        self.account_changed(changes);
+        Ok(now)
     }
 
     /// The account's sign-ins (X75), in their order: the records, and each
@@ -2596,6 +2684,157 @@ mod tests {
         for m in [&book, &mini] {
             assert_eq!(m.heavy_approval(&shop()), Some((words(&["pnpm check", "pnpm lint"]), vec![])));
         }
+    }
+
+    fn defaults(model: Option<&str>, effort: Option<&str>, mode: Option<&str>) -> moonlet_proto::types::ClaudeDefaults {
+        moonlet_proto::types::ClaudeDefaults { model: model.map(Into::into), effort: effort.map(Into::into), mode: mode.map(Into::into) }
+    }
+
+    #[tokio::test]
+    async fn an_account_starts_without_claude_defaults() {
+        let (_h, book) = member("book").await;
+        assert_eq!(book.claude_defaults(), defaults(None, None, None));
+    }
+
+    #[tokio::test]
+    async fn the_claude_defaults_set_on_one_member_are_the_other_members_too() {
+        let (_a, book) = member("book").await;
+        let (_b, mini) = member("mini").await;
+        let set = book.set_claude_defaults(&defaults(Some("opus"), Some("xhigh"), Some("auto"))).unwrap();
+        assert_eq!(set, defaults(Some("opus"), Some("xhigh"), Some("auto")));
+        sync(&book, &mini);
+        assert_eq!(mini.claude_defaults(), defaults(Some("opus"), Some("xhigh"), Some("auto")));
+        // Only the mode, set on studio-mini: the rest stays.
+        mini.set_claude_defaults(&defaults(None, None, Some("plan"))).unwrap();
+        sync(&book, &mini);
+        assert_eq!(book.claude_defaults(), defaults(Some("opus"), Some("xhigh"), Some("plan")));
+    }
+
+    #[tokio::test]
+    async fn claude_defaults_changed_apart_meet_field_by_field() {
+        let (_a, book) = member("book").await;
+        let (_b, mini) = member("mini").await;
+        book.set_claude_defaults(&defaults(Some("opus"), Some("low"), None)).unwrap();
+        // A moment later, apart, studio-mini picks another model and a mode.
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        mini.set_claude_defaults(&defaults(Some("haiku"), None, Some("acceptEdits"))).unwrap();
+        sync(&book, &mini);
+        // The later model wins; the effort and the mode, set by one each, stay.
+        for m in [&book, &mini] {
+            assert_eq!(m.claude_defaults(), defaults(Some("haiku"), Some("low"), Some("acceptEdits")));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_value_a_claude_default_already_has_makes_no_change() {
+        let (_h, book) = member("book").await;
+        book.set_claude_defaults(&defaults(Some("opus"), None, None)).unwrap();
+        // What another member, up to date until here, would be sent next.
+        let seen = book.account_version();
+        book.set_claude_defaults(&defaults(Some("opus"), None, None)).unwrap();
+        assert_eq!(book.account_changes_for(&seen).len(), 0);
+        book.set_claude_defaults(&defaults(Some("opus"), Some("max"), None)).unwrap();
+        let ops: Vec<serde_json::Value> = book.account_changes_for(&seen).iter().map(|c| serde_json::to_value(&c.op).unwrap()).collect();
+        assert_eq!(ops, [serde_json::json!({ "set": { "field": "effort", "value": "max" } })]);
+    }
+
+    #[tokio::test]
+    async fn a_claude_default_that_does_not_fit_is_refused() {
+        let (_h, book) = member("book").await;
+        book.set_claude_defaults(&defaults(Some("claude-opus-4-5[1m]"), Some("high"), Some("manual"))).unwrap();
+        let hundred = "opus-".repeat(20);
+        book.set_claude_defaults(&defaults(Some(&hundred), None, None)).unwrap();
+        book.set_claude_defaults(&defaults(Some("claude-opus-4-5[1m]"), None, None)).unwrap();
+        let too_long = format!("{hundred}x");
+        for bad in [
+            defaults(None, None, Some("bypassPermissions")),
+            defaults(None, Some("extreme"), None),
+            defaults(Some(""), None, None),
+            defaults(Some(&too_long), None, None),
+            defaults(Some("opus --dangerously-skip-permissions"), None, None),
+            // One bad field refuses the others given with it.
+            defaults(Some("haiku"), None, Some("bypassPermissions")),
+        ] {
+            assert!(book.set_claude_defaults(&bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(book.claude_defaults(), defaults(Some("claude-opus-4-5[1m]"), Some("high"), Some("manual")));
+    }
+
+    #[tokio::test]
+    async fn a_claude_default_from_another_member_that_does_not_fit_reads_as_never_set() {
+        let (_h, book) = member("book").await;
+        // A member that checks nothing writes the record by hand.
+        let mut other = crate::account::Log::new("other.x1");
+        let changes = vec![
+            other.set(now_ms(), crate::account::RecordKind::ClaudeDefaults, "new_session", "mode", serde_json::json!("bypassPermissions")),
+            other.set(now_ms(), crate::account::RecordKind::ClaudeDefaults, "new_session", "effort", serde_json::json!(7)),
+            other.set(now_ms(), crate::account::RecordKind::ClaudeDefaults, "new_session", "model", serde_json::json!("opus")),
+        ];
+        book.apply_account(changes);
+        assert_eq!(book.claude_defaults(), defaults(Some("opus"), None, None));
+    }
+
+    #[tokio::test]
+    async fn a_default_mode_a_member_writes_without_its_app_is_no_other_members_default() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        mini.set_claude_defaults(&defaults(Some("opus"), None, Some("plan"))).unwrap();
+        sync(&mini, &book);
+        sync(&mini, &air);
+        // Something on the MacBook writes Auto into its log, and a model.
+        let (name, count) = book.own_log().unwrap();
+        let written = |seq: u64, field: &str, value: &str| Change {
+            stamp: moonlet_proto::types::Stamp { ms: now_ms() + 5, n: seq as u32, member: name.clone() },
+            seq: count + seq,
+            kind: "claude_defaults".into(),
+            id: "new_session".into(),
+            op: moonlet_proto::types::ChangeOp::Set { field: field.into(), value: serde_json::json!(value) },
+        };
+        book.apply_account(vec![written(1, "mode", "auto"), written(2, "model", "haiku")]);
+        assert_eq!(book.permission_asks(), vec![]);
+        sync(&book, &mini);
+        sync(&mini, &air);
+        // The mode acts as a permission: the central host's stays. The model does not.
+        for m in [&mini, &air] {
+            assert_eq!(m.claude_defaults(), defaults(Some("haiku"), None, Some("plan")));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_default_mode_set_in_a_members_app_is_every_members_once_the_central_host_takes_it() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        book.set_claude_defaults(&defaults(Some("opus"), Some("max"), Some("auto"))).unwrap();
+        // Only the mode is asked for; on the MacBook itself it counts at once.
+        let asks = book.permission_asks();
+        assert_eq!(asks.len(), 1);
+        assert_eq!(book.claude_defaults(), defaults(Some("opus"), Some("max"), Some("auto")));
+        sync(&book, &mini);
+        sync(&mini, &air);
+        assert_eq!(air.claude_defaults(), defaults(Some("opus"), Some("max"), None));
+        assert_eq!(mini.take_over("book", &asks), 1);
+        sync(&mini, &air);
+        sync(&mini, &book);
+        for m in [&mini, &book, &air] {
+            assert_eq!(m.claude_defaults(), defaults(Some("opus"), Some("max"), Some("auto")));
+        }
+        assert_eq!(book.permission_asks(), vec![]);
+    }
+
+    #[tokio::test]
+    async fn the_central_host_takes_no_default_mode_that_is_not_a_mode() {
+        let (_homes, mini, book, _air) = refereed_account().await;
+        let (name, count) = book.own_log().unwrap();
+        let bypass = Change {
+            stamp: moonlet_proto::types::Stamp { ms: now_ms() + 5, n: 0, member: name.clone() },
+            seq: count + 1,
+            kind: "claude_defaults".into(),
+            id: "new_session".into(),
+            op: moonlet_proto::types::ChangeOp::Set { field: "mode".into(), value: serde_json::json!("bypassPermissions") },
+        };
+        book.apply_account(vec![bypass]);
+        sync(&book, &mini);
+        // Asked for by hand, as a member that checks nothing would.
+        assert_eq!(mini.take_over("book", &[moonlet_proto::types::ChangeRef { member: name, seq: count + 1 }]), 0);
+        assert_eq!(mini.claude_defaults(), defaults(None, None, None));
     }
 
     #[tokio::test]

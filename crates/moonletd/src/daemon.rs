@@ -616,6 +616,8 @@ pub(crate) const PHONE_METHODS: &[&str] = &[
     m::SYNC_LIST,
     m::GIT_SETTINGS,
     m::CLAUDE_MODELS,
+    // What New session starts with (X122).
+    m::CLAUDE_DEFAULTS,
     m::PRESENCE_ACTIVE,
     // Sessions: new session, linking a task, archive, continue here, and
     // another member's sessions through the central host (X72); a session's
@@ -3452,13 +3454,13 @@ impl Daemon {
                 // here; the one that sent them already has them.
                 let taken = self.sessions.apply_account(r.changes);
                 // A project's approval or copied files the member's app
-                // made count on the others once this host makes them its
-                // own; any other change of the member's to them counts on
+                // made, or the default mode of a new session (X122), count
+                // on the others once this host makes them its own; any other change of the member's to them counts on
                 // that member alone (X89, X74).
                 if !r.asks.is_empty() {
                     let made = self.sessions.take_over(&worker, &r.asks);
                     if made > 0 {
-                        tracing::info!(worker = %worker, "took over {made} of a member's changes to a project's approval or copied files");
+                        tracing::info!(worker = %worker, "took over {made} of a member's changes to a project's approval or copied files, or the default mode");
                     }
                 }
                 // A workspace another member removed or merged takes its boards along (X76).
@@ -9183,6 +9185,15 @@ impl Daemon {
                 let saved = moonlet_core::claude_settings::update(&moonlet_core::claude_settings::path(), p).map_err(internal)?;
                 self.terminals.emit(Message::event(m::EV_CLAUDE_SETTINGS_CHANGED, &saved));
                 ok(saved)
+            }
+            m::CLAUDE_DEFAULTS => ok(self.sessions.claude_defaults()),
+            m::CLAUDE_SET_DEFAULTS => {
+                // They show in every member's forms: only this Mac's app sets them.
+                app_only(conn, "the defaults of a new session")?;
+                let r: moonlet_proto::types::ClaudeDefaults = params(p)?;
+                let now = self.sessions.set_claude_defaults(&r).map_err(|e| RpcError::new("invalid_params", format!("{e:#}")))?;
+                self.terminals.emit(Message::event(m::EV_CLAUDE_DEFAULTS_CHANGED, &now));
+                ok(now)
             }
             m::GIT_ORIGIN_URL => {
                 let r: m::GitPath = params(p)?;

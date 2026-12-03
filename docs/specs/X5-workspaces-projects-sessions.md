@@ -41,7 +41,7 @@ The composer's layout and source picks are now X54's: a header with the project,
   - The worktree is created and the setup script runs.
   - The agent starts with the chosen model and effort: Claude `--model <alias> --effort <level> -n <name>`; Codex `-m <model> -c model_reasoning_effort=<level>`, checked against the Codex source (`utils/cli` shared options and config overrides).
   - The prompt becomes the agent's first message.
-- The last used agent, model and effort are remembered per project.
+- The last used agent is remembered per project, and another agent's model and effort with it. Claude's model and effort start from the account's defaults every time since [X122](X122-session-defaults-across-the-account.md).
 
 ## Data and RPCs
 

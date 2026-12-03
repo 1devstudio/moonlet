@@ -5,7 +5,8 @@ import { type ReactNode, useEffect, useState } from "react";
 import { ArrowRight, Check, ChevronDown, ChevronRight, FileText, GitBranch, GitPullRequest, Mic, Search, X } from "lucide-react";
 import { rpc } from "@desktop/lib/daemon";
 import { latestOnly } from "@desktop/lib/prStack";
-import { EFFORTS, agentEfforts, claudeModelLabel, effortAfter } from "@desktop/lib/agents";
+import { EFFORTS, agentEfforts, claudeModelLabel } from "@desktop/lib/agents";
+import { type StartWith, formValues, startWith } from "@desktop/lib/claudeDefaults";
 import { useClaudeModels } from "@desktop/lib/claudeModelsStore";
 import { ModelChoices } from "../components/ModelChoices";
 import { type IssueRef, M, type Project, type ProjectConfig, type Session } from "@desktop/lib/protocol";
@@ -171,9 +172,8 @@ export function NewSessionScreen() {
   const [assign, setAssign] = useState(false);
   const [branchError, setBranchError] = useState<string | null>(null);
   const [agent, setAgent] = useState("claude");
-  const [model, setModel] = useState("opus");
-  const [effort, setEffort] = useState<string | null>("high");
-  const [mode, setMode] = useState("manual");
+  // The model, effort and mode picked in this form; the rest follows the account's defaults (X122).
+  const [picks, setPicks] = useState<Partial<StartWith>>({});
   const [base, setBase] = useState<string | null>(null);
   const [branches, setBranches] = useState<string[]>([]);
   const [config, setConfig] = useState<ProjectConfig | null>(null);
@@ -188,10 +188,12 @@ export function NewSessionScreen() {
   const choice = choices[Math.min(pick, choices.length - 1)];
   // The models Claude Code offers in the chosen workspace's profile (X105).
   const models = useClaudeModels(choice?.host, choice?.workspaceId);
-  // A chosen effort the model turns out not to support, once its list arrives.
-  useEffect(() => {
-    if (models.length) setEffort((e) => effortAfter(models, model, e));
-  }, [models, model]);
+  // What the chosen project's host says a new Claude session starts with, and
+  // an effort the model supports once its list arrives.
+  const { model, effort, mode } = formValues(startWith(choice ? data[choice.host]?.claude : null), picks, models);
+  const setModel = (m: string) => setPicks((p) => ({ ...p, model: m }));
+  const setEffort = (e: string) => setPicks((p) => ({ ...p, effort: e }));
+  const setMode = (m: string) => setPicks((p) => ({ ...p, mode: m }));
   // The task's project on its host is picked once, as the Mac's composer does.
   const presetKey = preset ? `${fromBoard!.key} ${preset.key}` : null;
   useEffect(() => {
@@ -289,6 +291,8 @@ export function NewSessionScreen() {
       // Its failure shows on the task's card and detail.
       if (fromBoard && fromTask) void startedOnMac(fromBoard, fromTask, s.name, assign && !!preset?.assign);
       setPrompt("");
+      // The next session starts from the defaults again.
+      setPicks({});
       setPicked(null);
       setPr(null);
       openStarted(choice.host, s.id);
@@ -433,7 +437,7 @@ export function NewSessionScreen() {
           {/* One scroll for every model and the efforts, as the chat's sheet has (X105). */}
           <div className="scroll flex min-h-0 flex-col">
             <div className="px-2">
-              <ModelChoices models={models} current={model} onPick={(m) => (setModel(m), setEffort(effortAfter(models, m, effort)))} />
+              <ModelChoices models={models} current={model} onPick={setModel} />
             </div>
             {efforts.length > 0 && (
               <>

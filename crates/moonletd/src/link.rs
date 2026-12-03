@@ -1899,6 +1899,10 @@ pub fn attach_account(daemon: &Arc<crate::daemon::Daemon>) {
         if changes.iter().any(|c| c.kind == RecordKind::HeavyApproval.as_str()) {
             d.terminals.emit(Message::event(m::EV_HEAVY_APPROVAL_CHANGED, serde_json::json!({})));
         }
+        // Another member changed what a new Claude session starts with (X122).
+        if changes.iter().any(|c| c.kind == RecordKind::ClaudeDefaults.as_str()) {
+            d.terminals.emit(Message::event(m::EV_CLAUDE_DEFAULTS_CHANGED, d.sessions.claude_defaults()));
+        }
         // A setup approved, or answered, in an app on another member (X60).
         d.sync.setups_news(changes);
         let worker = RecordKind::Worker.as_str();

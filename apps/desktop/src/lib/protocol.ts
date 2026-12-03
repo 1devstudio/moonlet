@@ -428,6 +428,14 @@ export interface UnpushedWork {
   upstream: string | null;
 }
 
+/** What a new Claude session starts with, kept in the account (X122); a
+ * field is absent until set. */
+export interface ClaudeDefaults {
+  model?: string | null;
+  effort?: string | null;
+  mode?: string | null;
+}
+
 /** A host's Claude settings, kept by its daemon in `~/.moonlet/claude.toml` (X103). */
 export interface ClaudeSettings {
   /** Every Claude the host starts gets `--chrome`, for the Claude in Chrome extension. */
@@ -1697,6 +1705,8 @@ export const M = {
   gitSetSettings: "git.set_settings",
   claudeSettings: "claude.settings",
   claudeSetSettings: "claude.set_settings",
+  claudeDefaults: "claude.defaults",
+  claudeSetDefaults: "claude.set_defaults",
   /** The host's power settings (X73): `{}` → `PowerSettings`. */
   powerSettings: "power.settings",
   /** A partial `PowerSettings` → the whole, as saved; applies at once (X73). */
@@ -1928,6 +1938,7 @@ export const EV = {
   syncChanged: "sync.changed",
   workersChanged: "workers.changed",
   workerSettingsChanged: "worker.settings_changed",
+  claudeDefaultsChanged: "claude.defaults_changed",
   heavyApprovalChanged: "heavy.approval_changed",
   jobChanged: "job.changed",
   jobStayed: "job.stayed",

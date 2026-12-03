@@ -62,6 +62,8 @@ describe("searching settings (X43)", () => {
   it("finds every setting whose name has the words, with its page and current value", () => {
     expect(shown("claude")).toEqual([
       ["Claude Code version", "App › General › Updates", "2.1.292"],
+      ["Default model for new Claude sessions", "App › Agents", "Sonnet"],
+      ["Default effort for new Claude sessions", "App › Agents", "High"],
       ["Default permission mode for new Claude sessions", "App › Agents", "Auto"],
       ["Claude in Chrome", "App › Agents", ""],
       ["Claude profiles", "Claude Code › Profiles", "3 profiles"],
@@ -129,8 +131,18 @@ describe("searching settings (X43)", () => {
   });
 
   it("splits the name around the match, whatever its case", () => {
-    const [mode] = searchSettings("CLAUDE S", ctx);
-    expect(mode).toMatchObject({ before: "Default permission mode for new ", hit: "Claude s", after: "essions" });
+    const [mode] = searchSettings("MODE FOR NEW CLAUDE S", ctx);
+    expect(mode).toMatchObject({ before: "Default permission ", hit: "mode for new Claude s", after: "essions" });
+  });
+
+  it("shows the account's defaults for a new Claude session, over the mode the app kept (X122)", () => {
+    const account = { ...ctx, claudeDefaults: { model: "opus", effort: "xhigh", mode: "plan" } };
+    expect(searchSettings("new claude sessions", account).map((r) => [r.setting, r.value])).toEqual([
+      ["default-model", "Opus"],
+      ["default-effort", "Extra high"],
+      ["default-mode", "Plan"],
+    ]);
+    expect(searchSettings("opus", account).map((r) => r.setting)).toEqual(["default-model"]);
   });
 
   it("opens the setting's page at its row", () => {

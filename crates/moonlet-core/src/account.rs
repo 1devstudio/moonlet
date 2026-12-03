@@ -57,6 +57,9 @@ pub enum RecordKind {
     /// and a failure's `exit` and `line`; and the answers another member's
     /// app gives it, `skip` and `again`.
     Setup,
+    /// What a new Claude session starts with (X122), under the one id
+    /// `new_session`: its `model`, `effort` and `mode`.
+    ClaudeDefaults,
 }
 
 impl RecordKind {
@@ -75,6 +78,7 @@ impl RecordKind {
             RecordKind::Referee => "referee",
             RecordKind::SetupApproval => "setup_approval",
             RecordKind::Setup => "setup",
+            RecordKind::ClaudeDefaults => "claude_defaults",
         }
     }
 }

@@ -487,6 +487,20 @@ pub struct ClaudeSettings {
     pub chrome: bool,
 }
 
+/// What a new Claude session starts with (X122), kept in the account and
+/// so the same on every member and the phone. A field is absent until set.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClaudeDefaults {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// One of `auto`, `manual`, `acceptEdits` and `plan`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+}
+
 /// A host's power settings (X73), kept by its daemon in
 /// `~/.moonlet/power.toml`. Missing keys take their defaults.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

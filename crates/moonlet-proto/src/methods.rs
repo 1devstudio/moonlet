@@ -253,6 +253,12 @@ pub const CLAUDE_SETTINGS: &str = "claude.settings";
 /// Changes some of the host's Claude settings: a partial `ClaudeSettings` →
 /// the whole, as saved (X103).
 pub const CLAUDE_SET_SETTINGS: &str = "claude.set_settings";
+/// What a new Claude session starts with, kept in the account (X122):
+/// `{}` → [`ClaudeDefaults`](crate::types::ClaudeDefaults).
+pub const CLAUDE_DEFAULTS: &str = "claude.defaults";
+/// Sets some of them: a partial `ClaudeDefaults` → the whole (X122). This
+/// Mac's app only.
+pub const CLAUDE_SET_DEFAULTS: &str = "claude.set_defaults";
 /// The host's power settings (X73): `{}` → `PowerSettings`.
 pub const POWER_SETTINGS: &str = "power.settings";
 /// Changes some of the host's power settings: a partial `PowerSettings` →
@@ -847,6 +853,9 @@ pub const EV_PROFILES_CHANGED: &str = "profiles.changed";
 pub const EV_GIT_SETTINGS_CHANGED: &str = "git.settings_changed";
 /// A host's Claude settings after a change: the whole `ClaudeSettings` (X103).
 pub const EV_CLAUDE_SETTINGS_CHANGED: &str = "claude.settings_changed";
+/// The account's defaults for a new Claude session after a change, made
+/// here or on another member: the whole `ClaudeDefaults` (X122).
+pub const EV_CLAUDE_DEFAULTS_CHANGED: &str = "claude.defaults_changed";
 /// A host's power settings after a change: the whole `PowerSettings` (X73).
 pub const EV_POWER_SETTINGS_CHANGED: &str = "power.settings_changed";
 /// A project's base branch was fast-forwarded by `git.pull_base`, by any

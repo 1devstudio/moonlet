@@ -7,12 +7,13 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { LEGAL_LINKS } from "../../lib/legalLinks";
 import { askConfirm } from "../../lib/confirm";
 import { hostsApi, rpc } from "../../lib/daemon";
-import { checkClaudeVersion, checkForUpdates, checkRemoteClaude, errorToast, toast, updateActions, updateClaude, updateSettings, useStore } from "../../lib/store";
+import { checkClaudeVersion, checkForUpdates, checkRemoteClaude, errorToast, setClaudeDefaults, toast, updateActions, updateClaude, updateSettings, useStartWith, useStore } from "../../lib/store";
+import { useClaudeModels } from "../../lib/claudeModelsStore";
 import { claudeHosts, hostClaudeLine, hostClaudeOffer, hostClaudeVersion, NOT_ASKED } from "../../lib/hostClaude";
 import { updateHostClaude, useHostClaude } from "../../lib/hostClaudeStore";
 import { updateButton } from "../../lib/updater";
 import { claudeOffer } from "../../lib/claudeUpdate";
-import { CLAUDE_MODES, PLAN_APPROVE_MODES, resolveMode, resolvePlanMode } from "../../lib/agents";
+import { CLAUDE_MODES, PLAN_APPROVE_MODES, agentEfforts, claudeModelLabel, effortAfter, modelMenu, resolvePlanMode } from "../../lib/agents";
 import type { ToolCallView } from "../../lib/chat";
 import { DEFAULT_SOUNDS, SOUND_EVENTS, SYSTEM_SOUNDS, soundFor } from "../../lib/sounds";
 import { bannerOn } from "../../lib/alerts";
@@ -20,7 +21,7 @@ import { EDITOR_THEMES, resolveEditorTheme } from "../../lib/editorThemes";
 import { MAX_FONT_SIZE, MIN_FONT_SIZE, stepFontSize } from "../../lib/uiScale";
 import { appUpdateLine, BOOT_HINT, bootLine, bootOn, bootSwitch, bootWarnings, claudeUpdateLine, daemonHint, daemonLine, daemonOn, daemonToast, offStopsDaemon, opensLoginItems, restartDaemon } from "../../lib/settingsPage";
 import { M, type ClaudeSettings, type DaemonBoot, type DaemonService, type HostInfo, type PowerSettings } from "../../lib/protocol";
-import { Button, IconButton, StateGlyph, cx } from "../ui";
+import { Button, IconButton, StateGlyph, cx, selectCls } from "../ui";
 import { Card, PageHeading, RadioList, Row, Section, Segmented, Status, SwitchRow, fieldCls, radioProps } from "./controls";
 import { ThemeSample } from "./ThemeSample";
 import { ROW_STYLES, rowStyle } from "../../lib/sessionRows";
@@ -545,8 +546,50 @@ function ChromeRow() {
   );
 }
 
+/** The account's default model and effort for a new Claude session (X122):
+ * the models Claude Code offers on this Mac, and the efforts of the chosen
+ * one. Disabled on a daemon from before, which keeps none. */
+function ModelAndEffortRows({ model, effort }: { model: string; effort: string }) {
+  const known = useStore((s) => s.claudeDefaults !== null);
+  const models = useClaudeModels("local", undefined);
+  const menu = modelMenu(models);
+  const offered = [...menu.latest, ...menu.more];
+  // A default set on another Mac that this one does not list still shows.
+  const choices = offered.some((m) => m.id === model) ? offered : [{ id: model, label: claudeModelLabel(models, model) }, ...offered];
+  const efforts = agentEfforts("claude", models, model);
+  // An effort this model lacks, set on another Mac: what a new session gets instead.
+  const shownEffort = (models.length ? effortAfter(models, model, effort) : effort) ?? "";
+  const pickModel = (id: string) => {
+    const next = models.length ? effortAfter(models, id, effort) : effort;
+    void setClaudeDefaults(next && next !== effort ? { model: id, effort: next } : { model: id });
+  };
+  return (
+    <Card>
+      <Row setting="default-model" label="Default model" htmlFor="default-model" hint="The model a new Claude session starts with.">
+        <select id="default-model" className={cx(selectCls, "w-[220px] shrink-0")} disabled={!known} value={model} onChange={(e) => pickModel(e.target.value)}>
+          {choices.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.label}
+            </option>
+          ))}
+        </select>
+      </Row>
+      <Row setting="default-effort" label="Default effort" htmlFor="default-effort" hint={efforts.length ? "How hard Claude thinks. A model that lacks it starts at High." : "This model has no effort levels."}>
+        <select id="default-effort" className={cx(selectCls, "w-[220px] shrink-0")} disabled={!known || !efforts.length} value={shownEffort} onChange={(e) => void setClaudeDefaults({ effort: e.target.value })}>
+          {efforts.map((e) => (
+            <option key={e.id} value={e.id}>
+              {e.label}
+            </option>
+          ))}
+        </select>
+      </Row>
+    </Card>
+  );
+}
+
 export function AgentsPage() {
-  const mode = useStore((s) => resolveMode(s.settings.defaultMode));
+  const start = useStartWith();
+  const mode = start.mode;
   const planMode = useStore((s) => resolvePlanMode(s.settings.planApproveMode));
   const toolCalls = useStore((s) => s.settings.toolCalls);
   const modeId = useId();
@@ -555,14 +598,17 @@ export function AgentsPage() {
   return (
     <>
       <PageHeading title="Agents">How new Claude sessions start and how their conversation reads. A project's own agents are in its project settings.</PageHeading>
+      <Section title="New Claude sessions" hint="The same on every Mac of your account and on the phone. Each new session can still pick its own.">
+        <ModelAndEffortRows model={start.model} effort={start.effort} />
+      </Section>
       <section aria-labelledby={modeId} className="flex flex-col gap-2.5" data-setting="default-mode">
         <div className="flex flex-col gap-1 px-0.5">
           <h2 id={modeId} className="m-0 ui-text-11.5 font-semibold uppercase tracking-[0.08em] text-muted">
             Default permission mode
           </h2>
-          <span className="ui-text-12 text-muted">For new Claude sessions. ⇧Tab in a session cycles modes.</span>
+          <span className="ui-text-12 text-muted">For new Claude sessions, on every Mac of your account and on the phone. ⇧Tab in a session cycles modes.</span>
         </div>
-        <RadioList value={mode} options={CLAUDE_MODES} onChange={(v) => updateSettings({ defaultMode: v })} labelledBy={modeId} />
+        <RadioList value={mode} options={CLAUDE_MODES} onChange={(v) => void setClaudeDefaults({ mode: v })} labelledBy={modeId} />
       </section>
       <Section title="Plans and conversation">
         <Card>

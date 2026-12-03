@@ -2,7 +2,7 @@
 // applied to the data shown and, when they arrive while a load is on its
 // way, to the load's result: an event can overtake a reply sent before it.
 
-import { EV, type AccountInfo, type ChatState, type CopyChanged, type ExecSetup, type GitSettings, type ReadRequest, type TerminalInfo } from "@desktop/lib/protocol";
+import { EV, type AccountInfo, type ChatState, type ClaudeDefaults, type CopyChanged, type ExecSetup, type GitSettings, type ReadRequest, type TerminalInfo } from "@desktop/lib/protocol";
 import { DaemonError } from "@desktop/lib/daemon";
 import type { TaskSnapshot } from "@desktop/lib/taskSnapshot";
 import type { ChatSummary, HostData } from "./app";
@@ -13,6 +13,8 @@ export type Change =
   | { kind: "chats"; id: number; value: ChatSummary | null }
   | { kind: "reads"; id: number; value: ReadRequest | null }
   | { kind: "git"; value: GitSettings }
+  /** What a new Claude session starts with, from the host's account (X122). */
+  | { kind: "claude"; value: ClaudeDefaults }
   | { kind: "account"; value: string }
   /** A live copy (X60), or removed when it went. */
   | { kind: "copy"; id: string; value: Omit<CopyChanged, "newly_differing" | "removed"> | null }
@@ -50,6 +52,8 @@ export function eventChanges(name: string, data: unknown): Change[] | "reload" {
       return [{ kind: "reads", id: (data as { request_id: number }).request_id, value: null }];
     case EV.gitSettingsChanged:
       return [{ kind: "git", value: data as GitSettings }];
+    case EV.claudeDefaultsChanged:
+      return [{ kind: "claude", value: data as ClaudeDefaults }];
     case EV.syncChanged: {
       const { newly_differing: _n, removed, ...copy } = data as CopyChanged;
       return [{ kind: "copy", id: copy.id, value: removed ? null : copy }];
@@ -110,6 +114,7 @@ export function applyChanges(d: HostData, changes: readonly Change[]): HostData 
     if (c.kind === "terminals") out = { ...out, terminals: setRecord(out.terminals, c.id, c.value) };
     else if (c.kind === "chats") out = { ...out, chats: setRecord(out.chats, c.id, c.value) };
     else if (c.kind === "git") out = { ...out, git: c.value };
+    else if (c.kind === "claude") out = { ...out, claude: c.value };
     else if (c.kind === "account") out = { ...out, account: c.value };
     else if (c.kind === "copy") out = { ...out, copies: replaceBy(out.copies, (x) => x.id === c.id, c.value) };
     else if (c.kind === "setup") out = { ...out, setups: replaceBy(out.setups, (x) => x.copy === c.copy, c.value) };

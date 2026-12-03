@@ -1,9 +1,10 @@
 // Search across the settings page (X43): every setting with its page, the
 // row it is on (`data-setting`) and its current value. Pure.
 
-import { CLAUDE_MODES, PLAN_APPROVE_MODES, resolveMode, resolvePlanMode } from "./agents";
+import { CLAUDE_MODES, EFFORTS, PLAN_APPROVE_MODES, claudeModelLabel, resolvePlanMode } from "./agents";
+import { startWith } from "./claudeDefaults";
 import { EDITOR_THEMES, resolveEditorTheme } from "./editorThemes";
-import type { GitSettings, ProjectConfig, WorkspaceColor } from "./protocol";
+import type { ClaudeDefaults, GitSettings, ProjectConfig, WorkspaceColor } from "./protocol";
 import { routeKey, type SettingsRoute } from "./settingsPage";
 import { ARCHIVE_BRANCHES, fetchLabel } from "./gitSettings";
 import { ACTIONS, effectiveKeys, keyLabel } from "./runActions";
@@ -35,6 +36,8 @@ export interface SearchContext {
   git?: GitSettings | null;
   /** `trackers.toml` (X44), once read. */
   trackers?: TrackersConfig;
+  /** The account's defaults for a new Claude session (X122), once read. */
+  claudeDefaults?: ClaudeDefaults | null;
 }
 
 interface Entry {
@@ -126,6 +129,7 @@ function index(c: SearchContext): Entry[] {
     setting,
     value,
   });
+  const d = startWith(c.claudeDefaults, s.defaultMode);
   const custom = Object.keys(s.shortcuts ?? {}).length;
   const keys = effectiveKeys(s.shortcuts);
   return [
@@ -145,7 +149,9 @@ function index(c: SearchContext): Entry[] {
     app("terminal", "App › Terminal", "option-meta", "Use Option as Meta", onOff(t.optionIsMeta), "alt"),
     app("terminal", "App › Terminal", "osc52", "Let programs write to the clipboard", onOff(t.allowOsc52), "OSC 52 copy"),
     app("terminal", "App › Terminal", "webgl", "GPU rendering", onOff(t.webgl), "WebGL"),
-    app("agents", "App › Agents", "default-mode", "Default permission mode for new Claude sessions", labelOf(CLAUDE_MODES, resolveMode(s.defaultMode))),
+    app("agents", "App › Agents", "default-model", "Default model for new Claude sessions", claudeModelLabel(null, d.model), "opus sonnet haiku fable"),
+    app("agents", "App › Agents", "default-effort", "Default effort for new Claude sessions", labelOf(EFFORTS, d.effort), "thinking"),
+    app("agents", "App › Agents", "default-mode", "Default permission mode for new Claude sessions", labelOf(CLAUDE_MODES, d.mode)),
     app("agents", "App › Agents", "plan-approve", "When a plan is approved, switch to", labelOf(PLAN_APPROVE_MODES, resolvePlanMode(s.planApproveMode))),
     app("agents", "App › Agents", "tool-calls", "Tool calls in the conversation", s.toolCalls === "expanded" ? "Expanded" : "Collapsed"),
     app("agents", "App › Agents", "claude-chrome", "Claude in Chrome", "", "browser extension --chrome"),

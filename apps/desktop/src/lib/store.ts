@@ -2,6 +2,7 @@
 // mirrors it per host from RPCs and events, plus UI-only state.
 
 import type { ArtifactChip } from "./artifactStore";
+import { useMemo } from "react";
 import { create } from "zustand";
 import type { RowStyle } from "./sessionRows";
 import { clampSidebarWidth } from "./sidebar";
@@ -49,6 +50,7 @@ import { DoneBursts, agentPlace, alertFor, alertsLikeASession, type BannerSettin
 import { type ToolCallView, forgetChat, onChatItem, onChatState, reloadChats } from "./chat";
 import { afterFetch, autoPulls, elsewhereToast, fetchDue, justMerged, projectsToFetch, pullToast, sameProjectElsewhere, type ElsewhereOutcome, type ElsewherePull, type FetchInfo } from "./baseSync";
 import { gitSettingsOf } from "./gitSettings";
+import { type StartWith, modeToHandOver, startWith } from "./claudeDefaults";
 import { type GitCheck, gitCheckDue } from "./gitPoll";
 import { avatarUrl } from "./projectAvatar";
 import type { Archiving } from "./archiveLoader";
@@ -62,7 +64,7 @@ import { continueFailed, copyEntries, copyView } from "./centralCopies";
 import { parseCopyHost } from "./copyHost";
 import { currentWorkspace, isShown, lastSessionKey, restoreTarget, sharedNotice, switcherRows, workspaceMembers, wsKey, type HostWorkspaces, type WorkspaceRef } from "./workspaces";
 import { focusThrottle, knownPrs, latestPerKey, needsPrPoll } from "./prPoll";
-import type { ChatItem, ChatState, CloneDone, CloneProgress, ProjectIdentity, ReadRequest } from "./protocol";
+import type { ChatItem, ChatState, ClaudeDefaults, CloneDone, CloneProgress, ProjectIdentity, ReadRequest } from "./protocol";
 import { readWaits, type ReadQueue } from "./terminalRead";
 import type { Shortcuts } from "./runActions";
 import type { SettingsRoute } from "./settingsPage";
@@ -89,6 +91,9 @@ export interface Settings {
   notifyWhenFocused: boolean;
   /** Permission mode a new Claude session starts in (X7). */
   defaultMode: string;
+  /** This app has read the account's defaults once, and so has handed its
+   * own mode over if the account wanted one (X122). */
+  modeHandedOver?: boolean;
   /** Sound per attention event, "" for off (X10). */
   sounds: SoundSettings;
   /** Desktop notification per attention event; a missing one is on (X47). */
@@ -246,6 +251,9 @@ interface State extends UiPersist {
   avatars: Record<string, string | null>;
   /** Git settings per host (X55); `null` when its daemon is too old for them. */
   gitSettings: Record<string, GitSettings | null>;
+  /** What a new Claude session starts with, from this Mac's account (X122):
+   * undefined until read, null for a daemon from before. */
+  claudeDefaults?: ClaudeDefaults | null;
   terminals: Record<string, Record<number, TerminalInfo>>;
   layouts: Record<string, Layout>;
   git: Record<string, GitStatus | undefined>;
@@ -691,6 +699,7 @@ export async function loadHost(host: string, attempt = 0): Promise<void> {
     void refreshAllBases(host, { fetch: true });
     void refreshAvatars(host);
     void loadGitSettings(host);
+    if (host === "local") void loadClaudeDefaults();
     void loadAccount(host);
     // Apart from the rest: a daemon from before X31 does not know these.
     void Promise.all([
@@ -1141,6 +1150,49 @@ export async function loadGitSettings(host: string) {
   }
 }
 
+/** Reads what a new Claude session starts with from this Mac's account
+ * (X122). The mode the app kept before becomes the account's when it has
+ * none. A daemon from before has none to read. */
+export async function loadClaudeDefaults() {
+  try {
+    const d = await rpc<ClaudeDefaults>("local", M.claudeDefaults);
+    set({ claudeDefaults: d });
+    // Once: a mode this app kept from before must not come back later,
+    // over one picked since on another Mac that has not arrived here yet.
+    if (get().settings.modeHandedOver) return;
+    const mode = modeToHandOver(d, get().settings.defaultMode);
+    if (mode) set({ claudeDefaults: await rpc<ClaudeDefaults>("local", M.claudeSetDefaults, { mode }) });
+    updateSettings({ modeHandedOver: true });
+  } catch (e) {
+    if (e instanceof DaemonError && e.code === "unknown_method") set({ claudeDefaults: null });
+  }
+}
+
+/** Changes some of the account's defaults for a new Claude session (X122);
+ * Settings shows the change at once. The mode is kept by the app as well,
+ * for a daemon from before. */
+export async function setClaudeDefaults(patch: ClaudeDefaults) {
+  if (patch.mode) updateSettings({ defaultMode: patch.mode });
+  const prev = get().claudeDefaults;
+  if (prev === null) return;
+  set({ claudeDefaults: { ...prev, ...patch } });
+  try {
+    set({ claudeDefaults: await rpc<ClaudeDefaults>("local", M.claudeSetDefaults, patch) });
+  } catch (e) {
+    errorToast(e);
+    void loadClaudeDefaults();
+  }
+}
+
+/** What a new-session form starts with (X122). */
+export const startWithNow = (): StartWith => startWith(get().claudeDefaults, get().settings.defaultMode);
+
+export function useStartWith(): StartWith {
+  const account = useStore((s) => s.claudeDefaults);
+  const own = useStore((s) => s.settings.defaultMode);
+  return useMemo(() => startWith(account, own), [account, own]);
+}
+
 /** Changes some of the host's Git settings; the page shows the change at once. */
 export async function setGitSettings(host: string, patch: Partial<GitSettings>) {
   const prev = get().gitSettings[host];
@@ -1489,6 +1541,10 @@ function handleEvent(e: DaemonEvent) {
       break;
     case EV.gitSettingsChanged:
       set((s) => ({ gitSettings: { ...s.gitSettings, [host]: data as GitSettings } }));
+      break;
+    case EV.claudeDefaultsChanged:
+      // This Mac's account is the one Settings and New session go by (X122).
+      if (host === "local") set({ claudeDefaults: data as ClaudeDefaults });
       break;
     case EV.gitBasePulled:
       basePulled(host, data as BasePulled);

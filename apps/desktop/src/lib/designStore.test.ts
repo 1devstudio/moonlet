@@ -320,6 +320,15 @@ describe("a Design mode agent's permission mode", () => {
     ]);
   });
 
+  it("is the account's default mode once it has one, whatever the app kept (X122)", async () => {
+    useStore.setState((st) => ({ claudeDefaults: { mode: "plan" }, settings: { ...st.settings, defaultMode: "auto" } }));
+    answers["design.create"] = () => ({ ...design(), agent_error: null });
+    answers["design.list"] = () => [design()];
+    await createDesign("local", "w-1devstudio", { name: "Settings page", system: "moonlet-desktop", brief: "b" });
+    expect(calls.filter((c) => c.method === "design.create").map((c) => (c.params as { mode?: string }).mode)).toEqual(["plan"]);
+    useStore.setState({ claudeDefaults: undefined });
+  });
+
   it("starts a design's agent that is not running in it too, then lists the designs again so its chat shows", async () => {
     useStore.setState((st) => ({ settings: { ...st.settings, defaultMode: "auto" } }));
     answers["design.agent.start"] = () => design({ agent: 12 });

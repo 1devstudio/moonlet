@@ -34,7 +34,7 @@ describe("sessions another member owns (X72)", () => {
 
   it("show the session with the terminals and chats its member gave", () => {
     const d = copyData(
-      { terminals: {}, sessions: [session({ worker: "w1", name: "MacBook", reachable: true })], projects: [], workspaces: [], sections: [], reads: [], chats: {}, git: null, copies: [], setups: [], tasks: {}, macOpen: false },
+      { terminals: {}, sessions: [session({ worker: "w1", name: "MacBook", reachable: true })], projects: [], workspaces: [], sections: [], reads: [], chats: {}, git: null, claude: null, copies: [], setups: [], tasks: {}, macOpen: false },
       "5e7f9a1b3c5d",
       [{ id: 3, title: "claude" } as never],
       [{ id: 3, state: { status: "done" } as never }, { id: 9, state: { status: "idle" } as never }],
@@ -49,7 +49,7 @@ describe("sessions another member owns (X72)", () => {
 
   it("keep their chats reachable while their member is away, with no terminal list", () => {
     const d = copyData(
-      { terminals: {}, sessions: [session({ worker: "w1", name: "MacBook", reachable: false })], projects: [], workspaces: [], sections: [], reads: [], chats: {}, git: null, copies: [], setups: [], tasks: {}, macOpen: false },
+      { terminals: {}, sessions: [session({ worker: "w1", name: "MacBook", reachable: false })], projects: [], workspaces: [], sections: [], reads: [], chats: {}, git: null, claude: null, copies: [], setups: [], tasks: {}, macOpen: false },
       "5e7f9a1b3c5d",
       [],
       [{ id: 3, state: { status: "done" } as never }],
