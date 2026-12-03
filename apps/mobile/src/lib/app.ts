@@ -18,6 +18,7 @@ import {
   type ChatState,
   type Copy,
   type ExecSetup,
+  type ClaudeDefaults,
   type GitSettings,
   type HostInfo,
   type Project,
@@ -62,6 +63,8 @@ export interface HostData {
   chats: Record<number, ChatSummary>;
   /** The host's Git settings (X55); null until loaded, or from a daemon too old to have them. */
   git: GitSettings | null;
+  /** What a new Claude session starts with, from the host's account (X122); null until loaded, or from a daemon from before. */
+  claude: ClaudeDefaults | null;
   /** Its live copies of sessions on its central host (X60). */
   copies: Copy[];
   /** Its routing copies whose setup waits for approval (X62). */
@@ -72,7 +75,7 @@ export interface HostData {
   macOpen: boolean;
 }
 
-export const emptyData = (): HostData => ({ terminals: {}, sessions: [], projects: [], workspaces: [], sections: [], reads: [], chats: {}, git: null, copies: [], setups: [], tasks: {}, macOpen: false });
+export const emptyData = (): HostData => ({ terminals: {}, sessions: [], projects: [], workspaces: [], sections: [], reads: [], chats: {}, git: null, claude: null, copies: [], setups: [], tasks: {}, macOpen: false });
 
 export type Tab = "inbox" | "sessions" | "tasks" | "new" | "hosts";
 /** The tab bar, left to right: New in the middle (X40). */
@@ -308,7 +311,7 @@ export async function loadHost(host: string) {
     // A newer load started meanwhile: its replies are newer than these.
     if (loads.get(host) !== during) return;
     // What events changed meanwhile wins over the replies they overtook.
-    const kept = (cur: HostData) => ({ git: fetched.git === undefined ? cur.git : fetched.git, account: fetched.account === "keep" ? cur.account : (fetched.account ?? undefined) });
+    const kept = (cur: HostData) => ({ git: fetched.git === undefined ? cur.git : fetched.git, claude: fetched.claude === undefined ? cur.claude : fetched.claude, account: fetched.account === "keep" ? cur.account : (fetched.account ?? undefined) });
     patchData(host, (cur) => applyChanges({ ...fetched, ...kept(cur) }, during));
     // An open session of another member follows its central host (X72).
     for (const id of Object.keys(useApp.getState().data)) {
@@ -322,9 +325,9 @@ export async function loadHost(host: string) {
 
 /** The host's data; `git` left out and `account` "keep" when their replies
  * failed, so what was already loaded stays. */
-async function fetchHostData(host: string): Promise<Omit<HostData, "git" | "account"> & { git?: HostData["git"]; account: string | null | "keep" }> {
+async function fetchHostData(host: string): Promise<Omit<HostData, "git" | "claude" | "account"> & { git?: HostData["git"]; claude?: HostData["claude"]; account: string | null | "keep" }> {
   const call = <T>(method: string, params: object = {}) => rpc<T>(host, method, params);
-  const [terminals, sessions, projects, workspaces, sections, reads, chats, git, account, copies, setups, tasks, macOpen] = await Promise.all([
+  const [terminals, sessions, projects, workspaces, sections, reads, chats, git, account, copies, setups, tasks, macOpen, claude] = await Promise.all([
     call<TerminalInfo[]>(M.terminalList),
     // With the sessions other members own, from the central host (X72).
     call<Session[]>(M.sessionList, { copies: true }),
@@ -340,6 +343,8 @@ async function fetchHostData(host: string): Promise<Omit<HostData, "git" | "acco
     call<ExecSetup[]>(M.execSetups).catch(() => []),
     call<{ workspace: string; snapshot: TaskSnapshot }[]>(M.tasksSnapshot).catch(() => []),
     call<{ open: boolean }>(M.tasksApp).then((a) => a.open, () => false),
+    // What New session starts with (X122); a failed reply keeps what was loaded.
+    call<ClaudeDefaults>(M.claudeDefaults).catch(() => undefined),
   ]);
   return {
     terminals: Object.fromEntries(terminals.map((t) => [t.id, t])),
@@ -350,6 +355,7 @@ async function fetchHostData(host: string): Promise<Omit<HostData, "git" | "acco
     reads,
     chats: Object.fromEntries(chats.map((c) => [c.id, c.state])),
     ...(git !== "keep" && { git }),
+    ...(claude !== undefined && { claude }),
     account,
     copies,
     setups,

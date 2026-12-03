@@ -613,6 +613,8 @@ pub(crate) const PHONE_METHODS: &[&str] = &[
     m::SYNC_LIST,
     m::GIT_SETTINGS,
     m::CLAUDE_MODELS,
+    // What New session starts with (X122).
+    m::CLAUDE_DEFAULTS,
     m::PRESENCE_ACTIVE,
     // Sessions: new session, linking a task, archive, continue here, and
     // another member's sessions through the central host (X72); a session's
@@ -9083,6 +9085,15 @@ impl Daemon {
                 let saved = moonlet_core::claude_settings::update(&moonlet_core::claude_settings::path(), p).map_err(internal)?;
                 self.terminals.emit(Message::event(m::EV_CLAUDE_SETTINGS_CHANGED, &saved));
                 ok(saved)
+            }
+            m::CLAUDE_DEFAULTS => ok(self.sessions.claude_defaults()),
+            m::CLAUDE_SET_DEFAULTS => {
+                // They show in every member's forms: only this Mac's app sets them.
+                app_only(conn, "the defaults of a new session")?;
+                let r: moonlet_proto::types::ClaudeDefaults = params(p)?;
+                let now = self.sessions.set_claude_defaults(&r).map_err(|e| RpcError::new("invalid_params", format!("{e:#}")))?;
+                self.terminals.emit(Message::event(m::EV_CLAUDE_DEFAULTS_CHANGED, &now));
+                ok(now)
             }
             m::GIT_ORIGIN_URL => {
                 let r: m::GitPath = params(p)?;

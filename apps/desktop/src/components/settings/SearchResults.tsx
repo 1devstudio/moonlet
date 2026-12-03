@@ -26,6 +26,7 @@ export function useSearchContext(phones: number, searching: boolean): SearchCont
   const profiles = useStore((s) => s.profiles);
   const trackers = useTasks((t) => trackersConfig(t));
   const git = useStore((s) => s.gitSettings.local);
+  const claudeDefaults = useStore((s) => s.claudeDefaults);
   const [configs, setConfigs] = useState<Record<string, ProjectConfig | null>>({});
   useEffect(() => {
     if (!searching) return;
@@ -51,8 +52,9 @@ export function useSearchContext(phones: number, searching: boolean): SearchCont
       projects: settingsProjects({ hosts, projects, accounts }).map(({ host, id, name, base_branch }) => ({ host, id, name, base_branch, config: configs[`${host}/${id}`] })),
       git,
       trackers,
+      claudeDefaults,
     }),
-    [settings, appVersion, claudeInstalled, hosts, workspaces, accounts, projects, profiles, phones, configs, git, trackers],
+    [settings, appVersion, claudeInstalled, hosts, workspaces, accounts, projects, profiles, phones, configs, git, trackers, claudeDefaults],
   );
 }
 

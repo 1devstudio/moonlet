@@ -10,13 +10,12 @@ import { isShown, parseWsKey, wsKey } from "./workspaces";
 import { syncNotice } from "./designSync";
 import { moveConfirm, type Owned } from "./designCopies";
 import { askConfirm } from "./confirm";
-import { agentSeen, designHostOf, errorMessage, notify, registerAgentsElsewhere, selectSession, shownWorkspace, switchWorkspace, toast, useStore } from "./store";
+import { agentSeen, designHostOf, errorMessage, notify, registerAgentsElsewhere, selectSession, shownWorkspace, startWithNow, switchWorkspace, toast, useStore } from "./store";
 import { alertFor } from "./alerts";
 import { modeOf, setMode } from "./mode";
 import { latestPerKey } from "./prPoll";
 import { latestSends } from "./latestSend";
 import { designOpenAction, isDesignModeChange, workspaceDesigns } from "./design";
-import { resolveMode } from "./agents";
 import { changedPages, changesOwnSystem, reloadsPage } from "./designCanvas";
 import { changesBuilt } from "./designBuild";
 import { pageOfPath } from "./designPage";
@@ -729,10 +728,10 @@ function onDesignOpen(host: string, ev: DesignOpen) {
   }
 }
 
-/** The permission mode a Design mode agent starts in: the default mode for
- *  new Claude sessions from Settings, as a session's. */
+/** The permission mode a Design mode agent starts in: the account's default
+ *  mode for new Claude sessions from Settings, as a session's (X122). */
 function agentMode(): string {
-  return resolveMode(useStore.getState().settings.defaultMode);
+  return startWithNow().mode;
 }
 
 /** **Create design**: makes the design and starts its agent with the brief (X65). */

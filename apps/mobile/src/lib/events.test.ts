@@ -72,6 +72,12 @@ describe("events", () => {
     expect(d.git).toEqual(settings);
   });
 
+  it("keeps a host's Claude defaults as they change (X122)", () => {
+    expect(start().claude).toBeNull();
+    const d = apply(start(), "claude.defaults_changed", { model: "opus", effort: "xhigh", mode: "auto" }) as HostData;
+    expect(d.claude).toEqual({ model: "opus", effort: "xhigh", mode: "auto" });
+  });
+
   it("keep the account the host shares as it says (X68)", () => {
     expect(start().account).toBeUndefined();
     const d = apply(start(), "account.info", { account: "w-mini", central: "studio-mini" }) as HostData;

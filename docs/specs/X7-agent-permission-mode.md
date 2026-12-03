@@ -58,7 +58,7 @@ The structured Claude view had a model and effort picker but no way to change Cl
 - `ChatState.mode` and `ChatConfig.mode` are optional strings. `None` means no flag.
 - `session.create {…, mode?}` and `terminal.create {…, mode?}` take the same values. Both reject an unknown value.
 - `Session.mode` records the mode chosen at creation. Later terminals of the session (for example "Open in terminal") use it when none is passed. Changing the mode in the footer does not update it.
-- The Settings default is app-side only (`moonlet.settings` in localStorage); the daemon never sees it.
+- The Settings default was app-side only (`moonlet.settings` in localStorage). Since [X122](X122-session-defaults-across-the-account.md) it is the account's, kept by the daemon and the same on every Mac and the phone; the app still writes its own copy for a daemon from before.
 
 ## Data and config
 

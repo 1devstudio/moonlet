@@ -1032,6 +1032,7 @@ const PHONE_APP_SENDS: &[&str] = &[
     "gh.prs", "gh.pr_context", "gh.pr_status", "gh.pr_stack", "gh.pr_create", "job.list",
     "job.stayed", "job.output", "job.stop", "job.stop_all", "job.run_here", "exec.setups",
     "sync.run_setup", "sync.skip_setup", "tasks.app", "tasks.snapshot", "tasks.request", "session.fork",
+    "claude.defaults",
     "section.update",
 ];
 
@@ -1072,6 +1073,30 @@ async fn a_phone_reaches_only_what_the_phone_app_sends() {
     let mut app = mac.app().await;
     let e = app.request::<_, Value>("phone.added_later", json!({})).await.unwrap_err();
     assert!(e.to_string().starts_with("unknown_method"), "{e}");
+}
+
+/// X122: New session on the phone starts with the account's model, effort
+/// and mode, which only a Mac's app sets.
+#[tokio::test]
+async fn a_phone_reads_the_claude_defaults_and_does_not_set_them() {
+    let mac = Mac::start(None).await;
+    let addr = mac.allow_phones().await;
+    let token = mac.pair(&addr).await;
+    let (mut phone, _) = auth(&addr, json!({ "token": token })).await;
+    hello(&mut phone, "moonlet-mobile").await;
+    let mut app = mac.app().await;
+    let _: Value = app.request("claude.set_defaults", json!({ "model": "opus", "mode": "plan" })).await.unwrap();
+
+    let Message::Response { result: Some(got), .. } = call_with(&mut phone, 1, "claude.defaults", json!({})).await else {
+        panic!("a phone cannot read the defaults")
+    };
+    assert_eq!(got, json!({ "model": "opus", "mode": "plan" }));
+    let Message::Response { error: Some(e), .. } = call_with(&mut phone, 2, "claude.set_defaults", json!({ "mode": "auto" })).await else {
+        panic!("a phone set the defaults")
+    };
+    assert_eq!((e.code.as_str(), e.message.as_str()), ("forbidden", "a phone does not do that"));
+    let after: Value = app.request("claude.defaults", json!({})).await.unwrap();
+    assert_eq!(after, json!({ "model": "opus", "mode": "plan" }));
 }
 
 /// A fake `ssh` that records its arguments and runs the host's `moonletd proxy` as an SSH session's
