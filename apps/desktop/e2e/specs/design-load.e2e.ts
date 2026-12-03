@@ -14,7 +14,7 @@ import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { $, browser, expect } from "@wdio/globals";
 import { within } from "../design";
-import { rpc, sel, world } from "../fixtures";
+import { rpc, sel, showPage, world } from "../fixtures";
 
 const w = world();
 const FAKE = join(w.root, "bin", "claude");
@@ -24,7 +24,6 @@ const SYSTEM = "load-kit";
 const dir = () => join(w.home, "design", workspaceId(), "designs", "settings-page");
 const pageFile = (name: string) => join(dir(), "pages", `${name}.html`);
 const bar = () => $('//div[@role="status"][@data-tone]');
-const tab = (name: string) => $(`//nav[@aria-label="Pages"]//button[normalize-space()="${name}"]`);
 const chat = () => $('//section[@aria-label="Design · Settings page"]');
 const page = (title: string, body = "") => `<!doctype html>\n<html><head><meta charset="utf-8"><title>${title}</title></head>\n<body data-mid="m1"><h1 data-mid="m2">${title}</h1>${body}</body></html>\n`;
 
@@ -82,7 +81,7 @@ describe("A design's page that does not load", () => {
 
   it("shows the red did-not-load bar, saying why, for a page whose file cannot be read", async () => {
     chmodSync(pageFile("locked"), 0o000);
-    await tab("locked").click();
+    await showPage("locked");
     await expect($('//iframe[@title="locked.html"]')).toBeExisting();
     await expect(bar()).toHaveAttribute("data-tone", "red");
     await expect(bar()).toHaveText(expect.stringContaining("locked.html did not load. the file cannot be read"));
@@ -106,7 +105,7 @@ describe("A design's page that does not load", () => {
     if ((await browser.execute(() => document.visibilityState)) !== "visible") return this.skip();
     // A quote never closed, opened before the <head> the bridge goes in.
     writeFileSync(pageFile("swallowed"), "<!doctype html>\n<html lang=\"en>\n<head><meta charset=utf-8></head>\n<body data-mid=m1><h1 data-mid=m2>Swallowed</h1></body></html>\n");
-    await tab("swallowed").click();
+    await showPage("swallowed");
     await expect(bar()).toHaveText(expect.stringContaining("swallowed.html did not load. an attribute's quote is never closed at line 2"), { wait: 10_000 });
   });
 });

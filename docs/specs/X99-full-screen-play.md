@@ -7,7 +7,7 @@
 
 ## Summary
 
-The canvas ([X65](X65-design-mode.md)) shows a design's page at a chosen viewport, scaled to fit beside the chat, with the toolbar and the page tabs around it. That is right for commenting and editing, but checking how a page really feels needs it at full size: scrolled, resized, clicked through. X99 adds **Play**: the page takes over the whole app window, live, at the window's real size (**Fill**) or at the canvas's viewport scaled to fit (**Fit**). ←/→ go through the design's pages. **Download** saves the page as one standalone `.html` file, its design system's styles, fonts, images and scripts inlined, to open in any browser or hand to someone. Esc or the back arrow return to the canvas.
+The canvas ([X65](X65-design-mode.md)) shows a design's page at a chosen viewport, scaled to fit beside the chat, with the toolbar and the page menu around it. That is right for commenting and editing, but checking how a page really feels needs it at full size: scrolled, resized, clicked through. X99 adds **Play**: the page takes over the whole app window, live, at the window's real size (**Fill**) or at the canvas's viewport scaled to fit (**Fit**). ←/→ go through the design's pages. **Download** saves the page as one standalone `.html` file, its design system's styles, fonts, images and scripts inlined, to open in any browser or hand to someone. Esc or the back arrow return to the canvas.
 
 ## User journey
 

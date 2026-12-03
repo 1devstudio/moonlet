@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { keyId } from "./runActions";
-import { canvasTakesKeys, inTabAfter, breadcrumb, dragEdit, hintLine, pickEdit, dropHint, canvasPage, layerPick, chatAfter, editorStep, onReport, undoOpen, layerStep, modeEntered, canvasStep, changedPages, isTyping, modeHint, keyAct, reloadsPage, writingPage } from "./designCanvas";
+import { canvasTakesKeys, inTabAfter, breadcrumb, dragEdit, hintLine, pickEdit, dropHint, canvasPage, layerPick, chatAfter, editorStep, onReport, undoOpen, layerStep, modeEntered, canvasStep, changedPages, isTyping, modeHint, keyAct, reloadsPage, writingPage, pageMenu } from "./designCanvas";
 
 const change = (over: { system?: string | null; design?: string | null; paths: string[] }) => ({ workspace: "w1", system: null, design: null, ...over });
 
@@ -53,6 +53,25 @@ describe("the page the canvas shows (X65)", () => {
     expect(canvasPage("git-b", ["git-a"])).toBe("git-a");
     expect(canvasPage("index", [])).toBe("index");
     expect(canvasPage("git-b", [])).toBe("index");
+  });
+});
+
+describe("the page menu", () => {
+  it("names the page shown, or Overview, and lists every page with whether it is written or being written", () => {
+    expect(pageMenu(["index", "git-a"], "git-a", "index")).toEqual({
+      shown: "git-a",
+      overview: false,
+      anyWriting: true,
+      pages: [
+        { name: "index", current: false, written: true, writing: true },
+        { name: "git-a", current: true, written: true, writing: false },
+      ],
+    });
+    expect(pageMenu(["index"], null, null)).toEqual({ shown: "Overview", overview: true, anyWriting: false, pages: [{ name: "index", current: false, written: true, writing: false }] });
+  });
+
+  it("lists index, not written yet, for a design with no page", () => {
+    expect(pageMenu([], "index", null)).toEqual({ shown: "index", overview: false, anyWriting: false, pages: [{ name: "index", current: true, written: false, writing: false }] });
   });
 });
 

@@ -1,5 +1,5 @@
 // A workspace design's screen (X65): its agent's chat on the left, the
-// canvas with its page tabs, viewport, zoom, mode, bar and the page in a
+// canvas with its page menu, viewport, zoom, mode, bar and the page in a
 // sandboxed frame on a host of its own, with its comments pinned over it or
 // its selection in Edit mode, and the right rail's Layers, Inspector,
 // Palette, Comments and History tabs; a snapshot picked in History is
@@ -52,7 +52,7 @@ import { snippetDrags, snippetsOf, type Snippet } from "../../lib/designPalette"
 import { pageUrl, snapshotPageUrl } from "../../lib/designView";
 import { previewBar, previewStep, snapshotTime, type Preview } from "../../lib/designHistory";
 import { VIEWPORTS, canvasKey, canvasScale, canvasZoom, customViewports, fitBox, sizeOf, sizeText, viewportLabel, viewportOf, viewportText, withCustomViewport, type Size } from "../../lib/designViewport";
-import { canvasTakesKeys, inTabAfter, breadcrumb, dragEdit, hintLine, pickEdit, canvasPage, canvasStep, chatAfter, editorStep, isTyping, keyAct, layerPick, modeEntered, onReport, undoOpen, writingPage, type CanvasAct, type CanvasMode, type CanvasState, type ChatPanel, type KeyAct, type RailTab } from "../../lib/designCanvas";
+import { canvasTakesKeys, inTabAfter, breadcrumb, dragEdit, hintLine, pickEdit, canvasPage, canvasStep, chatAfter, editorStep, isTyping, keyAct, layerPick, modeEntered, onReport, pageMenu, undoOpen, writingPage, type CanvasAct, type PageMenuView, type CanvasMode, type CanvasState, type ChatPanel, type KeyAct, type RailTab } from "../../lib/designCanvas";
 import { keyId } from "../../lib/runActions";
 import { chatCardLookup, commentCardSelector, showsPin, commentsRail, commentsTab, keepAction, openCommentsLabel, pageCounts, sendAll } from "../../lib/designComments";
 import { bridgeMessage, editMessage, helloMessage, modeMessage, paletteMessage, pinsMessage, scrollMessage, selectMessage, type DragOver, type DragResult, type Layer, type PickedElement, type Rect } from "../../lib/designBridge";
@@ -68,7 +68,7 @@ import { buildItTarget, buildingIn, type BuildDesign } from "../../lib/buildIt";
 import { cx } from "../../lib/cx";
 import { AgentIcon, Button, Dialog, Field, IconButton, inputCls } from "../ui";
 import { CopyOnHover } from "../CopyOnHover";
-import { Menu } from "../Menu";
+import { Menu, type MenuItem } from "../Menu";
 import { AgentView } from "../AgentView";
 import { useSize } from "../../lib/useSize";
 import { CardFrame, HeightHandle, PanLayer, ZoomBar, type DragStep } from "./Frame";
@@ -240,11 +240,11 @@ export interface CanvasChat {
   root: RefObject<HTMLElement | null>;
 }
 
-/** A design's canvas (X65): its page tabs, toolbar, bar, hint line, the page
+/** A design's canvas (X65): its page menu, toolbar, bar, hint line, the page
  *  in a sandboxed frame on a host of its own, and the right rail, for a
  *  workspace design's screen and a session design's Design tab (its
  *  `place` a session's); `fileOf` names a page's file above it, and
- *  `aside` sits at the end of the page tabs. */
+ *  `lead` sits before the page menu and `aside` at the bar's end. */
 export function DesignCanvas({
   host,
   place,
@@ -255,6 +255,7 @@ export function DesignCanvas({
   inset,
   chat: chatPanel,
   fileOf,
+  lead,
   aside,
   peers,
 }: {
@@ -269,6 +270,7 @@ export function DesignCanvas({
   inset: number;
   chat: CanvasChat;
   fileOf: (page: string) => string;
+  lead?: ReactNode;
   aside?: ReactNode;
   /** The designs its agent works on, which its messages tell the edits by
    *  hand of: a session's designs, each named under its folder in the
@@ -770,28 +772,8 @@ export function DesignCanvas({
     <div ref={own} className="flex min-h-0 min-w-0 flex-1">
       <div className="flex min-w-0 flex-1 flex-col">
         <div {...(session ? {} : { "data-tauri-drag-region": "deep" })} className={cx("flex shrink-0 items-center gap-1 px-3", session ? "h-10 border-b border-border" : "drag h-ui-44")} style={{ paddingLeft: chatOpen ? 12 : inset + 12 }}>
-          <nav aria-label="Pages" className="no-drag flex min-w-0 items-center gap-0.5 overflow-x-auto">
-            {(names.length ? names : ["index"]).map((name) => (
-              <button
-                key={name}
-                aria-current={page === name ? "page" : undefined}
-                onClick={() => setPicked(name)}
-                className={cx("flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 ui-text-13", page === name ? "bg-raised text-fg" : "text-muted hover:bg-panel-2 hover:text-fg")}
-              >
-                {!names.includes(name) && <Loader2 size={11} className="animate-spin" />}
-                {name}
-                {writing === name && <span aria-label="Claude is writing it" className="h-1.5 w-1.5 rounded-full bg-accent" />}
-              </button>
-            ))}
-            <span className="mx-1.5 h-4 w-px bg-border" />
-            <button
-              aria-current={page === null ? "page" : undefined}
-              onClick={() => setPicked(null)}
-              className={cx("flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 ui-text-13", page === null ? "bg-raised text-fg" : "text-muted hover:bg-panel-2 hover:text-fg")}
-            >
-              <LayoutGrid size={13} /> Overview
-            </button>
-          </nav>
+          {lead}
+          <PageMenu menu={pageMenu(names, page, writing)} onPick={setPicked} />
           {aside}
         </div>
         {/* The canvas's pane (X94); in a session's Design tab, the right panel's. */}
@@ -1441,5 +1423,35 @@ function PagePath({ shown, folder, page }: { shown: string; folder: string; page
     <CopyOnHover copies={pageCopies(shown, folder, page)}>
       <span className="selectable truncate font-mono text-fg">{shown}</span>
     </CopyOnHover>
+  );
+}
+
+/** The canvas's pages, one dropdown: the page shown, every page of the
+ *  design (a spinner on one not written yet, a dot on the one the agent
+ *  writes), and Overview. */
+function PageMenu({ menu, onPick }: { menu: PageMenuView; onPick: (page: string | null) => void }) {
+  const items: MenuItem[] = [
+    ...menu.pages.map((p) => ({
+      label: p.name,
+      checked: p.current,
+      icon: p.written ? undefined : <Loader2 size={12} className="animate-spin text-muted" />,
+      aside: p.writing ? <span aria-label="Claude is writing it" className="h-1.5 w-1.5 rounded-full bg-accent" /> : undefined,
+      onSelect: () => onPick(p.name),
+    })),
+    { kind: "divider" },
+    { label: "Overview", icon: <LayoutGrid size={13} className="text-muted" />, checked: menu.overview, onSelect: () => onPick(null) },
+  ];
+  return (
+    <Menu
+      items={items}
+      trigger={(open) => (
+        <button aria-label="Page" onClick={open} className="flex h-7 min-w-0 shrink items-center gap-1.5 rounded-md px-2 ui-text-13 text-fg hover:bg-panel-2">
+          {menu.overview && <LayoutGrid size={13} className="shrink-0 text-muted" />}
+          <span className="truncate">{menu.shown}</span>
+          {menu.anyWriting && <span aria-label="Claude is writing a page" className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />}
+          <ChevronDown size={12} className="shrink-0 text-faint" />
+        </button>
+      )}
+    />
   );
 }

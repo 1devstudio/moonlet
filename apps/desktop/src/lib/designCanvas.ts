@@ -16,7 +16,7 @@ export function changedPages(change: DesignChanged, slug: string): string[] {
   });
 }
 
-/** The page tab with the writing dot: one the latest change to the design
+/** The page with the writing dot: one the latest change to the design
  *  wrote, while its agent works. */
 export function writingPage(latest: string[], working: boolean): string | null {
   return working ? (latest[0] ?? null) : null;
@@ -52,6 +52,29 @@ function linkedBySystem(path: string): boolean {
 export function canvasPage(picked: string | null, pages: string[]): string | null {
   if (picked === null) return null;
   return pages.includes(picked) ? picked : (pages[0] ?? "index");
+}
+
+/** What the canvas's page menu shows: see pageMenu. */
+export interface PageMenuView {
+  /** The trigger's text: the page shown, or Overview. */
+  shown: string;
+  /** Overview is shown, not a page. */
+  overview: boolean;
+  /** The agent writes some page: the trigger has a dot. */
+  anyWriting: boolean;
+  pages: { name: string; current: boolean; written: boolean; writing: boolean }[];
+}
+
+/** The canvas's page menu: its trigger names the page shown (`page`, null
+ *  for Overview) and has a dot while the agent writes any page; it lists
+ *  the design's pages, or index alone, not written yet, before the first. */
+export function pageMenu(names: string[], page: string | null, writing: string | null): PageMenuView {
+  return {
+    shown: page ?? "Overview",
+    overview: page === null,
+    anyWriting: writing !== null,
+    pages: (names.length ? names : ["index"]).map((name) => ({ name, current: name === page, written: names.includes(name), writing: name === writing })),
+  };
 }
 
 /** What the canvas does with the pointer: View lets the page have it,

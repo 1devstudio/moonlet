@@ -6,7 +6,7 @@
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { $, $$, browser, expect } from "@wdio/globals";
-import { fill, rpc, sel, world } from "../fixtures";
+import { fill, rpc, sel, showPage, world } from "../fixtures";
 
 const w = world();
 const FAKE = join(w.root, "bin", "claude");
@@ -162,7 +162,7 @@ describe("A design's comments", () => {
   });
 
   it("counts each page's open comments in Overview", async () => {
-    await $('//nav[@aria-label="Pages"]//button[normalize-space()="Overview"]').click();
+    await showPage("Overview");
     await expect($('//button[@aria-label="index.html"]')).toHaveText(expect.stringContaining("1"));
     await expect($$('//button[@aria-label="index.html"]//*[@title="1 open comment"]')).toBeElementsArrayOfSize(1);
   });
