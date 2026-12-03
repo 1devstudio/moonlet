@@ -76,6 +76,8 @@ impl Team {
             project_ids: req.project_ids,
             paused: false,
             board_changes: false,
+            chat_mode: None,
+            write_dirs: Vec::new(),
             chat: None,
             hired_at: now,
         };
@@ -124,6 +126,12 @@ impl Team {
         }
         if let Some(on) = req.board_changes {
             t.board_changes = on;
+        }
+        if req.chat_mode.is_some() {
+            t.chat_mode = req.chat_mode;
+        }
+        if let Some(dirs) = req.write_dirs {
+            t.write_dirs = dirs;
         }
         saved.teammates[at] = t.clone();
         self.save(&saved)?;
@@ -260,22 +268,99 @@ pub fn may_ask_task(t: &Teammate, kind: &str) -> Result<()> {
     Ok(())
 }
 
+/// The modes a teammate's own chat runs in: Plan would have it do nothing,
+/// and a chat that asks nobody is not offered.
+pub const CHAT_MODES: [&str; 3] = ["manual", "acceptEdits", "auto"];
+
+/// The files Claude reads its settings, memory and MCP servers from.
+const AGENT_FILES: [&str; 4] = [".claude/**", "CLAUDE.md", "CLAUDE.local.md", ".mcp.json"];
+
+/// Refuses `dir` as a folder a teammate writes in when it holds one of the
+/// folders of `code`: the rule that allows `dir` would cover the code, and
+/// the rule that denies the code names it in one letter case only, while
+/// the Mac's disk takes any. The code's own folder, and one inside it, are
+/// the user's to give.
+pub fn check_write_dir(dir: &str, code: &[String]) -> Result<()> {
+    let low = dir.to_lowercase();
+    // A folder there, given by name, has no rule to keep the chat from it:
+    // the rules above close such folders only below a folder it was given.
+    if Path::new(&low).components().any(|part| part.as_os_str() == ".claude") {
+        bail!("{dir} is a folder Claude reads its rules from");
+    }
+    if dir.contains(['*', '?', '[', ']', '{', '}', '(', ')', '!', '\\']) {
+        bail!("{dir} has a character a rule cannot name: give a folder with a plainer name");
+    }
+    match code.iter().find(|c| c.to_lowercase() != low && within(&c.to_lowercase(), &low)) {
+        Some(c) => bail!("{dir} holds {c}: give a folder beside it or inside it"),
+        None => Ok(()),
+    }
+}
+
+/// `name` as a pattern that matches it in any letter case: the Mac's disk
+/// takes `.Claude` for `.claude`, whatever case a rule's matcher keeps to.
+fn any_case(name: &str) -> String {
+    name.chars()
+        .map(|c| if c.is_ascii_alphabetic() { format!("[{}{}]", c.to_ascii_lowercase(), c.to_ascii_uppercase()) } else { c.to_string() })
+        .collect()
+}
+
+/// Whether `inner` is `outer` or a folder inside it.
+fn within(inner: &str, outer: &str) -> bool {
+    Path::new(inner).starts_with(outer)
+}
+
+/// Claude's rule for editing anything in the folder `dir`, an absolute path.
+fn edit_in(dir: &str) -> String {
+    format!("Edit(/{}/**)", dir.trim_end_matches('/'))
+}
+
 /// The launch of a teammate's chat in its folder `dir`. `projects` are the
-/// names of the projects it may work in, and `bin` the real path of the
-/// `moonlet` binary: a command naming it another way is never allowed by a
-/// rule.
-pub fn chat_launch(t: &Teammate, projects: &[String], dir: &Path, bin: &Path) -> Launch {
+/// names of the projects it may work in, `code` the folders that hold code
+/// on this host (the projects and the sessions' worktrees), each by every
+/// path that names it, and `bin` the
+/// real path of the `moonlet` binary: a command naming it another way is
+/// never allowed by a rule.
+///
+/// It may write in its own folder and in the folders the user gave it, and
+/// never in a folder of code: a deny rule beats every allow, so a folder of
+/// code the user gave it a folder in is left to the chat's mode instead.
+/// A folder of code inside a folder it was given stays denied.
+pub fn chat_launch(t: &Teammate, projects: &[String], code: &[Vec<String>], dir: &Path, bin: &Path) -> Launch {
     let bin = bin.display();
-    let settings = serde_json::json!({
-        "permissions": {
-            "allow": [
-                format!("Bash({bin} session:*)"),
-                format!("Bash({bin} project:*)"),
-                format!("Bash({bin} task:*)"),
-            ],
-            "deny": ["Edit", "Write", "NotebookEdit"],
+    let own = dir.display().to_string();
+    let mut allow = vec![
+        format!("Bash({bin} session:*)"),
+        format!("Bash({bin} project:*)"),
+        format!("Bash({bin} task:*)"),
+        "WebFetch".to_string(),
+        "WebSearch".to_string(),
+        edit_in(&own),
+    ];
+    allow.extend(t.write_dirs.iter().map(|d| edit_in(d)));
+    // Each is named twice, as written and in any letter case, should a
+    // matcher not take the second form.
+    // What an agent reads its own rules from (settings and hooks, memory,
+    // MCP servers) is closed in every folder the chat writes in: the chat
+    // runs in its own folder, and a settings file written there would give
+    // it whatever it asked for at its next start.
+    let mut deny: Vec<String> = std::iter::once(&own)
+        .chain(&t.write_dirs)
+        .flat_map(|d| AGENT_FILES.into_iter().flat_map(move |f| [f.to_string(), any_case(f)]).map(move |f| format!("Edit(/{}/**/{f})", d.trim_end_matches('/'))))
+        .collect();
+    // A folder of code stays closed inside a folder the chat was given:
+    // that folder's allow rule would open all of the code. None is given so
+    // any more, but a project may be added inside a folder given before.
+    // Only a folder the user gave it inside the code opens that code's
+    // rule, by every path that names the code.
+    let holds_it = |w: &String, names: &[String]| check_write_dir(w, names).is_err();
+    let lies_in_it = |w: &String, names: &[String]| names.iter().any(|c| within(&w.to_lowercase(), &c.to_lowercase()));
+    for names in code {
+        let open = !t.write_dirs.iter().any(|w| holds_it(w, names)) && t.write_dirs.iter().any(|w| lies_in_it(w, names));
+        if !open {
+            deny.extend(names.iter().map(|c| edit_in(c)));
         }
-    });
+    }
+    let settings = serde_json::json!({ "permissions": { "allow": allow, "deny": deny } });
     let mut prompt = format!(
         "You are {}, {} on this moonlet workspace's team.\n\n",
         t.name, t.role
@@ -287,7 +372,8 @@ pub fn chat_launch(t: &Teammate, projects: &[String], dir: &Path, bin: &Path) ->
         ));
     }
     prompt.push_str(&format!(
-        "You never edit code yourself. You get work done by starting sessions and following them, \
+        "You never edit code yourself. You may write files in your own folder `{own}`{}.\n\
+         You get work done by starting sessions and following them, \
          with the moonlet command at `{bin}`, always run by that path:\n\
          - `project ls` lists the projects you may work in.\n\
          - `session new <project> <prompt>` starts a session whose agent does the work.\n\
@@ -297,6 +383,10 @@ pub fn chat_launch(t: &Teammate, projects: &[String], dir: &Path, bin: &Path) ->
          and `task move <key> <column>` and `task comment <key> <text>` change a task{}.\n\n\
          Projects you may work in: {}.\n\n\
          Say hello in one line, then wait for the first request.",
+        match t.write_dirs.as_slice() {
+            [] => String::new(),
+            dirs => format!(", and in {}", dirs.iter().map(|d| format!("`{d}`")).collect::<Vec<_>>().join(" and ")),
+        },
         if t.board_changes {
             ""
         } else {
@@ -310,12 +400,12 @@ pub fn chat_launch(t: &Teammate, projects: &[String], dir: &Path, bin: &Path) ->
     ));
     Launch {
         cwd: dir.display().to_string(),
-        add_dirs: vec![],
+        add_dirs: t.write_dirs.clone(),
         settings: settings.to_string(),
         title: t.name.clone(),
-        // The chat asks before anything its rules do not allow, whatever
-        // mode the teammate's sessions run in.
-        mode: "manual".into(),
+        // Manual unless the user picked another: the chat then asks before
+        // anything its rules do not allow.
+        mode: t.chat_mode.clone().unwrap_or_else(|| "manual".into()),
         prompt,
     }
 }
@@ -501,6 +591,7 @@ mod tests {
         let launch = chat_launch(
             &t,
             &["storefront".to_string(), "api".to_string()],
+            &[vec!["/code/storefront".to_string()], vec!["/home/worktrees".to_string()]],
             Path::new("/home/team/t1"),
             Path::new("/opt/moonlet"),
         );
@@ -533,8 +624,117 @@ mod tests {
         );
         assert_eq!(
             launch.settings,
-            r#"{"permissions":{"allow":["Bash(/opt/moonlet session:*)","Bash(/opt/moonlet project:*)","Bash(/opt/moonlet task:*)"],"deny":["Edit","Write","NotebookEdit"]}}"#
+            r#"{"permissions":{"allow":["Bash(/opt/moonlet session:*)","Bash(/opt/moonlet project:*)","Bash(/opt/moonlet task:*)","WebFetch","WebSearch","Edit(//home/team/t1/**)"],"deny":["Edit(//home/team/t1/**/.claude/**)","Edit(//home/team/t1/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//home/team/t1/**/CLAUDE.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//home/team/t1/**/CLAUDE.local.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//home/team/t1/**/.mcp.json)","Edit(//home/team/t1/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//code/storefront/**)","Edit(//home/worktrees/**)"]}}"#
         );
+        assert_eq!(launch.add_dirs, Vec::<String>::new());
+        assert!(
+            launch.prompt.contains("You never edit code yourself. You may write files in your own folder `/home/team/t1`.\n"),
+            "{}",
+            launch.prompt
+        );
+    }
+
+    #[test]
+    fn a_teammates_chat_runs_in_its_own_mode_and_writes_in_the_folders_it_is_given() {
+        let (_dir, team) = team();
+        team.hire(mira(), "t1".into(), 1).unwrap();
+        let t = team
+            .update(TeamUpdate {
+                id: "t1".into(),
+                chat_mode: Some("auto".into()),
+                write_dirs: Some(vec!["/Users/alex/notes".into(), "/code/storefront/docs".into()]),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(t.chat_mode.as_deref(), Some("auto"));
+        assert_eq!(t.write_dirs, ["/Users/alex/notes", "/code/storefront/docs"]);
+        let code = ["/code/storefront", "/code/api", "/Users/alex/notes/site", "/home/worktrees"].map(|c| vec![c.to_string()]);
+        let launch = chat_launch(&t, &[], &code, Path::new("/home/team/t1"), Path::new("/opt/moonlet"));
+        assert_eq!(launch.mode, "auto");
+        assert_eq!(launch.add_dirs, ["/Users/alex/notes", "/code/storefront/docs"]);
+        // A folder of code is closed to it, also inside a folder it was
+        // given, unless the user gave it a folder there: a deny would close
+        // that one too. What an agent reads its own rules from is closed in
+        // every folder it writes in.
+        assert_eq!(
+            launch.settings,
+            r#"{"permissions":{"allow":["Bash(/opt/moonlet session:*)","Bash(/opt/moonlet project:*)","Bash(/opt/moonlet task:*)","WebFetch","WebSearch","Edit(//home/team/t1/**)","Edit(//Users/alex/notes/**)","Edit(//code/storefront/docs/**)"],"deny":["Edit(//home/team/t1/**/.claude/**)","Edit(//home/team/t1/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//home/team/t1/**/CLAUDE.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//home/team/t1/**/CLAUDE.local.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//home/team/t1/**/.mcp.json)","Edit(//home/team/t1/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//Users/alex/notes/**/.claude/**)","Edit(//Users/alex/notes/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//Users/alex/notes/**/CLAUDE.md)","Edit(//Users/alex/notes/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//Users/alex/notes/**/CLAUDE.local.md)","Edit(//Users/alex/notes/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//Users/alex/notes/**/.mcp.json)","Edit(//Users/alex/notes/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//code/storefront/docs/**/.claude/**)","Edit(//code/storefront/docs/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//code/storefront/docs/**/CLAUDE.md)","Edit(//code/storefront/docs/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//code/storefront/docs/**/CLAUDE.local.md)","Edit(//code/storefront/docs/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//code/storefront/docs/**/.mcp.json)","Edit(//code/storefront/docs/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//code/api/**)","Edit(//Users/alex/notes/site/**)","Edit(//home/worktrees/**)"]}}"#
+        );
+        assert!(
+            launch
+                .prompt
+                .contains("You may write files in your own folder `/home/team/t1`, and in `/Users/alex/notes` and `/code/storefront/docs`.\n"),
+            "{}",
+            launch.prompt
+        );
+    }
+
+    #[test]
+    fn code_stays_closed_inside_a_folder_a_teammate_was_given() {
+        let (_dir, team) = team();
+        team.hire(mira(), "t1".into(), 1).unwrap();
+        let dirs = vec!["/code".to_string(), "/code/storefront/docs".to_string()];
+        let t = team.update(TeamUpdate { id: "t1".into(), write_dirs: Some(dirs), ..Default::default() }).unwrap();
+        let code = ["/code/storefront", "/code/api"].map(|c| vec![c.to_string()]);
+        let launch = chat_launch(&t, &[], &code, Path::new("/home/team/t1"), Path::new("/opt/moonlet"));
+        let rules: serde_json::Value = serde_json::from_str(&launch.settings).unwrap();
+        let deny: Vec<&str> = rules["permissions"]["deny"].as_array().unwrap().iter().filter_map(|r| r.as_str()).collect();
+        // The folder given inside storefront does not open it: /code, given
+        // too, would then let the chat edit all of it.
+        assert!(deny.contains(&"Edit(//code/storefront/**)"), "{deny:?}");
+        assert!(deny.contains(&"Edit(//code/api/**)"), "{deny:?}");
+    }
+
+    #[test]
+    fn a_folder_given_in_code_opens_it_by_every_path_that_names_it() {
+        let (_dir, team) = team();
+        team.hire(mira(), "t1".into(), 1).unwrap();
+        let dirs = vec!["/private/code/Storefront/docs".to_string()];
+        let t = team.update(TeamUpdate { id: "t1".into(), write_dirs: Some(dirs), ..Default::default() }).unwrap();
+        // The project is named by its real path and by the linked one it
+        // was added by, and the disk does not tell letter case apart.
+        let code = [vec!["/private/code/storefront".to_string(), "/code/storefront".to_string()], vec!["/code/api".to_string()]];
+        let launch = chat_launch(&t, &[], &code, Path::new("/home/team/t1"), Path::new("/opt/moonlet"));
+        let rules: serde_json::Value = serde_json::from_str(&launch.settings).unwrap();
+        let deny: Vec<&str> = rules["permissions"]["deny"].as_array().unwrap().iter().filter_map(|r| r.as_str()).filter(|r| r.contains("/code/")).filter(|r| !r.contains("/docs/")).collect();
+        assert_eq!(deny, ["Edit(//code/api/**)"]);
+    }
+
+    #[test]
+    fn a_folder_claude_reads_its_rules_from_is_not_given_to_a_teammate() {
+        for dir in ["/code/storefront/.claude", "/Users/alex/.Claude/skills"] {
+            assert_eq!(
+                check_write_dir(dir, &[]).unwrap_err().to_string(),
+                format!("{dir} is a folder Claude reads its rules from")
+            );
+        }
+        assert!(check_write_dir("/Users/alex/claude-notes", &[]).is_ok());
+        // A rule reads these characters as a pattern, not as the folder.
+        for dir in ["/Users/alex/notes [v2]", "/Users/alex/notes(old)", "/Users/alex/n*tes"] {
+            assert_eq!(
+                check_write_dir(dir, &[]).unwrap_err().to_string(),
+                format!("{dir} has a character a rule cannot name: give a folder with a plainer name")
+            );
+        }
+    }
+
+    #[test]
+    fn a_folder_that_holds_code_is_not_given_to_a_teammate() {
+        let code = ["/code/storefront", "/home/worktrees"].map(String::from);
+        // Letter case does not tell folders apart on the Mac's disk.
+        for dir in ["/code", "/Code", "/"] {
+            assert_eq!(
+                check_write_dir(dir, &code).unwrap_err().to_string(),
+                format!("{dir} holds /code/storefront: give a folder beside it or inside it")
+            );
+        }
+        assert_eq!(
+            check_write_dir("/HOME", &code).unwrap_err().to_string(),
+            "/HOME holds /home/worktrees: give a folder beside it or inside it"
+        );
+        for dir in ["/code/storefront", "/code/storefront/docs", "/code/store", "/Users/alex/notes"] {
+            assert!(check_write_dir(dir, &code).is_ok(), "{dir}");
+        }
     }
 
     #[test]

@@ -332,6 +332,13 @@ impl ChatManager {
         self.chats.lock().unwrap().contains_key(&id)
     }
 
+    /// The chat whose agent is one of `pids`: the chat a process was
+    /// started from, given the process and its parents.
+    pub fn chat_of_process(&self, pids: &[u32]) -> Option<TerminalId> {
+        let chats: Vec<(TerminalId, Arc<Chat>)> = self.chats.lock().unwrap().iter().map(|(id, c)| (*id, c.clone())).collect();
+        chats.into_iter().find(|(_, c)| c.inner.lock().unwrap().pid.is_some_and(|p| pids.contains(&p))).map(|(id, _)| id)
+    }
+
     /// The process of the agent `id` runs now, when it runs one.
     pub fn agent_pid(&self, id: TerminalId) -> Option<u32> {
         self.get(id).ok()?.inner.lock().unwrap().pid
@@ -934,6 +941,23 @@ impl ChatManager {
             inner.cfg.mode = mode.clone();
             inner.state.mode = mode;
         }
+        inner.restart = true;
+        self.apply(&chat, &mut inner, vec![Out::State]);
+        Ok(inner.state.clone())
+    }
+
+    /// Replaces what a chat was started with (X127): its mode, the
+    /// directories it may work in and its own settings. It
+    /// applies from the next message, which restarts the agent.
+    pub fn relaunch(&self, id: TerminalId, launch: crate::design::agent::Launch) -> Result<ChatState> {
+        check_mode(Some(&launch.mode))?;
+        let chat = self.get(id)?;
+        let mut inner = chat.inner.lock().unwrap();
+        inner.cfg.mode = Some(launch.mode.clone());
+        inner.state.mode = Some(launch.mode);
+        inner.cfg.add_dirs = launch.add_dirs.clone();
+        inner.state.add_dirs = launch.add_dirs;
+        inner.cfg.settings = Some(launch.settings);
         inner.restart = true;
         self.apply(&chat, &mut inner, vec![Out::State]);
         Ok(inner.state.clone())

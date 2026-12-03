@@ -1048,6 +1048,12 @@ pub struct Teammate {
     /// It may move tasks and comment on them, as the user, through the app.
     #[serde(default)]
     pub board_changes: bool,
+    /// The permission mode of its own chat; none is Manual.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_mode: Option<String>,
+    /// Folders it may write files in, besides its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub write_dirs: Vec<String>,
     /// Its chat's terminal, once started.
     #[serde(default)]
     pub chat: Option<u32>,

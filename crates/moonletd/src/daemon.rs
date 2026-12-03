@@ -1104,6 +1104,10 @@ impl Daemon {
         );
         let chats = ChatManager::new(terminals.clone(), chats_dir(&moonlet_core::paths::home()));
         sessions.set_chats(chats.clone());
+        // A teammate's chat is allowed this binary by its real path (X127).
+        if let Ok(bin) = moonlet_cli_path() {
+            sessions.set_cli(&bin);
+        }
         // Every plan a session's chat proposes is a plan artifact (X114).
         let plans = Arc::new(moonlet_core::artifact::Plans::new(&moonlet_core::paths::home()));
         chats.keep_plans(plans.clone());
@@ -2305,7 +2309,14 @@ impl Daemon {
                 ok(true)
             }
             m::CHAT_SETTINGS => {
-                let r: m::ChatSettings = params(p)?;
+                let mut r: m::ChatSettings = params(p)?;
+                // The mode of a teammate's chat is the teammate's (X127):
+                // it is saved there, checked, and shown in its Profile.
+                if let (Some(mode), Some(t)) = (r.mode.take_if(|_| self.sessions.teammate_of(r.id).is_some()), self.sessions.teammate_of(r.id)) {
+                    let bin = moonlet_cli_path().map_err(internal)?;
+                    let change = m::TeamUpdate { id: t.id, chat_mode: Some(mode), ..Default::default() };
+                    self.sessions.update_teammate(change, &bin).map_err(internal)?;
+                }
                 ok(self.chats.settings(r.id, r.model, r.effort, r.mode).map_err(internal)?)
             }
             m::CHAT_MCP => {
@@ -2315,6 +2326,11 @@ impl Daemon {
             }
             m::CHAT_ADD_DIR => {
                 let r: m::ChatAddDir = params(p)?;
+                // A teammate's folders are given in its Profile, where they
+                // are checked (X127).
+                if let Some(t) = self.sessions.teammate_of(r.id) {
+                    return Err(RpcError::new("forbidden", format!("give {} a folder in its Profile", t.name)));
+                }
                 ok(self.chats.add_dir(r.id, &r.path).map_err(internal)?)
             }
             m::TERMINAL_LIST => ok(s.list()),
@@ -7824,6 +7840,15 @@ impl Daemon {
         }
     }
 
+    /// The chat or terminal of this daemon the calling process was started
+    /// from (X127), found by following its parents: what a request says of
+    /// its own terminal is the caller's word, this is not. None for the app
+    /// and for a process no terminal of this daemon started.
+    async fn calling_terminal(&self, conn: &Conn) -> Option<moonlet_proto::TerminalId> {
+        let lineage = crate::signin::lineage(conn.peer_pid?, std::process::id()).await;
+        self.chats.chat_of_process(&lineage).or_else(|| self.terminals.terminal_of_process(&lineage))
+    }
+
     /// Whether a connection on the local socket is this Mac's app (X75):
     /// its `hello` sent the app credential, and the process at the other
     /// end, as the kernel says, runs the app beside this daemon's
@@ -8603,7 +8628,10 @@ impl Daemon {
             }
             m::TEAM_LIST => ok(w.list_team()),
             m::TEAM_HIRE => ok(w.hire_teammate(params(p)?).map_err(internal)?),
-            m::TEAM_UPDATE => ok(w.update_teammate(params(p)?).map_err(internal)?),
+            m::TEAM_UPDATE => {
+                let bin = moonlet_cli_path().map_err(internal)?;
+                ok(w.update_teammate(params(p)?, &bin).map_err(internal)?)
+            }
             m::TEAM_LET_GO => {
                 let r: m::TeamId = params(p)?;
                 w.let_go_teammate(&r.id).map_err(internal)?;
@@ -8790,7 +8818,7 @@ impl Daemon {
                 // Callers from before teammates send no params; a terminal
                 // that cannot be read is refused, not taken as no teammate.
                 let r: m::ProjectList = if p.is_null() { m::ProjectList::default() } else { params(p)? };
-                ok(w.projects_for(r.terminal))
+                ok(w.projects_for(self.calling_terminal(conn).await.or(r.terminal)))
             }
             m::PROJECT_IDENTITY => {
                 let r: m::GitPath = params(p)?;
@@ -8850,6 +8878,11 @@ impl Daemon {
             }
             m::SESSION_CREATE => {
                 let mut req: m::SessionCreate = params(p)?;
+                // Who asks is the process's own chat or terminal, whatever
+                // the request names (X127).
+                if let Some(own) = self.calling_terminal(conn).await {
+                    req.spawned_by = Some(own);
+                }
                 let Some(pick) = req.design.clone() else {
                     return ok(w.create_session(req).await.map_err(internal)?);
                 };
@@ -9076,7 +9109,7 @@ impl Daemon {
             }
             m::TEAM_TASKS => {
                 let r: m::TeamTerminal = params(p)?;
-                let workspace = w.board_workspace(r.terminal).map_err(internal)?;
+                let workspace = w.board_workspace(self.calling_terminal(conn).await.unwrap_or(r.terminal)).map_err(internal)?;
                 self.prune_boards();
                 ok(self.task_snapshots.get(Some(&workspace)))
             }

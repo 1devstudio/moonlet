@@ -304,6 +304,13 @@ impl TerminalManager {
             .collect()
     }
 
+    /// The terminal whose shell is one of `pids`: the terminal a process
+    /// was started from, given the process and its parents.
+    pub fn terminal_of_process(&self, pids: &[u32]) -> Option<TerminalId> {
+        let terminals = self.terminals.lock().unwrap();
+        terminals.iter().find(|(_, t)| t.state.lock().unwrap().pty.as_ref().is_some_and(|p| pids.contains(&p.pid()))).map(|(id, _)| *id)
+    }
+
     pub fn list(&self) -> Vec<TerminalInfo> {
         self.terminals
             .lock()

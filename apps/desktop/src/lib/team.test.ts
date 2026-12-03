@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Session, Teammate } from "./protocol";
-import { ROLE_TEMPLATES, SESSION_MODES, canHire, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects } from "./team";
+import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects } from "./team";
 
 const mate = (over: Partial<Teammate>): Teammate => ({
   id: "t1",
@@ -198,5 +198,24 @@ describe("a teammate's Profile", () => {
     expect(profileEdit(t, "name", "  ")).toBeNull();
     expect(profileEdit(t, "role", "")).toBeNull();
     expect(profileEdit(t, "instructions", "")).toEqual({ id: "t1", instructions: "" });
+  });
+  it("shows the mode of a teammate's chat, Manual until the user picks another", () => {
+    expect(CHAT_MODES.map((m) => m.label)).toEqual(["Manual", "Accept edits", "Auto"]);
+    expect(chatMode(mate({}))).toBe("manual");
+    expect(chatMode(mate({ chat_mode: "acceptEdits" }))).toBe("acceptEdits");
+  });
+
+  it("adds a folder a teammate may write in once, and takes one away", () => {
+    const t = mate({ write_dirs: ["/Users/sam/Documents"] });
+    expect(addWriteDir(t, " /Users/sam/Notes ")).toEqual({ id: "t1", write_dirs: ["/Users/sam/Documents", "/Users/sam/Notes"] });
+    expect(addWriteDir(t, "/Users/sam/Documents/")).toBeNull();
+    expect(addWriteDir(t, "  ")).toBeNull();
+    expect(addWriteDir(mate({}), "~/Notes")).toEqual({ id: "t1", write_dirs: ["~/Notes"] });
+    expect(removeWriteDir(t, "/Users/sam/Documents")).toEqual({ id: "t1", write_dirs: [] });
+  });
+  it("says what each mode of a teammate's chat lets it do unasked", () => {
+    expect(chatModeHint("Mira", "manual")).toBe("Mira asks before anything but its moonlet commands, reading the web and writing in its folders.");
+    expect(chatModeHint("Mira", "acceptEdits")).toBe("Mira also runs file commands such as mkdir and mv in its folders without asking.");
+    expect(chatModeHint("Mira", "auto")).toBe("Mira decides alone what is safe to run. A command Mira runs can write outside its folders.");
   });
 });

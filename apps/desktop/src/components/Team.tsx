@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { cx } from "../lib/cx";
 import type { AgentState, Session, Teammate, WorkspaceColor } from "../lib/protocol";
 import { errorMessage, shownWorkspace, useStore } from "../lib/store";
-import { ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, canHire, chatToStart, hireParams, nextColor, profileEdit, projectSwitches, sessionMode, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects } from "../lib/team";
+import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, sessionMode, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects } from "../lib/team";
 import { hire, letGo, openTeammate, setPaused, startChat, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
 import { AgentView } from "./AgentView";
 import { Menu } from "./Menu";
@@ -219,6 +219,40 @@ function ProfileField({ host, t, field, label, hint, area }: { host: string; t: 
   );
 }
 
+/** The folders the teammate may write files in, besides its own. */
+function WriteDirs({ host, t }: { host: string; t: Teammate }) {
+  const [path, setPath] = useState("");
+  const add = () => {
+    const patch = addWriteDir(t, path);
+    if (patch) updateTeammate(host, patch);
+    setPath("");
+  };
+  return (
+    <div className="mb-3">
+      <span className="mb-1 block ui-text-11.5 font-medium text-muted">{`Folders ${t.name} may write to`}</span>
+      <ul aria-label="Write folders" className="flex flex-col gap-1.5">
+        {(t.write_dirs ?? []).map((d) => (
+          <li key={d} className="flex items-center gap-2">
+            <span className="ui-text-12 min-w-0 flex-1 truncate font-mono text-muted" title={d}>
+              {d}
+            </span>
+            <Button size="sm" variant="ghost" aria-label={`Remove ${d}`} onClick={() => updateTeammate(host, removeWriteDir(t, d))}>
+              Remove
+            </Button>
+          </li>
+        ))}
+        <li className="flex items-center gap-2">
+          <input aria-label="Folder path" placeholder="~/Documents/notes" className={inputCls} value={path} onChange={(e) => setPath(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add()} />
+          <Button size="sm" disabled={!path.trim()} onClick={add}>
+            Add
+          </Button>
+        </li>
+      </ul>
+      <span className="mt-1 block ui-text-11 text-faint">{`${t.name} always writes in its own folder. Code stays with the sessions.`}</span>
+    </div>
+  );
+}
+
 /** The teammate's Profile beside its chat: who it is, where it may work,
  *  whether it may change tasks, and letting it go. */
 function Profile({ host, t, workspace }: { host: string; t: Teammate; workspace: string }) {
@@ -256,6 +290,18 @@ function Profile({ host, t, workspace }: { host: string; t: Teammate; workspace:
         <Card>
           <SwitchRow label="Board changes" hint={`${t.name} may move tasks and comment on them, as you.`} on={!!t.board_changes} onChange={(on) => updateTeammate(host, { id: t.id, board_changes: on })} />
         </Card>
+      </Section>
+      <Section title="Chat" hint={`What ${t.name} does in its own chat. A change counts from ${t.name}'s next message.`}>
+        <Field label={`Mode of ${t.name}'s chat`} hint={chatModeHint(t.name, chatMode(t))}>
+          <select aria-label="Chat mode" className={selectCls} value={chatMode(t)} onChange={(e) => updateTeammate(host, { id: t.id, chat_mode: e.target.value })}>
+            {CHAT_MODES.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <WriteDirs host={host} t={t} />
       </Section>
       <Section title="Let go">
         <Card danger>

@@ -483,3 +483,74 @@ done
         assert_eq!(finished(&d.home.path().join(format!("ran{}", n + 2))).await, printed, "{command}");
     }
 }
+
+/// X127: a teammate is known by the process that asks, not by the terminal
+/// the command names, so a command from its chat that hides the terminal
+/// is still held to the teammate's projects.
+#[tokio::test]
+async fn a_command_from_a_teammates_chat_is_the_teammates_whatever_it_names() {
+    use serde_json::{Value, json};
+    // A `claude` that, at each message, runs the shell line the test left
+    // for it and keeps what that printed.
+    let script = r#"#!/bin/sh
+n=0
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"initialize"'*) echo '{"type":"system","subtype":"init","session_id":"sess-1","model":"fake"}' ;;
+    *'"type":"user"'*)
+      n=$((n+1))
+      sh "$HOME/line" > "$HOME/ran$n.tmp" 2>&1
+      echo "exit=$?" >> "$HOME/ran$n.tmp"
+      mv "$HOME/ran$n.tmp" "$HOME/ran$n"
+      echo '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1}}' ;;
+  esac
+done
+"#;
+    let d = Daemon::with_claude(script).await;
+    let (api, web) = (d.home.path().join("code/api"), d.home.path().join("code/web"));
+    git_repo(&api);
+    git_repo(&web);
+    let mut c = Client::connect_app(&d.socket, d.home.path()).await.unwrap();
+    let api_p: Project = c.request(methods::PROJECT_ADD, json!({"path": api})).await.unwrap();
+    let _web: Project = c.request(methods::PROJECT_ADD, json!({"path": web})).await.unwrap();
+    let ws: Value = c.request(methods::WORKSPACE_LIST, ()).await.unwrap();
+    let mira: Value = c
+        .request(methods::TEAM_HIRE, json!({"workspace": ws[0]["id"], "name": "Mira", "role": "CTO", "project_ids": [api_p.id], "all_projects": false}))
+        .await
+        .unwrap();
+    let moonlet = Path::new(env!("CARGO_BIN_EXE_moonlet")).canonicalize().unwrap();
+    let line = d.home.path().join("line");
+
+    // The chat's first message: the projects, asked for with no terminal named.
+    std::fs::write(&line, format!("env -u MOONLET_TERMINAL_ID '{}' project ls", moonlet.display())).unwrap();
+    let chat: Value = c.request(methods::TEAM_CHAT, json!({"id": mira["id"]})).await.unwrap();
+    assert_eq!(
+        finished(&d.home.path().join("ran1")).await,
+        format!("NAME                 BASE         PATH\napi                  main         {}\nexit=0\n", api_p.path)
+    );
+
+    // A session outside its projects, asked for the same way.
+    std::fs::write(&line, format!("env -u MOONLET_TERMINAL_ID '{}' session new web --agent none 'Add a download button'", moonlet.display())).unwrap();
+    let _: Value = c.request(methods::CHAT_SEND, json!({"id": chat["chat"], "text": "Go on"})).await.unwrap();
+    // The project is none of the teammate's, so the command does not know it.
+    assert_eq!(finished(&d.home.path().join("ran2")).await, "moonlet: no project \"web\"; known projects: api\nexit=1\n");
+    let sessions: Vec<Session> = c.request(methods::SESSION_LIST, json!({})).await.unwrap();
+    assert!(sessions.is_empty(), "no session was started");
+
+    // Naming a terminal that is not its own changes nothing: the projects
+    // and the board are still the teammate's.
+    std::fs::write(&line, format!("MOONLET_TERMINAL_ID=424242 '{}' project ls", moonlet.display())).unwrap();
+    let _: Value = c.request(methods::CHAT_SEND, json!({"id": chat["chat"], "text": "Go on"})).await.unwrap();
+    assert_eq!(
+        finished(&d.home.path().join("ran3")).await,
+        format!("NAME                 BASE         PATH\napi                  main         {}\nexit=0\n", api_p.path)
+    );
+    let _: bool = c
+        .request(methods::TASKS_SET_SNAPSHOT, json!({"workspace": ws[0]["id"], "snapshot": {"version": 1, "tasks": [{"key": "ACME-212"}]}}))
+        .await
+        .unwrap();
+    std::fs::write(&line, format!("MOONLET_TERMINAL_ID=424242 '{}' task ls --json", moonlet.display())).unwrap();
+    let _: Value = c.request(methods::CHAT_SEND, json!({"id": chat["chat"], "text": "Go on"})).await.unwrap();
+    let board = finished(&d.home.path().join("ran4")).await;
+    assert!(board.contains("ACME-212") && board.ends_with("exit=0\n"), "{board}");
+}
