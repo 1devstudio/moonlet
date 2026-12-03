@@ -261,6 +261,7 @@ export function Menu({
                 className="mb-1 w-full rounded-md bg-panel-2 px-2.5 py-1.5 ui-text-13 outline-none placeholder:text-faint"
               />
             )}
+            {/* A long list (a design's pages) scrolls: the window less room for the trigger above it. */}
             <div className={cx("overflow-y-auto", search ? "max-h-[320px]" : "max-h-[calc(100vh-96px)]")}>
               <MenuItems items={items} active={now} onActive={activate} onClose={() => setRect(null)} />
             </div>

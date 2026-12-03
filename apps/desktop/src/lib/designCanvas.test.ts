@@ -60,17 +60,18 @@ describe("the page menu", () => {
   it("names the page shown, or Overview, and lists every page with whether it is written or being written", () => {
     expect(pageMenu(["index", "git-a"], "git-a", "index")).toEqual({
       shown: "git-a",
-      writing: true,
+      overview: false,
+      anyWriting: true,
       pages: [
         { name: "index", current: false, written: true, writing: true },
         { name: "git-a", current: true, written: true, writing: false },
       ],
     });
-    expect(pageMenu(["index"], null, null)).toEqual({ shown: "Overview", writing: false, pages: [{ name: "index", current: false, written: true, writing: false }] });
+    expect(pageMenu(["index"], null, null)).toEqual({ shown: "Overview", overview: true, anyWriting: false, pages: [{ name: "index", current: false, written: true, writing: false }] });
   });
 
   it("lists index, not written yet, for a design with no page", () => {
-    expect(pageMenu([], "index", null)).toEqual({ shown: "index", writing: false, pages: [{ name: "index", current: true, written: false, writing: false }] });
+    expect(pageMenu([], "index", null)).toEqual({ shown: "index", overview: false, anyWriting: false, pages: [{ name: "index", current: true, written: false, writing: false }] });
   });
 });
 

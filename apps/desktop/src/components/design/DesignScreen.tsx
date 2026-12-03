@@ -52,7 +52,7 @@ import { snippetDrags, snippetsOf, type Snippet } from "../../lib/designPalette"
 import { pageUrl, snapshotPageUrl } from "../../lib/designView";
 import { previewBar, previewStep, snapshotTime, type Preview } from "../../lib/designHistory";
 import { VIEWPORTS, canvasKey, canvasScale, canvasZoom, customViewports, fitBox, sizeOf, sizeText, viewportLabel, viewportOf, viewportText, withCustomViewport, type Size } from "../../lib/designViewport";
-import { canvasTakesKeys, inTabAfter, breadcrumb, dragEdit, hintLine, pickEdit, canvasPage, canvasStep, chatAfter, editorStep, isTyping, keyAct, layerPick, modeEntered, onReport, pageMenu, undoOpen, writingPage, type CanvasAct, type CanvasMode, type CanvasState, type ChatPanel, type KeyAct, type RailTab } from "../../lib/designCanvas";
+import { canvasTakesKeys, inTabAfter, breadcrumb, dragEdit, hintLine, pickEdit, canvasPage, canvasStep, chatAfter, editorStep, isTyping, keyAct, layerPick, modeEntered, onReport, pageMenu, undoOpen, writingPage, type CanvasAct, type PageMenuView, type CanvasMode, type CanvasState, type ChatPanel, type KeyAct, type RailTab } from "../../lib/designCanvas";
 import { keyId } from "../../lib/runActions";
 import { chatCardLookup, commentCardSelector, showsPin, commentsRail, commentsTab, keepAction, openCommentsLabel, pageCounts, sendAll } from "../../lib/designComments";
 import { bridgeMessage, editMessage, helloMessage, modeMessage, paletteMessage, pinsMessage, scrollMessage, selectMessage, type DragOver, type DragResult, type Layer, type PickedElement, type Rect } from "../../lib/designBridge";
@@ -1429,8 +1429,7 @@ function PagePath({ shown, folder, page }: { shown: string; folder: string; page
 /** The canvas's pages, one dropdown: the page shown, every page of the
  *  design (a spinner on one not written yet, a dot on the one the agent
  *  writes), and Overview. */
-function PageMenu({ menu, onPick }: { menu: ReturnType<typeof pageMenu>; onPick: (page: string | null) => void }) {
-  const overview = !menu.pages.some((p) => p.current);
+function PageMenu({ menu, onPick }: { menu: PageMenuView; onPick: (page: string | null) => void }) {
   const items: MenuItem[] = [
     ...menu.pages.map((p) => ({
       label: p.name,
@@ -1440,16 +1439,16 @@ function PageMenu({ menu, onPick }: { menu: ReturnType<typeof pageMenu>; onPick:
       onSelect: () => onPick(p.name),
     })),
     { kind: "divider" },
-    { label: "Overview", icon: <LayoutGrid size={13} className="text-muted" />, checked: overview, onSelect: () => onPick(null) },
+    { label: "Overview", icon: <LayoutGrid size={13} className="text-muted" />, checked: menu.overview, onSelect: () => onPick(null) },
   ];
   return (
     <Menu
       items={items}
       trigger={(open) => (
         <button aria-label="Page" onClick={open} className="flex h-7 min-w-0 shrink items-center gap-1.5 rounded-md px-2 ui-text-13 text-fg hover:bg-panel-2">
-          {overview && <LayoutGrid size={13} className="shrink-0 text-muted" />}
+          {menu.overview && <LayoutGrid size={13} className="shrink-0 text-muted" />}
           <span className="truncate">{menu.shown}</span>
-          {menu.writing && <span aria-label="Claude is writing a page" className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />}
+          {menu.anyWriting && <span aria-label="Claude is writing a page" className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />}
           <ChevronDown size={12} className="shrink-0 text-faint" />
         </button>
       )}

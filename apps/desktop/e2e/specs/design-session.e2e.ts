@@ -135,6 +135,9 @@ describe("A session's Design tab", () => {
     await expect(panel().$(`.//*[normalize-space()="docs/design/${SLUG}/pages/index.html"]`)).toBeDisplayed();
     // The page loaded through the session's host: its bridge placed the pin.
     await expect(panel().$('.//button[@aria-label="Comment 1"]')).toBeDisplayed();
+    // The session's one design is the bar's first dropdown, before the page menu.
+    await expect(panel().$('.//button[@aria-label="Design"]')).toHaveText("Settings page");
+    await expect(panel().$('.//button[@aria-label="Design"]/following::button[@aria-label="Page"]')).toHaveText("index");
   });
 
   it("sends a comment from the canvas to the session's chat as a Comment from the Design view card", async () => {

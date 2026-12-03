@@ -409,14 +409,14 @@ export const sel = {
 };
 
 /** A design canvas's page menu: its trigger, which names the page shown. */
-export const pageMenu = () => $('//button[@aria-label="Page"]');
+export const pageButton = () => $('//button[@aria-label="Page"]');
 
 /** A page (or Overview) in the canvas's open page menu. */
 export const pageItem = (name: string) => $(`//div[@data-menu-panel]//button[.//span[normalize-space()=${lit(name)}]]`);
 
 /** Shows a page (or Overview) of the design canvas from its page menu, once the menu lists it. */
 export async function showPage(name: string) {
-  await pageMenu().click();
+  await pageButton().click();
   await pageItem(name).waitForExist();
   await pageItem(name).click();
 }
