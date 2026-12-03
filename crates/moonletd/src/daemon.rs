@@ -586,6 +586,9 @@ const LOCAL_METHODS: &[&str] = &[
     m::PROJECT_IDENTITY,
     m::WORKER_LIST,
     m::SYNC_LIST,
+    // `moonlet task …` from a teammate's chat or a session's agent (X127).
+    m::TEAM_TASKS,
+    m::TEAM_TASK_REQUEST,
 ];
 
 /// What a local connection that did not prove it is the app hears when it
@@ -1101,6 +1104,10 @@ impl Daemon {
         );
         let chats = ChatManager::new(terminals.clone(), chats_dir(&moonlet_core::paths::home()));
         sessions.set_chats(chats.clone());
+        // A teammate's chat is allowed this binary by its real path (X127).
+        if let Ok(bin) = moonlet_cli_path() {
+            sessions.set_cli(&bin);
+        }
         // Every plan a session's chat proposes is a plan artifact (X114).
         let plans = Arc::new(moonlet_core::artifact::Plans::new(&moonlet_core::paths::home()));
         chats.keep_plans(plans.clone());
@@ -2053,6 +2060,25 @@ impl Daemon {
         Ok(())
     }
 
+    /// Asks the app to act on a task of `workspace` and waits for its
+    /// answer (X76). One app does it, the longest connected: two would
+    /// create two issues. Registered under the apps' lock, so the app
+    /// leaving ends it.
+    async fn ask_app_for_task(&self, workspace: String, action: Value) -> HandlerResult {
+        let started = {
+            let apps = self.apps.lock().unwrap();
+            apps.iter().next().map(|(id, tx)| (*id, tx.clone(), self.task_relay.start(*id, workspace, action)))
+        };
+        let Some((app, tx, waiting)) = started else {
+            return Err(RpcError::new("failed", "Open moonlet on the Mac to change tasks."));
+        };
+        if !tx.send(moonlet_proto::Frame::Json(Message::event(m::EV_TASKS_REQUEST, &waiting.event))) {
+            self.task_relay.closed(app);
+        }
+        let result = self.task_relay.wait(waiting).await.map_err(|e| RpcError::new("failed", e.to_string()))?;
+        ok(result)
+    }
+
     async fn handle_call(self: &Arc<Self>, conn: &Arc<Conn>, method: &str, p: Value) -> HandlerResult {
         // A cloud machine reaches only what a worker needs (X63), for the
         // whole life of its connection: its device is forgotten while its
@@ -2244,6 +2270,8 @@ impl Daemon {
             m::CHAT_SEND => {
                 let r: m::ChatSend = params(p)?;
                 self.not_a_copys_agent(r.id)?;
+                self.only_the_user_messages_a_teammate(conn, r.id)?;
+                self.sessions.check_teammate_takes_messages(r.id).map_err(internal)?;
                 self.keep_before_message(r.id).await;
                 self.chats.send(r.id, &r.text, &r.images).map_err(internal)?;
                 ok(true)
@@ -2262,6 +2290,7 @@ impl Daemon {
             }
             m::CHAT_SEND_NOW => {
                 let r: m::ChatSendNow = params(p)?;
+                self.sessions.check_teammate_takes_messages(r.id).map_err(internal)?;
                 self.chats.send_now(r.id, r.message.as_deref()).map_err(internal)?;
                 ok(true)
             }
@@ -2280,7 +2309,14 @@ impl Daemon {
                 ok(true)
             }
             m::CHAT_SETTINGS => {
-                let r: m::ChatSettings = params(p)?;
+                let mut r: m::ChatSettings = params(p)?;
+                // The mode of a teammate's chat is the teammate's (X127):
+                // it is saved there, checked, and shown in its Profile.
+                if let (Some(mode), Some(t)) = (r.mode.take_if(|_| self.sessions.teammate_of(r.id).is_some()), self.sessions.teammate_of(r.id)) {
+                    let bin = moonlet_cli_path().map_err(internal)?;
+                    let change = m::TeamUpdate { id: t.id, chat_mode: Some(mode), ..Default::default() };
+                    self.sessions.update_teammate(change, &bin).map_err(internal)?;
+                }
                 ok(self.chats.settings(r.id, r.model, r.effort, r.mode).map_err(internal)?)
             }
             m::CHAT_MCP => {
@@ -2290,6 +2326,11 @@ impl Daemon {
             }
             m::CHAT_ADD_DIR => {
                 let r: m::ChatAddDir = params(p)?;
+                // A teammate's folders are given in its Profile, where they
+                // are checked (X127).
+                if let Some(t) = self.sessions.teammate_of(r.id) {
+                    return Err(RpcError::new("forbidden", format!("give {} a folder in its Profile", t.name)));
+                }
                 ok(self.chats.add_dir(r.id, &r.path).map_err(internal)?)
             }
             m::TERMINAL_LIST => ok(s.list()),
@@ -5862,6 +5903,7 @@ impl Daemon {
                 mode: None,
                 pr: None,
                 spawned_by: None,
+                teammate: None,
                 task: None,
                 task_unlinked: false,
                 cloud: false,
@@ -6212,6 +6254,7 @@ impl Daemon {
                 mode: None,
                 pr: None,
                 spawned_by: None,
+                teammate: None,
                 task: None,
                 task_unlinked: false,
                 cloud: false,
@@ -7799,6 +7842,15 @@ impl Daemon {
         }
     }
 
+    /// The chat or terminal of this daemon the calling process was started
+    /// from (X127), found by following its parents: what a request says of
+    /// its own terminal is the caller's word, this is not. None for the app
+    /// and for a process no terminal of this daemon started.
+    async fn calling_terminal(&self, conn: &Conn) -> Option<moonlet_proto::TerminalId> {
+        let lineage = crate::signin::lineage(conn.peer_pid?, std::process::id()).await;
+        self.chats.chat_of_process(&lineage).or_else(|| self.terminals.terminal_of_process(&lineage))
+    }
+
     /// Whether a connection on the local socket is this Mac's app (X75):
     /// its `hello` sent the app credential, and the process at the other
     /// end, as the kernel says, runs the app beside this daemon's
@@ -7806,6 +7858,16 @@ impl Daemon {
     /// the console or by root (`moonletd proxy`, which vouches for the app on
     /// an SSH host, or `pair` and `tailnet` on a host without the app).
     /// Anything it cannot tell is not the app.
+    /// Refuses a message to a teammate's chat from a local process that is
+    /// not the app (X127): the chat runs its allowed commands unasked, so
+    /// whoever may message it may make it change tasks.
+    fn only_the_user_messages_a_teammate(&self, conn: &Conn, chat: moonlet_proto::TerminalId) -> Result<(), RpcError> {
+        match self.sessions.teammate_of(chat) {
+            Some(t) if unproven_local(conn) => Err(RpcError::new("forbidden", format!("only you message {}", t.name))),
+            _ => Ok(()),
+        }
+    }
+
     pub fn proves_app(&self, sent: Option<&str>, peer_pid: Option<u32>) -> bool {
         use moonlet_core::app_token::{self, Peer};
         let Some(sent) = sent else { return false };
@@ -8463,6 +8525,7 @@ impl Daemon {
                     mode: None,
                     pr: None,
                     spawned_by: None,
+                    teammate: None,
                     task: None,
                     task_unlinked: false,
                     cloud: false,
@@ -8565,6 +8628,22 @@ impl Daemon {
                 };
                 self.terminals.emit(Message::event(m::EV_CLAUDE_UPDATE_DONE, &result));
                 ok(result)
+            }
+            m::TEAM_LIST => ok(w.list_team()),
+            m::TEAM_HIRE => ok(w.hire_teammate(params(p)?).map_err(internal)?),
+            m::TEAM_UPDATE => {
+                let bin = moonlet_cli_path().map_err(internal)?;
+                ok(w.update_teammate(params(p)?, &bin).map_err(internal)?)
+            }
+            m::TEAM_LET_GO => {
+                let r: m::TeamId = params(p)?;
+                w.let_go_teammate(&r.id).map_err(internal)?;
+                ok(serde_json::json!({}))
+            }
+            m::TEAM_CHAT => {
+                let r: m::TeamId = params(p)?;
+                let bin = moonlet_cli_path().map_err(internal)?;
+                ok(m::TeamChat { chat: w.teammate_chat(&r.id, &bin).map_err(internal)? })
             }
             m::WORKSPACE_LIST => ok(w.list_workspaces()),
             m::WORKSPACE_CREATE => ok(w.create_workspace(params(p)?).map_err(internal)?),
@@ -8737,7 +8816,13 @@ impl Daemon {
                 let r: m::ProjectAdd = params(p)?;
                 ok(w.add_project(&r.path).await.map_err(internal)?)
             }
-            m::PROJECT_LIST => ok(w.list_projects()),
+            m::PROJECT_LIST => {
+                // A teammate's chat sees the projects it may work in (X127).
+                // Callers from before teammates send no params; a terminal
+                // that cannot be read is refused, not taken as no teammate.
+                let r: m::ProjectList = if p.is_null() { m::ProjectList::default() } else { params(p)? };
+                ok(w.projects_for(self.calling_terminal(conn).await.or(r.terminal)))
+            }
             m::PROJECT_IDENTITY => {
                 let r: m::GitPath = params(p)?;
                 ok(moonlet_core::identity::identity(&path(&r.path)).await)
@@ -8796,6 +8881,11 @@ impl Daemon {
             }
             m::SESSION_CREATE => {
                 let mut req: m::SessionCreate = params(p)?;
+                // Who asks is the process's own chat or terminal, whatever
+                // the request names (X127).
+                if let Some(own) = self.calling_terminal(conn).await {
+                    req.spawned_by = Some(own);
+                }
                 let Some(pick) = req.design.clone() else {
                     return ok(w.create_session(req).await.map_err(internal)?);
                 };
@@ -9020,22 +9110,32 @@ impl Daemon {
                 self.terminals.emit(Message::event(m::EV_TASKS_CHANGED, &r));
                 ok(true)
             }
+            m::TEAM_TASKS => {
+                let r: m::TeamTerminal = params(p)?;
+                let workspace = w.board_workspace(self.calling_terminal(conn).await.unwrap_or(r.terminal)).map_err(internal)?;
+                self.prune_boards();
+                ok(self.task_snapshots.get(Some(&workspace)))
+            }
+            // The app acts as the user on the tracker for a teammate whose
+            // Board changes the user turned on (X127).
+            m::TEAM_TASK_REQUEST => {
+                let r: m::TeamTaskRequest = params(p)?;
+                let kind = r.action.get("kind").and_then(|k| k.as_str()).unwrap_or_default().to_string();
+                // The secret sits in files and environments other agents of
+                // this user can read, so the caller must also be a process
+                // the chat's own agent started.
+                let agent = self.chats.agent_pid(r.terminal);
+                let lineage = match conn.peer_pid {
+                    Some(pid) => crate::signin::lineage(pid, std::process::id()).await,
+                    None => Vec::new(),
+                };
+                let token = if agent.is_some_and(|a| lineage.contains(&a)) { r.token.as_str() } else { "" };
+                let workspace = w.teammate_task_workspace(r.terminal, token, &kind).map_err(|e| RpcError::new("forbidden", e.to_string()))?;
+                self.ask_app_for_task(workspace, r.action).await
+            }
             m::TASKS_REQUEST => {
                 let r: m::TasksRequest = params(p)?;
-                // One app does it, the longest connected: two would create two issues.
-                // Registered under the apps' lock, so the app leaving ends it (X76).
-                let started = {
-                    let apps = self.apps.lock().unwrap();
-                    apps.iter().next().map(|(id, tx)| (*id, tx.clone(), self.task_relay.start(*id, r.workspace, r.action)))
-                };
-                let Some((app, tx, waiting)) = started else {
-                    return Err(RpcError::new("failed", "Open moonlet on the Mac to change tasks."));
-                };
-                if !tx.send(moonlet_proto::Frame::Json(Message::event(m::EV_TASKS_REQUEST, &waiting.event))) {
-                    self.task_relay.closed(app);
-                }
-                let result = self.task_relay.wait(waiting).await.map_err(|e| RpcError::new("failed", e.to_string()))?;
-                ok(result)
+                self.ask_app_for_task(r.workspace, r.action).await
             }
             m::TASKS_ANSWER => {
                 let r: m::TasksAnswer = params(p)?;

@@ -1,0 +1,188 @@
+// Teammates (X127): the rows of the sidebar's Team section, the Hire
+// dialog's checks, and who started a session.
+import type { AgentState, Session, TeamHire, Teammate, WorkspaceColor } from "./protocol";
+
+/** What a teammate's row ends with: an icon each. */
+export type TeamEnd = "working" | "ask" | "rest" | "paused";
+
+export interface TeamRow {
+  id: string;
+  name: string;
+  role: string;
+  color: WorkspaceColor;
+  initial: string;
+  end: TeamEnd;
+}
+
+const initial = (name: string) => name.trim().charAt(0).toUpperCase();
+
+function end(t: Teammate, state: AgentState | undefined): TeamEnd {
+  if (t.paused) return "paused";
+  if (state === "working") return "working";
+  if (state === "blocked") return "ask";
+  return "rest";
+}
+
+/** The Team section of `workspace`, in the order hired. `states` is each
+ *  chat terminal's agent state. */
+export function teamRows(team: readonly Teammate[], workspace: string, states: Readonly<Record<number, AgentState | undefined>>): TeamRow[] {
+  return team
+    .filter((t) => t.workspace === workspace)
+    .map((t) => ({ id: t.id, name: t.name, role: t.role, color: t.color, initial: initial(t.name), end: end(t, t.chat == null ? undefined : states[t.chat]) }));
+}
+
+/** What the Hire dialog holds. No project picked means all of them. */
+export interface HireForm {
+  name: string;
+  role: string;
+  instructions: string;
+  color: WorkspaceColor;
+  projects: string[];
+  /** The permission mode of the sessions the teammate starts. */
+  mode: string;
+}
+
+/** The modes a teammate's sessions may run in, the first picked at first. */
+export const SESSION_MODES: readonly { id: string; label: string }[] = [
+  { id: "acceptEdits", label: "Accept edits" },
+  { id: "manual", label: "Manual" },
+  { id: "auto", label: "Auto" },
+];
+
+/** The modes a teammate's own chat runs in. Manual asks before anything
+ *  its rules do not allow; Accept edits writes in its folders unasked; Auto
+ *  decides alone what is safe to run. */
+export const CHAT_MODES: readonly { id: string; label: string }[] = [
+  { id: "manual", label: "Manual" },
+  { id: "acceptEdits", label: "Accept edits" },
+  { id: "auto", label: "Auto" },
+];
+
+export const canHire = (f: Pick<HireForm, "name" | "role">) => !!f.name.trim() && !!f.role.trim();
+
+export function hireParams(workspace: string, f: HireForm): TeamHire {
+  return {
+    workspace,
+    name: f.name.trim(),
+    role: f.role.trim(),
+    instructions: f.instructions.trim(),
+    color: f.color,
+    project_ids: f.projects,
+    all_projects: f.projects.length === 0,
+    mode: f.mode,
+  };
+}
+
+/** The teammate that started `s` and the line saying so; null for a session
+ *  of the user's own, as one is once its teammate is let go. */
+export function startedBy(s: Pick<Session, "teammate">, team: readonly Teammate[]): { id: string; name: string; color: WorkspaceColor; initial: string; text: string } | null {
+  const t = s.teammate ? team.find((m) => m.id === s.teammate) : undefined;
+  return t ? { id: t.id, name: t.name, color: t.color, initial: initial(t.name), text: `Started by ${t.name}` } : null;
+}
+
+/** The line under a teammate's name: role, workspace and where it may work. */
+export function teammateMeta(t: Teammate, workspace: string, projects: readonly { id: string; name: string }[]): string {
+  const names = t.project_ids.flatMap((id) => projects.find((p) => p.id === id)?.name ?? []);
+  const reach = t.all_projects ? "all projects" : names.length ? names.join(", ") : "no projects";
+  return `${t.role} · ${workspace} workspace · ${reach}`;
+}
+
+/** The roles the Hire dialog offers: each fills in the role and what the
+ *  teammate does. Blank leaves both to the user. */
+export const ROLE_TEMPLATES: readonly { role: string; hint: string; instructions: string }[] = [
+  { role: "CTO", hint: "Plans and delegates", instructions: "You lead the team. Break each request into tasks, start a session for each in the right project, follow them, and report what is done and what is stuck. Never write the code yourself." },
+  { role: "QA", hint: "Tests what is ready", instructions: "You are the team's QA. When work is ready for testing, start a session on its branch that runs the app and the tests and tries to break the feature. Report what you found. Never fix the code yourself: send it back with clear steps." },
+  { role: "Designer", hint: "Designs before code", instructions: "You are the team's designer. For work that changes what the user sees, start a session that prototypes it as a design first, and hand the design to whoever builds it." },
+  { role: "DB expert", hint: "Schemas, migrations", instructions: "You are the team's database expert. Review schema changes and migrations for safety and speed, by starting sessions that read and test them, and say plainly what must change before they run." },
+  { role: "Frontend", hint: "Builds the UI", instructions: "You are the team's frontend engineer. Get UI work done by starting sessions in the frontend projects, one per task, and follow each until its pull request is ready for review." },
+  { role: "Backend", hint: "Builds the services", instructions: "You are the team's backend engineer. Get service and API work done by starting sessions in the backend projects, one per task, and follow each until its pull request is ready for review." },
+  { role: "Reviewer", hint: "Reviews pull requests", instructions: "You review the team's pull requests. For each one, start a session that reads the change and runs its tests, and report the problems worth fixing, most serious first." },
+  { role: "Blank", hint: "Write your own", instructions: "" },
+];
+
+const COLORS: readonly WorkspaceColor[] = ["violet", "sand", "blue", "grey", "clay"];
+
+/** The mark colour of a workspace's next teammate, it having `count` already. */
+export const nextColor = (count: number): WorkspaceColor => COLORS[count % COLORS.length];
+
+/** The projects a workspace's sections hold, each once, in sidebar order:
+ *  what the Hire dialog offers. */
+export function workspaceProjects<P extends { id: string }>(ws: { section_ids: string[] }, sections: readonly { id: string; project_ids: string[] }[], projects: readonly P[]): P[] {
+  const ids = [...new Set(ws.section_ids.flatMap((id) => sections.find((sec) => sec.id === id)?.project_ids ?? []))];
+  return ids.flatMap((id) => projects.find((p) => p.id === id) ?? []);
+}
+
+/** The form once a role is picked: its role and what it does filled in, or
+ *  both left to the user for Blank. */
+export function withTemplate(f: HireForm, role: string): HireForm {
+  const t = ROLE_TEMPLATES.find((r) => r.role === role);
+  if (!t) return f;
+  return { ...f, role: t.role === "Blank" ? "" : t.role, instructions: t.instructions };
+}
+
+/** Whether the app asks the daemon for the teammate's chat: when it has
+ *  none, or the one recorded is no terminal any more (`known`), unless paused. */
+export const chatToStart = (t: Teammate, known: boolean): boolean => !t.paused && !(t.chat != null && known);
+
+/** A change `team.update` takes. */
+export type TeamPatch = { id: string } & Partial<Pick<Teammate, "name" | "role" | "instructions" | "mode" | "project_ids" | "all_projects" | "paused" | "board_changes" | "chat_mode" | "write_dirs">>;
+
+/** The Profile's switch per project of the workspace: on where the teammate
+ *  may work, and locked on while it may work in every project. */
+export function projectSwitches(t: Teammate, projects: readonly { id: string; name: string }[]): { id: string; name: string; on: boolean; locked: boolean; hint: string | undefined }[] {
+  return projects.map((p) => {
+    const on = t.all_projects || t.project_ids.includes(p.id);
+    return { id: p.id, name: p.name, on, locked: t.all_projects, hint: on ? undefined : "No access" };
+  });
+}
+
+/** The team with `patch` applied to its teammate: the app shows a change
+ *  before the daemon confirms it, so two quick changes do not undo each other. */
+export const patched = (team: readonly Teammate[], patch: TeamPatch): Teammate[] => team.map((t) => (t.id === patch.id ? { ...t, ...patch } : t));
+
+/** The mode the Profile shows: a teammate hired with none has its sessions
+ *  run in Manual at most. */
+export const sessionMode = (t: Teammate): string => t.mode ?? "manual";
+
+/** The mode of the teammate's own chat, as the Profile shows it. */
+export const chatMode = (t: Teammate): string => t.chat_mode ?? "manual";
+
+/** What the mode lets the teammate's chat do without asking. */
+export function chatModeHint(name: string, mode: string): string {
+  if (mode === "auto") return `${name} decides alone what is safe to run. A command ${name} runs can write outside its folders.`;
+  if (mode === "acceptEdits") return `${name} also runs file commands such as mkdir and mv in its folders without asking.`;
+  return `${name} asks before anything but its moonlet commands, reading the web and writing in its folders.`;
+}
+
+const folder = (path: string) => path.trim().replace(/(.)\/+$/, "$1");
+
+/** Gives the teammate one more folder to write in: nothing for an empty
+ *  path or a folder it already has. */
+export function addWriteDir(t: Teammate, path: string): TeamPatch | null {
+  const dir = folder(path);
+  const now = t.write_dirs ?? [];
+  if (!dir || now.some((d) => folder(d) === dir)) return null;
+  return { id: t.id, write_dirs: [...now, dir] };
+}
+
+export const removeWriteDir = (t: Teammate, path: string): TeamPatch => ({ id: t.id, write_dirs: (t.write_dirs ?? []).filter((d) => d !== path) });
+
+/** Turns one project's switch, the list kept in the workspace's order. */
+export function toggleProject(t: Teammate, projects: readonly { id: string }[], id: string): TeamPatch {
+  const on = new Set(t.project_ids);
+  if (!on.delete(id)) on.add(id);
+  return { id: t.id, project_ids: projects.map((p) => p.id).filter((p) => on.has(p)) };
+}
+
+/** Every project, new ones too; turned off, the teammate keeps the ones there now. */
+export function setAllProjects(t: Teammate, projects: readonly { id: string }[], all: boolean): TeamPatch {
+  return all ? { id: t.id, all_projects: true } : { id: t.id, all_projects: false, project_ids: projects.map((p) => p.id) };
+}
+
+/** What leaving a Profile field saves: nothing when unchanged, or when a
+ *  name or a role is left empty. */
+export function profileEdit(t: Teammate, field: "name" | "role" | "instructions", value: string): TeamPatch | null {
+  const v = value.trim();
+  if (v === t[field] || (!v && field !== "instructions")) return null;
+  return { id: t.id, [field]: v };
+}

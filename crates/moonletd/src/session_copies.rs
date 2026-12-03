@@ -219,7 +219,8 @@ const FORWARDED_CHAT: &[&str] = &[
 
 /// The git and GitHub methods a request passed on for a session may call,
 /// in its worktree (X72): what the phone does with a session's changes and
-/// PR. Never the member's own git settings.
+/// PR. Never the member's own git settings, nor a project's base branch
+/// (X13): that is the project's host's, not the session's.
 const FORWARDED_GIT: &[&str] = &[
     m::GIT_STATUS,
     m::GIT_DIFF,
@@ -231,8 +232,6 @@ const FORWARDED_GIT: &[&str] = &[
     m::GIT_APPLY_PATCH,
     m::GIT_COMMIT,
     m::GIT_BRANCHES,
-    m::GIT_BASE_STATUS,
-    m::GIT_PULL_BASE,
     m::GIT_UNPUSHED,
     m::GIT_PUSH,
     m::GH_PRS,
@@ -3087,6 +3086,26 @@ mod tests {
                 "forbidden",
                 "{method}"
             );
+        }
+    }
+
+    /// A base branch is its project's, on the host that has it (X13). Passed
+    /// on for a session it would run in the session's worktree on its own
+    /// branch: a `git fetch` of that branch over ssh for every project of
+    /// every copy, every five minutes, on the member.
+    #[test]
+    fn a_base_branch_is_never_reached_through_a_session() {
+        for method in [m::GIT_BASE_STATUS, m::GIT_PULL_BASE] {
+            let err = scope(
+                method,
+                serde_json::json!({ "path": "/Users/alex/shop", "branch": "main", "fetch": true }),
+                "s1",
+                "/Users/alex/.moonlet/worktrees/shop/fix-cart",
+                "moonlet/fix-cart",
+                &[],
+            )
+            .unwrap_err();
+            assert_eq!(err.code, "forbidden", "{method}");
         }
     }
 

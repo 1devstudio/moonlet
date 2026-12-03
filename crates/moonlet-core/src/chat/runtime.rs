@@ -332,6 +332,18 @@ impl ChatManager {
         self.chats.lock().unwrap().contains_key(&id)
     }
 
+    /// The chat whose agent is one of `pids`: the chat a process was
+    /// started from, given the process and its parents.
+    pub fn chat_of_process(&self, pids: &[u32]) -> Option<TerminalId> {
+        let chats: Vec<(TerminalId, Arc<Chat>)> = self.chats.lock().unwrap().iter().map(|(id, c)| (*id, c.clone())).collect();
+        chats.into_iter().find(|(_, c)| c.inner.lock().unwrap().pid.is_some_and(|p| pids.contains(&p))).map(|(id, _)| id)
+    }
+
+    /// The process of the agent `id` runs now, when it runs one.
+    pub fn agent_pid(&self, id: TerminalId) -> Option<u32> {
+        self.get(id).ok()?.inner.lock().unwrap().pid
+    }
+
     pub fn create(&self, req: ChatCreate) -> Result<TerminalInfo> {
         self.create_from(req, None, false)
     }
@@ -929,6 +941,23 @@ impl ChatManager {
             inner.cfg.mode = mode.clone();
             inner.state.mode = mode;
         }
+        inner.restart = true;
+        self.apply(&chat, &mut inner, vec![Out::State]);
+        Ok(inner.state.clone())
+    }
+
+    /// Replaces what a chat was started with (X127): its mode, the
+    /// directories it may work in and its own settings. It
+    /// applies from the next message, which restarts the agent.
+    pub fn relaunch(&self, id: TerminalId, launch: crate::design::agent::Launch) -> Result<ChatState> {
+        check_mode(Some(&launch.mode))?;
+        let chat = self.get(id)?;
+        let mut inner = chat.inner.lock().unwrap();
+        inner.cfg.mode = Some(launch.mode.clone());
+        inner.state.mode = Some(launch.mode);
+        inner.cfg.add_dirs = launch.add_dirs.clone();
+        inner.state.add_dirs = launch.add_dirs;
+        inner.cfg.settings = Some(launch.settings);
         inner.restart = true;
         self.apply(&chat, &mut inner, vec![Out::State]);
         Ok(inner.state.clone())
@@ -2163,6 +2192,9 @@ while IFS= read -r line; do
     *'"subtype":"mcp_status"'*)
       id=$(printf '%s' "$line" | sed 's/.*"request_id":"\([^"]*\)".*/\1/')
       echo '{"type":"control_response","response":{"subtype":"success","request_id":"'"$id"'","response":{"mcpServers":[{"name":"linear","status":"needs-auth","config":{"type":"http","url":"https://mcp.linear.app/mcp"},"scope":"user","tools":[]}]}}}' ;;
+    *'"subtype":"cancel_async_message"'*)
+      id=$(printf '%s' "$line" | sed 's/.*"message_uuid":"\([^"]*\)".*/\1/')
+      echo '{"type":"command_lifecycle","command_uuid":"'"$id"'","state":"cancelled"}' ;;
     *'run a command'*)
       echo '{"type":"control_request","request_id":"b1","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"t1","input":{"command":"npm test"}}}' ;;
     *'propose a plan'*)

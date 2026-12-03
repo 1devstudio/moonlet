@@ -1,0 +1,111 @@
+// Teammates (X127): hire one from the sidebar's Team section, see it listed
+// and its page open, and let it go.
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { $, browser, expect } from "@wdio/globals";
+import { choose, fill, rpc, sel, world } from "../fixtures";
+
+const w = world();
+
+interface Teammate {
+  id: string;
+  name: string;
+  role: string;
+  all_projects: boolean;
+  project_ids: string[];
+  chat_mode?: string | null;
+  write_dirs?: string[];
+  board_changes?: boolean;
+  mode?: string | null;
+}
+
+const row = (name: string) => $(`//section[@aria-label="Team"]//div[@role="button"][@data-teammate="${name}"]`);
+
+describe("team", () => {
+  after(() => {
+    for (const t of rpc<Teammate[]>(w, "team.list", {})) rpc(w, "team.let_go", { id: t.id });
+  });
+
+  it("hires a teammate, lists it under Team and opens its page", async () => {
+    const hireButton = $('//section[@aria-label="Team"]//button[@title="Hire a teammate"]');
+    await expect(hireButton).toBeDisplayed({ wait: 30_000 });
+    await hireButton.click();
+
+    // Hire waits for a name; the role comes from the picked template.
+    const submit = '//div[@role="dialog"]//button[starts-with(normalize-space(), "Hire")]';
+    await expect($(submit)).toBeDisabled();
+    await $('//div[@role="dialog"]//button[@role="radio"][starts-with(normalize-space(), "QA")]').click();
+    await fill('//div[@role="dialog"]//input[@aria-label="Name"]', "Quinn");
+    await expect($(submit)).toHaveText("Hire Quinn");
+    await $(submit).click();
+
+    await expect(row("Quinn")).toBeDisplayed();
+    await expect(row("Quinn")).toHaveText(expect.stringContaining("QA"));
+    await expect($('//header[@aria-label="Teammate"]//h1')).toHaveText("Quinn");
+    await expect($('//header[@aria-label="Teammate"]')).toHaveText(expect.stringContaining("QA · Personal workspace · all projects"));
+    const team = rpc<Teammate[]>(w, "team.list", {});
+    expect(team.map((t) => [t.name, t.role, t.all_projects])).toEqual([["Quinn", "QA", true]]);
+
+    // The Profile beside the chat changes the teammate: its role, its
+    // projects and whether it may change tasks.
+    const profile = '//aside[@aria-label="Profile"]';
+    await fill(`${profile}//input[@aria-label="Role"]`, "Tester");
+    await $(`${profile}//textarea`).click();
+    await expect(row("Quinn")).toHaveText(expect.stringContaining("Tester"));
+    const every = $(`${profile}//div[span[normalize-space()="New projects"]]/following-sibling::button[@role="switch"]`);
+    await expect(every).toHaveAttribute("aria-checked", "true");
+    await every.click();
+    await expect(every).toHaveAttribute("aria-checked", "false");
+    const changes = $(`${profile}//div[span[normalize-space()="Board changes"]]/following-sibling::button[@role="switch"]`);
+    await changes.click();
+    await expect(changes).toHaveAttribute("aria-checked", "true");
+    // An emptied role goes back to what it was; the mode of Quinn's sessions is picked here too.
+    await fill(`${profile}//input[@aria-label="Role"]`, " ");
+    await $(`${profile}//textarea`).click();
+    await expect($(`${profile}//input[@aria-label="Role"]`)).toHaveValue("Tester");
+    await choose(`${profile}//select[@aria-label="Permission mode"]`, "manual");
+    await browser.waitUntil(() => rpc<Teammate[]>(w, "team.list", {})[0].mode === "manual");
+    const [quinn] = rpc<Teammate[]>(w, "team.list", {});
+    expect([quinn.role, quinn.all_projects, quinn.board_changes, quinn.mode]).toEqual(["Tester", false, true, "manual"]);
+
+    // Quinn's own chat gets its mode and a folder to write in.
+    await choose(`${profile}//select[@aria-label="Chat mode"]`, "acceptEdits");
+    await expect($(profile)).toHaveText(expect.stringContaining("Quinn also runs file commands such as mkdir and mv in its folders without asking."));
+    const notes = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "quinn-notes-"));
+    await fill(`${profile}//input[@aria-label="Folder path"]`, notes);
+    await $(`${profile}//button[normalize-space()="Add"]`).click();
+    await expect($(`${profile}//ul[@aria-label="Write folders"]`)).toHaveText(expect.stringContaining(notes));
+    await browser.waitUntil(() => rpc<Teammate[]>(w, "team.list", {})[0].write_dirs?.length === 1);
+    const [writer] = rpc<Teammate[]>(w, "team.list", {});
+    expect([writer.chat_mode, writer.write_dirs]).toEqual(["acceptEdits", [notes]]);
+    await $(`${profile}//button[@aria-label="Remove ${notes}"]`).click();
+    await browser.waitUntil(() => !rpc<Teammate[]>(w, "team.list", {})[0].write_dirs?.length);
+
+    // The header's Profile button hides the Profile and shows it again.
+    const toggle = '//header[@aria-label="Teammate"]//button[normalize-space()="Profile"]';
+    await $(toggle).click();
+    await expect($(profile)).not.toBeDisplayed();
+    await $(toggle).click();
+    await expect($(profile)).toBeDisplayed();
+
+    // Paused, its row ends with the pause icon; let go, it leaves the list.
+    await $(sel.button("Pause")).click();
+    await expect($('//section[@aria-label="Team"]//*[@role="img"][@aria-label="Paused"]')).toBeDisplayed();
+    await $('//header[@aria-label="Teammate"]//button[@title="More"]').click();
+    await $(sel.button("Let Quinn go")).click();
+    await expect(row("Quinn")).not.toBeDisplayed();
+    expect(rpc<Teammate[]>(w, "team.list", {})).toEqual([]);
+  });
+
+  it("lets a teammate go from its Profile", async () => {
+    const ws = rpc<{ id: string }[]>(w, "workspace.list", {});
+    rpc(w, "team.hire", { workspace: ws[0].id, name: "Otto", role: "Reviewer" });
+    await expect(row("Otto")).toBeDisplayed();
+    await row("Otto").click();
+    await $('//aside[@aria-label="Profile"]//button[normalize-space()="Let go"]').click();
+    await expect(row("Otto")).not.toBeDisplayed();
+    expect(rpc<Teammate[]>(w, "team.list", {})).toEqual([]);
+  });
+});

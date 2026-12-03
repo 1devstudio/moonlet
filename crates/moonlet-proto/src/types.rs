@@ -703,6 +703,9 @@ pub struct Session {
     /// The session whose agent started this one (X22).
     #[serde(default)]
     pub spawned_by: Option<String>,
+    /// The teammate whose chat started this one (X127).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teammate: Option<String>,
     /// The tracker issue this session works on, when linked by hand or
     /// started from it (X46). Links found from the branch name or the PR are
     /// worked out by the app and not stored.
@@ -1016,6 +1019,48 @@ pub struct ProfileInfo {
     /// moonlet's hooks and skill are in the folder (A2).
     #[serde(default)]
     pub hooks_installed: bool,
+}
+
+/// A long-lived agent of a workspace that answers in one chat and gets work
+/// done by starting sessions in the projects it may work in (X127).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Teammate {
+    pub id: String,
+    pub workspace: String,
+    pub name: String,
+    pub role: String,
+    /// The standing instructions its chat starts with.
+    #[serde(default)]
+    pub instructions: String,
+    pub color: WorkspaceColor,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    /// The permission mode of its chat, and the most its sessions may have.
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// The projects it may work in, when `all_projects` is off.
+    #[serde(default)]
+    pub project_ids: Vec<String>,
+    /// It may work in every project of its workspace.
+    #[serde(default)]
+    pub all_projects: bool,
+    #[serde(default)]
+    pub paused: bool,
+    /// It may move tasks and comment on them, as the user, through the app.
+    #[serde(default)]
+    pub board_changes: bool,
+    /// The permission mode of its own chat; none is Manual.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_mode: Option<String>,
+    /// Folders it may write files in, besides its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub write_dirs: Vec<String>,
+    /// Its chat's terminal, once started.
+    #[serde(default)]
+    pub chat: Option<u32>,
+    pub hired_at: u64,
 }
 
 /// The colours a workspace can have, as the design names them.

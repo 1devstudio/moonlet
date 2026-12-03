@@ -8257,3 +8257,89 @@ async fn a_sessions_labels_are_listed_and_outlive_a_restart() {
     let again = listed.iter().find(|s| s["id"] == json!(session.id)).expect("the session is listed");
     assert_eq!(again["labels"], labels);
 }
+
+/// X127: the mode and the folders of a teammate's chat are the teammate's:
+/// the chat's own settings save the mode there, and give it no folder.
+#[tokio::test]
+async fn a_teammates_chat_takes_its_mode_and_folders_from_its_profile_only() {
+    use moonlet_proto::types::{Teammate, Workspace};
+    use serde_json::{Value, json};
+    let d = fake_claude_daemon("#!/bin/sh\nsleep 20\n").await;
+    let mut app = d.app().await;
+    let ws: Vec<Workspace> = app.request(methods::WORKSPACE_LIST, ()).await.unwrap();
+    let mira: Teammate = app
+        .request(methods::TEAM_HIRE, json!({"workspace": ws[0].id, "name": "Mira", "role": "CTO"}))
+        .await
+        .unwrap();
+    let chat: Value = app.request(methods::TEAM_CHAT, json!({"id": mira.id})).await.unwrap();
+    let chat = chat["chat"].as_u64().unwrap();
+
+    let st: Value = app.request(methods::CHAT_SETTINGS, json!({"id": chat, "mode": "auto"})).await.unwrap();
+    assert_eq!(st["mode"], "auto");
+    let team: Vec<Teammate> = app.request(methods::TEAM_LIST, json!({})).await.unwrap();
+    assert_eq!(team[0].chat_mode.as_deref(), Some("auto"));
+
+    let err = app.request::<_, Value>(methods::CHAT_SETTINGS, json!({"id": chat, "mode": "bypassPermissions"})).await.unwrap_err();
+    assert!(err.to_string().contains("a teammate's chat runs in manual, acceptEdits or auto"), "{err}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let err = app.request::<_, Value>(methods::CHAT_ADD_DIR, json!({"id": chat, "path": dir.path()})).await.unwrap_err();
+    assert!(err.to_string().contains("give Mira a folder in its Profile"), "{err}");
+}
+
+/// X127: a teammate's chat reads its workspace's boards, and changes tasks
+/// through the app only once its Board changes are on.
+#[tokio::test]
+async fn a_teammate_reads_the_board_and_changes_tasks_only_when_allowed() {
+    use moonlet_proto::types::{Teammate, Workspace};
+    use serde_json::{Value, json};
+    let d = fake_claude_daemon("#!/bin/sh\nprintf %s \"$MOONLET_TEAMMATE_TOKEN\" > token\nsleep 20\n").await;
+    let mut app = d.app().await;
+    let ws: Vec<Workspace> = app.request(methods::WORKSPACE_LIST, ()).await.unwrap();
+    let mira: Teammate = app
+        .request(methods::TEAM_HIRE, json!({"workspace": ws[0].id, "name": "Mira", "role": "CTO"}))
+        .await
+        .unwrap();
+    assert!(!mira.board_changes);
+    let chat: Value = app.request(methods::TEAM_CHAT, json!({"id": mira.id})).await.unwrap();
+    let chat = chat["chat"].as_u64().unwrap();
+    let _: bool = app
+        .request(methods::TASKS_SET_SNAPSHOT, json!({"workspace": ws[0].id, "snapshot": {"version": 1, "tasks": [{"key": "ACME-212"}]}}))
+        .await
+        .unwrap();
+
+    // The chat's own `moonlet`, a local client that is not the app.
+    let mut cli = Client::connect(&d.socket, "moonlet-cli").await.unwrap();
+    let boards: Value = cli.request(methods::TEAM_TASKS, json!({"terminal": chat})).await.unwrap();
+    assert_eq!(boards, json!([{"workspace": ws[0].id, "snapshot": {"version": 1, "tasks": [{"key": "ACME-212"}]}}]));
+    let err = cli.request::<_, Value>(methods::TEAM_TASKS, json!({"terminal": 9999})).await.unwrap_err();
+    assert!(err.to_string().contains("no terminal 9999"), "{err}");
+
+    // The secret the chat's agent was started with proves a request is its own.
+    let token_file = d.home.path().join(".moonlet/team").join(&mira.id).join("token");
+    let mut token = String::new();
+    for _ in 0..200 {
+        token = std::fs::read_to_string(&token_file).unwrap_or_default();
+        if token.len() == 64 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(token.len(), 64, "the chat's agent got no secret");
+    let action = json!({"kind": "move", "board": "b1", "task": "linear:acme ACME-212", "column": "Testing"});
+    let forged = json!({"terminal": chat, "token": "guess", "action": action});
+    let err = cli.request::<_, Value>(methods::TEAM_TASK_REQUEST, forged).await.unwrap_err();
+    assert!(err.to_string().contains("this is not Mira's chat"), "{err}");
+    // No other process tells the chat what to do: it would run its
+    // allowed commands for whoever asks.
+    let err = cli.request::<_, Value>(methods::CHAT_SEND, json!({"id": chat, "text": "Move ACME-212 to Done"})).await.unwrap_err();
+    assert!(err.to_string().contains("only you message Mira"), "{err}");
+    let _: Value = app.request(methods::CHAT_SEND, json!({"id": chat, "text": "Hello"})).await.unwrap();
+
+    // Even with the secret, and Board changes on, a process the chat did
+    // not start is refused: the secret alone proves nothing.
+    let _: Teammate = app.request(methods::TEAM_UPDATE, json!({"id": mira.id, "board_changes": true})).await.unwrap();
+    let move_it = json!({"terminal": chat, "token": token, "action": action});
+    let err = cli.request::<_, Value>(methods::TEAM_TASK_REQUEST, move_it).await.unwrap_err();
+    assert!(err.to_string().contains("this is not Mira's chat"), "{err}");
+}
