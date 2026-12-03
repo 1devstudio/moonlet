@@ -15,6 +15,7 @@ pnpm --filter @moonlet/homepage test        # Vitest: the docs logic and links b
 | `app/page.tsx`, `app/home.css` | The homepage, from the design's `index.html` |
 | `app/docs/`, `src/components/DocPage.tsx` | The docs pages, from the design's `docs.html` |
 | `content/docs/*.md` | One Markdown file per docs page |
+| `content/legal/*.md`, `src/lib/legal.ts` | The privacy policy, terms and support page at `/privacy`, `/terms` and `/support` ([X125](../../docs/specs/X125-privacy-policy-and-terms.md)); front matter `title`, `description`, `updated: YYYY-MM-DD` |
 | `src/lib/docs.ts` | Front matter, the sidebar, previous and next, headings, notes and code highlighting |
 | `styles/system/` | A copy of the moonlet design system's tokens, fonts and the components the site uses |
 

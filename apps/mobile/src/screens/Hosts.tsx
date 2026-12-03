@@ -1,8 +1,11 @@
 // Hosts (X40): the paired Macs and the SSH hosts reached through them, pairing
-// another Mac, and the phone's notification and Face ID settings.
+// another Mac, and the phone's notification and Face ID settings. Its foot
+// links the privacy policy, terms and support page (X125).
 
 import { useEffect, useState } from "react";
-import { Check, Laptop, LogOut, QrCode, RotateCw, Server } from "lucide-react";
+import { Check, ExternalLink, Laptop, LogOut, QrCode, RotateCw, Server } from "lucide-react";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { LEGAL_LINKS } from "@desktop/lib/legalLinks";
 import { ROW_STYLES, rowStyle } from "@desktop/lib/sessionRows";
 import { type NotifyKey, forgetMac, reconnect, showScreen, updateSettings, useApp } from "../lib/app";
 import { hostMeta, hostRoute, hostWord } from "../lib/hosts";
@@ -111,10 +114,27 @@ export function HostsScreen() {
             );
           })}
         </div>
+
+        <div className="eyebrow mt-3">About</div>
+        <div className="flex flex-col rounded-[14px] border border-border bg-panel">
+          {ABOUT.map(([label, url]) => (
+            <button key={url} type="button" onClick={() => void openUrl(url).catch(console.error)} className="flex min-h-12 w-full items-center gap-2.5 border-b border-border px-3.5 text-left last:border-b-0">
+              <span className="flex-1 text-[14.5px]">{label}</span>
+              <ExternalLink size={15} className="flex-none text-faint" />
+            </button>
+          ))}
+        </div>
+        <span className="text-[12.5px] leading-[1.45] text-faint">moonlet collects no data. The app talks to your own Macs over Tailscale, and loads project pictures from GitHub.</span>
       </div>
     </div>
   );
 }
+
+const ABOUT = [
+  ["Privacy policy", LEGAL_LINKS.privacy],
+  ["Terms of use", LEGAL_LINKS.terms],
+  ["Support", LEGAL_LINKS.support],
+] as const;
 
 function ForgetButton({ id, name }: { id: string; name: string }) {
   const [sure, setSure] = useState(false);

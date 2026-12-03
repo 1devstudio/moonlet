@@ -3,6 +3,8 @@
 
 import { useEffect, useId, useState } from "react";
 import { Play } from "lucide-react";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { LEGAL_LINKS } from "../../lib/legalLinks";
 import { askConfirm } from "../../lib/confirm";
 import { hostsApi, rpc } from "../../lib/daemon";
 import { checkClaudeVersion, checkForUpdates, checkRemoteClaude, errorToast, toast, updateActions, updateClaude, updateSettings, useStore } from "../../lib/store";
@@ -320,11 +322,30 @@ function Sleep() {
 export function GeneralPage() {
   return (
     <>
-      <PageHeading title="General">Versions and updates, how moonlet's background daemon starts, and sleep.</PageHeading>
+      <PageHeading title="General">Versions and updates, how moonlet's background daemon starts, sleep, and the privacy policy and terms.</PageHeading>
       <Updates />
       <Daemon />
       <Sleep />
+      <About />
     </>
+  );
+}
+
+/** Links to the privacy policy, terms of use and support page on the website (X125). */
+function About() {
+  const open = (url: string) => void openUrl(url).catch(errorToast);
+  return (
+    <Section title="About">
+      <Card>
+        <Row setting="legal" label="Privacy policy, terms and support" hint="moonlet collects no data. The pages say what it sends where, and how to get help.">
+          <div className="flex gap-2">
+            <Button size="sm" onClick={() => open(LEGAL_LINKS.privacy)}>Privacy</Button>
+            <Button size="sm" onClick={() => open(LEGAL_LINKS.terms)}>Terms</Button>
+            <Button size="sm" onClick={() => open(LEGAL_LINKS.support)}>Support</Button>
+          </div>
+        </Row>
+      </Card>
+    </Section>
   );
 }
 
