@@ -1,3 +1,4 @@
+import { StartedByBar } from "./Team";
 import { useEffect, useRef, useState } from "react";
 import { GitBranch, GitPullRequest, X } from "lucide-react";
 import { type Session } from "../lib/protocol";
@@ -136,6 +137,7 @@ export function SessionView({ host, ws }: { host: string; ws: Session }) {
       {task ? <TaskBar host={host} ws={ws} linked={task} /> : <SessionHeader ws={ws} />}
       <TabStrip host={host} ws={ws} />
       <Pane className="flex flex-col">
+      <StartedByBar host={host} s={ws} />
       <CopyLine host={host} />
       {hostInfo && hostInfo.status !== "connected" && (
         <div className="shrink-0 bg-[#221d12] px-7 py-1.5 font-mono ui-text-12 text-blocked">

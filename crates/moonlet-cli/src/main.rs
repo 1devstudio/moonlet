@@ -890,7 +890,8 @@ async fn run(cmd: Cmd, socket: PathBuf) -> Result<()> {
             action: ProjectAction::Ls { json },
         } => {
             let mut c = connect(&socket).await?;
-            let list: Vec<Project> = c.request(methods::PROJECT_LIST, ()).await?;
+            let asks = methods::ProjectList { terminal: terminal_from_env() };
+            let list: Vec<Project> = c.request(methods::PROJECT_LIST, asks).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&list)?);
             } else {
@@ -915,7 +916,7 @@ async fn run(cmd: Cmd, socket: PathBuf) -> Result<()> {
                 },
         } => {
             let mut c = connect(&socket).await?;
-            let projects: Vec<Project> = c.request(methods::PROJECT_LIST, ()).await?;
+            let projects: Vec<Project> = c.request(methods::PROJECT_LIST, methods::ProjectList { terminal: terminal_from_env() }).await?;
             let home = std::env::var("HOME").unwrap_or_default();
             let project = session::find_project(&projects, &project, &home)?;
             let prompt = prompt.join(" ");

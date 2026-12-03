@@ -26,6 +26,7 @@ import { keepInSync, stopSync, useSync } from "../lib/syncStore";
 import { spawnedFrom } from "../lib/spawned";
 import { Menu, MenuItems, type MenuItem } from "./Menu";
 import { WorkspaceMark, WorkspaceSwitcher } from "./WorkspaceSwitcher";
+import { StartedByMark, TeamSection } from "./Team";
 import { ModeSwitch, TasksSidebar, useWorkspaceBoard } from "./tasks/TasksMode";
 import { BADGE_TONE, cellOf, ProjectMarkView, RowGlyph, RowView, TaskGroupList } from "./SessionRowView";
 import { sessionTaskLines, type SessionTaskLine } from "../lib/tasksView";
@@ -376,6 +377,7 @@ function SessionRow({ host, s, onMenu, cell, nested, on }: { host: string; s: Se
                 {where.pin && <Pin size={10} />}
               </span>
             )}
+            <StartedByMark host={host} s={s} />
             <SyncMark host={host} s={s} />
           </>
         )
@@ -1213,6 +1215,8 @@ export function Sidebar() {
             {ordered.map((h) => (
               <HostNotice key={h.id} host={h} />
             ))}
+            {/* The workspace's teammates, above its sections (X127). */}
+            <TeamSection />
             {/* Each section once, from every host holding it (X68). */}
             {shownSections(
               shown,
