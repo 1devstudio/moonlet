@@ -136,6 +136,7 @@ function index(c: SearchContext): Entry[] {
     app("general", "App › General › Background daemon", "daemon-boot", "Start moonletd at system start", "", "boot startup before login launch daemon headless power cut"),
     app("general", "App › General › Background daemon", "daemon-restart", "Restart the daemon", "", "moonletd stuck not answering force restart kill"),
     app("general", "App › General › Sleep", "keep-awake", "Keep this Mac awake while agents work", "", "sleep idle power assertion caffeinate"),
+    app("general", "App › General › About", "legal", "Privacy policy, terms and support", "", "legal data collected help contact"),
     app("appearance", "App › Appearance", "font-size", "Font size", `${t.fontSize}px`, "text zoom scale"),
     app("appearance", "App › Appearance", "editor-theme", "Colour theme of files and diffs", labelOf(EDITOR_THEMES, resolveEditorTheme(s.editorTheme)), "color syntax editor"),
     app("appearance", "App › Appearance", "session-rows", "Session rows", labelOf(ROW_STYLES, rowStyle(s.sessionRows)), "sidebar task issue number"),

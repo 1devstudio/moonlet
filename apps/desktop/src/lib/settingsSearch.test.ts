@@ -36,6 +36,12 @@ describe("searching settings (X43)", () => {
     }
   });
 
+  it("finds the privacy policy, terms and support links (X125)", () => {
+    for (const q of ["privacy", "terms", "support", "legal"]) {
+      expect(shown(q).map(([name, path]) => [name, path])).toEqual([["Privacy policy, terms and support", "App › General › About"]]);
+    }
+  });
+
   it("finds start at system start (X113)", () => {
     for (const q of ["boot", "system start", "startup", "before login", "launch daemon"]) {
       expect(shown(q)).toEqual([["Start moonletd at system start", "App › General › Background daemon", ""]]);
