@@ -148,3 +148,15 @@ describe("a started session's Back (X40)", () => {
     expect(useApp.getState().scrollTo).toBeNull();
   });
 });
+
+describe("takeScroll (X40)", () => {
+  it("scrolls to the session Back came from once, and to no other", async () => {
+    const { openStarted, showScreen, takeScroll } = await import("./app");
+    openStarted("mac", "s-42");
+    showScreen(null);
+    expect(takeScroll("mac", "s-7")).toBe(false);
+    expect(takeScroll("mini", "s-42")).toBe(false);
+    expect(takeScroll("mac", "s-42")).toBe(true);
+    expect(takeScroll("mac", "s-42")).toBe(false);
+  });
+});

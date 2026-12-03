@@ -201,6 +201,21 @@ export function openStarted(host: string, id: string) {
   showScreen({ kind: "session", host, id, tab: "chat" });
 }
 
+/** True once for the session Sessions scrolls to after Back (X40), which
+ * is then used up: unfolding a group or clearing a search later does not
+ * pull the list back to it. */
+export function takeScroll(host: string, id: string): boolean {
+  const target = get().scrollTo;
+  if (target?.host !== host || target.id !== id) return false;
+  set({ scrollTo: null });
+  return true;
+}
+
+/** Drops a scroll target no row took, such as one in a folded group. */
+export const dropScroll = () => {
+  if (get().scrollTo) set({ scrollTo: null });
+};
+
 /** Loads what copy host `id` shows (X72): the session's terminals and chats,
  * through the central host. */
 export async function loadCopy(id: string) {
