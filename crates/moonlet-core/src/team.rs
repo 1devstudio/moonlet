@@ -271,6 +271,19 @@ pub fn may_ask_task(t: &Teammate, kind: &str) -> Result<()> {
 /// The files Claude reads its settings, memory and MCP servers from.
 const AGENT_FILES: [&str; 4] = [".claude/**", "CLAUDE.md", "CLAUDE.local.md", ".mcp.json"];
 
+/// Refuses `dir` as a folder a teammate writes in when it holds one of the
+/// folders of `code`: the rule that allows `dir` would cover the code, and
+/// the rule that denies the code names it in one letter case only, while
+/// the Mac's disk takes any. The code's own folder, and one inside it, are
+/// the user's to give.
+pub fn check_write_dir(dir: &str, code: &[String]) -> Result<()> {
+    let low = dir.to_lowercase();
+    match code.iter().find(|c| c.to_lowercase() != low && within(&c.to_lowercase(), &low)) {
+        Some(c) => bail!("{dir} holds {c}: give a folder beside it or inside it"),
+        None => Ok(()),
+    }
+}
+
 /// `name` as a pattern that matches it in any letter case: the Mac's disk
 /// takes `.Claude` for `.claude`, whatever case a rule's matcher keeps to.
 fn any_case(name: &str) -> String {
@@ -322,8 +335,9 @@ pub fn chat_launch(t: &Teammate, projects: &[String], code: &[String], dir: &Pat
     // A folder of code stays closed inside a folder the chat was given.
     // Only a folder the user gave it inside the code opens that code's rule.
     // A folder given around the code keeps it closed whatever else was
-    // given: its allow rule would open all of the code.
-    let around = |c: &str| t.write_dirs.iter().any(|w| w != c && within(c, w));
+    // given: its allow rule would open all of the code. None is given so
+    // any more, but a project may be added inside a folder given before.
+    let around = |c: &str| t.write_dirs.iter().any(|w| check_write_dir(w, &[c.to_string()]).is_err());
     let inside = |c: &str| t.write_dirs.iter().any(|w| within(w, c));
     deny.extend(code.iter().filter(|c| around(c) || !inside(c)).map(|c| edit_in(c)));
     let settings = serde_json::json!({ "permissions": { "allow": allow, "deny": deny } });
@@ -649,6 +663,25 @@ mod tests {
         // too, would then let the chat edit all of it.
         assert!(deny.contains(&"Edit(//code/storefront/**)"), "{deny:?}");
         assert!(deny.contains(&"Edit(//code/api/**)"), "{deny:?}");
+    }
+
+    #[test]
+    fn a_folder_that_holds_code_is_not_given_to_a_teammate() {
+        let code = ["/code/storefront", "/home/worktrees"].map(String::from);
+        // Letter case does not tell folders apart on the Mac's disk.
+        for dir in ["/code", "/Code", "/"] {
+            assert_eq!(
+                check_write_dir(dir, &code).unwrap_err().to_string(),
+                format!("{dir} holds /code/storefront: give a folder beside it or inside it")
+            );
+        }
+        assert_eq!(
+            check_write_dir("/HOME", &code).unwrap_err().to_string(),
+            "/HOME holds /home/worktrees: give a folder beside it or inside it"
+        );
+        for dir in ["/code/storefront", "/code/storefront/docs", "/code/store", "/Users/alex/notes"] {
+            assert!(check_write_dir(dir, &code).is_ok(), "{dir}");
+        }
     }
 
     #[test]

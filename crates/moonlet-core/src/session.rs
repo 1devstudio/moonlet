@@ -743,6 +743,7 @@ impl SessionManager {
     fn write_dirs(&self, dirs: Vec<String>) -> Result<Vec<String>> {
         let home = dirs::home_dir().and_then(|h| h.canonicalize().ok());
         let own = self.file.parent().and_then(|h| h.canonicalize().ok());
+        let code = self.code_dirs();
         let mut out: Vec<String> = Vec::new();
         for given in dirs {
             let dir = crate::terminal::expand_home(given.trim());
@@ -757,6 +758,7 @@ impl SessionManager {
             if own.as_ref().is_some_and(|o| dir.starts_with(o) || o.starts_with(&dir)) {
                 bail!("{shown} is moonlet's own folder");
             }
+            crate::team::check_write_dir(&shown, &code)?;
             if !out.contains(&shown) {
                 out.push(shown);
             }
@@ -771,7 +773,13 @@ impl SessionManager {
         std::fs::create_dir_all(&dir)?;
         let dir = dir.canonicalize()?;
         let projects: Vec<String> = self.projects_for_teammate(t).into_iter().map(|p| p.name).collect();
-        // By their real paths too: a rule names the path Claude resolves.
+        Ok(crate::team::chat_launch(t, &projects, &self.code_dirs(), &dir, bin))
+    }
+
+    /// The folders that hold code on this host: each project's and the
+    /// sessions' worktrees, by their real paths too, since a rule names the
+    /// path Claude resolves.
+    fn code_dirs(&self) -> Vec<String> {
         let mut code: Vec<String> = Vec::new();
         let given = self.list_projects().into_iter().map(|p| PathBuf::from(p.path)).chain([self.worktrees_root.clone()]);
         for path in given {
@@ -782,7 +790,7 @@ impl SessionManager {
                 }
             }
         }
-        Ok(crate::team::chat_launch(t, &projects, &code, &dir, bin))
+        code
     }
 
     /// Lets a teammate go and ends its chat. The sessions it started stay.
