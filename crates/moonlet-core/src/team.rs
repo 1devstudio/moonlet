@@ -268,6 +268,9 @@ pub fn may_ask_task(t: &Teammate, kind: &str) -> Result<()> {
     Ok(())
 }
 
+/// The files Claude reads its settings, memory and MCP servers from.
+const AGENT_FILES: [&str; 4] = [".claude/**", "CLAUDE.md", "CLAUDE.local.md", ".mcp.json"];
+
 /// Whether `inner` is `outer` or a folder inside it.
 fn within(inner: &str, outer: &str) -> bool {
     Path::new(inner).starts_with(outer)
@@ -287,6 +290,7 @@ fn edit_in(dir: &str) -> String {
 /// It may write in its own folder and in the folders the user gave it, and
 /// never in a folder of code: a deny rule beats every allow, so a folder of
 /// code the user gave it a folder in is left to the chat's mode instead.
+/// A folder of code inside a folder it was given stays denied.
 pub fn chat_launch(t: &Teammate, projects: &[String], code: &[String], dir: &Path, bin: &Path) -> Launch {
     let bin = bin.display();
     let own = dir.display().to_string();
@@ -299,11 +303,17 @@ pub fn chat_launch(t: &Teammate, projects: &[String], code: &[String], dir: &Pat
         edit_in(&own),
     ];
     allow.extend(t.write_dirs.iter().map(|d| edit_in(d)));
-    let deny: Vec<String> = code
-        .iter()
-        .filter(|c| !t.write_dirs.iter().any(|w| within(w, c) || within(c, w)))
-        .map(|c| edit_in(c))
+    // What an agent reads its own rules from (settings and hooks, memory,
+    // MCP servers) is closed in every folder the chat writes in: the chat
+    // runs in its own folder, and a settings file written there would give
+    // it whatever it asked for at its next start.
+    let mut deny: Vec<String> = std::iter::once(&own)
+        .chain(&t.write_dirs)
+        .flat_map(|d| AGENT_FILES.map(|f| format!("Edit(/{}/**/{f})", d.trim_end_matches('/'))))
         .collect();
+    // A folder of code stays closed inside a folder the chat was given.
+    // Only a folder the user gave it inside the code opens that code's rule.
+    deny.extend(code.iter().filter(|c| !t.write_dirs.iter().any(|w| within(w, c))).map(|c| edit_in(c)));
     let settings = serde_json::json!({ "permissions": { "allow": allow, "deny": deny } });
     let mut prompt = format!(
         "You are {}, {} on this moonlet workspace's team.\n\n",
@@ -568,7 +578,7 @@ mod tests {
         );
         assert_eq!(
             launch.settings,
-            r#"{"permissions":{"allow":["Bash(/opt/moonlet session:*)","Bash(/opt/moonlet project:*)","Bash(/opt/moonlet task:*)","WebFetch","WebSearch","Edit(//home/team/t1/**)"],"deny":["Edit(//code/storefront/**)","Edit(//home/worktrees/**)"]}}"#
+            r#"{"permissions":{"allow":["Bash(/opt/moonlet session:*)","Bash(/opt/moonlet project:*)","Bash(/opt/moonlet task:*)","WebFetch","WebSearch","Edit(//home/team/t1/**)"],"deny":["Edit(//home/team/t1/**/.claude/**)","Edit(//home/team/t1/**/CLAUDE.md)","Edit(//home/team/t1/**/CLAUDE.local.md)","Edit(//home/team/t1/**/.mcp.json)","Edit(//code/storefront/**)","Edit(//home/worktrees/**)"]}}"#
         );
         assert_eq!(launch.add_dirs, Vec::<String>::new());
         assert!(
@@ -592,15 +602,17 @@ mod tests {
             .unwrap();
         assert_eq!(t.chat_mode.as_deref(), Some("auto"));
         assert_eq!(t.write_dirs, ["/Users/alex/notes", "/code/storefront/docs"]);
-        let code = ["/code/storefront".to_string(), "/code/api".to_string(), "/home/worktrees".to_string()];
+        let code = ["/code/storefront", "/code/api", "/Users/alex/notes/site", "/home/worktrees"].map(String::from);
         let launch = chat_launch(&t, &[], &code, Path::new("/home/team/t1"), Path::new("/opt/moonlet"));
         assert_eq!(launch.mode, "auto");
         assert_eq!(launch.add_dirs, ["/Users/alex/notes", "/code/storefront/docs"]);
-        // A folder of code is closed to it, unless the user gave it a
-        // folder there: a deny would close that one too.
+        // A folder of code is closed to it, also inside a folder it was
+        // given, unless the user gave it a folder there: a deny would close
+        // that one too. What an agent reads its own rules from is closed in
+        // every folder it writes in.
         assert_eq!(
             launch.settings,
-            r#"{"permissions":{"allow":["Bash(/opt/moonlet session:*)","Bash(/opt/moonlet project:*)","Bash(/opt/moonlet task:*)","WebFetch","WebSearch","Edit(//home/team/t1/**)","Edit(//Users/alex/notes/**)","Edit(//code/storefront/docs/**)"],"deny":["Edit(//code/api/**)","Edit(//home/worktrees/**)"]}}"#
+            r#"{"permissions":{"allow":["Bash(/opt/moonlet session:*)","Bash(/opt/moonlet project:*)","Bash(/opt/moonlet task:*)","WebFetch","WebSearch","Edit(//home/team/t1/**)","Edit(//Users/alex/notes/**)","Edit(//code/storefront/docs/**)"],"deny":["Edit(//home/team/t1/**/.claude/**)","Edit(//home/team/t1/**/CLAUDE.md)","Edit(//home/team/t1/**/CLAUDE.local.md)","Edit(//home/team/t1/**/.mcp.json)","Edit(//Users/alex/notes/**/.claude/**)","Edit(//Users/alex/notes/**/CLAUDE.md)","Edit(//Users/alex/notes/**/CLAUDE.local.md)","Edit(//Users/alex/notes/**/.mcp.json)","Edit(//code/storefront/docs/**/.claude/**)","Edit(//code/storefront/docs/**/CLAUDE.md)","Edit(//code/storefront/docs/**/CLAUDE.local.md)","Edit(//code/storefront/docs/**/.mcp.json)","Edit(//code/api/**)","Edit(//Users/alex/notes/site/**)","Edit(//home/worktrees/**)"]}}"#
         );
         assert!(
             launch

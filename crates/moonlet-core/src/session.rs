@@ -5631,7 +5631,9 @@ mod tests {
         // It writes in its own folder, and never where the sessions' code is.
         let root = home.path().canonicalize().unwrap();
         assert!(args.contains(&format!(r#""Edit(/{}/team/{}/**)"]"#, root.display(), t.id)), "{args}");
-        assert!(args.contains(&format!(r#""deny":["Edit(/{}/worktrees/**)""#, root.display())), "{args}");
+        assert!(args.contains(&format!(r#""Edit(/{}/worktrees/**)""#, root.display())), "{args}");
+        // Nor what its own agent reads its rules from.
+        assert!(args.contains(&format!(r#""deny":["Edit(/{}/team/{}/**/.claude/**)""#, root.display(), t.id)), "{args}");
         let info = mgr.terminals.list().into_iter().find(|i| i.id == chat).unwrap();
         assert_eq!((info.title.as_str(), info.session_id), ("Mira", None));
         drop(chats);
