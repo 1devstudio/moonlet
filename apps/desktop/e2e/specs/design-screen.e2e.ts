@@ -19,6 +19,7 @@ const page = (title: string, body = "") =>
 const chat = () => $('//section[@aria-label="Design · Settings page"]');
 const bar = () => $('//div[@role="status"][@data-tone]');
 const frame = (title: string) => $(`//iframe[@title="${title}"]`);
+const agentOf = () => rpc<{ slug: string; agent: number | null }[]>(w, "design.list", { workspace: workspaceId() }).find((d) => d.slug === "settings-page")?.agent ?? null;
 
 // A design agent that stays at work on every message until it is
 // interrupted; a message with ASK_FOR_APPROVAL makes it ask to run a command,
@@ -221,6 +222,29 @@ describe("A design's screen", () => {
     }
     await $('//nav[@aria-label="Designs"]//button[.//span[normalize-space()="Settings page"]]').click();
     await expect(chat()).toBeDisplayed();
+  });
+
+  it("opens its chat again by itself once its agent is gone", async () => {
+    const gone = agentOf();
+    rpc(w, "terminal.kill", { id: gone, remove: true });
+    await browser.waitUntil(() => ![null, gone].includes(agentOf()), { timeoutMsg: "no new agent started as its chat opened" });
+    await expect(chat().$(sel.text("The brief went with the design system's README.md and the design rules."))).toBeDisplayed();
+    // It works on its first message, as a new design's agent does.
+    await expect(bar()).toHaveAttribute("data-tone", "orange");
+    await bar().$(sel.button("Stop")).click();
+    await expect(bar()).not.toBeExisting();
+  });
+
+  it("starts a new conversation from ⋯ after asking, the old one closed", async () => {
+    const old = agentOf();
+    await chat().$('.//button[@title="More"]').click();
+    await $(sel.button("New conversation")).click();
+    await $(sel.confirmButton("New conversation")).click();
+    await browser.waitUntil(() => ![null, old].includes(agentOf()), { timeoutMsg: "New conversation started no new agent" });
+    expect(rpc<{ id: number }[]>(w, "terminal.list", {}).some((t) => t.id === old)).toBe(false);
+    await expect(bar()).toHaveAttribute("data-tone", "orange");
+    await bar().$(sel.button("Stop")).click();
+    await expect(bar()).not.toBeExisting();
   });
 
   it("shows the grey bar once its design system is removed", async () => {

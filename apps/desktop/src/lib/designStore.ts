@@ -61,6 +61,8 @@ interface DesignState {
   /** The designs an agent started from a session that the user has not
    *  seen yet (`itemKey`), for the Design button's accent dot (X65). */
   unseen: string[];
+  /** The workspace designs whose agent is starting now, by item key (X65). */
+  agentStarts: string[];
   /** The design shown as the design screen in each workspace, by slug; else its design system. */
   designShown: Record<string, string | null>;
   /** Whether the design shown in each workspace is a shared one, the
@@ -89,7 +91,7 @@ interface DesignState {
   histories: Record<string, DesignSnapshot[]>;
 }
 
-export const useDesign = create<DesignState>(() => ({ systems: {}, shown: {}, cards: {}, opened: {}, changes: {}, cardRevs: {}, designs: {}, sessionDesigns: {}, projectDesigns: {}, indexShown: {}, builtRevs: {}, sessionShown: {}, tabOpened: [], unseen: [], designShown: {}, sharedShown: {}, pageRevs: {}, latest: {}, problems: {}, systemNames: {}, comments: {}, mids: {}, sending: {}, histories: {} }));
+export const useDesign = create<DesignState>(() => ({ systems: {}, shown: {}, cards: {}, opened: {}, changes: {}, cardRevs: {}, designs: {}, sessionDesigns: {}, projectDesigns: {}, indexShown: {}, builtRevs: {}, sessionShown: {}, tabOpened: [], unseen: [], agentStarts: [], designShown: {}, sharedShown: {}, pageRevs: {}, latest: {}, problems: {}, systemNames: {}, comments: {}, mids: {}, sending: {}, histories: {} }));
 
 /** A place's key: a workspace's `wsKey`, a session's `host/s:<session>`,
  *  so a session design never shares a workspace design's state (X65). */
@@ -738,6 +740,48 @@ export async function createDesign(host: string, workspace: string, n: { name: s
   const created = await rpc<DesignCreated>(host, M.designCreate, { workspace, name: n.name, system: n.system, brief: n.brief, mode: agentMode() });
   await loadDesigns(host, workspace, true).catch(() => {});
   return created;
+}
+
+/** **Start agent** (X65): starts the agent of a workspace design that has
+ *  none running, in the mode a new one gets: it goes on from the design's
+ *  last conversation when the daemon kept one, else starts with the brief.
+ *  `fresh` (New conversation) starts over. Then lists the designs again, so
+ *  its chat shows. */
+export async function startDesignAgent(host: string, workspace: string, slug: string, fresh = false): Promise<Design> {
+  const key = itemKey(host, workspace, slug);
+  useDesign.setState((s) => ({ agentStarts: [...s.agentStarts, key] }));
+  try {
+    const design = await rpc<Design>(host, M.designAgentStart, { ...designRef(workspace, slug), mode: agentMode(), ...(fresh ? { fresh: true } : {}) });
+    await loadDesigns(host, workspace, true).catch(() => {});
+    return design;
+  } finally {
+    useDesign.setState((s) => ({ agentStarts: s.agentStarts.filter((k) => k !== key) }));
+  }
+}
+
+/** **New conversation** (X65): the design's agent starts over with its
+ *  brief, its current conversation closed. */
+export function newConversation(host: string, workspace: string, slug: string): Promise<Design> {
+  return startDesignAgent(host, workspace, slug, true);
+}
+
+/** Whether the agent of a workspace design is starting now. */
+export function agentStarting(s: DesignState, host: string, workspace: string, slug: string): boolean {
+  return s.agentStarts.includes(itemKey(host, workspace, slug));
+}
+
+/** The designs whose agent opening them started, once each per app run:
+ *  a start that failed is not tried again on its own (Start agent is). */
+const opened = new Set<string>();
+
+/** Opens a design's chat as its screen opens (X65): starts its agent when
+ *  none runs (`agent`, the one its chat shows), unless it is another
+ *  member's copy, or opening it started one already. */
+export async function openDesignAgent(host: string, workspace: string, design: Design, agent: number | null): Promise<void> {
+  const key = itemKey(host, workspace, design.slug);
+  if (agent !== null || design.owner || opened.has(key)) return;
+  opened.add(key);
+  await startDesignAgent(host, workspace, design.slug).catch((e: unknown) => toast(`${design.name}'s agent did not start: ${errorMessage(e)}`, "error"));
 }
 
 /** **Create design** in the New design dialog (X65): makes the design, then

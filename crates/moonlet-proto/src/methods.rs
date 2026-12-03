@@ -468,6 +468,11 @@ pub const DESIGN_UNSHARE: &str = "design.unshare";
 /// [`DesignRef`] naming the session; the answer is its slug there. Takes an optional `mode`, the
 /// agent's permission mode (the app's only; Accept edits without).
 pub const DESIGN_ADOPT: &str = "design.adopt";
+/// [`DesignRef`] of a workspace design, plus an optional `mode` (as
+/// `design.create`'s): starts its agent when none is running, told its pages
+/// are written already when it has some; app only. The answer is the
+/// design's [`DesignInfo`], its `agent` the one running.
+pub const DESIGN_AGENT_START: &str = "design.agent.start";
 
 // Artifacts (X114)
 /// A workspace's artifacts, newest change first: [`ArtifactInfo`]s.

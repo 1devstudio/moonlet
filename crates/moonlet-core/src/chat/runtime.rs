@@ -351,6 +351,31 @@ impl ChatManager {
         self.create_from(req, Some(history), true)
     }
 
+    /// [`Self::create_continuing`] for a chat whose conversation was had in
+    /// folder `from` (a design's, before it moved, X65): its transcript is
+    /// copied first to where Claude Code looks for the new folder's, in the
+    /// chat's Claude profile, so its next message resumes it.
+    pub fn create_moved(&self, req: ChatCreate, history: ChatState, from: &str) -> Result<TerminalInfo> {
+        let cwd = crate::terminal::expand_home(&req.cwd);
+        if let Some(id) = history.agent_session.as_deref().filter(|_| req.agent == "claude") {
+            let launch = self.launch_for(req.session_id.as_deref(), req.workspace.as_deref());
+            let config = launch.env.get(crate::profiles::CONFIG_DIR_VAR).filter(|d| !d.is_empty()).map(|d| crate::terminal::expand_home(d));
+            let config = config.unwrap_or_else(|| {
+                let env = self.terms.base_env();
+                match env.get(crate::profiles::CONFIG_DIR_VAR).filter(|d| !d.is_empty()) {
+                    Some(d) => crate::terminal::expand_home(d),
+                    None => env.get("HOME").map(PathBuf::from).or_else(dirs::home_dir).unwrap_or_default().join(".claude"),
+                }
+            });
+            let projects = config.join("projects");
+            let (here, there) = (projects.join(crate::transcript::project_folder(Path::new(from))), projects.join(crate::transcript::project_folder(&cwd)));
+            if here != there {
+                crate::transcript::copy_transcript(&here, &there, id).context("cannot copy the conversation's transcript")?;
+            }
+        }
+        self.create_from(req, Some(history), false)
+    }
+
     fn create_from(&self, req: ChatCreate, history: Option<ChatState>, fork: bool) -> Result<TerminalInfo> {
         let adapter = adapter_for(&req.agent).with_context(|| format!("{} has no structured mode", req.agent))?;
         check_mode(req.mode.as_deref())?;
@@ -1465,7 +1490,12 @@ impl ChatManager {
 
     /// How the session's agents start: its Claude profile and environment.
     fn launch(&self, inner: &Inner) -> SessionLaunch {
-        match (&inner.info.session_id, &inner.cfg.workspace, self.session_env.get()) {
+        self.launch_for(inner.info.session_id.as_deref(), inner.cfg.workspace.as_deref())
+    }
+
+    /// How a chat of `session`, or of no session in `workspace`'s profile, starts.
+    fn launch_for(&self, session: Option<&str>, workspace: Option<&str>) -> SessionLaunch {
+        match (session, workspace, self.session_env.get()) {
             (Some(s), _, Some(f)) => f(s),
             (None, Some(w), Some(f)) => f(&format!("{WORKSPACE_KEY}{w}")),
             _ => SessionLaunch::default(),

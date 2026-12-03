@@ -150,6 +150,11 @@ impl Store {
         if bytes.is_some() && record != moved_record {
             fsx::remove_file_inside(root, &record)?;
         }
+        // A design's kept conversation (X65) goes with it.
+        let (kept, moved_kept) = (super::designs::conversation_file(&record), super::designs::conversation_file(&moved_record));
+        if kept != moved_kept && kept.is_file() {
+            fsx::rename_inside(root, &kept, &moved_kept)?;
+        }
         Ok(())
     }
 

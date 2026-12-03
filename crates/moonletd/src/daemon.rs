@@ -361,6 +361,27 @@ impl Drop for Flag<'_> {
     }
 }
 
+/// The chat of a Design mode agent (X64, X65): Claude Code, with no
+/// session, in the Claude profile of workspace `profile` (the default one
+/// without), started as `launch` says, in `mode` when given, and tagged so.
+fn agent_chat_create(launch: &moonlet_core::design::agent::Launch, mode: Option<String>, tag: moonlet_proto::types::DesignAgent, profile: Option<String>) -> ChatCreate {
+    ChatCreate {
+        cwd: launch.cwd.clone(),
+        agent: "claude".into(),
+        model: None,
+        effort: None,
+        mode: Some(mode.unwrap_or_else(|| launch.mode.clone())),
+        name: launch.title.clone(),
+        title: Some(launch.title.clone()),
+        session_id: None,
+        env: Default::default(),
+        add_dirs: launch.add_dirs.clone(),
+        settings: Some(launch.settings.clone()),
+        workspace: profile,
+        design: Some(tag),
+    }
+}
+
 /// A design system's or a workspace design's key in the daemon's maps.
 fn design_key(workspace: &str, slug: &str) -> String {
     format!("{workspace}/{slug}")
@@ -4054,6 +4075,34 @@ impl Daemon {
                 }
                 ok(slug)
             }
+            m::DESIGN_AGENT_START => {
+                // The user's choice, as making a design is: an agent could
+                // start agents of its own.
+                app_only(conn, "a design's agent")?;
+                let mode = self.design_agent_mode(conn, &p)?;
+                let fresh = p.get("fresh").and_then(Value::as_bool).unwrap_or(false);
+                let r: m::DesignRef = params(p)?;
+                if !matches!(r, m::DesignRef::Workspace { .. }) {
+                    return Err(RpcError::new("invalid_params", "a session design's agent is its session's"));
+                }
+                let at = self.locate(&r).await?;
+                // New conversation: never within a turn, which it would cut off.
+                if fresh && self.design_agent_in_turn(&at).await? {
+                    return Err(RpcError::new("busy", "Claude is working on the design: start a new conversation once it stops"));
+                }
+                let (info, read) = (store.clone(), at.clone());
+                let design = blocking(move || info.design(&read)).await?;
+                // Its pages are there already: it reads them, never starts over.
+                let intro = (!design.pages.is_empty()).then(|| {
+                    format!(
+                        "This design's agent starts again: its pages are written already. Read them, then wait for what the user asks. Its brief was: {}",
+                        design.brief.trim()
+                    )
+                });
+                self.start_design_agent_with(&at, intro, mode, fresh).await.map_err(|e| RpcError::new("agent", format!("{e:#}")))?;
+                let design = blocking(move || store.design(&at)).await?;
+                ok(self.design_info(design, &self.terminals.list()))
+            }
             m::DESIGN_REMOVE => {
                 let r: m::DesignRef = params(p)?;
                 let at = self.locate(&r).await?;
@@ -4272,13 +4321,42 @@ impl Daemon {
     /// `intro`, when given, is the first message's opening in place of the
     /// brief, such as what a copied design starts from. It starts in `mode`,
     /// or Accept edits without.
+    /// Starts the agent of workspace design `at` (X65), unless one runs.
+    /// It goes on from the conversation kept for the design, if any, and
+    /// is sent nothing until the user's next message; otherwise it starts
+    /// a new one with the brief, or `intro` in its place. `fresh` (New
+    /// conversation) stops a running agent and forgets a kept conversation
+    /// first.
     async fn start_design_agent(&self, at: &DesignAt, intro: Option<String>, mode: Option<String>) -> anyhow::Result<u32> {
+        self.start_design_agent_with(at, intro, mode, false).await
+    }
+
+    async fn start_design_agent_with(&self, at: &DesignAt, intro: Option<String>, mode: Option<String>, fresh: bool) -> anyhow::Result<u32> {
         use moonlet_core::design::agent;
         use moonlet_proto::types::{DesignAgent, DesignAgentKind};
         let lock = self.lock_of(at, DesignLock::Agent);
         let _held = lock.lock().await;
         let Place::Workspace(workspace) = at.place.clone() else {
             anyhow::bail!("a session design's agent is its session's");
+        };
+        // One agent a design: a start racing another gives the one running.
+        if let Some(running) = self.design_agent(at).await.map_err(|e| anyhow::anyhow!("{}", e.message))? {
+            if !fresh {
+                return Ok(running.id);
+            }
+            let _ = self.terminals.kill(running.id, true);
+        }
+        let kept = {
+            let (store, design) = (self.design.clone(), at.clone());
+            blocking(move || {
+                if fresh {
+                    store.forget_conversation(&design)?;
+                    return Ok(None);
+                }
+                store.kept_conversation(&design)
+            })
+            .await
+            .map_err(|e| anyhow::anyhow!("{}", e.message))?
         };
         let slug = at.slug.clone();
         // The folders come from the store, never from what the agent edits:
@@ -4301,7 +4379,35 @@ impl Daemon {
         let tag = DesignAgent { kind: DesignAgentKind::Design, workspace: workspace.clone(), slug: slug.clone(), name };
         // A shared design has no workspace (X95): its system's first source's.
         let profile = if workspace == LIBRARY { source.and_then(|p| self.workspace_holding(&p)) } else { Some(workspace.clone()) };
-        self.agent_chat(&launch, mode, tag, profile, |id| self.design.set_design_agent(at, id))
+        let Some(kept) = kept else {
+            return self.agent_chat(&launch, mode, tag, profile, |id| self.design.set_design_agent(at, id));
+        };
+        // Its kept conversation, in the folder it is in now.
+        let info = self.chats.create_moved(agent_chat_create(&launch, mode, tag, profile), kept.state, &kept.cwd)?;
+        if let Err(e) = self.design.set_design_agent(at, Some(info.id)) {
+            let _ = self.terminals.kill(info.id, true);
+            return Err(e);
+        }
+        // The chat has it now.
+        if let Err(e) = self.design.forget_conversation(at) {
+            tracing::warn!("design {}'s kept conversation stays after its agent went on from it: {e:#}", at.slug);
+        }
+        Ok(info.id)
+    }
+
+    /// Stops the chat `agent` of workspace design `at`, keeping its
+    /// conversation for the design's next agent to go on from (X65).
+    fn stop_design_chat(&self, at: &DesignAt, agent: &moonlet_proto::types::TerminalInfo) {
+        match self.chats.state(agent.id) {
+            Ok(state) => {
+                let kept = moonlet_core::design::designs::KeptConversation { cwd: agent.cwd.clone(), state };
+                if let Err(e) = self.design.keep_conversation(at, &kept) {
+                    tracing::warn!("design {}'s conversation is not kept: {e:#}", at.slug);
+                }
+            }
+            Err(e) => tracing::warn!("design {}'s conversation is not kept: {e:#}", at.slug),
+        }
+        let _ = self.terminals.kill(agent.id, true);
     }
 
     /// Starts the chat of a Design mode agent (X64, X65): Claude Code, with
@@ -4319,21 +4425,7 @@ impl Daemon {
         profile: Option<String>,
         record: impl Fn(Option<u32>) -> anyhow::Result<()>,
     ) -> anyhow::Result<u32> {
-        let info = self.chats.create(ChatCreate {
-            cwd: launch.cwd.clone(),
-            agent: "claude".into(),
-            model: None,
-            effort: None,
-            mode: Some(mode.unwrap_or_else(|| launch.mode.clone())),
-            name: launch.title.clone(),
-            title: Some(launch.title.clone()),
-            session_id: None,
-            env: Default::default(),
-            add_dirs: launch.add_dirs.clone(),
-            settings: Some(launch.settings.clone()),
-            workspace: profile,
-            design: Some(tag),
-        })?;
+        let info = self.chats.create(agent_chat_create(launch, mode, tag, profile))?;
         let id = info.id;
         let started = record(Some(id)).and_then(|()| {
             self.chats.send(id, &launch.prompt, &[]).inspect_err(|_| {
@@ -4439,7 +4531,7 @@ impl Daemon {
             if matches!(agent.agent_state, AgentState::Working | AgentState::Blocked) {
                 return Err(RpcError::new("busy", "its agent is working: try again when it is done"));
             }
-            let _ = self.terminals.kill(agent.id, true);
+            self.stop_design_chat(&at, &agent);
         }
         self.take_hand_edits(&at);
         let (store, f, s, i) = (self.design.clone(), from.to_string(), slug.to_string(), into.to_string());
@@ -5314,7 +5406,7 @@ impl Daemon {
             let (ws, s) = (from.to_string(), slug.clone());
             let Ok(at) = blocking(move || store.workspace_design(&ws, &s)).await else { continue };
             if let Ok(Some(agent)) = self.design_agent(&at).await {
-                let _ = self.terminals.kill(agent.id, true);
+                self.stop_design_chat(&at, &agent);
             }
         }
     }
