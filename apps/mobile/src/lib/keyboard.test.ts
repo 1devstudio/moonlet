@@ -3,6 +3,7 @@ import { closeKeyboard, keepPageInPlace } from "./keyboard";
 
 /** A page iOS has moved up 300 px to show a text field above the keyboard. */
 const shiftedPage = () => ({
+  visualViewport: new EventTarget(),
   scrollY: 300,
   scrollTo(_x: number, y: number) {
     this.scrollY = y;
@@ -62,6 +63,17 @@ describe("keepPageInPlace", () => {
     const stop = keepPageInPlace(document, page);
 
     document.dispatchEvent(new Event("visibilitychange"));
+    await tick();
+
+    expect(page.scrollY).toBe(0);
+    stop();
+  });
+
+  it("puts the page back once the keyboard has gone, even when the field was removed while focused", async () => {
+    const page = shiftedPage();
+    const stop = keepPageInPlace(document, page);
+
+    page.visualViewport.dispatchEvent(new Event("resize"));
     await tick();
 
     expect(page.scrollY).toBe(0);
