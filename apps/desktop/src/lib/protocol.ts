@@ -1007,6 +1007,8 @@ export interface Teammate {
   project_ids: string[];
   all_projects: boolean;
   paused: boolean;
+  /** It may move tasks and comment on them, as the user, through the app. */
+  board_changes?: boolean;
   /** Its chat's terminal, once started. */
   chat?: number | null;
   hired_at: number;

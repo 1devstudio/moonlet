@@ -143,7 +143,7 @@ async fn parent_of(pid: u32) -> Option<u32> {
 /// which started the terminal or agent); none unless `stop` is one of its
 /// ancestors, so only a process of a terminal or agent of this daemon has
 /// any.
-async fn lineage(pid: u32, stop: u32) -> Vec<u32> {
+pub(crate) async fn lineage(pid: u32, stop: u32) -> Vec<u32> {
     let mut out = Vec::new();
     let mut at = pid;
     while out.len() < 64 {
