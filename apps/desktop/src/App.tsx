@@ -13,12 +13,12 @@ import { ReadHost } from "./components/ReadHost";
 import { CommandPalette } from "./components/CommandPalette";
 import { OpenFileDialog } from "./components/OpenFileDialog";
 import { Button, IconButton, Kbd, Pane, cx, TRAFFIC_LIGHTS } from "./components/ui";
-import { dismissToast, selectedSession, startStore, useStore } from "./lib/store";
+import { dismissToast, startStore, useStore } from "./lib/store";
 import { startSync } from "./lib/syncStore";
 import { startCloud } from "./lib/cloudStore";
 import { startJobs } from "./lib/jobsStore";
 import { startReadiness, useMoving } from "./lib/followStore";
-import { shownSession, type Moving } from "./lib/follow";
+import { movingLine, shownSession, type Moving } from "./lib/follow";
 import { startBrowser } from "./lib/browserStore";
 import { startCopiedFiles } from "./lib/copiedFilesStore";
 import { SignInRunning, startSignInRunning } from "./components/SignInRunning";
@@ -75,15 +75,16 @@ function FindBar({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** The open session on its way here (X73), while neither Mac lists it:
- * shown as moving rather than closed, until it opens here. */
-function MovingHere({ moving }: { moving: Moving }) {
+/** The open session on its way between Macs (X73), while neither lists it:
+ * shown as moving rather than closed, until it opens where it went. */
+function MovingSession({ moving }: { moving: Moving }) {
   const sidebarOpen = useStore((s) => s.sidebarOpen);
+  const toLabel = useStore((s) => s.hosts[moving.to]?.label ?? moving.to);
   return (
     <div className="flex h-full flex-col">
       <div data-tauri-drag-region="deep" className="drag h-ui-44 shrink-0" style={{ paddingLeft: sidebarOpen ? 0 : TRAFFIC_LIGHTS }} />
       <Pane className="flex items-center justify-center gap-2 ui-text-13.5 text-muted">
-        <Loader2 size={14} className="animate-spin" /> Moving {moving.name} here from {moving.from}…
+        <Loader2 size={14} className="animate-spin" /> {movingLine(moving, toLabel)}
       </Pane>
     </div>
   );
@@ -170,10 +171,11 @@ function ToastButton({ id, action }: { id: number; action: { label: string; run:
 
 export default function App() {
   const s = useStore();
-  const ws = selectedSession(s);
-  const host = s.selected?.host;
   const moving = useMoving((m) => m.moving);
+  // The open session, followed to the host it moves to (X73).
   const shown = shownSession(s.selected, s.sessions, moving);
+  const ws = shown && "session" in shown ? shown.session : undefined;
+  const host = shown && "host" in shown ? shown.host : undefined;
   const [finding, setFinding] = useState(false);
   const designTab = useDesign((d) => s.rightTab === "design" && !!host && !!ws && sessionDesignsOf(d, host, ws.id).length > 0);
   const [designWidth, setDesignWidth] = useState<number | null>(null);
@@ -239,7 +241,7 @@ export default function App() {
         className={cx("relative min-w-0 flex-1 pb-[6px]", !s.sidebarOpen && "pl-[6px]", !(s.rightOpen && sessions && ws && host && !ws.archived && !s.showArtifacts && !mate) && "pr-[6px]")}
         inert={!!s.settingsPage}
       >
-        {mode === "tasks" ? <TasksMode /> : mode === "design" ? <DesignMain /> : s.showArtifacts ? <ArtifactView /> : mate ? <TeammateView key={mate.host + mate.id} host={mate.host} id={mate.id} /> : ws && host ? ws.archived ? <ArchivedSession key={host + ws.id} host={host} ws={ws} /> : <SessionView key={host + ws.id} host={host} ws={ws} /> : shown && "moving" in shown ? <MovingHere moving={shown.moving} /> : <Home />}
+        {mode === "tasks" ? <TasksMode /> : mode === "design" ? <DesignMain /> : s.showArtifacts ? <ArtifactView /> : mate ? <TeammateView key={mate.host + mate.id} host={mate.host} id={mate.id} /> : ws && host ? ws.archived ? <ArchivedSession key={host + ws.id} host={host} ws={ws} /> : <SessionView key={host + ws.id} host={host} ws={ws} /> : shown && "moving" in shown ? <MovingSession moving={shown.moving} /> : <Home />}
         {finding && ws && sessions && !mate && <FindBar onClose={() => setFinding(false)} />}
       </main>
       {s.rightOpen && sessions && ws && host && !ws.archived && !s.showArtifacts && !mate && (

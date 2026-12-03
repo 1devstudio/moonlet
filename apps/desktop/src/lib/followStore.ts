@@ -4,7 +4,7 @@
 
 import { create } from "zustand";
 import { rpc } from "./daemon";
-import { bringsHere, cannotComeLine, type Moving, joinWaiting, keptOnLine, movedHost, readinessOf, untilTurnEnds, waitingLine, type ReadyRow, type WaitingMessage } from "./follow";
+import { bringsHere, cannotComeLine, joinWaiting, keptOnLine, movedHost, readinessOf, untilTurnEnds, waitingLine, type Moving, type ReadyRow, type WaitingMessage } from "./follow";
 import type { ChatImage } from "./attachments";
 import { M, type Session } from "./protocol";
 import { dismissToast, errorMessage, errorToast, selectSession, toast, useStore } from "./store";
@@ -83,14 +83,47 @@ export async function bringHere(host: string, sessionId: string) {
   return bring(host, s);
 }
 
-/** The sessions on their way here, by session id, so the window keeps
- * showing one while neither Mac lists it (X73). */
+/** The sessions on their way between Macs, by session id, so the window
+ * keeps showing one while neither Mac lists it (X73). */
 export const useMoving = create<{ moving: Record<string, Moving> }>(() => ({ moving: {} }));
+
+/** How long a moved session stays shown as moving, at most, for the host
+ * it went to to list it. */
+const LISTED_MS = 60_000;
+
+function startMoving(id: string, m: Moving) {
+  useMoving.setState((s) => ({ moving: { ...s.moving, [id]: m } }));
+}
+
+/** Session `id` is no longer on its way: at once when the move failed, else
+ * once the host it went to lists it, so the window never shows nothing in
+ * between. */
+function endMoving(id: string, moved: boolean) {
+  const drop = () =>
+    useMoving.setState((s) => {
+      const { [id]: _, ...rest } = s.moving;
+      return { moving: rest };
+    });
+  const to = useMoving.getState().moving[id]?.to;
+  const listed = () => !!to && (useStore.getState().sessions[to] ?? []).some((x) => x.id === id);
+  if (!moved || listed()) return drop();
+  const stop = useStore.subscribe(() => {
+    if (!listed()) return;
+    stop();
+    clearTimeout(late);
+    drop();
+  });
+  const late = setTimeout(() => {
+    stop();
+    drop();
+  }, LISTED_MS);
+}
 
 /** Brings session `s`, listed from `host`, here with what it waits with. */
 async function bring(host: string, s: Session) {
   const owner = useStore.getState().hosts[host]?.label ?? host;
-  useMoving.setState((m) => ({ moving: { ...m.moving, [s.id]: { name: s.name, from: owner } } }));
+  startMoving(s.id, { name: s.name, from: owner, to: "local" });
+  let moved = false;
   // The waiting line, with Move now, stays for as long as the wait.
   let line: number | null = null;
   let keptOn: string | undefined;
@@ -111,6 +144,7 @@ async function bring(host: string, s: Session) {
       everyMs: 3000,
     });
     waiting.delete(s.id);
+    moved = true;
     selectSession("local", s.id);
     if (keptOn) toast(keptOnLine(s.name, keptOn, s.branch), "info", undefined, { sticky: true });
   } catch (e) {
@@ -129,10 +163,7 @@ async function bring(host: string, s: Session) {
     hold(host, s, typed, errorMessage(e));
   } finally {
     if (line !== null) dismissToast(line);
-    useMoving.setState((m) => {
-      const { [s.id]: _, ...rest } = m.moving;
-      return { moving: rest };
-    });
+    endMoving(s.id, moved);
   }
 }
 
@@ -178,15 +209,21 @@ function hold(host: string, s: Session, typed: Typed, why: string) {
  * shown where it is listed now. */
 export async function moveSession(sessionId: string, to: string) {
   // As listed before it moves, for the branch its commits may go on.
-  const s = Object.values(useStore.getState().sessions)
-    .flat()
-    .find((x) => x.id === sessionId);
+  const st = useStore.getState();
+  const [from, s] =
+    Object.entries(st.sessions)
+      .map(([h, list]) => [h, list?.find((x) => x.id === sessionId)] as const)
+      .find(([, x]) => x) ?? [];
+  const sync = useSync.getState();
+  const shown = movedHost({ to, me: sync.me, centralHost: sync.central });
+  if (s && from && shown && from !== shown) startMoving(sessionId, { name: s.name, from: from === "local" ? "This Mac" : (st.hosts[from]?.label ?? from), to: shown });
   let keptOn: string | undefined;
+  let moved = false;
   try {
     const got = await untilTurnEnds({
       attempt: async (now) => {
-        const moved = await rpc<{ kept_on?: string }>("local", M.sessionMove, { session: sessionId, to, now });
-        keptOn = moved?.kept_on;
+        const answer = await rpc<{ kept_on?: string }>("local", M.sessionMove, { session: sessionId, to, now });
+        keptOn = answer?.kept_on;
       },
       waiting: (moveNow) => toast("It moves when the turn ends.", "info", { label: "Move now", run: moveNow }),
       sleep,
@@ -195,12 +232,13 @@ export async function moveSession(sessionId: string, to: string) {
       everyMs: 3000,
     });
     if (got === "timeout") return toast("Not moved: the turn still runs after ten minutes.", "error");
+    moved = true;
     if (keptOn && s) toast(keptOnLine(s.name, keptOn, s.branch), "info", undefined, { sticky: true });
-    const sync = useSync.getState();
-    const shown = movedHost({ to, me: sync.me, centralHost: sync.central });
     if (shown) selectSession(shown, sessionId);
   } catch (e) {
     errorToast(e);
+  } finally {
+    endMoving(sessionId, moved);
   }
 }
 
