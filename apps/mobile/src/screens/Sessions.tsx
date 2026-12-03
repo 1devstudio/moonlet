@@ -2,7 +2,7 @@
 // desktop sidebar draws them, with chips for what needs the user, what works
 // and what waits.
 
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { ArrowDown, ChevronRight, Loader2, MoreHorizontal, Plus, Search, Server, ShieldAlert, X } from "lucide-react";
 import { rpc } from "@desktop/lib/daemon";
 import { M, type Project } from "@desktop/lib/protocol";
@@ -84,6 +84,9 @@ function useLongPress(onLong: () => void) {
   };
 }
 
+/** The marks a row has scrolled to, so each scrolls the list once. */
+const scrolledTo = new WeakSet<object>();
+
 function Row({ r, cell, nested }: { r: SessionRow; cell?: RowCell; nested: boolean }) {
   // git and gh run on the host for each row: only for rows on screen.
   const [ref, seen] = useSeen();
@@ -94,20 +97,27 @@ function Row({ r, cell, nested }: { r: SessionRow; cell?: RowCell; nested: boole
   // The session the main area shows beside the sidebar (X126).
   const open = useApp((s) => s.screen?.kind === "session" && s.screen.host === sessionHost(r.host, r.session) && s.screen.id === r.session.id);
   // The session the user came Back from: marked, and scrolled to on the phone.
-  const marked = useApp((s) => s.marked?.host === sessionHost(r.host, r.session) && s.marked.id === r.session.id);
+  const mark = useApp((s) => (s.marked?.host === sessionHost(r.host, r.session) && s.marked.id === r.session.id ? s.marked : null));
+  const marked = mark !== null;
   const box = useRef<HTMLDivElement | null>(null);
+  // Once per mark: unfolding a group or clearing a search remounts the row
+  // and must not pull the list back to it.
   useEffect(() => {
-    if (marked && !open) box.current?.scrollIntoView({ block: "nearest" });
-  }, [marked, open]);
+    if (!mark || open || scrolledTo.has(mark)) return;
+    scrolledTo.add(mark);
+    box.current?.scrollIntoView({ block: "nearest" });
+  }, [mark, open]);
+  const boxRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      box.current = el;
+      ref(el);
+    },
+    [ref],
+  );
   const prState = pr?.state.toLowerCase();
   const badge = rowBadge(r, stat, pr?.state);
   return (
-    <div
-      ref={(el) => {
-        box.current = el;
-        ref(el);
-      }}
-    >
+    <div ref={boxRef}>
       <RowView
         touch
         role="button"
