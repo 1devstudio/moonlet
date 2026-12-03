@@ -7439,6 +7439,69 @@ async fn a_plan_a_sessions_agent_proposes_is_an_artifact_the_app_renames_and_edi
     }
 }
 
+/// X129: an agent's CLI saves a plan of its own session as a plan
+/// artifact, marked saved; saving it again with new text is a new version
+/// its readers follow; another session's terminal, none, or an archived
+/// session is refused.
+#[tokio::test]
+async fn an_agents_cli_saves_a_plan_of_its_own_session_only() {
+    use moonlet_proto::types::{ArtifactText, Session};
+    let d = fake_claude_daemon(FAKE_PLANNER).await;
+    let mut c = d.client().await;
+    let (ws, project, _) = workspace_with_session(&d, &mut c, &[]).await;
+    let home: Session = c
+        .request(methods::SESSION_CREATE, serde_json::json!({"project_id": project.id, "name": "Checkout API", "agent": "claude", "workspace_id": ws}))
+        .await
+        .unwrap();
+    let reader: Session = c
+        .request(methods::SESSION_CREATE, serde_json::json!({"project_id": project.id, "name": "Checkout docs", "agent": "claude", "workspace_id": ws}))
+        .await
+        .unwrap();
+    let mut cli = Client::connect(&d.socket, "moonlet-cli").await.unwrap();
+    let id = format!("plan:{}:shop-142", home.id);
+
+    let saved: serde_json::Value = cli
+        .request(methods::ARTIFACT_SAVE, serde_json::json!({"session": home.id, "key": "shop-142", "text": "# Checkout writes\n\nStep one.\n", "terminal": home.terminals[0]}))
+        .await
+        .unwrap();
+    assert_eq!(saved, serde_json::json!({"id": id, "version": 1}));
+    let list = artifacts_until(&mut c, &ws, |l| l.iter().any(|a| a.id == id)).await;
+    let plan = list.iter().find(|a| a.id == id).unwrap();
+    assert_eq!((plan.kind.as_str(), plan.name.as_str(), plan.version), ("plan", "Checkout API", Some(1)));
+    let read: ArtifactText = c.request(methods::ARTIFACT_READ, serde_json::json!({"id": id})).await.unwrap();
+    assert_eq!(read.text.as_deref(), Some("# Checkout writes\n\nStep one.\n"));
+    assert_eq!(read.versions.iter().map(|v| (v.n, v.state.as_str())).collect::<Vec<_>>(), [(1, "saved")]);
+
+    // Another session's terminal, or none: refused.
+    for terminal in [serde_json::json!(reader.terminals[0]), serde_json::Value::Null] {
+        let refused = cli
+            .request::<_, serde_json::Value>(methods::ARTIFACT_SAVE, serde_json::json!({"session": home.id, "key": "shop-142", "text": "# Not mine", "terminal": terminal}))
+            .await;
+        assert!(refused.is_err_and(|e| e.to_string().starts_with("forbidden")), "{terminal}");
+    }
+
+    // A reader follows the saved plan's new version.
+    let attached: serde_json::Value = c.request(methods::ARTIFACT_ATTACH, serde_json::json!({"session": reader.id, "id": id})).await.unwrap();
+    let folder = std::path::PathBuf::from(attached["folder"].as_str().unwrap());
+    let again: serde_json::Value = cli
+        .request(methods::ARTIFACT_SAVE, serde_json::json!({"session": home.id, "key": "shop-142", "text": "# Checkout writes\n\nStep one.\nStep two.", "terminal": home.terminals[0]}))
+        .await
+        .unwrap();
+    assert_eq!(again, serde_json::json!({"id": id, "version": 2}));
+    for _ in 0..200 {
+        if std::fs::read_to_string(folder.join("plan.md")).unwrap_or_default().contains("Step two.") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(std::fs::read_to_string(folder.join("plan.md")).unwrap(), "# Checkout writes\n\nStep one.\nStep two.\n");
+
+    // Archived, its session saves no more plans.
+    let _: serde_json::Value = c.request(methods::SESSION_ARCHIVE, serde_json::json!({"id": home.id})).await.unwrap();
+    let refused = c.request::<_, serde_json::Value>(methods::ARTIFACT_SAVE, serde_json::json!({"session": home.id, "key": "shop-142", "text": "# Late"})).await;
+    assert!(refused.as_ref().is_err_and(|e| e.to_string() == "invalid_params: an archived session's plan is read only"), "{refused:?}");
+}
+
 /// X114: a workspace's plans are found by their name or their latest
 /// text, a match in the text with the line it is on.
 #[tokio::test]

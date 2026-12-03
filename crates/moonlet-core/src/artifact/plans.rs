@@ -19,6 +19,9 @@ pub enum VersionState {
     Rejected,
     /// Edited by hand by the user.
     Edited,
+    /// Saved by the agent with `moonlet artifact save` (X129): nobody was
+    /// asked to answer it.
+    Saved,
 }
 
 /// One version of a plan.
@@ -277,6 +280,38 @@ impl Plans {
         Ok(Some(n))
     }
 
+    /// Saves `text` as a new version of `session`'s plan `key`, as its agent
+    /// wrote it (X129). Returns the plan's id, and the new version's number
+    /// or `None` when the text is the latest's already.
+    pub fn save(&self, session: &str, key: &str, text: &str, at: u64) -> Result<(String, Option<u32>)> {
+        let text = text.trim_end();
+        anyhow::ensure!(!text.trim().is_empty(), "the plan is empty");
+        anyhow::ensure!(super::safe_name(session) && super::safe_name(key), "not a plan's name");
+        let _held = self.lock.lock().unwrap();
+        let dir = self.root.join(session).join(key);
+        let mut plan = read_plan(&dir)?.unwrap_or_else(|| Plan {
+            session: session.to_string(),
+            key: key.to_string(),
+            chat_title: String::new(),
+            heading: String::new(),
+            renamed: None,
+            created_at: at,
+            versions: Vec::new(),
+        });
+        if let Some(v) = plan.latest()
+            && std::fs::read_to_string(dir.join(version_file(v.n))).is_ok_and(|t| t.trim_end() == text)
+        {
+            return Ok((plan.id(), None));
+        }
+        let n = plan.latest().map_or(1, |v| v.n + 1);
+        crate::paths::ensure_private_dir(&dir)?;
+        write_file(&dir, &version_file(n), &format!("{text}\n"))?;
+        plan.versions.push(Version { n, state: VersionState::Saved, at, item: None });
+        plan.heading = heading(text);
+        write_plan(&dir, &plan)?;
+        Ok((plan.id(), Some(n)))
+    }
+
     /// Names plan `id` as the user does; `None` gives it its session's
     /// name again.
     pub fn rename(&self, id: &str, name: Option<&str>) -> Result<()> {
@@ -395,6 +430,7 @@ impl VersionState {
             VersionState::Approved => "approved",
             VersionState::Rejected => "rejected",
             VersionState::Edited => "edited",
+            VersionState::Saved => "saved",
         }
     }
 }
@@ -407,17 +443,25 @@ pub fn plan_key(plan_file: Option<&str>, conversation: Option<&str>) -> Option<S
         .and_then(|p| Path::new(p).file_stem())
         .map(|s| s.to_string_lossy().into_owned())
         .or_else(|| conversation.map(String::from))?;
-    Some(
-        key.chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
-                    c
-                } else {
-                    '-'
-                }
-            })
-            .collect(),
-    )
+    Some(clean_key(&key))
+}
+
+/// The key a plan the agent saves goes by (X129): `name` when given, else
+/// `file`'s name without its extension. None for neither, or stdin (`-`).
+pub fn save_key(name: Option<&str>, file: &str) -> Option<String> {
+    let key = match name {
+        Some(n) => n.trim().to_string(),
+        None if file == "-" => return None,
+        None => Path::new(file).file_stem()?.to_string_lossy().into_owned(),
+    };
+    (!key.is_empty()).then(|| clean_key(&key))
+}
+
+/// `key` with only letters, digits, `_` and `-`, others made `-`.
+fn clean_key(key: &str) -> String {
+    key.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') { c } else { '-' })
+        .collect()
 }
 
 /// `key`, or `key-2`, `key-3`… when `dir` has a plan by that key already.
@@ -658,6 +702,54 @@ mod tests {
                 item: Some("toolu_2".into())
             }]
         );
+    }
+
+    #[test]
+    fn a_saved_plan_is_a_version_marked_saved_and_the_same_text_adds_none() {
+        let home = tempfile::tempdir().unwrap();
+        let plans = Plans::new(home.path());
+
+        let first = plans.save("a1b2c3d4e5f6", "shop-142", "# Checkout writes\n\nStep one.\n", 1_000).unwrap();
+        let again = plans.save("a1b2c3d4e5f6", "shop-142", "# Checkout writes\n\nStep one.", 2_000).unwrap();
+        let second = plans.save("a1b2c3d4e5f6", "shop-142", "# Checkout writes\n\nStep one.\nStep two.", 3_000).unwrap();
+
+        assert_eq!(first, ("plan:a1b2c3d4e5f6:shop-142".to_string(), Some(1)));
+        assert_eq!(again, ("plan:a1b2c3d4e5f6:shop-142".to_string(), None));
+        assert_eq!(second, ("plan:a1b2c3d4e5f6:shop-142".to_string(), Some(2)));
+        let plan = plans.plan("plan:a1b2c3d4e5f6:shop-142").unwrap().unwrap();
+        assert_eq!(
+            plan.versions,
+            vec![
+                Version { n: 1, state: VersionState::Saved, at: 1_000, item: None },
+                Version { n: 2, state: VersionState::Saved, at: 3_000, item: None },
+            ]
+        );
+        assert_eq!(plan.heading, "Checkout writes");
+        assert_eq!(plans.text("plan:a1b2c3d4e5f6:shop-142", 2).unwrap(), "# Checkout writes\n\nStep one.\nStep two.\n");
+    }
+
+    #[test]
+    fn a_saved_plans_key_comes_from_its_name_or_file() {
+        assert_eq!(save_key(Some("SHOP 142.v2"), "tmp/x.md").as_deref(), Some("SHOP-142-v2"));
+        assert_eq!(save_key(None, "tmp/shop-142-plan.md").as_deref(), Some("shop-142-plan"));
+        assert_eq!(save_key(None, "/Users/me/.claude/plans/groovy-whale.md").as_deref(), Some("groovy-whale"));
+        assert_eq!(save_key(Some("  "), "-"), None);
+        assert_eq!(save_key(None, "-"), None);
+    }
+
+    #[test]
+    fn a_saved_plan_proposed_with_exit_plan_mode_takes_its_answer() {
+        let home = tempfile::tempdir().unwrap();
+        let plans = Plans::new(home.path());
+        plans.save("a1b2c3d4e5f6", "groovy-whale", "# Plan\n\nSame.\n", 1_000).unwrap();
+
+        plans.record(&proposal("toolu_1", "# Plan\n\nSame.", "running", 2_000)).unwrap();
+        let waiting = plans.plan("plan:a1b2c3d4e5f6:groovy-whale").unwrap().unwrap();
+        plans.record(&proposal("toolu_1", "# Plan\n\nSame.", "approved", 2_100)).unwrap();
+        let answered = plans.plan("plan:a1b2c3d4e5f6:groovy-whale").unwrap().unwrap();
+
+        assert_eq!(waiting.versions, vec![Version { n: 1, state: VersionState::Pending, at: 1_000, item: Some("toolu_1".into()) }]);
+        assert_eq!(answered.versions, vec![Version { n: 1, state: VersionState::Approved, at: 1_000, item: Some("toolu_1".into()) }]);
     }
 
     #[test]

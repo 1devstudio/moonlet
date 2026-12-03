@@ -174,7 +174,8 @@ export function planReadOnly(home: { archived?: boolean }, shown: number | null,
 
 /** A version's state as the view says it. */
 export function stateLabel(state: ArtifactVersion["state"]): string {
-  return state === "edited" ? "edited by you" : state;
+  if (state === "edited") return "edited by you";
+  return state === "saved" ? "saved by the agent" : state;
 }
 
 /** Which hosts' artifacts are missing because they cannot be reached; null

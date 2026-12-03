@@ -536,6 +536,8 @@ const LOCAL_METHODS: &[&str] = &[
     m::ARTIFACT_SEARCH,
     m::ARTIFACT_READ,
     m::ARTIFACT_ATTACH,
+    // `moonlet artifact save` (X129): for the agent's own session only.
+    m::ARTIFACT_SAVE,
     // This host's lists, read by scripts through `moonlet rpc`.
     m::WORKSPACE_LIST,
     m::REPO_LIST,
@@ -2045,6 +2047,28 @@ impl Daemon {
                     app_only(conn, "referring a session to an artifact")?;
                 }
                 ok(self.attach_artifact(&r.session, &r.id).await?)
+            }
+            m::ARTIFACT_SAVE => {
+                let r: m::ArtifactSave = params(p)?;
+                // An agent's CLI saves plans of its own session only, named by its terminal.
+                if unproven_local(conn) {
+                    let of = r.terminal.and_then(|t| self.terminals.list().into_iter().find(|i| i.id == t)).and_then(|i| i.session_id);
+                    if of.as_deref() != Some(r.session.as_str()) {
+                        return Err(RpcError::new("forbidden", "an agent saves plans of its own session only"));
+                    }
+                } else {
+                    app_only(conn, "saving a plan")?;
+                }
+                self.sessions.session(&r.session).map_err(|e| RpcError::new("not_found", format!("{e:#}")))?;
+                self.refuse_archived_plan(&format!("plan:{}:{}", r.session, r.key))?;
+                let (id, version) = self
+                    .plans
+                    .save(&r.session, &r.key, &r.text, moonlet_core::paths::now_ms())
+                    .map_err(|e| RpcError::new("invalid_params", format!("{e:#}")))?;
+                if version.is_some() {
+                    self.terminals.emit(Message::event(m::EV_ARTIFACT_CHANGED, serde_json::json!({ "id": id })));
+                }
+                ok(serde_json::json!({ "id": id, "version": version }))
             }
             m::ARTIFACT_COPY => {
                 app_only(conn, "copying an artifact")?;

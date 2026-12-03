@@ -1929,7 +1929,7 @@ export interface ArtifactHome {
 /** One version of a plan artifact (X114). */
 export interface ArtifactVersion {
   n: number;
-  state: "pending" | "approved" | "rejected" | "edited";
+  state: "pending" | "approved" | "rejected" | "edited" | "saved";
   at: number;
 }
 

@@ -1,6 +1,6 @@
 ---
 name: moonlet
-description: "Read the output of the user's terminal tabs in this moonlet session (a failed command, a test run, a server log), hand off work in another project to a new moonlet session, and use a plan or design made in another session (an artifact). Use when the user mentions a terminal, a command that failed, or output you cannot see; when the task needs changes in a repository other than the current one; to follow a session you opened; or when the user points you at a plan or design from another session. Requires MOONLET_SOCK."
+description: "Read the output of the user's terminal tabs in this moonlet session (a failed command, a test run, a server log), hand off work in another project to a new moonlet session, save a plan you write as an artifact, and use a plan or design made in another session. Use when the user mentions a terminal, a command that failed, or output you cannot see; when the task needs changes in a repository other than the current one; to follow a session you opened; when the user asks for a plan or an implementation plan, in Plan mode or not; or when the user points you at a plan or design from another session. Requires MOONLET_SOCK."
 ---
 
 <!-- Installed by moonlet (`moonlet hooks install`); reinstalling overwrites this file. -->
@@ -73,6 +73,24 @@ Keep your edits inside your own worktree. When the task needs a change in anothe
 ```
 
 `blocked` means the agent waits for the user to approve something: tell the user, and leave the decision to them. A timeout does not mean the message was lost; read the session before sending anything again.
+
+## Save the plans you write
+
+When the user asks for a plan, such as an implementation plan, a migration plan or a design for a change, keep it as a moonlet **artifact**, not in `/tmp` or a `tmp/` folder. The user then finds it under Artifacts, edits it there, and attaches it to other sessions.
+
+1. Write the plan as one markdown file, its first line a `#` heading.
+2. Save it:
+
+   ```bash
+   "$MOONLET_BIN" artifact save <file> --name <name>
+   ```
+
+   `<name>` is short, such as the issue key (`shop-142`); without `--name` the file's name is used. Pass `-` as the file to read stdin; `--name` is then required. It prints `{"id": "plan:…", "version": n}`, and `version` is `null` when the text did not change.
+3. Tell the user the plan is saved as an artifact, with its id. Summarise it in your reply rather than pointing at a file path.
+
+When you change the plan, save it again under the same name: it becomes the artifact's next version. Use a new name only for a separate plan.
+
+In Plan mode too: write your plan file, save it with `artifact save <plan file>` and no `--name`, then call `ExitPlanMode` with the same text. moonlet keys the plans `ExitPlanMode` proposes by the plan file's name, so both land on one artifact, and the user's answer is added to the version you saved. Saving is allowed in Plan mode: it writes only to moonlet's store, not to the project.
 
 ## Use a plan or design from another session
 
