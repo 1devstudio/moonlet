@@ -1159,7 +1159,12 @@ function fetchBasesIfDue(host: string, now: number) {
 }
 
 export async function refreshAllBases(host: string, opts: { fetch?: boolean } = {}) {
-  for (const p of get().projects[host] ?? []) await refreshBase(host, p.id, opts);
+  await refreshBases(host, (get().projects[host] ?? []).map((p) => p.id), opts);
+}
+
+/** Reads the projects' base branches one after another, not at once. */
+async function refreshBases(host: string, ids: string[], opts: { fetch?: boolean } = {}) {
+  for (const id of ids) await refreshBase(host, id, opts);
 }
 
 /** Fast-forwards the project's base branch to what was last fetched. */
@@ -1462,13 +1467,9 @@ function handleEvent(e: DaemonEvent) {
       break;
     }
     case EV.projectsChanged: {
-      const fetch = projectsToFetch(get().projects[host], data as Project[]);
+      const toFetch = projectsToFetch(get().projects[host], data as Project[]);
       set((s) => ({ projects: { ...s.projects, [host]: data as Project[] } }));
-      // Only a new project, or a new folder or base branch from Project
-      // settings: the list also comes unchanged, on every account change.
-      void (async () => {
-        for (const id of fetch) await refreshBase(host, id, { fetch: true });
-      })();
+      void refreshBases(host, toFetch, { fetch: true });
       void refreshAvatars(host);
       break;
     }
