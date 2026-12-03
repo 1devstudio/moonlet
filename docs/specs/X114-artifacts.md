@@ -43,7 +43,7 @@ A session's agent writes plans, and a session or Design mode makes designs, but 
 - [ ] Clicking a row opens the **artifact view** in the main area:
   - a plan: its latest version as markdown; a side panel with its **Versions** (state and age, each opening read only), **Used by** (each opening its session), and a note on live references;
   - a design: its pages as thumbnails with their labels and paths; **Pages**, **Used by**, and where it is edited.
-  - Its header has **Edit**, **Attach to session…** (entry 3) and **Start session** (entry 5), and `⋯` with **Copy to workspace…**, **Move to workspace…** (workspace artifacts only, entry 6) and, for a plan, **Rename…**. (`lib/artifacts.test.ts` names the version shown, its state and age; says a version edited by hand was edited by the user; is read only in an archived session, or on an older version; `e2e/specs/artifacts.e2e.ts` opens the plan with its text and versions)
+  - Its header has **Edit**, **Attach to session…** (entry 3) and **Start session** (entry 5), and `⋯` with **Copy to workspace…**, **Move to workspace…** (workspace artifacts only, entry 6) and, for a plan, **Rename…**. (`lib/artifacts.test.ts` names the version shown, its state and age; says who edited or saved a version; is read only in an archived session, or on an older version; `e2e/specs/artifacts.e2e.ts` opens the plan with its text and versions)
 - [ ] **Edit** on a design opens its home: the design screen for a workspace design, its session's Design tab for a session design. On a plan it edits the text in place (above). (`lib/artifacts.test.ts` finds the design an artifact is, never another of the same slug)
 - [ ] The list is the workspace's artifacts on every host the app is connected to, merged; one host that cannot be reached lists its own as unreachable and the rest stay. (`lib/artifacts.test.ts` names the hosts whose artifacts are not listed because they cannot be reached)
 
@@ -96,7 +96,7 @@ The design's pages are the reference.
 
 - `artifact.list {workspace, designs?}` → `ArtifactInfo[]`, newest change first: `{id, kind: "plan"|"design", name, home: {workspace?, session?, project?, archived}, updated_at, version?, used_by: string[]}`. Plans only, unless `designs` (the CLI's): the app lists designs from Design mode's own lists, as artifacts with the same ids (`designArtifactId`), a merged design's home `merged` there.
 - `artifact.search {workspace, query}` → `ArtifactMatch[]`: `{id, field: "name"|"text", snippet?}`, plans only; the app searches designs itself.
-- `artifact.read {id, version?}` → `{info, text?, version?, versions: [{n, state: "pending"|"approved"|"rejected"|"edited", at}]}`.
+- `artifact.read {id, version?}` → `{info, text?, version?, versions: [{n, state: "pending"|"approved"|"rejected"|"edited"|"saved", at}]}`.
 - `artifact.rename {id, name?}` (none: named after its session again), `artifact.edit {id, text}` → the new version. App only.
 - `artifact.attach {session, id, terminal?}` → `{folder, line}`.
 - `artifact.copy {id, workspace}`, `artifact.move {id, workspace}` → the copy's id, or its id there. App only.

@@ -90,7 +90,7 @@ When the user asks for a plan, such as an implementation plan, a migration plan 
 
 When you change the plan, save it again under the same name: it becomes the artifact's next version. Use a new name only for a separate plan.
 
-In Plan mode too: write your plan file, save it with `artifact save <plan file>` and no `--name`, then call `ExitPlanMode` with the same text. moonlet keys the plans `ExitPlanMode` proposes by the plan file's name, so both land on one artifact, and the user's answer is added to the version you saved. Saving is allowed in Plan mode: it writes only to moonlet's store, not to the project.
+In Plan mode too: write your plan file, save it with `artifact save <plan file>` and no `--name`, then call `ExitPlanMode` with the same text. moonlet keys the plans `ExitPlanMode` proposes by the plan file's name, so both land on one artifact, and the user's answer is added to the version you saved. Saving writes only to moonlet's store, not to the project. If Plan mode refuses the save or asks the user for it, skip it: `ExitPlanMode` saves the plan to the same artifact.
 
 ## Use a plan or design from another session
 

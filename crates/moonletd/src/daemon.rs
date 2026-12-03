@@ -1990,6 +1990,19 @@ impl Daemon {
     }
 
     /// An archived session's plan is read only (X114).
+    /// An agent's CLI acts on its own session only, named by its terminal
+    /// (X114 entry 7, X129); anyone else must be the app.
+    fn own_session_or_app(&self, conn: &Conn, terminal: Option<moonlet_proto::TerminalId>, session: &str, refused: &str, what: &str) -> Result<(), RpcError> {
+        if !unproven_local(conn) {
+            return app_only(conn, what);
+        }
+        let of = terminal.and_then(|t| self.terminals.list().into_iter().find(|i| i.id == t)).and_then(|i| i.session_id);
+        if of.as_deref() != Some(session) {
+            return Err(RpcError::new("forbidden", refused));
+        }
+        Ok(())
+    }
+
     fn refuse_archived_plan(&self, id: &str) -> Result<(), RpcError> {
         let archived = moonlet_core::artifact::parse_id(id).and_then(|(session, _)| self.sessions.session(session).ok()).is_some_and(|s| s.archived);
         if archived {
@@ -2037,30 +2050,14 @@ impl Daemon {
             }
             m::ARTIFACT_ATTACH => {
                 let r: m::ArtifactAttach = params(p)?;
-                // An agent's CLI refers its own session only, named by its terminal.
-                if unproven_local(conn) {
-                    let of = r.terminal.and_then(|t| self.terminals.list().into_iter().find(|i| i.id == t)).and_then(|i| i.session_id);
-                    if of.as_deref() != Some(r.session.as_str()) {
-                        return Err(RpcError::new("forbidden", "an agent refers only its own session to an artifact"));
-                    }
-                } else {
-                    app_only(conn, "referring a session to an artifact")?;
-                }
+                self.own_session_or_app(conn, r.terminal, &r.session, "an agent refers only its own session to an artifact", "referring a session to an artifact")?;
                 ok(self.attach_artifact(&r.session, &r.id).await?)
             }
             m::ARTIFACT_SAVE => {
                 let r: m::ArtifactSave = params(p)?;
-                // An agent's CLI saves plans of its own session only, named by its terminal.
-                if unproven_local(conn) {
-                    let of = r.terminal.and_then(|t| self.terminals.list().into_iter().find(|i| i.id == t)).and_then(|i| i.session_id);
-                    if of.as_deref() != Some(r.session.as_str()) {
-                        return Err(RpcError::new("forbidden", "an agent saves plans of its own session only"));
-                    }
-                } else {
-                    app_only(conn, "saving a plan")?;
-                }
+                self.own_session_or_app(conn, r.terminal, &r.session, "an agent saves plans of its own session only", "saving a plan")?;
                 self.sessions.session(&r.session).map_err(|e| RpcError::new("not_found", format!("{e:#}")))?;
-                self.refuse_archived_plan(&format!("plan:{}:{}", r.session, r.key))?;
+                self.refuse_archived_plan(&moonlet_core::artifact::plan_id(&r.session, &r.key))?;
                 let (id, version) = self
                     .plans
                     .save(&r.session, &r.key, &r.text, moonlet_core::paths::now_ms())

@@ -26,7 +26,7 @@ Before X129, a plan became an artifact only when Claude proposed it with `ExitPl
 - [x] An agent's CLI saves plans only for its own session, named by its terminal. Another session's terminal, or none, is refused, and so is a plan of an archived session. (`moonletd/tests/daemon.rs` an_agents_cli_saves_a_plan_of_its_own_session_only)
 - [x] A saved plan is listed by `artifact.list` and its readers are told when it changes, like any plan artifact. (`moonletd/tests/daemon.rs` an_agents_cli_saves_a_plan_of_its_own_session_only)
 - [x] The installed moonlet skill tells the agent to save every plan it writes with `moonlet artifact save`, in Plan mode too, and not to keep it in a scratch file such as `/tmp` or `tmp/`. (`hooks.rs` the_moonlet_skill_tells_the_agent_to_save_its_plans_as_artifacts)
-- [x] The plan view labels a `saved` version "saved by the agent". (`lib/artifacts.test.ts`)
+- [x] The plan view labels a `saved` version "saved by the agent". (`lib/artifacts.test.ts` says who edited or saved a version)
 
 ## UI
 
@@ -56,4 +56,4 @@ Unit tests in `artifact/plans.rs` and `hooks.rs`, a daemon test in `moonletd/tes
 
 ## Open questions
 
-- None.
+- Untried: whether Claude in Plan mode runs `moonlet artifact save` without asking. The skill tells it to skip the save if it is refused or asked, because `ExitPlanMode` saves the plan to the same artifact.

@@ -58,7 +58,7 @@ pub struct Plan {
 impl Plan {
     /// Its artifact id, `plan:<session id>:<key>`.
     pub fn id(&self) -> String {
-        format!("plan:{}:{}", self.session, self.key)
+        plan_id(&self.session, &self.key)
     }
 
     /// The latest version.
@@ -487,6 +487,11 @@ pub fn workspace_home(workspace: &str) -> String {
 /// The workspace whose own plans `home` holds, when it is such a home.
 pub fn workspace_of_home(home: &str) -> Option<&str> {
     home.strip_prefix("w-")
+}
+
+/// The artifact id of `session`'s plan `key`, `plan:<session>:<key>`.
+pub fn plan_id(session: &str, key: &str) -> String {
+    format!("plan:{session}:{key}")
 }
 
 /// The session and key of a plan's artifact id, when it is one.
