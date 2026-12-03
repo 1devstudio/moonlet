@@ -1995,14 +1995,7 @@ impl SessionManager {
     /// workspace's profile folder (X33), else the folder the terminals'
     /// environment names, else `~/.claude`.
     fn claude_dir(&self, id: &str) -> PathBuf {
-        if let Some(p) = self.config_dir(id) {
-            return PathBuf::from(p);
-        }
-        let env = self.terminals.base_env();
-        if let Some(d) = env.get(crate::profiles::CONFIG_DIR_VAR).filter(|d| !d.is_empty()) {
-            return expand_home(d);
-        }
-        env.get("HOME").map(PathBuf::from).or_else(dirs::home_dir).unwrap_or_default().join(".claude")
+        crate::profiles::claude_folder(self.config_dir(id).as_deref(), self.terminals.base_env())
     }
 
     /// Fork (X112): a new session of the same project and workspace that

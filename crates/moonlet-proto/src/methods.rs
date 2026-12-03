@@ -2817,6 +2817,17 @@ pub struct DesignParseError {
     pub message: String,
 }
 
+/// [`DESIGN_AGENT_START`]'s params: the workspace design, and whether its
+/// agent starts a new conversation (New conversation) rather than go on from
+/// its last one. Its `mode` is read as every agent start's.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesignAgentStart {
+    #[serde(flatten)]
+    pub design: DesignRef,
+    #[serde(default)]
+    pub fresh: bool,
+}
+
 /// [`DESIGN_WRITE_PAGE`]'s params: the page's new text, and the version it
 /// was edited from.
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -755,7 +755,11 @@ export async function startDesignAgent(host: string, workspace: string, slug: st
     await loadDesigns(host, workspace, true).catch(() => {});
     return design;
   } finally {
-    useDesign.setState((s) => ({ agentStarts: s.agentStarts.filter((k) => k !== key) }));
+    // This start's mark only: another one of the design may still be on its way.
+    useDesign.setState((s) => {
+      const at = s.agentStarts.indexOf(key);
+      return { agentStarts: at < 0 ? s.agentStarts : [...s.agentStarts.slice(0, at), ...s.agentStarts.slice(at + 1)] };
+    });
   }
 }
 

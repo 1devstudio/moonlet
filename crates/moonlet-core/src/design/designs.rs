@@ -24,6 +24,9 @@ use super::store::Store;
 pub struct KeptConversation {
     /// The folder its chat worked in, where Claude Code kept its transcript.
     pub cwd: String,
+    /// The Claude Code folder of its profile then, where that transcript is.
+    #[serde(default)]
+    pub claude: Option<String>,
     pub state: moonlet_proto::types::ChatState,
 }
 

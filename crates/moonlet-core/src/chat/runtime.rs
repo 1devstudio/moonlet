@@ -352,28 +352,36 @@ impl ChatManager {
     }
 
     /// [`Self::create_continuing`] for a chat whose conversation was had in
-    /// folder `from` (a design's, before it moved, X65): its transcript is
-    /// copied first to where Claude Code looks for the new folder's, in the
-    /// chat's Claude profile, so its next message resumes it.
-    pub fn create_moved(&self, req: ChatCreate, history: ChatState, from: &str) -> Result<TerminalInfo> {
+    /// folder `from` (a design's, before it moved, X65), its Claude Code
+    /// folder `claude` (its profile's then; this chat's when not known):
+    /// its transcript is copied first to where Claude Code looks for this
+    /// chat's folder, in this chat's profile, so its next message resumes
+    /// it. A transcript not found there is not resumed: the chat keeps its
+    /// messages and its next message starts a new conversation.
+    pub fn create_moved(&self, req: ChatCreate, mut history: ChatState, from: &str, claude: Option<&Path>) -> Result<TerminalInfo> {
         let cwd = crate::terminal::expand_home(&req.cwd);
-        if let Some(id) = history.agent_session.as_deref().filter(|_| req.agent == "claude") {
+        if let Some(id) = history.agent_session.clone().filter(|_| req.agent == "claude") {
             let launch = self.launch_for(req.session_id.as_deref(), req.workspace.as_deref());
-            let config = launch.env.get(crate::profiles::CONFIG_DIR_VAR).filter(|d| !d.is_empty()).map(|d| crate::terminal::expand_home(d));
-            let config = config.unwrap_or_else(|| {
-                let env = self.terms.base_env();
-                match env.get(crate::profiles::CONFIG_DIR_VAR).filter(|d| !d.is_empty()) {
-                    Some(d) => crate::terminal::expand_home(d),
-                    None => env.get("HOME").map(PathBuf::from).or_else(dirs::home_dir).unwrap_or_default().join(".claude"),
-                }
-            });
-            let projects = config.join("projects");
-            let (here, there) = (projects.join(crate::transcript::project_folder(Path::new(from))), projects.join(crate::transcript::project_folder(&cwd)));
+            let now = crate::profiles::claude_folder(launch.env.get(crate::profiles::CONFIG_DIR_VAR).map(String::as_str), self.terms.base_env());
+            let then = claude.map(Path::to_path_buf).unwrap_or_else(|| now.clone());
+            let here = then.join("projects").join(crate::transcript::project_folder(Path::new(from)));
+            let there = now.join("projects").join(crate::transcript::project_folder(&cwd));
             if here != there {
-                crate::transcript::copy_transcript(&here, &there, id).context("cannot copy the conversation's transcript")?;
+                crate::transcript::copy_transcript(&here, &there, &id).context("cannot copy the conversation's transcript")?;
+            }
+            if !there.join(format!("{id}.jsonl")).is_file() {
+                history.agent_session = None;
             }
         }
         self.create_from(req, Some(history), false)
+    }
+
+    /// The folder Claude Code keeps chat `id`'s conversation in: its
+    /// profile's as its agent last started (X33), else the default one.
+    pub fn claude_folder(&self, id: TerminalId) -> Result<PathBuf> {
+        let chat = self.get(id)?;
+        let inner = chat.inner.lock().unwrap();
+        Ok(crate::profiles::claude_folder(inner.cfg.config_dir.as_deref(), self.terms.base_env()))
     }
 
     fn create_from(&self, req: ChatCreate, history: Option<ChatState>, fork: bool) -> Result<TerminalInfo> {
