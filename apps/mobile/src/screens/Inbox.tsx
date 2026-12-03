@@ -15,6 +15,7 @@ import { useNow } from "../lib/now";
 import { AgentIcon, Btn, Moon, StateGlyph, Title } from "../components/ui";
 import { Sheet } from "../components/Sheet";
 import { AskerLine } from "../components/chat";
+import { useLayout } from "../lib/layout";
 import { WorkspacePill } from "../components/WorkspacePill";
 
 
@@ -230,9 +231,11 @@ export function InboxScreen() {
   const inbox = useInbox();
   const now = useNow();
   const signIns = useApp((s) => s.signIns);
+  // Beside the sidebar, the sidebar's pill picks the workspace (X126).
+  const pill = useLayout().kind === "phone";
   return (
     <div className="scroll h-full">
-      <Title icon={<Moon size={28} />} right={<WorkspacePill />} below={<div className="text-[13px] text-muted">{summaryLine(inbox)}</div>}>
+      <Title icon={<Moon size={28} />} right={pill && <WorkspacePill />} below={<div className="text-[13px] text-muted">{summaryLine(inbox)}</div>}>
         Inbox
       </Title>
       <div className="flex flex-col gap-2.5 px-4 pt-[18px] pb-6">

@@ -1,6 +1,6 @@
 // A session (X40): its header and the Chat, Task, Terminal, Changes, PR and Jobs tabs.
 
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Archive, ChevronLeft, Link2, MoreHorizontal, X } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { rpc } from "@desktop/lib/daemon";
@@ -30,11 +30,13 @@ import { JobsTab } from "./Jobs";
 import { TaskTab } from "./Task";
 import { jobsTabCount } from "@desktop/lib/jobs";
 import { useSessionJobs } from "@desktop/lib/jobsStore";
-import { sessionTabs, shownTab } from "../lib/jobsView";
+import { sessionTabs } from "../lib/jobsView";
+import { sessionPanes, shortcutFor, useLayout } from "../lib/layout";
 
 /** The segmented control for 4, 5 or 6 tabs: its columns and type. Six share
  * the spare room evenly, so long labels keep apart. */
 const TAB_GRID: Record<number, { cols: string; text: string }> = {
+  3: { cols: "grid-cols-3", text: "gap-1.5 text-[14px]" },
   4: { cols: "grid-cols-4", text: "gap-1.5 text-[14px]" },
   5: { cols: "grid-cols-5", text: "text-[13px]" },
   6: { cols: "grid-cols-[repeat(6,auto)]", text: "text-[12px]" },
@@ -164,6 +166,19 @@ export function SessionScreen({ host, id, tab }: { host: string; id: string; tab
   const continuedNote = useHeld((s) => s.notes[id]);
   // Seconds until Continue can be pressed, counted down once a second.
   const [ticks, tick] = useState(0);
+  const layout = useLayout();
+  // ⇧⌘[ and ⇧⌘] step through the tabs shown (X126); set once they are known.
+  const steps = useRef<{ tabs: SessionTab[]; tab: SessionTab; go: (t: SessionTab) => void } | null>(null);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const s = steps.current && shortcutFor(e, steps.current);
+      if (s?.kind !== "session-tab") return;
+      e.preventDefault();
+      steps.current!.go(s.tab);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   const wait = session ? continueWait(session, Date.now()) : 0;
   useEffect(() => {
     if (wait <= 0) return;
@@ -191,120 +206,143 @@ export function SessionScreen({ host, id, tab }: { host: string; id: string; tab
   };
   const onBoard = task ? sessionTaskOnBoard(hosts, data, host, session, task.url) : null;
   const tabs = sessionTabs(jobs, !!onBoard);
-  const shown = shownTab(tab, tabs);
+  // Segmented tabs, or the chat beside a right panel of the rest (X126).
+  const panes = sessionPanes(layout.kind, tabs, tab);
+  const shown = panes.shown;
   const go = (t: SessionTab) => showScreen({ kind: "session", host, id, tab: t });
+  steps.current = panes.panel ? { tabs: panes.panelTabs, tab: panes.panel, go } : { tabs: panes.tabs, tab: shown, go };
   // The task in its tab when a board has it, else in its tracker.
   const openTask = () => {
     if (onBoard) go("task");
     else if (task) void openUrl(task.url).catch(console.error);
   };
 
+  // The design's segmented tabs; Chat carries a dot while the session needs the user.
+  const tabNav = (list: SessionTab[], on: SessionTab, place: string) => (
+    <nav className={cx(place, "grid flex-none rounded-[12px] border border-border bg-panel p-[3px]", TAB_GRID[list.length].cols)}>
+      {list.map((t) => (
+        <button
+          key={t}
+          type="button"
+          aria-current={on === t ? "page" : undefined}
+          onClick={() => go(t)}
+          className={cx("pointer-hover flex h-9 min-w-0 items-center justify-center gap-1 rounded-[9px]", TAB_GRID[list.length].text, on === t ? "bg-border-strong font-semibold text-fg" : "text-muted")}
+        >
+          {TAB_LABEL[t]}
+          {t === "chat" && on !== "chat" && sessionState(d, session) === "blocked" && <span className="h-[7px] w-[7px] rounded-full bg-blocked" />}
+          {badge[t] && (t === "pr" ? badge[t] : <span className="text-[12px] font-normal text-faint">{badge[t]}</span>)}
+        </button>
+      ))}
+    </nav>
+  );
+  const body = (t: SessionTab) => (
+    <>
+      {t === "chat" && <ChatTab host={host} session={session} />}
+      {t === "task" && onBoard && <TaskTab board={onBoard.board} task={onBoard.task} />}
+      {t === "terminal" && <TerminalTab host={host} session={session} />}
+      {t === "changes" && <ChangesTab host={host} session={session} />}
+      {t === "pr" && <PrTab host={host} session={session} />}
+      {t === "jobs" && <JobsTab host={host} session={session} jobs={jobs} />}
+    </>
+  );
+
   return (
-    <div className="flex h-full flex-col">
-      <header className="flex items-center gap-1 px-2 pb-2" style={{ paddingTop: "calc(var(--safe-top) + 6px)" }}>
-        <button type="button" aria-label="Back to sessions" onClick={() => showScreen(null)} className="flex h-10 w-10 items-center justify-center text-muted">
-          <ChevronLeft size={24} />
-        </button>
-        <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex min-w-0 items-center gap-2">
-            <StateGlyph state={sessionState(d, session)} />
-            <span className="truncate text-[16px] font-semibold">{session.name}</span>
-          </div>
-          <span className="flex min-w-0 items-center gap-1.5 text-[12px] text-faint">
-            {task && (
-              <button type="button" aria-label={`Open ${task.key}`} onClick={openTask} className="flex-none font-mono font-semibold text-accent-2">
-                {task.key}
-              </button>
-            )}
-            <span className="min-w-0 truncate font-mono">{task ? `· ${[project?.name, session.branch].filter(Boolean).join(" · ")}` : sessionLine(session, project, session.owner?.name ?? hostLabel)}</span>
-          </span>
-        </div>
-        <button type="button" aria-label="Session actions" onClick={() => setMenu(true)} className="flex h-10 w-10 items-center justify-center text-muted">
-          <MoreHorizontal size={20} />
-        </button>
-      </header>
-      {/* The design's segmented tabs; Chat carries a dot while the session needs the user. */}
-      <nav className={cx("mx-4 mb-2 grid flex-none rounded-[12px] border border-border bg-panel p-[3px]", TAB_GRID[tabs.length].cols)}>
-        {tabs.map((id) => ({ id, label: TAB_LABEL[id] })).map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            aria-current={shown === t.id ? "page" : undefined}
-            onClick={() => go(t.id)}
-            className={cx("flex h-9 min-w-0 items-center justify-center gap-1 rounded-[9px]", TAB_GRID[tabs.length].text, shown === t.id ? "bg-border-strong font-semibold text-fg" : "text-muted")}
-          >
-            {t.label}
-            {t.id === "chat" && shown !== "chat" && sessionState(d, session) === "blocked" && <span className="h-[7px] w-[7px] rounded-full bg-blocked" />}
-            {badge[t.id] && (t.id === "pr" ? badge[t.id] : <span className="text-[12px] font-normal text-faint">{badge[t.id]}</span>)}
-          </button>
-        ))}
-      </nav>
-      {centralLabel && readOnlyLine(session, centralLabel) && (
-        <div role="status" className="flex flex-none items-center gap-3 border-b border-border bg-panel px-4 py-2 text-[13px] text-muted">
-          <span className="min-w-0 flex-1">{readOnlyLine(session, centralLabel)}</span>
-          {central && continueOffer(session, centralLabel) && (
-            <Btn
-              disabled={continuing || wait > 0}
-              onClick={() => {
-                setContinuing(true);
-                setContinueError(null);
-                void rpc(central, M.sessionContinueHere, { session: session.id })
-                  .then(() => showScreen({ kind: "session", host: central, id: session.id, tab: "chat" }))
-                  .catch((e) => setContinueError(continueFailed(e, session, centralLabel)))
-                  .finally(() => setContinuing(false));
-              }}
-            >
-              {continueOffer(session, centralLabel)}
-            </Btn>
+    <div className="flex h-full">
+      <div className="flex h-full min-w-0 flex-1 flex-col">
+        <header className="flex items-center gap-1 px-2 pb-2" style={{ paddingTop: "calc(var(--safe-top) + 6px)" }}>
+          {/* Beside the sidebar, the sidebar is the way back (X126). */}
+          {layout.kind === "phone" ? (
+            <button type="button" aria-label="Back to sessions" onClick={() => showScreen(null)} className="flex h-10 w-10 items-center justify-center text-muted">
+              <ChevronLeft size={24} />
+            </button>
+          ) : (
+            <span className="w-2 flex-none" />
           )}
-        </div>
-      )}
-      {continuedNote && (
-        <button type="button" role="status" aria-label={`${continuedNote} Dismiss`} onClick={() => dismissNote(id)} className="flex flex-none items-center gap-3 border-b border-border bg-panel px-4 py-2 text-left text-[13px] text-muted">
-          <span className="min-w-0 flex-1">{continuedNote}</span>
-          <X size={15} className="flex-none text-faint" />
-        </button>
-      )}
-      {continueError && (
-        <p role="alert" className="m-0 flex-none border-b border-border bg-panel px-4 py-2 text-[13px] leading-snug text-error">
-          {continueError}
-        </p>
-      )}
-      <div className="min-h-0 flex-1">
-        {shown === "chat" && <ChatTab host={host} session={session} />}
-        {shown === "task" && onBoard && <TaskTab board={onBoard.board} task={onBoard.task} />}
-        {shown === "terminal" && <TerminalTab host={host} session={session} />}
-        {shown === "changes" && <ChangesTab host={host} session={session} />}
-        {shown === "pr" && <PrTab host={host} session={session} />}
-        {shown === "jobs" && <JobsTab host={host} session={session} jobs={jobs} />}
-      </div>
-      {menu && (
-        <Sheet label="Session actions" onClose={() => setMenu(false)}>
-          <div className="flex flex-col gap-2 px-4 pb-2">
-            {/* Archiving needs the Mac running the session (X72). */}
-            {session.owner?.reachable !== false && (
+          <div className="flex min-w-0 flex-1 flex-col">
+            <div className="flex min-w-0 items-center gap-2">
+              <StateGlyph state={sessionState(d, session)} />
+              <span className="truncate text-[16px] font-semibold">{session.name}</span>
+            </div>
+            <span className="flex min-w-0 items-center gap-1.5 text-[12px] text-faint">
+              {task && (
+                <button type="button" aria-label={`Open ${task.key}`} onClick={openTask} className="flex-none font-mono font-semibold text-accent-2">
+                  {task.key}
+                </button>
+              )}
+              <span className="min-w-0 truncate font-mono">{task ? `· ${[project?.name, session.branch].filter(Boolean).join(" · ")}` : sessionLine(session, project, session.owner?.name ?? hostLabel)}</span>
+            </span>
+          </div>
+          <button type="button" aria-label="Session actions" onClick={() => setMenu(true)} className="flex h-10 w-10 items-center justify-center text-muted">
+            <MoreHorizontal size={20} />
+          </button>
+        </header>
+        {panes.tabs.length > 0 && tabNav(panes.tabs, shown, "mx-4 mb-2")}
+        {centralLabel && readOnlyLine(session, centralLabel) && (
+          <div role="status" className="flex flex-none items-center gap-3 border-b border-border bg-panel px-4 py-2 text-[13px] text-muted">
+            <span className="min-w-0 flex-1">{readOnlyLine(session, centralLabel)}</span>
+            {central && continueOffer(session, centralLabel) && (
+              <Btn
+                disabled={continuing || wait > 0}
+                onClick={() => {
+                  setContinuing(true);
+                  setContinueError(null);
+                  void rpc(central, M.sessionContinueHere, { session: session.id })
+                    .then(() => showScreen({ kind: "session", host: central, id: session.id, tab: "chat" }))
+                    .catch((e) => setContinueError(continueFailed(e, session, centralLabel)))
+                    .finally(() => setContinuing(false));
+                }}
+              >
+                {continueOffer(session, centralLabel)}
+              </Btn>
+            )}
+          </div>
+        )}
+        {continuedNote && (
+          <button type="button" role="status" aria-label={`${continuedNote} Dismiss`} onClick={() => dismissNote(id)} className="flex flex-none items-center gap-3 border-b border-border bg-panel px-4 py-2 text-left text-[13px] text-muted">
+            <span className="min-w-0 flex-1">{continuedNote}</span>
+            <X size={15} className="flex-none text-faint" />
+          </button>
+        )}
+        {continueError && (
+          <p role="alert" className="m-0 flex-none border-b border-border bg-panel px-4 py-2 text-[13px] leading-snug text-error">
+            {continueError}
+          </p>
+        )}
+        <div className="min-h-0 flex-1">{body(shown)}</div>
+        {menu && (
+          <Sheet label="Session actions" onClose={() => setMenu(false)}>
+            <div className="flex flex-col gap-2 px-4 pb-2">
+              {/* Archiving needs the Mac running the session (X72). */}
+              {session.owner?.reachable !== false && (
+                <Btn
+                  onClick={() => {
+                    setMenu(false);
+                    setArchiving(true);
+                  }}
+                >
+                  <Archive size={16} /> Archive session
+                </Btn>
+              )}
               <Btn
                 onClick={() => {
                   setMenu(false);
-                  setArchiving(true);
+                  setLinking(true);
                 }}
               >
-                <Archive size={16} /> Archive session
+                <Link2 size={16} /> {task ? "Link another task" : "Link a task"}
               </Btn>
-            )}
-            <Btn
-              onClick={() => {
-                setMenu(false);
-                setLinking(true);
-              }}
-            >
-              <Link2 size={16} /> {task ? "Link another task" : "Link a task"}
-            </Btn>
-            <Btn tone="ghost" onClick={() => setMenu(false)}>
-              Cancel
-            </Btn>
-          </div>
-        </Sheet>
+              <Btn tone="ghost" onClick={() => setMenu(false)}>
+                Cancel
+              </Btn>
+            </div>
+          </Sheet>
+        )}
+    </div>
+      {panes.panel && (
+        <aside aria-label="Session panel" className="flex h-full flex-none flex-col border-l border-border bg-panel" style={{ width: layout.panel, paddingTop: "calc(var(--safe-top) + 6px)" }}>
+          {tabNav(panes.panelTabs, panes.panel, "mx-3 mb-2")}
+          <div className="min-h-0 flex-1">{body(panes.panel)}</div>
+        </aside>
       )}
       {linking && <LinkSheet host={host} session={session} onClose={() => setLinking(false)} />}
       {archiving && <ArchiveSheet host={host} session={session} pr={pr} onClose={() => setArchiving(false)} />}
