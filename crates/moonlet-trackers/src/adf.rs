@@ -43,6 +43,7 @@ fn blocks(node: &Value) -> Vec<String> {
                     .collect::<Vec<_>>()
                     .join("\n"),
                 "rule" => "---".into(),
+                "table" => table(n),
                 _ => blocks(n).join("\n\n"),
             };
             (!text.is_empty()).then_some(text)
@@ -72,6 +73,37 @@ fn list(node: &Value, prefix: impl Fn(usize) -> String) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// A table as a GFM table. Markdown has no header-less tables, so the first
+/// row heads it; each cell's blocks join on one line, `|` escaped, and short
+/// rows are padded to the widest.
+fn table(node: &Value) -> String {
+    let rows: Vec<Vec<String>> = children(node)
+        .map(|row| {
+            children(row)
+                .map(|cell| {
+                    blocks(cell)
+                        .join(" ")
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .replace('|', "\\|")
+                })
+                .collect()
+        })
+        .collect();
+    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+    if width == 0 {
+        return String::new();
+    }
+    let line = |cells: &[String]| {
+        let padded = (0..width).map(|i| cells.get(i).map_or("", String::as_str));
+        format!("| {} |", padded.collect::<Vec<_>>().join(" | "))
+    };
+    let mut out = vec![line(&rows[0]), line(&vec!["---".to_string(); width])];
+    out.extend(rows[1..].iter().map(|r| line(r)));
+    out.join("\n")
 }
 
 /// The inline content of `node` (text with marks, mentions, breaks).
@@ -205,6 +237,57 @@ mod tests {
              - [ ] e2e test\n\n\
              ```sh\nmoonletd upgrade\n```"
         );
+    }
+
+    #[test]
+    fn a_table_is_a_markdown_table() {
+        let cell = |kind: &str, text: &str| {
+            json!({"type": kind, "attrs": {}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": text}]}]})
+        };
+        let doc = json!({
+            "type": "doc", "version": 1,
+            "content": [
+                {"type": "heading", "attrs": {"level": 3}, "content": [{"type": "text", "text": "Findings"}]},
+                {"type": "table", "attrs": {"isNumberColumnEnabled": false, "layout": "default"}, "content": [
+                    {"type": "tableRow", "content": [
+                        cell("tableHeader", "Severity"), cell("tableHeader", "Finding")
+                    ]},
+                    {"type": "tableRow", "content": [
+                        cell("tableCell", "—"),
+                        {"type": "tableCell", "attrs": {}, "content": [
+                            {"type": "paragraph", "content": [
+                                {"type": "text", "text": "No finding", "marks": [{"type": "strong"}]},
+                                {"type": "text", "text": " in a|b."}
+                            ]},
+                            {"type": "paragraph", "content": [{"type": "text", "text": "See below."}]}
+                        ]}
+                    ]},
+                    {"type": "tableRow", "content": [cell("tableCell", "Low")]}
+                ]},
+                {"type": "paragraph", "content": [{"type": "text", "text": "Three things outside."}]}
+            ]
+        });
+        assert_eq!(
+            to_markdown(&doc),
+            "### Findings\n\n\
+             | Severity | Finding |\n\
+             | --- | --- |\n\
+             | — | **No finding** in a\\|b. See below. |\n\
+             | Low |  |\n\n\
+             Three things outside."
+        );
+    }
+
+    #[test]
+    fn a_table_with_no_header_row_heads_with_its_first_row() {
+        let row = |a: &str, b: &str| {
+            json!({"type": "tableRow", "content": [
+                {"type": "tableCell", "content": [{"type": "paragraph", "content": [{"type": "text", "text": a}]}]},
+                {"type": "tableCell", "content": [{"type": "paragraph", "content": [{"type": "text", "text": b}]}]}
+            ]})
+        };
+        let doc = json!({"type": "doc", "content": [{"type": "table", "content": [row("Id", "Result"), row("T1", "passed")]}]});
+        assert_eq!(to_markdown(&doc), "| Id | Result |\n| --- | --- |\n| T1 | passed |");
     }
 
     #[test]
