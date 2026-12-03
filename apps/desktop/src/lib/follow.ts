@@ -3,7 +3,8 @@
 // offers. The daemons move sessions; these say what the app shows.
 
 import type { ChatImage } from "./attachments";
-import type { SessionOwner } from "./protocol";
+import type { Session, SessionOwner } from "./protocol";
+import type { Selection } from "./store";
 
 /** The mark at the end of a session's row: none for a session on this Mac
  * that is not kept here; the host for one running on another member, with
@@ -39,6 +40,38 @@ export function rowMark(
   const cut = host === o.central && o.unreachableSince !== null ? o.unreachableSince : null;
   return hostMark(s, host, label, o.connected && cut === null, cut === null ? undefined : offlineSince(cut));
 }
+
+/** A session on its way between Macs (X73): its name, the member it comes
+ * from by name, and the host it goes to (`local` for this Mac). */
+export interface Moving {
+  name: string;
+  from: string;
+  to: string;
+}
+
+/** What the window shows for the open session `selected`: the session as
+ * its host lists it, or as the host it moves to lists it; while it moves
+ * and neither lists it, as the old one has let go and the new one has not
+ * taken it in yet, that it is on its way (`moving`, by session id); else
+ * nothing. */
+export function shownSession(
+  selected: Selection | null,
+  sessions: Record<string, Session[] | undefined>,
+  moving: Record<string, Moving>,
+): { host: string; session: Session } | { moving: Moving } | null {
+  if (!selected) return null;
+  const listed = (host: string) => sessions[host]?.find((s) => s.id === selected.session);
+  const session = listed(selected.host);
+  if (session) return { host: selected.host, session };
+  const on = moving[selected.session];
+  if (!on) return null;
+  const there = listed(on.to);
+  return there ? { host: on.to, session: there } : { moving: on };
+}
+
+/** The window's line for session `m` on its way, `toLabel` naming where it
+ * goes. */
+export const movingLine = (m: Moving, toLabel: string) => (m.to === "local" ? `Moving ${m.name} here from ${m.from}…` : `Moving ${m.name} to ${toLabel}…`);
 
 /** Whether typing into a session listed from `host` brings it to this Mac:
  * `host` is another member of this Mac's account, and the session is not

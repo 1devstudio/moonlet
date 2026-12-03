@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session } from "./protocol";
-import { bringHere, moveSession, sendOrBring } from "./followStore";
+import { shownSession } from "./follow";
+import { bringHere, moveSession, sendOrBring, useMoving } from "./followStore";
 import { dismissToast, useStore } from "./store";
+import { useSync } from "./syncStore";
 
 /** What the daemon answers, by host and method. */
 const answers = vi.hoisted(() => ({}) as Record<string, (params: unknown) => unknown>);
@@ -318,5 +320,94 @@ describe("typing into a session another Mac runs (X73)", () => {
     await done;
     expect(sentThere).not.toHaveBeenCalled();
     expect(brought).toEqual([{ session: "fix-cart", now: false, terminal: 3, message: "And the tests", images: [] }]);
+  });
+
+  it("keeps the open session shown as moving here while neither Mac lists it, then opens it here", async () => {
+    useStore.setState({ selected: { host: "studio-mini", session: "fix-cart" } });
+    const open = () => {
+      const s = useStore.getState();
+      return shownSession(s.selected, s.sessions, useMoving.getState().moving);
+    };
+    answers["local session.bring"] = async () => {
+      // studio-mini lets go of it at once; this Mac takes 4 s to catch up.
+      useStore.setState({ sessions: { "studio-mini": [] } });
+      await new Promise((r) => setTimeout(r, 4_000));
+      useStore.setState({ sessions: { "studio-mini": [], local: [session("fix-cart")] } });
+      return session("fix-cart");
+    };
+
+    const done = sendOrBring("studio-mini", "fix-cart", 3, "And the tests", [], vi.fn());
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(open()).toEqual({ moving: { name: "fix-cart", from: "studio-mini", to: "local" } });
+    await vi.advanceTimersByTimeAsync(4_000);
+    await done;
+    expect(useStore.getState().selected).toEqual({ host: "local", session: "fix-cart" });
+    expect(open()).toEqual({ host: "local", session: session("fix-cart") });
+  });
+
+  it("shows nothing open once a bring that lost the session fails", async () => {
+    useStore.setState({ selected: { host: "studio-mini", session: "fix-cart" } });
+    answers["local session.bring"] = () => {
+      useStore.setState({ sessions: { "studio-mini": [] } });
+      throw Object.assign(new Error("the link to studio-mini dropped"), { code: "unknown" });
+    };
+    await bringHere("studio-mini", "fix-cart");
+    const s = useStore.getState();
+    expect(shownSession(s.selected, s.sessions, useMoving.getState().moving)).toBeNull();
+    expect(shown()).toEqual([["fix-cart can't come to this Mac: the link to studio-mini dropped.", "Try again", null]]);
+  });
+
+  it("keeps showing it moving until this Mac lists it, though the bring answered first", async () => {
+    useStore.setState({ selected: { host: "studio-mini", session: "fix-cart" } });
+    answers["local session.bring"] = () => {
+      useStore.setState({ sessions: { "studio-mini": [] } });
+      return session("fix-cart");
+    };
+    await sendOrBring("studio-mini", "fix-cart", 3, "And the tests", [], vi.fn());
+    const open = () => {
+      const s = useStore.getState();
+      return shownSession(s.selected, s.sessions, useMoving.getState().moving);
+    };
+    expect(open()).toEqual({ moving: { name: "fix-cart", from: "studio-mini", to: "local" } });
+    useStore.setState({ sessions: { "studio-mini": [], local: [session("fix-cart")] } });
+    expect(open()).toEqual({ host: "local", session: session("fix-cart") });
+    expect(useMoving.getState().moving).toEqual({});
+  });
+
+  it("opens it here as soon as this Mac lists it, before the bring answers", async () => {
+    useStore.setState({ selected: { host: "studio-mini", session: "fix-cart" } });
+    answers["local session.bring"] = async () => {
+      useStore.setState({ sessions: { "studio-mini": [], local: [session("fix-cart")] } });
+      await new Promise((r) => setTimeout(r, 4_000));
+      return session("fix-cart");
+    };
+    const done = sendOrBring("studio-mini", "fix-cart", 3, "And the tests", [], vi.fn());
+    await vi.advanceTimersByTimeAsync(1_000);
+    const s = useStore.getState();
+    expect(shownSession(s.selected, s.sessions, useMoving.getState().moving)).toEqual({ host: "local", session: session("fix-cart") });
+    await vi.advanceTimersByTimeAsync(4_000);
+    await done;
+  });
+
+  it("keeps the open session shown as moving while Run only on moves it to studio-mini", async () => {
+    useSync.setState({ me: "book-id", central: "studio-mini" });
+    useStore.setState({ sessions: { local: [session("fix-cart")] }, selected: { host: "local", session: "fix-cart" } });
+    answers["local session.move"] = async () => {
+      useStore.setState({ sessions: { local: [] } });
+      await new Promise((r) => setTimeout(r, 4_000));
+      useStore.setState({ sessions: { local: [], "studio-mini": [session("fix-cart")] } });
+      return session("fix-cart");
+    };
+    const done = moveSession("fix-cart", "mini-id");
+    await vi.advanceTimersByTimeAsync(1_000);
+    const open = () => {
+      const st = useStore.getState();
+      return shownSession(st.selected, st.sessions, useMoving.getState().moving);
+    };
+    expect(open()).toEqual({ moving: { name: "fix-cart", from: "This Mac", to: "studio-mini" } });
+    await vi.advanceTimersByTimeAsync(4_000);
+    await done;
+    expect(open()).toEqual({ host: "studio-mini", session: session("fix-cart") });
+    useSync.setState({ me: null, central: null });
   });
 });
