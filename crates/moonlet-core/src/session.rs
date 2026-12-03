@@ -2060,7 +2060,7 @@ impl SessionManager {
             }
             let (here, there) = (projects.join(crate::transcript::project_folder(&from)), projects.join(crate::transcript::project_folder(&to)));
             for id in &conversations {
-                copy_transcript(&here, &there, id)?;
+                crate::transcript::copy_transcript(&here, &there, id)?;
             }
             Ok(())
         };
@@ -2673,42 +2673,6 @@ fn fork_name(name: &str, taken: &[String]) -> String {
         _ => (name, 2),
     };
     (from..).map(|n| format!("{stem} {n}")).find(|c| !taken.contains(c)).unwrap()
-}
-
-/// Copies conversation `id`'s transcript, `<id>.jsonl` and its `<id>/`
-/// folder, from project folder `from` to `to` (X112), where Claude Code
-/// looks for the fork's conversations. A conversation not saved yet has
-/// nothing to copy.
-fn copy_transcript(from: &Path, to: &Path, id: &str) -> Result<()> {
-    if !crate::transcript::is_uuid(id) {
-        return Ok(());
-    }
-    let file = from.join(format!("{id}.jsonl"));
-    if !file.is_file() {
-        return Ok(());
-    }
-    std::fs::create_dir_all(to)?;
-    std::fs::copy(&file, to.join(format!("{id}.jsonl")))?;
-    let dir = from.join(id);
-    if dir.is_dir() {
-        copy_tree(&dir, &to.join(id))?;
-    }
-    Ok(())
-}
-
-/// Copies folder `from` into `to`, files and folders only: links are left out.
-fn copy_tree(from: &Path, to: &Path) -> Result<()> {
-    std::fs::create_dir_all(to)?;
-    for e in std::fs::read_dir(from)? {
-        let e = e?;
-        let kind = e.file_type()?;
-        if kind.is_dir() {
-            copy_tree(&e.path(), &to.join(e.file_name()))?;
-        } else if kind.is_file() {
-            std::fs::copy(e.path(), to.join(e.file_name()))?;
-        }
-    }
-    Ok(())
 }
 
 fn unique(base: &str, taken: impl Fn(&str) -> bool) -> String {
