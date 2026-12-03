@@ -41,6 +41,10 @@ const SYSTEM_DIR: &str = "system";
 /// and beside each one `<session id>.toml`, the workspace it belongs to.
 pub const SESSIONS_DIR: &str = ".sessions";
 
+/// The folder of this member's copies of other members' session designs
+/// (X128), beside [`SESSIONS_DIR`].
+pub const COPIES_DIR: &str = ".copies";
+
 /// The design folder in a session's own folder under [`SESSIONS_DIR`]:
 /// its designs kept in moonlet are `designs/<slug>/` there (X101).
 pub const MOONLET_FOLDER: &str = "designs";
@@ -279,6 +283,25 @@ impl Store {
             bail!("bad session \"{session}\"");
         }
         Ok(self.root()?.join(SESSIONS_DIR).join(session))
+    }
+
+    /// Where this member keeps its read-only copies of another member's
+    /// session's designs (X128), laid out like the session's own folder:
+    /// `~/.moonlet/design/.copies/sessions/<session id>/`. It may not be
+    /// there.
+    pub fn copy_shelf(&self, session: &str) -> Result<Shelf> {
+        if !super::store::is_name(session) {
+            bail!("bad session \"{session}\"");
+        }
+        Ok(Shelf { root: self.root()?.join(COPIES_DIR).join("sessions").join(session), folder: MOONLET_FOLDER.to_string() })
+    }
+
+    /// [`Self::copy_shelf`], made when missing, never through a link.
+    pub fn make_copy_shelf(&self, session: &str) -> Result<Shelf> {
+        let shelf = self.copy_shelf(session)?;
+        let root = self.root()?;
+        fsx::make_dirs_inside(root, shelf.root.strip_prefix(root)?)?;
+        Ok(shelf)
     }
 
     /// Makes a session's own folder (private), when missing, and records
@@ -798,6 +821,12 @@ pub fn session_design(
 
 /// A session's design `slug` on the first of its `shelves` that has it
 /// (see [`session_design`]).
+/// Session design `slug`'s place on `shelf`, there or not (X128): where a
+/// copy of it is put.
+pub fn session_place(session: &str, shelf: &Shelf, slug: &str) -> DesignAt {
+    DesignAt::of_session(&shelf.root, &shelf.folder, SIDE_DIR, session, slug)
+}
+
 pub fn session_design_on(session: &str, shelves: &[Shelf], slug: &str) -> Result<DesignAt> {
     let mut last = None;
     for shelf in shelves {
