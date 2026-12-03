@@ -1173,6 +1173,8 @@ async function refreshBases(host: string, ids: string[], opts: { fetch?: boolean
 
 /** Fast-forwards the project's base branch to what was last fetched. */
 export async function pullBase(host: string, projectId: string) {
+  // As refreshBase: a copy host's "base" would be the session's own branch.
+  if (parseCopyHost(host)) return;
   const p = get().projects[host]?.find((x) => x.id === projectId);
   if (!p) return;
   const key = projKey(host, p.id);

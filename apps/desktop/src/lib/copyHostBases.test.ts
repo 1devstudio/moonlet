@@ -1,15 +1,13 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BaseStatus, HostInfo, Project, PullRequest, Session } from "./protocol";
-import { recordPr, startStore, useStore } from "./store";
+import { pullBase, recordPr, startStore, useStore } from "./store";
 
 // A central host's app shows each session another member runs under a copy
 // host, `local#copy:<session>` (X88). Base branches belong to the hosts that
 // have the projects: a call to a copy host goes to the member as
 // `session.forward`, which runs it in that session's worktree on its own
 // branch, so every base fetch there became a `git fetch` of the session's
-// branch over ssh. With 74 sessions and 14 projects that was about a
-// thousand fetches every five minutes, and 1Password's SSH agent signing
-// each one at 200-400 % CPU.
+// branch over ssh, for every project of every copy.
 
 const daemon = vi.hoisted(() => ({ rpc: vi.fn() }));
 vi.mock("./daemon", async (original) => {
@@ -41,7 +39,7 @@ beforeEach(() => {
   asked.length = 0;
   daemon.rpc.mockReset();
   daemon.rpc.mockImplementation(async (host: string, method: string) => {
-    if (method === "git.base_status") asked.push(host);
+    if (method === "git.base_status" || method === "git.pull_base") asked.push(`${host} ${method}`);
     return method === "git.base_status" ? status : null;
   });
 });
@@ -50,17 +48,23 @@ describe("a central host's copies of other members' sessions", () => {
   it("never fetch base branches on the five-minute timer", async () => {
     useStore.setState({ base: {}, gitSettings: {}, hosts: { local }, projects: { local: [ledger], [COPY]: [ledger] } });
     await vi.advanceTimersByTimeAsync(30_000);
-    await vi.waitFor(() => expect(asked).toContain("local"));
-    expect(asked).toEqual(["local"]);
+    await vi.waitFor(() => expect(asked).toContain("local git.base_status"));
+    expect(asked).toEqual(["local git.base_status"]);
   });
 
   it("do not fetch when a copied session's PR merges", async () => {
     const session = { id: "9d8f65b8b95a", project_id: "p1", path: "/Users/me/.moonlet/worktrees/ledger/fix", branch: "moonlet/fix" } as Session;
     const pr = (state: string) => ({ number: 21, state }) as PullRequest;
-    useStore.setState({ base: {}, prs: {}, projects: { local: [ledger], [COPY]: [ledger] }, sessions: { [COPY]: [session] } });
+    useStore.setState({ base: {}, gitSettings: {}, hosts: { local }, prs: {}, projects: { local: [ledger], [COPY]: [ledger] }, sessions: { [COPY]: [session] } });
     recordPr(COPY, session.id, pr("open"));
     recordPr(COPY, session.id, pr("merged"));
     await new Promise((r) => setTimeout(r, 20));
+    expect(asked).toEqual([]);
+  });
+
+  it("never pull a base branch", async () => {
+    useStore.setState({ base: {}, gitSettings: {}, hosts: { local }, projects: { local: [ledger], [COPY]: [ledger] } });
+    await pullBase(COPY, "p1");
     expect(asked).toEqual([]);
   });
 });
