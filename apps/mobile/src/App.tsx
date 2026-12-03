@@ -17,9 +17,10 @@ import { AgentScreen } from "./screens/Agent";
 import { PairScreen, PairedScreen } from "./screens/Pair";
 import { inDemo, leaveDemo } from "./lib/demo";
 
-/** One column of content beside the sidebar keeps a readable width (X126). */
+/** One column of content beside the sidebar keeps a readable width (X126).
+ * The same element in every layout, so a resize keeps what the screen holds. */
 function Readable({ layout, children }: { layout: Layout; children: ReactNode }) {
-  return layout.kind === "phone" ? children : <div className="mx-auto h-full w-full max-w-[760px]">{children}</div>;
+  return <div className={layout.kind === "phone" ? "h-full" : "mx-auto h-full w-full max-w-[760px]"}>{children}</div>;
 }
 
 /** A screen over the tabs, or null for the tab's own screen. */
@@ -101,23 +102,18 @@ export default function App() {
       {screen?.kind === "plan" && !screen.from && <PlanSheet host={screen.host} terminal={screen.terminal} ask={screen.ask} />}
     </>
   );
-  // Beside the sidebar (X126): the screen or tab in the main area.
-  if (layout.kind !== "phone")
-    return (
-      <div className="flex h-full">
-        <Sidebar width={layout.sidebar} tab={over && screen?.kind !== "task" ? null : shown} badge={inbox.needs.length} />
-        <div className="flex h-full min-w-0 flex-1 flex-col">
-          <main className="min-h-0 flex-1">{over ?? tabView}</main>
-          {inDemo() && <DemoStrip last />}
-        </div>
-      </div>
-    );
-  if (over) return over;
+  // One tree in every layout (X126), so crossing 700 px while turning the
+  // iPad or resizing a Split View keeps what the screen holds: the sidebar
+  // beside the main area, or the phone's tab bar under it.
+  const phone = layout.kind === "phone";
   return (
-    <div className="flex h-full flex-col">
-      <main className="min-h-0 flex-1">{tabView}</main>
-      {inDemo() && <DemoStrip />}
-      <TabBar badge={inbox.needs.length} />
+    <div className="flex h-full">
+      {!phone && <Sidebar width={layout.sidebar} tab={over && screen?.kind !== "task" ? null : shown} badge={inbox.needs.length} />}
+      <div className="flex h-full min-w-0 flex-1 flex-col">
+        <main className="min-h-0 flex-1">{over ?? tabView}</main>
+        {inDemo() && (!phone || !over) && <DemoStrip last={!phone} />}
+        {phone && !over && <TabBar badge={inbox.needs.length} />}
+      </div>
     </div>
   );
 }

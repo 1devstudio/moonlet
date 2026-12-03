@@ -17,6 +17,13 @@ describe("layoutFor (X126)", () => {
     expect(layoutFor(1210)).toEqual({ kind: "wide", sidebar: 300, panel: 380 });
     expect(layoutFor(1376)).toEqual({ kind: "wide", sidebar: 300, panel: 380 });
   });
+
+  it("switches exactly at 700 and 1,180 px", () => {
+    expect(layoutFor(699).kind).toBe("phone");
+    expect(layoutFor(700)).toEqual({ kind: "split", sidebar: 280, panel: 0 });
+    expect(layoutFor(1179)).toEqual({ kind: "split", sidebar: 300, panel: 0 });
+    expect(layoutFor(1180)).toEqual({ kind: "wide", sidebar: 300, panel: 380 });
+  });
 });
 
 describe("mainTab (X126)", () => {

@@ -1,10 +1,8 @@
 import { type ReactNode, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
+import { onEscape } from "../lib/escape";
 import { useLayout } from "../lib/layout";
 import { cx } from "./ui";
-
-/** The sheets open, the last on top: Esc closes only that one. */
-const stack: object[] = [];
 
 /** A bottom sheet over the screen; a tap outside closes it. It renders into
  * the body: iOS stacks a `.scroll` screen's fixed children inside it, which
@@ -14,20 +12,7 @@ export function Sheet({ label, onClose, children }: { label: string; onClose: ()
   const centred = useLayout().kind !== "phone";
   const close = useRef(onClose);
   close.current = onClose;
-  useEffect(() => {
-    const me = {};
-    stack.push(me);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || stack[stack.length - 1] !== me) return;
-      e.preventDefault();
-      close.current();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      stack.splice(stack.indexOf(me), 1);
-    };
-  }, []);
+  useEffect(() => onEscape(() => close.current()), []);
   return createPortal(
     <div className={cx("fixed inset-0 z-40 flex flex-col", centred ? "items-center justify-center p-6" : "justify-end")}>
       <div className="absolute inset-0 bg-black/55" onClick={onClose} aria-hidden="true" />

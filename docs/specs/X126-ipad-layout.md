@@ -29,7 +29,7 @@ Layout (`apps/mobile/src/lib/layout.ts`, `layoutFor`):
 - [x] From 1,180 px the layout is `wide`: the sidebar, the main area and, in a session, a 380 px right panel (11-inch landscape 1,210, 13-inch landscape 1,376). (`index.html` m7, m116, m232)
 - [x] The layout follows the window: turning the iPad or resizing a Split View switches it with the screen shown kept.
 
-Sidebar and main area (`mainTab`, `sidebarCurrent`):
+Sidebar and main area (`mainTab`):
 
 - [x] The sidebar shows the workspace pill, New session, Inbox (with the Needs-you badge), Tasks (with the out-of-sync badge) and Hosts, then the Sessions list with its chips and search, as the Sessions tab draws it (X118). (`index.html` m7)
 - [x] The sidebar item of the main area's tab is highlighted; the row of the session the main area shows is highlighted. (`tasks.html` m28, `index.html` m75)
@@ -49,7 +49,7 @@ Tasks board (`boardLanes`):
 
 Sheets:
 
-- [x] Outside the phone layout a sheet opens as a panel of at most 480 px in the middle of the screen instead of from the bottom edge; a tap outside or Esc closes it, in every layout; Esc closes only the top sheet. The plan sheet opens as a panel of at most 680 px. (`sheet.html` m301)
+- [x] Outside the phone layout a sheet opens as a panel of at most 480 px in the middle of the screen instead of from the bottom edge; a tap outside or Esc closes it, in every layout; Esc closes only the top sheet (`apps/mobile/src/lib/escape.ts`, `onEscape`). The plan sheet opens as a panel of at most 680 px. (`sheet.html` m301)
 
 Keyboard and pointer (`shortcutFor`):
 
@@ -89,7 +89,7 @@ None: no new input crosses a trust boundary.
 
 ## Test plan
 
-- Vitest, `apps/mobile/src/lib/layout.test.ts`: `layoutFor` at iPhone, Slide Over, Split View, iPad mini, 11-inch and 13-inch widths in both orientations; `mainTab`; `sessionPanes` for both layouts and a gone tab; `boardLanes`; `shortcutFor` for each key and for keys typed in a field.
+- Vitest, `apps/mobile/src/lib/layout.test.ts`: `layoutFor` at iPhone, Slide Over, Split View, iPad mini, 11-inch and 13-inch widths in both orientations; `mainTab`; `sessionPanes` for both layouts and a gone tab; `boardLanes`; `shortcutFor` for each key and for keys without ⌘, which it leaves to the focused field. `apps/mobile/src/lib/escape.test.ts`: Esc closes only the sheet opened last.
 - `pnpm check`.
 - By eye in the iPad (13-inch) simulator, landscape and portrait, against the design's pages; and in the iPhone simulator to see the phone layout unchanged.
 

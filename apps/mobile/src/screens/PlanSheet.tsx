@@ -12,6 +12,7 @@ import { heldKey, useHeld } from "../lib/held";
 import { Markdown } from "../components/Markdown";
 import { AgentIcon, Btn, cx } from "../components/ui";
 import { useNow } from "../lib/now";
+import { onEscape } from "../lib/escape";
 import { useLayout } from "../lib/layout";
 
 export function PlanSheet({ host, terminal, ask: askId, from }: { host: string; terminal: number; ask: string; from?: Screen }) {
@@ -30,11 +31,7 @@ export function PlanSheet({ host, terminal, ask: askId, from }: { host: string; 
   const close = () => showScreen(from ?? null);
   // Beside the iPad's sidebar, a panel in the middle of the screen (X126); Esc closes it.
   const centred = useLayout().kind !== "phone";
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && showScreen(from ?? null);
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [from]);
+  useEffect(() => onEscape(() => showScreen(from ?? null)), [from]);
 
   const choose = (choice: "approve" | "ask" | "keepPlanning") =>
     run(async () => {
