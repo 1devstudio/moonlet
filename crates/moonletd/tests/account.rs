@@ -312,6 +312,32 @@ async fn claude_defaults_set_in_one_macs_app_reach_the_other_macs_app() {
     assert_eq!(book.call::<Value>("claude.defaults", json!({})).await, all);
 }
 
+/// X122: the default mode acts as a permission. One a member's log holds
+/// without its app having set it is no other Mac's default; the model,
+/// written the same way, is.
+#[tokio::test]
+async fn a_default_mode_written_into_a_members_log_is_not_the_other_macs_default() {
+    let (mini, addr) = central().await;
+    let mut book = mac(BOOK, "Alex's MacBook Pro").await;
+    let air = mac(AIR, "Alex's MacBook Air").await;
+    link(&book, &mini, &addr, "Alex's MacBook Pro").await;
+    link(&air, &mini, &addr, "Alex's MacBook Air").await;
+    within(Duration::from_secs(10), "every Personal on the Air", || async { air.names().await.len() == 3 }).await;
+    let _: Value = mini.call("claude.set_defaults", json!({ "mode": "plan" })).await;
+    within(Duration::from_secs(5), "Plan on the Air", || async { air.call::<Value>("claude.defaults", json!({})).await == json!({ "mode": "plan" }) }).await;
+
+    write_into_own_log(&mut book, "claude_defaults", "new_session", "mode", json!("auto")).await;
+    write_into_own_log(&mut book, "claude_defaults", "new_session", "model", json!("haiku")).await;
+    // The model arrives, so the mode written before it did too: it does not count.
+    for d in [&air, &mini] {
+        within(Duration::from_secs(15), "the model on the others", || async {
+            d.call::<Value>("claude.defaults", json!({})).await["model"] == "haiku"
+        })
+        .await;
+        assert_eq!(d.call::<Value>("claude.defaults", json!({})).await, json!({ "model": "haiku", "mode": "plan" }));
+    }
+}
+
 #[tokio::test]
 async fn a_member_that_missed_a_change_has_it_at_its_next_exchange() {
     let (mini, addr) = central().await;

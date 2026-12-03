@@ -24,6 +24,7 @@ A new Claude session starts with a model, an effort and a permission mode. Until
 - [x] The defaults are one record of the account log, kind `claude_defaults`, id `new_session`, with the fields `model`, `effort` and `mode`. A field never set is absent, and an account starts with none. (`moonlet-core` `an_account_starts_without_claude_defaults`)
 - [x] Setting some of them changes only those fields, and leaves a field that already has that value alone. Changes made on one member reach the others like every account change; of two changes to one field, the later wins, and changes to different fields are both kept. (`the_claude_defaults_set_on_one_member_are_the_other_members_too`, `claude_defaults_changed_apart_meet_field_by_field`)
 - [x] A mode is one of `auto`, `manual`, `acceptEdits` and `plan`; an effort one of `low`, `medium`, `high`, `xhigh` and `max`; a model 1 to 100 characters of letters, digits and `. _ - : [ ]`. Anything else is refused when set, and a value in the log that does not fit, from another member, reads as never set. So `bypassPermissions` is never a default. (`a_claude_default_that_does_not_fit_is_refused`, `a_claude_default_from_another_member_that_does_not_fit_reads_as_never_set`)
+- [x] The mode acts as a permission (X89): it says how much Claude does without asking on every member. Once the central host referees permissions, a mode counts only from the central host, and on a member from that member too. A mode set in a member's app counts there at once, and the member asks its central host to make it its own (`account.sync`'s `asks`); from then it is every member's. A mode in a member's log that its app never set is asked for by nobody and stays that member's alone. The central host takes only one of the four modes. The model and the effort count from every member. (`a_default_mode_set_in_a_members_app_is_every_members_once_the_central_host_takes_it`, `a_default_mode_a_member_writes_without_its_app_is_no_other_members_default`, `the_central_host_takes_no_default_mode_that_is_not_a_mode`; `moonletd/tests/account.rs` `a_default_mode_written_into_a_members_log_is_not_the_other_macs_default`)
 - [x] `claude.defaults` returns them. `claude.set_defaults` sets some, for this Mac's app only, and returns the whole. Every app and phone of the host hears `claude.defaults_changed` with the whole, after a change made here and after one taken from another member. (`moonletd/tests/account.rs` `claude_defaults_set_in_one_macs_app_reach_the_other_macs_app`)
 - [x] A paired phone reads the defaults and does not set them. (`moonletd/tests/mobile.rs` `a_phone_reaches_only_what_the_phone_app_sends`, `a_phone_reads_the_claude_defaults_and_does_not_set_them`)
 
@@ -61,7 +62,8 @@ The record lives in `account.json` with the rest of the account (X68). The deskt
 
 ## Security considerations
 
-- Every member of the account can change the defaults, and they then show in the forms of every other member. They are proposals: the form shows the mode before a session starts. Design mode agents start in the default mode without a form, as they did with the app's own setting.
+- The model and the effort are proposals a form shows before a session starts, and every member's change to them counts.
+- The mode is refereed like the other records that act as permissions (X89): Design mode agents start in it without a form. A process that can write a member's log changes the default mode on that member only. A mode set in a member's app reaches the others once the central host is reachable, not before. As with every refereed record, a member that is fully taken over can still forge what it asks (X89, open).
 - The daemon takes only the four modes, so a member cannot make `bypassPermissions` the default; the apps check again when they read (`resolveMode`).
 - `claude.set_defaults` is this Mac's app only: no phone, no agent's CLI, no forwarded call.
 
@@ -82,4 +84,4 @@ The record lives in `account.json` with the rest of the account (X68). The deskt
 
 ## Open questions
 
-- **Should the default mode be refereed like a permission (X89)?** (open, 2026-12-03) The record is not among the ones the central host referees, so a member whose log another process can write could make `auto` or `acceptEdits` the default on every Mac. What that gains it today: the mode a form proposes, which the user sees before starting, and the mode of Design mode agents, which start without a form and started in Accept edits before a default existed (X7). Refereeing it would cost the asks flow for every change made in a member's app, and a change made while the central host is away would wait for it; and a member that is fully taken over can forge asks as well (X89, open). Left as it is until decided.
+- None.
