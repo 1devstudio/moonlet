@@ -196,6 +196,26 @@ async fn a_session_made_on_a_member_is_listed_on_the_central_host_with_its_owner
     assert!(own.iter().all(|s| s["id"] != made["id"]));
 }
 
+/// X130: the labels a member puts on its session show on the central
+/// host's copy, which the phone lists.
+#[tokio::test]
+async fn a_members_labels_show_on_the_central_host() {
+    let (mini, addr) = central().await;
+    let book = mac(BOOK, "MacBook").await;
+    link(&book, &mini, &addr).await;
+    let project = shop(&book).await;
+    let fix = new_session(&book, &project, "fix-cart").await;
+
+    let labels = json!([{"name": "Release 0.3", "color": "blue"}, {"name": "Spike", "color": "sand"}]);
+    let _: Value = book.call("session.update", json!({ "id": fix["id"], "labels": labels })).await;
+
+    let listed = within_value(Duration::from_secs(5), "fix-cart labelled on studio-mini", || async {
+        with_copies(&mini).await.into_iter().find(|s| s["id"] == fix["id"] && s.get("labels").is_some())
+    })
+    .await;
+    assert_eq!(listed["labels"], labels);
+}
+
 /// X112: a session pinned to the top and nested under another on a member
 /// shows so on the central host, which the phone lists.
 #[tokio::test]

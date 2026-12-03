@@ -5918,6 +5918,7 @@ impl Daemon {
                 pinned: None,
                 // Its place in the sidebar, as the account keeps it (X112).
                 pinned_top: record.get("pinned_top").and_then(Value::as_bool).unwrap_or(false),
+                labels: moonlet_core::session::labels_of_record(record.get("labels")),
                 parent: text("parent"),
                 auto_archive: None,
                 auto_fix: None,
@@ -6268,6 +6269,7 @@ impl Daemon {
                 pinned: None,
                 // Its place in the sidebar, as the account keeps it (X112).
                 pinned_top: record.get("pinned_top").and_then(Value::as_bool).unwrap_or(false),
+                labels: moonlet_core::session::labels_of_record(record.get("labels")),
                 parent: text("parent"),
                 auto_archive: None,
                 auto_fix: None,
@@ -8536,6 +8538,7 @@ impl Daemon {
                     archived_restore: Vec::new(),
                     pinned: r.get("pinned").and_then(Value::as_str).map(str::to_string),
                     pinned_top: r.get("pinned_top").and_then(Value::as_bool).unwrap_or(false),
+                    labels: moonlet_core::session::labels_of_record(r.get("labels")),
                     parent: text("parent"),
                 auto_archive: None,
                 auto_fix: None,

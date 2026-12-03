@@ -299,6 +299,9 @@ interface State extends UiPersist {
     | { kind: "create-pr" }
     /** Link a session to a task (X46). */
     | { kind: "link-task"; host: string; session: string }
+    /** New label on a session, and Edit labels (X130). */
+    | { kind: "new-label"; host: string; session: string }
+    | { kind: "edit-labels" }
     /** Add a board, or a board's settings when `board` is given (X50). */
     | { kind: "add-board"; host: string; workspace: string; board?: string; connection?: string; build?: "repo" }
     | { kind: "palette" }

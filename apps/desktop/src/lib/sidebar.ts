@@ -420,11 +420,11 @@ export function lastActive(own: readonly { last_output_at: number }[], s: Sessio
   return own.reduce((m, t) => Math.max(m, t.last_output_at), s.created_at);
 }
 
-export type SessionMenuItem = "open" | "open-pr" | "open-in" | "pin-top" | "unpin-top" | "mark-read" | "mark-unread" | "rename" | "fork" | "move-workspace" | "move-under" | "link-task" | "keep-sync" | "archive" | "-";
+export type SessionMenuItem = "open" | "open-pr" | "open-in" | "pin-top" | "unpin-top" | "mark-read" | "mark-unread" | "rename" | "fork" | "labels" | "move-workspace" | "move-under" | "link-task" | "keep-sync" | "archive" | "-";
 
 /**
  * A session row's right-click menu (X112), its groups split by "-". Open PR
- * shows with a PR; Pin to top or Unpin from top (X112); Mark as read on an unread session, Mark as unread on a
+ * shows with a PR; Labels (X130) in a group of its own; Pin to top or Unpin from top (X112); Mark as read on an unread session, Mark as unread on a
  * read one with an agent tab. Link to task… is there for a session without a
  * task in a workspace with a task source (X46). A copy of a session another
  * member runs (X88) has only what the central host can ask that member for:
@@ -435,6 +435,7 @@ export function sessionMenu(s: { linked: boolean; sources: boolean; sync?: boole
   const groups: SessionMenuItem[][] = [
     ["open", ...(s.pr ? (["open-pr"] as const) : []), "open-in"],
     [s.pinnedTop ? "unpin-top" : "pin-top", ...(s.unread ? (["mark-read"] as const) : s.agent ? (["mark-unread"] as const) : []), "rename", "fork"],
+    ["labels"],
     ["move-workspace", "move-under"],
     [...(!s.linked && s.sources ? (["link-task"] as const) : []), ...(s.sync ? (["keep-sync"] as const) : [])],
   ];

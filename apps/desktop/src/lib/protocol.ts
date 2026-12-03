@@ -813,6 +813,8 @@ export interface Session {
   pinned?: string | null;
   /** Shown first in its group: Pin to top (X112). */
   pinned_top?: boolean;
+  /** The labels the user put on it, in the order given (X130). */
+  labels?: SessionLabel[];
   /** The session of its project it is nested under: Move under (X112). */
   parent?: string | null;
   /** What archiving it when its PR merged did, or why it waits (X116). */
@@ -997,6 +999,12 @@ export interface ProfileInfo extends ClaudeProfile {
 }
 
 export type WorkspaceColor = "clay" | "blue" | "violet" | "sand" | "grey";
+
+/** A label on a session (X130): a short name in one of the workspace colours. */
+export interface SessionLabel {
+  name: string;
+  color: WorkspaceColor;
+}
 
 /** A long-lived agent of a workspace (X127): it answers in one chat and gets
  *  work done by starting sessions in the projects it may work in. */

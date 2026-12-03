@@ -20,6 +20,7 @@ import { NewWorkspaceDialog } from "./WorkspaceDialogs";
 import { NewDesignSystemDialog } from "./design/DesignMode";
 import { NewDesignDialog } from "./design/NewDesignDialog";
 import { LinkTaskDialog } from "./tasks/SessionTask";
+import { EditLabelsDialog, NewLabelDialog } from "./Labels";
 
 const close = () => useStore.setState({ dialog: null });
 
@@ -214,6 +215,10 @@ export function Dialogs() {
       return <Composer host={dialog.host} project={dialog.project} workspace={dialog.workspace} task={dialog.task} worktree={dialog.worktree} design={dialog.design} artifact={dialog.artifact} />;
     case "link-task":
       return <LinkTaskDialog host={dialog.host} sessionId={dialog.session} />;
+    case "new-label":
+      return <NewLabelDialog host={dialog.host} sessionId={dialog.session} />;
+    case "edit-labels":
+      return <EditLabelsDialog />;
     case "add-board":
       return <AddBoardDialog host={dialog.host} workspace={dialog.workspace} boardId={dialog.board} connection={dialog.connection} build={dialog.build} />;
     case "commit":
