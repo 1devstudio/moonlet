@@ -6,7 +6,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { $, browser, expect } from "@wdio/globals";
-import { rpc, world } from "../fixtures";
+import { pageItem, pageMenu, rpc, world } from "../fixtures";
 
 const w = world();
 const workspaceId = () => rpc<{ id: string }[]>(w, "workspace.list", {})[0].id;
@@ -42,7 +42,9 @@ describe("Playing a design full screen", () => {
     if (await mode("Sessions").isExisting()) await mode("Sessions").click();
     await mode("Design").click();
     await $('//nav[@aria-label="Designs"]//button[.//span[normalize-space()="Play page"]]').click();
-    await expect($('//nav[@aria-label="Pages"]//button[normalize-space()="settings"]')).toBeExisting();
+    await pageMenu().click();
+    await expect(pageItem("settings")).toBeExisting();
+    await browser.keys("Escape");
     // Fit's worked example: the Phone viewport, 390×844, fits the window's area whole, at 100%.
     await $('//button[@aria-label="Viewport"]').click();
     await $('//button[starts-with(normalize-space(), "Phone")]').click();
@@ -114,7 +116,7 @@ describe("Playing a design full screen", () => {
   it("goes back to the canvas on Esc, showing the page last played", async () => {
     await browser.keys("Escape");
     await expect(play()).not.toBeExisting();
-    await expect($('//nav[@aria-label="Pages"]//button[normalize-space()="settings"]')).toHaveAttribute("aria-current", "page");
+    await expect(pageMenu()).toHaveText("settings");
     // The keyboard is back where it was: on Play.
     expect(await browser.execute(() => document.activeElement?.getAttribute("title"))).toBe("Play full screen (P)");
   });

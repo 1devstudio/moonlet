@@ -1,5 +1,5 @@
 // A session's Design tab (X65): its session design's canvas, with the same
-// page tabs, toolbar, modes, bars and right rail as the design screen. Its
+// page menu, toolbar, modes, bars and right rail as the design screen. Its
 // chat is the session's own, beside it, which the tab neither folds nor
 // opens; the file above the page is its path in the worktree.
 
@@ -56,27 +56,25 @@ function SessionCanvas({ host, ws, design, onBuild }: { host: string; ws: Sessio
   // One object per session, as the canvas's effects follow it.
   const place = useMemo(() => ({ session: ws.id }), [ws.id]);
   const peers = useMemo(() => sharing(designs, design.agent, ws), [designs, design.agent, ws]);
-  // Several designs: the tab shows one, picked here.
-  const pick =
-    designs.length > 1 ? (
-      <Menu
-        align="right"
-        items={designs.map((d) => ({ label: d.name, hint: d.slug, checked: d.slug === design.slug, onSelect: () => showSessionDesign(host, ws.id, d.slug) }))}
-        trigger={(open) => (
-          <button aria-label="Design" onClick={open} className="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 ui-text-13 text-muted hover:bg-panel-2 hover:text-fg">
-            {design.name} <ChevronDown size={12} className="text-faint" />
-          </button>
-        )}
-      />
-    ) : null;
-  // The PR's Design and build, at the end of the page tabs (X65).
-  const picker = (
-    <span className="ml-auto flex shrink-0 items-center gap-1">
-      <button title="Each page beside a screenshot of its built screen" onClick={onBuild} className="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 ui-text-13 text-muted hover:bg-panel-2 hover:text-fg">
-        <Columns2 size={13} /> Design and build
-      </button>
-      {pick}
-    </span>
+  // The session's design, first in the bar: with several, the tab shows one, picked here.
+  const pick = (
+    <Menu
+      width={280}
+      items={designs.map((d) => ({ label: d.name, hint: d.slug, checked: d.slug === design.slug, onSelect: () => showSessionDesign(host, ws.id, d.slug) }))}
+      trigger={(open) => (
+        <button aria-label="Design" onClick={open} className="flex h-7 min-w-0 shrink items-center gap-1.5 rounded-md px-2 ui-text-13 text-fg hover:bg-panel-2">
+          <PenTool size={13} className="shrink-0 text-muted" />
+          <span className="truncate">{design.name}</span>
+          <ChevronDown size={12} className="shrink-0 text-faint" />
+        </button>
+      )}
+    />
+  );
+  // The PR's Design and build, at the bar's end (X65).
+  const build = (
+    <button title="Each page beside a screenshot of its built screen" onClick={onBuild} className="ml-auto flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 ui-text-13 text-muted hover:bg-panel-2 hover:text-fg">
+      <Columns2 size={13} /> Design and build
+    </button>
   );
   return (
     <div className="flex h-full min-h-0">
@@ -90,7 +88,8 @@ function SessionCanvas({ host, ws, design, onBuild }: { host: string; ws: Sessio
         inset={0}
         chat={SESSION_CHAT}
         fileOf={(page) => worktreeFile(ws.path, design, page)}
-        aside={picker}
+        lead={<>{pick}<span className="text-faint">/</span></>}
+        aside={build}
         peers={peers}
       />
     </div>

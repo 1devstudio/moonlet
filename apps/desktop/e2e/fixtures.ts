@@ -408,6 +408,19 @@ export const sel = {
     `//*[@aria-label="Settings"]//*[@role="radiogroup"][@aria-labelledby=//*[normalize-space()=${lit(group)}]/@id]//button[@role="radio"][starts-with(normalize-space(), ${lit(option)})]`,
 };
 
+/** A design canvas's page menu: its trigger, which names the page shown. */
+export const pageMenu = () => $('//button[@aria-label="Page"]');
+
+/** A page (or Overview) in the canvas's open page menu. */
+export const pageItem = (name: string) => $(`//div[@data-menu-panel]//button[.//span[normalize-space()=${lit(name)}]]`);
+
+/** Shows a page (or Overview) of the design canvas from its page menu, once the menu lists it. */
+export async function showPage(name: string) {
+  await pageMenu().click();
+  await pageItem(name).waitForExist();
+  await pageItem(name).click();
+}
+
 /** Opens the settings page (X43) from the sidebar's gear, at `page` in its nav. */
 export async function openSettings(page: string) {
   await $('button[title="Settings (⌘,)"]').click();

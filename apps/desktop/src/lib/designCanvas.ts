@@ -54,6 +54,17 @@ export function canvasPage(picked: string | null, pages: string[]): string | nul
   return pages.includes(picked) ? picked : (pages[0] ?? "index");
 }
 
+/** The canvas's page menu: its trigger names the page shown (`page`, null
+ *  for Overview) and has a dot while the agent writes any page; it lists
+ *  the design's pages, or index alone, not written yet, before the first. */
+export function pageMenu(names: string[], page: string | null, writing: string | null): { shown: string; writing: boolean; pages: { name: string; current: boolean; written: boolean; writing: boolean }[] } {
+  return {
+    shown: page ?? "Overview",
+    writing: writing !== null,
+    pages: (names.length ? names : ["index"]).map((name) => ({ name, current: name === page, written: names.includes(name), writing: name === writing })),
+  };
+}
+
 /** What the canvas does with the pointer: View lets the page have it,
  *  Comment outlines and pins elements, Edit selects and edits them. */
 export type CanvasMode = "view" | "comment" | "edit";

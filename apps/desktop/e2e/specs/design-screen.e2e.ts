@@ -5,7 +5,7 @@
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { $, $$, browser, expect } from "@wdio/globals";
-import { closeSettings, fill, openSettings, rpc, sel, SESSION, world } from "../fixtures";
+import { closeSettings, fill, openSettings, pageItem, pageMenu, rpc, sel, SESSION, showPage, world } from "../fixtures";
 
 const w = world();
 const FAKE = join(w.root, "bin", "claude");
@@ -157,8 +157,9 @@ describe("A design's screen", () => {
     writeFileSync(join(dir(), "comments.json"), '[{"n": 1, "page": "git-a", "mid": "m2", "tag": "h1", "comment": "Tighter", "state": "open"}]\n');
     writeFileSync(join(dir(), "pages", "git-a.html"), page("Git, cards"));
     writeFileSync(join(dir(), "design.toml"), `${readFileSync(join(dir(), "design.toml"), "utf8")}\n[pages.git-a]\nlabel = "cards"\n`);
-    await $('//nav[@aria-label="Pages"]//button[normalize-space()="git-a"]').waitForExist();
-    await $('//nav[@aria-label="Pages"]//button[normalize-space()="Overview"]').click();
+    await pageMenu().click();
+    await pageItem("git-a").waitForExist();
+    await pageItem("Overview").click();
     const tile = $('//button[@aria-label="git-a.html"]');
     await expect(tile).toHaveText(expect.stringContaining("cards"));
     await expect(tile.$('.//*[@title="1 open comment"]')).toBeDisplayed();
@@ -166,7 +167,7 @@ describe("A design's screen", () => {
     await expect($('//nav[@aria-label="Designs"]//button[.//span[normalize-space()="Settings page"]]')).toHaveText(expect.stringContaining("1"));
     await expect($$('//button[@aria-label="git-a.html" or @aria-label="index.html"]//iframe')).toBeElementsArrayOfSize(2);
     await tile.click();
-    await expect($('//nav[@aria-label="Pages"]//button[normalize-space()="git-a"]')).toHaveAttribute("aria-current", "page");
+    await expect(pageMenu()).toHaveText("git-a");
     await expect(frame("git-a.html")).toBeExisting();
   });
 
@@ -231,12 +232,12 @@ describe("A design's screen", () => {
 
   it("leaves the window answering while a page never stops running", async () => {
     writeFileSync(join(dir(), "pages", "loop.html"), page("Loop", "<script>for (;;) {}</script>"));
-    await $('//nav[@aria-label="Pages"]//button[normalize-space()="loop"]').click();
+    await showPage("loop");
     await expect(frame("loop.html")).toBeExisting();
     await browser.pause(2_000);
     const answered = await within(2_000, browser.execute(() => document.title));
     expect(answered).not.toBe("timed out");
-    const clicked = await within(5_000, $('//nav[@aria-label="Pages"]//button[normalize-space()="index"]').click());
+    const clicked = await within(5_000, showPage("index"));
     expect(clicked).not.toBe("timed out");
     await expect(frame("index.html")).toBeExisting();
   });
