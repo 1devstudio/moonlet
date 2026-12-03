@@ -709,11 +709,14 @@ impl SessionManager {
     pub fn update_teammate(&self, mut req: TeamUpdate, bin: &Path) -> Result<Teammate> {
         crate::chat::check_mode(req.mode.as_deref())?;
         crate::chat::check_mode(req.chat_mode.as_deref())?;
-        if let Some(dirs) = req.write_dirs.take() {
-            req.write_dirs = Some(self.write_dirs(dirs)?);
+        if req.chat_mode.as_deref().is_some_and(|m| !crate::team::CHAT_MODES.contains(&m)) {
+            bail!("a teammate's chat runs in manual, acceptEdits or auto");
         }
         let relaunch = req.chat_mode.is_some() || req.write_dirs.is_some();
         let now = self.team.get(&req.id).with_context(|| format!("no teammate {}", req.id))?;
+        if let Some(dirs) = req.write_dirs.take() {
+            req.write_dirs = Some(self.checked_write_dirs(dirs, &now.write_dirs)?);
+        }
         if let Some(ids) = &req.project_ids {
             self.check_team_projects(&now.workspace, ids)?;
         }
@@ -730,22 +733,41 @@ impl SessionManager {
         // A chat that runs takes its new mode and folders from its next
         // message, which starts its agent again.
         if let (true, Some(chat), Some(chats)) = (relaunch, t.chat, self.chats.get()) {
-            let launch = self.teammate_launch(&t, bin)?;
-            let _ = chats.relaunch(chat, launch.mode, launch.add_dirs, launch.settings);
+            if let Ok(launch) = self.teammate_launch(&t, bin) {
+                let _ = chats.relaunch(chat, launch);
+            }
         }
         self.emit_team();
         Ok(t)
     }
 
+    /// Gives every teammate's chat its rules again (X127), after the folders
+    /// of code on this host changed: a chat takes them from its next message.
+    pub fn refresh_teammate_chats(&self, bin: &Path) {
+        let Some(chats) = self.chats.get() else { return };
+        for t in self.team.list() {
+            if let (Some(chat), Ok(launch)) = (t.chat, self.teammate_launch(&t, bin)) {
+                let _ = chats.relaunch(chat, launch);
+            }
+        }
+    }
+
     /// The folders a teammate may write in, as the user gave them: each a
     /// real folder, and none that holds the user's home folder or lies in
     /// moonlet's own, where a written file would change what an agent may do.
-    fn write_dirs(&self, dirs: Vec<String>) -> Result<Vec<String>> {
+    fn checked_write_dirs(&self, dirs: Vec<String>, saved: &[String]) -> Result<Vec<String>> {
         let home = dirs::home_dir().and_then(|h| h.canonicalize().ok());
         let own = self.file.parent().and_then(|h| h.canonicalize().ok());
-        let code = self.code_dirs();
+        let code = self.code_dirs().concat();
         let mut out: Vec<String> = Vec::new();
         for given in dirs {
+            // One saved before was checked then, and may be gone since.
+            if saved.contains(&given) {
+                if !out.contains(&given) {
+                    out.push(given);
+                }
+                continue;
+            }
             let dir = crate::terminal::expand_home(given.trim());
             if !dir.is_absolute() || !dir.is_dir() {
                 bail!("not a folder: {given}");
@@ -777,20 +799,16 @@ impl SessionManager {
     }
 
     /// The folders that hold code on this host: each project's and the
-    /// sessions' worktrees, by their real paths too, since a rule names the
-    /// path Claude resolves.
-    fn code_dirs(&self) -> Vec<String> {
-        let mut code: Vec<String> = Vec::new();
+    /// sessions' worktrees, each by its real path and by the one it was
+    /// given by when they differ, since a rule names the path Claude resolves.
+    fn code_dirs(&self) -> Vec<Vec<String>> {
         let given = self.list_projects().into_iter().map(|p| PathBuf::from(p.path)).chain([self.worktrees_root.clone()]);
-        for path in given {
-            for form in [real_path(&path), path] {
-                let form = form.display().to_string();
-                if !code.contains(&form) {
-                    code.push(form);
-                }
-            }
-        }
-        code
+        given
+            .map(|path| {
+                let (real, as_given) = (real_path(&path).display().to_string(), path.display().to_string());
+                if real == as_given { vec![real] } else { vec![real, as_given] }
+            })
+            .collect()
     }
 
     /// Lets a teammate go and ends its chat. The sessions it started stay.
@@ -5640,6 +5658,8 @@ mod tests {
         let root = home.path().canonicalize().unwrap();
         assert!(args.contains(&format!(r#""Edit(/{}/team/{}/**)"]"#, root.display(), t.id)), "{args}");
         assert!(args.contains(&format!(r#""Edit(/{}/worktrees/**)""#, root.display())), "{args}");
+        // By the path the folder was given by too, when a link leads to it.
+        assert!(args.contains(&format!(r#""Edit(/{}/worktrees/**)""#, home.path().display())), "{args}");
         // Nor what its own agent reads its rules from.
         assert!(args.contains(&format!(r#""deny":["Edit(/{}/team/{}/**/.claude/**)""#, root.display(), t.id)), "{args}");
         let info = mgr.terminals.list().into_iter().find(|i| i.id == chat).unwrap();
@@ -5809,6 +5829,71 @@ mod tests {
         let st = chats.state(chat).unwrap();
         assert_eq!(st.mode.as_deref(), Some("manual"));
         assert_eq!(st.add_dirs, Vec::<String>::new());
+    }
+
+    /// A repository in a new folder `name` of `outer`.
+    async fn repo_in(outer: &Path, name: &str) -> PathBuf {
+        let p = outer.join(name);
+        std::fs::create_dir(&p).unwrap();
+        for args in [vec!["init", "-q", "-b", "main"], vec!["config", "user.email", "t@example.com"], vec!["config", "user.name", "Test"], vec!["config", "commit.gpgsign", "false"], vec!["commit", "-q", "--allow-empty", "-m", "init"]] {
+            crate::git::git(&p, &args).await.unwrap();
+        }
+        p
+    }
+
+    /// X127: a project added in a folder a teammate already writes in is
+    /// closed to its chat from the chat's next message.
+    #[tokio::test]
+    async fn a_project_added_in_a_teammates_folder_is_closed_to_its_chat() {
+        let (_repo, home, mgr, chats) = structured().await;
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let t = mgr.hire_teammate(TeamHire { workspace: ws, name: "Mira".into(), role: "CTO".into(), ..Default::default() }).unwrap();
+        let outer = tempfile::tempdir().unwrap();
+        let work = outer.path().canonicalize().unwrap();
+        let bin = Path::new("/opt/moonlet");
+        mgr.update_teammate(TeamUpdate { id: t.id.clone(), write_dirs: Some(vec![work.display().to_string()]), ..Default::default() }, bin).unwrap();
+        let chat = mgr.teammate_chat(&t.id, bin).unwrap();
+        let args = home.path().canonicalize().unwrap().join("team").join(&t.id).join("claude-args");
+        let closed = format!(r#""Edit(/{}/shop/**)""#, work.display());
+        assert!(!nth_line(&args, 1).await.contains(&closed));
+
+        let shop = repo_in(&work, "shop").await;
+        mgr.add_project(&shop.display().to_string()).await.unwrap();
+        mgr.refresh_teammate_chats(bin);
+        chats.send(chat, "go on", &[]).unwrap();
+        let again = nth_line(&args, 2).await;
+        assert!(again.contains(&closed), "{again}");
+
+        // And a folder that holds a project is not given any more.
+        let err = mgr.update_teammate(TeamUpdate { id: t.id.clone(), write_dirs: Some(vec![]), ..Default::default() }, bin).and_then(|_| {
+            mgr.update_teammate(TeamUpdate { id: t.id.clone(), write_dirs: Some(vec![work.display().to_string()]), ..Default::default() }, bin)
+        });
+        assert_eq!(
+            err.unwrap_err().to_string(),
+            format!("{0} holds {0}/shop: give a folder beside it or inside it", work.display())
+        );
+    }
+
+    /// X127: a folder saved before stays when the list changes, though it
+    /// is gone from the disk; the chat's modes are the three the Profile offers.
+    #[tokio::test]
+    async fn a_teammates_saved_folder_that_is_gone_does_not_block_a_change() {
+        let (_repo, _home, mgr, _chats) = structured().await;
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let t = mgr.hire_teammate(TeamHire { workspace: ws, name: "Mira".into(), role: "CTO".into(), ..Default::default() }).unwrap();
+        let bin = Path::new("/opt/moonlet");
+        let (gone, kept) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let dir = |d: &tempfile::TempDir| d.path().canonicalize().unwrap().display().to_string();
+        let (gone_dir, kept_dir) = (dir(&gone), dir(&kept));
+        let give = |dirs: Vec<String>| mgr.update_teammate(TeamUpdate { id: t.id.clone(), write_dirs: Some(dirs), ..Default::default() }, bin);
+        give(vec![gone_dir.clone()]).unwrap();
+        drop(gone);
+        assert_eq!(give(vec![gone_dir.clone(), kept_dir.clone()]).unwrap().write_dirs, vec![gone_dir, kept_dir]);
+
+        for mode in ["plan", "bypassPermissions"] {
+            let err = mgr.update_teammate(TeamUpdate { id: t.id.clone(), chat_mode: Some(mode.into()), ..Default::default() }, bin).unwrap_err();
+            assert_eq!(err.to_string(), "a teammate's chat runs in manual, acceptEdits or auto");
+        }
     }
 
     #[tokio::test]

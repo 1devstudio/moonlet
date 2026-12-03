@@ -2224,7 +2224,14 @@ impl Daemon {
                 ok(true)
             }
             m::CHAT_SETTINGS => {
-                let r: m::ChatSettings = params(p)?;
+                let mut r: m::ChatSettings = params(p)?;
+                // The mode of a teammate's chat is the teammate's (X127):
+                // it is saved there, checked, and shown in its Profile.
+                if let (Some(mode), Some(t)) = (r.mode.take_if(|_| self.sessions.teammate_of(r.id).is_some()), self.sessions.teammate_of(r.id)) {
+                    let bin = moonlet_cli_path().map_err(internal)?;
+                    let change = m::TeamUpdate { id: t.id, chat_mode: Some(mode), ..Default::default() };
+                    self.sessions.update_teammate(change, &bin).map_err(internal)?;
+                }
                 ok(self.chats.settings(r.id, r.model, r.effort, r.mode).map_err(internal)?)
             }
             m::CHAT_MCP => {
@@ -2234,6 +2241,11 @@ impl Daemon {
             }
             m::CHAT_ADD_DIR => {
                 let r: m::ChatAddDir = params(p)?;
+                // A teammate's folders are given in its Profile, where they
+                // are checked (X127).
+                if let Some(t) = self.sessions.teammate_of(r.id) {
+                    return Err(RpcError::new("forbidden", format!("give {} a folder in its Profile", t.name)));
+                }
                 ok(self.chats.add_dir(r.id, &r.path).map_err(internal)?)
             }
             m::TERMINAL_LIST => ok(s.list()),
@@ -7579,13 +7591,6 @@ impl Daemon {
         }
     }
 
-    /// Whether a connection on the local socket is this Mac's app (X75):
-    /// its `hello` sent the app credential, and the process at the other
-    /// end, as the kernel says, runs the app beside this daemon's
-    /// executable, or runs this executable started at a login: over SSH, at
-    /// the console or by root (`moonletd proxy`, which vouches for the app on
-    /// an SSH host, or `pair` and `tailnet` on a host without the app).
-    /// Anything it cannot tell is not the app.
     /// The chat or terminal of this daemon the calling process was started
     /// from (X127), found by following its parents: what a request says of
     /// its own terminal is the caller's word, this is not. None for the app
@@ -7595,6 +7600,13 @@ impl Daemon {
         self.chats.chat_of_process(&lineage).or_else(|| self.terminals.terminal_of_process(&lineage))
     }
 
+    /// Whether a connection on the local socket is this Mac's app (X75):
+    /// its `hello` sent the app credential, and the process at the other
+    /// end, as the kernel says, runs the app beside this daemon's
+    /// executable, or runs this executable started at a login: over SSH, at
+    /// the console or by root (`moonletd proxy`, which vouches for the app on
+    /// an SSH host, or `pair` and `tailnet` on a host without the app).
+    /// Anything it cannot tell is not the app.
     /// Refuses a message to a teammate's chat from a local process that is
     /// not the app (X127): the chat runs its allowed commands unasked, so
     /// whoever may message it may make it change tasks.
@@ -8550,7 +8562,12 @@ impl Daemon {
             }
             m::PROJECT_ADD => {
                 let r: m::ProjectAdd = params(p)?;
-                ok(w.add_project(&r.path).await.map_err(internal)?)
+                let added = w.add_project(&r.path).await.map_err(internal)?;
+                // A new folder of code is closed to the teammates' chats (X127).
+                if let Ok(bin) = moonlet_cli_path() {
+                    w.refresh_teammate_chats(&bin);
+                }
+                ok(added)
             }
             m::PROJECT_LIST => {
                 // A teammate's chat sees the projects it may work in (X127).

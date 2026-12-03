@@ -536,4 +536,21 @@ done
     assert_eq!(finished(&d.home.path().join("ran2")).await, "moonlet: no project \"web\"; known projects: api\nexit=1\n");
     let sessions: Vec<Session> = c.request(methods::SESSION_LIST, json!({})).await.unwrap();
     assert!(sessions.is_empty(), "no session was started");
+
+    // Naming a terminal that is not its own changes nothing: the projects
+    // and the board are still the teammate's.
+    std::fs::write(&line, format!("MOONLET_TERMINAL_ID=424242 '{}' project ls", moonlet.display())).unwrap();
+    let _: Value = c.request(methods::CHAT_SEND, json!({"id": chat["chat"], "text": "Go on"})).await.unwrap();
+    assert_eq!(
+        finished(&d.home.path().join("ran3")).await,
+        format!("NAME                 BASE         PATH\napi                  main         {}\nexit=0\n", api_p.path)
+    );
+    let _: bool = c
+        .request(methods::TASKS_SET_SNAPSHOT, json!({"workspace": ws[0]["id"], "snapshot": {"version": 1, "tasks": [{"key": "ACME-212"}]}}))
+        .await
+        .unwrap();
+    std::fs::write(&line, format!("MOONLET_TERMINAL_ID=424242 '{}' task ls --json", moonlet.display())).unwrap();
+    let _: Value = c.request(methods::CHAT_SEND, json!({"id": chat["chat"], "text": "Go on"})).await.unwrap();
+    let board = finished(&d.home.path().join("ran4")).await;
+    assert!(board.contains("ACME-212") && board.ends_with("exit=0\n"), "{board}");
 }

@@ -7967,6 +7967,35 @@ async fn an_agents_cli_finds_artifacts_and_refers_its_own_session_to_one() {
     }
 }
 
+/// X127: the mode and the folders of a teammate's chat are the teammate's:
+/// the chat's own settings save the mode there, and give it no folder.
+#[tokio::test]
+async fn a_teammates_chat_takes_its_mode_and_folders_from_its_profile_only() {
+    use moonlet_proto::types::{Teammate, Workspace};
+    use serde_json::{Value, json};
+    let d = fake_claude_daemon("#!/bin/sh\nsleep 20\n").await;
+    let mut app = d.app().await;
+    let ws: Vec<Workspace> = app.request(methods::WORKSPACE_LIST, ()).await.unwrap();
+    let mira: Teammate = app
+        .request(methods::TEAM_HIRE, json!({"workspace": ws[0].id, "name": "Mira", "role": "CTO"}))
+        .await
+        .unwrap();
+    let chat: Value = app.request(methods::TEAM_CHAT, json!({"id": mira.id})).await.unwrap();
+    let chat = chat["chat"].as_u64().unwrap();
+
+    let st: Value = app.request(methods::CHAT_SETTINGS, json!({"id": chat, "mode": "auto"})).await.unwrap();
+    assert_eq!(st["mode"], "auto");
+    let team: Vec<Teammate> = app.request(methods::TEAM_LIST, json!({})).await.unwrap();
+    assert_eq!(team[0].chat_mode.as_deref(), Some("auto"));
+
+    let err = app.request::<_, Value>(methods::CHAT_SETTINGS, json!({"id": chat, "mode": "bypassPermissions"})).await.unwrap_err();
+    assert!(err.to_string().contains("a teammate's chat runs in manual, acceptEdits or auto"), "{err}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let err = app.request::<_, Value>(methods::CHAT_ADD_DIR, json!({"id": chat, "path": dir.path()})).await.unwrap_err();
+    assert!(err.to_string().contains("give Mira a folder in its Profile"), "{err}");
+}
+
 /// X127: a teammate's chat reads its workspace's boards, and changes tasks
 /// through the app only once its Board changes are on.
 #[tokio::test]
