@@ -100,3 +100,10 @@
 @media (max-width: 800px) {
   .docs-site .doc-prose table { display: block; overflow-x: auto; }
 }
+
+/* The legal pages (X125): one column of docs prose. */
+.docs-site .legal { max-width: calc(var(--space-12) * 15); padding: var(--space-10) 0 calc(var(--space-12) * 2); }
+.docs-site .legal__updated { margin: var(--space-3) 0 0; color: var(--color-faint); font-size: var(--ui-text-13); }
+@media (max-width: 800px) {
+  .docs-site .legal { padding-top: var(--space-6); }
+}

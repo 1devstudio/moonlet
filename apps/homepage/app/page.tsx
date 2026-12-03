@@ -2,6 +2,7 @@
 import { REPO } from "@/lib/docs";
 import { CopyButton } from "@/components/CopyButton";
 import { HomeNav } from "@/components/HomeNav";
+import { SiteFooter } from "@/components/SiteFooter";
 import "./home.css";
 
 const INSTALL = `curl -fsSL ${REPO}/releases/latest/download/install.sh | sh`;
@@ -525,16 +526,7 @@ export default function Home() {
 
       </main>
 
-      <footer className="footer">
-        <div className="wrap footer__in">
-          <span>moonlet · MIT or Apache-2.0</span>
-          <a href="/docs">Docs</a>
-          <a href={REPO}>GitHub</a>
-          <a href={`${REPO}/releases`}>Release notes</a>
-          <a href={`${REPO}/blob/main/docs/specs/README.md`}>Specs</a>
-          <a href={`${REPO}/blob/main/SECURITY.md`}>Security</a>
-        </div>
-      </footer>
+      <SiteFooter />
     </div>
   );
 }
