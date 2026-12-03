@@ -38,7 +38,7 @@ export async function answerPlan(host: string, terminal: number, ask: string, ch
   return answer(choice === "keepPlanning" ? "feedback" : "approve", "Start the agent on its plan", () => permit(host, terminal, { id: terminal, ask, ...params }), "success");
 }
 
-/** Answers Claude's questions (`AskUserQuestion`); the answers steer it, so they wait for Face ID too. */
+/** Answers Claude's questions (`AskUserQuestion`), without Face ID. */
 export const answerQuestion = (host: string, terminal: number, ask: string, answers: Record<string, string>) =>
   answer("question", "Answer the agent's question", () => permit(host, terminal, { id: terminal, ask, decision: "allow", answers }), "success");
 

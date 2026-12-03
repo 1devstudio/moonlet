@@ -36,7 +36,8 @@ export function planBlurb(plan: string): string {
 /** X31's question for a terminal read. */
 export const readMessage = (req: ReadRequest, sessionName: string) => readPrompt(req, sessionName).message;
 
-/** Answers that let an agent act wait for Face ID when the setting is on. */
+/** Answers that let an agent act wait for Face ID when the setting is on.
+ *  Answers to Claude's questions only steer it, so they never wait. */
 export function needsFaceId(answer: "allow" | "always" | "approve" | "question" | "read" | "setup" | "deny" | "feedback", faceId: boolean): boolean {
-  return faceId && (answer === "allow" || answer === "always" || answer === "approve" || answer === "question" || answer === "read" || answer === "setup");
+  return faceId && (answer === "allow" || answer === "always" || answer === "approve" || answer === "read" || answer === "setup");
 }

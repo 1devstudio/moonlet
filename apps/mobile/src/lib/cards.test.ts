@@ -53,8 +53,8 @@ describe("needsFaceId", () => {
     expect(needsFaceId("feedback", true)).toBe(false);
   });
 
-  it("asks before answering Claude's questions, which steer it", () => {
-    expect(needsFaceId("question", true)).toBe(true);
+  it("never asks before answering Claude's questions", () => {
+    expect(needsFaceId("question", true)).toBe(false);
   });
 
   it("asks before letting an agent read a terminal", () => {
