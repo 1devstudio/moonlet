@@ -47,7 +47,7 @@ import { DEFAULT_MODE } from "./agents";
 import { DEFAULT_SOUNDS, type SoundSettings } from "./sounds";
 import { DoneBursts, agentPlace, alertFor, alertsLikeASession, type BannerSettings } from "./alerts";
 import { type ToolCallView, forgetChat, onChatItem, onChatState, reloadChats } from "./chat";
-import { afterFetch, autoPulls, elsewhereToast, fetchDue, justMerged, pullToast, sameProjectElsewhere, type ElsewhereOutcome, type ElsewherePull, type FetchInfo } from "./baseSync";
+import { afterFetch, autoPulls, elsewhereToast, fetchDue, justMerged, projectsToFetch, pullToast, sameProjectElsewhere, type ElsewhereOutcome, type ElsewherePull, type FetchInfo } from "./baseSync";
 import { gitSettingsOf } from "./gitSettings";
 import { type GitCheck, gitCheckDue } from "./gitPoll";
 import { avatarUrl } from "./projectAvatar";
@@ -1461,12 +1461,17 @@ function handleEvent(e: DaemonEvent) {
       onChatState(host, d.id, d.state);
       break;
     }
-    case EV.projectsChanged:
+    case EV.projectsChanged: {
+      const fetch = projectsToFetch(get().projects[host], data as Project[]);
       set((s) => ({ projects: { ...s.projects, [host]: data as Project[] } }));
-      // A new project, or a new base branch from Project settings.
-      void refreshAllBases(host, { fetch: true });
+      // Only a new project, or a new folder or base branch from Project
+      // settings: the list also comes unchanged, on every account change.
+      void (async () => {
+        for (const id of fetch) await refreshBase(host, id, { fetch: true });
+      })();
       void refreshAvatars(host);
       break;
+    }
     case EV.workspacesChanged:
       set((s) => ({ workspaces: { ...s.workspaces, [host]: data as Workspace[] } }));
       break;

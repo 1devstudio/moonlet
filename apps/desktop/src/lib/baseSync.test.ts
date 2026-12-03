@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aheadText, autoPulls, baseChip, fetchDue, behindHeadline, chipClick, fetchedLabel, afterFetch, elsewhereToast, justMerged, pullPopoverPlacement, pullToast, rebaseCommand } from "./baseSync";
+import { aheadText, autoPulls, baseChip, fetchDue, behindHeadline, chipClick, fetchedLabel, afterFetch, elsewhereToast, justMerged, projectsToFetch, pullPopoverPlacement, pullToast, rebaseCommand } from "./baseSync";
 import type { BaseStatus } from "./protocol";
 
 const status = (ahead: number, behind: number): BaseStatus => ({
@@ -177,5 +177,34 @@ describe("elsewhereToast", () => {
 
   it("says nothing when no other host has the project", () => {
     expect(elsewhereToast("main", [])).toBe("");
+  });
+});
+
+describe("projectsToFetch", () => {
+  const ledger = { id: "p1", name: "ledger", path: "/src/ledger", base_branch: "main" };
+  const atlas = { id: "p2", name: "atlas", path: "/src/atlas", base_branch: "develop" };
+
+  it("fetches only projects that are new or whose folder or base branch changed", () => {
+    const orbit = { id: "p3", name: "orbit", path: "/src/orbit", base_branch: "main" };
+    const beacon = { id: "p4", name: "beacon", path: "/src/beacon", base_branch: "main" };
+    expect(
+      projectsToFetch(
+        [ledger, atlas, orbit],
+        [
+          { ...ledger, name: "Ledger" },
+          { ...atlas, base_branch: "release" },
+          { ...orbit, path: "/work/orbit" },
+          beacon,
+        ],
+      ),
+    ).toEqual(["p2", "p3", "p4"]);
+  });
+
+  it("fetches nothing when the list is the same, as after another member's account change", () => {
+    expect(projectsToFetch([ledger, atlas], [{ ...ledger }, { ...atlas }])).toEqual([]);
+  });
+
+  it("fetches every project when the host's list was not loaded yet", () => {
+    expect(projectsToFetch(undefined, [ledger, atlas])).toEqual(["p1", "p2"]);
   });
 });
