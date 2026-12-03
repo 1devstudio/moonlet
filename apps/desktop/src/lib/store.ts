@@ -1098,6 +1098,10 @@ async function endPull(host: string, projectId: string) {
 
 /** Reloads a project's base branch status; `fetch` updates origin first. */
 export async function refreshBase(host: string, projectId: string, opts: { fetch?: boolean; reason?: string } = {}) {
+  // A copy host (X88) is another member's session: a call to it runs in
+  // that session's worktree, on its own branch, so its "base" would be a
+  // fetch of the session's branch. Base branches are their hosts' own.
+  if (parseCopyHost(host)) return;
   const p = get().projects[host]?.find((x) => x.id === projectId);
   if (!p) return;
   const key = projKey(host, p.id);
@@ -1169,6 +1173,8 @@ async function refreshBases(host: string, ids: string[], opts: { fetch?: boolean
 
 /** Fast-forwards the project's base branch to what was last fetched. */
 export async function pullBase(host: string, projectId: string) {
+  // As refreshBase: a copy host's "base" would be the session's own branch.
+  if (parseCopyHost(host)) return;
   const p = get().projects[host]?.find((x) => x.id === projectId);
   if (!p) return;
   const key = projKey(host, p.id);
