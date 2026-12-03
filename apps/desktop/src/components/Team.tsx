@@ -5,10 +5,11 @@ import { useEffect, useMemo, useState } from "react";
 import { cx } from "../lib/cx";
 import type { AgentState, Session, Teammate, WorkspaceColor } from "../lib/protocol";
 import { errorMessage, shownWorkspace, useStore } from "../lib/store";
-import { ROLE_TEMPLATES, type HireForm, type TeamEnd, canHire, hireParams, SESSION_MODES, chatToStart, nextColor, startedBy, teamRows, teammateMeta, withTemplate, workspaceProjects } from "../lib/team";
-import { hire, letGo, openTeammate, setPaused, startChat, teamOf, useTeam } from "../lib/teamStore";
+import { ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, canHire, chatToStart, hireParams, nextColor, profileEdit, projectSwitches, sessionMode, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects } from "../lib/team";
+import { hire, letGo, openTeammate, setPaused, startChat, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
 import { AgentView } from "./AgentView";
 import { Menu } from "./Menu";
+import { Card, Row, Section, SwitchRow } from "./settings/controls";
 import { WorkspaceMark } from "./WorkspaceSwitcher";
 import { Button, Dialog, Empty, Field, IconButton, Pane, inputCls, selectCls } from "./ui";
 
@@ -162,6 +163,7 @@ export function TeammateView({ host, id }: { host: string; id: string }) {
   const t = useTeam((s) => teamOf(s, host).find((m) => m.id === id));
   const workspace = useStore((s) => s.workspaces[host]?.find((w) => w.id === t?.workspace)?.name ?? "");
   const projects = useStore((s) => s.projects[host]);
+  const [profile, setProfile] = useState(true);
   if (!t) return null;
   return (
     <div className="flex h-full min-w-0 flex-col">
@@ -171,6 +173,9 @@ export function TeammateView({ host, id }: { host: string; id: string }) {
           <h1 className="truncate ui-text-14 font-semibold leading-tight text-fg">{t.name}</h1>
           <span className="truncate ui-text-12 leading-tight text-muted">{teammateMeta(t, workspace, projects ?? [])}</span>
         </div>
+        <Button size="sm" variant="ghost" aria-pressed={profile} className="no-drag" onClick={() => setProfile(!profile)}>
+          Profile
+        </Button>
         <Button size="sm" variant={t.paused ? "primary" : undefined} className="no-drag" onClick={() => setPaused(host, t.id, !t.paused)}>
           {t.paused ? "Resume" : "Pause"}
         </Button>
@@ -184,12 +189,84 @@ export function TeammateView({ host, id }: { host: string; id: string }) {
           )}
         />
       </header>
-      <Pane className="flex flex-col">
-        <div className="relative min-h-0 flex-1">
-          <TeammateChat key={t.id} host={host} t={t} />
-        </div>
-      </Pane>
+      <div className="flex min-h-0 flex-1 gap-[6px]">
+        <Pane className="flex flex-col">
+          <div className="relative min-h-0 flex-1">
+            <TeammateChat key={t.id} host={host} t={t} />
+          </div>
+        </Pane>
+        {profile && <Profile key={t.id} host={host} t={t} workspace={workspace} />}
+      </div>
     </div>
+  );
+}
+
+/** A Profile field saved when the user leaves it. */
+function ProfileField({ host, t, field, label, hint, area }: { host: string; t: Teammate; field: "name" | "role" | "instructions"; label: string; hint?: string; area?: boolean }) {
+  const [value, setValue] = useState(t[field]);
+  // A change made elsewhere, or one the daemon refused and undid, shows here.
+  useEffect(() => setValue(t[field]), [t[field]]);
+  const save = () => {
+    const patch = profileEdit(t, field, value);
+    if (patch) updateTeammate(host, patch);
+    else setValue(t[field]);
+  };
+  const props = { "aria-label": label, value, onBlur: save };
+  return (
+    <Field label={label} hint={hint}>
+      {area ? <textarea {...props} rows={9} className={cx(inputCls, "resize-y leading-snug")} onChange={(e) => setValue(e.target.value)} /> : <input {...props} className={inputCls} onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />}
+    </Field>
+  );
+}
+
+/** The teammate's Profile beside its chat: who it is, where it may work,
+ *  whether it may change tasks, and letting it go. */
+function Profile({ host, t, workspace }: { host: string; t: Teammate; workspace: string }) {
+  const ws = useStore((s) => s.workspaces[host]?.find((w) => w.id === t.workspace));
+  const sections = useStore((s) => s.sections[host]);
+  const allProjects = useStore((s) => s.projects[host]);
+  const projects = useMemo(() => (ws ? workspaceProjects(ws, sections ?? [], allProjects ?? []) : []), [ws, sections, allProjects]);
+  return (
+    <aside aria-label="Profile" className="flex w-[360px] shrink-0 flex-col gap-5 overflow-y-auto rounded-[10px] bg-bg p-4">
+      <div>
+        <div className="grid grid-cols-2 gap-3">
+          <ProfileField host={host} t={t} field="name" label="Name" />
+          <ProfileField host={host} t={t} field="role" label="Role" />
+        </div>
+        <ProfileField host={host} t={t} field="instructions" label={`What ${t.name} does`} hint={`${t.name}'s standing instructions. A change counts from ${t.name}'s next chat.`} area />
+        <Field label={`Permission mode of ${t.name}'s sessions`}>
+          <select aria-label="Permission mode" className={selectCls} value={sessionMode(t)} onChange={(e) => updateTeammate(host, { id: t.id, mode: e.target.value })}>
+            {SESSION_MODES.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+        </Field>
+      </div>
+      <Section title="Projects" hint={`Where ${t.name} may start sessions, in the ${workspace} workspace.`}>
+        <Card>
+          {projectSwitches(t, projects).map((p) => (
+            <SwitchRow key={p.id} label={p.name} hint={p.hint} on={p.on} disabled={p.locked} onChange={() => updateTeammate(host, toggleProject(t, projects, p.id))} />
+          ))}
+          <SwitchRow label="New projects" hint={`Every project of ${workspace}, and those added later.`} on={t.all_projects} disabled={!sections} onChange={(on) => updateTeammate(host, setAllProjects(t, projects, on))} />
+        </Card>
+      </Section>
+      <Section title="Boards" hint={`${t.name} reads the boards of ${workspace}.`}>
+        <Card>
+          <SwitchRow label="Board changes" hint={`${t.name} may move tasks and comment on them, as you.`} on={!!t.board_changes} onChange={(on) => updateTeammate(host, { id: t.id, board_changes: on })} />
+        </Card>
+      </Section>
+      <Section title="Let go">
+        <Card danger>
+          <Row label={`Let ${t.name} go`} hint={`The sessions ${t.name} started are kept, as yours.`}>
+            <Button size="sm" variant="danger" onClick={() => void letGo(host, t)}>
+              Let go
+            </Button>
+          </Row>
+        </Card>
+      </Section>
+    </aside>
   );
 }
 
