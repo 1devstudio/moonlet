@@ -13,6 +13,7 @@ import { dropScroll, newSessionIn, showScreen, takeScroll, updateSettings, useAp
 import { useBase, useGitStatus, usePr, useSeen } from "../lib/rowDetails";
 import { type ChipId, type ProjectGroup, type SessionRow, type SessionSection, chips, filterGroups, foldsAfterTap, rowBadge, rowGlyph, rowPinned, rowTarget, sessionSections } from "../lib/sessionList";
 import { useBusy } from "../lib/busy";
+import { listKey, useKept, useKeptScroll } from "../lib/keptScroll";
 import { sessionHost } from "../lib/copies";
 import { Title, cx } from "../components/ui";
 import { WorkspacePill } from "../components/WorkspacePill";
@@ -225,8 +226,14 @@ export function SessionsScreen({ nav }: { nav?: ReactNode } = {}) {
   const hosts = useApp((s) => s.hosts);
   const data = useApp((s) => s.data);
   const workspace = useShownWorkspace();
-  const [chip, setChip] = useState<ChipId>("all");
-  const [query, setQuery] = useState<string | null>(null);
+  // Opening a session unmounts the tab: coming back shows the same rows,
+  // filtered as they were.
+  const list = listKey(nav ? "sidebar" : "sessions", workspace);
+  const [chip, setChip] = useKept<ChipId>(`${list}:chip`, "all");
+  const [query, setQuery] = useKept<string | null>(`${list}:query`, null);
+  const scroll = useKeptScroll<HTMLDivElement>(list);
+  // Only a search the user just opened takes focus: one kept open must not pop the keyboard up on Back.
+  const [typing, setTyping] = useState(false);
   const sections = sessionSections(hosts, data, workspace);
   const all = sections.flatMap((s) => s.groups);
   const rows = all.flatMap((g) => g.rows);
@@ -237,12 +244,20 @@ export function SessionsScreen({ nav }: { nav?: ReactNode } = {}) {
   const scrollTo = useApp((st) => st.scrollTo);
   useEffect(() => dropScroll(), [scrollTo]);
   const search = (
-    <button type="button" aria-label="Search sessions" onClick={() => setQuery(query === null ? "" : null)} className="pointer-hover flex h-9 w-9 items-center justify-center rounded-md text-muted">
+    <button
+      type="button"
+      aria-label="Search sessions"
+      onClick={() => {
+        setTyping(query === null);
+        setQuery(query === null ? "" : null);
+      }}
+      className="pointer-hover flex h-9 w-9 items-center justify-center rounded-md text-muted"
+    >
       {query === null ? <Search size={20} /> : <X size={20} />}
     </button>
   );
   return (
-      <div className={cx("scroll h-full", nav ? "bg-panel" : "bg-window")}>
+      <div {...scroll} className={cx("scroll h-full", nav ? "bg-panel" : "bg-window")}>
         {nav ? (
           <>
             <div className="flex items-center gap-1 pr-1 pl-3 pb-2" style={{ paddingTop: "calc(var(--safe-top) + 8px)" }}>
@@ -266,7 +281,7 @@ export function SessionsScreen({ nav }: { nav?: ReactNode } = {}) {
         )}
         {query !== null && (
           <div className="px-4 pt-3">
-            <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Title, branch or project" className="h-10 w-full rounded-[10px] border border-border-strong bg-panel px-3 text-[15px] outline-none" />
+            <input autoFocus={typing} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Title, branch or project" className="h-10 w-full rounded-[10px] border border-border-strong bg-panel px-3 text-[15px] outline-none" />
           </div>
         )}
         <div className="flex gap-2 overflow-x-auto px-4 pt-3 pb-3">
