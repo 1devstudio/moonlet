@@ -440,12 +440,30 @@ pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// The most characters of a label's name, and the most labels of a session.
+const NAME_MAX: usize = 40;
+const LABELS_MAX: usize = 8;
+
+/// A session's labels as its account record keeps them (X130), which
+/// another member may have written: held to the limits of `clean_labels`,
+/// but a label that breaks one, or cannot be read, is left out and the
+/// rest are kept.
+pub fn labels_of_record(recorded: Option<&serde_json::Value>) -> Vec<moonlet_proto::types::SessionLabel> {
+    let mut kept: Vec<moonlet_proto::types::SessionLabel> = Vec::new();
+    for one in recorded.and_then(|v| v.as_array()).into_iter().flatten() {
+        let Ok(label) = serde_json::from_value::<moonlet_proto::types::SessionLabel>(one.clone()) else { continue };
+        if kept.len() < LABELS_MAX {
+            // Alone, a label is within the limits or refused.
+            kept = clean_labels(kept.iter().cloned().chain([label]).collect()).unwrap_or(kept);
+        }
+    }
+    kept
+}
+
 /// A session's labels as they are kept (X130): names trimmed, one label
 /// per name whatever its case, the first kept. Refuses an empty or
 /// over-long name and more labels than a row can hold.
 fn clean_labels(labels: Vec<moonlet_proto::types::SessionLabel>) -> Result<Vec<moonlet_proto::types::SessionLabel>> {
-    const NAME_MAX: usize = 40;
-    const LABELS_MAX: usize = 8;
     let mut kept: Vec<moonlet_proto::types::SessionLabel> = Vec::new();
     for mut label in labels {
         label.name = label.name.trim().to_string();
@@ -5024,10 +5042,35 @@ mod tests {
         assert_eq!(set(nine).unwrap_err().to_string(), "a session has 8 labels at most");
         assert_eq!(mgr.session(&s.id).unwrap().labels, got.labels, "a refused update changes nothing");
 
-        // Archived, it keeps them; an empty list removes them all.
-        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: true, delete_branch: false, delete_remote: false }).await.unwrap();
+        // Archived and restored, it keeps them; an empty list removes them all.
+        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: false, delete_branch: false, delete_remote: false }).await.unwrap();
         assert_eq!(mgr.session(&s.id).unwrap().labels, got.labels);
+        assert_eq!(mgr.unarchive(&s.id).await.unwrap().labels, got.labels);
         assert_eq!(set(vec![]).unwrap().labels, []);
+    }
+
+    /// X130: labels read from another member's record are held to the same
+    /// limits, and one that cannot be read does not take the others with it.
+    #[test]
+    fn labels_from_a_record_are_held_to_the_limits() {
+        use moonlet_proto::types::{SessionLabel, WorkspaceColor};
+        use serde_json::json;
+        let label = |name: &str, color| SessionLabel { name: name.into(), color };
+        let recorded = json!([
+            {"name": " Release 0.3 ", "color": "blue"},
+            {"name": "Later", "color": "teal"},
+            {"name": "release 0.3", "color": "sand"},
+            {"name": "x".repeat(41), "color": "grey"},
+            {"name": " ", "color": "grey"},
+            "Spike",
+            {"name": "Spike", "color": "sand"},
+        ]);
+        assert_eq!(labels_of_record(Some(&recorded)), [label("Release 0.3", WorkspaceColor::Blue), label("Spike", WorkspaceColor::Sand)]);
+        let many: Vec<_> = (1..=12).map(|n| json!({"name": format!("L{n}"), "color": "grey"})).collect();
+        let kept = labels_of_record(Some(&json!(many)));
+        assert_eq!(kept.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8"]);
+        assert_eq!(labels_of_record(Some(&json!("none"))), []);
+        assert_eq!(labels_of_record(None), []);
     }
 
     /// X112: Pin to top and Move under are kept with the session, and

@@ -694,12 +694,6 @@ pub(crate) fn phone_caller(conn: &Conn) -> bool {
 /// Whether `conn` is a local connection that did not prove it is the app
 /// (X75), nor a phone an SSH login vouched for: decided when it connected,
 /// never from the name it gives.
-/// A session's labels as its account record keeps them (X130); none when
-/// the record has none or they cannot be read.
-fn session_labels(recorded: Option<&Value>) -> Vec<moonlet_proto::types::SessionLabel> {
-    recorded.and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
-}
-
 pub(crate) fn unproven_local(conn: &Conn) -> bool {
     conn.phone.is_none() && !conn.app && !conn.routed_phone
 }
@@ -5880,7 +5874,7 @@ impl Daemon {
                 pinned: None,
                 // Its place in the sidebar, as the account keeps it (X112).
                 pinned_top: record.get("pinned_top").and_then(Value::as_bool).unwrap_or(false),
-                labels: session_labels(record.get("labels")),
+                labels: moonlet_core::session::labels_of_record(record.get("labels")),
                 parent: text("parent"),
                 auto_archive: None,
                 auto_fix: None,
@@ -6230,7 +6224,7 @@ impl Daemon {
                 pinned: None,
                 // Its place in the sidebar, as the account keeps it (X112).
                 pinned_top: record.get("pinned_top").and_then(Value::as_bool).unwrap_or(false),
-                labels: session_labels(record.get("labels")),
+                labels: moonlet_core::session::labels_of_record(record.get("labels")),
                 parent: text("parent"),
                 auto_archive: None,
                 auto_fix: None,
@@ -8479,7 +8473,7 @@ impl Daemon {
                     archived_restore: Vec::new(),
                     pinned: r.get("pinned").and_then(Value::as_str).map(str::to_string),
                     pinned_top: r.get("pinned_top").and_then(Value::as_bool).unwrap_or(false),
-                    labels: session_labels(r.get("labels")),
+                    labels: moonlet_core::session::labels_of_record(r.get("labels")),
                     parent: text("parent"),
                 auto_archive: None,
                 auto_fix: None,

@@ -1,6 +1,6 @@
 # X130 — Session labels
 
-- **Status:** draft
+- **Status:** implemented
 - **Priority / phase:** P1
 - **PRD refs:** none
 - **Related ADRs:** none
@@ -16,7 +16,7 @@ A label is a short coloured name the user puts on a session: a release, a kind o
 2. The menu lists the labels already in use. Picking one puts it on the session; picking a ticked one takes it off.
 3. **New label…** asks for a name and a colour, and puts the new label on the session.
 4. The session's row shows the label as a small coloured chip before its badge.
-5. **Edit labels…** renames, recolours or deletes a label on every session that carries it.
+5. **Edit labels…** renames, recolours or deletes a label on every session of the user's own that carries it.
 
 ## Behaviour and acceptance criteria
 
@@ -28,6 +28,7 @@ Daemon
 - [ ] `session.update` without `labels` leaves them as they are; an empty list removes them all.
 - [ ] Labels outlive a daemon restart, and stay on an archived and a restored session.
 - [ ] A session's labels are in its account record, so the copy of a session another member runs (X72) shows them.
+- [ ] Labels read from a record are held to the same limits: one with an empty or over-long name, a second of the same name, one that cannot be read, and any past the eighth are left out, and the others are kept.
 
 Row (pages `index`, `flat`, `pinned`, `task-lines` of the design)
 
@@ -43,8 +44,9 @@ Menu (page `index--label-menu`)
 - [ ] Picking an unticked label adds it after the session's other labels; picking a ticked one removes it.
 - [ ] **New label…** opens a dialog with a name and the five colours. Create is disabled for an empty name. A name already in use, whatever its case, puts that label on the session instead of making a second one.
 - [ ] The colour picked at first is the first of the five no label uses yet, else the first.
-- [ ] **Edit labels…** lists the labels in use. Renaming, recolouring or deleting one changes it on every session that carries it. It is disabled with "No labels yet" when none is in use.
-- [ ] Renaming a label to the name of another merges the two: a session that carried both carries it once.
+- [ ] **Edit labels…** lists the labels a session of the user's own carries. Renaming, recolouring or deleting one changes it on every such session, on every host; the copy of a session another member runs is that member's to change. It is disabled with "No labels yet" when none is in use.
+- [ ] A name typed and a colour picked right after are saved as one change. A change shows at once, so the next one builds on it.
+- [ ] Renaming a label to the name of another merges the two: a session that carried both carries it once. The other label is looked for on every host, so the merged label has one name and colour everywhere.
 
 ## UI
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { editLabel, freeColor, labelChoices, labelsInUse, newLabel, rowLabels, toggleLabel } from "./labels";
+import { editLabel, editLabelEverywhere, editableLabels, freeColor, labelChoices, labelsInUse, labelsMenuPlan, newLabel, rowChange, rowLabels, toggleLabel, withLabels } from "./labels";
 import type { Session, SessionLabel } from "./protocol";
 
 const release: SessionLabel = { name: "Release 0.3", color: "blue" };
@@ -100,5 +100,62 @@ describe("Edit labels (X130)", () => {
 
   it("changes nothing for an empty name", () => {
     expect(editLabel(sessions, "Spike", { name: " " })).toEqual([]);
+  });
+});
+
+describe("Edit labels across hosts (X130)", () => {
+  const copy = (id: string, labels: SessionLabel[]) => ({ id, labels, owner: { worker: "w2", name: "Studio" } }) as Session;
+  const hosts = { local: [session("a", [spike]), copy("c", [spike])], studio: [session("b", [docs, spike])] };
+
+  it("renames a label on every host's own sessions, and leaves a copy to its owner", () => {
+    expect(editLabelEverywhere(hosts, "Spike", { name: "Research" })).toEqual([
+      { host: "local", id: "a", labels: [{ name: "Research", color: "sand" }] },
+      { host: "studio", id: "b", labels: [docs, { name: "Research", color: "sand" }] },
+    ]);
+  });
+
+  it("merges into a label another host carries, in that label's name and colour", () => {
+    expect(editLabelEverywhere(hosts, "Spike", { name: "docs" })).toEqual([
+      { host: "local", id: "a", labels: [docs] },
+      { host: "studio", id: "b", labels: [docs] },
+    ]);
+  });
+
+  it("lists for editing only the labels a session of one's own carries", () => {
+    expect(editableLabels({ local: [session("a", [spike]), copy("c", [release])], studio: [session("b", [docs])] })).toEqual([docs, spike]);
+  });
+
+  it("shows a change on the sessions before the daemons confirm it", () => {
+    const next = withLabels(hosts, [{ host: "studio", id: "b", labels: [docs] }]);
+    expect(next.studio).toEqual([session("b", [docs])]);
+    expect(next.local).toBe(hosts.local);
+  });
+});
+
+describe("a row of Edit labels (X130)", () => {
+  it("saves a typed name and a picked colour as one change", () => {
+    expect(rowChange(spike, " Research ", "blue")).toEqual({ name: "Research", color: "blue" });
+    expect(rowChange(spike, "Spike", "blue")).toEqual({ color: "blue" });
+    expect(rowChange(spike, " Research ")).toEqual({ name: "Research" });
+  });
+
+  it("saves nothing for an unchanged or an emptied name", () => {
+    expect(rowChange(spike, "Spike")).toBeNull();
+    expect(rowChange(spike, "  ")).toBeNull();
+    expect(rowChange(spike, "  ", "sand")).toBeNull();
+  });
+});
+
+describe("the Labels menu (X130)", () => {
+  it("lists the labels in use above a divider, and lets them be edited", () => {
+    expect(labelsMenuPlan(session("a", [spike]), [docs, spike])).toEqual({
+      choices: [{ ...docs, on: false }, { ...spike, on: true }],
+      divider: true,
+      editDisabled: undefined,
+    });
+  });
+
+  it("has no divider and no editing while no session has a label", () => {
+    expect(labelsMenuPlan(session("a"), [])).toEqual({ choices: [], divider: false, editDisabled: "No labels yet" });
   });
 });

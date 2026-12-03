@@ -52,15 +52,61 @@ export function freeColor(inUse: readonly SessionLabel[]): WorkspaceColor {
   return (WORKSPACE_COLORS.find((c) => !inUse.some((l) => l.color === c.id)) ?? WORKSPACE_COLORS[0]).id;
 }
 
+/** A change Edit labels makes to one label. */
+export type LabelChange = { name?: string; color?: WorkspaceColor };
+
+/** A session's own: not the copy of one another member runs, which is that
+ *  member's to change. */
+const own = (s: Session) => !s.owner;
+
+/** The labels Edit labels lists: those a session of one's own carries. */
+export const editableLabels = (sessions: Record<string, readonly Session[]>): SessionLabel[] => labelsInUse(Object.values(sessions).flat().filter(own));
+
+/** `editLabel` on every host: each host's own sessions to save. */
+export function editLabelEverywhere(sessions: Record<string, readonly Session[]>, name: string, change: LabelChange | null): { host: string; id: string; labels: SessionLabel[] }[] {
+  const known = Object.values(sessions).flat();
+  return Object.entries(sessions).flatMap(([host, list]) => editLabel(list.filter(own), name, change, known).map((p) => ({ host, ...p })));
+}
+
+/** The sessions with the saved labels put on, before the daemons confirm:
+ *  the next change then builds on this one. A host with no change is kept as it is. */
+export function withLabels<S extends Session>(sessions: Record<string, S[]>, saved: readonly { host: string; id: string; labels: SessionLabel[] }[]): Record<string, S[]> {
+  const out = { ...sessions };
+  for (const host of new Set(saved.map((p) => p.host))) {
+    out[host] = (sessions[host] ?? []).map((s) => {
+      const p = saved.find((x) => x.host === host && x.id === s.id);
+      return p ? { ...s, labels: p.labels } : s;
+    });
+  }
+  return out;
+}
+
+/** What a row of Edit labels saves for the name typed in it and, when one
+ *  was picked, a colour: null for an emptied name, or when nothing changed. */
+export function rowChange(label: SessionLabel, typed: string, color?: WorkspaceColor): LabelChange | null {
+  const name = typed.trim();
+  if (!name) return null;
+  const change: LabelChange = { ...(name !== label.name ? { name } : {}), ...(color ? { color } : {}) };
+  return Object.keys(change).length ? change : null;
+}
+
+/** The Labels submenu of `s`: the labels in use with the session's ticked,
+ *  a divider under them when there are any, and why Edit labels… is off. */
+export function labelsMenuPlan(s: Session, inUse: readonly SessionLabel[]): { choices: (SessionLabel & { on: boolean })[]; divider: boolean; editDisabled: string | undefined } {
+  return { choices: labelChoices(s, inUse), divider: inUse.length > 0, editDisabled: inUse.length ? undefined : "No labels yet" };
+}
+
 /**
  * Edit labels: the sessions to save, with their labels, once the label
  * called `name` is renamed or recoloured (`change`) or deleted (null).
  * Renamed to another label's name, it becomes that label.
  */
-export function editLabel(sessions: readonly Session[], name: string, change: { name?: string; color?: WorkspaceColor } | null): { id: string; labels: SessionLabel[] }[] {
+export function editLabel(sessions: readonly Session[], name: string, change: LabelChange | null, known: readonly Session[] = sessions): { id: string; labels: SessionLabel[] }[] {
   const to = change?.name?.trim();
   if (change && change.name !== undefined && !to) return [];
-  const other = to && !same(to, name) ? labelsInUse(sessions).find((l) => same(l.name, to)) : undefined;
+  // The label it is renamed into is looked for on `known`: every host's
+  // sessions, so that one label has one name and colour everywhere.
+  const other = to && !same(to, name) ? labelsInUse(known).find((l) => same(l.name, to)) : undefined;
   return sessions
     .filter((s) => (s.labels ?? []).some((l) => same(l.name, name)))
     .map((s) => {

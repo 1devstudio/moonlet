@@ -1,4 +1,3 @@
-import { labelsMenu } from "./Labels";
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { archivedReason, autoArchiveNote } from "../lib/autoArchive";
 import { Archive, ArrowDown, Eye, EyeOff, Layers, ExternalLink, FolderInput, Pencil, AppWindow, PinOff, CornerDownRight, ArrowUpToLine, GitFork, Clock, Copy as CopyIcon, ArrowLeftRight, Bell, Pin, Server, Triangle, BellOff, Check, ChevronDown, ChevronRight, Circle, CircleAlert, CircleCheck, Command, Download, FolderPlus, History, Link2, Loader2, MoreHorizontal, PenTool, Plus, RotateCcw, RotateCw, Settings, ShieldAlert, X } from "lucide-react";
@@ -21,6 +20,7 @@ import { boxClickPick, clickPick, escClearsPick, moveTargets, NO_PICK, pickedSes
 import { askConfirm } from "../lib/confirm";
 import { ARCHIVE_FOLD_MS, type Archiving } from "../lib/archiveLoader";
 import { ArchiveLoader } from "./ArchiveLoader";
+import { labelsMenu } from "./Labels";
 import { SyncMark } from "./SyncPopover";
 import { syncChoice } from "../lib/sync";
 import { keepInSync, stopSync, useSync } from "../lib/syncStore";
