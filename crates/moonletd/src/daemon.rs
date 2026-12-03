@@ -738,6 +738,24 @@ fn changed_item(method: &str, p: &Value) -> Option<moonlet_core::design::replica
     Some(if system { Item::system(&workspace, &slug) } else { Item::design(&workspace, &slug) })
 }
 
+/// The session whose design a design call names, when the call is one a
+/// copy refuses (X128): `session` beside `slug`, as the call's handler
+/// reads it, or in `design` for a design's check that fixes its ids, the
+/// one call that names its design there.
+fn changed_session(method: &str, p: &Value) -> Option<String> {
+    if ON_COPIES.contains(&method) {
+        return None;
+    }
+    let session = |v: &Value| v.get("session").and_then(Value::as_str).map(String::from);
+    if method == m::DESIGN_CHECK {
+        let design = p.get("design").filter(|d| !d.is_null())?;
+        let fix = p.get("fix").and_then(Value::as_bool).unwrap_or(false);
+        return fix.then(|| session(design)).flatten();
+    }
+    // Every other call names its design at the top, as its handler reads it.
+    p.get("slug").and_then(|_| session(p))
+}
+
 /// Adds who owns an item to its listing (X71): `owner` is null for this
 /// member's own, else `{worker, name}`, and `owner_agent` says whether
 /// the owner's agent works on it.
@@ -3575,10 +3593,8 @@ impl Daemon {
             self.workspace_exists(&workspace)?;
         }
         // Another member's session's design is read only here (X128).
-        if !ON_COPIES.contains(&method)
-            && p.get("slug").is_some()
-            && let Some(session) = p.get("session").and_then(Value::as_str)
-            && let Some((_, owner, _)) = self.session_copy_owner(session)
+        if let Some(session) = changed_session(method, &p)
+            && let Some((_, owner, _)) = self.session_copy_owner(&session)
         {
             return Err(RpcError::new(
                 "not_owner",

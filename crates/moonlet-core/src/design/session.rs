@@ -819,14 +819,14 @@ pub fn session_design(
     Ok(at)
 }
 
-/// A session's design `slug` on the first of its `shelves` that has it
-/// (see [`session_design`]).
 /// Session design `slug`'s place on `shelf`, there or not (X128): where a
 /// copy of it is put.
 pub fn session_place(session: &str, shelf: &Shelf, slug: &str) -> DesignAt {
     DesignAt::of_session(&shelf.root, &shelf.folder, SIDE_DIR, session, slug)
 }
 
+/// A session's design `slug` on the first of its `shelves` that has it
+/// (see [`session_design`]).
 pub fn session_design_on(session: &str, shelves: &[Shelf], slug: &str) -> Result<DesignAt> {
     let mut last = None;
     for shelf in shelves {

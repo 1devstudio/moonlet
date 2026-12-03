@@ -145,6 +145,12 @@ describe("one row per design", () => {
     expect(rows.map((r) => [r.host, r.info.id])).toEqual([["mini", "design:workspace:w1:settings-page"]]);
   });
 
+  it("lists a session design once while its session's Mac is away, from the first copy (X128)", () => {
+    const copy = design({ kind: "session", session: "s-labels", owner: { worker: "book", name: "MacBook" } });
+    const rows = artifactRows(input({ plans: {}, designs: { local: [copy], mini: [copy] } }), "design", "", {});
+    expect(rows.map((r) => [r.host, r.info.id])).toEqual([["local", "design:session:s-labels:settings-page"]]);
+  });
+
   it("lists a shared design under the library", () => {
     const rows = artifactRows(input({ plans: {}, designs: { mac: [design({ shared: true })] } }), "design", "", {});
     expect(rows.map((r) => r.info.id)).toEqual(["design:library:settings-page"]);

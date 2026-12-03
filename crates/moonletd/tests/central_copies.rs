@@ -2939,6 +2939,13 @@ async fn a_session_design_is_copied_to_the_other_member_and_is_its_own_once_the_
     let workspace = made["workspace_id"].as_str().expect("a workspace").to_string();
     let session = made["id"].as_str().unwrap().to_string();
     let mine = session_designs_folder(&book, &session, &workspace);
+    // The project keeps its session designs in moonlet (X101), on each Mac.
+    let projects: Vec<Value> = mini.call("project.list", json!({})).await;
+    for p in &projects {
+        let config = Path::new(p["path"].as_str().unwrap()).join(".moonlet/config.toml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(config, "[design]\nstore = \"moonlet\"\n").unwrap();
+    }
     // A design call watches the session's designs (X65).
     let _: Vec<Value> = book.call("design.list", json!({ "workspace": workspace })).await;
     write_team(&mine, "first");
@@ -2963,6 +2970,11 @@ async fn a_session_design_is_copied_to_the_other_member_and_is_its_own_once_the_
         .await
         .unwrap_err();
     assert!(refused.starts_with("not_owner"), "{refused}");
+    let refused = mini
+        .try_call("design.check", json!({ "design": { "session": session, "slug": "team" }, "fix": true }))
+        .await
+        .unwrap_err();
+    assert!(refused.starts_with("not_owner"), "{refused}");
 
     // The MacBook sleeps and studio-mini continues the session: the
     // design is its own there, in the session's own folder.
@@ -2978,8 +2990,10 @@ async fn a_session_design_is_copied_to_the_other_member_and_is_its_own_once_the_
         std::fs::read_to_string(&theirs).is_ok_and(|t| t.contains("second"))
     })
     .await;
-    let team = listed_team(&mini, &workspace).await.expect("still listed");
-    assert_eq!(team["owner"], Value::Null, "{team}");
+    within(Duration::from_secs(10), "the design listed as studio-mini's own", || async {
+        listed_team(&mini, &workspace).await.is_some_and(|t| t["owner"].is_null())
+    })
+    .await;
     assert!(!mini.home.path().join(format!("design/.copies/sessions/{session}")).exists(), "the copy stayed");
     let _: Value = mini
         .call("design.viewport", json!({ "session": session, "slug": "team", "viewport": "390x844" }))

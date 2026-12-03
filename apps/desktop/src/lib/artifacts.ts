@@ -93,14 +93,18 @@ export function artifactRows(input: ListInput, kind: ArtifactKind, query: string
       }
     }
   }
-  // A design copied to every member (X71) is listed once, from the Mac
-  // that owns it: the copy that names no other owner.
+  // A design copied to every member (X71, X128) is listed once, from the
+  // Mac that owns it: the copy that names no other owner.
   const owned = new Set<string>();
   for (const designs of Object.values(input.designs)) for (const d of designs ?? []) if (!d.owner) owned.add(designArtifactId(d, input.workspace));
+  // With its owner away, one copy (X128).
+  const copied = new Set<string>();
   for (const [host, designs] of Object.entries(input.designs)) {
     if (kind === "plan") continue;
     for (const d of designs ?? []) {
-      if (d.owner && owned.has(designArtifactId(d, input.workspace))) continue;
+      const id = designArtifactId(d, input.workspace);
+      if (d.owner && (owned.has(id) || copied.has(id))) continue;
+      if (d.owner) copied.add(id);
       const plain = designArtifact(d, input.workspace);
       // The sessions referring to it, its own left out.
       const used = (input.used?.[host]?.[plain.id] ?? []).filter((s) => s !== plain.home.session);
