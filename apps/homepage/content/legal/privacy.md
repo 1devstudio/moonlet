@@ -41,7 +41,7 @@ moonlet also reads files other programs keep, such as the agents' own transcript
 
 The app's demo (**Try the demo**) runs on sample data built into the app and connects to no Mac.
 
-The iPhone app uses the **camera** only to scan the pairing code your Mac shows, when you tap **Scan QR code**; it keeps no picture. When **Require Face ID to allow** is on, it uses **Face ID** (or your passcode) to check it is you before you allow, approve or answer an agent; the check happens on the device and the app never sees your face data.
+The iPhone app uses the **camera** only to scan the pairing code your Mac shows, when you tap **Scan QR code**; it keeps no picture. When **Require Face ID to allow** is on, it uses **Face ID** (or your passcode) to check it is you before you allow a tool, approve a plan or let an agent read a terminal; the check happens on the device and the app never sees your face data.
 
 ## What moonlet sends, and to whom
 
