@@ -1042,6 +1042,10 @@ impl Daemon {
         );
         let chats = ChatManager::new(terminals.clone(), chats_dir(&moonlet_core::paths::home()));
         sessions.set_chats(chats.clone());
+        // A teammate's chat is allowed this binary by its real path (X127).
+        if let Ok(bin) = moonlet_cli_path() {
+            sessions.set_cli(&bin);
+        }
         // Every plan a session's chat proposes is a plan artifact (X114).
         let plans = Arc::new(moonlet_core::artifact::Plans::new(&moonlet_core::paths::home()));
         chats.keep_plans(plans.clone());
@@ -8562,12 +8566,7 @@ impl Daemon {
             }
             m::PROJECT_ADD => {
                 let r: m::ProjectAdd = params(p)?;
-                let added = w.add_project(&r.path).await.map_err(internal)?;
-                // A new folder of code is closed to the teammates' chats (X127).
-                if let Ok(bin) = moonlet_cli_path() {
-                    w.refresh_teammate_chats(&bin);
-                }
-                ok(added)
+                ok(w.add_project(&r.path).await.map_err(internal)?)
             }
             m::PROJECT_LIST => {
                 // A teammate's chat sees the projects it may work in (X127).

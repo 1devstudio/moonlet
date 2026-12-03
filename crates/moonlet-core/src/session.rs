@@ -343,6 +343,10 @@ pub struct SessionManager {
     terminals: Arc<TerminalManager>,
     /// Structured agents (X6); absent in tests that do not need them.
     chats: std::sync::OnceLock<Arc<crate::chat::runtime::ChatManager>>,
+    /// The real path of the `moonlet` binary, which a teammate's chat is
+    /// allowed to run (X127): known from the daemon's start, or from the
+    /// first teammate's chat.
+    cli: std::sync::OnceLock<PathBuf>,
     /// Set when an unreadable state file could not be backed up: saving
     /// would destroy the only copy, so it is refused.
     save_blocked: bool,
@@ -508,6 +512,7 @@ impl SessionManager {
             worktrees_root,
             terminals,
             chats: std::sync::OnceLock::new(),
+            cli: std::sync::OnceLock::new(),
             save_blocked,
             lifecycles: Mutex::new(HashMap::new()),
             kept_listed: Mutex::new(std::collections::BTreeSet::new()),
@@ -741,10 +746,15 @@ impl SessionManager {
         Ok(t)
     }
 
+    /// Where the `moonlet` binary is, told by the daemon as it starts.
+    pub fn set_cli(&self, bin: &Path) {
+        let _ = self.cli.set(bin.to_path_buf());
+    }
+
     /// Gives every teammate's chat its rules again (X127), after the folders
     /// of code on this host changed: a chat takes them from its next message.
-    pub fn refresh_teammate_chats(&self, bin: &Path) {
-        let Some(chats) = self.chats.get() else { return };
+    fn refresh_teammate_chats(&self) {
+        let (Some(chats), Some(bin)) = (self.chats.get(), self.cli.get()) else { return };
         for t in self.team.list() {
             if let (Some(chat), Ok(launch)) = (t.chat, self.teammate_launch(&t, bin)) {
                 let _ = chats.relaunch(chat, launch);
@@ -791,6 +801,7 @@ impl SessionManager {
     /// The launch of teammate `t`'s chat, with the folders of code on this
     /// host that it never writes in.
     fn teammate_launch(&self, t: &Teammate, bin: &Path) -> Result<crate::design::agent::Launch> {
+        self.set_cli(bin);
         let dir = self.file.with_file_name("team").join(&t.id);
         std::fs::create_dir_all(&dir)?;
         let dir = dir.canonicalize()?;
@@ -1405,6 +1416,9 @@ impl SessionManager {
             st.ensure();
             Ok(())
         })?;
+        // The one place a project is added: a new folder of code is closed
+        // to the teammates' chats, whichever way it came.
+        self.refresh_teammate_chats();
         self.emit_sections();
         self.emit_workspaces();
         self.emit_projects();
@@ -5859,7 +5873,6 @@ mod tests {
 
         let shop = repo_in(&work, "shop").await;
         mgr.add_project(&shop.display().to_string()).await.unwrap();
-        mgr.refresh_teammate_chats(bin);
         chats.send(chat, "go on", &[]).unwrap();
         let again = nth_line(&args, 2).await;
         assert!(again.contains(&closed), "{again}");

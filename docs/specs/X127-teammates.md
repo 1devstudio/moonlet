@@ -166,7 +166,6 @@ As drawn in the `team` design: `empty`, `hire`, `hire--projects-open`, `index`, 
 ## Open questions
 
 - A folder of code whose path has a character a rule reads as a pattern (`[`, `(`, `*`) may not be matched by its deny rule. No allow rule covers it either, since such a folder is not given and a folder that holds it is refused.
-- A project that reaches this host another way than `project.add` is closed to a chat only at the chat's next start or Profile change.
 
 - Connectors (MCP servers such as a tracker's) in a teammate's chat still ask each time in Manual. A list of connectors a teammate may use unasked is not built.
 
