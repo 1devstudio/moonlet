@@ -62,6 +62,7 @@ An iPhone app for following agents away from the desk. It pairs with the user's 
 - [x] Filter chips: **All**, **Needs you**, **Working**, **Review**, each with its count. Search filters by title, branch and project. (`lib/sessionList.test.ts`)
 - [x] A project whose base branch is behind `origin` (as last fetched) shows the desktop's chip (`↓ 3`, X118), which pulls (X13).
 - [x] Tapping a row opens the plan sheet for a waiting plan, else the session's Chat, whatever the agent's state. (`rowTarget`, "opens a waiting plan's sheet, else the session's Chat", in `sessionList.test.ts`)
+- [x] Going back from a session (or anything else opened over the tab) shows the list scrolled where it was left. On the iPad, the sidebar's list keeps its own place. Until 2026-12-03 the list came back at the top. (`lib/keptScroll.test.ts` "gives a list back the offset it was left at, after a session opened over it", "starts a list never scrolled at the top, and keeps each list's offset apart")
 
 ### New session
 

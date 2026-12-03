@@ -13,6 +13,7 @@ import { newSessionIn, showScreen, updateSettings, useApp, useShownWorkspace } f
 import { useBase, useGitStatus, usePr, useSeen } from "../lib/rowDetails";
 import { type ChipId, type ProjectGroup, type SessionRow, type SessionSection, chips, filterGroups, foldsAfterTap, rowBadge, rowGlyph, rowPinned, rowTarget, sessionSections } from "../lib/sessionList";
 import { useBusy } from "../lib/busy";
+import { useKeptScroll } from "../lib/keptScroll";
 import { sessionHost } from "../lib/copies";
 import { Title, cx } from "../components/ui";
 import { WorkspacePill } from "../components/WorkspacePill";
@@ -214,6 +215,8 @@ export function SessionsScreen({ nav }: { nav?: ReactNode } = {}) {
   const workspace = useShownWorkspace();
   const [chip, setChip] = useState<ChipId>("all");
   const [query, setQuery] = useState<string | null>(null);
+  // Opening a session unmounts the tab: coming back shows the same rows.
+  const scroll = useKeptScroll<HTMLDivElement>(nav ? "sidebar" : "sessions");
   const sections = sessionSections(hosts, data, workspace);
   const all = sections.flatMap((s) => s.groups);
   const rows = all.flatMap((g) => g.rows);
@@ -224,7 +227,7 @@ export function SessionsScreen({ nav }: { nav?: ReactNode } = {}) {
     </button>
   );
   return (
-      <div className={cx("scroll h-full", nav ? "bg-panel" : "bg-window")}>
+      <div {...scroll} className={cx("scroll h-full", nav ? "bg-panel" : "bg-window")}>
         {nav ? (
           <>
             <div className="flex items-center gap-1 pr-1 pl-3 pb-2" style={{ paddingTop: "calc(var(--safe-top) + 8px)" }}>
