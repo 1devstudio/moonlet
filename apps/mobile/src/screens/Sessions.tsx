@@ -111,6 +111,7 @@ function Row({ r, cell, nested }: { r: SessionRow; cell?: RowCell; nested: boole
         glyph={<RowGlyph glyph={rowGlyph(r, pr?.state)} pr={prState} />}
         badge={badge}
         pinnedTop={rowPinned(r)}
+        labels={r.session.labels}
         merged={prState === "merged"}
         name={
           <>

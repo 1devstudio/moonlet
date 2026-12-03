@@ -2076,6 +2076,9 @@ pub struct SessionUpdate {
     /// Keeps the session first in its group, or not (X112).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned_top: Option<bool>,
+    /// Replaces the session's labels (X130); absent leaves them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Vec<crate::types::SessionLabel>>,
     /// Absent: leave it where it is. A session id: nest it under that
     /// session of its project. `null`: back to the top level (X112).
     #[serde(

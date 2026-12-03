@@ -8,6 +8,9 @@ import type { Column } from "../lib/tasks";
 import { glyphShape } from "../lib/taskDetails";
 import type { sessionGlyph } from "../lib/sidebar";
 import type { numberColumn, TaskGroup } from "../lib/sessionRows";
+import { rowLabels } from "../lib/labels";
+import type { SessionLabel, WorkspaceColor } from "../lib/protocol";
+import { colorHex } from "../lib/workspaces";
 import { StateGlyph, cx, prTone } from "./ui";
 
 /** Project mark: the GitHub owner's avatar `src` (X15), else a dotted glyph like Conductor's. */
@@ -74,6 +77,29 @@ export function RowGlyph({ glyph, pr }: { glyph: ReturnType<typeof sessionGlyph>
   return glyph === "branch" ? <BranchIcon state={pr} /> : <StateGlyph state={glyph} size={15} />;
 }
 
+/** A label's dot in its colour (X130). */
+export function LabelDot({ color, title }: { color: WorkspaceColor; title?: string }) {
+  return <span title={title} className="size-2 shrink-0 rounded-full" style={{ background: colorHex(color) }} />;
+}
+
+/** A row's labels (X130): the first as a chip, the others as dots. The
+ *  session's name gives way before the chip does. */
+export function RowLabels({ labels }: { labels: readonly SessionLabel[] | undefined }) {
+  const shown = rowLabels(labels);
+  if (!shown) return null;
+  const hex = colorHex(shown.chip.color);
+  return (
+    <span data-labels title={shown.title} className="flex min-w-7 shrink items-center gap-1.5">
+      <span className="h-[18px] min-w-7 max-w-[96px] truncate rounded-[4px] px-1.5 ui-text-11 font-medium leading-[18px]" style={{ color: hex, background: `color-mix(in srgb, ${hex} 16%, transparent)` }}>
+        {shown.chip.name}
+      </span>
+      {shown.dots.map((c, i) => (
+        <LabelDot key={i} color={c} />
+      ))}
+    </span>
+  );
+}
+
 export const BADGE_TONE = { muted: "text-muted", blocked: "text-blocked", agents: "text-faint", diff: "text-muted" };
 
 export type RowCell = { text: string; outOfSync: boolean; width: number };
@@ -97,6 +123,7 @@ export function RowView({
   nested,
   touch,
   pinnedTop,
+  labels,
   ...rest
 }: {
   glyph: ReactNode;
@@ -116,6 +143,8 @@ export function RowView({
   /** Pinned to the top (X112): a pin starts the row (X119). Not X73's
    *  `pinned`, the host a session runs only on. */
   pinnedTop?: boolean;
+  /** The session's labels (X130), before the badge. */
+  labels?: readonly SessionLabel[];
 } & React.HTMLAttributes<HTMLDivElement>) {
   return (
     <div
@@ -140,6 +169,7 @@ export function RowView({
         </span>
       )}
       {name}
+      <RowLabels labels={labels} />
       {badge &&
         (badge.icon ? (
           <span role="img" aria-label={badge.text} title={badge.text} className={cx("flex shrink-0", BADGE_TONE[badge.tone])}>

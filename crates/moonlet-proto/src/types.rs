@@ -744,6 +744,9 @@ pub struct Session {
     /// The session of its project it is nested under: Move under (X112).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// The labels the user put on it, in the order given (X130).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<SessionLabel>,
     /// What archiving it when its PR merged did, or why it waits (X116).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_archive: Option<AutoArchive>,
@@ -1024,6 +1027,14 @@ pub enum WorkspaceColor {
     Violet,
     Sand,
     Grey,
+}
+
+/// A label on a session (X130): a short name in one of the workspace
+/// colours.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionLabel {
+    pub name: String,
+    pub color: WorkspaceColor,
 }
 
 /// A named set of projects shown as one block in the sidebar (X5's

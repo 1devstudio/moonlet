@@ -440,6 +440,32 @@ pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// A session's labels as they are kept (X130): names trimmed, one label
+/// per name whatever its case, the first kept. Refuses an empty or
+/// over-long name and more labels than a row can hold.
+fn clean_labels(labels: Vec<moonlet_proto::types::SessionLabel>) -> Result<Vec<moonlet_proto::types::SessionLabel>> {
+    const NAME_MAX: usize = 40;
+    const LABELS_MAX: usize = 8;
+    let mut kept: Vec<moonlet_proto::types::SessionLabel> = Vec::new();
+    for mut label in labels {
+        label.name = label.name.trim().to_string();
+        if label.name.is_empty() {
+            bail!("a label needs a name");
+        }
+        if label.name.chars().count() > NAME_MAX {
+            bail!("a label's name is {NAME_MAX} characters at most");
+        }
+        let lower = label.name.to_lowercase();
+        if !kept.iter().any(|k| k.name.to_lowercase() == lower) {
+            kept.push(label);
+        }
+    }
+    if kept.len() > LABELS_MAX {
+        bail!("a session has {LABELS_MAX} labels at most");
+    }
+    Ok(kept)
+}
+
 impl SessionManager {
     pub fn load(
         file: PathBuf,
@@ -1848,6 +1874,7 @@ impl SessionManager {
             owner: None,
             pinned: None,
             pinned_top: false,
+            labels: Vec::new(),
             parent: None,
             auto_archive: None,
             auto_fix: None,
@@ -2282,7 +2309,8 @@ impl SessionManager {
         self.session(id)
     }
 
-    pub fn update(&self, req: SessionUpdate) -> Result<Session> {
+    pub fn update(&self, mut req: SessionUpdate) -> Result<Session> {
+        let labels = req.labels.take().map(clean_labels).transpose()?;
         self.mutate(|st| {
             // Only to a workspace that lists it (X106): `ensure` would put a
             // session anywhere else back.
@@ -2325,6 +2353,9 @@ impl SessionManager {
                 .context("no such session")?;
             if let Some(pinned) = req.pinned_top {
                 w.pinned_top = pinned;
+            }
+            if let Some(labels) = labels {
+                w.labels = labels;
             }
             if let Some(parent) = req.parent {
                 w.parent = parent;
@@ -4966,6 +4997,39 @@ mod tests {
         assert!(args.contains(&format!("--resume {id} --fork-session")), "{args}");
     }
 
+    /// X130: a session's labels are replaced as a whole, kept in order,
+    /// and left alone by an update that names none.
+    #[tokio::test]
+    async fn a_sessions_labels_are_set_replaced_and_cleared() {
+        use moonlet_proto::types::{SessionLabel, WorkspaceColor};
+        let (repo, _home, mgr) = setup().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let s = mgr.create_session(new_session(&r.id, None)).await.unwrap();
+        assert_eq!(s.labels, []);
+        let label = |name: &str, color| SessionLabel { name: name.into(), color };
+        let set = |labels: Vec<SessionLabel>| mgr.update(SessionUpdate { id: s.id.clone(), labels: Some(labels), ..Default::default() });
+
+        // Names are trimmed; one that differs only by case is the same label.
+        let got = set(vec![label("  Release 0.3 ", WorkspaceColor::Blue), label("Spike", WorkspaceColor::Sand), label("spike", WorkspaceColor::Clay)]).unwrap();
+        assert_eq!(got.labels, [label("Release 0.3", WorkspaceColor::Blue), label("Spike", WorkspaceColor::Sand)]);
+        assert_eq!(mgr.session(&s.id).unwrap().labels, got.labels);
+
+        // An update that names no labels leaves them.
+        let renamed = mgr.update(SessionUpdate { id: s.id.clone(), name: Some("Search".into()), ..Default::default() }).unwrap();
+        assert_eq!(renamed.labels, got.labels);
+
+        assert_eq!(set(vec![label(" ", WorkspaceColor::Blue)]).unwrap_err().to_string(), "a label needs a name");
+        assert_eq!(set(vec![label(&"x".repeat(41), WorkspaceColor::Blue)]).unwrap_err().to_string(), "a label's name is 40 characters at most");
+        let nine = (1..=9).map(|n| label(&format!("L{n}"), WorkspaceColor::Grey)).collect();
+        assert_eq!(set(nine).unwrap_err().to_string(), "a session has 8 labels at most");
+        assert_eq!(mgr.session(&s.id).unwrap().labels, got.labels, "a refused update changes nothing");
+
+        // Archived, it keeps them; an empty list removes them all.
+        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: true, delete_branch: false, delete_remote: false }).await.unwrap();
+        assert_eq!(mgr.session(&s.id).unwrap().labels, got.labels);
+        assert_eq!(set(vec![]).unwrap().labels, []);
+    }
+
     /// X112: Pin to top and Move under are kept with the session, and
     /// cleared again.
     #[tokio::test]
@@ -5246,6 +5310,7 @@ mod tests {
             owner: None,
             pinned: None,
             pinned_top: false,
+            labels: Vec::new(),
             parent: None,
             auto_archive: None,
             auto_fix: None,

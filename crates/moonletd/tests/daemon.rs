@@ -8235,3 +8235,25 @@ async fn an_agents_cli_finds_artifacts_and_refers_its_own_session_to_one() {
         assert!(refused.is_err_and(|e| e.to_string().starts_with("forbidden")), "{terminal}");
     }
 }
+
+/// X130: the labels put on a session are listed with it, and outlive a
+/// restart of the daemon.
+#[tokio::test]
+async fn a_sessions_labels_are_listed_and_outlive_a_restart() {
+    use serde_json::{Value, json};
+    let mut d = fake_claude_daemon(FAKE_CLAUDE).await;
+    let mut c = d.client().await;
+    let (_, _, session) = workspace_with_session(&d, &mut c, &[]).await;
+    let labels = json!([{"name": "Release 0.3", "color": "blue"}, {"name": "Spike", "color": "sand"}]);
+    let updated: Value = c.request(methods::SESSION_UPDATE, json!({"id": session.id, "labels": labels})).await.unwrap();
+    assert_eq!(updated["labels"], labels);
+    let err = c.request::<_, Value>(methods::SESSION_UPDATE, json!({"id": session.id, "labels": [{"name": " ", "color": "blue"}]})).await.unwrap_err();
+    assert!(err.to_string().contains("a label needs a name"), "{err}");
+    drop(c);
+
+    d.restart().await;
+    let mut c = d.client().await;
+    let listed: Vec<Value> = c.request(methods::SESSION_LIST, json!({})).await.unwrap();
+    let again = listed.iter().find(|s| s["id"] == json!(session.id)).expect("the session is listed");
+    assert_eq!(again["labels"], labels);
+}

@@ -6,7 +6,7 @@ import { M, type Section, type SectionView, type Session } from "@desktop/lib/pr
 import { filterAfterToggle, sessionMenu, type SessionMenuItem } from "@desktop/lib/sidebar";
 
 /** Only the Mac can do these: its own read state, its apps, its copies. */
-const MAC_ONLY: SessionMenuItem[] = ["open-in", "mark-read", "mark-unread", "keep-sync"];
+const MAC_ONLY: SessionMenuItem[] = ["open-in", "mark-read", "mark-unread", "keep-sync", "labels"];
 
 /** The items of `s`'s menu, split by "-", Archive last after its own divider. */
 export function menuItems(s: Session, c: { linked: boolean; sources: boolean; pr: boolean }): SessionMenuItem[] {

@@ -1,3 +1,4 @@
+import { labelsMenu } from "./Labels";
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { archivedReason, autoArchiveNote } from "../lib/autoArchive";
 import { Archive, ArrowDown, Eye, EyeOff, Layers, ExternalLink, FolderInput, Pencil, AppWindow, PinOff, CornerDownRight, ArrowUpToLine, GitFork, Clock, Copy as CopyIcon, ArrowLeftRight, Bell, Pin, Server, Triangle, BellOff, Check, ChevronDown, ChevronRight, Circle, CircleAlert, CircleCheck, Command, Download, FolderPlus, History, Link2, Loader2, MoreHorizontal, PenTool, Plus, RotateCcw, RotateCw, Settings, ShieldAlert, X } from "lucide-react";
@@ -345,6 +346,7 @@ function SessionRow({ host, s, onMenu, cell, nested, on }: { host: string; s: Se
         )}
       badge={renaming ? null : badge}
       pinnedTop={!!s.pinned_top}
+      labels={s.labels}
       merged={!renaming && pr?.state === "merged"}
       mergedNote={autoArchiveNote(s.auto_archive, hostLabel)}
       name={
@@ -1021,6 +1023,8 @@ function sessionItems(host: string, s: Session, c: SessionMenuContext, sync: { o
               }, errorToast),
           },
         ];
+      case "labels":
+        return [labelsMenu(host, s)];
       case "move-workspace": {
         const move = moveItems([{ host, ws: s }]);
         return [{ kind: "submenu", label: "Move to workspace", icon: icon(FolderInput), items: move.items, disabled: move.disabled ?? undefined }];

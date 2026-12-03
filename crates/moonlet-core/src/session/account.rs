@@ -210,8 +210,8 @@ fn default_sign_ins() -> Vec<moonlet_proto::types::SignIn> {
 const OWNERSHIP: &[&str] = &["owner", "epoch", "pinned"];
 
 /// A session record's fields left out until first set: Pin to top and
-/// Move under (X112).
-const UNTIL_SET: &[&str] = &["pinned_top", "parent"];
+/// Move under (X112), and its labels (X130).
+const UNTIL_SET: &[&str] = &["pinned_top", "parent", "labels"];
 
 type Listener = Arc<dyn Fn(Vec<Change>) + Send + Sync>;
 type Applied = Arc<dyn Fn(&[Change]) + Send + Sync>;
@@ -1729,6 +1729,7 @@ fn session_fields(st: &State, s: &Session, owner: &str) -> Record {
         // Its place in the sidebar: Pin to top and Move under (X112).
         ("pinned_top".to_string(), json!(s.pinned_top)),
         ("parent".to_string(), json!(s.parent)),
+        ("labels".to_string(), json!(s.labels)),
     ])
 }
 
@@ -1767,7 +1768,7 @@ fn session_changes(st: &State, log: &mut Log, now: u64, removed: &[String]) -> V
             // Recorded once set, so sessions never pinned or nested add
             // nothing to the log; clearing one is recorded (X112).
             let recorded = had.and_then(|r| r.get(&field));
-            if UNTIL_SET.contains(&field.as_str()) && recorded.is_none() && (value.is_null() || value == json!(false)) {
+            if UNTIL_SET.contains(&field.as_str()) && recorded.is_none() && (value.is_null() || value == json!(false) || value == json!([])) {
                 continue;
             }
             if had.and_then(|r| r.get(&field)) != Some(&value) {
@@ -4317,6 +4318,37 @@ mod tests {
         sync(&book, &mini);
 
         assert_eq!(mini.session_records()[&session.id]["workspace"], serde_json::json!(acme.id));
+    }
+
+    /// X130: a session's labels reach every member, and a session never
+    /// labelled adds nothing to the log.
+    #[tokio::test]
+    async fn a_sessions_labels_reach_every_member() {
+        use moonlet_proto::types::{SessionLabel, WorkspaceColor};
+        let shop = repo_named("shop").await;
+        let path = shop.path().display().to_string();
+        let (_h1, book) = member("book").await;
+        let (_h2, mini) = member("mini").await;
+        let mine = book.list_sections()[0].clone();
+        let p = book.section_add_project(&mine.id, &path).await.unwrap();
+        let fix = book
+            .create_session(SessionCreate { name: Some("Fix cart".into()), agent: Some("none".into()), cols: 80, rows: 24, ..SessionCreate::new(&p.id) })
+            .await
+            .unwrap();
+        sync(&book, &mini);
+        assert_eq!(mini.session_records()[&fix.id].get("labels"), None);
+
+        let set = |labels: Vec<SessionLabel>| book.update(moonlet_proto::methods::SessionUpdate { id: fix.id.clone(), labels: Some(labels), ..Default::default() }).unwrap();
+        set(vec![SessionLabel { name: "Release 0.3".into(), color: WorkspaceColor::Blue }, SessionLabel { name: "Spike".into(), color: WorkspaceColor::Sand }]);
+        sync(&book, &mini);
+        assert_eq!(
+            mini.session_records()[&fix.id]["labels"],
+            serde_json::json!([{"name": "Release 0.3", "color": "blue"}, {"name": "Spike", "color": "sand"}])
+        );
+
+        set(vec![]);
+        sync(&book, &mini);
+        assert_eq!(mini.session_records()[&fix.id]["labels"], serde_json::json!([]));
     }
 
     /// X112: Pin to top and Move under reach every member, so the phone and
