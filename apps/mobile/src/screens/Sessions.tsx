@@ -84,7 +84,7 @@ function useLongPress(onLong: () => void) {
   };
 }
 
-/** The marks a row has scrolled to, so each scrolls the list once. */
+/** The Back targets a row has scrolled to, so each scrolls the list once. */
 const scrolledTo = new WeakSet<object>();
 
 function Row({ r, cell, nested }: { r: SessionRow; cell?: RowCell; nested: boolean }) {
@@ -96,17 +96,16 @@ function Row({ r, cell, nested }: { r: SessionRow; cell?: RowCell; nested: boole
   const { took, ...press } = useLongPress(() => setMenu(true));
   // The session the main area shows beside the sidebar (X126).
   const open = useApp((s) => s.screen?.kind === "session" && s.screen.host === sessionHost(r.host, r.session) && s.screen.id === r.session.id);
-  // The session the user came Back from: marked, and scrolled to on the phone.
-  const mark = useApp((s) => (s.marked?.host === sessionHost(r.host, r.session) && s.marked.id === r.session.id ? s.marked : null));
-  const marked = mark !== null;
+  // The session the user came Back from: scrolled into view on the phone.
+  const target = useApp((s) => (s.scrollTo?.host === sessionHost(r.host, r.session) && s.scrollTo.id === r.session.id ? s.scrollTo : null));
   const box = useRef<HTMLDivElement | null>(null);
-  // Once per mark: unfolding a group or clearing a search remounts the row
+  // Once per Back: unfolding a group or clearing a search remounts the row
   // and must not pull the list back to it.
   useEffect(() => {
-    if (!mark || open || scrolledTo.has(mark)) return;
-    scrolledTo.add(mark);
+    if (!target || open || scrolledTo.has(target)) return;
+    scrolledTo.add(target);
     box.current?.scrollIntoView({ block: "nearest" });
-  }, [mark, open]);
+  }, [target, open]);
   const boxRef = useCallback(
     (el: HTMLDivElement | null) => {
       box.current = el;
@@ -125,7 +124,7 @@ function Row({ r, cell, nested }: { r: SessionRow; cell?: RowCell; nested: boole
         {...press}
         style={{ WebkitTouchCallout: "none", WebkitUserSelect: "none" }}
         onClick={() => !took() && !open && showScreen(rowTarget(r))}
-        selected={menu || open || marked}
+        selected={menu || open}
         aria-current={open ? "true" : undefined}
         nested={nested}
         cell={cell}

@@ -131,20 +131,20 @@ describe("newSessionIn (X118)", () => {
 });
 
 describe("a started session's Back (X40)", () => {
-  it("goes to Sessions with the new session marked, not back to the New session form", async () => {
+  it("goes to Sessions, to be scrolled to the new session, not back to the New session form", async () => {
     const { openStarted, showScreen } = await import("./app");
-    useApp.setState({ tab: "new", screen: null, marked: null });
+    useApp.setState({ tab: "new", screen: null, scrollTo: null });
     openStarted("mac", "s-42");
     expect(useApp.getState()).toMatchObject({ tab: "sessions", screen: { kind: "session", host: "mac", id: "s-42", tab: "chat" } });
     showScreen(null);
-    expect(useApp.getState()).toMatchObject({ tab: "sessions", screen: null, marked: { host: "mac", id: "s-42" } });
+    expect(useApp.getState()).toMatchObject({ tab: "sessions", screen: null, scrollTo: { host: "mac", id: "s-42" } });
   });
 
-  it("drops the mark once another tab is shown", async () => {
+  it("scrolls to nothing once another tab is shown", async () => {
     const { openStarted, showScreen, showTab } = await import("./app");
     openStarted("mac", "s-42");
     showScreen(null);
     showTab("inbox");
-    expect(useApp.getState().marked).toBeNull();
+    expect(useApp.getState().scrollTo).toBeNull();
   });
 });

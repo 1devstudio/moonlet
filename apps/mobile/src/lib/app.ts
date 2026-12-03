@@ -142,8 +142,8 @@ interface AppState {
   newIn: { host: string; project: string } | null;
   /** Sign-ins opened while the user was last active here (X75). */
   signIns: SignIn[];
-  /** The session last opened, which Sessions marks and scrolls to after Back. */
-  marked: { host: string; id: string } | null;
+  /** The session last opened, which Sessions scrolls to after Back. */
+  scrollTo: { host: string; id: string } | null;
 }
 
 export const useApp = create<AppState>(() => ({
@@ -157,7 +157,7 @@ export const useApp = create<AppState>(() => ({
   settings: loadJson<Settings>(SETTINGS, DEFAULT_SETTINGS),
   ready: false,
   signIns: [],
-  marked: null,
+  scrollTo: null,
 }));
 
 const set = useApp.setState;
@@ -180,7 +180,7 @@ export function useShownWorkspace(): WorkspaceRef | null {
 /** A task's Back: to the tab under it (X76). A session shows its task in its own Task tab. */
 export const taskBack = () => set({ screen: null });
 
-export const showTab = (tab: Tab) => set({ tab, screen: null, marked: null, ...(tab !== "new" && { newFrom: null, newIn: null }) });
+export const showTab = (tab: Tab) => set({ tab, screen: null, scrollTo: null, ...(tab !== "new" && { newFrom: null, newIn: null }) });
 
 /** New session on `project` of `host`, from the project's + in Sessions (X118). */
 export const newSessionIn = (host: string, project: string) => set({ tab: "new", screen: null, newFrom: null, newIn: { host, project } });
@@ -188,13 +188,13 @@ export const newSessionIn = (host: string, project: string) => set({ tab: "new",
 /** New session, started from a task on a board (X76), in its worktree without a session if given. */
 export const startFromTask = (from: NonNullable<AppState["newFrom"]>) => set({ tab: "new", screen: null, newFrom: from, newIn: null });
 export const showScreen = (screen: Screen | null) => {
-  set({ screen, ...(screen?.kind === "session" && { marked: { host: screen.host, id: screen.id } }) });
+  set({ screen, ...(screen?.kind === "session" && { scrollTo: { host: screen.host, id: screen.id } }) });
   // A session another member owns opens under its copy host (X72).
   if (screen && "host" in screen && parseCopyHost(screen.host)) void loadCopy(screen.host).catch(() => {});
 };
 
 /** A session just started from New session (X40): its chat opens over
- * Sessions, so Back goes to the list with the session marked, not to the
+ * Sessions, so Back goes to the list scrolled to the session, not to the
  * emptied form. */
 export function openStarted(host: string, id: string) {
   set({ tab: "sessions", newFrom: null, newIn: null });
@@ -225,7 +225,7 @@ async function followOpenSession() {
   if (!to) return;
   if (parseCopyHost(to)) await loadCopy(to).catch(() => {});
   // A reload while the copy host loaded may have moved the session again.
-  if (get().screen === shown && followedHost(shown.host, shown.id, get().data) === to) set({ screen: { ...shown, host: to }, marked: { host: to, id: shown.id } });
+  if (get().screen === shown && followedHost(shown.host, shown.id, get().data) === to) set({ screen: { ...shown, host: to }, scrollTo: { host: to, id: shown.id } });
 }
 
 function patchData(host: string, patch: Partial<HostData> | ((d: HostData) => Partial<HostData>)) {
