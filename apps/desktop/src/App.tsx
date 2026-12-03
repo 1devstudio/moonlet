@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ArtifactView } from "./components/Artifacts";
-import { ChevronDown, ChevronUp, FolderPlus, Plus, Search, X } from "lucide-react";
+import { ChevronDown, ChevronUp, FolderPlus, Loader2, Plus, Search, X } from "lucide-react";
 import { ArchivedSession } from "./components/ArchivedSession";
 import { Sidebar } from "./components/Sidebar";
 import { SessionView } from "./components/SessionView";
@@ -17,7 +17,8 @@ import { dismissToast, selectedSession, startStore, useStore } from "./lib/store
 import { startSync } from "./lib/syncStore";
 import { startCloud } from "./lib/cloudStore";
 import { startJobs } from "./lib/jobsStore";
-import { startReadiness } from "./lib/followStore";
+import { startReadiness, useMoving } from "./lib/followStore";
+import { shownSession, type Moving } from "./lib/follow";
 import { startBrowser } from "./lib/browserStore";
 import { startCopiedFiles } from "./lib/copiedFilesStore";
 import { SignInRunning, startSignInRunning } from "./components/SignInRunning";
@@ -70,6 +71,20 @@ function FindBar({ onClose }: { onClose: () => void }) {
       <IconButton title="Close" onClick={onClose}>
         <X size={12} />
       </IconButton>
+    </div>
+  );
+}
+
+/** The open session on its way here (X73), while neither Mac lists it:
+ * shown as moving rather than closed, until it opens here. */
+function MovingHere({ moving }: { moving: Moving }) {
+  const sidebarOpen = useStore((s) => s.sidebarOpen);
+  return (
+    <div className="flex h-full flex-col">
+      <div data-tauri-drag-region="deep" className="drag h-ui-44 shrink-0" style={{ paddingLeft: sidebarOpen ? 0 : TRAFFIC_LIGHTS }} />
+      <Pane className="flex items-center justify-center gap-2 ui-text-13.5 text-muted">
+        <Loader2 size={14} className="animate-spin" /> Moving {moving.name} here from {moving.from}…
+      </Pane>
     </div>
   );
 }
@@ -157,6 +172,8 @@ export default function App() {
   const s = useStore();
   const ws = selectedSession(s);
   const host = s.selected?.host;
+  const moving = useMoving((m) => m.moving);
+  const shown = shownSession(s.selected, s.sessions, moving);
   const [finding, setFinding] = useState(false);
   const designTab = useDesign((d) => s.rightTab === "design" && !!host && !!ws && sessionDesignsOf(d, host, ws.id).length > 0);
   const [designWidth, setDesignWidth] = useState<number | null>(null);
@@ -222,7 +239,7 @@ export default function App() {
         className={cx("relative min-w-0 flex-1 pb-[6px]", !s.sidebarOpen && "pl-[6px]", !(s.rightOpen && sessions && ws && host && !ws.archived && !s.showArtifacts && !mate) && "pr-[6px]")}
         inert={!!s.settingsPage}
       >
-        {mode === "tasks" ? <TasksMode /> : mode === "design" ? <DesignMain /> : s.showArtifacts ? <ArtifactView /> : mate ? <TeammateView key={mate.host + mate.id} host={mate.host} id={mate.id} /> : ws && host ? ws.archived ? <ArchivedSession key={host + ws.id} host={host} ws={ws} /> : <SessionView key={host + ws.id} host={host} ws={ws} /> : <Home />}
+        {mode === "tasks" ? <TasksMode /> : mode === "design" ? <DesignMain /> : s.showArtifacts ? <ArtifactView /> : mate ? <TeammateView key={mate.host + mate.id} host={mate.host} id={mate.id} /> : ws && host ? ws.archived ? <ArchivedSession key={host + ws.id} host={host} ws={ws} /> : <SessionView key={host + ws.id} host={host} ws={ws} /> : shown && "moving" in shown ? <MovingHere moving={shown.moving} /> : <Home />}
         {finding && ws && sessions && !mate && <FindBar onClose={() => setFinding(false)} />}
       </main>
       {s.rightOpen && sessions && ws && host && !ws.archived && !s.showArtifacts && !mate && (

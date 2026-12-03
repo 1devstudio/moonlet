@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session } from "./protocol";
-import { bringHere, moveSession, sendOrBring } from "./followStore";
+import { shownSession } from "./follow";
+import { bringHere, moveSession, sendOrBring, useMoving } from "./followStore";
 import { dismissToast, useStore } from "./store";
 
 /** What the daemon answers, by host and method. */
@@ -318,5 +319,39 @@ describe("typing into a session another Mac runs (X73)", () => {
     await done;
     expect(sentThere).not.toHaveBeenCalled();
     expect(brought).toEqual([{ session: "fix-cart", now: false, terminal: 3, message: "And the tests", images: [] }]);
+  });
+
+  it("keeps the open session shown as moving here while neither Mac lists it, then opens it here", async () => {
+    useStore.setState({ selected: { host: "studio-mini", session: "fix-cart" } });
+    const open = () => {
+      const s = useStore.getState();
+      return shownSession(s.selected, s.sessions, useMoving.getState().moving);
+    };
+    answers["local session.bring"] = async () => {
+      // studio-mini lets go of it at once; this Mac takes 4 s to catch up.
+      useStore.setState({ sessions: { "studio-mini": [] } });
+      await new Promise((r) => setTimeout(r, 4_000));
+      useStore.setState({ sessions: { "studio-mini": [], local: [session("fix-cart")] } });
+      return session("fix-cart");
+    };
+
+    const done = sendOrBring("studio-mini", "fix-cart", 3, "And the tests", [], vi.fn());
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(open()).toEqual({ moving: { name: "fix-cart", from: "studio-mini" } });
+    await vi.advanceTimersByTimeAsync(4_000);
+    await done;
+    expect(useStore.getState().selected).toEqual({ host: "local", session: "fix-cart" });
+    expect(open()).toEqual({ host: "local", session: session("fix-cart") });
+  });
+
+  it("shows nothing open once a bring that lost the session fails", async () => {
+    useStore.setState({ selected: { host: "studio-mini", session: "fix-cart" } });
+    answers["local session.bring"] = () => {
+      useStore.setState({ sessions: { "studio-mini": [] } });
+      throw Object.assign(new Error("the link to studio-mini dropped"), { code: "unknown" });
+    };
+    await bringHere("studio-mini", "fix-cart");
+    const s = useStore.getState();
+    expect(shownSession(s.selected, s.sessions, useMoving.getState().moving)).toBeNull();
   });
 });

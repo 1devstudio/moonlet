@@ -3,7 +3,7 @@
 // offers. The daemons move sessions; these say what the app shows.
 
 import type { ChatImage } from "./attachments";
-import type { SessionOwner } from "./protocol";
+import type { Session, SessionOwner } from "./protocol";
 
 /** The mark at the end of a session's row: none for a session on this Mac
  * that is not kept here; the host for one running on another member, with
@@ -38,6 +38,29 @@ export function rowMark(
   }
   const cut = host === o.central && o.unreachableSince !== null ? o.unreachableSince : null;
   return hostMark(s, host, label, o.connected && cut === null, cut === null ? undefined : offlineSince(cut));
+}
+
+/** A session on its way to this Mac (X73): its name, and the member it
+ * comes from by name. */
+export interface Moving {
+  name: string;
+  from: string;
+}
+
+/** What the window shows for the open session `selected`: the session as
+ * its host lists it; while it moves here and neither Mac lists it, as the
+ * old one has let go and this Mac has not taken it in yet, that it is on its
+ * way (`moving`, by session id); else nothing. */
+export function shownSession(
+  selected: { host: string; session: string } | null,
+  sessions: Record<string, Session[] | undefined>,
+  moving: Record<string, Moving>,
+): { host: string; session: Session } | { moving: Moving } | null {
+  if (!selected) return null;
+  const session = sessions[selected.host]?.find((s) => s.id === selected.session);
+  if (session) return { host: selected.host, session };
+  const on = moving[selected.session];
+  return on ? { moving: on } : null;
 }
 
 /** Whether typing into a session listed from `host` brings it to this Mac:

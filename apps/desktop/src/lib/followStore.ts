@@ -4,7 +4,7 @@
 
 import { create } from "zustand";
 import { rpc } from "./daemon";
-import { bringsHere, cannotComeLine, joinWaiting, keptOnLine, movedHost, readinessOf, untilTurnEnds, waitingLine, type ReadyRow, type WaitingMessage } from "./follow";
+import { bringsHere, cannotComeLine, type Moving, joinWaiting, keptOnLine, movedHost, readinessOf, untilTurnEnds, waitingLine, type ReadyRow, type WaitingMessage } from "./follow";
 import type { ChatImage } from "./attachments";
 import { M, type Session } from "./protocol";
 import { dismissToast, errorMessage, errorToast, selectSession, toast, useStore } from "./store";
@@ -83,9 +83,14 @@ export async function bringHere(host: string, sessionId: string) {
   return bring(host, s);
 }
 
+/** The sessions on their way here, by session id, so the window keeps
+ * showing one while neither Mac lists it (X73). */
+export const useMoving = create<{ moving: Record<string, Moving> }>(() => ({ moving: {} }));
+
 /** Brings session `s`, listed from `host`, here with what it waits with. */
 async function bring(host: string, s: Session) {
   const owner = useStore.getState().hosts[host]?.label ?? host;
+  useMoving.setState((m) => ({ moving: { ...m.moving, [s.id]: { name: s.name, from: owner } } }));
   // The waiting line, with Move now, stays for as long as the wait.
   let line: number | null = null;
   let keptOn: string | undefined;
@@ -124,6 +129,10 @@ async function bring(host: string, s: Session) {
     hold(host, s, typed, errorMessage(e));
   } finally {
     if (line !== null) dismissToast(line);
+    useMoving.setState((m) => {
+      const { [s.id]: _, ...rest } = m.moving;
+      return { moving: rest };
+    });
   }
 }
 
