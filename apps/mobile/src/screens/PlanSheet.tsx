@@ -1,7 +1,7 @@
 // The plan approval sheet (X40, X20): the plan in full, approve it, or say
 // what should change.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ListChecks, X } from "lucide-react";
 import { planOf } from "@desktop/lib/chat";
 import { type Screen, showScreen, useApp } from "../lib/app";
@@ -10,8 +10,10 @@ import { ageText } from "../lib/cards";
 import { useBusy } from "../lib/busy";
 import { heldKey, useHeld } from "../lib/held";
 import { Markdown } from "../components/Markdown";
-import { AgentIcon, Btn } from "../components/ui";
+import { AgentIcon, Btn, cx } from "../components/ui";
 import { useNow } from "../lib/now";
+import { onEscape } from "../lib/escape";
+import { useLayout } from "../lib/layout";
 
 export function PlanSheet({ host, terminal, ask: askId, from }: { host: string; terminal: number; ask: string; from?: Screen }) {
   const d = useApp((s) => s.data[host]);
@@ -27,6 +29,9 @@ export function PlanSheet({ host, terminal, ask: askId, from }: { host: string; 
   const session = d?.sessions.find((s) => s.id === d.terminals[terminal]?.session_id) ?? null;
   const project = d?.projects.find((p) => p.id === session?.project_id)?.name;
   const close = () => showScreen(from ?? null);
+  // Beside the iPad's sidebar, a panel in the middle of the screen (X126); Esc closes it.
+  const centred = useLayout().kind !== "phone";
+  useEffect(() => onEscape(() => showScreen(from ?? null)), [from]);
 
   const choose = (choice: "approve" | "ask" | "keepPlanning") =>
     run(async () => {
@@ -34,12 +39,19 @@ export function PlanSheet({ host, terminal, ask: askId, from }: { host: string; 
     });
 
   return (
-    <div className="fixed inset-0 z-30 flex flex-col justify-end">
+    <div className={cx("fixed inset-0 z-30 flex flex-col", centred ? "items-center justify-center p-6" : "justify-end")}>
       <div className="absolute inset-0 bg-black/60" onClick={close} aria-hidden="true" />
-      <section role="dialog" aria-label="Claude has a plan" className="relative flex max-h-[92%] flex-col rounded-t-[22px] border-t border-border-strong bg-panel" style={{ paddingBottom: "max(var(--safe-bottom), 12px)" }}>
-        <div className="flex justify-center pt-2 pb-1">
-          <span className="h-[5px] w-9 rounded-full bg-border-strong" />
-        </div>
+      <section
+        role="dialog"
+        aria-label="Claude has a plan"
+        className={cx("relative flex flex-col bg-panel", centred ? "max-h-[85%] w-full max-w-[680px] rounded-[16px] border border-border-strong pt-4 pb-3 shadow-[0_24px_64px_rgb(0_0_0/0.55)]" : "max-h-[92%] rounded-t-[22px] border-t border-border-strong")}
+        style={centred ? undefined : { paddingBottom: "max(var(--safe-bottom), 12px)" }}
+      >
+        {!centred && (
+          <div className="flex justify-center pt-2 pb-1">
+            <span className="h-[5px] w-9 rounded-full bg-border-strong" />
+          </div>
+        )}
         <div className="flex flex-col gap-1 px-4 pb-3">
           <div className="flex items-center gap-2">
             <ListChecks size={17} className="text-blocked" />

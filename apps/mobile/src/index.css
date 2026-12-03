@@ -66,3 +66,12 @@ body,
     color: var(--color-faint);
   }
 }
+
+/* With a pointer, as on an iPad with a trackpad (X126), what a finger
+   lights on a tap lights under the pointer too. */
+@media (hover: hover) {
+  .pointer-hover:hover:not([aria-current]),
+  .active\:bg-tab-hover:hover {
+    background: var(--color-tab-hover);
+  }
+}

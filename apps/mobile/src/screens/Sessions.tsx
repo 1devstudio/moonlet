@@ -2,7 +2,7 @@
 // desktop sidebar draws them, with chips for what needs the user, what works
 // and what waits.
 
-import { useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { ArrowDown, ChevronRight, Loader2, MoreHorizontal, Plus, Search, Server, ShieldAlert, X } from "lucide-react";
 import { rpc } from "@desktop/lib/daemon";
 import { M, type Project } from "@desktop/lib/protocol";
@@ -13,6 +13,7 @@ import { newSessionIn, showScreen, updateSettings, useApp, useShownWorkspace } f
 import { useBase, useGitStatus, usePr, useSeen } from "../lib/rowDetails";
 import { type ChipId, type ProjectGroup, type SessionRow, type SessionSection, chips, filterGroups, foldsAfterTap, rowBadge, rowGlyph, rowPinned, rowTarget, sessionSections } from "../lib/sessionList";
 import { useBusy } from "../lib/busy";
+import { sessionHost } from "../lib/copies";
 import { Title, cx } from "../components/ui";
 import { WorkspacePill } from "../components/WorkspacePill";
 import { SectionSheet, SessionSheet } from "../components/SessionSheets";
@@ -90,6 +91,8 @@ function Row({ r, cell, nested }: { r: SessionRow; cell?: RowCell; nested: boole
   const [pr] = usePr(r.host, seen ? r.session : undefined);
   const [menu, setMenu] = useState(false);
   const { took, ...press } = useLongPress(() => setMenu(true));
+  // The session the main area shows beside the sidebar (X126).
+  const open = useApp((s) => s.screen?.kind === "session" && s.screen.host === sessionHost(r.host, r.session) && s.screen.id === r.session.id);
   const prState = pr?.state.toLowerCase();
   const badge = rowBadge(r, stat, pr?.state);
   return (
@@ -100,8 +103,9 @@ function Row({ r, cell, nested }: { r: SessionRow; cell?: RowCell; nested: boole
         aria-label={r.session.name}
         {...press}
         style={{ WebkitTouchCallout: "none", WebkitUserSelect: "none" }}
-        onClick={() => !took() && showScreen(rowTarget(r))}
-        selected={menu}
+        onClick={() => !took() && !open && showScreen(rowTarget(r))}
+        selected={menu || open}
+        aria-current={open ? "true" : undefined}
         nested={nested}
         cell={cell}
         glyph={<RowGlyph glyph={rowGlyph(r, pr?.state)} pr={prState} />}
@@ -202,7 +206,9 @@ function SectionBlock({ s, groups }: { s: SessionSection; groups: ProjectGroup[]
   );
 }
 
-export function SessionsScreen() {
+/** The Sessions tab; or, given the sidebar's `nav`, the iPad's sidebar (X126):
+ * the workspace and search on top, then `nav`, then the list. */
+export function SessionsScreen({ nav }: { nav?: ReactNode } = {}) {
   const hosts = useApp((s) => s.hosts);
   const data = useApp((s) => s.data);
   const workspace = useShownWorkspace();
@@ -212,20 +218,34 @@ export function SessionsScreen() {
   const all = sections.flatMap((s) => s.groups);
   const rows = all.flatMap((g) => g.rows);
   const filtered = filterGroups(all, chip, query ?? "");
+  const search = (
+    <button type="button" aria-label="Search sessions" onClick={() => setQuery(query === null ? "" : null)} className="pointer-hover flex h-9 w-9 items-center justify-center rounded-md text-muted">
+      {query === null ? <Search size={20} /> : <X size={20} />}
+    </button>
+  );
   return (
-      <div className="scroll h-full bg-window">
-        <Title
-          right={
-            <>
-              <button type="button" aria-label="Search sessions" onClick={() => setQuery(query === null ? "" : null)} className="flex h-9 w-9 items-center justify-center text-muted">
-                {query === null ? <Search size={20} /> : <X size={20} />}
-              </button>
+      <div className={cx("scroll h-full", nav ? "bg-panel" : "bg-window")}>
+        {nav ? (
+          <>
+            <div className="flex items-center gap-1 pr-1 pl-3 pb-2" style={{ paddingTop: "calc(var(--safe-top) + 8px)" }}>
               <WorkspacePill />
-            </>
-          }
-        >
-          Sessions
-        </Title>
+              <span className="flex-1" />
+              {search}
+            </div>
+            {nav}
+          </>
+        ) : (
+          <Title
+            right={
+              <>
+                {search}
+                <WorkspacePill />
+              </>
+            }
+          >
+            Sessions
+          </Title>
+        )}
         {query !== null && (
           <div className="px-4 pt-3">
             <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Title, branch or project" className="h-10 w-full rounded-[10px] border border-border-strong bg-panel px-3 text-[15px] outline-none" />

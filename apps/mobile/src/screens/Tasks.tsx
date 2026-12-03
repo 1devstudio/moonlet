@@ -17,6 +17,7 @@ import { NewIssueSheet } from "./NewIssue";
 import { Sheet } from "../components/Sheet";
 import { WorkspacePill } from "../components/WorkspacePill";
 import { Btn, StateGlyph, cx } from "../components/ui";
+import { boardLanes, useLayout } from "../lib/layout";
 
 /** A column's category as the design draws it: a ring, filled to the work done, green once done. */
 export function CategoryGlyph({ category, size = 12 }: { category: Category; size?: number }) {
@@ -248,7 +249,9 @@ export function TasksScreen() {
   const now = useNow();
   const moving = useTaskMoves();
   const failures = useTaskFailures();
-  const [creating, setCreating] = useState(false);
+  // The column New issue creates in, while its sheet is open.
+  const [creating, setCreating] = useState<string | null>(null);
+  const lanes = boardLanes(useLayout().kind);
   const [switching, setSwitching] = useState(false);
   const [query, setQuery] = useState<string | null>(null);
   const syncing = useBusy();
@@ -263,7 +266,8 @@ export function TasksScreen() {
           {query === null ? <Search size={20} /> : <X size={20} />}
         </button>
       )}
-      <WorkspacePill />
+      {/* Beside the sidebar, the sidebar's pill picks the workspace (X126). */}
+      {!lanes && <WorkspacePill />}
     </div>
   );
   if (!current || !d) {
@@ -279,10 +283,14 @@ export function TasksScreen() {
   const shownColumn = screen.columns.find((c) => c.name === savedColumns?.[current.key])?.name ?? firstColumn(screen.columns);
   const column = screen.columns.find((c) => c.name === shownColumn);
   const q = query?.trim().toLowerCase() ?? "";
-  const cards = (column?.cards ?? []).filter((c) => !q || `${c.key} ${c.title}`.toLowerCase().includes(q));
+  const matches = (list: CardView[]) => list.filter((c) => !q || `${c.key} ${c.title}`.toLowerCase().includes(q));
+  const cards = matches(column?.cards ?? []);
   const foot = syncLine(current.snapshot, d.macOpen, now);
-  const col = syncedColumns(current.board, null).find((x) => x.name === shownColumn);
-  const canCreate = !!col && createsIn(current.board) && !!createTarget(current.board, col);
+  const createsInColumn = (name: string | null) => {
+    const col = syncedColumns(current.board, null).find((x) => x.name === name);
+    return !!col && createsIn(current.board) && !!createTarget(current.board, col);
+  };
+  const canCreate = createsInColumn(shownColumn);
   const mark = (trackerOf(current.board.connection) ?? "github").charAt(0).toUpperCase();
 
   return (
@@ -290,7 +298,7 @@ export function TasksScreen() {
       <header className="flex flex-none flex-col gap-3 px-4" style={{ paddingTop: "calc(var(--safe-top) + 14px)" }}>
         {head}
         {query !== null && <input autoFocus aria-label="Key or title" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Key or title" className="h-10 rounded-[10px] border border-border-strong bg-raised px-3 text-[15px] outline-none" />}
-        <button type="button" aria-label="Switch board" onClick={() => setSwitching(true)} className="flex items-center gap-2.5 rounded-[12px] border border-border bg-panel px-3 py-2.5 text-left">
+        <button type="button" aria-label="Switch board" onClick={() => setSwitching(true)} className={cx("pointer-hover flex items-center gap-2.5 rounded-[12px] border border-border bg-panel px-3 py-2.5 text-left", lanes && "w-full max-w-[520px]")}>
           <TrackerMark mark={mark} />
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span className="truncate text-[15px] font-semibold">{screen.title}</span>
@@ -324,34 +332,83 @@ export function TasksScreen() {
           </button>
         </div>
         {syncing.error && <p className="m-0 text-[12.5px] text-error">{syncing.error}</p>}
+        {lanes &&
+          [screen.attention, screen.problem].filter(Boolean).map((line) => (
+            <p key={line} className="m-0 text-[12.5px] leading-snug text-muted">
+              {line}
+            </p>
+          ))}
       </header>
-      <ColumnTabs columns={screen.columns} shown={shownColumn} onPick={(name) => updateSettings({ columns: { ...savedColumns, [current.key]: name } })} />
-      <main className="scroll flex min-h-0 flex-1 flex-col gap-2.5 px-4 pt-3 pb-12">
-        {[screen.attention, screen.problem].filter(Boolean).map((line) => (
-          <p key={line} className="m-0 text-[12.5px] leading-snug text-muted">
-            {line}
-          </p>
-        ))}
-        <div className="flex items-center gap-2 text-[12.5px] text-muted">
-          <span>{column?.line}</span>
-          <span className="flex-1" />
-          {canCreate && (
-            <button type="button" onClick={() => setCreating(true)} className="flex h-8 items-center gap-1 rounded-[8px] border border-border-strong px-2.5 text-[12.5px] text-fg">
-              <Plus size={13} /> New issue
-            </button>
+      {lanes ? (
+        // Beside the iPad's sidebar, every column side by side as on the Mac (X126).
+        <main aria-label="Columns" className="flex min-h-0 flex-1 gap-3 overflow-x-auto border-t border-border px-4 pt-3">
+          {screen.columns.map((c) =>
+            c.folded ? (
+              <section key={c.name} aria-label={`${c.name}, folded`} className="flex w-[44px] flex-none flex-col items-center gap-2 rounded-[10px] border border-border bg-panel py-3">
+                <CategoryGlyph category={c.category} />
+                <span className="text-[12px] text-faint">{c.count}</span>
+                <span className="text-[13px] text-muted [writing-mode:vertical-rl]">{c.name}</span>
+              </section>
+            ) : (
+              <section key={c.name} aria-label={c.name} className="flex w-[300px] flex-none flex-col">
+                <div className="flex h-9 flex-none items-center gap-1.5 text-[13.5px]">
+                  <CategoryGlyph category={c.category} />
+                  <span className="truncate font-semibold">{c.name}</span>
+                  <span className="text-faint">{c.wip ?? c.count}</span>
+                  {c.cleanUps > 0 && (
+                    <span className="flex h-[15px] min-w-[15px] items-center justify-center rounded-full bg-error px-1 text-[10px] font-bold text-bg" aria-label={`${c.cleanUps} to clean up`}>
+                      {c.cleanUps}
+                    </span>
+                  )}
+                  <span className="flex-1" />
+                  {createsInColumn(c.name) && (
+                    <button type="button" aria-label={`New issue in ${c.name}`} onClick={() => setCreating(c.name)} className="pointer-hover flex h-8 w-8 items-center justify-center rounded-[8px] text-muted">
+                      <Plus size={15} />
+                    </button>
+                  )}
+                </div>
+                <span className="flex-none truncate pb-2 text-[12px] text-faint">{c.line}</span>
+                <div className="scroll flex min-h-0 flex-1 flex-col gap-2.5 pb-12">
+                  {matches(c.cards).map((card) => (
+                    <TaskCard key={card.id} c={card} b={current} failure={failures[card.id] ?? null} />
+                  ))}
+                  {!matches(c.cards).length && <p className="m-0 py-6 text-center text-[13px] text-faint">{q ? "No task matches." : "Nothing here."}</p>}
+                </div>
+              </section>
+            ),
           )}
-        </div>
-        {!cards.length && <p className="m-0 py-6 text-center text-[14px] text-faint">{q ? "No task matches." : `Nothing in ${shownColumn ?? "this column"}.`}</p>}
-        {cards.map((c) => (
-          <TaskCard key={c.id} c={c} b={current} failure={failures[c.id] ?? null} />
-        ))}
-      </main>
+        </main>
+      ) : (
+        <>
+          <ColumnTabs columns={screen.columns} shown={shownColumn} onPick={(name) => updateSettings({ columns: { ...savedColumns, [current.key]: name } })} />
+          <main className="scroll flex min-h-0 flex-1 flex-col gap-2.5 px-4 pt-3 pb-12">
+            {[screen.attention, screen.problem].filter(Boolean).map((line) => (
+              <p key={line} className="m-0 text-[12.5px] leading-snug text-muted">
+                {line}
+              </p>
+            ))}
+            <div className="flex items-center gap-2 text-[12.5px] text-muted">
+              <span>{column?.line}</span>
+              <span className="flex-1" />
+              {canCreate && (
+                <button type="button" onClick={() => setCreating(shownColumn)} className="flex h-8 items-center gap-1 rounded-[8px] border border-border-strong px-2.5 text-[12.5px] text-fg">
+                  <Plus size={13} /> New issue
+                </button>
+              )}
+            </div>
+            {!cards.length && <p className="m-0 py-6 text-center text-[14px] text-faint">{q ? "No task matches." : `Nothing in ${shownColumn ?? "this column"}.`}</p>}
+            {cards.map((c) => (
+              <TaskCard key={c.id} c={c} b={current} failure={failures[c.id] ?? null} />
+            ))}
+          </main>
+        </>
+      )}
       <div className="pointer-events-none absolute right-0 bottom-0 left-0 flex items-center gap-[7px] bg-[linear-gradient(transparent,#121212_40%)] px-4 pt-4 pb-2 text-[12px]" style={{ color: foot.open ? "#7d7d7d" : "#8c8c8c" }}>
         <span className="h-1.5 w-1.5 flex-none rounded-full" style={{ background: foot.open ? "#3ecf6e" : "#7d7d7d" }} />
         <span className="truncate">{foot.text}</span>
       </div>
       {switching && <Switcher shown={current.key} onClose={() => setSwitching(false)} />}
-      {creating && shownColumn && <NewIssueSheet b={current} column={shownColumn} onClose={() => setCreating(false)} />}
+      {creating && <NewIssueSheet b={current} column={creating} onClose={() => setCreating(null)} />}
     </div>
   );
 }
