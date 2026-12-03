@@ -22,11 +22,11 @@ User decisions (2026-12-03): the operator is the company **1devstudio**; no cont
 ## Behaviour and acceptance criteria
 
 - [x] `/privacy`, `/terms` and `/support` are static pages built from `apps/homepage/content/legal/{privacy,terms,support}.md`, each with a title, a description and a "Last updated" date from its front matter. (`legal.test.ts`: "has a privacy policy, terms of use and a support page"; build output lists the three routes)
-- [x] A legal page whose front matter lacks a title or a `YYYY-MM-DD` `updated` date fails the build with its file name. (`legal.test.ts`: `parseLegal` tests)
+- [x] A legal page whose front matter lacks a title or an `updated` date that is a real `YYYY-MM-DD` day, or a linked page with no file, fails the build with the file's name. (`legal.test.ts`: `parseLegal` and `legalPage` tests)
 - [x] The site footer, on the homepage and the legal pages, links Docs, GitHub, Release notes, Specs, Security, **Privacy**, **Terms** and **Support**. (`legal.test.ts`: "puts Privacy, Terms and Support in the site footer"; manual: screenshots)
 - [x] The apps link `https://moonlet.sh/privacy`, `/terms` and `/support`, one constant (`apps/desktop/src/lib/legalLinks.ts`) shared by the desktop and the phone, and each link is a page the site builds. (`legal.test.ts`: "gives the apps https://moonlet.sh links that land on a page the site has")
 - [x] Desktop: **Settings › General** ends with an **About** section whose row "Privacy policy, terms and support" has **Privacy**, **Terms** and **Support** buttons that open the pages in the browser; Settings search finds it by "privacy", "terms", "support" and "legal". (`settingsSearch.test.ts`: "finds the privacy policy, terms and support links (X125)")
-- [x] Phone: **Hosts** ends with an **About** list: Privacy policy, Terms of use, Support, each opening the page in Safari. (manual: typecheck; not yet seen on a device)
+- [x] Phone: **Hosts** ends with an **About** list: Privacy policy, Terms of use, Support, each opening the page in Safari. (manual: seen in the X123 demo in headless Chrome at 390 px, 2026-12-03; not yet on a device)
 - [x] The privacy policy keeps a `## Push notifications` section for X124 to fill in. (`legal.test.ts`: "keeps a push notifications section in the privacy policy for X124 to fill in")
 - [x] The iPhone app declares `ITSAppUsesNonExemptEncryption = false` in `Info.ios.plist` and the generated `Info.plist`. (manual: `plutil -lint`; the audit below)
 
@@ -106,7 +106,7 @@ The pages are static; the app links are fixed `https://` constants opened with t
 
 - `apps/homepage/src/lib/legal.test.ts`: front matter parsing and failures, the three pages exist, the X124 section is there, footer links, app links resolve to built pages.
 - `apps/desktop/src/lib/settingsSearch.test.ts`: the About row is found by privacy, terms, support, legal.
-- Manual: `pnpm --filter @moonlet/homepage build` lists `/privacy`, `/support`, `/terms`; headless Chrome screenshots at 1280 px and 390 px (2026-12-03). The phone's About list is typechecked but not yet seen on a device or simulator.
+- Manual: `pnpm --filter @moonlet/homepage build` lists `/privacy`, `/support`, `/terms`; headless Chrome screenshots at 1280 px and 390 px (2026-12-03). The phone's About list seen in the X123 demo in headless Chrome at 390 px; not yet on a device or simulator.
 
 ## Open questions
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { LEGAL_LINKS } from "../../../desktop/src/lib/legalLinks";
 import { allLegal } from "./content";
-import { FOOTER_LINKS, findLegal, parseLegal } from "./legal";
+import { FOOTER_LINKS, findLegal, legalPage, parseLegal } from "./legal";
 
 const PRIVACY = `---
 title: Privacy policy
@@ -32,6 +32,16 @@ describe("parseLegal", () => {
     expect(() => parseLegal("terms.md", "---\ntitle: Terms\nupdated: December\n---\nText")).toThrow(
       "content/legal/terms.md: front matter needs updated: YYYY-MM-DD",
     );
+  });
+
+  it("fails on an updated date that is no day of the calendar", () => {
+    expect(() => parseLegal("terms.md", '---\ntitle: Terms\nupdated: "2026-13-45"\n---\nText')).toThrow(
+      "content/legal/terms.md: front matter needs updated: YYYY-MM-DD",
+    );
+  });
+
+  it("fails with the file's name when a page the site links has no file", () => {
+    expect(() => legalPage([], "privacy")).toThrow("content/legal/privacy.md is missing");
   });
 });
 

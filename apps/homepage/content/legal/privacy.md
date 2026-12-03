@@ -39,13 +39,15 @@ moonlet also reads files other programs keep, such as the agents' own transcript
 - for each Mac you pair: its name and Tailscale addresses, and a device token in the iOS Keychain. The token is kept only on this device, is not included in backups, and is deleted when you forget the Mac;
 - your settings in the app (workspace, board and list choices, notification switches, the Face ID switch) and task moves waiting to be sent to your Mac.
 
-The iPhone app uses the **camera** only to scan the pairing code your Mac shows, when you tap **Scan QR code**; it keeps no picture. It uses **Face ID** only to check it is you before approving an agent's action; the check happens on the device and the app never sees your face data.
+The app's demo (**Try the demo**) runs on sample data built into the app and connects to no Mac.
+
+The iPhone app uses the **camera** only to scan the pairing code your Mac shows, when you tap **Scan QR code**; it keeps no picture. When **Require Face ID to allow** is on, it uses **Face ID** (or your passcode) to check it is you before you allow, approve or answer an agent; the check happens on the device and the app never sees your face data.
 
 ## What moonlet sends, and to whom
 
 ### Between your own machines and your phone
 
-Your Macs, hosts and phone talk to each other directly over your Tailscale network (WireGuard-encrypted) or over your own SSH. A Mac you choose as the central host passes messages between your machines; it is one of your machines, not ours. Tailscale's handling of your network is covered by [Tailscale's privacy policy](https://tailscale.com/privacy-policy).
+Your Macs, hosts and phone talk to each other directly over your Tailscale network (WireGuard-encrypted) or over your own SSH. The machine you choose as the central host passes messages between your machines; it is one of your machines, not ours. Tailscale's handling of your network is covered by [Tailscale's privacy policy](https://tailscale.com/privacy-policy).
 
 ### Coding agents
 

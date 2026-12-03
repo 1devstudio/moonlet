@@ -1,7 +1,9 @@
 // A legal page (X125): the privacy policy, terms of use or support page, in the
 // docs' top bar and prose styles, one column, with the site footer.
 import { REPO, renderDoc } from "@/lib/docs";
-import type { LegalPage } from "@/lib/legal";
+import { LEGAL_NAV, type LegalPage, legalPage } from "@/lib/legal";
+import { allLegal } from "@/lib/content";
+import type { Metadata } from "next";
 import { SiteFooter } from "./SiteFooter";
 
 /** 2026-12-03 as "3 December 2026". */
@@ -21,9 +23,9 @@ export function LegalPageView({ page }: { page: LegalPage }) {
           </a>
           <nav className="nav__links">
             <a href="/docs">Docs</a>
-            <a className={page.slug === "privacy" ? "nav__here" : undefined} href="/privacy">Privacy</a>
-            <a className={page.slug === "terms" ? "nav__here" : undefined} href="/terms">Terms</a>
-            <a className={page.slug === "support" ? "nav__here" : undefined} href="/support">Support</a>
+            {LEGAL_NAV.map(([href, label]) => (
+              <a key={href} className={href === `/${page.slug}` ? "nav__here" : undefined} href={href}>{label}</a>
+            ))}
           </nav>
           <div className="nav__end">
             <a className="button button--primary" href={`${REPO}/releases/latest`}>Download for macOS</a>
@@ -39,4 +41,13 @@ export function LegalPageView({ page }: { page: LegalPage }) {
       <SiteFooter />
     </div>
   );
+}
+
+/** The route of one legal page: its metadata and the page, from content/legal/<slug>.md. */
+export function legalRoute(slug: string) {
+  const page = () => legalPage(allLegal(), slug);
+  return {
+    generateMetadata: (): Metadata => ({ title: { absolute: `${page().title} · moonlet` }, description: page().description }),
+    Page: () => <LegalPageView page={page()} />,
+  };
 }
