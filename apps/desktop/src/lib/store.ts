@@ -47,7 +47,7 @@ import { DEFAULT_MODE } from "./agents";
 import { DEFAULT_SOUNDS, type SoundSettings } from "./sounds";
 import { DoneBursts, agentPlace, alertFor, alertsLikeASession, type BannerSettings } from "./alerts";
 import { type ToolCallView, forgetChat, onChatItem, onChatState, reloadChats } from "./chat";
-import { afterFetch, autoPulls, elsewhereToast, fetchDue, justMerged, pullToast, sameProjectElsewhere, type ElsewhereOutcome, type ElsewherePull, type FetchInfo } from "./baseSync";
+import { afterFetch, autoPulls, elsewhereToast, fetchDue, justMerged, projectsToFetch, pullToast, sameProjectElsewhere, type ElsewhereOutcome, type ElsewherePull, type FetchInfo } from "./baseSync";
 import { gitSettingsOf } from "./gitSettings";
 import { type GitCheck, gitCheckDue } from "./gitPoll";
 import { avatarUrl } from "./projectAvatar";
@@ -1159,7 +1159,12 @@ function fetchBasesIfDue(host: string, now: number) {
 }
 
 export async function refreshAllBases(host: string, opts: { fetch?: boolean } = {}) {
-  for (const p of get().projects[host] ?? []) await refreshBase(host, p.id, opts);
+  await refreshBases(host, (get().projects[host] ?? []).map((p) => p.id), opts);
+}
+
+/** Reads the projects' base branches one after another, not at once. */
+async function refreshBases(host: string, ids: string[], opts: { fetch?: boolean } = {}) {
+  for (const id of ids) await refreshBase(host, id, opts);
 }
 
 /** Fast-forwards the project's base branch to what was last fetched. */
@@ -1461,12 +1466,13 @@ function handleEvent(e: DaemonEvent) {
       onChatState(host, d.id, d.state);
       break;
     }
-    case EV.projectsChanged:
+    case EV.projectsChanged: {
+      const toFetch = projectsToFetch(get().projects[host], data as Project[]);
       set((s) => ({ projects: { ...s.projects, [host]: data as Project[] } }));
-      // A new project, or a new base branch from Project settings.
-      void refreshAllBases(host, { fetch: true });
+      void refreshBases(host, toFetch, { fetch: true });
       void refreshAvatars(host);
       break;
+    }
     case EV.workspacesChanged:
       set((s) => ({ workspaces: { ...s.workspaces, [host]: data as Workspace[] } }));
       break;

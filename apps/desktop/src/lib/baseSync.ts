@@ -165,3 +165,17 @@ export function rebaseCommand(st: BaseStatus, projectPath: string): string {
 export function justMerged(prev: { state: string } | null | undefined, next: { state: string } | null): boolean {
   return prev !== undefined && prev?.state !== "merged" && next?.state === "merged";
 }
+
+/** The projects to fetch after a host sends its project list again: the
+ *  new ones, and those whose folder or base branch changed. The daemon also
+ *  sends the list unchanged, on every account change from another member,
+ *  and fetching all of them each time ran ssh to origin over and over. */
+export function projectsToFetch(prev: Project[] | undefined, next: Project[]): string[] {
+  const before = new Map((prev ?? []).map((p) => [p.id, p]));
+  return next
+    .filter((p) => {
+      const old = before.get(p.id);
+      return !old || old.path !== p.path || old.base_branch !== p.base_branch;
+    })
+    .map((p) => p.id);
+}

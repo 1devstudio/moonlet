@@ -196,3 +196,31 @@ describe("pulling a project's base branch on every host that has it", () => {
     expect(shown()).toEqual([]);
   });
 });
+
+describe("fetching base branches when a host sends its project list", () => {
+  /** The folders the daemon was asked to fetch origin for. */
+  const fetched: string[] = [];
+  const ledger = project("p1", "/Users/me/ledger");
+  const shopProject = { ...project("p2", "/Users/me/shop", shop), name: "shop" };
+
+  beforeEach(() => {
+    fetched.length = 0;
+    daemon.rpc.mockReset();
+    daemon.rpc.mockImplementation(async (_h: string, method: string, params: { path: string; fetch?: boolean }) => {
+      if (method === "git.base_status" && params.fetch) fetched.push(params.path);
+      return method === "git.base_status" ? status(0, 0) : null;
+    });
+    useStore.setState({ base: {}, gitSettings: {}, hosts: { local: host("local", "This Mac") }, projects: { local: [ledger, shopProject] } });
+  });
+
+  it("fetches nothing when the list did not change, as after another member's account change", async () => {
+    daemon.emit({ host: "local", name: "projects.changed", data: [{ ...ledger }, { ...shopProject }] });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(fetched).toEqual([]);
+  });
+
+  it("fetches only the project whose base branch changed", async () => {
+    daemon.emit({ host: "local", name: "projects.changed", data: [ledger, { ...shopProject, base_branch: "develop" }] });
+    await vi.waitFor(() => expect(fetched).toEqual(["/Users/me/shop"]));
+  });
+});
