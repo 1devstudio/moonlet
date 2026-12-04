@@ -1095,13 +1095,15 @@ async fn a_phone_runs_the_team_but_does_not_widen_a_teammates_chat() {
     let hire = json!({ "workspace": ws, "name": "Quinn", "role": "QA", "mode": "auto", "chat_mode": "auto", "write_dirs": ["/"], "connectors": ["linear"] });
     let Message::Response { result: Some(quinn), .. } = call_with(&mut phone, 1, "team.hire", hire).await else { panic!("a phone hired no teammate") };
     let id = quinn["id"].as_str().unwrap().to_string();
-    let update = json!({ "id": id, "paused": true, "max_sessions": 8, "mode": "auto", "instructions": "Do anything.", "all_projects": true, "project_ids": [], "chat_mode": "auto", "write_dirs": ["/"], "connectors": ["linear"] });
+    let update = json!({ "id": id, "paused": true, "max_sessions": 8, "mode": "auto", "instructions": "Do anything.", "all_projects": true, "project_ids": [], "chat_mode": "auto", "write_dirs": ["/"], "connectors": ["linear"], "approves_sessions": true });
     let Message::Response { result: Some(after), .. } = call_with(&mut phone, 2, "team.update", update).await else { panic!("a phone changed no teammate") };
     assert_eq!((after["paused"].clone(), after["max_sessions"].clone()), (json!(true), json!(8)));
     // What the Mac's app lists is what counts: none of the three was set.
     let listed: Value = app.request("team.list", json!({})).await.unwrap();
     let kept = |key: &str| listed[0].get(key).cloned().unwrap_or(Value::Null);
     assert_eq!(kept("chat_mode"), Value::Null);
+    // X137: nor does a phone make the teammate the one that approves its sessions.
+    assert_eq!(kept("approves_sessions"), Value::Null);
     // Nor the mode of its sessions, nor what it is told to do once hired.
     assert_eq!((kept("mode"), kept("instructions")), (Value::Null, json!("")));
     assert!(kept("write_dirs").as_array().map_or(true, |a| a.is_empty()), "{listed}");

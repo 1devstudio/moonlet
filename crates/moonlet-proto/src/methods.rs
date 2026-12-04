@@ -134,6 +134,9 @@ pub const TEAM_BOARD_ASKS: &str = "team.board_asks";
 pub const TEAM_BOARD_ANSWER: &str = "team.board_answer";
 /// `{}` → [`TeamAsk`]s of this host, oldest first (X131).
 pub const TEAM_ASKS: &str = "team.asks";
+/// A teammate's chat allows or refuses a permission request of one of its
+/// sessions (X137): `TeamPermission` → `{}`. The teammate's own chat only.
+pub const TEAM_PERMISSION: &str = "team.permission";
 /// Drops a session that waits in a teammate's queue (X138): `{id}` → `{}`.
 /// The app and a phone.
 pub const TEAM_QUEUE_CANCEL: &str = "team.queue_cancel";
@@ -2210,6 +2213,9 @@ pub struct TeamUpdate {
     pub paused: Option<bool>,
     #[serde(default)]
     pub board_changes: Option<bool>,
+    /// Whether its chat answers what its sessions ask (X137).
+    #[serde(default)]
+    pub approves_sessions: Option<bool>,
     /// The permission mode of the teammate's own chat.
     #[serde(default)]
     pub chat_mode: Option<String>,
@@ -2292,6 +2298,21 @@ pub struct TeamAskRequest {
     /// The name of the teammate asked.
     pub to: String,
     pub text: String,
+}
+
+/// `team.permission`: a teammate's chat answers a permission request of
+/// one of its sessions (X137).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamPermission {
+    pub terminal: TerminalId,
+    #[serde(default)]
+    pub token: String,
+    /// The request's number, as the message that handed it over gave it.
+    pub id: u64,
+    pub allow: bool,
+    /// Why it is refused, for the session's agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

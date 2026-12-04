@@ -593,6 +593,9 @@ const LOCAL_METHODS: &[&str] = &[
     m::TEAM_ROSTER,
     m::TEAM_ASK,
     m::TEAM_ANSWER,
+    // `moonlet team allow|deny` from the chat of a teammate that approves
+    // what its sessions ask (X137).
+    m::TEAM_PERMISSION,
 ];
 
 /// The local methods that name a session, a chat or a terminal: a
@@ -5294,6 +5297,10 @@ impl Daemon {
                     sessions.run_due_routines(now, offset);
                     // Memory is gone through at night (X133).
                     sessions.run_nightly(now, offset);
+                    // What a teammate's sessions ask goes to the teammate that approves it (X137).
+                    if let Ok(bin) = moonlet_cli_path() {
+                        sessions.hand_session_asks(&bin);
+                    }
                 })
                 .await;
                 // What waits in a teammate's queue starts once it has room (X138).
@@ -9474,6 +9481,12 @@ impl Daemon {
                 let token = self.chat_agents_token(conn, r.terminal, &r.token).await;
                 let bin = moonlet_cli_path().map_err(internal)?;
                 ok(w.team_answer(r.terminal, token, &r.id, &r.text, &bin).map_err(|e| RpcError::new("forbidden", e.to_string()))?)
+            }
+            m::TEAM_PERMISSION => {
+                let r: m::TeamPermission = params(p)?;
+                let token = self.chat_agents_token(conn, r.terminal, &r.token).await;
+                w.team_permission(r.terminal, token, r.id, r.allow, r.message.as_deref()).map_err(|e| RpcError::new("forbidden", e.to_string()))?;
+                ok(serde_json::json!({}))
             }
             m::TEAM_ASKS => ok(w.team_asks()),
             m::TEAM_ACTIVITY => ok(w.team_activity()),

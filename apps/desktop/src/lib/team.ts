@@ -294,7 +294,25 @@ export function withTemplate(f: HireForm, role: string): HireForm {
 export const chatToStart = (t: Teammate, known: boolean): boolean => !t.paused && !(t.chat != null && known);
 
 /** A change `team.update` takes. */
-export type TeamPatch = { id: string } & Partial<Pick<Teammate, "name" | "role" | "instructions" | "mode" | "project_ids" | "all_projects" | "paused" | "board_changes" | "chat_mode" | "write_dirs" | "connectors" | "reports_to" | "routines" | "max_sessions" | "spend_per_day">> & { raise_today?: number };
+export type TeamPatch = { id: string } & Partial<Pick<Teammate, "name" | "role" | "instructions" | "mode" | "project_ids" | "all_projects" | "paused" | "board_changes" | "approves_sessions" | "chat_mode" | "write_dirs" | "connectors" | "reports_to" | "routines" | "max_sessions" | "spend_per_day">> & { raise_today?: number };
+
+/** Who approves what the teammate's sessions ask (X137): the user, or the
+ *  teammate's own chat. */
+export function approvalPicks(t: Pick<Teammate, "name" | "approves_sessions">): { value: "you" | "teammate"; options: { id: "you" | "teammate"; label: string }[]; hint: string } {
+  return {
+    value: t.approves_sessions ? "teammate" : "you",
+    options: [
+      { id: "you", label: "You" },
+      { id: "teammate", label: t.name },
+    ],
+    hint: `Permission requests from sessions ${t.name} started.`,
+  };
+}
+
+export const approvalPatch = (t: Pick<Teammate, "id">, pick: string): TeamPatch => ({ id: t.id, approves_sessions: pick === "teammate" });
+
+/** The same on the phone, which shows it and does not change it. */
+export const approvalLine = (t: Pick<Teammate, "name" | "approves_sessions">): string => `${t.approves_sessions ? `${t.name} approves what its sessions ask` : `You approve what ${t.name}'s sessions ask`}. Change it on the Mac.`;
 
 /** The Profile's switch per project of the workspace: on where the teammate
  *  may work, and locked on while it may work in every project. */
@@ -424,18 +442,20 @@ export const chatMode = (t: Teammate): string => t.chat_mode ?? "manual";
 
 /** The Profile's switch per connector: the chat's MCP servers by name, and
  *  any the teammate was given that the chat does not list now, kept on. */
-export function connectorSwitches(t: Teammate, servers: readonly { name: string; status: string }[] | null | undefined): { name: string; on: boolean; hint: string | undefined }[] {
+export function connectorSwitches(t: Teammate, servers: readonly { name: string; status: string }[] | null | undefined, asking = false): { name: string; on: boolean; hint: string | undefined }[] {
   const given = t.connectors ?? [];
   const listed = (servers ?? []).map((s) => ({ name: s.name, on: given.includes(s.name), hint: s.status === "connected" ? undefined : s.status === "needs-auth" ? "Needs sign-in" : "Not connected" }));
-  // Before the chat answered, nothing is known about what it lists.
-  const gone = given.filter((n) => !listed.some((l) => l.name === n)).map((name) => ({ name, on: true, hint: servers == null && t.chat != null ? `Asking ${t.name}'s chat` : "Not in this chat now" }));
+  // While the chat is asked, nothing is known about what it lists.
+  const gone = given.filter((n) => !listed.some((l) => l.name === n)).map((name) => ({ name, on: true, hint: servers == null && t.chat != null && asking ? `Asking ${t.name}'s chat` : "Not in this chat now" }));
   return [...listed, ...gone].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** What the Profile says when it lists no connector. */
-export function noConnectors(t: Teammate, servers: readonly unknown[] | null | undefined): string {
+/** What the Profile says when it lists no connector. `asking` holds for a
+ *  moment after the chat was asked: one whose agent rests never answers. */
+export function noConnectors(t: Teammate, servers: readonly unknown[] | null | undefined, asking = false): string {
   if (t.chat == null) return `They show once ${t.name}'s chat has started.`;
-  return servers == null ? `Asking ${t.name}'s chat for its connectors.` : "Claude has none set up in this chat.";
+  if (servers != null) return "Claude has none set up in this chat.";
+  return asking ? `Asking ${t.name}'s chat for its connectors.` : `${t.name}'s chat lists none now.`;
 }
 
 /** Turns one connector's switch. */

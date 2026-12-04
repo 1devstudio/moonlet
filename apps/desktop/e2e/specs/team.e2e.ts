@@ -13,6 +13,7 @@ interface Teammate {
   id: string;
   name: string;
   connectors?: string[];
+  approves_sessions?: boolean;
   role: string;
   all_projects: boolean;
   project_ids: string[];
@@ -71,6 +72,12 @@ describe("team", () => {
     await expect($('//aside[@aria-label="Routines"]//button[@role="radio"][normalize-space()="Ask first"]')).toHaveAttribute("aria-checked", "true");
     await allowed.click();
     await expect(allowed).toHaveAttribute("aria-checked", "true");
+    // X137: Quinn, not the user, approves what its sessions ask.
+    const approver = (who: string) => $(`//aside[@aria-label="Routines"]//div[@role="radiogroup"][.//button[normalize-space()="You"]]//button[@role="radio"][normalize-space()="${who}"]`);
+    await expect(approver("You")).toHaveAttribute("aria-checked", "true");
+    await approver("Quinn").click();
+    await expect(approver("Quinn")).toHaveAttribute("aria-checked", "true");
+    await browser.waitUntil(() => rpc<Teammate[]>(w, "team.list", {})[0].approves_sessions === true);
     await $(tab("Profile")).click();
     // An emptied role goes back to what it was; the mode of Quinn's sessions is picked here too.
     await fill(`${profile}//input[@aria-label="Role"]`, " ");

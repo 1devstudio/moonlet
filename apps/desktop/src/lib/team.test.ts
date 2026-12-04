@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Routine, Session, TeamAsk, Teammate } from "./protocol";
-import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, dollars, emptyRoutine, limitCard, limitPicks, reportsOptions, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, timeOfDay, withRoutine, withoutRoutine, teamRows, teammateMeta, teammateWork, queueHint, taskMates, teamDay, teamOverview, toggleProject, withTemplate, workspaceProjects } from "./team";
+import { approvalLine, approvalPatch, approvalPicks, CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, dollars, emptyRoutine, limitCard, limitPicks, reportsOptions, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, timeOfDay, withRoutine, withoutRoutine, teamRows, teammateMeta, teammateWork, queueHint, taskMates, teamDay, teamOverview, toggleProject, withTemplate, workspaceProjects } from "./team";
 
 const mate = (over: Partial<Teammate>): Teammate => ({
   id: "t1",
@@ -294,10 +294,15 @@ describe("a teammate's Profile", () => {
   });
 
   it("does not say what a chat has before the chat answered", () => {
-    expect(connectorSwitches(mate({ chat: 4, connectors: ["Linear"] }), undefined)).toEqual([{ name: "Linear", on: true, hint: "Asking Mira's chat" }]);
-    expect(noConnectors(mate({}), undefined)).toBe("They show once Mira's chat has started.");
-    expect(noConnectors(mate({ chat: 4 }), undefined)).toBe("Asking Mira's chat for its connectors.");
-    expect(noConnectors(mate({ chat: 4 }), [])).toBe("Claude has none set up in this chat.");
+    expect(connectorSwitches(mate({ chat: 4, connectors: ["Linear"] }), undefined, true)).toEqual([{ name: "Linear", on: true, hint: "Asking Mira's chat" }]);
+    expect(noConnectors(mate({}), undefined, true)).toBe("They show once Mira's chat has started.");
+    expect(noConnectors(mate({ chat: 4 }), undefined, true)).toBe("Asking Mira's chat for its connectors.");
+    expect(noConnectors(mate({ chat: 4 }), [], true)).toBe("Claude has none set up in this chat.");
+  });
+
+  it("stops saying it asks a chat that does not answer", () => {
+    expect(connectorSwitches(mate({ chat: 4, connectors: ["Linear"] }), undefined, false)).toEqual([{ name: "Linear", on: true, hint: "Not in this chat now" }]);
+    expect(noConnectors(mate({ chat: 4 }), undefined, false)).toBe("Mira's chat lists none now.");
   });
 
   it("turns a connector on and off", () => {
@@ -408,6 +413,15 @@ describe("limits", () => {
     expect(queueHint(mate({}))).toBe("Mira is at its sessions limit. These start as its sessions finish.");
     expect(queueHint(mate({ paused: true }))).toBe("Mira is paused. These start once Mira works again.");
     expect(queueHint(mate({ at_limit: true }))).toBe("Mira reached its daily limit. These start once Mira works again.");
+  });
+
+  it("offers who approves what the teammate's sessions ask: you, or the teammate (X137)", () => {
+    expect(approvalPicks(mate({}))).toEqual({ value: "you", options: [{ id: "you", label: "You" }, { id: "teammate", label: "Mira" }], hint: "Permission requests from sessions Mira started." });
+    expect(approvalPicks(mate({ name: "Quinn", approves_sessions: true })).value).toBe("teammate");
+    expect(approvalPatch(mate({}), "teammate")).toEqual({ id: "t1", approves_sessions: true });
+    expect(approvalPatch(mate({}), "you")).toEqual({ id: "t1", approves_sessions: false });
+    expect(approvalLine(mate({}))).toBe("You approve what Mira's sessions ask. Change it on the Mac.");
+    expect(approvalLine(mate({ approves_sessions: true }))).toBe("Mira approves what its sessions ask. Change it on the Mac.");
   });
 
   it("adds what the teammate spent today to the Work summary", () => {

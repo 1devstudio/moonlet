@@ -6,7 +6,7 @@ import { cx } from "../lib/cx";
 import type { Teammate } from "../lib/protocol";
 import { useStore } from "../lib/store";
 import { useTasks } from "../lib/tasksStore";
-import { type RoutineForm, SESSION_LIMITS, SPEND_LIMITS, dollars, emptyRoutine, limitPicks, routineForm, routineOf, routineSwitched, routineWhen, withRoutine, withoutRoutine } from "../lib/team";
+import { type RoutineForm, approvalPatch, approvalPicks, SESSION_LIMITS, SPEND_LIMITS, dollars, emptyRoutine, limitPicks, routineForm, routineOf, routineSwitched, routineWhen, withRoutine, withoutRoutine } from "../lib/team";
 import { teamOf, updateTeammate, useTeam } from "../lib/teamStore";
 import { wsKey } from "../lib/workspaces";
 import { Card, Row, Section, Segmented, Switch } from "./settings/controls";
@@ -28,6 +28,8 @@ function LimitRow({ label, hint, picks, onPick }: { label: string; hint: string;
 export function Routines({ host, t }: { host: string; t: Teammate }) {
   const open = (routine?: string) => useStore.setState({ dialog: { kind: "routine", host, teammate: t.id, routine } });
   const changes = useId();
+  const approves = useId();
+  const approval = approvalPicks(t);
   return (
     <aside aria-label="Routines" className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-4">
       <Section title="Routines" hint={`What ${t.name} does on its own. Each run is a message in ${t.name}'s chat.`}>
@@ -69,6 +71,9 @@ export function Routines({ host, t }: { host: string; t: Teammate }) {
               ]}
               onChange={(v) => updateTeammate(host, { id: t.id, board_changes: v === "allowed" })}
             />
+          </Row>
+          <Row label={`Approve what ${t.name}'s sessions ask`} hint={approval.hint} labelId={approves}>
+            <Segmented labelledBy={approves} value={approval.value} options={approval.options} onChange={(v) => updateTeammate(host, approvalPatch(t, v))} />
           </Row>
         </Card>
       </Section>

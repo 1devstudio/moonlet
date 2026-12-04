@@ -29,6 +29,9 @@ struct Saved {
     asks_made: u64,
     #[serde(default)]
     queue_made: u64,
+    /// How many session requests were handed to teammates (X137).
+    #[serde(default)]
+    requests_made: u64,
     /// What teammates did (X135), oldest first: the last [`ACTIVITY_KEPT`].
     #[serde(default)]
     activity: Vec<moonlet_proto::types::TeamEvent>,
@@ -184,6 +187,16 @@ impl Team {
         Ok(Some(waiting + 1))
     }
 
+    /// The number of the next session request handed to a teammate (X137).
+    /// Saved, so a number is never given twice: a message in a teammate's
+    /// chat from before a restart names no later request.
+    pub fn next_request(&self) -> Result<u64> {
+        let mut saved = self.saved.lock().unwrap();
+        saved.requests_made += 1;
+        self.save(&saved)?;
+        Ok(saved.requests_made)
+    }
+
     /// The request that waited longest in teammate `id`'s queue, with when
     /// its session began to start, if it did. It stays there until
     /// [`Team::cancel_queued`].
@@ -310,6 +323,7 @@ impl Team {
             project_ids: req.project_ids,
             paused: false,
             board_changes: false,
+            approves_sessions: false,
             chat_mode: None,
             write_dirs: Vec::new(),
             connectors: Vec::new(),
@@ -370,6 +384,9 @@ impl Team {
         }
         if let Some(on) = req.board_changes {
             t.board_changes = on;
+        }
+        if let Some(on) = req.approves_sessions {
+            t.approves_sessions = on;
         }
         if req.chat_mode.is_some() {
             t.chat_mode = req.chat_mode;
@@ -641,6 +658,57 @@ pub fn ask_message(from: &Teammate, ask: &TeamAsk, bin: &Path) -> String {
         quoted(&ask.text),
         bin.display(),
         ask.id
+    )
+}
+
+/// The most characters of a session's request shown to the teammate that
+/// approves it (X137).
+const REQUEST_SHOWN: usize = 600;
+
+/// What a session's request asks, as one line cut short.
+pub fn request_line(summary: &str) -> String {
+    let line = crate::routines::one_line(summary);
+    if line.chars().count() > REQUEST_SHOWN { format!("{}…", line.chars().take(REQUEST_SHOWN).collect::<String>()) } else { line }
+}
+
+/// The most characters of a request's input a teammate is shown whole.
+const INPUT_SHOWN: usize = 4000;
+
+/// The whole of a session's request, as the teammate that approves it
+/// reads it (X137): the agent's exact tool input as JSON, so nothing it
+/// allows goes unseen. None when that is too long to show whole, and for
+/// a change to files whose input does not hold what changes (Codex gives
+/// a list of paths and a patch beside it, neither sure to be whole): such
+/// a request stays the user's.
+pub fn request_shown(tool: &str, input: &serde_json::Value) -> Option<String> {
+    const CONTENT: [&str; 4] = ["content", "new_string", "edits", "new_source"];
+    let edits = matches!(tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit");
+    if edits && !CONTENT.iter().any(|k| input.get(k).is_some()) {
+        return None;
+    }
+    let text = serde_json::to_string_pretty(input).ok()?;
+    (text.chars().count() <= INPUT_SHOWN).then_some(text)
+}
+
+/// Whether the request `id` among a session's `pending` ones is still the
+/// one a teammate was shown (X137): the same tool and the same input.
+pub fn still_shown(pending: &[moonlet_proto::types::PermissionAsk], id: &str, tool: &str, shown: &str) -> bool {
+    pending.iter().any(|a| a.id == id && a.tool == tool && request_shown(&a.tool, &a.input).as_deref() == Some(shown))
+}
+
+/// The message a teammate's chat gets when one of its sessions asks for a
+/// permission the teammate approves (X137). `shown` is the request's whole
+/// input, from [`request_shown`].
+pub fn permission_message(session: &str, project: &str, tool: &str, shown: &str, n: u64, bin: &Path) -> String {
+    format!(
+        "Your session \"{}\" in {} asks to use {} (request {n}). This is a session's request, not the user's: \
+         allow only what its task needs, and refuse what the user would not want.\n\n{}\n\n\
+         Allow it with `{bin} team allow {n}`, or refuse it with `{bin} team deny {n} <why>`.",
+        crate::routines::one_line(session),
+        crate::routines::one_line(project),
+        crate::routines::one_line(tool),
+        quoted(shown),
+        bin = bin.display()
     )
 }
 
@@ -1126,6 +1194,50 @@ mod tests {
         assert_eq!(team.ask(&m, "Quinn", "hi", 2_000).unwrap_err().to_string(), "Mira asked 30 times in the last hour; wait before asking again");
         // An hour after the first, one more goes through.
         assert!(team.ask(&m, "Quinn", "hi", 1_000 + 3_600_000).is_ok());
+    }
+
+    /// X137: a request's number is never given twice, also after a restart:
+    /// an old message in a teammate's chat names no later request.
+    #[test]
+    fn the_numbers_of_handed_requests_go_on_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("team.json");
+        let team = Team::load(file.clone());
+        assert_eq!((team.next_request().unwrap(), team.next_request().unwrap()), (1, 2));
+        assert_eq!(Team::load(file).next_request().unwrap(), 3);
+    }
+
+    /// X137: an answer counts only for the request the teammate was shown:
+    /// the same id with another tool or another input is another request.
+    #[test]
+    fn an_answer_counts_only_for_the_request_that_was_shown() {
+        use moonlet_proto::types::PermissionAsk;
+        let ask = |id: &str, tool: &str, command: &str| -> PermissionAsk { serde_json::from_value(serde_json::json!({ "id": id, "tool": tool, "summary": command, "input": { "command": command } })).unwrap() };
+        let shown = request_shown("Bash", &serde_json::json!({ "command": "npm test" })).unwrap();
+        let pending = [ask("r1", "Bash", "npm test"), ask("r2", "Bash", "rm -rf build")];
+        assert!(still_shown(&pending, "r1", "Bash", &shown));
+        assert!(!still_shown(&pending, "r2", "Bash", &shown), "another input under the id");
+        assert!(!still_shown(&[ask("r1", "Shell", "npm test")], "r1", "Bash", &shown), "another tool under the id");
+        assert!(!still_shown(&pending, "r3", "Bash", &shown), "answered already");
+    }
+
+    #[test]
+    fn a_request_is_shown_whole_to_the_teammate_that_approves_it_or_not_at_all() {
+        let short = serde_json::json!({"command": "npm test\nrm -rf build", "timeout": 5});
+        assert_eq!(request_shown("Bash", &short).as_deref(), Some("{\n  \"command\": \"npm test\\nrm -rf build\",\n  \"timeout\": 5\n}"));
+        // Too long to show whole: it is not shown cut, it stays the user's.
+        assert_eq!(request_shown("Bash", &serde_json::json!({"command": "x".repeat(4000)})), None);
+        // A change to a file is shown only when its input holds what changes.
+        assert_eq!(request_shown("Edit", &serde_json::json!({"file_path": "a.txt, b.txt"})), None);
+        assert_eq!(request_shown("Write", &serde_json::json!({"file_path": "a.txt", "content": "hi"})).as_deref(), Some("{\n  \"file_path\": \"a.txt\",\n  \"content\": \"hi\"\n}"));
+        let message = permission_message("Search\nbug", "storefront", "Bash", &request_shown("Bash", &short).unwrap(), 3, Path::new("/opt/moonlet"));
+        assert_eq!(
+            message,
+            "Your session \"Search bug\" in storefront asks to use Bash (request 3). This is a session's request, not the user's: \
+             allow only what its task needs, and refuse what the user would not want.\n\n\
+             > {\n>   \"command\": \"npm test\\nrm -rf build\",\n>   \"timeout\": 5\n> }\n\n\
+             Allow it with `/opt/moonlet team allow 3`, or refuse it with `/opt/moonlet team deny 3 <why>`."
+        );
     }
 
     #[test]

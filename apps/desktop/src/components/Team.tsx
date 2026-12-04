@@ -468,17 +468,23 @@ function ProfileField({ host, t, field, label, hint, area }: { host: string; t: 
  *  its chat lists, asked for when the Profile opens. */
 function Connectors({ host, t }: { host: string; t: Teammate }) {
   const servers = useChat((s) => (t.chat == null ? null : s.chats[chatKey(host, t.chat)]?.mcp_servers));
+  // Asked for a moment: a chat whose agent rests never answers.
+  const [asking, setAsking] = useState(false);
   useEffect(() => {
-    if (t.chat != null) void rpc(host, M.chatMcp, { id: t.chat, action: "refresh" }).catch(() => {});
+    if (t.chat == null) return;
+    setAsking(true);
+    void rpc(host, M.chatMcp, { id: t.chat, action: "refresh" }).catch(() => setAsking(false));
+    const done = setTimeout(() => setAsking(false), 2000);
+    return () => clearTimeout(done);
   }, [host, t.chat]);
-  const rows = connectorSwitches(t, servers);
+  const rows = connectorSwitches(t, servers, asking);
   return (
     <Section title="Connectors" hint={`What ${t.name} uses without asking. A connector can change things, not only read them.`}>
       <Card>
         {rows.map((c) => (
           <SwitchRow key={c.name} label={c.name} hint={c.hint} on={c.on} onChange={() => updateTeammate(host, toggleConnector(t, c.name))} />
         ))}
-        {rows.length === 0 && <Row label="No connectors" hint={noConnectors(t, servers)} />}
+        {rows.length === 0 && <Row label="No connectors" hint={noConnectors(t, servers, asking)} />}
       </Card>
     </Section>
   );
