@@ -1099,6 +1099,13 @@ export interface BoardAsk {
   at: number;
 }
 
+/** Something a teammate did (X135): `text` reads after its name. */
+export interface TeamEvent {
+  at: number;
+  teammate: string;
+  text: string;
+}
+
 /** What one teammate asked another (X131), and the answer once given. */
 export interface TeamAsk {
   id: string;
@@ -1831,6 +1838,7 @@ export const M = {
   teamLetGo: "team.let_go",
   teamChat: "team.chat",
   teamAsks: "team.asks",
+  teamActivity: "team.activity",
   teamMemory: "team.memory",
   teamMemoryRead: "team.memory_read",
   teamMemoryWrite: "team.memory_write",

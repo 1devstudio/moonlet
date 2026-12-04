@@ -134,6 +134,8 @@ pub const TEAM_BOARD_ASKS: &str = "team.board_asks";
 pub const TEAM_BOARD_ANSWER: &str = "team.board_answer";
 /// `{}` → [`TeamAsk`]s of this host, oldest first (X131).
 pub const TEAM_ASKS: &str = "team.asks";
+/// What teammates did, oldest first (X135): `{}` → `TeamEvent[]`. The app only.
+pub const TEAM_ACTIVITY: &str = "team.activity";
 /// `{ id }` → `Session`: the session a teammate started becomes the user's
 /// own, out of the teammate's reach (X131). The id is the session's.
 pub const TEAM_TAKE_OVER: &str = "team.take_over";

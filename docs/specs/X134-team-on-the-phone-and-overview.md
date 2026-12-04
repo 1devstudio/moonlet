@@ -76,7 +76,7 @@ None.
 
 ## Out of scope
 
-- The overview's "Last did" column and its feed of the day: the daemon keeps no log of what teammates did.
+- The overview's "Last did" column and its feed of the day: X135.
 - Picking a teammate's projects, connectors, write folders and modes on the phone, letting a teammate go and taking a session over from the phone.
 - Editing and searching memory on the phone.
 - Marks on the phone's Tasks cards, and marks for a session on another member of the account.
@@ -94,4 +94,4 @@ None.
 
 ## Open questions
 
-- Whether the overview should get the day's feed, which needs the daemon to log what teammates do.
+None.

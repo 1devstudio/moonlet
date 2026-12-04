@@ -3,7 +3,7 @@
 
 import { create } from "zustand";
 import { onDaemonEvent, onHostStatus, rpc } from "./daemon";
-import { EV, M, type BoardAsk, type MemoryHit, type MemoryOverview, type Session, type TeamAsk, type TeamHire, type Teammate } from "./protocol";
+import { EV, M, type BoardAsk, type MemoryHit, type MemoryOverview, type Session, type TeamAsk, type TeamEvent, type TeamHire, type Teammate } from "./protocol";
 import { errorToast, toast, useStore } from "./store";
 import { type TeamPatch, patched, stopTargets } from "./team";
 
@@ -14,6 +14,8 @@ interface TeamState {
   asks: Record<string, TeamAsk[]>;
   /** The task changes teammates wait for the user to allow, per host (X132). */
   boardAsks: Record<string, BoardAsk[]>;
+  /** What teammates did per host (X135), oldest first. */
+  activity: Record<string, TeamEvent[]>;
   /** Each teammate's memory as its Memory tab lists it (X133), by teammate. */
   memory: Record<string, MemoryOverview>;
   /** The teammate the main area shows instead of a session. */
@@ -22,13 +24,15 @@ interface TeamState {
   overview: { host: string; workspace: string } | null;
 }
 
-export const useTeam = create<TeamState>(() => ({ team: {}, asks: {}, boardAsks: {}, memory: {}, open: null, overview: null }));
+export const useTeam = create<TeamState>(() => ({ team: {}, asks: {}, boardAsks: {}, activity: {}, memory: {}, open: null, overview: null }));
 
 const NONE: Teammate[] = [];
 export const teamOf = (s: TeamState, host: string | undefined): Teammate[] => (host ? s.team[host] : undefined) ?? NONE;
 const NO_ASKS: TeamAsk[] = [];
 const NO_BOARD_ASKS: BoardAsk[] = [];
 export const boardAsksOf = (s: TeamState, host: string | undefined): BoardAsk[] => (host ? s.boardAsks[host] : undefined) ?? NO_BOARD_ASKS;
+const NO_EVENTS: TeamEvent[] = [];
+export const activityOf = (s: TeamState, host: string | undefined): TeamEvent[] => (host ? s.activity[host] : undefined) ?? NO_EVENTS;
 export const asksOf = (s: TeamState, host: string | undefined): TeamAsk[] => (host ? s.asks[host] : undefined) ?? NO_ASKS;
 
 export async function loadTeam(host: string) {
@@ -45,7 +49,9 @@ export async function loadTeam(host: string) {
   // A daemon from before X131 knows no asks.
   const asks = await rpc<TeamAsk[]>(host, M.teamAsks).catch(() => []);
   const boardAsks = await rpc<BoardAsk[]>(host, M.teamBoardAsks).catch(() => []);
-  useTeam.setState((s) => ({ asks: { ...s.asks, [host]: asks }, boardAsks: { ...s.boardAsks, [host]: boardAsks } }));
+  // A daemon from before X135 keeps no activity.
+  const activity = await rpc<TeamEvent[]>(host, M.teamActivity).catch(() => []);
+  useTeam.setState((s) => ({ asks: { ...s.asks, [host]: asks }, boardAsks: { ...s.boardAsks, [host]: boardAsks }, activity: { ...s.activity, [host]: activity } }));
 }
 
 /** Answers a teammate's ask to change a task; `always` allows its Board

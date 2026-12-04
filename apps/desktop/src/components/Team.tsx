@@ -7,8 +7,8 @@ import { cx } from "../lib/cx";
 import { rpc } from "../lib/daemon";
 import { M, type AgentState, type Session, type Teammate, type WorkspaceColor } from "../lib/protocol";
 import { errorMessage, selectSession, shownWorkspace, useStore } from "../lib/store";
-import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, type WorkLine, END_LABEL, teamOverview, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, connectorSwitches, noConnectors, toggleConnector, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, limitCard, reportsOptions, sessionMode, teammateNotice, teammateWork, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects } from "../lib/team";
-import { answerBoardAsk, asksOf, boardAsksOf, hire, letGo, openOverview, openTeammate, setPaused, startChat, stopAll, takeOver, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
+import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, type WorkLine, END_LABEL, teamDay, teamOverview, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, connectorSwitches, noConnectors, toggleConnector, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, limitCard, reportsOptions, sessionMode, teammateNotice, teammateWork, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects } from "../lib/team";
+import { activityOf, answerBoardAsk, asksOf, boardAsksOf, hire, letGo, openOverview, openTeammate, setPaused, startChat, stopAll, takeOver, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
 import { AgentView } from "./AgentView";
 import { Memory } from "./TeamMemory";
 import { Routines } from "./TeamRoutines";
@@ -180,6 +180,14 @@ export function TeamOverview({ host, workspace }: { host: string; workspace: str
   const sessions = useStore((s) => s.sessions[host] ?? SESSIONS_NONE);
   const states = useChatStates(host);
   const view = teamOverview(team, workspace, name, sessions, states, boardAsks);
+  const events = useTeam((s) => activityOf(s, host));
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const tick = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(tick);
+  }, []);
+  // A line just noted is not before the clock the page last read.
+  const day = teamDay(events, team, workspace, Math.max(now, events.at(-1)?.at ?? 0));
   const cell = "px-3 py-2.5 text-left align-middle";
   return (
     <Pane className="flex h-full flex-col">
@@ -201,7 +209,7 @@ export function TeamOverview({ host, workspace }: { host: string; workspace: str
           <table aria-label="Teammates" className="w-full border-collapse ui-text-13">
             <thead>
               <tr className="border-b border-border ui-text-11.5 font-medium uppercase tracking-[0.08em] text-faint">
-                {["Teammate", "State", "Sessions", "Today"].map((h) => (
+                {["Teammate", "State", "Last did", "Sessions", "Today"].map((h) => (
                   <th key={h} scope="col" className={cx(cell, "font-medium")}>
                     {h}
                   </th>
@@ -221,12 +229,37 @@ export function TeamOverview({ host, workspace }: { host: string; workspace: str
                     </span>
                   </td>
                   <td className={cx(cell, r.needs ? "text-blocked" : "text-muted")}>{r.state}</td>
+                  <td className={cx(cell, "max-w-0 w-[38%] text-muted")}>
+                    <span className="block truncate" title={day.last[r.id]}>
+                      {day.last[r.id] ?? "—"}
+                    </span>
+                  </td>
                   <td className={cx(cell, "text-muted")}>{r.sessions}</td>
                   <td className={cx(cell, "font-mono ui-text-12 text-muted")}>{r.today}</td>
                 </tr>
               ))}
             </tbody>
           </table>
+        )}
+        {view.rows.length > 0 && (
+          <section aria-label="Today" className="mt-6">
+            <h2 className="px-3 pb-2 ui-text-11.5 font-medium uppercase tracking-[0.08em] text-faint">Today</h2>
+            {day.feed.length === 0 ? (
+              <p className="px-3 ui-text-13 text-muted">Nothing yet today.</p>
+            ) : (
+              <ul className="flex flex-col">
+                {day.feed.map((l) => (
+                  <li key={l.key} className="flex items-center gap-2.5 px-3 py-1.5 ui-text-13">
+                    <span className="w-10 shrink-0 font-mono ui-text-12 text-faint">{l.time}</span>
+                    <WorkspaceMark name={l.name} color={l.color} size={16} />
+                    <span className="min-w-0 truncate text-muted">
+                      <span className="font-medium text-fg">{l.name}</span> {l.text}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
         )}
       </div>
     </Pane>

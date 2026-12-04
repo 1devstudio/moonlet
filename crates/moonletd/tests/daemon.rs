@@ -8396,6 +8396,44 @@ done
     assert_eq!((raised.at_limit, raised.limit_today), (false, Some(50.0)));
 }
 
+/// X135: the daemon keeps what teammates did, for the app alone, across a
+/// restart.
+#[tokio::test]
+async fn what_a_teammate_did_is_kept_for_the_app() {
+    use moonlet_proto::types::{Project, Session, Teammate, Workspace};
+    use serde_json::{Value, json};
+    let mut d = fake_claude_daemon("#!/bin/sh\nsleep 20\n").await;
+    let mut app = d.app().await;
+    let ws: Vec<Workspace> = app.request(methods::WORKSPACE_LIST, ()).await.unwrap();
+    let mira: Teammate = app.request(methods::TEAM_HIRE, json!({"workspace": ws[0].id, "name": "Mira", "role": "CTO"})).await.unwrap();
+    let none: Value = app.request(methods::TEAM_ACTIVITY, json!({})).await.unwrap();
+    assert_eq!(none, json!([]));
+    let chat: Value = app.request(methods::TEAM_CHAT, json!({"id": mira.id})).await.unwrap();
+    let repo = d.home.path().join("storefront");
+    std::fs::create_dir(&repo).unwrap();
+    for args in [&["init", "-q", "-b", "main"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "init"]] {
+        assert!(Command::new("git").args(args).current_dir(&repo).output().unwrap().status.success(), "git {args:?}");
+    }
+    let project: Project = app.request(methods::PROJECT_ADD, json!({"path": repo})).await.unwrap();
+    let before = common::now_ms();
+    let _: Session = app.request(methods::SESSION_CREATE, json!({"project_id": project.id, "name": "Search bug", "agent": "none", "spawned_by": chat["chat"]})).await.unwrap();
+
+    let did: Value = app.request(methods::TEAM_ACTIVITY, json!({})).await.unwrap();
+    assert_eq!((did[0]["teammate"].as_str(), did[0]["text"].as_str(), did.as_array().unwrap().len()), (Some(mira.id.as_str()), Some("started Search bug in storefront"), 1));
+    let at = did[0]["at"].as_u64().unwrap();
+    assert!(at >= before && at <= common::now_ms(), "{at}");
+    // A teammate's own `moonlet`, or any other local process, does not read it.
+    let mut cli = Client::connect(&d.socket, "moonlet-cli").await.unwrap();
+    let err = cli.request::<_, Value>(methods::TEAM_ACTIVITY, json!({})).await.unwrap_err();
+    assert!(err.to_string().contains("only the moonlet app does that"), "{err}");
+    drop((app, cli));
+
+    d.restart().await;
+    let mut app = d.app().await;
+    let kept: Value = app.request(methods::TEAM_ACTIVITY, json!({})).await.unwrap();
+    assert_eq!(kept, did);
+}
+
 /// X127: a teammate's chat reads its workspace's boards, and changes tasks
 /// through the app only once its Board changes are on.
 #[tokio::test]

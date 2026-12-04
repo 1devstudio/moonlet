@@ -9393,6 +9393,7 @@ impl Daemon {
                     let shared = self.task_snapshots.get(Some(&workspace)).into_iter().next().map(|s| s.snapshot);
                     let board = action["board"].as_str().and_then(|id| moonlet_core::routines::board_name(shared.as_ref()?, id).map(str::to_string));
                     let (ask, answer) = w.board_asks().ask(&teammate.id, &action, board.as_deref(), now_ms());
+                    w.note_team(&teammate.id, &format!("asked you: {}", ask.title));
                     w.emit_team();
                     let allowed = tokio::time::timeout(board_ask_wait(), answer).await;
                     if allowed.is_err() {
@@ -9453,6 +9454,7 @@ impl Daemon {
                 ok(w.team_answer(r.terminal, token, &r.id, &r.text, &bin).map_err(|e| RpcError::new("forbidden", e.to_string()))?)
             }
             m::TEAM_ASKS => ok(w.team_asks()),
+            m::TEAM_ACTIVITY => ok(w.team_activity()),
             m::TEAM_TAKE_OVER => {
                 let r: m::IdRef = params(p)?;
                 ok(w.take_over_session(&r.id).map_err(internal)?)

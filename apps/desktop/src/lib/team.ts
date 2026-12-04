@@ -1,6 +1,7 @@
 // Teammates (X127): the rows of the sidebar's Team section, the Hire
 // dialog's checks, and who started a session.
-import type { AgentState, BoardAsk, Routine, RoutineWhen, Session, TeamAsk, TeamHire, Teammate, WorkspaceColor } from "./protocol";
+import { ago } from "./mobile";
+import type { AgentState, BoardAsk, Routine, RoutineWhen, Session, TeamAsk, TeamEvent, TeamHire, Teammate, WorkspaceColor } from "./protocol";
 
 /** What a teammate's row ends with: an icon each. */
 export type TeamEnd = "working" | "ask" | "rest" | "paused" | "limit";
@@ -198,6 +199,34 @@ export function teamOverview(
   const money = dollars(Math.round(spent * 100) / 100);
   const summary = [`${count(mates.length, "teammate")} in ${workspaceName}`, running ? `${count(running, "session")} running` : "No sessions running", limited ? `${money} of ${dollars(limit)} spent today` : `${money} spent today`].join(" · ");
   return { summary, rows };
+}
+
+export interface DayLine {
+  key: string;
+  time: string;
+  name: string;
+  color: WorkspaceColor;
+  text: string;
+}
+
+/** What a workspace's team did (X135): the last thing each teammate did
+ *  with how long ago, and today's lines, the newest first. */
+export function teamDay(events: readonly TeamEvent[], team: readonly Teammate[], workspace: string, now: number): { last: Record<string, string>; feed: DayLine[] } {
+  const mates = new Map(team.filter((t) => t.workspace === workspace).map((t) => [t.id, t]));
+  const own = events.filter((e) => mates.has(e.teammate));
+  const last: Record<string, string> = {};
+  for (const e of own) last[e.teammate] = `${e.text} · ${ago(Math.max(0, now - e.at))}`;
+  const today = new Date(now).toDateString();
+  const feed = own
+    .map((e, i) => ({ e, i }))
+    .filter(({ e }) => new Date(e.at).toDateString() === today)
+    .reverse()
+    .map(({ e, i }) => {
+      const t = mates.get(e.teammate)!;
+      const d = new Date(e.at);
+      return { key: String(i), time: `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`, name: t.name, color: t.color, text: e.text };
+    });
+  return { last, feed };
 }
 
 /** The teammates whose sessions work on a task, each once: the marks in
