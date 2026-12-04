@@ -1207,7 +1207,7 @@ impl SessionManager {
     /// returns holds a place among the teammate's sessions until the new
     /// one is listed, so sessions asked for at one moment cannot each see
     /// room for one more.
-    fn check_teammate_limits(&self, t: &Teammate, asked: &SessionCreate, name: &str) -> Result<StartingSession<'_>> {
+    fn check_teammate_limits(&self, t: &Teammate, asked: Option<&SessionCreate>, name: &str) -> Result<StartingSession<'_>> {
         if t.at_limit {
             bail!("{} reached its daily limit of {}; the user can raise it", t.name, crate::routines::dollars(t.limit_today.unwrap_or_default()));
         }
@@ -1219,8 +1219,12 @@ impl SessionManager {
                 // The request waits in the teammate's queue (X138).
                 // A session that builds a design (X65) is prepared by the
                 // daemon as it is asked for: it does not wait.
+                // One started from the queue keeps its place there.
+                let Some(asked) = asked else {
+                    return Err(crate::team::Queued(format!("\"{name}\" waits in {}'s queue", t.name)).into());
+                };
                 if asked.design.is_some() {
-                    bail!("{} runs {sessions} at once; wait for one to finish with `session wait <id>`", t.name);
+                    bail!("{} runs {most} sessions at once at most; wait for one to finish with `session wait <id>`", t.name);
                 }
                 return Err(match self.team.enqueue(&t.id, asked, name, now_ms())? {
                     Some(waiting) => {
@@ -1240,26 +1244,30 @@ impl SessionManager {
     /// its daily limit start nothing. Returns the sessions started.
     pub async fn start_queued(&self, bin: &Path) -> Vec<Session> {
         let mut started = Vec::new();
-        for t in self.team.list() {
+        for id in self.team.list().into_iter().filter(|t| !t.queue.is_empty()).map(|t| t.id) {
+            // As it is now: an earlier teammate's session took a while to start.
+            let Some(t) = self.team.get(&id) else { continue };
             let room = t.max_sessions.is_none_or(|most| self.teammate_running(&t.id, now_ms()) < most as usize);
-            if t.queue.is_empty() || t.paused || t.at_limit || !room {
+            if t.paused || t.at_limit || !room {
                 continue;
             }
-            let Ok(Some((waited, mut req))) = self.team.dequeue(&t.id) else { continue };
+            // It keeps its place until it started or cannot start: a daemon
+            // stopped meanwhile loses no request.
+            let Ok(Some((waited, mut req))) = self.team.next_queued(&t.id) else { continue };
             // As the teammate it waited for, whoever asked: the terminal that
             // asked may be gone by now, or be another agent's, or the user's.
-            let Ok(chat) = self.teammate_chat(&t.id, bin) else {
-                let _ = self.team.requeue(&t.id, waited, req);
-                continue;
-            };
+            let Ok(chat) = self.teammate_chat(&t.id, bin) else { continue };
             req.spawned_by = Some(chat);
-            let made = self.create_session(req).await;
+            let made = self.create_session_with(req, |_| async { Ok(()) }, |_| async {}, None, true).await;
             let told = match &made {
                 Ok(s) => format!("The session \"{}\" that waited in your queue started: {}.", s.name, s.id),
-                // Asked again at the limit: it is back in the queue.
+                // No room after all: it waits on, in its place.
                 Err(e) if e.downcast_ref::<crate::team::Queued>().is_some() => continue,
+                // Paused or at its daily limit meanwhile: its queue waits.
+                Err(_) if self.team.get(&t.id).is_none_or(|t| t.paused || t.at_limit) => continue,
                 Err(e) => format!("The session \"{}\" that waited in your queue could not start: {e:#}", waited.name),
             };
+            let _ = self.team.cancel_queued(&waited.id);
             if let (Ok(chat), Some(chats)) = (self.teammate_chat(&t.id, bin), self.chats.get()) {
                 let _ = chats.send(chat, &told, &[]);
             }
@@ -2539,17 +2547,20 @@ impl SessionManager {
         F: std::future::Future<Output = Result<()>> + Send + 'static,
         G: std::future::Future<Output = ()> + Send + 'static,
     {
-        self.create_session_with(req, prepare, on_saved, None).await
+        self.create_session_with(req, prepare, on_saved, None, false).await
     }
 
     /// [`Self::create_session_prepared`], or with `fork` a fork's (X112):
     /// its base and the tabs it opens instead of the request's agent.
+    /// `waited` says the request comes from a teammate's queue (X138): with
+    /// no room it stays there, and is not put in the queue again.
     async fn create_session_with<F, G>(
         &self,
         req: SessionCreate,
         prepare: impl FnOnce(Session) -> F,
         on_saved: impl FnOnce(Session) -> G,
         fork: Option<ForkTabs>,
+        waited: bool,
     ) -> Result<Session>
     where
         F: std::future::Future<Output = Result<()>> + Send + 'static,
@@ -2563,7 +2574,7 @@ impl SessionManager {
             anyhow::bail!("a session another agent starts cannot add directories");
         }
         // As asked, for the teammate's queue (X138).
-        let asked = req.clone();
+        let mut asked = req.clone();
         let repo = self.project(&req.project_id)?;
         let repo_path = PathBuf::from(&repo.path);
         let name = derive_name(req.name.as_deref(), req.prompt.as_deref());
@@ -2625,7 +2636,10 @@ impl SessionManager {
             if !crate::team::may_work_in(t, &repo.id, held) {
                 bail!("{} may not work in {}", t.name, repo.name);
             }
-            _starting = Some(self.check_teammate_limits(t, &asked, &name)?);
+            // In the mode it would start in now: the one that asked may be
+            // gone when it starts.
+            asked.mode = req.mode.clone();
+            _starting = Some(self.check_teammate_limits(t, (!waited).then_some(&asked), &name)?);
             req.workspace_id = Some(t.workspace.clone());
         }
         let parent_ws = parent
@@ -2974,7 +2988,7 @@ impl SessionManager {
             Ok(())
         };
         let fork = ForkTabs { base: src.base.clone(), chats, fresh_chats, agents };
-        self.create_session_with(req, prepare, |_| async {}, Some(fork)).await
+        self.create_session_with(req, prepare, |_| async {}, Some(fork), false).await
     }
 
     pub async fn run_script(
@@ -6753,6 +6767,25 @@ mod tests {
         assert_eq!(kept, 20);
         mgr.let_go_teammate(&t.id).unwrap();
         assert!(crate::team::Team::load(home.path().join("team.json")).list().is_empty());
+    }
+
+    /// X138: a queued session gets nothing one asked for directly would not:
+    /// asked by a session in a stricter mode, it starts in that mode.
+    #[tokio::test]
+    async fn a_queued_session_keeps_the_mode_of_the_session_that_asked() {
+        let (repo, _home, mgr, _chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        let t = mgr.hire_teammate(TeamHire { workspace: ws, name: "Mira".into(), role: "CTO".into(), mode: Some("auto".into()), ..Default::default() }).unwrap();
+        mgr.update_teammate(TeamUpdate { id: t.id.clone(), max_sessions: Some(1), ..Default::default() }, bin).unwrap();
+        let chat = mgr.teammate_chat(&t.id, bin).unwrap();
+        let first = mgr.create_session(spawn_req(&r.id, "First", Some("plan"), Some(chat))).await.unwrap();
+        let err = mgr.create_session(spawn_req(&r.id, "Second", None, Some(first.terminals[0]))).await.unwrap_err();
+        assert!(err.downcast_ref::<crate::team::Queued>().is_some(), "{err}");
+        mgr.take_over_session(&first.id).unwrap();
+        let started = mgr.start_queued(bin).await;
+        assert_eq!(started.iter().map(|s| (s.name.as_str(), s.mode.as_deref())).collect::<Vec<_>>(), [("Second", Some("plan"))]);
     }
 
     /// X132: at its daily limit a teammate is stopped: it starts no session

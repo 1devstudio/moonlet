@@ -29,6 +29,8 @@ Queueing
 Starting
 
 - [ ] On the team's tick (15 s) a teammate with room starts the request that waited longest, one a tick. Room is counted as for the limit (X132). A paused teammate and one at its daily limit start nothing; their queue waits.
+- [ ] A request keeps its place until its session started or cannot start: one that finds no room after all, or a teammate paused meanwhile, waits on where it was. The daemon stopping while a session starts loses no request (the session may then be started once more after the restart).
+- [ ] A request queued by a session of the teammate starts in the mode that session could give it then (X22), not a wider one of the teammate's.
 - [ ] The session starts as if the teammate's own chat asked for it then, whichever agent asked: the terminal that asked is not trusted later, since it may be gone, reused, or a session the user took over. It is the teammate's session (X127), and "started <session> in <project>" is noted (X135).
 - [ ] The teammate's chat is told: "The session "<name>" that waited in your queue started: <id>." When it cannot start (its project was removed), the chat is told why and the request is dropped.
 
@@ -41,7 +43,7 @@ Seeing and cancelling
 
 ## UI
 
-The Work tab gets a **Waiting** card above Sessions, shown only when something waits.
+The Work tab gets a **Waiting** card above Sessions, shown only when something waits. Its hint says when they start: "<name> is at its sessions limit. These start as its sessions finish.", or "<name> is paused. These start once <name> works again.", or "<name> reached its daily limit. These start once <name> works again."
 
 ## Protocol and RPCs
 
@@ -68,11 +70,11 @@ The Work tab gets a **Waiting** card above Sessions, shown only when something w
 
 ## Test plan
 
-- Core (`moonlet-core/src/session.rs`): `a_session_asked_for_at_the_limit_waits_in_the_queue_and_starts_when_there_is_room` (queued and listed, nothing started without room or while paused, cancel, started as the teammate's with its chat told, the 21st refused, kept in `team.json`, gone with the teammate), and the answer's words in `a_teammate_runs_no_more_sessions_at_once_than_its_limit`.
-- Daemon (`moonletd/tests/daemon.rs`): `a_session_at_a_teammates_limit_is_queued_and_started_later` (the `queued` code, the list, cancel refused for a process that is not the app, the tick starting it); `mobile.rs` lists `team.queue_cancel` for a phone.
-- Desktop (`apps/desktop/src/lib/team.test.ts`): "lists what waits in the teammate's queue, oldest first (X138)".
-- e2e (`apps/desktop/e2e/specs/team.e2e.ts`): a queued session shows in the Work summary and is cancelled from Waiting.
-- Not covered by a test: the message when a queued session cannot start, a request asked by a session's agent that is gone, and the refusal of a session that builds a design.
+- Core (`moonlet-core/src/session.rs`): `a_session_asked_for_at_the_limit_waits_in_the_queue_and_starts_when_there_is_room` (queued and listed, nothing started without room or while paused, cancel, started as the teammate's with its chat told, the 21st refused, kept in `team.json`, gone with the teammate), the answer's words in `a_teammate_runs_no_more_sessions_at_once_than_its_limit`, and `a_queued_session_keeps_the_mode_of_the_session_that_asked`.
+- Daemon (`moonletd/tests/daemon.rs`): `a_session_at_a_teammates_limit_is_queued_and_started_later` (the `queued` code, the list, cancel refused for a process that is not the app, the tick starting it); `a_phone_reaches_only_what_the_phone_app_sends` in `mobile.rs` (`team.queue_cancel` for a phone).
+- Desktop (`apps/desktop/src/lib/team.test.ts`): "lists what waits in the teammate's queue, oldest first (X138)", "says when what waits in the queue starts (X138)".
+- e2e (`apps/desktop/e2e/specs/team.e2e.ts`): "shows a teammate's work, who it reports to, and takes a session over" (a queued session shows in the Work summary and is cancelled from Waiting).
+- Not covered by a test: the message when a queued session cannot start, a request that keeps its place when no room is left after all or the daemon stops, a request asked by a session's agent that is gone, the refusal of a session that builds a design, and the phone's Waiting list.
 
 ## Open questions
 

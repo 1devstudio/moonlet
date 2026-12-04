@@ -122,6 +122,13 @@ export interface TeammateWork {
 
 const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
+/** When what waits in teammate `t`'s queue starts (X138). */
+export function queueHint(t: Teammate): string {
+  if (t.paused) return `${t.name} is paused. These start once ${t.name} works again.`;
+  if (t.at_limit) return `${t.name} reached its daily limit. These start once ${t.name} works again.`;
+  return `${t.name} is at its sessions limit. These start as its sessions finish.`;
+}
+
 /** A teammate's Work tab (X131): the sessions it started and what it and
  *  its teammates asked each other. `states` is each terminal's agent state. */
 export function teammateWork(t: Teammate, team: readonly Teammate[], sessions: readonly Session[], asks: readonly TeamAsk[], projects: readonly { id: string; name: string }[], states: Readonly<Record<number, AgentState | undefined>>): TeammateWork {

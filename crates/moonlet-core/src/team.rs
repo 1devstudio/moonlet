@@ -165,22 +165,11 @@ impl Team {
         Ok(Some(waiting + 1))
     }
 
-    /// Takes the request that waited longest in teammate `id`'s queue.
-    pub fn dequeue(&self, id: &str) -> Result<Option<(moonlet_proto::types::QueuedSession, moonlet_proto::methods::SessionCreate)>> {
-        let mut saved = self.saved.lock().unwrap();
-        let Some(at) = saved.queue.iter().position(|w| w.teammate == id) else { return Ok(None) };
-        let w = saved.queue.remove(at);
-        self.save(&saved)?;
-        Ok(Some((w.shown, w.request)))
-    }
-
-    /// Puts a request taken with [`Team::dequeue`] back at the head of
-    /// teammate `id`'s queue.
-    pub fn requeue(&self, id: &str, shown: moonlet_proto::types::QueuedSession, request: moonlet_proto::methods::SessionCreate) -> Result<()> {
-        let mut saved = self.saved.lock().unwrap();
-        let at = saved.queue.iter().position(|w| w.teammate == id).unwrap_or(saved.queue.len());
-        saved.queue.insert(at, Waiting { teammate: id.to_string(), shown, request });
-        self.save(&saved)
+    /// The request that waited longest in teammate `id`'s queue. It stays
+    /// there until [`Team::cancel_queued`].
+    pub fn next_queued(&self, id: &str) -> Result<Option<(moonlet_proto::types::QueuedSession, moonlet_proto::methods::SessionCreate)>> {
+        let saved = self.saved.lock().unwrap();
+        Ok(saved.queue.iter().find(|w| w.teammate == id).map(|w| (w.shown.clone(), w.request.clone())))
     }
 
     /// Drops request `id` from the queue it waits in.
