@@ -24,19 +24,62 @@ export function imagesOnNewSession(version: string | null): boolean {
   return !!version && !older(version, NEW_SESSION_IMAGES_SINCE);
 }
 
+/** A message's text and its images, as `chat.send` takes them. */
+export interface ChatMessage {
+  text: string;
+  images: ChatImage[];
+}
+
 /** `chat.send`'s text and images for what the composer holds; null when
  * there is nothing to send. Images go without text too. */
-export function chatMessage(text: string, images: ChatImage[]): { text: string; images: ChatImage[] } | null {
+export function chatMessage(text: string, images: ChatImage[]): ChatMessage | null {
   const t = text.trim();
   return t || images.length ? { text: t, images } : null;
 }
 
 /** The text and images of a held message nothing will send (X73), for the composer. */
-export function sentBack(params: Record<string, unknown>): { text: string; images: ChatImage[] } {
+export function restoredMessage(params: Record<string, unknown>): ChatMessage {
   return {
     text: typeof params.text === "string" ? params.text : "",
     images: Array.isArray(params.images) ? (params.images as ChatImage[]) : [],
   };
+}
+
+/** What the composer holds once message `back` is given back to it:
+ * `back` first, then what was typed and picked meanwhile. */
+export function givenBack(current: ChatMessage, back: ChatMessage): ChatMessage {
+  const text = back.text && current.text.trim() ? `${back.text}\n\n${current.text}` : back.text || current.text;
+  return { text, images: [...back.images, ...current.images] };
+}
+
+/** The name a picked image is sent under: its file's, as a JPEG. */
+export function jpegName(file: string): string {
+  const dot = file.lastIndexOf(".");
+  return `${(dot > 0 ? file.slice(0, dot) : file) || "image"}.jpg`;
+}
+
+/** What the composer says of an image it could not read. */
+export function cannotRead(file: string): string {
+  return `Could not read ${file || "that image"}. Pick a photo or a screenshot.`;
+}
+
+/** The most images one message takes, well inside the link's frame. */
+export const MAX_IMAGES = 20;
+
+/** How many of `picked` new images fit beside the `have` already
+ * attached, and what to say of those left out. */
+export function roomFor(have: number, picked: number): { take: number; note: string | null } {
+  const take = Math.max(0, Math.min(picked, MAX_IMAGES - have));
+  const left = picked - take;
+  return { take, note: left ? `Up to ${MAX_IMAGES} images go in one message: ${left} ${left === 1 ? "was" : "were"} left out.` : null };
+}
+
+/** New session's image button and its note, for a Mac on moonletd
+ * `version`: a task's prompt card has no buttons, so it says nothing. */
+export function newSessionAttach(o: { version: string | null; hostLabel: string; fromTask: boolean }): { button: boolean; note: string | null } {
+  if (o.fromTask) return { button: false, note: null };
+  if (imagesOnNewSession(o.version)) return { button: true, note: null };
+  return { button: false, note: `Update moonlet on ${o.hostLabel} to attach images to a new session.` };
 }
 
 /** A picked image as it is sent: drawn at {@link fitImage}'s size and
@@ -57,7 +100,5 @@ export async function readImage(file: File): Promise<ChatImage> {
   bitmap.close();
   const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, "image/jpeg", 0.85));
   if (!blob) throw new Error(`Could not read ${file.name}`);
-  const dot = file.name.lastIndexOf(".");
-  const name = `${dot > 0 ? file.name.slice(0, dot) : file.name || "image"}.jpg`;
-  return { name, media_type: "image/jpeg", data: base64(await blob.arrayBuffer()) };
+  return { name: jpegName(file.name), media_type: "image/jpeg", data: base64(await blob.arrayBuffer()) };
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chatMessage, fitImage, imagesOnNewSession, sentBack } from "./attach";
+import { MAX_IMAGES, chatMessage, cannotRead, fitImage, givenBack, imagesOnNewSession, jpegName, newSessionAttach, restoredMessage, roomFor } from "./attach";
 
 describe("fitImage", () => {
   it("shrinks a photo so its long edge is 1568 px, keeping its shape", () => {
@@ -41,9 +41,61 @@ describe("chatMessage", () => {
   });
 });
 
-describe("sentBack", () => {
+describe("restoredMessage", () => {
   it("gives back the text and the images of a message nothing will send", () => {
-    expect(sentBack({ id: 4, text: "Why is this cut off?", images: [SHOT] })).toEqual({ text: "Why is this cut off?", images: [SHOT] });
-    expect(sentBack({ id: 4, text: "Run the tests" })).toEqual({ text: "Run the tests", images: [] });
+    expect(restoredMessage({ id: 4, text: "Why is this cut off?", images: [SHOT] })).toEqual({ text: "Why is this cut off?", images: [SHOT] });
+    expect(restoredMessage({ id: 4, text: "Run the tests" })).toEqual({ text: "Run the tests", images: [] });
+  });
+});
+
+const OTHER = { name: "IMG_0413.jpg", media_type: "image/jpeg", data: "/9j/4BBQ" };
+
+describe("givenBack", () => {
+  it("puts a message given back before what the composer holds now", () => {
+    expect(givenBack({ text: "And the footer", images: [OTHER] }, { text: "Why is this cut off?", images: [SHOT] })).toEqual({
+      text: "Why is this cut off?\n\nAnd the footer",
+      images: [SHOT, OTHER],
+    });
+  });
+
+  it("keeps what is there when the message given back had no text, and takes it whole into an empty composer", () => {
+    expect(givenBack({ text: "And the footer", images: [] }, { text: "", images: [SHOT] })).toEqual({ text: "And the footer", images: [SHOT] });
+    expect(givenBack({ text: "  ", images: [] }, { text: "Run the tests", images: [] })).toEqual({ text: "Run the tests", images: [] });
+  });
+});
+
+describe("jpegName", () => {
+  it("names a picked image after its file, as a JPEG", () => {
+    expect(jpegName("IMG_0412.HEIC")).toBe("IMG_0412.jpg");
+    expect(jpegName("Screenshot 2026-12-03 at 09.14.png")).toBe("Screenshot 2026-12-03 at 09.14.jpg");
+    expect(jpegName("photo")).toBe("photo.jpg");
+    expect(jpegName("")).toBe("image.jpg");
+  });
+});
+
+describe("cannotRead", () => {
+  it("says which image could not be read and what to pick instead", () => {
+    expect(cannotRead("scan.tiff")).toBe("Could not read scan.tiff. Pick a photo or a screenshot.");
+    expect(cannotRead("")).toBe("Could not read that image. Pick a photo or a screenshot.");
+  });
+});
+
+describe("roomFor", () => {
+  it("takes picked images up to 20 in one message, and says when it left some out", () => {
+    expect(MAX_IMAGES).toBe(20);
+    expect(roomFor(18, 5)).toEqual({ take: 2, note: "Up to 20 images go in one message: 3 were left out." });
+    expect(roomFor(0, 3)).toEqual({ take: 3, note: null });
+    expect(roomFor(20, 1)).toEqual({ take: 0, note: "Up to 20 images go in one message: 1 was left out." });
+  });
+});
+
+describe("newSessionAttach", () => {
+  it("offers images on a Mac that takes them, and says to update one that does not", () => {
+    expect(newSessionAttach({ version: "0.2.4", hostLabel: "studio-mini", fromTask: false })).toEqual({ button: true, note: null });
+    expect(newSessionAttach({ version: "0.2.3", hostLabel: "studio-mini", fromTask: false })).toEqual({ button: false, note: "Update moonlet on studio-mini to attach images to a new session." });
+  });
+
+  it("says nothing about updating when starting from a task, whose prompt card has no buttons", () => {
+    expect(newSessionAttach({ version: "0.2.3", hostLabel: "studio-mini", fromTask: true })).toEqual({ button: false, note: null });
   });
 });

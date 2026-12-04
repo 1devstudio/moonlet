@@ -23,7 +23,7 @@ import { ModelChoices } from "../components/ModelChoices";
 import { Sheet } from "../components/Sheet";
 import { Btn, cx } from "../components/ui";
 import { AttachButton, ImageStrip, useAttachedImages } from "../components/AttachImages";
-import { chatMessage, sentBack } from "../lib/attach";
+import { chatMessage, givenBack, restoredMessage } from "../lib/attach";
 import { useNow } from "../lib/now";
 
 function DockedAsk({ host, terminal, ask, asker }: { host: string; terminal: number; ask: PermissionAsk; asker: string | null }) {
@@ -252,34 +252,39 @@ function Composer({ host, terminal, running }: { host: string; terminal: number;
     if (!failed) return;
     dismissFailed(key);
     setError(failed.line);
-    const { text: t, images } = sentBack(failed.params);
-    if (images.length) attached.setImages((cur) => [...images, ...cur]);
+    const back = restoredMessage(failed.params);
+    attached.restore(back.images);
     setTextState((cur) => {
-      const back = t && cur.trim() ? `${t}\n\n${cur}` : t || cur;
-      saveChatDraft(host, terminal, back);
-      return back;
+      const { text } = givenBack({ text: cur, images: [] }, back);
+      saveChatDraft(host, terminal, text);
+      return text;
     });
   }, [failed]); // eslint-disable-line react-hooks/exhaustive-deps
   const message = chatMessage(text, attached.images);
   const send = async () => {
     if (!message || held) return;
     setText("");
-    attached.setImages([]);
+    attached.clear();
     setError(null);
     try {
       await sendFor(host, terminal, M.chatSend, { id: terminal, ...message }, "message");
     } catch (e) {
-      setText(message.text);
-      attached.setImages(message.images);
+      // Typed and picked meanwhile stays, after the message.
+      setTextState((cur) => {
+        const { text } = givenBack({ text: cur, images: [] }, message);
+        saveChatDraft(host, terminal, text);
+        return text;
+      });
+      attached.restore(message.images);
       setError(errorText(e));
     }
   };
   return (
     <>
       <HeldLine host={host} terminal={terminal} what="message" onTakeBack={(params) => {
-          const back = sentBack(params);
-          setText(back.text && text.trim() ? `${back.text}\n\n${text}` : back.text || text);
-          if (back.images.length) attached.setImages((cur) => [...back.images, ...cur]);
+          const back = restoredMessage(params);
+          setText(givenBack({ text, images: [] }, back).text);
+          attached.restore(back.images);
         }}
       />
       {error && (

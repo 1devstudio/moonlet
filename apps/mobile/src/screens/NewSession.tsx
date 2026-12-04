@@ -24,7 +24,7 @@ import { Sheet } from "../components/Sheet";
 import { TrackerMark } from "./Tasks";
 import { Markdown } from "../components/Markdown";
 import { AttachButton, ImageStrip, useAttachedImages } from "../components/AttachImages";
-import { imagesOnNewSession } from "../lib/attach";
+import { newSessionAttach } from "../lib/attach";
 
 const AGENTS = [
   { id: "claude", label: "Claude Code" },
@@ -191,8 +191,8 @@ export function NewSessionScreen() {
   // Images go with the first message, on a Mac whose moonletd takes them (X40).
   const [attachError, setAttachError] = useState<string | null>(null);
   const attached = useAttachedImages(setAttachError);
-  const canAttach = !!choice && imagesOnNewSession(hosts[choice.host]?.daemon_version ?? null);
-  const images = canAttach ? attached.images : [];
+  const attach = choice ? newSessionAttach({ version: hosts[choice.host]?.daemon_version ?? null, hostLabel: choice.hostLabel, fromTask: !!fromTask }) : { button: false, note: null };
+  const images = attach.button ? attached.images : [];
   // The models Claude Code offers in the chosen workspace's profile (X105).
   const models = useClaudeModels(choice?.host, choice?.workspaceId);
   // What the chosen project's host says a new Claude session starts with, and
@@ -301,7 +301,7 @@ export function NewSessionScreen() {
       setPrompt("");
       // The next session starts from the defaults again.
       setPicks({});
-      attached.setImages([]);
+      attached.clear();
       setPicked(null);
       setPr(null);
       openStarted(choice.host, s.id);
@@ -352,7 +352,7 @@ export function NewSessionScreen() {
                   <button type="button" aria-label="Dictate" onClick={() => document.getElementById("task")?.focus()} className="flex h-9 w-9 items-center justify-center text-muted">
                     <Mic size={18} />
                   </button>
-                  {canAttach && <AttachButton compact onPicked={(files) => (setAttachError(null), void attached.add(files))} />}
+                  {attach.button && <AttachButton compact onPicked={(files) => (setAttachError(null), void attached.add(files))} />}
                   <span className="flex-1" />
                   <span className="truncate pr-2 font-mono text-[12px] text-faint">
                     {c.branch.name}
@@ -361,7 +361,7 @@ export function NewSessionScreen() {
                 </div>
               </div>
               {attachError && <span className="text-[12.5px] text-error">{attachError}</span>}
-              {!canAttach && !fromTask && <span className="text-[12.5px] text-faint">Update moonlet on {choice.hostLabel} to attach images to a new session.</span>}
+              {attach.note && <span className="text-[12.5px] text-faint">{attach.note}</span>}
             </div>
             {fromTask && (
               <div className="flex min-h-11 items-center gap-2 rounded-[12px] border border-border bg-panel px-3 text-[13px]">

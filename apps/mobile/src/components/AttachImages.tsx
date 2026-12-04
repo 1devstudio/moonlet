@@ -5,24 +5,30 @@
 import { useRef, useState } from "react";
 import { ImagePlus, X } from "lucide-react";
 import type { ChatImage } from "@desktop/lib/attachments";
-import { readImage } from "../lib/attach";
+import { type ChatMessage, cannotRead, readImage, roomFor } from "../lib/attach";
 import { cx } from "./ui";
 
 /** The images waiting to go with the next message, and adding and removing them. */
 export function useAttachedImages(onError: (text: string) => void) {
   const [images, setImages] = useState<ChatImage[]>([]);
   const add = async (files: File[]) => {
-    for (const file of files) {
+    const room = roomFor(images.length, files.length);
+    if (room.note) onError(room.note);
+    for (const file of files.slice(0, room.take)) {
       try {
         const image = await readImage(file);
         setImages((cur) => [...cur, image]);
       } catch {
-        onError(`Could not read ${file.name || "that image"}. Pick a photo or a screenshot.`);
+        onError(cannotRead(file.name));
       }
     }
   };
   const remove = (i: number) => setImages((cur) => cur.filter((_, j) => j !== i));
-  return { images, setImages, add, remove };
+  /** Empties the strip, once its images went with a message. */
+  const clear = () => setImages([]);
+  /** Puts a message's images back before those picked meanwhile. */
+  const restore = (back: ChatMessage["images"]) => setImages((cur) => [...back, ...cur]);
+  return { images, add, remove, clear, restore };
 }
 
 /** The + that picks images; `onPicked` gets the files chosen. */
