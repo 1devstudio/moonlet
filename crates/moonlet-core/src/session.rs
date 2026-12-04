@@ -367,6 +367,8 @@ pub struct SessionManager {
     /// What GitHub last said about each session's PR and about stacks (X108).
     prs: crate::pr_cache::PrCache,
     board_asks: crate::team::BoardAsks,
+    /// The sessions each teammate is starting right now (X132), by its id.
+    starting: Mutex<BTreeMap<String, usize>>,
     /// This host's teammates (X127).
     team: crate::team::Team,
 }
@@ -511,6 +513,21 @@ fn clean_labels(labels: Vec<moonlet_proto::types::SessionLabel>) -> Result<Vec<m
     Ok(kept)
 }
 
+/// A place among a teammate's sessions, held while one is being started.
+struct StartingSession<'a> {
+    held: &'a Mutex<BTreeMap<String, usize>>,
+    teammate: String,
+}
+
+impl Drop for StartingSession<'_> {
+    fn drop(&mut self) {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = held.get_mut(&self.teammate) {
+            *n = n.saturating_sub(1);
+        }
+    }
+}
+
 impl SessionManager {
     pub fn load(
         file: PathBuf,
@@ -553,6 +570,7 @@ impl SessionManager {
             state: Mutex::new(state),
             prs,
             board_asks: Default::default(),
+            starting: Default::default(),
             team,
             file,
             worktrees_root,
@@ -1071,17 +1089,23 @@ impl SessionManager {
             .count()
     }
 
-    /// Refuses teammate `t` a new session at its limits (X132).
-    fn check_teammate_limits(&self, t: &Teammate) -> Result<()> {
+    /// Refuses teammate `t` a new session at its limits (X132). What it
+    /// returns holds a place among the teammate's sessions until the new
+    /// one is listed, so sessions asked for at one moment cannot each see
+    /// room for one more.
+    fn check_teammate_limits(&self, t: &Teammate) -> Result<StartingSession<'_>> {
         if t.at_limit {
             bail!("{} reached its daily limit of {}; the user can raise it", t.name, crate::routines::dollars(t.limit_today.unwrap_or_default()));
         }
+        let mut starting = self.starting.lock().unwrap();
         if let Some(most) = t.max_sessions {
-            if self.teammate_running(&t.id, now_ms()) >= most as usize {
+            let held = starting.get(&t.id).copied().unwrap_or(0);
+            if self.teammate_running(&t.id, now_ms()) + held >= most as usize {
                 bail!("{} runs {most} sessions at once at most; wait for one to finish with `session wait <id>`", t.name);
             }
         }
-        Ok(())
+        *starting.entry(t.id.clone()).or_default() += 1;
+        Ok(StartingSession { held: &self.starting, teammate: t.id.clone() })
     }
 
     /// Reads what each teammate's chats cost and adds it to what it spent
@@ -1158,7 +1182,9 @@ impl SessionManager {
         for t in self.team.list().into_iter().filter(|t| t.workspace == workspace) {
             for r in t.routines.iter().filter(|r| crate::routines::runs_today(r, now, offset_s)) {
                 for m in moves.iter().filter(|m| crate::routines::waits_for_task(r, m)) {
-                    let cause = format!("{} ({}) moved to {} on {}.", m.key, crate::team::quoted(&m.title).trim_start_matches("> "), m.column, m.board);
+                    // The tracker's words, which others write: each on one line.
+                    let line = crate::routines::one_line;
+                    let cause = format!("{} ({}) moved to {} on {}.", line(&m.key), line(&m.title), line(&m.column), line(&m.board));
                     match self.run_routine(&t, r, &cause, now) {
                         Ok(true) => ran += 1,
                         Ok(false) => {}
@@ -1191,10 +1217,10 @@ impl SessionManager {
         let ready = |p: &PullRequest| p.state == "open" && !p.draft;
         let (was_ready, was_merged) = (before.is_some_and(ready), before.is_some_and(|p| p.state == "merged"));
         if ready(pr) && !was_ready {
-            self.run_session_routines(s, "pr_ready", &format!("The pull request of the session {} ({}) is ready: {}", s.name, s.id, pr.url));
+            self.run_session_routines(s, "pr_ready", &format!("The pull request of the session {} ({}) is ready: {}", crate::routines::one_line(&s.name), s.id, crate::routines::one_line(&pr.url)));
         }
         if pr.state == "merged" && !was_merged {
-            self.run_session_routines(s, "pr_merged", &format!("The pull request of the session {} ({}) merged: {}", s.name, s.id, pr.url));
+            self.run_session_routines(s, "pr_merged", &format!("The pull request of the session {} ({}) merged: {}", crate::routines::one_line(&s.name), s.id, crate::routines::one_line(&pr.url)));
         }
     }
 
@@ -2396,11 +2422,13 @@ impl SessionManager {
             req.mode = Some(crate::chat::spawned_mode(req.mode.as_deref(), t.mode.as_deref())?);
         }
         // It keeps to its projects, and its sessions are its workspace's.
+        // Held until this returns: by then the session is listed, or failed.
+        let mut starting = None;
         if let Some(t) = &teammate {
             if t.paused {
                 bail!("{} is paused", t.name);
             }
-            self.check_teammate_limits(t)?;
+            starting = Some(self.check_teammate_limits(t)?);
             let held = self.state.lock().unwrap().holds_project(&t.workspace, &repo.id, None);
             if !crate::team::may_work_in(t, &repo.id, held) {
                 bail!("{} may not work in {}", t.name, repo.name);
@@ -6400,6 +6428,10 @@ mod tests {
         mgr.create_session(spawn_req(&r.id, "First", None, Some(chat))).await.unwrap();
         let err = mgr.create_session(spawn_req(&r.id, "Second", None, Some(chat))).await.unwrap_err();
         assert_eq!(err.to_string(), "Mira runs 1 sessions at once at most; wait for one to finish with `session wait <id>`");
+        // Two asked for at one moment with room for one: one starts.
+        mgr.update_teammate(TeamUpdate { id: t.id.clone(), max_sessions: Some(2), ..Default::default() }, bin).unwrap();
+        let (a, b) = tokio::join!(mgr.create_session(spawn_req(&r.id, "Third", None, Some(chat))), mgr.create_session(spawn_req(&r.id, "Fourth", None, Some(chat))));
+        assert_eq!([a.is_ok(), b.is_ok()].iter().filter(|ok| **ok).count(), 1, "{:?} {:?}", a.err().map(|e| e.to_string()), b.err().map(|e| e.to_string()));
         // No limit: it starts another.
         mgr.update_teammate(TeamUpdate { id: t.id.clone(), max_sessions: Some(0), ..Default::default() }, bin).unwrap();
         mgr.create_session(spawn_req(&r.id, "Second", None, Some(chat))).await.unwrap();

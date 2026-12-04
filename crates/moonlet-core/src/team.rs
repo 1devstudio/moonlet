@@ -579,8 +579,9 @@ pub struct BoardAsks {
 impl BoardAsks {
     /// A new ask of teammate `teammate` for `action`, and where its answer
     /// arrives: whether the user allows it.
-    pub fn ask(&self, teammate: &str, action: &serde_json::Value, now: u64) -> (moonlet_proto::types::BoardAsk, tokio::sync::oneshot::Receiver<bool>) {
-        let (title, detail) = crate::routines::board_ask_text(action);
+    /// `board` is the board's name when it is known.
+    pub fn ask(&self, teammate: &str, action: &serde_json::Value, board: Option<&str>, now: u64) -> (moonlet_proto::types::BoardAsk, tokio::sync::oneshot::Receiver<bool>) {
+        let (title, detail) = crate::routines::board_ask_text(action, board);
         let n = self.made.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         let ask = moonlet_proto::types::BoardAsk { id: format!("b{n}"), teammate: teammate.to_string(), title, detail, at: now };
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -1322,9 +1323,9 @@ mod tests {
     #[tokio::test]
     async fn a_board_ask_waits_for_the_users_answer() {
         let asks = BoardAsks::default();
-        let (ask, rx) = asks.ask("t1", &serde_json::json!({"kind": "move", "task": "linear:acme ACME-187", "column": "Done"}), 5);
+        let (ask, rx) = asks.ask("t1", &serde_json::json!({"kind": "move", "task": "linear:acme ACME-187", "column": "Done"}), None, 5);
         assert_eq!((ask.id.as_str(), ask.teammate.as_str(), ask.title.as_str(), ask.at), ("b1", "t1", "Move ACME-187 to Done?", 5));
-        let (second, rx2) = asks.ask("t1", &serde_json::json!({"kind": "comment", "task": "linear:acme ACME-187", "body": "All 14 pass"}), 6);
+        let (second, rx2) = asks.ask("t1", &serde_json::json!({"kind": "comment", "task": "linear:acme ACME-187", "body": "All 14 pass"}), None, 6);
         assert_eq!(asks.list(), [ask.clone(), second.clone()]);
         assert_eq!(asks.answer("b1", true), Some(ask));
         assert!(rx.await.unwrap());

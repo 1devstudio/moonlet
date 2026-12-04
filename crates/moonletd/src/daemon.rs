@@ -9346,10 +9346,15 @@ impl Daemon {
                 let kind = r.action.get("kind").and_then(|k| k.as_str()).unwrap_or_default().to_string();
                 let token = self.chat_agents_token(conn, r.terminal, &r.token).await;
                 let (workspace, teammate, leave) = w.teammate_task_workspace(r.terminal, token, &kind).map_err(|e| RpcError::new("forbidden", e.to_string()))?;
+                // Only what its kind needs goes on: the user allows what is
+                // shown, and the app gets no field beside it.
+                let action = moonlet_core::routines::board_action(&r.action).map_err(|e| RpcError::new("forbidden", e.to_string()))?;
                 // Until the user allows the teammate's Board changes, each
                 // change waits for the user's answer (X132).
                 if leave == moonlet_core::team::TaskLeave::AskFirst {
-                    let (ask, answer) = w.board_asks().ask(&teammate.id, &r.action, now_ms());
+                    let shared = self.task_snapshots.get(Some(&workspace)).into_iter().next().map(|s| s.snapshot);
+                    let board = action["board"].as_str().and_then(|id| moonlet_core::routines::board_name(shared.as_ref()?, id).map(str::to_string));
+                    let (ask, answer) = w.board_asks().ask(&teammate.id, &action, board.as_deref(), now_ms());
                     w.emit_team();
                     let allowed = tokio::time::timeout(board_ask_wait(), answer).await;
                     if allowed.is_err() {
@@ -9362,7 +9367,7 @@ impl Daemon {
                         Err(_) => return Err(RpcError::new("forbidden", "the user did not answer; ask again later or go on with other work")),
                     }
                 }
-                self.ask_app_for_task(workspace, r.action).await
+                self.ask_app_for_task(workspace, action).await
             }
             m::TEAM_BOARD_ASKS => ok(w.board_asks().list()),
             m::TEAM_BOARD_ANSWER => {

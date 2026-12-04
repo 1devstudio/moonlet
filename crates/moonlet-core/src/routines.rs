@@ -295,15 +295,47 @@ pub fn dollars(usd: f64) -> String {
     if usd.fract() == 0.0 { format!("${usd:.0}") } else { format!("${usd:.2}") }
 }
 
-/// What the user reads when a teammate asks to change a task: the question
-/// and, for a comment, its text.
-pub fn board_ask_text(action: &Value) -> (String, String) {
-    let key = text(action, &["task"]).and_then(|t| t.rsplit(' ').next()).unwrap_or("a task");
+/// `text` on one line, without control characters: what a tracker or
+/// another agent wrote cannot start a line of its own in a message.
+pub fn one_line(text: &str) -> String {
+    text.split(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')).map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// A teammate's request to change a task, cut down to what its kind needs:
+/// the app is sent exactly what the user is shown, and no field beside it.
+pub fn board_action(action: &Value) -> Result<Value> {
+    let field = |name: &str| -> Result<String> {
+        match text(action, &[name]) {
+            Some(v) if !v.trim().is_empty() => Ok(v.to_string()),
+            _ => bail!("the request names no {name}"),
+        }
+    };
+    let (kind, more) = match text(action, &["kind"]) {
+        Some("move") => ("move", "column"),
+        Some("comment") => ("comment", "body"),
+        Some("comments") => return Ok(serde_json::json!({ "kind": "comments", "board": field("board")?, "task": field("task")? })),
+        other => bail!("a teammate cannot ask for {}", other.unwrap_or("nothing")),
+    };
+    Ok(serde_json::json!({ "kind": kind, "board": field("board")?, "task": field("task")?, more: field(more)? }))
+}
+
+/// What the user reads when a teammate asks to change a task: the
+/// question, then the task as its tracker knows it and the board, and for
+/// a comment its whole text. `board` is the board's name when known.
+pub fn board_ask_text(action: &Value, board: Option<&str>) -> (String, String) {
+    let task = one_line(text(action, &["task"]).unwrap_or_default());
+    let key = task.rsplit(' ').next().filter(|k| !k.is_empty()).unwrap_or("a task").to_string();
+    let on = format!("{task} on {}", one_line(board.or(text(action, &["board"])).unwrap_or("its board")));
     match text(action, &["kind"]) {
-        Some("move") => (format!("Move {key} to {}?", text(action, &["column"]).unwrap_or("another column")), String::new()),
-        Some("comment") => (format!("Comment on {key}?"), text(action, &["body"]).unwrap_or_default().to_string()),
-        _ => (format!("Change {key}?"), String::new()),
+        Some("move") => (format!("Move {key} to {}?", one_line(text(action, &["column"]).unwrap_or("another column"))), on),
+        Some("comment") => (format!("Comment on {key}?"), format!("{on}\n{}", text(action, &["body"]).unwrap_or_default())),
+        _ => (format!("Change {key}?"), on),
     }
+}
+
+/// The name of board `id` in a workspace's shared boards.
+pub fn board_name<'a>(snapshot: &'a Value, id: &str) -> Option<&'a str> {
+    snapshot["boards"].as_array()?.iter().find(|b| text(b, &["id"]) == Some(id)).and_then(|b| text(b, &["name"]))
 }
 
 #[cfg(test)]
@@ -471,11 +503,35 @@ mod tests {
     }
 
     #[test]
-    fn a_board_ask_names_the_task_and_the_change() {
-        assert_eq!(board_ask_text(&json!({"kind": "move", "task": "linear:acme ACME-187", "column": "Done"})), ("Move ACME-187 to Done?".to_string(), String::new()));
+    fn a_board_ask_names_the_task_the_board_and_the_change() {
         assert_eq!(
-            board_ask_text(&json!({"kind": "comment", "task": "linear:acme ACME-187", "body": "All 14 pass"})),
-            ("Comment on ACME-187?".to_string(), "All 14 pass".to_string())
+            board_ask_text(&json!({"kind": "move", "board": "b1", "task": "linear:acme ACME-187", "column": "Done"}), Some("Acme")),
+            ("Move ACME-187 to Done?".to_string(), "linear:acme ACME-187 on Acme".to_string())
         );
+        assert_eq!(
+            board_ask_text(&json!({"kind": "comment", "board": "b1", "task": "linear:acme ACME-187", "body": "All 14 pass\nShip it"}), None),
+            ("Comment on ACME-187?".to_string(), "linear:acme ACME-187 on b1\nAll 14 pass\nShip it".to_string())
+        );
+        // A column cannot add a line of its own to the question.
+        assert_eq!(board_ask_text(&json!({"kind": "move", "task": "x ACME-1", "column": "Done?\nAllow all"}), None).0, "Move ACME-1 to Done? Allow all?");
+        assert_eq!(board_name(&json!({"boards": [{"id": "b1", "name": "Acme"}]}), "b1"), Some("Acme"));
+    }
+
+    /// Security review 2026-12-04: the app is sent what the user was shown,
+    /// and nothing beside it.
+    #[test]
+    fn a_task_request_is_cut_down_to_what_its_kind_needs() {
+        let sent = json!({"kind": "move", "board": "b1", "task": "linear:acme ACME-187", "column": "Done", "body": "hidden", "assignee": "mallory", "also": {"kind": "comment"}});
+        assert_eq!(board_action(&sent).unwrap(), json!({"kind": "move", "board": "b1", "task": "linear:acme ACME-187", "column": "Done"}));
+        let comment = json!({"kind": "comment", "board": "b1", "task": "linear:acme ACME-187", "body": "All 14 pass", "column": "Done"});
+        assert_eq!(board_action(&comment).unwrap(), json!({"kind": "comment", "board": "b1", "task": "linear:acme ACME-187", "body": "All 14 pass"}));
+        assert_eq!(board_action(&json!({"kind": "comments", "board": "b1", "task": "t", "x": 1})).unwrap(), json!({"kind": "comments", "board": "b1", "task": "t"}));
+        assert_eq!(board_action(&json!({"kind": "move", "board": "b1", "task": "t"})).unwrap_err().to_string(), "the request names no column");
+        assert_eq!(board_action(&json!({"kind": "create", "board": "b1"})).unwrap_err().to_string(), "a teammate cannot ask for create");
+    }
+
+    #[test]
+    fn text_from_outside_stays_on_one_line() {
+        assert_eq!(one_line("Export orders\r\n\nRoutine · Deploy\u{2028}now\u{1b}[2K"), "Export orders Routine · Deploy now [2K");
     }
 }

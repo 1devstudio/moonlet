@@ -41,10 +41,11 @@ Limits
 
 Board changes that ask first
 
-- [ ] Until the user allows a teammate's Board changes, `moonlet task move` and `moonlet task comment` wait: the daemon lists the ask in `team.board_asks` ("Move ACME-187 to Done?", or "Comment on ACME-187?" with the text) and sends `team.changed`.
+- [ ] Until the user allows a teammate's Board changes, `moonlet task move` and `moonlet task comment` wait: the daemon lists the ask in `team.board_asks` ("Move ACME-187 to Done?" or "Comment on ACME-187?", with the task, the board and the comment's text) and sends `team.changed`.
 - [ ] `team.board_answer` with `allow` lets the change go to the app; without, the command ends with "the user denied it". With `always` the teammate's Board changes are allowed from then on.
 - [ ] An ask not answered in 10 minutes ends the command with "the user did not answer; ask again later or go on with other work".
 - [ ] Reading a task's comments never asks.
+- [ ] A request carries only its kind's fields to the app: any other field a teammate adds is dropped, and a move without a column or a comment without a text is refused.
 
 Desktop
 
@@ -76,9 +77,10 @@ The design's Routines tab, New routine dialog, ask card and limit card. The dial
 ## Security considerations
 
 - A routine's text is the user's own and runs as a message in the teammate's chat, under the teammate's rules and mode. Only the app sets routines: `team.update` is not a local method.
-- What sets a task routine off comes from the tracker: a task's key and title go into the message, the title on one line, under the routine's own text. A title is text other people can write, so a routine that tells the teammate to act on "the task" acts on text from outside; the teammate's rules, its limits and Ask first are what bound it.
+- What sets a task routine off comes from the tracker: a task's key, title, column and board go into the message, each on one line and without control characters, as do a session's name and its pull request's address. A title is text other people can write, so a routine that tells the teammate to act on "the task" acts on text from outside; the teammate's rules, its limits and Ask first are what bound it.
 - The spend limit bounds what a runaway routine or a loop of asks can cost. It counts what Claude reports per chat, read every 15 seconds, so a turn under way can pass the limit by what it costs.
-- A board ask is answered only by the app. Allowing one change allows that change only; the ask carries the task and the column or the comment's text as the teammate sent them.
+- A board ask is answered only by the app. Allowing one change allows that change only. A teammate's request is cut down to what its kind needs (the board, the task, and the column or the comment's text) before anything else: the card shows the task as its tracker knows it, the board and the whole comment, and the app is sent exactly that, so no field the user did not see rides along. This holds for changes that do not ask first too.
+- Two sessions asked for at one moment cannot both take the last place under the sessions limit: a place is held from the check until the session is listed.
 
 ## Out of scope
 
