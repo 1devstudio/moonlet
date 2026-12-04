@@ -116,6 +116,17 @@ pub const TEAM_ASK: &str = "team.ask";
 /// [`TeamAnswer`] → [`TeamAsk`]: the asked teammate's chat answers, and the
 /// chat that asked gets the answer (X131).
 pub const TEAM_ANSWER: &str = "team.answer";
+/// `{ id }` → [`MemoryOverview`] of teammate `id` (X133).
+pub const TEAM_MEMORY: &str = "team.memory";
+/// [`TeamMemoryPath`] → `{ text }`: a file of the teammate's memory.
+pub const TEAM_MEMORY_READ: &str = "team.memory_read";
+/// [`TeamMemoryWrite`] → [`MemoryOverview`]: the user's edit of `MEMORY.md`
+/// or of the team's `TEAM.md`.
+pub const TEAM_MEMORY_WRITE: &str = "team.memory_write";
+/// [`TeamMemoryNight`] → [`MemoryOverview`]: puts a night's `MEMORY.md` back.
+pub const TEAM_MEMORY_RESTORE: &str = "team.memory_restore";
+/// [`TeamMemorySearch`] → [`MemoryHit`]s.
+pub const TEAM_MEMORY_SEARCH: &str = "team.memory_search";
 /// `{}` → [`BoardAsk`]s: the task changes teammates wait for the user to
 /// allow (X132).
 pub const TEAM_BOARD_ASKS: &str = "team.board_asks";
@@ -2217,6 +2228,32 @@ pub struct TeamUpdate {
     /// Today's limit only, in dollars.
     #[serde(default)]
     pub raise_today: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamMemoryPath {
+    pub id: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamMemoryWrite {
+    pub id: String,
+    /// `MEMORY.md` or `TEAM.md`.
+    pub path: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamMemoryNight {
+    pub id: String,
+    pub day: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamMemorySearch {
+    pub id: String,
+    pub query: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -199,4 +199,31 @@ describe("team", () => {
     await browser.waitUntil(() => !rina().routines?.length);
     await expect($(routines)).toHaveText(expect.stringContaining("No routines"));
   });
+
+  // X133: the Memory tab lists a teammate's files, edits one and finds a line.
+  it("shows a teammate's memory, saves an edit and searches it", async () => {
+    const ws = rpc<{ id: string }[]>(w, "workspace.list", {});
+    const nora = rpc<Teammate>(w, "team.hire", { workspace: ws[0].id, name: "Nora", role: "QA" });
+    rpc(w, "team.memory_write", { id: nora.id, path: "TEAM.md", text: "- Ship small PRs (from you)\n" });
+    await row("Nora").click();
+    await $(tab("Memory")).click();
+    const memory = '//aside[@aria-label="Memory"]';
+    const file = (name: string) => $(`${memory}//button[@data-memory="${name}"]`);
+    await expect(file("MEMORY.md")).toHaveText(expect.stringContaining("own notes · 0 / 2,500"));
+    await expect(file("TEAM.md")).toHaveText(expect.stringContaining("shared by team · 28 / 2,500"));
+    await expect($(memory)).toHaveText(expect.stringContaining("Nothing logged yet"));
+
+    await file("MEMORY.md").click();
+    const dialog = '//div[@role="dialog"]';
+    const save = `${dialog}//button[normalize-space()="Save"]`;
+    await expect($(save)).toBeDisabled();
+    await fill(`${dialog}//textarea[@aria-label="MEMORY.md"]`, "Deploys go out on Tuesdays.");
+    await expect($(`${dialog}//span[@aria-label="Size"]`)).toHaveText("27 / 2,500");
+    await $(save).click();
+    await expect(file("MEMORY.md")).toHaveText(expect.stringContaining("own notes · 27 / 2,500"));
+    expect(rpc<{ text: string }>(w, "team.memory_read", { id: nora.id, path: "MEMORY.md" }).text).toBe("Deploys go out on Tuesdays.");
+
+    await fill(`${memory}//input[@aria-label="Search memory"]`, "tuesdays");
+    await expect($(`${memory}//button[@data-hit="MEMORY.md"]`)).toHaveText(expect.stringContaining("Deploys go out on Tuesdays."));
+  });
 });

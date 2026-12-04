@@ -5246,7 +5246,10 @@ impl Daemon {
                 let _ = tokio::task::spawn_blocking(move || {
                     sessions.sample_team_spend();
                     let now = now_ms();
-                    sessions.run_due_routines(now, moonlet_core::team::local_offset_s(now));
+                    let offset = moonlet_core::team::local_offset_s(now);
+                    sessions.run_due_routines(now, offset);
+                    // Memory is gone through at night (X133).
+                    sessions.run_nightly(now, offset);
                 })
                 .await;
             }
@@ -9368,6 +9371,28 @@ impl Daemon {
                     }
                 }
                 self.ask_app_for_task(workspace, action).await
+            }
+            m::TEAM_MEMORY => {
+                let r: m::TeamId = params(p)?;
+                ok({ let w = self.sessions.clone(); blocking(move || w.team_memory(&r.id)).await? })
+            }
+            m::TEAM_MEMORY_READ => {
+                let r: m::TeamMemoryPath = params(p)?;
+                let w = self.sessions.clone();
+                let text = blocking(move || w.team_memory_read(&r.id, &r.path)).await?;
+                ok(serde_json::json!({ "text": text }))
+            }
+            m::TEAM_MEMORY_WRITE => {
+                let r: m::TeamMemoryWrite = params(p)?;
+                ok({ let w = self.sessions.clone(); blocking(move || w.team_memory_write(&r.id, &r.path, &r.text)).await? })
+            }
+            m::TEAM_MEMORY_RESTORE => {
+                let r: m::TeamMemoryNight = params(p)?;
+                ok({ let w = self.sessions.clone(); blocking(move || w.team_memory_restore(&r.id, &r.day)).await? })
+            }
+            m::TEAM_MEMORY_SEARCH => {
+                let r: m::TeamMemorySearch = params(p)?;
+                ok({ let w = self.sessions.clone(); blocking(move || w.team_memory_search(&r.id, &r.query)).await? })
             }
             m::TEAM_BOARD_ASKS => ok(w.board_asks().list()),
             m::TEAM_BOARD_ANSWER => {

@@ -3,7 +3,7 @@
 
 import { create } from "zustand";
 import { onDaemonEvent, onHostStatus, rpc } from "./daemon";
-import { EV, M, type BoardAsk, type Session, type TeamAsk, type TeamHire, type Teammate } from "./protocol";
+import { EV, M, type BoardAsk, type MemoryHit, type MemoryOverview, type Session, type TeamAsk, type TeamHire, type Teammate } from "./protocol";
 import { errorToast, toast, useStore } from "./store";
 import { type TeamPatch, patched, stopTargets } from "./team";
 
@@ -14,11 +14,13 @@ interface TeamState {
   asks: Record<string, TeamAsk[]>;
   /** The task changes teammates wait for the user to allow, per host (X132). */
   boardAsks: Record<string, BoardAsk[]>;
+  /** Each teammate's memory as its Memory tab lists it (X133), by teammate. */
+  memory: Record<string, MemoryOverview>;
   /** The teammate the main area shows instead of a session. */
   open: { host: string; id: string } | null;
 }
 
-export const useTeam = create<TeamState>(() => ({ team: {}, asks: {}, boardAsks: {}, open: null }));
+export const useTeam = create<TeamState>(() => ({ team: {}, asks: {}, boardAsks: {}, memory: {}, open: null }));
 
 const NONE: Teammate[] = [];
 export const teamOf = (s: TeamState, host: string | undefined): Teammate[] => (host ? s.team[host] : undefined) ?? NONE;
@@ -53,6 +55,49 @@ export function answerBoardAsk(host: string, id: string, allow: boolean, always 
     void loadTeam(host);
   });
 }
+
+const keepMemory = (id: string, o: MemoryOverview) => useTeam.setState((s) => ({ memory: { ...s.memory, [id]: o } }));
+
+/** Reads what a teammate's Memory tab lists. */
+export async function loadMemory(host: string, id: string) {
+  try {
+    keepMemory(id, await rpc<MemoryOverview>(host, M.teamMemory, { id }));
+  } catch (e) {
+    errorToast(e);
+  }
+}
+
+/** A file of a teammate's memory, or null when it cannot be read. */
+export const readMemory = (host: string, id: string, path: string): Promise<string | null> =>
+  rpc<{ text: string }>(host, M.teamMemoryRead, { id, path }).then(
+    (r) => r.text,
+    () => null,
+  );
+
+/** Saves the user's edit of `MEMORY.md` or `TEAM.md`; whether it was kept. */
+export async function saveMemory(host: string, id: string, path: string, text: string): Promise<boolean> {
+  try {
+    keepMemory(id, await rpc<MemoryOverview>(host, M.teamMemoryWrite, { id, path, text }));
+    return true;
+  } catch (e) {
+    errorToast(e);
+    return false;
+  }
+}
+
+/** Puts `MEMORY.md` back to what it was before the night of `day`. */
+export async function restoreMemory(host: string, id: string, day: string): Promise<boolean> {
+  try {
+    keepMemory(id, await rpc<MemoryOverview>(host, M.teamMemoryRestore, { id, day }));
+    toast("MEMORY.md restored");
+    return true;
+  } catch (e) {
+    errorToast(e);
+    return false;
+  }
+}
+
+export const searchMemory = (host: string, id: string, query: string): Promise<MemoryHit[]> => rpc<MemoryHit[]>(host, M.teamMemorySearch, { id, query }).catch(() => []);
 
 /** The user takes a session over from the teammate that started it. */
 export async function takeOver(host: string, s: Pick<Session, "id" | "name">) {

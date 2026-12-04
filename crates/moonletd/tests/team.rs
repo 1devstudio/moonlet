@@ -126,3 +126,38 @@ async fn hears_team_changed(app: &mut moonlet_core::client::Client) {
         }
     }
 }
+
+/// X133: the Memory tab's RPCs: the user reads and edits a teammate's
+/// notes and the team's file, which outlive a restart; a path outside the
+/// memory folder and a caller that is not the app are refused.
+#[tokio::test]
+async fn a_teammates_memory_is_read_edited_and_kept() {
+    use serde_json::Value;
+    let mut d = Daemon::start(tempfile::tempdir().unwrap(), &[]).await;
+    let ws: Vec<Workspace> = d.call(methods::WORKSPACE_LIST, json!({})).await;
+    let mira: Teammate = d.call(methods::TEAM_HIRE, json!({"workspace": ws[0].id, "name": "Mira", "role": "CTO"})).await;
+    let quinn: Teammate = d.call(methods::TEAM_HIRE, json!({"workspace": ws[0].id, "name": "Quinn", "role": "QA"})).await;
+
+    let empty: Value = d.call(methods::TEAM_MEMORY, json!({"id": mira.id})).await;
+    assert_eq!(empty, json!({"files": [{"path": "MEMORY.md", "chars": 0, "limit": 2500}, {"path": "TEAM.md", "chars": 0, "limit": 2500}], "logs": [], "notes": [], "nights": []}));
+    let saved: Value = d.call(methods::TEAM_MEMORY_WRITE, json!({"id": mira.id, "path": "MEMORY.md", "text": "Deploys go out on Tuesdays.\n"})).await;
+    assert_eq!(saved["files"][0], json!({"path": "MEMORY.md", "chars": 28, "limit": 2500}));
+    let _: Value = d.call(methods::TEAM_MEMORY_WRITE, json!({"id": mira.id, "path": "TEAM.md", "text": "- Ship small PRs (from you)\n"})).await;
+    let theirs: Value = d.call(methods::TEAM_MEMORY_READ, json!({"id": quinn.id, "path": "TEAM.md"})).await;
+    assert_eq!(theirs, json!({"text": "- Ship small PRs (from you)\n"}));
+    let hits: Value = d.call(methods::TEAM_MEMORY_SEARCH, json!({"id": mira.id, "query": "tuesdays"})).await;
+    assert_eq!(hits, json!([{"path": "MEMORY.md", "line": 1, "text": "Deploys go out on Tuesdays."}]));
+
+    let err = d.try_call(methods::TEAM_MEMORY_READ, json!({"id": mira.id, "path": "../../team.json"})).await.unwrap_err();
+    assert!(err.contains("../../team.json is no memory file"), "{err}");
+    let err = d.try_call(methods::TEAM_MEMORY_WRITE, json!({"id": mira.id, "path": "MEMORY.md", "text": "x".repeat(2501)})).await.unwrap_err();
+    assert!(err.contains("2501 characters; 2500 at most"), "{err}");
+    // A teammate's own `moonlet`, or any other local process, reads no memory this way.
+    let mut cli = moonlet_core::client::Client::connect(&d.socket, "moonlet-cli").await.unwrap();
+    let err = cli.request::<_, Value>(methods::TEAM_MEMORY_READ, json!({"id": quinn.id, "path": "MEMORY.md"})).await.unwrap_err();
+    assert!(err.to_string().contains("only the moonlet app does that"), "{err}");
+
+    d.restart().await;
+    let kept: Value = d.call(methods::TEAM_MEMORY_READ, json!({"id": mira.id, "path": "MEMORY.md"})).await;
+    assert_eq!(kept, json!({"text": "Deploys go out on Tuesdays.\n"}));
+}
