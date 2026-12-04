@@ -810,13 +810,20 @@ impl SessionManager {
         if req.chat_mode.as_deref().is_some_and(|m| !crate::team::CHAT_MODES.contains(&m)) {
             bail!("a teammate's chat runs in manual, acceptEdits or auto");
         }
-        let relaunch = req.chat_mode.is_some() || req.write_dirs.is_some();
+        let relaunch = req.chat_mode.is_some() || req.write_dirs.is_some() || req.connectors.is_some();
         let now = self.team.get(&req.id).with_context(|| format!("no teammate {}", req.id))?;
         if let Some(dirs) = req.write_dirs.take() {
             req.write_dirs = Some(self.checked_write_dirs(dirs, &now.write_dirs)?);
         }
         if let Some(ids) = &req.project_ids {
             self.check_team_projects(&now.workspace, ids)?;
+        }
+        // A running chat must be able to take new rules before they are
+        // saved: a connector taken away in the settings alone would stay
+        // allowed in the chat.
+        let running = now.chat.filter(|c| self.chats.get().is_some_and(|chats| chats.state(*c).is_ok()));
+        if relaunch && running.is_some() {
+            self.teammate_launch(&now, bin).with_context(|| format!("{}'s chat cannot take the change, so nothing was saved", now.name))?;
         }
         let pausing = req.paused == Some(true) && !now.paused;
         let t = self.team.update(req)?;
@@ -830,9 +837,11 @@ impl SessionManager {
         }
         // A chat that runs takes its new mode and folders from its next
         // message, which starts its agent again.
-        if let (true, Some(chat), Some(chats)) = (relaunch, t.chat, self.chats.get()) {
-            if let Ok(launch) = self.teammate_launch(&t, bin) {
-                let _ = chats.relaunch(chat, launch);
+        if let (true, Some(chat), Some(chats)) = (relaunch, running, self.chats.get()) {
+            let took = self.teammate_launch(&t, bin).and_then(|launch| chats.relaunch(chat, launch));
+            if let Err(e) = took {
+                self.emit_team();
+                return Err(e.context(format!("saved, but {}'s chat still runs by its old rules: close its chat", t.name)));
             }
         }
         self.emit_team();
@@ -1008,6 +1017,12 @@ impl SessionManager {
     /// The workspace whose boards terminal `t` reads (X127): its teammate's,
     /// or its session's.
     pub fn board_workspace(&self, t: TerminalId) -> Result<String> {
+        // Its chat, or a session it started.
+        if let Some(m) = self.teammate_behind(t) {
+            if m.paused {
+                bail!("{} is paused", m.name);
+            }
+        }
         if let Some(m) = self.teammate_of(t) {
             return Ok(m.workspace);
         }
@@ -6044,6 +6059,26 @@ mod tests {
         assert!(mgr.list_team().is_empty());
     }
 
+    /// X127: a connector is not taken away in the settings alone: when the
+    /// running chat cannot be given its new rules, nothing is saved.
+    #[tokio::test]
+    async fn a_connector_is_not_taken_away_when_the_chat_cannot_get_its_new_rules() {
+        let (_repo, home, mgr, _chats) = structured().await;
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        let t = mgr.hire_teammate(TeamHire { workspace: ws, name: "Mira".into(), role: "CTO".into(), ..Default::default() }).unwrap();
+        mgr.teammate_chat(&t.id, bin).unwrap();
+        let given = mgr.update_teammate(TeamUpdate { id: t.id.clone(), connectors: Some(vec!["linear".into()]), ..Default::default() }, bin).unwrap();
+        assert_eq!(given.connectors, ["linear"]);
+        // Its folder is gone and cannot be made again.
+        let dir = home.path().join("team").join(&t.id);
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, "in the way").unwrap();
+        let err = mgr.update_teammate(TeamUpdate { id: t.id.clone(), connectors: Some(vec![]), ..Default::default() }, bin).unwrap_err();
+        assert!(err.to_string().starts_with("Mira's chat cannot take the change, so nothing was saved"), "{err}");
+        assert_eq!(mgr.list_team()[0].connectors, ["linear"]);
+    }
+
     /// X127: the chat asks before anything outside its rules, and the
     /// teammate's own mode caps its sessions.
     #[tokio::test]
@@ -6060,6 +6095,13 @@ mod tests {
         assert_eq!(s.mode.as_deref(), Some("acceptEdits"));
         let err = mgr.create_session(spawn_req(&r.id, "Wider", Some("auto"), Some(chat))).await.unwrap_err();
         assert_eq!(err.to_string(), "permission mode auto is more permissive than the parent's acceptEdits");
+        // Paused, it reads no board.
+        assert_eq!(mgr.board_workspace(chat).unwrap(), t.workspace);
+        mgr.update_teammate(TeamUpdate { id: t.id.clone(), paused: Some(true), ..Default::default() }, Path::new("/opt/moonlet")).unwrap();
+        assert_eq!(mgr.board_workspace(chat).unwrap_err().to_string(), "Quinn is paused");
+        // Nor does a session it started.
+        assert_eq!(mgr.board_workspace(s.terminals[0]).unwrap_err().to_string(), "Quinn is paused");
+        mgr.update_teammate(TeamUpdate { id: t.id.clone(), paused: Some(false), ..Default::default() }, Path::new("/opt/moonlet")).unwrap();
         // A request to change tasks is the chat's own only with its secret.
         let err = mgr.teammate_task_workspace(chat, "guess", "comments").unwrap_err();
         assert_eq!(err.to_string(), "this is not Quinn's chat");

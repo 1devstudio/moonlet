@@ -2,10 +2,12 @@
 // chat, the Hire dialog, and the line saying who started a session.
 import { ChevronDown, ChevronRight, MessageCircleQuestion, MoreHorizontal, Pause, Plus } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { chatKey, useChat } from "../lib/chat";
 import { cx } from "../lib/cx";
-import type { AgentState, Session, Teammate, WorkspaceColor } from "../lib/protocol";
+import { rpc } from "../lib/daemon";
+import { M, type AgentState, type Session, type Teammate, type WorkspaceColor } from "../lib/protocol";
 import { errorMessage, shownWorkspace, useStore } from "../lib/store";
-import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, sessionMode, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects } from "../lib/team";
+import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, connectorSwitches, noConnectors, toggleConnector, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, sessionMode, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects } from "../lib/team";
 import { hire, letGo, openTeammate, setPaused, startChat, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
 import { AgentView } from "./AgentView";
 import { Menu } from "./Menu";
@@ -219,6 +221,26 @@ function ProfileField({ host, t, field, label, hint, area }: { host: string; t: 
   );
 }
 
+/** The connectors the teammate's chat uses without asking: the MCP servers
+ *  its chat lists, asked for when the Profile opens. */
+function Connectors({ host, t }: { host: string; t: Teammate }) {
+  const servers = useChat((s) => (t.chat == null ? null : s.chats[chatKey(host, t.chat)]?.mcp_servers));
+  useEffect(() => {
+    if (t.chat != null) void rpc(host, M.chatMcp, { id: t.chat, action: "refresh" }).catch(() => {});
+  }, [host, t.chat]);
+  const rows = connectorSwitches(t, servers);
+  return (
+    <Section title="Connectors" hint={`What ${t.name} uses without asking. A connector can change things, not only read them.`}>
+      <Card>
+        {rows.map((c) => (
+          <SwitchRow key={c.name} label={c.name} hint={c.hint} on={c.on} onChange={() => updateTeammate(host, toggleConnector(t, c.name))} />
+        ))}
+        {rows.length === 0 && <Row label="No connectors" hint={noConnectors(t, servers)} />}
+      </Card>
+    </Section>
+  );
+}
+
 /** The folders the teammate may write files in, besides its own. */
 function WriteDirs({ host, t }: { host: string; t: Teammate }) {
   const [path, setPath] = useState("");
@@ -303,6 +325,7 @@ function Profile({ host, t, workspace }: { host: string; t: Teammate; workspace:
         </Field>
         <WriteDirs host={host} t={t} />
       </Section>
+      <Connectors host={host} t={t} />
       <Section title="Let go">
         <Card danger>
           <Row label={`Let ${t.name} go`} hint={`The sessions ${t.name} started are kept, as yours.`}>

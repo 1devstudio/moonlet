@@ -125,7 +125,7 @@ export function withTemplate(f: HireForm, role: string): HireForm {
 export const chatToStart = (t: Teammate, known: boolean): boolean => !t.paused && !(t.chat != null && known);
 
 /** A change `team.update` takes. */
-export type TeamPatch = { id: string } & Partial<Pick<Teammate, "name" | "role" | "instructions" | "mode" | "project_ids" | "all_projects" | "paused" | "board_changes" | "chat_mode" | "write_dirs">>;
+export type TeamPatch = { id: string } & Partial<Pick<Teammate, "name" | "role" | "instructions" | "mode" | "project_ids" | "all_projects" | "paused" | "board_changes" | "chat_mode" | "write_dirs" | "connectors">>;
 
 /** The Profile's switch per project of the workspace: on where the teammate
  *  may work, and locked on while it may work in every project. */
@@ -146,6 +146,28 @@ export const sessionMode = (t: Teammate): string => t.mode ?? "manual";
 
 /** The mode of the teammate's own chat, as the Profile shows it. */
 export const chatMode = (t: Teammate): string => t.chat_mode ?? "manual";
+
+/** The Profile's switch per connector: the chat's MCP servers by name, and
+ *  any the teammate was given that the chat does not list now, kept on. */
+export function connectorSwitches(t: Teammate, servers: readonly { name: string; status: string }[] | null | undefined): { name: string; on: boolean; hint: string | undefined }[] {
+  const given = t.connectors ?? [];
+  const listed = (servers ?? []).map((s) => ({ name: s.name, on: given.includes(s.name), hint: s.status === "connected" ? undefined : s.status === "needs-auth" ? "Needs sign-in" : "Not connected" }));
+  // Before the chat answered, nothing is known about what it lists.
+  const gone = given.filter((n) => !listed.some((l) => l.name === n)).map((name) => ({ name, on: true, hint: servers == null && t.chat != null ? `Asking ${t.name}'s chat` : "Not in this chat now" }));
+  return [...listed, ...gone].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** What the Profile says when it lists no connector. */
+export function noConnectors(t: Teammate, servers: readonly unknown[] | null | undefined): string {
+  if (t.chat == null) return `They show once ${t.name}'s chat has started.`;
+  return servers == null ? `Asking ${t.name}'s chat for its connectors.` : "Claude has none set up in this chat.";
+}
+
+/** Turns one connector's switch. */
+export function toggleConnector(t: Teammate, name: string): TeamPatch {
+  const given = t.connectors ?? [];
+  return { id: t.id, connectors: given.includes(name) ? given.filter((n) => n !== name) : [...given, name] };
+}
 
 /** What the mode lets the teammate's chat do without asking. */
 export function chatModeHint(name: string, mode: string): string {

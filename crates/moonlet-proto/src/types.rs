@@ -1071,6 +1071,9 @@ pub struct Teammate {
     /// Folders it may write files in, besides its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub write_dirs: Vec<String>,
+    /// The connectors (MCP servers) whose tools its chat uses without asking.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connectors: Vec<String>,
     /// Its chat's terminal, once started.
     #[serde(default)]
     pub chat: Option<u32>,

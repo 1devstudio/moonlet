@@ -1029,6 +1029,8 @@ export interface Teammate {
   chat_mode?: string | null;
   /** Folders it may write files in, besides its own. */
   write_dirs?: string[];
+  /** The connectors (MCP servers) whose tools its chat uses without asking. */
+  connectors?: string[];
   /** Its chat's terminal, once started. */
   chat?: number | null;
   hired_at: number;

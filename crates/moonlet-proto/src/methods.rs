@@ -2181,6 +2181,9 @@ pub struct TeamUpdate {
     /// Replaces the folders it may write files in.
     #[serde(default)]
     pub write_dirs: Option<Vec<String>>,
+    /// Replaces the connectors its chat uses without asking.
+    #[serde(default)]
+    pub connectors: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
