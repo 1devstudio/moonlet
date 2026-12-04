@@ -632,6 +632,23 @@ describe("Tasks mode", () => {
     await tasksButton().click();
   });
 
+  // X134: a task's card carries the mark of each teammate whose session works on it.
+  it("marks a task's card with the teammate whose session works on it (X134)", async () => {
+    const [ws] = rpc<{ id: string }[]>(w, "workspace.list", {});
+    const mira = rpc<{ id: string }>(w, "team.hire", { workspace: ws.id, name: "Mira", role: "CTO" });
+    const { chat } = rpc<{ chat: number }>(w, "team.chat", { id: mira.id });
+    const mark = () => card("acme/storefront#12", "Open").$('.//*[@role="img"][@aria-label="Mira works on this"]');
+    await expect(mark()).not.toBeExisting();
+    const started = rpc<{ id: string }>(w, "session.create", { project_id: projectId(w), name: "Checkout by Mira", branch: "12-checkout-by-mira", agent: "none", spawned_by: chat });
+    try {
+      await expect(mark()).toBeDisplayed({ wait: 10_000 });
+    } finally {
+      rpc(w, "session.archive", { id: started.id });
+      rpc(w, "team.let_go", { id: mira.id });
+    }
+    await expect(mark()).not.toBeExisting();
+  });
+
   it("copies a task's key from its detail", async () => {
     await card("acme/storefront#19", "Open").$('//button[normalize-space()="Saved carts"]').click();
     await $('//aside[@aria-label="Task detail"]').$('.//button[@title="Copy issue key"]').click();

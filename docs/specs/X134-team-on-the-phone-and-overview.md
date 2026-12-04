@@ -33,7 +33,7 @@ Phone: a teammate's page
 - [ ] **Chat** is the teammate's chat, started when it has none and it is not paused. A task change that waits (X132) is a card above it with how long it has waited ("Waiting 4 min") and **Allow**, **Always** and **Deny**. At the daily limit a card says so and offers the raise (X132). Under the chat a line says when the teammate is paused or stopped at its limit.
 - [ ] **Work** has the summary line, **Stop all**, the sessions the teammate started (a tap opens one), and what it and its teammates asked each other (X131).
 - [ ] **Routines** lists each routine with a switch; a tap opens it to edit or remove, and **New routine…** adds one of the three kinds (X132). **Limits** sets the sessions at once, the spend per day and whether task changes ask first.
-- [ ] **Memory** lists the two files with their sizes, what the last night changed with **Undo**, the logs and the notes (X133). A tap opens a file to read. The phone does not edit memory.
+- [ ] **Memory** lists the two files with their sizes, what the last night changed with **Undo**, the logs and the notes (X133). A tap opens a file to read. Editing and searching came with X136.
 - [ ] The Hire sheet picks a role from the templates, a name, whom the teammate reports to and what it does. The teammate may work in every project of the workspace.
 
 Phone: the Inbox
@@ -43,7 +43,7 @@ Phone: the Inbox
 
 What a phone may call
 
-- [ ] A phone may call `team.list`, `team.hire`, `team.update`, `team.chat`, `team.asks`, `team.board_asks`, `team.board_answer`, `team.memory`, `team.memory_read` and `team.memory_restore`. `team.let_go`, `team.take_over`, `team.memory_write` and `team.memory_search` stay the Mac's.
+- [ ] A phone may call `team.list`, `team.hire`, `team.update`, `team.chat`, `team.asks`, `team.board_asks`, `team.board_answer`, `team.memory`, `team.memory_read` and `team.memory_restore`. `team.let_go`, `team.take_over`, `team.memory_write` and `team.memory_search` stayed the Mac's until X136.
 - [ ] A phone's `team.hire` carries only the workspace, name, role, instructions, colour and projects, and its `team.update` only `paused`, `routines`, the two limits, `raise_today`, `board_changes` and `reports_to`. The daemon drops any other field before the method runs: a phone sets no mode of the teammate's chat or of its sessions, no write folders and no connectors, and does not change who a hired teammate is. A teammate hired from a phone starts sessions in Manual until the Mac says otherwise.
 
 The demo
@@ -71,14 +71,13 @@ None.
 
 - A paired phone is the user's, and already runs commands on the Mac through terminals. Still, the team methods a phone gets are the ones its screens use, and a phone cannot widen what a teammate's own chat does on the Mac unasked: a phone's hire and update are cut down to a short list of fields, so the modes, the folders the chat writes in, the connectors it uses without asking, and any field added later are the Mac's alone. This holds on every path a phone's request takes, since the daemon cuts the request where it decides the caller is a phone.
 - A phone answers a task change as the Mac's app does: **Always** allows that teammate's Board changes from then on.
-- A phone reads a teammate's memory and puts a night back; it does not write memory, so text typed on a phone never becomes a teammate's standing notes.
+- A phone reads a teammate's memory and puts a night back. Writing it came with X136, which says why that widens nothing.
 - Names, roles, asks and memory are text a teammate or a tracker wrote: the phone renders them as text.
 
 ## Out of scope
 
 - The overview's "Last did" column and its feed of the day: X135.
-- Picking a teammate's projects, connectors, write folders and modes on the phone, letting a teammate go and taking a session over from the phone.
-- Editing and searching memory on the phone.
+- Picking a teammate's connectors, write folders and modes on the phone. Its projects at hiring, letting go, taking over, and editing and searching memory: X136.
 - Marks on the phone's Tasks cards, and marks for a session on another member of the account.
 - Teammates of a host the phone reaches only through its central host's copies.
 

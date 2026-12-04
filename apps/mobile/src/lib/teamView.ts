@@ -66,3 +66,29 @@ export function rowEnd(end: TeamRow["end"]): { label: string; needs: boolean } {
       return { label: "Resting", needs: false };
   }
 }
+
+type Named = { id: string; name: string };
+
+/** The Hire sheet's projects (X136): "Every project" while none is
+ *  picked, then each project of the workspace. */
+export function hireProjectPicks(picked: readonly string[], projects: readonly Named[]): { id: string; label: string; on: boolean }[] {
+  return [{ id: "", label: "Every project", on: picked.length === 0 }, ...projects.map((p) => ({ id: p.id, label: p.name, on: picked.includes(p.id) }))];
+}
+
+/** The picked projects after a tap, in the workspace's order; "Every
+ *  project" (`""`) picks none, which means all of them. */
+export function pickHireProject(picked: readonly string[], projects: readonly Named[], id: string): string[] {
+  if (!id) return [];
+  const on = new Set(picked);
+  if (!on.delete(id)) on.add(id);
+  return projects.map((p) => p.id).filter((p) => on.has(p));
+}
+
+/** What the Hire sheet says the teammate may work in. */
+export function hireProjectsNote(name: string, picked: readonly string[], projects: readonly Named[]): string {
+  const who = name.trim() || "The teammate";
+  const names = projects.filter((p) => picked.includes(p.id)).map((p) => p.name);
+  if (names.length === 0) return `${who} may work in every project of the workspace, new ones too.`;
+  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+  return `${who} may work in ${list} only.`;
+}

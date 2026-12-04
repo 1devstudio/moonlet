@@ -12,6 +12,7 @@ const w = world();
 interface Teammate {
   id: string;
   name: string;
+  connectors?: string[];
   role: string;
   all_projects: boolean;
   project_ids: string[];
@@ -92,6 +93,16 @@ describe("team", () => {
     expect([writer.chat_mode, writer.write_dirs]).toEqual(["acceptEdits", [notes]]);
     await $(`${profile}//button[@aria-label="Remove ${notes}"]`).click();
     await browser.waitUntil(() => !rpc<Teammate[]>(w, "team.list", {})[0].write_dirs?.length);
+
+    // A connector Quinn was given shows with its switch on, though this
+    // chat lists none; switched off, Quinn asks before using it again.
+    rpc(w, "team.update", { id: writer.id, connectors: ["linear"] });
+    const linear = $(`${profile}//div[span[normalize-space()="linear"]]/following-sibling::button[@role="switch"]`);
+    await expect(linear).toHaveAttribute("aria-checked", "true");
+    await expect($(profile)).toHaveText(expect.stringContaining("Not in this chat now"));
+    await linear.click();
+    await browser.waitUntil(() => !rpc<Teammate[]>(w, "team.list", {})[0].connectors?.length);
+    await expect($(profile)).toHaveText(expect.stringContaining("No connectors"));
 
     // The header's Panel button hides the panel and shows it again.
     const toggle = '//header[@aria-label="Teammate"]//button[normalize-space()="Panel"]';
