@@ -1283,7 +1283,7 @@ impl SessionManager {
                         }
                         // The teammate allows only what it was shown whole: a
                         // request too long for that stays the user's.
-                        let Some(shown) = crate::team::request_shown(&ask.input) else { continue };
+                        let Some(shown) = crate::team::request_shown(&ask.tool, &ask.input, ask.diff.as_deref()) else { continue };
                         waiting.push((terminal, ask.id.clone()));
                         let n = {
                             let mut all = self.handed.lock().unwrap();
