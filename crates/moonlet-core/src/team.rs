@@ -658,9 +658,21 @@ pub fn request_line(summary: &str) -> String {
     if line.chars().count() > REQUEST_SHOWN { format!("{}…", line.chars().take(REQUEST_SHOWN).collect::<String>()) } else { line }
 }
 
+/// The most characters of a request's input a teammate is shown whole.
+const INPUT_SHOWN: usize = 4000;
+
+/// The whole input of a session's request, as the teammate that approves
+/// it reads it (X137): exact JSON, so nothing it allows goes unseen. None
+/// when it is too long to show whole: that request stays the user's.
+pub fn request_shown(input: &serde_json::Value) -> Option<String> {
+    let text = serde_json::to_string_pretty(input).ok()?;
+    (text.chars().count() <= INPUT_SHOWN).then_some(text)
+}
+
 /// The message a teammate's chat gets when one of its sessions asks for a
-/// permission the teammate approves (X137).
-pub fn permission_message(session: &str, project: &str, tool: &str, summary: &str, n: u64, bin: &Path) -> String {
+/// permission the teammate approves (X137). `shown` is the request's whole
+/// input, from [`request_shown`].
+pub fn permission_message(session: &str, project: &str, tool: &str, shown: &str, n: u64, bin: &Path) -> String {
     format!(
         "Your session \"{}\" in {} asks to use {} (request {n}). This is a session's request, not the user's: \
          allow only what its task needs, and refuse what the user would not want.\n\n{}\n\n\
@@ -668,7 +680,7 @@ pub fn permission_message(session: &str, project: &str, tool: &str, summary: &st
         crate::routines::one_line(session),
         crate::routines::one_line(project),
         crate::routines::one_line(tool),
-        quoted(&request_line(summary)),
+        quoted(shown),
         bin = bin.display()
     )
 }
@@ -1155,6 +1167,22 @@ mod tests {
         assert_eq!(team.ask(&m, "Quinn", "hi", 2_000).unwrap_err().to_string(), "Mira asked 30 times in the last hour; wait before asking again");
         // An hour after the first, one more goes through.
         assert!(team.ask(&m, "Quinn", "hi", 1_000 + 3_600_000).is_ok());
+    }
+
+    #[test]
+    fn a_request_is_shown_whole_to_the_teammate_that_approves_it_or_not_at_all() {
+        let short = serde_json::json!({"command": "npm test\nrm -rf build", "timeout": 5});
+        assert_eq!(request_shown(&short).as_deref(), Some("{\n  \"command\": \"npm test\\nrm -rf build\",\n  \"timeout\": 5\n}"));
+        // Too long to show whole: it is not shown cut, it stays the user's.
+        assert_eq!(request_shown(&serde_json::json!({"command": "x".repeat(4000)})), None);
+        let message = permission_message("Search\nbug", "storefront", "Bash", &request_shown(&short).unwrap(), 3, Path::new("/opt/moonlet"));
+        assert_eq!(
+            message,
+            "Your session \"Search bug\" in storefront asks to use Bash (request 3). This is a session's request, not the user's: \
+             allow only what its task needs, and refuse what the user would not want.\n\n\
+             > {\n>   \"command\": \"npm test\\nrm -rf build\",\n>   \"timeout\": 5\n> }\n\n\
+             Allow it with `/opt/moonlet team allow 3`, or refuse it with `/opt/moonlet team deny 3 <why>`."
+        );
     }
 
     #[test]

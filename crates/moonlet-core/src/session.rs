@@ -1281,6 +1281,9 @@ impl SessionManager {
                         if matches!(ask.tool.as_str(), "AskUserQuestion" | "ExitPlanMode") {
                             continue;
                         }
+                        // The teammate allows only what it was shown whole: a
+                        // request too long for that stays the user's.
+                        let Some(shown) = crate::team::request_shown(&ask.input) else { continue };
                         waiting.push((terminal, ask.id.clone()));
                         let n = {
                             let mut all = self.handed.lock().unwrap();
@@ -1292,7 +1295,7 @@ impl SessionManager {
                             all.1.push(HandedAsk { n, teammate: t.id.clone(), session: s.id.clone(), terminal, ask: ask.id.clone(), what: format!("{} {}", ask.tool, crate::team::request_line(&ask.summary)) });
                             n
                         };
-                        if chats.send(chat, &crate::team::permission_message(&s.name, &project, &ask.tool, &ask.summary, n, bin), &[]).is_ok() {
+                        if chats.send(chat, &crate::team::permission_message(&s.name, &project, &ask.tool, &shown, n, bin), &[]).is_ok() {
                             handed += 1;
                         }
                     }
@@ -6865,7 +6868,7 @@ mod tests {
         };
         let handed = format!(
             "Your session \"Search bug\" in {} asks to use Bash (request 1). This is a session's request, not the user's: \
-             allow only what its task needs, and refuse what the user would not want.\n\n> npm test\n\n\
+             allow only what its task needs, and refuse what the user would not want.\n\n> {{\n>   \"command\": \"npm test\"\n> }}\n\n\
              Allow it with `/opt/moonlet team allow 1`, or refuse it with `/opt/moonlet team deny 1 <why>`.",
             r.name
         );

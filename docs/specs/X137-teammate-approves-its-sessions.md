@@ -26,7 +26,8 @@ The setting
 
 Handing a request over
 
-- [ ] With the teammate picked, a permission request of a session that is the teammate's (X127: one it started, or one such a session started) reaches the teammate's chat as a message within the team's tick (15 s): the session's name and project, the tool, what it asks in one line, the request's number, and the two commands. The message says it is a session's request, not the user's.
+- [ ] With the teammate picked, a permission request of a session that is the teammate's (X127: one it started, or one such a session started) reaches the teammate's chat as a message within the team's tick (15 s): the session's name and project, the tool, the request's whole input as JSON, quoted line by line, the request's number, and the two commands. The message says it is a session's request, not the user's.
+- [ ] A teammate allows only what it was shown whole. A request whose input is longer than 4000 characters is not handed over, cut or otherwise: it waits for the user.
 - [ ] Only requests to use a tool are handed over. A question the session's agent asks the user (`AskUserQuestion`) and a plan to approve (`ExitPlanMode`) stay the user's.
 - [ ] Each request is handed over once. Nothing is handed to a teammate that is paused, at its daily limit, or without a running chat: those wait for the user as before. A session the user took over (X131) is the user's again.
 - [ ] The request stays in the session as well: the user may still answer it there, and whoever answers first decides.
@@ -55,7 +56,8 @@ The design's Limits card: a fourth row with **You** and the teammate's name.
 
 This is the widest thing a teammate can be given, and the user chose it knowing that.
 
-- With it on, no person stands between a session's agent and what it asks to do. The teammate is an agent too: text a session read (a web page, an issue, a file) can reach the teammate inside the request it is asked to judge, and try to talk it into allowing. The message marks the request as a session's, not the user's, and cuts it to one line of 600 characters, which lowers that risk and does not remove it.
+- With it on, no person stands between a session's agent and what it asks to do. The teammate is an agent too: text a session read (a web page, an issue, a file) can reach the teammate inside the request it is asked to judge, and try to talk it into allowing. The message marks the request as a session's, not the user's, and quotes it line by line, which lowers that risk and does not remove it.
+- What the teammate allows is what it read: the message carries the request's exact input, never a summary or a cut, and the answer is bound to that one request by its id in the session's chat, whose input does not change. A request too long to show whole is never the teammate's to allow.
 - So the setting is off by default, per teammate, set only from the Mac's app: not from a phone, not by a teammate, not by any other local process (`team.update` is the app's alone).
 - A teammate answers only requests of its own sessions, only while the setting is on, only once each, and never with "always". It cannot answer a question meant for the user or approve a plan, so a session's mode is never raised this way.
 - The answer goes through the same proof as the rest of a teammate's commands: a process that merely knows the secret is refused.
@@ -70,7 +72,7 @@ This is the widest thing a teammate can be given, and the user chose it knowing 
 
 ## Test plan
 
-- Core (`moonlet-core/src/session.rs`): `a_teammate_set_to_approve_answers_what_its_sessions_ask` (nothing handed while the user approves; a request handed once, with the message's words; not the user's own session's, nor a plan; another teammate, a wrong secret, an unknown number, the setting turned off and a session taken over refused; an allowed request leaving the session and noted).
+- Core (`moonlet-core/src/session.rs`): `team.rs` `a_request_is_shown_whole_to_the_teammate_that_approves_it_or_not_at_all`; `a_teammate_set_to_approve_answers_what_its_sessions_ask` (nothing handed while the user approves; a request handed once, with the message's words; not the user's own session's, nor a plan; another teammate, a wrong secret, an unknown number, the setting turned off and a session taken over refused; an allowed request leaving the session and noted).
 - CLI (`moonlet-cli/tests/session_e2e.rs`): `a_teammate_allows_what_its_session_asks_from_its_chat` (the daemon's tick hands the request, the chat's own agent allows it with `moonlet team allow`, a process that is not that agent is refused).
 - Daemon (`moonletd/tests/mobile.rs`): a phone's `team.update` does not set `approves_sessions`.
 - Desktop (`apps/desktop/src/lib/team.test.ts`): "offers who approves what the teammate's sessions ask: you, or the teammate (X137)".
