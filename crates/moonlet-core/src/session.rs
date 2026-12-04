@@ -732,6 +732,55 @@ impl SessionManager {
         self.team.list().into_iter().find(|m| m.chat == Some(t))
     }
 
+    /// The teammate terminal `t` works for (X127): the one whose chat it
+    /// is, or the one that started its session, however many sessions deep.
+    pub fn teammate_behind(&self, t: TerminalId) -> Option<Teammate> {
+        if let Some(m) = self.teammate_of(t) {
+            return Some(m);
+        }
+        let info = self.terminals.list().into_iter().find(|i| i.id == t)?;
+        let s = self.session(info.session_id.as_deref()?).ok()?;
+        self.team.get(&s.teammate?)
+    }
+
+    /// Refuses session `s` to teammate `t` unless it is in the teammate's
+    /// workspace and in a project the teammate may work in (X127).
+    pub fn teammate_reaches_session(&self, t: &Teammate, s: &Session) -> Result<()> {
+        if s.workspace_id.as_deref() == Some(t.workspace.as_str()) {
+            return self.teammate_reaches_project(t, &s.project_id);
+        }
+        bail!("{} may not work in {}", t.name, self.project_name(&s.project_id))
+    }
+
+    /// Refuses project `project` to teammate `t` unless the teammate may
+    /// work in it (X127).
+    pub fn teammate_reaches_project(&self, t: &Teammate, project: &str) -> Result<()> {
+        let held = self.state.lock().unwrap().holds_project(&t.workspace, project, None);
+        if crate::team::may_work_in(t, project, held) {
+            return Ok(());
+        }
+        bail!("{} may not work in {}", t.name, self.project_name(project))
+    }
+
+    /// A project's name, or its id when there is no such project.
+    fn project_name(&self, project: &str) -> String {
+        let st = self.state.lock().unwrap();
+        st.projects.iter().find(|p| p.id == project).map_or(project, |p| p.name.as_str()).to_string()
+    }
+
+    /// Refuses terminal `term` to teammate `t` unless it is the teammate's
+    /// own chat or a terminal of a session the teammate may reach (X127).
+    pub fn teammate_reaches_terminal(&self, t: &Teammate, term: TerminalId) -> Result<()> {
+        if t.chat == Some(term) {
+            return Ok(());
+        }
+        let session = self.terminals.list().into_iter().find(|i| i.id == term).and_then(|i| i.session_id);
+        match session.and_then(|id| self.session(&id).ok()) {
+            Some(s) => self.teammate_reaches_session(t, &s),
+            None => bail!("{} reaches only its own chat and the sessions of its projects", t.name),
+        }
+    }
+
     /// Refuses projects that do not exist or that the workspace does not hold.
     fn check_team_projects(&self, workspace: &str, projects: &[String]) -> Result<()> {
         let st = self.state.lock().unwrap();

@@ -554,3 +554,132 @@ done
     let board = finished(&d.home.path().join("ran4")).await;
     assert!(board.contains("ACME-212") && board.ends_with("exit=0\n"), "{board}");
 }
+
+/// X127, security review 2026-12-04: a teammate reaches only its own
+/// workspace and the sessions of its projects, on every method that names a
+/// session, a project or a workspace, not only when it starts a session.
+/// Its own chat stays its, and the shared library is open to read.
+#[tokio::test]
+async fn a_teammate_reaches_only_its_workspace_and_the_sessions_of_its_projects() {
+    use moonlet_proto::types::TerminalInfo;
+    use serde_json::{Value, json};
+    // A `claude` that, at each message, runs the shell line the test left
+    // for it and keeps what that printed.
+    let script = r#"#!/bin/sh
+n=0
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"initialize"'*) echo '{"type":"system","subtype":"init","session_id":"sess-1","model":"fake"}' ;;
+    *'"type":"user"'*)
+      n=$((n+1))
+      sh "$HOME/line" > "$HOME/ran$n.tmp" 2>&1
+      echo "exit=$?" >> "$HOME/ran$n.tmp"
+      mv "$HOME/ran$n.tmp" "$HOME/ran$n"
+      echo '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1}}' ;;
+  esac
+done
+"#;
+    let d = Daemon::with_claude(script).await;
+    let (api, web) = (d.home.path().join("code/api"), d.home.path().join("code/web"));
+    git_repo(&api);
+    git_repo(&web);
+    let mut c = Client::connect_app(&d.socket, d.home.path()).await.unwrap();
+    let api_p: Project = c.request(methods::PROJECT_ADD, json!({"path": api})).await.unwrap();
+    let web_p: Project = c.request(methods::PROJECT_ADD, json!({"path": web})).await.unwrap();
+    let ws: Value = c.request(methods::WORKSPACE_LIST, ()).await.unwrap();
+    // The user's own sessions, one in each project.
+    let mine: Session = c.request(methods::SESSION_CREATE, json!({"project_id": api_p.id, "name": "Fix the login", "agent": "none"})).await.unwrap();
+    let theirs: Session = c.request(methods::SESSION_CREATE, json!({"project_id": web_p.id, "name": "Add a download button", "agent": "none"})).await.unwrap();
+    let terminals: Vec<TerminalInfo> = c.request(methods::TERMINAL_LIST, ()).await.unwrap();
+    let shell_of = |s: &Session| terminals.iter().find(|t| t.session_id.as_deref() == Some(s.id.as_str())).unwrap().id;
+    let (api_shell, web_shell) = (shell_of(&mine), shell_of(&theirs));
+    let mira: Value = c
+        .request(methods::TEAM_HIRE, json!({"workspace": ws[0]["id"], "name": "Mira", "role": "CTO", "project_ids": [api_p.id], "all_projects": false}))
+        .await
+        .unwrap();
+    let moonlet = Path::new(env!("CARGO_BIN_EXE_moonlet")).canonicalize().unwrap();
+    let rpc = |method: &str, params: Value| format!("'{}' rpc {method} '{params}'", moonlet.display());
+    let line = d.home.path().join("line");
+    // The chat starts on a line that only says it ran.
+    std::fs::write(&line, "true").unwrap();
+    let chat: Value = c.request(methods::TEAM_CHAT, json!({"id": mira["id"]})).await.unwrap();
+    assert_eq!(finished(&d.home.path().join("ran1")).await, "exit=0\n");
+    let mut n = 1;
+    macro_rules! run {
+        ($text:expr) => {{
+            std::fs::write(&line, $text).unwrap();
+            n += 1;
+            let _: Value = c.request(methods::CHAT_SEND, json!({"id": chat["chat"], "text": "Go on"})).await.unwrap();
+            finished(&d.home.path().join(format!("ran{n}"))).await
+        }};
+    }
+
+    // The sessions it lists are those of its projects.
+    let listed = run!(format!("{} | grep '\"name\"'", rpc("session.list", json!({}))));
+    assert_eq!(listed, "    \"name\": \"Fix the login\",\nexit=0\n");
+    let shells = run!(format!("{} | grep '\"session_id\"'", rpc("terminal.list", json!({}))));
+    assert_eq!(shells, format!("    \"session_id\": \"{}\",\nexit=0\n", mine.id));
+
+    // A session of another project is not reached, by any method.
+    let refused = "moonlet: forbidden: Mira may not work in web\nexit=1\n";
+    for (method, params) in [
+        ("terminal.write", json!({"id": web_shell, "data": "echo hi\n"})),
+        ("chat.state", json!({"id": web_shell})),
+        ("chat.send", json!({"id": web_shell, "text": "hi", "images": []})),
+        ("terminal.read_list", json!({"id": web_shell})),
+        ("terminal.read", json!({"caller": api_shell, "id": web_shell})),
+        ("terminal.create", json!({"session_id": theirs.id})),
+        ("session.processes", json!({"id": theirs.id})),
+        ("session.kill_processes", json!({"id": theirs.id, "pids": []})),
+    ] {
+        assert_eq!(run!(rpc(method, params.clone())), refused, "{method}");
+    }
+    // Nor a terminal outside every session that is not its own chat.
+    let outside: TerminalInfo = c.request(methods::TERMINAL_CREATE, json!({"cwd": web})).await.unwrap();
+    assert_eq!(
+        run!(rpc("terminal.write", json!({"id": outside.id, "data": "echo hi\n"}))),
+        "moonlet: forbidden: Mira reaches only its own chat and the sessions of its projects\nexit=1\n"
+    );
+
+    // Its own project's session, and its own chat, are reached.
+    assert_eq!(run!(rpc("terminal.write", json!({"id": api_shell, "data": "echo hi\n"}))), "true\nexit=0\n");
+    let own = run!(format!("{} | grep -c '\"status\"'", rpc("chat.state", json!({"id": chat["chat"]}))));
+    assert_eq!(own, "1\nexit=0\n");
+
+    // Heavy commands, cloud machines, designs and artifacts keep to its
+    // projects' sessions and its own workspace.
+    let lab: Value = c.request(methods::WORKSPACE_CREATE, json!({"name": "Lab", "color": "blue"})).await.unwrap();
+    let (own_ws, lab) = (ws[0]["id"].as_str().unwrap(), lab["id"].as_str().unwrap());
+    let elsewhere = "moonlet: forbidden: Mira works only in its own workspace\nexit=1\n";
+    for (method, params, refused) in [
+        ("exec.route", json!({"session": theirs.id, "command": "pnpm test", "cwd": theirs.path}), refused),
+        ("exec.run", json!({"session": theirs.id, "argv": ["pnpm", "test"], "cwd": theirs.path}), refused),
+        ("cloud.up", json!({"project": web_p.id}), refused),
+        ("design.create", json!({"workspace": own_ws, "session": theirs.id, "name": "Download", "system": "web", "brief": "b"}), refused),
+        ("design.system.create", json!({"workspace": own_ws, "name": "Web", "sources": [{"project": web_p.id}], "agent": false}), refused),
+        ("artifact.read", json!({"id": format!("plan:{}:checkout", theirs.id)}), refused),
+        ("design.list", json!({"workspace": lab}), elsewhere),
+        ("design.create", json!({"workspace": lab, "name": "Lab page", "system": "web", "brief": "b"}), elsewhere),
+        ("design.systems", json!({"workspace": lab}), elsewhere),
+        ("artifact.list", json!({"workspace": lab}), elsewhere),
+        ("artifact.search", json!({"workspace": lab, "query": "checkout"}), elsewhere),
+        ("design.remove", json!({"workspace": "library", "slug": "pricing"}), elsewhere),
+        ("design.system.remove", json!({"workspace": "library", "slug": "acme"}), elsewhere),
+        ("design.snap", json!({"workspace": "library", "slug": "acme", "path": "components/button.html"}), elsewhere),
+        ("design.check", json!({"design": {"workspace": lab, "slug": "lab-page"}, "fix": true}), elsewhere),
+        ("design.check", json!({"design": {"session": theirs.id, "slug": "download"}, "fix": true}), refused),
+        ("cloud.down", json!({"machine": "moonlet-cloud-1"}), "moonlet: forbidden: Mira does not stop cloud machines\nexit=1\n"),
+    ] {
+        assert_eq!(run!(rpc(method, params.clone())), refused, "{method} {params}");
+    }
+    // A design system made from another project's code is not synced by it.
+    let made: Value = c
+        .request(methods::DESIGN_SYSTEM_CREATE, json!({"workspace": own_ws, "name": "Web", "sources": [{"project": web_p.id}], "agent": false}))
+        .await
+        .unwrap();
+    assert_eq!(run!(rpc("design.system.sync", json!({"workspace": own_ws, "slug": made["slug"]}))), refused);
+
+    // Its own workspace's designs, and the shared library's, are read.
+    assert_eq!(run!(rpc("design.list", json!({"workspace": own_ws}))), "[]\nexit=0\n");
+    assert_eq!(run!(rpc("design.list", json!({"workspace": "library"}))), "[]\nexit=0\n");
+}
