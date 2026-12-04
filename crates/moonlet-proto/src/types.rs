@@ -720,6 +720,10 @@ pub struct Session {
     /// The teammate whose chat started this one (X127).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub teammate: Option<String>,
+    /// The teammate the user took this session over from (X131): it is
+    /// the user's own, and that teammate reaches it no more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken_from: Option<String>,
     /// The tracker issue this session works on, when linked by hand or
     /// started from it (X46). Links found from the branch name or the PR are
     /// worked out by the app and not stored.
@@ -1074,10 +1078,42 @@ pub struct Teammate {
     /// The connectors (MCP servers) whose tools its chat uses without asking.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub connectors: Vec<String>,
+    /// The teammate it reports to (X131); none is the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reports_to: Option<String>,
     /// Its chat's terminal, once started.
     #[serde(default)]
     pub chat: Option<u32>,
     pub hired_at: u64,
+}
+
+/// What one teammate asked another (X131), and the answer once given.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamAsk {
+    pub id: String,
+    pub workspace: String,
+    /// The ids of the teammate that asked and of the one asked.
+    pub from: String,
+    pub to: String,
+    pub text: String,
+    pub at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_at: Option<u64>,
+}
+
+/// A teammate as another teammate sees it (X131).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamMember {
+    pub name: String,
+    pub role: String,
+    pub paused: bool,
+    /// The name of the teammate it reports to; none is the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reports_to: Option<String>,
+    /// Whether this is the one that asked.
+    pub you: bool,
 }
 
 /// The colours a workspace can have, as the design names them.

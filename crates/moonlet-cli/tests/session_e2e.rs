@@ -484,6 +484,89 @@ done
     }
 }
 
+/// X131: a teammate asks another from its chat with `moonlet team ask`,
+/// the asked one answers with `moonlet team answer`, and each chat gets the
+/// other's words as a message. Only the chat's own agent asks as it.
+#[tokio::test]
+async fn a_teammate_asks_a_teammate_and_gets_the_answer_in_its_chat() {
+    use serde_json::{Value, json};
+    // A `claude` that, at each message, runs the `moonlet team` command
+    // the test left for its own chat, if any, and keeps what that printed.
+    let moonlet = Path::new(env!("CARGO_BIN_EXE_moonlet")).canonicalize().unwrap();
+    let script = format!(
+        r#"#!/bin/sh
+n=0
+me="$MOONLET_TERMINAL_ID"
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"initialize"'*) echo '{{"type":"system","subtype":"init","session_id":"sess-1","model":"fake"}}' ;;
+    *'"type":"user"'*)
+      if [ -f "$HOME/args-$me" ]; then
+        n=$((n+1))
+        "{}" team $(cat "$HOME/args-$me") > "$HOME/ran-$me-$n.tmp" 2>&1
+        echo "exit=$?" >> "$HOME/ran-$me-$n.tmp"
+        rm "$HOME/args-$me"
+        mv "$HOME/ran-$me-$n.tmp" "$HOME/ran-$me-$n"
+      fi
+      echo '{{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0,"usage":{{"input_tokens":1,"output_tokens":1}}}}' ;;
+  esac
+done
+"#,
+        moonlet.display()
+    );
+    let d = Daemon::with_claude(&script).await;
+    let mut c = Client::connect_app(&d.socket, d.home.path()).await.unwrap();
+    let ws: Value = c.request(methods::WORKSPACE_LIST, ()).await.unwrap();
+    let ws = ws[0]["id"].as_str().unwrap().to_string();
+    let mira: Value = c.request(methods::TEAM_HIRE, json!({"workspace": ws, "name": "Mira", "role": "CTO"})).await.unwrap();
+    let quinn: Value = c.request(methods::TEAM_HIRE, json!({"workspace": ws, "name": "Quinn", "role": "QA"})).await.unwrap();
+    let _: Value = c.request(methods::TEAM_UPDATE, json!({"id": quinn["id"], "reports_to": mira["id"]})).await.unwrap();
+    let chat: Value = c.request(methods::TEAM_CHAT, json!({"id": mira["id"]})).await.unwrap();
+    let from = chat["chat"].as_u64().unwrap();
+    let home = d.home.path().to_path_buf();
+    let run = |chat: u64, n: u32, args: &str| {
+        std::fs::write(home.join(format!("args-{chat}")), args).unwrap();
+        home.join(format!("ran-{chat}-{n}"))
+    };
+    let said = |state: &Value, text: &str| {
+        let has = |list: &Value| list.as_array().is_some_and(|l| l.iter().any(|i| i["text"] == text));
+        has(&state["items"]) || has(&state["queued"])
+    };
+
+    let ran = run(from, 1, "ls");
+    let _: Value = c.request(methods::CHAT_SEND, json!({"id": from, "text": "Go on"})).await.unwrap();
+    assert_eq!(
+        finished(&ran).await,
+        "Mira         CTO                  reports to the user (you)\nQuinn        QA                   reports to Mira\nexit=0\n"
+    );
+
+    let ran = run(from, 2, "ask quinn Test ACME-187");
+    let _: Value = c.request(methods::CHAT_SEND, json!({"id": from, "text": "Go on"})).await.unwrap();
+    assert_eq!(finished(&ran).await, "Asked (ask a1). The answer arrives here as a message; go on with other work or wait.\nexit=0\n");
+    // Quinn's chat started with the question in it.
+    let team: Value = c.request(methods::TEAM_LIST, json!({})).await.unwrap();
+    let to = team.as_array().unwrap().iter().find(|t| t["name"] == "Quinn").unwrap()["chat"].as_u64().expect("Quinn's chat started");
+    let state: Value = c.request(methods::CHAT_STATE, json!({"id": to})).await.unwrap();
+    let question = format!("Mira (CTO) asks you (ask a1):\nTest ACME-187\n\nAnswer with `{} team answer a1 <text>` once you know.", moonlet.display());
+    assert!(said(&state, &question), "{state}");
+
+    // A process that is not Quinn's agent answers nothing as Quinn.
+    let out = d.moonlet(Some(to as u32), &["team", "answer", "a1", "Nothing to test"]);
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "moonlet: this is not Quinn's chat\n");
+
+    let ran = run(to, 1, "answer a1 All 14 pass");
+    let _: Value = c.request(methods::CHAT_SEND, json!({"id": to, "text": "Go on"})).await.unwrap();
+    assert_eq!(finished(&ran).await, "Answered ask a1.\nexit=0\n");
+    let state: Value = c.request(methods::CHAT_STATE, json!({"id": from})).await.unwrap();
+    assert!(said(&state, "Quinn answered your ask a1:\nAll 14 pass"), "{state}");
+    let asks: Value = c.request(methods::TEAM_ASKS, json!({})).await.unwrap();
+    assert_eq!((&asks[0]["from"], &asks[0]["to"], &asks[0]["answer"]), (&mira["id"], &quinn["id"], &json!("All 14 pass")));
+
+    // Outside a chat the command says where it runs.
+    let out = d.moonlet(None, &["team", "ls"]);
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "moonlet: moonlet team runs inside a teammate's chat\n");
+}
+
 /// X127: a teammate is known by the process that asks, not by the terminal
 /// the command names, so a command from its chat that hides the terminal
 /// is still held to the teammate's projects.

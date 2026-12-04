@@ -589,6 +589,10 @@ const LOCAL_METHODS: &[&str] = &[
     // `moonlet task …` from a teammate's chat or a session's agent (X127).
     m::TEAM_TASKS,
     m::TEAM_TASK_REQUEST,
+    // `moonlet team …` from a teammate's chat (X131).
+    m::TEAM_ROSTER,
+    m::TEAM_ASK,
+    m::TEAM_ANSWER,
 ];
 
 /// The local methods that name a session, a chat or a terminal: a
@@ -5959,6 +5963,7 @@ impl Daemon {
                 pr: None,
                 spawned_by: None,
                 teammate: None,
+                taken_from: None,
                 task: None,
                 task_unlinked: false,
                 cloud: false,
@@ -6310,6 +6315,7 @@ impl Daemon {
                 pr: None,
                 spawned_by: None,
                 teammate: None,
+                taken_from: None,
                 task: None,
                 task_unlinked: false,
                 cloud: false,
@@ -7897,6 +7903,18 @@ impl Daemon {
         }
     }
 
+    /// `token` when the caller is a process the agent of chat `terminal`
+    /// started, and the empty secret otherwise: a teammate's secret sits in
+    /// files and environments other agents of this user can read (X127).
+    async fn chat_agents_token<'a>(&self, conn: &Conn, terminal: moonlet_proto::TerminalId, token: &'a str) -> &'a str {
+        let agent = self.chats.agent_pid(terminal);
+        let lineage = match conn.peer_pid {
+            Some(pid) => crate::signin::lineage(pid, std::process::id()).await,
+            None => Vec::new(),
+        };
+        if agent.is_some_and(|a| lineage.contains(&a)) { token } else { "" }
+    }
+
     /// The chat or terminal of this daemon the calling process was started
     /// from (X127), found by following its parents: what a request says of
     /// its own terminal is the caller's word, this is not. None for the app
@@ -8688,6 +8706,7 @@ impl Daemon {
                     pr: None,
                     spawned_by: None,
                     teammate: None,
+                    taken_from: None,
                     task: None,
                     task_unlinked: false,
                     cloud: false,
@@ -9287,17 +9306,30 @@ impl Daemon {
             m::TEAM_TASK_REQUEST => {
                 let r: m::TeamTaskRequest = params(p)?;
                 let kind = r.action.get("kind").and_then(|k| k.as_str()).unwrap_or_default().to_string();
-                // The secret sits in files and environments other agents of
-                // this user can read, so the caller must also be a process
-                // the chat's own agent started.
-                let agent = self.chats.agent_pid(r.terminal);
-                let lineage = match conn.peer_pid {
-                    Some(pid) => crate::signin::lineage(pid, std::process::id()).await,
-                    None => Vec::new(),
-                };
-                let token = if agent.is_some_and(|a| lineage.contains(&a)) { r.token.as_str() } else { "" };
+                let token = self.chat_agents_token(conn, r.terminal, &r.token).await;
                 let workspace = w.teammate_task_workspace(r.terminal, token, &kind).map_err(|e| RpcError::new("forbidden", e.to_string()))?;
                 self.ask_app_for_task(workspace, r.action).await
+            }
+            m::TEAM_ROSTER => {
+                let r: m::TeamTerminal = params(p)?;
+                ok(w.team_roster(self.calling_terminal(conn).await.unwrap_or(r.terminal)).map_err(internal)?)
+            }
+            m::TEAM_ASK => {
+                let r: m::TeamAskRequest = params(p)?;
+                let token = self.chat_agents_token(conn, r.terminal, &r.token).await;
+                let bin = moonlet_cli_path().map_err(internal)?;
+                ok(w.team_ask(r.terminal, token, &r.to, &r.text, &bin).map_err(|e| RpcError::new("forbidden", e.to_string()))?)
+            }
+            m::TEAM_ANSWER => {
+                let r: m::TeamAnswer = params(p)?;
+                let token = self.chat_agents_token(conn, r.terminal, &r.token).await;
+                let bin = moonlet_cli_path().map_err(internal)?;
+                ok(w.team_answer(r.terminal, token, &r.id, &r.text, &bin).map_err(|e| RpcError::new("forbidden", e.to_string()))?)
+            }
+            m::TEAM_ASKS => ok(w.team_asks()),
+            m::TEAM_TAKE_OVER => {
+                let r: m::IdRef = params(p)?;
+                ok(w.take_over_session(&r.id).map_err(internal)?)
             }
             m::TASKS_REQUEST => {
                 let r: m::TasksRequest = params(p)?;

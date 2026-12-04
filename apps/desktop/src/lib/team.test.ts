@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Session, Teammate } from "./protocol";
-import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects } from "./team";
+import type { Session, TeamAsk, Teammate } from "./protocol";
+import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, reportsOptions, stopTargets, teamRows, teammateMeta, teammateWork, toggleProject, withTemplate, workspaceProjects } from "./team";
 
 const mate = (over: Partial<Teammate>): Teammate => ({
   id: "t1",
@@ -108,14 +108,73 @@ describe("a session a teammate started", () => {
 });
 
 describe("teammateMeta", () => {
-  it("names the role, the workspace and the projects", () => {
-    expect(teammateMeta(mate({}), "Personal", [])).toBe("CTO · Personal workspace · all projects");
-    const names = [
-      { id: "p1", name: "storefront" },
-      { id: "p2", name: "api" },
+  it("names the role, the workspace and who the teammate reports to", () => {
+    const team = [mate({}), mate({ id: "t2", name: "Quinn", role: "QA", reports_to: "t1" })];
+    expect(teammateMeta(team[0], "Personal", team)).toBe("CTO · Personal workspace · reports to you");
+    expect(teammateMeta(team[1], "Personal", team)).toBe("QA · Personal workspace · reports to Mira");
+    // One that was let go leaves the user.
+    expect(teammateMeta(mate({ reports_to: "gone" }), "Personal", team)).toBe("CTO · Personal workspace · reports to you");
+  });
+});
+
+describe("reportsOptions", () => {
+  it("offers the user and the teammates of the workspace that make no circle", () => {
+    const team = [mate({}), mate({ id: "t2", name: "Quinn", reports_to: "t1" }), mate({ id: "t3", name: "Dez", reports_to: "t2" }), mate({ id: "t4", name: "Otto" }), mate({ id: "t5", workspace: "w2", name: "Ann" })];
+    // Quinn and Dez report up to Mira, so Mira cannot report to them.
+    expect(reportsOptions(team[0], team)).toEqual([
+      { id: "", label: "You" },
+      { id: "t4", label: "Otto" },
+    ]);
+    expect(reportsOptions(team[2], team)).toEqual([
+      { id: "", label: "You" },
+      { id: "t1", label: "Mira" },
+      { id: "t2", label: "Quinn" },
+      { id: "t4", label: "Otto" },
+    ]);
+  });
+});
+
+describe("teammateWork", () => {
+  const session = (over: Partial<Session>): Session => ({ id: "s1", name: "Search", project_id: "p1", terminals: [7], archived: false, teammate: "t1", ...over }) as Session;
+  const team = [mate({ chat: 3 }), mate({ id: "t2", name: "Quinn", role: "QA" }), mate({ id: "t3", name: "Dez", role: "Designer" })];
+  const projects = [{ id: "p1", name: "storefront" }];
+  const ask = (over: Partial<TeamAsk>): TeamAsk => ({ id: "a1", workspace: "w1", from: "t1", to: "t3", text: "Design the search results", at: 1, ...over });
+
+  it("lists the sessions the teammate started, and whether one needs the user", () => {
+    const sessions = [
+      session({}),
+      session({ id: "s2", name: "Migrate", terminals: [8], task: { connection: "linear:acme", key: "ACME-212", url: "" } }),
+      session({ id: "s3", archived: true }),
+      session({ id: "s4", teammate: "t2" }),
+      session({ id: "s5", teammate: null }),
     ];
-    expect(teammateMeta(mate({ all_projects: false, project_ids: ["p2", "p1"] }), "Personal", names)).toBe("CTO · Personal workspace · api, storefront");
-    expect(teammateMeta(mate({ all_projects: false, project_ids: [] }), "Personal", names)).toBe("CTO · Personal workspace · no projects");
+    const work = teammateWork(team[0], team, sessions, [], projects, { 8: "blocked" });
+    expect(work.sessions).toEqual([
+      { id: "s1", name: "Search", sub: "storefront", needsYou: false },
+      { id: "s2", name: "Migrate", sub: "storefront · ACME-212", needsYou: true },
+    ]);
+    expect(work.summary).toBe("2 sessions · 1 needs you");
+  });
+
+  it("lists whom the teammate asked and who asked the teammate", () => {
+    const asks = [ask({}), ask({ id: "a2", to: "t2", text: "Test ACME-187", answer: "All 14 pass", answered_at: 2 }), ask({ id: "a3", from: "t2", to: "t1", text: "Which branch?" }), ask({ id: "a4", from: "t2", to: "t3" }), ask({ id: "a5", from: "gone", to: "t1" })];
+    const work = teammateWork(team[0], team, [], asks, projects, {});
+    expect(work.asked).toEqual([
+      { id: "a1", title: "Dez · Design the search results", sub: "Waiting for Dez's answer", open: true },
+      { id: "a2", title: "Quinn · Test ACME-187", sub: "All 14 pass", open: false },
+    ]);
+    expect(work.askedBy).toEqual([{ id: "a3", title: "Quinn · Which branch?", sub: "Waiting for Mira's answer", open: true }]);
+    expect(work.summary).toBe("No sessions · 1 teammate asked");
+  });
+
+  it("says so when the teammate has nothing going", () => {
+    expect(teammateWork(team[0], team, [], [], projects, {}).summary).toBe("No sessions");
+  });
+
+  it("stops the teammate's chat and the agents of its sessions", () => {
+    const sessions = [session({ terminals: [7, 9] }), session({ id: "s2", terminals: [8], archived: true }), session({ id: "s3", terminals: [11], teammate: "t2" })];
+    expect(stopTargets(team[0], sessions, (id) => id !== 9)).toEqual([3, 7]);
+    expect(stopTargets(mate({ chat: null }), sessions, () => true)).toEqual([7, 9]);
   });
 });
 

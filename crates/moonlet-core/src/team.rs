@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use crate::design::agent::Launch;
 use anyhow::{Result, bail};
 use moonlet_proto::methods::{TeamHire, TeamUpdate};
-use moonlet_proto::types::{Teammate, WorkspaceColor};
+use moonlet_proto::types::{TeamAsk, Teammate, WorkspaceColor};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -21,7 +21,19 @@ struct Saved {
     /// only names its terminal. Never sent to an app.
     #[serde(default)]
     tokens: std::collections::BTreeMap<String, String>,
+    /// What teammates asked each other (X131), oldest first: the last
+    /// [`ASKS_KEPT`] of this host.
+    #[serde(default)]
+    asks: Vec<TeamAsk>,
+    #[serde(default)]
+    asks_made: u64,
 }
+
+/// The asks kept, and the most one teammate makes in an hour: two
+/// teammates that keep asking each other stop there.
+const ASKS_KEPT: usize = 200;
+const ASKS_AN_HOUR: usize = 30;
+const HOUR_MS: u64 = 3_600_000;
 
 /// The variable a teammate's chat carries its secret in.
 pub const TOKEN_ENV: &str = "MOONLET_TEAMMATE_TOKEN";
@@ -79,6 +91,7 @@ impl Team {
             chat_mode: None,
             write_dirs: Vec::new(),
             connectors: Vec::new(),
+            reports_to: None,
             chat: None,
             hired_at: now,
         };
@@ -137,6 +150,10 @@ impl Team {
         if let Some(names) = req.connectors {
             t.connectors = connectors(names)?;
         }
+        if let Some(boss) = req.reports_to {
+            t.reports_to = if boss.is_empty() { None } else { Some(boss) };
+            reports_without_a_circle(&saved.teammates, &t)?;
+        }
         saved.teammates[at] = t.clone();
         self.save(&saved)?;
         Ok(t)
@@ -175,11 +192,83 @@ impl Team {
         Ok(t)
     }
 
+    /// Records that teammate `from` asks the teammate of its workspace
+    /// called `to`. Refused for itself, a name not on its team, a paused
+    /// teammate, an empty question and too many asks in the last hour.
+    pub fn ask(&self, from: &str, to: &str, text: &str, now: u64) -> Result<TeamAsk> {
+        let mut saved = self.saved.lock().unwrap();
+        let asker = saved.teammates[position(&saved.teammates, from)?].clone();
+        let name = to.trim().to_lowercase();
+        let Some(asked) = saved.teammates.iter().find(|t| t.workspace == asker.workspace && t.name.to_lowercase() == name).cloned() else {
+            let names: Vec<&str> = saved.teammates.iter().filter(|t| t.workspace == asker.workspace && t.id != asker.id).map(|t| t.name.as_str()).collect();
+            bail!("no teammate {}; your teammates: {}", to.trim(), if names.is_empty() { "none".to_string() } else { names.join(", ") });
+        };
+        if asked.id == asker.id {
+            bail!("{} cannot ask itself", asker.name);
+        }
+        if asked.paused {
+            bail!("{} is paused", asked.name);
+        }
+        if text.trim().is_empty() {
+            bail!("the question is empty");
+        }
+        let lately = saved.asks.iter().filter(|a| a.from == asker.id && a.at + HOUR_MS > now).count();
+        if lately >= ASKS_AN_HOUR {
+            bail!("{} asked {ASKS_AN_HOUR} times in the last hour; wait before asking again", asker.name);
+        }
+        saved.asks_made += 1;
+        let ask = TeamAsk {
+            id: format!("a{}", saved.asks_made),
+            workspace: asker.workspace,
+            from: asker.id,
+            to: asked.id,
+            text: text.trim().to_string(),
+            at: now,
+            answer: None,
+            answered_at: None,
+        };
+        saved.asks.push(ask.clone());
+        let extra = saved.asks.len().saturating_sub(ASKS_KEPT);
+        saved.asks.drain(..extra);
+        self.save(&saved)?;
+        Ok(ask)
+    }
+
+    /// Records the answer of teammate `by` to ask `id`: only the one asked
+    /// answers, and once.
+    pub fn answer(&self, by: &str, id: &str, text: &str, now: u64) -> Result<TeamAsk> {
+        let mut saved = self.saved.lock().unwrap();
+        let Some(ask) = saved.asks.iter_mut().find(|a| a.id == id && a.to == by) else {
+            bail!("no ask {id} waits for your answer");
+        };
+        if ask.answer.is_some() {
+            bail!("ask {id} is answered already");
+        }
+        if text.trim().is_empty() {
+            bail!("the answer is empty");
+        }
+        ask.answer = Some(text.trim().to_string());
+        ask.answered_at = Some(now);
+        let ask = ask.clone();
+        self.save(&saved)?;
+        Ok(ask)
+    }
+
+    /// What teammates asked each other, oldest first.
+    pub fn asks(&self) -> Vec<TeamAsk> {
+        self.saved.lock().unwrap().asks.clone()
+    }
+
     pub fn let_go(&self, id: &str) -> Result<Teammate> {
         let mut saved = self.saved.lock().unwrap();
         let at = position(&saved.teammates, id)?;
         let t = saved.teammates.remove(at);
         saved.tokens.remove(id);
+        // Those that reported to it report to the user.
+        for other in saved.teammates.iter_mut().filter(|o| o.reports_to.as_deref() == Some(id)) {
+            other.reports_to = None;
+        }
+        saved.asks.retain(|a| a.from != id && a.to != id);
         self.save(&saved)?;
         Ok(t)
     }
@@ -209,6 +298,28 @@ impl Team {
         crate::paths::write_whole(&self.file, &tmp, &serde_json::to_vec_pretty(saved)?, 0o600)?;
         Ok(())
     }
+}
+
+/// Refuses `t` reporting to itself, to one of another workspace or of no
+/// team, and a circle of reports.
+fn reports_without_a_circle(all: &[Teammate], t: &Teammate) -> Result<()> {
+    let mut at = t.reports_to.clone();
+    let mut steps = 0;
+    while let Some(id) = at {
+        let Some(boss) = all.iter().find(|o| o.id == id && o.workspace == t.workspace) else {
+            bail!("no teammate {id} on this team");
+        };
+        if boss.id == t.id || steps > all.len() {
+            if steps == 0 {
+                bail!("{} cannot report to itself", t.name);
+            }
+            let first = all.iter().find(|o| Some(&o.id) == t.reports_to.as_ref()).map_or("that teammate", |o| o.name.as_str());
+            bail!("{first} already reports to {}", t.name);
+        }
+        at = boss.reports_to.clone();
+        steps += 1;
+    }
+    Ok(())
 }
 
 fn position(teammates: &[Teammate], id: &str) -> Result<usize> {
@@ -367,6 +478,7 @@ pub fn chat_launch(t: &Teammate, projects: &[String], code: &[Vec<String>], dir:
         format!("Bash({bin} session:*)"),
         format!("Bash({bin} project:*)"),
         format!("Bash({bin} task:*)"),
+        format!("Bash({bin} team:*)"),
         "WebFetch".to_string(),
         "WebSearch".to_string(),
         edit_in(&own),
@@ -416,7 +528,9 @@ pub fn chat_launch(t: &Teammate, projects: &[String], code: &[Vec<String>], dir:
          - `session ls` lists the sessions, `session wait <id>` waits for one, \
          `session read <id>` prints its agent's last reply, and `session send <id> <text>` answers it.\n\
          - `task ls` lists the workspace's boards and tasks, `task comments <key>` prints a task's comments, \
-         and `task move <key> <column>` and `task comment <key> <text>` change a task{}.\n\n\
+         and `task move <key> <column>` and `task comment <key> <text>` change a task{}.\n\
+         - `team ls` lists your teammates and who reports to whom, `team ask <name> <text>` asks one \
+         (the answer arrives here as a message), and `team answer <ask id> <text>` answers a teammate that asked you.\n\n\
          {}Projects you may work in: {}.\n\n\
          Say hello in one line, then wait for the first request.",
         match t.write_dirs.as_slice() {
@@ -453,6 +567,72 @@ pub fn chat_launch(t: &Teammate, projects: &[String], code: &[Vec<String>], dir:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Mira and Quinn of workspace w1, by id.
+    fn pair(team: &Team) -> (String, String) {
+        let m = team.hire(mira(), "t1".into(), 1_000).unwrap();
+        let q = team.hire(TeamHire { name: "Quinn".into(), role: "QA".into(), ..mira() }, "t2".into(), 1_000).unwrap();
+        (m.id, q.id)
+    }
+
+    fn reports(id: &str, to: &str) -> TeamUpdate {
+        TeamUpdate { id: id.into(), reports_to: Some(to.into()), ..Default::default() }
+    }
+
+    #[test]
+    fn a_teammate_reports_to_another_of_its_team_and_never_in_a_circle() {
+        let (_dir, team) = team();
+        let (m, q) = pair(&team);
+        let other = team.hire(TeamHire { workspace: "w2".into(), name: "Dez".into(), ..mira() }, "t3".into(), 1_000).unwrap();
+        assert_eq!(team.update(reports(&q, &m)).unwrap().reports_to.as_deref(), Some(m.as_str()));
+        assert_eq!(team.update(reports(&m, &q)).unwrap_err().to_string(), "Quinn already reports to Mira");
+        assert_eq!(team.update(reports(&m, &m)).unwrap_err().to_string(), "Mira cannot report to itself");
+        assert!(team.update(reports(&m, &other.id)).is_err(), "another workspace's teammate");
+        assert_eq!(team.get(&m).unwrap().reports_to, None, "a refused change saves nothing");
+        // Empty is the user again; the one let go leaves the others to the user.
+        assert_eq!(team.update(reports(&q, "")).unwrap().reports_to, None);
+        team.update(reports(&q, &m)).unwrap();
+        team.let_go(&m).unwrap();
+        assert_eq!(team.get(&q).unwrap().reports_to, None);
+    }
+
+    #[test]
+    fn a_teammate_asks_one_of_its_team_who_answers_once() {
+        let (dir, team) = team();
+        let (m, q) = pair(&team);
+        let ask = team.ask(&m, "quinn", " Test ACME-187 ", 5_000).unwrap();
+        assert_eq!((ask.id.as_str(), ask.from.as_str(), ask.to.as_str(), ask.text.as_str(), ask.at), ("a1", m.as_str(), q.as_str(), "Test ACME-187", 5_000));
+        assert_eq!(team.answer(&m, "a1", "done", 6_000).unwrap_err().to_string(), "no ask a1 waits for your answer");
+        let done = team.answer(&q, "a1", "All 14 pass", 6_000).unwrap();
+        assert_eq!((done.answer.as_deref(), done.answered_at), (Some("All 14 pass"), Some(6_000)));
+        assert_eq!(team.answer(&q, "a1", "again", 7_000).unwrap_err().to_string(), "ask a1 is answered already");
+        // Kept across a restart.
+        let again = Team::load(dir.path().join("team.json"));
+        assert_eq!(again.asks(), vec![done]);
+        assert_eq!(again.ask(&q, "Mira", "And 188?", 8_000).unwrap().id, "a2");
+        // Its asks go with a teammate let go.
+        again.let_go(&q).unwrap();
+        assert_eq!(again.asks(), []);
+    }
+
+    #[test]
+    fn an_ask_is_refused_for_itself_a_stranger_a_paused_teammate_and_too_many() {
+        let (_dir, team) = team();
+        let (m, q) = pair(&team);
+        team.hire(TeamHire { workspace: "w2".into(), name: "Dez".into(), ..mira() }, "t3".into(), 1_000).unwrap();
+        assert_eq!(team.ask(&m, "Mira", "hi", 1).unwrap_err().to_string(), "Mira cannot ask itself");
+        assert_eq!(team.ask(&m, "Dez", "hi", 1).unwrap_err().to_string(), "no teammate Dez; your teammates: Quinn");
+        assert_eq!(team.ask(&m, "Quinn", "  ", 1).unwrap_err().to_string(), "the question is empty");
+        team.update(TeamUpdate { id: q.clone(), paused: Some(true), ..Default::default() }).unwrap();
+        assert_eq!(team.ask(&m, "Quinn", "hi", 1).unwrap_err().to_string(), "Quinn is paused");
+        team.update(TeamUpdate { id: q.clone(), paused: Some(false), ..Default::default() }).unwrap();
+        for n in 0..30 {
+            team.ask(&m, "Quinn", "hi", 1_000 + n).unwrap();
+        }
+        assert_eq!(team.ask(&m, "Quinn", "hi", 2_000).unwrap_err().to_string(), "Mira asked 30 times in the last hour; wait before asking again");
+        // An hour after the first, one more goes through.
+        assert!(team.ask(&m, "Quinn", "hi", 1_000 + 3_600_000).is_ok());
+    }
 
     fn team() -> (tempfile::TempDir, Team) {
         let dir = tempfile::tempdir().unwrap();
@@ -664,7 +844,7 @@ mod tests {
         );
         assert_eq!(
             launch.settings,
-            r#"{"permissions":{"allow":["Bash(/opt/moonlet session:*)","Bash(/opt/moonlet project:*)","Bash(/opt/moonlet task:*)","WebFetch","WebSearch","Edit(//home/team/t1/**)"],"deny":["Edit(//home/team/t1/**/.claude/**)","Edit(//home/team/t1/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//home/team/t1/**/CLAUDE.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//home/team/t1/**/CLAUDE.local.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//home/team/t1/**/.mcp.json)","Edit(//home/team/t1/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//code/storefront/**)","Edit(//home/worktrees/**)"]}}"#
+            r#"{"permissions":{"allow":["Bash(/opt/moonlet session:*)","Bash(/opt/moonlet project:*)","Bash(/opt/moonlet task:*)","Bash(/opt/moonlet team:*)","WebFetch","WebSearch","Edit(//home/team/t1/**)"],"deny":["Edit(//home/team/t1/**/.claude/**)","Edit(//home/team/t1/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//home/team/t1/**/CLAUDE.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//home/team/t1/**/CLAUDE.local.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//home/team/t1/**/.mcp.json)","Edit(//home/team/t1/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//code/storefront/**)","Edit(//home/worktrees/**)"]}}"#
         );
         assert_eq!(launch.add_dirs, Vec::<String>::new());
         assert!(
@@ -698,7 +878,7 @@ mod tests {
         // every folder it writes in.
         assert_eq!(
             launch.settings,
-            r#"{"permissions":{"allow":["Bash(/opt/moonlet session:*)","Bash(/opt/moonlet project:*)","Bash(/opt/moonlet task:*)","WebFetch","WebSearch","Edit(//home/team/t1/**)","Edit(//Users/alex/notes/**)","Edit(//code/storefront/docs/**)"],"deny":["Edit(//home/team/t1/**/.claude/**)","Edit(//home/team/t1/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//home/team/t1/**/CLAUDE.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//home/team/t1/**/CLAUDE.local.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//home/team/t1/**/.mcp.json)","Edit(//home/team/t1/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//Users/alex/notes/**/.claude/**)","Edit(//Users/alex/notes/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//Users/alex/notes/**/CLAUDE.md)","Edit(//Users/alex/notes/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//Users/alex/notes/**/CLAUDE.local.md)","Edit(//Users/alex/notes/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//Users/alex/notes/**/.mcp.json)","Edit(//Users/alex/notes/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//code/storefront/docs/**/.claude/**)","Edit(//code/storefront/docs/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//code/storefront/docs/**/CLAUDE.md)","Edit(//code/storefront/docs/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//code/storefront/docs/**/CLAUDE.local.md)","Edit(//code/storefront/docs/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//code/storefront/docs/**/.mcp.json)","Edit(//code/storefront/docs/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//code/api/**)","Edit(//Users/alex/notes/site/**)","Edit(//home/worktrees/**)"]}}"#
+            r#"{"permissions":{"allow":["Bash(/opt/moonlet session:*)","Bash(/opt/moonlet project:*)","Bash(/opt/moonlet task:*)","Bash(/opt/moonlet team:*)","WebFetch","WebSearch","Edit(//home/team/t1/**)","Edit(//Users/alex/notes/**)","Edit(//code/storefront/docs/**)"],"deny":["Edit(//home/team/t1/**/.claude/**)","Edit(//home/team/t1/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//home/team/t1/**/CLAUDE.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//home/team/t1/**/CLAUDE.local.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//home/team/t1/**/.mcp.json)","Edit(//home/team/t1/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//Users/alex/notes/**/.claude/**)","Edit(//Users/alex/notes/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//Users/alex/notes/**/CLAUDE.md)","Edit(//Users/alex/notes/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//Users/alex/notes/**/CLAUDE.local.md)","Edit(//Users/alex/notes/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//Users/alex/notes/**/.mcp.json)","Edit(//Users/alex/notes/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//code/storefront/docs/**/.claude/**)","Edit(//code/storefront/docs/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//code/storefront/docs/**/CLAUDE.md)","Edit(//code/storefront/docs/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//code/storefront/docs/**/CLAUDE.local.md)","Edit(//code/storefront/docs/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//code/storefront/docs/**/.mcp.json)","Edit(//code/storefront/docs/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//code/api/**)","Edit(//Users/alex/notes/site/**)","Edit(//home/worktrees/**)"]}}"#
         );
         assert!(
             launch

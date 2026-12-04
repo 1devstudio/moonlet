@@ -146,7 +146,7 @@ As drawn in the `team` design: `empty`, `hire`, `hire--projects-open`, `index`, 
 
 ## Out of scope
 
-- Phase 2: teammate asks teammate (`moonlet team ask`), the Work tab, Take over.
+- Teammate asks teammate (`moonlet team ask`), the Work tab, Reports to and Take over: X131.
 - Phase 3: routines, events and schedules, limits on sessions and spend, board changes that ask first.
 - Phase 4: the phone pages, the team overview.
 - A changed name, role or instructions reaching a chat that already runs: they count from the teammate's next chat.
