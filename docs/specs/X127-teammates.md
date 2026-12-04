@@ -46,7 +46,8 @@ Chat
 - [ ] `team.update` refuses an unknown chat mode ("unknown permission mode: <mode>"), a path that is not a folder ("not a folder: <path>"), a folder that holds the user's home folder ("<path> holds your home folder: pick a folder inside it"), a folder in moonlet's own ("<path> is moonlet's own folder"), and a folder that holds a project's folder or the sessions' worktrees, compared without letter case ("<path> holds <folder>: give a folder beside it or inside it"). Also refused: a folder that is, or lies in, a `.claude` folder ("<path> is a folder Claude reads its rules from"), a folder whose path has a character a rule reads as a pattern ("<path> has a character a rule cannot name: give a folder with a plainer name"), and a chat mode other than the three offered ("a teammate's chat runs in manual, acceptEdits or auto"). A folder is saved by its real path, once. A folder saved before is kept as it is, though it is gone from the disk.
 - [ ] A project added on this host is closed to every teammate's chat from the chat's next message, also when it lies in a folder a teammate was given before.
 - [ ] Each connector (MCP server) the user gave the teammate is allowed by a rule for every tool of that server, named as Claude names it (`mcp__<server>__*`, the server with every character but letters, digits, `_` and `-` as `_`), and the first prompt names the connectors. An empty name, a name of several lines, and a name that is a rule itself are refused.
-- [ ] A paused teammate reads no board: `team.tasks` is refused with "<name> is paused".
+- [ ] A paused teammate reads no board, from its chat or from a session it started: `team.tasks` is refused with "<name> is paused".
+- [ ] A change to the chat's mode, folders or connectors is saved only when the running chat can take it: otherwise `team.update` fails with "<name>'s chat cannot take the change, so nothing was saved", so a connector is never taken away in the settings alone.
 - [ ] `chat.settings` with a mode, on a teammate's chat, saves the mode as the teammate's chat mode under the same check; `chat.add_dir` on a teammate's chat is refused with "give <name> a folder in its Profile".
 - [ ] A changed chat mode or folder list reaches a chat that already runs: it counts from the chat's next message.
 - [ ] A `moonlet` command run by a process the chat's agent started is the teammate's, whatever terminal it names and when it names none: `project ls` lists the teammate's projects only, and `session new` keeps to them.
@@ -93,7 +94,7 @@ Profile (page `index--profile`)
 - [ ] "Permission mode of <name>'s sessions" changes the mode the teammate's sessions run in at most. A teammate hired with no mode shows Manual.
 - [ ] **Board changes** turns the teammate's task changes on and off.
 - [ ] "Mode of <name>'s chat" offers Manual, Accept edits and Auto, shows Manual until the user picks another, and says below what the picked mode lets the teammate do unasked.
-- [ ] **Connectors** lists the MCP servers of the teammate's chat, each with a switch: on, the chat uses that connector's tools without asking. A connector given before that the chat no longer lists stays, on, marked "Not in this chat now".
+- [ ] **Connectors** lists the MCP servers of the teammate's chat, each with a switch: on, the chat uses that connector's tools without asking. A connector given before that the chat no longer lists stays, on, marked "Not in this chat now". Until the chat answered what it lists, a given connector is marked "Asking <name>'s chat" and an empty list says "Asking <name>'s chat for its connectors."
 - [ ] "Folders <name> may write to" lists the folders, each with **Remove**. A path typed in the field is added by **Add** or Enter; an empty path, or a folder already listed, adds nothing.
 - [ ] A change shows at once, so a second one made before the daemon answers builds on the first. One the daemon refuses (a name already taken) is undone, and the field shows the saved value again.
 - [ ] **Let go** lets the teammate go, as More › Let go does.
@@ -157,6 +158,8 @@ As drawn in the `team` design: `empty`, `hire`, `hire--projects-open`, `index`, 
 - Unit (`moonlet-core/src/team.rs`): hire, update, let go, the refusals, reload from the file, `may_work_in`.
 - Unit (`moonlet-core/src/team.rs`): the first prompt and the settings of a teammate's chat, as literals; its mode and its write folders in the launch.
 - Unit (`moonlet-core/src/session.rs`): the refusals of a chat mode and of a write folder, and a running chat taking a change.
+- Connectors: `a_teammate_uses_the_connectors_it_was_given_without_asking` (`moonlet-core/src/team.rs`), `a_connector_is_not_taken_away_when_the_chat_cannot_get_its_new_rules` (`moonlet-core/src/session.rs`); in `apps/desktop/src/lib/team.test.ts` "lists the chat's connectors with the ones the teammate uses unasked turned on", "does not say what a chat has before the chat answered" and "turns a connector on and off".
+- A paused teammate reading no board, from its chat or a session of its: `a_teammates_chat_is_manual_and_its_sessions_run_in_its_mode_at_most` (`moonlet-core/src/session.rs`).
 - Daemon (`moonletd/tests/team.rs`): the chat mode and write folders saved over a restart.
 - CLI (`tests/session_e2e.rs`): a command from the chat's process tree is the teammate's, whatever terminal it names.
 - Daemon (`moonletd/tests/team.rs`): the RPCs, `team.changed`, and a restart.

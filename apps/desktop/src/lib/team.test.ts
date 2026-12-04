@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Session, Teammate } from "./protocol";
-import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects } from "./team";
+import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects } from "./team";
 
 const mate = (over: Partial<Teammate>): Teammate => ({
   id: "t1",
@@ -232,6 +232,13 @@ describe("a teammate's Profile", () => {
       { name: "Slack", on: false, hint: "Needs sign-in" },
     ]);
     expect(connectorSwitches(mate({}), null)).toEqual([]);
+  });
+
+  it("does not say what a chat has before the chat answered", () => {
+    expect(connectorSwitches(mate({ chat: 4, connectors: ["Linear"] }), undefined)).toEqual([{ name: "Linear", on: true, hint: "Asking Mira's chat" }]);
+    expect(noConnectors(mate({}), undefined)).toBe("They show once Mira's chat has started.");
+    expect(noConnectors(mate({ chat: 4 }), undefined)).toBe("Asking Mira's chat for its connectors.");
+    expect(noConnectors(mate({ chat: 4 }), [])).toBe("Claude has none set up in this chat.");
   });
 
   it("turns a connector on and off", () => {

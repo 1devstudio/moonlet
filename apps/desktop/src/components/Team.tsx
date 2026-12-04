@@ -7,7 +7,7 @@ import { cx } from "../lib/cx";
 import { rpc } from "../lib/daemon";
 import { M, type AgentState, type Session, type Teammate, type WorkspaceColor } from "../lib/protocol";
 import { errorMessage, shownWorkspace, useStore } from "../lib/store";
-import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, connectorSwitches, toggleConnector, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, sessionMode, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects } from "../lib/team";
+import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, connectorSwitches, noConnectors, toggleConnector, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, sessionMode, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects } from "../lib/team";
 import { hire, letGo, openTeammate, setPaused, startChat, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
 import { AgentView } from "./AgentView";
 import { Menu } from "./Menu";
@@ -235,7 +235,7 @@ function Connectors({ host, t }: { host: string; t: Teammate }) {
         {rows.map((c) => (
           <SwitchRow key={c.name} label={c.name} hint={c.hint} on={c.on} onChange={() => updateTeammate(host, toggleConnector(t, c.name))} />
         ))}
-        {rows.length === 0 && <Row label="No connectors" hint={t.chat == null ? `They show once ${t.name}'s chat has started.` : "Claude has none set up in this chat."} />}
+        {rows.length === 0 && <Row label="No connectors" hint={noConnectors(t, servers)} />}
       </Card>
     </Section>
   );
