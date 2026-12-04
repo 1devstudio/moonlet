@@ -22,6 +22,8 @@ import { Markdown } from "../components/Markdown";
 import { ModelChoices } from "../components/ModelChoices";
 import { Sheet } from "../components/Sheet";
 import { Btn, cx } from "../components/ui";
+import { AttachButton, ImageStrip, useAttachedImages } from "../components/AttachImages";
+import { chatMessage, sentBack } from "../lib/attach";
 import { useNow } from "../lib/now";
 
 function DockedAsk({ host, terminal, ask, asker }: { host: string; terminal: number; ask: PermissionAsk; asker: string | null }) {
@@ -194,7 +196,7 @@ function AsideSheet({ aside, onRequeue, onClose }: { aside: Aside; onRequeue: ()
 
 /** A message or an answer held for a session whose member is away (X73):
  * when it goes, and Take back while it is not being sent. */
-function HeldLine({ host, terminal, what, onTakeBack }: { host: string; terminal: number; what: What; onTakeBack: (text: string) => void }) {
+function HeldLine({ host, terminal, what, onTakeBack }: { host: string; terminal: number; what: What; onTakeBack: (params: Record<string, unknown>) => void }) {
   const held = useHeldLine(host, terminal, what);
   const params = useHeld((s) => s.held[heldKey(host, terminal, what)]?.params);
   if (!held) return null;
@@ -210,7 +212,7 @@ function HeldLine({ host, terminal, what, onTakeBack }: { host: string; terminal
         disabled={held.sending}
         onClick={() => {
           const h = cancelHeld(host, terminal, what);
-          if (h) onTakeBack(typeof h.params.text === "string" ? h.params.text : "");
+          if (h) onTakeBack(h.params);
         }}
         className="h-8 flex-none rounded-[8px] border border-border-strong px-2.5 text-[13px] text-fg disabled:opacity-40"
       >
@@ -240,6 +242,7 @@ function Composer({ host, terminal, running }: { host: string; terminal: number;
     setTextState(t);
     saveChatDraft(host, terminal, t);
   };
+  const attached = useAttachedImages(setError);
   const key = heldKey(host, terminal, "message");
   const held = useHeld((s) => !!s.held[key]);
   const failed = useHeld((s) => s.failed[key]);
@@ -249,44 +252,56 @@ function Composer({ host, terminal, running }: { host: string; terminal: number;
     if (!failed) return;
     dismissFailed(key);
     setError(failed.line);
-    const t = typeof failed.params.text === "string" ? failed.params.text : "";
+    const { text: t, images } = sentBack(failed.params);
+    if (images.length) attached.setImages((cur) => [...images, ...cur]);
     setTextState((cur) => {
-      const back = cur.trim() ? `${t}\n\n${cur}` : t;
+      const back = t && cur.trim() ? `${t}\n\n${cur}` : t || cur;
       saveChatDraft(host, terminal, back);
       return back;
     });
   }, [failed]); // eslint-disable-line react-hooks/exhaustive-deps
+  const message = chatMessage(text, attached.images);
   const send = async () => {
-    const t = text.trim();
-    if (!t || held) return;
+    if (!message || held) return;
     setText("");
+    attached.setImages([]);
     setError(null);
     try {
-      await sendFor(host, terminal, M.chatSend, { id: terminal, text: t, images: [] }, "message");
+      await sendFor(host, terminal, M.chatSend, { id: terminal, ...message }, "message");
     } catch (e) {
-      setText(t);
+      setText(message.text);
+      attached.setImages(message.images);
       setError(errorText(e));
     }
   };
   return (
     <>
-      <HeldLine host={host} terminal={terminal} what="message" onTakeBack={(t) => setText(text.trim() ? `${t}\n\n${text}` : t)} />
+      <HeldLine host={host} terminal={terminal} what="message" onTakeBack={(params) => {
+          const back = sentBack(params);
+          setText(back.text && text.trim() ? `${back.text}\n\n${text}` : back.text || text);
+          if (back.images.length) attached.setImages((cur) => [...back.images, ...cur]);
+        }}
+      />
       {error && (
         <p role="alert" className="m-0 border-t border-border bg-panel px-4 py-2 text-[13px] leading-snug text-error">
           {error}
         </p>
       )}
-      <div className="flex items-end gap-2 border-t border-border px-3 pt-2 pb-1">
+      <div className="border-t border-border">
+      <ImageStrip images={attached.images} onRemove={attached.remove} />
+      <div className="flex items-end gap-2 px-3 pt-2 pb-1">
+        <AttachButton onPicked={(files) => void attached.add(files)} />
         <textarea rows={1} value={text} onChange={(e) => setText(e.target.value)} placeholder={running ? "Queue a message…" : "Message Claude…"} className="max-h-32 min-h-10 flex-1 resize-none rounded-[20px] border border-border-strong bg-panel px-3.5 py-2 text-[15px] outline-none" />
-        {running && !text.trim() ? (
+        {running && !message ? (
           <button type="button" aria-label="Stop" onClick={() => void rpc(host, M.chatInterrupt, { id: terminal }).catch(console.error)} className="flex h-10 w-10 flex-none items-center justify-center rounded-full bg-raised">
             <Square size={14} fill="currentColor" />
           </button>
         ) : (
-          <button type="button" aria-label="Send" disabled={!text.trim() || held} onClick={() => void send()} className="flex h-10 w-10 flex-none items-center justify-center rounded-full bg-fg text-bg disabled:opacity-30">
+          <button type="button" aria-label="Send" disabled={!message || held} onClick={() => void send()} className="flex h-10 w-10 flex-none items-center justify-center rounded-full bg-fg text-bg disabled:opacity-30">
             <ArrowUp size={18} />
           </button>
         )}
+      </div>
       </div>
     </>
   );

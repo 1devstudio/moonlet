@@ -49,7 +49,7 @@ const entry = (id: string, label: string, mac: string, via: string | null): Host
   remote: true,
   status: "connected",
   message: null,
-  daemon_version: "0.2.2",
+  daemon_version: "0.2.4",
   hostname: label,
   home: "/Users/demo",
   mac,

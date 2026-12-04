@@ -189,6 +189,17 @@ Added 2026-10-27. Design mode stays on the Mac: the phone lists no design system
 - [x] An ask from a design's agent is titled as the desktop names it, "Design · <design>"; one from a design system's sync agent, which has no session either, by its terminal's title. It shows only while its design's workspace is shown, or All workspaces; a sync agent from a daemon that does not name its workspace shows in every one. (`lib/inbox.test.ts`)
 - [x] Tapping an ask's title, or a question card, opens its chat: the session's for a session's agent, else the agent's own chat screen, with a back button, the agent's name and the chat as a session's Chat tab shows it. (`cardChat` in `lib/inbox.test.ts`)
 
+### Attach images (X29)
+
+Added 2026-12-03. Until then the phone sent text only. Images only: a file on the phone is not on the Mac, so it cannot be @mentioned as the desktop does (X29), and other files wait for a later change.
+
+- [x] A session's Chat tab has an image button left of the text box, and New session has one in the prompt card's footer, beside Dictate. It opens iOS's picker for images (photo library, camera, Files), several at once. (By eye in demo mode.)
+- [x] Each picked image is drawn on the phone at most 1568 px on its long edge, its shape kept and never made larger, and sent as JPEG, so a 12 MP photo or a HEIC goes as a small JPEG named after the file (`IMG_0412.HEIC` goes as `IMG_0412.jpg`). An image that cannot be read says "Could not read <name>. Pick a photo or a screenshot." (`lib/attach.test.ts` › `fitImage`)
+- [x] Picked images show as thumbnails above the text, each with × to remove it. In a chat, Send works with images and no text; the images go with `chat.send`'s `images`, and the chat shows `[image: <name>]` lines as the desktop does. A message that fails, or that the central host held and then refused, or that is taken back, gives back its images with its text. (`lib/attach.test.ts` › `chatMessage`, `sentBack`)
+- [x] New session sends the images with `session.create`'s new `images`; the agent gets them with the first message, after its text. New session still needs text to start. (Daemon: `daemon.rs` › `session_create_sends_its_images_with_the_first_message`, which also covers a session started with images and no text.)
+- [x] A Mac on moonletd 0.2.3 or older ignores `images` on `session.create`, so New session there has no image button and says "Update moonlet on <Mac> to attach images to a new session." Chats on such a Mac still take images, since `chat.send` always did. A Mac whose version is unknown counts as older. (`lib/attach.test.ts` › `imagesOnNewSession`)
+- [x] The demo Mac (X123) runs a version that takes images, and shows a message's images as `[image: <name>]` lines. (`lib/demoMac.test.ts` "shows a message's images as the Mac does, a line each (X40)")
+
 ### What a phone may call (security audit, 2026-11-15)
 
 Added 2026-11-18. Until then a phone was held back by refusals written method by method, so a method added later was open to phones until someone refused it, most of all on a phone the Mac routes to an SSH host.
@@ -220,6 +231,7 @@ On the phone: the paired Macs (id, name, addresses) in `macs.json` in the app's 
 
 - Push notifications and approving from a notification (needs APNs and a paid Apple Developer account).
 - iPad layouts, landscape, light theme.
+- Attaching files that are not images (they are on the phone, not the Mac).
 - Editing files, the file tree, the MCP panel, the command palette. The desktop's Agents panel (X42): the strip's agents sheet, the chat's Launched card and its agent sheet stand in for it.
 
 ## Implementation notes
