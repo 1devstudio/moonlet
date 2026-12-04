@@ -74,10 +74,64 @@ export function sanitizeHtml(html: string): string {
   });
 }
 
+type FrontMatterEntry = { key: string; value: string | string[] };
+
+/** `"a"` or `'a'` as `a`; a value that merely starts and ends with quotes stays. */
+const unquote = (v: string) => (/^"[^"]*"$|^'[^']*'$/.test(v) ? v.slice(1, -1) : v);
+
+/** The items of an inline `[a, "b, c"]` list, split on commas outside quotes. */
+const listItems = (inner: string) => (inner.match(/\s*(?:"[^"]*"|'[^']*'|[^,]+)/g) ?? []).map((v) => unquote(v.trim())).filter(Boolean);
+
+/**
+ * YAML front matter at the very top of a file: a `---` first line, `key: value`
+ * lines, and a closing `---` (or `...`). Handles plain and quoted values,
+ * `[a, b]` lists, `- item` block lists and indented continuation lines. Any
+ * other shape returns null, so the file renders as ordinary Markdown.
+ */
+function splitFrontMatter(source: string): { entries: FrontMatterEntry[]; body: string } | null {
+  const lines = source.replace(/^\uFEFF/, "").split(/\r?\n/);
+  if (lines[0]?.trimEnd() !== "---") return null;
+  const end = lines.findIndex((l, i) => i > 0 && /^(---|\.\.\.)\s*$/.test(l));
+  if (end < 0) return null;
+  const entries: FrontMatterEntry[] = [];
+  for (const line of lines.slice(1, end)) {
+    if (!line.trim() || line.trimStart().startsWith("#")) continue;
+    const last = entries[entries.length - 1];
+    const item = /^\s*-\s+(.*)$/.exec(line);
+    if (item && last && (last.value === "" || Array.isArray(last.value))) {
+      last.value = [...(Array.isArray(last.value) ? last.value : []), unquote(item[1].trim())];
+      continue;
+    }
+    if (/^\s+[^\s:]+:(\s|$)/.test(line)) return null; // a nested map
+    if (/^\s/.test(line) && last && typeof last.value === "string") {
+      last.value = `${last.value} ${line.trim()}`.trim();
+      continue;
+    }
+    const kv = /^([\p{L}\p{N}_@][^:]*?)\s*:(?:\s+(.*))?$/u.exec(line);
+    if (!kv) return null;
+    let value = (kv[2] ?? "").trim();
+    if (!/^["']/.test(value)) value = value.replace(/\s+#.*$/, "");
+    if (/^[>|][+-]?$/.test(value)) value = "";
+    const list = /^\[(.*)\]$/.exec(value);
+    entries.push({ key: kv[1], value: list ? listItems(list[1]) : unquote(value) });
+  }
+  if (!entries.length) return null;
+  return { entries, body: lines.slice(end + 1).join("\n") };
+}
+
+const frontMatterCard = (entries: FrontMatterEntry[]) =>
+  `<dl class="front-matter">${entries
+    .map(({ key, value }) => {
+      const shown = Array.isArray(value) ? value.map((v) => `<span class="fm-chip">${escapeHtml(v)}</span>`).join("") : escapeHtml(value);
+      return `<div class="fm-row"><dt class="fm-key">${escapeHtml(key)}</dt><dd class="fm-value">${shown}</dd></div>`;
+    })
+    .join("")}</dl>`;
+
 /** Renders markdown to sanitized HTML with Mermaid diagrams as inline SVG. */
 export async function renderMarkdown(source: string, withMermaid = true): Promise<string> {
   const env: { mermaid?: string[] } = {};
-  let html = md.render(source, env);
+  const fm = splitFrontMatter(source);
+  let html = (fm ? frontMatterCard(fm.entries) : "") + md.render(fm ? fm.body : source, env);
   if (withMermaid && env.mermaid?.length) {
     const svgs = await Promise.all(env.mermaid.map(renderMermaid));
     html = html.replace(/<div class="mermaid" data-mermaid="(\d+)"><\/div>/g, (_m: string, i: string) => `<div class="mermaid">${svgs[Number(i)]}</div>`);
@@ -103,6 +157,11 @@ th{background:#1a1a1a}
 tr:nth-child(2n) td{background:#151515}
 img{max-width:100%}
 hr{border:0;border-top:1px solid #242424}
+.front-matter{margin:0 0 1.4em;padding:10px 14px;background:#181818;border:1px solid #242424;border-radius:8px;display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;align-items:baseline;font-size:.9em}
+.fm-row{display:contents}
+.fm-key{color:#9ba1ad;font:${12.5 * scale}px "JetBrains Mono","SF Mono",Menlo,monospace}
+.fm-value{margin:0;color:#e2e2e2;min-width:0;overflow-wrap:anywhere}
+.fm-chip{display:inline-block;margin:0 6px 2px 0;padding:0 8px;background:#1f1f1f;border:1px solid #2e2e2e;border-radius:999px}
 .mermaid{margin:1em 0;text-align:center}
 .mermaid svg,.mermaid img{max-width:100%;height:auto}
 .mermaid-error{color:#ef6b73}

@@ -13,6 +13,86 @@ describe("markdown preview", () => {
     expect(html).not.toMatch(/<script|onerror|javascript:|<iframe/);
   });
 
+  it("shows front matter as a key/value card, not a rule and a heading", async () => {
+    const src = "---\nname: qa\ndescription: Senior QA engineer\ndisallowedTools: Edit, NotebookEdit, Agent, Workflow\nmodel: inherit\neffort: high\ncolor: green\n---\n\nYou are a senior QA engineer.\n";
+    const doc = new DOMParser().parseFromString(await renderMarkdown(src, false), "text/html");
+    const rows = [...doc.querySelectorAll(".front-matter .fm-row")].map((r) => [r.querySelector(".fm-key")?.textContent, r.querySelector(".fm-value")?.textContent]);
+    expect(rows).toEqual([
+      ["name", "qa"],
+      ["description", "Senior QA engineer"],
+      ["disallowedTools", "Edit, NotebookEdit, Agent, Workflow"],
+      ["model", "inherit"],
+      ["effort", "high"],
+      ["color", "green"],
+    ]);
+    expect(doc.querySelector("h2")).toBeNull();
+    expect(doc.querySelector("hr")).toBeNull();
+    expect(doc.querySelector("p")?.textContent).toBe("You are a senior QA engineer.");
+  });
+
+  it("shows list values as chips and unquotes strings", async () => {
+    const src = "---\ntitle: \"Release notes\"\ntags: [docs, \"web ui\"]\nowners:\n  - ann\n  - bo\n---\n# Body\n";
+    const doc = new DOMParser().parseFromString(await renderMarkdown(src, false), "text/html");
+    const rows = [...doc.querySelectorAll(".fm-row")].map((r) => [r.querySelector(".fm-key")?.textContent, [...r.querySelectorAll(".fm-chip")].map((c) => c.textContent)]);
+    expect(rows).toEqual([
+      ["title", []],
+      ["tags", ["docs", "web ui"]],
+      ["owners", ["ann", "bo"]],
+    ]);
+    expect(doc.querySelector(".fm-row .fm-value")?.textContent).toBe("Release notes");
+    expect(doc.querySelector("h1")?.textContent).toBe("Body");
+  });
+
+  it("escapes front matter values", async () => {
+    const doc = new DOMParser().parseFromString(await renderMarkdown("---\nname: <img src=x onerror=alert(1)>\n---\nhi\n", false), "text/html");
+    expect(doc.querySelector("img")).toBeNull();
+    expect(doc.querySelector(".fm-value")?.textContent).toBe("<img src=x onerror=alert(1)>");
+  });
+
+  it.each([
+    ["a rule then text", "---\n\nJust text after a rule\n"],
+    ["a block that is not key: value", "---\nnot yaml at all\n---\nbody\n"],
+    ["a block mid-file", "intro\n\n---\nname: qa\n---\n"],
+    ["no closing fence", "---\nname: qa\n\nbody\n"],
+    ["nested maps", "---\nparent:\n  child: x\n  other: y\n---\nbody\n"],
+  ])("leaves %s as Markdown", async (_n, src) => {
+    const doc = new DOMParser().parseFromString(await renderMarkdown(src, false), "text/html");
+    expect(doc.querySelector(".front-matter")).toBeNull();
+  });
+
+  const cardRows = async (src: string) => {
+    const doc = new DOMParser().parseFromString(await renderMarkdown(src, false), "text/html");
+    return [...doc.querySelectorAll(".fm-row")].map((r) => [r.querySelector(".fm-key")?.textContent, [...r.querySelectorAll(".fm-chip")].map((c) => c.textContent).join("|") || r.querySelector(".fm-value")?.textContent]);
+  };
+
+  it("reads Windows line endings, a byte-order mark and a ... closer", async () => {
+    expect(await cardRows("\uFEFF---\r\nname: qa\r\ncolor: green\r\n...\r\nbody\r\n")).toEqual([
+      ["name", "qa"],
+      ["color", "green"],
+    ]);
+  });
+
+  it("joins an indented continuation line onto its value", async () => {
+    expect(await cardRows("---\ndescription: Senior QA engineer for\n  web surfaces\nmodel: inherit\n---\n")).toEqual([
+      ["description", "Senior QA engineer for web surfaces"],
+      ["model", "inherit"],
+    ]);
+  });
+
+  it("keeps commas inside quoted list items and quotes inside values", async () => {
+    expect(await cardRows('---\ntags: [a, "b, c"]\nnote: "a" and "b"\n---\n')).toEqual([
+      ["tags", "a|b, c"],
+      ["note", '"a" and "b"'],
+    ]);
+  });
+
+  it("drops a trailing # comment from an unquoted value but not a quoted one", async () => {
+    expect(await cardRows('---\nmodel: inherit # default\nlabel: "a # b"\n---\n')).toEqual([
+      ["model", "inherit"],
+      ["label", "a # b"],
+    ]);
+  });
+
   it("wraps output in a locked-down document", () => {
     const doc = previewDocument("<p>x</p>");
     expect(doc).toContain("default-src 'none'");
