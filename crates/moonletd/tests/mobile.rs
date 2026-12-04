@@ -1036,7 +1036,7 @@ const PHONE_APP_SENDS: &[&str] = &[
     "section.update",
     "team.list", "team.hire", "team.update", "team.chat", "team.asks", "team.board_asks",
     "team.board_answer", "team.memory", "team.memory_read", "team.memory_restore",
-    "team.memory_write", "team.memory_search", "team.let_go", "team.take_over",
+    "team.memory_write", "team.memory_search", "team.let_go", "team.take_over", "team.queue_cancel",
 ];
 
 #[tokio::test]

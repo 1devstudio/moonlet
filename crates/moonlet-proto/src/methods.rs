@@ -134,6 +134,9 @@ pub const TEAM_BOARD_ASKS: &str = "team.board_asks";
 pub const TEAM_BOARD_ANSWER: &str = "team.board_answer";
 /// `{}` → [`TeamAsk`]s of this host, oldest first (X131).
 pub const TEAM_ASKS: &str = "team.asks";
+/// Drops a session that waits in a teammate's queue (X138): `{id}` → `{}`.
+/// The app and a phone.
+pub const TEAM_QUEUE_CANCEL: &str = "team.queue_cancel";
 /// What teammates did, oldest first (X135): `{}` → `TeamEvent[]`. The app only.
 pub const TEAM_ACTIVITY: &str = "team.activity";
 /// `{ id }` → `Session`: the session a teammate started becomes the user's

@@ -113,12 +113,21 @@ export interface WorkLine {
 export interface TeammateWork {
   summary: string;
   sessions: { id: string; name: string; sub: string; needsYou: boolean }[];
+  /** The sessions asked for at the limit, which wait for room (X138). */
+  queued: { id: string; name: string; sub: string }[];
   /** Whom the teammate asked, and who asked it and still waits. */
   asked: WorkLine[];
   askedBy: WorkLine[];
 }
 
 const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+/** When what waits in teammate `t`'s queue starts (X138). */
+export function queueHint(t: Teammate): string {
+  if (t.paused) return `${t.name} is paused. These start once ${t.name} works again.`;
+  if (t.at_limit) return `${t.name} reached its daily limit. These start once ${t.name} works again.`;
+  return `${t.name} is at its sessions limit. These start as its sessions finish.`;
+}
 
 /** A teammate's Work tab (X131): the sessions it started and what it and
  *  its teammates asked each other. `states` is each terminal's agent state. */
@@ -143,8 +152,9 @@ export function teammateWork(t: Teammate, team: readonly Teammate[], sessions: r
   });
   const waiting = asked.filter((a) => a.open).length;
   const needs = own.filter((s) => s.needsYou).length;
-  const parts = [own.length ? count(own.length, "session") : "No sessions", waiting ? `${count(waiting, "teammate")} asked` : "", needs ? `${needs} need${needs === 1 ? "s" : ""} you` : "", t.spent_today ? `${dollars(t.spent_today)} today` : ""];
-  return { summary: parts.filter(Boolean).join(" · "), sessions: own, asked, askedBy };
+  const queued = (t.queue ?? []).map((q) => ({ id: q.id, name: q.name, sub: projects.find((p) => p.id === q.project_id)?.name ?? "" }));
+  const parts = [own.length ? count(own.length, "session") : "No sessions", queued.length ? `${queued.length} waiting` : "", waiting ? `${count(waiting, "teammate")} asked` : "", needs ? `${needs} need${needs === 1 ? "s" : ""} you` : "", t.spent_today ? `${dollars(t.spent_today)} today` : ""];
+  return { summary: parts.filter(Boolean).join(" · "), sessions: own, queued, asked, askedBy };
 }
 
 /** What a row's end says. */

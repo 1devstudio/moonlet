@@ -27,9 +27,14 @@ struct Saved {
     asks: Vec<TeamAsk>,
     #[serde(default)]
     asks_made: u64,
+    #[serde(default)]
+    queue_made: u64,
     /// What teammates did (X135), oldest first: the last [`ACTIVITY_KEPT`].
     #[serde(default)]
     activity: Vec<moonlet_proto::types::TeamEvent>,
+    /// The sessions asked for at the sessions limit (X138), oldest first.
+    #[serde(default)]
+    queue: Vec<Waiting>,
     /// What each teammate spent (X132), by its id.
     #[serde(default)]
     spend: std::collections::BTreeMap<String, crate::routines::Spend>,
@@ -77,6 +82,43 @@ pub const HIRED_SPEND_PER_DAY: f64 = 20.0;
 /// teammates that keep asking each other stop there.
 const ASKS_KEPT: usize = 200;
 const ACTIVITY_KEPT: usize = 300;
+/// The most requests that wait in one teammate's queue (X138).
+pub const QUEUE_KEPT: usize = 20;
+
+/// A session asked for at the limit, as it was asked.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Waiting {
+    teammate: String,
+    #[serde(flatten)]
+    shown: moonlet_proto::types::QueuedSession,
+    request: moonlet_proto::methods::SessionCreate,
+    /// When its session began to start: a daemon stopped then finds, by
+    /// this, whether the session was saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    claimed: Option<u64>,
+}
+
+/// What a teammate's chat is told about session `name` that waited in its
+/// queue (X138): the session's id when it was saved, and what failed.
+pub fn queue_told(name: &str, session: Option<&str>, failed: Option<&str>) -> String {
+    match (session, failed) {
+        (Some(id), None) => format!("The session \"{name}\" that waited in your queue started: {id}."),
+        (Some(id), Some(e)) => format!("The session \"{name}\" that waited in your queue started: {id}. Not all of it did: {e}"),
+        (None, e) => format!("The session \"{name}\" that waited in your queue could not start: {}", e.unwrap_or("it is not known why")),
+    }
+}
+
+/// The answer to a session asked for at the limit: it waits in the queue.
+#[derive(Debug)]
+pub struct Queued(pub String);
+
+impl std::fmt::Display for Queued {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Queued {}
 /// The most characters of a line of the activity.
 const ACTIVITY_LINE: usize = 160;
 const ASKS_AN_HOUR: usize = 30;
@@ -111,7 +153,70 @@ impl Team {
     /// [`Team::list`] for the day `today`.
     pub fn list_on(&self, today: &str) -> Vec<Teammate> {
         let saved = self.saved.lock().unwrap();
-        saved.teammates.iter().map(|t| with_spend(t.clone(), saved.spend.get(&t.id), today)).collect()
+        saved
+            .teammates
+            .iter()
+            .map(|t| {
+                let mut t = with_spend(t.clone(), saved.spend.get(&t.id), today);
+                t.queue = saved.queue.iter().filter(|w| w.teammate == t.id).map(|w| w.shown.clone()).collect();
+                t
+            })
+            .collect()
+    }
+
+    /// Puts a session teammate `id` asked for at its limit in its queue
+    /// (X138), and returns how many wait there now; none when it is full.
+    pub fn enqueue(&self, id: &str, request: &moonlet_proto::methods::SessionCreate, name: &str, now: u64) -> Result<Option<usize>> {
+        let mut saved = self.saved.lock().unwrap();
+        let waiting = saved.queue.iter().filter(|w| w.teammate == id).count();
+        if waiting >= QUEUE_KEPT {
+            return Ok(None);
+        }
+        saved.queue_made += 1;
+        let shown = moonlet_proto::types::QueuedSession { id: format!("q{}", saved.queue_made), name: name.to_string(), project_id: request.project_id.clone(), at: now };
+        saved.queue.push(Waiting { teammate: id.to_string(), shown, request: request.clone(), claimed: None });
+        // What cannot be saved does not wait: a restart would forget it.
+        if let Err(e) = self.save(&saved) {
+            saved.queue.pop();
+            saved.queue_made -= 1;
+            return Err(e);
+        }
+        Ok(Some(waiting + 1))
+    }
+
+    /// The request that waited longest in teammate `id`'s queue, with when
+    /// its session began to start, if it did. It stays there until
+    /// [`Team::cancel_queued`].
+    pub fn next_queued(&self, id: &str) -> Option<(moonlet_proto::types::QueuedSession, moonlet_proto::methods::SessionCreate, Option<u64>)> {
+        let saved = self.saved.lock().unwrap();
+        saved.queue.iter().find(|w| w.teammate == id).map(|w| (w.shown.clone(), w.request.clone(), w.claimed))
+    }
+
+    /// Marks request `id` as starting its session at `now`, before the
+    /// session is made.
+    pub fn claim_queued(&self, id: &str, now: u64) -> Result<()> {
+        let mut saved = self.saved.lock().unwrap();
+        let Some(w) = saved.queue.iter_mut().find(|w| w.shown.id == id) else { bail!("that request waits no more") };
+        let before = w.claimed.replace(now);
+        if let Err(e) = self.save(&saved) {
+            if let Some(w) = saved.queue.iter_mut().find(|w| w.shown.id == id) {
+                w.claimed = before;
+            }
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Drops request `id` from the queue it waits in.
+    pub fn cancel_queued(&self, id: &str) -> Result<()> {
+        let mut saved = self.saved.lock().unwrap();
+        let Some(at) = saved.queue.iter().position(|w| w.shown.id == id) else { bail!("that request waits no more") };
+        let w = saved.queue.remove(at);
+        if let Err(e) = self.save(&saved) {
+            saved.queue.insert(at, w);
+            return Err(e);
+        }
+        Ok(())
     }
 
     /// Adds what teammate `id`'s chats cost since they were last read (each
@@ -216,6 +321,7 @@ impl Team {
             limit_today: None,
             at_limit: false,
             skipped_today: Vec::new(),
+            queue: Vec::new(),
             chat: None,
             hired_at: now,
         };
@@ -455,6 +561,7 @@ impl Team {
         }
         saved.asks.retain(|a| a.from != id && a.to != id);
         saved.spend.remove(id);
+        saved.queue.retain(|w| w.teammate != id);
         self.save(&saved)?;
         Ok(t)
     }
@@ -469,6 +576,7 @@ impl Team {
         saved.teammates = kept;
         for t in &gone {
             saved.tokens.remove(&t.id);
+            saved.queue.retain(|w| w.teammate != t.id);
         }
         if !gone.is_empty() {
             self.save(&saved)?;
@@ -857,6 +965,33 @@ mod tests {
 
     /// X132: a hire starts with the design's limits; the user changes them
     /// and raises one for today.
+    /// X138: a queue change that cannot be saved is not made: what the app
+    /// lists is what a restart keeps.
+    /// X138: what a teammate's chat is told about a session that waited.
+    #[test]
+    fn a_teammate_is_told_how_its_queued_session_started() {
+        assert_eq!(queue_told("Second", Some("s9"), None), "The session \"Second\" that waited in your queue started: s9.");
+        assert_eq!(queue_told("Second", None, Some("no project p1")), "The session \"Second\" that waited in your queue could not start: no project p1");
+        // Saved, and a later step failed: it runs, so the teammate hears its id.
+        assert_eq!(queue_told("Second", Some("s9"), Some("cannot start a shell")), "The session \"Second\" that waited in your queue started: s9. Not all of it did: cannot start a shell");
+    }
+
+    #[test]
+    fn a_queue_change_that_cannot_be_saved_is_not_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("team.json");
+        let team = Team::load(file.clone());
+        let t = team.hire(TeamHire { workspace: "w1".into(), name: "Mira".into(), role: "CTO".into(), ..Default::default() }, "t1".into(), 1).unwrap();
+        let ask = moonlet_proto::methods::SessionCreate::new("p1");
+        assert_eq!(team.enqueue(&t.id, &ask, "First", 1).unwrap(), Some(1));
+        // Nothing can be written where the file is a folder with something in it.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("in the way")).unwrap();
+        assert!(team.enqueue(&t.id, &ask, "Second", 2).is_err());
+        assert!(team.cancel_queued("q1").is_err());
+        assert_eq!(team.list()[0].queue.iter().map(|q| q.name.as_str()).collect::<Vec<_>>(), ["First"]);
+    }
+
     #[test]
     fn a_teammates_limits_are_set_cleared_and_raised_for_today() {
         let (dir, team) = team();

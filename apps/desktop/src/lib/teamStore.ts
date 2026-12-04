@@ -107,6 +107,11 @@ export async function restoreMemory(host: string, id: string, day: string): Prom
 
 export const searchMemory = (host: string, id: string, query: string): Promise<MemoryHit[]> => rpc<MemoryHit[]>(host, M.teamMemorySearch, { id, query }).catch(() => []);
 
+/** Drops a session that waits in a teammate's queue (X138). */
+export function cancelQueued(host: string, id: string) {
+  void rpc(host, M.teamQueueCancel, { id }).catch(errorToast);
+}
+
 /** The user takes a session over from the teammate that started it. */
 export async function takeOver(host: string, s: Pick<Session, "id" | "name">) {
   try {

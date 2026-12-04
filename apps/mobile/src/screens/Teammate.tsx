@@ -6,14 +6,14 @@ import { type ReactNode, useEffect, useState } from "react";
 import { ChevronLeft, Pause, Play } from "lucide-react";
 import { rpc } from "@desktop/lib/daemon";
 import { M, type MemoryHit, type MemoryOverview, type Routine, type Teammate } from "@desktop/lib/protocol";
-import { type RoutineForm, SESSION_LIMITS, SPEND_LIMITS, chatToStart, dollars, emptyRoutine, limitCard, limitPicks, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, teammateWork, withRoutine, withoutRoutine } from "@desktop/lib/team";
+import { type RoutineForm, SESSION_LIMITS, SPEND_LIMITS, chatToStart, dollars, emptyRoutine, limitCard, limitPicks, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, teammateWork, queueHint, withRoutine, withoutRoutine } from "@desktop/lib/team";
 import { MEMORY_LIMIT, charCount, dayOf, editable, fileNote, fits, memoryRows, nightDiff, type MemoryRow } from "@desktop/lib/teamMemory";
 import { colorHex } from "@desktop/lib/workspaces";
 import { showScreen, useApp, useShownWorkspace } from "../lib/app";
 import { phoneBoards } from "../lib/board";
 import { errorText, useBusy } from "../lib/busy";
 import { useNow } from "../lib/now";
-import { answerBoardAsk, asksOf, boardAsksOf, letGo, memoryFile, memoryOf, restoreMemory, saveMemory, searchMemory, startChat, takeOver, teamOf, updateTeammate, useTeamData } from "../lib/teamData";
+import { answerBoardAsk, asksOf, boardAsksOf, cancelQueued, letGo, memoryFile, memoryOf, restoreMemory, saveMemory, searchMemory, startChat, takeOver, teamOf, updateTeammate, useTeamData } from "../lib/teamData";
 import { TEAMMATE_TABS, type TeammateTab, teammateLine, waited } from "../lib/teamView";
 import { Sheet } from "../components/Sheet";
 import { Btn, Switch, cx } from "../components/ui";
@@ -137,6 +137,24 @@ function WorkTab({ host, t }: { host: string; t: Teammate }) {
         </Btn>
       </div>
       {error && <p className="m-0 px-1 pt-2 text-[12.5px] text-error">{error}</p>}
+      {work.queued.length > 0 && (
+        <>
+          <Heading title="Waiting" hint={queueHint(t)} />
+          <Box label="Waiting">
+            {work.queued.map((q) => (
+              <div key={q.id} data-queued={q.name} className="flex min-h-[54px] items-center gap-2 px-3.5 py-2.5">
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="truncate text-[14.5px]">{q.name}</span>
+                  {q.sub && <span className="truncate text-[12.5px] text-muted">{q.sub}</span>}
+                </span>
+                <Btn className="h-8 flex-none px-2.5 text-[12.5px]" disabled={busy} onClick={() => void run(() => cancelQueued(host, q.id))}>
+                  Cancel
+                </Btn>
+              </div>
+            ))}
+          </Box>
+        </>
+      )}
       <Heading title="Sessions" />
       <Box label="Sessions">
         {work.sessions.map((s) => (
@@ -277,7 +295,7 @@ function RoutinesTab({ host, t }: { host: string; t: Teammate }) {
       <Heading title="Limits" hint={`What ${t.name} may do without asking.`} />
       {error && <p className="m-0 px-1 pb-2 text-[12.5px] text-error">{error}</p>}
       <Box label="Limits">
-        <Picks label="Sessions at once" hint={`At the limit ${t.name} waits for one to finish.`} picks={picks(limitPicks(t.max_sessions, SESSION_LIMITS, String))} onPick={(v) => change({ id: t.id, max_sessions: Number(v) })} />
+        <Picks label="Sessions at once" hint={`More work waits in ${t.name}'s queue.`} picks={picks(limitPicks(t.max_sessions, SESSION_LIMITS, String))} onPick={(v) => change({ id: t.id, max_sessions: Number(v) })} />
         <Picks label="Spend per day" hint={`At the limit ${t.name} stops and tells you.`} picks={picks(limitPicks(t.spend_per_day, SPEND_LIMITS, dollars))} onPick={(v) => change({ id: t.id, spend_per_day: Number(v) })} />
         <Picks
           label="Change tasks on the board"

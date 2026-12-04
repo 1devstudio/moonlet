@@ -57,7 +57,7 @@ export function Routines({ host, t }: { host: string; t: Teammate }) {
       </Section>
       <Section title="Limits" hint={`What ${t.name} may do without asking.`}>
         <Card>
-          <LimitRow label="Sessions at once" hint={`At the limit ${t.name} waits for one to finish.`} picks={limitPicks(t.max_sessions, SESSION_LIMITS, String)} onPick={(n) => updateTeammate(host, { id: t.id, max_sessions: n })} />
+          <LimitRow label="Sessions at once" hint={`More work waits in ${t.name}'s queue.`} picks={limitPicks(t.max_sessions, SESSION_LIMITS, String)} onPick={(n) => updateTeammate(host, { id: t.id, max_sessions: n })} />
           <LimitRow label="Spend per day" hint={`At the limit ${t.name} stops and tells you.`} picks={limitPicks(t.spend_per_day, SPEND_LIMITS, dollars)} onPick={(n) => updateTeammate(host, { id: t.id, spend_per_day: n })} />
           <Row label="Change tasks on the board" hint="Move tasks between states and comment on them, as you." labelId={changes}>
             <Segmented

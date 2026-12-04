@@ -1046,6 +1046,8 @@ export interface Teammate {
   at_limit?: boolean;
   /** The routines skipped today at the limit, by name. */
   skipped_today?: string[];
+  /** The sessions it asked for at its sessions limit, which wait for room (X138). */
+  queue?: QueuedSession[];
   /** Its chat's terminal, once started. */
   chat?: number | null;
   hired_at: number;
@@ -1096,6 +1098,14 @@ export interface BoardAsk {
   teammate: string;
   title: string;
   detail?: string;
+  at: number;
+}
+
+/** A session a teammate asked for at its sessions limit (X138). */
+export interface QueuedSession {
+  id: string;
+  name: string;
+  project_id: string;
   at: number;
 }
 
@@ -1839,6 +1849,7 @@ export const M = {
   teamChat: "team.chat",
   teamAsks: "team.asks",
   teamActivity: "team.activity",
+  teamQueueCancel: "team.queue_cancel",
   teamMemory: "team.memory",
   teamMemoryRead: "team.memory_read",
   teamMemoryWrite: "team.memory_write",

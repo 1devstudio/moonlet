@@ -1103,6 +1103,10 @@ pub struct Teammate {
     /// The routines skipped today at the limit, by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped_today: Vec<String>,
+    /// The sessions it asked for at its sessions limit, which wait for
+    /// room (X138), oldest first. Filled in when the team is listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queue: Vec<QueuedSession>,
     /// Its chat's terminal, once started.
     #[serde(default)]
     pub chat: Option<u32>,
@@ -1184,6 +1188,15 @@ pub struct BoardAsk {
     /// The comment's text, or empty.
     #[serde(default)]
     pub detail: String,
+    pub at: u64,
+}
+
+/// A session a teammate asked for at its sessions limit (X138).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueuedSession {
+    pub id: String,
+    pub name: String,
+    pub project_id: String,
     pub at: u64,
 }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Routine, Session, TeamAsk, Teammate } from "./protocol";
-import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, dollars, emptyRoutine, limitCard, limitPicks, reportsOptions, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, timeOfDay, withRoutine, withoutRoutine, teamRows, teammateMeta, teammateWork, taskMates, teamDay, teamOverview, toggleProject, withTemplate, workspaceProjects } from "./team";
+import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, dollars, emptyRoutine, limitCard, limitPicks, reportsOptions, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, timeOfDay, withRoutine, withoutRoutine, teamRows, teammateMeta, teammateWork, queueHint, taskMates, teamDay, teamOverview, toggleProject, withTemplate, workspaceProjects } from "./team";
 
 const mate = (over: Partial<Teammate>): Teammate => ({
   id: "t1",
@@ -388,6 +388,26 @@ describe("limits", () => {
   it("ends a row with the limit mark, and with the ask mark while a task change waits", () => {
     const team = [mate({ at_limit: true }), mate({ id: "t2", name: "Quinn" })];
     expect(teamRows(team, "w1", {}, [{ teammate: "t2" }]).map((r) => r.end)).toEqual(["limit", "ask"]);
+  });
+
+  it("lists what waits in the teammate's queue, oldest first (X138)", () => {
+    const queue = [
+      { id: "q1", name: "Search bug", project_id: "p1", at: 1 },
+      { id: "q2", name: "Export orders", project_id: "gone", at: 2 },
+    ];
+    const work = teammateWork(mate({ queue }), [], [], [], [{ id: "p1", name: "storefront" }], {});
+    expect(work.queued).toEqual([
+      { id: "q1", name: "Search bug", sub: "storefront" },
+      { id: "q2", name: "Export orders", sub: "" },
+    ]);
+    expect(work.summary).toBe("No sessions · 2 waiting");
+    expect(teammateWork(mate({}), [], [], [], [], {}).queued).toEqual([]);
+  });
+
+  it("says when what waits in the queue starts (X138)", () => {
+    expect(queueHint(mate({}))).toBe("Mira is at its sessions limit. These start as its sessions finish.");
+    expect(queueHint(mate({ paused: true }))).toBe("Mira is paused. These start once Mira works again.");
+    expect(queueHint(mate({ at_limit: true }))).toBe("Mira reached its daily limit. These start once Mira works again.");
   });
 
   it("adds what the teammate spent today to the Work summary", () => {
