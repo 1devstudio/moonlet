@@ -4377,9 +4377,13 @@ mod tests {
         panic!("{what}");
     }
 
-    /// The lines a process wrote to `path` so far.
+    /// The lines a process finished writing to `path` so far. A line still
+    /// being written (no newline yet) is not one: long arguments reach the
+    /// file in more than one write.
     fn lines_of(path: &Path) -> Vec<String> {
-        std::fs::read_to_string(path).map(|t| t.lines().map(String::from).collect()).unwrap_or_default()
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let whole = text.rfind('\n').map_or("", |end| &text[..=end]);
+        whole.lines().map(String::from).collect()
     }
 
     /// Waits for `path` to have `n` lines and returns the last one.
