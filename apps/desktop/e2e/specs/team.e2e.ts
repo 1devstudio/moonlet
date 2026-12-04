@@ -12,6 +12,7 @@ const w = world();
 interface Teammate {
   id: string;
   name: string;
+  connectors?: string[];
   role: string;
   all_projects: boolean;
   project_ids: string[];
