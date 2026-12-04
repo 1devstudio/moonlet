@@ -442,18 +442,20 @@ export const chatMode = (t: Teammate): string => t.chat_mode ?? "manual";
 
 /** The Profile's switch per connector: the chat's MCP servers by name, and
  *  any the teammate was given that the chat does not list now, kept on. */
-export function connectorSwitches(t: Teammate, servers: readonly { name: string; status: string }[] | null | undefined): { name: string; on: boolean; hint: string | undefined }[] {
+export function connectorSwitches(t: Teammate, servers: readonly { name: string; status: string }[] | null | undefined, asking = false): { name: string; on: boolean; hint: string | undefined }[] {
   const given = t.connectors ?? [];
   const listed = (servers ?? []).map((s) => ({ name: s.name, on: given.includes(s.name), hint: s.status === "connected" ? undefined : s.status === "needs-auth" ? "Needs sign-in" : "Not connected" }));
-  // Before the chat answered, nothing is known about what it lists.
-  const gone = given.filter((n) => !listed.some((l) => l.name === n)).map((name) => ({ name, on: true, hint: servers == null && t.chat != null ? `Asking ${t.name}'s chat` : "Not in this chat now" }));
+  // While the chat is asked, nothing is known about what it lists.
+  const gone = given.filter((n) => !listed.some((l) => l.name === n)).map((name) => ({ name, on: true, hint: servers == null && t.chat != null && asking ? `Asking ${t.name}'s chat` : "Not in this chat now" }));
   return [...listed, ...gone].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** What the Profile says when it lists no connector. */
-export function noConnectors(t: Teammate, servers: readonly unknown[] | null | undefined): string {
+/** What the Profile says when it lists no connector. `asking` holds for a
+ *  moment after the chat was asked: one whose agent rests never answers. */
+export function noConnectors(t: Teammate, servers: readonly unknown[] | null | undefined, asking = false): string {
   if (t.chat == null) return `They show once ${t.name}'s chat has started.`;
-  return servers == null ? `Asking ${t.name}'s chat for its connectors.` : "Claude has none set up in this chat.";
+  if (servers != null) return "Claude has none set up in this chat.";
+  return asking ? `Asking ${t.name}'s chat for its connectors.` : `${t.name}'s chat lists none now.`;
 }
 
 /** Turns one connector's switch. */

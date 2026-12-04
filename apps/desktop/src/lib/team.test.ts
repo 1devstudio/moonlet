@@ -294,10 +294,15 @@ describe("a teammate's Profile", () => {
   });
 
   it("does not say what a chat has before the chat answered", () => {
-    expect(connectorSwitches(mate({ chat: 4, connectors: ["Linear"] }), undefined)).toEqual([{ name: "Linear", on: true, hint: "Asking Mira's chat" }]);
-    expect(noConnectors(mate({}), undefined)).toBe("They show once Mira's chat has started.");
-    expect(noConnectors(mate({ chat: 4 }), undefined)).toBe("Asking Mira's chat for its connectors.");
-    expect(noConnectors(mate({ chat: 4 }), [])).toBe("Claude has none set up in this chat.");
+    expect(connectorSwitches(mate({ chat: 4, connectors: ["Linear"] }), undefined, true)).toEqual([{ name: "Linear", on: true, hint: "Asking Mira's chat" }]);
+    expect(noConnectors(mate({}), undefined, true)).toBe("They show once Mira's chat has started.");
+    expect(noConnectors(mate({ chat: 4 }), undefined, true)).toBe("Asking Mira's chat for its connectors.");
+    expect(noConnectors(mate({ chat: 4 }), [], true)).toBe("Claude has none set up in this chat.");
+  });
+
+  it("stops saying it asks a chat that does not answer", () => {
+    expect(connectorSwitches(mate({ chat: 4, connectors: ["Linear"] }), undefined, false)).toEqual([{ name: "Linear", on: true, hint: "Not in this chat now" }]);
+    expect(noConnectors(mate({ chat: 4 }), undefined, false)).toBe("Mira's chat lists none now.");
   });
 
   it("turns a connector on and off", () => {
