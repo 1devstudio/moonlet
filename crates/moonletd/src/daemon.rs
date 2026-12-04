@@ -591,6 +591,45 @@ const LOCAL_METHODS: &[&str] = &[
     m::TEAM_TASK_REQUEST,
 ];
 
+/// The local methods that name a session, a chat or a terminal: a
+/// teammate's processes reach only those of its projects' sessions (X127).
+/// `session.create` checks the project itself; the lists are filtered.
+const TEAMMATE_SCOPED: &[&str] = &[
+    m::CHAT_SEND,
+    m::CHAT_STATE,
+    m::TERMINAL_CREATE,
+    m::TERMINAL_WRITE,
+    m::TERMINAL_READ_LIST,
+    m::TERMINAL_READ,
+    m::SESSION_PROCESSES,
+    m::SESSION_KILL_PROCESSES,
+    // Heavy commands and cloud machines, by the session or project they run for.
+    m::EXEC_RUN,
+    m::EXEC_ROUTE,
+    m::CLOUD_UP,
+    // Design mode, by workspace, session and the projects a system reads.
+    m::DESIGN_SYSTEMS,
+    m::DESIGN_SYSTEM_CREATE,
+    m::DESIGN_SYSTEM_SYNC,
+    m::DESIGN_SYSTEM_SYNCED,
+    m::DESIGN_SYSTEM_PROGRESS,
+    m::DESIGN_SYSTEM_REMOVE,
+    m::DESIGN_LIST,
+    m::DESIGN_CREATE,
+    m::DESIGN_OPEN,
+    m::DESIGN_CHECK,
+    m::DESIGN_SNAP,
+    m::DESIGN_REMOVE,
+    // Artifacts, by workspace or by the artifact's home.
+    m::ARTIFACT_LIST,
+    m::ARTIFACT_SEARCH,
+    m::ARTIFACT_READ,
+];
+
+/// What a teammate's processes may do with the shared design library
+/// (X95): read it, as its workspace's own designs build on it.
+const TEAMMATE_LIBRARY_READS: &[&str] = &[m::DESIGN_SYSTEMS, m::DESIGN_LIST, m::DESIGN_SNAP, m::ARTIFACT_LIST, m::ARTIFACT_SEARCH, m::ARTIFACT_READ];
+
 /// What a local connection that did not prove it is the app hears when it
 /// asks for anything else.
 pub(crate) const LOCAL_APP_ONLY: &str = "only the moonlet app does that";
@@ -2098,6 +2137,11 @@ impl Daemon {
         if unproven_local(conn) && !LOCAL_METHODS.contains(&method) {
             return Err(RpcError::new("forbidden", LOCAL_APP_ONLY));
         }
+        // A teammate's chat, and its sessions' agents, reach only the
+        // sessions of its projects, by every method that names one (X127).
+        if TEAMMATE_SCOPED.contains(&method) {
+            self.check_teammate_reach(conn, method, &p).await?;
+        }
         // A paired phone reaches what the phone app sends (X40), here, on
         // an SSH host the Mac routes it to, and on a member a central host
         // passes its request on to (X72).
@@ -2335,7 +2379,14 @@ impl Daemon {
                 }
                 ok(self.chats.add_dir(r.id, &r.path).map_err(internal)?)
             }
-            m::TERMINAL_LIST => ok(s.list()),
+            m::TERMINAL_LIST => {
+                let mut list = s.list();
+                // A teammate's processes see its chat and its projects' sessions (X127).
+                if let Some(t) = self.teammate_caller(conn).await {
+                    list.retain(|i| self.sessions.teammate_reaches_terminal(&t, i.id).is_ok());
+                }
+                ok(list)
+            }
             m::TERMINAL_DETACH => {
                 let r: m::TerminalRef = params(p)?;
                 s.detach(r.id, conn.id);
@@ -7860,6 +7911,93 @@ impl Daemon {
     /// the console or by root (`moonletd proxy`, which vouches for the app on
     /// an SSH host, or `pair` and `tailnet` on a host without the app).
     /// Anything it cannot tell is not the app.
+    /// The teammate a local process works for (X127): its chat's, or its
+    /// session's. None for the app and for any other caller.
+    async fn teammate_caller(&self, conn: &Conn) -> Option<moonlet_proto::types::Teammate> {
+        if !unproven_local(conn) || self.sessions.list_team().is_empty() {
+            return None;
+        }
+        self.sessions.teammate_behind(self.calling_terminal(conn).await?)
+    }
+
+    /// Refuses a teammate's process `method` on a session, chat or terminal
+    /// outside the teammate's projects (X127). A terminal made outside every
+    /// session is refused too.
+    async fn check_teammate_reach(&self, conn: &Conn, method: &str, p: &Value) -> Result<(), RpcError> {
+        let Some(t) = self.teammate_caller(conn).await else { return Ok(()) };
+        let forbidden = |e: anyhow::Error| RpcError::new("forbidden", format!("{e:#}"));
+        let session = |id: Option<&str>| -> Result<(), RpcError> {
+            let Some(id) = id else {
+                return Err(RpcError::new("forbidden", format!("{} reaches only its own chat and the sessions of its projects", t.name)));
+            };
+            let s = self.sessions.session(id).map_err(|e| RpcError::new("not_found", format!("{e:#}")))?;
+            self.sessions.teammate_reaches_session(&t, &s).map_err(forbidden)
+        };
+        let text = |key: &str| p.get(key).and_then(Value::as_str);
+        // Its own workspace; the shared library to read only.
+        let workspace = |ws: &str| -> Result<(), RpcError> {
+            if ws == t.workspace || (ws == LIBRARY && TEAMMATE_LIBRARY_READS.contains(&method)) {
+                return Ok(());
+            }
+            Err(RpcError::new("forbidden", format!("{} works only in its own workspace", t.name)))
+        };
+        match method {
+            m::TERMINAL_CREATE => session(text("session_id")),
+            m::SESSION_PROCESSES | m::SESSION_KILL_PROCESSES => session(text("id")),
+            m::EXEC_RUN | m::EXEC_ROUTE => session(text("session")),
+            m::CLOUD_UP => {
+                self.sessions.teammate_reaches_project(&t, text("project").unwrap_or_default()).map_err(forbidden)?;
+                text("session").map_or(Ok(()), |s| session(Some(s)))
+            }
+            m::ARTIFACT_READ => {
+                let id = text("id").unwrap_or_default();
+                if let Some((home, _)) = moonlet_core::artifact::parse_id(id) {
+                    return match moonlet_core::artifact::workspace_of_home(home) {
+                        Some(ws) => workspace(ws),
+                        None => session(Some(home)),
+                    };
+                }
+                match design_ref_of(id)? {
+                    m::DesignRef::Workspace { workspace: ws, .. } => workspace(&ws),
+                    m::DesignRef::Session { session: s, .. } => session(Some(&s)),
+                }
+            }
+            m::DESIGN_SYSTEMS
+            | m::DESIGN_SYSTEM_CREATE
+            | m::DESIGN_SYSTEM_SYNC
+            | m::DESIGN_SYSTEM_SYNCED
+            | m::DESIGN_SYSTEM_PROGRESS
+            | m::DESIGN_SYSTEM_REMOVE
+            | m::DESIGN_LIST
+            | m::DESIGN_CREATE
+            | m::DESIGN_OPEN
+            | m::DESIGN_CHECK
+            | m::DESIGN_SNAP
+            | m::DESIGN_REMOVE
+            | m::ARTIFACT_LIST
+            | m::ARTIFACT_SEARCH => {
+                // A call that names neither is refused by its own handler.
+                if let Some(ws) = text("workspace") {
+                    workspace(ws)?;
+                }
+                if let Some(s) = text("session") {
+                    session(Some(s))?;
+                }
+                // A design system reads its sources' code.
+                for source in p.get("sources").and_then(Value::as_array).into_iter().flatten() {
+                    let project = source.get("project").and_then(Value::as_str).unwrap_or_default();
+                    self.sessions.teammate_reaches_project(&t, project).map_err(forbidden)?;
+                }
+                Ok(())
+            }
+            _ => {
+                let id = p.get("id").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok());
+                let id = id.ok_or_else(|| RpcError::new("invalid_params", "a terminal's id"))?;
+                self.sessions.teammate_reaches_terminal(&t, id).map_err(forbidden)
+            }
+        }
+    }
+
     /// Refuses a message to a teammate's chat from a local process that is
     /// not the app (X127): the chat runs its allowed commands unasked, so
     /// whoever may message it may make it change tasks.
@@ -8970,6 +9108,10 @@ impl Daemon {
                     // of the account (X72), so this is the same session.
                     let own: std::collections::HashSet<String> = list.iter().map(|s| s.id.clone()).collect();
                     list.extend(self.member_sessions().into_iter().filter(|s| !own.contains(&s.id)));
+                }
+                // A teammate's processes see its projects' sessions (X127).
+                if let Some(t) = self.teammate_caller(conn).await {
+                    list.retain(|s| self.sessions.teammate_reaches_session(&t, s).is_ok());
                 }
                 ok(list)
             }
