@@ -22,7 +22,7 @@ A teammate (X127) remembers nothing between chats but what it writes down. Each 
 The folder
 
 - [ ] A teammate's memory is the folder `memory` in its own folder: `MEMORY.md`, `TEAM.md`, `log/<day>.md`, `notes/<topic>.md` and `history/<day>/MEMORY.md`. It is made when the teammate's chat starts or its memory is first read.
-- [ ] `TEAM.md` is one file for all teammates of a workspace, kept by the daemon and copied into each teammate's folder. A teammate's rules deny it editing `TEAM.md` and `history`.
+- [ ] `TEAM.md` is one file for all teammates of a workspace, kept by the daemon and copied into each teammate's folder. A teammate's rules deny it editing `TEAM.md` and `history`, in whatever letter case the path is written.
 - [ ] A new chat's first message tells the teammate how its memory works and quotes `MEMORY.md`, `TEAM.md` and the logs of yesterday and today, each cut at its limit with "[… the rest is in the file]". An empty file is left out.
 
 The night
