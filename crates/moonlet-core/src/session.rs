@@ -1339,7 +1339,7 @@ impl SessionManager {
         }
         let chats = self.chats.get().context("no chat runtime")?;
         // Still the request it was shown, not a later one under its id.
-        let same = chats.pending(asked.terminal).unwrap_or_default().iter().any(|a| a.id == asked.ask && a.tool == asked.tool && crate::team::request_shown(&a.tool, &a.input).as_deref() == Some(asked.shown.as_str()));
+        let same = crate::team::still_shown(&chats.pending(asked.terminal).unwrap_or_default(), &asked.ask, &asked.tool, &asked.shown);
         if !same {
             self.handed.lock().unwrap().retain(|h| h.n != n);
             bail!("request {n} waits no more");
@@ -6927,12 +6927,20 @@ mod tests {
         assert_eq!(chats.state(plan.terminals[0]).unwrap().pending.len(), 1, "a plan is the user's to approve");
         assert_eq!(mgr.team_activity().into_iter().map(|e| e.text).filter(|t| t.starts_with("allowed")).collect::<Vec<_>>(), ["allowed Search bug: Bash npm test"]);
 
+        // Refused, the session goes on too, and it is noted.
+        let no = mgr.create_session(asking("Cleanup", "run a command", Some(chat))).await.unwrap();
+        wait_until("the session asks", || chats.state(no.terminals[0]).unwrap().pending.len() == 1).await;
+        assert_eq!(mgr.hand_session_asks(bin), 1);
+        mgr.team_permission(chat, &token, 2, false, Some("not now")).unwrap();
+        wait_until("the refused session goes on", || chats.state(no.terminals[0]).unwrap().pending.is_empty()).await;
+        assert_eq!(mgr.team_activity().into_iter().map(|e| e.text).filter(|t| t.starts_with("refused")).collect::<Vec<_>>(), ["refused Cleanup: Bash npm test"]);
+
         // A session the user took over is the user's again.
         let again = mgr.create_session(asking("Export", "run a command", Some(chat))).await.unwrap();
         wait_until("the session asks", || chats.state(again.terminals[0]).unwrap().pending.len() == 1).await;
         assert_eq!(mgr.hand_session_asks(bin), 1);
         mgr.take_over_session(&again.id).unwrap();
-        assert_eq!(mgr.team_permission(chat, &token, 2, false, Some("not now")).unwrap_err().to_string(), "Export is the user's session now");
+        assert_eq!(mgr.team_permission(chat, &token, 3, false, Some("not now")).unwrap_err().to_string(), "Export is the user's session now");
     }
 
     /// X138: a session asked for at the limit waits in the teammate's

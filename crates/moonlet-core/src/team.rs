@@ -690,6 +690,12 @@ pub fn request_shown(tool: &str, input: &serde_json::Value) -> Option<String> {
     (text.chars().count() <= INPUT_SHOWN).then_some(text)
 }
 
+/// Whether the request `id` among a session's `pending` ones is still the
+/// one a teammate was shown (X137): the same tool and the same input.
+pub fn still_shown(pending: &[moonlet_proto::types::PermissionAsk], id: &str, tool: &str, shown: &str) -> bool {
+    pending.iter().any(|a| a.id == id && a.tool == tool && request_shown(&a.tool, &a.input).as_deref() == Some(shown))
+}
+
 /// The message a teammate's chat gets when one of its sessions asks for a
 /// permission the teammate approves (X137). `shown` is the request's whole
 /// input, from [`request_shown`].
@@ -1199,6 +1205,20 @@ mod tests {
         let team = Team::load(file.clone());
         assert_eq!((team.next_request().unwrap(), team.next_request().unwrap()), (1, 2));
         assert_eq!(Team::load(file).next_request().unwrap(), 3);
+    }
+
+    /// X137: an answer counts only for the request the teammate was shown:
+    /// the same id with another tool or another input is another request.
+    #[test]
+    fn an_answer_counts_only_for_the_request_that_was_shown() {
+        use moonlet_proto::types::PermissionAsk;
+        let ask = |id: &str, tool: &str, command: &str| -> PermissionAsk { serde_json::from_value(serde_json::json!({ "id": id, "tool": tool, "summary": command, "input": { "command": command } })).unwrap() };
+        let shown = request_shown("Bash", &serde_json::json!({ "command": "npm test" })).unwrap();
+        let pending = [ask("r1", "Bash", "npm test"), ask("r2", "Bash", "rm -rf build")];
+        assert!(still_shown(&pending, "r1", "Bash", &shown));
+        assert!(!still_shown(&pending, "r2", "Bash", &shown), "another input under the id");
+        assert!(!still_shown(&[ask("r1", "Shell", "npm test")], "r1", "Bash", &shown), "another tool under the id");
+        assert!(!still_shown(&pending, "r3", "Bash", &shown), "answered already");
     }
 
     #[test]

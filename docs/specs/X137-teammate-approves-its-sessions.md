@@ -81,7 +81,8 @@ This is the widest thing a teammate can be given, and the user chose it knowing 
 - Desktop (`apps/desktop/src/lib/team.test.ts`): "offers who approves what the teammate's sessions ask: you, or the teammate (X137)".
 - e2e (`apps/desktop/e2e/specs/team.e2e.ts`): "hires a teammate, lists it under Team and opens its page" (picking the teammate in Limits saves it).
 - Core (`moonlet-core/src/team.rs`): `the_numbers_of_handed_requests_go_on_after_a_restart`. A paused teammate answering nothing is in `a_teammate_set_to_approve_answers_what_its_sessions_ask`.
-- Not covered by a test: `moonlet team deny` reaching the session's agent with its reason, a question (`AskUserQuestion`) staying the user's, a teammate at its daily limit being handed nothing or answering nothing, a request handed over again after it did not reach the chat, and an answer refused because the request under its id changed.
+- Core (`moonlet-core/src/team.rs`): `an_answer_counts_only_for_the_request_that_was_shown`. A refusal ending the session's wait and being noted is in `a_teammate_set_to_approve_answers_what_its_sessions_ask`.
+- Not covered by a test: the reason of `moonlet team deny` reaching the session's agent, a question (`AskUserQuestion`) staying the user's, a teammate at its daily limit being handed nothing or answering nothing, and a request handed over again after it did not reach the chat.
 
 ## Open questions
 
