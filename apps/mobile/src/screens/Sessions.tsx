@@ -18,6 +18,10 @@ import { sessionHost } from "../lib/copies";
 import { Title, cx } from "../components/ui";
 import { WorkspacePill } from "../components/WorkspacePill";
 import { SectionSheet, SessionSheet } from "../components/SessionSheets";
+import { HireSheet } from "../components/HireSheet";
+import { useTeamData } from "../lib/teamData";
+import { rowEnd, shownTeam } from "../lib/teamView";
+import { TeamMark } from "./Teammate";
 
 const CHIP_TONE = { behind: "text-accent", pulling: "text-muted", diverged: "text-error" } as const;
 
@@ -221,6 +225,60 @@ function SectionBlock({ s, groups }: { s: SessionSection; groups: ProjectGroup[]
   );
 }
 
+/** The workspace's teammates above its sessions (X134); a tap opens one's
+ * page, and + hires into the workspace shown. */
+function TeamSection() {
+  const hosts = useApp((s) => s.hosts);
+  const data = useApp((s) => s.data);
+  const team = useTeamData((s) => s.team);
+  const boardAsks = useTeamData((s) => s.boardAsks);
+  const shown = useShownWorkspace();
+  const [hiring, setHiring] = useState(false);
+  const open = useApp((s) => (s.screen?.kind === "teammate" ? s.screen.id : null));
+  const rows = shownTeam(
+    Object.fromEntries(
+      Object.values(hosts).map((h) => [
+        h.id,
+        { status: h.status, account: data[h.id]?.account, team: team[h.id] ?? [], boardAsks: boardAsks[h.id] ?? [], states: Object.fromEntries(Object.values(data[h.id]?.terminals ?? {}).map((t) => [t.id, t.agent_state])) },
+      ]),
+    ),
+    shown,
+  );
+  const canHire = !!shown && hosts[shown.host]?.status === "connected";
+  if (rows.length === 0 && !canHire) return null;
+  return (
+    <section aria-label="Team" className="mb-3">
+      <div className="mx-2 flex h-[40px] items-center gap-1 pl-2.5 pr-0.5">
+        <span className="flex-1 ui-text-14 font-semibold text-muted">Team</span>
+        {canHire && (
+          <button type="button" aria-label="Hire a teammate" onClick={() => setHiring(true)} className="flex h-10 w-10 items-center justify-center text-muted">
+            <Plus size={18} />
+          </button>
+        )}
+      </div>
+      {rows.map(({ host, row }) => {
+        const end = rowEnd(row.end);
+        return (
+          <button
+            key={`${host}/${row.id}`}
+            type="button"
+            data-teammate={row.name}
+            onClick={() => showScreen({ kind: "teammate", host, id: row.id, tab: "chat" })}
+            className={cx("mx-2 flex h-[44px] w-[calc(100%-1rem)] items-center gap-2.5 rounded-lg px-2.5 text-left", open === row.id && "bg-selected")}
+          >
+            <TeamMark name={row.name} color={row.color} size={22} />
+            <span className="truncate text-[15px]">{row.name}</span>
+            <span className="min-w-0 flex-1 truncate text-[13px] text-muted">{row.role}</span>
+            {end.needs ? <span aria-label={end.label} className="h-2 w-2 flex-none rounded-full bg-blocked" /> : row.end !== "rest" && <span className="flex-none text-[12px] text-faint">{end.label}</span>}
+          </button>
+        );
+      })}
+      {rows.length === 0 && <div className="px-4.5 pb-1 text-[13.5px] text-muted">No teammates yet.</div>}
+      {hiring && shown && <HireSheet host={shown.host} workspace={shown.id} onClose={() => setHiring(false)} />}
+    </section>
+  );
+}
+
 /** The Sessions tab; or, given the sidebar's `nav`, the iPad's sidebar (X126):
  * the workspace and search on top, then `nav`, then the list. */
 export function SessionsScreen({ nav }: { nav?: ReactNode } = {}) {
@@ -298,6 +356,7 @@ export function SessionsScreen({ nav }: { nav?: ReactNode } = {}) {
           ))}
         </div>
         <div className="flex flex-col pb-6">
+          {chip === "all" && !query && <TeamSection />}
           {filtered.length === 0 && <div className="px-4 pt-3 text-[14px] text-muted">{rows.length ? "No sessions match." : "No sessions yet. Start one with New."}</div>}
           {sections.map((s) => {
             const groups = filtered.filter((g) => g.sectionKey === s.key);

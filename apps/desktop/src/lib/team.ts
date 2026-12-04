@@ -146,6 +146,70 @@ export function teammateWork(t: Teammate, team: readonly Teammate[], sessions: r
   return { summary: parts.filter(Boolean).join(" · "), sessions: own, asked, askedBy };
 }
 
+/** What a row's end says. */
+export const END_LABEL: Record<TeamEnd, string> = { working: "Working", ask: "Needs input", rest: "Resting", paused: "Paused", limit: "At the daily limit" };
+
+export interface OverviewRow {
+  id: string;
+  name: string;
+  color: WorkspaceColor;
+  meta: string;
+  state: string;
+  needs: boolean;
+  sessions: string;
+  today: string;
+}
+
+/** The team overview of a workspace (X134): one line for the whole team
+ *  and a row a teammate. A session runs while its agent works or waits
+ *  for the user. */
+export function teamOverview(
+  team: readonly Teammate[],
+  workspace: string,
+  workspaceName: string,
+  sessions: readonly Session[],
+  states: Readonly<Record<number, AgentState | undefined>>,
+  boardAsks: readonly Pick<BoardAsk, "teammate">[],
+): { summary: string; rows: OverviewRow[] } {
+  const mates = team.filter((t) => t.workspace === workspace);
+  const ends = teamRows(team, workspace, states, boardAsks);
+  const runs = (s: Session) => s.terminals.some((id) => states[id] === "working" || states[id] === "blocked");
+  let running = 0;
+  const rows = mates.map((t, i) => {
+    const own = sessions.filter((s) => s.teammate === t.id && !s.archived);
+    const live = own.filter(runs).length;
+    running += live;
+    const boss = t.reports_to ? team.find((m) => m.id === t.reports_to)?.name : undefined;
+    const spent = dollars(t.spent_today ?? 0);
+    return {
+      id: t.id,
+      name: t.name,
+      color: t.color,
+      meta: `${t.role} · reports to ${boss ?? "you"}`,
+      state: END_LABEL[ends[i].end],
+      needs: ends[i].end === "ask",
+      sessions: live ? `${live} running` : own.length ? `${own.length} idle` : "none",
+      today: t.limit_today == null ? spent : `${spent} / ${dollars(t.limit_today)}`,
+    };
+  });
+  const spent = mates.reduce((sum, t) => sum + (t.spent_today ?? 0), 0);
+  const limited = mates.length > 0 && mates.every((t) => t.limit_today != null);
+  const limit = mates.reduce((sum, t) => sum + (t.limit_today ?? 0), 0);
+  const money = dollars(Math.round(spent * 100) / 100);
+  const summary = [`${count(mates.length, "teammate")} in ${workspaceName}`, running ? `${count(running, "session")} running` : "No sessions running", limited ? `${money} of ${dollars(limit)} spent today` : `${money} spent today`].join(" · ");
+  return { summary, rows };
+}
+
+/** The teammates whose sessions work on a task, each once: the marks in
+ *  its card's head. */
+export function taskMates(sessions: readonly Pick<Session, "teammate">[], team: readonly Teammate[]): { id: string; name: string; color: WorkspaceColor; text: string }[] {
+  const ids = [...new Set(sessions.flatMap((s) => (s.teammate ? [s.teammate] : [])))];
+  return ids.flatMap((id) => {
+    const t = team.find((m) => m.id === id);
+    return t ? [{ id: t.id, name: t.name, color: t.color, text: `${t.name} works on this` }] : [];
+  });
+}
+
 /** The chats Stop all interrupts (X131): the teammate's own and the agents
  *  of the sessions it started. */
 export function stopTargets(t: Teammate, sessions: readonly Session[], isChat: (terminal: number) => boolean): number[] {

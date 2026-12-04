@@ -11,6 +11,7 @@ import { answerAsk, answerPlan, answerRead, answerSetup } from "../lib/answers";
 import { ageText, askHeadline, planBlurb, readMessage } from "../lib/cards";
 import { type InboxCard, buildInbox, cardChat, summaryLine } from "../lib/inbox";
 import { useBusy } from "../lib/busy";
+import { answerBoardAsk, useTeamData } from "../lib/teamData";
 import { useNow } from "../lib/now";
 import { AgentIcon, Btn, Moon, StateGlyph, Title } from "../components/ui";
 import { Sheet } from "../components/Sheet";
@@ -22,7 +23,10 @@ import { WorkspacePill } from "../components/WorkspacePill";
 export function useInbox() {
   const hosts = useApp((s) => s.hosts);
   const data = useApp((s) => s.data);
-  return buildInbox(hosts, data, useShownWorkspace());
+  const team = useTeamData((s) => s.team);
+  const boardAsks = useTeamData((s) => s.boardAsks);
+  const teams = Object.fromEntries(Object.keys(team).map((h) => [h, { team: team[h], boardAsks: boardAsks[h] ?? [] }]));
+  return buildInbox(hosts, data, useShownWorkspace(), teams);
 }
 
 function Meta({ card }: { card: InboxCard }) {
@@ -200,6 +204,36 @@ function SignInCard({ signIn }: { signIn: SignIn }) {
   );
 }
 
+/** A change to a task a teammate waits to make (X134). */
+function BoardCard({ card, now }: { card: InboxCard; now: number }) {
+  const ask = card.board!;
+  const { busy, error, run } = useBusy();
+  const answer = (allow: boolean, always = false) => void run(() => answerBoardAsk(card.host, ask.id, allow, always));
+  return (
+    <div className="flex flex-col gap-2.5 rounded-[14px] border border-border-strong bg-panel p-3.5">
+      <button type="button" onClick={() => showScreen(cardChat(card))} className="flex items-center gap-2 text-left">
+        <span className="min-w-0 flex-1 truncate text-[15px] font-medium">{ask.title}</span>
+        <span className="text-[12px] text-faint">{ageText(card.askedAt, now)}</span>
+      </button>
+      <div className="text-[13.5px] leading-[1.45] text-muted">
+        <span className="text-fg">{card.title}</span> asks{ask.detail ? `. ${ask.detail}` : "."}
+      </div>
+      {error && <span className="text-[12.5px] text-error">{error}</span>}
+      <div className="grid grid-cols-3 gap-2">
+        <Btn tone="primary" disabled={busy} onClick={() => answer(true)}>
+          Allow
+        </Btn>
+        <Btn disabled={busy} onClick={() => answer(true, true)}>
+          Always
+        </Btn>
+        <Btn tone="ghost" disabled={busy} onClick={() => answer(false)}>
+          Deny
+        </Btn>
+      </div>
+    </div>
+  );
+}
+
 function SetupCard({ card }: { card: InboxCard }) {
   const setup = card.setup!;
   const { busy, error, run } = useBusy();
@@ -258,6 +292,8 @@ export function InboxScreen() {
             <QuestionCard key={c.key} card={c} now={now} />
           ) : c.kind === "setup" ? (
             <SetupCard key={c.key} card={c} />
+          ) : c.kind === "board" ? (
+            <BoardCard key={c.key} card={c} now={now} />
           ) : (
             <ReadCard key={c.key} card={c} now={now} />
           ),

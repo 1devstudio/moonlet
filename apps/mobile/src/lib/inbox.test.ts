@@ -163,3 +163,51 @@ describe("design agents (X64, X65)", () => {
     expect(cardChat(cards.find((c) => c.terminal === 10)!)).toEqual({ kind: "session", host: "mac", id: "add-search", tab: "chat" });
   });
 });
+
+describe("teammates (X134)", () => {
+  const mate = (id: string, name: string, patch: object = {}) => ({ id, workspace: "personal", name, role: "QA", instructions: "", color: "violet" as const, project_ids: [], all_projects: true, paused: false, hired_at: 1, ...patch });
+  const withTeam = () => {
+    const w = world();
+    // Quinn's own chat asks to run a command; it has no session.
+    w.data.mac.terminals[50] = terminal(50, "", { session_id: undefined, title: "Claude", agent_state: "blocked" });
+    w.data.mac.chats[50] = chat([ask("t1", "Bash", { summary: "moonlet session ls", asked_at: NOW - MIN })]);
+    const team = { mac: { team: [mate("q", "Quinn", { chat: 50 }), mate("m", "Mira", { workspace: "work" })], boardAsks: [{ id: "b1", teammate: "q", title: "Move ACME-187 to Done?", detail: "Acme · Testing → Done", at: NOW - 4 * MIN }] } };
+    return { ...w, team };
+  };
+
+  it("names a teammate's ask by the teammate and opens its page", () => {
+    const w = withTeam();
+    const card = buildInbox(w.hosts, w.data, null, w.team).needs[0];
+    expect([card.kind, card.title, card.teammate]).toEqual(["permission", "Quinn", "q"]);
+    expect(cardChat(card)).toEqual({ kind: "teammate", host: "mac", id: "q", tab: "chat" });
+  });
+
+  it("lists a task change a teammate waits for, by its age", () => {
+    const w = withTeam();
+    const cards = buildInbox(w.hosts, w.data, null, w.team).needs;
+    expect(cards.map((c) => [c.kind, c.title])).toEqual([
+      ["permission", "Quinn"],
+      ["permission", "Add search to the product list"],
+      ["board", "Quinn"],
+      ["plan", "Idempotent refund webhooks"],
+      ["read", "Fix login"],
+    ]);
+    expect(cards[2].board).toEqual({ id: "b1", teammate: "q", title: "Move ACME-187 to Done?", detail: "Acme · Testing → Done", at: NOW - 4 * MIN });
+    expect(cards[2].key).toBe("mac:board:b1");
+  });
+
+  it("keeps a teammate's asks to its workspace", () => {
+    const w = withTeam();
+    w.data.mac.account = "w-mini";
+    // Only the teammate's own asks are left on the host.
+    w.data.mac.sessions = [];
+    w.data.mac.reads = [];
+    delete w.data.mac.chats[10];
+    const titles = (id: string) => buildInbox({ mac: w.hosts.mac }, { mac: w.data.mac }, { host: "mac", id, account: "w-mini" }, w.team).needs.map((c) => [c.kind, c.title]);
+    expect(titles("personal")).toEqual([
+      ["permission", "Quinn"],
+      ["board", "Quinn"],
+    ]);
+    expect(titles("work")).toEqual([]);
+  });
+});

@@ -37,6 +37,9 @@ describe("the demo Mac (X123)", () => {
       [3, "blocked", ["pnpm add @radix-ui/react-switch"]],
       [4, "done", []],
       [5, "idle", []],
+      // The teammates' own chats (X134).
+      [21, "idle", []],
+      [22, "idle", []],
     ]);
     expect(named("demo-mac", "Upgrade to React 19").pr).toBe(128);
   });
@@ -180,5 +183,57 @@ describe("the demo Mac (X123)", () => {
     expect(output.slice(1).map((o) => o.text).join("")).toBe(
       "ls\r\n\x1b]133;C\x07Commands don't run in the demo. On your own Mac this is the session's shell.\r\n\x1b]133;D;0\x07\x1b]133;A\x07\x1b[32m~/storefront\x1b[0m ❯ \x1b]133;B\x07",
     );
+  });
+
+  describe("the team (X134)", () => {
+    type Mate = { id: string; name: string; role: string; reports_to?: string | null; paused: boolean; chat?: number | null; routines?: { name: string }[] };
+    const team = () => call<Mate[]>("demo-mac", "team.list");
+
+    it("has two teammates with their chats, Quinn reporting to Mira", () => {
+      expect(team().map((t) => [t.name, t.role, t.reports_to ?? null, t.chat, (t.routines ?? []).map((r) => r.name)])).toEqual([
+        ["Mira", "CTO", null, 21, ["Morning stand-up"]],
+        ["Quinn", "QA", "demo-mira", 22, ["Test what is ready"]],
+      ]);
+      expect(call("demo-mac", "team.chat", { id: "demo-quinn" })).toEqual({ chat: 22 });
+      expect(call<unknown[]>("demo-build-box", "team.list")).toEqual([]);
+    });
+
+    it("Quinn waits to move a task until the ask is answered", () => {
+      expect(call<{ id: string; teammate: string; title: string }[]>("demo-mac", "team.board_asks").map((a) => [a.teammate, a.title])).toEqual([["demo-quinn", "Move SHOP-198 to Done?"]]);
+      expect(call("demo-mac", "team.board_answer", { id: "demo-board-ask", allow: true })).toBe(true);
+      expect(call("demo-mac", "team.board_asks")).toEqual([]);
+      expect(events.at(-1)).toEqual({ host: "demo-mac", name: "team.changed", data: {} });
+    });
+
+    it("keeps a pause and a changed limit", () => {
+      const after = call<Mate & { max_sessions: number }>("demo-mac", "team.update", { id: "demo-mira", paused: true, max_sessions: 8 });
+      expect([after.paused, after.max_sessions]).toEqual([true, 8]);
+      expect(team()[0].paused).toBe(true);
+      expect(events.at(-1)?.name).toBe("team.changed");
+    });
+
+    it("hires a teammate into the workspace", () => {
+      const made = call<Mate>("demo-mac", "team.hire", { workspace: "personal", name: "Dez", role: "Designer" });
+      expect(team().map((t) => t.name)).toEqual(["Mira", "Quinn", "Dez"]);
+      expect(made.chat ?? null).toBeNull();
+    });
+
+    it("shows Mira's memory, what the night changed, and undoes it", () => {
+      type Overview = { files: { path: string; chars: number; limit?: number }[]; logs: { path: string }[]; notes: { path: string }[]; nights: string[]; last_night?: string | null };
+      const o = call<Overview>("demo-mac", "team.memory", { id: "demo-mira" });
+      expect(o.files.map((f) => [f.path, f.limit])).toEqual([
+        ["MEMORY.md", 2500],
+        ["TEAM.md", 2500],
+      ]);
+      expect(o.notes.map((f) => f.path)).toEqual(["notes/storefront.md"]);
+      expect(o.nights).toHaveLength(1);
+      const now = call<{ text: string }>("demo-mac", "team.memory_read", { id: "demo-mira", path: "MEMORY.md" }).text;
+      expect(now).toContain("Upgrades need the whole test suite green before a pull request.");
+      expect(o.last_night).not.toContain("Upgrades need the whole test suite green");
+      const undone = call<Overview>("demo-mac", "team.memory_restore", { id: "demo-mira", day: o.nights[0] });
+      expect(call<{ text: string }>("demo-mac", "team.memory_read", { id: "demo-mira", path: "MEMORY.md" }).text).toBe(o.last_night);
+      expect(undone.last_night ?? null).toBeNull();
+      expect(() => call("demo-mac", "team.memory_read", { id: "demo-mira", path: "notes/none.md" })).toThrow(expect.objectContaining({ code: "failed" }));
+    });
   });
 });

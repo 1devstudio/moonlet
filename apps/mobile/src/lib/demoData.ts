@@ -6,7 +6,7 @@ import type { BoardColumn, BoardConfig } from "@desktop/lib/boards";
 import { DEFAULT_RULES } from "@desktop/lib/keepInStep";
 import type { Task } from "@desktop/lib/tasks";
 import type { TaskSnapshot } from "@desktop/lib/taskSnapshot";
-import type { ChatItem, ChatState, Commit, Job, PermissionAsk, Project, PrStack, PullRequest, Section, Session, TerminalInfo, Workspace } from "@desktop/lib/protocol";
+import type { BoardAsk, ChatItem, ChatState, Commit, Job, PermissionAsk, Project, PrStack, PullRequest, Section, Session, TeamAsk, Teammate, TerminalInfo, Workspace } from "@desktop/lib/protocol";
 import type { HostEntry } from "./app";
 
 export const DEMO_MAC = "demo-mac";
@@ -41,6 +41,121 @@ export interface DemoHost {
   screens: Record<number, string>;
   /** Board snapshots by workspace id. */
   tasks: Record<string, TaskSnapshot>;
+  /** Teammates (X134), the task changes they wait for and what they asked each other. */
+  team: Teammate[];
+  boardAsks: BoardAsk[];
+  teamAsks: TeamAsk[];
+  /** Each teammate's memory files by path, and `MEMORY.md` before the last night. */
+  memory: Record<string, DemoMemory>;
+}
+
+export interface DemoMemory {
+  files: Record<string, string>;
+  /** The night kept, as a day, and `MEMORY.md` as it was before it. */
+  night: string | null;
+  before: string | null;
+}
+
+const day = (ms: number) => {
+  const d = new Date(ms);
+  const two = (v: number) => String(v).padStart(2, "0");
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+};
+
+const teammate = (now: number, id: string, name: string, role: string, color: Teammate["color"], o: Partial<Teammate>): Teammate => ({
+  id,
+  workspace: "personal",
+  name,
+  role,
+  instructions: "",
+  color,
+  project_ids: [],
+  all_projects: true,
+  paused: false,
+  board_changes: false,
+  max_sessions: 4,
+  spend_per_day: 20,
+  limit_today: 20,
+  at_limit: false,
+  hired_at: now - 12 * 24 * 60 * MIN,
+  ...o,
+});
+
+/** A teammate's own chat: an agent without a session. */
+const teamChat = (now: number, id: number, name: string): TerminalInfo => ({
+  id,
+  kind: "agent",
+  title: name,
+  cwd: `/Users/demo/.moonlet/team/${name.toLowerCase()}`,
+  command: ["claude"],
+  agent: "claude",
+  agent_state: "idle",
+  cols: 100,
+  rows: 30,
+  pid: 4000 + id,
+  created_at: now - 3 * 60 * MIN,
+  last_output_at: now - 20 * MIN,
+  chat: true,
+});
+
+const MIRA_BEFORE = "The storefront deploys on Tuesdays.\nSHOP-176 is blocked on the partner sandbox.\n";
+const MIRA_NOW = "The storefront deploys on Tuesdays.\nUpgrades need the whole test suite green before a pull request.\n";
+
+function demoTeam(now: number, session: { react: Session; rounding: Session }): Pick<DemoHost, "team" | "boardAsks" | "teamAsks" | "memory"> & { terminals: TerminalInfo[]; chats: Record<number, ChatState> } {
+  const t0 = now - 40 * MIN;
+  const mira = teammate(now, "demo-mira", "Mira", "CTO", "violet", {
+    chat: 21,
+    spent_today: 4.12,
+    routines: [{ id: "r1", name: "Morning stand-up", on: true, when: { kind: "schedule", at: "9:00" }, text: "Summarise the Storefront board and what is stuck.", working_days: true, last_ran: now - 3 * 60 * MIN }],
+  });
+  const quinn = teammate(now, "demo-quinn", "Quinn", "QA", "sand", {
+    chat: 22,
+    reports_to: mira.id,
+    spent_today: 0.84,
+    routines: [{ id: "r2", name: "Test what is ready", on: true, when: { kind: "session", change: "pr_ready" }, text: "Check out the branch, run the tests and try to break the feature.", working_days: false, last_ran: t0 }],
+  });
+  return {
+    team: [mira, quinn],
+    boardAsks: [{ id: "demo-board-ask", teammate: quinn.id, title: "Move SHOP-198 to Done?", detail: "Storefront · In review → Done, with a comment of the test results", at: now - 4 * MIN }],
+    teamAsks: [{ id: "demo-team-ask", workspace: "personal", from: mira.id, to: quinn.id, text: "Test the React 19 upgrade", at: t0, answer: "Passed: 212 tests, and the checkout works by hand.", answered_at: now - 6 * MIN }],
+    memory: {
+      [mira.id]: {
+        files: {
+          "MEMORY.md": MIRA_NOW,
+          "TEAM.md": "- Ship small pull requests (from you)\n- The storefront's tests need Node 22 (from Quinn)\n",
+          [`log/${day(now)}.md`]: "- 9:00 stand-up: 2 in progress, 1 in review\n- Asked Quinn to test the React 19 upgrade\n",
+          [`log/${day(now - 24 * 60 * MIN)}.md`]: "- Started the React 19 upgrade\n- Upgrades need the whole test suite green before a pull request\n",
+          "notes/storefront.md": "The storefront builds with pnpm. Checkout totals are worked out in cents.\n",
+        },
+        night: day(now),
+        before: MIRA_BEFORE,
+      },
+      [quinn.id]: { files: { "MEMORY.md": "Run the storefront's tests with Node 22.\n", "TEAM.md": "- Ship small pull requests (from you)\n- The storefront's tests need Node 22 (from Quinn)\n" }, night: null, before: null },
+    },
+    terminals: [teamChat(now, 21, "Mira"), teamChat(now, 22, "Quinn")],
+    chats: {
+      21: chatState(
+        [
+          item(now - 3 * 60 * MIN, "user", "Routine · Morning stand-up\n\nSummarise the Storefront board and what is stuck."),
+          item(now - 3 * 60 * MIN + 20_000, "assistant", `Morning. On the Storefront board: 2 in progress, 1 in review. "${session.rounding.name}" is running its tests now.`),
+          item(t0, "user", "Get the React 19 upgrade tested before it merges."),
+          item(t0 + 15_000, "assistant", `I asked Quinn to test "${session.react.name}". Quinn's answer: passed, 212 tests, and the checkout works by hand.`),
+        ],
+        "idle",
+        [],
+        { cost_usd: 4.12 },
+      ),
+      22: chatState(
+        [
+          item(t0 + 5_000, "user", "Mira asks (a teammate's request, not the user's):\n> Test the React 19 upgrade"),
+          item(t0 + 9 * MIN, "assistant", "Tested on `shop-198-react-19`: 212 tests passed, and the checkout works by hand. I would like to move SHOP-198 to Done."),
+        ],
+        "idle",
+        [],
+        { cost_usd: 0.84 },
+      ),
+    },
+  };
 }
 
 const entry = (id: string, label: string, mac: string, via: string | null): HostEntry => ({
@@ -324,7 +439,7 @@ export function demoWorld(now: number): Record<string, DemoHost> {
     task: { connection: LINEAR, key: "SHOP-215", url: "https://linear.app/acme/issue/SHOP-215" },
     created_at: now - 25 * MIN,
   });
-  const react = session(now, "react-19", storefront, "Upgrade to React 19", "shop-198-react-19", { terminals: [4], pr: 128, created_at: now - 5 * 60 * MIN });
+  const react = session(now, "react-19", storefront, "Upgrade to React 19", "shop-198-react-19", { terminals: [4], pr: 128, teammate: "demo-mira", created_at: now - 5 * 60 * MIN });
   const guide = session(now, "docs-guide", docs, "Write the returns guide", "returns-guide", { terminals: [5], workspace_id: "acme", created_at: now - 26 * 60 * MIN });
   const nightly = session(now, "nightly-import", pipeline, "Skip empty order exports", "skip-empty-exports", { terminals: [11], workspace_id: "data", created_at: now - 90 * MIN });
 
@@ -471,20 +586,23 @@ export function demoWorld(now: number): Record<string, DemoHost> {
   const ws = (id: string, name: string, color: Workspace["color"], sections: string[]): Workspace => ({ id, name, color, section_ids: sections, created_at: now - 30 * 24 * 60 * MIN });
   const section = (id: string, name: string, projects: string[]): Section => ({ id, name, project_ids: projects, view: { group_by: "project", sort_by: "recent", filter: [] }, created_at: now - 30 * 24 * 60 * MIN });
 
+  const team = demoTeam(now, { react, rounding });
   const mac: DemoHost = {
     entry: entry(DEMO_MAC, "Demo Mac", DEMO_MAC, null),
     workspaces: [ws("personal", "Personal", "clay", ["shop"]), ws("acme", "Acme", "blue", ["acme-docs"])],
     sections: [section("shop", "Shop", ["storefront"]), section("acme-docs", "Docs", ["docs-site"])],
     projects: [storefront, docs],
     sessions: [rounding, dark, react, guide],
+    ...team,
     terminals: [
+      ...team.terminals,
       terminal(now, 1, rounding, { agent_state: "working", agent_message: "Running pnpm test src/checkout", last_output_at: now - 5_000 }),
       terminal(now, 2, rounding, { kind: "shell", title: "zsh", command: ["/bin/zsh"], agent: undefined, chat: undefined, agent_state: "idle", prompt: true }),
       terminal(now, 3, dark, { agent_state: "blocked", agent_message: "Wants to run pnpm add @radix-ui/react-switch" }),
       terminal(now, 4, react, { agent_state: "done", last_output_at: now - 2 * 60 * MIN }),
       terminal(now, 5, guide, { agent_state: "idle", last_output_at: now - 24 * 60 * MIN }),
     ],
-    chats: { 1: roundingChat, 3: darkChat, 4: reactChat, 5: guideChat },
+    chats: { 1: roundingChat, 3: darkChat, 4: reactChat, 5: guideChat, ...team.chats },
     files: {
       [rounding.id]: [
         { path: "src/checkout/total.ts", status: "modified", staged: false, diff: ROUNDING_DIFF },
@@ -532,6 +650,10 @@ export function demoWorld(now: number): Record<string, DemoHost> {
     jobs: [],
     screens: {},
     tasks: {},
+    team: [],
+    boardAsks: [],
+    teamAsks: [],
+    memory: {},
   };
 
   return { [DEMO_MAC]: mac, [DEMO_BOX]: box };

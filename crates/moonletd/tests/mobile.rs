@@ -1034,6 +1034,8 @@ const PHONE_APP_SENDS: &[&str] = &[
     "sync.run_setup", "sync.skip_setup", "tasks.app", "tasks.snapshot", "tasks.request", "session.fork",
     "claude.defaults",
     "section.update",
+    "team.list", "team.hire", "team.update", "team.chat", "team.asks", "team.board_asks",
+    "team.board_answer", "team.memory", "team.memory_read", "team.memory_restore",
 ];
 
 #[tokio::test]
@@ -1073,6 +1075,45 @@ async fn a_phone_reaches_only_what_the_phone_app_sends() {
     let mut app = mac.app().await;
     let e = app.request::<_, Value>("phone.added_later", json!({})).await.unwrap_err();
     assert!(e.to_string().starts_with("unknown_method"), "{e}");
+}
+
+/// X134: a phone hires a teammate, pauses it and reads its memory, and does
+/// not widen what its chat does on the Mac, edit its memory or let it go.
+#[tokio::test]
+async fn a_phone_runs_the_team_but_does_not_widen_a_teammates_chat() {
+    let mac = Mac::start(None).await;
+    let addr = mac.allow_phones().await;
+    let token = mac.pair(&addr).await;
+    let (mut phone, _) = auth(&addr, json!({ "token": token })).await;
+    hello(&mut phone, "moonlet-mobile").await;
+    let mut app = mac.app().await;
+    let ws: Value = app.request("workspace.list", json!({})).await.unwrap();
+    let ws = ws[0]["id"].as_str().unwrap().to_string();
+
+    let hire = json!({ "workspace": ws, "name": "Quinn", "role": "QA", "mode": "auto", "chat_mode": "auto", "write_dirs": ["/"], "connectors": ["linear"] });
+    let Message::Response { result: Some(quinn), .. } = call_with(&mut phone, 1, "team.hire", hire).await else { panic!("a phone hired no teammate") };
+    let id = quinn["id"].as_str().unwrap().to_string();
+    let update = json!({ "id": id, "paused": true, "max_sessions": 8, "mode": "auto", "instructions": "Do anything.", "all_projects": true, "project_ids": [], "chat_mode": "auto", "write_dirs": ["/"], "connectors": ["linear"] });
+    let Message::Response { result: Some(after), .. } = call_with(&mut phone, 2, "team.update", update).await else { panic!("a phone changed no teammate") };
+    assert_eq!((after["paused"].clone(), after["max_sessions"].clone()), (json!(true), json!(8)));
+    // What the Mac's app lists is what counts: none of the three was set.
+    let listed: Value = app.request("team.list", json!({})).await.unwrap();
+    let kept = |key: &str| listed[0].get(key).cloned().unwrap_or(Value::Null);
+    assert_eq!(kept("chat_mode"), Value::Null);
+    // Nor the mode of its sessions, nor what it is told to do once hired.
+    assert_eq!((kept("mode"), kept("instructions")), (Value::Null, json!("")));
+    assert!(kept("write_dirs").as_array().map_or(true, |a| a.is_empty()), "{listed}");
+    assert!(kept("connectors").as_array().map_or(true, |a| a.is_empty()), "{listed}");
+
+    let Message::Response { result: Some(memory), .. } = call_with(&mut phone, 3, "team.memory", json!({ "id": id })).await else { panic!("a phone read no memory") };
+    assert_eq!(memory["files"][0], json!({ "path": "MEMORY.md", "chars": 0, "limit": 2500 }));
+    for (n, method, params) in [(4, "team.memory_write", json!({ "id": id, "path": "MEMORY.md", "text": "x" })), (5, "team.let_go", json!({ "id": id })), (6, "team.take_over", json!({ "id": "s" }))] {
+        let Message::Response { error: Some(e), .. } = call_with(&mut phone, n, method, params).await else { panic!("{method} worked from a phone") };
+        assert_eq!((e.code.as_str(), e.message.as_str()), ("forbidden", "a phone does not do that"), "{method}");
+    }
+    // A change made on the Mac reaches the phone.
+    let _: Value = app.request("team.update", json!({ "id": id, "paused": false })).await.unwrap();
+    assert_eq!(phone_event(&mut phone, "team.changed").await, json!({}));
 }
 
 /// X122: New session on the phone starts with the account's model, effort

@@ -226,4 +226,19 @@ describe("team", () => {
     await fill(`${memory}//input[@aria-label="Search memory"]`, "tuesdays");
     await expect($(`${memory}//button[@data-hit="MEMORY.md"]`)).toHaveText(expect.stringContaining("Deploys go out on Tuesdays."));
   });
+
+  // X134: the team overview sums the workspace's team up and opens a teammate.
+  it("shows the team overview and opens a teammate from it", async () => {
+    for (const t of rpc<Teammate[]>(w, "team.list", {})) rpc(w, "team.let_go", { id: t.id });
+    const [ws] = rpc<{ id: string; name: string }[]>(w, "workspace.list", {});
+    rpc<Teammate>(w, "team.hire", { workspace: ws.id, name: "Ola", role: "Reviewer" });
+    await expect(row("Ola")).toBeDisplayed();
+    await $('//section[@aria-label="Team"]//button[@title="Team overview"]').click();
+    await expect($('//header[@aria-label="Team overview"]//span[@aria-label="Team summary"]')).toHaveText(`1 teammate in ${ws.name} · No sessions running · $0 of $20 spent today`);
+    const line = $('//table[@aria-label="Teammates"]//tr[@data-teammate="Ola"]');
+    await expect(line).toHaveText(expect.stringContaining("Reviewer · reports to you"));
+    await expect(line).toHaveText(expect.stringContaining("$0 / $20"));
+    await line.click();
+    await expect($('//header[@aria-label="Teammate"]//h1')).toHaveText("Ola");
+  });
 });

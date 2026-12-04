@@ -149,7 +149,7 @@ As drawn in the `team` design: `empty`, `hire`, `hire--projects-open`, `index`, 
 - Teammate asks teammate (`moonlet team ask`), the Work tab, Reports to and Take over: X131.
 - Routines, limits on sessions and spend, and board changes that ask first: X132.
 - Memory (`MEMORY.md`, `TEAM.md`, the daily log, the night): X133.
-- Phase 4: the phone pages, the team overview.
+- The phone pages, the team overview and the marks on task cards: X134.
 - A changed name, role or instructions reaching a chat that already runs: they count from the teammate's next chat.
 - Sharing a teammate between hosts.
 - Session labels and the pinned section, which have their own designs.

@@ -1,14 +1,14 @@
 // Teammates (X127): the sidebar's Team section, a teammate's page with its
 // chat, the Hire dialog, and the line saying who started a session.
-import { ChevronDown, ChevronRight, CircleDollarSign, MessageCircleQuestion, MoreHorizontal, Pause, Plus } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleDollarSign, MessageCircleQuestion, MoreHorizontal, Pause, Plus, Users } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { chatKey, useChat } from "../lib/chat";
 import { cx } from "../lib/cx";
 import { rpc } from "../lib/daemon";
 import { M, type AgentState, type Session, type Teammate, type WorkspaceColor } from "../lib/protocol";
 import { errorMessage, selectSession, shownWorkspace, useStore } from "../lib/store";
-import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, type WorkLine, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, connectorSwitches, noConnectors, toggleConnector, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, limitCard, reportsOptions, sessionMode, teammateNotice, teammateWork, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects } from "../lib/team";
-import { answerBoardAsk, asksOf, boardAsksOf, hire, letGo, openTeammate, setPaused, startChat, stopAll, takeOver, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
+import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, type WorkLine, END_LABEL, teamOverview, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, connectorSwitches, noConnectors, toggleConnector, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, limitCard, reportsOptions, sessionMode, teammateNotice, teammateWork, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects } from "../lib/team";
+import { answerBoardAsk, asksOf, boardAsksOf, hire, letGo, openOverview, openTeammate, setPaused, startChat, stopAll, takeOver, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
 import { AgentView } from "./AgentView";
 import { Memory } from "./TeamMemory";
 import { Routines } from "./TeamRoutines";
@@ -27,8 +27,6 @@ function Zzz({ size = 14 }: { size?: number }) {
     </svg>
   );
 }
-
-const END_LABEL: Record<TeamEnd, string> = { working: "Working", ask: "Needs input", rest: "Resting", paused: "Paused", limit: "At the daily limit" };
 
 function RowEnd({ end }: { end: TeamEnd }) {
   const label = END_LABEL[end];
@@ -74,6 +72,11 @@ export function TeamSection() {
           <span className="truncate ui-text-14 font-semibold text-muted group-hover:text-fg">Team</span>
           {collapsed ? <ChevronRight size={13} className="text-faint" /> : <ChevronDown size={13} className="text-faint opacity-0 group-hover:opacity-100" />}
         </button>
+        {rows.length > 0 && (
+          <IconButton title="Team overview" className="h-7 w-7" onClick={() => openOverview(shown.host, shown.id)}>
+            <Users size={15} />
+          </IconButton>
+        )}
         <IconButton title="Hire a teammate" className="h-7 w-7" onClick={() => useStore.setState({ dialog: { kind: "hire", host: shown.host, workspace: shown.id } })}>
           <Plus size={16} />
         </IconButton>
@@ -164,6 +167,70 @@ function TeammateChat({ host, t }: { host: string; t: Teammate }) {
   }
   if (t.paused) return <Empty title={`${t.name} is paused`}>Resume {t.name} to start the chat.</Empty>;
   return <Empty title={`Starting ${t.name}…`} />;
+}
+
+const SESSIONS_NONE: Session[] = [];
+
+/** The team overview of a workspace (X134): the whole team in one line,
+ *  and a row a teammate that opens its page. */
+export function TeamOverview({ host, workspace }: { host: string; workspace: string }) {
+  const team = useTeam((s) => teamOf(s, host));
+  const boardAsks = useTeam((s) => boardAsksOf(s, host));
+  const name = useStore((s) => s.workspaces[host]?.find((w) => w.id === workspace)?.name ?? "");
+  const sessions = useStore((s) => s.sessions[host] ?? SESSIONS_NONE);
+  const states = useChatStates(host);
+  const view = teamOverview(team, workspace, name, sessions, states, boardAsks);
+  const cell = "px-3 py-2.5 text-left align-middle";
+  return (
+    <Pane className="flex h-full flex-col">
+      <header data-tauri-drag-region="deep" aria-label="Team overview" className="drag flex h-ui-44 shrink-0 items-center gap-3 pl-4 pr-[10px]">
+        <div className="flex min-w-0 flex-1 flex-col">
+          <h1 className="truncate ui-text-14 font-semibold leading-tight text-fg">Team</h1>
+          <span aria-label="Team summary" className="truncate ui-text-12 leading-tight text-muted">
+            {view.summary}
+          </span>
+        </div>
+        <Button size="sm" className="no-drag" onClick={() => useStore.setState({ dialog: { kind: "hire", host, workspace } })}>
+          Hire a teammate
+        </Button>
+      </header>
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4 pt-2">
+        {view.rows.length === 0 ? (
+          <Empty title="No teammates yet">Hire one to get work done by a role that stays.</Empty>
+        ) : (
+          <table aria-label="Teammates" className="w-full border-collapse ui-text-13">
+            <thead>
+              <tr className="border-b border-border ui-text-11.5 font-medium uppercase tracking-[0.08em] text-faint">
+                {["Teammate", "State", "Sessions", "Today"].map((h) => (
+                  <th key={h} scope="col" className={cx(cell, "font-medium")}>
+                    {h}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {view.rows.map((r) => (
+                <tr key={r.id} data-teammate={r.name} tabIndex={0} className="cursor-default border-b border-border hover:bg-tab-hover" onClick={() => openTeammate(host, r.id)} onKeyDown={(e) => e.key === "Enter" && openTeammate(host, r.id)}>
+                  <td className={cell}>
+                    <span className="flex items-center gap-2.5">
+                      <WorkspaceMark name={r.name} color={r.color} size={22} />
+                      <span className="flex min-w-0 flex-col">
+                        <span className="truncate font-medium text-fg">{r.name}</span>
+                        <span className="truncate ui-text-12 text-muted">{r.meta}</span>
+                      </span>
+                    </span>
+                  </td>
+                  <td className={cx(cell, r.needs ? "text-blocked" : "text-muted")}>{r.state}</td>
+                  <td className={cx(cell, "text-muted")}>{r.sessions}</td>
+                  <td className={cx(cell, "font-mono ui-text-12 text-muted")}>{r.today}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </Pane>
+  );
 }
 
 /** A teammate's page: who it is, and its one chat. */

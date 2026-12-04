@@ -6,7 +6,9 @@
 import { withStatus } from "@desktop/lib/boardColumns";
 import { taskId } from "@desktop/lib/tasks";
 import type { TaskAction } from "@desktop/lib/tasksRelay";
-import { EV, type ChatItem, type ChatState, type FileChange, type GitStatus, type Session, type TerminalInfo } from "@desktop/lib/protocol";
+import { EV, type ChatItem, type ChatState, type FileChange, type GitStatus, type MemoryFile, type MemoryOverview, type Session, type TeamHire, type Teammate, type TerminalInfo } from "@desktop/lib/protocol";
+import { type TeamPatch, nextColor } from "@desktop/lib/team";
+import { MEMORY_LIMIT, charCount } from "@desktop/lib/teamMemory";
 import type { HostEntry } from "./app";
 import { type DemoFile, type DemoHost, SHELL_PROMPT, SHELL_REPLY, chatState, demoWorld } from "./demoData";
 
@@ -175,9 +177,80 @@ export class DemoMac {
         return { open: true };
       case "tasks.request":
         return this.taskRequest(host, h, p.workspace as string, p.action as TaskAction);
+      case "team.list":
+        return h.team;
+      case "team.asks":
+        return h.teamAsks;
+      case "team.board_asks":
+        return h.boardAsks;
+      case "team.board_answer":
+        h.boardAsks = h.boardAsks.filter((a) => a.id !== p.id);
+        this.emit(host, EV.teamChanged, {});
+        return true;
+      case "team.chat":
+        return { chat: this.teammate(h, p.id as string).chat ?? 0 };
+      case "team.update":
+        return this.updateTeammate(host, h, p as TeamPatch);
+      case "team.hire":
+        return this.hire(host, h, p as unknown as TeamHire);
+      case "team.memory":
+        return this.memory(h, p.id as string);
+      case "team.memory_read":
+        return { text: this.memoryText(h, p.id as string, p.path as string) };
+      case "team.memory_restore":
+        return this.restoreMemory(h, p.id as string, p.day as string);
       default:
         throw new DemoError("unknown_method", `unknown method: ${method}`);
     }
+  }
+
+  private teammate(h: DemoHost, id: string): Teammate {
+    const t = h.team.find((x) => x.id === id);
+    if (!t) throw new DemoError("failed", `no teammate ${id}`);
+    return t;
+  }
+
+  private updateTeammate(host: string, h: DemoHost, patch: TeamPatch): Teammate {
+    const { raise_today, ...rest } = patch;
+    const next = { ...this.teammate(h, patch.id), ...rest, ...(raise_today !== undefined && { limit_today: raise_today, at_limit: false }) };
+    h.team = h.team.map((t) => (t.id === next.id ? next : t));
+    this.emit(host, EV.teamChanged, {});
+    return next;
+  }
+
+  private hire(host: string, h: DemoHost, req: TeamHire): Teammate {
+    const made: Teammate = { id: `demo-teammate-${++this.ids}`, workspace: req.workspace, name: req.name, role: req.role, instructions: req.instructions ?? "", color: req.color ?? nextColor(h.team.length), project_ids: req.project_ids ?? [], all_projects: req.all_projects ?? true, paused: false, max_sessions: 4, spend_per_day: 20, limit_today: 20, hired_at: Date.now() };
+    h.team = [...h.team, made];
+    h.memory[made.id] = { files: { "MEMORY.md": "", "TEAM.md": "" }, night: null, before: null };
+    this.emit(host, EV.teamChanged, {});
+    return made;
+  }
+
+  private memory(h: DemoHost, id: string): MemoryOverview {
+    const m = h.memory[this.teammate(h, id).id] ?? { files: {}, night: null, before: null };
+    const file = (path: string, limit?: number): MemoryFile => ({ path, chars: charCount(m.files[path] ?? ""), ...(limit && { limit }) });
+    const under = (dir: string) =>
+      Object.keys(m.files)
+        .filter((path) => path.startsWith(dir))
+        .sort()
+        .reverse()
+        .map((path) => file(path));
+    return { files: [file("MEMORY.md", MEMORY_LIMIT), file("TEAM.md", MEMORY_LIMIT)], logs: under("log/"), notes: under("notes/"), nights: m.night ? [m.night] : [], last_night: m.before };
+  }
+
+  private memoryText(h: DemoHost, id: string, path: string): string {
+    const text = h.memory[this.teammate(h, id).id]?.files[path];
+    if (text === undefined) throw new DemoError("failed", `${path} is no memory file`);
+    return text;
+  }
+
+  private restoreMemory(h: DemoHost, id: string, day: string): MemoryOverview {
+    const m = h.memory[this.teammate(h, id).id];
+    if (!m || m.night !== day || m.before === null) throw new DemoError("failed", `no night ${day}`);
+    m.files["MEMORY.md"] = m.before;
+    m.night = null;
+    m.before = null;
+    return this.memory(h, id);
   }
 
   private emit(host: string, name: string, data: unknown) {

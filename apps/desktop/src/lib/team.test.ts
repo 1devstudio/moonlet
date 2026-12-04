@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Routine, Session, TeamAsk, Teammate } from "./protocol";
-import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, dollars, emptyRoutine, limitCard, limitPicks, reportsOptions, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, timeOfDay, withRoutine, withoutRoutine, teamRows, teammateMeta, teammateWork, toggleProject, withTemplate, workspaceProjects } from "./team";
+import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, dollars, emptyRoutine, limitCard, limitPicks, reportsOptions, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, timeOfDay, withRoutine, withoutRoutine, teamRows, teammateMeta, teammateWork, taskMates, teamOverview, toggleProject, withTemplate, workspaceProjects } from "./team";
 
 const mate = (over: Partial<Teammate>): Teammate => ({
   id: "t1",
@@ -392,5 +392,49 @@ describe("limits", () => {
 
   it("adds what the teammate spent today to the Work summary", () => {
     expect(teammateWork(mate({ spent_today: 4.12 }), [], [], [], [], {}).summary).toBe("No sessions · $4.12 today");
+  });
+});
+
+describe("the team overview (X134)", () => {
+  const session = (over: Partial<Session>): Session => ({ id: "s1", name: "Search", project_id: "p1", terminals: [7], archived: false, teammate: "t1", ...over }) as Session;
+  const team = [
+    mate({ chat: 1, spent_today: 4.12, limit_today: 20 }),
+    mate({ id: "t2", name: "Quinn", role: "QA", color: "sand", reports_to: "t1", chat: 2, spent_today: 0.84, limit_today: 20 }),
+    mate({ id: "t3", name: "Dez", role: "Designer", color: "blue", reports_to: "t1", paused: true, limit_today: 20 }),
+    mate({ id: "t4", name: "Bo", role: "Backend", color: "grey", reports_to: "t1", spent_today: 20, limit_today: 20, at_limit: true }),
+    mate({ id: "t9", workspace: "w2", name: "Otto", spent_today: 3 }),
+  ];
+  const sessions = [session({}), session({ id: "s2", terminals: [8] }), session({ id: "s3", terminals: [9], teammate: "t2" }), session({ id: "s4", terminals: [10], archived: true })];
+  const states = { 1: "working", 7: "working", 8: "blocked", 9: "done", 10: "working" } as const;
+
+  it("sums the workspace up in one line", () => {
+    expect(teamOverview(team, "w1", "Personal", sessions, states, [{ teammate: "t2" }]).summary).toBe("4 teammates in Personal · 2 sessions running · $24.96 of $80 spent today");
+    expect(teamOverview([mate({})], "w1", "Personal", [], {}, []).summary).toBe("1 teammate in Personal · No sessions running · $0 spent today");
+  });
+
+  it("lists each teammate with its state, its sessions and what it spent", () => {
+    expect(teamOverview(team, "w1", "Personal", sessions, states, [{ teammate: "t2" }]).rows).toEqual([
+      { id: "t1", name: "Mira", color: "violet", meta: "CTO · reports to you", state: "Working", needs: false, sessions: "2 running", today: "$4.12 / $20" },
+      { id: "t2", name: "Quinn", color: "sand", meta: "QA · reports to Mira", state: "Needs input", needs: true, sessions: "1 idle", today: "$0.84 / $20" },
+      { id: "t3", name: "Dez", color: "blue", meta: "Designer · reports to Mira", state: "Paused", needs: false, sessions: "none", today: "$0 / $20" },
+      { id: "t4", name: "Bo", color: "grey", meta: "Backend · reports to Mira", state: "At the daily limit", needs: false, sessions: "none", today: "$20 / $20" },
+    ]);
+  });
+
+  it("leaves the limit out for a teammate without one", () => {
+    const [row] = teamOverview([mate({ spent_today: 1.5 })], "w1", "Personal", [], {}, []).rows;
+    expect([row.state, row.today]).toEqual(["Resting", "$1.50"]);
+    expect(teamOverview([mate({ spent_today: 1.5 }), mate({ id: "t2", limit_today: 20 })], "w1", "Personal", [], {}, []).summary).toBe("2 teammates in Personal · No sessions running · $1.50 spent today");
+  });
+});
+
+describe("taskMates (X134)", () => {
+  it("marks a task with the teammates whose sessions work on it, each once", () => {
+    const team = [mate({}), mate({ id: "t2", name: "Quinn", color: "sand" })];
+    expect(taskMates([{ teammate: "t2" }, { teammate: "t1" }, { teammate: "t2" }, { teammate: null }, { teammate: "gone" }], team)).toEqual([
+      { id: "t2", name: "Quinn", color: "sand", text: "Quinn works on this" },
+      { id: "t1", name: "Mira", color: "violet", text: "Mira works on this" },
+    ]);
+    expect(taskMates([{}], team)).toEqual([]);
   });
 });

@@ -3,12 +3,12 @@
 import { agentPlace } from "@desktop/lib/alerts";
 import { planOf } from "@desktop/lib/chat";
 import { askerName } from "@desktop/lib/subagents";
-import type { AgentState, DesignTag, HostStatus, PermissionAsk, ReadRequest, Session } from "@desktop/lib/protocol";
+import type { AgentState, BoardAsk, DesignTag, HostStatus, PermissionAsk, ReadRequest, Session, Teammate } from "@desktop/lib/protocol";
 import type { WorkspaceRef } from "@desktop/lib/workspaces";
 import type { HostData, Screen } from "./app";
 import { inShown } from "./workspaceChoices";
 
-export type CardKind = "permission" | "plan" | "question" | "read" | "setup";
+export type CardKind = "permission" | "plan" | "question" | "read" | "setup" | "board";
 
 /** A copy's setup waiting for the user's approval on a Mac (X60, X62). */
 export interface SetupAsk {
@@ -39,6 +39,15 @@ export interface InboxCard {
   asker?: string | null;
   read?: ReadRequest;
   setup?: SetupAsk;
+  /** The teammate whose own chat asks, or that waits to change a task (X134). */
+  teammate?: string;
+  board?: BoardAsk;
+}
+
+/** A host's teammates and the task changes they wait for (X134). */
+export interface HostTeam {
+  team: readonly Teammate[];
+  boardAsks: readonly BoardAsk[];
 }
 
 export interface InboxHost {
@@ -77,7 +86,7 @@ function kindOf(ask: PermissionAsk): CardKind {
   return "permission";
 }
 
-export function buildInbox(hosts: Record<string, InboxHost>, data: Record<string, HostData>, shown: WorkspaceRef | null): Inbox {
+export function buildInbox(hosts: Record<string, InboxHost>, data: Record<string, HostData>, shown: WorkspaceRef | null, teams: Readonly<Record<string, HostTeam>> = {}): Inbox {
   const needs: InboxCard[] = [];
   let working = 0;
   let hostsOnline = 0;
@@ -90,13 +99,19 @@ export function buildInbox(hosts: Record<string, InboxHost>, data: Record<string
       if (sessionState(d, s) === "working") working++;
     }
     const sessionOf = (id?: string | null) => d.sessions.find((s) => s.id === id) ?? null;
+    // A teammate's own chat has no session: its asks carry its name and
+    // show in its workspace (X134).
+    const team = teams[h.id]?.team ?? [];
+    const mateOf = (terminal: number, s: Session | null) => (s ? undefined : team.find((m) => m.chat === terminal));
+    const mateShown = (m: Teammate) => inShown(shown, h.id, d.account, m.workspace);
     const base = (terminal: number, s: Session | null) => ({
       host: h.id,
       hostLabel: h.label,
       remote: !!h.via,
       terminal,
       session: s,
-      title: d.terminals[terminal] ? agentPlace(d.terminals[terminal], s?.name).label : (s?.name ?? "Agent"),
+      title: mateOf(terminal, s)?.name ?? (d.terminals[terminal] ? agentPlace(d.terminals[terminal], s?.name).label : (s?.name ?? "Agent")),
+      ...(mateOf(terminal, s) && { teammate: mateOf(terminal, s)!.id }),
       project: d.projects.find((p) => p.id === s?.project_id)?.name ?? null,
       agent: d.terminals[terminal]?.agent ?? null,
     });
@@ -106,6 +121,8 @@ export function buildInbox(hosts: Record<string, InboxHost>, data: Record<string
       if (!inWorkspace(h.id, d, s, shown)) continue;
       const design = designWorkspace(d.terminals[t]?.design);
       if (!s && design !== null && !inShown(shown, h.id, d.account, design)) continue;
+      const mate = mateOf(t, s);
+      if (mate && !mateShown(mate)) continue;
       for (const ask of st.pending) {
         needs.push({ ...base(t, s), kind: kindOf(ask), key: `${h.id}:${t}:${ask.id}`, askedAt: ask.asked_at ?? null, ask, asker: askerName(ask, st.subagents ?? []) });
       }
@@ -114,6 +131,15 @@ export function buildInbox(hosts: Record<string, InboxHost>, data: Record<string
       const s = sessionOf(r.session_id);
       if (!inWorkspace(h.id, d, s, shown)) continue;
       needs.push({ ...base(r.caller, s), kind: "read", key: `${h.id}:read:${r.request_id}`, askedAt: r.asked_at ?? null, read: r });
+    }
+  }
+  for (const h of Object.values(hosts)) {
+    const d = data[h.id];
+    if (h.status !== "connected" || !d) continue;
+    for (const a of teams[h.id]?.boardAsks ?? []) {
+      const mate = teams[h.id].team.find((m) => m.id === a.teammate);
+      if (!mate || !inShown(shown, h.id, d.account, mate.workspace)) continue;
+      needs.push({ kind: "board", key: `${h.id}:board:${a.id}`, host: h.id, hostLabel: h.label, remote: !!h.via, terminal: mate.chat ?? 0, session: null, title: mate.name, project: null, agent: null, askedAt: a.at, teammate: mate.id, board: a });
     }
   }
   needs.push(...setupCards(hosts, data));
@@ -131,6 +157,7 @@ function designWorkspace(tag: DesignTag | undefined): string | null {
  * as a design's agent has no session (X65). */
 export function cardChat(card: InboxCard): Screen {
   if (card.session) return { kind: "session", host: card.host, id: card.session.id, tab: "chat" };
+  if (card.teammate) return { kind: "teammate", host: card.host, id: card.teammate, tab: "chat" };
   return { kind: "agent", host: card.host, terminal: card.terminal };
 }
 
