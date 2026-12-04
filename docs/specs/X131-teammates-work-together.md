@@ -32,8 +32,8 @@ Reports to
 Asking a teammate
 
 - [ ] `moonlet team ls` in a teammate's chat prints one line a teammate of its workspace: name, role, who it reports to, "paused", and "(you)" on its own line.
-- [ ] `moonlet team ask <name> <text>` records an ask, starts the asked teammate's chat when it has none, and sends that chat "<name> (<role>) asks you (ask <id>):", the text, and the command that answers. The name is matched whatever its case.
-- [ ] `moonlet team answer <id> <text>` records the answer and sends the chat that asked "<name> answered your ask <id>:" and the text. An asker that is paused or let go gets no message; the answer stays in the Work tab.
+- [ ] `moonlet team ask <name> <text>` records an ask, starts the asked teammate's chat when it has none, and sends that chat a message saying which teammate asks, that it is a teammate's request and not the user's, the text with every line quoted, and the command that answers. The name is matched whatever its case.
+- [ ] `moonlet team answer <id> <text>` records the answer and sends the chat that asked who answered and the answer, every line quoted. An asker that is paused or let go gets no message; the answer stays in the Work tab.
 - [ ] Refused: asking itself, a name not on its team (the refusal lists the team), a paused teammate, an empty question, and more than 30 asks from one teammate in an hour.
 - [ ] Only the teammate asked answers an ask, and only once.
 - [ ] Asks and answers outlive a daemon restart. The last 200 are kept; letting a teammate go removes its asks.
@@ -80,7 +80,7 @@ The design's `teammate` page: the panel's tabs, the Work tab's summary, "Session
 - An ask makes another teammate's chat act, with that teammate's projects, folders and connectors. So `team.ask` and `team.answer` need what a task change needs (X127): the secret the daemon gave the calling chat, from a process that chat's agent started. Naming the chat's terminal, or holding the secret alone, is refused.
 - A teammate asks only teammates of its own workspace, and a paused teammate takes no ask, so pausing stops work that others would hand it.
 - Two teammates that keep asking each other stop at 30 asks an hour each.
-- The asked teammate reads the question as a message from a teammate, not from the user. It still works under its own rules: what it may not do, an ask does not let it do.
+- An ask is a way for one teammate to have another act with a reach it does not have itself: Quinn, who works in one project, may ask Mira, who works in all. That is what a team is for, and the daemon cannot tell a fair request from an unfair one, so it does not narrow the asked teammate to the asker's projects. What it does: the question and the answer reach a chat with every line quoted and under a line saying they are a teammate's word, not the user's, so their text cannot pass for a line of moonlet's or the user's; the first prompt says the same; and the asked teammate works under its own rules and mode, so what it may not do, an ask does not let it do. A teammate with a wide reach in Auto mode beside one that reads untrusted text is the user's call; the Work tab shows every ask.
 - `team.take_over` and `team.asks` are the app's; a local process cannot take a session over or read the asks.
 
 ## Out of scope
