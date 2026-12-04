@@ -76,7 +76,11 @@ export function sanitizeHtml(html: string): string {
 
 type FrontMatterEntry = { key: string; value: string | string[] };
 
-const unquote = (v: string) => (/^(["']).*\1$/.test(v) && v.length > 1 ? v.slice(1, -1) : v);
+/** `"a"` or `'a'` as `a`; a value that merely starts and ends with quotes stays. */
+const unquote = (v: string) => (/^"[^"]*"$|^'[^']*'$/.test(v) ? v.slice(1, -1) : v);
+
+/** The items of an inline `[a, "b, c"]` list, split on commas outside quotes. */
+const listItems = (inner: string) => (inner.match(/\s*(?:"[^"]*"|'[^']*'|[^,]+)/g) ?? []).map((v) => unquote(v.trim())).filter(Boolean);
 
 /**
  * YAML front matter at the very top of a file: a `---` first line, `key: value`
@@ -84,7 +88,7 @@ const unquote = (v: string) => (/^(["']).*\1$/.test(v) && v.length > 1 ? v.slice
  * `[a, b]` lists, `- item` block lists and indented continuation lines. Any
  * other shape returns null, so the file renders as ordinary Markdown.
  */
-export function splitFrontMatter(source: string): { entries: FrontMatterEntry[]; body: string } | null {
+function splitFrontMatter(source: string): { entries: FrontMatterEntry[]; body: string } | null {
   const lines = source.replace(/^\uFEFF/, "").split(/\r?\n/);
   if (lines[0]?.trimEnd() !== "---") return null;
   const end = lines.findIndex((l, i) => i > 0 && /^(---|\.\.\.)\s*$/.test(l));
@@ -98,16 +102,18 @@ export function splitFrontMatter(source: string): { entries: FrontMatterEntry[];
       last.value = [...(Array.isArray(last.value) ? last.value : []), unquote(item[1].trim())];
       continue;
     }
+    if (/^\s+[^\s:]+:(\s|$)/.test(line)) return null; // a nested map
     if (/^\s/.test(line) && last && typeof last.value === "string") {
       last.value = `${last.value} ${line.trim()}`.trim();
       continue;
     }
-    const kv = /^([A-Za-z0-9_][\w .-]*?)\s*:(?:\s+(.*))?$/.exec(line);
+    const kv = /^([\p{L}\p{N}_@][^:]*?)\s*:(?:\s+(.*))?$/u.exec(line);
     if (!kv) return null;
     let value = (kv[2] ?? "").trim();
+    if (!/^["']/.test(value)) value = value.replace(/\s+#.*$/, "");
     if (/^[>|][+-]?$/.test(value)) value = "";
     const list = /^\[(.*)\]$/.exec(value);
-    entries.push({ key: kv[1], value: list ? list[1].split(",").map((v) => unquote(v.trim())).filter(Boolean) : unquote(value) });
+    entries.push({ key: kv[1], value: list ? listItems(list[1]) : unquote(value) });
   }
   if (!entries.length) return null;
   return { entries, body: lines.slice(end + 1).join("\n") };

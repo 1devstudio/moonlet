@@ -33,12 +33,13 @@ describe("markdown preview", () => {
   it("shows list values as chips and unquotes strings", async () => {
     const src = "---\ntitle: \"Release notes\"\ntags: [docs, \"web ui\"]\nowners:\n  - ann\n  - bo\n---\n# Body\n";
     const doc = new DOMParser().parseFromString(await renderMarkdown(src, false), "text/html");
-    const rows = [...doc.querySelectorAll(".fm-row")].map((r) => [r.querySelector(".fm-key")?.textContent, [...r.querySelectorAll(".fm-chip")].map((c) => c.textContent), r.querySelector(".fm-value")?.textContent]);
+    const rows = [...doc.querySelectorAll(".fm-row")].map((r) => [r.querySelector(".fm-key")?.textContent, [...r.querySelectorAll(".fm-chip")].map((c) => c.textContent)]);
     expect(rows).toEqual([
-      ["title", [], "Release notes"],
-      ["tags", ["docs", "web ui"], "docsweb ui"],
-      ["owners", ["ann", "bo"], "annbo"],
+      ["title", []],
+      ["tags", ["docs", "web ui"]],
+      ["owners", ["ann", "bo"]],
     ]);
+    expect(doc.querySelector(".fm-row .fm-value")?.textContent).toBe("Release notes");
     expect(doc.querySelector("h1")?.textContent).toBe("Body");
   });
 
@@ -48,11 +49,48 @@ describe("markdown preview", () => {
     expect(doc.querySelector(".fm-value")?.textContent).toBe("<img src=x onerror=alert(1)>");
   });
 
-  it("leaves a leading rule that is not front matter as Markdown", async () => {
-    for (const src of ["---\n\nJust text after a rule\n", "---\nnot yaml at all\n---\nbody\n", "intro\n\n---\nname: qa\n---\n"]) {
-      const doc = new DOMParser().parseFromString(await renderMarkdown(src, false), "text/html");
-      expect(doc.querySelector(".front-matter")).toBeNull();
-    }
+  it.each([
+    ["a rule then text", "---\n\nJust text after a rule\n"],
+    ["a block that is not key: value", "---\nnot yaml at all\n---\nbody\n"],
+    ["a block mid-file", "intro\n\n---\nname: qa\n---\n"],
+    ["no closing fence", "---\nname: qa\n\nbody\n"],
+    ["nested maps", "---\nparent:\n  child: x\n  other: y\n---\nbody\n"],
+  ])("leaves %s as Markdown", async (_n, src) => {
+    const doc = new DOMParser().parseFromString(await renderMarkdown(src, false), "text/html");
+    expect(doc.querySelector(".front-matter")).toBeNull();
+  });
+
+  const cardRows = async (src: string) => {
+    const doc = new DOMParser().parseFromString(await renderMarkdown(src, false), "text/html");
+    return [...doc.querySelectorAll(".fm-row")].map((r) => [r.querySelector(".fm-key")?.textContent, [...r.querySelectorAll(".fm-chip")].map((c) => c.textContent).join("|") || r.querySelector(".fm-value")?.textContent]);
+  };
+
+  it("reads Windows line endings, a byte-order mark and a ... closer", async () => {
+    expect(await cardRows("\uFEFF---\r\nname: qa\r\ncolor: green\r\n...\r\nbody\r\n")).toEqual([
+      ["name", "qa"],
+      ["color", "green"],
+    ]);
+  });
+
+  it("joins an indented continuation line onto its value", async () => {
+    expect(await cardRows("---\ndescription: Senior QA engineer for\n  web surfaces\nmodel: inherit\n---\n")).toEqual([
+      ["description", "Senior QA engineer for web surfaces"],
+      ["model", "inherit"],
+    ]);
+  });
+
+  it("keeps commas inside quoted list items and quotes inside values", async () => {
+    expect(await cardRows('---\ntags: [a, "b, c"]\nnote: "a" and "b"\n---\n')).toEqual([
+      ["tags", "a|b, c"],
+      ["note", '"a" and "b"'],
+    ]);
+  });
+
+  it("drops a trailing # comment from an unquoted value but not a quoted one", async () => {
+    expect(await cardRows('---\nmodel: inherit # default\nlabel: "a # b"\n---\n')).toEqual([
+      ["model", "inherit"],
+      ["label", "a # b"],
+    ]);
   });
 
   it("wraps output in a locked-down document", () => {
