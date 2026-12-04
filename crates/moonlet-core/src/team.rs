@@ -161,7 +161,12 @@ impl Team {
         saved.queue_made += 1;
         let shown = moonlet_proto::types::QueuedSession { id: format!("q{}", saved.queue_made), name: name.to_string(), project_id: request.project_id.clone(), at: now };
         saved.queue.push(Waiting { teammate: id.to_string(), shown, request: request.clone() });
-        self.save(&saved)?;
+        // What cannot be saved does not wait: a restart would forget it.
+        if let Err(e) = self.save(&saved) {
+            saved.queue.pop();
+            saved.queue_made -= 1;
+            return Err(e);
+        }
         Ok(Some(waiting + 1))
     }
 
@@ -176,8 +181,12 @@ impl Team {
     pub fn cancel_queued(&self, id: &str) -> Result<()> {
         let mut saved = self.saved.lock().unwrap();
         let Some(at) = saved.queue.iter().position(|w| w.shown.id == id) else { bail!("that request waits no more") };
-        saved.queue.remove(at);
-        self.save(&saved)
+        let w = saved.queue.remove(at);
+        if let Err(e) = self.save(&saved) {
+            saved.queue.insert(at, w);
+            return Err(e);
+        }
+        Ok(())
     }
 
     /// Adds what teammate `id`'s chats cost since they were last read (each
@@ -926,6 +935,24 @@ mod tests {
 
     /// X132: a hire starts with the design's limits; the user changes them
     /// and raises one for today.
+    /// X138: a queue change that cannot be saved is not made: what the app
+    /// lists is what a restart keeps.
+    #[test]
+    fn a_queue_change_that_cannot_be_saved_is_not_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("team.json");
+        let team = Team::load(file.clone());
+        let t = team.hire(TeamHire { workspace: "w1".into(), name: "Mira".into(), role: "CTO".into(), ..Default::default() }, "t1".into(), 1).unwrap();
+        let ask = moonlet_proto::methods::SessionCreate::new("p1");
+        assert_eq!(team.enqueue(&t.id, &ask, "First", 1).unwrap(), Some(1));
+        // Nothing can be written where the file is a folder with something in it.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("in the way")).unwrap();
+        assert!(team.enqueue(&t.id, &ask, "Second", 2).is_err());
+        assert!(team.cancel_queued("q1").is_err());
+        assert_eq!(team.list()[0].queue.iter().map(|q| q.name.as_str()).collect::<Vec<_>>(), ["First"]);
+    }
+
     #[test]
     fn a_teammates_limits_are_set_cleared_and_raised_for_today() {
         let (dir, team) = team();

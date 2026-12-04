@@ -1258,14 +1258,21 @@ impl SessionManager {
             // asked may be gone by now, or be another agent's, or the user's.
             let Ok(chat) = self.teammate_chat(&t.id, bin) else { continue };
             req.spawned_by = Some(chat);
+            let before: Vec<String> = self.teammate_sessions(&t.id).into_iter().map(|s| s.id).collect();
             let made = self.create_session_with(req, |_| async { Ok(()) }, |_| async {}, None, true).await;
+            // One saved whose later step failed runs all the same: the
+            // teammate hears its id, so it does not ask for the work again.
+            let half = || self.teammate_sessions(&t.id).into_iter().find(|s| !before.contains(&s.id) && s.name == waited.name);
             let told = match &made {
                 Ok(s) => format!("The session \"{}\" that waited in your queue started: {}.", s.name, s.id),
                 // No room after all: it waits on, in its place.
                 Err(e) if e.downcast_ref::<crate::team::Queued>().is_some() => continue,
                 // Paused or at its daily limit meanwhile: its queue waits.
                 Err(_) if self.team.get(&t.id).is_none_or(|t| t.paused || t.at_limit) => continue,
-                Err(e) => format!("The session \"{}\" that waited in your queue could not start: {e:#}", waited.name),
+                Err(e) => match half() {
+                    Some(s) => format!("The session \"{}\" that waited in your queue started: {}. Not all of it did: {e:#}", s.name, s.id),
+                    None => format!("The session \"{}\" that waited in your queue could not start: {e:#}", waited.name),
+                },
             };
             let _ = self.team.cancel_queued(&waited.id);
             if let (Ok(chat), Some(chats)) = (self.teammate_chat(&t.id, bin), self.chats.get()) {
@@ -6738,6 +6745,12 @@ mod tests {
             assert!(err.downcast_ref::<crate::team::Queued>().is_some(), "{err}");
         }
         assert_eq!(queue(), [("Second".to_string(), r.id.clone()), ("Third".to_string(), r.id.clone())]);
+        // A session that builds a design is refused as before, not queued.
+        let mut build = spawn_req(&r.id, "Build it", None, Some(chat));
+        build.design = Some(moonlet_proto::methods::SessionDesignPick { workspace: "w".into(), slug: "checkout".into(), pages: vec!["index".into()] });
+        let err = mgr.create_session(build).await.unwrap_err();
+        assert_eq!(err.to_string(), "Mira runs 1 sessions at once at most; wait for one to finish with `session wait <id>`");
+        assert_eq!(queue().len(), 2);
         // No room yet: nothing starts. Nor while Mira is paused.
         assert!(mgr.start_queued(bin).await.is_empty());
         mgr.take_over_session(&first.id).unwrap();

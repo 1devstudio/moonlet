@@ -8444,8 +8444,15 @@ async fn a_session_at_a_teammates_limit_is_queued_and_started_later() {
     assert_eq!(started.teammate.as_deref(), Some(mira.id.as_str()));
     let sessions: Vec<Session> = app.request(methods::SESSION_LIST, json!({})).await.unwrap();
     assert!(!sessions.iter().any(|s| s.name == "Third"));
-    let team: Value = app.request(methods::TEAM_LIST, json!({})).await.unwrap();
-    assert_eq!(team[0].get("queue"), None);
+    // It leaves the queue once its session started.
+    loop {
+        let team: Value = app.request(methods::TEAM_LIST, json!({})).await.unwrap();
+        if team[0].get("queue").is_none() {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "the started session stayed in the queue: {}", team[0]["queue"]);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 /// X135: the daemon keeps what teammates did, for the app alone, across a
