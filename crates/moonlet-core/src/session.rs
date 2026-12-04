@@ -347,7 +347,8 @@ struct HandedAsk {
     ask: String,
     /// The tool and what it asks, for what the teammate did.
     what: String,
-    /// The request as the teammate was shown it.
+    /// The tool and the request as the teammate was shown them.
+    tool: String,
     shown: String,
 }
 
@@ -1291,7 +1292,7 @@ impl SessionManager {
                         // again) is another request: it gets its own number.
                         let known = {
                             let mut all = self.handed.lock().unwrap();
-                            all.retain(|h| !(h.terminal == terminal && h.ask == ask.id) || h.shown == shown);
+                            all.retain(|h| !(h.terminal == terminal && h.ask == ask.id) || (h.tool == ask.tool && h.shown == shown));
                             all.iter().any(|h| h.terminal == terminal && h.ask == ask.id)
                         };
                         if known {
@@ -1300,7 +1301,7 @@ impl SessionManager {
                         let Ok(n) = self.team.next_request() else { continue };
                         // One that did not reach the chat is handed again.
                         if chats.send(chat, &crate::team::permission_message(&s.name, &project, &ask.tool, &shown, n, bin), &[]).is_ok() {
-                            self.handed.lock().unwrap().push(HandedAsk { n, teammate: t.id.clone(), session: s.id.clone(), terminal, ask: ask.id.clone(), what: format!("{} {}", ask.tool, crate::team::request_line(&ask.summary)), shown });
+                            self.handed.lock().unwrap().push(HandedAsk { n, teammate: t.id.clone(), session: s.id.clone(), terminal, ask: ask.id.clone(), what: format!("{} {}", ask.tool, crate::team::request_line(&ask.summary)), tool: ask.tool.clone(), shown });
                             handed += 1;
                         }
                     }
@@ -1338,7 +1339,7 @@ impl SessionManager {
         }
         let chats = self.chats.get().context("no chat runtime")?;
         // Still the request it was shown, not a later one under its id.
-        let same = chats.pending(asked.terminal).unwrap_or_default().iter().any(|a| a.id == asked.ask && crate::team::request_shown(&a.tool, &a.input).as_deref() == Some(asked.shown.as_str()));
+        let same = chats.pending(asked.terminal).unwrap_or_default().iter().any(|a| a.id == asked.ask && a.tool == asked.tool && crate::team::request_shown(&a.tool, &a.input).as_deref() == Some(asked.shown.as_str()));
         if !same {
             self.handed.lock().unwrap().retain(|h| h.n != n);
             bail!("request {n} waits no more");
