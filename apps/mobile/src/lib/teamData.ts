@@ -65,5 +65,13 @@ export async function letGo(host: string, id: string) {
   await rpc(host, M.teamLetGo, { id });
   await loadTeam(host);
 }
+/** Drops a session that waits in a teammate's queue (X138). */
+export async function cancelQueued(host: string, id: string) {
+  try {
+    await rpc(host, M.teamQueueCancel, { id });
+  } finally {
+    await loadTeam(host);
+  }
+}
 export const takeOver = (host: string, session: string) => rpc(host, M.teamTakeOver, { id: session });
 export const restoreMemory = (host: string, id: string, day: string) => rpc<MemoryOverview>(host, M.teamMemoryRestore, { id, day });

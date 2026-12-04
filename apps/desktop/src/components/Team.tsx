@@ -8,7 +8,7 @@ import { rpc } from "../lib/daemon";
 import { M, type AgentState, type Session, type Teammate, type WorkspaceColor } from "../lib/protocol";
 import { errorMessage, selectSession, shownWorkspace, useStore } from "../lib/store";
 import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, type WorkLine, END_LABEL, teamDay, teamOverview, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, connectorSwitches, noConnectors, toggleConnector, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, limitCard, reportsOptions, sessionMode, teammateNotice, teammateWork, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects } from "../lib/team";
-import { activityOf, answerBoardAsk, asksOf, boardAsksOf, hire, letGo, openOverview, openTeammate, setPaused, startChat, stopAll, takeOver, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
+import { activityOf, answerBoardAsk, cancelQueued, asksOf, boardAsksOf, hire, letGo, openOverview, openTeammate, setPaused, startChat, stopAll, takeOver, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
 import { AgentView } from "./AgentView";
 import { Memory } from "./TeamMemory";
 import { Routines } from "./TeamRoutines";
@@ -414,6 +414,19 @@ function Work({ host, t }: { host: string; t: Teammate }) {
           Stop all
         </Button>
       </div>
+      {work.queued.length > 0 && (
+        <Section title="Waiting" hint={`${t.name} is at its sessions limit. These start as its sessions finish.`}>
+          <Card>
+            {work.queued.map((q) => (
+              <Row key={q.id} label={q.name} hint={q.sub}>
+                <Button size="sm" variant="ghost" aria-label={`Cancel ${q.name}`} onClick={() => cancelQueued(host, q.id)}>
+                  Cancel
+                </Button>
+              </Row>
+            ))}
+          </Card>
+        </Section>
+      )}
       <Section title="Sessions">
         <Card>
           {work.sessions.map((s) => (

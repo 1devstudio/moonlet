@@ -8396,6 +8396,58 @@ done
     assert_eq!((raised.at_limit, raised.limit_today), (false, Some(50.0)));
 }
 
+/// X138: a session a teammate asks for at its limit waits in its queue,
+/// which the app lists and cancels from, and starts once there is room.
+#[tokio::test]
+async fn a_session_at_a_teammates_limit_is_queued_and_started_later() {
+    use moonlet_proto::types::{Project, Session, Teammate, Workspace};
+    use serde_json::{Value, json};
+    let d = fake_claude_daemon_with("#!/bin/sh\nsleep 20\n", vec![("MOONLET_TEST_TEAM_WATCH_MS".into(), "100".into())]).await;
+    let mut app = d.app().await;
+    let ws: Vec<Workspace> = app.request(methods::WORKSPACE_LIST, ()).await.unwrap();
+    let mira: Teammate = app.request(methods::TEAM_HIRE, json!({"workspace": ws[0].id, "name": "Mira", "role": "CTO"})).await.unwrap();
+    let _: Teammate = app.request(methods::TEAM_UPDATE, json!({"id": mira.id, "max_sessions": 1})).await.unwrap();
+    let chat: Value = app.request(methods::TEAM_CHAT, json!({"id": mira.id})).await.unwrap();
+    let repo = d.home.path().join("storefront");
+    std::fs::create_dir(&repo).unwrap();
+    for args in [&["init", "-q", "-b", "main"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "init"]] {
+        assert!(Command::new("git").args(args).current_dir(&repo).output().unwrap().status.success(), "git {args:?}");
+    }
+    let project: Project = app.request(methods::PROJECT_ADD, json!({"path": repo})).await.unwrap();
+    let ask = |name: &str| json!({"project_id": project.id, "name": name, "agent": "none", "spawned_by": chat["chat"]});
+    let first: Session = app.request(methods::SESSION_CREATE, ask("First")).await.unwrap();
+    for name in ["Second", "Third"] {
+        let err = app.request::<_, Value>(methods::SESSION_CREATE, ask(name)).await.unwrap_err().to_string();
+        assert!(err.contains("queued") && err.contains(&format!("\"{name}\" waits in Mira's queue")), "{err}");
+    }
+    let team: Value = app.request(methods::TEAM_LIST, json!({})).await.unwrap();
+    let queue = team[0]["queue"].as_array().unwrap().clone();
+    assert_eq!(queue.iter().map(|q| (q["name"].as_str().unwrap(), q["project_id"].as_str().unwrap())).collect::<Vec<_>>(), [("Second", project.id.as_str()), ("Third", project.id.as_str())]);
+
+    // Only the app cancels; the request cancelled never starts.
+    let mut cli = Client::connect(&d.socket, "moonlet-cli").await.unwrap();
+    let err = cli.request::<_, Value>(methods::TEAM_QUEUE_CANCEL, json!({"id": queue[1]["id"]})).await.unwrap_err();
+    assert!(err.to_string().contains("only the moonlet app does that"), "{err}");
+    let _: Value = app.request(methods::TEAM_QUEUE_CANCEL, json!({"id": queue[1]["id"]})).await.unwrap();
+
+    // Room: the user takes the first session over, and the one waiting starts as Mira's.
+    let _: Value = app.request(methods::TEAM_TAKE_OVER, json!({"id": first.id})).await.unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let started = loop {
+        let sessions: Vec<Session> = app.request(methods::SESSION_LIST, json!({})).await.unwrap();
+        if let Some(s) = sessions.into_iter().find(|s| s.name == "Second") {
+            break s;
+        }
+        assert!(std::time::Instant::now() < deadline, "the queued session never started");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(started.teammate.as_deref(), Some(mira.id.as_str()));
+    let sessions: Vec<Session> = app.request(methods::SESSION_LIST, json!({})).await.unwrap();
+    assert!(!sessions.iter().any(|s| s.name == "Third"));
+    let team: Value = app.request(methods::TEAM_LIST, json!({})).await.unwrap();
+    assert_eq!(team[0].get("queue"), None);
+}
+
 /// X135: the daemon keeps what teammates did, for the app alone, across a
 /// restart.
 #[tokio::test]

@@ -113,6 +113,8 @@ export interface WorkLine {
 export interface TeammateWork {
   summary: string;
   sessions: { id: string; name: string; sub: string; needsYou: boolean }[];
+  /** The sessions asked for at the limit, which wait for room (X138). */
+  queued: { id: string; name: string; sub: string }[];
   /** Whom the teammate asked, and who asked it and still waits. */
   asked: WorkLine[];
   askedBy: WorkLine[];
@@ -143,8 +145,9 @@ export function teammateWork(t: Teammate, team: readonly Teammate[], sessions: r
   });
   const waiting = asked.filter((a) => a.open).length;
   const needs = own.filter((s) => s.needsYou).length;
-  const parts = [own.length ? count(own.length, "session") : "No sessions", waiting ? `${count(waiting, "teammate")} asked` : "", needs ? `${needs} need${needs === 1 ? "s" : ""} you` : "", t.spent_today ? `${dollars(t.spent_today)} today` : ""];
-  return { summary: parts.filter(Boolean).join(" · "), sessions: own, asked, askedBy };
+  const queued = (t.queue ?? []).map((q) => ({ id: q.id, name: q.name, sub: projects.find((p) => p.id === q.project_id)?.name ?? "" }));
+  const parts = [own.length ? count(own.length, "session") : "No sessions", queued.length ? `${queued.length} waiting` : "", waiting ? `${count(waiting, "teammate")} asked` : "", needs ? `${needs} need${needs === 1 ? "s" : ""} you` : "", t.spent_today ? `${dollars(t.spent_today)} today` : ""];
+  return { summary: parts.filter(Boolean).join(" · "), sessions: own, queued, asked, askedBy };
 }
 
 /** What a row's end says. */

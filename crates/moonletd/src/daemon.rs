@@ -748,6 +748,8 @@ pub(crate) const PHONE_METHODS: &[&str] = &[
     m::TEAM_MEMORY_SEARCH,
     m::TEAM_LET_GO,
     m::TEAM_TAKE_OVER,
+    // X138: cancelling what waits in a teammate's queue.
+    m::TEAM_QUEUE_CANCEL,
 ];
 
 /// What a phone's `team.hire` and `team.update` carry (X134): what the
@@ -5294,6 +5296,10 @@ impl Daemon {
                     sessions.run_nightly(now, offset);
                 })
                 .await;
+                // What waits in a teammate's queue starts once it has room (X138).
+                if let Ok(bin) = moonlet_cli_path() {
+                    d.sessions.start_queued(&bin).await;
+                }
             }
         });
     }
@@ -9145,7 +9151,11 @@ impl Daemon {
                     req.spawned_by = Some(own);
                 }
                 let Some(pick) = req.design.clone() else {
-                    return ok(w.create_session(req).await.map_err(internal)?);
+                    // At a teammate's limit the request waits in its queue (X138).
+                    return ok(w.create_session(req).await.map_err(|e| match e.downcast_ref::<moonlet_core::team::Queued>() {
+                        Some(q) => RpcError::new("queued", q.to_string()),
+                        None => internal(e),
+                    })?);
                 };
                 // Build it (X65): the workspace design, its pages and the
                 // session's workspace checked before any worktree is made…
@@ -9462,6 +9472,11 @@ impl Daemon {
             }
             m::TEAM_ASKS => ok(w.team_asks()),
             m::TEAM_ACTIVITY => ok(w.team_activity()),
+            m::TEAM_QUEUE_CANCEL => {
+                let r: m::IdRef = params(p)?;
+                w.cancel_queued(&r.id).map_err(internal)?;
+                ok(serde_json::json!({}))
+            }
             m::TEAM_TAKE_OVER => {
                 let r: m::IdRef = params(p)?;
                 ok(w.take_over_session(&r.id).map_err(internal)?)

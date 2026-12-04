@@ -390,6 +390,20 @@ describe("limits", () => {
     expect(teamRows(team, "w1", {}, [{ teammate: "t2" }]).map((r) => r.end)).toEqual(["limit", "ask"]);
   });
 
+  it("lists what waits in the teammate's queue, oldest first (X138)", () => {
+    const queue = [
+      { id: "q1", name: "Search bug", project_id: "p1", at: 1 },
+      { id: "q2", name: "Export orders", project_id: "gone", at: 2 },
+    ];
+    const work = teammateWork(mate({ queue }), [], [], [], [{ id: "p1", name: "storefront" }], {});
+    expect(work.queued).toEqual([
+      { id: "q1", name: "Search bug", sub: "storefront" },
+      { id: "q2", name: "Export orders", sub: "" },
+    ]);
+    expect(work.summary).toBe("No sessions · 2 waiting");
+    expect(teammateWork(mate({}), [], [], [], [], {}).queued).toEqual([]);
+  });
+
   it("adds what the teammate spent today to the Work summary", () => {
     expect(teammateWork(mate({ spent_today: 4.12 }), [], [], [], [], {}).summary).toBe("No sessions · $4.12 today");
   });

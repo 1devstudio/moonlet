@@ -1207,7 +1207,7 @@ impl SessionManager {
     /// returns holds a place among the teammate's sessions until the new
     /// one is listed, so sessions asked for at one moment cannot each see
     /// room for one more.
-    fn check_teammate_limits(&self, t: &Teammate) -> Result<StartingSession<'_>> {
+    fn check_teammate_limits(&self, t: &Teammate, asked: &SessionCreate, name: &str) -> Result<StartingSession<'_>> {
         if t.at_limit {
             bail!("{} reached its daily limit of {}; the user can raise it", t.name, crate::routines::dollars(t.limit_today.unwrap_or_default()));
         }
@@ -1215,11 +1215,61 @@ impl SessionManager {
         if let Some(most) = t.max_sessions {
             let held = starting.get(&t.id).copied().unwrap_or(0);
             if self.teammate_running(&t.id, now_ms()) + held >= most as usize {
-                bail!("{} runs {most} sessions at once at most; wait for one to finish with `session wait <id>`", t.name);
+                let sessions = if most == 1 { "1 session".to_string() } else { format!("{most} sessions") };
+                // The request waits in the teammate's queue (X138).
+                // A session that builds a design (X65) is prepared by the
+                // daemon as it is asked for: it does not wait.
+                if asked.design.is_some() {
+                    bail!("{} runs {sessions} at once; wait for one to finish with `session wait <id>`", t.name);
+                }
+                return Err(match self.team.enqueue(&t.id, asked, name, now_ms())? {
+                    Some(waiting) => {
+                        self.emit_team();
+                        crate::team::Queued(format!("{} runs {sessions} at once: \"{name}\" waits in {}'s queue ({waiting} waiting) and starts when one finishes. Do not ask for it again.", t.name, t.name)).into()
+                    }
+                    None => anyhow::anyhow!("{} runs {sessions} at once and {} more wait in {}'s queue; wait for one to finish with `session wait <id>`", t.name, crate::team::QUEUE_KEPT, t.name),
+                });
             }
         }
         *starting.entry(t.id.clone()).or_default() += 1;
         Ok(StartingSession { held: &self.starting, teammate: t.id.clone() })
+    }
+
+    /// Starts, for each teammate with room, the session that waited longest
+    /// in its queue (X138), and tells its chat. A paused teammate and one at
+    /// its daily limit start nothing. Returns the sessions started.
+    pub async fn start_queued(&self, bin: &Path) -> Vec<Session> {
+        let mut started = Vec::new();
+        for t in self.team.list() {
+            let room = t.max_sessions.is_none_or(|most| self.teammate_running(&t.id, now_ms()) < most as usize);
+            if t.queue.is_empty() || t.paused || t.at_limit || !room {
+                continue;
+            }
+            let Ok(Some((waited, mut req))) = self.team.dequeue(&t.id) else { continue };
+            // By the agent that asked, or by the teammate's chat when that agent is gone.
+            let asks = req.spawned_by.filter(|id| self.terminals.list().iter().any(|i| i.id == *id));
+            req.spawned_by = asks.or_else(|| self.teammate_chat(&t.id, bin).ok());
+            let made = self.create_session(req).await;
+            let told = match &made {
+                Ok(s) => format!("The session \"{}\" that waited in your queue started: {}.", s.name, s.id),
+                // Asked again at the limit: it is back in the queue.
+                Err(e) if e.downcast_ref::<crate::team::Queued>().is_some() => continue,
+                Err(e) => format!("The session \"{}\" that waited in your queue could not start: {e:#}", waited.name),
+            };
+            if let (Ok(chat), Some(chats)) = (self.teammate_chat(&t.id, bin), self.chats.get()) {
+                let _ = chats.send(chat, &told, &[]);
+            }
+            self.emit_team();
+            started.extend(made.ok());
+        }
+        started
+    }
+
+    /// Drops request `id` from the queue it waits in (X138).
+    pub fn cancel_queued(&self, id: &str) -> Result<()> {
+        self.team.cancel_queued(id)?;
+        self.emit_team();
+        Ok(())
     }
 
     /// Reads what each teammate's chats cost and adds it to what it spent
@@ -2508,6 +2558,8 @@ impl SessionManager {
         if req.spawned_by.is_some() && !req.add_dirs.is_empty() {
             anyhow::bail!("a session another agent starts cannot add directories");
         }
+        // As asked, for the teammate's queue (X138).
+        let asked = req.clone();
         let repo = self.project(&req.project_id)?;
         let repo_path = PathBuf::from(&repo.path);
         let name = derive_name(req.name.as_deref(), req.prompt.as_deref());
@@ -2565,11 +2617,11 @@ impl SessionManager {
             if t.paused {
                 bail!("{} is paused", t.name);
             }
-            _starting = Some(self.check_teammate_limits(t)?);
             let held = self.state.lock().unwrap().holds_project(&t.workspace, &repo.id, None);
             if !crate::team::may_work_in(t, &repo.id, held) {
                 bail!("{} may not work in {}", t.name, repo.name);
             }
+            _starting = Some(self.check_teammate_limits(t, &asked, &name)?);
             req.workspace_id = Some(t.workspace.clone());
         }
         let parent_ws = parent
@@ -6638,14 +6690,65 @@ mod tests {
         let chat = mgr.teammate_chat(&t.id, bin).unwrap();
         mgr.create_session(spawn_req(&r.id, "First", None, Some(chat))).await.unwrap();
         let err = mgr.create_session(spawn_req(&r.id, "Second", None, Some(chat))).await.unwrap_err();
-        assert_eq!(err.to_string(), "Mira runs 1 sessions at once at most; wait for one to finish with `session wait <id>`");
+        // X138: the request waits in the queue.
+        assert_eq!(err.to_string(), "Mira runs 1 session at once: \"Second\" waits in Mira's queue (1 waiting) and starts when one finishes. Do not ask for it again.");
         // Two asked for at one moment with room for one: one starts.
         mgr.update_teammate(TeamUpdate { id: t.id.clone(), max_sessions: Some(2), ..Default::default() }, bin).unwrap();
         let (a, b) = tokio::join!(mgr.create_session(spawn_req(&r.id, "Third", None, Some(chat))), mgr.create_session(spawn_req(&r.id, "Fourth", None, Some(chat))));
         assert_eq!([a.is_ok(), b.is_ok()].iter().filter(|ok| **ok).count(), 1, "{:?} {:?}", a.err().map(|e| e.to_string()), b.err().map(|e| e.to_string()));
         // No limit: it starts another.
         mgr.update_teammate(TeamUpdate { id: t.id.clone(), max_sessions: Some(0), ..Default::default() }, bin).unwrap();
-        mgr.create_session(spawn_req(&r.id, "Second", None, Some(chat))).await.unwrap();
+        mgr.create_session(spawn_req(&r.id, "Fifth", None, Some(chat))).await.unwrap();
+    }
+
+    /// X138: a session asked for at the limit waits in the teammate's
+    /// queue, and starts when the teammate has room.
+    #[tokio::test]
+    async fn a_session_asked_for_at_the_limit_waits_in_the_queue_and_starts_when_there_is_room() {
+        let (repo, home, mgr, chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        let t = mgr.hire_teammate(TeamHire { workspace: ws, name: "Mira".into(), role: "CTO".into(), ..Default::default() }).unwrap();
+        mgr.update_teammate(TeamUpdate { id: t.id.clone(), max_sessions: Some(1), ..Default::default() }, bin).unwrap();
+        let chat = mgr.teammate_chat(&t.id, bin).unwrap();
+        let first = mgr.create_session(spawn_req(&r.id, "First", None, Some(chat))).await.unwrap();
+        let queue = || mgr.list_team()[0].queue.iter().map(|q| (q.name.clone(), q.project_id.clone())).collect::<Vec<_>>();
+        assert!(queue().is_empty());
+        for name in ["Second", "Third"] {
+            let err = mgr.create_session(spawn_req(&r.id, name, None, Some(chat))).await.unwrap_err();
+            assert!(err.downcast_ref::<crate::team::Queued>().is_some(), "{err}");
+        }
+        assert_eq!(queue(), [("Second".to_string(), r.id.clone()), ("Third".to_string(), r.id.clone())]);
+        // No room yet: nothing starts. Nor while Mira is paused.
+        assert!(mgr.start_queued(bin).await.is_empty());
+        mgr.take_over_session(&first.id).unwrap();
+        mgr.update_teammate(TeamUpdate { id: t.id.clone(), paused: Some(true), ..Default::default() }, bin).unwrap();
+        assert!(mgr.start_queued(bin).await.is_empty());
+        mgr.update_teammate(TeamUpdate { id: t.id.clone(), paused: Some(false), ..Default::default() }, bin).unwrap();
+        // The user cancels one; the other starts, one a tick, as Mira's own.
+        let third = mgr.list_team()[0].queue[1].id.clone();
+        mgr.cancel_queued(&third).unwrap();
+        assert_eq!(mgr.cancel_queued(&third).unwrap_err().to_string(), "that request waits no more");
+        let started = mgr.start_queued(bin).await;
+        assert_eq!(started.iter().map(|s| (s.name.as_str(), s.teammate.as_deref())).collect::<Vec<_>>(), [("Second", Some(t.id.as_str()))]);
+        assert!(queue().is_empty());
+        let chat = mgr.team.get(&t.id).unwrap().chat.unwrap();
+        let told = format!("The session \"Second\" that waited in your queue started: {}.", started[0].id);
+        let st = chats.state(chat).unwrap();
+        assert!(st.items.iter().any(|i| i.kind == "user" && i.text == told) || st.queued.iter().any(|q| q.text == told), "{told}");
+
+        // The queue outlives the daemon, holds 20, and goes with the teammate.
+        for n in 0..20 {
+            let err = mgr.create_session(spawn_req(&r.id, &format!("Wait {n}"), None, Some(chat))).await.unwrap_err();
+            assert!(err.downcast_ref::<crate::team::Queued>().is_some(), "{err}");
+        }
+        let err = mgr.create_session(spawn_req(&r.id, "One more", None, Some(chat))).await.unwrap_err();
+        assert_eq!(err.to_string(), "Mira runs 1 session at once and 20 more wait in Mira's queue; wait for one to finish with `session wait <id>`");
+        let kept = crate::team::Team::load(home.path().join("team.json")).list()[0].queue.len();
+        assert_eq!(kept, 20);
+        mgr.let_go_teammate(&t.id).unwrap();
+        assert!(crate::team::Team::load(home.path().join("team.json")).list().is_empty());
     }
 
     /// X132: at its daily limit a teammate is stopped: it starts no session

@@ -147,6 +147,15 @@ describe("team", () => {
     await expect($(work)).toHaveText(expect.stringContaining("Search results"));
     await expect($(work)).toHaveText(expect.stringContaining(project.name));
 
+    // X138: at Mira's sessions limit, what it asks for waits, and the user cancels it.
+    rpc(w, "team.update", { id: mira.id, max_sessions: 1 });
+    expect(() => rpc(w, "session.create", { project_id: project.id, name: "Export orders", agent: "none", spawned_by: chat })).toThrow();
+    await expect($(`${work}//span[@aria-label="Work summary"]`)).toHaveText("1 session · 1 waiting");
+    await $(`${work}//button[@aria-label="Cancel Export orders"]`).click();
+    await expect($(`${work}//span[@aria-label="Work summary"]`)).toHaveText("1 session");
+    expect(rpc<{ queue?: unknown[] }[]>(w, "team.list", {})[0].queue ?? []).toEqual([]);
+    rpc(w, "team.update", { id: mira.id, max_sessions: 0 });
+
     // Dez reports to Mira; Mira then cannot report to Dez.
     await row("Dez").click();
     await $(tab("Profile")).click();

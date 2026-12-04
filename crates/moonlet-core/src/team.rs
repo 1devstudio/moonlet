@@ -27,9 +27,14 @@ struct Saved {
     asks: Vec<TeamAsk>,
     #[serde(default)]
     asks_made: u64,
+    #[serde(default)]
+    queue_made: u64,
     /// What teammates did (X135), oldest first: the last [`ACTIVITY_KEPT`].
     #[serde(default)]
     activity: Vec<moonlet_proto::types::TeamEvent>,
+    /// The sessions asked for at the sessions limit (X138), oldest first.
+    #[serde(default)]
+    queue: Vec<Waiting>,
     /// What each teammate spent (X132), by its id.
     #[serde(default)]
     spend: std::collections::BTreeMap<String, crate::routines::Spend>,
@@ -77,6 +82,29 @@ pub const HIRED_SPEND_PER_DAY: f64 = 20.0;
 /// teammates that keep asking each other stop there.
 const ASKS_KEPT: usize = 200;
 const ACTIVITY_KEPT: usize = 300;
+/// The most requests that wait in one teammate's queue (X138).
+pub const QUEUE_KEPT: usize = 20;
+
+/// A session asked for at the limit, as it was asked.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Waiting {
+    teammate: String,
+    #[serde(flatten)]
+    shown: moonlet_proto::types::QueuedSession,
+    request: moonlet_proto::methods::SessionCreate,
+}
+
+/// The answer to a session asked for at the limit: it waits in the queue.
+#[derive(Debug)]
+pub struct Queued(pub String);
+
+impl std::fmt::Display for Queued {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Queued {}
 /// The most characters of a line of the activity.
 const ACTIVITY_LINE: usize = 160;
 const ASKS_AN_HOUR: usize = 30;
@@ -111,7 +139,47 @@ impl Team {
     /// [`Team::list`] for the day `today`.
     pub fn list_on(&self, today: &str) -> Vec<Teammate> {
         let saved = self.saved.lock().unwrap();
-        saved.teammates.iter().map(|t| with_spend(t.clone(), saved.spend.get(&t.id), today)).collect()
+        saved
+            .teammates
+            .iter()
+            .map(|t| {
+                let mut t = with_spend(t.clone(), saved.spend.get(&t.id), today);
+                t.queue = saved.queue.iter().filter(|w| w.teammate == t.id).map(|w| w.shown.clone()).collect();
+                t
+            })
+            .collect()
+    }
+
+    /// Puts a session teammate `id` asked for at its limit in its queue
+    /// (X138), and returns how many wait there now; none when it is full.
+    pub fn enqueue(&self, id: &str, request: &moonlet_proto::methods::SessionCreate, name: &str, now: u64) -> Result<Option<usize>> {
+        let mut saved = self.saved.lock().unwrap();
+        let waiting = saved.queue.iter().filter(|w| w.teammate == id).count();
+        if waiting >= QUEUE_KEPT {
+            return Ok(None);
+        }
+        saved.queue_made += 1;
+        let shown = moonlet_proto::types::QueuedSession { id: format!("q{}", saved.queue_made), name: name.to_string(), project_id: request.project_id.clone(), at: now };
+        saved.queue.push(Waiting { teammate: id.to_string(), shown, request: request.clone() });
+        self.save(&saved)?;
+        Ok(Some(waiting + 1))
+    }
+
+    /// Takes the request that waited longest in teammate `id`'s queue.
+    pub fn dequeue(&self, id: &str) -> Result<Option<(moonlet_proto::types::QueuedSession, moonlet_proto::methods::SessionCreate)>> {
+        let mut saved = self.saved.lock().unwrap();
+        let Some(at) = saved.queue.iter().position(|w| w.teammate == id) else { return Ok(None) };
+        let w = saved.queue.remove(at);
+        self.save(&saved)?;
+        Ok(Some((w.shown, w.request)))
+    }
+
+    /// Drops request `id` from the queue it waits in.
+    pub fn cancel_queued(&self, id: &str) -> Result<()> {
+        let mut saved = self.saved.lock().unwrap();
+        let Some(at) = saved.queue.iter().position(|w| w.shown.id == id) else { bail!("that request waits no more") };
+        saved.queue.remove(at);
+        self.save(&saved)
     }
 
     /// Adds what teammate `id`'s chats cost since they were last read (each
@@ -216,6 +284,7 @@ impl Team {
             limit_today: None,
             at_limit: false,
             skipped_today: Vec::new(),
+            queue: Vec::new(),
             chat: None,
             hired_at: now,
         };
@@ -455,6 +524,7 @@ impl Team {
         }
         saved.asks.retain(|a| a.from != id && a.to != id);
         saved.spend.remove(id);
+        saved.queue.retain(|w| w.teammate != id);
         self.save(&saved)?;
         Ok(t)
     }
@@ -469,6 +539,7 @@ impl Team {
         saved.teammates = kept;
         for t in &gone {
             saved.tokens.remove(&t.id);
+            saved.queue.retain(|w| w.teammate != t.id);
         }
         if !gone.is_empty() {
             self.save(&saved)?;
