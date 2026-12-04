@@ -294,7 +294,25 @@ export function withTemplate(f: HireForm, role: string): HireForm {
 export const chatToStart = (t: Teammate, known: boolean): boolean => !t.paused && !(t.chat != null && known);
 
 /** A change `team.update` takes. */
-export type TeamPatch = { id: string } & Partial<Pick<Teammate, "name" | "role" | "instructions" | "mode" | "project_ids" | "all_projects" | "paused" | "board_changes" | "chat_mode" | "write_dirs" | "connectors" | "reports_to" | "routines" | "max_sessions" | "spend_per_day">> & { raise_today?: number };
+export type TeamPatch = { id: string } & Partial<Pick<Teammate, "name" | "role" | "instructions" | "mode" | "project_ids" | "all_projects" | "paused" | "board_changes" | "approves_sessions" | "chat_mode" | "write_dirs" | "connectors" | "reports_to" | "routines" | "max_sessions" | "spend_per_day">> & { raise_today?: number };
+
+/** Who approves what the teammate's sessions ask (X137): the user, or the
+ *  teammate's own chat. */
+export function approvalPicks(t: Pick<Teammate, "name" | "approves_sessions">): { value: "you" | "teammate"; options: { id: "you" | "teammate"; label: string }[]; hint: string } {
+  return {
+    value: t.approves_sessions ? "teammate" : "you",
+    options: [
+      { id: "you", label: "You" },
+      { id: "teammate", label: t.name },
+    ],
+    hint: `Permission requests from sessions ${t.name} started.`,
+  };
+}
+
+export const approvalPatch = (t: Pick<Teammate, "id">, pick: string): TeamPatch => ({ id: t.id, approves_sessions: pick === "teammate" });
+
+/** The same on the phone, which shows it and does not change it. */
+export const approvalLine = (t: Pick<Teammate, "name" | "approves_sessions">): string => `${t.approves_sessions ? `${t.name} approves what its sessions ask` : `You approve what ${t.name}'s sessions ask`}. Change it on the Mac.`;
 
 /** The Profile's switch per project of the workspace: on where the teammate
  *  may work, and locked on while it may work in every project. */

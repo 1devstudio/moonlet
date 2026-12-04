@@ -6,7 +6,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { ChevronLeft, Pause, Play } from "lucide-react";
 import { rpc } from "@desktop/lib/daemon";
 import { M, type MemoryHit, type MemoryOverview, type Routine, type Teammate } from "@desktop/lib/protocol";
-import { type RoutineForm, SESSION_LIMITS, SPEND_LIMITS, chatToStart, dollars, emptyRoutine, limitCard, limitPicks, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, teammateWork, queueHint, withRoutine, withoutRoutine } from "@desktop/lib/team";
+import { type RoutineForm, approvalLine, SESSION_LIMITS, SPEND_LIMITS, chatToStart, dollars, emptyRoutine, limitCard, limitPicks, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, teammateWork, queueHint, withRoutine, withoutRoutine } from "@desktop/lib/team";
 import { MEMORY_LIMIT, charCount, dayOf, editable, fileNote, fits, memoryRows, nightDiff, type MemoryRow } from "@desktop/lib/teamMemory";
 import { colorHex } from "@desktop/lib/workspaces";
 import { showScreen, useApp, useShownWorkspace } from "../lib/app";
@@ -306,6 +306,9 @@ function RoutinesTab({ host, t }: { host: string; t: Teammate }) {
           ]}
           onPick={(v) => change({ id: t.id, board_changes: v === "allowed" })}
         />
+        <span aria-label="Who approves" className="px-3.5 py-3 text-[13.5px] leading-snug text-muted">
+          {approvalLine(t)}
+        </span>
       </Box>
       <div className="pt-6">
         <Btn className="w-full text-error" onClick={() => setLeaving(true)}>{`Let ${t.name} go…`}</Btn>

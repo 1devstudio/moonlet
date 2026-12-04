@@ -195,6 +195,14 @@ enum TeamAction {
         #[arg(required = true)]
         text: Vec<String>,
     },
+    /// Allow a permission request of one of your sessions, by its number.
+    Allow { request: u64 },
+    /// Refuse a permission request of one of your sessions, and say why.
+    Deny {
+        request: u64,
+        #[arg(required = true)]
+        why: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -999,6 +1007,16 @@ async fn run(cmd: Cmd, socket: PathBuf) -> Result<()> {
                     let answer = methods::TeamAnswer { terminal, token, id, text: text.join(" ") };
                     let done: moonlet_proto::types::TeamAsk = c.request(methods::TEAM_ANSWER, answer).await.map_err(plain)?;
                     println!("Answered ask {}.", done.id);
+                }
+                TeamAction::Allow { request } => {
+                    let allow = methods::TeamPermission { terminal, token, id: request, allow: true, message: None };
+                    let _: serde_json::Value = c.request(methods::TEAM_PERMISSION, allow).await.map_err(plain)?;
+                    println!("Allowed request {request}.");
+                }
+                TeamAction::Deny { request, why } => {
+                    let deny = methods::TeamPermission { terminal, token, id: request, allow: false, message: Some(why.join(" ")) };
+                    let _: serde_json::Value = c.request(methods::TEAM_PERMISSION, deny).await.map_err(plain)?;
+                    println!("Refused request {request}.");
                 }
             }
         }

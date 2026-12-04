@@ -593,6 +593,91 @@ done
     assert_eq!(String::from_utf8_lossy(&out.stderr), "moonlet: moonlet team runs inside a teammate's chat\n");
 }
 
+/// X137: a teammate set to approve what its sessions ask gets a session's
+/// permission request in its chat and allows it with `moonlet team allow`.
+/// Only its own chat's agent does.
+#[tokio::test]
+async fn a_teammate_allows_what_its_session_asks_from_its_chat() {
+    use serde_json::{Value, json};
+    use std::os::unix::fs::PermissionsExt;
+    // A `claude` that asks to run a command when told to, and otherwise
+    // runs the `moonlet team` command the test left for its own chat.
+    let moonlet = Path::new(env!("CARGO_BIN_EXE_moonlet")).canonicalize().unwrap();
+    let script = format!(
+        r#"#!/bin/sh
+n=0
+me="$MOONLET_TERMINAL_ID"
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"initialize"'*) echo '{{"type":"system","subtype":"init","session_id":"sess-1","model":"fake"}}' ;;
+    *'run a command'*) echo '{{"type":"control_request","request_id":"b1","request":{{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"t1","input":{{"command":"npm test"}}}}}}' ;;
+    *'"type":"user"'*)
+      if [ -f "$HOME/args-$me" ]; then
+        n=$((n+1))
+        "{}" team $(cat "$HOME/args-$me") > "$HOME/ran-$me-$n.tmp" 2>&1
+        echo "exit=$?" >> "$HOME/ran-$me-$n.tmp"
+        rm "$HOME/args-$me"
+        mv "$HOME/ran-$me-$n.tmp" "$HOME/ran-$me-$n"
+      fi
+      echo '{{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0,"usage":{{"input_tokens":1,"output_tokens":1}}}}' ;;
+  esac
+done
+"#,
+        moonlet.display()
+    );
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("claude"), script).unwrap();
+    std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(home.path().join(".profile"), "PATH=\"$HOME/bin:$PATH\"; export PATH\n").unwrap();
+    let h = home.path().display().to_string();
+    let d = Daemon::start_in(home, &[("HOME", h.as_str()), ("SHELL", "/bin/sh"), ("MOONLET_TEST_TEAM_WATCH_MS", "100")]).await;
+    let mut c = Client::connect_app(&d.socket, d.home.path()).await.unwrap();
+    let ws: Value = c.request(methods::WORKSPACE_LIST, ()).await.unwrap();
+    let mira: Value = c.request(methods::TEAM_HIRE, json!({"workspace": ws[0]["id"], "name": "Mira", "role": "CTO"})).await.unwrap();
+    let chat: Value = c.request(methods::TEAM_CHAT, json!({"id": mira["id"]})).await.unwrap();
+    let chat = chat["chat"].as_u64().unwrap();
+    let repo = d.home.path().join("storefront");
+    git_repo(&repo);
+    let project: Value = c.request(methods::PROJECT_ADD, json!({"path": repo})).await.unwrap();
+    let session: Value = c
+        .request(methods::SESSION_CREATE, json!({"project_id": project["id"], "name": "Search bug", "agent": "claude", "prompt": "run a command", "spawned_by": chat}))
+        .await
+        .unwrap();
+    let asking = session["terminals"][0].as_u64().unwrap();
+    let pending = |state: &Value| state["pending"].as_array().map_or(0, |p| p.len());
+    let mut state: Value = json!({});
+    for _ in 0..200 {
+        state = c.request(methods::CHAT_STATE, json!({"id": asking})).await.unwrap();
+        if pending(&state) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(pending(&state), 1, "the session asked nothing: {state}");
+
+    // The user approves until told otherwise: Mira is handed nothing.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mine: Value = c.request(methods::CHAT_STATE, json!({"id": chat})).await.unwrap();
+    assert!(!mine.to_string().contains("asks to use Bash"), "{mine}");
+
+    // Set to Mira, the request reaches its chat, whose agent allows it.
+    std::fs::write(d.home.path().join(format!("args-{chat}")), "allow 1").unwrap();
+    let _: Value = c.request(methods::TEAM_UPDATE, json!({"id": mira["id"], "approves_sessions": true})).await.unwrap();
+    assert_eq!(finished(&d.home.path().join(format!("ran-{chat}-1"))).await, "Allowed request 1.\nexit=0\n");
+    let mine: Value = c.request(methods::CHAT_STATE, json!({"id": chat})).await.unwrap();
+    assert!(mine.to_string().contains(&format!("Your session \\\"Search bug\\\" in storefront asks to use Bash (request 1).")), "{mine}");
+    let state: Value = c.request(methods::CHAT_STATE, json!({"id": asking})).await.unwrap();
+    assert_eq!(pending(&state), 0, "{state}");
+    let did: Value = c.request(methods::TEAM_ACTIVITY, json!({})).await.unwrap();
+    assert_eq!(did.as_array().unwrap().last().unwrap()["text"], "allowed Search bug: Bash npm test");
+
+    // A process that is not Mira's agent answers nothing as Mira.
+    let out = d.moonlet(Some(chat as u32), &["team", "deny", "1", "no"]);
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "moonlet: this is not Mira's chat\n");
+}
+
 /// X127: a teammate is known by the process that asks, not by the terminal
 /// the command names, so a command from its chat that hides the terminal
 /// is still held to the teammate's projects.

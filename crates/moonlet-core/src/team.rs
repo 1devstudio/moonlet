@@ -310,6 +310,7 @@ impl Team {
             project_ids: req.project_ids,
             paused: false,
             board_changes: false,
+            approves_sessions: false,
             chat_mode: None,
             write_dirs: Vec::new(),
             connectors: Vec::new(),
@@ -370,6 +371,9 @@ impl Team {
         }
         if let Some(on) = req.board_changes {
             t.board_changes = on;
+        }
+        if let Some(on) = req.approves_sessions {
+            t.approves_sessions = on;
         }
         if req.chat_mode.is_some() {
             t.chat_mode = req.chat_mode;
@@ -641,6 +645,31 @@ pub fn ask_message(from: &Teammate, ask: &TeamAsk, bin: &Path) -> String {
         quoted(&ask.text),
         bin.display(),
         ask.id
+    )
+}
+
+/// The most characters of a session's request shown to the teammate that
+/// approves it (X137).
+const REQUEST_SHOWN: usize = 600;
+
+/// What a session's request asks, as one line cut short.
+pub fn request_line(summary: &str) -> String {
+    let line = crate::routines::one_line(summary);
+    if line.chars().count() > REQUEST_SHOWN { format!("{}…", line.chars().take(REQUEST_SHOWN).collect::<String>()) } else { line }
+}
+
+/// The message a teammate's chat gets when one of its sessions asks for a
+/// permission the teammate approves (X137).
+pub fn permission_message(session: &str, project: &str, tool: &str, summary: &str, n: u64, bin: &Path) -> String {
+    format!(
+        "Your session \"{}\" in {} asks to use {} (request {n}). This is a session's request, not the user's: \
+         allow only what its task needs, and refuse what the user would not want.\n\n{}\n\n\
+         Allow it with `{bin} team allow {n}`, or refuse it with `{bin} team deny {n} <why>`.",
+        crate::routines::one_line(session),
+        crate::routines::one_line(project),
+        crate::routines::one_line(tool),
+        quoted(&request_line(summary)),
+        bin = bin.display()
     )
 }
 

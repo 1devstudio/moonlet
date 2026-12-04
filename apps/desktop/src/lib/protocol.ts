@@ -1027,6 +1027,8 @@ export interface Teammate {
   paused: boolean;
   /** It may move tasks and comment on them, as the user, through the app. */
   board_changes?: boolean;
+  /** Its chat answers the permission requests of the sessions it started (X137). */
+  approves_sessions?: boolean;
   /** The permission mode of its own chat; none is Manual. */
   chat_mode?: string | null;
   /** Folders it may write files in, besides its own. */

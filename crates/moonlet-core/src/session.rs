@@ -336,6 +336,19 @@ fn new_section(name: &str) -> Section {
     }
 }
 
+/// A permission request of a session, handed to the teammate that
+/// approves what its sessions ask (X137).
+#[derive(Debug, Clone)]
+struct HandedAsk {
+    n: u64,
+    teammate: String,
+    session: String,
+    terminal: TerminalId,
+    ask: String,
+    /// The tool and what it asks, for what the teammate did.
+    what: String,
+}
+
 pub struct SessionManager {
     state: Mutex<State>,
     file: PathBuf,
@@ -371,6 +384,9 @@ pub struct SessionManager {
     starting: Mutex<BTreeMap<String, usize>>,
     /// Held while queued sessions are started (X138).
     starting_queued: tokio::sync::Mutex<()>,
+    /// The permission requests handed to the teammates that approve their
+    /// sessions' (X137), and the number the last one got.
+    handed: Mutex<(u64, Vec<HandedAsk>)>,
     /// This host's teammates (X127).
     team: crate::team::Team,
 }
@@ -574,6 +590,7 @@ impl SessionManager {
             board_asks: Default::default(),
             starting: Default::default(),
             starting_queued: Default::default(),
+            handed: Default::default(),
             team,
             file,
             worktrees_root,
@@ -1240,6 +1257,79 @@ impl SessionManager {
         }
         *starting.entry(t.id.clone()).or_default() += 1;
         Ok(StartingSession { held: &self.starting, teammate: t.id.clone() })
+    }
+
+    /// Hands the permission requests of each teammate's sessions to its
+    /// chat, when the teammate approves them (X137): each once, and only a
+    /// request to use a tool. A question for the user and a plan to approve
+    /// stay the user's. A teammate that is paused, at its daily limit or
+    /// without a running chat is handed nothing. Returns how many it handed.
+    pub fn hand_session_asks(&self, bin: &Path) -> usize {
+        let Some(chats) = self.chats.get() else { return 0 };
+        let terminals = self.terminals.list();
+        let mut waiting: Vec<(TerminalId, String)> = Vec::new();
+        let mut handed = 0;
+        for t in self.team.list() {
+            let Some(chat) = t.chat.filter(|c| terminals.iter().any(|i| i.id == *c && i.chat)) else { continue };
+            if !t.approves_sessions || t.paused || t.at_limit {
+                continue;
+            }
+            for s in self.teammate_sessions(&t.id) {
+                let project = self.project(&s.project_id).map(|p| p.name).unwrap_or_default();
+                for terminal in s.terminals.iter().copied().filter(|id| terminals.iter().any(|i| i.id == *id && i.chat)) {
+                    for ask in chats.pending(terminal).unwrap_or_default() {
+                        if matches!(ask.tool.as_str(), "AskUserQuestion" | "ExitPlanMode") {
+                            continue;
+                        }
+                        waiting.push((terminal, ask.id.clone()));
+                        let n = {
+                            let mut all = self.handed.lock().unwrap();
+                            if all.1.iter().any(|h| h.terminal == terminal && h.ask == ask.id) {
+                                continue;
+                            }
+                            all.0 += 1;
+                            let n = all.0;
+                            all.1.push(HandedAsk { n, teammate: t.id.clone(), session: s.id.clone(), terminal, ask: ask.id.clone(), what: format!("{} {}", ask.tool, crate::team::request_line(&ask.summary)) });
+                            n
+                        };
+                        if chats.send(chat, &crate::team::permission_message(&s.name, &project, &ask.tool, &ask.summary, n, bin), &[]).is_ok() {
+                            handed += 1;
+                        }
+                    }
+                }
+            }
+        }
+        // What was answered meanwhile, by anyone, waits no more.
+        self.handed.lock().unwrap().1.retain(|h| {
+            let theirs = self.team.get(&h.teammate).is_some_and(|t| t.approves_sessions && !t.paused && !t.at_limit);
+            !theirs || waiting.iter().any(|(terminal, ask)| h.terminal == *terminal && h.ask == *ask)
+        });
+        handed
+    }
+
+    /// The chat of a teammate allows or refuses request `n` of one of its
+    /// sessions (X137), once. Proven as [`Self::team_answer`].
+    pub fn team_permission(&self, t: TerminalId, token: &str, n: u64, allow: bool, message: Option<&str>) -> Result<()> {
+        let me = self.teammate_proven(t, token)?;
+        let asked = self.handed.lock().unwrap().1.iter().find(|h| h.n == n).cloned().with_context(|| format!("no request {n} waits"))?;
+        if asked.teammate != me.id {
+            bail!("request {n} is not of a session of {}'s", me.name);
+        }
+        if !me.approves_sessions {
+            bail!("the user approves what {}'s sessions ask", me.name);
+        }
+        let s = self.session(&asked.session)?;
+        if s.teammate.as_deref() != Some(me.id.as_str()) {
+            bail!("{} is the user's session now", s.name);
+        }
+        let chats = self.chats.get().context("no chat runtime")?;
+        // Never "always": each request is asked again.
+        let done = chats.permission(asked.terminal, &asked.ask, if allow { "allow" } else { "deny" }, message, None, None);
+        self.handed.lock().unwrap().1.retain(|h| h.n != n);
+        done.with_context(|| format!("request {n} waits no more"))?;
+        self.note_team(&me.id, &format!("{} {}: {}", if allow { "allowed" } else { "refused" }, s.name, asked.what));
+        self.emit_team();
+        Ok(())
     }
 
     /// Starts, for each teammate with room, the session that waited longest
@@ -6742,6 +6832,77 @@ mod tests {
         // No limit: it starts another.
         mgr.update_teammate(TeamUpdate { id: t.id.clone(), max_sessions: Some(0), ..Default::default() }, bin).unwrap();
         mgr.create_session(spawn_req(&r.id, "Fifth", None, Some(chat))).await.unwrap();
+    }
+
+    /// X137: with "Approve what its sessions ask" set to the teammate, a
+    /// permission request of a session it started reaches its chat once,
+    /// and its chat allows or refuses it.
+    #[tokio::test]
+    async fn a_teammate_set_to_approve_answers_what_its_sessions_ask() {
+        let (repo, _home, mgr, chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        let hire = |name: &str| mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: name.into(), role: "CTO".into(), ..Default::default() }).unwrap();
+        let (mira, quinn) = (hire("Mira"), hire("Quinn"));
+        let chat = mgr.teammate_chat(&mira.id, bin).unwrap();
+        let token = mgr.team.token(&mira.id).unwrap();
+        let asking = |name: &str, prompt: &str, by: Option<TerminalId>| {
+            let mut req = spawn_req(&r.id, name, None, by);
+            req.agent = Some("claude".into());
+            req.prompt = Some(prompt.into());
+            req
+        };
+        let s = mgr.create_session(asking("Search bug", "run a command", Some(chat))).await.unwrap();
+        let own = mgr.create_session(asking("By hand", "run a command", None)).await.unwrap();
+        let plan = mgr.create_session(asking("Theme", "propose a plan", Some(chat))).await.unwrap();
+        for t in [s.terminals[0], own.terminals[0], plan.terminals[0]] {
+            wait_until("the session asks", || chats.state(t).unwrap().pending.len() == 1).await;
+        }
+        let said = |text: &str| {
+            let st = chats.state(chat).unwrap();
+            st.items.iter().filter(|i| i.kind == "user" && i.text == text).count() + st.queued.iter().filter(|q| q.text == text).count()
+        };
+        let handed = format!(
+            "Your session \"Search bug\" in {} asks to use Bash (request 1). This is a session's request, not the user's: \
+             allow only what its task needs, and refuse what the user would not want.\n\n> npm test\n\n\
+             Allow it with `/opt/moonlet team allow 1`, or refuse it with `/opt/moonlet team deny 1 <why>`.",
+            r.name
+        );
+
+        // The user approves by default: nothing is handed over.
+        assert_eq!(mgr.hand_session_asks(bin), 0);
+        mgr.update_teammate(TeamUpdate { id: mira.id.clone(), approves_sessions: Some(true), ..Default::default() }, bin).unwrap();
+        // Mira's session's request, once; not the user's own session's, nor a plan to approve.
+        assert_eq!(mgr.hand_session_asks(bin), 1);
+        assert_eq!(mgr.hand_session_asks(bin), 0);
+        assert_eq!(said(&handed), 1, "{:?}", chats.state(chat).unwrap().queued);
+
+        // Only Mira's chat answers, and only what it was handed.
+        let quinns = mgr.teammate_chat(&quinn.id, bin).unwrap();
+        let err = mgr.team_permission(quinns, &mgr.team.token(&quinn.id).unwrap(), 1, true, None).unwrap_err();
+        assert_eq!(err.to_string(), "request 1 is not of a session of Quinn's");
+        assert_eq!(mgr.team_permission(chat, "guess", 1, true, None).unwrap_err().to_string(), "this is not Mira's chat");
+        assert_eq!(mgr.team_permission(chat, &token, 7, true, None).unwrap_err().to_string(), "no request 7 waits");
+        // Back with the user, Mira answers nothing.
+        mgr.update_teammate(TeamUpdate { id: mira.id.clone(), approves_sessions: Some(false), ..Default::default() }, bin).unwrap();
+        assert_eq!(mgr.team_permission(chat, &token, 1, true, None).unwrap_err().to_string(), "the user approves what Mira's sessions ask");
+        assert_eq!(chats.state(s.terminals[0]).unwrap().pending.len(), 1);
+        mgr.update_teammate(TeamUpdate { id: mira.id.clone(), approves_sessions: Some(true), ..Default::default() }, bin).unwrap();
+
+        mgr.team_permission(chat, &token, 1, true, None).unwrap();
+        wait_until("the session goes on", || chats.state(s.terminals[0]).unwrap().pending.is_empty()).await;
+        assert_eq!(mgr.team_permission(chat, &token, 1, true, None).unwrap_err().to_string(), "no request 1 waits");
+        assert_eq!(chats.state(own.terminals[0]).unwrap().pending.len(), 1, "the user's own session still waits for the user");
+        assert_eq!(chats.state(plan.terminals[0]).unwrap().pending.len(), 1, "a plan is the user's to approve");
+        assert_eq!(mgr.team_activity().into_iter().map(|e| e.text).filter(|t| t.starts_with("allowed")).collect::<Vec<_>>(), ["allowed Search bug: Bash npm test"]);
+
+        // A session the user took over is the user's again.
+        let again = mgr.create_session(asking("Export", "run a command", Some(chat))).await.unwrap();
+        wait_until("the session asks", || chats.state(again.terminals[0]).unwrap().pending.len() == 1).await;
+        assert_eq!(mgr.hand_session_asks(bin), 1);
+        mgr.take_over_session(&again.id).unwrap();
+        assert_eq!(mgr.team_permission(chat, &token, 2, false, Some("not now")).unwrap_err().to_string(), "Export is the user's session now");
     }
 
     /// X138: a session asked for at the limit waits in the teammate's

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Routine, Session, TeamAsk, Teammate } from "./protocol";
-import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, dollars, emptyRoutine, limitCard, limitPicks, reportsOptions, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, timeOfDay, withRoutine, withoutRoutine, teamRows, teammateMeta, teammateWork, queueHint, taskMates, teamDay, teamOverview, toggleProject, withTemplate, workspaceProjects } from "./team";
+import { approvalLine, approvalPatch, approvalPicks, CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, dollars, emptyRoutine, limitCard, limitPicks, reportsOptions, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, timeOfDay, withRoutine, withoutRoutine, teamRows, teammateMeta, teammateWork, queueHint, taskMates, teamDay, teamOverview, toggleProject, withTemplate, workspaceProjects } from "./team";
 
 const mate = (over: Partial<Teammate>): Teammate => ({
   id: "t1",
@@ -408,6 +408,15 @@ describe("limits", () => {
     expect(queueHint(mate({}))).toBe("Mira is at its sessions limit. These start as its sessions finish.");
     expect(queueHint(mate({ paused: true }))).toBe("Mira is paused. These start once Mira works again.");
     expect(queueHint(mate({ at_limit: true }))).toBe("Mira reached its daily limit. These start once Mira works again.");
+  });
+
+  it("offers who approves what the teammate's sessions ask: you, or the teammate (X137)", () => {
+    expect(approvalPicks(mate({}))).toEqual({ value: "you", options: [{ id: "you", label: "You" }, { id: "teammate", label: "Mira" }], hint: "Permission requests from sessions Mira started." });
+    expect(approvalPicks(mate({ name: "Quinn", approves_sessions: true })).value).toBe("teammate");
+    expect(approvalPatch(mate({}), "teammate")).toEqual({ id: "t1", approves_sessions: true });
+    expect(approvalPatch(mate({}), "you")).toEqual({ id: "t1", approves_sessions: false });
+    expect(approvalLine(mate({}))).toBe("You approve what Mira's sessions ask. Change it on the Mac.");
+    expect(approvalLine(mate({ approves_sessions: true }))).toBe("Mira approves what its sessions ask. Change it on the Mac.");
   });
 
   it("adds what the teammate spent today to the Work summary", () => {

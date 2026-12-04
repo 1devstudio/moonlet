@@ -1,0 +1,82 @@
+# X137 — A teammate approves what its sessions ask
+
+- **Status:** implemented
+- **Priority / phase:** P1
+- **PRD refs:** none
+- **Related ADRs:** none
+- **Design:** team (session design), page `index--routines`; team-on-the-phone, page `routines`
+
+## Summary
+
+A session a teammate (X127) started stops when its agent needs a permission, and waits for the user. With **Approve what <name>'s sessions ask** set to the teammate, the daemon hands those requests to the teammate's chat instead, and the teammate allows or refuses each. The user set this on the Mac; it is off for every teammate until then.
+
+## User journey
+
+1. In Mira's **Routines** tab, under Limits, the user sets "Approve what Mira's sessions ask" to **Mira**.
+2. A session Mira started asks to run `pnpm install`. Mira's chat gets the request as a message; Mira runs `moonlet team allow 3`, and the session goes on.
+3. Another asks to run `git push --force`. Mira runs `moonlet team deny 4 "never force-push; open a pull request"`, and the session's agent reads why.
+4. The team overview's Today lists both: "allowed Search bug: Bash pnpm install", "refused Search bug: Bash git push --force".
+
+## Behaviour and acceptance criteria
+
+The setting
+
+- [ ] A teammate has **Approve what <name>'s sessions ask**: **You** (the default) or **<name>**, with the hint "Permission requests from sessions <name> started." It is set in the Routines tab's Limits on the Mac. A phone says which it is under its Limits ("You approve what Mira's sessions ask. Change it on the Mac.") and does not change it.
+- [ ] With **You**, nothing changes: a session's request waits for the user.
+
+Handing a request over
+
+- [ ] With the teammate picked, a permission request of a session that is the teammate's (X127: one it started, or one such a session started) reaches the teammate's chat as a message within the team's tick (15 s): the session's name and project, the tool, what it asks in one line, the request's number, and the two commands. The message says it is a session's request, not the user's.
+- [ ] Only requests to use a tool are handed over. A question the session's agent asks the user (`AskUserQuestion`) and a plan to approve (`ExitPlanMode`) stay the user's.
+- [ ] Each request is handed over once. Nothing is handed to a teammate that is paused, at its daily limit, or without a running chat: those wait for the user as before. A session the user took over (X131) is the user's again.
+- [ ] The request stays in the session as well: the user may still answer it there, and whoever answers first decides.
+
+Answering
+
+- [ ] `moonlet team allow <n>` allows the request once; `moonlet team deny <n> <why>` refuses it, and the session's agent is told why. There is no "always": each request is asked again.
+- [ ] Only the teammate's own chat answers, proven as for `moonlet team answer` (X131): its terminal, its secret and its process lineage. A request of another teammate's session, an unknown number, and a request answered already are refused with a sentence that says so.
+- [ ] A teammate whose setting went back to **You** answers nothing more: "the user approves what <name>'s sessions ask".
+- [ ] Each answer is noted in what the teammate did (X135): "allowed <session>: <tool> <what>" or "refused <session>: <tool> <what>".
+
+## UI
+
+The design's Limits card: a fourth row with **You** and the teammate's name.
+
+## Protocol and RPCs
+
+- `Teammate.approves_sessions: bool`, set through `team.update { approves_sessions }` by the app only.
+- `team.permission { terminal, token, id, allow, message? }` → `{}`: the teammate's chat answers request `id`. A local method, proven as `team.answer`.
+
+## Data and config
+
+`team.json`: the teammate's `approves_sessions`. The requests handed over are kept in memory: after a restart the ones still waiting are handed over again.
+
+## Security considerations
+
+This is the widest thing a teammate can be given, and the user chose it knowing that.
+
+- With it on, no person stands between a session's agent and what it asks to do. The teammate is an agent too: text a session read (a web page, an issue, a file) can reach the teammate inside the request it is asked to judge, and try to talk it into allowing. The message marks the request as a session's, not the user's, and cuts it to one line of 600 characters, which lowers that risk and does not remove it.
+- So the setting is off by default, per teammate, set only from the Mac's app: not from a phone, not by a teammate, not by any other local process (`team.update` is the app's alone).
+- A teammate answers only requests of its own sessions, only while the setting is on, only once each, and never with "always". It cannot answer a question meant for the user or approve a plan, so a session's mode is never raised this way.
+- The answer goes through the same proof as the rest of a teammate's commands: a process that merely knows the secret is refused.
+- Every answer is in the activity log the user reads, and the request stays visible in the session.
+- The daily spend limit and the sessions limit (X132) still bound what a teammate that approves everything can cost.
+
+## Out of scope
+
+- Rules for what a teammate may allow (kinds of tools, paths).
+- Setting it from the phone.
+- Handing over questions and plans.
+
+## Test plan
+
+- Core (`moonlet-core/src/session.rs`): `a_teammate_set_to_approve_answers_what_its_sessions_ask` (nothing handed while the user approves; a request handed once, with the message's words; not the user's own session's, nor a plan; another teammate, a wrong secret, an unknown number, the setting turned off and a session taken over refused; an allowed request leaving the session and noted).
+- CLI (`moonlet-cli/tests/session_e2e.rs`): `a_teammate_allows_what_its_session_asks_from_its_chat` (the daemon's tick hands the request, the chat's own agent allows it with `moonlet team allow`, a process that is not that agent is refused).
+- Daemon (`moonletd/tests/mobile.rs`): a phone's `team.update` does not set `approves_sessions`.
+- Desktop (`apps/desktop/src/lib/team.test.ts`): "offers who approves what the teammate's sessions ask: you, or the teammate (X137)".
+- e2e (`apps/desktop/e2e/specs/team.e2e.ts`): picking the teammate in Limits saves it.
+- Not covered by a test: `moonlet team deny` reaching the session's agent with its reason, a question (`AskUserQuestion`) staying the user's, and a teammate at its daily limit being handed nothing.
+
+## Open questions
+
+None.

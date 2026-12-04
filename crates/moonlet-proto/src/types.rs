@@ -1069,6 +1069,10 @@ pub struct Teammate {
     /// It may move tasks and comment on them, as the user, through the app.
     #[serde(default)]
     pub board_changes: bool,
+    /// Its chat answers the permission requests of the sessions it
+    /// started, instead of the user (X137).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approves_sessions: bool,
     /// The permission mode of its own chat; none is Manual.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_mode: Option<String>,
