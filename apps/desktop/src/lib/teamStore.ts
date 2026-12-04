@@ -18,9 +18,11 @@ interface TeamState {
   memory: Record<string, MemoryOverview>;
   /** The teammate the main area shows instead of a session. */
   open: { host: string; id: string } | null;
+  /** The workspace whose team overview the main area shows (X134). */
+  overview: { host: string; workspace: string } | null;
 }
 
-export const useTeam = create<TeamState>(() => ({ team: {}, asks: {}, boardAsks: {}, memory: {}, open: null }));
+export const useTeam = create<TeamState>(() => ({ team: {}, asks: {}, boardAsks: {}, memory: {}, open: null, overview: null }));
 
 const NONE: Teammate[] = [];
 export const teamOf = (s: TeamState, host: string | undefined): Teammate[] => (host ? s.team[host] : undefined) ?? NONE;
@@ -123,7 +125,13 @@ export async function startChat(host: string, id: string): Promise<number> {
 }
 
 export function openTeammate(host: string, id: string) {
-  useTeam.setState({ open: { host, id } });
+  useTeam.setState({ open: { host, id }, overview: null });
+  useStore.setState({ showArtifacts: false, showHistory: false });
+}
+
+/** Shows the team overview of a workspace in the main area. */
+export function openOverview(host: string, workspace: string) {
+  useTeam.setState({ open: null, overview: { host, workspace } });
   useStore.setState({ showArtifacts: false, showHistory: false });
 }
 
@@ -174,6 +182,7 @@ export function startTeam() {
   for (const h of Object.values(useStore.getState().hosts)) if (h.status === "connected") void loadTeam(h.id);
   // Opening a session, or another workspace, leaves the teammate's page.
   useStore.subscribe((s, p) => {
-    if ((s.selected !== p.selected || s.workspace !== p.workspace) && useTeam.getState().open) useTeam.setState({ open: null });
+    const t = useTeam.getState();
+    if ((s.selected !== p.selected || s.workspace !== p.workspace) && (t.open || t.overview)) useTeam.setState({ open: null, overview: null });
   });
 }

@@ -66,6 +66,9 @@ import { Menu, type MenuItem } from "../Menu";
 import { goSettings } from "../../lib/settingsNavigation";
 import { ago } from "../../lib/mobile";
 import { NewIssue } from "./NewIssue";
+import { taskMates } from "../../lib/team";
+import { teamOf, useTeam } from "../../lib/teamStore";
+import { WorkspaceMark } from "../WorkspaceSwitcher";
 import { unseenOf, useDesign } from "../../lib/designStore";
 import { ScrollArea } from "../ScrollArea";
 
@@ -200,6 +203,24 @@ export function startSession(host: string, workspaceId: string, card: Card, work
   });
 }
 
+/** The teammates whose sessions work on a card's task (X134). */
+function TaskMates({ host, card }: { host: string; card: Card }) {
+  // A teammate lives on one host: the sessions of that host tell who started them.
+  const team = useTeam((t) => teamOf(t, host));
+  const sessions = useStore((st) => st.sessions[host]);
+  const ids = new Set(card.rows.filter((r) => (r.session.host ?? host) === host).map((r) => r.session.id));
+  const mates = taskMates((sessions ?? []).filter((x) => ids.has(x.id)), team);
+  return (
+    <>
+      {mates.map((m) => (
+        <span key={m.id} role="img" title={m.text} aria-label={m.text} className="flex shrink-0">
+          <WorkspaceMark name={m.name} color={m.color} size={14} />
+        </span>
+      ))}
+    </>
+  );
+}
+
 function TaskCard({ host, workspaceId, card, fields, estimate, sessions, selected, found, onDrag }: { host: string; workspaceId: string; card: Card; fields: CardField[]; estimate: string | null; sessions: boolean; selected: boolean; found: boolean; onDrag: (card: Card | null) => void }) {
   const pick = () => useTasks.setState({ selected: `${card.task.connection} ${card.task.key}` });
   const face = cardFace(card.task, fields, estimate);
@@ -233,6 +254,7 @@ function TaskCard({ host, workspaceId, card, fields, estimate, sessions, selecte
         <span className="font-mono ui-text-11.5 text-muted">{card.task.key}</span>
         {face.type && <span className="ui-text-11 text-faint">{face.type}</span>}
         {card.task.priority > 0 && <PriorityBars n={card.task.priority} />}
+        <TaskMates host={host} card={card} />
         <span className="flex-1" />
         {found && <span className="ui-text-11 text-accent">Found</span>}
         {face.points && <span className="font-mono ui-text-10.5 text-faint">{face.points}</span>}

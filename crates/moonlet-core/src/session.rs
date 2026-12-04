@@ -2534,12 +2534,12 @@ impl SessionManager {
         }
         // It keeps to its projects, and its sessions are its workspace's.
         // Held until this returns: by then the session is listed, or failed.
-        let mut starting = None;
+        let mut _starting = None;
         if let Some(t) = &teammate {
             if t.paused {
                 bail!("{} is paused", t.name);
             }
-            starting = Some(self.check_teammate_limits(t)?);
+            _starting = Some(self.check_teammate_limits(t)?);
             let held = self.state.lock().unwrap().holds_project(&t.workspace, &repo.id, None);
             if !crate::team::may_work_in(t, &repo.id, held) {
                 bail!("{} may not work in {}", t.name, repo.name);

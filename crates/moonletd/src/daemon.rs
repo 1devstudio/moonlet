@@ -729,7 +729,41 @@ pub(crate) const PHONE_METHODS: &[&str] = &[
     m::TASKS_APP,
     m::TASKS_SNAPSHOT,
     m::TASKS_REQUEST,
+    // Teammates (X134): the Team section, a teammate's page and its tabs,
+    // hiring, and answering what a teammate asks to change on a board.
+    m::TEAM_LIST,
+    m::TEAM_HIRE,
+    m::TEAM_UPDATE,
+    m::TEAM_CHAT,
+    m::TEAM_ASKS,
+    m::TEAM_BOARD_ASKS,
+    m::TEAM_BOARD_ANSWER,
+    m::TEAM_MEMORY,
+    m::TEAM_MEMORY_READ,
+    m::TEAM_MEMORY_RESTORE,
 ];
+
+/// What a phone's `team.hire` and `team.update` carry (X134): what the
+/// phone's Hire sheet and a teammate's page set. Anything else, a field
+/// added later included, is the Mac's app to set: the modes of the
+/// teammate's chat and of its sessions, the folders it writes in, its
+/// connectors, its projects once hired, and who it is.
+const PHONE_TEAM_HIRE: &[&str] = &["workspace", "name", "role", "instructions", "color", "project_ids", "all_projects"];
+const PHONE_TEAM_UPDATE: &[&str] = &["id", "paused", "routines", "max_sessions", "spend_per_day", "raise_today", "board_changes", "reports_to"];
+
+/// A phone's `team.hire` or `team.update` cut down to what a phone sets;
+/// any other request as it is.
+pub(crate) fn phone_team_params(method: &str, mut p: Value) -> Value {
+    let kept = match method {
+        m::TEAM_HIRE => PHONE_TEAM_HIRE,
+        m::TEAM_UPDATE => PHONE_TEAM_UPDATE,
+        _ => return p,
+    };
+    if let Some(o) = p.as_object_mut() {
+        o.retain(|key, _| kept.contains(&key.as_str()));
+    }
+    p
+}
 
 /// What a phone hears when it asks for anything else.
 pub(crate) const PHONE_REFUSED: &str = "a phone does not do that";
@@ -2166,6 +2200,7 @@ impl Daemon {
         if phone_caller(conn) && !PHONE_METHODS.contains(&method) {
             return Err(RpcError::new("forbidden", PHONE_REFUSED));
         }
+        let p = if phone_caller(conn) { phone_team_params(method, p) } else { p };
         if let Some(r) = self.artifact_call(conn, method, &p) {
             return r;
         }

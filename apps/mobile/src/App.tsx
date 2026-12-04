@@ -14,6 +14,7 @@ import { PlanSheet } from "./screens/PlanSheet";
 import { SessionScreen } from "./screens/Session";
 import { DiffScreen } from "./screens/Diff";
 import { AgentScreen } from "./screens/Agent";
+import { TeammateScreen } from "./screens/Teammate";
 import { PairScreen, PairedScreen } from "./screens/Pair";
 import { inDemo, leaveDemo } from "./lib/demo";
 
@@ -33,6 +34,22 @@ function screenView(screen: Screen | null, layout: Layout): ReactNode {
     );
   if (screen?.kind === "session") return <SessionScreen host={screen.host} id={screen.id} tab={screen.tab} />;
   if (screen?.kind === "agent") return <AgentScreen host={screen.host} terminal={screen.terminal} />;
+  if (screen?.kind === "teammate")
+    return (
+      <Readable layout={layout}>
+        <TeammateScreen host={screen.host} id={screen.id} tab={screen.tab} />
+      </Readable>
+    );
+  // A plan a teammate's chat asks about sits over its page.
+  if (screen?.kind === "plan" && screen.from?.kind === "teammate")
+    return (
+      <>
+        <Readable layout={layout}>
+          <TeammateScreen host={screen.from.host} id={screen.from.id} tab={screen.from.tab} />
+        </Readable>
+        <PlanSheet host={screen.host} terminal={screen.terminal} ask={screen.ask} from={screen.from} />
+      </>
+    );
   if (screen?.kind === "diff") return <DiffScreen host={screen.host} id={screen.id} path={screen.path} against={screen.against} />;
   // A plan opened from a session's chat sits over that session.
   if (screen?.kind === "plan" && screen.from?.kind === "session")

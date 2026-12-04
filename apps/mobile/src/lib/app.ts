@@ -34,6 +34,8 @@ import type { TaskSnapshot } from "@desktop/lib/taskSnapshot";
 import type { HostSeen } from "./hosts";
 import { hostWorkspaces, shownWorkspace } from "./workspaceChoices";
 import { withSetupCommand } from "./setups";
+import { loadTeam } from "./teamData";
+import type { TeammateTab } from "./teamView";
 import { type Change, accountAfterError, applyChanges, eventChanges, gitAfterError } from "./events";
 import { parseCopyHost } from "@desktop/lib/copyHost";
 import { copyData, followedHost } from "./copies";
@@ -88,6 +90,8 @@ export type Screen =
   /** "Paired with <Mac>", right after pairing (X39). */
   | { kind: "paired"; name: string }
   | { kind: "session"; host: string; id: string; tab: SessionTab }
+  /** A teammate's page (X134). */
+  | { kind: "teammate"; host: string; id: string; tab: TeammateTab }
   /** An agent without a session, such as a design's (X65), by its chat terminal. */
   | { kind: "agent"; host: string; terminal: number }
   | { kind: "diff"; host: string; id: string; path: string; against: "base" | "head" }
@@ -313,6 +317,7 @@ export async function loadHost(host: string) {
     // What events changed meanwhile wins over the replies they overtook.
     const kept = (cur: HostData) => ({ git: fetched.git === undefined ? cur.git : fetched.git, claude: fetched.claude === undefined ? cur.claude : fetched.claude, account: fetched.account === "keep" ? cur.account : (fetched.account ?? undefined) });
     patchData(host, (cur) => applyChanges({ ...fetched, ...kept(cur) }, during));
+    void loadTeam(host);
     // An open session of another member follows its central host (X72).
     for (const id of Object.keys(useApp.getState().data)) {
       if (parseCopyHost(id)?.host === host) void loadCopy(id).catch(() => {});
@@ -374,6 +379,8 @@ function onEvent(e: DaemonEvent) {
     }
     return;
   }
+  // Teammates, their asks and what waits for the user (X134).
+  if (name === EV.teamChanged) void loadTeam(host);
   const changes = eventChanges(name, data);
   if (name === EV.execSetup) nextSetupTurn(host);
   if (changes === "reload") {
