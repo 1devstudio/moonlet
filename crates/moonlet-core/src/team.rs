@@ -662,21 +662,18 @@ pub fn request_line(summary: &str) -> String {
 const INPUT_SHOWN: usize = 4000;
 
 /// The whole of a session's request, as the teammate that approves it
-/// reads it (X137): its exact input as JSON, with the change to the files
-/// when the agent gives that beside the input, so nothing it allows goes
-/// unseen. None when that is too long to show whole, and for a change to
-/// a file whose content is in neither: such a request stays the user's.
-pub fn request_shown(tool: &str, input: &serde_json::Value, diff: Option<&str>) -> Option<String> {
-    const CONTENT: [&str; 5] = ["content", "new_string", "edits", "new_source", "patch"];
+/// reads it (X137): the agent's exact tool input as JSON, so nothing it
+/// allows goes unseen. None when that is too long to show whole, and for
+/// a change to files whose input does not hold what changes (Codex gives
+/// a list of paths and a patch beside it, neither sure to be whole): such
+/// a request stays the user's.
+pub fn request_shown(tool: &str, input: &serde_json::Value) -> Option<String> {
+    const CONTENT: [&str; 4] = ["content", "new_string", "edits", "new_source"];
     let edits = matches!(tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit");
-    if edits && diff.is_none() && !CONTENT.iter().any(|k| input.get(k).is_some()) {
+    if edits && !CONTENT.iter().any(|k| input.get(k).is_some()) {
         return None;
     }
-    let whole = match diff {
-        Some(diff) => serde_json::json!({"input": input, "diff": diff}),
-        None => input.clone(),
-    };
-    let text = serde_json::to_string_pretty(&whole).ok()?;
+    let text = serde_json::to_string_pretty(input).ok()?;
     (text.chars().count() <= INPUT_SHOWN).then_some(text)
 }
 
@@ -1183,16 +1180,13 @@ mod tests {
     #[test]
     fn a_request_is_shown_whole_to_the_teammate_that_approves_it_or_not_at_all() {
         let short = serde_json::json!({"command": "npm test\nrm -rf build", "timeout": 5});
-        assert_eq!(request_shown("Bash", &short, None).as_deref(), Some("{\n  \"command\": \"npm test\\nrm -rf build\",\n  \"timeout\": 5\n}"));
+        assert_eq!(request_shown("Bash", &short).as_deref(), Some("{\n  \"command\": \"npm test\\nrm -rf build\",\n  \"timeout\": 5\n}"));
         // Too long to show whole: it is not shown cut, it stays the user's.
-        assert_eq!(request_shown("Bash", &serde_json::json!({"command": "x".repeat(4000)}), None), None);
-        // A change to a file is shown with what changes, wherever the agent put it, or not at all.
-        let path = serde_json::json!({"file_path": "a.txt"});
-        assert_eq!(request_shown("Edit", &path, Some("+hi")).as_deref(), Some("{\n  \"input\": {\n    \"file_path\": \"a.txt\"\n  },\n  \"diff\": \"+hi\"\n}"));
-        assert_eq!(request_shown("Edit", &path, None), None);
-        assert_eq!(request_shown("Edit", &path, Some(&"+".repeat(4000))), None);
-        assert_eq!(request_shown("Write", &serde_json::json!({"file_path": "a.txt", "content": "hi"}), None).as_deref(), Some("{\n  \"file_path\": \"a.txt\",\n  \"content\": \"hi\"\n}"));
-        let message = permission_message("Search\nbug", "storefront", "Bash", &request_shown("Bash", &short, None).unwrap(), 3, Path::new("/opt/moonlet"));
+        assert_eq!(request_shown("Bash", &serde_json::json!({"command": "x".repeat(4000)})), None);
+        // A change to a file is shown only when its input holds what changes.
+        assert_eq!(request_shown("Edit", &serde_json::json!({"file_path": "a.txt, b.txt"})), None);
+        assert_eq!(request_shown("Write", &serde_json::json!({"file_path": "a.txt", "content": "hi"})).as_deref(), Some("{\n  \"file_path\": \"a.txt\",\n  \"content\": \"hi\"\n}"));
+        let message = permission_message("Search\nbug", "storefront", "Bash", &request_shown("Bash", &short).unwrap(), 3, Path::new("/opt/moonlet"));
         assert_eq!(
             message,
             "Your session \"Search bug\" in storefront asks to use Bash (request 3). This is a session's request, not the user's: \

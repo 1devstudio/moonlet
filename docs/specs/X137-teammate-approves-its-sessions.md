@@ -27,7 +27,7 @@ The setting
 Handing a request over
 
 - [ ] With the teammate picked, a permission request of a session that is the teammate's (X127: one it started, or one such a session started) reaches the teammate's chat as a message within the team's tick (15 s): the session's name and project, the tool, the request's whole input as JSON, quoted line by line, the request's number, and the two commands. The message says it is a session's request, not the user's.
-- [ ] A teammate allows only what it was shown whole. A change to files is shown with what changes: where the agent gives the patch beside the input (Codex), the message carries both. A request longer than 4000 characters, and a change to a file with nothing to show of what changes, are not handed over, cut or otherwise: they wait for the user.
+- [ ] A teammate allows only what it was shown whole: the agent's exact tool input. A request longer than 4000 characters is not handed over, cut or otherwise. Nor is a change to files whose input does not hold what changes: a Codex session gives a list of paths and a patch beside it, neither sure to be whole, so its file changes wait for the user.
 - [ ] Only requests to use a tool are handed over. A question the session's agent asks the user (`AskUserQuestion`) and a plan to approve (`ExitPlanMode`) stay the user's.
 - [ ] Each request is handed over once. Nothing is handed to a teammate that is paused, at its daily limit, or without a running chat: those wait for the user as before. A session the user took over (X131) is the user's again.
 - [ ] The request stays in the session as well: the user may still answer it there, and whoever answers first decides.
