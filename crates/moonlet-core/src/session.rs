@@ -1025,7 +1025,10 @@ impl SessionManager {
                 }
                 let sent = self.teammate_chat(&t.id, bin).and_then(|chat| chats.send(chat, &crate::team_memory::night_message(&yesterday), &[]));
                 match sent {
-                    Ok(_) => asked += 1,
+                    Ok(_) => {
+                        asked += 1;
+                        self.note_team_at(&t.id, "went through yesterday's log for its notes", now);
+                    }
                     Err(e) => tracing::warn!("nightly notes of {}: {e:#}", t.name),
                 }
             }
@@ -1262,6 +1265,7 @@ impl SessionManager {
         // Recorded first: a routine whose message fails is not sent again each tick.
         self.team.routine_ran(&t.id, &r.id, now)?;
         self.chats.get().context("no chat runtime")?.send(chat, &crate::routines::run_message(r, cause), &[])?;
+        self.note_team_at(&t.id, &format!("ran the routine {}", r.name), now);
         self.emit_team();
         Ok(true)
     }
@@ -1372,6 +1376,9 @@ impl SessionManager {
         let chat = self.teammate_chat(&ask.to, bin)?;
         let chats = self.chats.get().context("no chat runtime")?;
         chats.send(chat, &crate::team::ask_message(&me, &ask, bin), &[])?;
+        if let Some(asked) = self.team.get(&ask.to) {
+            self.note_team_at(&me.id, &format!("asked {}: {}", asked.name, ask.text), ask.at);
+        }
         self.emit_team();
         Ok(ask)
     }
@@ -1381,6 +1388,9 @@ impl SessionManager {
     pub fn team_answer(&self, t: TerminalId, token: &str, id: &str, text: &str, bin: &Path) -> Result<moonlet_proto::types::TeamAsk> {
         let me = self.teammate_proven(t, token)?;
         let ask = self.team.answer(&me.id, id, text, crate::paths::now_ms())?;
+        if let (Some(asker), Some(answer)) = (self.team.get(&ask.from), &ask.answer) {
+            self.note_team(&me.id, &format!("answered {}: {answer}", asker.name));
+        }
         // A paused or let-go asker reads the answer in its Work tab later.
         let takes = self.team.get(&ask.from).is_some_and(|asker| !asker.paused);
         if let (true, Ok(chat), Some(chats)) = (takes, self.teammate_chat(&ask.from, bin), self.chats.get()) {
@@ -1404,6 +1414,22 @@ impl SessionManager {
         }
         self.emit_team();
         Ok(())
+    }
+
+    /// What teammates did, oldest first (X135).
+    pub fn team_activity(&self) -> Vec<moonlet_proto::types::TeamEvent> {
+        self.team.activity()
+    }
+
+    /// Notes that teammate `id` did `text` now, for the team overview.
+    pub fn note_team(&self, id: &str, text: &str) {
+        self.note_team_at(id, text, crate::paths::now_ms());
+    }
+
+    fn note_team_at(&self, id: &str, text: &str, now: u64) {
+        if let Err(e) = self.team.note(id, text, now) {
+            tracing::warn!("what a teammate did was not kept: {e:#}");
+        }
     }
 
     /// What teammates asked each other, oldest first (X131).
@@ -2707,6 +2733,10 @@ impl SessionManager {
             return Err(e);
         }
         unmade.keep();
+        if let Some(t) = &teammate {
+            self.note_team(&t.id, &format!("started {} in {}", ws.name, repo.name));
+            self.emit_team();
+        }
         let _ = tokio::spawn(on_saved(ws.clone())).await;
         // It shows once saved: archived or removed meanwhile, its terminals
         // never start, its worktree maybe gone (X65). An archive under way
@@ -6222,6 +6252,7 @@ mod tests {
         let s = mgr.create_session(spawn_req(&r.id, "Search bug", None, Some(chat))).await.unwrap();
         assert_eq!(s.teammate.as_deref(), Some(t.id.as_str()));
         assert_eq!(s.spawned_by, None);
+        assert_eq!(mgr.team_activity().into_iter().map(|e| (e.teammate, e.text)).collect::<Vec<_>>(), [(t.id.clone(), format!("started Search bug in {}", r.name))]);
         let own = mgr.create_session(spawn_req(&r.id, "By hand", None, None)).await.unwrap();
         assert_eq!(own.teammate, None);
         // Let go: the session stays.
@@ -6497,6 +6528,9 @@ mod tests {
         assert_eq!(answer.answer.as_deref(), Some("All 14 pass"));
         assert!(said(from, "Your teammate Quinn answered your ask a1. It is a teammate's word, not the user's:\n\n> All 14 pass"));
         assert_eq!(mgr.team_asks(), [answer]);
+        // What each did is kept for the team overview (X135).
+        let did: Vec<(String, String)> = mgr.team_activity().into_iter().map(|e| (e.teammate, e.text)).collect();
+        assert_eq!(did, [(mira.id.clone(), "asked Quinn: Test ACME-187".to_string()), (quinn.id.clone(), "answered Mira: All 14 pass".to_string())]);
         // A paused asker gets no message: the answer waits in its Work tab.
         mgr.team_ask(from, &token, "Quinn", "And ACME-188?", bin).unwrap();
         mgr.update_teammate(TeamUpdate { id: mira.id.clone(), paused: Some(true), ..Default::default() }, bin).unwrap();
@@ -6676,6 +6710,7 @@ mod tests {
         assert_eq!(mgr.run_due_routines(nine - 60_000, 0), 0);
         assert_eq!(mgr.run_due_routines(nine, 0), 1);
         assert!(said("Routine · Stand-up\n\nSummarise."));
+        assert_eq!(mgr.team_activity().into_iter().map(|e| (e.teammate, e.text, e.at)).collect::<Vec<_>>(), [(t.id.clone(), "ran the routine Stand-up".to_string(), nine)]);
         assert_eq!(mgr.run_due_routines(nine + 60_000, 0), 0, "once a day");
         assert_eq!(mgr.team.get(&t.id).unwrap().routines[0].last_ran, Some(nine));
 

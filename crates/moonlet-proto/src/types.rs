@@ -1187,6 +1187,15 @@ pub struct BoardAsk {
     pub at: u64,
 }
 
+/// Something a teammate did (X135): `text` reads after its name, as in
+/// "started Search in storefront".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamEvent {
+    pub at: u64,
+    pub teammate: String,
+    pub text: String,
+}
+
 /// What one teammate asked another (X131), and the answer once given.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamAsk {

@@ -238,6 +238,14 @@ describe("team", () => {
     const line = $('//table[@aria-label="Teammates"]//tr[@data-teammate="Ola"]');
     await expect(line).toHaveText(expect.stringContaining("Reviewer · reports to you"));
     await expect(line).toHaveText(expect.stringContaining("$0 / $20"));
+    // X135: what a teammate did shows in its row and under Today.
+    await expect($('//section[@aria-label="Today"]')).toHaveText(expect.stringContaining("Nothing yet today."));
+    const ola = rpc<Teammate[]>(w, "team.list", {}).find((t) => t.name === "Ola")!;
+    const { chat } = rpc<{ chat: number }>(w, "team.chat", { id: ola.id });
+    const [project] = rpc<{ id: string; name: string }[]>(w, "project.list", {});
+    rpc(w, "session.create", { project_id: project.id, name: "Fix login", agent: "none", spawned_by: chat });
+    await expect(line).toHaveText(expect.stringContaining(`started Fix login in ${project.name} · just now`));
+    await expect($('//section[@aria-label="Today"]//li')).toHaveText(expect.stringContaining(`Ola started Fix login in ${project.name}`));
     await line.click();
     await expect($('//header[@aria-label="Teammate"]//h1')).toHaveText("Ola");
   });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Routine, Session, TeamAsk, Teammate } from "./protocol";
-import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, dollars, emptyRoutine, limitCard, limitPicks, reportsOptions, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, timeOfDay, withRoutine, withoutRoutine, teamRows, teammateMeta, teammateWork, taskMates, teamOverview, toggleProject, withTemplate, workspaceProjects } from "./team";
+import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, dollars, emptyRoutine, limitCard, limitPicks, reportsOptions, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, timeOfDay, withRoutine, withoutRoutine, teamRows, teammateMeta, teammateWork, taskMates, teamDay, teamOverview, toggleProject, withTemplate, workspaceProjects } from "./team";
 
 const mate = (over: Partial<Teammate>): Teammate => ({
   id: "t1",
@@ -425,6 +425,30 @@ describe("the team overview (X134)", () => {
     const [row] = teamOverview([mate({ spent_today: 1.5 })], "w1", "Personal", [], {}, []).rows;
     expect([row.state, row.today]).toEqual(["Resting", "$1.50"]);
     expect(teamOverview([mate({ spent_today: 1.5 }), mate({ id: "t2", limit_today: 20 })], "w1", "Personal", [], {}, []).summary).toBe("2 teammates in Personal · No sessions running · $1.50 spent today");
+  });
+});
+
+describe("what the team did (X135)", () => {
+  const at = (day: number, h: number, m: number) => new Date(2026, 11, day, h, m).getTime();
+  const team = [mate({}), mate({ id: "t2", name: "Quinn", color: "sand" }), mate({ id: "t9", workspace: "w2", name: "Otto" })];
+  const events = [
+    { at: at(3, 23, 10), teammate: "t2", text: "answered Mira: All 14 pass" },
+    { at: at(4, 9, 0), teammate: "t1", text: "ran the routine Stand-up" },
+    { at: at(4, 9, 5), teammate: "t9", text: "started Billing in api" },
+    { at: at(4, 14, 30), teammate: "t1", text: "started Search bug in storefront" },
+    { at: at(4, 14, 31), teammate: "gone", text: "asked you: Move ACME-1" },
+  ];
+
+  it("says what each teammate of the workspace did last, and how long ago", () => {
+    expect(teamDay(events, team, "w1", at(4, 15, 0)).last).toEqual({ t1: "started Search bug in storefront · 30 min ago", t2: "answered Mira: All 14 pass · 15 h ago" });
+  });
+
+  it("lists today's lines of the workspace, the newest first", () => {
+    expect(teamDay(events, team, "w1", at(4, 15, 0)).feed).toEqual([
+      { key: "2", time: "14:30", name: "Mira", color: "violet", text: "started Search bug in storefront" },
+      { key: "1", time: "9:00", name: "Mira", color: "violet", text: "ran the routine Stand-up" },
+    ]);
+    expect(teamDay(events, team, "w1", at(5, 0, 1))).toEqual({ last: { t1: "started Search bug in storefront · 9 h ago", t2: "answered Mira: All 14 pass · 1 day ago" }, feed: [] });
   });
 });
 

@@ -27,6 +27,9 @@ struct Saved {
     asks: Vec<TeamAsk>,
     #[serde(default)]
     asks_made: u64,
+    /// What teammates did (X135), oldest first: the last [`ACTIVITY_KEPT`].
+    #[serde(default)]
+    activity: Vec<moonlet_proto::types::TeamEvent>,
     /// What each teammate spent (X132), by its id.
     #[serde(default)]
     spend: std::collections::BTreeMap<String, crate::routines::Spend>,
@@ -73,6 +76,9 @@ pub const HIRED_SPEND_PER_DAY: f64 = 20.0;
 /// The asks kept, and the most one teammate makes in an hour: two
 /// teammates that keep asking each other stop there.
 const ASKS_KEPT: usize = 200;
+const ACTIVITY_KEPT: usize = 300;
+/// The most characters of a line of the activity.
+const ACTIVITY_LINE: usize = 160;
 const ASKS_AN_HOUR: usize = 30;
 const HOUR_MS: u64 = 3_600_000;
 
@@ -409,6 +415,28 @@ impl Team {
         let ask = ask.clone();
         self.save(&saved)?;
         Ok(ask)
+    }
+
+    /// Notes that teammate `id` did `text` at `now` (X135): one line, cut
+    /// short, without control characters. A teammate gone meanwhile is not
+    /// noted.
+    pub fn note(&self, id: &str, text: &str, now: u64) -> Result<()> {
+        let mut saved = self.saved.lock().unwrap();
+        if !saved.teammates.iter().any(|t| t.id == id) {
+            return Ok(());
+        }
+        let line = crate::routines::one_line(text);
+        let text = if line.chars().count() > ACTIVITY_LINE { format!("{}…", line.chars().take(ACTIVITY_LINE).collect::<String>().trim_end()) } else { line };
+        saved.activity.push(moonlet_proto::types::TeamEvent { at: now, teammate: id.to_string(), text });
+        let extra = saved.activity.len().saturating_sub(ACTIVITY_KEPT);
+        saved.activity.drain(..extra);
+        self.save(&saved)
+    }
+
+    /// What the teammates still on the team did, oldest first.
+    pub fn activity(&self) -> Vec<moonlet_proto::types::TeamEvent> {
+        let saved = self.saved.lock().unwrap();
+        saved.activity.iter().filter(|e| saved.teammates.iter().any(|t| t.id == e.teammate)).cloned().collect()
     }
 
     /// What teammates asked each other, oldest first.
@@ -963,6 +991,28 @@ mod tests {
         assert_eq!(team.ask(&m, "Quinn", "hi", 2_000).unwrap_err().to_string(), "Mira asked 30 times in the last hour; wait before asking again");
         // An hour after the first, one more goes through.
         assert!(team.ask(&m, "Quinn", "hi", 1_000 + 3_600_000).is_ok());
+    }
+
+    #[test]
+    fn what_teammates_did_is_kept_as_short_lines_and_the_last_three_hundred() {
+        let (_dir, team) = team();
+        let hire = |name: &str| team.hire(TeamHire { workspace: "w1".into(), name: name.into(), role: "QA".into(), ..Default::default() }, format!("t-{name}"), 1).unwrap();
+        let (mira, quinn) = (hire("Mira"), hire("Quinn"));
+        team.note(&mira.id, "started Search\nin storefront\u{7}", 10).unwrap();
+        team.note("gone", "did something", 11).unwrap();
+        team.note(&quinn.id, &"x".repeat(200), 12).unwrap();
+        let did = team.activity();
+        assert_eq!(did.iter().map(|e| (e.at, e.teammate.as_str())).collect::<Vec<_>>(), [(10, "t-Mira"), (12, "t-Quinn")]);
+        assert_eq!(did[0].text, "started Search in storefront");
+        assert_eq!(did[1].text, format!("{}…", "x".repeat(160)));
+        for n in 0..300 {
+            team.note(&mira.id, &format!("did {n}"), 100 + n).unwrap();
+        }
+        let did = team.activity();
+        assert_eq!((did.len(), did[0].text.as_str(), did[299].text.as_str()), (300, "did 0", "did 299"));
+        // Let go: what the teammate did goes with it.
+        team.let_go(&mira.id).unwrap();
+        assert!(team.activity().is_empty());
     }
 
     fn team() -> (tempfile::TempDir, Team) {
