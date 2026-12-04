@@ -92,6 +92,20 @@ struct Waiting {
     #[serde(flatten)]
     shown: moonlet_proto::types::QueuedSession,
     request: moonlet_proto::methods::SessionCreate,
+    /// When its session began to start: a daemon stopped then finds, by
+    /// this, whether the session was saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    claimed: Option<u64>,
+}
+
+/// What a teammate's chat is told about session `name` that waited in its
+/// queue (X138): the session's id when it was saved, and what failed.
+pub fn queue_told(name: &str, session: Option<&str>, failed: Option<&str>) -> String {
+    match (session, failed) {
+        (Some(id), None) => format!("The session \"{name}\" that waited in your queue started: {id}."),
+        (Some(id), Some(e)) => format!("The session \"{name}\" that waited in your queue started: {id}. Not all of it did: {e}"),
+        (None, e) => format!("The session \"{name}\" that waited in your queue could not start: {}", e.unwrap_or("it is not known why")),
+    }
 }
 
 /// The answer to a session asked for at the limit: it waits in the queue.
@@ -160,7 +174,7 @@ impl Team {
         }
         saved.queue_made += 1;
         let shown = moonlet_proto::types::QueuedSession { id: format!("q{}", saved.queue_made), name: name.to_string(), project_id: request.project_id.clone(), at: now };
-        saved.queue.push(Waiting { teammate: id.to_string(), shown, request: request.clone() });
+        saved.queue.push(Waiting { teammate: id.to_string(), shown, request: request.clone(), claimed: None });
         // What cannot be saved does not wait: a restart would forget it.
         if let Err(e) = self.save(&saved) {
             saved.queue.pop();
@@ -170,11 +184,27 @@ impl Team {
         Ok(Some(waiting + 1))
     }
 
-    /// The request that waited longest in teammate `id`'s queue. It stays
-    /// there until [`Team::cancel_queued`].
-    pub fn next_queued(&self, id: &str) -> Result<Option<(moonlet_proto::types::QueuedSession, moonlet_proto::methods::SessionCreate)>> {
+    /// The request that waited longest in teammate `id`'s queue, with when
+    /// its session began to start, if it did. It stays there until
+    /// [`Team::cancel_queued`].
+    pub fn next_queued(&self, id: &str) -> Option<(moonlet_proto::types::QueuedSession, moonlet_proto::methods::SessionCreate, Option<u64>)> {
         let saved = self.saved.lock().unwrap();
-        Ok(saved.queue.iter().find(|w| w.teammate == id).map(|w| (w.shown.clone(), w.request.clone())))
+        saved.queue.iter().find(|w| w.teammate == id).map(|w| (w.shown.clone(), w.request.clone(), w.claimed))
+    }
+
+    /// Marks request `id` as starting its session at `now`, before the
+    /// session is made.
+    pub fn claim_queued(&self, id: &str, now: u64) -> Result<()> {
+        let mut saved = self.saved.lock().unwrap();
+        let Some(w) = saved.queue.iter_mut().find(|w| w.shown.id == id) else { bail!("that request waits no more") };
+        let before = w.claimed.replace(now);
+        if let Err(e) = self.save(&saved) {
+            if let Some(w) = saved.queue.iter_mut().find(|w| w.shown.id == id) {
+                w.claimed = before;
+            }
+            return Err(e);
+        }
+        Ok(())
     }
 
     /// Drops request `id` from the queue it waits in.
@@ -937,6 +967,15 @@ mod tests {
     /// and raises one for today.
     /// X138: a queue change that cannot be saved is not made: what the app
     /// lists is what a restart keeps.
+    /// X138: what a teammate's chat is told about a session that waited.
+    #[test]
+    fn a_teammate_is_told_how_its_queued_session_started() {
+        assert_eq!(queue_told("Second", Some("s9"), None), "The session \"Second\" that waited in your queue started: s9.");
+        assert_eq!(queue_told("Second", None, Some("no project p1")), "The session \"Second\" that waited in your queue could not start: no project p1");
+        // Saved, and a later step failed: it runs, so the teammate hears its id.
+        assert_eq!(queue_told("Second", Some("s9"), Some("cannot start a shell")), "The session \"Second\" that waited in your queue started: s9. Not all of it did: cannot start a shell");
+    }
+
     #[test]
     fn a_queue_change_that_cannot_be_saved_is_not_made() {
         let dir = tempfile::tempdir().unwrap();

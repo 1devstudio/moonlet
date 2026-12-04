@@ -369,6 +369,8 @@ pub struct SessionManager {
     board_asks: crate::team::BoardAsks,
     /// The sessions each teammate is starting right now (X132), by its id.
     starting: Mutex<BTreeMap<String, usize>>,
+    /// Held while queued sessions are started (X138).
+    starting_queued: tokio::sync::Mutex<()>,
     /// This host's teammates (X127).
     team: crate::team::Team,
 }
@@ -571,6 +573,7 @@ impl SessionManager {
             prs,
             board_asks: Default::default(),
             starting: Default::default(),
+            starting_queued: Default::default(),
             team,
             file,
             worktrees_root,
@@ -1244,35 +1247,50 @@ impl SessionManager {
     /// its daily limit start nothing. Returns the sessions started.
     pub async fn start_queued(&self, bin: &Path) -> Vec<Session> {
         let mut started = Vec::new();
+        // One run at a time: a second would start the same request.
+        let Ok(_one) = self.starting_queued.try_lock() else { return started };
         for id in self.team.list().into_iter().filter(|t| !t.queue.is_empty()).map(|t| t.id) {
             // As it is now: an earlier teammate's session took a while to start.
             let Some(t) = self.team.get(&id) else { continue };
+            // A start cut off by the daemon stopping: when its session was
+            // saved all the same, the request is done, and never made twice.
+            if let Some((waited, _, Some(at))) = self.team.next_queued(&t.id) {
+                if let Some(s) = self.teammate_sessions(&t.id).into_iter().find(|s| s.name == waited.name && s.created_at >= at) {
+                    let _ = self.team.cancel_queued(&waited.id);
+                    if let (Ok(chat), Some(chats)) = (self.teammate_chat(&t.id, bin), self.chats.get()) {
+                        let _ = chats.send(chat, &crate::team::queue_told(&s.name, Some(&s.id), None), &[]);
+                    }
+                    self.emit_team();
+                    continue;
+                }
+            }
             let room = t.max_sessions.is_none_or(|most| self.teammate_running(&t.id, now_ms()) < most as usize);
             if t.paused || t.at_limit || !room {
                 continue;
             }
             // It keeps its place until it started or cannot start: a daemon
             // stopped meanwhile loses no request.
-            let Ok(Some((waited, mut req))) = self.team.next_queued(&t.id) else { continue };
+            let Some((waited, mut req, _)) = self.team.next_queued(&t.id) else { continue };
             // As the teammate it waited for, whoever asked: the terminal that
             // asked may be gone by now, or be another agent's, or the user's.
             let Ok(chat) = self.teammate_chat(&t.id, bin) else { continue };
             req.spawned_by = Some(chat);
+            // Marked first, so a daemon stopped from here on knows to look.
+            if self.team.claim_queued(&waited.id, now_ms()).is_err() {
+                continue;
+            }
             let before: Vec<String> = self.teammate_sessions(&t.id).into_iter().map(|s| s.id).collect();
             let made = self.create_session_with(req, |_| async { Ok(()) }, |_| async {}, None, true).await;
             // One saved whose later step failed runs all the same: the
             // teammate hears its id, so it does not ask for the work again.
             let half = || self.teammate_sessions(&t.id).into_iter().find(|s| !before.contains(&s.id) && s.name == waited.name);
             let told = match &made {
-                Ok(s) => format!("The session \"{}\" that waited in your queue started: {}.", s.name, s.id),
+                Ok(s) => crate::team::queue_told(&s.name, Some(&s.id), None),
                 // No room after all: it waits on, in its place.
                 Err(e) if e.downcast_ref::<crate::team::Queued>().is_some() => continue,
                 // Paused or at its daily limit meanwhile: its queue waits.
                 Err(_) if self.team.get(&t.id).is_none_or(|t| t.paused || t.at_limit) => continue,
-                Err(e) => match half() {
-                    Some(s) => format!("The session \"{}\" that waited in your queue started: {}. Not all of it did: {e:#}", s.name, s.id),
-                    None => format!("The session \"{}\" that waited in your queue could not start: {e:#}", waited.name),
-                },
+                Err(e) => crate::team::queue_told(&waited.name, half().map(|s| s.id).as_deref(), Some(&format!("{e:#}"))),
             };
             let _ = self.team.cancel_queued(&waited.id);
             if let (Ok(chat), Some(chats)) = (self.teammate_chat(&t.id, bin), self.chats.get()) {
@@ -6780,6 +6798,33 @@ mod tests {
         assert_eq!(kept, 20);
         mgr.let_go_teammate(&t.id).unwrap();
         assert!(crate::team::Team::load(home.path().join("team.json")).list().is_empty());
+    }
+
+    /// X138: a daemon stopped while a queued session started does not start
+    /// it again: the session that was saved is found, and its request goes.
+    #[tokio::test]
+    async fn a_queued_session_whose_start_was_cut_off_is_not_started_twice() {
+        let (repo, _home, mgr, chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        let t = mgr.hire_teammate(TeamHire { workspace: ws, name: "Mira".into(), role: "CTO".into(), ..Default::default() }).unwrap();
+        mgr.update_teammate(TeamUpdate { id: t.id.clone(), max_sessions: Some(1), ..Default::default() }, bin).unwrap();
+        let chat = mgr.teammate_chat(&t.id, bin).unwrap();
+        mgr.create_session(spawn_req(&r.id, "First", None, Some(chat))).await.unwrap();
+        mgr.create_session(spawn_req(&r.id, "Second", None, Some(chat))).await.unwrap_err();
+        // As a daemon that stopped right after it saved the session: the
+        // request is still marked as starting, and its session is there.
+        let waiting = mgr.list_team()[0].queue[0].id.clone();
+        mgr.team.claim_queued(&waiting, now_ms()).unwrap();
+        mgr.update_teammate(TeamUpdate { id: t.id.clone(), max_sessions: Some(3), ..Default::default() }, bin).unwrap();
+        let second = mgr.create_session(spawn_req(&r.id, "Second", None, Some(chat))).await.unwrap();
+        assert!(mgr.start_queued(bin).await.is_empty());
+        assert!(mgr.list_team()[0].queue.is_empty());
+        assert_eq!(mgr.list_sessions().iter().filter(|s| s.name == "Second").count(), 1);
+        let told = format!("The session \"Second\" that waited in your queue started: {}.", second.id);
+        let st = chats.state(chat).unwrap();
+        assert!(st.items.iter().any(|i| i.kind == "user" && i.text == told) || st.queued.iter().any(|q| q.text == told), "{told}");
     }
 
     /// X138: a queued session gets nothing one asked for directly would not:

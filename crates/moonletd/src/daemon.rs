@@ -5297,8 +5297,13 @@ impl Daemon {
                 })
                 .await;
                 // What waits in a teammate's queue starts once it has room (X138).
+                // On a task of its own: making a session takes a while, and
+                // the tick's other work does not wait for it.
                 if let Ok(bin) = moonlet_cli_path() {
-                    d.sessions.start_queued(&bin).await;
+                    let d = d.clone();
+                    tokio::spawn(async move {
+                        d.sessions.start_queued(&bin).await;
+                    });
                 }
             }
         });

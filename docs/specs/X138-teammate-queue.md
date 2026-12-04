@@ -28,8 +28,9 @@ Queueing
 
 Starting
 
+- [ ] Starting queued sessions does not hold up the tick's other work (spend, routines, requests handed over), and never runs twice at once.
 - [ ] On the team's tick (15 s) a teammate with room starts the request that waited longest, one a tick. Room is counted as for the limit (X132). A paused teammate and one at its daily limit start nothing; their queue waits.
-- [ ] A request keeps its place until its session started or cannot start: one that finds no room after all, or a teammate paused meanwhile, waits on where it was. The daemon stopping while a session starts loses no request (the session may then be started once more after the restart).
+- [ ] A request keeps its place until its session started or cannot start: one that finds no room after all, or a teammate paused meanwhile, waits on where it was. The daemon stopping while a session starts loses no request and starts none twice: the request is marked before its session is made, and after a restart a session of that name made since the mark settles it.
 - [ ] A request queued by a session of the teammate starts in the mode that session could give it then (X22), not a wider one of the teammate's.
 - [ ] The session starts as if the teammate's own chat asked for it then, whichever agent asked: the terminal that asked is not trusted later, since it may be gone, reused, or a session the user took over. It is the teammate's session (X127), and "started <session> in <project>" is noted (X135).
 - [ ] The teammate's chat is told: "The session "<name>" that waited in your queue started: <id>." When it cannot start (its project was removed), the chat is told why and the request is dropped. When its session was saved and a later step failed, the chat is told the session's id with what failed: "The session "<name>" that waited in your queue started: <id>. Not all of it did: <why>".
@@ -54,7 +55,7 @@ The Work tab gets a **Waiting** card above Sessions, shown only when something w
 
 ## Data and config
 
-`team.json` gains `queue`: the requests as they were asked, with the teammate and the time.
+`team.json` gains `queue`: the requests as they were asked, with the teammate and the time, and `claimed` once its session began to start.
 
 ## Security considerations
 
@@ -71,11 +72,11 @@ The Work tab gets a **Waiting** card above Sessions, shown only when something w
 
 ## Test plan
 
-- Core (`moonlet-core/src/session.rs`): `a_session_asked_for_at_the_limit_waits_in_the_queue_and_starts_when_there_is_room` (queued and listed, a design-building session refused, nothing started without room or while paused, cancel, started as the teammate's with its chat told, the 21st refused, kept in `team.json`, gone with the teammate), the answer's words in `a_teammate_runs_no_more_sessions_at_once_than_its_limit`, and `a_queued_session_keeps_the_mode_of_the_session_that_asked`; `team.rs` `a_queue_change_that_cannot_be_saved_is_not_made`.
+- Core (`moonlet-core/src/session.rs`): `a_session_asked_for_at_the_limit_waits_in_the_queue_and_starts_when_there_is_room` (queued and listed, a design-building session refused, nothing started without room or while paused, cancel, started as the teammate's with its chat told, the 21st refused, kept in `team.json`, gone with the teammate), the answer's words in `a_teammate_runs_no_more_sessions_at_once_than_its_limit`, and `a_queued_session_keeps_the_mode_of_the_session_that_asked`; `a_queued_session_whose_start_was_cut_off_is_not_started_twice`; `team.rs` `a_queue_change_that_cannot_be_saved_is_not_made` and `a_teammate_is_told_how_its_queued_session_started`.
 - Daemon (`moonletd/tests/daemon.rs`): `a_session_at_a_teammates_limit_is_queued_and_started_later` (the `queued` code, the list, cancel refused for a process that is not the app, the tick starting it); `a_phone_reaches_only_what_the_phone_app_sends` in `mobile.rs` (`team.queue_cancel` for a phone).
 - Desktop (`apps/desktop/src/lib/team.test.ts`): "lists what waits in the teammate's queue, oldest first (X138)", "says when what waits in the queue starts (X138)".
 - e2e (`apps/desktop/e2e/specs/team.e2e.ts`): "shows a teammate's work, who it reports to, and takes a session over" (a queued session shows in the Work summary and is cancelled from Waiting).
-- Not covered by a test: the message when a queued session cannot start, a request that keeps its place when no room is left after all or the daemon stops, a request asked by a session's agent that is gone, the message for a session saved whose later step failed, and the phone's Waiting list.
+- Not covered by a test: a request that keeps its place when no room is left after all, a request asked by a session's agent that is gone, a session saved whose later step failed being found (its message is), the tick not waiting, and the phone's Waiting list.
 
 ## Open questions
 
