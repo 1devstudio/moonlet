@@ -993,6 +993,7 @@ async fn run(cmd: Cmd, socket: PathBuf) -> Result<()> {
                         existing_branch: false,
                         agent,
                         prompt: Some(prompt).filter(|p| !p.trim().is_empty()),
+                        images: vec![],
                         model,
                         effort,
                         mode,
