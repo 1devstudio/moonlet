@@ -174,6 +174,15 @@ impl Team {
         Ok(Some((w.shown, w.request)))
     }
 
+    /// Puts a request taken with [`Team::dequeue`] back at the head of
+    /// teammate `id`'s queue.
+    pub fn requeue(&self, id: &str, shown: moonlet_proto::types::QueuedSession, request: moonlet_proto::methods::SessionCreate) -> Result<()> {
+        let mut saved = self.saved.lock().unwrap();
+        let at = saved.queue.iter().position(|w| w.teammate == id).unwrap_or(saved.queue.len());
+        saved.queue.insert(at, Waiting { teammate: id.to_string(), shown, request });
+        self.save(&saved)
+    }
+
     /// Drops request `id` from the queue it waits in.
     pub fn cancel_queued(&self, id: &str) -> Result<()> {
         let mut saved = self.saved.lock().unwrap();

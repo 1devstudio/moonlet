@@ -29,7 +29,7 @@ Queueing
 Starting
 
 - [ ] On the team's tick (15 s) a teammate with room starts the request that waited longest, one a tick. Room is counted as for the limit (X132). A paused teammate and one at its daily limit start nothing; their queue waits.
-- [ ] The session starts as if asked for then, by the agent that asked, or by the teammate's chat when that agent is gone. It is the teammate's session (X127), and "started <session> in <project>" is noted (X135).
+- [ ] The session starts as if the teammate's own chat asked for it then, whichever agent asked: the terminal that asked is not trusted later, since it may be gone, reused, or a session the user took over. It is the teammate's session (X127), and "started <session> in <project>" is noted (X135).
 - [ ] The teammate's chat is told: "The session "<name>" that waited in your queue started: <id>." When it cannot start (its project was removed), the chat is told why and the request is dropped.
 
 Seeing and cancelling
@@ -72,7 +72,7 @@ The Work tab gets a **Waiting** card above Sessions, shown only when something w
 - Daemon (`moonletd/tests/daemon.rs`): `a_session_at_a_teammates_limit_is_queued_and_started_later` (the `queued` code, the list, cancel refused for a process that is not the app, the tick starting it); `mobile.rs` lists `team.queue_cancel` for a phone.
 - Desktop (`apps/desktop/src/lib/team.test.ts`): "lists what waits in the teammate's queue, oldest first (X138)".
 - e2e (`apps/desktop/e2e/specs/team.e2e.ts`): a queued session shows in the Work summary and is cancelled from Waiting.
-- Not covered by a test: the message when a queued session cannot start, a request whose asking agent is gone, and the refusal of a session that builds a design.
+- Not covered by a test: the message when a queued session cannot start, a request asked by a session's agent that is gone, and the refusal of a session that builds a design.
 
 ## Open questions
 

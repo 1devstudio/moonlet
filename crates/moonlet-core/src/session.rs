@@ -1246,9 +1246,13 @@ impl SessionManager {
                 continue;
             }
             let Ok(Some((waited, mut req))) = self.team.dequeue(&t.id) else { continue };
-            // By the agent that asked, or by the teammate's chat when that agent is gone.
-            let asks = req.spawned_by.filter(|id| self.terminals.list().iter().any(|i| i.id == *id));
-            req.spawned_by = asks.or_else(|| self.teammate_chat(&t.id, bin).ok());
+            // As the teammate it waited for, whoever asked: the terminal that
+            // asked may be gone by now, or be another agent's, or the user's.
+            let Ok(chat) = self.teammate_chat(&t.id, bin) else {
+                let _ = self.team.requeue(&t.id, waited, req);
+                continue;
+            };
+            req.spawned_by = Some(chat);
             let made = self.create_session(req).await;
             let told = match &made {
                 Ok(s) => format!("The session \"{}\" that waited in your queue started: {}.", s.name, s.id),
