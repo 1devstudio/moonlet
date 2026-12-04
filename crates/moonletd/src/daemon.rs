@@ -901,6 +901,18 @@ fn session_agent(terminals: &[moonlet_proto::types::TerminalInfo], session: &str
         .map(|t| t.id)
 }
 
+/// How often the teammates' spending is read and their routines looked at
+/// (X132), in ms; tests shorten it with `MOONLET_TEST_TEAM_WATCH_MS`.
+fn team_watch_unit() -> u64 {
+    std::env::var("MOONLET_TEST_TEAM_WATCH_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(15_000)
+}
+
+/// How long a teammate's command waits for the user to allow a change to a
+/// task (X132); tests shorten it with `MOONLET_TEST_BOARD_ASK_MS`.
+fn board_ask_wait() -> std::time::Duration {
+    std::time::Duration::from_millis(std::env::var("MOONLET_TEST_BOARD_ASK_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(600_000))
+}
+
 /// The minute of the daemon's own PR checks (X116), in ms; tests shorten
 /// it with `MOONLET_TEST_PR_WATCH_MS`.
 fn pr_watch_unit() -> u64 {
@@ -5221,6 +5233,26 @@ impl Daemon {
         Ok(done)
     }
 
+    /// Reads what the teammates spent and runs their scheduled routines
+    /// (X132), every 15 seconds for the daemon's life.
+    pub fn follow_team(self: &Arc<Self>) {
+        let d = self.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_millis(team_watch_unit()));
+            loop {
+                tick.tick().await;
+                let sessions = d.sessions.clone();
+                // Chats are read and files written: off the async workers.
+                let _ = tokio::task::spawn_blocking(move || {
+                    sessions.sample_team_spend();
+                    let now = now_ms();
+                    sessions.run_due_routines(now, moonlet_core::team::local_offset_s(now));
+                })
+                .await;
+            }
+        });
+    }
+
     /// Follows this host's sessions' PRs: archives a session once its PR
     /// merges, or closes, when the Git settings say so (X116), and sends
     /// its Claude what auto-fix covers (X117). Looks every minute: an open PR is
@@ -9282,6 +9314,7 @@ impl Daemon {
                 let snapshot = r.snapshot.clone();
                 let workspace = r.workspace.clone();
                 let store = self.task_snapshots.clone();
+                let before = self.task_snapshots.get(Some(&r.workspace)).into_iter().next().map(|s| s.snapshot);
                 // Up to 4 MB written and synced: off the async workers.
                 tokio::task::spawn_blocking(move || store.set(&workspace, snapshot))
                     .await
@@ -9293,6 +9326,11 @@ impl Daemon {
                     return Err(RpcError::new("not_found", format!("no workspace {}", r.workspace)));
                 }
                 self.terminals.emit(Message::event(m::EV_TASKS_CHANGED, &r));
+                // The routines that wait for a task landing in a column (X132).
+                if let Some(before) = before {
+                    let now = now_ms();
+                    w.run_task_routines(&r.workspace, &before, &r.snapshot, now, moonlet_core::team::local_offset_s(now));
+                }
                 ok(true)
             }
             m::TEAM_TASKS => {
@@ -9307,8 +9345,31 @@ impl Daemon {
                 let r: m::TeamTaskRequest = params(p)?;
                 let kind = r.action.get("kind").and_then(|k| k.as_str()).unwrap_or_default().to_string();
                 let token = self.chat_agents_token(conn, r.terminal, &r.token).await;
-                let workspace = w.teammate_task_workspace(r.terminal, token, &kind).map_err(|e| RpcError::new("forbidden", e.to_string()))?;
+                let (workspace, teammate, leave) = w.teammate_task_workspace(r.terminal, token, &kind).map_err(|e| RpcError::new("forbidden", e.to_string()))?;
+                // Until the user allows the teammate's Board changes, each
+                // change waits for the user's answer (X132).
+                if leave == moonlet_core::team::TaskLeave::AskFirst {
+                    let (ask, answer) = w.board_asks().ask(&teammate.id, &r.action, now_ms());
+                    w.emit_team();
+                    let allowed = tokio::time::timeout(board_ask_wait(), answer).await;
+                    if allowed.is_err() {
+                        w.board_asks().forget(&ask.id);
+                        w.emit_team();
+                    }
+                    match allowed {
+                        Ok(Ok(true)) => {}
+                        Ok(_) => return Err(RpcError::new("forbidden", "the user denied it")),
+                        Err(_) => return Err(RpcError::new("forbidden", "the user did not answer; ask again later or go on with other work")),
+                    }
+                }
                 self.ask_app_for_task(workspace, r.action).await
+            }
+            m::TEAM_BOARD_ASKS => ok(w.board_asks().list()),
+            m::TEAM_BOARD_ANSWER => {
+                let r: m::TeamBoardAnswer = params(p)?;
+                let bin = moonlet_cli_path().map_err(internal)?;
+                w.answer_board_ask(&r.id, r.allow, r.always, &bin).map_err(|e| RpcError::new("failed", e.to_string()))?;
+                ok(true)
             }
             m::TEAM_ROSTER => {
                 let r: m::TeamTerminal = params(p)?;

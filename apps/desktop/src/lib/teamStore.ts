@@ -3,7 +3,7 @@
 
 import { create } from "zustand";
 import { onDaemonEvent, onHostStatus, rpc } from "./daemon";
-import { EV, M, type Session, type TeamAsk, type TeamHire, type Teammate } from "./protocol";
+import { EV, M, type BoardAsk, type Session, type TeamAsk, type TeamHire, type Teammate } from "./protocol";
 import { errorToast, toast, useStore } from "./store";
 import { type TeamPatch, patched, stopTargets } from "./team";
 
@@ -12,15 +12,19 @@ interface TeamState {
   team: Record<string, Teammate[]>;
   /** What teammates asked each other per host (X131), oldest first. */
   asks: Record<string, TeamAsk[]>;
+  /** The task changes teammates wait for the user to allow, per host (X132). */
+  boardAsks: Record<string, BoardAsk[]>;
   /** The teammate the main area shows instead of a session. */
   open: { host: string; id: string } | null;
 }
 
-export const useTeam = create<TeamState>(() => ({ team: {}, asks: {}, open: null }));
+export const useTeam = create<TeamState>(() => ({ team: {}, asks: {}, boardAsks: {}, open: null }));
 
 const NONE: Teammate[] = [];
 export const teamOf = (s: TeamState, host: string | undefined): Teammate[] => (host ? s.team[host] : undefined) ?? NONE;
 const NO_ASKS: TeamAsk[] = [];
+const NO_BOARD_ASKS: BoardAsk[] = [];
+export const boardAsksOf = (s: TeamState, host: string | undefined): BoardAsk[] => (host ? s.boardAsks[host] : undefined) ?? NO_BOARD_ASKS;
 export const asksOf = (s: TeamState, host: string | undefined): TeamAsk[] => (host ? s.asks[host] : undefined) ?? NO_ASKS;
 
 export async function loadTeam(host: string) {
@@ -36,7 +40,18 @@ export async function loadTeam(host: string) {
   }
   // A daemon from before X131 knows no asks.
   const asks = await rpc<TeamAsk[]>(host, M.teamAsks).catch(() => []);
-  useTeam.setState((s) => ({ asks: { ...s.asks, [host]: asks } }));
+  const boardAsks = await rpc<BoardAsk[]>(host, M.teamBoardAsks).catch(() => []);
+  useTeam.setState((s) => ({ asks: { ...s.asks, [host]: asks }, boardAsks: { ...s.boardAsks, [host]: boardAsks } }));
+}
+
+/** Answers a teammate's ask to change a task; `always` allows its Board
+ *  changes from now on. */
+export function answerBoardAsk(host: string, id: string, allow: boolean, always = false) {
+  useTeam.setState((s) => ({ boardAsks: { ...s.boardAsks, [host]: boardAsksOf(s, host).filter((a) => a.id !== id) } }));
+  void rpc(host, M.teamBoardAnswer, { id, allow, always }).catch((e) => {
+    errorToast(e);
+    void loadTeam(host);
+  });
 }
 
 /** The user takes a session over from the teammate that started it. */

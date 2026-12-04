@@ -452,16 +452,24 @@ done
     let mira: Value = c.request(methods::TEAM_HIRE, json!({"workspace": ws, "name": "Mira", "role": "CTO"})).await.unwrap();
     let args = d.home.path().join("args");
 
-    // The chat's first message: Board changes are off.
+    // The chat's first message: until the user allows Mira's Board changes,
+    // a change waits for the user, who denies this one (X132).
     std::fs::write(&args, "move ACME-187 testing").unwrap();
     let chat: Value = c.request(methods::TEAM_CHAT, json!({"id": mira["id"]})).await.unwrap();
-    assert_eq!(
-        finished(&d.home.path().join("ran1")).await,
-        "moonlet: Mira may not change tasks. Turn on Board changes in Mira's profile.\nexit=1\n"
-    );
+    let mut waiting = json!([]);
+    for _ in 0..300 {
+        waiting = c.request(methods::TEAM_BOARD_ASKS, json!({})).await.unwrap();
+        if waiting.as_array().is_some_and(|w| !w.is_empty()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!((&waiting[0]["teammate"], &waiting[0]["title"]), (&mira["id"], &json!("Move ACME-187 to Testing?")));
+    let _: bool = c.request(methods::TEAM_BOARD_ANSWER, json!({"id": waiting[0]["id"], "allow": false})).await.unwrap();
+    assert_eq!(finished(&d.home.path().join("ran1")).await, "moonlet: the user denied it\nexit=1\n");
 
-    // On, the app is asked to make each change, and its answer is printed.
-    let _: Value = c.request(methods::TEAM_UPDATE, json!({"id": mira["id"], "board_changes": true})).await.unwrap();
+    // "Always allow for Mira" on the next one: the app is asked to make
+    // each change from then on, and its answer is printed.
     let asks = [
         ("move ACME-187 testing", json!({"kind": "move", "board": "b1", "task": "linear:acme ACME-187", "column": "Testing"}), json!({"moved": "Testing"}), "{\n  \"moved\": \"Testing\"\n}\nexit=0\n"),
         ("comment ACME-187 Ready for review", json!({"kind": "comment", "board": "b1", "task": "linear:acme ACME-187", "body": "Ready for review"}), json!(true), "true\nexit=0\n"),
@@ -470,6 +478,17 @@ done
     for (n, (command, action, answer, printed)) in asks.into_iter().enumerate() {
         std::fs::write(&args, command).unwrap();
         let _: Value = c.request(methods::CHAT_SEND, json!({"id": chat["chat"], "text": "Go on"})).await.unwrap();
+        if n == 0 {
+            let mut waiting = json!([]);
+            for _ in 0..300 {
+                waiting = c.request(methods::TEAM_BOARD_ASKS, json!({})).await.unwrap();
+                if waiting.as_array().is_some_and(|w| !w.is_empty()) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let _: bool = c.request(methods::TEAM_BOARD_ANSWER, json!({"id": waiting[0]["id"], "allow": true, "always": true})).await.unwrap();
+        }
         let ev = loop {
             let f = tokio::time::timeout(Duration::from_secs(15), c.next_frame()).await.expect("no tasks.request").unwrap().unwrap();
             if let Frame::Json(Message::Event { name, data }) = f
@@ -482,6 +501,10 @@ done
         let _: bool = c.request(methods::TASKS_ANSWER, json!({"request_id": ev["request_id"], "ok": true, "result": answer})).await.unwrap();
         assert_eq!(finished(&d.home.path().join(format!("ran{}", n + 2))).await, printed, "{command}");
     }
+    let team: Value = c.request(methods::TEAM_LIST, json!({})).await.unwrap();
+    assert_eq!(team[0]["board_changes"], true, "Always allow turned Board changes on");
+    let waiting: Value = c.request(methods::TEAM_BOARD_ASKS, json!({})).await.unwrap();
+    assert_eq!(waiting, json!([]));
 }
 
 /// X131: a teammate asks another from its chat with `moonlet team ask`,

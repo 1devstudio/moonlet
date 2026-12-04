@@ -8335,6 +8335,67 @@ async fn a_teammates_chat_takes_its_mode_and_folders_from_its_profile_only() {
     assert!(err.to_string().contains("give Mira a folder in its Profile"), "{err}");
 }
 
+/// X132: the daemon reads what a teammate's chat cost and stops it at its
+/// daily limit, and a task landing in a routine's column runs the routine
+/// as a message in the teammate's chat.
+#[tokio::test]
+async fn a_teammate_is_stopped_at_its_limit_and_a_task_runs_its_routine() {
+    use moonlet_proto::types::{Teammate, Workspace};
+    use serde_json::{Value, json};
+    // A `claude` whose every turn brings the chat's cost to $0.50.
+    let script = r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"initialize"'*) echo '{"type":"system","subtype":"init","session_id":"sess-1","model":"fake"}' ;;
+    *'"type":"user"'*) echo '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.5,"usage":{"input_tokens":1,"output_tokens":1}}' ;;
+  esac
+done
+"#;
+    let d = fake_claude_daemon_with(script, vec![("MOONLET_TEST_TEAM_WATCH_MS".into(), "100".into())]).await;
+    let mut app = d.app().await;
+    let ws: Vec<Workspace> = app.request(methods::WORKSPACE_LIST, ()).await.unwrap();
+    let mira: Teammate = app.request(methods::TEAM_HIRE, json!({"workspace": ws[0].id, "name": "Mira", "role": "CTO"})).await.unwrap();
+    assert_eq!((mira.max_sessions, mira.spend_per_day), (Some(4), Some(20.0)), "the limits a hire starts with");
+    let routine = json!({"name": "Refine", "on": true, "when": {"kind": "task", "board": "Acme", "column": "Todo"}, "text": "Refine it."});
+    let set: Teammate = app.request(methods::TEAM_UPDATE, json!({"id": mira.id, "routines": [routine]})).await.unwrap();
+    assert_eq!(set.routines[0].id, "r1");
+
+    // A task new to the shared board, in Todo: the routine runs, which starts the chat.
+    let board = |keys: &[&str]| {
+        json!({
+            "version": 1,
+            "boards": [{"id": "b1", "name": "Acme"}],
+            "tasks": keys.iter().map(|k| json!({"connection": "linear:acme", "key": k, "title": "Export orders", "tracker": {"state": "Todo"}})).collect::<Vec<_>>(),
+            "boardData": {"b1": {"keys": keys.iter().map(|k| format!("linear:acme {k}")).collect::<Vec<_>>()}}
+        })
+    };
+    let _: bool = app.request(methods::TASKS_SET_SNAPSHOT, json!({"workspace": ws[0].id, "snapshot": board(&["ACME-1"])})).await.unwrap();
+    let _: bool = app.request(methods::TASKS_SET_SNAPSHOT, json!({"workspace": ws[0].id, "snapshot": board(&["ACME-1", "ACME-2"])})).await.unwrap();
+    let team: Vec<Teammate> = app.request(methods::TEAM_LIST, json!({})).await.unwrap();
+    let chat = team[0].chat.expect("the routine started the chat");
+    let state: Value = app.request(methods::CHAT_STATE, json!({"id": chat})).await.unwrap();
+    let ran = "Routine · Refine\nACME-2 (Export orders) moved to Todo on Acme.\n\nRefine it.";
+    let said = |list: &Value| list.as_array().is_some_and(|l| l.iter().any(|i| i["text"] == ran));
+    assert!(said(&state["items"]) || said(&state["queued"]), "{state}");
+
+    // The chat's turns cost $0.50; at a limit of $0.25 Mira is stopped.
+    let _: Teammate = app.request(methods::TEAM_UPDATE, json!({"id": mira.id, "spend_per_day": 0.25})).await.unwrap();
+    let mut stopped = None;
+    for _ in 0..200 {
+        let team: Vec<Teammate> = app.request(methods::TEAM_LIST, json!({})).await.unwrap();
+        if team[0].at_limit {
+            stopped = Some(team[0].clone());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let stopped = stopped.expect("Mira was never stopped at the limit");
+    assert_eq!((stopped.spent_today, stopped.limit_today), (0.5, Some(0.25)));
+    // Raised for today, Mira goes on.
+    let raised: Teammate = app.request(methods::TEAM_UPDATE, json!({"id": mira.id, "raise_today": 50})).await.unwrap();
+    assert_eq!((raised.at_limit, raised.limit_today), (false, Some(50.0)));
+}
+
 /// X127: a teammate's chat reads its workspace's boards, and changes tasks
 /// through the app only once its Board changes are on.
 #[tokio::test]

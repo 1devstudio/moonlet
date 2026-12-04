@@ -20,6 +20,9 @@ interface Teammate {
   board_changes?: boolean;
   mode?: string | null;
   reports_to?: string | null;
+  max_sessions?: number | null;
+  spend_per_day?: number | null;
+  routines?: { id: string; name: string; on: boolean; when: { kind: string; at?: string }; text: string; working_days: boolean }[];
 }
 
 const tab = (name: string) => `//div[@role="tablist"][@aria-label="Teammate panel"]//button[@role="tab"][normalize-space()="${name}"]`;
@@ -61,9 +64,13 @@ describe("team", () => {
     await expect(every).toHaveAttribute("aria-checked", "true");
     await every.click();
     await expect(every).toHaveAttribute("aria-checked", "false");
-    const changes = $(`${profile}//div[span[normalize-space()="Board changes"]]/following-sibling::button[@role="switch"]`);
-    await changes.click();
-    await expect(changes).toHaveAttribute("aria-checked", "true");
+    // Board changes are a limit now (X132): Ask first until the user allows them.
+    await $(tab("Routines")).click();
+    const allowed = $('//aside[@aria-label="Routines"]//button[@role="radio"][normalize-space()="Allowed"]');
+    await expect($('//aside[@aria-label="Routines"]//button[@role="radio"][normalize-space()="Ask first"]')).toHaveAttribute("aria-checked", "true");
+    await allowed.click();
+    await expect(allowed).toHaveAttribute("aria-checked", "true");
+    await $(tab("Profile")).click();
     // An emptied role goes back to what it was; the mode of Quinn's sessions is picked here too.
     await fill(`${profile}//input[@aria-label="Role"]`, " ");
     await $(`${profile}//textarea`).click();
@@ -148,5 +155,48 @@ describe("team", () => {
     expect([session?.teammate ?? null, session?.taken_from]).toEqual([null, mira.id]);
     await row("Mira").click();
     await expect($(`${work}//span[@aria-label="Work summary"]`)).toHaveText("No sessions");
+  });
+
+  // X132: the Routines tab adds a routine, switches it off, and sets the limits.
+  it("adds a routine to a teammate and sets its limits", async () => {
+    const ws = rpc<{ id: string }[]>(w, "workspace.list", {});
+    const mira = rpc<Teammate>(w, "team.hire", { workspace: ws[0].id, name: "Rina", role: "CTO" });
+    expect([mira.max_sessions, mira.spend_per_day]).toEqual([4, 20]);
+    const rina = () => rpc<Teammate[]>(w, "team.list", {}).find((t) => t.name === "Rina")!;
+    await row("Rina").click();
+    await $(tab("Routines")).click();
+    const routines = '//aside[@aria-label="Routines"]';
+    await expect($(routines)).toHaveText(expect.stringContaining("No routines"));
+
+    await $(`${routines}//button[normalize-space()="New routine…"]`).click();
+    const dialog = '//div[@role="dialog"]';
+    const add = `${dialog}//button[normalize-space()="Add routine"]`;
+    await expect($(add)).toBeDisabled();
+    await fill(`${dialog}//input[@aria-label="Name"]`, "Morning stand-up");
+    await $(`${dialog}//button[@role="radio"][normalize-space()="On a schedule"]`).click();
+    await fill(`${dialog}//input[@aria-label="Time of day"]`, "09:00");
+    await fill(`${dialog}//textarea[@aria-label="What to do"]`, "Summarise the board.");
+    await $(add).click();
+    await expect($(`${routines}//div[@data-routine="Morning stand-up"]`)).toHaveText(expect.stringContaining("Weekdays at 9:00. Summarise the board."));
+    await browser.waitUntil(() => rina().routines?.length === 1);
+    const [routine] = rina().routines!;
+    expect([routine.name, routine.on, routine.when, routine.text, routine.working_days]).toEqual(["Morning stand-up", true, { kind: "schedule", at: "9:00" }, "Summarise the board.", true]);
+
+    // Switched off, it stays listed.
+    await $(`${routines}//div[@data-routine="Morning stand-up"]//button[@role="switch"]`).click();
+    await browser.waitUntil(() => rina().routines?.[0].on === false);
+
+    // The limits: 8 sessions at once, no limit on spending.
+    const pick = (label: string, option: string) => $(`${routines}//div[span[normalize-space()="${label}"]]/following-sibling::div[@role="radiogroup"]//button[normalize-space()="${option}"]`);
+    await expect(pick("Sessions at once", "4")).toHaveAttribute("aria-checked", "true");
+    await pick("Sessions at once", "8").click();
+    await pick("Spend per day", "No limit").click();
+    await browser.waitUntil(() => rina().max_sessions === 8 && rina().spend_per_day == null);
+
+    // Edited from its card, then removed.
+    await $(`${routines}//button[@aria-label="Edit Morning stand-up"]`).click();
+    await $(`${dialog}//button[normalize-space()="Remove"]`).click();
+    await browser.waitUntil(() => !rina().routines?.length);
+    await expect($(routines)).toHaveText(expect.stringContaining("No routines"));
   });
 });

@@ -1,9 +1,9 @@
 // Teammates (X127): the rows of the sidebar's Team section, the Hire
 // dialog's checks, and who started a session.
-import type { AgentState, Session, TeamAsk, TeamHire, Teammate, WorkspaceColor } from "./protocol";
+import type { AgentState, BoardAsk, Routine, RoutineWhen, Session, TeamAsk, TeamHire, Teammate, WorkspaceColor } from "./protocol";
 
 /** What a teammate's row ends with: an icon each. */
-export type TeamEnd = "working" | "ask" | "rest" | "paused";
+export type TeamEnd = "working" | "ask" | "rest" | "paused" | "limit";
 
 export interface TeamRow {
   id: string;
@@ -16,19 +16,20 @@ export interface TeamRow {
 
 const initial = (name: string) => name.trim().charAt(0).toUpperCase();
 
-function end(t: Teammate, state: AgentState | undefined): TeamEnd {
+function end(t: Teammate, state: AgentState | undefined, asks: boolean): TeamEnd {
   if (t.paused) return "paused";
+  if (asks || state === "blocked") return "ask";
+  if (t.at_limit) return "limit";
   if (state === "working") return "working";
-  if (state === "blocked") return "ask";
   return "rest";
 }
 
 /** The Team section of `workspace`, in the order hired. `states` is each
  *  chat terminal's agent state. */
-export function teamRows(team: readonly Teammate[], workspace: string, states: Readonly<Record<number, AgentState | undefined>>): TeamRow[] {
+export function teamRows(team: readonly Teammate[], workspace: string, states: Readonly<Record<number, AgentState | undefined>>, boardAsks: readonly Pick<BoardAsk, "teammate">[] = []): TeamRow[] {
   return team
     .filter((t) => t.workspace === workspace)
-    .map((t) => ({ id: t.id, name: t.name, role: t.role, color: t.color, initial: initial(t.name), end: end(t, t.chat == null ? undefined : states[t.chat]) }));
+    .map((t) => ({ id: t.id, name: t.name, role: t.role, color: t.color, initial: initial(t.name), end: end(t, t.chat == null ? undefined : states[t.chat], boardAsks.some((a) => a.teammate === t.id)) }));
 }
 
 /** What the Hire dialog holds. No project picked means all of them. */
@@ -141,7 +142,7 @@ export function teammateWork(t: Teammate, team: readonly Teammate[], sessions: r
   });
   const waiting = asked.filter((a) => a.open).length;
   const needs = own.filter((s) => s.needsYou).length;
-  const parts = [own.length ? count(own.length, "session") : "No sessions", waiting ? `${count(waiting, "teammate")} asked` : "", needs ? `${needs} need${needs === 1 ? "s" : ""} you` : ""];
+  const parts = [own.length ? count(own.length, "session") : "No sessions", waiting ? `${count(waiting, "teammate")} asked` : "", needs ? `${needs} need${needs === 1 ? "s" : ""} you` : "", t.spent_today ? `${dollars(t.spent_today)} today` : ""];
   return { summary: parts.filter(Boolean).join(" · "), sessions: own, asked, askedBy };
 }
 
@@ -190,7 +191,7 @@ export function withTemplate(f: HireForm, role: string): HireForm {
 export const chatToStart = (t: Teammate, known: boolean): boolean => !t.paused && !(t.chat != null && known);
 
 /** A change `team.update` takes. */
-export type TeamPatch = { id: string } & Partial<Pick<Teammate, "name" | "role" | "instructions" | "mode" | "project_ids" | "all_projects" | "paused" | "board_changes" | "chat_mode" | "write_dirs" | "connectors" | "reports_to">>;
+export type TeamPatch = { id: string } & Partial<Pick<Teammate, "name" | "role" | "instructions" | "mode" | "project_ids" | "all_projects" | "paused" | "board_changes" | "chat_mode" | "write_dirs" | "connectors" | "reports_to" | "routines" | "max_sessions" | "spend_per_day">> & { raise_today?: number };
 
 /** The Profile's switch per project of the workspace: on where the teammate
  *  may work, and locked on while it may work in every project. */
@@ -203,6 +204,112 @@ export function projectSwitches(t: Teammate, projects: readonly { id: string; na
 
 /** The team with `patch` applied to its teammate: the app shows a change
  *  before the daemon confirms it, so two quick changes do not undo each other. */
+/** Dollars as the user reads them: `$20`, or `$4.12` when there are cents. */
+export const dollars = (usd: number): string => (Number.isInteger(usd) ? `$${usd}` : `$${usd.toFixed(2)}`);
+
+/** A time of day as the user wrote it, as `9:00`; null when it is none. */
+export function timeOfDay(at: string): string | null {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(at.trim());
+  if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) return null;
+  return `${Number(m[1])}:${m[2]}`;
+}
+
+const SESSION_CHANGES: Record<string, string> = { pr_ready: "When a session's pull request is ready.", pr_merged: "When a session's pull request merges." };
+
+/** When a routine runs, as its card says. */
+export function routineWhen(r: Pick<Routine, "when" | "working_days">): string {
+  const w = r.when;
+  if (w.kind === "schedule") return `${r.working_days ? "Weekdays" : "Every day"} at ${w.at}.`;
+  const days = r.working_days ? " On working days." : "";
+  if (w.kind === "task") return `When a task lands in ${w.column} on ${w.board}.${days}`;
+  return `${SESSION_CHANGES[w.change] ?? "When a session changes."}${days}`;
+}
+
+/** What the New routine dialog holds. */
+export interface RoutineForm {
+  /** The routine edited; empty for a new one. */
+  id: string;
+  name: string;
+  kind: RoutineWhen["kind"];
+  board: string;
+  column: string;
+  change: "pr_ready" | "pr_merged";
+  at: string;
+  text: string;
+  workingDays: boolean;
+}
+
+export const emptyRoutine = (board = "", column = ""): RoutineForm => ({ id: "", name: "", kind: "task", board, column, change: "pr_ready", at: "9:00", text: "", workingDays: true });
+
+/** The form to edit routine `r`. */
+export function routineForm(r: Routine): RoutineForm {
+  const w = r.when;
+  return {
+    ...emptyRoutine(),
+    id: r.id,
+    name: r.name,
+    kind: w.kind,
+    text: r.text,
+    workingDays: r.working_days,
+    ...(w.kind === "task" ? { board: w.board, column: w.column } : w.kind === "schedule" ? { at: w.at } : { change: w.change }),
+  };
+}
+
+/** The routine the form makes; null while something is missing. */
+export function routineOf(f: RoutineForm, on = true): Routine | null {
+  if (!f.name.trim() || !f.text.trim()) return null;
+  let when: RoutineWhen;
+  if (f.kind === "schedule") {
+    const at = timeOfDay(f.at);
+    if (!at) return null;
+    when = { kind: "schedule", at };
+  } else if (f.kind === "task") {
+    if (!f.board.trim() || !f.column.trim()) return null;
+    when = { kind: "task", board: f.board.trim(), column: f.column.trim() };
+  } else when = { kind: "session", change: f.change };
+  return { id: f.id, name: f.name.trim(), on, when, text: f.text.trim(), working_days: f.workingDays };
+}
+
+/** The teammate's routines with `r` added, or put in place of the one it edits. */
+export function withRoutine(t: Teammate, r: Routine): TeamPatch {
+  const all = t.routines ?? [];
+  return { id: t.id, routines: r.id && all.some((o) => o.id === r.id) ? all.map((o) => (o.id === r.id ? { ...r, on: o.on } : o)) : [...all, r] };
+}
+
+export const withoutRoutine = (t: Teammate, id: string): TeamPatch => ({ id: t.id, routines: (t.routines ?? []).filter((r) => r.id !== id) });
+export const routineSwitched = (t: Teammate, id: string, on: boolean): TeamPatch => ({ id: t.id, routines: (t.routines ?? []).map((r) => (r.id === id ? { ...r, on } : r)) });
+
+/** The picks of a limit: the design's two, the teammate's own when it is
+ *  neither, and No limit (0). */
+export function limitPicks(current: number | null | undefined, usual: readonly [number, number], label: (n: number) => string): { value: number; label: string; on: boolean }[] {
+  const now = current ?? 0;
+  const values = [...new Set([...usual, ...(now ? [now] : [])])].sort((a, b) => a - b);
+  return [...values.map((v) => ({ value: v, label: label(v), on: v === now })), { value: 0, label: "No limit", on: now === 0 }];
+}
+
+export const SESSION_LIMITS = [4, 8] as const;
+export const SPEND_LIMITS = [20, 50] as const;
+
+/** The card shown while a teammate is at its daily limit; null otherwise. */
+export function limitCard(t: Teammate): { title: string; line: string; raiseTo: number; raise: string } | null {
+  if (!t.at_limit || t.limit_today == null) return null;
+  const skipped = (t.skipped_today ?? []).map((n) => `"${n}" skipped`);
+  const raiseTo = t.limit_today < 50 ? 50 : t.limit_today * 2;
+  return {
+    title: "Daily limit reached",
+    line: [`${dollars(t.spent_today ?? 0)} of ${dollars(t.limit_today)} spent today`, ...skipped].join(" · "),
+    raiseTo,
+    raise: `Raise to ${dollars(raiseTo)} for today`,
+  };
+}
+
+/** The line under a teammate's chat saying why it rests; null when it works. */
+export function teammateNotice(t: Teammate): string | null {
+  if (t.paused) return "Paused · routines do not run, messages wait";
+  if (t.at_limit) return "Stopped at the daily limit";
+  return null;
+}
+
 export const patched = (team: readonly Teammate[], patch: TeamPatch): Teammate[] => team.map((t) => (t.id === patch.id ? { ...t, ...patch } : t));
 
 /** The mode the Profile shows: a teammate hired with none has its sessions

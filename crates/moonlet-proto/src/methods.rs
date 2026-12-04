@@ -116,6 +116,11 @@ pub const TEAM_ASK: &str = "team.ask";
 /// [`TeamAnswer`] → [`TeamAsk`]: the asked teammate's chat answers, and the
 /// chat that asked gets the answer (X131).
 pub const TEAM_ANSWER: &str = "team.answer";
+/// `{}` → [`BoardAsk`]s: the task changes teammates wait for the user to
+/// allow (X132).
+pub const TEAM_BOARD_ASKS: &str = "team.board_asks";
+/// [`TeamBoardAnswer`] → `true`.
+pub const TEAM_BOARD_ANSWER: &str = "team.board_answer";
 /// `{}` → [`TeamAsk`]s of this host, oldest first (X131).
 pub const TEAM_ASKS: &str = "team.asks";
 /// `{ id }` → `Session`: the session a teammate started becomes the user's
@@ -2201,6 +2206,26 @@ pub struct TeamUpdate {
     /// The id of the teammate it reports to; empty for the user (X131).
     #[serde(default)]
     pub reports_to: Option<String>,
+    /// Its routines, as a whole (X132).
+    #[serde(default)]
+    pub routines: Option<Vec<crate::types::Routine>>,
+    /// Its limits (X132): 0 is no limit.
+    #[serde(default)]
+    pub max_sessions: Option<u32>,
+    #[serde(default)]
+    pub spend_per_day: Option<f64>,
+    /// Today's limit only, in dollars.
+    #[serde(default)]
+    pub raise_today: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamBoardAnswer {
+    pub id: String,
+    pub allow: bool,
+    /// Also turn on the teammate's Board changes.
+    #[serde(default)]
+    pub always: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
