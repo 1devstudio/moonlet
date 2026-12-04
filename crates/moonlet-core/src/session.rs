@@ -810,7 +810,7 @@ impl SessionManager {
         if req.chat_mode.as_deref().is_some_and(|m| !crate::team::CHAT_MODES.contains(&m)) {
             bail!("a teammate's chat runs in manual, acceptEdits or auto");
         }
-        let relaunch = req.chat_mode.is_some() || req.write_dirs.is_some();
+        let relaunch = req.chat_mode.is_some() || req.write_dirs.is_some() || req.connectors.is_some();
         let now = self.team.get(&req.id).with_context(|| format!("no teammate {}", req.id))?;
         if let Some(dirs) = req.write_dirs.take() {
             req.write_dirs = Some(self.checked_write_dirs(dirs, &now.write_dirs)?);
@@ -1009,6 +1009,9 @@ impl SessionManager {
     /// or its session's.
     pub fn board_workspace(&self, t: TerminalId) -> Result<String> {
         if let Some(m) = self.teammate_of(t) {
+            if m.paused {
+                bail!("{} is paused", m.name);
+            }
             return Ok(m.workspace);
         }
         let info = self.terminals.list().into_iter().find(|i| i.id == t).with_context(|| format!("no terminal {t}"))?;
@@ -6060,6 +6063,11 @@ mod tests {
         assert_eq!(s.mode.as_deref(), Some("acceptEdits"));
         let err = mgr.create_session(spawn_req(&r.id, "Wider", Some("auto"), Some(chat))).await.unwrap_err();
         assert_eq!(err.to_string(), "permission mode auto is more permissive than the parent's acceptEdits");
+        // Paused, it reads no board.
+        assert_eq!(mgr.board_workspace(chat).unwrap(), t.workspace);
+        mgr.update_teammate(TeamUpdate { id: t.id.clone(), paused: Some(true), ..Default::default() }, Path::new("/opt/moonlet")).unwrap();
+        assert_eq!(mgr.board_workspace(chat).unwrap_err().to_string(), "Quinn is paused");
+        mgr.update_teammate(TeamUpdate { id: t.id.clone(), paused: Some(false), ..Default::default() }, Path::new("/opt/moonlet")).unwrap();
         // A request to change tasks is the chat's own only with its secret.
         let err = mgr.teammate_task_workspace(chat, "guess", "comments").unwrap_err();
         assert_eq!(err.to_string(), "this is not Quinn's chat");

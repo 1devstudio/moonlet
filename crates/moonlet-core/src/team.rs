@@ -78,6 +78,7 @@ impl Team {
             board_changes: false,
             chat_mode: None,
             write_dirs: Vec::new(),
+            connectors: Vec::new(),
             chat: None,
             hired_at: now,
         };
@@ -132,6 +133,9 @@ impl Team {
         }
         if let Some(dirs) = req.write_dirs {
             t.write_dirs = dirs;
+        }
+        if let Some(names) = req.connectors {
+            t.connectors = connectors(names)?;
         }
         saved.teammates[at] = t.clone();
         self.save(&saved)?;
@@ -272,6 +276,37 @@ pub fn may_ask_task(t: &Teammate, kind: &str) -> Result<()> {
 /// and a chat that asks nobody is not offered.
 pub const CHAT_MODES: [&str; 3] = ["manual", "acceptEdits", "auto"];
 
+/// The connectors a teammate was given, as they are kept: trimmed, each
+/// once. A name is the MCP server's, as the chat lists it.
+fn connectors(names: Vec<String>) -> Result<Vec<String>> {
+    let mut kept: Vec<String> = Vec::new();
+    for name in names {
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            bail!("a connector needs a name");
+        }
+        if name.chars().any(char::is_control) {
+            bail!("a connector's name is one line");
+        }
+        // A name that is a rule itself would allow more than one server.
+        if name.contains(['*', '(', ')']) || name.len() > 100 {
+            bail!("{name} is no connector's name");
+        }
+        if !kept.contains(&name) {
+            kept.push(name);
+        }
+    }
+    Ok(kept)
+}
+
+/// The rule that allows every tool of the MCP server `name`: Claude names
+/// a tool `mcp__<server>__<tool>`, the server with every character but
+/// letters, digits, "_" and "-" as "_".
+fn connector_rule(name: &str) -> String {
+    let server: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
+    format!("mcp__{server}__*")
+}
+
 /// The files Claude reads its settings, memory and MCP servers from.
 const AGENT_FILES: [&str; 4] = [".claude/**", "CLAUDE.md", "CLAUDE.local.md", ".mcp.json"];
 
@@ -337,6 +372,7 @@ pub fn chat_launch(t: &Teammate, projects: &[String], code: &[Vec<String>], dir:
         edit_in(&own),
     ];
     allow.extend(t.write_dirs.iter().map(|d| edit_in(d)));
+    allow.extend(t.connectors.iter().map(|c| connector_rule(c)));
     // Each is named twice, as written and in any letter case, should a
     // matcher not take the second form.
     // What an agent reads its own rules from (settings and hooks, memory,
@@ -381,7 +417,7 @@ pub fn chat_launch(t: &Teammate, projects: &[String], code: &[Vec<String>], dir:
          `session read <id>` prints its agent's last reply, and `session send <id> <text>` answers it.\n\
          - `task ls` lists the workspace's boards and tasks, `task comments <key>` prints a task's comments, \
          and `task move <key> <column>` and `task comment <key> <text>` change a task{}.\n\n\
-         Projects you may work in: {}.\n\n\
+         {}Projects you may work in: {}.\n\n\
          Say hello in one line, then wait for the first request.",
         match t.write_dirs.as_slice() {
             [] => String::new(),
@@ -391,6 +427,10 @@ pub fn chat_launch(t: &Teammate, projects: &[String], code: &[Vec<String>], dir:
             ""
         } else {
             ", once the user turns on Board changes in your profile"
+        },
+        match t.connectors.as_slice() {
+            [] => String::new(),
+            names => format!("You may use these connectors without asking: {}.\n", names.join(", ")),
         },
         if projects.is_empty() {
             "none yet".to_string()
@@ -734,6 +774,26 @@ mod tests {
         );
         for dir in ["/code/storefront", "/code/storefront/docs", "/code/store", "/Users/alex/notes"] {
             assert!(check_write_dir(dir, &code).is_ok(), "{dir}");
+        }
+    }
+
+    #[test]
+    fn a_teammate_uses_the_connectors_it_was_given_without_asking() {
+        let (_dir, team) = team();
+        team.hire(mira(), "t1".into(), 1).unwrap();
+        let given = vec!["claude.ai Atlassian".to_string(), " linear-server ".to_string(), "linear-server".to_string()];
+        let t = team.update(TeamUpdate { id: "t1".into(), connectors: Some(given), ..Default::default() }).unwrap();
+        assert_eq!(t.connectors, ["claude.ai Atlassian", "linear-server"]);
+        let launch = chat_launch(&t, &[], &[], Path::new("/home/team/t1"), Path::new("/opt/moonlet"));
+        let rules: serde_json::Value = serde_json::from_str(&launch.settings).unwrap();
+        let allow: Vec<&str> = rules["permissions"]["allow"].as_array().unwrap().iter().filter_map(|r| r.as_str()).filter(|r| r.starts_with("mcp__")).collect();
+        // A tool is named by its server with every other character as "_".
+        assert_eq!(allow, ["mcp__claude_ai_Atlassian__*", "mcp__linear-server__*"]);
+        assert!(launch.prompt.contains("You may use these connectors without asking: claude.ai Atlassian, linear-server.\n"), "{}", launch.prompt);
+
+        for (name, why) in [("", "a connector needs a name"), ("a\nb", "a connector's name is one line"), ("mcp__*", "mcp__* is no connector's name")] {
+            let err = team.update(TeamUpdate { id: "t1".into(), connectors: Some(vec![name.to_string()]), ..Default::default() }).unwrap_err();
+            assert_eq!(err.to_string(), why);
         }
     }
 
