@@ -6169,6 +6169,54 @@ docs/design/settings-page/system/tokens/colors.css
     assert_eq!((&in_session["slug"], &in_session["session"]), (&serde_json::json!("settings-page"), &serde_json::json!(session.id)));
 }
 
+/// X40 Attach images: `session.create` with `images` gives Claude the
+/// images with the first message, after its text, and a session started
+/// with images and no text still gets them as its first message.
+#[tokio::test]
+async fn session_create_sends_its_images_with_the_first_message() {
+    use moonlet_proto::types::Session;
+    let d = fake_claude_daemon(SEEING_CLAUDE).await;
+    let mut c = d.client().await;
+    let (ws, project, _) = workspace_with_session(&d, &mut c, &[]).await;
+    let image = serde_json::json!({"name": "shot.jpg", "media_type": "image/jpeg", "data": "/9j/4AAQ"});
+    let first_message = |session: &Session| {
+        let p = std::path::PathBuf::from(&session.path).join("claude-user");
+        move || std::fs::read_to_string(&p).unwrap_or_default()
+    };
+
+    let with_text: Session = c
+        .request(
+            methods::SESSION_CREATE,
+            serde_json::json!({"project_id": project.id, "name": "Fix the button", "workspace_id": ws, "agent": "claude",
+                "prompt": "The button is cut off", "images": [image]}),
+        )
+        .await
+        .unwrap();
+    let line = until_contains(first_message(&with_text), "\"type\":\"user\"").await;
+    let sent: serde_json::Value = serde_json::from_str(line.lines().next().unwrap()).unwrap();
+    assert_eq!(
+        sent["message"]["content"],
+        serde_json::json!([
+            {"type": "text", "text": "The button is cut off"},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "/9j/4AAQ"}},
+        ])
+    );
+
+    let image_only: Session = c
+        .request(
+            methods::SESSION_CREATE,
+            serde_json::json!({"project_id": project.id, "name": "Look at this", "workspace_id": ws, "agent": "claude", "images": [image]}),
+        )
+        .await
+        .unwrap();
+    let line = until_contains(first_message(&image_only), "\"type\":\"user\"").await;
+    let sent: serde_json::Value = serde_json::from_str(line.lines().next().unwrap()).unwrap();
+    assert_eq!(
+        sent["message"]["content"],
+        serde_json::json!([{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "/9j/4AAQ"}}])
+    );
+}
+
 /// X65 entry 12: once the design system syncs after a session design
 /// pinned it, `design.list` marks the design `system_updated`, and
 /// `design.system.update` replaces both its copies, records the new anchor

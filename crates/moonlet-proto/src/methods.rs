@@ -1234,6 +1234,11 @@ pub struct SessionCreate {
     /// First prompt passed to the agent.
     #[serde(default)]
     pub prompt: Option<String>,
+    /// Images sent to a chat agent with the first message, after its text
+    /// (X40 Attach images). A session with images and no prompt still
+    /// gets them as its first message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<crate::types::ChatImage>,
     /// Model alias for the agent (e.g. `sonnet`, `opus`).
     #[serde(default)]
     pub model: Option<String>,
@@ -1302,6 +1307,7 @@ impl SessionCreate {
             existing_branch: false,
             agent: None,
             prompt: None,
+            images: Vec::new(),
             model: None,
             effort: None,
             mode: None,

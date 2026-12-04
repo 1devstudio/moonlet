@@ -23,6 +23,8 @@ import { AgentIcon, Btn, cx } from "../components/ui";
 import { Sheet } from "../components/Sheet";
 import { TrackerMark } from "./Tasks";
 import { Markdown } from "../components/Markdown";
+import { AttachButton, ImageStrip, useAttachedImages } from "../components/AttachImages";
+import { newSessionAttach } from "../lib/attach";
 
 const AGENTS = [
   { id: "claude", label: "Claude Code" },
@@ -186,6 +188,11 @@ export function NewSessionScreen() {
   const [prLatest] = useState(latestOnly);
   const { busy, error, run } = useBusy();
   const choice = choices[Math.min(pick, choices.length - 1)];
+  // Images go with the first message, on a Mac whose moonletd takes them (X40).
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const attached = useAttachedImages(setAttachError);
+  const attach = choice ? newSessionAttach({ version: hosts[choice.host]?.daemon_version ?? null, hostLabel: choice.hostLabel, fromTask: !!fromTask }) : { button: false, note: null };
+  const images = attach.button ? attached.images : [];
   // The models Claude Code offers in the chosen workspace's profile (X105).
   const models = useClaudeModels(choice?.host, choice?.workspaceId);
   // What the chosen project's host says a new Claude session starts with, and
@@ -271,6 +278,7 @@ export function NewSessionScreen() {
       const s = await rpc<Session>(choice.host, M.sessionCreate, {
         project_id: choice.project.id,
         prompt: create.prompt,
+        images,
         name: create.name,
         pr: create.pr,
         from: create.from,
@@ -293,6 +301,7 @@ export function NewSessionScreen() {
       setPrompt("");
       // The next session starts from the defaults again.
       setPicks({});
+      attached.clear();
       setPicked(null);
       setPr(null);
       openStarted(choice.host, s.id);
@@ -337,11 +346,13 @@ export function NewSessionScreen() {
                 <AttachmentCard key={a.id} a={a} onRemove={() => setPrSend(false)} />
               ))}
               <div className="flex flex-col rounded-[14px] border border-border-strong bg-panel">
+                <ImageStrip images={images} onRemove={attached.remove} />
                 <textarea id="task" rows={4} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder={c.attachments.length ? c.placeholder : "Describe the task…"} className="resize-none bg-transparent p-3.5 text-[15px] leading-[1.45] outline-none" />
                 <div className={cx("flex items-center gap-2 border-t border-border px-2 py-1.5", fromTask && "hidden")}>
                   <button type="button" aria-label="Dictate" onClick={() => document.getElementById("task")?.focus()} className="flex h-9 w-9 items-center justify-center text-muted">
                     <Mic size={18} />
                   </button>
+                  {attach.button && <AttachButton compact onPicked={(files) => (setAttachError(null), void attached.add(files))} />}
                   <span className="flex-1" />
                   <span className="truncate pr-2 font-mono text-[12px] text-faint">
                     {c.branch.name}
@@ -349,6 +360,8 @@ export function NewSessionScreen() {
                   </span>
                 </div>
               </div>
+              {attachError && <span className="text-[12.5px] text-error">{attachError}</span>}
+              {attach.note && <span className="text-[12.5px] text-faint">{attach.note}</span>}
             </div>
             {fromTask && (
               <div className="flex min-h-11 items-center gap-2 rounded-[12px] border border-border bg-panel px-3 text-[13px]">

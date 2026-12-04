@@ -2317,9 +2317,10 @@ impl SessionManager {
                     ..Default::default()
                 },
             )?;
-            if let Some(p) = req.prompt.as_deref().filter(|p| !p.trim().is_empty())
+            let prompt = req.prompt.as_deref().filter(|p| !p.trim().is_empty());
+            if (prompt.is_some() || !req.images.is_empty())
                 && let Some(chats) = self.chats.get()
-                && let Err(e) = chats.send(info.id, p, &[])
+                && let Err(e) = chats.send(info.id, prompt.unwrap_or(""), &req.images)
             {
                 // The session exists and the chat shows the error; creating
                 // it again would only add a second worktree.
@@ -3301,6 +3302,7 @@ mod tests {
             existing_branch: false,
             agent: Some("none".into()),
             prompt: None,
+            images: vec![],
             cols: 80,
             rows: 24,
             model: None,
@@ -3462,6 +3464,7 @@ mod tests {
             existing_branch: false,
             agent: Some("none".into()),
             prompt: None,
+            images: vec![],
             cols: 80,
             rows: 24,
             model: None,
@@ -3528,6 +3531,7 @@ mod tests {
             existing_branch: false,
             agent: Some("none".into()),
             prompt: None,
+            images: vec![],
             cols: 80,
             rows: 24,
             model: None,
@@ -3568,6 +3572,7 @@ mod tests {
                 existing_branch: false,
                 agent: Some("none".into()),
                 prompt: None,
+                images: vec![],
                 cols: 80,
                 rows: 24,
                 model: None,
@@ -3612,6 +3617,7 @@ mod tests {
                 existing_branch: false,
                 agent: Some("none".into()),
                 prompt: None,
+                images: vec![],
                 cols: 80,
                 rows: 24,
                 model: None,
@@ -4545,6 +4551,7 @@ mod tests {
                     existing_branch: false,
                     agent: agent.map(Into::into),
                     prompt: None,
+                    images: vec![],
                     cols: 80,
                     rows: 24,
                     model: None,
@@ -4608,6 +4615,7 @@ mod tests {
                 existing_branch: false,
                 agent: None,
                 prompt: Some("it's broken".into()),
+                images: vec![],
                 cols: 80,
                 rows: 24,
                 model: None,
@@ -4647,6 +4655,7 @@ mod tests {
                 existing_branch: false,
                 agent: Some("none-agent".into()),
                 prompt: None,
+                images: vec![],
                 cols: 80,
                 rows: 24,
                 model: None,
@@ -4712,6 +4721,7 @@ mod tests {
                 existing_branch: false,
                 agent: Some("fake".into()),
                 prompt: Some("hi".into()),
+                images: vec![],
                 cols: 80,
                 rows: 24,
                 model: None,
@@ -4775,6 +4785,7 @@ mod tests {
                 existing_branch: false,
                 agent: Some("fake".into()),
                 prompt: None,
+                images: vec![],
                 cols: 80,
                 rows: 24,
                 model: None,
@@ -4865,6 +4876,7 @@ mod tests {
                 existing_branch: false,
                 agent: Some("none".into()),
                 prompt: None,
+                images: vec![],
                 cols: 80,
                 rows: 24,
                 model: None,

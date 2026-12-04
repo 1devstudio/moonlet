@@ -81,6 +81,7 @@ The menu closes on Escape, on a click outside, or after an item is chosen. Hover
 - New `chat.add_dir { id, path }` returns the state.
 - New `chat.mcp { id, action, server? }` with `action` one of `refresh`, `auth`, `reconnect`, `cancel`. It returns at once; the agent's answer arrives as a `chat.state` event.
 - `session.create` gains `add_dirs: [string]`, optional.
+- `session.create` gains `images: [{name, media_type, data}]`, optional (2026-12-03, X40 Attach images): sent to a chat agent with the first message, after its text; with no prompt, the images alone are the first message. The desktop composer still sends images as @mentions.
 - Claude: control requests `initialize` (reply's `agents`), `mcp_status`, `mcp_authenticate { serverName }`, `mcp_reconnect { serverName }`. Codex: `mcpServerStatus/list { threadId, detail: "toolsAndAuthOnly" }`, `mcpServer/oauth/login { name, threadId }`, notifications `mcpServer/oauthLogin/completed` and `mcpServer/startupStatus/updated`.
 - Desktop (Tauri) commands: `read_image { path }` returns `{ media_type, data }` for an allowed image up to 5 MB; `ssh_forward { host, port, open }` adds or cancels `-L port:127.0.0.1:port` on the host's SSH control connection.
 

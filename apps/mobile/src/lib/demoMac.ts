@@ -75,7 +75,7 @@ export class DemoMac {
     const session = () => this.sessionAt(h, p.path as string);
     switch (method) {
       case "daemon.info":
-        return { version: "0.2.2", home: "/Users/demo" };
+        return { version: "0.2.4", home: "/Users/demo" };
       case "presence.active":
       case "terminal.detach":
       case "terminal.resize":
@@ -114,7 +114,7 @@ export class DemoMac {
       case "chat.state":
         return this.chat(h, p.id as number);
       case "chat.send":
-        return this.send(host, h, p.id as number, p.text as string);
+        return this.send(host, h, p.id as number, userText(p.text as string, p.images));
       case "chat.permission":
         return this.permit(host, h, p.id as number, p.ask as string, p.decision as Decision);
       case "chat.interrupt":
@@ -349,7 +349,8 @@ export class DemoMac {
     h.files[id] = [];
     this.emit(host, EV.sessionsChanged, {});
     this.emit(host, EV.terminalCreated, term);
-    if (prompt) this.send(host, h, term.id, prompt);
+    const first = userText(prompt, p.images);
+    if (first) this.send(host, h, term.id, first);
     return s;
   }
 
@@ -392,4 +393,10 @@ export class DemoMac {
     if (action.kind === "comments") return { comments: [], more: false };
     return true;
   }
+}
+
+/** A user message as the Mac shows it: its text, then a line for each image (X40). */
+function userText(text: string, images: unknown): string {
+  const names = Array.isArray(images) ? images.map((i: { name?: string }) => `[image: ${i?.name ?? "image"}]`) : [];
+  return [...(text ? [text] : []), ...names].join("\n");
 }

@@ -91,6 +91,13 @@ describe("the demo Mac (X123)", () => {
     expect(events.filter((e) => e.name === "chat.item").slice(0, 2).map((e) => (e.data as { item: { kind: string } }).item.kind)).toEqual(["user", "assistant"]);
   });
 
+  it("shows a message's images as the Mac does, a line each (X40)", () => {
+    call("demo-mac", "chat.send", { id: 4, text: "Why is this cut off?", images: [{ name: "IMG_0412.jpg", media_type: "image/jpeg", data: "/9j/4AAQ" }] });
+    expect(chat(4).items.at(-1)).toMatchObject({ kind: "user", text: "Why is this cut off?\n[image: IMG_0412.jpg]" });
+    call("demo-mac", "chat.send", { id: 4, text: "", images: [{ name: "IMG_0413.jpg", media_type: "image/jpeg", data: "/9j/4AAQ" }] });
+    expect(chat(4).items.at(-1)).toMatchObject({ kind: "user", text: "[image: IMG_0413.jpg]" });
+  });
+
   it("stopping a working chat ends its turn", () => {
     call("demo-mac", "chat.interrupt", { id: 1 });
     expect(chat(1).status).toBe("idle");
