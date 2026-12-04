@@ -235,5 +235,27 @@ describe("the demo Mac (X123)", () => {
       expect(undone.last_night ?? null).toBeNull();
       expect(() => call("demo-mac", "team.memory_read", { id: "demo-mira", path: "notes/none.md" })).toThrow(expect.objectContaining({ code: "failed" }));
     });
+
+    // X136
+    it("saves an edit of Mira's memory and finds a line in it", () => {
+      type Overview = { files: { path: string; chars: number }[] };
+      const saved = call<Overview>("demo-mac", "team.memory_write", { id: "demo-mira", path: "MEMORY.md", text: "Deploys go out on Tuesdays.\n" });
+      expect(saved.files[0]).toEqual({ path: "MEMORY.md", chars: 28, limit: 2500 });
+      expect(call("demo-mac", "team.memory_read", { id: "demo-mira", path: "MEMORY.md" })).toEqual({ text: "Deploys go out on Tuesdays.\n" });
+      expect(call("demo-mac", "team.memory_search", { id: "demo-mira", query: "tuesdays" })).toEqual([{ path: "MEMORY.md", line: 1, text: "Deploys go out on Tuesdays." }]);
+      expect(() => call("demo-mac", "team.memory_write", { id: "demo-mira", path: "log/2026-01-01.md", text: "x" })).toThrow(expect.objectContaining({ code: "failed" }));
+    });
+
+    it("takes a session over from Mira, and lets Quinn go", () => {
+      const mine = () => call<{ id: string; teammate?: string | null }[]>("demo-mac", "session.list").filter((s) => s.teammate === "demo-mira").map((s) => s.id);
+      expect(mine()).toEqual(["react-19"]);
+      call("demo-mac", "team.take_over", { id: "react-19" });
+      expect(mine()).toEqual([]);
+      expect(events.at(-1)?.name).toBe("sessions.changed");
+      call("demo-mac", "team.let_go", { id: "demo-quinn" });
+      expect(team().map((t) => t.name)).toEqual(["Mira"]);
+      expect(call("demo-mac", "team.board_asks")).toEqual([]);
+      expect(events.at(-1)?.name).toBe("team.changed");
+    });
   });
 });

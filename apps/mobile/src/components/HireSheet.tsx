@@ -1,12 +1,12 @@
 // Hire a teammate from the phone (X134): a role, a name, whom it reports
-// to and what it does. It may work in every project of the workspace;
-// narrowing that is done on the Mac.
+// to, what it does and the projects it may work in (X136).
 
 import { useState } from "react";
-import { type HireForm, ROLE_TEMPLATES, canHire, hireParams, nextColor, withTemplate } from "@desktop/lib/team";
-import { showScreen } from "../lib/app";
+import { type HireForm, ROLE_TEMPLATES, canHire, hireParams, nextColor, withTemplate, workspaceProjects } from "@desktop/lib/team";
+import { showScreen, useApp } from "../lib/app";
 import { useBusy } from "../lib/busy";
 import { hire, teamOf, updateTeammate, useTeamData } from "../lib/teamData";
+import { hireProjectPicks, hireProjectsNote, pickHireProject } from "../lib/teamView";
 import { Sheet } from "./Sheet";
 import { Btn, cx } from "./ui";
 
@@ -17,6 +17,9 @@ export function HireSheet({ host, workspace, onClose }: { host: string; workspac
   const [form, setForm] = useState<HireForm>(() => withTemplate({ name: "", role: "", instructions: "", color: nextColor(team.length), projects: [], mode: "acceptEdits" }, "CTO"));
   const [picked, setPicked] = useState("CTO");
   const [boss, setBoss] = useState("");
+  const d = useApp((s) => s.data[host]);
+  const ws = d?.workspaces.find((w) => w.id === workspace);
+  const projects = d && ws ? workspaceProjects(ws, d.sections, d.projects) : [];
   const { busy, error, run } = useBusy();
   const who = form.name.trim() || "the teammate";
   const submit = () =>
@@ -62,7 +65,19 @@ export function HireSheet({ host, workspace, onClose }: { host: string; workspac
           <span className="text-[13px] text-muted">{`What ${who} does`}</span>
           <textarea aria-label="Instructions" rows={5} value={form.instructions} onChange={(e) => setForm((f) => ({ ...f, instructions: e.target.value }))} className="rounded-[10px] border border-border-strong bg-bg p-3 text-[14.5px] leading-snug outline-none" />
         </label>
-        <span className="text-[12.5px] leading-snug text-muted">{`${who.charAt(0).toUpperCase()}${who.slice(1)} may work in every project of the workspace, and its sessions ask before each change. Pick projects and modes on the Mac, in the teammate's Profile.`}</span>
+        {projects.length > 0 && (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[13px] text-muted">Projects</span>
+            <div role="group" aria-label="Projects" className="flex flex-wrap gap-1.5">
+              {hireProjectPicks(form.projects, projects).map((p) => (
+                <button key={p.id} type="button" aria-pressed={p.on} onClick={() => setForm((f) => ({ ...f, projects: pickHireProject(f.projects, projects, p.id) }))} className={cx("h-8 rounded-full border px-3 text-[13px]", p.on ? "border-accent bg-selected" : "border-border-strong")}>
+                  {p.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        <span className="text-[12.5px] leading-snug text-muted">{`${hireProjectsNote(form.name, form.projects, projects)} Its sessions ask before each change; pick modes on the Mac, in the teammate's Profile.`}</span>
         {error && <span className="text-[12.5px] text-error">{error}</span>}
         <Btn tone="primary" disabled={busy || !canHire(form)} onClick={submit}>
           {busy ? "Hiring…" : form.name.trim() ? `Hire ${form.name.trim()}` : "Hire"}

@@ -741,6 +741,13 @@ pub(crate) const PHONE_METHODS: &[&str] = &[
     m::TEAM_MEMORY,
     m::TEAM_MEMORY_READ,
     m::TEAM_MEMORY_RESTORE,
+    // X136: editing and searching a teammate's memory, letting it go and
+    // taking a session over. A phone already tells a teammate's chat what
+    // to do, so its notes are no wider a reach.
+    m::TEAM_MEMORY_WRITE,
+    m::TEAM_MEMORY_SEARCH,
+    m::TEAM_LET_GO,
+    m::TEAM_TAKE_OVER,
 ];
 
 /// What a phone's `team.hire` and `team.update` carry (X134): what the

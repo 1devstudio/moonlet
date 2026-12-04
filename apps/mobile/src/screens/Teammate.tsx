@@ -5,15 +5,15 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { ChevronLeft, Pause, Play } from "lucide-react";
 import { rpc } from "@desktop/lib/daemon";
-import { M, type MemoryOverview, type Routine, type Teammate } from "@desktop/lib/protocol";
+import { M, type MemoryHit, type MemoryOverview, type Routine, type Teammate } from "@desktop/lib/protocol";
 import { type RoutineForm, SESSION_LIMITS, SPEND_LIMITS, chatToStart, dollars, emptyRoutine, limitCard, limitPicks, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, teammateWork, withRoutine, withoutRoutine } from "@desktop/lib/team";
-import { dayOf, fileNote, memoryRows, nightDiff, type MemoryRow } from "@desktop/lib/teamMemory";
+import { MEMORY_LIMIT, charCount, dayOf, editable, fileNote, fits, memoryRows, nightDiff, type MemoryRow } from "@desktop/lib/teamMemory";
 import { colorHex } from "@desktop/lib/workspaces";
 import { showScreen, useApp, useShownWorkspace } from "../lib/app";
 import { phoneBoards } from "../lib/board";
 import { errorText, useBusy } from "../lib/busy";
 import { useNow } from "../lib/now";
-import { answerBoardAsk, asksOf, boardAsksOf, memoryFile, memoryOf, restoreMemory, startChat, teamOf, updateTeammate, useTeamData } from "../lib/teamData";
+import { answerBoardAsk, asksOf, boardAsksOf, letGo, memoryFile, memoryOf, restoreMemory, saveMemory, searchMemory, startChat, takeOver, teamOf, updateTeammate, useTeamData } from "../lib/teamData";
 import { TEAMMATE_TABS, type TeammateTab, teammateLine, waited } from "../lib/teamView";
 import { Sheet } from "../components/Sheet";
 import { Btn, Switch, cx } from "../components/ui";
@@ -140,13 +140,18 @@ function WorkTab({ host, t }: { host: string; t: Teammate }) {
       <Heading title="Sessions" />
       <Box label="Sessions">
         {work.sessions.map((s) => (
-          <button key={s.id} type="button" onClick={() => showScreen({ kind: "session", host, id: s.id, tab: "chat" })} className="flex min-h-[54px] items-center gap-3 px-3.5 py-2.5 text-left">
-            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span className="truncate text-[14.5px]">{s.name}</span>
-              {s.sub && <span className="truncate text-[12.5px] text-muted">{s.sub}</span>}
-            </span>
-            {s.needsYou && <span className="flex-none text-[12.5px] font-medium text-blocked">needs you</span>}
-          </button>
+          <div key={s.id} data-session={s.name} className="flex min-h-[54px] items-center gap-2 px-3.5 py-2.5">
+            <button type="button" onClick={() => showScreen({ kind: "session", host, id: s.id, tab: "chat" })} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="truncate text-[14.5px]">{s.name}</span>
+                {s.sub && <span className="truncate text-[12.5px] text-muted">{s.sub}</span>}
+              </span>
+              {s.needsYou && <span className="flex-none text-[12.5px] font-medium text-blocked">needs you</span>}
+            </button>
+            <Btn className="h-8 flex-none px-2.5 text-[12.5px]" disabled={busy} title={`${t.name} stops following ${s.name}; it is yours.`} onClick={() => void run(() => takeOver(host, s.id))}>
+              Take over
+            </Btn>
+          </div>
         ))}
         {work.sessions.length === 0 && <span className="px-3.5 py-3 text-[13.5px] text-muted">{`${t.name} follows no session.`}</span>}
       </Box>
@@ -242,6 +247,7 @@ function RoutineSheet({ host, t, editing, onClose }: { host: string; t: Teammate
 
 function RoutinesTab({ host, t }: { host: string; t: Teammate }) {
   const [sheet, setSheet] = useState<{ editing?: Routine } | null>(null);
+  const [leaving, setLeaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const change = (patch: Parameters<typeof updateTeammate>[1]) => void updateTeammate(host, patch).then(() => setError(null), (e) => setError(errorText(e)));
   const routines = t.routines ?? [];
@@ -283,7 +289,21 @@ function RoutinesTab({ host, t }: { host: string; t: Teammate }) {
           onPick={(v) => change({ id: t.id, board_changes: v === "allowed" })}
         />
       </Box>
+      <div className="pt-6">
+        <Btn className="w-full text-error" onClick={() => setLeaving(true)}>{`Let ${t.name} go…`}</Btn>
+      </div>
       {sheet && <RoutineSheet host={host} t={t} editing={sheet.editing} onClose={() => setSheet(null)} />}
+      {leaving && (
+        <Sheet label={`Let ${t.name} go`} onClose={() => setLeaving(false)}>
+          <div className="flex flex-col gap-3 px-4 pb-2">
+            <span className="text-[16px] font-semibold">{`Let ${t.name} go?`}</span>
+            <span className="text-[13.5px] leading-snug text-muted">{`${t.name}'s chat ends and its routines stop. The sessions ${t.name} started are kept, and so are its notes on the Mac.`}</span>
+            {error && <span className="text-[12.5px] text-error">{error}</span>}
+            <Btn className="text-error" onClick={() => void letGo(host, t.id).then(() => showScreen(null), (e) => setError(errorText(e)))}>{`Let ${t.name} go`}</Btn>
+            <Btn onClick={() => setLeaving(false)}>Cancel</Btn>
+          </div>
+        </Sheet>
+      )}
     </div>
   );
 }
@@ -306,7 +326,20 @@ function MemoryTab({ host, t }: { host: string; t: Teammate }) {
   const [overview, setOverview] = useState<MemoryOverview | null>(null);
   const [current, setCurrent] = useState<string | null>(null);
   const [file, setFile] = useState<{ path: string; text: string | null } | null>(null);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [hits, setHits] = useState<MemoryHit[] | null>(null);
   const { busy, error, setError, run } = useBusy();
+  useEffect(() => {
+    const q = query.trim();
+    if (!q) return setHits(null);
+    let live = true;
+    const wait = setTimeout(() => void searchMemory(host, t.id, q).then((found) => live && setHits(found), () => live && setHits([])), 200);
+    return () => {
+      live = false;
+      clearTimeout(wait);
+    };
+  }, [host, t.id, query]);
   useEffect(() => {
     let live = true;
     memoryOf(host, t.id).then(
@@ -323,6 +356,7 @@ function MemoryTab({ host, t }: { host: string; t: Teammate }) {
     return () => void (live = false);
   }, [host, t.id, overview]);
   const open = (path: string) => {
+    setDraft(null);
     setFile({ path, text: null });
     void memoryFile(host, t.id, path).then(
       (text) => setFile((f) => (f?.path === path ? { path, text } : f)),
@@ -337,7 +371,22 @@ function MemoryTab({ host, t }: { host: string; t: Teammate }) {
     <div className="scroll h-full px-3 pb-6">
       {error && <p className="m-0 px-1 pt-3 text-[12.5px] text-error">{error}</p>}
       {!rows && !error && <p className="m-0 px-1 pt-3 text-[13.5px] text-muted">Reading…</p>}
-      {rows && (
+      {rows && <input aria-label="Search memory" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={`Search ${t.name}'s memory`} className={cx(field, "mt-3")} />}
+      {rows && hits && (
+        <>
+          <Heading title="Found" />
+          <Box label="Found">
+            {hits.map((h) => (
+              <button key={`${h.path}:${h.line}`} type="button" data-hit={h.path} onClick={() => open(h.path)} className="flex flex-col gap-0.5 px-3.5 py-2.5 text-left">
+                <span className="text-[14px] leading-snug">{h.text}</span>
+                <span className="text-[12.5px] text-muted">{`${h.path} · line ${h.line}`}</span>
+              </button>
+            ))}
+            {hits.length === 0 && <span className="px-3.5 py-3 text-[13.5px] text-muted">Nothing found.</span>}
+          </Box>
+        </>
+      )}
+      {rows && !hits && (
         <>
           <Heading title="Always loaded" hint={`Every chat of ${t.name} starts with these two files.`} />
           <Files rows={rows.always} none="No files" onOpen={open} />
@@ -372,7 +421,31 @@ function MemoryTab({ host, t }: { host: string; t: Teammate }) {
           <div className="scroll flex flex-col gap-2 px-4 pb-2">
             <span className="text-[16px] font-semibold">{file.path}</span>
             {fileNote(file.path, t.name) && <span className="text-[12.5px] leading-snug text-muted">{fileNote(file.path, t.name)}</span>}
-            <pre className="m-0 whitespace-pre-wrap break-words rounded-[10px] border border-border bg-bg p-3 font-mono text-[12.5px] leading-relaxed">{file.text ?? "Reading…"}</pre>
+            {draft === null ? (
+              <pre className="m-0 whitespace-pre-wrap break-words rounded-[10px] border border-border bg-bg p-3 font-mono text-[12.5px] leading-relaxed">{file.text ?? "Reading…"}</pre>
+            ) : (
+              <>
+                <textarea aria-label={`Edit ${file.path}`} rows={12} value={draft} onChange={(e) => setDraft(e.target.value)} className="rounded-[10px] border border-border-strong bg-bg p-3 font-mono text-[12.5px] leading-relaxed outline-none" />
+                <span className={cx("text-[12.5px]", fits(draft) ? "text-muted" : "text-error")}>{`${charCount(draft)} / ${MEMORY_LIMIT} characters`}</span>
+              </>
+            )}
+            {error && <span className="text-[12.5px] text-error">{error}</span>}
+            {editable(file.path) && file.text !== null && draft === null && <Btn onClick={() => setDraft(file.text)}>Edit</Btn>}
+            {draft !== null && (
+              <Btn
+                tone="primary"
+                disabled={busy || !fits(draft) || draft === file.text}
+                onClick={() =>
+                  void run(async () => {
+                    setOverview(await saveMemory(host, t.id, file.path, draft));
+                    setFile({ path: file.path, text: draft });
+                    setDraft(null);
+                  })
+                }
+              >
+                {busy ? "Saving…" : "Save"}
+              </Btn>
+            )}
           </div>
         </Sheet>
       )}

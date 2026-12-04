@@ -6,9 +6,9 @@
 import { withStatus } from "@desktop/lib/boardColumns";
 import { taskId } from "@desktop/lib/tasks";
 import type { TaskAction } from "@desktop/lib/tasksRelay";
-import { EV, type ChatItem, type ChatState, type FileChange, type GitStatus, type MemoryFile, type MemoryOverview, type Session, type TeamHire, type Teammate, type TerminalInfo } from "@desktop/lib/protocol";
+import { EV, type ChatItem, type ChatState, type FileChange, type GitStatus, type MemoryFile, type MemoryHit, type MemoryOverview, type Session, type TeamHire, type Teammate, type TerminalInfo } from "@desktop/lib/protocol";
 import { type TeamPatch, nextColor } from "@desktop/lib/team";
-import { MEMORY_LIMIT, charCount } from "@desktop/lib/teamMemory";
+import { MEMORY_LIMIT, charCount, editable, fits } from "@desktop/lib/teamMemory";
 import type { HostEntry } from "./app";
 import { type DemoFile, type DemoHost, SHELL_PROMPT, SHELL_REPLY, chatState, demoWorld } from "./demoData";
 
@@ -199,6 +199,23 @@ export class DemoMac {
         return { text: this.memoryText(h, p.id as string, p.path as string) };
       case "team.memory_restore":
         return this.restoreMemory(h, p.id as string, p.day as string);
+      case "team.memory_write":
+        return this.writeMemory(h, p.id as string, p.path as string, p.text as string);
+      case "team.memory_search":
+        return this.searchMemory(h, p.id as string, p.query as string);
+      case "team.let_go":
+        this.teammate(h, p.id as string);
+        h.team = h.team.filter((t) => t.id !== p.id);
+        h.boardAsks = h.boardAsks.filter((a) => a.teammate !== p.id);
+        this.emit(host, EV.teamChanged, {});
+        return {};
+      case "team.take_over": {
+        const s = h.sessions.find((x) => x.id === p.id && x.teammate);
+        if (!s) throw new DemoError("failed", `no teammate started ${String(p.id)}`);
+        s.teammate = null;
+        this.emit(host, EV.sessionsChanged, {});
+        return s;
+      }
       default:
         throw new DemoError("unknown_method", `unknown method: ${method}`);
     }
@@ -251,6 +268,21 @@ export class DemoMac {
     m.night = null;
     m.before = null;
     return this.memory(h, id);
+  }
+
+  private writeMemory(h: DemoHost, id: string, path: string, text: string): MemoryOverview {
+    const m = h.memory[this.teammate(h, id).id];
+    if (!m || !editable(path)) throw new DemoError("failed", `${path} is not edited here`);
+    if (!fits(text)) throw new DemoError("failed", `${charCount(text)} characters; ${MEMORY_LIMIT} at most`);
+    m.files[path] = text;
+    return this.memory(h, id);
+  }
+
+  private searchMemory(h: DemoHost, id: string, query: string): MemoryHit[] {
+    const q = query.trim().toLowerCase();
+    const files = h.memory[this.teammate(h, id).id]?.files ?? {};
+    if (!q) return [];
+    return Object.entries(files).flatMap(([path, text]) => text.split("\n").flatMap((line, i) => (line.toLowerCase().includes(q) ? [{ path, line: i + 1, text: line.trim() }] : [])));
   }
 
   private emit(host: string, name: string, data: unknown) {

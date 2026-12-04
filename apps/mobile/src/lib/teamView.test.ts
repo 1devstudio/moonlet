@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Teammate } from "@desktop/lib/protocol";
-import { TEAMMATE_TABS, rowEnd, shownTeam, teammateLine, waited } from "./teamView";
+import { TEAMMATE_TABS, hireProjectPicks, hireProjectsNote, pickHireProject, rowEnd, shownTeam, teammateLine, waited } from "./teamView";
 
 const mate = (over: Partial<Teammate>): Teammate => ({ id: "t1", workspace: "w1", name: "Mira", role: "CTO", instructions: "", color: "violet", project_ids: [], all_projects: true, paused: false, hired_at: 1, ...over });
 
@@ -55,5 +55,35 @@ describe("a teammate's page", () => {
       { label: "At the daily limit", needs: false },
       { label: "Resting", needs: false },
     ]);
+  });
+});
+
+describe("the Hire sheet's projects (X136)", () => {
+  const projects = [
+    { id: "p1", name: "storefront" },
+    { id: "p2", name: "api" },
+  ];
+
+  it("starts with every project, and narrows to the ones picked", () => {
+    expect(hireProjectPicks([], projects)).toEqual([
+      { id: "", label: "Every project", on: true },
+      { id: "p1", label: "storefront", on: false },
+      { id: "p2", label: "api", on: false },
+    ]);
+    expect(pickHireProject([], projects, "p2")).toEqual(["p2"]);
+    expect(hireProjectPicks(["p2"], projects).map((p) => p.on)).toEqual([false, false, true]);
+  });
+
+  it("keeps the picked in the workspace's order, and goes back to every project", () => {
+    expect(pickHireProject(["p2"], projects, "p1")).toEqual(["p1", "p2"]);
+    expect(pickHireProject(["p1", "p2"], projects, "p1")).toEqual(["p2"]);
+    expect(pickHireProject(["p2"], projects, "p2")).toEqual([]);
+    expect(pickHireProject(["p1"], projects, "")).toEqual([]);
+  });
+
+  it("says what the teammate may work in", () => {
+    expect(hireProjectsNote("Dez", [], projects)).toBe("Dez may work in every project of the workspace, new ones too.");
+    expect(hireProjectsNote("Dez", ["p2"], projects)).toBe("Dez may work in api only.");
+    expect(hireProjectsNote("", ["p1", "p2"], projects)).toBe("The teammate may work in storefront and api only.");
   });
 });

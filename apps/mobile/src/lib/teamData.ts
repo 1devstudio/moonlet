@@ -2,7 +2,7 @@
 // each other, and the task changes that wait for the user.
 import { create } from "zustand";
 import { rpc } from "@desktop/lib/daemon";
-import { type BoardAsk, M, type MemoryOverview, type TeamAsk, type TeamHire, type Teammate } from "@desktop/lib/protocol";
+import { type BoardAsk, M, type MemoryHit, type MemoryOverview, type TeamAsk, type TeamHire, type Teammate } from "@desktop/lib/protocol";
 import { type TeamPatch, patched } from "@desktop/lib/team";
 
 interface TeamData {
@@ -57,4 +57,13 @@ export async function hire(host: string, req: TeamHire): Promise<Teammate> {
 
 export const memoryOf = (host: string, id: string) => rpc<MemoryOverview>(host, M.teamMemory, { id });
 export const memoryFile = (host: string, id: string, path: string) => rpc<{ text: string }>(host, M.teamMemoryRead, { id, path }).then((r) => r.text);
+/** X136: the phone edits and searches memory, lets a teammate go and
+ *  takes a session over, as the Mac's app does. */
+export const saveMemory = (host: string, id: string, path: string, text: string) => rpc<MemoryOverview>(host, M.teamMemoryWrite, { id, path, text });
+export const searchMemory = (host: string, id: string, query: string) => rpc<MemoryHit[]>(host, M.teamMemorySearch, { id, query });
+export async function letGo(host: string, id: string) {
+  await rpc(host, M.teamLetGo, { id });
+  await loadTeam(host);
+}
+export const takeOver = (host: string, session: string) => rpc(host, M.teamTakeOver, { id: session });
 export const restoreMemory = (host: string, id: string, day: string) => rpc<MemoryOverview>(host, M.teamMemoryRestore, { id, day });

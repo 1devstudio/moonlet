@@ -1036,6 +1036,7 @@ const PHONE_APP_SENDS: &[&str] = &[
     "section.update",
     "team.list", "team.hire", "team.update", "team.chat", "team.asks", "team.board_asks",
     "team.board_answer", "team.memory", "team.memory_read", "team.memory_restore",
+    "team.memory_write", "team.memory_search", "team.let_go", "team.take_over",
 ];
 
 #[tokio::test]
@@ -1078,7 +1079,8 @@ async fn a_phone_reaches_only_what_the_phone_app_sends() {
 }
 
 /// X134: a phone hires a teammate, pauses it and reads its memory, and does
-/// not widen what its chat does on the Mac, edit its memory or let it go.
+/// not widen what its chat does on the Mac. X136: it edits and searches the
+/// memory and lets the teammate go.
 #[tokio::test]
 async fn a_phone_runs_the_team_but_does_not_widen_a_teammates_chat() {
     let mac = Mac::start(None).await;
@@ -1107,13 +1109,27 @@ async fn a_phone_runs_the_team_but_does_not_widen_a_teammates_chat() {
 
     let Message::Response { result: Some(memory), .. } = call_with(&mut phone, 3, "team.memory", json!({ "id": id })).await else { panic!("a phone read no memory") };
     assert_eq!(memory["files"][0], json!({ "path": "MEMORY.md", "chars": 0, "limit": 2500 }));
-    for (n, method, params) in [(4, "team.memory_write", json!({ "id": id, "path": "MEMORY.md", "text": "x" })), (5, "team.let_go", json!({ "id": id })), (6, "team.take_over", json!({ "id": "s" }))] {
-        let Message::Response { error: Some(e), .. } = call_with(&mut phone, n, method, params).await else { panic!("{method} worked from a phone") };
-        assert_eq!((e.code.as_str(), e.message.as_str()), ("forbidden", "a phone does not do that"), "{method}");
-    }
     // A change made on the Mac reaches the phone.
     let _: Value = app.request("team.update", json!({ "id": id, "paused": false })).await.unwrap();
     assert_eq!(phone_event(&mut phone, "team.changed").await, json!({}));
+
+    // X136: the phone edits and searches the memory as the Mac's app does.
+    let write = json!({ "id": id, "path": "MEMORY.md", "text": "Deploys go out on Tuesdays.\n" });
+    let Message::Response { result: Some(saved), .. } = call_with(&mut phone, 4, "team.memory_write", write).await else { panic!("a phone saved no memory") };
+    assert_eq!(saved["files"][0], json!({ "path": "MEMORY.md", "chars": 28, "limit": 2500 }));
+    let read: Value = app.request("team.memory_read", json!({ "id": id, "path": "MEMORY.md" })).await.unwrap();
+    assert_eq!(read, json!({ "text": "Deploys go out on Tuesdays.\n" }));
+    let Message::Response { result: Some(hits), .. } = call_with(&mut phone, 5, "team.memory_search", json!({ "id": id, "query": "tuesdays" })).await else { panic!("a phone searched no memory") };
+    assert_eq!(hits, json!([{ "path": "MEMORY.md", "line": 1, "text": "Deploys go out on Tuesdays." }]));
+    let Message::Response { error: Some(e), .. } = call_with(&mut phone, 6, "team.memory_write", json!({ "id": id, "path": "../../team.json", "text": "{}" })).await else { panic!("a phone wrote outside the memory") };
+    assert!(e.message.contains("../../team.json is not edited here"), "{}", e.message);
+    // A session that is no teammate's is refused as on the Mac, not as a phone.
+    let Message::Response { error: Some(e), .. } = call_with(&mut phone, 7, "team.take_over", json!({ "id": "nope" })).await else { panic!("a phone took over no session") };
+    assert_ne!(e.message, "a phone does not do that");
+    // And lets the teammate go.
+    let Message::Response { result: Some(_), .. } = call_with(&mut phone, 8, "team.let_go", json!({ "id": id })).await else { panic!("a phone let no teammate go") };
+    let listed: Value = app.request("team.list", json!({})).await.unwrap();
+    assert_eq!(listed, json!([]));
 }
 
 /// X122: New session on the phone starts with the account's model, effort
