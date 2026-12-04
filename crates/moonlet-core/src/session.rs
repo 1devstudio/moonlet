@@ -347,6 +347,8 @@ struct HandedAsk {
     ask: String,
     /// The tool and what it asks, for what the teammate did.
     what: String,
+    /// The request as the teammate was shown it.
+    shown: String,
 }
 
 pub struct SessionManager {
@@ -386,7 +388,7 @@ pub struct SessionManager {
     starting_queued: tokio::sync::Mutex<()>,
     /// The permission requests handed to the teammates that approve their
     /// sessions' (X137), and the number the last one got.
-    handed: Mutex<(u64, Vec<HandedAsk>)>,
+    handed: Mutex<Vec<HandedAsk>>,
     /// This host's teammates (X127).
     team: crate::team::Team,
 }
@@ -1285,17 +1287,20 @@ impl SessionManager {
                         // request too long for that stays the user's.
                         let Some(shown) = crate::team::request_shown(&ask.tool, &ask.input) else { continue };
                         waiting.push((terminal, ask.id.clone()));
-                        let n = {
+                        // A request under an id used before (an agent started
+                        // again) is another request: it gets its own number.
+                        let known = {
                             let mut all = self.handed.lock().unwrap();
-                            if all.1.iter().any(|h| h.terminal == terminal && h.ask == ask.id) {
-                                continue;
-                            }
-                            all.0 += 1;
-                            let n = all.0;
-                            all.1.push(HandedAsk { n, teammate: t.id.clone(), session: s.id.clone(), terminal, ask: ask.id.clone(), what: format!("{} {}", ask.tool, crate::team::request_line(&ask.summary)) });
-                            n
+                            all.retain(|h| !(h.terminal == terminal && h.ask == ask.id) || h.shown == shown);
+                            all.iter().any(|h| h.terminal == terminal && h.ask == ask.id)
                         };
+                        if known {
+                            continue;
+                        }
+                        let Ok(n) = self.team.next_request() else { continue };
+                        // One that did not reach the chat is handed again.
                         if chats.send(chat, &crate::team::permission_message(&s.name, &project, &ask.tool, &shown, n, bin), &[]).is_ok() {
+                            self.handed.lock().unwrap().push(HandedAsk { n, teammate: t.id.clone(), session: s.id.clone(), terminal, ask: ask.id.clone(), what: format!("{} {}", ask.tool, crate::team::request_line(&ask.summary)), shown });
                             handed += 1;
                         }
                     }
@@ -1303,7 +1308,7 @@ impl SessionManager {
             }
         }
         // What was answered meanwhile, by anyone, waits no more.
-        self.handed.lock().unwrap().1.retain(|h| {
+        self.handed.lock().unwrap().retain(|h| {
             let theirs = self.team.get(&h.teammate).is_some_and(|t| t.approves_sessions && !t.paused && !t.at_limit);
             !theirs || waiting.iter().any(|(terminal, ask)| h.terminal == *terminal && h.ask == *ask)
         });
@@ -1314,21 +1319,33 @@ impl SessionManager {
     /// sessions (X137), once. Proven as [`Self::team_answer`].
     pub fn team_permission(&self, t: TerminalId, token: &str, n: u64, allow: bool, message: Option<&str>) -> Result<()> {
         let me = self.teammate_proven(t, token)?;
-        let asked = self.handed.lock().unwrap().1.iter().find(|h| h.n == n).cloned().with_context(|| format!("no request {n} waits"))?;
+        let asked = self.handed.lock().unwrap().iter().find(|h| h.n == n).cloned().with_context(|| format!("no request {n} waits"))?;
         if asked.teammate != me.id {
             bail!("request {n} is not of a session of {}'s", me.name);
         }
         if !me.approves_sessions {
             bail!("the user approves what {}'s sessions ask", me.name);
         }
+        if me.paused {
+            bail!("{} is paused", me.name);
+        }
+        if me.at_limit {
+            bail!("{} reached its daily limit of {}; the user can raise it", me.name, crate::routines::dollars(me.limit_today.unwrap_or_default()));
+        }
         let s = self.session(&asked.session)?;
         if s.teammate.as_deref() != Some(me.id.as_str()) {
             bail!("{} is the user's session now", s.name);
         }
         let chats = self.chats.get().context("no chat runtime")?;
+        // Still the request it was shown, not a later one under its id.
+        let same = chats.pending(asked.terminal).unwrap_or_default().iter().any(|a| a.id == asked.ask && crate::team::request_shown(&a.tool, &a.input).as_deref() == Some(asked.shown.as_str()));
+        if !same {
+            self.handed.lock().unwrap().retain(|h| h.n != n);
+            bail!("request {n} waits no more");
+        }
         // Never "always": each request is asked again.
         let done = chats.permission(asked.terminal, &asked.ask, if allow { "allow" } else { "deny" }, message, None, None);
-        self.handed.lock().unwrap().1.retain(|h| h.n != n);
+        self.handed.lock().unwrap().retain(|h| h.n != n);
         done.with_context(|| format!("request {n} waits no more"))?;
         self.note_team(&me.id, &format!("{} {}: {}", if allow { "allowed" } else { "refused" }, s.name, asked.what));
         self.emit_team();
@@ -6896,6 +6913,11 @@ mod tests {
         assert_eq!(mgr.team_permission(chat, &token, 1, true, None).unwrap_err().to_string(), "the user approves what Mira's sessions ask");
         assert_eq!(chats.state(s.terminals[0]).unwrap().pending.len(), 1);
         mgr.update_teammate(TeamUpdate { id: mira.id.clone(), approves_sessions: Some(true), ..Default::default() }, bin).unwrap();
+        // Nor while paused.
+        mgr.update_teammate(TeamUpdate { id: mira.id.clone(), paused: Some(true), ..Default::default() }, bin).unwrap();
+        assert_eq!(mgr.team_permission(chat, &token, 1, true, None).unwrap_err().to_string(), "Mira is paused");
+        assert_eq!(chats.state(s.terminals[0]).unwrap().pending.len(), 1);
+        mgr.update_teammate(TeamUpdate { id: mira.id.clone(), paused: Some(false), ..Default::default() }, bin).unwrap();
 
         mgr.team_permission(chat, &token, 1, true, None).unwrap();
         wait_until("the session goes on", || chats.state(s.terminals[0]).unwrap().pending.is_empty()).await;

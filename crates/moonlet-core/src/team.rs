@@ -29,6 +29,9 @@ struct Saved {
     asks_made: u64,
     #[serde(default)]
     queue_made: u64,
+    /// How many session requests were handed to teammates (X137).
+    #[serde(default)]
+    requests_made: u64,
     /// What teammates did (X135), oldest first: the last [`ACTIVITY_KEPT`].
     #[serde(default)]
     activity: Vec<moonlet_proto::types::TeamEvent>,
@@ -182,6 +185,16 @@ impl Team {
             return Err(e);
         }
         Ok(Some(waiting + 1))
+    }
+
+    /// The number of the next session request handed to a teammate (X137).
+    /// Saved, so a number is never given twice: a message in a teammate's
+    /// chat from before a restart names no later request.
+    pub fn next_request(&self) -> Result<u64> {
+        let mut saved = self.saved.lock().unwrap();
+        saved.requests_made += 1;
+        self.save(&saved)?;
+        Ok(saved.requests_made)
     }
 
     /// The request that waited longest in teammate `id`'s queue, with when
@@ -1175,6 +1188,17 @@ mod tests {
         assert_eq!(team.ask(&m, "Quinn", "hi", 2_000).unwrap_err().to_string(), "Mira asked 30 times in the last hour; wait before asking again");
         // An hour after the first, one more goes through.
         assert!(team.ask(&m, "Quinn", "hi", 1_000 + 3_600_000).is_ok());
+    }
+
+    /// X137: a request's number is never given twice, also after a restart:
+    /// an old message in a teammate's chat names no later request.
+    #[test]
+    fn the_numbers_of_handed_requests_go_on_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("team.json");
+        let team = Team::load(file.clone());
+        assert_eq!((team.next_request().unwrap(), team.next_request().unwrap()), (1, 2));
+        assert_eq!(Team::load(file).next_request().unwrap(), 3);
     }
 
     #[test]
