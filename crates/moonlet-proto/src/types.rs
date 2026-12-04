@@ -1109,6 +1109,39 @@ pub struct Teammate {
     pub hired_at: u64,
 }
 
+/// A file of a teammate's memory (X133), by its path in the memory folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryFile {
+    pub path: String,
+    pub chars: usize,
+    /// The most characters it may hold, for the two given to every chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
+/// What a teammate's Memory tab lists (X133).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryOverview {
+    /// `MEMORY.md` and `TEAM.md`.
+    pub files: Vec<MemoryFile>,
+    /// The daily logs, newest first.
+    pub logs: Vec<MemoryFile>,
+    pub notes: Vec<MemoryFile>,
+    /// The nights whose `MEMORY.md` is kept, newest first.
+    pub nights: Vec<String>,
+    /// `MEMORY.md` as it was before the last night.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_night: Option<String>,
+}
+
+/// A line of a teammate's memory that a search found (X133).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryHit {
+    pub path: String,
+    pub line: usize,
+    pub text: String,
+}
+
 /// Something a teammate does on its own (X132).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Routine {

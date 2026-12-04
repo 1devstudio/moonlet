@@ -10,6 +10,7 @@ import { errorMessage, selectSession, shownWorkspace, useStore } from "../lib/st
 import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, type WorkLine, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, connectorSwitches, noConnectors, toggleConnector, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, limitCard, reportsOptions, sessionMode, teammateNotice, teammateWork, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects } from "../lib/team";
 import { answerBoardAsk, asksOf, boardAsksOf, hire, letGo, openTeammate, setPaused, startChat, stopAll, takeOver, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
 import { AgentView } from "./AgentView";
+import { Memory } from "./TeamMemory";
 import { Routines } from "./TeamRoutines";
 import { Menu } from "./Menu";
 import { Card, Row, Section, SwitchRow } from "./settings/controls";
@@ -213,7 +214,7 @@ export function TeammateView({ host, id }: { host: string; id: string }) {
                 </button>
               ))}
             </div>
-            {tab === "Work" ? <Work key={t.id} host={host} t={t} /> : tab === "Routines" ? <Routines key={t.id} host={host} t={t} /> : <Profile key={t.id} host={host} t={t} workspace={workspace} />}
+            {tab === "Work" ? <Work key={t.id} host={host} t={t} /> : tab === "Routines" ? <Routines key={t.id} host={host} t={t} /> : tab === "Memory" ? <Memory key={t.id} host={host} t={t} /> : <Profile key={t.id} host={host} t={t} workspace={workspace} />}
           </div>
         )}
       </div>
@@ -278,7 +279,7 @@ function TeammateCards({ host, t, onLimits }: { host: string; t: Teammate; onLim
   );
 }
 
-const PANEL_TABS = ["Work", "Routines", "Profile"] as const;
+const PANEL_TABS = ["Work", "Routines", "Memory", "Profile"] as const;
 type PanelTab = (typeof PANEL_TABS)[number];
 
 function WorkLines({ title, lines }: { title: string; lines: WorkLine[] }) {

@@ -1,4 +1,5 @@
 import { HireDialog } from "./Team";
+import { MemoryDialog } from "./TeamMemory";
 import { RoutineDialog } from "./TeamRoutines";
 import { AddBoardDialog } from "./tasks/AddBoard";
 import { JobLeftoverCompare, SyncCompare } from "./SyncCompare";
@@ -210,6 +211,8 @@ export function Dialogs() {
       return <NewSectionDialog />;
     case "new-workspace":
       return <NewWorkspaceDialog />;
+    case "memory":
+      return <MemoryDialog key={`${dialog.teammate}/${dialog.path}`} host={dialog.host} teammate={dialog.teammate} path={dialog.path} />;
     case "routine":
       return <RoutineDialog key={`${dialog.teammate}/${dialog.routine ?? ""}`} host={dialog.host} teammate={dialog.teammate} routine={dialog.routine} />;
     case "hire":

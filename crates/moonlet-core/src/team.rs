@@ -32,6 +32,9 @@ struct Saved {
     spend: std::collections::BTreeMap<String, crate::routines::Spend>,
     #[serde(default)]
     routines_made: u64,
+    /// The last night each workspace's memory was gone through (X133).
+    #[serde(default)]
+    nights: std::collections::BTreeMap<String, String>,
 }
 
 /// The most sessions at once a limit may name.
@@ -128,6 +131,17 @@ impl Team {
             self.save(&saved)?;
         }
         Ok((changed, reached))
+    }
+
+    /// The last night workspace `workspace`'s memory was gone through.
+    pub fn night_done(&self, workspace: &str) -> Option<String> {
+        self.saved.lock().unwrap().nights.get(workspace).cloned()
+    }
+
+    pub fn set_night(&self, workspace: &str, day: &str) -> Result<()> {
+        let mut saved = self.saved.lock().unwrap();
+        saved.nights.insert(workspace.to_string(), day.to_string());
+        self.save(&saved)
     }
 
     /// Records that routine `routine` of teammate `id` ran at `now`.
@@ -721,6 +735,10 @@ pub fn chat_launch(t: &Teammate, projects: &[String], code: &[Vec<String>], dir:
         .chain(&t.write_dirs)
         .flat_map(|d| AGENT_FILES.into_iter().flat_map(move |f| [f.to_string(), any_case(f)]).map(move |f| format!("Edit(/{}/**/{f})", d.trim_end_matches('/'))))
         .collect();
+    // Its memory (X133): the team's file is rebuilt overnight and the
+    // nights kept are the user's way back, so it writes neither.
+    deny.push(format!("Edit(/{own}/memory/TEAM.md)"));
+    deny.push(format!("Edit(/{own}/memory/history/**)"));
     // A folder of code stays closed inside a folder the chat was given:
     // that folder's allow rule would open all of the code. None is given so
     // any more, but a project may be added inside a folder given before.
@@ -1154,7 +1172,7 @@ mod tests {
         );
         assert_eq!(
             launch.settings,
-            r#"{"permissions":{"allow":["Bash(/opt/moonlet session:*)","Bash(/opt/moonlet project:*)","Bash(/opt/moonlet task:*)","Bash(/opt/moonlet team:*)","WebFetch","WebSearch","Edit(//home/team/t1/**)"],"deny":["Edit(//home/team/t1/**/.claude/**)","Edit(//home/team/t1/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//home/team/t1/**/CLAUDE.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//home/team/t1/**/CLAUDE.local.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//home/team/t1/**/.mcp.json)","Edit(//home/team/t1/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//code/storefront/**)","Edit(//home/worktrees/**)"]}}"#
+            r#"{"permissions":{"allow":["Bash(/opt/moonlet session:*)","Bash(/opt/moonlet project:*)","Bash(/opt/moonlet task:*)","Bash(/opt/moonlet team:*)","WebFetch","WebSearch","Edit(//home/team/t1/**)"],"deny":["Edit(//home/team/t1/**/.claude/**)","Edit(//home/team/t1/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//home/team/t1/**/CLAUDE.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//home/team/t1/**/CLAUDE.local.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//home/team/t1/**/.mcp.json)","Edit(//home/team/t1/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//home/team/t1/memory/TEAM.md)","Edit(//home/team/t1/memory/history/**)","Edit(//code/storefront/**)","Edit(//home/worktrees/**)"]}}"#
         );
         assert_eq!(launch.add_dirs, Vec::<String>::new());
         assert!(
@@ -1188,7 +1206,7 @@ mod tests {
         // every folder it writes in.
         assert_eq!(
             launch.settings,
-            r#"{"permissions":{"allow":["Bash(/opt/moonlet session:*)","Bash(/opt/moonlet project:*)","Bash(/opt/moonlet task:*)","Bash(/opt/moonlet team:*)","WebFetch","WebSearch","Edit(//home/team/t1/**)","Edit(//Users/alex/notes/**)","Edit(//code/storefront/docs/**)"],"deny":["Edit(//home/team/t1/**/.claude/**)","Edit(//home/team/t1/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//home/team/t1/**/CLAUDE.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//home/team/t1/**/CLAUDE.local.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//home/team/t1/**/.mcp.json)","Edit(//home/team/t1/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//Users/alex/notes/**/.claude/**)","Edit(//Users/alex/notes/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//Users/alex/notes/**/CLAUDE.md)","Edit(//Users/alex/notes/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//Users/alex/notes/**/CLAUDE.local.md)","Edit(//Users/alex/notes/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//Users/alex/notes/**/.mcp.json)","Edit(//Users/alex/notes/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//code/storefront/docs/**/.claude/**)","Edit(//code/storefront/docs/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//code/storefront/docs/**/CLAUDE.md)","Edit(//code/storefront/docs/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//code/storefront/docs/**/CLAUDE.local.md)","Edit(//code/storefront/docs/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//code/storefront/docs/**/.mcp.json)","Edit(//code/storefront/docs/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//code/api/**)","Edit(//Users/alex/notes/site/**)","Edit(//home/worktrees/**)"]}}"#
+            r#"{"permissions":{"allow":["Bash(/opt/moonlet session:*)","Bash(/opt/moonlet project:*)","Bash(/opt/moonlet task:*)","Bash(/opt/moonlet team:*)","WebFetch","WebSearch","Edit(//home/team/t1/**)","Edit(//Users/alex/notes/**)","Edit(//code/storefront/docs/**)"],"deny":["Edit(//home/team/t1/**/.claude/**)","Edit(//home/team/t1/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//home/team/t1/**/CLAUDE.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//home/team/t1/**/CLAUDE.local.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//home/team/t1/**/.mcp.json)","Edit(//home/team/t1/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//Users/alex/notes/**/.claude/**)","Edit(//Users/alex/notes/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//Users/alex/notes/**/CLAUDE.md)","Edit(//Users/alex/notes/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//Users/alex/notes/**/CLAUDE.local.md)","Edit(//Users/alex/notes/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//Users/alex/notes/**/.mcp.json)","Edit(//Users/alex/notes/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//code/storefront/docs/**/.claude/**)","Edit(//code/storefront/docs/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//code/storefront/docs/**/CLAUDE.md)","Edit(//code/storefront/docs/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//code/storefront/docs/**/CLAUDE.local.md)","Edit(//code/storefront/docs/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//code/storefront/docs/**/.mcp.json)","Edit(//code/storefront/docs/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//home/team/t1/memory/TEAM.md)","Edit(//home/team/t1/memory/history/**)","Edit(//code/api/**)","Edit(//Users/alex/notes/site/**)","Edit(//home/worktrees/**)"]}}"#
         );
         assert!(
             launch

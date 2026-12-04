@@ -35,6 +35,7 @@ pub mod paths;
 pub mod pr_cache;
 pub mod routines;
 pub mod team;
+pub mod team_memory;
 pub mod profiles;
 pub mod repo_clone;
 pub mod project_config;

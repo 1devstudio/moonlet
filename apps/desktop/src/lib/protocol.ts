@@ -1065,6 +1065,31 @@ export interface Routine {
   last_ran?: number | null;
 }
 
+/** A file of a teammate's memory (X133), by its path in the memory folder. */
+export interface MemoryFile {
+  path: string;
+  chars: number;
+  limit?: number | null;
+}
+
+/** What a teammate's Memory tab lists (X133). */
+export interface MemoryOverview {
+  files: MemoryFile[];
+  /** Newest first. */
+  logs: MemoryFile[];
+  notes: MemoryFile[];
+  /** The nights whose `MEMORY.md` is kept, newest first. */
+  nights: string[];
+  /** `MEMORY.md` as it was before the last night. */
+  last_night?: string | null;
+}
+
+export interface MemoryHit {
+  path: string;
+  line: number;
+  text: string;
+}
+
 /** A change to a task a teammate waits for the user to allow (X132). */
 export interface BoardAsk {
   id: string;
@@ -1806,6 +1831,11 @@ export const M = {
   teamLetGo: "team.let_go",
   teamChat: "team.chat",
   teamAsks: "team.asks",
+  teamMemory: "team.memory",
+  teamMemoryRead: "team.memory_read",
+  teamMemoryWrite: "team.memory_write",
+  teamMemoryRestore: "team.memory_restore",
+  teamMemorySearch: "team.memory_search",
   teamBoardAsks: "team.board_asks",
   teamBoardAnswer: "team.board_answer",
   teamTakeOver: "team.take_over",
