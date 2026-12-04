@@ -665,9 +665,20 @@ done
         ("artifact.search", json!({"workspace": lab, "query": "checkout"}), elsewhere),
         ("design.remove", json!({"workspace": "library", "slug": "pricing"}), elsewhere),
         ("design.system.remove", json!({"workspace": "library", "slug": "acme"}), elsewhere),
+        ("design.snap", json!({"workspace": "library", "slug": "acme", "path": "components/button.html"}), elsewhere),
+        ("design.check", json!({"design": {"workspace": lab, "slug": "lab-page"}, "fix": true}), elsewhere),
+        ("design.check", json!({"design": {"session": theirs.id, "slug": "download"}, "fix": true}), refused),
+        ("cloud.down", json!({"machine": "moonlet-cloud-1"}), "moonlet: forbidden: Mira does not stop cloud machines\nexit=1\n"),
     ] {
         assert_eq!(run!(rpc(method, params.clone())), refused, "{method} {params}");
     }
+    // A design system made from another project's code is not synced by it.
+    let made: Value = c
+        .request(methods::DESIGN_SYSTEM_CREATE, json!({"workspace": own_ws, "name": "Web", "sources": [{"project": web_p.id}], "agent": false}))
+        .await
+        .unwrap();
+    assert_eq!(run!(rpc("design.system.sync", json!({"workspace": own_ws, "slug": made["slug"]}))), refused);
+
     // Its own workspace's designs, and the shared library's, are read.
     assert_eq!(run!(rpc("design.list", json!({"workspace": own_ws}))), "[]\nexit=0\n");
     assert_eq!(run!(rpc("design.list", json!({"workspace": "library"}))), "[]\nexit=0\n");

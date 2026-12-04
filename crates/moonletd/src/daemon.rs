@@ -607,6 +607,7 @@ const TEAMMATE_SCOPED: &[&str] = &[
     m::EXEC_RUN,
     m::EXEC_ROUTE,
     m::CLOUD_UP,
+    m::CLOUD_DOWN,
     // Design mode, by workspace, session and the projects a system reads.
     m::DESIGN_SYSTEMS,
     m::DESIGN_SYSTEM_CREATE,
@@ -627,8 +628,9 @@ const TEAMMATE_SCOPED: &[&str] = &[
 ];
 
 /// What a teammate's processes may do with the shared design library
-/// (X95): read it, as its workspace's own designs build on it.
-const TEAMMATE_LIBRARY_READS: &[&str] = &[m::DESIGN_SYSTEMS, m::DESIGN_LIST, m::DESIGN_SNAP, m::ARTIFACT_LIST, m::ARTIFACT_SEARCH, m::ARTIFACT_READ];
+/// (X95): read it, as its workspace's own designs build on it. Not
+/// `design.snap`, which saves its screenshot there.
+const TEAMMATE_LIBRARY_READS: &[&str] = &[m::DESIGN_SYSTEMS, m::DESIGN_LIST, m::ARTIFACT_LIST, m::ARTIFACT_SEARCH, m::ARTIFACT_READ];
 
 /// What a local connection that did not prove it is the app hears when it
 /// asks for anything else.
@@ -7904,13 +7906,6 @@ impl Daemon {
         self.chats.chat_of_process(&lineage).or_else(|| self.terminals.terminal_of_process(&lineage))
     }
 
-    /// Whether a connection on the local socket is this Mac's app (X75):
-    /// its `hello` sent the app credential, and the process at the other
-    /// end, as the kernel says, runs the app beside this daemon's
-    /// executable, or runs this executable started at a login: over SSH, at
-    /// the console or by root (`moonletd proxy`, which vouches for the app on
-    /// an SSH host, or `pair` and `tailnet` on a host without the app).
-    /// Anything it cannot tell is not the app.
     /// The teammate a local process works for (X127): its chat's, or its
     /// session's. None for the app and for any other caller.
     async fn teammate_caller(&self, conn: &Conn) -> Option<moonlet_proto::types::Teammate> {
@@ -7945,6 +7940,8 @@ impl Daemon {
             m::TERMINAL_CREATE => session(text("session_id")),
             m::SESSION_PROCESSES | m::SESSION_KILL_PROCESSES => session(text("id")),
             m::EXEC_RUN | m::EXEC_ROUTE => session(text("session")),
+            // A machine is named, not its project: the user's to stop.
+            m::CLOUD_DOWN => Err(RpcError::new("forbidden", format!("{} does not stop cloud machines", t.name))),
             m::CLOUD_UP => {
                 self.sessions.teammate_reaches_project(&t, text("project").unwrap_or_default()).map_err(forbidden)?;
                 text("session").map_or(Ok(()), |s| session(Some(s)))
@@ -7983,9 +7980,27 @@ impl Daemon {
                 if let Some(s) = text("session") {
                     session(Some(s))?;
                 }
-                // A design system reads its sources' code.
-                for source in p.get("sources").and_then(Value::as_array).into_iter().flatten() {
-                    let project = source.get("project").and_then(Value::as_str).unwrap_or_default();
+                // `design.check` names its design in `design`.
+                match p.get("design").filter(|d| !d.is_null()).map(|d| serde_json::from_value::<m::DesignRef>(d.clone())) {
+                    Some(Ok(m::DesignRef::Workspace { workspace: ws, .. })) => workspace(&ws)?,
+                    Some(Ok(m::DesignRef::Session { session: s, .. })) => session(Some(&s))?,
+                    Some(Err(_)) => return Err(RpcError::new("invalid_params", "a design's workspace or session")),
+                    None => {}
+                }
+                // A design system reads its sources' code: those it is made
+                // from, and on a sync those it was made from.
+                let mut projects: Vec<String> = p
+                    .get("sources")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(|s| s.get("project").and_then(Value::as_str).unwrap_or_default().to_string())
+                    .collect();
+                if method == m::DESIGN_SYSTEM_SYNC {
+                    let record = self.design.record(text("workspace").unwrap_or_default(), text("slug").unwrap_or_default()).map_err(internal)?;
+                    projects.extend(record.sources.into_iter().map(|s| s.project));
+                }
+                for project in &projects {
                     self.sessions.teammate_reaches_project(&t, project).map_err(forbidden)?;
                 }
                 Ok(())
@@ -7998,6 +8013,13 @@ impl Daemon {
         }
     }
 
+    /// Whether a connection on the local socket is this Mac's app (X75):
+    /// its `hello` sent the app credential, and the process at the other
+    /// end, as the kernel says, runs the app beside this daemon's
+    /// executable, or runs this executable started at a login: over SSH, at
+    /// the console or by root (`moonletd proxy`, which vouches for the app on
+    /// an SSH host, or `pair` and `tailnet` on a host without the app).
+    /// Anything it cannot tell is not the app.
     /// Refuses a message to a teammate's chat from a local process that is
     /// not the app (X127): the chat runs its allowed commands unasked, so
     /// whoever may message it may make it change tasks.
