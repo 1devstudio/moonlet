@@ -13,6 +13,48 @@ describe("markdown preview", () => {
     expect(html).not.toMatch(/<script|onerror|javascript:|<iframe/);
   });
 
+  it("shows front matter as a key/value card, not a rule and a heading", async () => {
+    const src = "---\nname: qa\ndescription: Senior QA engineer\ndisallowedTools: Edit, NotebookEdit, Agent, Workflow\nmodel: inherit\neffort: high\ncolor: green\n---\n\nYou are a senior QA engineer.\n";
+    const doc = new DOMParser().parseFromString(await renderMarkdown(src, false), "text/html");
+    const rows = [...doc.querySelectorAll(".front-matter .fm-row")].map((r) => [r.querySelector(".fm-key")?.textContent, r.querySelector(".fm-value")?.textContent]);
+    expect(rows).toEqual([
+      ["name", "qa"],
+      ["description", "Senior QA engineer"],
+      ["disallowedTools", "Edit, NotebookEdit, Agent, Workflow"],
+      ["model", "inherit"],
+      ["effort", "high"],
+      ["color", "green"],
+    ]);
+    expect(doc.querySelector("h2")).toBeNull();
+    expect(doc.querySelector("hr")).toBeNull();
+    expect(doc.querySelector("p")?.textContent).toBe("You are a senior QA engineer.");
+  });
+
+  it("shows list values as chips and unquotes strings", async () => {
+    const src = "---\ntitle: \"Release notes\"\ntags: [docs, \"web ui\"]\nowners:\n  - ann\n  - bo\n---\n# Body\n";
+    const doc = new DOMParser().parseFromString(await renderMarkdown(src, false), "text/html");
+    const rows = [...doc.querySelectorAll(".fm-row")].map((r) => [r.querySelector(".fm-key")?.textContent, [...r.querySelectorAll(".fm-chip")].map((c) => c.textContent), r.querySelector(".fm-value")?.textContent]);
+    expect(rows).toEqual([
+      ["title", [], "Release notes"],
+      ["tags", ["docs", "web ui"], "docsweb ui"],
+      ["owners", ["ann", "bo"], "annbo"],
+    ]);
+    expect(doc.querySelector("h1")?.textContent).toBe("Body");
+  });
+
+  it("escapes front matter values", async () => {
+    const doc = new DOMParser().parseFromString(await renderMarkdown("---\nname: <img src=x onerror=alert(1)>\n---\nhi\n", false), "text/html");
+    expect(doc.querySelector("img")).toBeNull();
+    expect(doc.querySelector(".fm-value")?.textContent).toBe("<img src=x onerror=alert(1)>");
+  });
+
+  it("leaves a leading rule that is not front matter as Markdown", async () => {
+    for (const src of ["---\n\nJust text after a rule\n", "---\nnot yaml at all\n---\nbody\n", "intro\n\n---\nname: qa\n---\n"]) {
+      const doc = new DOMParser().parseFromString(await renderMarkdown(src, false), "text/html");
+      expect(doc.querySelector(".front-matter")).toBeNull();
+    }
+  });
+
   it("wraps output in a locked-down document", () => {
     const doc = previewDocument("<p>x</p>");
     expect(doc).toContain("default-src 'none'");
