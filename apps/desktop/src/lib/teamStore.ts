@@ -3,21 +3,25 @@
 
 import { create } from "zustand";
 import { onDaemonEvent, onHostStatus, rpc } from "./daemon";
-import { EV, M, type TeamHire, type Teammate } from "./protocol";
+import { EV, M, type Session, type TeamAsk, type TeamHire, type Teammate } from "./protocol";
 import { errorToast, toast, useStore } from "./store";
-import { type TeamPatch, patched } from "./team";
+import { type TeamPatch, patched, stopTargets } from "./team";
 
 interface TeamState {
   /** Teammates per host, in the order hired. */
   team: Record<string, Teammate[]>;
+  /** What teammates asked each other per host (X131), oldest first. */
+  asks: Record<string, TeamAsk[]>;
   /** The teammate the main area shows instead of a session. */
   open: { host: string; id: string } | null;
 }
 
-export const useTeam = create<TeamState>(() => ({ team: {}, open: null }));
+export const useTeam = create<TeamState>(() => ({ team: {}, asks: {}, open: null }));
 
 const NONE: Teammate[] = [];
 export const teamOf = (s: TeamState, host: string | undefined): Teammate[] => (host ? s.team[host] : undefined) ?? NONE;
+const NO_ASKS: TeamAsk[] = [];
+export const asksOf = (s: TeamState, host: string | undefined): TeamAsk[] => (host ? s.asks[host] : undefined) ?? NO_ASKS;
 
 export async function loadTeam(host: string) {
   try {
@@ -30,6 +34,26 @@ export async function loadTeam(host: string) {
     // A daemon from before teammates has none.
     useTeam.setState((s) => ({ team: { ...s.team, [host]: [] } }));
   }
+  // A daemon from before X131 knows no asks.
+  const asks = await rpc<TeamAsk[]>(host, M.teamAsks).catch(() => []);
+  useTeam.setState((s) => ({ asks: { ...s.asks, [host]: asks } }));
+}
+
+/** The user takes a session over from the teammate that started it. */
+export async function takeOver(host: string, s: Pick<Session, "id" | "name">) {
+  try {
+    await rpc(host, M.teamTakeOver, { id: s.id });
+    toast(`${s.name} is yours now`);
+  } catch (e) {
+    errorToast(e);
+  }
+}
+
+/** Stops the teammate's chat and the agents of the sessions it started. */
+export function stopAll(host: string, t: Teammate) {
+  const st = useStore.getState();
+  const terminals = st.terminals[host] ?? {};
+  for (const id of stopTargets(t, st.sessions[host] ?? [], (id) => !!terminals[id]?.chat)) void rpc(host, M.chatInterrupt, { id }).catch(() => {});
 }
 
 /** Starts the teammate's chat when it has none, and returns its terminal. */

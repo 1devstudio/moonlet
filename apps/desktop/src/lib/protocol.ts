@@ -800,6 +800,8 @@ export interface Session {
   spawned_by?: string | null;
   /** The teammate whose chat started this one (X127). */
   teammate?: string | null;
+  /** The teammate the user took this session over from (X131). */
+  taken_from?: string | null;
   /** The tracker issue linked by hand or started from (X46). */
   task?: TaskRef | null;
   /** The user unlinked the task: no linking from the branch or PR either (X46). */
@@ -1031,9 +1033,24 @@ export interface Teammate {
   write_dirs?: string[];
   /** The connectors (MCP servers) whose tools its chat uses without asking. */
   connectors?: string[];
+  /** The teammate it reports to (X131); none is the user. */
+  reports_to?: string | null;
   /** Its chat's terminal, once started. */
   chat?: number | null;
   hired_at: number;
+}
+
+/** What one teammate asked another (X131), and the answer once given. */
+export interface TeamAsk {
+  id: string;
+  workspace: string;
+  /** The ids of the teammate that asked and of the one asked. */
+  from: string;
+  to: string;
+  text: string;
+  at: number;
+  answer?: string | null;
+  answered_at?: number | null;
 }
 
 /** `team.hire`. */
@@ -1754,6 +1771,8 @@ export const M = {
   teamUpdate: "team.update",
   teamLetGo: "team.let_go",
   teamChat: "team.chat",
+  teamAsks: "team.asks",
+  teamTakeOver: "team.take_over",
   workspaceList: "workspace.list",
   workspaceCreate: "workspace.create",
   workspaceUpdate: "workspace.update",

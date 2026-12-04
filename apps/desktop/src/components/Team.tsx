@@ -6,9 +6,9 @@ import { chatKey, useChat } from "../lib/chat";
 import { cx } from "../lib/cx";
 import { rpc } from "../lib/daemon";
 import { M, type AgentState, type Session, type Teammate, type WorkspaceColor } from "../lib/protocol";
-import { errorMessage, shownWorkspace, useStore } from "../lib/store";
-import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, connectorSwitches, noConnectors, toggleConnector, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, sessionMode, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects } from "../lib/team";
-import { hire, letGo, openTeammate, setPaused, startChat, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
+import { errorMessage, selectSession, shownWorkspace, useStore } from "../lib/store";
+import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, type WorkLine, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, connectorSwitches, noConnectors, toggleConnector, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, reportsOptions, sessionMode, teammateWork, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects } from "../lib/team";
+import { asksOf, hire, letGo, openTeammate, setPaused, startChat, stopAll, takeOver, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
 import { AgentView } from "./AgentView";
 import { Menu } from "./Menu";
 import { Card, Row, Section, SwitchRow } from "./settings/controls";
@@ -131,6 +131,9 @@ export function StartedByBar({ host, s }: { host: string; s: Session }) {
       <Button size="sm" variant="ghost" onClick={() => openTeammate(host, who.id)}>
         Open {who.name}
       </Button>
+      <Button size="sm" title={`Make this session yours. ${who.name} stops following it.`} onClick={() => void takeOver(host, s)}>
+        Take over
+      </Button>
     </div>
   );
 }
@@ -164,8 +167,9 @@ function TeammateChat({ host, t }: { host: string; t: Teammate }) {
 export function TeammateView({ host, id }: { host: string; id: string }) {
   const t = useTeam((s) => teamOf(s, host).find((m) => m.id === id));
   const workspace = useStore((s) => s.workspaces[host]?.find((w) => w.id === t?.workspace)?.name ?? "");
-  const projects = useStore((s) => s.projects[host]);
-  const [profile, setProfile] = useState(true);
+  const team = useTeam((s) => teamOf(s, host));
+  const [panel, setPanel] = useState(true);
+  const [tab, setTab] = useState<PanelTab>("Work");
   if (!t) return null;
   return (
     <div className="flex h-full min-w-0 flex-col">
@@ -173,10 +177,10 @@ export function TeammateView({ host, id }: { host: string; id: string }) {
         <WorkspaceMark name={t.name} color={t.color} size={26} />
         <div className="flex min-w-0 flex-1 flex-col">
           <h1 className="truncate ui-text-14 font-semibold leading-tight text-fg">{t.name}</h1>
-          <span className="truncate ui-text-12 leading-tight text-muted">{teammateMeta(t, workspace, projects ?? [])}</span>
+          <span className="truncate ui-text-12 leading-tight text-muted">{teammateMeta(t, workspace, team)}</span>
         </div>
-        <Button size="sm" variant="ghost" aria-pressed={profile} className="no-drag" onClick={() => setProfile(!profile)}>
-          Profile
+        <Button size="sm" variant="ghost" aria-pressed={panel} className="no-drag" onClick={() => setPanel(!panel)}>
+          Panel
         </Button>
         <Button size="sm" variant={t.paused ? "primary" : undefined} className="no-drag" onClick={() => setPaused(host, t.id, !t.paused)}>
           {t.paused ? "Resume" : "Pause"}
@@ -197,9 +201,74 @@ export function TeammateView({ host, id }: { host: string; id: string }) {
             <TeammateChat key={t.id} host={host} t={t} />
           </div>
         </Pane>
-        {profile && <Profile key={t.id} host={host} t={t} workspace={workspace} />}
+        {panel && (
+          <div className="flex w-[360px] shrink-0 flex-col overflow-hidden rounded-[10px] bg-bg">
+            <div role="tablist" aria-label="Teammate panel" className="flex h-ui-36 shrink-0 items-center gap-1 border-b border-border px-2">
+              {PANEL_TABS.map((name) => (
+                <button key={name} role="tab" aria-selected={tab === name} onClick={() => setTab(name)} className={cx("rounded-[6px] px-2.5 py-1 ui-text-12.5 transition-colors", tab === name ? "bg-tab-hover font-medium text-fg" : "text-muted hover:text-fg")}>
+                  {name}
+                </button>
+              ))}
+            </div>
+            {tab === "Work" ? <Work key={t.id} host={host} t={t} /> : <Profile key={t.id} host={host} t={t} workspace={workspace} />}
+          </div>
+        )}
       </div>
     </div>
+  );
+}
+
+const PANEL_TABS = ["Work", "Profile"] as const;
+type PanelTab = (typeof PANEL_TABS)[number];
+
+function WorkLines({ title, lines }: { title: string; lines: WorkLine[] }) {
+  if (lines.length === 0) return null;
+  return (
+    <Section title={title}>
+      <Card>
+        {lines.map((a) => (
+          <Row key={a.id} label={a.title} hint={a.sub} />
+        ))}
+      </Card>
+    </Section>
+  );
+}
+
+/** The teammate's Work tab (X131): the sessions it started, whom it asked
+ *  and who asked it. */
+function Work({ host, t }: { host: string; t: Teammate }) {
+  const team = useTeam((s) => teamOf(s, host));
+  const asks = useTeam((s) => asksOf(s, host));
+  const sessions = useStore((s) => s.sessions[host]);
+  const projects = useStore((s) => s.projects[host]);
+  const states = useChatStates(host);
+  const work = useMemo(() => teammateWork(t, team, sessions ?? [], asks, projects ?? [], states), [t, team, sessions, asks, projects, states]);
+  return (
+    <aside aria-label="Work" className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-4">
+      <div className="flex items-center gap-2">
+        <span aria-label="Work summary" className="min-w-0 flex-1 truncate ui-text-12.5 text-muted">
+          {work.summary}
+        </span>
+        <Button size="sm" title={`Stop ${t.name}'s chat and the agents of its sessions`} onClick={() => stopAll(host, t)}>
+          Stop all
+        </Button>
+      </div>
+      <Section title="Sessions">
+        <Card>
+          {work.sessions.map((s) => (
+            <Row key={s.id} label={s.name} hint={s.sub}>
+              {s.needsYou && <span className="ui-text-11.5 text-accent">Needs you</span>}
+              <Button size="sm" variant="ghost" aria-label={`Open ${s.name}`} onClick={() => selectSession(host, s.id)}>
+                Open
+              </Button>
+            </Row>
+          ))}
+          {work.sessions.length === 0 && <Row label="No sessions" hint={`The sessions ${t.name} starts show here.`} />}
+        </Card>
+      </Section>
+      <WorkLines title="Asked teammates" lines={work.asked} />
+      <WorkLines title="Asked by" lines={work.askedBy} />
+    </aside>
   );
 }
 
@@ -282,14 +351,24 @@ function Profile({ host, t, workspace }: { host: string; t: Teammate; workspace:
   const sections = useStore((s) => s.sections[host]);
   const allProjects = useStore((s) => s.projects[host]);
   const projects = useMemo(() => (ws ? workspaceProjects(ws, sections ?? [], allProjects ?? []) : []), [ws, sections, allProjects]);
+  const team = useTeam((s) => teamOf(s, host));
   return (
-    <aside aria-label="Profile" className="flex w-[360px] shrink-0 flex-col gap-5 overflow-y-auto rounded-[10px] bg-bg p-4">
+    <aside aria-label="Profile" className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-4">
       <div>
         <div className="grid grid-cols-2 gap-3">
           <ProfileField host={host} t={t} field="name" label="Name" />
           <ProfileField host={host} t={t} field="role" label="Role" />
         </div>
         <ProfileField host={host} t={t} field="instructions" label={`What ${t.name} does`} hint={`${t.name}'s standing instructions. A change counts from ${t.name}'s next chat.`} area />
+        <Field label="Reports to" hint={`Whom ${t.name} answers to and asks first.`}>
+          <select aria-label="Reports to" className={selectCls} value={t.reports_to ?? ""} onChange={(e) => updateTeammate(host, { id: t.id, reports_to: e.target.value })}>
+            {reportsOptions(t, team).map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </Field>
         <Field label={`Permission mode of ${t.name}'s sessions`}>
           <select aria-label="Permission mode" className={selectCls} value={sessionMode(t)} onChange={(e) => updateTeammate(host, { id: t.id, mode: e.target.value })}>
             {SESSION_MODES.map((m) => (

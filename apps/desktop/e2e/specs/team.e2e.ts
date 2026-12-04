@@ -19,8 +19,10 @@ interface Teammate {
   write_dirs?: string[];
   board_changes?: boolean;
   mode?: string | null;
+  reports_to?: string | null;
 }
 
+const tab = (name: string) => `//div[@role="tablist"][@aria-label="Teammate panel"]//button[@role="tab"][normalize-space()="${name}"]`;
 const row = (name: string) => $(`//section[@aria-label="Team"]//div[@role="button"][@data-teammate="${name}"]`);
 
 describe("team", () => {
@@ -44,13 +46,14 @@ describe("team", () => {
     await expect(row("Quinn")).toBeDisplayed();
     await expect(row("Quinn")).toHaveText(expect.stringContaining("QA"));
     await expect($('//header[@aria-label="Teammate"]//h1')).toHaveText("Quinn");
-    await expect($('//header[@aria-label="Teammate"]')).toHaveText(expect.stringContaining("QA · Personal workspace · all projects"));
+    await expect($('//header[@aria-label="Teammate"]')).toHaveText(expect.stringContaining("QA · Personal workspace · reports to you"));
     const team = rpc<Teammate[]>(w, "team.list", {});
     expect(team.map((t) => [t.name, t.role, t.all_projects])).toEqual([["Quinn", "QA", true]]);
 
     // The Profile beside the chat changes the teammate: its role, its
     // projects and whether it may change tasks.
     const profile = '//aside[@aria-label="Profile"]';
+    await $(tab("Profile")).click();
     await fill(`${profile}//input[@aria-label="Role"]`, "Tester");
     await $(`${profile}//textarea`).click();
     await expect(row("Quinn")).toHaveText(expect.stringContaining("Tester"));
@@ -83,8 +86,8 @@ describe("team", () => {
     await $(`${profile}//button[@aria-label="Remove ${notes}"]`).click();
     await browser.waitUntil(() => !rpc<Teammate[]>(w, "team.list", {})[0].write_dirs?.length);
 
-    // The header's Profile button hides the Profile and shows it again.
-    const toggle = '//header[@aria-label="Teammate"]//button[normalize-space()="Profile"]';
+    // The header's Panel button hides the panel and shows it again.
+    const toggle = '//header[@aria-label="Teammate"]//button[normalize-space()="Panel"]';
     await $(toggle).click();
     await expect($(profile)).not.toBeDisplayed();
     await $(toggle).click();
@@ -104,8 +107,46 @@ describe("team", () => {
     rpc(w, "team.hire", { workspace: ws[0].id, name: "Otto", role: "Reviewer" });
     await expect(row("Otto")).toBeDisplayed();
     await row("Otto").click();
+    await $(tab("Profile")).click();
     await $('//aside[@aria-label="Profile"]//button[normalize-space()="Let go"]').click();
     await expect(row("Otto")).not.toBeDisplayed();
     expect(rpc<Teammate[]>(w, "team.list", {})).toEqual([]);
+  });
+
+  // X131: the Work tab lists the sessions a teammate started, a teammate
+  // reports to another, and the user takes a session over.
+  it("shows a teammate's work, who it reports to, and takes a session over", async () => {
+    const ws = rpc<{ id: string }[]>(w, "workspace.list", {});
+    const mira = rpc<Teammate>(w, "team.hire", { workspace: ws[0].id, name: "Mira", role: "CTO" });
+    rpc(w, "team.hire", { workspace: ws[0].id, name: "Dez", role: "Designer" });
+    const { chat } = rpc<{ chat: number }>(w, "team.chat", { id: mira.id });
+    const [project] = rpc<{ id: string; name: string }[]>(w, "project.list", {});
+    const started = rpc<{ id: string }>(w, "session.create", { project_id: project.id, name: "Search results", agent: "none", spawned_by: chat });
+
+    await row("Mira").click();
+    const work = '//aside[@aria-label="Work"]';
+    await expect($(`${work}//span[@aria-label="Work summary"]`)).toHaveText("1 session");
+    await expect($(work)).toHaveText(expect.stringContaining("Search results"));
+    await expect($(work)).toHaveText(expect.stringContaining(project.name));
+
+    // Dez reports to Mira; Mira then cannot report to Dez.
+    await row("Dez").click();
+    await $(tab("Profile")).click();
+    await choose('//aside[@aria-label="Profile"]//select[@aria-label="Reports to"]', mira.id);
+    await expect($('//header[@aria-label="Teammate"]')).toHaveText(expect.stringContaining("Designer · Personal workspace · reports to Mira"));
+    await browser.waitUntil(() => rpc<Teammate[]>(w, "team.list", {}).find((t) => t.name === "Dez")?.reports_to === mira.id);
+    await row("Mira").click();
+    await $(tab("Profile")).click();
+    await expect($('//aside[@aria-label="Profile"]//select[@aria-label="Reports to"]')).toHaveText(expect.not.stringContaining("Dez"));
+
+    // From the Work tab to the session, which the user takes over.
+    await $(tab("Work")).click();
+    await $(`${work}//button[@aria-label="Open Search results"]`).click();
+    await $(sel.button("Take over")).click();
+    await expect($(sel.button("Take over"))).not.toBeDisplayed();
+    const session = rpc<{ id: string; teammate?: string | null; taken_from?: string | null }[]>(w, "session.list", {}).find((s) => s.id === started.id);
+    expect([session?.teammate ?? null, session?.taken_from]).toEqual([null, mira.id]);
+    await row("Mira").click();
+    await expect($(`${work}//span[@aria-label="Work summary"]`)).toHaveText("No sessions");
   });
 });

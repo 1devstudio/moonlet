@@ -1,6 +1,6 @@
 // Teammates (X127): the rows of the sidebar's Team section, the Hire
 // dialog's checks, and who started a session.
-import type { AgentState, Session, TeamHire, Teammate, WorkspaceColor } from "./protocol";
+import type { AgentState, Session, TeamAsk, TeamHire, Teammate, WorkspaceColor } from "./protocol";
 
 /** What a teammate's row ends with: an icon each. */
 export type TeamEnd = "working" | "ask" | "rest" | "paused";
@@ -80,11 +80,76 @@ export function startedBy(s: Pick<Session, "teammate">, team: readonly Teammate[
   return t ? { id: t.id, name: t.name, color: t.color, initial: initial(t.name), text: `Started by ${t.name}` } : null;
 }
 
-/** The line under a teammate's name: role, workspace and where it may work. */
-export function teammateMeta(t: Teammate, workspace: string, projects: readonly { id: string; name: string }[]): string {
-  const names = t.project_ids.flatMap((id) => projects.find((p) => p.id === id)?.name ?? []);
-  const reach = t.all_projects ? "all projects" : names.length ? names.join(", ") : "no projects";
-  return `${t.role} · ${workspace} workspace · ${reach}`;
+/** The line under a teammate's name: role, workspace and who it reports to. */
+export function teammateMeta(t: Teammate, workspace: string, team: readonly Teammate[]): string {
+  const boss = t.reports_to ? team.find((m) => m.id === t.reports_to)?.name : undefined;
+  return `${t.role} · ${workspace} workspace · reports to ${boss ?? "you"}`;
+}
+
+/** Whom `t` may report to (X131): the user, and each teammate of its
+ *  workspace that does not report up to `t` itself. */
+export function reportsOptions(t: Teammate, team: readonly Teammate[]): { id: string; label: string }[] {
+  const reaches = (from: Teammate): boolean => {
+    for (let at: Teammate | undefined = from, steps = 0; at && steps <= team.length; steps++) {
+      if (at.id === t.id) return true;
+      const up: string | null | undefined = at.reports_to;
+      at = up ? team.find((m) => m.id === up) : undefined;
+    }
+    return false;
+  };
+  return [{ id: "", label: "You" }, ...team.filter((m) => m.workspace === t.workspace && !reaches(m)).map((m) => ({ id: m.id, label: m.name }))];
+}
+
+export interface WorkLine {
+  id: string;
+  title: string;
+  sub: string;
+  /** Still waiting for its answer. */
+  open: boolean;
+}
+
+export interface TeammateWork {
+  summary: string;
+  sessions: { id: string; name: string; sub: string; needsYou: boolean }[];
+  /** Whom the teammate asked, and who asked it and still waits. */
+  asked: WorkLine[];
+  askedBy: WorkLine[];
+}
+
+const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+/** A teammate's Work tab (X131): the sessions it started and what it and
+ *  its teammates asked each other. `states` is each terminal's agent state. */
+export function teammateWork(t: Teammate, team: readonly Teammate[], sessions: readonly Session[], asks: readonly TeamAsk[], projects: readonly { id: string; name: string }[], states: Readonly<Record<number, AgentState | undefined>>): TeammateWork {
+  const name = (id: string) => team.find((m) => m.id === id)?.name;
+  const own = sessions
+    .filter((s) => s.teammate === t.id && !s.archived)
+    .map((s) => ({
+      id: s.id,
+      name: s.name,
+      sub: [projects.find((p) => p.id === s.project_id)?.name, s.task?.key].filter(Boolean).join(" · "),
+      needsYou: s.terminals.some((id) => states[id] === "blocked"),
+    }));
+  const line = (a: TeamAsk, other: string, answers: string): WorkLine => ({ id: a.id, title: `${other} · ${a.text}`, sub: a.answer ?? `Waiting for ${answers}'s answer`, open: a.answer == null });
+  const asked = asks.flatMap((a) => {
+    const to = a.from === t.id ? name(a.to) : undefined;
+    return to ? [line(a, to, to)] : [];
+  });
+  const askedBy = asks.flatMap((a) => {
+    const from = a.to === t.id && a.answer == null ? name(a.from) : undefined;
+    return from ? [line(a, from, t.name)] : [];
+  });
+  const waiting = asked.filter((a) => a.open).length;
+  const needs = own.filter((s) => s.needsYou).length;
+  const parts = [own.length ? count(own.length, "session") : "No sessions", waiting ? `${count(waiting, "teammate")} asked` : "", needs ? `${needs} need${needs === 1 ? "s" : ""} you` : ""];
+  return { summary: parts.filter(Boolean).join(" · "), sessions: own, asked, askedBy };
+}
+
+/** The chats Stop all interrupts (X131): the teammate's own and the agents
+ *  of the sessions it started. */
+export function stopTargets(t: Teammate, sessions: readonly Session[], isChat: (terminal: number) => boolean): number[] {
+  const agents = sessions.filter((s) => s.teammate === t.id && !s.archived).flatMap((s) => s.terminals.filter(isChat));
+  return [...(t.chat == null ? [] : [t.chat]), ...agents];
 }
 
 /** The roles the Hire dialog offers: each fills in the role and what the
@@ -125,7 +190,7 @@ export function withTemplate(f: HireForm, role: string): HireForm {
 export const chatToStart = (t: Teammate, known: boolean): boolean => !t.paused && !(t.chat != null && known);
 
 /** A change `team.update` takes. */
-export type TeamPatch = { id: string } & Partial<Pick<Teammate, "name" | "role" | "instructions" | "mode" | "project_ids" | "all_projects" | "paused" | "board_changes" | "chat_mode" | "write_dirs" | "connectors">>;
+export type TeamPatch = { id: string } & Partial<Pick<Teammate, "name" | "role" | "instructions" | "mode" | "project_ids" | "all_projects" | "paused" | "board_changes" | "chat_mode" | "write_dirs" | "connectors" | "reports_to">>;
 
 /** The Profile's switch per project of the workspace: on where the teammate
  *  may work, and locked on while it may work in every project. */

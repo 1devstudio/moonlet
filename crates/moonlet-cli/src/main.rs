@@ -146,6 +146,12 @@ enum Cmd {
         #[command(subcommand)]
         action: TaskAction,
     },
+    /// From a teammate's chat: its team, a question to a teammate and an
+    /// answer to one that asked (X131).
+    Team {
+        #[command(subcommand)]
+        action: TeamAction,
+    },
     /// Design systems built from a project's code (X64), and designs made on them (X65).
     Design {
         #[command(subcommand)]
@@ -167,6 +173,27 @@ enum Cmd {
     Worker {
         #[command(subcommand)]
         action: WorkerAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum TeamAction {
+    /// List the teammates of this workspace and who reports to whom.
+    Ls {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Ask a teammate by name. The answer arrives in this chat as a message.
+    Ask {
+        name: String,
+        #[arg(required = true)]
+        text: Vec<String>,
+    },
+    /// Answer an ask by its id, as the message that asked gave it.
+    Answer {
+        id: String,
+        #[arg(required = true)]
+        text: Vec<String>,
     },
 }
 
@@ -948,6 +975,33 @@ async fn run(cmd: Cmd, socket: PathBuf) -> Result<()> {
             let result: serde_json::Value = c.request(methods::TEAM_TASK_REQUEST, request).await.map_err(plain)?;
             println!("{}", serde_json::to_string_pretty(&result)?);
         }
+        Cmd::Team { action } => {
+            let Some(terminal) = terminal_from_env() else {
+                bail!("moonlet team runs inside a teammate's chat");
+            };
+            let mut c = connect(&socket).await?;
+            let token = std::env::var(moonlet_core::team::TOKEN_ENV).unwrap_or_default();
+            match action {
+                TeamAction::Ls { json } => {
+                    let team: Vec<moonlet_proto::types::TeamMember> = c.request(methods::TEAM_ROSTER, methods::TeamTerminal { terminal }).await.map_err(plain)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&team)?);
+                    } else {
+                        print!("{}", team_lines(&team));
+                    }
+                }
+                TeamAction::Ask { name, text } => {
+                    let ask = methods::TeamAskRequest { terminal, token, to: name, text: text.join(" ") };
+                    let asked: moonlet_proto::types::TeamAsk = c.request(methods::TEAM_ASK, ask).await.map_err(plain)?;
+                    println!("Asked (ask {}). The answer arrives here as a message; go on with other work or wait.", asked.id);
+                }
+                TeamAction::Answer { id, text } => {
+                    let answer = methods::TeamAnswer { terminal, token, id, text: text.join(" ") };
+                    let done: moonlet_proto::types::TeamAsk = c.request(methods::TEAM_ANSWER, answer).await.map_err(plain)?;
+                    println!("Answered ask {}.", done.id);
+                }
+            }
+        }
         Cmd::Project {
             action: ProjectAction::Ls { json },
         } => {
@@ -1424,4 +1478,20 @@ fn plain(e: anyhow::Error) -> anyhow::Error {
 
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// `moonlet team ls`: one line a teammate.
+fn team_lines(team: &[moonlet_proto::types::TeamMember]) -> String {
+    team.iter()
+        .map(|m| {
+            format!(
+                "{:<12} {:<20} reports to {}{}{}\n",
+                m.name,
+                m.role,
+                m.reports_to.as_deref().unwrap_or("the user"),
+                if m.paused { ", paused" } else { "" },
+                if m.you { " (you)" } else { "" },
+            )
+        })
+        .collect()
 }

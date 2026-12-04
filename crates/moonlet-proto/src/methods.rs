@@ -107,6 +107,20 @@ pub const TEAM_TASKS: &str = "team.tasks";
 /// [`TeamTaskRequest`] → the app's result: a teammate's chat asks the app
 /// to move a task, comment on it or read its comments (X127).
 pub const TEAM_TASK_REQUEST: &str = "team.task_request";
+/// [`TeamTerminal`] → [`TeamMember`]s: the teammates of the workspace of
+/// the teammate whose chat asks (X131).
+pub const TEAM_ROSTER: &str = "team.roster";
+/// [`TeamAskRequest`] → [`TeamAsk`]: a teammate's chat asks another
+/// teammate of its workspace, whose chat gets the question (X131).
+pub const TEAM_ASK: &str = "team.ask";
+/// [`TeamAnswer`] → [`TeamAsk`]: the asked teammate's chat answers, and the
+/// chat that asked gets the answer (X131).
+pub const TEAM_ANSWER: &str = "team.answer";
+/// `{}` → [`TeamAsk`]s of this host, oldest first (X131).
+pub const TEAM_ASKS: &str = "team.asks";
+/// `{ id }` → `Session`: the session a teammate started becomes the user's
+/// own, out of the teammate's reach (X131). The id is the session's.
+pub const TEAM_TAKE_OVER: &str = "team.take_over";
 pub const WORKSPACE_CREATE: &str = "workspace.create";
 pub const WORKSPACE_LIST: &str = "workspace.list";
 pub const WORKSPACE_UPDATE: &str = "workspace.update";
@@ -2184,6 +2198,9 @@ pub struct TeamUpdate {
     /// Replaces the connectors its chat uses without asking.
     #[serde(default)]
     pub connectors: Option<Vec<String>>,
+    /// The id of the teammate it reports to; empty for the user (X131).
+    #[serde(default)]
+    pub reports_to: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2198,6 +2215,26 @@ pub struct TeamTaskRequest {
     #[serde(default)]
     pub token: String,
     pub action: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamAskRequest {
+    pub terminal: TerminalId,
+    #[serde(default)]
+    pub token: String,
+    /// The name of the teammate asked.
+    pub to: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamAnswer {
+    pub terminal: TerminalId,
+    #[serde(default)]
+    pub token: String,
+    /// The id of the ask answered.
+    pub id: String,
+    pub text: String,
 }
 
 /// `project.list`'s params: all absent for every project.
