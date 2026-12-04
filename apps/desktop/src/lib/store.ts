@@ -292,6 +292,8 @@ interface State extends UiPersist {
     | { kind: "new-workspace" }
     /** Hire a teammate into a workspace (X127). */
     | { kind: "hire"; host: string; workspace: string; role?: string }
+    /** Add a routine to a teammate, or edit one (X132). */
+    | { kind: "routine"; host: string; teammate: string; routine?: string }
     /** New design system (X64), in a workspace. */
     | { kind: "new-design-system"; host: string; workspace: string }
     /** New design (X65). */

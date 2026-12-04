@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Session, TeamAsk, Teammate } from "./protocol";
-import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, reportsOptions, stopTargets, teamRows, teammateMeta, teammateWork, toggleProject, withTemplate, workspaceProjects } from "./team";
+import type { Routine, Session, TeamAsk, Teammate } from "./protocol";
+import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, dollars, emptyRoutine, limitCard, limitPicks, reportsOptions, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, timeOfDay, withRoutine, withoutRoutine, teamRows, teammateMeta, teammateWork, toggleProject, withTemplate, workspaceProjects } from "./team";
 
 const mate = (over: Partial<Teammate>): Teammate => ({
   id: "t1",
@@ -303,5 +303,94 @@ describe("a teammate's Profile", () => {
   it("turns a connector on and off", () => {
     expect(toggleConnector(mate({ connectors: ["Linear"] }), "Slack")).toEqual({ id: "t1", connectors: ["Linear", "Slack"] });
     expect(toggleConnector(mate({ connectors: ["Linear"] }), "Linear")).toEqual({ id: "t1", connectors: [] });
+  });
+});
+
+describe("routines", () => {
+  const standUp: Routine = { id: "r1", name: "Morning stand-up", on: true, when: { kind: "schedule", at: "9:00" }, text: "Summarise the Acme board.", working_days: true };
+  const refine: Routine = { id: "r2", name: "Refine new tasks", on: true, when: { kind: "task", board: "Acme", column: "Todo" }, text: "Refine it.", working_days: false };
+
+  it("says when a routine runs", () => {
+    expect(routineWhen(standUp)).toBe("Weekdays at 9:00.");
+    expect(routineWhen({ ...standUp, working_days: false })).toBe("Every day at 9:00.");
+    expect(routineWhen(refine)).toBe("When a task lands in Todo on Acme.");
+    expect(routineWhen({ ...refine, working_days: true })).toBe("When a task lands in Todo on Acme. On working days.");
+    expect(routineWhen({ when: { kind: "session", change: "pr_ready" }, working_days: false })).toBe("When a session's pull request is ready.");
+    expect(routineWhen({ when: { kind: "session", change: "pr_merged" }, working_days: false })).toBe("When a session's pull request merges.");
+  });
+
+  it("reads a time of day", () => {
+    expect([timeOfDay("9:00"), timeOfDay(" 09:05 "), timeOfDay("14:30")]).toEqual(["9:00", "9:05", "14:30"]);
+    expect([timeOfDay("24:00"), timeOfDay("9:60"), timeOfDay("9"), timeOfDay("nine")]).toEqual([null, null, null, null]);
+  });
+
+  it("makes a routine from the dialog once nothing is missing", () => {
+    const form = { ...emptyRoutine("Acme", "Testing"), name: " Hand to QA ", text: " Ask Quinn to test it. " };
+    expect(routineOf(form)).toEqual({ id: "", name: "Hand to QA", on: true, when: { kind: "task", board: "Acme", column: "Testing" }, text: "Ask Quinn to test it.", working_days: true });
+    expect(routineOf({ ...form, name: " " })).toBeNull();
+    expect(routineOf({ ...form, text: "" })).toBeNull();
+    expect(routineOf({ ...form, column: "" })).toBeNull();
+    expect(routineOf({ ...form, kind: "schedule", at: "25:00" })).toBeNull();
+    expect(routineOf({ ...form, kind: "schedule", at: "08:30", workingDays: false })?.when).toEqual({ kind: "schedule", at: "8:30" });
+    expect(routineOf({ ...form, kind: "session", change: "pr_merged" })?.when).toEqual({ kind: "session", change: "pr_merged" });
+  });
+
+  it("fills the dialog from a routine, and back", () => {
+    expect(routineOf(routineForm(standUp))).toEqual(standUp);
+    expect(routineOf(routineForm(refine))).toEqual(refine);
+  });
+
+  it("adds, edits, switches and removes a routine", () => {
+    const t = mate({ routines: [standUp, { ...refine, on: false }] });
+    expect(withRoutine(mate({}), standUp)).toEqual({ id: "t1", routines: [standUp] });
+    expect(withRoutine(t, { ...refine, text: "Split it.", on: true }).routines).toEqual([standUp, { ...refine, text: "Split it.", on: false }]);
+    expect(routineSwitched(t, "r2", true).routines).toEqual([standUp, refine]);
+    expect(withoutRoutine(t, "r1").routines).toEqual([{ ...refine, on: false }]);
+  });
+});
+
+describe("limits", () => {
+  it("offers the usual picks, the teammate's own, and No limit", () => {
+    expect(limitPicks(4, [4, 8], String)).toEqual([
+      { value: 4, label: "4", on: true },
+      { value: 8, label: "8", on: false },
+      { value: 0, label: "No limit", on: false },
+    ]);
+    expect(limitPicks(null, [20, 50], dollars).map((p) => [p.label, p.on])).toEqual([
+      ["$20", false],
+      ["$50", false],
+      ["No limit", true],
+    ]);
+    expect(limitPicks(35, [20, 50], dollars).map((p) => p.label)).toEqual(["$20", "$35", "$50", "No limit"]);
+  });
+
+  it("writes dollars with cents only when there are some", () => {
+    expect([dollars(20), dollars(4.125), dollars(0.5)]).toEqual(["$20", "$4.13", "$0.50"]);
+  });
+
+  it("shows the limit card at the daily limit", () => {
+    expect(limitCard(mate({ spent_today: 20, limit_today: 20 }))).toBeNull();
+    expect(limitCard(mate({ at_limit: true, spent_today: 20.004, limit_today: 20, skipped_today: ["Refine new tasks"] }))).toEqual({
+      title: "Daily limit reached",
+      line: '$20.00 of $20 spent today · "Refine new tasks" skipped',
+      raiseTo: 50,
+      raise: "Raise to $50 for today",
+    });
+    expect(limitCard(mate({ at_limit: true, spent_today: 50, limit_today: 50 }))?.raise).toBe("Raise to $100 for today");
+  });
+
+  it("says why a teammate rests", () => {
+    expect(teammateNotice(mate({}))).toBeNull();
+    expect(teammateNotice(mate({ at_limit: true }))).toBe("Stopped at the daily limit");
+    expect(teammateNotice(mate({ paused: true, at_limit: true }))).toBe("Paused · routines do not run, messages wait");
+  });
+
+  it("ends a row with the limit mark, and with the ask mark while a task change waits", () => {
+    const team = [mate({ at_limit: true }), mate({ id: "t2", name: "Quinn" })];
+    expect(teamRows(team, "w1", {}, [{ teammate: "t2" }]).map((r) => r.end)).toEqual(["limit", "ask"]);
+  });
+
+  it("adds what the teammate spent today to the Work summary", () => {
+    expect(teammateWork(mate({ spent_today: 4.12 }), [], [], [], [], {}).summary).toBe("No sessions · $4.12 today");
   });
 });

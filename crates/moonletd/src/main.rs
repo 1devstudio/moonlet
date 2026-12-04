@@ -408,6 +408,8 @@ fn run_daemon(
         daemon.follow_merges();
         // Sessions archived once their PR merges (X116).
         daemon.follow_prs();
+        // Teammates' spending and scheduled routines (X132).
+        daemon.follow_team();
         // Design systems and designs on every member of the account (X71).
         daemon.keep_design_copies();
         daemon.keep_session_copies();

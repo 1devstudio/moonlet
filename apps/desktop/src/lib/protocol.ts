@@ -1035,9 +1035,43 @@ export interface Teammate {
   connectors?: string[];
   /** The teammate it reports to (X131); none is the user. */
   reports_to?: string | null;
+  /** What it does on its own (X132). */
+  routines?: Routine[];
+  /** The most sessions it runs at once, and dollars a day (X132); none is no limit. */
+  max_sessions?: number | null;
+  spend_per_day?: number | null;
+  /** What it spent today, and the limit that counts today. */
+  spent_today?: number;
+  limit_today?: number | null;
+  at_limit?: boolean;
+  /** The routines skipped today at the limit, by name. */
+  skipped_today?: string[];
   /** Its chat's terminal, once started. */
   chat?: number | null;
   hired_at: number;
+}
+
+export type RoutineWhen = { kind: "schedule"; at: string } | { kind: "task"; board: string; column: string } | { kind: "session"; change: "pr_ready" | "pr_merged" };
+
+/** Something a teammate does on its own (X132): a message in its chat. */
+export interface Routine {
+  /** Given by the daemon; empty for one being added. */
+  id: string;
+  name: string;
+  on: boolean;
+  when: RoutineWhen;
+  text: string;
+  working_days: boolean;
+  last_ran?: number | null;
+}
+
+/** A change to a task a teammate waits for the user to allow (X132). */
+export interface BoardAsk {
+  id: string;
+  teammate: string;
+  title: string;
+  detail?: string;
+  at: number;
 }
 
 /** What one teammate asked another (X131), and the answer once given. */
@@ -1772,6 +1806,8 @@ export const M = {
   teamLetGo: "team.let_go",
   teamChat: "team.chat",
   teamAsks: "team.asks",
+  teamBoardAsks: "team.board_asks",
+  teamBoardAnswer: "team.board_answer",
   teamTakeOver: "team.take_over",
   workspaceList: "workspace.list",
   workspaceCreate: "workspace.create",

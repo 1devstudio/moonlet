@@ -366,6 +366,9 @@ pub struct SessionManager {
     kept_listed: Mutex<std::collections::BTreeSet<String>>,
     /// What GitHub last said about each session's PR and about stacks (X108).
     prs: crate::pr_cache::PrCache,
+    board_asks: crate::team::BoardAsks,
+    /// The sessions each teammate is starting right now (X132), by its id.
+    starting: Mutex<BTreeMap<String, usize>>,
     /// This host's teammates (X127).
     team: crate::team::Team,
 }
@@ -510,6 +513,21 @@ fn clean_labels(labels: Vec<moonlet_proto::types::SessionLabel>) -> Result<Vec<m
     Ok(kept)
 }
 
+/// A place among a teammate's sessions, held while one is being started.
+struct StartingSession<'a> {
+    held: &'a Mutex<BTreeMap<String, usize>>,
+    teammate: String,
+}
+
+impl Drop for StartingSession<'_> {
+    fn drop(&mut self) {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = held.get_mut(&self.teammate) {
+            *n = n.saturating_sub(1);
+        }
+    }
+}
+
 impl SessionManager {
     pub fn load(
         file: PathBuf,
@@ -551,6 +569,8 @@ impl SessionManager {
         let mgr = Arc::new(Self {
             state: Mutex::new(state),
             prs,
+            board_asks: Default::default(),
+            starting: Default::default(),
             team,
             file,
             worktrees_root,
@@ -723,7 +743,7 @@ impl SessionManager {
         self.team.list()
     }
 
-    fn emit_team(&self) {
+    pub fn emit_team(&self) {
         self.terminals.emit(Message::event(methods::EV_TEAM_CHANGED, serde_json::json!({})));
     }
 
@@ -1039,14 +1059,169 @@ impl SessionManager {
 
     /// The workspace in which the teammate whose chat is `t` may send the
     /// app a task request of `kind` (X127); refused for any other terminal.
-    pub fn teammate_task_workspace(&self, t: TerminalId, token: &str, kind: &str) -> Result<String> {
+    /// Also the teammate, and whether the user is asked first (X132).
+    pub fn teammate_task_workspace(&self, t: TerminalId, token: &str, kind: &str) -> Result<(String, Teammate, crate::team::TaskLeave)> {
         let m = self.teammate_of(t).context("only a teammate's chat changes tasks this way")?;
         // Proven by the secret only that chat's agent was given.
         if !self.team.holds_token(&m.id, token) {
             bail!("this is not {}'s chat", m.name);
         }
-        crate::team::may_ask_task(&m, kind)?;
-        Ok(m.workspace)
+        let leave = crate::team::may_ask_task(&m, kind)?;
+        Ok((m.workspace.clone(), m, leave))
+    }
+
+    /// The sessions teammate `id` started that are still its own.
+    fn teammate_sessions(&self, id: &str) -> Vec<Session> {
+        self.list_sessions().into_iter().filter(|s| !s.archived && s.teammate.as_deref() == Some(id)).collect()
+    }
+
+    /// How many sessions of teammate `id` run now (X132): those whose agent
+    /// works or waits for an answer, and those started in the last minute,
+    /// whose agent may not have begun.
+    fn teammate_running(&self, id: &str, now: u64) -> usize {
+        let terminals = self.terminals.list();
+        self.teammate_sessions(id)
+            .iter()
+            .filter(|s| {
+                let busy = terminals.iter().any(|i| s.terminals.contains(&i.id) && matches!(i.agent_state, moonlet_proto::types::AgentState::Working | moonlet_proto::types::AgentState::Blocked));
+                busy || now.saturating_sub(s.created_at) < 60_000
+            })
+            .count()
+    }
+
+    /// Refuses teammate `t` a new session at its limits (X132). What it
+    /// returns holds a place among the teammate's sessions until the new
+    /// one is listed, so sessions asked for at one moment cannot each see
+    /// room for one more.
+    fn check_teammate_limits(&self, t: &Teammate) -> Result<StartingSession<'_>> {
+        if t.at_limit {
+            bail!("{} reached its daily limit of {}; the user can raise it", t.name, crate::routines::dollars(t.limit_today.unwrap_or_default()));
+        }
+        let mut starting = self.starting.lock().unwrap();
+        if let Some(most) = t.max_sessions {
+            let held = starting.get(&t.id).copied().unwrap_or(0);
+            if self.teammate_running(&t.id, now_ms()) + held >= most as usize {
+                bail!("{} runs {most} sessions at once at most; wait for one to finish with `session wait <id>`", t.name);
+            }
+        }
+        *starting.entry(t.id.clone()).or_default() += 1;
+        Ok(StartingSession { held: &self.starting, teammate: t.id.clone() })
+    }
+
+    /// Reads what each teammate's chats cost and adds it to what it spent
+    /// today (X132). One that reaches its limit is stopped: its chat and the
+    /// agents of its sessions are interrupted. Returns those stopped now.
+    pub fn sample_team_spend(&self) -> Vec<Teammate> {
+        let Some(chats) = self.chats.get() else { return Vec::new() };
+        let today = crate::team::today();
+        let (mut stopped, mut any) = (Vec::new(), false);
+        for t in self.team.list() {
+            let own: Vec<TerminalId> = t.chat.into_iter().chain(self.teammate_sessions(&t.id).into_iter().flat_map(|s| s.terminals)).collect();
+            let costs: Vec<(String, f64)> = own.iter().filter_map(|id| Some((id.to_string(), chats.state(*id).ok()?.cost_usd))).collect();
+            let (changed, reached) = self.team.spend_read(&t.id, &today, &costs).unwrap_or_default();
+            any |= changed || reached;
+            if reached {
+                for id in &own {
+                    let _ = chats.interrupt(*id);
+                }
+                stopped.push(t);
+            }
+        }
+        // What was spent shows as it grows.
+        if any {
+            self.emit_team();
+        }
+        stopped
+    }
+
+    /// Runs routine `r` of teammate `t` as a message in its chat (X132),
+    /// started when it has none. A paused teammate runs nothing; one at
+    /// its limit skips the run, which is named among today's skipped.
+    fn run_routine(&self, t: &Teammate, r: &moonlet_proto::types::Routine, cause: &str, now: u64) -> Result<bool> {
+        if t.paused {
+            return Ok(false);
+        }
+        if t.at_limit {
+            self.team.routine_skipped(&t.id, &r.id, &crate::team::today(), now)?;
+            self.emit_team();
+            return Ok(false);
+        }
+        let bin = self.cli.get().context("no moonlet command")?;
+        let chat = self.teammate_chat(&t.id, bin)?;
+        // Recorded first: a routine whose message fails is not sent again each tick.
+        self.team.routine_ran(&t.id, &r.id, now)?;
+        self.chats.get().context("no chat runtime")?.send(chat, &crate::routines::run_message(r, cause), &[])?;
+        self.emit_team();
+        Ok(true)
+    }
+
+    /// Runs the scheduled routines that are due at `now`, in a zone
+    /// `offset_s` seconds east of UTC (X132). Returns how many ran.
+    pub fn run_due_routines(&self, now: u64, offset_s: i64) -> usize {
+        let mut ran = 0;
+        for t in self.team.list() {
+            for r in &t.routines {
+                if crate::routines::schedule_due(r, now, offset_s).is_some() {
+                    match self.run_routine(&t, r, "", now) {
+                        Ok(true) => ran += 1,
+                        Ok(false) => {}
+                        Err(e) => tracing::warn!("routine {} of {}: {e:#}", r.name, t.name),
+                    }
+                }
+            }
+        }
+        ran
+    }
+
+    /// Runs the routines of `workspace`'s teammates that wait for a task
+    /// landing in a column (X132), given the workspace's boards before and
+    /// after. Returns how many ran.
+    pub fn run_task_routines(&self, workspace: &str, old: &serde_json::Value, new: &serde_json::Value, now: u64, offset_s: i64) -> usize {
+        let moves = crate::routines::task_moves(old, new);
+        let mut ran = 0;
+        for t in self.team.list().into_iter().filter(|t| t.workspace == workspace) {
+            for r in t.routines.iter().filter(|r| crate::routines::runs_today(r, now, offset_s)) {
+                for m in moves.iter().filter(|m| crate::routines::waits_for_task(r, m)) {
+                    // The tracker's words, which others write: each on one line.
+                    let line = crate::routines::one_line;
+                    let cause = format!("{} ({}) moved to {} on {}.", line(&m.key), line(&m.title), line(&m.column), line(&m.board));
+                    match self.run_routine(&t, r, &cause, now) {
+                        Ok(true) => ran += 1,
+                        Ok(false) => {}
+                        Err(e) => tracing::warn!("routine {} of {}: {e:#}", r.name, t.name),
+                    }
+                }
+            }
+        }
+        ran
+    }
+
+    /// Runs the routines that wait for `change` of a session, for the
+    /// teammate that started session `s` (X132).
+    fn run_session_routines(&self, s: &Session, change: &str, cause: &str) {
+        let Some(t) = s.teammate.as_deref().and_then(|id| self.team.get(id)) else { return };
+        let now = now_ms();
+        let offset = crate::team::local_offset_s(now);
+        for r in t.routines.iter().filter(|r| crate::routines::runs_today(r, now, offset) && crate::routines::waits_for_session(r, change)) {
+            if let Err(e) = self.run_routine(&t, r, cause, now) {
+                tracing::warn!("routine {} of {}: {e:#}", r.name, t.name);
+            }
+        }
+    }
+
+    /// What changed about session `s`'s pull request, for the routines of
+    /// the teammate that started it (X132): it is ready once open and no
+    /// draft, and merged once.
+    fn pr_changed(&self, s: &Session, before: Option<&PullRequest>, after: Option<&PullRequest>) {
+        let Some(pr) = after else { return };
+        let ready = |p: &PullRequest| p.state == "open" && !p.draft;
+        let (was_ready, was_merged) = (before.is_some_and(ready), before.is_some_and(|p| p.state == "merged"));
+        if ready(pr) && !was_ready {
+            self.run_session_routines(s, "pr_ready", &format!("The pull request of the session {} ({}) is ready: {}", crate::routines::one_line(&s.name), s.id, crate::routines::one_line(&pr.url)));
+        }
+        if pr.state == "merged" && !was_merged {
+            self.run_session_routines(s, "pr_merged", &format!("The pull request of the session {} ({}) merged: {}", crate::routines::one_line(&s.name), s.id, crate::routines::one_line(&pr.url)));
+        }
     }
 
     /// The teammate whose chat is `t`, proven by the secret only that
@@ -1102,6 +1277,22 @@ impl SessionManager {
         }
         self.emit_team();
         Ok(ask)
+    }
+
+    /// The task changes teammates wait for the user to allow (X132).
+    pub fn board_asks(&self) -> &crate::team::BoardAsks {
+        &self.board_asks
+    }
+
+    /// Answers board ask `id`; with `always`, the teammate's Board changes
+    /// are allowed from now on.
+    pub fn answer_board_ask(&self, id: &str, allow: bool, always: bool, bin: &Path) -> Result<()> {
+        let ask = self.board_asks.answer(id, allow).context("this was answered already")?;
+        if allow && always {
+            self.update_teammate(TeamUpdate { id: ask.teammate, board_changes: Some(true), ..Default::default() }, bin)?;
+        }
+        self.emit_team();
+        Ok(())
     }
 
     /// What teammates asked each other, oldest first (X131).
@@ -2231,10 +2422,13 @@ impl SessionManager {
             req.mode = Some(crate::chat::spawned_mode(req.mode.as_deref(), t.mode.as_deref())?);
         }
         // It keeps to its projects, and its sessions are its workspace's.
+        // Held until this returns: by then the session is listed, or failed.
+        let mut starting = None;
         if let Some(t) = &teammate {
             if t.paused {
                 bail!("{} is paused", t.name);
             }
+            starting = Some(self.check_teammate_limits(t)?);
             let held = self.state.lock().unwrap().holds_project(&t.workspace, &repo.id, None);
             if !crate::team::may_work_in(t, &repo.id, held) {
                 bail!("{} may not work in {}", t.name, repo.name);
@@ -2943,11 +3137,12 @@ impl SessionManager {
             return git::pr_status(path).await;
         };
         let saved = self.prs.session(&s.id).and_then(|k| k.pr);
-        if let Some(pr) = saved.filter(|pr| pr.state == "merged" && s.pr == Some(pr.number)) {
+        if let Some(pr) = saved.clone().filter(|pr| pr.state == "merged" && s.pr == Some(pr.number)) {
             return Ok(Some(pr));
         }
         let found = self.look_up_pr(path, &s).await?;
         self.prs.set_session(&s.id, found.clone(), now_ms(), &self.live_ids());
+        self.pr_changed(&s, saved.as_ref(), found.as_ref());
         Ok(found)
     }
 
@@ -6218,6 +6413,120 @@ mod tests {
         let st = chats.state(chat).unwrap();
         assert!(st.items.iter().any(|i| i.text == note) || st.queued.iter().any(|q| q.text == note));
         assert_eq!(mgr.take_over_session(&s.id).unwrap_err().to_string(), "no teammate started this session");
+    }
+
+    /// X132: a teammate starts no more sessions at once than its limit.
+    #[tokio::test]
+    async fn a_teammate_runs_no_more_sessions_at_once_than_its_limit() {
+        let (repo, _home, mgr, _chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        let t = mgr.hire_teammate(TeamHire { workspace: ws, name: "Mira".into(), role: "CTO".into(), ..Default::default() }).unwrap();
+        mgr.update_teammate(TeamUpdate { id: t.id.clone(), max_sessions: Some(1), ..Default::default() }, bin).unwrap();
+        let chat = mgr.teammate_chat(&t.id, bin).unwrap();
+        mgr.create_session(spawn_req(&r.id, "First", None, Some(chat))).await.unwrap();
+        let err = mgr.create_session(spawn_req(&r.id, "Second", None, Some(chat))).await.unwrap_err();
+        assert_eq!(err.to_string(), "Mira runs 1 sessions at once at most; wait for one to finish with `session wait <id>`");
+        // Two asked for at one moment with room for one: one starts.
+        mgr.update_teammate(TeamUpdate { id: t.id.clone(), max_sessions: Some(2), ..Default::default() }, bin).unwrap();
+        let (a, b) = tokio::join!(mgr.create_session(spawn_req(&r.id, "Third", None, Some(chat))), mgr.create_session(spawn_req(&r.id, "Fourth", None, Some(chat))));
+        assert_eq!([a.is_ok(), b.is_ok()].iter().filter(|ok| **ok).count(), 1, "{:?} {:?}", a.err().map(|e| e.to_string()), b.err().map(|e| e.to_string()));
+        // No limit: it starts another.
+        mgr.update_teammate(TeamUpdate { id: t.id.clone(), max_sessions: Some(0), ..Default::default() }, bin).unwrap();
+        mgr.create_session(spawn_req(&r.id, "Second", None, Some(chat))).await.unwrap();
+    }
+
+    /// X132: at its daily limit a teammate is stopped: it starts no session
+    /// and its routines are skipped, until the user raises the limit.
+    #[tokio::test]
+    async fn a_teammate_at_its_daily_limit_stops_until_the_limit_is_raised() {
+        use moonlet_proto::types::{Routine, RoutineWhen};
+        let (repo, _home, mgr, chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        mgr.set_cli(bin);
+        let t = mgr.hire_teammate(TeamHire { workspace: ws, name: "Mira".into(), role: "CTO".into(), ..Default::default() }).unwrap();
+        let stand_up = Routine { id: String::new(), name: "Stand-up".into(), on: true, when: RoutineWhen::Schedule { at: "9:00".into() }, text: "Summarise.".into(), working_days: false, since: 0, last_ran: None };
+        // The fake agent's first turn costs $0.01.
+        mgr.update_teammate(TeamUpdate { id: t.id.clone(), spend_per_day: Some(0.01), routines: Some(vec![stand_up]), ..Default::default() }, bin).unwrap();
+        let chat = mgr.teammate_chat(&t.id, bin).unwrap();
+        wait_until("the first turn never ended", || chats.state(chat).is_ok_and(|st| st.status == "done")).await;
+        assert_eq!(mgr.sample_team_spend().iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Mira"]);
+        assert!(mgr.sample_team_spend().is_empty(), "stopped once");
+        let now = mgr.team.get(&t.id).unwrap();
+        assert_eq!((now.spent_today, now.limit_today, now.at_limit), (0.01, Some(0.01), true));
+        let err = mgr.create_session(spawn_req(&r.id, "Search", None, Some(chat))).await.unwrap_err();
+        assert_eq!(err.to_string(), "Mira reached its daily limit of $0.01; the user can raise it");
+        // 9:00 three days on, in UTC: the routine is skipped, and named.
+        let nine = (now_ms() / 86_400_000 + 3) * 86_400_000 + 9 * 3_600_000;
+        assert_eq!(mgr.run_due_routines(nine, 0), 0);
+        assert_eq!(mgr.team.get(&t.id).unwrap().skipped_today, ["Stand-up"]);
+        // Raised for today, it works again.
+        let raised = mgr.update_teammate(TeamUpdate { id: t.id.clone(), raise_today: Some(50.0), ..Default::default() }, bin).unwrap();
+        assert_eq!((raised.limit_today, raised.at_limit), (Some(50.0), false));
+        mgr.create_session(spawn_req(&r.id, "Search", None, Some(chat))).await.unwrap();
+    }
+
+    /// X132: a routine runs as a message in its teammate's chat: at its
+    /// time, when a task lands in its column, and when a session's pull
+    /// request is ready.
+    #[tokio::test]
+    async fn a_routine_runs_as_a_message_in_its_teammates_chat() {
+        use moonlet_proto::types::{Routine, RoutineWhen};
+        let (repo, _home, mgr, chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        mgr.set_cli(bin);
+        let t = mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: "Mira".into(), role: "CTO".into(), ..Default::default() }).unwrap();
+        let routine = |name: &str, when: RoutineWhen, text: &str| Routine { id: String::new(), name: name.into(), on: true, when, text: text.into(), working_days: false, since: 0, last_ran: None };
+        let routines = vec![
+            routine("Stand-up", RoutineWhen::Schedule { at: "9:00".into() }, "Summarise."),
+            routine("Refine", RoutineWhen::Task { board: "Acme".into(), column: "Todo".into() }, "Refine it."),
+            routine("Hand to QA", RoutineWhen::Session { change: "pr_ready".into() }, "Ask Quinn to test it."),
+        ];
+        mgr.update_teammate(TeamUpdate { id: t.id.clone(), routines: Some(routines), max_sessions: Some(0), ..Default::default() }, bin).unwrap();
+        let said = |text: &str| {
+            let chat = mgr.team.get(&t.id).unwrap().chat.expect("the routine starts the chat");
+            let st = chats.state(chat).unwrap();
+            st.items.iter().any(|i| i.kind == "user" && i.text == text) || st.queued.iter().any(|q| q.text == text)
+        };
+
+        // 9:00 three days on, in UTC: once, and not a minute before.
+        let nine = (now_ms() / 86_400_000 + 3) * 86_400_000 + 9 * 3_600_000;
+        assert_eq!(mgr.run_due_routines(nine - 60_000, 0), 0);
+        assert_eq!(mgr.run_due_routines(nine, 0), 1);
+        assert!(said("Routine · Stand-up\n\nSummarise."));
+        assert_eq!(mgr.run_due_routines(nine + 60_000, 0), 0, "once a day");
+        assert_eq!(mgr.team.get(&t.id).unwrap().routines[0].last_ran, Some(nine));
+
+        // A task new to a shared board, in the routine's column.
+        let board = |keys: &[&str]| {
+            serde_json::json!({
+                "boards": [{"id": "b1", "name": "Acme"}],
+                "tasks": keys.iter().map(|k| serde_json::json!({"connection": "linear:acme", "key": k, "title": "Export orders", "tracker": {"state": "Todo"}})).collect::<Vec<_>>(),
+                "boardData": {"b1": {"keys": keys.iter().map(|k| format!("linear:acme {k}")).collect::<Vec<_>>()}}
+            })
+        };
+        assert_eq!(mgr.run_task_routines(&ws, &board(&["ACME-1"]), &board(&["ACME-1", "ACME-2"]), nine, 0), 1);
+        assert!(said("Routine · Refine\nACME-2 (Export orders) moved to Todo on Acme.\n\nRefine it."));
+        assert_eq!(mgr.run_task_routines("another", &board(&[]), &board(&["ACME-3"]), nine, 0), 0, "another workspace's board");
+
+        // A session it started gets a pull request that is ready.
+        let chat = mgr.team.get(&t.id).unwrap().chat.unwrap();
+        let s = mgr.create_session(spawn_req(&r.id, "Search", None, Some(chat))).await.unwrap();
+        let pr = |state: &str, draft: bool| -> PullRequest { serde_json::from_value(serde_json::json!({"number": 7, "url": "https://example.com/pr/7", "state": state, "title": "Search", "draft": draft})).unwrap() };
+        mgr.pr_changed(&s, None, Some(&pr("open", true)));
+        let ready = format!("Routine · Hand to QA\nThe pull request of the session Search ({}) is ready: https://example.com/pr/7\n\nAsk Quinn to test it.", s.id);
+        assert!(!said(&ready), "a draft is not ready");
+        mgr.pr_changed(&s, Some(&pr("open", true)), Some(&pr("open", false)));
+        assert!(said(&ready));
+
+        // Paused, nothing runs.
+        mgr.update_teammate(TeamUpdate { id: t.id.clone(), paused: Some(true), ..Default::default() }, bin).unwrap();
+        assert_eq!(mgr.run_due_routines(nine + 86_400_000, 0), 0);
     }
 
     /// X127: the chat asks before anything outside its rules, and the

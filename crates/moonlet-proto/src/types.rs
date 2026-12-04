@@ -1081,10 +1081,77 @@ pub struct Teammate {
     /// The teammate it reports to (X131); none is the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reports_to: Option<String>,
+    /// What it does on its own (X132): each runs as a message in its chat.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routines: Vec<Routine>,
+    /// The most sessions it runs at once (X132); none is no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_sessions: Option<u32>,
+    /// The most it spends a day, in dollars (X132); none is no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spend_per_day: Option<f64>,
+    /// What it spent today, and the limit that counts today: the daily one
+    /// or the one the user raised it to. Worked out when listed.
+    #[serde(default)]
+    pub spent_today: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_today: Option<f64>,
+    /// It reached today's limit: it starts no session, runs no routine and
+    /// asks no teammate until tomorrow or a raised limit.
+    #[serde(default)]
+    pub at_limit: bool,
+    /// The routines skipped today at the limit, by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_today: Vec<String>,
     /// Its chat's terminal, once started.
     #[serde(default)]
     pub chat: Option<u32>,
     pub hired_at: u64,
+}
+
+/// Something a teammate does on its own (X132).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Routine {
+    /// Given by the daemon; empty for one being added.
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    pub on: bool,
+    pub when: RoutineWhen,
+    /// The message its chat gets at each run.
+    pub text: String,
+    /// Only Monday to Friday.
+    #[serde(default)]
+    pub working_days: bool,
+    /// When it was added or last changed: nothing from before counts.
+    #[serde(default)]
+    pub since: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_ran: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RoutineWhen {
+    /// Every day at `at`, as `9:00` or `14:30`, in the host's time.
+    Schedule { at: String },
+    /// A task lands in `column` of the board called `board`.
+    Task { board: String, column: String },
+    /// A session the teammate started changes: `pr_ready` or `pr_merged`.
+    Session { change: String },
+}
+
+/// A change to a task a teammate waits for the user to allow (X132).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardAsk {
+    pub id: String,
+    pub teammate: String,
+    /// "Move ACME-187 to Done?"
+    pub title: String,
+    /// The comment's text, or empty.
+    #[serde(default)]
+    pub detail: String,
+    pub at: u64,
 }
 
 /// What one teammate asked another (X131), and the answer once given.

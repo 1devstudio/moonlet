@@ -1,15 +1,16 @@
 // Teammates (X127): the sidebar's Team section, a teammate's page with its
 // chat, the Hire dialog, and the line saying who started a session.
-import { ChevronDown, ChevronRight, MessageCircleQuestion, MoreHorizontal, Pause, Plus } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleDollarSign, MessageCircleQuestion, MoreHorizontal, Pause, Plus } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { chatKey, useChat } from "../lib/chat";
 import { cx } from "../lib/cx";
 import { rpc } from "../lib/daemon";
 import { M, type AgentState, type Session, type Teammate, type WorkspaceColor } from "../lib/protocol";
 import { errorMessage, selectSession, shownWorkspace, useStore } from "../lib/store";
-import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, type WorkLine, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, connectorSwitches, noConnectors, toggleConnector, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, reportsOptions, sessionMode, teammateWork, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects } from "../lib/team";
-import { asksOf, hire, letGo, openTeammate, setPaused, startChat, stopAll, takeOver, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
+import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, type WorkLine, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, connectorSwitches, noConnectors, toggleConnector, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, limitCard, reportsOptions, sessionMode, teammateNotice, teammateWork, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects } from "../lib/team";
+import { answerBoardAsk, asksOf, boardAsksOf, hire, letGo, openTeammate, setPaused, startChat, stopAll, takeOver, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
 import { AgentView } from "./AgentView";
+import { Routines } from "./TeamRoutines";
 import { Menu } from "./Menu";
 import { Card, Row, Section, SwitchRow } from "./settings/controls";
 import { WorkspaceMark } from "./WorkspaceSwitcher";
@@ -26,7 +27,7 @@ function Zzz({ size = 14 }: { size?: number }) {
   );
 }
 
-const END_LABEL: Record<TeamEnd, string> = { working: "Working", ask: "Needs input", rest: "Resting", paused: "Paused" };
+const END_LABEL: Record<TeamEnd, string> = { working: "Working", ask: "Needs input", rest: "Resting", paused: "Paused", limit: "At the daily limit" };
 
 function RowEnd({ end }: { end: TeamEnd }) {
   const label = END_LABEL[end];
@@ -43,7 +44,7 @@ function RowEnd({ end }: { end: TeamEnd }) {
   }
   return (
     <span role="img" aria-label={label} title={label} className={cx("flex shrink-0", end === "ask" ? "text-blocked" : "text-faint")}>
-      {end === "ask" ? <MessageCircleQuestion size={13} /> : end === "paused" ? <Pause size={13} /> : <Zzz />}
+      {end === "ask" ? <MessageCircleQuestion size={13} /> : end === "paused" ? <Pause size={13} /> : end === "limit" ? <CircleDollarSign size={13} /> : <Zzz />}
     </span>
   );
 }
@@ -61,9 +62,10 @@ export function TeamSection() {
   const team = useTeam((s) => teamOf(s, shown?.host));
   const open = useTeam((s) => s.open);
   const states = useChatStates(shown?.host);
+  const boardAsks = useTeam((s) => boardAsksOf(s, shown?.host));
   const [collapsed, setCollapsed] = useState(false);
   if (!shown) return null;
-  const rows = teamRows(team, shown.id, states);
+  const rows = teamRows(team, shown.id, states, boardAsks);
   return (
     <section aria-label="Team" className="mb-3">
       <div className="group mx-2 flex h-ui-38 items-center gap-1 rounded-lg bg-bg pl-2.5 pr-1.5">
@@ -200,6 +202,7 @@ export function TeammateView({ host, id }: { host: string; id: string }) {
           <div className="relative min-h-0 flex-1">
             <TeammateChat key={t.id} host={host} t={t} />
           </div>
+          <TeammateCards host={host} t={t} onLimits={() => (setPanel(true), setTab("Routines"))} />
         </Pane>
         {panel && (
           <div className="flex w-[360px] shrink-0 flex-col overflow-hidden rounded-[10px] bg-bg">
@@ -210,7 +213,7 @@ export function TeammateView({ host, id }: { host: string; id: string }) {
                 </button>
               ))}
             </div>
-            {tab === "Work" ? <Work key={t.id} host={host} t={t} /> : <Profile key={t.id} host={host} t={t} workspace={workspace} />}
+            {tab === "Work" ? <Work key={t.id} host={host} t={t} /> : tab === "Routines" ? <Routines key={t.id} host={host} t={t} /> : <Profile key={t.id} host={host} t={t} workspace={workspace} />}
           </div>
         )}
       </div>
@@ -218,7 +221,64 @@ export function TeammateView({ host, id }: { host: string; id: string }) {
   );
 }
 
-const PANEL_TABS = ["Work", "Profile"] as const;
+/** What waits for the user under a teammate's chat (X132): a task change
+ *  to allow, the daily limit, and why the teammate rests. */
+function TeammateCards({ host, t, onLimits }: { host: string; t: Teammate; onLimits: () => void }) {
+  const asks = useTeam((s) => boardAsksOf(s, host));
+  const mine = useMemo(() => asks.filter((a) => a.teammate === t.id), [asks, t.id]);
+  const [hidden, setHidden] = useState(false);
+  const limit = limitCard(t);
+  const notice = teammateNotice(t);
+  useEffect(() => {
+    if (!t.at_limit) setHidden(false);
+  }, [t.at_limit]);
+  if (mine.length === 0 && !limit && !notice) return null;
+  return (
+    <div className="flex shrink-0 flex-col gap-2 border-t border-border p-3">
+      {mine.map((a) => (
+        <div key={a.id} role="group" aria-label="Board ask" className="flex flex-col gap-2 rounded-[10px] border border-border bg-panel p-3">
+          <span className="ui-text-13 font-medium text-fg">{a.title}</span>
+          {a.detail && <span className="ui-text-12 whitespace-pre-wrap text-muted">{a.detail}</span>}
+          <div className="flex gap-2">
+            <Button size="sm" variant="primary" onClick={() => answerBoardAsk(host, a.id, true)}>
+              Allow
+            </Button>
+            <Button size="sm" onClick={() => answerBoardAsk(host, a.id, true, true)}>
+              Always allow for {t.name}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => answerBoardAsk(host, a.id, false)}>
+              Deny
+            </Button>
+          </div>
+        </div>
+      ))}
+      {limit && !hidden && (
+        <div role="group" aria-label="Daily limit" className="flex flex-col gap-2 rounded-[10px] border border-border bg-panel p-3">
+          <span className="ui-text-13 font-medium text-fg">{limit.title}</span>
+          <span className="ui-text-12 text-muted">{limit.line}</span>
+          <div className="flex gap-2">
+            <Button size="sm" variant="primary" onClick={() => updateTeammate(host, { id: t.id, raise_today: limit.raiseTo })}>
+              {limit.raise}
+            </Button>
+            <Button size="sm" onClick={() => setHidden(true)}>
+              Resume tomorrow
+            </Button>
+            <Button size="sm" variant="ghost" onClick={onLimits}>
+              Change limits
+            </Button>
+          </div>
+        </div>
+      )}
+      {notice && (
+        <span aria-label="Teammate notice" className="ui-text-12 text-muted">
+          {notice}
+        </span>
+      )}
+    </div>
+  );
+}
+
+const PANEL_TABS = ["Work", "Routines", "Profile"] as const;
 type PanelTab = (typeof PANEL_TABS)[number];
 
 function WorkLines({ title, lines }: { title: string; lines: WorkLine[] }) {
@@ -387,11 +447,7 @@ function Profile({ host, t, workspace }: { host: string; t: Teammate; workspace:
           <SwitchRow label="New projects" hint={`Every project of ${workspace}, and those added later.`} on={t.all_projects} disabled={!sections} onChange={(on) => updateTeammate(host, setAllProjects(t, projects, on))} />
         </Card>
       </Section>
-      <Section title="Boards" hint={`${t.name} reads the boards of ${workspace}.`}>
-        <Card>
-          <SwitchRow label="Board changes" hint={`${t.name} may move tasks and comment on them, as you.`} on={!!t.board_changes} onChange={(on) => updateTeammate(host, { id: t.id, board_changes: on })} />
-        </Card>
-      </Section>
+      <p aria-label="Boards" className="ui-text-12 text-muted">{`${t.name} reads the boards of ${workspace}. Changes follow ${t.name}'s limits, in Routines.`}</p>
       <Section title="Chat" hint={`What ${t.name} does in its own chat. A change counts from ${t.name}'s next message.`}>
         <Field label={`Mode of ${t.name}'s chat`} hint={chatModeHint(t.name, chatMode(t))}>
           <select aria-label="Chat mode" className={selectCls} value={chatMode(t)} onChange={(e) => updateTeammate(host, { id: t.id, chat_mode: e.target.value })}>

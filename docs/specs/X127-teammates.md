@@ -71,7 +71,7 @@ Boards
 - [ ] `moonlet task ls` from a teammate's chat, or from a session's terminal, prints each board of that workspace with its columns and its tasks: key, state, assignees and title. `--board <name>` prints one board, `--json` the whole snapshot.
 - [ ] With no board shared for the workspace it says to open Tasks in moonlet on the Mac; outside a moonlet terminal it says where it runs.
 - [ ] `moonlet task comments <key>` from a teammate's chat prints the task's comments.
-- [ ] `moonlet task move <key> <column>` and `moonlet task comment <key> <text>` are refused with "<name> may not change tasks. Turn on Board changes in <name>'s profile." until the teammate's Board changes are on; then the app makes the change, as it does for a phone (X76). A column is named without regard to case; one the board does not have is refused, listing the board's columns.
+- [ ] `moonlet task move <key> <column>` and `moonlet task comment <key> <text>` wait for the user to allow each change until the teammate's Board changes are allowed (X132). Then the app makes the change, as it does for a phone (X76). A column is named without regard to case; one the board does not have is refused, listing the board's columns.
 - [ ] Any other request, a paused teammate's, one from a terminal that is no teammate's chat, one without the chat's own secret, and one from a process the chat's agent did not start are refused.
 
 Sidebar (pages of the `team` design)
@@ -147,7 +147,7 @@ As drawn in the `team` design: `empty`, `hire`, `hire--projects-open`, `index`, 
 ## Out of scope
 
 - Teammate asks teammate (`moonlet team ask`), the Work tab, Reports to and Take over: X131.
-- Phase 3: routines, events and schedules, limits on sessions and spend, board changes that ask first.
+- Routines, limits on sessions and spend, and board changes that ask first: X132.
 - Phase 4: the phone pages, the team overview.
 - A changed name, role or instructions reaching a chat that already runs: they count from the teammate's next chat.
 - Memory (`MEMORY.md`, `TEAM.md`, the daily log, nightly consolidation) and sharing a teammate between hosts.
