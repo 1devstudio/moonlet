@@ -6,7 +6,7 @@
 // previewed on the canvas, read only.
 
 import { LIBRARY } from "../../lib/designLibrary";
-import { ArrowRight, ChevronDown, Play as PlayIcon, GitBranch, History as HistoryIcon, LayoutGrid, Loader2, Lock, MessageSquare, MessageSquarePlus, MoreHorizontal, PanelLeftClose, PanelLeftOpen, PanelRight, Share2, SwatchBook, Trash2, Undo2 } from "lucide-react";
+import { ArrowRight, ChevronDown, Eye, Play as PlayIcon, GitBranch, History as HistoryIcon, Laptop, LayoutGrid, Loader2, Lock, MessageSquare, MessageSquarePlus, Monitor, MoreHorizontal, PanelLeftClose, PanelLeftOpen, PanelRight, Pencil, Scan, Share2, Smartphone, SwatchBook, Tablet, Trash2, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type Dispatch, type MutableRefObject, type ReactNode, type RefObject, type SetStateAction } from "react";
 import { errorToast, toast, updateSettings, useStore } from "../../lib/store";
 import { chatHasItem, chatKey, revealInChat, useChat } from "../../lib/chat";
@@ -55,7 +55,7 @@ import { selectionOf } from "../../lib/designInspector";
 import { snippetDrags, snippetsOf, type Snippet } from "../../lib/designPalette";
 import { pageUrl, snapshotPageUrl } from "../../lib/designView";
 import { previewBar, previewStep, snapshotTime, type Preview } from "../../lib/designHistory";
-import { VIEWPORTS, canvasKey, canvasScale, canvasZoom, customViewports, fitBox, sizeOf, sizeText, viewportLabel, viewportOf, viewportText, withCustomViewport, type Size } from "../../lib/designViewport";
+import { VIEWPORTS, canvasKey, canvasScale, canvasZoom, customViewports, fitBox, sizeOf, sizeText, viewportLabel, viewportOf, viewportText, withCustomViewport, type Size, type ViewportName } from "../../lib/designViewport";
 import { canvasTakesKeys, inTabAfter, breadcrumb, dragEdit, hintLine, pickEdit, canvasPage, canvasStep, chatAfter, editorStep, isTyping, keyAct, layerPick, modeEntered, onReport, pageMenu, undoOpen, writingPage, type CanvasAct, type PageMenuView, type CanvasMode, type CanvasState, type ChatPanel, type KeyAct, type RailTab } from "../../lib/designCanvas";
 import { keyId } from "../../lib/runActions";
 import { chatCardLookup, commentCardSelector, showsPin, commentsRail, commentsTab, keepAction, openCommentsLabel, pageCounts, sendAll } from "../../lib/designComments";
@@ -807,7 +807,7 @@ export function DesignCanvas({
         </div>
         {/* The canvas's pane (X94); in a session's Design tab, the right panel's. */}
         <div className={cx("flex min-h-0 flex-1 flex-col", !session && "overflow-hidden rounded-[10px] bg-bg")}>
-        <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-border px-3 ui-text-12">
+        <div className="flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap border-b border-border px-3 ui-text-12">
           <ViewportMenu viewport={viewport} onPick={setViewport} onCustom={() => setCustom(true)} />
           <ZoomBar scale={scale} fitted={zoom === null} max={2} keys onZoom={setZoom} />
           {chip && <EditsChip text={chip} />}
@@ -816,29 +816,31 @@ export function DesignCanvas({
           </IconButton>
           <button
             title="Play full screen (P)"
+            aria-label="Play"
             disabled={!names.length}
             onClick={() => playRef.current()}
-            className="flex h-7 items-center gap-1.5 rounded-md border border-border-strong px-2 text-muted hover:text-fg disabled:text-faint"
+            className="flex h-7 shrink-0 items-center rounded-md border border-border-strong px-2 text-muted hover:text-fg disabled:text-faint"
           >
-            <PlayIcon size={12} /> Play
+            <PlayIcon size={12} />
           </button>
           {/* A snapshot previewed is View only, as the History board shows it: no switch. */}
           {!readOnly && (
-          <div role="group" aria-label="Canvas mode" className="flex h-7 items-center rounded-md border border-border-strong p-0.5">
+          <div role="group" aria-label="Canvas mode" className="flex h-7 shrink-0 items-center rounded-md border border-border-strong p-0.5">
             {(["view", "comment", "edit"] as const).map((m) => {
               const locked = m === "edit" && working;
+              const { label, title, Icon } = CANVAS_MODES[m];
+              const LockedOrIcon = locked ? Lock : Icon;
               return (
                 <button
                   key={m}
+                  aria-label={label}
                   aria-pressed={mode === m}
                   disabled={locked}
-                  title={locked ? "Edit opens when Claude stops" : m === "comment" ? "Comment (C)" : m === "edit" ? "Edit (V)" : "View"}
+                  title={locked ? "Edit opens when Claude stops" : title}
                   onClick={() => step(m)}
-                  className={cx("flex h-full items-center gap-1.5 rounded px-2 disabled:text-faint", mode === m ? "bg-raised text-fg" : "text-muted hover:text-fg")}
+                  className={cx("flex h-full items-center rounded px-2 disabled:text-faint", mode === m ? "bg-raised text-fg" : "text-muted hover:text-fg")}
                 >
-                  {m === "comment" ? "Comment" : m === "edit" ? "Edit" : "View"}
-                  {m === "comment" && <kbd className="font-mono ui-text-11 text-faint">C</kbd>}
-                  {m === "edit" && (locked ? <Lock size={11} aria-label="Locked while Claude works" /> : <kbd className="font-mono ui-text-11 text-faint">V</kbd>)}
+                  <LockedOrIcon size={13} aria-hidden />
                 </button>
               );
             })}
@@ -1366,16 +1368,27 @@ function BarView({ bar, onAct }: { bar: Bar; onAct: (a: BarAction) => void }) {
   );
 }
 
+/** The canvas mode switch's buttons: icon, name, and tooltip with the key. */
+const CANVAS_MODES: Record<"view" | "comment" | "edit", { label: string; title: string; Icon: typeof Eye }> = {
+  view: { label: "View", title: "View", Icon: Eye },
+  comment: { label: "Comment", title: "Comment (C)", Icon: MessageSquare },
+  edit: { label: "Edit", title: "Edit (V)", Icon: Pencil },
+};
+
+/** The viewport button's icon for each preset; a custom size gets Scan. */
+const VIEWPORT_ICONS: Record<ViewportName, typeof Monitor> = { Desktop: Monitor, Laptop, Tablet, Phone: Smartphone };
+
 function ViewportMenu({ viewport, onPick, onCustom }: { viewport: Size; onPick: (size: Size) => void; onCustom: () => void }) {
   const label = viewportLabel(viewport);
   const saved = useStore((s) => s.settings.designViewports);
   const customs = useMemo(() => customViewports(saved), [saved]);
   const current = viewportText(viewport);
+  const Icon = label.name === "Custom" ? Scan : VIEWPORT_ICONS[label.name];
   return (
     <Menu
       trigger={(open) => (
-        <button aria-label="Viewport" onClick={open} className="flex h-7 items-center gap-1.5 rounded-md border border-border-strong px-2 text-fg hover:bg-panel-2">
-          {label.name} <span className="font-mono text-faint">{label.size}</span>
+        <button aria-label="Viewport" title={`${label.name} · ${label.size}`} onClick={open} className="flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-border-strong px-2 text-fg hover:bg-panel-2">
+          <Icon size={13} aria-hidden /> <span className="font-mono text-faint">{label.size}</span>
           <ChevronDown size={12} className="text-faint" />
         </button>
       )}

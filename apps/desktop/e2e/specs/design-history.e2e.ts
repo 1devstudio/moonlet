@@ -28,7 +28,7 @@ const rail = () => $('//aside[@aria-label="Right rail"]');
 const row = (n: number) => rail().$(`.//article[@aria-label="Snapshot ${n}"]`);
 const bar = (tone: string) => $(`//div[@role="status"][@data-tone="${tone}"]`);
 const barButton = (label: string) => bar("blue").$(`.//button[normalize-space()="${label}"]`);
-const canvasMode = (label: string) => $(`//div[@role="group"][@aria-label="Canvas mode"]/button[starts-with(normalize-space(), "${label}")]`);
+const canvasMode = (label: string) => $(`//div[@role="group"][@aria-label="Canvas mode"]/button[@aria-label="${label}"]`);
 
 // A design agent whose every turn writes the page, "Turn <n>".
 const WRITING_CLAUDE = String.raw`#!/bin/sh

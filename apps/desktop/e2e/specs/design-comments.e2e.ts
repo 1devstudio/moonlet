@@ -74,7 +74,7 @@ describe("A design's comments", () => {
     // Off the chat's input, where C is text.
     await browser.execute(() => (document.activeElement as HTMLElement | null)?.blur());
     await browser.keys("c");
-    await expect($('//div[@aria-label="Canvas mode"]/button[@aria-pressed="true"]')).toHaveText(expect.stringContaining("Comment"));
+    await expect($('//div[@aria-label="Canvas mode"]/button[@aria-pressed="true"]')).toHaveAttribute("aria-label", "Comment");
     await expect($(sel.text("Hover outlines elements · click pins a comment · ⌥-click picks the parent"))).toBeDisplayed();
     await expect(rail()).toBeDisplayed();
   });
@@ -86,8 +86,8 @@ describe("A design's comments", () => {
     await toggle.click();
     await expect(rail()).toBeDisplayed();
     await toggle.click();
-    await $('//div[@aria-label="Canvas mode"]/button[normalize-space()="View"]').click();
-    await $('//div[@aria-label="Canvas mode"]/button[starts-with(normalize-space(), "Comment")]').click();
+    await $('//div[@aria-label="Canvas mode"]/button[@aria-label="View"]').click();
+    await $('//div[@aria-label="Canvas mode"]/button[@aria-label="Comment"]').click();
     await expect(rail()).toBeDisplayed();
   });
 

@@ -144,7 +144,7 @@ describe("A design's screen", () => {
     await fill('//div[@role="dialog"][@aria-label="Custom viewport"]//input[@aria-label="Width"]', "1024");
     await fill('//div[@role="dialog"][@aria-label="Custom viewport"]//input[@aria-label="Height"]', "768");
     await $('//div[@role="dialog"][@aria-label="Custom viewport"]').$(sel.button("Use this size")).click();
-    await expect($('//button[@aria-label="Viewport"]')).toHaveText(expect.stringContaining("Custom 1024×768"));
+    await expect($('//button[@aria-label="Viewport"]')).toHaveAttribute("title", "Custom · 1024×768");
     await browser.waitUntil(() => readFileSync(join(dir(), "design.toml"), "utf8").includes('viewport = "1024x768"'), { timeoutMsg: "the viewport was not saved" });
     await $('//button[@aria-label="Viewport"]').click();
     await $('//button[starts-with(normalize-space(), "Phone")]').click();

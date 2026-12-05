@@ -116,7 +116,7 @@ export function CardFrame({
  *  takes ⌘-, ⌘= and ⌘0, so the titles name them. */
 export function ZoomBar({ scale, fitted, max, keys = false, onZoom }: { scale: number; fitted: boolean; max: number; keys?: boolean; onZoom: (zoom: number | null) => void }) {
   return (
-    <span className="flex items-center gap-0.5">
+    <span className="flex shrink-0 items-center gap-0.5">
       <IconButton title={keys ? "Zoom out (⌘-)" : "Zoom out"} disabled={!scale} onClick={() => onZoom(zoomStep(scale, -1, max))}>
         <Minus size={13} />
       </IconButton>

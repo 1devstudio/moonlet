@@ -7,12 +7,15 @@ import { fitScale, zoomStep } from "./designView";
 export type Size = [number, number];
 
 /** The viewport menu's presets. */
-export const VIEWPORTS: { name: string; size: Size }[] = [
+export const VIEWPORTS = [
   { name: "Desktop", size: [1440, 900] },
   { name: "Laptop", size: [1280, 800] },
   { name: "Tablet", size: [834, 1112] },
   { name: "Phone", size: [390, 844] },
-];
+] as const satisfies readonly { name: string; size: Size }[];
+
+/** A preset viewport's name. */
+export type ViewportName = (typeof VIEWPORTS)[number]["name"];
 
 /** `WxH` as `design.toml` keeps it, or null when it is no size or there is
  *  none (`design.list` of an older daemon). */
@@ -41,7 +44,7 @@ export function viewportText([w, h]: Size): string {
 }
 
 /** The preset of a size, if it is one. */
-function presetOf([w, h]: Size): { name: string; size: Size } | undefined {
+function presetOf([w, h]: Size): (typeof VIEWPORTS)[number] | undefined {
   return VIEWPORTS.find((v) => v.size[0] === w && v.size[1] === h);
 }
 
@@ -51,7 +54,7 @@ export function sizeText([w, h]: Size): string {
 }
 
 /** What the viewport menu shows: its preset's name, or Custom, and the size. */
-export function viewportLabel(size: Size): { name: string; size: string } {
+export function viewportLabel(size: Size): { name: ViewportName | "Custom"; size: string } {
   return { name: presetOf(size)?.name ?? "Custom", size: sizeText(size) };
 }
 
