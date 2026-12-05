@@ -601,6 +601,7 @@ mod tests {
             "the pages you did not choose, each with why",
             "`<side>/built/<page>.png`",
             "`Spec: <id> · Design: <design folder>`",
+            "ask in a plain line whether to implement the spec or go back to the design",
         ] {
             assert!(skill.contains(said), "{said}");
         }
