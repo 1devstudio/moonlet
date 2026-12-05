@@ -2,7 +2,7 @@
 // and `team.changed`, and the teammate whose page the main area shows.
 
 import { create } from "zustand";
-import { onDaemonEvent, onHostStatus, rpc } from "./daemon";
+import { onDaemonEvent, rpc } from "./daemon";
 import { EV, M, type BoardAsk, type SettingsAsk, type MemoryHit, type MemoryOverview, type Session, type TeamAsk, type TeamEvent, type TeamHire, type Teammate } from "./protocol";
 import { errorToast, toast, useStore } from "./store";
 import { type TeamPatch, patched, stopTargets } from "./team";
@@ -205,8 +205,12 @@ export function startTeam() {
   void onDaemonEvent((e) => {
     if (e.name === EV.teamChanged) void loadTeam(e.host);
   });
-  void onHostStatus((h) => {
-    if (h.status === "connected") void loadTeam(h.id);
+  // Follows the hosts the store keeps, not the window's host-status event:
+  // at start the store lists hosts already connected, whose event came
+  // before this listened, and the team never loaded.
+  useStore.subscribe((s, p) => {
+    if (s.hosts === p.hosts) return;
+    for (const h of Object.values(s.hosts)) if (h.status === "connected" && p.hosts[h.id]?.status !== "connected") void loadTeam(h.id);
   });
   for (const h of Object.values(useStore.getState().hosts)) if (h.status === "connected") void loadTeam(h.id);
   // Opening a session, or another workspace, leaves the teammate's page.

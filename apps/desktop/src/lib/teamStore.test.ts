@@ -1,0 +1,61 @@
+import { describe, expect, it, vi } from "vitest";
+import { startTeam, teamOf, useTeam } from "./teamStore";
+
+/** What the daemon answers, by method. */
+const answers = vi.hoisted(() => ({}) as Record<string, () => unknown>);
+
+vi.mock("./daemon", () => ({
+  rpc: vi.fn((_host: string, method: string) => {
+    const answer = answers[method];
+    return answer ? Promise.resolve().then(answer) : Promise.reject(new Error(`no ${method}`));
+  }),
+  onDaemonEvent: () => Promise.resolve(() => {}),
+  // The window's host-status event went by before anything here listened.
+  onHostStatus: () => Promise.resolve(() => {}),
+}));
+/** The app's hosts as the store holds them, which tests change. */
+const app = vi.hoisted(() => ({
+  hosts: {} as Record<string, { id: string; status: string }>,
+  listeners: [] as ((s: unknown, p: unknown) => void)[],
+}));
+vi.mock("./store", () => ({
+  toast: vi.fn(),
+  errorToast: vi.fn(),
+  useStore: {
+    getState: () => ({ hosts: app.hosts }),
+    subscribe: (cb: (s: unknown, p: unknown) => void) => {
+      app.listeners.push(cb);
+      return () => {};
+    },
+  },
+}));
+
+const settle = () => new Promise((r) => setTimeout(r, 0));
+/** The store's hosts change to `hosts`, as its host-status handler sets them. */
+async function hostsBecome(hosts: typeof app.hosts) {
+  const prev = { hosts: app.hosts };
+  app.hosts = hosts;
+  for (const f of app.listeners) f({ hosts: app.hosts }, prev);
+  await settle();
+}
+
+describe("the teammates the app keeps (X127)", () => {
+  it("loads a host's team when the host list arrives after the team started", async () => {
+    answers["team.list"] = () => [{ id: "4dd6fbb267eb", workspace: "d9a5ed8a3914", name: "Marvin", role: "CTO" }];
+    startTeam();
+    await settle();
+    // The store lists this Mac, already connected, only now.
+    await hostsBecome({ local: { id: "local", status: "connected" } });
+    expect(teamOf(useTeam.getState(), "local").map((t) => t.name)).toEqual(["Marvin"]);
+  });
+
+  it("loads the team again when a host connects again", async () => {
+    await hostsBecome({ local: { id: "local", status: "disconnected" } });
+    answers["team.list"] = () => [
+      { id: "4dd6fbb267eb", workspace: "d9a5ed8a3914", name: "Marvin", role: "CTO" },
+      { id: "21fa5fd9a292", workspace: "d9a5ed8a3914", name: "Watson", role: "Research Partner" },
+    ];
+    await hostsBecome({ local: { id: "local", status: "connected" } });
+    expect(teamOf(useTeam.getState(), "local").map((t) => t.name)).toEqual(["Marvin", "Watson"]);
+  });
+});
