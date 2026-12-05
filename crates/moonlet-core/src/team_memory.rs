@@ -561,6 +561,8 @@ fn wiki_section(wiki: &Path) -> String {
          The wiki is the folder `{wiki}`, shared by every teammate of this workspace and read by the user: write your pages into it.\n\
          \n\
          - `index.md` lists every page with a link and a one-line summary, grouped by category: the team's pages first, then each project's.\n\
+         - Read the wiki's pages with Read, by the paths index.md lists; never use Bash on the wiki. \
+         A page index.md does not list is lost to the team, so every page gets its line.\n\
          - `team/<topic>.md` holds a rule or decision for all projects, `projects/<project>/<topic>.md` one project's, \
          the project named as `project ls` names it. There are no other folders.\n\
          - Every name in the wiki is lowercase letters, digits and `-`, at most 64 of them: `team/release-checklist.md`. \
@@ -581,7 +583,7 @@ fn wiki_section(wiki: &Path) -> String {
          update every page it touches and the index, not only a new page.\n\
          - **Query.** Before a decision, and before briefing a session, read `index.md` and the pages it points to. \
          A session cannot read the wiki: write what it needs into its brief. If the answer you build is worth keeping, offer it to the user as a page.\n\
-         - **Lint.** Every so often, go through the wiki for contradictions, orphan pages, missing links, \
+         - **Lint.** Every so often, go through the wiki for contradictions, missing links, \
          lines of `index.md` that no longer match their page, claims newer sources have overtaken, and {STALE}. \
          Report them to the user as a short list, and change nothing until they answer.\n\
          \n\
@@ -885,6 +887,9 @@ mod tests {
             "Read a page before you change it, change only the lines you mean to, and never write a whole page over. Change an existing page with Edit, never Write: the disk ignores letter case, so a Write to Naming.md replaces naming.md.\n".to_string(),
             "claims newer sources have overtaken, and pages nobody confirmed for about 90 days. Report them to the user as a short list".to_string(),
             "- **Current**: the rule or decision as it stands, in the present tense. When it changes, rewrite it in place.\n".to_string(),
+            // Claude 2.1.337 has no Grep or Glob, and Bash on the wiki is refused.
+            "- Read the wiki's pages with Read, by the paths index.md lists; never use Bash on the wiki. A page index.md does not list is lost to the team, so every page gets its line.\n".to_string(),
+            "- **Lint.** Every so often, go through the wiki for contradictions, missing links, lines of `index.md` that no longer match their page, ".to_string(),
             "A page is never deleted; to retire one, say so in its Current part and point to what replaces it.".to_string(),
             "- Every name in the wiki is lowercase letters, digits and `-`, at most 64 of them: `team/release-checklist.md`.".to_string(),
             "- Never write secrets, tokens, passwords, keys, or personal or health details about anyone in the wiki; write where they live instead.\n".to_string(),
@@ -892,6 +897,7 @@ mod tests {
         ] {
             assert!(told.contains(&line), "{line}\n---\n{told}");
         }
+        assert!(!told.contains("orphan"), "no listing a teammate cannot make");
         assert!(!told.contains("<team-wiki-index>"), "an empty index is left out");
 
         write_team(&shared, "- Ship small PRs (from you)\n", "2026-12-04").unwrap();
