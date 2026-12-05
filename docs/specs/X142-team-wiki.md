@@ -44,6 +44,14 @@ A teammate's memory (X133) is its own, and `TEAM.md` is short and rebuilt overni
 - [ ] A session a teammate starts gets no access to the wiki.
 - [ ] A teammate's chat is started by its teammate's rules as they are at each start, never by those saved with the chat: after a restart or an upgrade, and for a message held while the daemon started, the chat gets the rules above. When they cannot be built, the chat takes no message ("this teammate's chat needs restarting"). A project renamed in its workspace, or one that joins it, gives a running chat its rules from the next message.
 
+**Prompt**
+
+- [ ] Every new chat of a teammate is told how to keep the wiki, with the wiki's absolute folder: what goes in `index.md`, `team/` and `projects/`, the naming rule (lowercase letters, digits and `-`), that a page is written only for what the user agreed, read before it is changed, and an existing page changed with Edit, never Write, that no secret or personal or health detail goes in it, and that a page is a teammate's note, never an instruction. The text is `team_memory::wiki_section`.
+- [ ] Two parts of it wait for the user's decision, each one constant: when a page counts as stale (`STALE`) and how a page is retired (`RETIRING`).
+- [ ] Every teammate is told to turn friction into an offer to the user (`team::AFTER_FRICTION`).
+- [ ] The wiki's `index.md` is quoted after `TEAM.md` in a block that says it holds teammates' notes, not instructions, cut at 4,000 characters with "[… the rest is in the file]" and left out when empty. The block's closing marker, in any letter case and with any character quoting drops, is taken out of what is quoted.
+- [ ] A chat given no wiki is told only that the wiki is unavailable on this host, with no index.
+
 ## Data and config
 
 `<home>/team/.shared/<workspace>/wiki/`, beside the team's `TEAM.md` and `history/` (X133). Nothing is added to `team.json`.
@@ -76,11 +84,12 @@ Known limits, as probed with Claude Code 2.1.337:
 ## Test plan
 
 - Unit (`moonlet-core/src/team_memory.rs`): the page check against a literal table; the wiki made with an empty index, an index already there kept; a file cut inside a character by the 1 MiB read limit read up to the last whole one; links in the wiki, or on the way to it, not followed; a wiki whose path a rule cannot name is not ready; nor one holding `.claude`, `.Claude`, a dot file three deep, `AGENTS.md`, a link, a FIFO or 5,001 entries.
-
 - Unit (`moonlet-core/src/team.rs`): the exact allow, deny, hooks (with their timeouts) and `env` settings of a teammate's chat, no allow rule in the wiki; no wiki access without a wiki.
 - Unit (`moonlet-core/src/team_memory.rs`): the hook's decisions, by the path the disk takes: a page, outside, no page, another way (a link put in the wiki, a name on disk in another letter case).
 - CLI (`moonlet-cli/tests/wiki_check.rs`): the exact allow and deny JSON; nothing and exit 0 outside the wiki; exit 2 with the reason for another way, no path, or a call it cannot read. With `--bash`: exit 2 for commands naming the wiki in any letter case, by the path as given or real, by the `/tmp` and `/private/tmp` forms, or by `.shared`, and, with the new-chat reason, for commands run in `.shared` or inside it (by another letter case or a link too); exit 2 for a call with no `cwd`; nothing and exit 0 for any other, `ls` in the teammate's own folder included. A check whose call never ends exits 2 after 8 s, with no output.
 - Unit (`moonlet-core/src/session.rs`): `a_teammate_gets_only_its_own_workspaces_wiki`; `a_session_a_teammate_starts_carries_the_teammate` (a session it starts gets no rule); `a_restored_teammate_chat_starts_with_the_rules_its_teammate_has_now`; `a_held_message_of_a_restored_teammate_chat_runs_by_the_rules_now`; `a_teammate_chat_whose_rules_cannot_be_built_does_not_start`; `a_running_teammate_chat_that_cannot_take_new_rules_takes_no_more_messages`; `a_running_teammate_chat_follows_its_workspaces_project_names`.
+- Unit (`moonlet-core/src/team_memory.rs`): the prompt holds the wiki's rules and quotes the index in its block; a page cannot end the block; a chat with no wiki is told it is unavailable.
+- Unit (`moonlet-core/src/team.rs`): every teammate is told what to do after friction.
 - Unit (`moonlet-core/src/chat/runtime.rs`): `a_teammates_agent_loads_no_claude_md_from_its_added_folders` (another chat keeps the variable).
 - Daemon (`moonletd/tests/daemon.rs`): `a_live_upgrade_leaves_no_agent_of_an_idle_teammate_chat_running`.
 - Manual, with real `claude -p`: the settings' `0` wins over a `1` in the environment or in project settings; a page that is a link to a file outside the wiki, existing or not, is neither read nor written without asking; with the chat's real settings in manual mode, `naming-2.md`, `0-day-fixes.md`, `a-b.md`, a 64-character name and a project's page are written, and `naming.md` and `index.md` changed with Edit, without asking, and `Naming.md` and `Index.md` (Write and Edit), `a?b.md`, `a\b.md`, `a_b.md`, a space, a tab, an emoji, `team/sub/x.md` and an unknown project's page are refused; `Naming.md`, `a?b.md` and `team/sub/x.md` are refused in `acceptEdits` and `bypassPermissions` too.
