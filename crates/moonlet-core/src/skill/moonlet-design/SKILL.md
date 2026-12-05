@@ -119,7 +119,7 @@ Asked to write the spec from the design:
 - Each criterion about the UI names its page, and names the `data-mid` of the element it describes, such as (`index.html` m24).
 - List the pages you did not choose, each with why, under the criteria.
 
-Then offer **Implement it** and **Back to the design** as the next steps.
+Then ask in a plain line whether to implement the spec or go back to the design.
 
 ### After the build
 

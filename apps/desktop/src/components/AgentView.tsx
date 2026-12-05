@@ -32,7 +32,6 @@ import {
   MessageCircleQuestionMark,
   MessageSquareDashed,
   MoreHorizontal,
-  Play,
   Search,
   ShieldAlert,
   Square,
@@ -48,7 +47,6 @@ import { slashMenu, type SlashRow } from "../lib/sessionDesign";
 import { DEFAULT_MODE, EFFORTS, type ModelChoice, agentEfforts, chatModelPatch, claudeModelLabel, modelMenu, type PlanApproveMode, agentLabel, nextMode, resolvePlanMode, tuiCommand } from "../lib/agents";
 import {
   type QuestionPick,
-  type SuggestedReply,
   activeToken,
   withCompletion,
   askQuestions,
@@ -1471,10 +1469,7 @@ async function openInTerminal(host: string, info: TerminalInfo, st: ChatState) {
  *  shown after a tool call's group, such as a session's "Design view
  *  opened" after its agent made a session design (X65); `designSlash`: in
  *  a session's chat, /moonlet-design's forms in the slash menu, with the
- *  design system it will use once known (X65); `replies`: suggested replies
- *  above the input once the agent's turn ended, such as the
- *  spec-from-design replies (X65): one with a message sends it as the user
- *  would (`send`), any other goes to `onReply`, which acts on its kind. */
+ *  design system it will use once known (X65). */
 export function AgentView({
   host,
   id,
@@ -1487,8 +1482,6 @@ export function AgentView({
   sendText,
   toolNote,
   designSlash = null,
-  replies = null,
-  onReply,
 }: {
   host: string;
   id: number;
@@ -1501,8 +1494,6 @@ export function AgentView({
   sendText?: (text: string, images: ChatImage[]) => Promise<unknown>;
   toolNote?: (tool: ChatItem) => ReactNode | null;
   designSlash?: { footer: string | null } | null;
-  replies?: SuggestedReply[] | null;
-  onReply?: (reply: Exclude<SuggestedReply, { kind: "send" }>) => void;
 }) {
   const info = useStore((s) => s.terminals[host]?.[id]);
   // A copy whose member is away is read only (X88).
@@ -1594,7 +1585,7 @@ export function AgentView({
   // Another member's session comes here first (X73).
   const sendUser = userSend(sendText, (text, images) => sendOrBring(host, wsId, id, text, images, (t, i) => call(M.chatSend, { text: t, images: i })));
   const send = (text: string, images: ChatImage[]) => {
-    // Suggested replies and the agents strip send here too (X88).
+    // The agents strip sends here too (X88).
     if (copyRefusal) {
       toast(copyRefusal);
       return;
@@ -1934,23 +1925,6 @@ export function AgentView({
       </ScrollArea>
       {/* 4 px above the composer, 14 below (X94). */}
       <section ref={column} aria-label="Chat input" className={cx("w-full shrink-0 pb-[4px] pt-[4px]", PAD_X[layout.padX])}>
-        {replies && !working && (
-          <div role="group" aria-label="Suggested replies" className="mb-2 flex flex-wrap items-center gap-1.5">
-            {replies.map((r, i) => (
-              <button
-                key={r.label}
-                onClick={() => (r.kind === "send" ? send(r.text, []) : onReply?.(r))}
-                className={cx(
-                  "flex h-[26px] items-center gap-1.5 rounded-full border px-2.5 ui-text-12.5",
-                  i === 0 ? "border-accent/60 bg-accent/10 text-fg hover:bg-accent/20" : "border-border-strong text-muted hover:bg-hover hover:text-fg",
-                )}
-              >
-                {i === 0 && <Play size={10} className="text-accent" />}
-                {r.label}
-              </button>
-            ))}
-          </div>
-        )}
         {st?.status === "working" ? (
           <StatusLine inset={layout.insetX} className="text-muted" onStop={stop}>
             <Loader2 size={12} className="spin shrink-0 text-accent" />
