@@ -1748,16 +1748,22 @@ impl SessionManager {
     /// the teammate hired.
     pub fn answer_settings_ask(&self, id: &str, allow: bool, bin: &Path) -> Result<Option<Teammate>> {
         let (ask, change) = self.settings_asks.take(id).context("this was answered already")?;
+        let before = self.team.get(&ask.teammate);
         let made = match (allow, &change) {
             (false, _) => Ok(None),
             (true, crate::team::ProfileChange::Update(u)) => self.update_teammate(u.clone(), bin).map(Some),
             (true, crate::team::ProfileChange::Hire(h)) => self.hire_teammate(h.clone()).map(Some),
         };
-        // Not made: it waits on, for the user to deny or allow again.
+        // Not made: it waits on, for the user to deny or allow again. A
+        // change saved before a later step failed is made: it waits no more.
         let done = match made {
             Ok(done) => done,
             Err(e) => {
-                self.settings_asks.put_back(ask, change);
+                let saved = matches!(change, crate::team::ProfileChange::Update(_)) && self.team.get(&ask.teammate) != before;
+                if !saved {
+                    self.settings_asks.put_back(ask, change);
+                }
+                self.emit_team();
                 return Err(e);
             }
         };

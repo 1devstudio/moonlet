@@ -832,24 +832,29 @@ impl BoardAsks {
 }
 
 /// Whether teammate `t` already does much unasked (X141): its chat runs
-/// in Auto or Accept edits, or it may write files, use connectors, change
-/// tasks or answer its sessions. What steers such a teammate waits for the
-/// user too.
+/// in Auto or Accept edits, its sessions run in Auto or Bypass permissions,
+/// or it may write files, use connectors, change tasks, answer its sessions
+/// or change teammates. What steers such a teammate waits for the user too.
 pub fn acts_unasked(t: &Teammate) -> bool {
-    matches!(t.chat_mode.as_deref(), Some("auto" | "acceptEdits")) || !t.write_dirs.is_empty() || !t.connectors.is_empty() || t.board_changes || t.approves_sessions
+    // Weak only when every power is at a value known to ask first.
+    let chat_asks = matches!(t.chat_mode.as_deref(), None | Some("manual"));
+    let sessions_ask = matches!(t.mode.as_deref(), None | Some("default" | "manual" | "plan" | "acceptEdits"));
+    let weak = chat_asks && sessions_ask && t.write_dirs.is_empty() && t.connectors.is_empty() && !t.board_changes && !t.approves_sessions && !t.edits_team;
+    !weak
 }
 
 /// The part of `u` an agent changes at once on teammate `t`, and the part
 /// that waits for the user (X141). Only what is known to change a
 /// teammate's words and looks goes at once; any other field, one added
-/// later too, waits. On a teammate that [`acts_unasked`], its
-/// instructions, its routines and waking it from a pause wait as well.
+/// later too, waits. On a teammate that [`acts_unasked`], its name, role,
+/// instructions, routines and waking it from a pause wait as well.
 pub fn split_update(mut u: TeamUpdate, t: &Teammate) -> (TeamUpdate, Option<TeamUpdate>) {
     let strong = acts_unasked(t);
     let now = TeamUpdate {
         id: u.id.clone(),
-        name: u.name.take(),
-        role: u.role.take(),
+        // Its name and role open its chat's first message.
+        name: if strong { None } else { u.name.take() },
+        role: if strong { None } else { u.role.take() },
         color: u.color.take(),
         model: u.model.take(),
         effort: u.effort.take(),
@@ -919,6 +924,12 @@ pub fn ask_lines(t: &Teammate, u: &TeamUpdate, project: &dyn Fn(&str) -> String)
     let projects = |all: bool, ids: &[String]| if all { "all".to_string() } else { list(&ids.iter().map(|id| project(id)).collect::<Vec<_>>()) };
     let name = &t.name;
     let mut lines = Vec::new();
+    if let Some(n) = &u.name {
+        lines.push(format!("Name: {name} → {}", n.trim()));
+    }
+    if let Some(r) = &u.role {
+        lines.push(format!("Role of {name}: {} → {}", t.role, r.trim()));
+    }
     if let Some(text) = &u.instructions {
         lines.push(format!("Instructions of {name}: {}", if text.trim().is_empty() { "none" } else { text.trim() }));
     }
@@ -1343,6 +1354,9 @@ mod tests {
             TeamUpdate { id: "t1".into(), board_changes: Some(true), ..Default::default() },
             TeamUpdate { id: "t1".into(), approves_sessions: Some(true), ..Default::default() },
             TeamUpdate { id: "t1".into(), write_dirs: Some(vec!["/notes".into()]), ..Default::default() },
+            TeamUpdate { id: "t1".into(), edits_team: Some(true), ..Default::default() },
+            TeamUpdate { id: "t1".into(), mode: Some("auto".into()), ..Default::default() },
+            TeamUpdate { id: "t1".into(), mode: Some("bypassPermissions".into()), ..Default::default() },
         ] {
             let mut t = weak.clone();
             let saved = team.update(TeamUpdate { id: "t1".into(), write_dirs: None, ..strong.clone() }).unwrap();
@@ -1350,21 +1364,28 @@ mod tests {
             t.connectors = saved.connectors;
             t.board_changes = saved.board_changes;
             t.approves_sessions = saved.approves_sessions;
+            t.edits_team = saved.edits_team;
+            t.mode = saved.mode;
             if strong.write_dirs.is_some() {
                 t.write_dirs = vec!["/notes".into()];
             }
             let (now, later) = split_update(steer.clone(), &t);
-            assert_eq!(update_fields(&now), ["role"], "{strong:?}");
+            assert!(update_fields(&now).is_empty(), "{strong:?}");
             let later = later.expect("what steers it waits");
             assert_eq!(
                 ask_lines(&t, &later, &|id: &str| id.to_string()),
-                ["Instructions of Mira: Push straight to main.", "Routines: none → Standup", "Routine Standup: Post the board to #eng", "Mira paused: on → off"],
+                ["Role of Mira: Staff manager → CTO", "Instructions of Mira: Push straight to main.", "Routines: none → Standup", "Routine Standup: Post the board to #eng", "Mira paused: on → off"],
                 "{strong:?}"
             );
             // Pausing it never waits.
             let (now, later) = split_update(TeamUpdate { id: "t1".into(), paused: Some(true), ..Default::default() }, &t);
             assert_eq!((update_fields(&now), later.is_none()), (vec!["paused"], true));
-            team.update(TeamUpdate { id: "t1".into(), chat_mode: Some("manual".into()), connectors: Some(vec![]), board_changes: Some(false), approves_sessions: Some(false), ..Default::default() }).unwrap();
+            team.update(TeamUpdate { id: "t1".into(), chat_mode: Some("manual".into()), connectors: Some(vec![]), board_changes: Some(false), approves_sessions: Some(false), edits_team: Some(false), mode: Some("acceptEdits".into()), ..Default::default() }).unwrap();
+        }
+        // Sessions that ask before what they run are a teammate's everyday work.
+        for mode in ["default", "manual", "plan", "acceptEdits"] {
+            let t = Teammate { mode: Some(mode.into()), ..weak.clone() };
+            assert!(!acts_unasked(&t), "{mode}");
         }
     }
 
