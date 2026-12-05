@@ -2355,6 +2355,67 @@ async fn a_failed_lookup_keeps_the_saved_pr_and_a_path_no_session_owns_saves_not
     assert_eq!(known, saved, "a path no session owns is not saved");
 }
 
+/// A fake `gh` that answers like [`GH_PR_IN_STATE_FILE`] with an open PR,
+/// after a second, and writes to `$GH_LOG.peak` how many `gh` runs were
+/// going when each started.
+const GH_SLOW_OPEN_PR: &str = "#!/bin/sh\necho \"$@\" >> \"$GH_LOG\"\n\
+     mkdir -p \"$GH_LOG.run\"; touch \"$GH_LOG.run/$$\"; ls \"$GH_LOG.run\" | wc -l >> \"$GH_LOG.peak\"\n\
+     sleep 1; rm \"$GH_LOG.run/$$\"\n\
+     pr='{\"number\":12,\"url\":\"https://github.com/acme/web/pull/12\",\"state\":\"OPEN\",\"title\":\"Gift cards\",\"isDraft\":false,\"reviewDecision\":\"\",\"statusCheckRollup\":[],\"headRefOid\":\"4b825dc\",\"createdAt\":\"2099-01-01T00:00:00Z\"}'\n\
+     case \"$1 $2\" in\n\
+     \"pr list\") echo \"[$pr]\";;\n\
+     \"pr view\") echo \"$pr\";;\n\
+     *) exit 1;;\n\
+     esac\n";
+
+/// Two apps (the desktop and a phone) asking about one session's PR at the
+/// same moment share one `gh` run: the second waits for the first's answer.
+#[tokio::test]
+async fn two_apps_asking_about_one_sessions_pr_at_once_share_one_gh_run() {
+    let d = fake_gh_home_daemon(GH_SLOW_OPEN_PR).await;
+    let mut c = d.client().await;
+    let p = home_project(&d, &mut c).await;
+    let s = new_session(&mut c, &p.id, "Gift cards").await;
+    let (mut desktop, mut phone) = (d.client().await, d.client().await);
+    let ask = serde_json::json!({"path": s.path});
+    let (a, b) = tokio::join!(
+        desktop.request::<_, serde_json::Value>(methods::GH_PR_STATUS, ask.clone()),
+        phone.request::<_, serde_json::Value>(methods::GH_PR_STATUS, ask.clone()),
+    );
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!(a["number"].as_u64(), Some(12), "{a}");
+    assert_eq!(a, b);
+    let calls = gh_pr_calls(&d);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+}
+
+/// However many sessions the apps ask about at once, at most four `gh` PR
+/// lookups run together, and every session still gets its answer.
+#[tokio::test]
+async fn at_most_four_pr_lookups_run_at_once() {
+    let d = fake_gh_home_daemon(GH_SLOW_OPEN_PR).await;
+    let mut c = d.client().await;
+    let p = home_project(&d, &mut c).await;
+    let mut sessions = Vec::new();
+    for i in 0..8 {
+        sessions.push(new_session(&mut c, &p.id, &format!("Gift cards {i}")).await);
+    }
+    let mut asks = tokio::task::JoinSet::new();
+    for s in &sessions {
+        let mut c = d.client().await;
+        let ask = serde_json::json!({"path": s.path});
+        asks.spawn(async move { c.request::<_, serde_json::Value>(methods::GH_PR_STATUS, ask).await.unwrap() });
+    }
+    while let Some(pr) = asks.join_next().await {
+        let pr = pr.unwrap();
+        assert_eq!(pr["number"].as_u64(), Some(12), "{pr}");
+    }
+    assert_eq!(gh_pr_calls(&d).len(), 8);
+    let peak = std::fs::read_to_string(d.home.path().join("bin/gh.log.peak")).unwrap();
+    let peak = peak.lines().filter_map(|l| l.trim().parse::<u32>().ok()).max().unwrap();
+    assert_eq!(peak, 4, "the most gh runs going at once");
+}
+
 /// X108: a PR found in no stack is saved as such, and a PR that has left its
 /// saved stack is looked up again rather than shown in it.
 #[tokio::test]

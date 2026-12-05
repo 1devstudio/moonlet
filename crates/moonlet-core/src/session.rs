@@ -31,6 +31,9 @@ mod account;
 pub use account::WorkerSettings;
 
 const STATE_VERSION: u32 = 3;
+/// How many sessions' PRs are looked up on GitHub at once: as many as the
+/// app's and the daemon's own polls ask, so every app together asks no more.
+const PR_LOOKUPS_AT_ONCE: usize = 4;
 /// The workspace every install starts with, and that X5's workspaces are
 /// migrated into (X32).
 pub const DEFAULT_WORKSPACE: &str = "Personal";
@@ -382,6 +385,11 @@ pub struct SessionManager {
     kept_listed: Mutex<std::collections::BTreeSet<String>>,
     /// What GitHub last said about each session's PR and about stacks (X108).
     prs: crate::pr_cache::PrCache,
+    /// One PR lookup per session at a time, by session id: a caller that
+    /// waited on another's answers with it.
+    pr_lookups: Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// How many PR lookups may run `gh` at once, whichever app asks.
+    pr_slots: tokio::sync::Semaphore,
     board_asks: crate::team::BoardAsks,
     /// The profile changes agents asked for, waiting for the user (X141).
     settings_asks: crate::team::SettingsAsks,
@@ -592,6 +600,8 @@ impl SessionManager {
         let mgr = Arc::new(Self {
             state: Mutex::new(state),
             prs,
+            pr_lookups: Mutex::default(),
+            pr_slots: tokio::sync::Semaphore::new(PR_LOOKUPS_AT_ONCE),
             board_asks: Default::default(),
             settings_asks: Default::default(),
             starting: Default::default(),
@@ -3649,7 +3659,18 @@ impl SessionManager {
         if let Some(pr) = saved.clone().filter(|pr| pr.state == "merged" && s.pr == Some(pr.number)) {
             return Ok(Some(pr));
         }
-        let found = self.look_up_pr(path, &s).await?;
+        // The desktop and a phone ask about the same rows: one waits for
+        // the other's lookup and answers with what it found.
+        let asked = now_ms();
+        let lock = self.pr_lookups.lock().unwrap().entry(s.id.clone()).or_default().clone();
+        let _one = lock.lock().await;
+        if let Some(k) = self.prs.session(&s.id).filter(|k| k.checked_at >= asked) {
+            return Ok(k.pr);
+        }
+        let found = {
+            let _slot = self.pr_slots.acquire().await?;
+            self.look_up_pr(path, &s).await?
+        };
         self.prs.set_session(&s.id, found.clone(), now_ms(), &self.live_ids());
         self.pr_changed(&s, saved.as_ref(), found.as_ref());
         Ok(found)
