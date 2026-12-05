@@ -26,13 +26,21 @@ A teammate's memory (X133) is its own, and `TEAM.md` is short and rebuilt overni
 
 **Access**
 
-- [ ] A teammate's chat gets the rules for its own workspace's wiki, and never for another workspace's. The wiki is not one of its added folders until the page check guards it: in `acceptEdits` Claude writes an added folder's files without asking.
+- [ ] A teammate's chat gets its own workspace's wiki as an added folder, and never another workspace's.
 - [ ] No rule allows a write in the wiki. Claude's rules ignore letter case, and a Bash redirect is matched against them too, so a rule allowing `team/*.md` would let a redirect to `team/Naming.md` replace `team/naming.md`.
-- [ ] In `team/` and each project's folder, deny rules refuse the names a rule was seen to refuse in a real `claude -p`: a space, dot or tab before `.md`, a name starting with a dot, a character outside ASCII, and every ASCII punctuation character but `-`, `?` and `\`, each its own rule (`team::BAD_PAGE_NAMES`).
+- [ ] Its settings hold a `PreToolUse` hook for `Write|Edit|MultiEdit|NotebookEdit`: `<moonlet> team wiki-check --wiki <wiki> --project <project>… || exit 2`, with `"timeout": 10`. It decides by the exact bytes of the path, as the disk takes it:
+  - a page that `is_wiki_page` accepts, by its exact path, with no link and no other letter case on disk: it prints `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"moonlet: a page of the team's wiki"}}`, and the page is written without asking, in every mode;
+  - another file in the wiki (`team/Naming.md` included): it prints the same JSON with `"permissionDecision":"deny"` and the reason;
+  - a path outside the wiki: it prints nothing and exits 0, and Claude's rules decide;
+  - a path that reaches the wiki another way (another letter case, a link), a call with no path, or a call it cannot read: it exits 2 with one line saying why.
+
+  It reads no daemon state, and when it cannot run, the write is refused. A check that takes more than 8 s refuses the call itself (exit 2), before Claude's timeout.
+- [ ] A second `PreToolUse` hook, for `Bash` in every mode: `<moonlet> team wiki-check --bash --wiki <wiki> || exit 2`, with `"timeout": 10`. It refuses with exit 2 any command whose text names the wiki, in any letter case: the wiki's path as given, its real path, the `/tmp` or `/private/tmp` form of either, or `.shared` (with or without a slash). It also refuses any command whose `cwd`, by its real path and in any letter case, is the team's `.shared` folder (the wiki's grandparent) or inside it. Its reason is "use Read on the team's wiki, by the paths index.md lists; never Bash". It parses nothing; any other command gets no output and exit 0. The wiki is read with Read.
+- [ ] In `team/` and each project's folder, deny rules refuse the names a rule was seen to refuse in a real `claude -p`: a space, dot or tab before `.md`, a name starting with a dot, a character outside ASCII, and every ASCII punctuation character but `-`, `?` and `\`, each its own rule (`team::BAD_PAGE_NAMES`). They hold should hooks be off.
 - [ ] What Claude reads its rules from (`.claude/`, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json`), and the files other agents read theirs from (`AGENTS.md`, `GEMINI.md`), are denied in the wiki at any depth, as written and in any letter case.
 - [ ] `TEAM.md` and `history/` beside the wiki stay closed to teammates.
 - [ ] A teammate's Claude loads no `CLAUDE.md` from its added folders: its settings set `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD` to `0`, which outranks the user's settings, and the variable is taken out of the environment its chat inherits.
-- [ ] When the wiki's folders are not there as real folders (a link where one belongs), or its path holds a character a rule reads as a pattern (`* ? [ ] { } ( ) ! \`), the chat gets no rule for it.
+- [ ] When the wiki's folders are not there as real folders (a link where one belongs), or its path holds a character a rule reads as a pattern (`* ? [ ] { } ( ) ! \`), the chat gets no added folder and no rule for it.
 - [ ] A session a teammate starts gets no access to the wiki.
 
 ## Data and config
@@ -41,8 +49,19 @@ A teammate's memory (X133) is its own, and `TEAM.md` is short and rebuilt overni
 
 ## Security considerations
 
-- Every teammate of a workspace writes the wiki, so the daemon follows no link in it, and no rule allows a write there: Claude's rules ignore letter case, so a rule cannot tell a page from `Naming.md`.
+- Every teammate of a workspace writes the wiki, so the daemon follows no link in it, and no rule allows a write there.
 - A file a teammate wrote that the page check refuses is never treated as a page.
+- Claude's rules ignore letter case and cannot name what a page is, so the hook allows pages and refuses the rest in every mode, `acceptEdits` and `bypassPermissions` too: never loosen the page check. The deny rules still win over the hook's allow (probed: "File is in a directory that is denied by your permission settings.").
+
+Known limits, as probed with Claude Code 2.1.337:
+
+- The deny rules, read when a chat starts, protect a running chat. The walk of `wiki_ready` acts only at the next chat start, and Claude loads skills, commands and agents from an added folder's `.claude/` live, following a link there.
+- Should a user approve an `ln` that puts a link at `<wiki>/.claude` in a chat, the way back is restarting the teammate's chats (the app may do it later, in phase 8).
+- The hooks are off, and only the rules are left, when a hook times out before the check's own 8 s limit acts (a check that cannot start in time), `disableAllHooks` is set (which a teammate cannot set but the user can), or a managed `allowManagedHooksOnly` holds. A hook's exit code other than 2 lets the call through. With the hooks off, nothing is written in the wiki without asking in manual mode; the nightly copy (phase 2) is the way back.
+- In `acceptEdits`, a hook that times out, or a Bash path the check does not see (built at run time, with no `.shared` in its text and run outside `.shared`), may let a page be replaced, an upper-case name replacing the lower-case page included. Bash `rm` and `mv` in `acceptEdits` may delete or rename pages the same way. The nightly copies cover all three.
+- A link at `<home>/team` is followed on purpose: the team folder is read through its real path.
+- If B's limits ever matter, the direction is a sandbox for teammate Bash with the wiki read-only, rather than more text matching.
+- Claude 2.1.337 has no Grep or Glob tool, so teammates cannot list or search the wiki: they find pages through `index.md`. A read-only teammate method to list or search it is left to a later step.
 - On the Mac's disk letter case does not tell folders apart, so `Team/x.md` would land in `team/x.md`. The page check refuses `Team/x.md` (upper case), so it is never written as a page: a page is reached only by its exact lowercase path.
 
 ## Out of scope
@@ -56,10 +75,12 @@ A teammate's memory (X133) is its own, and `TEAM.md` is short and rebuilt overni
 
 - Unit (`moonlet-core/src/team_memory.rs`): the page check against a literal table; the wiki made with an empty index, an index already there kept; a file cut inside a character by the 1 MiB read limit read up to the last whole one; links in the wiki, or on the way to it, not followed; a wiki whose path a rule cannot name is not ready; nor one holding `.claude`, `.Claude`, a dot file three deep, `AGENTS.md`, a link, a FIFO or 5,001 entries.
 
-- Unit (`moonlet-core/src/team.rs`): the exact allow, deny and `env` settings of a teammate's chat, no allow rule, no hook and no added folder for the wiki; no rule for the wiki without a wiki.
-- Unit (`moonlet-core/src/session.rs`): a teammate's rules name only its own workspace's wiki; a session it starts gets none.
+- Unit (`moonlet-core/src/team.rs`): the exact allow, deny, hooks (with their timeouts) and `env` settings of a teammate's chat, no allow rule in the wiki; no wiki access without a wiki.
+- Unit (`moonlet-core/src/team_memory.rs`): the hook's decisions, by the path the disk takes: a page, outside, no page, another way (a link put in the wiki, a name on disk in another letter case).
+- CLI (`moonlet-cli/tests/wiki_check.rs`): the exact allow and deny JSON; nothing and exit 0 outside the wiki; exit 2 with the reason for another way, no path, or a call it cannot read. With `--bash`: exit 2 for commands naming the wiki in any letter case, by the path as given or real, by the `/tmp` and `/private/tmp` forms, or by `.shared`, and for commands run in `.shared` or inside it (by another letter case or a link too); nothing and exit 0 for any other, `ls` in the teammate's own folder included. A check whose call never ends exits 2 after 8 s, with no output.
+- Unit (`moonlet-core/src/session.rs`): a teammate gets only its own workspace's wiki; a session it starts gets none.
 - Unit (`moonlet-core/src/chat/runtime.rs`): a teammate's agent runs without `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`; another chat keeps it.
-- Manual, with real `claude -p`: the settings' `0` wins over a `1` in the environment or in project settings; a page that is a link to a file outside the wiki, existing or not, is neither read nor written without asking; `a_b.md`, a space, a tab and an emoji in `team/` are refused by the deny rules.
+- Manual, with real `claude -p`: the settings' `0` wins over a `1` in the environment or in project settings; a page that is a link to a file outside the wiki, existing or not, is neither read nor written without asking; with the chat's real settings in manual mode, `naming-2.md`, `0-day-fixes.md`, `a-b.md`, a 64-character name and a project's page are written, and `naming.md` and `index.md` changed with Edit, without asking, and `Naming.md` and `Index.md` (Write and Edit), `a?b.md`, `a\b.md`, `a_b.md`, a space, a tab, an emoji, `team/sub/x.md` and an unknown project's page are refused; `Naming.md`, `a?b.md` and `team/sub/x.md` are refused in `acceptEdits` and `bypassPermissions` too.
 
 ## Open questions
 
