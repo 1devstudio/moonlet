@@ -1250,7 +1250,7 @@ impl SessionManager {
         // What a new chat knows of before is what its memory holds (X133).
         let now = now_ms();
         let offset = crate::team::local_offset_s(now);
-        let memory = self.teammate_dirs(&t).map(|(dir, _)| crate::team_memory::prompt_section(&dir, &crate::routines::day(now, offset), &crate::routines::day(now.saturating_sub(86_400_000), offset))).unwrap_or_default();
+        let memory = self.teammate_dirs(&t).map(|(dir, shared)| crate::team_memory::prompt_section(&dir, crate::team_memory::wiki_ready(&shared).as_deref(), &crate::routines::day(now, offset), &crate::routines::day(now.saturating_sub(86_400_000), offset))).unwrap_or_default();
         let started = self
             .team
             .set_chat(&t.id, Some(info.id))
