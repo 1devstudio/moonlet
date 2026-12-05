@@ -7,7 +7,7 @@
 
 ## Summary
 
-The user asks an agent to change a teammate's profile ("make Mira's chat Auto and let her work in web") or to hire one, instead of opening the Profile. A session's agent, or the chat of a teammate the user let change profiles, runs `moonlet team set` or `moonlet team hire`. What only changes a teammate's words and looks applies at once. A change that widens what a teammate may reach or spend, and every hire, waits for the user to allow it in the app.
+The user asks an agent to change a teammate's profile ("make Mira's chat Auto and let her work in web") or to hire one, instead of opening the Profile. A session's agent, or the chat of a teammate the user let change profiles, runs `moonlet team set` or `moonlet team hire`. What only changes a teammate's words and looks applies at once, unless the teammate already does much unasked. A change that widens what a teammate may reach or spend, and every hire, waits for the user to allow it in the app.
 
 ## User journey
 
@@ -20,15 +20,17 @@ The user asks an agent to change a teammate's profile ("make Mira's chat Auto an
 
 ## Behaviour and acceptance criteria
 
-- [x] `team set` changes the name, role, instructions, color, model, effort, routines, reports-to and pause at once, and prints `Changed <name>: <fields>.` (`an_agent_changes_a_teammates_profile_and_the_user_allows_what_widens_it`)
-- [x] These wait for the user, each shown as it is and as it would be: the permission mode of its sessions, projects, Board changes, approving its sessions, chat mode, write folders, connectors, sessions at once, spend a day, today's limit, and changing teammates' profiles (`a_profile_change_that_widens_a_teammates_reach_waits_for_the_user`, e2e above).
-- [x] Allow saves the waiting change, and Deny drops it. An ask is answered once (e2e above, `a_profile_change_is_answered_once`).
-- [x] `team hire` never hires: it asks, listing the role, instructions, model, effort, projects, mode and the limits every hire starts with. Hire creates the teammate, and Deny drops the ask. A name already on the team is refused (`a_hire_an_agent_asks_for_shows_what_the_teammate_would_reach`, e2e above).
-- [x] A session's agent changes the teammates of its session's workspace. Projects and reports-to are given by name.
-- [x] A teammate's chat changes and hires only when its "Change teammates' profiles" is Allowed, and only with its own secret. The others are refused with `<name> may not change teammates' profiles` (e2e above).
-- [x] A session a teammate started changes nothing. A process that is not an agent's, whatever terminal it names, is refused (e2e above).
-- [x] The needs-input mark shows on a teammate whose profile change waits. Hires show on the workspace's team overview (`what agents ask the user about the team (X140)` in `team.test.ts`).
-- [x] A teammate with the switch on is told the commands in its chat's first message.
+- [x] `team set` changes the name, role, instructions, color, model, effort, routines, reports-to and pause at once, and prints `Changed <name>: <fields>.` (`session_e2e.rs` › `an_agent_changes_a_teammates_profile_and_the_user_allows_what_widens_it`; `team::tests::a_profile_change_that_widens_a_teammates_reach_waits_for_the_user`)
+- [x] These wait for the user, each shown as it is and as it would be: the permission mode of its sessions, projects, Board changes, approving its sessions, chat mode, write folders, connectors, sessions at once, spend a day, today's limit, and changing teammates' profiles (`team::tests::a_profile_change_that_widens_a_teammates_reach_waits_for_the_user`)
+- [x] Only fields known to change words and looks go at once; any other field, including one added later, waits (`team::tests::a_field_not_known_to_be_harmless_waits_for_the_user`)
+- [x] On a teammate that already does much unasked (chat in Auto or Accept edits, write folders, connectors, Board changes or answering its sessions), its instructions, its routines and waking it from a pause wait too. Pausing it never waits (`team::tests::what_steers_a_strong_teammate_waits_for_the_user`)
+- [x] Allow saves the waiting change, and Deny drops it. An ask is answered once. A change that cannot be made when allowed waits on (`team::tests::a_profile_change_is_answered_once`; `session_e2e.rs` › `an_agent_changes_a_teammates_profile_and_the_user_allows_what_widens_it`; `team.e2e.ts` › "allows a profile change and a hire an agent asked for")
+- [x] `team hire` never hires: it asks, listing the role, instructions, model, effort, projects, mode and the limits every hire starts with. Hire creates the teammate, and Deny drops the ask. A name already on the team is refused (`team::tests::a_hire_an_agent_asks_for_shows_what_the_teammate_would_reach`; `session_e2e.rs` › `an_agent_changes_a_teammates_profile_and_the_user_allows_what_widens_it`; `team.e2e.ts` › "allows a profile change and a hire an agent asked for")
+- [x] A session's agent changes the teammates of its session's workspace. Projects and reports-to are given by name (`session_e2e.rs` › `an_agent_changes_a_teammates_profile_and_the_user_allows_what_widens_it`: `--projects api`, `--reports-to Mira`)
+- [x] A teammate's chat changes and hires only when its "Change teammates' profiles" is Allowed, and only with its own secret. The others are refused with `<name> may not change teammates' profiles` (`session_e2e.rs` › `an_agent_changes_a_teammates_profile_and_the_user_allows_what_widens_it`)
+- [x] A process that does not run in a moonlet session's terminal or a teammate's chat is refused, whatever terminal it names (`session_e2e.rs` › `an_agent_changes_a_teammates_profile_and_the_user_allows_what_widens_it`). A session a teammate started changes nothing.
+- [x] The needs-input mark shows on a teammate whose profile change waits. Hires show on the workspace's team overview (`team.test.ts` › "what agents ask the user about the team (X140)"; `team.e2e.ts` › "allows a profile change and a hire an agent asked for")
+- [x] A teammate with the switch on is told the commands in its chat's first message (`team::tests::a_teammate_let_change_profiles_is_told_how`)
 
 ## UI
 
@@ -56,18 +58,21 @@ The user asks an agent to change a teammate's profile ("make Mira's chat Auto an
 - A teammate's chat also needs its secret, through `chat_agents_token`, plus the switch.
 - A teammate never widens its own reach, or another's, without the user: turning the switch on is itself a change that waits.
 - Asks are answered only by the app. A phone cannot set `chat_mode`, `write_dirs` or `connectors`, so it does not answer these asks either.
-- A teammate may message a user's session in its projects (X127). That session's agent may then change safe fields, but nothing that widens reach. The card names who asked.
+- A teammate may message a user's session in its projects (X127). That session's agent may then change the words of a teammate, but nothing that widens reach, and not the words of a teammate that already does much unasked: instructions and routines steer what such a teammate does with its reach. The card names who asked.
 
 ## Out of scope
 
 - The phone does not show or answer these asks.
 - The asking agent hears nothing when the user answers. It sees the result with `team show`.
 - Letting a teammate go.
+- A hire a teammate asked for still waits after that teammate is let go.
+- No limit on how many asks an agent makes; they are kept in memory only.
 
 ## Test plan
 
-- Rust unit tests: `team::tests::a_profile_change_that_widens_a_teammates_reach_waits_for_the_user`, `a_profile_change_is_answered_once`, `a_hire_an_agent_asks_for_shows_what_the_teammate_would_reach`.
+- Rust unit tests: `team::tests::a_profile_change_that_widens_a_teammates_reach_waits_for_the_user`, `what_steers_a_strong_teammate_waits_for_the_user`, `a_field_not_known_to_be_harmless_waits_for_the_user`, `a_teammate_let_change_profiles_is_told_how`, `a_profile_change_is_answered_once`, `a_hire_an_agent_asks_for_shows_what_the_teammate_would_reach`.
 - CLI e2e: `session_e2e::an_agent_changes_a_teammates_profile_and_the_user_allows_what_widens_it`.
+- Desktop e2e: `team.e2e.ts` › "allows a profile change and a hire an agent asked for".
 - Vitest: `team.test.ts` › "what agents ask the user about the team (X140)".
 - Manual: the cards in the real app.
 

@@ -1694,7 +1694,7 @@ impl SessionManager {
         if let Some(dirs) = change.write_dirs.take() {
             change.write_dirs = Some(self.checked_write_dirs(dirs, &mate.write_dirs)?);
         }
-        let (now, later) = crate::team::split_update(change);
+        let (now, later) = crate::team::split_update(change, &mate);
         let changed: Vec<String> = crate::team::update_fields(&now).into_iter().map(str::to_string).collect();
         if changed.is_empty() && later.is_none() {
             bail!("nothing to change: give a setting to change");
@@ -1748,10 +1748,18 @@ impl SessionManager {
     /// the teammate hired.
     pub fn answer_settings_ask(&self, id: &str, allow: bool, bin: &Path) -> Result<Option<Teammate>> {
         let (ask, change) = self.settings_asks.take(id).context("this was answered already")?;
-        let done = match (allow, change) {
-            (false, _) => None,
-            (true, crate::team::ProfileChange::Update(u)) => Some(self.update_teammate(u, bin)?),
-            (true, crate::team::ProfileChange::Hire(h)) => Some(self.hire_teammate(h)?),
+        let made = match (allow, &change) {
+            (false, _) => Ok(None),
+            (true, crate::team::ProfileChange::Update(u)) => self.update_teammate(u.clone(), bin).map(Some),
+            (true, crate::team::ProfileChange::Hire(h)) => self.hire_teammate(h.clone()).map(Some),
+        };
+        // Not made: it waits on, for the user to deny or allow again.
+        let done = match made {
+            Ok(done) => done,
+            Err(e) => {
+                self.settings_asks.put_back(ask, change);
+                return Err(e);
+            }
         };
         let teammate = done.as_ref().map_or(ask.teammate.as_str(), |t| t.id.as_str());
         if !teammate.is_empty() {

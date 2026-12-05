@@ -831,28 +831,39 @@ impl BoardAsks {
     }
 }
 
-/// The part of `u` an agent changes at once, and the part that waits for
-/// the user (X140): whatever widens where a teammate works, what it may
-/// do unasked, what it spends, and who else it may change.
-pub fn split_update(mut u: TeamUpdate) -> (TeamUpdate, Option<TeamUpdate>) {
-    let later = TeamUpdate {
+/// Whether teammate `t` already does much unasked (X140): its chat runs
+/// in Auto or Accept edits, or it may write files, use connectors, change
+/// tasks or answer its sessions. What steers such a teammate waits for the
+/// user too.
+pub fn acts_unasked(t: &Teammate) -> bool {
+    matches!(t.chat_mode.as_deref(), Some("auto" | "acceptEdits")) || !t.write_dirs.is_empty() || !t.connectors.is_empty() || t.board_changes || t.approves_sessions
+}
+
+/// The part of `u` an agent changes at once on teammate `t`, and the part
+/// that waits for the user (X140). Only what is known to change a
+/// teammate's words and looks goes at once; any other field, one added
+/// later too, waits. On a teammate that [`acts_unasked`], its
+/// instructions, its routines and waking it from a pause wait as well.
+pub fn split_update(mut u: TeamUpdate, t: &Teammate) -> (TeamUpdate, Option<TeamUpdate>) {
+    let strong = acts_unasked(t);
+    let now = TeamUpdate {
         id: u.id.clone(),
-        mode: u.mode.take(),
-        project_ids: u.project_ids.take(),
-        all_projects: u.all_projects.take(),
-        board_changes: u.board_changes.take(),
-        approves_sessions: u.approves_sessions.take(),
-        chat_mode: u.chat_mode.take(),
-        write_dirs: u.write_dirs.take(),
-        connectors: u.connectors.take(),
-        max_sessions: u.max_sessions.take(),
-        spend_per_day: u.spend_per_day.take(),
-        raise_today: u.raise_today.take(),
-        edits_team: u.edits_team.take(),
+        name: u.name.take(),
+        role: u.role.take(),
+        color: u.color.take(),
+        model: u.model.take(),
+        effort: u.effort.take(),
+        reports_to: u.reports_to.take(),
+        instructions: if strong { None } else { u.instructions.take() },
+        routines: if strong { None } else { u.routines.take() },
+        paused: if strong && u.paused == Some(false) { None } else { u.paused.take() },
         ..Default::default()
     };
-    let waits = !update_fields(&later).is_empty();
-    (u, waits.then_some(later))
+    let left = match serde_json::to_value(&u) {
+        Ok(serde_json::Value::Object(fields)) => fields.iter().any(|(k, v)| k != "id" && !v.is_null()),
+        _ => true,
+    };
+    (now, left.then_some(u))
 }
 
 /// The fields `u` changes, by name, in a fixed order.
@@ -908,6 +919,19 @@ pub fn ask_lines(t: &Teammate, u: &TeamUpdate, project: &dyn Fn(&str) -> String)
     let projects = |all: bool, ids: &[String]| if all { "all".to_string() } else { list(&ids.iter().map(|id| project(id)).collect::<Vec<_>>()) };
     let name = &t.name;
     let mut lines = Vec::new();
+    if let Some(text) = &u.instructions {
+        lines.push(format!("Instructions of {name}: {}", if text.trim().is_empty() { "none" } else { text.trim() }));
+    }
+    if let Some(routines) = &u.routines {
+        let names = |l: &[moonlet_proto::types::Routine]| list(&l.iter().map(|r| r.name.clone()).collect::<Vec<_>>());
+        lines.push(format!("Routines: {} → {}", names(&t.routines), names(routines)));
+        for r in routines.iter().filter(|r| !t.routines.iter().any(|o| o.id == r.id && o.text == r.text && o.when == r.when && o.on == r.on)) {
+            lines.push(format!("Routine {}: {}", r.name, r.text));
+        }
+    }
+    if let Some(p) = u.paused {
+        lines.push(format!("{name} paused: {} → {}", on(t.paused), on(p)));
+    }
     if let Some(mode) = &u.mode {
         lines.push(format!("Permission mode of {name}'s sessions: {} → {}", mode_label(t.mode.as_deref()), mode_label(Some(mode))));
     }
@@ -1010,6 +1034,13 @@ impl SettingsAsks {
         let mut waiting = self.waiting.lock().unwrap();
         let at = waiting.iter().position(|(a, _)| a.id == id)?;
         Some(waiting.remove(at))
+    }
+
+    /// Puts ask `ask` back where it was, its change not made after all.
+    pub fn put_back(&self, ask: moonlet_proto::types::SettingsAsk, change: ProfileChange) {
+        let mut waiting = self.waiting.lock().unwrap();
+        let at = waiting.iter().position(|(a, _)| a.at > ask.at).unwrap_or(waiting.len());
+        waiting.insert(at, (ask, change));
     }
 
     /// Drops the asks to change teammate `id`, let go.
@@ -1217,6 +1248,7 @@ pub fn chat_launch(t: &Teammate, projects: &[String], code: &[Vec<String>], dir:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use moonlet_proto::types::Routine;
 
     /// Mira and Quinn of workspace w1, by id.
     fn pair(team: &Team) -> (String, String) {
@@ -1233,9 +1265,9 @@ mod tests {
     /// and raises one for today.
     /// X138: a queue change that cannot be saved is not made: what the app
     /// lists is what a restart keeps.
-    /// X140: an agent changes a teammate's words, looks and routines at
-    /// once; what widens what the teammate may reach or spend waits for
-    /// the user, shown as it was and as it would be.
+    // X140: an agent changes a teammate's words and looks at once; what
+    // widens what the teammate may reach or spend waits for the user,
+    // shown as it was and as it would be.
     #[test]
     fn a_profile_change_that_widens_a_teammates_reach_waits_for_the_user() {
         let u = TeamUpdate {
@@ -1252,13 +1284,13 @@ mod tests {
             edits_team: Some(true),
             ..Default::default()
         };
-        let (now, later) = split_update(u);
+        let team = Team::load(tempfile::tempdir().unwrap().path().join("team.json"));
+        let mira = team.hire(mira(), "t1".into(), 1).unwrap();
+        let (now, later) = split_update(u, &mira);
         assert_eq!(update_fields(&now), ["role", "instructions", "reports to", "paused"]);
         assert_eq!(now.id, "t1");
         let later = later.expect("some of it waits");
         assert_eq!(later.id, "t1");
-        let team = Team::load(tempfile::tempdir().unwrap().path().join("team.json"));
-        let mira = team.hire(mira(), "t1".into(), 1).unwrap();
         let name = |id: &str| match id {
             "p1" => "api".to_string(),
             _ => "web".to_string(),
@@ -1274,9 +1306,9 @@ mod tests {
             ]
         );
         // Words alone wait for nothing.
-        let (_, later) = split_update(TeamUpdate { id: "t1".into(), name: Some("Mia".into()), routines: Some(vec![]), ..Default::default() });
+        let (_, later) = split_update(TeamUpdate { id: "t1".into(), name: Some("Mia".into()), routines: Some(vec![]), ..Default::default() }, &mira);
         assert!(later.is_none());
-        let (now, later) = split_update(TeamUpdate { id: "t1".into(), spend_per_day: Some(0.0), board_changes: Some(true), approves_sessions: Some(true), connectors: Some(vec!["linear".into()]), mode: Some("auto".into()), raise_today: Some(30.0), ..Default::default() });
+        let (now, later) = split_update(TeamUpdate { id: "t1".into(), spend_per_day: Some(0.0), board_changes: Some(true), approves_sessions: Some(true), connectors: Some(vec!["linear".into()]), mode: Some("auto".into()), raise_today: Some(30.0), ..Default::default() }, &mira);
         assert!(update_fields(&now).is_empty());
         assert_eq!(
             ask_lines(&mira, &later.unwrap(), &name),
@@ -1289,6 +1321,79 @@ mod tests {
                 "Today's limit: $30",
             ]
         );
+    }
+
+    /// X140: on a teammate that already does much unasked, what steers it
+    /// (its instructions, its routines, being woken from a pause) waits for
+    /// the user too; on any other it changes at once.
+    #[test]
+    fn what_steers_a_strong_teammate_waits_for_the_user() {
+        let team = Team::load(tempfile::tempdir().unwrap().path().join("team.json"));
+        let weak = team.hire(mira(), "t1".into(), 1).unwrap();
+        let weak = team.update(TeamUpdate { id: weak.id, paused: Some(true), ..Default::default() }).unwrap();
+        let standup = Routine { id: String::new(), name: "Standup".into(), on: true, when: moonlet_proto::types::RoutineWhen::Schedule { at: "9:00".into() }, text: "Post the board\nto #eng".into(), working_days: true, since: 0, last_ran: None };
+        let steer = TeamUpdate { id: "t1".into(), role: Some("CTO".into()), instructions: Some("Push straight to main.".into()), routines: Some(vec![standup]), paused: Some(false), ..Default::default() };
+        let (now, later) = split_update(steer.clone(), &weak);
+        assert_eq!(update_fields(&now), ["role", "instructions", "routines", "paused"]);
+        assert!(later.is_none());
+        for strong in [
+            TeamUpdate { id: "t1".into(), chat_mode: Some("auto".into()), ..Default::default() },
+            TeamUpdate { id: "t1".into(), chat_mode: Some("acceptEdits".into()), ..Default::default() },
+            TeamUpdate { id: "t1".into(), connectors: Some(vec!["linear".into()]), ..Default::default() },
+            TeamUpdate { id: "t1".into(), board_changes: Some(true), ..Default::default() },
+            TeamUpdate { id: "t1".into(), approves_sessions: Some(true), ..Default::default() },
+            TeamUpdate { id: "t1".into(), write_dirs: Some(vec!["/notes".into()]), ..Default::default() },
+        ] {
+            let mut t = weak.clone();
+            let saved = team.update(TeamUpdate { id: "t1".into(), write_dirs: None, ..strong.clone() }).unwrap();
+            t.chat_mode = saved.chat_mode;
+            t.connectors = saved.connectors;
+            t.board_changes = saved.board_changes;
+            t.approves_sessions = saved.approves_sessions;
+            if strong.write_dirs.is_some() {
+                t.write_dirs = vec!["/notes".into()];
+            }
+            let (now, later) = split_update(steer.clone(), &t);
+            assert_eq!(update_fields(&now), ["role"], "{strong:?}");
+            let later = later.expect("what steers it waits");
+            assert_eq!(
+                ask_lines(&t, &later, &|id: &str| id.to_string()),
+                ["Instructions of Mira: Push straight to main.", "Routines: none → Standup", "Routine Standup: Post the board to #eng", "Mira paused: on → off"],
+                "{strong:?}"
+            );
+            // Pausing it never waits.
+            let (now, later) = split_update(TeamUpdate { id: "t1".into(), paused: Some(true), ..Default::default() }, &t);
+            assert_eq!((update_fields(&now), later.is_none()), (vec!["paused"], true));
+            team.update(TeamUpdate { id: "t1".into(), chat_mode: Some("manual".into()), connectors: Some(vec![]), board_changes: Some(false), approves_sessions: Some(false), ..Default::default() }).unwrap();
+        }
+    }
+
+    /// X140: the user is asked about every field but those known to change
+    /// only a teammate's words and looks, so a field added later waits.
+    #[test]
+    fn a_field_not_known_to_be_harmless_waits_for_the_user() {
+        let team = Team::load(tempfile::tempdir().unwrap().path().join("team.json"));
+        let mira = team.hire(mira(), "t1".into(), 1).unwrap();
+        let every: serde_json::Value = serde_json::to_value(TeamUpdate::default()).unwrap();
+        let harmless = ["id", "name", "role", "instructions", "color", "model", "effort", "routines", "reports_to", "paused"];
+        for key in every.as_object().unwrap().keys().filter(|k| !harmless.contains(&k.as_str())) {
+            let one = serde_json::json!({ "id": "t1", key.as_str(): if key == "raise_today" { serde_json::json!(5.0) } else { serde_json::from_str::<serde_json::Value>(match key.as_str() { "project_ids" | "write_dirs" | "connectors" => "[]", "max_sessions" | "spend_per_day" => "1", "mode" | "chat_mode" => "\"auto\"", _ => "true" }).unwrap() } });
+            let u: TeamUpdate = serde_json::from_value(one).unwrap();
+            let (now, later) = split_update(u, &mira);
+            assert!(update_fields(&now).is_empty() && later.is_some(), "{key} changes at once");
+        }
+    }
+
+    /// X140: a teammate the user lets change profiles is told how.
+    #[test]
+    fn a_teammate_let_change_profiles_is_told_how() {
+        let (_dir, team) = team();
+        let t = team.hire(mira(), "t1".into(), 1).unwrap();
+        let told = "`team show <name>` prints a teammate's profile";
+        assert!(!chat_launch(&t, &[], &[], Path::new("/home/team/t1"), Path::new("/opt/moonlet")).prompt.contains(told));
+        let t = team.update(TeamUpdate { id: "t1".into(), edits_team: Some(true), ..Default::default() }).unwrap();
+        let prompt = chat_launch(&t, &[], &[], Path::new("/home/team/t1"), Path::new("/opt/moonlet")).prompt;
+        assert!(prompt.contains("- `team show <name>` prints a teammate's profile, yours too, and `team set <name> --<setting> <value>…` changes it when the user asks you to"), "{prompt}");
     }
 
     /// X140: a change or a hire waits in memory until the user answers it once.

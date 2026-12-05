@@ -200,7 +200,9 @@ enum TeamAction {
     Show { name: String },
     /// Change a teammate's profile (X140). Its words, looks, routines and
     /// pause change at once; what widens where it works, what it may do
-    /// unasked or spend waits for the user to allow it in moonlet.
+    /// unasked or spend waits for the user to allow it in moonlet, and so
+    /// do its instructions, routines and resuming it when it already does
+    /// much unasked.
     Set(TeamSetArgs),
     /// Ask the user to hire a teammate in this workspace (X140). Nothing is
     /// hired until the user allows it in moonlet; change the rest of its

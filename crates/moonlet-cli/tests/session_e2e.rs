@@ -960,6 +960,21 @@ done
     let asks: Value = c.request(methods::TEAM_SETTINGS_ASKS, json!({})).await.unwrap();
     assert_eq!(asks, json!([]));
 
+    // A change that cannot be made when allowed waits on.
+    let outside = tempfile::tempdir().unwrap();
+    let notes = outside.path().canonicalize().unwrap().join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    let ran = run(agent as u64, &format!("set Mira --write-dirs {}", notes.display()));
+    let _: Value = c.request(methods::CHAT_SEND, json!({"id": agent, "text": "Go on"})).await.unwrap();
+    let out = finished(&ran).await;
+    assert!(out.contains("(ask s3):\n  Folders Mira may write to: none → "), "{out}");
+    std::fs::remove_dir(&notes).unwrap();
+    let err = c.request::<_, Value>(methods::TEAM_SETTINGS_ANSWER, json!({"id": "s3", "allow": true})).await.unwrap_err();
+    assert!(err.to_string().contains("not a folder"), "{err}");
+    let asks: Value = c.request(methods::TEAM_SETTINGS_ASKS, json!({})).await.unwrap();
+    assert_eq!(asks[0]["id"], "s3");
+    let _: Value = c.request(methods::TEAM_SETTINGS_ANSWER, json!({"id": "s3", "allow": false})).await.unwrap();
+
     // Mira, let change profiles, changes Quinn's from its chat.
     let chat: Value = c.request(methods::TEAM_CHAT, json!({"id": mira["id"]})).await.unwrap();
     let mira_chat = chat["chat"].as_u64().unwrap();
@@ -967,7 +982,7 @@ done
     let _: Value = c.request(methods::CHAT_SEND, json!({"id": mira_chat, "text": "Go on"})).await.unwrap();
     assert_eq!(
         finished(&ran).await,
-        "Changed Quinn: role, reports to.\nWaiting for the user to allow it in moonlet, under Quinn's chat (ask s3):\n  Sessions at once: 4 → 8\nTell the user it waits for them; it is not changed until they allow it.\nexit=0\n"
+        "Changed Quinn: role, reports to.\nWaiting for the user to allow it in moonlet, under Quinn's chat (ask s4):\n  Sessions at once: 4 → 8\nTell the user it waits for them; it is not changed until they allow it.\nexit=0\n"
     );
     let ran = run(mira_chat, "show quinn");
     let _: Value = c.request(methods::CHAT_SEND, json!({"id": mira_chat, "text": "Go on"})).await.unwrap();
@@ -994,14 +1009,14 @@ done
     let _: Value = c.request(methods::CHAT_SEND, json!({"id": agent, "text": "Go on"})).await.unwrap();
     assert_eq!(
         finished(&ran).await,
-        "Waiting for the user to allow it in moonlet, on the team overview (ask s4):\n  Role: QA\n  Projects: api\n  Sessions at once: 4\n  Spend a day: $20\nTell the user it waits for them; nobody is hired until they allow it.\nexit=0\n"
+        "Waiting for the user to allow it in moonlet, on the team overview (ask s5):\n  Role: QA\n  Projects: api\n  Sessions at once: 4\n  Spend a day: $20\nTell the user it waits for them; nobody is hired until they allow it.\nexit=0\n"
     );
     let list: Value = c.request(methods::TEAM_LIST, json!({})).await.unwrap();
     assert_eq!(list.as_array().unwrap().len(), 2);
     let asks: Value = c.request(methods::TEAM_SETTINGS_ASKS, json!({})).await.unwrap();
-    let hire = asks.as_array().unwrap().iter().find(|a| a["id"] == "s4").unwrap().clone();
+    let hire = asks.as_array().unwrap().iter().find(|a| a["id"] == "s5").unwrap().clone();
     assert_eq!((&hire["title"], &hire["teammate"], &hire["workspace"]), (&json!("Billing export asks to hire Rhea"), &json!(""), &ws[0]["id"]));
-    let rhea: Value = c.request(methods::TEAM_SETTINGS_ANSWER, json!({"id": "s4", "allow": true})).await.unwrap();
+    let rhea: Value = c.request(methods::TEAM_SETTINGS_ANSWER, json!({"id": "s5", "allow": true})).await.unwrap();
     assert_eq!((&rhea["name"], &rhea["role"], &rhea["project_ids"], &rhea["all_projects"]), (&json!("Rhea"), &json!("QA"), &json!([api_p.id]), &json!(false)));
 
     // Mira hires too, and the user denies it; a name on the team is refused.
@@ -1010,8 +1025,8 @@ done
     assert_eq!(finished(&ran).await, "moonlet: Rhea is already on the team\nexit=1\n");
     let ran = run(mira_chat, "hire Sol --role Designer");
     let _: Value = c.request(methods::CHAT_SEND, json!({"id": mira_chat, "text": "Go on"})).await.unwrap();
-    assert!(finished(&ran).await.contains("(ask s5)"));
-    let denied: Value = c.request(methods::TEAM_SETTINGS_ANSWER, json!({"id": "s5", "allow": false})).await.unwrap();
+    assert!(finished(&ran).await.contains("(ask s6)"));
+    let denied: Value = c.request(methods::TEAM_SETTINGS_ANSWER, json!({"id": "s6", "allow": false})).await.unwrap();
     assert_eq!(denied, Value::Null);
     let list: Value = c.request(methods::TEAM_LIST, json!({})).await.unwrap();
     assert_eq!(list.as_array().unwrap().len(), 3);
