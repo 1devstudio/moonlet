@@ -1285,16 +1285,20 @@ pub fn chat_launch(t: &Teammate, projects: &[String], code: &[Vec<String>], dir:
     let mut settings = serde_json::json!({ "permissions": { "allow": allow, "deny": deny }, "env": env });
     // Claude's rules ignore letter case, so `team/*.md` lets a Write to
     // `Naming.md` replace `naming.md`: every write in the wiki is put to
-    // the page check, which allows a page by its exact path. When the
-    // check cannot run, the call is refused.
+    // the page check, which allows a page by its exact path. A Bash
+    // command that names the wiki is refused in every mode: a redirect is
+    // matched against those same rules (QA N1). When a check cannot run,
+    // the call is refused.
     if let Some(w) = &wiki {
         use crate::session::shell_quote;
         let check = format!("{} team wiki-check", shell_quote(&bin.to_string()));
         let projects: String = wiki_projects.iter().map(|p| format!(" --project {}", shell_quote(p))).collect();
         let pages = format!("{check} --wiki {}{projects} || exit 2", shell_quote(w));
+        let bash = format!("{check} --bash --wiki {} || exit 2", shell_quote(w));
         let hook = |command: String| serde_json::json!([{ "type": "command", "command": command, "timeout": WIKI_HOOK_TIMEOUT }]);
         settings["hooks"] = serde_json::json!({ "PreToolUse": [
             { "matcher": "Write|Edit|MultiEdit|NotebookEdit", "hooks": hook(pages) },
+            { "matcher": "Bash", "hooks": hook(bash) },
         ] });
     }
     let mut prompt = format!(
@@ -2115,7 +2119,8 @@ mod tests {
         let rules: serde_json::Value = serde_json::from_str(&launch.settings).unwrap();
         assert_eq!(
             rules["hooks"],
-            serde_json::json!({ "PreToolUse": [{ "matcher": "Write|Edit|MultiEdit|NotebookEdit", "hooks": [{ "type": "command", "command": "'/opt/moonlet' team wiki-check --wiki '/home/team/.shared/w1/wiki' --project 'storefront' || exit 2", "timeout": 10 }] }] })
+            serde_json::json!({ "PreToolUse": [{ "matcher": "Write|Edit|MultiEdit|NotebookEdit", "hooks": [{ "type": "command", "command": "'/opt/moonlet' team wiki-check --wiki '/home/team/.shared/w1/wiki' --project 'storefront' || exit 2", "timeout": 10 }] },
+                { "matcher": "Bash", "hooks": [{ "type": "command", "command": "'/opt/moonlet' team wiki-check --bash --wiki '/home/team/.shared/w1/wiki' || exit 2", "timeout": 10 }] }] })
         );
         let bad_names = |folder: &str| -> Vec<String> {
             rules["permissions"]["deny"].as_array().unwrap().iter().filter_map(|r| r.as_str()).filter_map(|r| r.strip_prefix(&format!("Edit(//home/team/.shared/w1/wiki/{folder}/"))).map(String::from).collect()

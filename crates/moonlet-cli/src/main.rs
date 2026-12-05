@@ -246,6 +246,9 @@ enum TeamAction {
         /// A project whose pages may be written; once for each.
         #[arg(long = "project")]
         projects: Vec<String>,
+        /// Check a Bash call instead: refused when its command names the wiki.
+        #[arg(long)]
+        bash: bool,
     },
 }
 
@@ -709,8 +712,8 @@ impl From<StateArg> for AgentState {
 
 fn main() {
     let cli = Cli::parse();
-    if let Cmd::Team { action: TeamAction::WikiCheck { wiki, projects } } = &cli.cmd {
-        wiki_check(wiki, projects);
+    if let Cmd::Team { action: TeamAction::WikiCheck { wiki, projects, bash } } = &cli.cmd {
+        wiki_check(wiki, projects, *bash);
     }
     moonlet_core::paths::migrate_legacy_home();
     let socket = cli
@@ -748,8 +751,9 @@ fn main() {
 /// `wiki`: allow for a page by its exact path, deny for another file in
 /// the wiki, nothing for a path outside it. A path that reaches the wiki
 /// another way, or a call it cannot read, exits 2 with the reason: Claude
-/// then refuses the call.
-fn wiki_check(wiki: &std::path::Path, projects: &[String]) -> ! {
+/// then refuses the call. With `bash`, the call is a Bash one, refused
+/// with exit 2 when its command names the wiki and otherwise let be.
+fn wiki_check(wiki: &std::path::Path, projects: &[String], bash: bool) -> ! {
     use moonlet_core::team_memory::WikiWrite;
     let mut raw = String::new();
     let call = std::io::stdin().read_to_string(&mut raw).ok().and_then(|_| serde_json::from_str::<serde_json::Value>(&raw).ok());
@@ -758,6 +762,14 @@ fn wiki_check(wiki: &std::path::Path, projects: &[String]) -> ! {
         println!("{out}");
         std::process::exit(0)
     };
+    if let (true, Some(call)) = (bash, &call) {
+        let command = call["tool_input"]["command"].as_str().unwrap_or_default();
+        if !moonlet_core::team_memory::bash_names_wiki(command, wiki) {
+            std::process::exit(0)
+        }
+        eprintln!("moonlet: use Read on the team's wiki, by the paths index.md lists; never Bash");
+        std::process::exit(2)
+    }
     let why = match call.map(|call| moonlet_core::team_memory::wiki_write(&call, wiki, projects)) {
         Some(WikiWrite::Page) => decide("allow", "a page of the team's wiki"),
         Some(WikiWrite::Outside) => std::process::exit(0),

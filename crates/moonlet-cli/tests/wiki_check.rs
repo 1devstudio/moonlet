@@ -55,3 +55,65 @@ fn the_wiki_check_allows_pages_denies_the_rest_and_leaves_other_paths_alone() {
     let no_path = r#"{"hook_event_name":"PreToolUse","tool_name":"Write","cwd":"/","tool_input":{}}"#;
     assert_eq!(check(&ws, &[], no_path), (2, String::new(), "moonlet: no file path to check against the team's wiki\n".to_string()));
 }
+
+fn check_bash(wiki: &str, command: &str) -> (i32, String, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_moonlet"))
+        .args(["team", "wiki-check", "--bash", "--wiki", wiki])
+        .env("MOONLET_SOCK", "/nonexistent/moonlet.sock")
+        .env_remove("MOONLET_TERMINAL")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let payload = serde_json::json!({ "hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": "/", "tool_input": { "command": command } });
+    child.stdin.take().unwrap().write_all(payload.to_string().as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    (out.status.code().unwrap(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+}
+
+/// QA N1: a Bash redirect wrote a page in another letter case. The chat's
+/// Bash hook refuses any command whose text names the wiki, in any letter
+/// case, by any of its paths; it parses nothing.
+#[test]
+fn the_bash_check_refuses_every_command_that_names_the_wiki() {
+    let root = tempfile::tempdir().unwrap();
+    let real = std::fs::canonicalize(root.path()).unwrap();
+    let w = real.join("team/.shared/w1/wiki");
+    std::fs::create_dir_all(w.join("team")).unwrap();
+    // The wiki as the chat is given it, through a link to its folder.
+    std::os::unix::fs::symlink(real.join("team"), real.join("home")).unwrap();
+    let given = real.join("home/.shared/w1/wiki").display().to_string();
+    let refused = (2, String::new(), "moonlet: use Read on the team's wiki, by the paths index.md lists; never Bash\n".to_string());
+    let ws = w.display().to_string();
+    for command in [
+        format!("echo x > {given}/team/Naming.md"),
+        format!("printf x > {}/team/naming.md", given.to_uppercase()),
+        format!("cp a.md {ws}/team/copy.md"),
+        format!("mv {ws}/team/naming.md {ws}/team/Naming.md"),
+        format!("cat {}/index.md", ws.replace("/team/", "/TEAM/")),
+        format!("cd {ws} && rm team/naming.md"),
+        "printf x > ../.shared/w1/wiki/team/Bad.md".to_string(),
+        "ls ../.SHARED/".to_string(),
+    ] {
+        assert_eq!(check_bash(&given, &command), refused, "{command}");
+    }
+    // The /tmp and /private/tmp forms of a path are one folder on a Mac.
+    let tmp = "/tmp/team/.shared/w1/wiki";
+    assert_eq!(check_bash(tmp, "echo x > /private/tmp/team/.shared/w1/wiki/team/x.md"), refused);
+    assert_eq!(check_bash("/private/tmp/w/wiki", "cat /tmp/w/wiki/index.md"), refused);
+    assert_eq!(check_bash("/private/tmp/w/wiki", "cat /TMP/W/WIKI/index.md"), refused);
+    // Any other command: nothing printed, so Claude's rules decide.
+    assert_eq!(check_bash(&given, "cargo test -p moonlet-core"), (0, String::new(), String::new()));
+    assert_eq!(check_bash(&given, &format!("ls {}/home", real.display())), (0, String::new(), String::new()));
+    // What it cannot read, it refuses.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_moonlet"))
+        .args(["team", "wiki-check", "--bash", "--wiki", &given])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"not json").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!((out.status.code(), String::from_utf8(out.stderr).unwrap()), (Some(2), "moonlet: the team's wiki check could not read the tool call\n".to_string()));
+}
