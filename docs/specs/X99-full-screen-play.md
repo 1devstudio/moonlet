@@ -46,7 +46,7 @@ The canvas ([X65](X65-design-mode.md)) shows a design's page at a chosen viewpor
 └───────────────────────────────────────────────────────────────────────────┘
 ```
 
-- Play is an icon-and-label button ("▷ Play") in the canvas toolbar, before the Canvas mode switch.
+- Play is an icon button (▷, labelled "Play", titled "Play full screen (P)") in the canvas toolbar, before the Canvas mode switch.
 - The bar leaves room for the traffic lights on the left, as the app's top bar does. Back has the title "Back (Esc)"; Download "Download as HTML".
 - Fit's empty space around the page is the app's background.
 
