@@ -19,12 +19,18 @@ pub const TEAMS: &str = "query { teams { nodes { id key name cyclesEnabled } } }
 pub const STATES: &str = "query States($team: String!) { workflowStates(filter: { team: { key: { eq: $team } } }) { nodes { id name type position } } }";
 
 /// A team board's issues (X50): assigned to the viewer or anyone's, open ones
-/// and those finished in the last `n` days, or those of the active cycle.
-pub fn board_issues_query(mine: bool, finished: &Finished) -> String {
+/// and those finished in the last `n` days, or those of the active cycle;
+/// with `of_project`, only those of the project given as `$project` (X139).
+pub fn board_issues_query(mine: bool, finished: &Finished, of_project: bool) -> String {
     let who = if mine {
         ", assignee: { isMe: { eq: true } }"
     } else {
         ""
+    };
+    let (project_var, project_filter) = if of_project {
+        (", $project: ID!", ", project: { id: { eq: $project } }")
+    } else {
+        ("", "")
     };
     let which = match finished {
         Finished::Sprint => "cycle: { isActive: { eq: true } }".to_string(),
@@ -33,8 +39,8 @@ pub fn board_issues_query(mine: bool, finished: &Finished) -> String {
         ),
     };
     format!(
-        "query BoardIssues($team: String!, $after: String) {{ issues(first: 100, after: $after, \
-         filter: {{ team: {{ key: {{ eq: $team }} }}{who}, {which} }}) {{ nodes {{ {ISSUE_FIELDS} {BOARD_FIELDS} }} \
+        "query BoardIssues($team: String!, $after: String{project_var}) {{ issues(first: 100, after: $after, \
+         filter: {{ team: {{ key: {{ eq: $team }} }}{project_filter}{who}, {which} }}) {{ nodes {{ {ISSUE_FIELDS} {BOARD_FIELDS} }} \
          pageInfo {{ hasNextPage endCursor }} }} }}"
     )
 }
@@ -112,11 +118,13 @@ pub fn parse_create_options(raw: &[u8]) -> Result<CreateOptions, ApiError> {
 
 /// `issueCreate`'s input for `issue` (X52): in the column's state, assigned
 /// to the user (`me`), no one (`none`) or a person, with its labels by name
-/// (any case), in the active cycle when the board follows it.
+/// (any case), in the active cycle when the board follows it, and in the
+/// board's project when it has one (X139).
 pub fn create_input(
     o: &CreateOptions,
     issue: &NewIssue,
     in_cycle: bool,
+    project: Option<&str>,
 ) -> Result<Value, ApiError> {
     let state = o
         .states
@@ -152,6 +160,9 @@ pub fn create_input(
     if let (true, Some(cycle)) = (in_cycle, &o.cycle) {
         input["cycleId"] = cycle.clone().into();
     }
+    if let Some(project) = project {
+        input["projectId"] = project.into();
+    }
     Ok(input)
 }
 
@@ -174,6 +185,33 @@ pub fn parse_created(raw: &[u8], connection: &str) -> Result<BoardIssue, ApiErro
         due: i["dueDate"].as_str().map(String::from),
         ..BoardIssue::from_task(issue_task(i, connection))
     })
+}
+
+/// A team's projects, for a board's Project picker (X139); at most 250.
+pub const TEAM_PROJECTS: &str = "query Projects($team: String!) { teams(filter: { key: { eq: $team } }) { nodes { projects(first: 250) { nodes { id name status { type } } } } } }";
+
+/// A project of a team (X139).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    /// Completed or canceled.
+    pub done: bool,
+}
+
+/// The projects of [`TEAM_PROJECTS`], in Linear's order.
+pub fn parse_team_projects(raw: &[u8]) -> Result<Vec<Project>, ApiError> {
+    let d = data(raw)?;
+    let team = nodes(&d["teams"])
+        .next()
+        .ok_or_else(|| ApiError::new("Linear has no such team"))?;
+    Ok(nodes(&team["projects"])
+        .map(|p| Project {
+            id: p["id"].as_str().unwrap_or_default().into(),
+            name: p["name"].as_str().unwrap_or_default().into(),
+            done: matches!(p["status"]["type"].as_str(), Some("completed" | "canceled")),
+        })
+        .collect())
 }
 
 /// A team's active cycle, which a board following it names (X50).
@@ -583,6 +621,21 @@ mod tests {
     }
 
     #[test]
+    fn a_new_issue_on_a_projects_board_goes_in_the_project() {
+        // X139: IssueCreateInput.projectId.
+        let o = parse_create_options(&fixture("linear-create-options.json")).unwrap();
+        let issue = NewIssue {
+            title: "Welcome email".into(),
+            assignee: "none".into(),
+            status: "In Progress".into(),
+            ..Default::default()
+        };
+        let input = create_input(&o, &issue, false, Some("b7e0c1d2-0000-4000-8000-000000000301")).unwrap();
+        assert_eq!(input["projectId"], "b7e0c1d2-0000-4000-8000-000000000301");
+        assert!(create_input(&o, &issue, false, None).unwrap().get("projectId").is_none());
+    }
+
+    #[test]
     fn a_new_issue_goes_in_the_columns_state_with_its_assignee_labels_and_cycle() {
         let o = parse_create_options(&fixture("linear-create-options.json")).unwrap();
         let issue = NewIssue {
@@ -595,7 +648,7 @@ mod tests {
         };
         // The input moonlet sent when capturing linear-issue-create.json.
         assert_eq!(
-            create_input(&o, &issue, true).unwrap(),
+            create_input(&o, &issue, true, None).unwrap(),
             serde_json::json!({
                 "teamId": "e2e00000-0000-4000-8000-000000000002",
                 "title": "Retry failed webhook deliveries",
@@ -611,11 +664,11 @@ mod tests {
             ..o.clone()
         };
         assert_eq!(
-            create_input(&cycling, &issue, true).unwrap()["cycleId"],
+            create_input(&cycling, &issue, true, None).unwrap()["cycleId"],
             "e2e00000-0000-4000-8000-000000000099"
         );
         assert!(
-            create_input(&cycling, &issue, false)
+            create_input(&cycling, &issue, false, None)
                 .unwrap()
                 .get("cycleId")
                 .is_none()
@@ -627,7 +680,7 @@ mod tests {
             description: String::new(),
             ..issue.clone()
         };
-        let input = create_input(&o, &other, false).unwrap();
+        let input = create_input(&o, &other, false, None).unwrap();
         assert_eq!(
             (input["assigneeId"].as_str(), input.get("description")),
             (Some("e2e00000-0000-4000-8000-000000000098"), None)
@@ -639,7 +692,8 @@ mod tests {
                     assignee: "none".into(),
                     ..issue.clone()
                 },
-                false
+                false,
+                None
             )
             .unwrap()
             .get("assigneeId")
@@ -652,7 +706,8 @@ mod tests {
                     labels: vec!["Nope".into()],
                     ..issue.clone()
                 },
-                false
+                false,
+                None
             )
             .unwrap_err()
             .message,
@@ -665,7 +720,8 @@ mod tests {
                     status: "Shipped".into(),
                     ..issue
                 },
-                false
+                false,
+                None
             )
             .unwrap_err()
             .message,
@@ -899,10 +955,10 @@ mod tests {
     #[test]
     fn assigned_to_me_is_linears_own_is_me() {
         let days = Finished::Days(14);
-        assert!(board_issues_query(true, &days).contains("assignee: { isMe: { eq: true } }"));
-        assert!(!board_issues_query(false, &days).contains("isMe"));
+        assert!(board_issues_query(true, &days, false).contains("assignee: { isMe: { eq: true } }"));
+        assert!(!board_issues_query(false, &days, false).contains("isMe"));
         // Pages of 100.
-        assert!(board_issues_query(true, &days).contains("issues(first: 100, after: $after"));
+        assert!(board_issues_query(true, &days, false).contains("issues(first: 100, after: $after"));
     }
 
     #[test]
@@ -912,7 +968,7 @@ mod tests {
             br#"{"data":{"issues":{"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":"c2"}}}}"#;
         assert_eq!(next_page(more).as_deref(), Some("c2"));
         // Open issues, and the done and canceled ones of the last 14 days.
-        assert!(board_issues_query(true, &Finished::Days(14)).contains(
+        assert!(board_issues_query(true, &Finished::Days(14), false).contains(
             r#"or: [{ state: { type: { nin: ["completed", "canceled"] } } }, { updatedAt: { gt: "-P14D" } }]"#
         ));
     }
@@ -951,15 +1007,46 @@ mod tests {
 
     #[test]
     fn a_teams_board_follows_its_active_cycle_or_its_finished_days() {
-        let cycle = board_issues_query(true, &Finished::Sprint);
+        let cycle = board_issues_query(true, &Finished::Sprint, false);
         assert!(cycle.contains("team: { key: { eq: $team } }"));
         assert!(cycle.contains("assignee: { isMe: { eq: true } }"));
         assert!(cycle.contains("cycle: { isActive: { eq: true } }"));
         assert!(!cycle.contains("updatedAt: { gt"));
-        let days = board_issues_query(false, &Finished::Days(7));
+        let days = board_issues_query(false, &Finished::Days(7), false);
         assert!(days.contains(r#"{ updatedAt: { gt: "-P7D" } }"#));
         assert!(!days.contains("isMe"));
         assert!(!days.contains("isActive"));
+    }
+
+    #[test]
+    fn a_teams_projects_with_their_status() {
+        // X139: the Project picker's list; `done` for completed and canceled ones.
+        assert!(TEAM_PROJECTS.contains("teams(filter: { key: { eq: $team } })"));
+        assert_eq!(
+            parse_team_projects(&fixture("linear-team-projects.json")).unwrap(),
+            vec![
+                Project { id: "b7e0c1d2-0000-4000-8000-000000000301".into(), name: "Onboarding".into(), done: false },
+                Project { id: "b7e0c1d2-0000-4000-8000-000000000302".into(), name: "Billing v2".into(), done: false },
+                Project { id: "b7e0c1d2-0000-4000-8000-000000000303".into(), name: "Legacy import".into(), done: true },
+                Project { id: "b7e0c1d2-0000-4000-8000-000000000304".into(), name: "Mobile spike".into(), done: true },
+            ]
+        );
+        // An unknown team is an error, not an empty list.
+        assert!(parse_team_projects(br#"{"data":{"teams":{"nodes":[]}}}"#).is_err());
+    }
+
+    #[test]
+    fn a_boards_project_narrows_its_issues() {
+        // X139: by the project's id, a variable; the cycle and assignee still apply.
+        let q = board_issues_query(true, &Finished::Sprint, true);
+        assert!(q.contains("query BoardIssues($team: String!, $after: String, $project: ID!)"), "{q}");
+        assert!(q.contains("project: { id: { eq: $project } }"), "{q}");
+        assert!(q.contains("cycle: { isActive: { eq: true } }") && q.contains("isMe"), "{q}");
+        // A board of the whole team asks for no project.
+        let days = board_issues_query(false, &Finished::Days(7), true);
+        assert!(days.contains("project: { id: { eq: $project } }") && days.contains(r#"{ updatedAt: { gt: "-P7D" } }"#), "{days}");
+        let whole = board_issues_query(true, &Finished::Days(14), false);
+        assert!(!whole.contains("project"), "{whole}");
     }
 
     #[test]

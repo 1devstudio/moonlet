@@ -150,13 +150,46 @@ export function originText(o: Origin): string {
   }
 }
 
-/** Step 4's summary card: `Jira board 41 · 5 columns shown, 1 folded, 1 hidden · 17 issues · Acme`. */
-export function summaryLine(d: Draft, issues: number, workspaceName: string): string {
+/** Step 4's summary card: `Jira board 41 · 5 columns shown, 1 folded, 1 hidden · 17 issues · Acme`; a Linear board's project after its team (X139). */
+export function summaryLine(d: Draft, issues: number, workspaceName: string, projectName?: string): string {
   const shown = d.columns.filter((c) => !c.show).length;
   const folded = d.columns.filter((c) => c.show === "fold").length;
   const hidden = d.columns.filter((c) => c.show === "hide").length;
   const columns = `${count(shown, "column", "columns")} shown, ${folded} folded, ${hidden} hidden`;
-  return [d.origin ? originText(d.origin) : "", columns, count(issues, "issue", "issues"), workspaceName].filter(Boolean).join(" · ");
+  return [d.origin ? originText(d.origin) : "", projectName ?? "", columns, count(issues, "issue", "issues"), workspaceName].filter(Boolean).join(" · ");
+}
+
+/** A Linear team board's origin with project `id` picked, or none for All projects (`""`) (X139). */
+export function withLinearProject(origin: Extract<Origin, { kind: "linear_team" }>, id: string): Origin {
+  const { project: _, ...team } = origin;
+  return id ? { ...team, project: id } : team;
+}
+
+/** Whether step 1's row `row` is what the board is built from: a board of one Linear project is on its team's row (X139). */
+export function sameSource(origin: Origin | null, row: Origin): boolean {
+  const source = (o: Origin) => JSON.stringify(o.kind === "linear_team" ? { kind: o.kind, team: o.team } : o);
+  return !!origin && source(origin) === source(row);
+}
+
+/** A Linear team's project as Linear lists it (X139); `done` when completed or canceled. */
+export interface LinearProject {
+  id: string;
+  name: string;
+  done: boolean;
+}
+
+/**
+ * Step 2's Project picker (X139), only for a Linear team board: All projects,
+ * then the team's open projects by name, `projects` null until Linear answers
+ * or when it refuses. The board's own project stays, finished or no longer
+ * listed (Unknown project), so the user can switch away from it.
+ */
+export function linearProjectChoices(origin: Origin, projects: LinearProject[] | null): { value: string; label: string }[] | null {
+  if (origin.kind !== "linear_team") return null;
+  const own = origin.project;
+  const listed = (projects ?? []).filter((p) => !p.done || p.id === own).map((p) => ({ value: p.id, label: p.name }));
+  const unknown = own && !listed.some((p) => p.value === own) ? [{ value: own, label: "Unknown project" }] : [];
+  return [{ value: "", label: "All projects" }, ...listed.sort((a, b) => a.label.localeCompare(b.label)), ...unknown];
 }
 
 const sameFields = (a: CardField[], b: CardField[]) => a.length === b.length && a.every((f) => b.includes(f));
@@ -224,7 +257,8 @@ export function columnAt(columns: BoardColumn[], i: number, patch: { category?: 
 /** Why `board` cannot be saved: its workspace already has a board from the same origin. `replacing` is the board Board settings saves over. */
 export function clash(boards: BoardConfig[] | undefined, board: BoardConfig, replacing?: string): string | null {
   const other = (boards ?? []).find((b) => b.id !== replacing && b.workspace === board.workspace && b.connection === board.connection && b.origin.kind === board.origin.kind && originKey(b.origin) === originKey(board.origin));
-  return other ? `This workspace already has a board from ${originText(board.origin)}.` : null;
+  const of = board.origin.kind === "linear_team" && board.origin.project ? " of this project" : "";
+  return other ? `This workspace already has a board${of} from ${originText(board.origin)}.` : null;
 }
 
 /** The boards with `board` saved: a new one last, one saved from Board settings where `replacing` was. */

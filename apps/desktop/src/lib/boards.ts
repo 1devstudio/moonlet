@@ -11,7 +11,7 @@ import { accountOf, type HostWorkspaces, type WorkspaceRef, workspaceMembers, ws
 export type Origin =
   | { kind: "jira_board"; board: number }
   | { kind: "jql"; query: string }
-  | { kind: "linear_team"; team: string }
+  | { kind: "linear_team"; team: string; /** One Linear project of the team, by id (X139). */ project?: string }
   | { kind: "github_project"; owner: string; number: number }
   | { kind: "github_repo"; repo: string }
   | { kind: "clickup_list"; list: string };
@@ -184,7 +184,8 @@ export function startProjects(rules: StartRule[] | undefined, task: Task, linked
 const ORIGIN_KINDS: { [K in Origin["kind"]]: { label: string; key: (o: Extract<Origin, { kind: K }>) => string } } = {
   jira_board: { label: "Board", key: (o) => String(o.board) },
   jql: { label: "Query", key: (o) => o.query },
-  linear_team: { label: "Team", key: (o) => o.team },
+  // A board of one project is another board than the whole team's (X139).
+  linear_team: { label: "Team", key: (o) => (o.project ? `${o.team}/${o.project}` : o.team) },
   github_project: { label: "Project", key: (o) => `${o.owner}/${o.number}` },
   github_repo: { label: "Repository", key: (o) => o.repo },
   clickup_list: { label: "List", key: (o) => o.list },
@@ -282,10 +283,13 @@ export function sourceKeyOf(b: Pick<BoardConfig, "origin">): string | null {
   return null;
 }
 
+/** The source a board of `connection` is in the Sources dialog: its team, project or list; none for other boards, or a board of one Linear project (X139), which the dialog leaves alone. */
+const dialogKey = (connection: Connection, b: BoardConfig) => (b.connection === connection.id && !(b.origin.kind === "linear_team" && b.origin.project) ? sourceKeyOf(b) : null);
+
 /** The Sources dialog's rows: the connection's boards built from a team, project or list, or one empty row. */
 export function boardRows(connection: Connection, boards: BoardConfig[] | undefined): Source[] {
   const rows = (boards ?? []).flatMap((b) => {
-    const key = b.connection === connection.id ? sourceKeyOf(b) : null;
+    const key = dialogKey(connection, b);
     return key ? [{ key, name: b.name, workspace: b.workspace }] : [];
   });
   return rows.length ? rows : [{ key: "", name: "", workspace: "" }];
@@ -301,11 +305,11 @@ export function rowsToBoards(connection: Connection, rows: Source[], boards: Boa
   const wanted = rows.filter((r) => r.key && r.workspace);
   const has = (ws: string, key: string) => wanted.some((r) => r.workspace === ws && r.key === key);
   const kept = (boards ?? []).filter((b) => {
-    const key = b.connection === connection.id ? sourceKeyOf(b) : null;
+    const key = dialogKey(connection, b);
     return !key || has(b.workspace, key);
   });
   const added = wanted
-    .filter((r) => !kept.some((b) => b.connection === connection.id && b.workspace === r.workspace && sourceKeyOf(b) === r.key))
+    .filter((r) => !kept.some((b) => b.workspace === r.workspace && dialogKey(connection, b) === r.key))
     .filter((r, i, all) => all.findIndex((x) => x.workspace === r.workspace && x.key === r.key) === i)
     .map((r) => ({ id: boardId(connection.id, r.key, r.workspace), name: r.name, connection: connection.id, workspace: r.workspace, origin: ORIGIN[connection.kind](r.key) }));
   return [...kept, ...added];
@@ -412,4 +416,11 @@ export function projectMove(project: ProjectMeta, item: string, status: string):
 export function projectMoveLock(task: Pick<Task, "github">, scopes: string[] | undefined): string | null {
   if (!task.github?.project || scopes === undefined || scopes.includes("project")) return null;
   return "Moving needs gh's project scope: run gh auth refresh -s project";
+}
+
+/** `record` with what it keeps for board `from` kept for `to` instead: Board settings saved the board under a new id. */
+export function rekeyed<T>(record: Record<string, T>, from: string, to: string): Record<string, T> {
+  if (!(from in record)) return record;
+  const { [from]: value, ...rest } = record;
+  return { ...rest, [to]: value };
 }

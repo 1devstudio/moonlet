@@ -1,7 +1,7 @@
 // Tasks mode's data: each workspace's tasks and worktrees, and the switch
 // between Sessions and Tasks (X44, X45).
 
-import { NO_STATUS, type Assignee, type ProjectMeta, projectMove, assigneeOf, type AssigneePick, EVERY_BOARD, pickAssignee, type BoardColumn, type BoardConfig, type CardField, type Category, type ColumnShow, GITHUB_REPO_COLUMNS, migrateSources, syncedColumns, taskFromBoardIssue, withColumnShow, workspaceBoards } from "./boards";
+import { NO_STATUS, rekeyed, type Assignee, type ProjectMeta, projectMove, assigneeOf, type AssigneePick, EVERY_BOARD, pickAssignee, type BoardColumn, type BoardConfig, type CardField, type Category, type ColumnShow, GITHUB_REPO_COLUMNS, migrateSources, syncedColumns, taskFromBoardIssue, withColumnShow, workspaceBoards } from "./boards";
 import { categorize, placeOnBoards, statusFor, withStatus } from "./boardColumns";
 import { create } from "zustand";
 import { DaemonError, hostsApi, rpc } from "./daemon";
@@ -458,6 +458,15 @@ export function setBoardFilters(board: Pick<BoardConfig, "id" | "assignee" | "wo
   if (pick !== assigneeOf(board, useTasks.getState().assignee)) setAssignee(board, pick);
 }
 
+/** A board's filters and Assignee pick, kept for its new id once Board settings saved it under one. */
+export function carryBoardPicks(from: string, to: string) {
+  const { boardFilters, assignee } = useTasks.getState();
+  const next = { boardFilters: rekeyed(boardFilters, from, to), assignee: rekeyed(assignee, from, to) };
+  useTasks.setState(next);
+  writeStored("tasks.boardFilters", JSON.stringify(next.boardFilters));
+  writeStored("tasks.assignee", JSON.stringify(next.assignee));
+}
+
 /** Display options (X100), for every board, kept across restarts. */
 export function setDisplay(display: Display) {
   useTasks.setState({ display });
@@ -812,6 +821,8 @@ async function createInTracker(host: string, workspaceId: string, board: BoardCo
     statuses: column.statuses,
     column: column.name,
     ...(sprint !== undefined && { sprint }),
+    // A Linear board of one project makes its issues there (X139).
+    ...(board.origin.kind === "linear_team" && board.origin.project && { project: board.origin.project }),
   });
   return { task: taskFromBoardIssue(answer.issue), ...(answer.failed && { failed: answer.failed }) };
 }

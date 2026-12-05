@@ -622,6 +622,15 @@ pub async fn tracker_board_setup(id: String, board: u64) -> Res<BoardSetup> {
     Ok(setup)
 }
 
+/// A Linear team's projects, for a board's Project picker (X139).
+#[tauri::command]
+pub async fn linear_team_projects(id: String, team: String) -> Res<Vec<linear::Project>> {
+    let s = Session::load(&id).await?;
+    let team = safe_id(&team)?.to_string();
+    let raw = s.linear(linear::TEAM_PROJECTS, json!({ "team": team })).await?;
+    s.linear_ok(linear::parse_team_projects(&raw))
+}
+
 /// A GitHub Project's columns (X50): No Status, then each Status option, its
 /// category by its name (X44's rule).
 #[tauri::command]
@@ -668,14 +677,19 @@ pub async fn tracker_board_tasks(query: BoardQuery) -> Res<BoardTasks> {
     let s = Session::load(&query.id).await?;
     // A Linear team: its open issues and those finished lately, or its active
     // cycle's, and its states as columns.
-    if let Origin::LinearTeam { team } = &query.origin {
+    if let Origin::LinearTeam { team, project } = &query.origin {
         let team = safe_id(team)?.to_string();
-        let search = linear::board_issues_query(query.mine, &query.finished);
+        // One of the team's projects (X139), as a variable.
+        let search = linear::board_issues_query(query.mine, &query.finished, project.is_some());
         let mut issues = Vec::new();
         let mut after: Option<String> = None;
         // At most 500 issues, as for Jira.
         for _ in 0..5 {
-            let raw = s.linear(&search, json!({ "team": team, "after": after })).await?;
+            let mut vars = json!({ "team": team, "after": after });
+            if let Some(project) = project {
+                vars["project"] = project.clone().into();
+            }
+            let raw = s.linear(&search, vars).await?;
             issues.extend(s.linear_ok(linear::parse_board_issues(&raw, &s.conn.id))?);
             after = linear::next_page(&raw);
             if after.is_none() {
@@ -831,6 +845,9 @@ pub struct CreateRequest {
     /// Jira: the active sprint the board follows, which the issue joins.
     #[serde(default)]
     pub sprint: Option<u64>,
+    /// Linear: the board's project, which the issue goes in (X139).
+    #[serde(default)]
+    pub project: Option<String>,
 }
 
 /// A created issue as its board shows it, and what failed once it existed (X52):
@@ -850,7 +867,7 @@ pub async fn tracker_create(req: CreateRequest) -> Res<CreateAnswer> {
     match s.conn.kind {
         TrackerKind::Linear => {
             let o = s.linear_create_options(&req.place).await?;
-            let input = s.linear_ok(linear::create_input(&o, &req.issue, req.in_cycle))?;
+            let input = s.linear_ok(linear::create_input(&o, &req.issue, req.in_cycle, req.project.as_deref()))?;
             let raw = s.linear(&linear::issue_create_mutation(), json!({ "input": input })).await?;
             Ok(done(s.linear_ok(linear::parse_created(&raw, &s.conn.id))?))
         }
