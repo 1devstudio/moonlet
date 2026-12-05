@@ -159,6 +159,18 @@ export function summaryLine(d: Draft, issues: number, workspaceName: string, pro
   return [d.origin ? originText(d.origin) : "", projectName ?? "", columns, count(issues, "issue", "issues"), workspaceName].filter(Boolean).join(" · ");
 }
 
+/** A Linear team board's origin with project `id` picked, or none for All projects (`""`) (X139). */
+export function withLinearProject(origin: Extract<Origin, { kind: "linear_team" }>, id: string): Origin {
+  const { project: _, ...team } = origin;
+  return id ? { ...team, project: id } : team;
+}
+
+/** Whether step 1's row `row` is what the board is built from: a board of one Linear project is on its team's row (X139). */
+export function sameSource(origin: Origin | null, row: Origin): boolean {
+  const source = (o: Origin) => JSON.stringify(o.kind === "linear_team" ? { kind: o.kind, team: o.team } : o);
+  return !!origin && source(origin) === source(row);
+}
+
 /** A Linear team's project as Linear lists it (X139); `done` when completed or canceled. */
 export interface LinearProject {
   id: string;
@@ -245,7 +257,8 @@ export function columnAt(columns: BoardColumn[], i: number, patch: { category?: 
 /** Why `board` cannot be saved: its workspace already has a board from the same origin. `replacing` is the board Board settings saves over. */
 export function clash(boards: BoardConfig[] | undefined, board: BoardConfig, replacing?: string): string | null {
   const other = (boards ?? []).find((b) => b.id !== replacing && b.workspace === board.workspace && b.connection === board.connection && b.origin.kind === board.origin.kind && originKey(b.origin) === originKey(board.origin));
-  return other ? `This workspace already has a board from ${originText(board.origin)}.` : null;
+  const of = board.origin.kind === "linear_team" && board.origin.project ? " of this project" : "";
+  return other ? `This workspace already has a board${of} from ${originText(board.origin)}.` : null;
 }
 
 /** The boards with `board` saved: a new one last, one saved from Board settings where `replacing` was. */

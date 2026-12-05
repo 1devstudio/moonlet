@@ -73,6 +73,8 @@ let linearOptionsAsked = 0;
 /** Whether Linear refuses the form's lists. */
 let linearOptionsRefused = false;
 
+/** Whether Linear refuses a team's projects (X139). */
+let linearProjectsRefused = false;
 /** The Onboarding project of linear-team-projects.json (X139). */
 const ONBOARDING = "b7e0c1d2-0000-4000-8000-000000000301";
 
@@ -80,7 +82,7 @@ const ONBOARDING = "b7e0c1d2-0000-4000-8000-000000000301";
 function linear(query: string, variables: Record<string, unknown>): string {
   // Most specific first. A board's query (X50) reads one team.
   // A team's projects (X139).
-  if (query.includes("query Projects")) return answer("linear-team-projects.json");
+  if (query.includes("query Projects")) return answer(linearProjectsRefused ? "linear-error-ratelimited.json" : "linear-team-projects.json");
   // A new issue from a column (X52): the form's lists, and the issue in the state asked for.
   if (query.includes("CreateOptions")) {
     linearOptionsAsked++;
@@ -384,24 +386,38 @@ describe("Linear tracker", () => {
     }
   });
 
-  it("adds a board of one Linear project of a team, shows only its issues, and creates an issue in it (X139)", async () => {
+  it("adds a board of one Linear project of a team, says when Linear won't list them, shows only its issues, creates an issue in it, and switches back to All projects in Board settings (X139)", async () => {
     const tasks = '//div[@role="group"][@aria-label="Mode"]/button[starts-with(@aria-label, "Tasks")]';
     if ((await $(tasks).getAttribute("aria-pressed")) !== "true") await $(tasks).click();
     await $('//button[@title="Add a board"]').click();
     const dialog = '//div[@role="dialog"][@aria-label="Add a board"]';
     await expect($(dialog)).toBeDisplayed({ wait: 10_000 });
     await $(`(${dialog}//button[.//span[normalize-space()="Linear"]])[1]`).click();
+    const project = `${dialog}//select[@aria-label="Project"]`;
+    // Linear refusing a team's projects: the picker keeps All projects and says why.
+    opsTeam = true;
+    linearProjectsRefused = true;
+    try {
+      const ops = `${dialog}//button[@role="radio"][.//span[normalize-space()="Operations"]]`;
+      await $(ops).waitForDisplayed({ timeout: 10_000 });
+      await $(ops).click();
+      await $(`${dialog}//button[normalize-space()="Continue"]`).click();
+      await expect($(`${dialog}//p[starts-with(normalize-space(), "Linear did not list the team's projects:")]`)).toBeDisplayed({ wait: 10_000 });
+      expect(await $$(`${project}/option`).map((o) => o.getProperty("textContent"))).toEqual(["All projects"]);
+      await $(`${dialog}//nav//button[.//span[normalize-space()="Source"]]`).click();
+    } finally {
+      opsTeam = false;
+      linearProjectsRefused = false;
+    }
     const design = `${dialog}//button[@role="radio"][.//span[normalize-space()="Design"]]`;
     await $(design).waitForDisplayed({ timeout: 10_000 });
     await $(design).click();
     await $(`${dialog}//button[normalize-space()="Continue"]`).click();
     // All projects, then the team's open ones by name; finished ones left out.
-    const project = `${dialog}//select[@aria-label="Project"]`;
     await expect($(`${project}/option[normalize-space()="Onboarding"]`)).toBeExisting({ wait: 10_000 });
     expect(await $$(`${project}/option`).map((o) => o.getProperty("textContent"))).toEqual(["All projects", "Billing v2", "Onboarding"]);
     await choose(project, ONBOARDING);
-    await expect($(`${dialog}//p[starts-with(normalize-space(), "1 issue matches")]`)).toBeDisplayed({ wait: 15_000 });
-    await $(`${dialog}//button[normalize-space()="Continue"]`).click();
+    await expect($(`${dialog}//p[starts-with(normalize-space(), "1 issue matches")]`)).toBeDisplayed({ wait: 15_000 });    await $(`${dialog}//button[normalize-space()="Continue"]`).click();
     await expect($(`${dialog}//div[@role="row"][@aria-label="Todo"]`)).toBeDisplayed({ wait: 10_000 });
     await $(`${dialog}//button[normalize-space()="Continue"]`).click();
     await expect($(`${dialog}//section[@aria-label="Summary"]//span[starts-with(normalize-space(), "Linear team DES · Onboarding ·")]`)).toBeDisplayed();
@@ -422,6 +438,17 @@ describe("Linear tracker", () => {
     expect(linearCreates.at(-1)).toMatchObject({ title: "Welcome email", projectId: ONBOARDING });
     const close = $('//button[@title="Close detail"]');
     if (await close.isExisting()) await close.click();
+    // Board settings switch it back to All projects: the team's other issue shows, and the file keeps no project.
+    await $('//button[@title="Todo options"]').click();
+    await $('//button[normalize-space()="Board settings…"]').click();
+    const settings = '//div[@role="dialog"][@aria-label="Board settings"]';
+    await expect($(settings)).toBeDisplayed({ wait: 10_000 });
+    await $(`${settings}//nav//button[.//span[normalize-space()="Issues"]]`).click();
+    await expect($(`${settings}//select[@aria-label="Project"]`)).toHaveValue(ONBOARDING, { wait: 10_000 });
+    await choose(`${settings}//select[@aria-label="Project"]`, "");
+    await $(`${settings}//button[normalize-space()="Save"]`).click();
+    await expect($('//article[starts-with(@aria-label, "ENG-123")]')).toBeDisplayed({ wait: 15_000 });
+    expect(readFileSync(file, "utf8")).not.toContain(ONBOARDING);
     // Board settings remove it; the team's whole board stays.
     await $('//button[@title="Todo options"]').click();
     await $('//button[normalize-space()="Board settings…"]').click();

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { linearProjectChoices, repoChoices, canSplit, groupsStatuses, groupStatus, splitStatus, pausedPreview, alreadyAdded, byGroup, canContinue, cardChoices, projectChoice, projectOwners, scopeNeeded, changedCategories, clash, columnAt, dropColumn, jiraFilterUrl, statusNames, statusText, suggestedOf, draftFromBoard, finishedChoices, jiraSprints, moveColumn, newDraft, pickOrigin, previewLine, putBoard, summaryLine, toBoard } from "./addBoard";
+import { linearProjectChoices, sameSource, withLinearProject, repoChoices, canSplit, groupsStatuses, groupStatus, splitStatus, pausedPreview, alreadyAdded, byGroup, canContinue, cardChoices, projectChoice, projectOwners, scopeNeeded, changedCategories, clash, columnAt, dropColumn, jiraFilterUrl, statusNames, statusText, suggestedOf, draftFromBoard, finishedChoices, jiraSprints, moveColumn, newDraft, pickOrigin, previewLine, putBoard, summaryLine, toBoard } from "./addBoard";
 import type { BoardColumn, BoardConfig } from "./boards";
 import type { Task } from "./tasks";
 
@@ -375,7 +375,8 @@ describe("a Linear board's project (X139)", () => {
     expect(new Set([whole.id, onboarding.id, billing.id]).size).toBe(3);
     expect(clash([whole], onboarding)).toBe(null);
     expect(clash([whole, onboarding], billing)).toBe(null);
-    expect(clash([whole, onboarding], { ...onboarding, name: "Again" })).toBe("This workspace already has a board from Linear team ENG.");
+    expect(clash([whole, onboarding], { ...onboarding, name: "Again" })).toBe("This workspace already has a board of this project from Linear team ENG.");
+    expect(clash([whole, onboarding], { ...whole, name: "Again" })).toBe("This workspace already has a board from Linear team ENG.");
     // Step 1 marks the team only when its whole board is there.
     expect(alreadyAdded([onboarding], "local/acme", ENG, { kind: "linear_team", team: "ENG" })).toBe(false);
     expect(alreadyAdded([whole], "local/acme", ENG, { kind: "linear_team", team: "ENG" })).toBe(true);
@@ -416,5 +417,17 @@ describe("a Linear board's project (X139)", () => {
   it("names the board's project in the summary", () => {
     expect(summaryLine(draft(ONBOARDING), 4, "Acme", "Onboarding")).toBe("Linear team ENG · Onboarding · 1 column shown, 0 folded, 0 hidden · 4 issues · Acme");
     expect(summaryLine(draft(), 4, "Acme")).toBe("Linear team ENG · 1 column shown, 0 folded, 0 hidden · 4 issues · Acme");
+  });
+
+  it("picks a project, or All projects again, keeping the team", () => {
+    expect(withLinearProject({ kind: "linear_team", team: "ENG" }, ONBOARDING)).toEqual({ kind: "linear_team", team: "ENG", project: ONBOARDING });
+    expect(withLinearProject({ kind: "linear_team", team: "ENG", project: ONBOARDING }, "")).toEqual({ kind: "linear_team", team: "ENG" });
+  });
+
+  it("shows a project's board on its team's row in step 1", () => {
+    expect(sameSource({ kind: "linear_team", team: "ENG", project: ONBOARDING }, { kind: "linear_team", team: "ENG" })).toBe(true);
+    expect(sameSource({ kind: "linear_team", team: "ENG", project: ONBOARDING }, { kind: "linear_team", team: "DES" })).toBe(false);
+    expect(sameSource({ kind: "jira_board", board: 41 }, { kind: "jira_board", board: 41 })).toBe(true);
+    expect(sameSource(null, { kind: "jira_board", board: 41 })).toBe(false);
   });
 });

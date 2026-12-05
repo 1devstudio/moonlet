@@ -31,6 +31,8 @@ import {
   newDraft,
   originText,
   linearProjectChoices,
+  sameSource,
+  withLinearProject,
   type LinearProject,
   pickOrigin,
   projectChoice,
@@ -47,7 +49,7 @@ import { hostsApi, rpc } from "../../lib/daemon";
 import { type GhProject, M } from "../../lib/protocol";
 import { errorMessage, errorToast, useStore } from "../../lib/store";
 import { trackerName, trackerOf } from "../../lib/tasks";
-import { type BoardPreview, GITHUB, openBoard, previewBoard, previewFailed, removeBoard, saveTrackersConfig, trackersConfig, useTasks, workspaceProjects } from "../../lib/tasksStore";
+import { type BoardPreview, carryBoardPicks, GITHUB, openBoard, previewBoard, previewFailed, removeBoard, saveTrackersConfig, trackersConfig, useTasks, workspaceProjects } from "../../lib/tasksStore";
 import { parseWsKey, wsKey } from "../../lib/workspaces";
 import { BoardMark, Button, cx, IconButton, inputCls, selectCls } from "../ui";
 import { TaskGlyph } from "../SessionRowView";
@@ -185,7 +187,7 @@ export function AddBoardDialog({ host, workspace, boardId, connection, build: fi
   // Board settings learn from the source's row whether it has sprints or cycles.
   useEffect(() => {
     if (draft.sprints !== undefined || !draft.origin) return;
-    const row = choices?.find((c) => JSON.stringify(c.origin) === JSON.stringify(draft.origin));
+    const row = choices?.find((c) => sameSource(draft.origin, c.origin));
     if (row) set({ sprints: !!row.sprints });
   }, [choices]);
 
@@ -257,6 +259,8 @@ export function AddBoardDialog({ host, workspace, boardId, connection, build: fi
     const board = toBoard(draft);
     try {
       await saveTrackersConfig((c) => ({ ...c, boards: putBoard(c.boards, board, editing?.id) }));
+      // Saved under a new id (another workspace or Linear project): its filters and Assignee pick go with it.
+      if (editing && editing.id !== board.id) carryBoardPicks(editing.id, board.id);
       close();
       const to = parseWsKey(board.workspace);
       openBoard(to.host, to.id, board.id);
@@ -435,7 +439,7 @@ export function AddBoardDialog({ host, workspace, boardId, connection, build: fi
                           ...(group ? [<div key={`group ${group}`} className="bg-bg/40 px-3 py-1.5 ui-text-11.5 font-medium text-faint">{group}</div>] : []),
                           ...rows.map((c) => {
                           const added = alreadyAdded(config.boards, draft.workspace, draft.connection ?? "", c.origin);
-                          const on = JSON.stringify(draft.origin) === JSON.stringify(c.origin);
+                          const on = sameSource(draft.origin, c.origin);
                           return (
                             <button
                               key={`${group ?? ""} ${JSON.stringify(c.origin)}`}
@@ -443,7 +447,8 @@ export function AddBoardDialog({ host, workspace, boardId, connection, build: fi
                               aria-checked={on}
                               disabled={added}
                               onClick={() => {
-                                if (!draft.connection) return;
+                                // The row already picked keeps what was set for it, a Linear board's project too.
+                                if (!draft.connection || on) return;
                                 setDraft(pickOrigin(draft, draft.connection, c.origin, c.name, c.sprints));
                                 setReached(1);
                               }}
@@ -519,10 +524,7 @@ export function AddBoardDialog({ host, workspace, boardId, connection, build: fi
                       aria-label="Project"
                       className={selectCls}
                       value={draft.origin.project ?? ""}
-                      onChange={(e) => {
-                        const { project: _old, ...team } = draft.origin as Extract<Origin, { kind: "linear_team" }>;
-                        set({ origin: e.target.value ? { ...team, project: e.target.value } : team });
-                      }}
+                      onChange={(e) => draft.origin?.kind === "linear_team" && set({ origin: withLinearProject(draft.origin, e.target.value) })}
                     >
                       {projectChoices.map((c) => (
                         <option key={c.value} value={c.value}>

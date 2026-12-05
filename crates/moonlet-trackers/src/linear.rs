@@ -20,14 +20,14 @@ pub const STATES: &str = "query States($team: String!) { workflowStates(filter: 
 
 /// A team board's issues (X50): assigned to the viewer or anyone's, open ones
 /// and those finished in the last `n` days, or those of the active cycle;
-/// with `project`, only those of the project given as `$project` (X139).
-pub fn board_issues_query(mine: bool, finished: &Finished, project: bool) -> String {
+/// with `of_project`, only those of the project given as `$project` (X139).
+pub fn board_issues_query(mine: bool, finished: &Finished, of_project: bool) -> String {
     let who = if mine {
         ", assignee: { isMe: { eq: true } }"
     } else {
         ""
     };
-    let (project_var, of_project) = if project {
+    let (project_var, project_filter) = if of_project {
         (", $project: ID!", ", project: { id: { eq: $project } }")
     } else {
         ("", "")
@@ -40,7 +40,7 @@ pub fn board_issues_query(mine: bool, finished: &Finished, project: bool) -> Str
     };
     format!(
         "query BoardIssues($team: String!, $after: String{project_var}) {{ issues(first: 100, after: $after, \
-         filter: {{ team: {{ key: {{ eq: $team }} }}{of_project}{who}, {which} }}) {{ nodes {{ {ISSUE_FIELDS} {BOARD_FIELDS} }} \
+         filter: {{ team: {{ key: {{ eq: $team }} }}{project_filter}{who}, {which} }}) {{ nodes {{ {ISSUE_FIELDS} {BOARD_FIELDS} }} \
          pageInfo {{ hasNextPage endCursor }} }} }}"
     )
 }
@@ -1043,6 +1043,8 @@ mod tests {
         assert!(q.contains("project: { id: { eq: $project } }"), "{q}");
         assert!(q.contains("cycle: { isActive: { eq: true } }") && q.contains("isMe"), "{q}");
         // A board of the whole team asks for no project.
+        let days = board_issues_query(false, &Finished::Days(7), true);
+        assert!(days.contains("project: { id: { eq: $project } }") && days.contains(r#"{ updatedAt: { gt: "-P7D" } }"#), "{days}");
         let whole = board_issues_query(true, &Finished::Days(14), false);
         assert!(!whole.contains("project"), "{whole}");
     }

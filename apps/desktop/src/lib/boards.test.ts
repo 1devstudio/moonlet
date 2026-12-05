@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assigneeOf, type BoardColumn, type BoardConfig, boardRows, byDefaultHint, projectMove, projectMoveLock, footerTracker, linkedProjects, localDay, pickAssignee, withPinned, syncedColumns, withColumnShow, firstColumns, withStates, rowsToBoards, GITHUB_REPO_COLUMNS, matchColumns, migrateSources, startProjects, taskFromBoardIssue, taskWorkspace, workspaceBoards } from "./boards";
+import { assigneeOf, rekeyed, type BoardColumn, type BoardConfig, boardRows, byDefaultHint, projectMove, projectMoveLock, footerTracker, linkedProjects, localDay, pickAssignee, withPinned, syncedColumns, withColumnShow, firstColumns, withStates, rowsToBoards, GITHUB_REPO_COLUMNS, matchColumns, migrateSources, startProjects, taskFromBoardIssue, taskWorkspace, workspaceBoards } from "./boards";
 import type { Task } from "./tasks";
 import { DEFAULT_CONFIG, type TrackersConfig } from "./tasksStore";
 
@@ -528,5 +528,21 @@ describe("projectMove (X50 moving a GitHub Project item)", () => {
     // Not known yet, or not a Project's item: open.
     expect(projectMoveLock(item, undefined)).toBe(null);
     expect(projectMoveLock({ github: { repo: "acme/web", number: 10, closingPrs: [] } }, [])).toBe(null);
+  });
+});
+
+describe("a Linear board's project in Settings (X139)", () => {
+  const linear = { id: "linear:acme", kind: "linear" as const, site: "acme", account: "Ada Lovelace", auth: "api_key", sources: [] };
+  const whole: BoardConfig = { id: "linear:acme/ENG@local/acme", name: "Engineering", connection: "linear:acme", workspace: "local/acme", origin: { kind: "linear_team", team: "ENG" } };
+  const onboarding: BoardConfig = { ...whole, id: "linear:acme/ENG/b7e0@local/acme", name: "Onboarding", origin: { kind: "linear_team", team: "ENG", project: "b7e0" } };
+
+  it("leaves a project's board out of the Sources dialog, which keeps it when the team's row goes", () => {
+    expect(boardRows(linear, [whole, onboarding])).toEqual([{ key: "ENG", name: "Engineering", workspace: "local/acme" }]);
+    expect(rowsToBoards(linear, [{ key: "", name: "", workspace: "" }], [whole, onboarding])).toEqual([onboarding]);
+  });
+
+  it("carries a board's own picks to its new id when Board settings save it under one", () => {
+    expect(rekeyed({ "linear:acme/ENG@local/acme": ["a"], other: ["b"] }, "linear:acme/ENG@local/acme", "linear:acme/ENG/b7e0@local/acme")).toEqual({ other: ["b"], "linear:acme/ENG/b7e0@local/acme": ["a"] });
+    expect(rekeyed({ other: ["b"] }, "gone", "new")).toEqual({ other: ["b"] });
   });
 });

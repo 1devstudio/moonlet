@@ -283,10 +283,13 @@ export function sourceKeyOf(b: Pick<BoardConfig, "origin">): string | null {
   return null;
 }
 
+/** The source a board of `connection` is in the Sources dialog: its team, project or list; none for other boards, or a board of one Linear project (X139), which the dialog leaves alone. */
+const dialogKey = (connection: Connection, b: BoardConfig) => (b.connection === connection.id && !(b.origin.kind === "linear_team" && b.origin.project) ? sourceKeyOf(b) : null);
+
 /** The Sources dialog's rows: the connection's boards built from a team, project or list, or one empty row. */
 export function boardRows(connection: Connection, boards: BoardConfig[] | undefined): Source[] {
   const rows = (boards ?? []).flatMap((b) => {
-    const key = b.connection === connection.id ? sourceKeyOf(b) : null;
+    const key = dialogKey(connection, b);
     return key ? [{ key, name: b.name, workspace: b.workspace }] : [];
   });
   return rows.length ? rows : [{ key: "", name: "", workspace: "" }];
@@ -302,11 +305,11 @@ export function rowsToBoards(connection: Connection, rows: Source[], boards: Boa
   const wanted = rows.filter((r) => r.key && r.workspace);
   const has = (ws: string, key: string) => wanted.some((r) => r.workspace === ws && r.key === key);
   const kept = (boards ?? []).filter((b) => {
-    const key = b.connection === connection.id ? sourceKeyOf(b) : null;
+    const key = dialogKey(connection, b);
     return !key || has(b.workspace, key);
   });
   const added = wanted
-    .filter((r) => !kept.some((b) => b.connection === connection.id && b.workspace === r.workspace && sourceKeyOf(b) === r.key))
+    .filter((r) => !kept.some((b) => b.workspace === r.workspace && dialogKey(connection, b) === r.key))
     .filter((r, i, all) => all.findIndex((x) => x.workspace === r.workspace && x.key === r.key) === i)
     .map((r) => ({ id: boardId(connection.id, r.key, r.workspace), name: r.name, connection: connection.id, workspace: r.workspace, origin: ORIGIN[connection.kind](r.key) }));
   return [...kept, ...added];
@@ -413,4 +416,11 @@ export function projectMove(project: ProjectMeta, item: string, status: string):
 export function projectMoveLock(task: Pick<Task, "github">, scopes: string[] | undefined): string | null {
   if (!task.github?.project || scopes === undefined || scopes.includes("project")) return null;
   return "Moving needs gh's project scope: run gh auth refresh -s project";
+}
+
+/** `record` with what it keeps for board `from` kept for `to` instead: Board settings saved the board under a new id. */
+export function rekeyed<T>(record: Record<string, T>, from: string, to: string): Record<string, T> {
+  if (!(from in record)) return record;
+  const { [from]: value, ...rest } = record;
+  return { ...rest, [to]: value };
 }
