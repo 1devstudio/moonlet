@@ -31,8 +31,9 @@ mod account;
 pub use account::WorkerSettings;
 
 const STATE_VERSION: u32 = 3;
-/// How many sessions' PRs are looked up on GitHub at once: as many as the
-/// app's and the daemon's own polls ask, so every app together asks no more.
+/// How many sessions' PRs are looked up on GitHub at once, whichever app or
+/// the daemon's own checks ask: the four each of them runs alone (X108).
+/// Stacks and paths no session owns are not counted.
 const PR_LOOKUPS_AT_ONCE: usize = 4;
 /// The workspace every install starts with, and that X5's workspaces are
 /// migrated into (X32).
@@ -3663,10 +3664,29 @@ impl SessionManager {
         // the other's lookup and answers with what it found.
         let asked = now_ms();
         let lock = self.pr_lookups.lock().unwrap().entry(s.id.clone()).or_default().clone();
-        let _one = lock.lock().await;
-        if let Some(k) = self.prs.session(&s.id).filter(|k| k.checked_at >= asked) {
-            return Ok(k.pr);
+        let one = lock.lock().await;
+        let answer = self.pr_status_alone(path, &s.id, asked).await;
+        drop(one);
+        // Kept only while someone waits on it: no entry per session ever asked.
+        let mut lookups = self.pr_lookups.lock().unwrap();
+        if Arc::strong_count(&lock) <= 2 {
+            lookups.remove(&s.id);
         }
+        answer
+    }
+
+    /// [`Self::pr_status`] once no other lookup of session `id` runs: what a
+    /// lookup that ended after `asked` found, or a new lookup. Read again
+    /// here, as the lookup before may have changed both.
+    async fn pr_status_alone(&self, path: &Path, id: &str, asked: u64) -> Result<Option<PullRequest>> {
+        let known = self.prs.session(id);
+        if let Some(k) = known.as_ref().filter(|k| k.checked_at >= asked) {
+            return Ok(k.pr.clone());
+        }
+        let Some(s) = self.session_at(path).filter(|s| s.id == id) else {
+            return git::pr_status(path).await;
+        };
+        let saved = known.and_then(|k| k.pr);
         let found = {
             let _slot = self.pr_slots.acquire().await?;
             self.look_up_pr(path, &s).await?

@@ -6,6 +6,9 @@
 import { needsPrPoll } from "@desktop/lib/prPoll";
 import type { detailsCache } from "./detailsCache";
 
+/** The key a session's PR is kept under in the row details cache. */
+export const prKey = (host: string, session: string) => `pr:${host}:${session}`;
+
 /** The ids of `sessions` on `host` whose PR is due to be asked about. */
 export function duePrs(
   host: string,
@@ -16,7 +19,7 @@ export function duePrs(
   return sessions
     .filter((s) => {
       if (s.archived) return false;
-      const key = `pr:${host}:${s.id}`;
+      const key = prKey(host, s.id);
       return needsPrPoll(cache.peek<{ state: string } | null>(key), { checkedAt: cache.loadedAt(key), now });
     })
     .map((s) => s.id);

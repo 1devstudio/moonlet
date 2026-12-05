@@ -6,7 +6,7 @@ const open = { number: 147, state: "open" };
 const merged = { number: 148, state: "merged" };
 
 describe("duePrs", () => {
-  it("asks about open PRs and unread sessions, never merged ones, and no-PR sessions every 5 minutes", async () => {
+  it("asks about open PRs and sessions never asked about, never merged ones, and no-PR sessions every 5 minutes", async () => {
     let now = 0;
     const cache = detailsCache(60_000, () => now);
     await cache.load("pr:mac:s-open", async () => open);

@@ -41,6 +41,8 @@ The app learns each session's pull request (the sidebar's PR state, the PR butto
 - [ ] When the app connects to a host, it reads `gh.pr_known` first and shows those PRs in the sidebar without waiting for `gh`. A daemon without `gh.pr_known` leaves the app as before.
 - [ ] The app's PR poll starts at once, not after every session's git status has been read.
 - [ ] The background polls (every 5 minutes and on coming back to the window) skip merged PRs, as before. They also skip a session with no PR, or with a closed one, that was checked less than 5 minutes before the poll started. An open PR is asked about on every poll, as before.
+- [ ] Two apps (the desktop and a phone) asking about one session's PR at the same moment share one `gh` run: the second gets the first's answer. A lookup that failed is not shared; the next ask tries again. (`daemon.rs` `two_apps_asking_about_one_sessions_pr_at_once_share_one_gh_run`)
+- [ ] However many sessions the apps and the daemon's own checks ask about at once, at most four sessions' PRs are looked up on GitHub together, and every one is answered. (`daemon.rs` `at_most_four_pr_lookups_run_at_once`)
 - [ ] The open session's own poll (the PR button and the Checks tab) asks the moment the session opens and every 60 s after, whatever the pause, so a PR just made in the open session shows within a minute.
 - [ ] On opening a session, the stack chip shows the saved stack first (`known: true`), then the one fetched with `refresh: true`. The minute polls after it share the saved stack. The phone's PR screen fetches with `refresh: true` when it opens.
 

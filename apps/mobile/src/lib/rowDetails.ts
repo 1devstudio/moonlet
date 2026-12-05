@@ -6,7 +6,7 @@ import { useEffect, useState, useRef } from "react";
 import { latestOnly } from "@desktop/lib/prStack";
 import { rpc } from "@desktop/lib/daemon";
 import { detailsCache } from "./detailsCache";
-import { duePrs, fewAtATime } from "./boardPolls";
+import { duePrs, fewAtATime, prKey } from "./boardPolls";
 import { type BaseStatus, type GitStatus, M, type Project, type PullRequest, type Session } from "@desktop/lib/protocol";
 
 const cache = detailsCache(60_000);
@@ -34,7 +34,7 @@ function useLoaded<T>(key: string | null, f: () => Promise<T>): [T | undefined, 
 export const useGitStatus = (host: string, s: Session | undefined, against: "base" | "head" = "base") =>
   useLoaded<GitStatus>(s ? `git:${host}:${s.id}:${against}` : null, () => rpc(host, M.gitStatus, { path: s!.path, ...(against === "base" ? { base: s!.base } : {}) }));
 
-export const usePr = (host: string, s: Session | undefined) => useLoaded<PullRequest | null>(s ? `pr:${host}:${s.id}` : null, () => rpc(host, M.prStatus, { path: s!.path }));
+export const usePr = (host: string, s: Session | undefined) => useLoaded<PullRequest | null>(s ? prKey(host, s.id) : null, () => rpc(host, M.prStatus, { path: s!.path }));
 
 export const useBase = (host: string, p: Project) =>
   useLoaded<BaseStatus | null>(`base:${host}:${p.id}`, () => rpc(host, M.gitBaseStatus, { path: p.path, branch: p.base_branch, fetch: false }));
@@ -69,7 +69,7 @@ export function useSessionsDetails(host: string | null, sessions: Session[], opt
     const t = setInterval(() => {
       if (load) return setRound((r) => r + 1);
       if (!host) return;
-      const now = sessions.map((s) => `${s.id}:${JSON.stringify(cache.peek(`pr:${host}:${s.id}`) ?? null)}:${JSON.stringify(cache.peek(`git:${host}:${s.id}:base`) ?? null)}`).join("|");
+      const now = sessions.map((s) => `${s.id}:${JSON.stringify(cache.peek(prKey(host, s.id)) ?? null)}:${JSON.stringify(cache.peek(`git:${host}:${s.id}:base`) ?? null)}`).join("|");
       if (now !== seen.current) {
         seen.current = now;
         setTick((x) => x + 1);
@@ -89,7 +89,7 @@ export function useSessionsDetails(host: string | null, sessions: Session[], opt
     const jobs: (() => Promise<unknown>)[] = [];
     for (const s of sessions) {
       if (s.archived) continue;
-      if (due.has(s.id)) jobs.push(() => cache.load(`pr:${host}:${s.id}`, () => rpc(host, M.prStatus, { path: s.path })).then(bump));
+      if (due.has(s.id)) jobs.push(() => cache.load(prKey(host, s.id), () => rpc(host, M.prStatus, { path: s.path })).then(bump));
       jobs.push(() => cache.load(`git:${host}:${s.id}:base`, () => rpc(host, M.gitStatus, { path: s.path, base: s.base })).then(bump));
     }
     // Leaving the board drops what has not started yet.
@@ -101,7 +101,7 @@ export function useSessionsDetails(host: string | null, sessions: Session[], opt
   }, [host, ids, round, load]);
   if (!host) return { prs: {}, git: {} };
   return {
-    prs: Object.fromEntries(sessions.map((s) => [s.id, cache.peek<PullRequest | null>(`pr:${host}:${s.id}`)])),
+    prs: Object.fromEntries(sessions.map((s) => [s.id, cache.peek<PullRequest | null>(prKey(host, s.id))])),
     git: Object.fromEntries(sessions.map((s) => [s.id, cache.peek<GitStatus>(`git:${host}:${s.id}:base`)])),
   };
 }
