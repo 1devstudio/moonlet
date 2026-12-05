@@ -714,6 +714,14 @@ pub struct Session {
     /// reused and an old PR may still head a branch of the same name.
     #[serde(default)]
     pub pr: Option<u64>,
+    /// The pull requests the session opened, in the order they were linked
+    /// (X140). `pr` is the current one of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prs: Vec<LinkedPr>,
+    /// Numbers of PRs the user took out of `prs`: neither the branch lookup
+    /// nor the agent's `gh pr create` puts them back (X140).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pr_unlinked: Vec<u64>,
     /// The session whose agent started this one (X22).
     #[serde(default)]
     pub spawned_by: Option<String>,
@@ -1272,6 +1280,28 @@ pub enum WorkspaceColor {
     Violet,
     Sand,
     Grey,
+}
+
+/// How a pull request got into a session's list (X140).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrLink {
+    /// The session's agent or a terminal created it.
+    Created,
+    /// The branch lookup found it.
+    Found,
+    /// The user linked it.
+    Manual,
+}
+
+/// A pull request the session opened (X140).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedPr {
+    pub number: u64,
+    pub url: String,
+    pub how: PrLink,
+    /// When it was linked, in milliseconds since the epoch.
+    pub at: u64,
 }
 
 /// A label on a session (X130): a short name in one of the workspace
