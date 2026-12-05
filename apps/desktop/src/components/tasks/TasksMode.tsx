@@ -138,13 +138,14 @@ export function TasksSidebar() {
   const rows = useMemo(() => (ws ? sidebarBoards(config.boards, wsKey(ws.host, ws.id), shown?.board.id ?? null, data) : []), [ws, config, shown, data]);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="mx-2 mt-1.5 flex h-7 items-center px-2">
-        <span className="flex-1 ui-text-11.5 uppercase tracking-[0.08em] text-faint">Boards</span>
-        <IconButton title="Add a board" onClick={() => ws && openAddBoard(ws.host, ws.id)}>
+      {/* Header and rows take the font and spacing of the Sessions sidebar's section header and session rows. */}
+      <div className="group mx-2 flex h-ui-38 items-center gap-1 rounded-lg bg-bg pl-2.5 pr-1.5">
+        <span className="flex-1 truncate ui-text-14 font-semibold text-muted group-hover:text-fg">Boards</span>
+        <IconButton title="Add a board" className="h-7 w-7" onClick={() => ws && openAddBoard(ws.host, ws.id)}>
           <Plus size={12} />
         </IconButton>
       </div>
-      <nav aria-label="Boards" className="px-2 pb-2">
+      <nav aria-label="Boards" className="px-2 pb-2 pt-1">
         {rows.map((r) => {
           const b = config.boards?.find((x) => x.id === r.id);
           return (
@@ -153,12 +154,12 @@ export function TasksSidebar() {
               aria-current={r.current ? "page" : undefined}
               onClick={() => ws && showBoard(ws.host, ws.id, r.id)}
               className={cx(
-                "relative flex h-[30px] w-full items-center gap-2 rounded-md px-2 text-left ui-text-13 text-fg",
-                r.current ? "bg-selected" : "hover:bg-panel-2",
+                "relative flex h-ui-38 w-full items-center gap-2.5 rounded-md px-2 text-left ui-text-14 transition-colors",
+                r.current ? "bg-selected text-fg" : "text-[#cfcfcf] hover:bg-tab-hover",
               )}
             >
               {r.current && <span className="absolute inset-y-0 left-0 w-[2px] bg-accent" />}
-              {b && <BoardTile tracker={trackerOf(b.connection)} />}
+              <span className="flex w-[15px] shrink-0 justify-center">{b && <BoardTile tracker={trackerOf(b.connection)} />}</span>
               <span className="min-w-0 flex-1 truncate">{r.label}</span>
               {b && attention[b.connection] && <span title={attention[b.connection]} className="h-1.5 w-1.5 rounded-full bg-error" />}
               <span className="font-mono ui-text-11.5 tabular-nums text-faint">{r.count}</span>
