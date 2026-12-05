@@ -10,6 +10,8 @@ vi.mock("./daemon", () => ({
     return answer ? Promise.resolve().then(answer) : Promise.reject(new Error(`no ${method}`));
   }),
   onDaemonEvent: () => Promise.resolve(() => {}),
+  // The window's host-status event went by before anything here listened.
+  onHostStatus: () => Promise.resolve(() => {}),
 }));
 /** The app's hosts as the store holds them, which tests change. */
 const app = vi.hoisted(() => ({
@@ -29,6 +31,13 @@ vi.mock("./store", () => ({
 }));
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
+/** The store's hosts change to `hosts`, as its host-status handler sets them. */
+async function hostsBecome(hosts: typeof app.hosts) {
+  const prev = { hosts: app.hosts };
+  app.hosts = hosts;
+  for (const f of app.listeners) f({ hosts: app.hosts }, prev);
+  await settle();
+}
 
 describe("the teammates the app keeps (X127)", () => {
   it("loads a host's team when the host list arrives after the team started", async () => {
@@ -36,10 +45,17 @@ describe("the teammates the app keeps (X127)", () => {
     startTeam();
     await settle();
     // The store lists this Mac, already connected, only now.
-    const prev = { hosts: app.hosts };
-    app.hosts = { local: { id: "local", status: "connected" } };
-    for (const f of app.listeners) f({ hosts: app.hosts }, prev);
-    await settle();
+    await hostsBecome({ local: { id: "local", status: "connected" } });
     expect(teamOf(useTeam.getState(), "local").map((t) => t.name)).toEqual(["Marvin"]);
+  });
+
+  it("loads the team again when a host connects again", async () => {
+    await hostsBecome({ local: { id: "local", status: "disconnected" } });
+    answers["team.list"] = () => [
+      { id: "4dd6fbb267eb", workspace: "d9a5ed8a3914", name: "Marvin", role: "CTO" },
+      { id: "21fa5fd9a292", workspace: "d9a5ed8a3914", name: "Watson", role: "Research Partner" },
+    ];
+    await hostsBecome({ local: { id: "local", status: "connected" } });
+    expect(teamOf(useTeam.getState(), "local").map((t) => t.name)).toEqual(["Marvin", "Watson"]);
   });
 });
