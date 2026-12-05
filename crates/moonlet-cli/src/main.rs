@@ -246,7 +246,8 @@ enum TeamAction {
         /// A project whose pages may be written; once for each.
         #[arg(long = "project")]
         projects: Vec<String>,
-        /// Check a Bash call instead: refused when its command names the wiki.
+        /// Check a Bash call instead: refused when its command names the
+        /// wiki or runs in the team's `.shared` folder.
         #[arg(long)]
         bash: bool,
     },
@@ -752,7 +753,8 @@ fn main() {
 /// the wiki, nothing for a path outside it. A path that reaches the wiki
 /// another way, or a call it cannot read, exits 2 with the reason: Claude
 /// then refuses the call. With `bash`, the call is a Bash one, refused
-/// with exit 2 when its command names the wiki and otherwise let be.
+/// with exit 2 when its command names the wiki or runs in the team's
+/// `.shared` folder, and otherwise let be.
 fn wiki_check(wiki: &std::path::Path, projects: &[String], bash: bool) -> ! {
     use moonlet_core::team_memory::WikiWrite;
     let mut raw = String::new();
@@ -764,7 +766,8 @@ fn wiki_check(wiki: &std::path::Path, projects: &[String], bash: bool) -> ! {
     };
     if let (true, Some(call)) = (bash, &call) {
         let command = call["tool_input"]["command"].as_str().unwrap_or_default();
-        if !moonlet_core::team_memory::bash_names_wiki(command, wiki) {
+        let cwd = call["cwd"].as_str().map(std::path::Path::new);
+        if !moonlet_core::team_memory::bash_reaches_wiki(command, cwd, wiki) {
             std::process::exit(0)
         }
         eprintln!("moonlet: use Read on the team's wiki, by the paths index.md lists; never Bash");
