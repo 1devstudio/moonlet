@@ -55,7 +55,7 @@ import { selectionOf } from "../../lib/designInspector";
 import { snippetDrags, snippetsOf, type Snippet } from "../../lib/designPalette";
 import { pageUrl, snapshotPageUrl } from "../../lib/designView";
 import { previewBar, previewStep, snapshotTime, type Preview } from "../../lib/designHistory";
-import { VIEWPORTS, canvasKey, canvasScale, canvasZoom, customViewports, fitBox, sizeOf, sizeText, viewportLabel, viewportOf, viewportText, withCustomViewport, type Size } from "../../lib/designViewport";
+import { VIEWPORTS, canvasKey, canvasScale, canvasZoom, customViewports, fitBox, sizeOf, sizeText, viewportLabel, viewportOf, viewportText, withCustomViewport, type Size, type ViewportName } from "../../lib/designViewport";
 import { canvasTakesKeys, inTabAfter, breadcrumb, dragEdit, hintLine, pickEdit, canvasPage, canvasStep, chatAfter, editorStep, isTyping, keyAct, layerPick, modeEntered, onReport, pageMenu, undoOpen, writingPage, type CanvasAct, type PageMenuView, type CanvasMode, type CanvasState, type ChatPanel, type KeyAct, type RailTab } from "../../lib/designCanvas";
 import { keyId } from "../../lib/runActions";
 import { chatCardLookup, commentCardSelector, showsPin, commentsRail, commentsTab, keepAction, openCommentsLabel, pageCounts, sendAll } from "../../lib/designComments";
@@ -828,18 +828,19 @@ export function DesignCanvas({
           <div role="group" aria-label="Canvas mode" className="flex h-7 shrink-0 items-center rounded-md border border-border-strong p-0.5">
             {(["view", "comment", "edit"] as const).map((m) => {
               const locked = m === "edit" && working;
-              const Icon = locked ? Lock : m === "comment" ? MessageSquare : m === "edit" ? Pencil : Eye;
+              const { label, title, Icon } = CANVAS_MODES[m];
+              const LockedOrIcon = locked ? Lock : Icon;
               return (
                 <button
                   key={m}
-                  aria-label={m === "comment" ? "Comment" : m === "edit" ? "Edit" : "View"}
+                  aria-label={label}
                   aria-pressed={mode === m}
                   disabled={locked}
-                  title={locked ? "Edit opens when Claude stops" : m === "comment" ? "Comment (C)" : m === "edit" ? "Edit (V)" : "View"}
+                  title={locked ? "Edit opens when Claude stops" : title}
                   onClick={() => step(m)}
                   className={cx("flex h-full items-center rounded px-2 disabled:text-faint", mode === m ? "bg-raised text-fg" : "text-muted hover:text-fg")}
                 >
-                  <Icon size={13} aria-hidden />
+                  <LockedOrIcon size={13} aria-hidden />
                 </button>
               );
             })}
@@ -1367,15 +1368,22 @@ function BarView({ bar, onAct }: { bar: Bar; onAct: (a: BarAction) => void }) {
   );
 }
 
+/** The canvas mode switch's buttons: icon, name, and tooltip with the key. */
+const CANVAS_MODES: Record<"view" | "comment" | "edit", { label: string; title: string; Icon: typeof Eye }> = {
+  view: { label: "View", title: "View", Icon: Eye },
+  comment: { label: "Comment", title: "Comment (C)", Icon: MessageSquare },
+  edit: { label: "Edit", title: "Edit (V)", Icon: Pencil },
+};
+
 /** The viewport button's icon for each preset; a custom size gets Scan. */
-const VIEWPORT_ICONS: Record<string, typeof Monitor> = { Desktop: Monitor, Laptop, Tablet, Phone: Smartphone };
+const VIEWPORT_ICONS: Record<ViewportName, typeof Monitor> = { Desktop: Monitor, Laptop, Tablet, Phone: Smartphone };
 
 function ViewportMenu({ viewport, onPick, onCustom }: { viewport: Size; onPick: (size: Size) => void; onCustom: () => void }) {
   const label = viewportLabel(viewport);
   const saved = useStore((s) => s.settings.designViewports);
   const customs = useMemo(() => customViewports(saved), [saved]);
   const current = viewportText(viewport);
-  const Icon = VIEWPORT_ICONS[label.name] ?? Scan;
+  const Icon = label.name === "Custom" ? Scan : VIEWPORT_ICONS[label.name];
   return (
     <Menu
       trigger={(open) => (
