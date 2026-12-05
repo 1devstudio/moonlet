@@ -5,10 +5,10 @@ import { useEffect, useMemo, useState } from "react";
 import { chatKey, useChat } from "../lib/chat";
 import { cx } from "../lib/cx";
 import { rpc } from "../lib/daemon";
-import { M, type AgentState, type Session, type Teammate, type WorkspaceColor } from "../lib/protocol";
+import { M, type AgentState, type Session, type SettingsAsk, type Teammate, type WorkspaceColor } from "../lib/protocol";
 import { errorMessage, selectSession, shownWorkspace, useStore } from "../lib/store";
-import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, type WorkLine, END_LABEL, teamDay, teamOverview, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, connectorSwitches, noConnectors, toggleConnector, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, limitCard, reportsOptions, sessionMode, teammateNotice, teammateWork, queueHint, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects } from "../lib/team";
-import { activityOf, answerBoardAsk, cancelQueued, asksOf, boardAsksOf, hire, letGo, openOverview, openTeammate, setPaused, startChat, stopAll, takeOver, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
+import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, type WorkLine, END_LABEL, teamDay, teamOverview, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, connectorSwitches, noConnectors, toggleConnector, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, limitCard, reportsOptions, sessionMode, teammateNotice, teammateWork, queueHint, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects, profileAsks } from "../lib/team";
+import { activityOf, answerBoardAsk, answerSettingsAsk, cancelQueued, asksOf, boardAsksOf, settingsAsksOf, hire, letGo, openOverview, openTeammate, setPaused, startChat, stopAll, takeOver, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
 import { AgentView } from "./AgentView";
 import { Memory } from "./TeamMemory";
 import { Routines } from "./TeamRoutines";
@@ -62,9 +62,10 @@ export function TeamSection() {
   const open = useTeam((s) => s.open);
   const states = useChatStates(shown?.host);
   const boardAsks = useTeam((s) => boardAsksOf(s, shown?.host));
+  const settingsAsks = useTeam((s) => settingsAsksOf(s, shown?.host));
   const [collapsed, setCollapsed] = useState(false);
   if (!shown) return null;
-  const rows = teamRows(team, shown.id, states, boardAsks);
+  const rows = teamRows(team, shown.id, states, boardAsks, settingsAsks);
   return (
     <section aria-label="Team" className="mb-3">
       <div className="group mx-2 flex h-ui-38 items-center gap-1 rounded-lg bg-bg pl-2.5 pr-1.5">
@@ -176,10 +177,12 @@ const SESSIONS_NONE: Session[] = [];
 export function TeamOverview({ host, workspace }: { host: string; workspace: string }) {
   const team = useTeam((s) => teamOf(s, host));
   const boardAsks = useTeam((s) => boardAsksOf(s, host));
+  const settingsAsks = useTeam((s) => settingsAsksOf(s, host));
+  const hires = useMemo(() => profileAsks(settingsAsks, { workspace }), [settingsAsks, workspace]);
   const name = useStore((s) => s.workspaces[host]?.find((w) => w.id === workspace)?.name ?? "");
   const sessions = useStore((s) => s.sessions[host] ?? SESSIONS_NONE);
   const states = useChatStates(host);
-  const view = teamOverview(team, workspace, name, sessions, states, boardAsks);
+  const view = teamOverview(team, workspace, name, sessions, states, boardAsks, settingsAsks);
   const events = useTeam((s) => activityOf(s, host));
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -203,6 +206,13 @@ export function TeamOverview({ host, workspace }: { host: string; workspace: str
         </Button>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4 pt-2">
+        {hires.length > 0 && (
+          <div className="mb-3 flex flex-col gap-2">
+            {hires.map((a) => (
+              <ProfileAskCard key={a.id} host={host} ask={a} />
+            ))}
+          </div>
+        )}
         {view.rows.length === 0 ? (
           <Empty title="No teammates yet">Hire one to get work done by a role that stays.</Empty>
         ) : (
@@ -322,20 +332,50 @@ export function TeammateView({ host, id }: { host: string; id: string }) {
   );
 }
 
+/** A profile change or a hire an agent asked for (X141), with each change
+ *  as it is and as it would be. */
+function ProfileAskCard({ host, ask }: { host: string; ask: SettingsAsk }) {
+  return (
+    <div role="group" aria-label={ask.teammate ? "Profile change" : "Hire"} className="flex flex-col gap-2 rounded-[10px] border border-border bg-panel p-3">
+      <span className="ui-text-13 font-medium text-fg">{ask.title}</span>
+      <ul className="flex flex-col gap-0.5 ui-text-12 text-muted">
+        {ask.lines.map((l) => (
+          <li key={l} className="whitespace-pre-wrap break-words">
+            {l}
+          </li>
+        ))}
+      </ul>
+      <div className="flex gap-2">
+        <Button size="sm" variant="primary" onClick={() => answerSettingsAsk(host, ask.id, true)}>
+          {ask.teammate ? "Allow" : "Hire"}
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => answerSettingsAsk(host, ask.id, false)}>
+          Deny
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 /** What waits for the user under a teammate's chat (X132): a task change
  *  to allow, the daily limit, and why the teammate rests. */
 function TeammateCards({ host, t, onLimits }: { host: string; t: Teammate; onLimits: () => void }) {
   const asks = useTeam((s) => boardAsksOf(s, host));
   const mine = useMemo(() => asks.filter((a) => a.teammate === t.id), [asks, t.id]);
+  const settingsAsks = useTeam((s) => settingsAsksOf(s, host));
+  const changes = useMemo(() => profileAsks(settingsAsks, { teammate: t.id }), [settingsAsks, t.id]);
   const [hidden, setHidden] = useState(false);
   const limit = limitCard(t);
   const notice = teammateNotice(t);
   useEffect(() => {
     if (!t.at_limit) setHidden(false);
   }, [t.at_limit]);
-  if (mine.length === 0 && !limit && !notice) return null;
+  if (mine.length === 0 && changes.length === 0 && !limit && !notice) return null;
   return (
     <div className="flex shrink-0 flex-col gap-2 border-t border-border p-3">
+      {changes.map((a) => (
+        <ProfileAskCard key={a.id} host={host} ask={a} />
+      ))}
       {mine.map((a) => (
         <div key={a.id} role="group" aria-label="Board ask" className="flex flex-col gap-2 rounded-[10px] border border-border bg-panel p-3">
           <span className="ui-text-13 font-medium text-fg">{a.title}</span>

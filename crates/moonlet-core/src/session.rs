@@ -383,6 +383,8 @@ pub struct SessionManager {
     /// What GitHub last said about each session's PR and about stacks (X108).
     prs: crate::pr_cache::PrCache,
     board_asks: crate::team::BoardAsks,
+    /// The profile changes agents asked for, waiting for the user (X141).
+    settings_asks: crate::team::SettingsAsks,
     /// The sessions each teammate is starting right now (X132), by its id.
     starting: Mutex<BTreeMap<String, usize>>,
     /// Held while queued sessions are started (X138).
@@ -591,6 +593,7 @@ impl SessionManager {
             state: Mutex::new(state),
             prs,
             board_asks: Default::default(),
+            settings_asks: Default::default(),
             starting: Default::default(),
             starting_queued: Default::default(),
             handed: Default::default(),
@@ -856,7 +859,7 @@ impl SessionManager {
         if req.chat_mode.as_deref().is_some_and(|m| !crate::team::CHAT_MODES.contains(&m)) {
             bail!("a teammate's chat runs in manual, acceptEdits or auto");
         }
-        let relaunch = req.chat_mode.is_some() || req.write_dirs.is_some() || req.connectors.is_some();
+        let relaunch = req.chat_mode.is_some() || req.write_dirs.is_some() || req.connectors.is_some() || req.edits_team.is_some();
         let now = self.team.get(&req.id).with_context(|| format!("no teammate {}", req.id))?;
         if let Some(dirs) = req.write_dirs.take() {
             req.write_dirs = Some(self.checked_write_dirs(dirs, &now.write_dirs)?);
@@ -1083,6 +1086,7 @@ impl SessionManager {
     /// Lets a teammate go and ends its chat. The sessions it started stay.
     pub fn let_go_teammate(&self, id: &str) -> Result<()> {
         let t = self.team.let_go(id)?;
+        self.settings_asks.forget_teammate(id);
         if let Some(chat) = t.chat {
             let _ = self.terminals.kill(chat, true);
         }
@@ -1612,6 +1616,164 @@ impl SessionManager {
         }
         self.emit_team();
         Ok(())
+    }
+
+    /// Who changes teammates from terminal `t` (X141), proven by the caller's
+    /// processes: the chat of a teammate the user let change profiles, with
+    /// its secret, or a session's agent that no teammate started. Its
+    /// workspace and the name the user sees it by.
+    fn team_editor(&self, t: TerminalId, token: &str) -> Result<(String, String)> {
+        if self.teammate_of(t).is_some() {
+            let m = self.teammate_proven(t, token)?;
+            if !m.edits_team {
+                bail!("{} may not change teammates' profiles: the user turns that on in {}'s Profile", m.name, m.name);
+            }
+            return Ok((m.workspace, m.name));
+        }
+        if let Some(m) = self.teammate_behind(t) {
+            bail!("a session {} started does not change teammates' profiles", m.name);
+        }
+        let info = self.terminals.list().into_iter().find(|i| i.id == t).context("run it from a session's agent")?;
+        let s = self.session(info.session_id.as_deref().context("run it from a session's agent")?)?;
+        let ws = s.workspace_id.clone().context("this session belongs to no workspace")?;
+        Ok((ws, s.name))
+    }
+
+    /// The teammate called `name` in workspace `ws`, in any letter case.
+    fn teammate_named(&self, ws: &str, name: &str) -> Result<Teammate> {
+        let team: Vec<Teammate> = self.team.list().into_iter().filter(|m| m.workspace == ws).collect();
+        let want = name.trim().to_lowercase();
+        if let Some(m) = team.iter().find(|m| m.name.to_lowercase() == want) {
+            return Ok(m.clone());
+        }
+        let names: Vec<&str> = team.iter().map(|m| m.name.as_str()).collect();
+        bail!("no teammate {}; the team: {}", name.trim(), if names.is_empty() { "none".to_string() } else { names.join(", ") })
+    }
+
+    /// A teammate of the caller's workspace, as `team.show` gives it (X141).
+    pub fn team_show(&self, t: TerminalId, token: &str, name: &str) -> Result<Teammate> {
+        let (ws, _) = self.team_editor(t, token)?;
+        self.teammate_named(&ws, name)
+    }
+
+    /// Projects of workspace `ws` by name or id, each once.
+    fn workspace_projects(&self, ws: &str, given: Vec<String>) -> Result<Vec<String>> {
+        let st = self.state.lock().unwrap();
+        let mut ids = Vec::new();
+        for p in given {
+            let found = st.projects.iter().find(|r| (r.id == p || r.name.eq_ignore_ascii_case(p.trim())) && st.holds_project(ws, &r.id, None));
+            let id = found.map(|r| r.id.clone()).with_context(|| format!("no project {p} in this workspace"))?;
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        Ok(ids)
+    }
+
+    /// An agent changes teammate `req.teammate` (X141): what only changes
+    /// its words, looks and routines is saved now; the rest waits for the
+    /// user in an ask the app shows under the teammate's chat.
+    pub fn team_set(&self, t: TerminalId, req: methods::TeamSet, bin: &Path) -> Result<methods::TeamSetDone> {
+        let (ws, by) = self.team_editor(t, &req.token)?;
+        let mate = self.teammate_named(&ws, &req.teammate)?;
+        let mut change = req.changes;
+        change.id = mate.id.clone();
+        // Projects and the teammate it reports to, by name.
+        if let Some(given) = change.project_ids.take() {
+            change.project_ids = Some(self.workspace_projects(&ws, given)?);
+        }
+        if let Some(boss) = change.reports_to.take() {
+            let user = ["", "you", "me", "user", "the user"].contains(&boss.trim().to_lowercase().as_str());
+            change.reports_to = Some(if user { String::new() } else { self.teammate_named(&ws, &boss)?.id });
+        }
+        // What the user would allow is checked before it is shown.
+        crate::chat::check_mode(change.mode.as_deref())?;
+        if change.chat_mode.as_deref().is_some_and(|m| !crate::team::CHAT_MODES.contains(&m)) {
+            bail!("a teammate's chat runs in manual, acceptEdits or auto");
+        }
+        if let Some(dirs) = change.write_dirs.take() {
+            change.write_dirs = Some(self.checked_write_dirs(dirs, &mate.write_dirs)?);
+        }
+        let (now, later) = crate::team::split_update(change, &mate);
+        let changed: Vec<String> = crate::team::update_fields(&now).into_iter().map(str::to_string).collect();
+        if changed.is_empty() && later.is_none() {
+            bail!("nothing to change: give a setting to change");
+        }
+        let mut name = mate.name.clone();
+        if !changed.is_empty() {
+            let done = self.update_teammate(now, bin)?;
+            self.note_team(&mate.id, &format!("{by} changed the profile: {}", changed.join(", ")));
+            name = done.name;
+        }
+        let ask = later.map(|later| {
+            let current = self.team.get(&mate.id).unwrap_or(mate.clone());
+            let lines = crate::team::ask_lines(&current, &later, &|id| self.project_name(id));
+            let title = crate::routines::one_line(&format!("{by} asks to change {}'s profile", current.name));
+            let ask = self.settings_asks.ask(&ws, &by, crate::team::ProfileChange::Update(later), lines, &title, crate::paths::now_ms());
+            self.note_team(&mate.id, &format!("a profile change {by} asked for waits for you"));
+            self.emit_team();
+            ask
+        });
+        Ok(methods::TeamSetDone { teammate: name, changed, ask })
+    }
+
+    /// An agent asks the user to hire a teammate in its workspace (X141).
+    /// Nothing is hired until the user allows it.
+    pub fn team_hire_ask(&self, t: TerminalId, req: methods::TeamHireAsk) -> Result<moonlet_proto::types::SettingsAsk> {
+        let (ws, by) = self.team_editor(t, &req.token)?;
+        let mut hire = req.hire;
+        hire.workspace = ws.clone();
+        hire.name = hire.name.trim().to_string();
+        if hire.name.is_empty() || hire.role.trim().is_empty() {
+            bail!("a teammate to hire needs a name and a role");
+        }
+        if self.teammate_named(&ws, &hire.name).is_ok() {
+            bail!("{} is already on the team", hire.name);
+        }
+        crate::chat::check_mode(hire.mode.as_deref())?;
+        hire.project_ids = self.workspace_projects(&ws, std::mem::take(&mut hire.project_ids))?;
+        let lines = crate::team::hire_lines(&hire, &|id| self.project_name(id));
+        let title = crate::routines::one_line(&format!("{by} asks to hire {}", hire.name));
+        let ask = self.settings_asks.ask(&ws, &by, crate::team::ProfileChange::Hire(hire), lines, &title, crate::paths::now_ms());
+        self.emit_team();
+        Ok(ask)
+    }
+
+    /// The profile changes and hires waiting for the user (X141).
+    pub fn settings_asks(&self) -> Vec<moonlet_proto::types::SettingsAsk> {
+        self.settings_asks.list()
+    }
+
+    /// The user answers ask `id` (X141); allowed, the change is saved or
+    /// the teammate hired.
+    pub fn answer_settings_ask(&self, id: &str, allow: bool, bin: &Path) -> Result<Option<Teammate>> {
+        let (ask, change) = self.settings_asks.take(id).context("this was answered already")?;
+        let before = self.team.get(&ask.teammate);
+        let made = match (allow, &change) {
+            (false, _) => Ok(None),
+            (true, crate::team::ProfileChange::Update(u)) => self.update_teammate(u.clone(), bin).map(Some),
+            (true, crate::team::ProfileChange::Hire(h)) => self.hire_teammate(h.clone()).map(Some),
+        };
+        // Not made: it waits on, for the user to deny or allow again. A
+        // change saved before a later step failed is made: it waits no more.
+        let done = match made {
+            Ok(done) => done,
+            Err(e) => {
+                let saved = matches!(change, crate::team::ProfileChange::Update(_)) && self.team.get(&ask.teammate) != before;
+                if !saved {
+                    self.settings_asks.put_back(ask, change);
+                }
+                self.emit_team();
+                return Err(e);
+            }
+        };
+        let teammate = done.as_ref().map_or(ask.teammate.as_str(), |t| t.id.as_str());
+        if !teammate.is_empty() {
+            let what = if ask.teammate.is_empty() { "the hire" } else { "the profile change" };
+            self.note_team(teammate, &format!("you {} {what} {} asked for", if allow { "allowed" } else { "denied" }, ask.by));
+        }
+        self.emit_team();
+        Ok(done)
     }
 
     /// What teammates did, oldest first (X135).

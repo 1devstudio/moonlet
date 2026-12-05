@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Routine, Session, TeamAsk, Teammate } from "./protocol";
-import { approvalLine, approvalPatch, approvalPicks, CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, dollars, emptyRoutine, limitCard, limitPicks, reportsOptions, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, timeOfDay, withRoutine, withoutRoutine, teamRows, teammateMeta, teammateWork, queueHint, taskMates, teamDay, teamOverview, toggleProject, withTemplate, workspaceProjects } from "./team";
+import type { Routine, Session, SettingsAsk, TeamAsk, Teammate } from "./protocol";
+import { approvalLine, approvalPatch, approvalPicks, CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, dollars, emptyRoutine, limitCard, limitPicks, reportsOptions, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, timeOfDay, withRoutine, withoutRoutine, teamRows, teammateMeta, teammateWork, queueHint, taskMates, teamDay, teamOverview, toggleProject, withTemplate, workspaceProjects, profileAsks } from "./team";
 
 const mate = (over: Partial<Teammate>): Teammate => ({
   id: "t1",
@@ -494,5 +494,20 @@ describe("taskMates (X134)", () => {
       { id: "t1", name: "Mira", color: "violet", text: "Mira works on this" },
     ]);
     expect(taskMates([{}], team)).toEqual([]);
+  });
+});
+
+describe("what agents ask the user about the team (X141)", () => {
+  const ask = (id: string, teammate: string, workspace = "w1"): SettingsAsk => ({ id, teammate, workspace, title: "Billing export asks", by: "Billing export", lines: [], at: 1 });
+  const asks = [ask("s1", "t1"), ask("s2", ""), ask("s3", "t2"), ask("s4", "", "w2")];
+
+  it("shows a teammate's profile changes under its chat, and a workspace's hires on its overview", () => {
+    expect(profileAsks(asks, { teammate: "t1" }).map((a) => a.id)).toEqual(["s1"]);
+    expect(profileAsks(asks, { workspace: "w1" }).map((a) => a.id)).toEqual(["s2"]);
+  });
+
+  it("marks a teammate whose profile change waits as needing the user", () => {
+    const team = [mate({}), mate({ id: "t3", name: "Quinn" })];
+    expect(teamRows(team, "w1", {}, [], asks).map((r) => r.end)).toEqual(["ask", "rest"]);
   });
 });

@@ -590,7 +590,7 @@ done
 
     // Outside a chat the command says where it runs.
     let out = d.moonlet(None, &["team", "ls"]);
-    assert_eq!(String::from_utf8_lossy(&out.stderr), "moonlet: moonlet team runs inside a teammate's chat\n");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "moonlet: moonlet team runs inside a teammate's chat or a moonlet session\n");
 }
 
 /// X137: a teammate set to approve what its sessions ask gets a session's
@@ -876,4 +876,162 @@ done
     // Its own workspace's designs, and the shared library's, are read.
     assert_eq!(run!(rpc("design.list", json!({"workspace": own_ws}))), "[]\nexit=0\n");
     assert_eq!(run!(rpc("design.list", json!({"workspace": "library"}))), "[]\nexit=0\n");
+}
+
+/// X141: a session's agent changes a teammate's profile with `moonlet team
+/// set`: words at once, what widens its reach once the user allows it. A
+/// teammate the user let change profiles changes another's; one not let
+/// cannot, and a process that is no agent's changes nothing.
+#[tokio::test]
+async fn an_agent_changes_a_teammates_profile_and_the_user_allows_what_widens_it() {
+    use serde_json::{Value, json};
+    // A `claude` that, at each message, runs the shell line the test left
+    // for its own terminal and keeps what that printed.
+    let script = r#"#!/bin/sh
+me="$MOONLET_TERMINAL_ID"
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"initialize"'*) echo '{"type":"system","subtype":"init","session_id":"sess-1","model":"fake"}' ;;
+    *'"type":"user"'*)
+      if [ -f "$HOME/line-$me" ]; then
+        to=$(cat "$HOME/to-$me")
+        sh "$HOME/line-$me" > "$to.tmp" 2>&1
+        echo "exit=$?" >> "$to.tmp"
+        rm "$HOME/line-$me"
+        mv "$to.tmp" "$to"
+      fi
+      echo '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1}}' ;;
+  esac
+done
+"#;
+    let d = Daemon::with_claude(script).await;
+    let api = d.home.path().join("code/api");
+    git_repo(&api);
+    let mut c = Client::connect_app(&d.socket, d.home.path()).await.unwrap();
+    let api_p: Project = c.request(methods::PROJECT_ADD, json!({"path": api})).await.unwrap();
+    let ws: Value = c.request(methods::WORKSPACE_LIST, ()).await.unwrap();
+    let mira: Value = c.request(methods::TEAM_HIRE, json!({"workspace": ws[0]["id"], "name": "Mira", "role": "CTO"})).await.unwrap();
+    let _quinn: Value = c.request(methods::TEAM_HIRE, json!({"workspace": ws[0]["id"], "name": "Quinn", "role": "QA"})).await.unwrap();
+    let s: Session = c.request(methods::SESSION_CREATE, json!({"project_id": api_p.id, "name": "Billing export", "agent": "claude"})).await.unwrap();
+    let agent = s.terminals[0];
+    let moonlet = Path::new(env!("CARGO_BIN_EXE_moonlet")).canonicalize().unwrap();
+    let home = d.home.path().to_path_buf();
+    let runs = std::sync::atomic::AtomicU32::new(0);
+    // Has the agent of chat `chat` run `args` at its next message; where
+    // what it printed lands.
+    let run = |chat: u64, args: &str| {
+        let n = runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let to = home.join(format!("ran{n}"));
+        std::fs::write(home.join(format!("to-{chat}")), to.display().to_string()).unwrap();
+        std::fs::write(home.join(format!("line-{chat}")), format!("'{}' team {args}", moonlet.display())).unwrap();
+        to
+    };
+    let team = |list: &Value, name: &str| list.as_array().unwrap().iter().find(|t| t["name"] == name).unwrap().clone();
+
+    // The session's agent: the role and instructions change now, the chat
+    // mode and the switch wait for the user.
+    let ran = run(agent as u64, "set mira --role 'Staff manager' --instructions 'Keep the board moving.' --chat-mode auto --edits-team on");
+    let _: Value = c.request(methods::CHAT_SEND, json!({"id": agent, "text": "Go on"})).await.unwrap();
+    assert_eq!(
+        finished(&ran).await,
+        "Changed Mira: role, instructions.\nWaiting for the user to allow it in moonlet, under Mira's chat (ask s1):\n  Mode of Mira's chat: Manual → Auto\n  Mira may change teammates' profiles: off → on\nTell the user it waits for them; it is not changed until they allow it.\nexit=0\n"
+    );
+    let list: Value = c.request(methods::TEAM_LIST, json!({})).await.unwrap();
+    let m = team(&list, "Mira");
+    assert_eq!((&m["role"], &m["instructions"], &m["chat_mode"], m.get("edits_team")), (&json!("Staff manager"), &json!("Keep the board moving."), &Value::Null, None));
+    let asks: Value = c.request(methods::TEAM_SETTINGS_ASKS, json!({})).await.unwrap();
+    assert_eq!((&asks[0]["id"], &asks[0]["teammate"], &asks[0]["by"]), (&json!("s1"), &mira["id"], &json!("Billing export")));
+
+    // The user allows it.
+    let _: Value = c.request(methods::TEAM_SETTINGS_ANSWER, json!({"id": "s1", "allow": true})).await.unwrap();
+    let list: Value = c.request(methods::TEAM_LIST, json!({})).await.unwrap();
+    let m = team(&list, "Mira");
+    assert_eq!((&m["chat_mode"], &m["edits_team"]), (&json!("auto"), &json!(true)));
+    let again = c.request::<_, Value>(methods::TEAM_SETTINGS_ANSWER, json!({"id": "s1", "allow": true})).await.unwrap_err();
+    assert!(again.to_string().contains("this was answered already"), "{again}");
+
+    // Denied, nothing changes.
+    let ran = run(agent as u64, "set Mira --board-changes on");
+    let _: Value = c.request(methods::CHAT_SEND, json!({"id": agent, "text": "Go on"})).await.unwrap();
+    assert!(finished(&ran).await.contains("(ask s2):\n  Board changes: off → on\n"));
+    let _: Value = c.request(methods::TEAM_SETTINGS_ANSWER, json!({"id": "s2", "allow": false})).await.unwrap();
+    let list: Value = c.request(methods::TEAM_LIST, json!({})).await.unwrap();
+    assert_eq!(team(&list, "Mira")["board_changes"], false);
+    let asks: Value = c.request(methods::TEAM_SETTINGS_ASKS, json!({})).await.unwrap();
+    assert_eq!(asks, json!([]));
+
+    // A change that cannot be made when allowed waits on.
+    let outside = tempfile::tempdir().unwrap();
+    let notes = outside.path().canonicalize().unwrap().join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    let ran = run(agent as u64, &format!("set Mira --write-dirs {}", notes.display()));
+    let _: Value = c.request(methods::CHAT_SEND, json!({"id": agent, "text": "Go on"})).await.unwrap();
+    let out = finished(&ran).await;
+    assert!(out.contains("(ask s3):\n  Folders Mira may write to: none → "), "{out}");
+    std::fs::remove_dir(&notes).unwrap();
+    let err = c.request::<_, Value>(methods::TEAM_SETTINGS_ANSWER, json!({"id": "s3", "allow": true})).await.unwrap_err();
+    assert!(err.to_string().contains("not a folder"), "{err}");
+    let asks: Value = c.request(methods::TEAM_SETTINGS_ASKS, json!({})).await.unwrap();
+    assert_eq!(asks[0]["id"], "s3");
+    let _: Value = c.request(methods::TEAM_SETTINGS_ANSWER, json!({"id": "s3", "allow": false})).await.unwrap();
+
+    // Mira, let change profiles, changes Quinn's from its chat.
+    let chat: Value = c.request(methods::TEAM_CHAT, json!({"id": mira["id"]})).await.unwrap();
+    let mira_chat = chat["chat"].as_u64().unwrap();
+    let ran = run(mira_chat, "set quinn --role 'QA lead' --reports-to Mira --max-sessions 8");
+    let _: Value = c.request(methods::CHAT_SEND, json!({"id": mira_chat, "text": "Go on"})).await.unwrap();
+    assert_eq!(
+        finished(&ran).await,
+        "Changed Quinn: role, reports to.\nWaiting for the user to allow it in moonlet, under Quinn's chat (ask s4):\n  Sessions at once: 4 → 8\nTell the user it waits for them; it is not changed until they allow it.\nexit=0\n"
+    );
+    let ran = run(mira_chat, "show quinn");
+    let _: Value = c.request(methods::CHAT_SEND, json!({"id": mira_chat, "text": "Go on"})).await.unwrap();
+    let shown = finished(&ran).await;
+    assert!(shown.contains("\"role\": \"QA lead\"") && shown.ends_with("exit=0\n"), "{shown}");
+    let asks: Value = c.request(methods::TEAM_SETTINGS_ASKS, json!({})).await.unwrap();
+    assert_eq!(asks[0]["by"], "Mira");
+
+    // Quinn was not let change profiles.
+    let chat: Value = c.request(methods::TEAM_CHAT, json!({"id": _quinn["id"]})).await.unwrap();
+    let quinn_chat = chat["chat"].as_u64().unwrap();
+    let ran = run(quinn_chat, "set mira --role Intern");
+    let _: Value = c.request(methods::CHAT_SEND, json!({"id": quinn_chat, "text": "Go on"})).await.unwrap();
+    assert_eq!(finished(&ran).await, "moonlet: Quinn may not change teammates' profiles: the user turns that on in Quinn's Profile\nexit=1\n");
+
+    // A process that is no agent's, naming the session's terminal.
+    let out = d.moonlet(Some(agent), &["team", "set", "mira", "--role", "Intern"]);
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "moonlet: run it from a session's agent or a teammate's chat\n");
+    let list: Value = c.request(methods::TEAM_LIST, json!({})).await.unwrap();
+    assert_eq!(team(&list, "Mira")["role"], "Staff manager");
+
+    // The session's agent asks to hire Rhea; nobody is hired until the user allows it.
+    let ran = run(agent as u64, "hire Rhea --role QA --projects api");
+    let _: Value = c.request(methods::CHAT_SEND, json!({"id": agent, "text": "Go on"})).await.unwrap();
+    assert_eq!(
+        finished(&ran).await,
+        "Waiting for the user to allow it in moonlet, on the team overview (ask s5):\n  Role: QA\n  Projects: api\n  Sessions at once: 4\n  Spend a day: $20\nTell the user it waits for them; nobody is hired until they allow it.\nexit=0\n"
+    );
+    let list: Value = c.request(methods::TEAM_LIST, json!({})).await.unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    let asks: Value = c.request(methods::TEAM_SETTINGS_ASKS, json!({})).await.unwrap();
+    let hire = asks.as_array().unwrap().iter().find(|a| a["id"] == "s5").unwrap().clone();
+    assert_eq!((&hire["title"], &hire["teammate"], &hire["workspace"]), (&json!("Billing export asks to hire Rhea"), &json!(""), &ws[0]["id"]));
+    let rhea: Value = c.request(methods::TEAM_SETTINGS_ANSWER, json!({"id": "s5", "allow": true})).await.unwrap();
+    assert_eq!((&rhea["name"], &rhea["role"], &rhea["project_ids"], &rhea["all_projects"]), (&json!("Rhea"), &json!("QA"), &json!([api_p.id]), &json!(false)));
+
+    // Mira hires too, and the user denies it; a name on the team is refused.
+    let ran = run(mira_chat, "hire Rhea --role Designer");
+    let _: Value = c.request(methods::CHAT_SEND, json!({"id": mira_chat, "text": "Go on"})).await.unwrap();
+    assert_eq!(finished(&ran).await, "moonlet: Rhea is already on the team\nexit=1\n");
+    let ran = run(mira_chat, "hire Sol --role Designer");
+    let _: Value = c.request(methods::CHAT_SEND, json!({"id": mira_chat, "text": "Go on"})).await.unwrap();
+    assert!(finished(&ran).await.contains("(ask s6)"));
+    let denied: Value = c.request(methods::TEAM_SETTINGS_ANSWER, json!({"id": "s6", "allow": false})).await.unwrap();
+    assert_eq!(denied, Value::Null);
+    let list: Value = c.request(methods::TEAM_LIST, json!({})).await.unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 3);
+    // Quinn hires nobody.
+    let ran = run(quinn_chat, "hire Sol --role Designer");
+    let _: Value = c.request(methods::CHAT_SEND, json!({"id": quinn_chat, "text": "Go on"})).await.unwrap();
+    assert!(finished(&ran).await.starts_with("moonlet: Quinn may not change teammates' profiles"));
 }

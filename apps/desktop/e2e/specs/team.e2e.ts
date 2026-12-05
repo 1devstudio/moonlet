@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { $, browser, expect } from "@wdio/globals";
-import { choose, fill, rpc, sel, world } from "../fixtures";
+import { BIN_DIR, choose, fill, rpc, sel, world } from "../fixtures";
 
 const w = world();
 
@@ -14,6 +14,7 @@ interface Teammate {
   name: string;
   connectors?: string[];
   approves_sessions?: boolean;
+  edits_team?: boolean;
   role: string;
   all_projects: boolean;
   project_ids: string[];
@@ -275,5 +276,43 @@ describe("team", () => {
     await expect($('//section[@aria-label="Today"]//li')).toHaveText(expect.stringContaining(`Ola started Fix login in ${project.name}`));
     await line.click();
     await expect($('//header[@aria-label="Teammate"]//h1')).toHaveText("Ola");
+  });
+
+  // X141: an agent changes a teammate's profile and asks to hire one; what
+  // widens a teammate's reach and every hire wait for the user's click.
+  it("allows a profile change and a hire an agent asked for", async () => {
+    for (const t of rpc<Teammate[]>(w, "team.list", {})) rpc(w, "team.let_go", { id: t.id });
+    const [project] = rpc<{ id: string; name: string }[]>(w, "project.list", {});
+    const s = rpc<{ id: string; path: string; workspace_id: string }>(w, "session.create", { project_id: project.id, name: "Team admin", agent: "none" });
+    rpc<Teammate>(w, "team.hire", { workspace: s.workspace_id, name: "Mira", role: "CTO" });
+    await expect(row("Mira")).toBeDisplayed();
+    // The agent's command, run in a terminal of the session as an agent runs it.
+    const agent = (args: string) =>
+      rpc(w, "terminal.create", { cwd: s.path, session_id: s.id, command: ["/bin/sh", "-c", `"${path.join(BIN_DIR, "moonlet")}" team ${args}; exec sleep 600`], title: "e2e-team" });
+    agent("set Mira --role 'Staff manager' --chat-mode auto --edits-team on");
+    await browser.waitUntil(() => rpc<Teammate[]>(w, "team.list", {})[0].role === "Staff manager");
+    expect(rpc<Teammate[]>(w, "team.list", {})[0].chat_mode ?? null).toBe(null);
+
+    await row("Mira").click();
+    const card = $('//div[@role="group"][@aria-label="Profile change"]');
+    await expect(card).toHaveText(expect.stringContaining("Team admin asks to change Mira's profile"));
+    await expect(card).toHaveText(expect.stringContaining("Mode of Mira's chat: Manual → Auto"));
+    await expect(card).toHaveText(expect.stringContaining("Mira may change teammates' profiles: off → on"));
+    await card.$('.//button[normalize-space()="Allow"]').click();
+    await expect(card).not.toBeExisting();
+    await browser.waitUntil(() => rpc<Teammate[]>(w, "team.list", {})[0].edits_team === true);
+    expect(rpc<Teammate[]>(w, "team.list", {})[0].chat_mode).toBe("auto");
+    await $(tab("Routines")).click();
+    await expect($('//aside[@aria-label="Routines"]//div[@role="radiogroup"][.//button[normalize-space()="Not allowed"]]//button[normalize-space()="Allowed"]')).toHaveAttribute("aria-checked", "true");
+
+    agent(`hire Rhea --role QA --projects ${project.name}`);
+    await $('//section[@aria-label="Team"]//button[@title="Team overview"]').click();
+    const hire = $('//div[@role="group"][@aria-label="Hire"]');
+    await expect(hire).toHaveText(expect.stringContaining("Team admin asks to hire Rhea"), { wait: 15_000 });
+    await expect(hire).toHaveText(expect.stringContaining(`Projects: ${project.name}`));
+    await hire.$('.//button[normalize-space()="Hire"]').click();
+    await expect(hire).not.toBeExisting();
+    await expect(row("Rhea")).toBeDisplayed();
+    await expect($('//table[@aria-label="Teammates"]//tr[@data-teammate="Rhea"]')).toHaveText(expect.stringContaining("QA"));
   });
 });

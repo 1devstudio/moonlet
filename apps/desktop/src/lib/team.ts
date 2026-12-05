@@ -1,7 +1,7 @@
 // Teammates (X127): the rows of the sidebar's Team section, the Hire
 // dialog's checks, and who started a session.
 import { ago } from "./mobile";
-import type { AgentState, BoardAsk, Routine, RoutineWhen, Session, TeamAsk, TeamEvent, TeamHire, Teammate, WorkspaceColor } from "./protocol";
+import type { AgentState, BoardAsk, Routine, SettingsAsk, RoutineWhen, Session, TeamAsk, TeamEvent, TeamHire, Teammate, WorkspaceColor } from "./protocol";
 
 /** What a teammate's row ends with: an icon each. */
 export type TeamEnd = "working" | "ask" | "rest" | "paused" | "limit";
@@ -27,10 +27,24 @@ function end(t: Teammate, state: AgentState | undefined, asks: boolean): TeamEnd
 
 /** The Team section of `workspace`, in the order hired. `states` is each
  *  chat terminal's agent state. */
-export function teamRows(team: readonly Teammate[], workspace: string, states: Readonly<Record<number, AgentState | undefined>>, boardAsks: readonly Pick<BoardAsk, "teammate">[] = []): TeamRow[] {
+export function teamRows(
+  team: readonly Teammate[],
+  workspace: string,
+  states: Readonly<Record<number, AgentState | undefined>>,
+  boardAsks: readonly Pick<BoardAsk, "teammate">[] = [],
+  settingsAsks: readonly Pick<SettingsAsk, "teammate">[] = [],
+): TeamRow[] {
+  const waits = (id: string) => boardAsks.some((a) => a.teammate === id) || settingsAsks.some((a) => a.teammate === id);
   return team
     .filter((t) => t.workspace === workspace)
-    .map((t) => ({ id: t.id, name: t.name, role: t.role, color: t.color, initial: initial(t.name), end: end(t, t.chat == null ? undefined : states[t.chat], boardAsks.some((a) => a.teammate === t.id)) }));
+    .map((t) => ({ id: t.id, name: t.name, role: t.role, color: t.color, initial: initial(t.name), end: end(t, t.chat == null ? undefined : states[t.chat], waits(t.id)) }));
+}
+
+/** What agents asked the user about the team (X141): a teammate's profile
+ *  changes, shown under its chat, or a workspace's hires, shown on its
+ *  team overview. */
+export function profileAsks(asks: readonly SettingsAsk[], of: { teammate: string } | { workspace: string }): SettingsAsk[] {
+  return "teammate" in of ? asks.filter((a) => a.teammate === of.teammate) : asks.filter((a) => a.teammate === "" && a.workspace === of.workspace);
 }
 
 /** What the Hire dialog holds. No project picked means all of them. */
@@ -181,9 +195,10 @@ export function teamOverview(
   sessions: readonly Session[],
   states: Readonly<Record<number, AgentState | undefined>>,
   boardAsks: readonly Pick<BoardAsk, "teammate">[],
+  settingsAsks: readonly Pick<SettingsAsk, "teammate">[] = [],
 ): { summary: string; rows: OverviewRow[] } {
   const mates = team.filter((t) => t.workspace === workspace);
-  const ends = teamRows(team, workspace, states, boardAsks);
+  const ends = teamRows(team, workspace, states, boardAsks, settingsAsks);
   const runs = (s: Session) => s.terminals.some((id) => states[id] === "working" || states[id] === "blocked");
   let running = 0;
   const rows = mates.map((t, i) => {
@@ -294,7 +309,7 @@ export function withTemplate(f: HireForm, role: string): HireForm {
 export const chatToStart = (t: Teammate, known: boolean): boolean => !t.paused && !(t.chat != null && known);
 
 /** A change `team.update` takes. */
-export type TeamPatch = { id: string } & Partial<Pick<Teammate, "name" | "role" | "instructions" | "mode" | "project_ids" | "all_projects" | "paused" | "board_changes" | "approves_sessions" | "chat_mode" | "write_dirs" | "connectors" | "reports_to" | "routines" | "max_sessions" | "spend_per_day">> & { raise_today?: number };
+export type TeamPatch = { id: string } & Partial<Pick<Teammate, "name" | "role" | "instructions" | "mode" | "project_ids" | "all_projects" | "paused" | "board_changes" | "approves_sessions" | "edits_team" | "chat_mode" | "write_dirs" | "connectors" | "reports_to" | "routines" | "max_sessions" | "spend_per_day">> & { raise_today?: number };
 
 /** Who approves what the teammate's sessions ask (X137): the user, or the
  *  teammate's own chat. */

@@ -1,6 +1,6 @@
 ---
 name: moonlet
-description: "Read the output of the user's terminal tabs in this moonlet session (a failed command, a test run, a server log), hand off work in another project to a new moonlet session, save a plan you write as an artifact, and use a plan or design made in another session. Use when the user mentions a terminal, a command that failed, or output you cannot see; when the task needs changes in a repository other than the current one; to follow a session you opened; when the user asks for a plan or an implementation plan, in Plan mode or not; or when the user points you at a plan or design from another session. Requires MOONLET_SOCK."
+description: "Read the output of the user's terminal tabs in this moonlet session (a failed command, a test run, a server log), hand off work in another project to a new moonlet session, save a plan you write as an artifact, use a plan or design made in another session, and change or hire the workspace's teammates. Use when the user mentions a terminal, a command that failed, or output you cannot see; when the task needs changes in a repository other than the current one; to follow a session you opened; when the user asks for a plan or an implementation plan, in Plan mode or not; when the user points you at a plan or design from another session; or when the user asks to change a teammate's settings or profile, or to hire a teammate. Requires MOONLET_SOCK."
 ---
 
 <!-- Installed by moonlet (`moonlet hooks install`); reinstalling overwrites this file. -->
@@ -107,3 +107,15 @@ The plans agents propose and the designs made in moonlet are **artifacts**, list
 Outside a session's terminal, add `--workspace <id>` to `ls` and `show`. Each artifact in `ls` has `id` (`plan:…` or `design:…`), `kind`, `name`, `home` (`workspace`, and `session` or `project` when it has one), `updated_at` (ms) and `used_by` (the other sessions that refer to it).
 
 `attach` prints JSON with `folder`, the read-only copy, and `line`, the line naming it. The copy always holds the artifact's latest version; read the plan or the design's pages there, and never edit it there: moonlet writes it over from its home. When it changes, your next message starts by saying so.
+
+## Change or hire teammates
+
+Teammates are the workspace's long-lived agents (a CTO, a QA…). When the user asks you to change one's settings or to hire one, do it for them:
+
+```bash
+"$MOONLET_BIN" team show <name>                       # its profile as JSON
+"$MOONLET_BIN" team set <name> --role "QA lead" --chat-mode auto --projects api,web
+"$MOONLET_BIN" team hire <name> --role QA --projects api
+```
+
+`team set --help` lists every setting; each one given replaces the old value (`--routines` takes the whole JSON array `team show` prints). The color, model, effort, reports-to and pausing change at once. The name, role, instructions, routines and resuming change at once too, unless the teammate already does much unasked (Auto modes, write folders, connectors and the like): then they wait for the user. A change that widens what a teammate may reach or spend (its projects, modes, write folders, connectors, Board changes, approving its sessions, limits, changing teammates) waits for the user to allow it in moonlet, and so does every hire. The command prints what waits: tell the user it waits for them in moonlet, and do not run it again.

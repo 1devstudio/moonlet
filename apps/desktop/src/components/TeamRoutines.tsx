@@ -29,6 +29,7 @@ export function Routines({ host, t }: { host: string; t: Teammate }) {
   const open = (routine?: string) => useStore.setState({ dialog: { kind: "routine", host, teammate: t.id, routine } });
   const changes = useId();
   const approves = useId();
+  const edits = useId();
   const approval = approvalPicks(t);
   return (
     <aside aria-label="Routines" className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-4">
@@ -74,6 +75,17 @@ export function Routines({ host, t }: { host: string; t: Teammate }) {
           </Row>
           <Row label={`Approve what ${t.name}'s sessions ask`} hint={approval.hint} labelId={approves}>
             <Segmented labelledBy={approves} value={approval.value} options={approval.options} onChange={(v) => updateTeammate(host, approvalPatch(t, v))} />
+          </Row>
+          <Row label="Change teammates' profiles" hint={`${t.name}'s own and the other teammates', and ask you to hire. What widens what a teammate may reach or spend still asks you.`} labelId={edits}>
+            <Segmented
+              labelledBy={edits}
+              value={t.edits_team ? "allowed" : "no"}
+              options={[
+                { id: "no", label: "Not allowed" },
+                { id: "allowed", label: "Allowed" },
+              ]}
+              onChange={(v) => updateTeammate(host, { id: t.id, edits_team: v === "allowed" })}
+            />
           </Row>
         </Card>
       </Section>

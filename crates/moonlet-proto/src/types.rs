@@ -1104,6 +1104,10 @@ pub struct Teammate {
     /// asks no teammate until tomorrow or a raised limit.
     #[serde(default)]
     pub at_limit: bool,
+    /// Its chat may change its own and its teammates' profiles (X141);
+    /// what widens a teammate's reach still waits for the user.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edits_team: bool,
     /// The routines skipped today at the limit, by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped_today: Vec<String>,
@@ -1192,6 +1196,23 @@ pub struct BoardAsk {
     /// The comment's text, or empty.
     #[serde(default)]
     pub detail: String,
+    pub at: u64,
+}
+
+/// A change to a teammate's profile that widens its reach, or a teammate
+/// to hire, asked for by an agent and waiting for the user to allow it (X141).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsAsk {
+    pub id: String,
+    /// The teammate changed; empty for a teammate to hire.
+    pub teammate: String,
+    pub workspace: String,
+    /// "Billing export asks to hire Rhea", "Mira asks to change Quinn's profile".
+    pub title: String,
+    /// Who asked: a session's name or a teammate's.
+    pub by: String,
+    /// Each change as "Mode of chat: Manual → Auto".
+    pub lines: Vec<String>,
     pub at: u64,
 }
 

@@ -596,6 +596,12 @@ const LOCAL_METHODS: &[&str] = &[
     // `moonlet team allow|deny` from the chat of a teammate that approves
     // what its sessions ask (X137).
     m::TEAM_PERMISSION,
+    // `moonlet team show|set` from a session's agent, or the chat of a
+    // teammate that may change profiles (X141). Proven by the caller's
+    // processes; what widens a teammate's reach waits for the app.
+    m::TEAM_SHOW,
+    m::TEAM_SET,
+    m::TEAM_HIRE_ASK,
 ];
 
 /// The local methods that name a session, a chat or a terminal: a
@@ -9458,6 +9464,33 @@ impl Daemon {
             m::TEAM_MEMORY_SEARCH => {
                 let r: m::TeamMemorySearch = params(p)?;
                 ok({ let w = self.sessions.clone(); blocking(move || w.team_memory_search(&r.id, &r.query)).await? })
+            }
+            m::TEAM_SHOW | m::TEAM_SET | m::TEAM_HIRE_ASK => {
+                // Only the caller's own processes say who it is: a terminal
+                // a request names is the caller's word (X127).
+                let Some(terminal) = self.calling_terminal(conn).await else {
+                    return Err(RpcError::new("forbidden", "run it from a session's agent or a teammate's chat"));
+                };
+                if method == m::TEAM_SHOW {
+                    let r: m::TeamShow = params(p)?;
+                    let token = self.chat_agents_token(conn, terminal, &r.token).await;
+                    return ok(w.team_show(terminal, token, &r.teammate).map_err(|e| RpcError::new("forbidden", format!("{e:#}")))?);
+                }
+                if method == m::TEAM_HIRE_ASK {
+                    let mut r: m::TeamHireAsk = params(p)?;
+                    r.token = self.chat_agents_token(conn, terminal, &r.token).await.to_string();
+                    return ok(w.team_hire_ask(terminal, r).map_err(|e| RpcError::new("forbidden", format!("{e:#}")))?);
+                }
+                let mut r: m::TeamSet = params(p)?;
+                r.token = self.chat_agents_token(conn, terminal, &r.token).await.to_string();
+                let bin = moonlet_cli_path().map_err(internal)?;
+                ok(w.team_set(terminal, r, &bin).map_err(|e| RpcError::new("forbidden", format!("{e:#}")))?)
+            }
+            m::TEAM_SETTINGS_ASKS => ok(w.settings_asks()),
+            m::TEAM_SETTINGS_ANSWER => {
+                let r: m::TeamSettingsAnswer = params(p)?;
+                let bin = moonlet_cli_path().map_err(internal)?;
+                ok(w.answer_settings_ask(&r.id, r.allow, &bin).map_err(|e| RpcError::new("failed", format!("{e:#}")))?)
             }
             m::TEAM_BOARD_ASKS => ok(w.board_asks().list()),
             m::TEAM_BOARD_ANSWER => {
