@@ -5306,6 +5306,8 @@ impl Daemon {
                     sessions.run_due_routines(now, offset);
                     // Memory is gone through at night (X133).
                     sessions.run_nightly(now, offset);
+                    // Each workspace's wiki is copied once a day (X142).
+                    sessions.copy_wikis(now, offset);
                     // What a teammate's sessions ask goes to the teammate that approves it (X137).
                     if let Ok(bin) = moonlet_cli_path() {
                         sessions.hand_session_asks(&bin);
