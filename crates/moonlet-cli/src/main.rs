@@ -748,6 +748,10 @@ fn main() {
     }
 }
 
+/// How long the team's wiki check may take: less than the 10 s Claude
+/// waits for it (X142).
+const WIKI_CHECK_MOST: Duration = Duration::from_secs(8);
+
 /// Claude's decision on the file tool call on stdin, for the team's wiki
 /// `wiki`: allow for a page by its exact path, deny for another file in
 /// the wiki, nothing for a path outside it. A path that reaches the wiki
@@ -757,6 +761,13 @@ fn main() {
 /// `.shared` folder, and otherwise let be.
 fn wiki_check(wiki: &std::path::Path, projects: &[String], bash: bool) -> ! {
     use moonlet_core::team_memory::WikiWrite;
+    // Past Claude's 10 s hook timeout the call would go on as with no
+    // hook: a check that hangs refuses it first.
+    std::thread::spawn(|| {
+        std::thread::sleep(WIKI_CHECK_MOST);
+        eprintln!("moonlet: the team's wiki check took too long");
+        std::process::exit(2)
+    });
     let mut raw = String::new();
     let call = std::io::stdin().read_to_string(&mut raw).ok().and_then(|_| serde_json::from_str::<serde_json::Value>(&raw).ok());
     let decide = |decision: &str, why: &str| {
