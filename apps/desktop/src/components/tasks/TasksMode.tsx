@@ -138,7 +138,7 @@ export function TasksSidebar() {
   const rows = useMemo(() => (ws ? sidebarBoards(config.boards, wsKey(ws.host, ws.id), shown?.board.id ?? null, data) : []), [ws, config, shown, data]);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/* Header and rows match the Sessions sidebar's section header and session rows. */}
+      {/* Header and rows take the font and spacing of the Sessions sidebar's section header and session rows. */}
       <div className="group mx-2 flex h-ui-38 items-center gap-1 rounded-lg bg-bg pl-2.5 pr-1.5">
         <span className="flex-1 truncate ui-text-14 font-semibold text-muted group-hover:text-fg">Boards</span>
         <IconButton title="Add a board" className="h-7 w-7" onClick={() => ws && openAddBoard(ws.host, ws.id)}>
@@ -159,7 +159,7 @@ export function TasksSidebar() {
               )}
             >
               {r.current && <span className="absolute inset-y-0 left-0 w-[2px] bg-accent" />}
-              {b && <BoardTile tracker={trackerOf(b.connection)} />}
+              <span className="flex w-[15px] shrink-0 justify-center">{b && <BoardTile tracker={trackerOf(b.connection)} />}</span>
               <span className="min-w-0 flex-1 truncate">{r.label}</span>
               {b && attention[b.connection] && <span title={attention[b.connection]} className="h-1.5 w-1.5 rounded-full bg-error" />}
               <span className="font-mono ui-text-11.5 tabular-nums text-faint">{r.count}</span>
