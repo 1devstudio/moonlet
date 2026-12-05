@@ -878,7 +878,7 @@ done
     assert_eq!(run!(rpc("design.list", json!({"workspace": "library"}))), "[]\nexit=0\n");
 }
 
-/// X140: a session's agent changes a teammate's profile with `moonlet team
+/// X141: a session's agent changes a teammate's profile with `moonlet team
 /// set`: words at once, what widens its reach once the user allows it. A
 /// teammate the user let change profiles changes another's; one not let
 /// cannot, and a process that is no agent's changes nothing.

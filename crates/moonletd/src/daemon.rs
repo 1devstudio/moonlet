@@ -597,7 +597,7 @@ const LOCAL_METHODS: &[&str] = &[
     // what its sessions ask (X137).
     m::TEAM_PERMISSION,
     // `moonlet team show|set` from a session's agent, or the chat of a
-    // teammate that may change profiles (X140). Proven by the caller's
+    // teammate that may change profiles (X141). Proven by the caller's
     // processes; what widens a teammate's reach waits for the app.
     m::TEAM_SHOW,
     m::TEAM_SET,

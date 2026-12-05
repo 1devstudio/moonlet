@@ -14,7 +14,7 @@ interface TeamState {
   asks: Record<string, TeamAsk[]>;
   /** The task changes teammates wait for the user to allow, per host (X132). */
   boardAsks: Record<string, BoardAsk[]>;
-  /** The profile changes and hires agents wait for the user to allow, per host (X140). */
+  /** The profile changes and hires agents wait for the user to allow, per host (X141). */
   settingsAsks: Record<string, SettingsAsk[]>;
   /** What teammates did per host (X135), oldest first. */
   activity: Record<string, TeamEvent[]>;
@@ -53,7 +53,7 @@ export async function loadTeam(host: string) {
   // A daemon from before X131 knows no asks.
   const asks = await rpc<TeamAsk[]>(host, M.teamAsks).catch(() => []);
   const boardAsks = await rpc<BoardAsk[]>(host, M.teamBoardAsks).catch(() => []);
-  // A daemon from before X140 keeps none.
+  // A daemon from before X141 keeps none.
   const settingsAsks = await rpc<SettingsAsk[]>(host, M.teamSettingsAsks).catch(() => []);
   // A daemon from before X135 keeps no activity.
   const activity = await rpc<TeamEvent[]>(host, M.teamActivity).catch(() => []);
@@ -70,7 +70,7 @@ export function answerBoardAsk(host: string, id: string, allow: boolean, always 
   });
 }
 
-/** Allows or denies a profile change or a hire an agent asked for (X140). */
+/** Allows or denies a profile change or a hire an agent asked for (X141). */
 export function answerSettingsAsk(host: string, id: string, allow: boolean) {
   useTeam.setState((s) => ({ settingsAsks: { ...s.settingsAsks, [host]: settingsAsksOf(s, host).filter((a) => a.id !== id) } }));
   void rpc(host, M.teamSettingsAnswer, { id, allow }).then(

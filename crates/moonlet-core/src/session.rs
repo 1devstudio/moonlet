@@ -383,7 +383,7 @@ pub struct SessionManager {
     /// What GitHub last said about each session's PR and about stacks (X108).
     prs: crate::pr_cache::PrCache,
     board_asks: crate::team::BoardAsks,
-    /// The profile changes agents asked for, waiting for the user (X140).
+    /// The profile changes agents asked for, waiting for the user (X141).
     settings_asks: crate::team::SettingsAsks,
     /// The sessions each teammate is starting right now (X132), by its id.
     starting: Mutex<BTreeMap<String, usize>>,
@@ -1618,7 +1618,7 @@ impl SessionManager {
         Ok(())
     }
 
-    /// Who changes teammates from terminal `t` (X140), proven by the caller's
+    /// Who changes teammates from terminal `t` (X141), proven by the caller's
     /// processes: the chat of a teammate the user let change profiles, with
     /// its secret, or a session's agent that no teammate started. Its
     /// workspace and the name the user sees it by.
@@ -1650,7 +1650,7 @@ impl SessionManager {
         bail!("no teammate {}; the team: {}", name.trim(), if names.is_empty() { "none".to_string() } else { names.join(", ") })
     }
 
-    /// A teammate of the caller's workspace, as `team.show` gives it (X140).
+    /// A teammate of the caller's workspace, as `team.show` gives it (X141).
     pub fn team_show(&self, t: TerminalId, token: &str, name: &str) -> Result<Teammate> {
         let (ws, _) = self.team_editor(t, token)?;
         self.teammate_named(&ws, name)
@@ -1670,7 +1670,7 @@ impl SessionManager {
         Ok(ids)
     }
 
-    /// An agent changes teammate `req.teammate` (X140): what only changes
+    /// An agent changes teammate `req.teammate` (X141): what only changes
     /// its words, looks and routines is saved now; the rest waits for the
     /// user in an ask the app shows under the teammate's chat.
     pub fn team_set(&self, t: TerminalId, req: methods::TeamSet, bin: &Path) -> Result<methods::TeamSetDone> {
@@ -1717,7 +1717,7 @@ impl SessionManager {
         Ok(methods::TeamSetDone { teammate: name, changed, ask })
     }
 
-    /// An agent asks the user to hire a teammate in its workspace (X140).
+    /// An agent asks the user to hire a teammate in its workspace (X141).
     /// Nothing is hired until the user allows it.
     pub fn team_hire_ask(&self, t: TerminalId, req: methods::TeamHireAsk) -> Result<moonlet_proto::types::SettingsAsk> {
         let (ws, by) = self.team_editor(t, &req.token)?;
@@ -1739,12 +1739,12 @@ impl SessionManager {
         Ok(ask)
     }
 
-    /// The profile changes and hires waiting for the user (X140).
+    /// The profile changes and hires waiting for the user (X141).
     pub fn settings_asks(&self) -> Vec<moonlet_proto::types::SettingsAsk> {
         self.settings_asks.list()
     }
 
-    /// The user answers ask `id` (X140); allowed, the change is saved or
+    /// The user answers ask `id` (X141); allowed, the change is saved or
     /// the teammate hired.
     pub fn answer_settings_ask(&self, id: &str, allow: bool, bin: &Path) -> Result<Option<Teammate>> {
         let (ask, change) = self.settings_asks.take(id).context("this was answered already")?;

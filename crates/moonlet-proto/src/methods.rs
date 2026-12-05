@@ -145,20 +145,20 @@ pub const TEAM_ACTIVITY: &str = "team.activity";
 /// `{ id }` → `Session`: the session a teammate started becomes the user's
 /// own, out of the teammate's reach (X131). The id is the session's.
 pub const TEAM_TAKE_OVER: &str = "team.take_over";
-/// [`TeamSet`] → [`TeamSetDone`] (X140): a session's agent, or the chat of
+/// [`TeamSet`] → [`TeamSetDone`] (X141): a session's agent, or the chat of
 /// a teammate that may change teammates' profiles, changes a teammate of
 /// its workspace. What widens a teammate's reach waits for the user.
 pub const TEAM_SET: &str = "team.set";
-/// [`TeamShow`] → `Teammate` (X140): a teammate of the caller's workspace,
+/// [`TeamShow`] → `Teammate` (X141): a teammate of the caller's workspace,
 /// for the same callers as [`TEAM_SET`].
 pub const TEAM_SHOW: &str = "team.show";
-/// [`TeamHireAsk`] → [`SettingsAsk`] (X140): the same callers as
+/// [`TeamHireAsk`] → [`SettingsAsk`] (X141): the same callers as
 /// [`TEAM_SET`] ask the user to hire a teammate in their workspace.
 pub const TEAM_HIRE_ASK: &str = "team.hire_ask";
-/// `{}` → [`SettingsAsk`]s (X140): the profile changes waiting for the
+/// `{}` → [`SettingsAsk`]s (X141): the profile changes waiting for the
 /// user, oldest first. The app only.
 pub const TEAM_SETTINGS_ASKS: &str = "team.settings_asks";
-/// [`TeamSettingsAnswer`] → `Teammate` or null (X140): the user allows or
+/// [`TeamSettingsAnswer`] → `Teammate` or null (X141): the user allows or
 /// denies a profile change or a hire. The app only, never a phone.
 pub const TEAM_SETTINGS_ANSWER: &str = "team.settings_answer";
 pub const WORKSPACE_CREATE: &str = "workspace.create";
@@ -2255,12 +2255,12 @@ pub struct TeamUpdate {
     /// Today's limit only, in dollars.
     #[serde(default)]
     pub raise_today: Option<f64>,
-    /// Whether its chat may change its own and its teammates' profiles (X140).
+    /// Whether its chat may change its own and its teammates' profiles (X141).
     #[serde(default)]
     pub edits_team: Option<bool>,
 }
 
-/// `team.set` (X140): the changes to the teammate named `teammate`, as a
+/// `team.set` (X141): the changes to the teammate named `teammate`, as a
 /// [`TeamUpdate`] without its `id`. `project_ids` names projects by name
 /// or id, and `reports_to` a teammate by name, empty for the user.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2272,7 +2272,7 @@ pub struct TeamSet {
     pub changes: TeamUpdate,
 }
 
-/// `team.hire_ask` (X140): the hire, its `workspace` the caller's whatever
+/// `team.hire_ask` (X141): the hire, its `workspace` the caller's whatever
 /// it says, and `project_ids` by name or id.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TeamHireAsk {

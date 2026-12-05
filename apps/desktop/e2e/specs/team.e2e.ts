@@ -278,7 +278,7 @@ describe("team", () => {
     await expect($('//header[@aria-label="Teammate"]//h1')).toHaveText("Ola");
   });
 
-  // X140: an agent changes a teammate's profile and asks to hire one; what
+  // X141: an agent changes a teammate's profile and asks to hire one; what
   // widens a teammate's reach and every hire wait for the user's click.
   it("allows a profile change and a hire an agent asked for", async () => {
     for (const t of rpc<Teammate[]>(w, "team.list", {})) rpc(w, "team.let_go", { id: t.id });

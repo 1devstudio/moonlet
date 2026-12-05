@@ -831,7 +831,7 @@ impl BoardAsks {
     }
 }
 
-/// Whether teammate `t` already does much unasked (X140): its chat runs
+/// Whether teammate `t` already does much unasked (X141): its chat runs
 /// in Auto or Accept edits, or it may write files, use connectors, change
 /// tasks or answer its sessions. What steers such a teammate waits for the
 /// user too.
@@ -840,7 +840,7 @@ pub fn acts_unasked(t: &Teammate) -> bool {
 }
 
 /// The part of `u` an agent changes at once on teammate `t`, and the part
-/// that waits for the user (X140). Only what is known to change a
+/// that waits for the user (X141). Only what is known to change a
 /// teammate's words and looks goes at once; any other field, one added
 /// later too, waits. On a teammate that [`acts_unasked`], its
 /// instructions, its routines and waking it from a pause wait as well.
@@ -909,7 +909,7 @@ fn mode_label(mode: Option<&str>) -> String {
     .to_string()
 }
 
-/// The user's view of change `u` to teammate `t` (X140): a line a field,
+/// The user's view of change `u` to teammate `t` (X141): a line a field,
 /// as it is and as it would be. `project` names a project by id.
 pub fn ask_lines(t: &Teammate, u: &TeamUpdate, project: &dyn Fn(&str) -> String) -> Vec<String> {
     let on = |b: bool| if b { "on" } else { "off" };
@@ -971,14 +971,14 @@ pub fn ask_lines(t: &Teammate, u: &TeamUpdate, project: &dyn Fn(&str) -> String)
 }
 
 
-/// What an agent asked the user for (X140).
+/// What an agent asked the user for (X141).
 #[derive(Debug, Clone)]
 pub enum ProfileChange {
     Update(TeamUpdate),
     Hire(TeamHire),
 }
 
-/// The user's view of hire `h` (X140): what the teammate would be and
+/// The user's view of hire `h` (X141): what the teammate would be and
 /// reach, with the limits every hire starts with. `project` names a
 /// project by id.
 pub fn hire_lines(h: &TeamHire, project: &dyn Fn(&str) -> String) -> Vec<String> {
@@ -1002,7 +1002,7 @@ pub fn hire_lines(h: &TeamHire, project: &dyn Fn(&str) -> String) -> Vec<String>
     lines.into_iter().map(|l| crate::routines::one_line(&l)).collect()
 }
 
-/// The profile changes and hires waiting for the user (X140), with what
+/// The profile changes and hires waiting for the user (X141), with what
 /// each would do. Kept in memory: a daemon that restarts forgets them, and
 /// the agent that asked asks again.
 #[derive(Default)]
@@ -1265,7 +1265,7 @@ mod tests {
     /// and raises one for today.
     /// X138: a queue change that cannot be saved is not made: what the app
     /// lists is what a restart keeps.
-    // X140: an agent changes a teammate's words and looks at once; what
+    // X141: an agent changes a teammate's words and looks at once; what
     // widens what the teammate may reach or spend waits for the user,
     // shown as it was and as it would be.
     #[test]
@@ -1323,7 +1323,7 @@ mod tests {
         );
     }
 
-    /// X140: on a teammate that already does much unasked, what steers it
+    /// X141: on a teammate that already does much unasked, what steers it
     /// (its instructions, its routines, being woken from a pause) waits for
     /// the user too; on any other it changes at once.
     #[test]
@@ -1368,7 +1368,7 @@ mod tests {
         }
     }
 
-    /// X140: the user is asked about every field but those known to change
+    /// X141: the user is asked about every field but those known to change
     /// only a teammate's words and looks, so a field added later waits.
     #[test]
     fn a_field_not_known_to_be_harmless_waits_for_the_user() {
@@ -1384,7 +1384,7 @@ mod tests {
         }
     }
 
-    /// X140: a teammate the user lets change profiles is told how.
+    /// X141: a teammate the user lets change profiles is told how.
     #[test]
     fn a_teammate_let_change_profiles_is_told_how() {
         let (_dir, team) = team();
@@ -1396,7 +1396,7 @@ mod tests {
         assert!(prompt.contains("- `team show <name>` prints a teammate's profile, yours too, and `team set <name> --<setting> <value>…` changes it when the user asks you to"), "{prompt}");
     }
 
-    /// X140: a change or a hire waits in memory until the user answers it once.
+    /// X141: a change or a hire waits in memory until the user answers it once.
     #[test]
     fn a_profile_change_is_answered_once() {
         let asks = SettingsAsks::default();
@@ -1412,7 +1412,7 @@ mod tests {
         assert_eq!(asks.list(), [hire]);
     }
 
-    /// X140: a hire an agent asks for, as the user sees it before allowing
+    /// X141: a hire an agent asks for, as the user sees it before allowing
     /// it: with the limits every hire starts with.
     #[test]
     fn a_hire_an_agent_asks_for_shows_what_the_teammate_would_reach() {

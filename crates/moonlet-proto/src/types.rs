@@ -1104,7 +1104,7 @@ pub struct Teammate {
     /// asks no teammate until tomorrow or a raised limit.
     #[serde(default)]
     pub at_limit: bool,
-    /// Its chat may change its own and its teammates' profiles (X140);
+    /// Its chat may change its own and its teammates' profiles (X141);
     /// what widens a teammate's reach still waits for the user.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub edits_team: bool,
@@ -1200,7 +1200,7 @@ pub struct BoardAsk {
 }
 
 /// A change to a teammate's profile that widens its reach, or a teammate
-/// to hire, asked for by an agent and waiting for the user to allow it (X140).
+/// to hire, asked for by an agent and waiting for the user to allow it (X141).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettingsAsk {
     pub id: String,

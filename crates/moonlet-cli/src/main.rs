@@ -195,16 +195,16 @@ enum TeamAction {
         #[arg(required = true)]
         text: Vec<String>,
     },
-    /// Print a teammate's profile as JSON (X140). From a session's agent,
+    /// Print a teammate's profile as JSON (X141). From a session's agent,
     /// or the chat of a teammate that may change profiles.
     Show { name: String },
-    /// Change a teammate's profile (X140). Its words, looks, routines and
+    /// Change a teammate's profile (X141). Its words, looks, routines and
     /// pause change at once; what widens where it works, what it may do
     /// unasked or spend waits for the user to allow it in moonlet, and so
     /// do its instructions, routines and resuming it when it already does
     /// much unasked.
     Set(TeamSetArgs),
-    /// Ask the user to hire a teammate in this workspace (X140). Nothing is
+    /// Ask the user to hire a teammate in this workspace (X141). Nothing is
     /// hired until the user allows it in moonlet; change the rest of its
     /// profile with `team set` after.
     Hire {
@@ -1653,7 +1653,7 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// `moonlet team set`: what changed, and what waits for the user (X140).
+/// `moonlet team set`: what changed, and what waits for the user (X141).
 fn team_set_lines(done: &methods::TeamSetDone) -> String {
     let mut out = String::new();
     if !done.changed.is_empty() {
@@ -1672,7 +1672,7 @@ fn team_set_lines(done: &methods::TeamSetDone) -> String {
     out
 }
 
-/// `moonlet team hire`: the hire that waits for the user (X140).
+/// `moonlet team hire`: the hire that waits for the user (X141).
 fn hire_ask_lines(ask: &moonlet_proto::types::SettingsAsk) -> String {
     let mut out = format!("Waiting for the user to allow it in moonlet, on the team overview (ask {}):\n", ask.id);
     for line in &ask.lines {

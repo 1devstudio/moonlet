@@ -1,4 +1,4 @@
-# X140 — Agents change and hire teammates
+# X141 — Agents change and hire teammates
 
 - **Status:** implemented
 - **Priority / phase:** P1 · phase 4
@@ -29,7 +29,7 @@ The user asks an agent to change a teammate's profile ("make Mira's chat Auto an
 - [x] A session's agent changes the teammates of its session's workspace. Projects and reports-to are given by name (`session_e2e.rs` › `an_agent_changes_a_teammates_profile_and_the_user_allows_what_widens_it`: `--projects api`, `--reports-to Mira`)
 - [x] A teammate's chat changes and hires only when its "Change teammates' profiles" is Allowed, and only with its own secret. The others are refused with `<name> may not change teammates' profiles` (`session_e2e.rs` › `an_agent_changes_a_teammates_profile_and_the_user_allows_what_widens_it`)
 - [x] A process that does not run in a moonlet session's terminal or a teammate's chat is refused, whatever terminal it names (`session_e2e.rs` › `an_agent_changes_a_teammates_profile_and_the_user_allows_what_widens_it`). A session a teammate started changes nothing.
-- [x] The needs-input mark shows on a teammate whose profile change waits. Hires show on the workspace's team overview (`team.test.ts` › "what agents ask the user about the team (X140)"; `team.e2e.ts` › "allows a profile change and a hire an agent asked for")
+- [x] The needs-input mark shows on a teammate whose profile change waits. Hires show on the workspace's team overview (`team.test.ts` › "what agents ask the user about the team (X141)"; `team.e2e.ts` › "allows a profile change and a hire an agent asked for")
 - [x] A teammate with the switch on is told the commands in its chat's first message (`team::tests::a_teammate_let_change_profiles_is_told_how`)
 
 ## UI
@@ -73,7 +73,7 @@ The user asks an agent to change a teammate's profile ("make Mira's chat Auto an
 - Rust unit tests: `team::tests::a_profile_change_that_widens_a_teammates_reach_waits_for_the_user`, `what_steers_a_strong_teammate_waits_for_the_user`, `a_field_not_known_to_be_harmless_waits_for_the_user`, `a_teammate_let_change_profiles_is_told_how`, `a_profile_change_is_answered_once`, `a_hire_an_agent_asks_for_shows_what_the_teammate_would_reach`.
 - CLI e2e: `session_e2e::an_agent_changes_a_teammates_profile_and_the_user_allows_what_widens_it`.
 - Desktop e2e: `team.e2e.ts` › "allows a profile change and a hire an agent asked for".
-- Vitest: `team.test.ts` › "what agents ask the user about the team (X140)".
+- Vitest: `team.test.ts` › "what agents ask the user about the team (X141)".
 - Manual: the cards in the real app.
 
 ## Open questions

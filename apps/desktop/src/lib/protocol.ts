@@ -1029,7 +1029,7 @@ export interface Teammate {
   board_changes?: boolean;
   /** Its chat answers the permission requests of the sessions it started (X137). */
   approves_sessions?: boolean;
-  /** Its chat may change its own and its teammates' profiles and ask to hire (X140). */
+  /** Its chat may change its own and its teammates' profiles and ask to hire (X141). */
   edits_team?: boolean;
   /** The permission mode of its own chat; none is Manual. */
   chat_mode?: string | null;
@@ -1106,7 +1106,7 @@ export interface BoardAsk {
 }
 
 /** A profile change that widens a teammate's reach, or a teammate to hire,
- *  an agent asked for and the user allows or denies (X140). */
+ *  an agent asked for and the user allows or denies (X141). */
 export interface SettingsAsk {
   id: string;
   /** The teammate changed; empty for a hire. */

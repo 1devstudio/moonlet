@@ -40,7 +40,7 @@ export function teamRows(
     .map((t) => ({ id: t.id, name: t.name, role: t.role, color: t.color, initial: initial(t.name), end: end(t, t.chat == null ? undefined : states[t.chat], waits(t.id)) }));
 }
 
-/** What agents asked the user about the team (X140): a teammate's profile
+/** What agents asked the user about the team (X141): a teammate's profile
  *  changes, shown under its chat, or a workspace's hires, shown on its
  *  team overview. */
 export function profileAsks(asks: readonly SettingsAsk[], of: { teammate: string } | { workspace: string }): SettingsAsk[] {

@@ -332,7 +332,7 @@ export function TeammateView({ host, id }: { host: string; id: string }) {
   );
 }
 
-/** A profile change or a hire an agent asked for (X140), with each change
+/** A profile change or a hire an agent asked for (X141), with each change
  *  as it is and as it would be. */
 function ProfileAskCard({ host, ask }: { host: string; ask: SettingsAsk }) {
   return (
