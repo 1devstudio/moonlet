@@ -144,3 +144,32 @@ fn the_bash_check_refuses_every_command_run_in_the_teams_shared_folder() {
     assert_eq!(check_bash_in(&ws, &own.display().to_string(), "ls ../.SHARED"), refused);
     assert_eq!(check_bash_in(&ws, &own.display().to_string(), "ls"), (0, String::new(), String::new()));
 }
+
+/// Security review: past Claude's 10 s hook timeout a hung check would let
+/// the call through, so the check refuses it itself after about 8 s.
+#[test]
+fn a_hung_wiki_check_refuses_the_call_before_claudes_timeout() {
+    for args in [vec!["--wiki", "/tmp/w/wiki"], vec!["--bash", "--wiki", "/tmp/w/wiki"]] {
+        let started = std::time::Instant::now();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_moonlet"))
+            .args(["team", "wiki-check"])
+            .args(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // A call that never ends: stdin stays open.
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(br#"{"tool_input":"#).unwrap();
+        let out = child.wait_with_output().unwrap();
+        drop(stdin);
+        let took = started.elapsed();
+        assert_eq!(
+            (out.status.code(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap()),
+            (Some(2), String::new(), "moonlet: the team's wiki check took too long\n".to_string()),
+            "{args:?}"
+        );
+        assert!(took >= std::time::Duration::from_secs(7) && took < std::time::Duration::from_secs(10), "{took:?}");
+    }
+}
