@@ -57,6 +57,10 @@ fn the_wiki_check_allows_pages_denies_the_rest_and_leaves_other_paths_alone() {
 }
 
 fn check_bash(wiki: &str, command: &str) -> (i32, String, String) {
+    check_bash_in(wiki, "/", command)
+}
+
+fn check_bash_in(wiki: &str, cwd: &str, command: &str) -> (i32, String, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_moonlet"))
         .args(["team", "wiki-check", "--bash", "--wiki", wiki])
         .env("MOONLET_SOCK", "/nonexistent/moonlet.sock")
@@ -66,7 +70,7 @@ fn check_bash(wiki: &str, command: &str) -> (i32, String, String) {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let payload = serde_json::json!({ "hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": "/", "tool_input": { "command": command } });
+    let payload = serde_json::json!({ "hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": cwd, "tool_input": { "command": command } });
     child.stdin.take().unwrap().write_all(payload.to_string().as_bytes()).unwrap();
     let out = child.wait_with_output().unwrap();
     (out.status.code().unwrap(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
@@ -116,4 +120,27 @@ fn the_bash_check_refuses_every_command_that_names_the_wiki() {
     child.stdin.take().unwrap().write_all(b"not json").unwrap();
     let out = child.wait_with_output().unwrap();
     assert_eq!((out.status.code(), String::from_utf8(out.stderr).unwrap()), (Some(2), "moonlet: the team's wiki check could not read the tool call\n".to_string()));
+}
+
+/// Security review B1: a command run inside the team's `.shared` folder
+/// names no wiki path, so where it runs is checked too, and `.shared`
+/// is matched without its slash.
+#[test]
+fn the_bash_check_refuses_every_command_run_in_the_teams_shared_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(root.path()).unwrap();
+    let w = root.join("team/.shared/w1/wiki");
+    std::fs::create_dir_all(w.join("team")).unwrap();
+    let own = root.join("team/t1");
+    std::fs::create_dir_all(&own).unwrap();
+    let ws = w.display().to_string();
+    let refused = (2, String::new(), "moonlet: use Read on the team's wiki, by the paths index.md lists; never Bash\n".to_string());
+    assert_eq!(check_bash_in(&ws, &format!("{ws}/team"), "printf x > Naming.md"), refused);
+    assert_eq!(check_bash_in(&ws, &root.join("team/.shared/w1").display().to_string(), "printf x > wiki/team/Naming.md"), refused);
+    // The folder by another letter case, or through a link, is the same folder.
+    std::os::unix::fs::symlink(root.join("team/.shared"), root.join("s")).unwrap();
+    assert_eq!(check_bash_in(&ws, &root.join("s/W1/WIKI").display().to_string(), "ls"), refused);
+    assert_eq!(check_bash_in(&ws, &own.display().to_string(), "cd ../.shared"), refused);
+    assert_eq!(check_bash_in(&ws, &own.display().to_string(), "ls ../.SHARED"), refused);
+    assert_eq!(check_bash_in(&ws, &own.display().to_string(), "ls"), (0, String::new(), String::new()));
 }
