@@ -15,7 +15,7 @@ A teammate's memory (X133) is its own, and `TEAM.md` is short and rebuilt overni
 
 - [ ] A workspace's wiki is `<home>/team/.shared/<workspace>/wiki/`: `index.md`, `team/<topic>.md` and `projects/<project>/<topic>.md`.
 - [ ] It is made with its folders and an empty `index.md` whenever a teammate's memory is made, and an `index.md` already there is kept as it is, even when it cannot be read as text. A link in the wiki, or on the way to it (`.shared` included), is never followed, and it keeps no teammate's memory from being made nor its chat from starting.
-- [ ] The wiki is ready to be given to a chat (`team_memory::wiki_ready`) only when its folders are real folders, with no link on the way, and its path holds no character a permission rule reads as a pattern (`* ? [ ] { } ( ) ! \`).
+- [ ] The wiki is ready to be given to a chat (`team_memory::wiki_ready`) only when its folders are real folders, with no link on the way, and its path holds no character a permission rule reads as a pattern (`* ? [ ] { } ( ) ! \`). It also must hold nothing an agent could load as its own: a walk that follows no link refuses a link, an entry that is neither a file nor a folder, a name starting with a dot, an agent's file (`CLAUDE.md`, `AGENTS.md` and the like, in any case), anything deeper than `projects/<project>/<page>`, and more than 5,000 entries. Only the refused name is logged.
 
 **Pages**
 
@@ -43,7 +43,7 @@ A teammate's memory (X133) is its own, and `TEAM.md` is short and rebuilt overni
 
 ## Test plan
 
-- Unit (`moonlet-core/src/team_memory.rs`): the page check against a literal table; the wiki made with an empty index, an index already there kept; links in the wiki, or on the way to it, not followed; a wiki whose path a rule cannot name is not ready.
+- Unit (`moonlet-core/src/team_memory.rs`): the page check against a literal table; the wiki made with an empty index, an index already there kept; links in the wiki, or on the way to it, not followed; a wiki whose path a rule cannot name is not ready; nor one holding `.claude`, `.Claude`, a dot file three deep, `AGENTS.md`, a link, a FIFO or 5,001 entries.
 
 ## Open questions
 

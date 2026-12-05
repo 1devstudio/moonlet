@@ -130,12 +130,50 @@ fn write_shared(shared: &Path, rel: &str, text: &str) -> Result<()> {
 const WIKI_FOLDERS: [&str; 3] = ["wiki", "wiki/team", "wiki/projects"];
 
 /// The team's wiki in `shared` when its folders are there with no link on
-/// the way, and a rule can name its path: only then is a chat given access
-/// to it.
+/// the way, a rule can name its path, and it holds nothing an agent could
+/// read as its own: only then is a chat given access to it.
 pub fn wiki_ready(shared: &Path) -> Option<PathBuf> {
     let real_folder = |sub: &str| in_team(shared, sub).and_then(|(home, r)| confined(&home, &r)).is_ok_and(|f| std::fs::symlink_metadata(f).is_ok_and(|m| m.is_dir()));
     let nameable = !wiki(shared).to_string_lossy().contains(crate::team::RULE_PATTERN_CHARS);
-    (nameable && WIKI_FOLDERS.into_iter().all(real_folder)).then(|| wiki(shared))
+    if !(nameable && WIKI_FOLDERS.into_iter().all(real_folder)) {
+        return None;
+    }
+    let mut seen = 0;
+    match walk_wiki(&wiki(shared), 1, &mut seen) {
+        Ok(()) => Some(wiki(shared)),
+        Err(name) => {
+            tracing::warn!("the team's wiki in {} is given to no chat: it holds {name}", shared.display());
+            None
+        }
+    }
+}
+
+/// The most entries, and the deepest, a wiki given to a chat holds:
+/// `projects/<project>/<page>` is three deep.
+const WIKI_MOST_ENTRIES: usize = 5_000;
+const WIKI_DEPTH: usize = 3;
+
+/// Looks at every entry of the wiki folder `dir`, at depth `depth`, without
+/// following a link: the name of the first that a running chat could load
+/// as its own (Claude reads skills, commands and agents from `.claude/`
+/// while it runs), or that makes the walk too long, is the error.
+fn walk_wiki(dir: &Path, depth: usize, seen: &mut usize) -> std::result::Result<(), String> {
+    let entries = std::fs::read_dir(dir).map_err(|_| dir.display().to_string())?;
+    for entry in entries {
+        let entry = entry.map_err(|_| dir.display().to_string())?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        *seen += 1;
+        let agent_file = crate::team::AGENT_FILES.iter().chain(&crate::team::OTHER_AGENT_FILES).any(|f| f.trim_end_matches("/**").eq_ignore_ascii_case(&name));
+        let meta = std::fs::symlink_metadata(entry.path()).map_err(|_| name.clone())?;
+        let kind_ok = meta.is_file() || (meta.is_dir() && depth < WIKI_DEPTH);
+        if *seen > WIKI_MOST_ENTRIES || depth > WIKI_DEPTH || name.starts_with('.') || agent_file || !kind_ok {
+            return Err(name);
+        }
+        if meta.is_dir() {
+            walk_wiki(&entry.path(), depth + 1, seen)?;
+        }
+    }
+    Ok(())
 }
 
 /// Whether `name` is a slug a wiki path may hold: `[a-z0-9][a-z0-9-]{0,63}`.
@@ -739,6 +777,47 @@ mod tests {
         assert_eq!(wiki_ready(&shared), Some(shared.join("wiki")));
     }
 
+    /// Security review 2026-12-05 (K1, fix a): a running chat loads skills,
+    /// commands and agents from `.claude/` in the wiki, so a new chat is
+    /// given no wiki that holds anything an agent could read as its own: a
+    /// link, something that is neither a file nor a folder, a dot name or
+    /// an agent's file, anything deeper than `projects/<project>/<page>`,
+    /// or more than 5,000 entries.
+    #[test]
+    fn a_wiki_holding_what_an_agent_could_load_is_given_to_no_chat() {
+        let (_root, _dir, shared) = folders();
+        let w = shared.join("wiki");
+        std::fs::create_dir_all(w.join("projects/storefront")).unwrap();
+        std::fs::write(w.join("team/naming.md"), "x").unwrap();
+        std::fs::write(w.join("projects/storefront/checkout.md"), "x").unwrap();
+        assert_eq!(wiki_ready(&shared), Some(w.clone()), "pages only");
+        let fifo = std::ffi::CString::new(w.join("team/pipe").to_str().unwrap()).unwrap();
+        let cases: Vec<(&str, Box<dyn Fn()>)> = vec![
+            (".claude", Box::new(|| std::fs::create_dir_all(w.join(".claude/skills/x")).unwrap())),
+            (".Claude", Box::new(|| std::fs::create_dir(w.join(".Claude")).unwrap())),
+            ("projects/storefront/.x", Box::new(|| std::fs::write(w.join("projects/storefront/.x"), "x").unwrap())),
+            ("team/AGENTS.md", Box::new(|| std::fs::write(w.join("team/AGENTS.md"), "x").unwrap())),
+            ("team/link.md", Box::new(|| std::os::unix::fs::symlink(w.join("team/naming.md"), w.join("team/link.md")).unwrap())),
+            ("team/pipe", Box::new(|| assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0))),
+            ("projects/storefront/sub", Box::new(|| std::fs::create_dir_all(w.join("projects/storefront/sub")).and_then(|_| std::fs::write(w.join("projects/storefront/sub/x.md"), "x")).unwrap())),
+        ];
+        for (name, plant) in cases {
+            plant();
+            assert_eq!(wiki_ready(&shared), None, "{name}");
+            let at = w.join(name);
+            if std::fs::symlink_metadata(&at).unwrap().is_dir() { std::fs::remove_dir_all(&at).unwrap() } else { std::fs::remove_file(&at).unwrap() }
+            assert_eq!(wiki_ready(&shared), Some(w.clone()), "{name} taken away");
+        }
+        // 5,001 entries in all: the wiki's index, its two folders, two pages
+        // and a project folder are 6 already.
+        for n in 0..4_994 {
+            std::fs::write(w.join(format!("team/p{n}.md")), "").unwrap();
+        }
+        assert_eq!(wiki_ready(&shared), Some(w.clone()), "5,000 entries");
+        std::fs::write(w.join("team/one-more.md"), "").unwrap();
+        assert_eq!(wiki_ready(&shared), None, "5,001 entries");
+    }
+
     /// X142: teammates write the wiki, so a link put there is followed by
     /// nothing the daemon makes.
     #[test]
@@ -757,8 +836,8 @@ mod tests {
             // keeps no other's chat from starting.
             ensure(&dir, &shared).unwrap();
             assert!(std::fs::symlink_metadata(&at).unwrap().file_type().is_symlink(), "{link}");
-            // A chat gets no access to a wiki with a link where a folder belongs.
-            assert_eq!(wiki_ready(&shared), (link == "index.md").then(|| w.clone()), "{link}");
+            // A chat gets no access to a wiki with a link in it.
+            assert_eq!(wiki_ready(&shared), None, "{link}");
             std::fs::remove_file(&at).unwrap();
             ensure(&dir, &shared).unwrap();
             assert_eq!(wiki_ready(&shared), Some(w.clone()));
