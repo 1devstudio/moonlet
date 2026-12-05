@@ -61,8 +61,9 @@ fn read_in(root: &Path, rel: &str) -> Option<String> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
     let file = confined(root, rel).ok()?;
-    // The last part is not followed either, whatever happened since the look.
-    let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(&file).ok()?;
+    // The last part is not followed either, whatever happened since the
+    // look, and a FIFO put there opens at once instead of waiting.
+    let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&file).ok()?;
     if !f.metadata().ok()?.is_file() {
         return None;
     }
@@ -711,6 +712,18 @@ mod tests {
 
     fn put(dir: &Path, path: &str, text: &str) {
         write(&memory(dir), path, text).unwrap();
+    }
+
+    /// X142 phase 2: a FIFO where a file is read returns at once, so no
+    /// reader hangs on one planted since the walk.
+    #[test]
+    fn a_fifo_read_as_a_file_returns_at_once() {
+        let (_root, dir, _shared) = folders();
+        let fifo = std::ffi::CString::new(memory(&dir).join("notes/pipe.md").to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(read(&dir, "notes/pipe.md").is_err()).unwrap());
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(true));
     }
 
     #[test]
