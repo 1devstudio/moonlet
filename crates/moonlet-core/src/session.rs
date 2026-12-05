@@ -1156,8 +1156,9 @@ impl SessionManager {
     pub fn copy_wikis(&self, now: u64, offset_s: i64) -> usize {
         let Some(day) = crate::team_memory::wiki_copy_due(now, offset_s) else { return 0 };
         let Ok(root) = self.file.with_file_name("team").canonicalize() else { return 0 };
-        // Today's failures, each logged once: a wiki the walk refused is not
-        // walked again before tomorrow, one that failed another way is
+        // Today's failures, each logged once: a wiki refused for a link where
+        // a folder belongs is not looked at again before tomorrow, one that
+        // failed another way is
         // tried at every check.
         self.wiki_copy_failed.lock().unwrap().retain(|(_, d), _| *d == day);
         let mut copied = 0;
@@ -7548,8 +7549,8 @@ mod tests {
 
     /// X142 phase 2: every workspace with a wiki gets a day's copy at the
     /// first check from three on, once, a teammate on this host or not; a
-    /// workspace with no wiki gets none, a wiki the walk refuses gets
-    /// none that day, even once it is put right, and a copy that failed
+    /// workspace with no wiki gets none, a wiki with a link where a folder
+    /// belongs gets none that day, even once it is put right, and a copy that failed
     /// another way is made at the next check.
     #[tokio::test]
     async fn every_workspaces_wiki_is_copied_once_a_day_from_three_on() {
@@ -7564,11 +7565,10 @@ mod tests {
         std::fs::create_dir_all(shared(&b).join("wiki/team")).unwrap();
         std::fs::create_dir_all(shared(&b).join("wiki/projects")).unwrap();
         std::fs::write(shared(&b).join("wiki/index.md"), "- b\n").unwrap();
-        // D's wiki holds a link, so the walk refuses it.
-        std::fs::create_dir_all(shared(&d).join("wiki/team")).unwrap();
+        // D's team/ is a link, so its copy is refused.
         std::fs::create_dir_all(shared(&d).join("wiki/projects")).unwrap();
         std::fs::write(shared(&d).join("wiki/index.md"), "- d\n").unwrap();
-        std::os::unix::fs::symlink("/etc", shared(&d).join("wiki/team/etc")).unwrap();
+        std::os::unix::fs::symlink("/etc", shared(&d).join("wiki/team")).unwrap();
         // E's day folder is blocked by a file at first.
         std::fs::create_dir_all(shared(&e).join("wiki/team")).unwrap();
         std::fs::create_dir_all(shared(&e).join("wiki/projects")).unwrap();
@@ -7581,7 +7581,8 @@ mod tests {
         assert_eq!(mgr.copy_wikis(three - 60_000, 0), 0, "not before three");
         assert_eq!(mgr.copy_wikis(three + 20 * 60_000, 0), 2);
         // D put right: still no copy that day; E unblocked: copied now.
-        std::fs::remove_file(shared(&d).join("wiki/team/etc")).unwrap();
+        std::fs::remove_file(shared(&d).join("wiki/team")).unwrap();
+        std::fs::create_dir(shared(&d).join("wiki/team")).unwrap();
         std::fs::remove_file(shared(&e).join("history/2026-12-05")).unwrap();
         assert_eq!(mgr.copy_wikis(three + 40 * 60_000, 0), 1, "once a day, E at last");
         assert_eq!(mgr.copy_wikis(three + 60 * 60_000, 0), 0, "once a day");

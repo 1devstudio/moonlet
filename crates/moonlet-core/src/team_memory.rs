@@ -346,8 +346,9 @@ fn real(p: &Path) -> PathBuf {
 
 /// Copies the pages of the team's wiki in `shared` to
 /// `history/<day>/wiki/` (X142), once a day: true when it made the copy
-/// now, false when the day has one, or there is no wiki. A wiki the walk
-/// of [`wiki_ready`] refuses is not copied. Only what [`is_wiki_page`]
+/// now, false when the day has one, or there is no wiki. A wiki with a
+/// link where a folder belongs is not copied ([`wiki_to_copy`]); what else
+/// was planted in it is left out. Only what [`is_wiki_page`]
 /// takes for a page of `projects` is read, with no link followed; the copy
 /// is made in a folder of its own beside the days and moved into place,
 /// so a day is either whole or missing. The last [`NIGHTS_KEPT`] days are
@@ -363,7 +364,7 @@ pub fn copy_wiki(shared: &Path, day: &str, projects: &[String]) -> Result<bool> 
     if std::fs::symlink_metadata(confined(&home, &dest)?).is_ok() || std::fs::symlink_metadata(wiki(shared)).is_err() {
         return Ok(false);
     }
-    let w = wiki_ready(shared).ok_or_else(|| WikiRefused(format!("the team's wiki in {} is not copied on {day}", shared.display())))?;
+    let w = wiki_to_copy(shared).ok_or_else(|| WikiRefused(format!("the team's wiki in {} is not copied on {day}", shared.display())))?;
     // What a copy cut off before its move left behind.
     for e in confined(&home, &history).and_then(|h| Ok(std::fs::read_dir(h)?)).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
@@ -398,7 +399,7 @@ pub fn copy_wiki(shared: &Path, day: &str, projects: &[String]) -> Result<bool> 
     Ok(true)
 }
 
-/// The error of a copy the walk of [`wiki_ready`] refused: no copy is made
+/// The error of a copy [`wiki_to_copy`] refused: no copy is made
 /// that day, while a copy that failed another way is tried again.
 #[derive(Debug)]
 pub struct WikiRefused(String);
@@ -437,6 +438,26 @@ fn days_in(root: &Path, rel: &str, keep: impl Fn(&str) -> bool) -> Vec<String> {
     days.sort();
     days.reverse();
     days
+}
+
+/// The team's wiki in `shared` when its folder, `index.md`, `team/`,
+/// `projects/` and each project's folder are what they look like, none a
+/// link, looked at before any is listed. Unlike [`wiki_ready`], what else
+/// was planted in it does not stop the copy: only pages are read.
+fn wiki_to_copy(shared: &Path) -> Option<PathBuf> {
+    let (home, rel) = in_team(shared, "wiki").ok()?;
+    let w = confined(&home, &rel).ok()?;
+    let is = |p: &Path, dir: bool| std::fs::symlink_metadata(p).map(|m| if dir { m.is_dir() } else { m.is_file() });
+    if !is(&w, true).ok()? {
+        return None;
+    }
+    // Missing is fine: there is nothing to copy there.
+    let real = |p: &Path, dir: bool| is(p, dir).unwrap_or(true);
+    if !(real(&w.join("index.md"), false) && real(&w.join("team"), true) && real(&w.join("projects"), true)) {
+        return None;
+    }
+    let projects = std::fs::read_dir(w.join("projects")).into_iter().flatten().flatten();
+    projects.into_iter().all(|e| std::fs::symlink_metadata(e.path()).is_ok_and(|m| !m.is_symlink())).then_some(w)
 }
 
 /// The pages in the wiki folder `w`, by their path in it, looked at
@@ -919,23 +940,62 @@ mod tests {
         assert!(!copy.join("bin.md").exists());
     }
 
-    /// X142 phase 2: a wiki holding a link or a FIFO is not copied that
-    /// day, nothing is written through the link, and the days kept stay.
+    /// X142 phase 2: a wiki holding what a chat must not get (a link, a
+    /// FIFO, a dot file, an agent file) is copied all the same, with its
+    /// pages only: nothing planted is copied or followed, and the copy does
+    /// not hang.
     #[test]
-    fn a_wiki_the_walk_refuses_is_not_copied_and_the_old_days_stay() {
+    fn a_wiki_with_planted_files_is_copied_without_them() {
         let (root, _dir, shared) = folders();
         let w = wiki(&shared);
         let outside = root.path().join("outside");
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("secret.md"), "secret\n").unwrap();
-        assert!(copy_wiki(&shared, "2026-12-04", &[]).unwrap());
+        std::fs::write(w.join("index.md"), "- [Naming](team/naming.md)\n").unwrap();
+        std::fs::write(w.join("team/naming.md"), "real\n").unwrap();
+        std::fs::write(w.join("team/.hidden.md"), "dot\n").unwrap();
+        std::fs::write(w.join("team/AGENTS.md"), "agent\n").unwrap();
+        std::fs::create_dir_all(w.join(".claude")).unwrap();
+        std::fs::write(w.join(".claude/settings.json"), "{}\n").unwrap();
         std::os::unix::fs::symlink(outside.join("secret.md"), w.join("team/secret.md")).unwrap();
-        let refused = copy_wiki(&shared, "2026-12-05", &[]).unwrap_err().to_string();
-        assert_eq!(refused, format!("the team's wiki in {} is not copied on 2026-12-05", shared.display()));
-        std::fs::remove_file(w.join("team/secret.md")).unwrap();
         let fifo = std::ffi::CString::new(w.join("team/pipe.md").to_str().unwrap()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-        assert!(copy_wiki(&shared, "2026-12-05", &[]).is_err());
+        assert!(wiki_ready(&shared).is_none(), "no chat gets this wiki");
+
+        assert!(copy_wiki(&shared, "2026-12-05", &[]).unwrap());
+        let copy = shared.join("history/2026-12-05/wiki");
+        let mut names: Vec<String> = std::fs::read_dir(copy.join("team")).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        names.sort();
+        assert_eq!(names, ["naming.md"]);
+        assert_eq!(std::fs::read_dir(&copy).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).filter(|n| n.starts_with('.')).count(), 0);
+        assert_eq!(std::fs::read_to_string(copy.join("index.md")).unwrap(), "- [Naming](team/naming.md)\n");
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1, "nothing written outside");
+    }
+
+    /// X142 phase 2: a link where the wiki's folder, `team/`, `projects/`,
+    /// a project's folder or `index.md` belongs gives no copy that day, and
+    /// the days kept stay.
+    #[test]
+    fn a_link_where_a_wiki_folder_belongs_gives_no_copy() {
+        let (root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        let outside = root.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("naming.md"), "secret\n").unwrap();
+        assert!(copy_wiki(&shared, "2026-12-04", &[]).unwrap());
+        std::fs::rename(w.join("team"), root.path().join("team-was")).unwrap();
+        std::os::unix::fs::symlink(&outside, w.join("team")).unwrap();
+        let refused = copy_wiki(&shared, "2026-12-05", &[]).unwrap_err();
+        assert!(refused.is::<WikiRefused>());
+        assert_eq!(refused.to_string(), format!("the team's wiki in {} is not copied on 2026-12-05", shared.display()));
+        std::fs::remove_file(w.join("team")).unwrap();
+        std::fs::rename(root.path().join("team-was"), w.join("team")).unwrap();
+        for (at, to) in [("projects/storefront", outside.clone()), ("index.md", outside.join("naming.md"))] {
+            let _ = std::fs::remove_file(w.join(at));
+            std::os::unix::fs::symlink(&to, w.join(at)).unwrap();
+            assert!(copy_wiki(&shared, "2026-12-05", &["storefront".to_string()]).unwrap_err().is::<WikiRefused>(), "{at}");
+            std::fs::remove_file(w.join(at)).unwrap();
+        }
         assert_eq!(history(&shared), ["2026-12-04"]);
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1, "nothing written outside");
     }
