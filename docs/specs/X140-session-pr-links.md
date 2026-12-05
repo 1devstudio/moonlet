@@ -2,82 +2,97 @@
 
 - **Status:** draft
 - **Priority / phase:** P1 · phase 4 (extends [X2](X2-pull-requests-and-checks.md), [X11](X11-pr-stacks.md) and [X108](X108-saved-pr-states.md))
-- **Related specs:** [X116](X116-archive-when-pr-merges.md), [X68](X68-workspaces-across-hosts.md)
+- **Related specs:** [X116](X116-archive-when-pr-merges.md), [X68](X68-account-state.md), [X86](X86-archived-sessions-on-tasks.md), [X127](X127-teammates.md)
 
 ## Summary
 
-A session finds its pull request by asking GitHub for a PR whose head branch has the name of the branch checked out in the worktree, and it remembers one number. Nothing records that a PR belongs to the session. So a PR is lost when its head branch has another name than the local branch, a second PR of the session replaces the first in the session's record, and the PR button can show only the current PR and its stack.
+A session learns its pull request by asking GitHub for a PR whose head branch is named like the branch checked out in the worktree, and it remembers one number (`Session.pr`). Three things go wrong:
 
-The session now keeps a list of the PRs it opened. A PR gets into the list when the session's agent or terminal creates it, when the branch lookup finds it, or when the user links it by hand. The list is part of the session, so it follows the session to every host and the phone (X68). The PR button's dropdown lists all of them.
+1. **A PR on another head branch is never found.** The remote branch may be named differently from the local one.
+2. **A follow-up PR after a merge is never found.** `look_up_pr` (`session.rs`) returns the remembered PR at once when it is not closed, and a merged PR is not closed, so GitHub is not asked for a newer one. Only a PR closed without merging is replaced.
+3. **The session has no record of the PRs it opened.** The PR button opens one PR, and shows a menu only when that PR is in a GitHub stack.
+
+The session now keeps a list of the PRs it opened. A PR gets into the list when the session's agent creates it, when the branch lookup finds it, or when the user links it by hand. The list is part of the session, so every host and the phone see it. A menu beside the PR button lists them.
 
 ## User journey
 
-1. The user works a feature in a session. The agent runs `gh pr create`. moonlet reads the PR's URL from the command's output and links the PR to the session at once. The sidebar shows the PR, whatever its head branch is called.
+1. The user works a feature in a session. The agent runs `gh pr create`. moonlet reads the PR's URL from the command's output and links the PR at once. The sidebar shows it, whatever its head branch is called.
 2. For a stack, `gh stack submit` prints every PR of the stack. All of them are linked.
-3. The PRs merge. The session row shows merged (X116 may archive it).
-4. The user carries on in the same session (it is not archived) and the agent opens a follow-up PR, on the same branch or a new one. It is linked as before. The row shows the follow-up while it is open, and merged again once it merges.
-5. The user opens the PR button's dropdown. It lists the follow-up first, then the first PR, merged, under "Earlier in this session".
-6. A PR made by hand in a terminal the app does not see (another Mac, the browser) is found by the branch lookup, or the user picks **Link pull request…** in the dropdown, pastes a number or URL, and it is linked.
+3. The PRs merge. The row shows merged.
+4. The user carries on in the same session and the agent opens a follow-up PR, on the same branch or a new one. It is linked as before. The row shows the follow-up while it is open, and merged again once it merges.
+5. The user opens the menu beside the PR button. It lists the follow-up first and the first PR, merged, under "Earlier in this session".
+6. A PR made where moonlet does not see it (the browser, another Mac) is found by the branch lookup, or the user picks **Link pull request…**, pastes a number or URL, and it is linked.
 
 ## Behaviour and acceptance criteria
 
 ### The session keeps its PRs
 
-- [ ] A session has a list of linked PRs: `number`, `url`, how it was linked (`created`, `found` or `manual`) and when. A session without a list is an empty one, so sessions saved by an older daemon read as before.
-- [ ] The list is part of the session as `pr` is, so it syncs across hosts (X68) and an older daemon or app ignores it.
-- [ ] A PR is in the list once; linking it again changes nothing.
-- [ ] The session's current PR (`pr`, what the row, the PR button and the Checks tab show) is the open PR of the list with the highest number. With none open, the one with the highest number. The list is empty only for a session that never had a PR.
-- [ ] Nothing deletes a PR from the list except **Unlink** (below). Archiving, a merge, a closed PR or a changed branch leave it.
+- [ ] A session has a list of linked PRs: `number`, `url`, how it was linked (`created`, `found` or `manual`) and when. A session without a list has an empty one, so sessions saved by an older daemon read as before. A PR is in the list once.
+- [ ] `Session.pr` stays. It is the session's **current PR** and the daemon sets it whenever the list changes, so every reader of `pr` (the row, the PR button, the Checks tab, X116's archiving, X108's saved answers) is unchanged.
+- [ ] The current PR is the open PR of the list whose head is the worktree's checked-out branch, else the open PR with the highest number, else the PR with the highest number. A session that never had a PR has none.
+- [ ] The list is a field of the account log (`prs`, beside `name` and `labels` in `session_fields`), written by the session's owner host. A member's app or the phone that links or unlinks a PR sends it to the owner host as other session changes go (X68). A copy of the session on another host shows the same list and current PR.
+- [ ] Nothing takes a PR out of the list except **Unlink**. Archiving, a merge, a closed PR or a changed branch leave it.
 
 ### Linking from what the session does
 
-- [ ] When the session's agent runs a Bash command that created a PR (`gh pr create`, `gh stack submit`), the hook reads the output's `https://github.com/<owner>/<repo>/pull/<n>` URLs and the daemon links each as `created`. Commands that print a PR URL without creating one (`gh pr view`, `gh pr list`, `gh pr checks`) link nothing.
-- [ ] A command that failed (`is_error` or a non-zero exit) links nothing, even when its output names a URL.
-- [ ] The daemon links a URL only after `gh pr view <n>` in the session's worktree returns the same URL. A PR of another repository, which the agent opened for someone else, is not linked.
-- [ ] A command run in one of the session's terminals counts the same, as far as the terminal's output is read (X7); the agent's command through the hook is the one that is relied on.
-- [ ] A hook that cannot reach the daemon, or a URL the daemon refuses, never fails or slows the agent's command.
-- [ ] The branch lookup (today's `gh pr list --head <branch>`, with the rule that an older closed PR of a reused branch name is not the session's) links the PR it finds as `found`.
-- [ ] `session.link_pr {id, pr}` takes a number or a URL of this session's repository and links it as `manual`. `session.unlink_pr {id, number}` takes one out of the list; the lookup does not put it back while its head branch is not the session's branch.
+- [ ] A `PostToolUse` event of a Bash call whose command ran `gh pr create` or `gh stack submit`, and that did not fail, sends the `https://github.com/<owner>/<repo>/pull/<n>` URLs of its output to the daemon, which links each as `created`. A command that printed a PR URL without creating one (`gh pr view`, `gh pr list`, `gh pr checks`) links nothing. A failed command links nothing.
+- [ ] The hook only sends; it never waits for GitHub. The daemon answers it at once and verifies in the background: it links a URL only after `gh pr view <n>` in the session's worktree returns the same URL, so a PR of another repository is not linked. A hook that cannot reach the daemon, or an answer that never comes, never fails or slows the agent's command.
+- [ ] The session is the one the hook runs in, proved as other local calls prove it (its terminal), not a session named by the caller.
+- [ ] The branch lookup (`gh pr list --head <branch>`, with the rule that an older closed PR of a reused branch name is not the session's) links the PR it finds as `found`.
+- [ ] Asking GitHub about the session's PR also looks for a newer one when the current PR is merged or closed: any PR of the checked-out branch with a number above every linked one, created after the session, is linked. This is what finds a follow-up on the same branch.
+- [ ] `session.link_pr {id, pr}` takes a number or a URL of this session's repository, checks it with `gh pr view` like the hook's URL, and links it as `manual`. A PR of another repository is refused with "Not a pull request of this repository".
+- [ ] `session.unlink_pr {id, number}` takes a PR out of the list and remembers it as unlinked (`pr_unlinked`, also in the account log), so neither the lookup nor the hook links it again. Linking it by hand takes it off that list.
 
 ### The row after a merge, and the follow-up
 
-- [ ] A session whose only PR is merged shows merged, as now.
-- [ ] Once a follow-up PR is linked and open, the row, the PR button and the Checks tab show it, not the merged one. When it merges, they show merged again.
-- [ ] The list keeps the first PR through all of this.
-- [ ] X116's archive-when-merged archives a session only when the PR it looks at has merged, so a session with an open follow-up PR is never archived by the earlier PR's merge.
+- [ ] A session whose only PR is merged shows merged, as now. For a session whose current PR is merged or closed, GitHub is asked for a newer PR at most every 5 minutes by the background polls (the pause of X108), and at once when the session is opened or the hook links one.
+- [ ] Once a follow-up PR is linked and open, the row, the PR button and the Checks tab show it. When it merges they show merged again. The first PR stays in the list.
+- [ ] A merged PR in the list is never asked about again (X108's saved states, now kept per PR number).
+- [ ] X116 is unchanged: it archives a session when its current PR merges. A session with an open follow-up PR is not archived by the first PR's merge. A session already archived takes no follow-up until Restore (X86).
 
-### The PR button's dropdown
+### The menu beside the PR button
 
-- [ ] The dropdown lists the session's PRs, newest first: `#number`, title, state (open, draft, merged, closed) and checks, a click opens the PR on GitHub. The current stack's PRs keep their place and the stack chip as in X11.
-- [ ] PRs not in the current stack are under "Earlier in this session". With one PR in the list, the dropdown is as it is today.
-- [ ] A merged PR's row is answered from the saved states (X108) and never asks GitHub again.
-- [ ] **Link pull request…** at the bottom of the dropdown asks for a number or a URL, shows the daemon's refusal ("Not a pull request of this repository") in place, and links on success.
-- [ ] Each row of a PR linked as `manual` or `found` has **Unlink** in its context menu. A PR linked as `created` has it too.
-- [ ] The phone's PR screen lists the same PRs (it reads the same list).
+- [ ] A menu button sits beside the PR button whenever the session has a PR (today only a stacked session has one). It lists the session's PRs, newest first: `#number`, title, state (open, draft, merged, closed). A click opens the PR on GitHub. The current stack keeps its place and the "Stack of n" heading as in X11; PRs that are not in it are under "Earlier in this session".
+- [ ] **Link pull request…** is the menu's last row, and is also in the session row's context menu, so a session with no PR can use it. It asks for a number or a URL, shows the daemon's refusal in place, and links on success.
+- [ ] Every row has **Unlink** in its context menu.
+- [ ] While GitHub has not answered, a row shows what is saved; a failed answer leaves it.
 
 ## UI
 
-The PR button keeps its look. The dropdown gains the list, the group heading and the last row.
+A chevron beside the PR button opens the menu; the PR button keeps its look. Empty: a session with no PR has no chevron. Loading: saved rows at once. Error: the refusal under the Link field. The change is looked at in the real app with `apps/desktop/e2e/snap.ts` before it is called done.
 
 ## Protocol and RPCs
 
-- `Session.prs: Vec<LinkedPr>` (`#[serde(default)]`), `LinkedPr { number, url, how, at }`.
-- New `session.link_pr`, `session.unlink_pr`. New `gh.session_prs {path}` → the PRs of the list with their current states, merged ones from `prs.json`.
-- `moonlet hook claude` sends `session.link_pr` from a `PostToolUse` payload of a Bash call.
-- App and phone methods; local callers get none of them but the hook's (the agent reaches `session.link_pr` through the hook, not through `moonlet rpc`).
+- `Session.prs: Vec<LinkedPr>` and `Session.pr_unlinked: Vec<u64>` (`#[serde(default)]`), `LinkedPr { number, url, how, at }`. Both in `session_fields` and `UNTIL_SET`, and read by the copy-session builder.
+- New `session.link_pr` and `session.unlink_pr` (app methods, and in `TEAMMATE_SCOPED` for a teammate's own session). New `gh.session_prs {path}` → the linked PRs with their states (app method; merged ones from `prs.json`, which stays host-local as X108 has it, so a copy asks its owner host through the forward list).
+- `moonlet hook claude` sends `session.link_pr` for a Bash `PostToolUse`. It is a local method, so any local process can call it: the daemon's own `gh pr view` check is the guard, and the session comes from the caller's proven terminal.
+- `PR_FIELDS` gains `headRefName`, so the list can tell which PR is on the checked-out branch.
 
 ## Data and config
 
-The list lives in the session record (`state.json`, and so the account log). `prs.json` keeps the states of PRs as X108 does.
+The list and the unlinked numbers live in the session record (`state.json` and the account log). `prs.json` keeps the state of each linked PR under `<project>#<number>` as X108 does for an unstacked one.
+
+## Security considerations
+
+The hook turns text a tool printed into a link, which crosses a trust boundary: an agent can print any URL. A link is made only for a PR that `gh pr view` returns for the session's own worktree (so its repository), only for the caller's own session, and only as a record that the PR exists; it grants no permission and runs nothing. An unlinked PR is never linked again by the hook or the lookup. A last-writer-wins field of the account log is written by the owner host only, so two hosts do not drop each other's links.
+
+## Out of scope
+
+- The phone's PR screen. It reads the same list later; the list syncs to it already.
+- Reading a terminal's output for a PR URL (the agent's commands through the hook are what is relied on; a PR made elsewhere is found by the branch lookup or linked by hand).
+- Keeping a session alive past X116's archive-on-merge: a session archived on the first merge takes the follow-up after Restore.
 
 ## Test plan
 
-- Rust unit: the URL reader (captured `gh pr create` and `gh stack submit` output), the current-PR rule, link/unlink idempotence.
-- Daemon end-to-end: a hook payload of a successful `gh pr create` links the PR; a failed one, `gh pr view` and a PR of another repository link nothing; a follow-up after a merge becomes current; the list syncs to another member.
-- Desktop `lib/`: the dropdown's grouping and order.
-- e2e: a session whose agent opens a PR under a head branch with another name shows it, and the dropdown lists it with the earlier merged one.
+Each criterion gets one test when it is built, named for it.
+
+- Rust unit: the URL reader (captured `gh pr create` and `gh stack submit` output), the current-PR rule, link idempotence, unlink and the unlinked list, a follow-up found after a merged PR, the 5-minute pause.
+- Hook: a real captured Claude Code `PostToolUse` payload of a Bash call (captured first, as `claude-stream-capture` does for streams, and with a failed call to see which event it fires), the hook ending in under its timeout with the daemon down.
+- Daemon end-to-end with a stub `gh`: a successful `gh pr create` links the PR; a failed one, `gh pr view` and a PR of another repository link nothing; `link_pr`'s refusal; a follow-up becomes current; the list syncs to another member; the method allowlists (app, teammate, local, phone refused).
+- Desktop `lib/`: the menu's grouping and order.
+- e2e: a session whose agent opens a PR under a head branch with another name shows it, and the menu lists it with the earlier merged one (stub `gh`).
 
 ## Open questions
 
-- Whether a PR found in a terminal the app does not see needs more than the branch lookup (no hook there).
-- Whether Unlink should survive a session moving to another host (it should: the list is the session's).
+- Whether a PR created in a terminal the app does not see needs more than the branch lookup.
+- Whether a session archived on a merge should offer "Start a follow-up here" instead of Restore.
