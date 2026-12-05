@@ -3,9 +3,8 @@
 // line per page and one for the styles; × leaves a page out; Create makes
 // a session whose worktree has the design, and the design's header says
 // where it is building. The session's Design tab shows the design, and its
-// Design and build each page beside its built screenshot. A session's
-// agent that wrote a spec from the design is offered Implement it. The
-// Designs index lists the workspace's designs as In sessions, Workspace
+// Design and build each page beside its built screenshot. The Designs
+// index lists the workspace's designs as In sessions, Workspace
 // designs and In projects, the last from a design committed on the
 // project's base branch, and Use as a start copies it into a new
 // workspace design.
@@ -15,7 +14,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { join } from "node:path";
 import { $, browser, expect } from "@wdio/globals";
 import { within } from "../design";
-import { PROJECT, fill, rpc, sel, world } from "../fixtures";
+import { PROJECT, rpc, sel, world } from "../fixtures";
 
 const w = world();
 const FAKE = join(w.root, "bin", "claude");
@@ -43,20 +42,13 @@ const page = (title: string) =>
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
 
 // Every agent here: it logs each message it gets, and ends each turn with a
-// short answer; a message asking for the spec makes it write one first.
+// short answer.
 // printf, because /bin/sh's echo expands the \n in the JSON.
 const BUILD_CLAUDE = String.raw`#!/bin/sh
 out() { printf '%s\n' "$1"; }
 while IFS= read -r line; do
   case "$line" in
     *'"subtype":"initialize"'*) out '{"type":"system","subtype":"init","session_id":"e2e-build","model":"e2e-model","permissionMode":"acceptEdits","slash_commands":[]}' ;;
-    *'Write the spec from the design'*)
-      printf '%s\n' "$line" >> "$0.log"
-      mkdir -p docs/specs && printf '# X66 Settings page\n' > docs/specs/X66-settings-page.md
-      out "{\"type\":\"assistant\",\"message\":{\"id\":\"w1\",\"content\":[{\"type\":\"tool_use\",\"id\":\"tw1\",\"name\":\"Write\",\"input\":{\"file_path\":\"$PWD/docs/specs/X66-settings-page.md\",\"content\":\"# X66\"}}]}}"
-      out "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"tw1\",\"content\":\"File created successfully at: $PWD/docs/specs/X66-settings-page.md\"}]}}"
-      out '{"type":"assistant","message":{"id":"w2","content":[{"type":"text","text":"Spec X66 is written."}]}}'
-      out '{"type":"result","subtype":"success","is_error":false,"usage":{}}' ;;
     *'"type":"user"'*)
       printf '%s\n' "$line" >> "$0.log"
       out '{"type":"assistant","message":{"id":"a1","content":[{"type":"text","text":"Noted."}]}}'
@@ -197,21 +189,6 @@ describe("Build it and the Designs index", () => {
     await browser.waitUntil(async () => (await shot.isExisting()) && (await shot.getProperty("naturalWidth")) === 1, { timeoutMsg: "the built screenshot never showed in the Review tab" });
     await expect(section.$('.//article[@aria-label="git-b design and build"]')).toHaveText(expect.stringContaining("Not built yet"));
     await showView("Design");
-  });
-
-  it("offers Implement it and Back to the design once the session's agent wrote the spec from the design", async () => {
-    const input = '//main//section[@aria-label="Chat input"]//textarea';
-    await expect($(input)).toBeDisplayed({ wait: 20_000 });
-    await fill(input, "Write the spec from the design");
-    await browser.execute(() => document.querySelector<HTMLButtonElement>('main button[title="Send (↵)"]')?.click());
-    const replies = $('//main//div[@role="group"][@aria-label="Suggested replies"]');
-    await expect(replies).toBeDisplayed({ wait: 20_000 });
-    await showView("Files");
-    await replies.$(sel.button("Back to the design").replace(/^\/\//, ".//")).click();
-    await expect(tab("Design")).toHaveAttribute("aria-selected", "true");
-    await replies.$(sel.button("Implement it").replace(/^\/\//, ".//")).click();
-    await browser.waitUntil(() => said().includes("Implement the spec docs/specs/X66-settings-page.md"), { timeoutMsg: "the session's agent was never asked to implement the spec" });
-    await expect(replies).not.toBeExisting();
   });
 
   it("lists the workspace's designs in the Designs index as In sessions, Workspace designs and In projects", async () => {

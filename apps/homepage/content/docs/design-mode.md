@@ -100,7 +100,7 @@ Inside a session, type `/moonlet-design` followed by a brief. The session's agen
 From there the flow is design, then spec, then code:
 
 1. Ask the agent to write the spec from the design.
-2. **Implement it**: the agent writes the code and opens the PR.
+2. Ask the agent to implement the spec: it writes the code and opens the PR.
 3. The Changes panel groups the files as **Design**, **Spec** and **Code**. Comments and snapshots are not committed.
 
 The prototype, its spec and the code ship in the same pull request. After the merge, the design shows under **In projects**, where **Use as a start** copies it into a new workspace design.
