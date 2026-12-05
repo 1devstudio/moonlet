@@ -1195,6 +1195,11 @@ const BAD_PAGE_NAMES: [&str; 30] = [
     "*\"*.md", "*&*.md", "*%*.md", "*$*.md", "*#*.md", "*@*.md", "*=*.md", "*~*.md", "*`*.md", "*^*.md", "*|*.md", "*<*.md", "*>*.md", "*(*.md", "*)*.md", "*{*.md", "*}*.md",
 ];
 
+/// Seconds Claude waits for a wiki hook of a teammate's chat. Past it
+/// Claude goes on as with no hook: a prompt, or in `acceptEdits` the write
+/// (X142 known limits). The check reads one call and a few paths.
+const WIKI_HOOK_TIMEOUT: u64 = 10;
+
 /// A team's wiki as a teammate's chat is given it (X142): its folder, and
 /// the names of its workspace's projects, whose pages it may write.
 pub struct WikiAccess<'a> {
@@ -1202,8 +1207,8 @@ pub struct WikiAccess<'a> {
     pub projects: &'a [String],
 }
 
-/// The launch of a teammate's chat in its folder `dir`, with the rules
-/// for its team's wiki `wiki` when it has one (X142). `projects` are the names of the projects it may work in, `code` the folders that hold code
+/// The launch of a teammate's chat in its folder `dir`, with its team's
+/// wiki `wiki` when it has one to give (X142). `projects` are the names of the projects it may work in, `code` the folders that hold code
 /// on this host (the projects and the sessions' worktrees), each by every
 /// path that names it, and `bin` the
 /// real path of the `moonlet` binary: a command naming it another way is
@@ -1231,8 +1236,8 @@ pub fn chat_launch(t: &Teammate, projects: &[String], code: &[Vec<String>], dir:
     allow.extend(t.write_dirs.iter().map(|d| edit_in(d)));
     // No rule allows a write in the wiki: rules ignore letter case, and a
     // Bash redirect is matched against them too, so `team/*.md` would let
-    // `Naming.md` replace `naming.md` (QA N1). Only a hook can allow a
-    // page by its exact path.
+    // `Naming.md` replace `naming.md` (QA N1). The chat's hook allows each
+    // page by its exact path instead.
     allow.extend(t.connectors.iter().map(|c| connector_rule(c)));
     // Each is named twice, as written and in any letter case, should a
     // matcher not take the second form.
@@ -1277,7 +1282,21 @@ pub fn chat_launch(t: &Teammate, projects: &[String], code: &[Vec<String>], dir:
     // user's own settings, and the chat's runtime drops the variable from
     // the environment it inherits.
     let env = serde_json::json!({ ADDED_DIRS_CLAUDE_MD: "0" });
-    let settings = serde_json::json!({ "permissions": { "allow": allow, "deny": deny }, "env": env });
+    let mut settings = serde_json::json!({ "permissions": { "allow": allow, "deny": deny }, "env": env });
+    // Claude's rules ignore letter case, so `team/*.md` lets a Write to
+    // `Naming.md` replace `naming.md`: every write in the wiki is put to
+    // the page check, which allows a page by its exact path. When the
+    // check cannot run, the call is refused.
+    if let Some(w) = &wiki {
+        use crate::session::shell_quote;
+        let check = format!("{} team wiki-check", shell_quote(&bin.to_string()));
+        let projects: String = wiki_projects.iter().map(|p| format!(" --project {}", shell_quote(p))).collect();
+        let pages = format!("{check} --wiki {}{projects} || exit 2", shell_quote(w));
+        let hook = |command: String| serde_json::json!([{ "type": "command", "command": command, "timeout": WIKI_HOOK_TIMEOUT }]);
+        settings["hooks"] = serde_json::json!({ "PreToolUse": [
+            { "matcher": "Write|Edit|MultiEdit|NotebookEdit", "hooks": hook(pages) },
+        ] });
+    }
     let mut prompt = format!(
         "You are {}, {} on this moonlet workspace's team.\n\n",
         t.name, t.role
@@ -1331,10 +1350,7 @@ pub fn chat_launch(t: &Teammate, projects: &[String], code: &[Vec<String>], dir:
     ));
     Launch {
         cwd: dir.display().to_string(),
-        // The wiki is no added folder yet: in `acceptEdits` Claude writes
-        // an added folder's files without asking, and only the page check
-        // tells a page from `Naming.md` (X142).
-        add_dirs: t.write_dirs.clone(),
+        add_dirs: t.write_dirs.iter().cloned().chain(wiki).collect(),
         settings: settings.to_string(),
         title: t.name.clone(),
         // Manual unless the user picked another: the chat then asks before
@@ -1998,7 +2014,7 @@ mod tests {
             without_page_names(&launch.settings),
             r#"{"permissions":{"allow":["Bash(/opt/moonlet session:*)","Bash(/opt/moonlet project:*)","Bash(/opt/moonlet task:*)","Bash(/opt/moonlet team:*)","WebFetch","WebSearch","Edit(//home/team/t1/**)"],"deny":["Edit(//home/team/t1/**/.claude/**)","Edit(//home/team/t1/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//home/team/t1/**/CLAUDE.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//home/team/t1/**/CLAUDE.local.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//home/team/t1/**/.mcp.json)","Edit(//home/team/t1/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//home/team/.shared/w1/wiki/**/.claude/**)","Edit(//home/team/.shared/w1/wiki/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//home/team/.shared/w1/wiki/**/CLAUDE.md)","Edit(//home/team/.shared/w1/wiki/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//home/team/.shared/w1/wiki/**/CLAUDE.local.md)","Edit(//home/team/.shared/w1/wiki/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//home/team/.shared/w1/wiki/**/.mcp.json)","Edit(//home/team/.shared/w1/wiki/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//home/team/.shared/w1/wiki/**/AGENTS.md)","Edit(//home/team/.shared/w1/wiki/**/[aA][gG][eE][nN][tT][sS].[mM][dD])","Edit(//home/team/.shared/w1/wiki/**/GEMINI.md)","Edit(//home/team/.shared/w1/wiki/**/[gG][eE][mM][iI][nN][iI].[mM][dD])","Edit(//home/team/t1/memory/TEAM.md)","Edit(//home/team/t1/[mM][eE][mM][oO][rR][yY]/[tT][eE][aA][mM].[mM][dD])","Edit(//home/team/t1/memory/history/**)","Edit(//home/team/t1/[mM][eE][mM][oO][rR][yY]/[hH][iI][sS][tT][oO][rR][yY]/**)","Edit(//code/storefront/**)","Edit(//home/worktrees/**)"]},"env":{"CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD":"0"}}"#
         );
-        assert_eq!(launch.add_dirs, Vec::<String>::new());
+        assert_eq!(launch.add_dirs, ["/home/team/.shared/w1/wiki"]);
         assert!(
             launch.prompt.contains("You never edit code yourself. You may write files in your own folder `/home/team/t1`.\n"),
             "{}",
@@ -2023,7 +2039,7 @@ mod tests {
         let code = ["/code/storefront", "/code/api", "/Users/alex/notes/site", "/home/worktrees"].map(|c| vec![c.to_string()]);
         let launch = chat_launch(&t, &[], &code, Path::new("/home/team/t1"), Some(WikiAccess { dir: Path::new("/home/team/.shared/w1/wiki"), projects: &[] }), Path::new("/opt/moonlet"));
         assert_eq!(launch.mode, "auto");
-        assert_eq!(launch.add_dirs, ["/Users/alex/notes", "/code/storefront/docs"]);
+        assert_eq!(launch.add_dirs, ["/Users/alex/notes", "/code/storefront/docs", "/home/team/.shared/w1/wiki"]);
         // A folder of code is closed to it, also inside a folder it was
         // given, unless the user gave it a folder there: a deny would close
         // that one too. What an agent reads its own rules from is closed in
@@ -2041,9 +2057,10 @@ mod tests {
         );
     }
 
-    /// X142: no rule allows a write in the team's wiki: Claude's rules
-    /// ignore letter case, and a Bash redirect is matched against them
-    /// too (QA N1). What agents read their rules from is denied there.
+    /// X142: a teammate is given the team's wiki, and no rule allows a
+    /// write there: Claude's rules ignore letter case, and a Bash
+    /// redirect is matched against them too (QA N1), so the chat's hook
+    /// allows each page by its exact path instead.
     #[test]
     fn a_teammate_writes_the_wiki_pages_and_nothing_else_there() {
         let (_dir, team) = team();
@@ -2051,8 +2068,7 @@ mod tests {
         // The workspace's projects: a page only for one whose name is a slug.
         let projects = ["storefront".to_string(), "Acme Shop".to_string(), "api-v2".to_string()];
         let launch = chat_launch(&t, &[], &[], Path::new("/home/team/t1"), Some(WikiAccess { dir: Path::new("/home/team/.shared/w1/wiki"), projects: &projects }), Path::new("/opt/moonlet"));
-        // Not an added folder until the page check guards it.
-        assert_eq!(launch.add_dirs, Vec::<String>::new());
+        assert_eq!(launch.add_dirs, ["/home/team/.shared/w1/wiki"]);
         let rules: serde_json::Value = serde_json::from_str(&launch.settings).unwrap();
         let of = |kind: &str| -> Vec<String> {
             // The rules for bad page names are another test's.
@@ -2088,8 +2104,8 @@ mod tests {
 
     /// QA 2026-12-05 (D2): a page's name is lowercase letters, digits and
     /// `-`, but Claude's rules ignore letter case and cannot hold that
-    /// naming. Deny rules refuse the names a rule was seen to refuse in a
-    /// real `claude -p`; no hook is set yet.
+    /// naming. A hook asks the page check of every write, and deny rules
+    /// refuse the names a rule was seen to refuse in a real `claude -p`.
     #[test]
     fn a_teammates_chat_refuses_bad_page_names_in_the_wiki() {
         let (_dir, team) = team();
@@ -2097,7 +2113,10 @@ mod tests {
         let projects = ["storefront".to_string(), "Acme Shop".to_string()];
         let launch = chat_launch(&t, &[], &[], Path::new("/home/team/t1"), Some(WikiAccess { dir: Path::new("/home/team/.shared/w1/wiki"), projects: &projects }), Path::new("/opt/moonlet"));
         let rules: serde_json::Value = serde_json::from_str(&launch.settings).unwrap();
-        assert_eq!(rules["hooks"], serde_json::Value::Null);
+        assert_eq!(
+            rules["hooks"],
+            serde_json::json!({ "PreToolUse": [{ "matcher": "Write|Edit|MultiEdit|NotebookEdit", "hooks": [{ "type": "command", "command": "'/opt/moonlet' team wiki-check --wiki '/home/team/.shared/w1/wiki' --project 'storefront' || exit 2", "timeout": 10 }] }] })
+        );
         let bad_names = |folder: &str| -> Vec<String> {
             rules["permissions"]["deny"].as_array().unwrap().iter().filter_map(|r| r.as_str()).filter_map(|r| r.strip_prefix(&format!("Edit(//home/team/.shared/w1/wiki/{folder}/"))).map(String::from).collect()
         };
