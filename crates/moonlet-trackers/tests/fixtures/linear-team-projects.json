@@ -1,0 +1,34 @@
+{
+  "data": {
+    "teams": {
+      "nodes": [
+        {
+          "projects": {
+            "nodes": [
+              {
+                "id": "b7e0c1d2-0000-4000-8000-000000000301",
+                "name": "Onboarding",
+                "status": { "type": "started" }
+              },
+              {
+                "id": "b7e0c1d2-0000-4000-8000-000000000302",
+                "name": "Billing v2",
+                "status": { "type": "planned" }
+              },
+              {
+                "id": "b7e0c1d2-0000-4000-8000-000000000303",
+                "name": "Legacy import",
+                "status": { "type": "completed" }
+              },
+              {
+                "id": "b7e0c1d2-0000-4000-8000-000000000304",
+                "name": "Mobile spike",
+                "status": { "type": "canceled" }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

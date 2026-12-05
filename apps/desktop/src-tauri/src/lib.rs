@@ -666,6 +666,7 @@ pub fn run() {
             trackers::tracker_states,
             trackers::tracker_boards,
             trackers::tracker_board_setup,
+            trackers::linear_team_projects,
             trackers::github_project_columns,
             trackers::tracker_board_tasks,
             trackers::tracker_create_options,

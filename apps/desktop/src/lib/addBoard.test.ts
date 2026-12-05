@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { repoChoices, canSplit, groupsStatuses, groupStatus, splitStatus, pausedPreview, alreadyAdded, byGroup, canContinue, cardChoices, projectChoice, projectOwners, scopeNeeded, changedCategories, clash, columnAt, dropColumn, jiraFilterUrl, statusNames, statusText, suggestedOf, draftFromBoard, finishedChoices, jiraSprints, moveColumn, newDraft, pickOrigin, previewLine, putBoard, summaryLine, toBoard } from "./addBoard";
+import { linearProjectChoices, repoChoices, canSplit, groupsStatuses, groupStatus, splitStatus, pausedPreview, alreadyAdded, byGroup, canContinue, cardChoices, projectChoice, projectOwners, scopeNeeded, changedCategories, clash, columnAt, dropColumn, jiraFilterUrl, statusNames, statusText, suggestedOf, draftFromBoard, finishedChoices, jiraSprints, moveColumn, newDraft, pickOrigin, previewLine, putBoard, summaryLine, toBoard } from "./addBoard";
 import type { BoardColumn, BoardConfig } from "./boards";
 import type { Task } from "./tasks";
 
@@ -359,5 +359,62 @@ describe("a GitHub repository's board (X50 step 1)", () => {
       { key: "acme/api", name: "acme/api", origin: { kind: "github_repo", repo: "acme/api" } },
     ]);
     expect(repoChoices(undefined)).toEqual([]);
+  });
+});
+
+describe("a Linear board's project (X139)", () => {
+  const ENG = "linear:acme";
+  const ONBOARDING = "b7e0c1d2-0000-4000-8000-000000000301";
+  const BILLING = "b7e0c1d2-0000-4000-8000-000000000302";
+  const draft = (project?: string) => ({ ...pickOrigin(newDraft("local/acme"), ENG, { kind: "linear_team", team: "ENG", ...(project && { project }) }, "Engineering"), step: 4 as const, columns: [{ name: "Todo", statuses: ["Todo"], category: "todo" as const }] });
+
+  it("lets a workspace have a team's whole board and a board per project, but not the same project twice", () => {
+    const whole = toBoard(draft());
+    const onboarding = toBoard(draft(ONBOARDING));
+    const billing = toBoard(draft(BILLING));
+    expect(new Set([whole.id, onboarding.id, billing.id]).size).toBe(3);
+    expect(clash([whole], onboarding)).toBe(null);
+    expect(clash([whole, onboarding], billing)).toBe(null);
+    expect(clash([whole, onboarding], { ...onboarding, name: "Again" })).toBe("This workspace already has a board from Linear team ENG.");
+    // Step 1 marks the team only when its whole board is there.
+    expect(alreadyAdded([onboarding], "local/acme", ENG, { kind: "linear_team", team: "ENG" })).toBe(false);
+    expect(alreadyAdded([whole], "local/acme", ENG, { kind: "linear_team", team: "ENG" })).toBe(true);
+  });
+
+  const projects = [
+    { id: ONBOARDING, name: "Onboarding", done: false },
+    { id: BILLING, name: "Billing v2", done: false },
+    { id: "b7e0c1d2-0000-4000-8000-000000000303", name: "Legacy import", done: true },
+  ];
+
+  it("offers all projects first, then the team's open projects by name", () => {
+    expect(linearProjectChoices({ kind: "linear_team", team: "ENG" }, projects)).toEqual([
+      { value: "", label: "All projects" },
+      { value: BILLING, label: "Billing v2" },
+      { value: ONBOARDING, label: "Onboarding" },
+    ]);
+    // Until Linear answers, or when it refuses: All projects only.
+    expect(linearProjectChoices({ kind: "linear_team", team: "ENG" }, null)).toEqual([{ value: "", label: "All projects" }]);
+  });
+
+  it("keeps the board's own project even when it is finished or no longer listed", () => {
+    const legacy = "b7e0c1d2-0000-4000-8000-000000000303";
+    expect(linearProjectChoices({ kind: "linear_team", team: "ENG", project: legacy }, projects)?.map((c) => c.label)).toEqual(["All projects", "Billing v2", "Legacy import", "Onboarding"]);
+    expect(linearProjectChoices({ kind: "linear_team", team: "ENG", project: "gone" }, projects)?.at(-1)).toEqual({ value: "gone", label: "Unknown project" });
+    expect(linearProjectChoices({ kind: "linear_team", team: "ENG", project: "gone" }, null)).toEqual([
+      { value: "", label: "All projects" },
+      { value: "gone", label: "Unknown project" },
+    ]);
+  });
+
+  it("offers a project only for a Linear team board", () => {
+    expect(linearProjectChoices({ kind: "jira_board", board: 41 }, projects)).toBe(null);
+    expect(linearProjectChoices({ kind: "clickup_list", list: "901" }, projects)).toBe(null);
+    expect(linearProjectChoices({ kind: "github_repo", repo: "acme/web" }, projects)).toBe(null);
+  });
+
+  it("names the board's project in the summary", () => {
+    expect(summaryLine(draft(ONBOARDING), 4, "Acme", "Onboarding")).toBe("Linear team ENG · Onboarding · 1 column shown, 0 folded, 0 hidden · 4 issues · Acme");
+    expect(summaryLine(draft(), 4, "Acme")).toBe("Linear team ENG · 1 column shown, 0 folded, 0 hidden · 4 issues · Acme");
   });
 });

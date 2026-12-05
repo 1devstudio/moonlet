@@ -11,7 +11,7 @@ import { accountOf, type HostWorkspaces, type WorkspaceRef, workspaceMembers, ws
 export type Origin =
   | { kind: "jira_board"; board: number }
   | { kind: "jql"; query: string }
-  | { kind: "linear_team"; team: string }
+  | { kind: "linear_team"; team: string; /** One Linear project of the team, by id (X139). */ project?: string }
   | { kind: "github_project"; owner: string; number: number }
   | { kind: "github_repo"; repo: string }
   | { kind: "clickup_list"; list: string };
@@ -184,7 +184,8 @@ export function startProjects(rules: StartRule[] | undefined, task: Task, linked
 const ORIGIN_KINDS: { [K in Origin["kind"]]: { label: string; key: (o: Extract<Origin, { kind: K }>) => string } } = {
   jira_board: { label: "Board", key: (o) => String(o.board) },
   jql: { label: "Query", key: (o) => o.query },
-  linear_team: { label: "Team", key: (o) => o.team },
+  // A board of one project is another board than the whole team's (X139).
+  linear_team: { label: "Team", key: (o) => (o.project ? `${o.team}/${o.project}` : o.team) },
   github_project: { label: "Project", key: (o) => `${o.owner}/${o.number}` },
   github_repo: { label: "Repository", key: (o) => o.repo },
   clickup_list: { label: "List", key: (o) => o.list },

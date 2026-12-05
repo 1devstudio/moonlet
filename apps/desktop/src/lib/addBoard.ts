@@ -150,13 +150,34 @@ export function originText(o: Origin): string {
   }
 }
 
-/** Step 4's summary card: `Jira board 41 · 5 columns shown, 1 folded, 1 hidden · 17 issues · Acme`. */
-export function summaryLine(d: Draft, issues: number, workspaceName: string): string {
+/** Step 4's summary card: `Jira board 41 · 5 columns shown, 1 folded, 1 hidden · 17 issues · Acme`; a Linear board's project after its team (X139). */
+export function summaryLine(d: Draft, issues: number, workspaceName: string, projectName?: string): string {
   const shown = d.columns.filter((c) => !c.show).length;
   const folded = d.columns.filter((c) => c.show === "fold").length;
   const hidden = d.columns.filter((c) => c.show === "hide").length;
   const columns = `${count(shown, "column", "columns")} shown, ${folded} folded, ${hidden} hidden`;
-  return [d.origin ? originText(d.origin) : "", columns, count(issues, "issue", "issues"), workspaceName].filter(Boolean).join(" · ");
+  return [d.origin ? originText(d.origin) : "", projectName ?? "", columns, count(issues, "issue", "issues"), workspaceName].filter(Boolean).join(" · ");
+}
+
+/** A Linear team's project as Linear lists it (X139); `done` when completed or canceled. */
+export interface LinearProject {
+  id: string;
+  name: string;
+  done: boolean;
+}
+
+/**
+ * Step 2's Project picker (X139), only for a Linear team board: All projects,
+ * then the team's open projects by name, `projects` null until Linear answers
+ * or when it refuses. The board's own project stays, finished or no longer
+ * listed (Unknown project), so the user can switch away from it.
+ */
+export function linearProjectChoices(origin: Origin, projects: LinearProject[] | null): { value: string; label: string }[] | null {
+  if (origin.kind !== "linear_team") return null;
+  const own = origin.project;
+  const listed = (projects ?? []).filter((p) => !p.done || p.id === own).map((p) => ({ value: p.id, label: p.name }));
+  const unknown = own && !listed.some((p) => p.value === own) ? [{ value: own, label: "Unknown project" }] : [];
+  return [{ value: "", label: "All projects" }, ...listed.sort((a, b) => a.label.localeCompare(b.label)), ...unknown];
 }
 
 const sameFields = (a: CardField[], b: CardField[]) => a.length === b.length && a.every((f) => b.includes(f));

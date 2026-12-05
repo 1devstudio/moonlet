@@ -162,9 +162,12 @@ pub enum Origin {
     Jql {
         query: String,
     },
-    /// A Linear team, by key.
+    /// A Linear team, by key; with `project`, only that Linear project's
+    /// issues, by the project's id (X139).
     LinearTeam {
         team: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
     },
     GithubProject {
         owner: String,
@@ -676,7 +679,8 @@ origin = { kind = "linear_team", team = "MOON" }
         assert_eq!(
             b.origin,
             Origin::LinearTeam {
-                team: "MOON".into()
+                team: "MOON".into(),
+                project: None
             }
         );
         assert_eq!(b.finished, Finished::Sprint);
@@ -693,6 +697,24 @@ origin = { kind = "linear_team", team = "MOON" }
                 "{key} in {written}"
             );
         }
+    }
+
+    #[test]
+    fn a_linear_boards_project_is_kept_in_its_origin() {
+        // X139: one Linear project of the team, by its id.
+        let text = "[[boards]]\nid = \"b\"\nname = \"Onboarding\"\nconnection = \"linear:acme\"\nworkspace = \"local/acme\"\norigin = { kind = \"linear_team\", team = \"ENG\", project = \"b7e0c1d2-0000-4000-8000-000000000301\" }\n";
+        let c = parse(text).unwrap();
+        assert_eq!(
+            c.boards[0].origin,
+            Origin::LinearTeam {
+                team: "ENG".into(),
+                project: Some("b7e0c1d2-0000-4000-8000-000000000301".into())
+            }
+        );
+        assert_eq!(parse(&to_toml(&c)).unwrap(), c);
+        // The whole team's board writes no project.
+        let whole = parse(&text.replace(", project = \"b7e0c1d2-0000-4000-8000-000000000301\"", "")).unwrap();
+        assert!(!to_toml(&whole).contains("project"), "{}", to_toml(&whole));
     }
 
     #[test]

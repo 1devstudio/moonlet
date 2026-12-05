@@ -73,9 +73,14 @@ let linearOptionsAsked = 0;
 /** Whether Linear refuses the form's lists. */
 let linearOptionsRefused = false;
 
+/** The Onboarding project of linear-team-projects.json (X139). */
+const ONBOARDING = "b7e0c1d2-0000-4000-8000-000000000301";
+
 /** Linear's GraphQL endpoint: an answer per query, and a record of every move. */
 function linear(query: string, variables: Record<string, unknown>): string {
   // Most specific first. A board's query (X50) reads one team.
+  // A team's projects (X139).
+  if (query.includes("query Projects")) return answer("linear-team-projects.json");
   // A new issue from a column (X52): the form's lists, and the issue in the state asked for.
   if (query.includes("CreateOptions")) {
     linearOptionsAsked++;
@@ -98,6 +103,13 @@ function linear(query: string, variables: Record<string, unknown>): string {
   if (query.includes("issues(")) {
     issuesAsked++;
     const issues = query.includes("BoardIssues") ? "linear-board-issues.json" : "linear-issues.json";
+    // A board of one project (X139): only ENG-124 is in Onboarding.
+    if (variables.project) {
+      if (variables.project !== ONBOARDING || !query.includes("project: { id: { eq: $project } }")) return JSON.stringify({ errors: [{ message: "unknown project" }] });
+      const page = JSON.parse(answer(issues));
+      page.data.issues.nodes = page.data.issues.nodes.filter((n: { identifier: string }) => n.identifier === "ENG-124");
+      return JSON.stringify(page);
+    }
     if (!endlessPages && !query.includes("isMe")) {
       // Everyone's open issues: the account's, and one of Grace's (X45 Assignee: me off).
       const all = JSON.parse(answer(issues));
@@ -370,6 +382,53 @@ describe("Linear tracker", () => {
     } finally {
       opsTeam = false;
     }
+  });
+
+  it("adds a board of one Linear project of a team, shows only its issues, and creates an issue in it (X139)", async () => {
+    const tasks = '//div[@role="group"][@aria-label="Mode"]/button[starts-with(@aria-label, "Tasks")]';
+    if ((await $(tasks).getAttribute("aria-pressed")) !== "true") await $(tasks).click();
+    await $('//button[@title="Add a board"]').click();
+    const dialog = '//div[@role="dialog"][@aria-label="Add a board"]';
+    await expect($(dialog)).toBeDisplayed({ wait: 10_000 });
+    await $(`(${dialog}//button[.//span[normalize-space()="Linear"]])[1]`).click();
+    const design = `${dialog}//button[@role="radio"][.//span[normalize-space()="Design"]]`;
+    await $(design).waitForDisplayed({ timeout: 10_000 });
+    await $(design).click();
+    await $(`${dialog}//button[normalize-space()="Continue"]`).click();
+    // All projects, then the team's open ones by name; finished ones left out.
+    const project = `${dialog}//select[@aria-label="Project"]`;
+    await expect($(`${project}/option[normalize-space()="Onboarding"]`)).toBeExisting({ wait: 10_000 });
+    expect(await $$(`${project}/option`).map((o) => o.getProperty("textContent"))).toEqual(["All projects", "Billing v2", "Onboarding"]);
+    await choose(project, ONBOARDING);
+    await expect($(`${dialog}//p[starts-with(normalize-space(), "1 issue matches")]`)).toBeDisplayed({ wait: 15_000 });
+    await $(`${dialog}//button[normalize-space()="Continue"]`).click();
+    await expect($(`${dialog}//div[@role="row"][@aria-label="Todo"]`)).toBeDisplayed({ wait: 10_000 });
+    await $(`${dialog}//button[normalize-space()="Continue"]`).click();
+    await expect($(`${dialog}//section[@aria-label="Summary"]//span[starts-with(normalize-space(), "Linear team DES · Onboarding ·")]`)).toBeDisplayed();
+    await $(`${dialog}//button[normalize-space()="Create board"]`).click();
+    await expect($('//button[starts-with(@aria-label, "Switch board, current: Design")]')).toBeDisplayed({ wait: 15_000 });
+    // Only Onboarding's issue.
+    await expect($('//section[@aria-label="Todo"]//article[starts-with(@aria-label, "ENG-124")]')).toBeDisplayed({ wait: 15_000 });
+    await expect($('//article[starts-with(@aria-label, "ENG-123")]')).not.toBeExisting();
+    expect(readFileSync(file, "utf8")).toMatch(new RegExp(`team = "DES"\\s+project = "${ONBOARDING}"|team = "DES", project = "${ONBOARDING}"`));
+    // An issue from a column's + goes into the project.
+    const todo = '//section[@aria-label="Todo"]';
+    await $(todo).moveTo();
+    await $(`${todo}//button[@title="New issue in Todo"]`).click();
+    const form = '//div[@role="dialog"][@aria-label="New issue in Todo"]';
+    await fill(`${form}//input`, "Welcome email");
+    await $(`${form}//button[normalize-space()="Create"]`).click();
+    await $(form).waitForExist({ reverse: true, timeout: 10_000 });
+    expect(linearCreates.at(-1)).toMatchObject({ title: "Welcome email", projectId: ONBOARDING });
+    const close = $('//button[@title="Close detail"]');
+    if (await close.isExisting()) await close.click();
+    // Board settings remove it; the team's whole board stays.
+    await $('//button[@title="Todo options"]').click();
+    await $('//button[normalize-space()="Board settings…"]').click();
+    await $('//div[@role="dialog"][@aria-label="Board settings"]//button[normalize-space()="Remove board"]').click();
+    await $(sel.confirmButton("Remove")).click();
+    await expect($('//nav[@aria-label="Boards"]//button[.//span[normalize-space()="Design"]]')).not.toBeExisting({ wait: 10_000 });
+    await expect($('//nav[@aria-label="Boards"]//button[.//span[normalize-space()="Engineering"]]')).toBeDisplayed();
   });
 
   it("reads Linear's issues in pages, at most 5 of them", async () => {

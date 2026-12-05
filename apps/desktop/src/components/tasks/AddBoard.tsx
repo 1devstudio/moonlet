@@ -30,6 +30,8 @@ import {
   moveColumn,
   newDraft,
   originText,
+  linearProjectChoices,
+  type LinearProject,
   pickOrigin,
   projectChoice,
   projectOwners,
@@ -112,6 +114,9 @@ export function AddBoardDialog({ host, workspace, boardId, connection, build: fi
   // What is being dragged: a column by its grip, or a JQL board's status onto another column (X50).
   const dragged = useRef<{ column: number } | { status: string } | null>(null);
   const [preview, setPreview] = useState<BoardPreview | null>(null);
+  // A Linear team's projects for step 2's Project picker (X139): null until Linear answers or when it refuses.
+  const [linearProjects, setLinearProjects] = useState<LinearProject[] | null>(null);
+  const [linearProjectsError, setLinearProjectsError] = useState<string | null>(null);
   // A Project's number field as last previewed, so its box keeps its name while the preview reloads.
   const [numberField, setNumberField] = useState<string | null>(null);
   const tracker = draft.connection ? (trackerOf(draft.connection) ?? "github") : null;
@@ -126,6 +131,25 @@ export function AddBoardDialog({ host, workspace, boardId, connection, build: fi
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  // A Linear team's projects (X139), read once per team picked; an answer for a team no longer picked is dropped.
+  const linearTeam = draft.origin?.kind === "linear_team" ? draft.origin.team : null;
+  useEffect(() => {
+    setLinearProjects(null);
+    setLinearProjectsError(null);
+    if (!draft.connection || !linearTeam) return;
+    let live = true;
+    hostsApi
+      .linearTeamProjects(draft.connection, linearTeam)
+      .then((p) => live && setLinearProjects(p))
+      .catch((e) => live && setLinearProjectsError(errorMessage(e)));
+    return () => {
+      live = false;
+    };
+  }, [draft.connection, linearTeam]);
+  const projectChoices = draft.origin ? linearProjectChoices(draft.origin, linearProjects) : null;
+  const linearProject = draft.origin?.kind === "linear_team" ? draft.origin.project : undefined;
+  const projectName = linearProject ? projectChoices?.find((c) => c.value === linearProject)?.label : undefined;
 
   // Step 1: what the connection can show; an answer for a connection no longer picked is dropped.
   useEffect(() => {
@@ -488,6 +512,27 @@ export function AddBoardDialog({ host, workspace, boardId, connection, build: fi
                     />
                   </label>
                 )}
+                {draft.origin?.kind === "linear_team" && projectChoices && (
+                  <label className="flex flex-col gap-1.5">
+                    <span className="ui-text-12 text-muted">Project</span>
+                    <select
+                      aria-label="Project"
+                      className={selectCls}
+                      value={draft.origin.project ?? ""}
+                      onChange={(e) => {
+                        const { project: _old, ...team } = draft.origin as Extract<Origin, { kind: "linear_team" }>;
+                        set({ origin: e.target.value ? { ...team, project: e.target.value } : team });
+                      }}
+                    >
+                      {projectChoices.map((c) => (
+                        <option key={c.value} value={c.value}>
+                          {c.label}
+                        </option>
+                      ))}
+                    </select>
+                    {linearProjectsError && <p className="ui-text-11.5 text-error">Linear did not list the team's projects: {linearProjectsError}</p>}
+                  </label>
+                )}
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <div className="mb-1.5 ui-text-12 text-muted">Show issues assigned to</div>
@@ -749,7 +794,7 @@ export function AddBoardDialog({ host, workspace, boardId, connection, build: fi
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate ui-text-13 text-fg">{draft.name || "Untitled board"}</span>
-                    <span className="block truncate ui-text-12 text-faint">{summaryLine(draft, preview?.tasks.length ?? 0, wsName)}</span>
+                    <span className="block truncate ui-text-12 text-faint">{summaryLine(draft, preview?.tasks.length ?? 0, wsName, projectName)}</span>
                   </span>
                   <label className="flex items-center gap-1.5 ui-text-12.5 text-muted">
                     <input type="checkbox" className="accent-accent" checked={draft.pinned} onChange={(e) => set({ pinned: e.target.checked })} />

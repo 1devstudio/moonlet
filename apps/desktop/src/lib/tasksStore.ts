@@ -812,6 +812,8 @@ async function createInTracker(host: string, workspaceId: string, board: BoardCo
     statuses: column.statuses,
     column: column.name,
     ...(sprint !== undefined && { sprint }),
+    // A Linear board of one project makes its issues there (X139).
+    ...(board.origin.kind === "linear_team" && board.origin.project && { project: board.origin.project }),
   });
   return { task: taskFromBoardIssue(answer.issue), ...(answer.failed && { failed: answer.failed }) };
 }

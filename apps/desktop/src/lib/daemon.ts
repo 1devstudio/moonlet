@@ -143,6 +143,8 @@ export const hostsApi = {
   trackerStates: (id: string, source: string) => invoke<import("./tasks").TrackerState[]>("tracker_states", { id, source }),
   /** A Jira connection's boards (X50 Add a board). */
   trackerBoards: (id: string) => invoke<{ id: number; name: string; kind: string; project: string | null }[]>("tracker_boards", { id }),
+  /** A Linear team's projects, for a board's Project picker (X139). */
+  linearTeamProjects: (id: string, team: string) => invoke<import("./addBoard").LinearProject[]>("linear_team_projects", { id, team }),
   /** A GitHub Project's columns from its Status options (X50). */
   githubProjectColumns: (options: { id: string; name: string }[]) => invoke<import("./boards").BoardColumn[]>("github_project_columns", { options }),
   /** A Jira board's columns, filter and story points field (X50). */
@@ -157,7 +159,7 @@ export const hostsApi = {
     }),
   /** Creates an issue in a column's status (X52), answering with it as a board shows it. */
   /** `statuses` and `column` place a Jira issue; `sprint` is the one its board follows. `failed` follows "Created <key>" in the notice. */
-  trackerCreate: (req: { id: string; place: string; issue: import("./newIssue").NewIssue & { status: string }; inCycle: boolean; statuses: string[]; column: string; sprint?: number }) =>
+  trackerCreate: (req: { id: string; place: string; issue: import("./newIssue").NewIssue & { status: string }; inCycle: boolean; statuses: string[]; column: string; sprint?: number; project?: string }) =>
     invoke<{ issue: import("./boards").BoardIssue; failed?: string }>("tracker_create", { req }),
   /**
    * A board's issues, its active sprint, and a Jira board's columns as Jira
