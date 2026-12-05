@@ -1,0 +1,76 @@
+# X140 — Agents change and hire teammates
+
+- **Status:** implemented
+- **Priority / phase:** P1 · phase 4
+- **PRD refs:** X127 teammates, X131 teammates work together, X132 routines and limits, X137 teammate approves its sessions
+- **Related ADRs:** none
+
+## Summary
+
+The user asks an agent to change a teammate's profile ("make Mira's chat Auto and let her work in web") or to hire one, instead of opening the Profile. A session's agent, or the chat of a teammate the user let change profiles, runs `moonlet team set` or `moonlet team hire`. What only changes a teammate's words and looks applies at once. A change that widens what a teammate may reach or spend, and every hire, waits for the user to allow it in the app.
+
+## User journey
+
+1. In a session, the user writes "Give Mira the web project and make her chat Auto".
+2. The agent runs `moonlet team set mira --projects api,web --chat-mode auto`. It prints what waits and tells the user.
+3. Under Mira's chat in moonlet, a card reads "Billing export asks to change Mira's profile", with one line for each change ("Mode of Mira's chat: Manual → Auto"), and two buttons: Allow and Deny. Mira's row in the Team section has the needs-input mark.
+4. The user clicks Allow, and the change is saved as if made in the Profile.
+5. "Hire a QA for api" works the same way: `moonlet team hire Rhea --role QA --projects api`. The card shows on the team overview, and Hire creates the teammate.
+6. In Mira's Routines › Limits, "Change teammates' profiles: Allowed" lets Mira's chat do the same for itself and for its teammates.
+
+## Behaviour and acceptance criteria
+
+- [x] `team set` changes the name, role, instructions, color, model, effort, routines, reports-to and pause at once, and prints `Changed <name>: <fields>.` (`an_agent_changes_a_teammates_profile_and_the_user_allows_what_widens_it`)
+- [x] These wait for the user, each shown as it is and as it would be: the permission mode of its sessions, projects, Board changes, approving its sessions, chat mode, write folders, connectors, sessions at once, spend a day, today's limit, and changing teammates' profiles (`a_profile_change_that_widens_a_teammates_reach_waits_for_the_user`, e2e above).
+- [x] Allow saves the waiting change, and Deny drops it. An ask is answered once (e2e above, `a_profile_change_is_answered_once`).
+- [x] `team hire` never hires: it asks, listing the role, instructions, model, effort, projects, mode and the limits every hire starts with. Hire creates the teammate, and Deny drops the ask. A name already on the team is refused (`a_hire_an_agent_asks_for_shows_what_the_teammate_would_reach`, e2e above).
+- [x] A session's agent changes the teammates of its session's workspace. Projects and reports-to are given by name.
+- [x] A teammate's chat changes and hires only when its "Change teammates' profiles" is Allowed, and only with its own secret. The others are refused with `<name> may not change teammates' profiles` (e2e above).
+- [x] A session a teammate started changes nothing. A process that is not an agent's, whatever terminal it names, is refused (e2e above).
+- [x] The needs-input mark shows on a teammate whose profile change waits. Hires show on the workspace's team overview (`what agents ask the user about the team (X140)` in `team.test.ts`).
+- [x] A teammate with the switch on is told the commands in its chat's first message.
+
+## UI
+
+- Under a teammate's chat, a "Profile change" card: the title, one line for each change, Allow and Deny.
+- On the team overview, above the table, a "Hire" card: the title, the lines, Hire and Deny.
+- In Routines › Limits: "Change teammates' profiles", Not allowed / Allowed.
+
+## Protocol and RPCs
+
+- `team.set` (local): `{terminal, token, teammate, changes: TeamUpdate}` → `{teammate, changed, ask?}`.
+- `team.show` (local): `{terminal, token, teammate}` → `Teammate`.
+- `team.hire_ask` (local): `{terminal, token, hire: TeamHire}` → `SettingsAsk`.
+- `team.settings_asks` (app only): `{}` → `SettingsAsk[]`.
+- `team.settings_answer` (app only, never a phone): `{id, allow}` → `Teammate` or null.
+- `TeamUpdate.edits_team` and `Teammate.edits_team`.
+- CLI: `moonlet team show <name>`, `moonlet team set <name> --<setting> …`, `moonlet team hire <name> --role …`.
+
+## Data and config
+
+`edits_team` is saved in `team.json`. Asks are kept in memory only, so a daemon restart forgets them and the agent asks again.
+
+## Security considerations
+
+- The caller is the process lineage the daemon sees (`calling_terminal`), never the terminal a request names. With no lineage, the call is refused (fail closed).
+- A teammate's chat also needs its secret, through `chat_agents_token`, plus the switch.
+- A teammate never widens its own reach, or another's, without the user: turning the switch on is itself a change that waits.
+- Asks are answered only by the app. A phone cannot set `chat_mode`, `write_dirs` or `connectors`, so it does not answer these asks either.
+- A teammate may message a user's session in its projects (X127). That session's agent may then change safe fields, but nothing that widens reach. The card names who asked.
+
+## Out of scope
+
+- The phone does not show or answer these asks.
+- The asking agent hears nothing when the user answers. It sees the result with `team show`.
+- Letting a teammate go.
+
+## Test plan
+
+- Rust unit tests: `team::tests::a_profile_change_that_widens_a_teammates_reach_waits_for_the_user`, `a_profile_change_is_answered_once`, `a_hire_an_agent_asks_for_shows_what_the_teammate_would_reach`.
+- CLI e2e: `session_e2e::an_agent_changes_a_teammates_profile_and_the_user_allows_what_widens_it`.
+- Vitest: `team.test.ts` › "what agents ask the user about the team (X140)".
+- Manual: the cards in the real app.
+
+## Open questions
+
+- Should the phone answer hires?

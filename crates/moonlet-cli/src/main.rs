@@ -195,6 +195,36 @@ enum TeamAction {
         #[arg(required = true)]
         text: Vec<String>,
     },
+    /// Print a teammate's profile as JSON (X140). From a session's agent,
+    /// or the chat of a teammate that may change profiles.
+    Show { name: String },
+    /// Change a teammate's profile (X140). Its words, looks, routines and
+    /// pause change at once; what widens where it works, what it may do
+    /// unasked or spend waits for the user to allow it in moonlet.
+    Set(TeamSetArgs),
+    /// Ask the user to hire a teammate in this workspace (X140). Nothing is
+    /// hired until the user allows it in moonlet; change the rest of its
+    /// profile with `team set` after.
+    Hire {
+        name: String,
+        #[arg(long)]
+        role: String,
+        #[arg(long)]
+        instructions: Option<String>,
+        /// clay, blue, green, amber, red, violet, …
+        #[arg(long)]
+        color: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        effort: Option<String>,
+        /// The permission mode of its sessions.
+        #[arg(long)]
+        mode: Option<String>,
+        /// The projects it may work in, comma separated; all without it.
+        #[arg(long)]
+        projects: Option<String>,
+    },
     /// Allow a permission request of one of your sessions, by its number.
     Allow { request: u64 },
     /// Refuse a permission request of one of your sessions, and say why.
@@ -203,6 +233,108 @@ enum TeamAction {
         #[arg(required = true)]
         why: Vec<String>,
     },
+}
+
+/// What `moonlet team set` changes; each given setting replaces the old.
+#[derive(clap::Args)]
+struct TeamSetArgs {
+    /// The teammate, by name.
+    teammate: String,
+    /// A new name.
+    #[arg(long)]
+    name: Option<String>,
+    #[arg(long)]
+    role: Option<String>,
+    /// Its standing instructions, as a whole.
+    #[arg(long)]
+    instructions: Option<String>,
+    /// clay, blue, green, amber, red, violet, …
+    #[arg(long)]
+    color: Option<String>,
+    /// The model of its chat and sessions.
+    #[arg(long)]
+    model: Option<String>,
+    #[arg(long)]
+    effort: Option<String>,
+    /// Who it reports to: a teammate's name, or `me` for the user.
+    #[arg(long)]
+    reports_to: Option<String>,
+    /// Pause it: its chat stops and it starts nothing.
+    #[arg(long, conflicts_with = "resume")]
+    pause: bool,
+    #[arg(long)]
+    resume: bool,
+    /// Its routines as a JSON array, as a whole (see `team show`).
+    #[arg(long)]
+    routines: Option<String>,
+    /// The projects it may work in, comma separated, or `all`. Waits for the user.
+    #[arg(long)]
+    projects: Option<String>,
+    /// The permission mode of its sessions. Waits for the user.
+    #[arg(long)]
+    mode: Option<String>,
+    /// The mode of its own chat: manual, acceptEdits or auto. Waits for the user.
+    #[arg(long)]
+    chat_mode: Option<String>,
+    /// Folders it may write to, comma separated, or `none`. Waits for the user.
+    #[arg(long)]
+    write_dirs: Option<String>,
+    /// Connectors its chat uses unasked, comma separated, or `none`. Waits for the user.
+    #[arg(long)]
+    connectors: Option<String>,
+    /// on or off: it moves tasks and comments unasked. Waits for the user.
+    #[arg(long, value_parser = on_off)]
+    board_changes: Option<bool>,
+    /// on or off: its chat answers what its sessions ask. Waits for the user.
+    #[arg(long, value_parser = on_off)]
+    approves_sessions: Option<bool>,
+    /// on or off: its chat may change teammates' profiles. Waits for the user.
+    #[arg(long, value_parser = on_off)]
+    edits_team: Option<bool>,
+    /// The most sessions it runs at once; 0 is no limit. Waits for the user.
+    #[arg(long)]
+    max_sessions: Option<u32>,
+    /// The most it spends a day, in dollars; 0 is no limit. Waits for the user.
+    #[arg(long)]
+    spend_per_day: Option<f64>,
+    /// Today's limit only, in dollars. Waits for the user.
+    #[arg(long)]
+    raise_today: Option<f64>,
+}
+
+fn on_off(v: &str) -> Result<bool, String> {
+    match v {
+        "on" | "true" | "yes" => Ok(true),
+        "off" | "false" | "no" => Ok(false),
+        _ => Err("on or off".into()),
+    }
+}
+
+/// The changes `moonlet team set` asks for, as `team.update` takes them.
+fn team_changes(a: &TeamSetArgs) -> Result<methods::TeamUpdate> {
+    let items = |v: &str| -> Vec<String> {
+        if v.trim().eq_ignore_ascii_case("none") { vec![] } else { v.split(',').map(|i| i.trim().to_string()).filter(|i| !i.is_empty()).collect() }
+    };
+    let all = a.projects.as_deref().is_some_and(|p| p.trim().eq_ignore_ascii_case("all"));
+    let mut c = serde_json::json!({
+        "id": "",
+        "name": a.name, "role": a.role, "instructions": a.instructions, "color": a.color,
+        "model": a.model, "effort": a.effort, "mode": a.mode, "chat_mode": a.chat_mode,
+        "reports_to": a.reports_to,
+        "paused": if a.pause { Some(true) } else if a.resume { Some(false) } else { None },
+        "board_changes": a.board_changes, "approves_sessions": a.approves_sessions, "edits_team": a.edits_team,
+        "max_sessions": a.max_sessions, "spend_per_day": a.spend_per_day, "raise_today": a.raise_today,
+        "write_dirs": a.write_dirs.as_deref().map(items),
+        "connectors": a.connectors.as_deref().map(items),
+    });
+    if let Some(p) = &a.projects {
+        c["all_projects"] = serde_json::json!(all);
+        c["project_ids"] = serde_json::json!(if all { vec![] } else { items(p) });
+    }
+    if let Some(r) = &a.routines {
+        c["routines"] = serde_json::from_str(r).context("--routines is a JSON array of routines")?;
+    }
+    serde_json::from_value(c).context("a setting has a value moonlet does not know")
 }
 
 #[derive(Subcommand)]
@@ -985,7 +1117,7 @@ async fn run(cmd: Cmd, socket: PathBuf) -> Result<()> {
         }
         Cmd::Team { action } => {
             let Some(terminal) = terminal_from_env() else {
-                bail!("moonlet team runs inside a teammate's chat");
+                bail!("moonlet team runs inside a teammate's chat or a moonlet session");
             };
             let mut c = connect(&socket).await?;
             let token = std::env::var(moonlet_core::team::TOKEN_ENV).unwrap_or_default();
@@ -1007,6 +1139,27 @@ async fn run(cmd: Cmd, socket: PathBuf) -> Result<()> {
                     let answer = methods::TeamAnswer { terminal, token, id, text: text.join(" ") };
                     let done: moonlet_proto::types::TeamAsk = c.request(methods::TEAM_ANSWER, answer).await.map_err(plain)?;
                     println!("Answered ask {}.", done.id);
+                }
+                TeamAction::Show { name } => {
+                    let t: moonlet_proto::types::Teammate = c.request(methods::TEAM_SHOW, methods::TeamShow { terminal, token, teammate: name }).await.map_err(plain)?;
+                    println!("{}", serde_json::to_string_pretty(&t)?);
+                }
+                TeamAction::Hire { name, role, instructions, color, model, effort, mode, projects } => {
+                    let projects: Vec<String> = projects.as_deref().map(|p| p.split(',').map(|i| i.trim().to_string()).filter(|i| !i.is_empty()).collect()).unwrap_or_default();
+                    let hire = serde_json::json!({
+                        "workspace": "", "name": name, "role": role, "instructions": instructions.unwrap_or_default(),
+                        "color": color, "model": model, "effort": effort, "mode": mode,
+                        "all_projects": projects.is_empty(), "project_ids": projects,
+                    });
+                    let hire: methods::TeamHire = serde_json::from_value(hire).context("a setting has a value moonlet does not know")?;
+                    let ask: moonlet_proto::types::SettingsAsk = c.request(methods::TEAM_HIRE_ASK, methods::TeamHireAsk { terminal, token, hire }).await.map_err(plain)?;
+                    print!("{}", hire_ask_lines(&ask));
+                }
+                TeamAction::Set(args) => {
+                    let changes = team_changes(&args)?;
+                    let set = methods::TeamSet { terminal, token, teammate: args.teammate.clone(), changes };
+                    let done: methods::TeamSetDone = c.request(methods::TEAM_SET, set).await.map_err(plain)?;
+                    print!("{}", team_set_lines(&done));
                 }
                 TeamAction::Allow { request } => {
                     let allow = methods::TeamPermission { terminal, token, id: request, allow: true, message: None };
@@ -1496,6 +1649,35 @@ fn plain(e: anyhow::Error) -> anyhow::Error {
 
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// `moonlet team set`: what changed, and what waits for the user (X140).
+fn team_set_lines(done: &methods::TeamSetDone) -> String {
+    let mut out = String::new();
+    if !done.changed.is_empty() {
+        out.push_str(&format!("Changed {}: {}.\n", done.teammate, done.changed.join(", ")));
+    }
+    if let Some(ask) = &done.ask {
+        out.push_str(&format!(
+            "Waiting for the user to allow it in moonlet, under {}'s chat (ask {}):\n",
+            done.teammate, ask.id
+        ));
+        for line in &ask.lines {
+            out.push_str(&format!("  {line}\n"));
+        }
+        out.push_str("Tell the user it waits for them; it is not changed until they allow it.\n");
+    }
+    out
+}
+
+/// `moonlet team hire`: the hire that waits for the user (X140).
+fn hire_ask_lines(ask: &moonlet_proto::types::SettingsAsk) -> String {
+    let mut out = format!("Waiting for the user to allow it in moonlet, on the team overview (ask {}):\n", ask.id);
+    for line in &ask.lines {
+        out.push_str(&format!("  {line}\n"));
+    }
+    out.push_str("Tell the user it waits for them; nobody is hired until they allow it.\n");
+    out
 }
 
 /// `moonlet team ls`: one line a teammate.

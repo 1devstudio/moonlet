@@ -1029,6 +1029,8 @@ export interface Teammate {
   board_changes?: boolean;
   /** Its chat answers the permission requests of the sessions it started (X137). */
   approves_sessions?: boolean;
+  /** Its chat may change its own and its teammates' profiles and ask to hire (X140). */
+  edits_team?: boolean;
   /** The permission mode of its own chat; none is Manual. */
   chat_mode?: string | null;
   /** Folders it may write files in, besides its own. */
@@ -1100,6 +1102,22 @@ export interface BoardAsk {
   teammate: string;
   title: string;
   detail?: string;
+  at: number;
+}
+
+/** A profile change that widens a teammate's reach, or a teammate to hire,
+ *  an agent asked for and the user allows or denies (X140). */
+export interface SettingsAsk {
+  id: string;
+  /** The teammate changed; empty for a hire. */
+  teammate: string;
+  workspace: string;
+  /** "Billing export asks to hire Rhea". */
+  title: string;
+  /** The session or teammate that asked. */
+  by: string;
+  /** Each change as "Mode of Mira's chat: Manual → Auto". */
+  lines: string[];
   at: number;
 }
 
@@ -1859,6 +1877,8 @@ export const M = {
   teamMemorySearch: "team.memory_search",
   teamBoardAsks: "team.board_asks",
   teamBoardAnswer: "team.board_answer",
+  teamSettingsAsks: "team.settings_asks",
+  teamSettingsAnswer: "team.settings_answer",
   teamTakeOver: "team.take_over",
   workspaceList: "workspace.list",
   workspaceCreate: "workspace.create",
