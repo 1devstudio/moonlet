@@ -265,6 +265,27 @@ pub fn wiki_write(payload: &serde_json::Value, wiki: &Path, projects: &[String])
     if at == w || at.starts_with(&format!("{w}/")) { another_way() } else { WikiWrite::Outside }
 }
 
+/// Whether a Bash command of a teammate's chat names the team's wiki
+/// `wiki` (X142): its text, in any letter case, holds the wiki's path as
+/// given, its real path, the `/tmp` or `/private/tmp` form of either, or
+/// `.shared/`. Nothing is parsed: a Bash redirect is matched against rules
+/// that ignore letter case (QA N1), so the chat's hook refuses every such
+/// command, and the wiki is read with Read.
+pub fn bash_names_wiki(command: &str, wiki: &Path) -> bool {
+    let command = command.to_lowercase();
+    let mut forms = vec![".shared/".to_string()];
+    for path in [wiki.to_path_buf(), real(wiki)] {
+        let path = path.to_string_lossy().to_lowercase();
+        if let Some(rest) = path.strip_prefix("/private/tmp/") {
+            forms.push(format!("/tmp/{rest}"));
+        } else if let Some(rest) = path.strip_prefix("/tmp/") {
+            forms.push(format!("/private/tmp/{rest}"));
+        }
+        forms.push(path);
+    }
+    forms.iter().any(|f| command.contains(f.as_str()))
+}
+
 /// `p` with every link in the part of it that exists resolved.
 fn real(p: &Path) -> PathBuf {
     let mut tail = Vec::new();
