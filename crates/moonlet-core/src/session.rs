@@ -367,6 +367,9 @@ pub struct SessionManager {
     /// allowed to run (X127): known from the daemon's start, or from the
     /// first teammate's chat.
     cli: std::sync::OnceLock<PathBuf>,
+    /// The workspace and day of each wiki copy that failed, so a failure is
+    /// logged once a day, not at every check (X142).
+    wiki_copy_failed: Mutex<std::collections::BTreeMap<(String, String), bool>>,
     /// Set when an unreadable state file could not be backed up: saving
     /// would destroy the only copy, so it is refused.
     save_blocked: bool,
@@ -614,6 +617,7 @@ impl SessionManager {
             terminals,
             chats: std::sync::OnceLock::new(),
             cli: std::sync::OnceLock::new(),
+            wiki_copy_failed: Mutex::new(std::collections::BTreeMap::new()),
             save_blocked,
             lifecycles: Mutex::new(HashMap::new()),
             kept_listed: Mutex::new(std::collections::BTreeSet::new()),
@@ -1073,6 +1077,36 @@ impl SessionManager {
             }
         }
         asked
+    }
+
+    /// Copies the wiki of every workspace that has one, a teammate on this
+    /// host or not, once a day from three on (X142): what puts a page back
+    /// after a teammate wrote over it. Returns how many were copied.
+    pub fn copy_wikis(&self, now: u64, offset_s: i64) -> usize {
+        let Some(day) = crate::team_memory::wiki_copy_due(now, offset_s) else { return 0 };
+        let Ok(root) = self.file.with_file_name("team").canonicalize() else { return 0 };
+        // Today's failures, each logged once: a wiki the walk refused is not
+        // walked again before tomorrow, one that failed another way is
+        // tried at every check.
+        self.wiki_copy_failed.lock().unwrap().retain(|(_, d), _| *d == day);
+        let mut copied = 0;
+        for ws in self.list_workspaces() {
+            let key = (ws.id.clone(), day.clone());
+            if self.wiki_copy_failed.lock().unwrap().get(&key) == Some(&true) {
+                continue;
+            }
+            let shared = root.join(".shared").join(&ws.id);
+            match crate::team_memory::copy_wiki(&shared, &day, &self.workspace_project_names(&ws.id)) {
+                Ok(made) => copied += usize::from(made),
+                Err(e) => {
+                    let refused = e.is::<crate::team_memory::WikiRefused>();
+                    if self.wiki_copy_failed.lock().unwrap().insert(key, refused).is_none() {
+                        tracing::warn!("the team's wiki of {}: {e:#}", ws.name);
+                    }
+                }
+            }
+        }
+        copied
     }
 
     fn teammate_launch(&self, t: &Teammate, bin: &Path) -> Result<crate::design::agent::Launch> {
@@ -7086,6 +7120,56 @@ mod tests {
         mgr.team_memory_write(&mira.id, "MEMORY.md", "After the night.\n").unwrap();
         mgr.team_memory_restore(&mira.id, &today).unwrap();
         assert_eq!(mgr.team_memory_read(&mira.id, "MEMORY.md").unwrap(), "Before the night.\n");
+    }
+
+    /// X142 phase 2: every workspace with a wiki gets a day's copy at the
+    /// first check from three on, once, a teammate on this host or not; a
+    /// workspace with no wiki gets none, a wiki the walk refuses gets
+    /// none that day, even once it is put right, and a copy that failed
+    /// another way is made at the next check.
+    #[tokio::test]
+    async fn every_workspaces_wiki_is_copied_once_a_day_from_three_on() {
+        let (_repo, home, mgr, _chats) = structured().await;
+        let a = mgr.list_workspaces()[0].id.clone();
+        let new_ws = |name: &str| mgr.create_workspace(WorkspaceCreate { name: name.into(), color: WorkspaceColor::Blue, move_sections: vec![], claude_profile: None }).unwrap().id;
+        let (b, c, d, e) = (new_ws("B"), new_ws("C"), new_ws("D"), new_ws("E"));
+        let mira = mgr.hire_teammate(TeamHire { workspace: a.clone(), name: "Mira".into(), role: "CTO".into(), ..Default::default() }).unwrap();
+        mgr.team_memory(&mira.id).unwrap();
+        // B's wiki, from a teammate since let go or another host.
+        let shared = |ws: &str| home.path().canonicalize().unwrap().join("team/.shared").join(ws);
+        std::fs::create_dir_all(shared(&b).join("wiki/team")).unwrap();
+        std::fs::create_dir_all(shared(&b).join("wiki/projects")).unwrap();
+        std::fs::write(shared(&b).join("wiki/index.md"), "- b\n").unwrap();
+        // D's wiki holds a link, so the walk refuses it.
+        std::fs::create_dir_all(shared(&d).join("wiki/team")).unwrap();
+        std::fs::create_dir_all(shared(&d).join("wiki/projects")).unwrap();
+        std::fs::write(shared(&d).join("wiki/index.md"), "- d\n").unwrap();
+        std::os::unix::fs::symlink("/etc", shared(&d).join("wiki/team/etc")).unwrap();
+        // E's day folder is blocked by a file at first.
+        std::fs::create_dir_all(shared(&e).join("wiki/team")).unwrap();
+        std::fs::create_dir_all(shared(&e).join("wiki/projects")).unwrap();
+        std::fs::write(shared(&e).join("wiki/index.md"), "- e\n").unwrap();
+        std::fs::create_dir_all(shared(&e).join("history")).unwrap();
+        std::fs::write(shared(&e).join("history/2026-12-05"), "in the way\n").unwrap();
+        // 2026-12-05 03:00 UTC.
+        let three = 1_796_439_600_000;
+
+        assert_eq!(mgr.copy_wikis(three - 60_000, 0), 0, "not before three");
+        assert_eq!(mgr.copy_wikis(three + 20 * 60_000, 0), 2);
+        // D put right: still no copy that day; E unblocked: copied now.
+        std::fs::remove_file(shared(&d).join("wiki/team/etc")).unwrap();
+        std::fs::remove_file(shared(&e).join("history/2026-12-05")).unwrap();
+        assert_eq!(mgr.copy_wikis(three + 40 * 60_000, 0), 1, "once a day, E at last");
+        assert_eq!(mgr.copy_wikis(three + 60 * 60_000, 0), 0, "once a day");
+        for ws in [&a, &b, &e] {
+            assert!(shared(ws).join("history/2026-12-05/wiki/index.md").is_file(), "{ws}");
+        }
+        assert!(!shared(&c).exists(), "no wiki, no copy");
+        assert!(!shared(&d).join("history").exists(), "a refused wiki, no copy that day");
+        // Asleep through three the next day: the first check at seven makes it.
+        assert_eq!(mgr.copy_wikis(three + 86_400_000 + 4 * 3_600_000, 0), 4);
+        assert!(shared(&b).join("history/2026-12-06/wiki/index.md").is_file());
+        assert!(shared(&d).join("history/2026-12-06/wiki/index.md").is_file());
     }
 
     /// X132: a teammate starts no more sessions at once than its limit.
