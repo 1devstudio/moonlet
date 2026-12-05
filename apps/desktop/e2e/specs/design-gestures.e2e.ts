@@ -60,9 +60,9 @@ describe("Gestures on a design's canvas", () => {
   it("shows the page as a picture in View, taking no pointer, and lets it take clicks to pick in Comment", async () => {
     const pointer = () => browser.execute(() => getComputedStyle(document.querySelector('iframe[title="index.html"]')!).pointerEvents);
     await expect(await pointer()).toBe("none");
-    await $('//div[@role="group"][@aria-label="Canvas mode"]/button[starts-with(normalize-space(), "Comment")]').click();
+    await $('//div[@role="group"][@aria-label="Canvas mode"]/button[@aria-label="Comment"]').click();
     await expect(await pointer()).toBe("auto");
-    await $('//div[@role="group"][@aria-label="Canvas mode"]/button[normalize-space()="View"]').click();
+    await $('//div[@role="group"][@aria-label="Canvas mode"]/button[@aria-label="View"]').click();
     await expect(await pointer()).toBe("none");
   });
 
@@ -97,7 +97,7 @@ describe("Gestures on a design's canvas", () => {
     });
     await browser.waitUntil(async () => Number(await handle().getAttribute("aria-valuenow")) > 900, { timeoutMsg: "the frame did not get taller" });
     const height = Number(await handle().getAttribute("aria-valuenow"));
-    await expect($('//button[@aria-label="Viewport"]')).toHaveText(expect.stringContaining(`Custom 1440×${height}`));
+    await expect($('//button[@aria-label="Viewport"]')).toHaveAttribute("title", `Custom · 1440×${height}`);
     await browser.waitUntil(() => readFileSync(join(dir(), "design.toml"), "utf8").includes(`viewport = "1440x${height}"`), { timeoutMsg: "the height was not saved" });
   });
 

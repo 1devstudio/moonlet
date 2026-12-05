@@ -51,7 +51,7 @@ async function showView(name: string) {
 const panel = () => $('//*[@id="right-tabpanel"]');
 const rail = () => panel().$('.//aside[@aria-label="Right rail"]');
 const layer = (name: string) => rail().$(`.//button[@role="treeitem"][@aria-label="${name}"]`);
-const canvasMode = (label: string) => panel().$(`.//div[@role="group"][@aria-label="Canvas mode"]/button[starts-with(normalize-space(), "${label}")]`);
+const canvasMode = (label: string) => panel().$(`.//div[@role="group"][@aria-label="Canvas mode"]/button[@aria-label="${label}"]`);
 const bar = (tone: string) => panel().$(`.//div[@role="status"][@data-tone="${tone}"]`);
 /** The newest snapshot in History whose row says `text`. */
 const snapshot = (text: string) => rail().$(`.//article[starts-with(@aria-label, "Snapshot ")][contains(normalize-space(), "${text}")]`);

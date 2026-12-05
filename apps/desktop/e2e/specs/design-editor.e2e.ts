@@ -88,7 +88,7 @@ describe("The visual editor", () => {
 
   it("switches to Edit mode with V, which the hint line explains, folding the chat and showing the page's elements in Layers", async () => {
     await press("v");
-    await expect(canvasMode()).toHaveText(expect.stringContaining("Edit"));
+    await expect(canvasMode()).toHaveAttribute("aria-label", "Edit");
     await expect($(sel.text("Click selects · double-click edits text · Esc selects the parent · Tab the next sibling"))).toBeDisplayed();
     await expect(chat()).not.toBeExisting();
     await expect(rail().$('.//button[@role="tab"][@aria-selected="true"]')).toHaveText("Layers");
