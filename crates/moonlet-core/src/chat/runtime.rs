@@ -1555,6 +1555,11 @@ impl ChatManager {
         }
         env.extend(inner.env.clone());
         env.extend(launch);
+        // A teammate's chat (X142) loads no `CLAUDE.md` from the folders it
+        // was given: every teammate writes its team's wiki, one of them.
+        if env.contains_key(crate::team::TOKEN_ENV) {
+            env.remove(crate::team::ADDED_DIRS_CLAUDE_MD);
+        }
         env
     }
 
@@ -2937,6 +2942,33 @@ done
         }
         let sock = dir.path().join("sock");
         assert_eq!(std::fs::read_to_string(&out).unwrap(), format!("{}\n{}\n", sock.display(), info.id));
+        chats.shutdown().await;
+    }
+
+    /// X142: a teammate's Claude never loads a `CLAUDE.md` from its team's
+    /// wiki, which every teammate writes; another chat keeps the setting.
+    #[tokio::test]
+    async fn a_teammates_agent_loads_no_claude_md_from_its_added_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut env = fake_claude_env(dir.path());
+        env.insert("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD".into(), "1".into());
+        let terms = TerminalManager::new(dir.path().join("sock"), env);
+        let chats = ChatManager::new(terms.clone(), dir.path().join("chats"));
+        let script = |out: &Path| format!("#!/bin/sh\nprintf '%s\\n' \"${{CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD-unset}}\" > '{}'\nexec cat >/dev/null\n", out.display());
+        let mut seen = Vec::new();
+        for (name, extra) in [("teammate", vec![(crate::team::TOKEN_ENV.to_string(), "secret".to_string())]), ("session", vec![])] {
+            let out = dir.path().join(format!("{name}.txt"));
+            std::fs::write(dir.path().join("bin/claude"), script(&out)).unwrap();
+            chats.create(ChatCreate { cwd: dir.path().display().to_string(), agent: "claude".into(), env: extra.into_iter().collect(), ..Default::default() }).unwrap();
+            for _ in 0..200 {
+                if std::fs::read_to_string(&out).is_ok_and(|s| s.ends_with('\n')) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            seen.push(std::fs::read_to_string(&out).unwrap());
+        }
+        assert_eq!(seen, ["unset\n", "1\n"]);
         chats.shutdown().await;
     }
 
