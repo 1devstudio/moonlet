@@ -1096,7 +1096,14 @@ fn connector_rule(name: &str) -> String {
 }
 
 /// The files Claude reads its settings, memory and MCP servers from.
-const AGENT_FILES: [&str; 4] = [".claude/**", "CLAUDE.md", "CLAUDE.local.md", ".mcp.json"];
+pub(crate) const AGENT_FILES: [&str; 4] = [".claude/**", "CLAUDE.md", "CLAUDE.local.md", ".mcp.json"];
+
+/// The characters a permission rule reads as a pattern, not as a path.
+pub(crate) const RULE_PATTERN_CHARS: [char; 10] = ['*', '?', '[', ']', '{', '}', '(', ')', '!', '\\'];
+
+/// The files other agents read their rules from, never pages of the
+/// team's wiki (X142).
+pub(crate) const OTHER_AGENT_FILES: [&str; 2] = ["AGENTS.md", "GEMINI.md"];
 
 /// Refuses `dir` as a folder a teammate writes in when it holds one of the
 /// folders of `code`: the rule that allows `dir` would cover the code, and
@@ -1110,7 +1117,7 @@ pub fn check_write_dir(dir: &str, code: &[String]) -> Result<()> {
     if Path::new(&low).components().any(|part| part.as_os_str() == ".claude") {
         bail!("{dir} is a folder Claude reads its rules from");
     }
-    if dir.contains(['*', '?', '[', ']', '{', '}', '(', ')', '!', '\\']) {
+    if dir.contains(RULE_PATTERN_CHARS) {
         bail!("{dir} has a character a rule cannot name: give a folder with a plainer name");
     }
     match code.iter().find(|c| c.to_lowercase() != low && within(&c.to_lowercase(), &low)) {
