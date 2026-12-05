@@ -6,6 +6,7 @@ import { useEffect, useState, useRef } from "react";
 import { latestOnly } from "@desktop/lib/prStack";
 import { rpc } from "@desktop/lib/daemon";
 import { detailsCache } from "./detailsCache";
+import { duePrs, fewAtATime } from "./boardPolls";
 import { type BaseStatus, type GitStatus, M, type Project, type PullRequest, type Session } from "@desktop/lib/protocol";
 
 const cache = detailsCache(60_000);
@@ -82,11 +83,17 @@ export function useSessionsDetails(host: string | null, sessions: Session[], opt
     if (!host || !load) return;
     let live = true;
     const bump = () => live && setTick((t) => t + 1);
+    // Each one asks the Mac to run `gh` or `git`: a few at a time, and a
+    // PR only when it is due (X108).
+    const due = new Set(duePrs(host, sessions, cache, Date.now()));
+    const jobs: (() => Promise<unknown>)[] = [];
     for (const s of sessions) {
       if (s.archived) continue;
-      cache.load(`pr:${host}:${s.id}`, () => rpc(host, M.prStatus, { path: s.path })).then(bump, () => {});
-      cache.load(`git:${host}:${s.id}:base`, () => rpc(host, M.gitStatus, { path: s.path, base: s.base })).then(bump, () => {});
+      if (due.has(s.id)) jobs.push(() => cache.load(`pr:${host}:${s.id}`, () => rpc(host, M.prStatus, { path: s.path })).then(bump));
+      jobs.push(() => cache.load(`git:${host}:${s.id}:base`, () => rpc(host, M.gitStatus, { path: s.path, base: s.base })).then(bump));
     }
+    // Leaving the board drops what has not started yet.
+    void fewAtATime(jobs.map((job) => () => (live ? job() : Promise.resolve())), 4);
     return () => {
       live = false;
     };
