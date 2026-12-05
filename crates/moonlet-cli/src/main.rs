@@ -782,10 +782,12 @@ fn wiki_check(wiki: &std::path::Path, projects: &[String], bash: bool) -> ! {
             eprintln!("moonlet: the team's wiki check got no folder the command runs in");
             std::process::exit(2)
         };
-        if !moonlet_core::team_memory::bash_reaches_wiki(command, cwd, wiki) {
-            std::process::exit(0)
+        use moonlet_core::team_memory::BashInWiki;
+        match moonlet_core::team_memory::bash_in_wiki(command, cwd, wiki) {
+            None => std::process::exit(0),
+            Some(BashInWiki::RunsInside) => eprintln!("moonlet: your shell is in the team's shared folder; ask the user to start a new chat"),
+            Some(BashInWiki::Names) => eprintln!("moonlet: use Read on the team's wiki, by the paths index.md lists; never Bash"),
         }
-        eprintln!("moonlet: use Read on the team's wiki, by the paths index.md lists; never Bash");
         std::process::exit(2)
     }
     let why = match call.map(|call| moonlet_core::team_memory::wiki_write(&call, wiki, projects)) {

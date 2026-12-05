@@ -135,11 +135,14 @@ fn the_bash_check_refuses_every_command_run_in_the_teams_shared_folder() {
     std::fs::create_dir_all(&own).unwrap();
     let ws = w.display().to_string();
     let refused = (2, String::new(), "moonlet: use Read on the team's wiki, by the paths index.md lists; never Bash\n".to_string());
-    assert_eq!(check_bash_in(&ws, &format!("{ws}/team"), "printf x > Naming.md"), refused);
-    assert_eq!(check_bash_in(&ws, &root.join("team/.shared/w1").display().to_string(), "printf x > wiki/team/Naming.md"), refused);
+    // Run there, the shell stays there: the teammate is told to ask for a new chat.
+    let stuck = (2, String::new(), "moonlet: your shell is in the team's shared folder; ask the user to start a new chat\n".to_string());
+    assert_eq!(check_bash_in(&ws, &format!("{ws}/team"), "printf x > Naming.md"), stuck);
+    assert_eq!(check_bash_in(&ws, &root.join("team/.shared/w1").display().to_string(), "printf x > wiki/team/Naming.md"), stuck);
+    assert_eq!(check_bash_in(&ws, &root.join("team/.shared").display().to_string(), &format!("cat {ws}/index.md")), stuck);
     // The folder by another letter case, or through a link, is the same folder.
     std::os::unix::fs::symlink(root.join("team/.shared"), root.join("s")).unwrap();
-    assert_eq!(check_bash_in(&ws, &root.join("s/W1/WIKI").display().to_string(), "ls"), refused);
+    assert_eq!(check_bash_in(&ws, &root.join("s/W1/WIKI").display().to_string(), "ls"), stuck);
     assert_eq!(check_bash_in(&ws, &own.display().to_string(), "cd ../.shared"), refused);
     assert_eq!(check_bash_in(&ws, &own.display().to_string(), "ls ../.SHARED"), refused);
     assert_eq!(check_bash_in(&ws, &own.display().to_string(), "ls"), (0, String::new(), String::new()));

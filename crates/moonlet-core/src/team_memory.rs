@@ -265,14 +265,31 @@ pub fn wiki_write(payload: &serde_json::Value, wiki: &Path, projects: &[String])
     if at == w || at.starts_with(&format!("{w}/")) { another_way() } else { WikiWrite::Outside }
 }
 
-/// Whether a Bash command of a teammate's chat reaches the team's wiki
-/// `wiki` (X142): its text, in any letter case, holds the wiki's path as
-/// given, its real path, the `/tmp` or `/private/tmp` form of either, or
-/// `.shared`; or it runs in the team's `.shared` folder, the wiki's
-/// grandparent, or anywhere inside it. Nothing is parsed: a Bash redirect
-/// is matched against rules that ignore letter case (QA N1), so the chat's
-/// hook refuses every such command, and the wiki is read with Read.
-pub fn bash_reaches_wiki(command: &str, cwd: &Path, wiki: &Path) -> bool {
+/// Why the hook of a teammate's chat refuses a Bash command (X142).
+#[derive(Debug, PartialEq, Eq)]
+pub enum BashInWiki {
+    /// It runs in the team's `.shared` folder, the wiki's grandparent, or
+    /// anywhere inside it: the shell stays there, so only a new chat helps.
+    RunsInside,
+    /// Its text, in any letter case, holds the wiki's path as given, its
+    /// real path, the `/tmp` or `/private/tmp` form of either, or `.shared`.
+    Names,
+}
+
+/// Whether, and why, a Bash command of a teammate's chat that runs in
+/// `cwd` reaches the team's wiki `wiki` (X142). Nothing is parsed: a Bash
+/// redirect is matched against rules that ignore letter case (QA N1), so
+/// the chat's hook refuses every such command, and the wiki is read with
+/// Read.
+pub fn bash_in_wiki(command: &str, cwd: &Path, wiki: &Path) -> Option<BashInWiki> {
+    let folded = |p: &Path| real(p).to_string_lossy().to_lowercase();
+    let runs_inside = wiki.parent().and_then(Path::parent).is_some_and(|shared| {
+        let (at, shared) = (folded(cwd), folded(shared));
+        at == shared || at.starts_with(&format!("{shared}/"))
+    });
+    if runs_inside {
+        return Some(BashInWiki::RunsInside);
+    }
     let command = command.to_lowercase();
     let mut forms = vec![".shared".to_string()];
     for path in [wiki.to_path_buf(), real(wiki)] {
@@ -284,12 +301,7 @@ pub fn bash_reaches_wiki(command: &str, cwd: &Path, wiki: &Path) -> bool {
         }
         forms.push(path);
     }
-    let folded = |p: &Path| real(p).to_string_lossy().to_lowercase();
-    let runs_inside = wiki.parent().and_then(Path::parent).is_some_and(|shared| {
-        let (at, shared) = (folded(cwd), folded(shared));
-        at == shared || at.starts_with(&format!("{shared}/"))
-    });
-    runs_inside || forms.iter().any(|f| command.contains(f.as_str()))
+    forms.iter().any(|f| command.contains(f.as_str())).then_some(BashInWiki::Names)
 }
 
 /// `p` with every link in the part of it that exists resolved.
