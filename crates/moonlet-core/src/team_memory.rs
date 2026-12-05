@@ -91,6 +91,12 @@ fn read_or_empty(root: &Path, rel: &str) -> String {
 /// it, moved into place, so even a link put there since is replaced and
 /// never written through.
 fn write(root: &Path, rel: &str, text: &str) -> Result<()> {
+    write_mode(root, rel, text, 0o600)
+}
+
+/// [`write`], the file made with `mode`, set when it is made, before it
+/// is moved into place.
+fn write_mode(root: &Path, rel: &str, text: &str, mode: u32) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let file = confined(root, rel)?;
@@ -101,7 +107,7 @@ fn write(root: &Path, rel: &str, text: &str) -> Result<()> {
     }
     confined(root, rel)?;
     let tmp = parent.join(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&tmp)?;
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).custom_flags(libc::O_NOFOLLOW).open(&tmp)?;
     let done = f.write_all(text.as_bytes()).and_then(|_| f.sync_all()).and_then(|_| std::fs::rename(&tmp, &file));
     if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -370,7 +376,8 @@ pub fn copy_wiki(shared: &Path, day: &str, projects: &[String]) -> Result<bool> 
         make_folders(&home, &tmp)?;
         for rel in wiki_pages(&w, projects) {
             if let Some(text) = read_in(&w, &rel) {
-                write(&home, &format!("{tmp}/{rel}"), &text)?;
+                // Read only: a redirect cannot change a copy (X142).
+                write_mode(&home, &format!("{tmp}/{rel}"), &text, 0o400)?;
             }
         }
         make_folders(&home, &format!("{history}/{day}"))?;
@@ -874,7 +881,8 @@ mod tests {
         walk(&copy, &copy, &mut files, &mut folders);
         files.sort();
         folders.sort();
-        assert_eq!(files, ["index.md 600", "projects/storefront/checkout.md 600", "team/naming.md 600"]);
+        // Read only, so a redirect cannot change a copy without a chmod.
+        assert_eq!(files, ["index.md 400", "projects/storefront/checkout.md 400", "team/naming.md 400"]);
         assert_eq!(folders, [("projects".to_string(), 0o700), ("projects/storefront".to_string(), 0o700), ("team".to_string(), 0o700)]);
         assert_eq!(std::fs::metadata(&copy).unwrap().permissions().mode() & 0o777, 0o700);
         assert_eq!(std::fs::read_to_string(copy.join("team/naming.md")).unwrap(), "real\n");
@@ -936,14 +944,19 @@ mod tests {
     /// oldest copy, and a day's other files (the TEAM.md of that night) stay.
     #[test]
     fn the_31st_days_copy_drops_the_oldest() {
+        use std::os::unix::fs::PermissionsExt;
         let (_root, _dir, shared) = folders();
+        std::fs::write(wiki(&shared).join("team/naming.md"), "real\n").unwrap();
         for d in 1..=30 {
             assert!(copy_wiki(&shared, &format!("2026-11-{d:02}"), &[]).unwrap());
         }
         std::fs::write(shared.join("history/2026-11-01/TEAM.md"), "before\n").unwrap();
+        let oldest = shared.join("history/2026-11-01/wiki/team/naming.md");
+        assert_eq!(std::fs::metadata(&oldest).unwrap().permissions().mode() & 0o777, 0o400);
         assert!(copy_wiki(&shared, "2026-12-01", &[]).unwrap());
         let copies: Vec<String> = history(&shared).into_iter().filter(|d| shared.join("history").join(d).join("wiki").is_dir()).collect();
         assert_eq!((copies.len(), copies[0].as_str(), copies[29].as_str()), (30, "2026-11-02", "2026-12-01"));
+        assert!(!oldest.exists());
         assert_eq!(std::fs::read_to_string(shared.join("history/2026-11-01/TEAM.md")).unwrap(), "before\n");
         // A day whose copy was all it held goes with it.
         assert!(copy_wiki(&shared, "2026-12-02", &[]).unwrap());
