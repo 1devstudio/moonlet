@@ -173,3 +173,22 @@ fn a_hung_wiki_check_refuses_the_call_before_claudes_timeout() {
         assert!(took >= std::time::Duration::from_secs(7) && took < std::time::Duration::from_secs(10), "{took:?}");
     }
 }
+
+/// Bob 2026-12-05: where a Bash call runs is part of the check, so a call
+/// that does not say where is refused (fail closed).
+#[test]
+fn the_bash_check_refuses_a_call_with_no_cwd() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_moonlet"))
+        .args(["team", "wiki-check", "--bash", "--wiki", "/tmp/w/wiki"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(br#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}"#).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(
+        (out.status.code(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap()),
+        (Some(2), String::new(), "moonlet: the team's wiki check got no folder the command runs in\n".to_string())
+    );
+}

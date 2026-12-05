@@ -777,7 +777,11 @@ fn wiki_check(wiki: &std::path::Path, projects: &[String], bash: bool) -> ! {
     };
     if let (true, Some(call)) = (bash, &call) {
         let command = call["tool_input"]["command"].as_str().unwrap_or_default();
-        let cwd = call["cwd"].as_str().map(std::path::Path::new);
+        // Where it runs is part of the check: a call that does not say is refused.
+        let Some(cwd) = call["cwd"].as_str().map(std::path::Path::new) else {
+            eprintln!("moonlet: the team's wiki check got no folder the command runs in");
+            std::process::exit(2)
+        };
         if !moonlet_core::team_memory::bash_reaches_wiki(command, cwd, wiki) {
             std::process::exit(0)
         }

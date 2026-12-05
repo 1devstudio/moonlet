@@ -272,7 +272,7 @@ pub fn wiki_write(payload: &serde_json::Value, wiki: &Path, projects: &[String])
 /// grandparent, or anywhere inside it. Nothing is parsed: a Bash redirect
 /// is matched against rules that ignore letter case (QA N1), so the chat's
 /// hook refuses every such command, and the wiki is read with Read.
-pub fn bash_reaches_wiki(command: &str, cwd: Option<&Path>, wiki: &Path) -> bool {
+pub fn bash_reaches_wiki(command: &str, cwd: &Path, wiki: &Path) -> bool {
     let command = command.to_lowercase();
     let mut forms = vec![".shared".to_string()];
     for path in [wiki.to_path_buf(), real(wiki)] {
@@ -285,13 +285,10 @@ pub fn bash_reaches_wiki(command: &str, cwd: Option<&Path>, wiki: &Path) -> bool
         forms.push(path);
     }
     let folded = |p: &Path| real(p).to_string_lossy().to_lowercase();
-    let runs_inside = match (cwd, wiki.parent().and_then(Path::parent)) {
-        (Some(cwd), Some(shared)) => {
-            let (at, shared) = (folded(cwd), folded(shared));
-            at == shared || at.starts_with(&format!("{shared}/"))
-        }
-        _ => false,
-    };
+    let runs_inside = wiki.parent().and_then(Path::parent).is_some_and(|shared| {
+        let (at, shared) = (folded(cwd), folded(shared));
+        at == shared || at.starts_with(&format!("{shared}/"))
+    });
     runs_inside || forms.iter().any(|f| command.contains(f.as_str()))
 }
 
