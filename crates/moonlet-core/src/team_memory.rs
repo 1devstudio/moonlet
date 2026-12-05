@@ -64,9 +64,19 @@ fn read_in(root: &Path, rel: &str) -> Option<String> {
     if !f.metadata().ok()?.is_file() {
         return None;
     }
-    let mut text = String::new();
-    f.take(READ_MOST).read_to_string(&mut text).ok()?;
-    Some(text)
+    let mut bytes = Vec::new();
+    f.take(READ_MOST).read_to_end(&mut bytes).ok()?;
+    match String::from_utf8(bytes) {
+        Ok(text) => Some(text),
+        // Cut inside its last character by the limit: up to the last whole one.
+        Err(e) if e.utf8_error().error_len().is_none() && e.as_bytes().len() as u64 == READ_MOST => {
+            let whole = e.utf8_error().valid_up_to();
+            let mut bytes = e.into_bytes();
+            bytes.truncate(whole);
+            String::from_utf8(bytes).ok()
+        }
+        Err(_) => None,
+    }
 }
 
 fn read_or_empty(root: &Path, rel: &str) -> String {
@@ -775,6 +785,23 @@ mod tests {
         let (dir, shared) = (root.path().join("plain/t1"), root.path().join("plain/.shared/w1"));
         ensure(&dir, &shared).unwrap();
         assert_eq!(wiki_ready(&shared), Some(shared.join("wiki")));
+    }
+
+    /// QA 2026-12-05 (O1): a file longer than the read limit whose last
+    /// character is cut by the limit is read up to the last whole one,
+    /// not left out; a file that is not UTF-8 is still not read.
+    #[test]
+    fn a_long_file_cut_inside_a_character_is_read_up_to_the_last_whole_one() {
+        let (_root, dir, _shared) = folders();
+        let mut text = b"# Memory\n".to_vec();
+        text.extend(std::iter::repeat_n(b'a', 1_048_576 - 9 - 1));
+        text.extend("€ tail".as_bytes());
+        std::fs::write(memory(&dir).join("MEMORY.md"), &text).unwrap();
+        let read_back = read(&dir, "MEMORY.md").unwrap();
+        assert_eq!(read_back.len(), 1_048_575);
+        assert!(read_back.starts_with("# Memory\naaa") && read_back.ends_with("aaa"));
+        std::fs::write(memory(&dir).join("MEMORY.md"), b"GOOD\n\xff\xfe bad\n").unwrap();
+        assert!(read(&dir, "MEMORY.md").is_err());
     }
 
     /// Security review 2026-12-05 (K1, fix a): a running chat loads skills,
