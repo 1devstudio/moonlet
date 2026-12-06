@@ -18,6 +18,15 @@ pub const KINDS: &[&str] = &["wiki"];
 /// The largest blob kept: a wiki page's cap.
 pub const BLOB_CAP: u64 = 1024 * 1024;
 
+/// The most a wiki's pages may hold together, and so the most one bundle
+/// carries (Kevin a44 A3): above it the wiki is shown as over size.
+pub const WIKI_CAP: u64 = 64 * 1024 * 1024;
+
+/// The most a folder's store may hold for its live files, set-aside copies
+/// included: twice [`WIKI_CAP`], so set-asides and history fit beside a
+/// full wiki (Edgar a9: 100-200 MiB).
+pub const LIVE_CAP: u64 = 128 * 1024 * 1024;
+
 /// A synced folder's store on this host, its lock held while it is open:
 /// one writer or prune at a time.
 pub struct Store {
@@ -93,6 +102,7 @@ impl Store {
         }
         let blob = Blob(Sha256::digest(bytes).into());
         let file = self.blob_file(&blob);
+        let _lock = self.lock()?;
         if self.get(&blob).is_some() {
             // Used again: a sweep running now keeps it.
             std::fs::File::open(&file)?.set_modified(std::time::SystemTime::now())?;
@@ -136,6 +146,7 @@ impl Store {
     }
 
     fn write_head(&mut self, head: &Head) -> Result<()> {
+        let _lock = self.lock()?;
         self.pending = None;
         let bytes = head_bytes(head)?;
         crate::paths::write_whole(&self.dir.join("head.json"), &self.dir.join("head.tmp"), &bytes, 0o600)?;
@@ -147,6 +158,7 @@ impl Store {
         if day.len() != 10 || !day.chars().all(|c| c.is_ascii_digit() || c == '-') {
             bail!("no day: {day}");
         }
+        let _lock = self.lock()?;
         let nights = self.dir.join("nights");
         crate::paths::ensure_private_dir(&nights)?;
         crate::paths::write_whole(&nights.join(format!("{day}.json")), &nights.join(format!("{day}.tmp")), &head_bytes(head)?, 0o600)?;
@@ -208,6 +220,49 @@ fn head_bytes(head: &Head) -> Result<Vec<u8>> {
         taken_as: head.taken_as.clone().into_iter().collect(),
     };
     Ok(serde_json::to_vec(&file)?)
+}
+
+/// A synced folder's lock, held by a writer or a sweep while it works.
+pub struct FolderLock(std::fs::File);
+
+impl Store {
+    /// Waits for the folder's lock.
+    pub fn lock(&self) -> Result<FolderLock> {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::io::AsRawFd;
+        let f = std::fs::OpenOptions::new().read(true).write(true).create(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(self.dir.join("lock"))?;
+        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(FolderLock(f))
+    }
+
+    /// Removes every blob that neither `head`, a night's copy, nor a
+    /// transfer under way (`in_flight`) names; gives how many.
+    pub fn sweep(&self, head: &Head, in_flight: &std::collections::BTreeSet<Blob>) -> Result<usize> {
+        let _lock = self.lock()?;
+        let nights = self.nights().iter().filter_map(|n| read_capped(n, HEAD_CAP).and_then(|b| parse_head(&b))).collect::<Vec<_>>();
+        let named = |h: &Head| h.files.values().filter_map(|v| v.blob).collect::<Vec<_>>();
+        let keep: std::collections::BTreeSet<PathBuf> =
+            std::iter::once(head).chain(&nights).flat_map(named).chain(in_flight.iter().copied()).map(|b| self.blob_file(&b)).collect();
+        let mut removed = 0;
+        for fan in std::fs::read_dir(self.dir.join("objects")).into_iter().flatten().flatten() {
+            for entry in std::fs::read_dir(fan.path()).into_iter().flatten().flatten() {
+                let file = entry.file_type().is_ok_and(|t| t.is_file() || t.is_symlink());
+                if file && !keep.contains(&entry.path()) && std::fs::remove_file(entry.path()).is_ok() {
+                    removed += 1;
+                }
+            }
+        }
+        Ok(removed)
+    }
+}
+
+impl Drop for FolderLock {
+    fn drop(&mut self) {
+        use std::os::unix::io::AsRawFd;
+        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+    }
 }
 
 #[cfg(test)]
@@ -375,5 +430,37 @@ mod tests {
         assert!(load().is_err(), "needs a resync");
         let fresh = tempfile::tempdir().unwrap();
         assert_eq!(open(fresh.path()).load(&mut Log::new("mini.bbbbbb"), T0).unwrap(), Head::default());
+    }
+
+    #[test]
+    fn a_sweep_keeps_the_blobs_the_head_a_night_or_a_transfer_names() {
+        let team = tempfile::tempdir().unwrap();
+        let store = open(team.path());
+        let head = a_head(&store, b"in the head", T0);
+        store.save_night(&a_head(&store, b"in a night", T0), "2026-12-05").unwrap();
+        let coming = store.put(b"coming").unwrap();
+        let orphan = store.put(b"left by a crash").unwrap();
+        assert_eq!(store.sweep(&head, &[coming].into()).unwrap(), 1);
+        assert_eq!(store.get(&orphan), None);
+        for kept in [&b"in the head"[..], b"in a night", b"coming"] {
+            use sha2::Digest;
+            assert!(store.get(&Blob(sha2::Sha256::digest(kept).into())).is_some(), "{kept:?}");
+        }
+    }
+
+    /// One writer or sweep at a time: a blob put while another holds the
+    /// folder's lock waits for it.
+    #[test]
+    fn a_write_waits_for_the_folders_lock() {
+        let team = tempfile::tempdir().unwrap();
+        let store = open(team.path());
+        let held = store.lock().unwrap();
+        let dir = team.path().to_path_buf();
+        let writer = std::thread::spawn(move || open(&dir).put(b"abc").unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!store.dir().join("objects/ba").join(ABC).exists());
+        drop(held);
+        let id = writer.join().unwrap();
+        assert_eq!(store.get(&id), Some(b"abc".to_vec()));
     }
 }
