@@ -141,6 +141,33 @@ pub fn receive(store: &Store, head: &mut Head, folder: &Folder, from: &str, byte
     Ok(Received { merged, purged })
 }
 
+/// What was dropped from offers and already logged, by host: each path
+/// and purge once while the daemon runs (Kevin a112, C1), not on every
+/// round a host offers it again.
+#[derive(Debug, Default)]
+pub struct DropLog(BTreeSet<(String, String)>);
+
+impl DropLog {
+    /// The lines to log for `got`, an offer from `from`, not logged yet.
+    pub fn lines(&mut self, kind: &str, workspace: &str, from: &str, got: &Received) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut once = |what: String, line: String| {
+            if self.0.insert((from.to_string(), format!("{kind}\0{workspace}\0{what}"))) {
+                out.push(line);
+            }
+        };
+        for (path, s) in &got.merged.dropped {
+            let line = format!("{kind} of {workspace}: dropped {path} from {from}, stamped {}.{} by {}, older than the 30 days kept", s.ms, s.n, s.member);
+            once(format!("path {path}"), line);
+        }
+        for hash in &got.purged {
+            let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+            once(format!("purge {hex}"), format!("{kind} of {workspace}: dropped a purged file ({hex}) from {from}"));
+        }
+        out
+    }
+}
+
 /// `m` without the versions a purge in `folder` removes, and the hash of
 /// each purge that removed one, once. Applied before anything is taken,
 /// on either side: what it drops is never set aside.
@@ -363,5 +390,26 @@ mod tests {
         }
         assert_eq!(c.head, Head::default());
         assert_eq!(c.files(), Vec::<String>::new());
+    }
+
+    /// The same dropped version offered on every round is logged once per
+    /// host and path; a purged one names only the purge's hash.
+    #[test]
+    fn a_dropped_version_is_logged_once_per_path_and_host() {
+        let old = stamp(T0 - 31 * 86_400_000, 2, "central");
+        let got = Received {
+            merged: Merged { dropped: vec![("team/a.md".into(), old.clone())], ..Merged::default() },
+            purged: vec![hex(X_HASH).try_into().unwrap()],
+        };
+        let mut log = DropLog::default();
+        assert_eq!(
+            log.lines("wiki", "ws-1", "lap", &got),
+            [
+                "wiki of ws-1: dropped team/a.md from lap, stamped 1792144800000.2 by central, older than the 30 days kept".to_string(),
+                format!("wiki of ws-1: dropped a purged file ({X_HASH}) from lap"),
+            ]
+        );
+        assert_eq!(log.lines("wiki", "ws-1", "lap", &got), Vec::<String>::new());
+        assert_eq!(log.lines("wiki", "ws-1", "mini", &got).len(), 2, "another host");
     }
 }

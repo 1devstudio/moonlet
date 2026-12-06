@@ -261,8 +261,9 @@ pub struct Merged {
     /// The paths whose offered stamp was too far ahead, with that stamp:
     /// for the log only. The head keeps the stamp it was taken as.
     pub clamped: Vec<(String, Stamp)>,
-    /// The versions dropped, with their stamps, for the log only (by the
-    /// path's hash): another member's, new to the head and older than
+    /// The versions dropped, with their stamps, for the log only (by path
+    /// and stamp, once per host: [`crate::synced_transfer::DropLog`]):
+    /// another member's, new to the head and older than
     /// [`KEEP_MS`], so the head cannot tell them from versions whose delete
     /// it forgot. Not taken, not set aside, not seen.
     pub dropped: Vec<(String, Stamp)>,
