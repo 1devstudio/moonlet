@@ -331,7 +331,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
             {readFailHint(page.error)}
             <span className="mt-1 block font-mono ui-text-11.5 text-faint">{page.error}</span>
           </Alert>
-          <Button size="sm" className="mt-3" onClick={() => readPage(shown)}>
+          <Button size="sm" className={cx("mt-3", ringCls)} onClick={() => readPage(shown)}>
             Try again
           </Button>
           </div>
@@ -410,10 +410,10 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
           </nav>
           <section aria-label="Wiki page" className="flex min-w-0 flex-1 flex-col">
             <div className="flex h-ui-38 shrink-0 items-center gap-1 border-b border-border pl-3 pr-5">
-              <IconButton title="Back (⌘[)" disabled={history.at <= 0} onClick={back}>
+              <IconButton title="Back (⌘[)" className={ringCls} disabled={history.at <= 0} onClick={back}>
                 <ChevronLeft size={14} />
               </IconButton>
-              <IconButton title="Forward (⌘])" disabled={history.at >= history.paths.length - 1} onClick={forward}>
+              <IconButton title="Forward (⌘])" className={ringCls} disabled={history.at >= history.paths.length - 1} onClick={forward}>
                 <ChevronRight size={14} />
               </IconButton>
               <nav aria-label="Wiki page path" className="ml-2 flex min-w-0 items-center gap-1 ui-text-12.5 text-muted">
