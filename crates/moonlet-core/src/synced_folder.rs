@@ -747,4 +747,18 @@ mod tests {
         assert!(!purge.covers("wiki", "ws-1", "team/b.md", &at(T0, 1)));
         assert!(!purge.covers("wiki", "ws-2", "team/a.md", &at(T0, 1)));
     }
+
+    /// Only the central host clamps: a member whose clock is 10 minutes
+    /// behind takes the head's stamps as they are, and stamps after them.
+    #[test]
+    fn a_member_takes_the_heads_stamps_as_they_are() {
+        let mut c = central();
+        let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+        laptop.edit(T0 + 10 * MIN, "team/a.md", "v0");
+        laptop.sync(T0 + 10 * MIN, &mut c);
+        mini.sync(T0, &mut c);
+        assert_eq!(mini.mine["team/a.md"].stamp, stamp(T0 + 10 * MIN, 0, "laptop.aaaaaa"));
+        mini.edit(T0, "team/a.md", "v1");
+        assert_eq!(mini.mine["team/a.md"].stamp, stamp(T0 + 10 * MIN, 1, "mini.bbbbbb"));
+    }
 }
