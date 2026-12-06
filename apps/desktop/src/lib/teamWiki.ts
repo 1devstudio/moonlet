@@ -76,7 +76,7 @@ const DAY = 86_400_000;
 /** A page carries a "Stale" badge this many days after its newest History day (U5). */
 export const STALE_DAYS = 90;
 
-type Dated = Pick<WikiPage, "changed" | "history">;
+type Dated = Pick<WikiPage, "changed" | "history" | "pending">;
 
 /** The newest History day at local midnight, if the page has one. */
 function historyDay(p: Dated): number | null {
@@ -89,8 +89,9 @@ function staleFrom(p: Dated): number {
   return historyDay(p) ?? p.changed;
 }
 
+/** Whether a page is stale: never while the host's index has not read it (5f). */
 export function isStale(p: Dated, now: number): boolean {
-  return now - staleFrom(p) >= STALE_DAYS * DAY;
+  return !p.pending && now - staleFrom(p) >= STALE_DAYS * DAY;
 }
 
 /**
@@ -101,6 +102,13 @@ export function isStale(p: Dated, now: number): boolean {
 export function staleSince(p: Dated, now: number): string | null {
   if (!isStale(p, now)) return null;
   return historyDay(p) === null ? `no change since ${longDate(p.changed)}` : `no History entry since ${longDate(staleFrom(p))}`;
+}
+
+/** The stale line of an open page, `changed` its read's change time: its
+ *  History day comes from the list, and a page the list lacks, or the host
+ *  has not indexed yet, has none (5f). */
+export function readerStaleSince(changed: number, listed: WikiPage | undefined, now: number): string | null {
+  return staleSince({ changed, history: listed?.history, pending: !listed || listed.pending }, now);
 }
 
 type AgeUnit = "h" | "d" | "wk" | "mo" | "yr";
@@ -261,6 +269,34 @@ export const readWikiPage = (call: WikiCall, workspace: string, path: string) =>
   call<WikiText>("team.wiki_read", { workspace, path });
 export const searchWiki = (call: WikiCall, workspace: string, query: string) =>
   call<WikiHits>("team.wiki_search", { workspace, query });
+
+/** The first wait before the list is asked for again, the longest, and how long the same pending pages are waited for (5f). */
+const LIST_AGAIN_FIRST = 2000;
+const LIST_AGAIN_MOST = 30_000;
+const LIST_AGAIN_FOR = 120_000;
+
+/** The app's wait to ask for the list again while pages are pending (5f):
+ *  which pages, the wait, and since when (ms) those pages have waited. */
+export interface ListAgain {
+  pending: string;
+  delay: number;
+  since: number;
+}
+
+/** When to ask for the list again: while the host has not indexed a page
+ *  yet, 2 s, then twice as long each time up to 30 s, and no more once the
+ *  same pages have waited 2 minutes (a page may never be read; Try again is
+ *  there). Other pages pending start again at 2 s; none pending, null. */
+export function listAgain(l: Pick<WikiList, "pages">, last: ListAgain | null, now: number): ListAgain | null {
+  const pending = l.pages
+    .filter((p) => p.pending)
+    .map((p) => p.path)
+    .join("\n");
+  if (!pending) return null;
+  if (!last || last.pending !== pending) return { pending, delay: LIST_AGAIN_FIRST, since: now };
+  if (now - last.since >= LIST_AGAIN_FOR) return null;
+  return { pending, delay: Math.min(last.delay * 2, LIST_AGAIN_MOST), since: last.since };
+}
 
 /** The page the wiki opens on: the index, else the first page; null with none. */
 export function firstPage(pages: WikiPage[]): string | null {

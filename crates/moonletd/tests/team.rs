@@ -127,6 +127,48 @@ async fn hears_team_changed(app: &mut moonlet_core::client::Client) {
     }
 }
 
+/// The wiki of workspace `id` as `team.wiki` lists it once the team check
+/// has indexed every page (5f), within 5 s.
+async fn indexed_wiki(d: &Daemon, id: &str) -> serde_json::Value {
+    let started = Instant::now();
+    loop {
+        let list: serde_json::Value = d.call(methods::TEAM_WIKI, json!({"workspace": id})).await;
+        let pending = list["pages"].as_array().is_some_and(|p| p.iter().any(|p| p["pending"] == json!(true)));
+        if !pending || started.elapsed() > Duration::from_secs(5) {
+            return list;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// X142 5f: `team.wiki` answers from the index the team check keeps: a
+/// new page is listed pending, by its file name with no History day, until
+/// a check reads it; a change is read at a later check.
+#[tokio::test]
+async fn team_wiki_lists_from_the_index_the_team_check_keeps() {
+    let d = Daemon::start(tempfile::tempdir().unwrap(), &[("MOONLET_TEST_TEAM_WATCH_MS", "100")]).await;
+    let ws: Vec<Workspace> = d.call(methods::WORKSPACE_LIST, json!({})).await;
+    let id = ws[0].id.clone();
+    let page = d.home.path().join("team/.shared").join(&id).join("wiki/team/release.md");
+    std::fs::create_dir_all(page.parent().unwrap()).unwrap();
+    std::fs::write(&page, "# Release process\n\n## History\n\n- 2026-08-02: two approvals.\n").unwrap();
+    let row = |list: &serde_json::Value| list["pages"].as_array().unwrap().iter().find(|p| p["path"] == "team/release.md").cloned();
+    let list = indexed_wiki(&d, &id).await;
+    assert_eq!(row(&list).map(|p| (p["title"].clone(), p["history"].clone(), p.get("pending").cloned())), Some((json!("Release process"), json!("2026-08-02"), None)));
+    // A change is read at a later check.
+    std::fs::write(&page, "# Release process\n\n## History\n\n- 2026-08-02: two approvals.\n- 2026-11-20: weekly.\n").unwrap();
+    let started = Instant::now();
+    let mut seen = json!(null);
+    while started.elapsed() < Duration::from_secs(5) {
+        seen = row(&d.call::<serde_json::Value>(methods::TEAM_WIKI, json!({"workspace": id})).await).unwrap()["history"].clone();
+        if seen == json!("2026-11-20") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(seen, json!("2026-11-20"));
+}
+
 /// X142 phase 3: the app lists, reads and searches a workspace's wiki by
 /// its exact id; a path that is no page and an unknown workspace are
 /// refused with no path in the error, and a local caller that is not the
@@ -134,7 +176,8 @@ async fn hears_team_changed(app: &mut moonlet_core::client::Client) {
 #[tokio::test]
 async fn the_app_lists_reads_and_searches_a_workspaces_wiki() {
     use serde_json::Value;
-    let d = Daemon::start(tempfile::tempdir().unwrap(), &[]).await;
+    // The team check, which indexes the wiki (5f), every 100 ms.
+    let d = Daemon::start(tempfile::tempdir().unwrap(), &[("MOONLET_TEST_TEAM_WATCH_MS", "100")]).await;
     let ws: Vec<Workspace> = d.call(methods::WORKSPACE_LIST, json!({})).await;
     let id = ws[0].id.clone();
     let none: Value = d.call(methods::TEAM_WIKI, json!({"workspace": id})).await;
@@ -145,7 +188,7 @@ async fn the_app_lists_reads_and_searches_a_workspaces_wiki() {
     std::fs::create_dir_all(w.join("projects")).unwrap();
     std::fs::write(w.join("index.md"), "# Team wiki\n- [Naming](team/naming.md)\n").unwrap();
     std::fs::write(w.join("team/naming.md"), "# Naming\nUse kebab-case for slugs.\n").unwrap();
-    let list: Value = d.call(methods::TEAM_WIKI, json!({"workspace": id})).await;
+    let list = indexed_wiki(&d, &id).await;
     let rows: Vec<(&str, &str, &str)> = list["pages"].as_array().unwrap().iter().map(|p| (p["path"].as_str().unwrap(), p["group"].as_str().unwrap(), p["title"].as_str().unwrap())).collect();
     assert_eq!((list["available"].clone(), rows), (json!(true), vec![("index.md", "index", "Team wiki"), ("team/naming.md", "team", "Naming")]));
     let page: Value = d.call(methods::TEAM_WIKI_READ, json!({"workspace": id, "path": "team/naming.md"})).await;

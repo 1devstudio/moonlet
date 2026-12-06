@@ -8,7 +8,7 @@ import { DaemonError, rpc } from "@desktop/lib/daemon";
 import { markParts } from "@desktop/lib/artifacts";
 import { openableUrl, renderWikiMarkdown } from "@desktop/lib/markdown";
 import type { WikiHits, WikiList, WikiPage, WikiText } from "@desktop/lib/protocol";
-import { type WikiCall, hitGroups, isStale, listWiki, longDate, staleSince, pageTitle, readWikiPage, searchLine, searchNote, searchWiki, shortAge, unavailableLine, wikiGroups, wikiLink } from "@desktop/lib/teamWiki";
+import { type WikiCall, hitGroups, isStale, type ListAgain, listAgain, listWiki, longDate, readerStaleSince, pageTitle, readWikiPage, searchLine, searchNote, searchWiki, shortAge, unavailableLine, wikiGroups, wikiLink } from "@desktop/lib/teamWiki";
 import { ProjectMarkView } from "@desktop/components/SessionRowView";
 import { type Screen, showScreen, useApp } from "../lib/app";
 import { errorText } from "../lib/busy";
@@ -46,7 +46,40 @@ export function useWikiList(host: string, workspace: string, kept = false) {
     );
     return () => void (live = false);
   }, [host, workspace, key, round, kept]);
-  return { list, error: failed?.text ?? null, offered: offersWiki({ listed: list !== null, errorCode: failed?.code ?? null }), reload: () => setRound((r) => r + 1) };
+  // A page the host has not indexed yet shows its file name: ask again,
+  // less often, until it is read or 2 minutes pass (5f); Try again restarts.
+  const again = useRef<{ for: WikiList; next: ListAgain | null } | null>(null);
+  useEffect(() => {
+    if (!list) return;
+    if (again.current?.for !== list) again.current = { for: list, next: listAgain(list, again.current?.next ?? null, Date.now()) };
+    const next = again.current.next;
+    if (!next) return;
+    let live = true;
+    const t = setTimeout(
+      () =>
+        listWiki(callOn(host), workspace).then(
+          (l) => {
+            lists.set(key, l);
+            if (live) setList(l);
+          },
+          () => {},
+        ),
+      next.delay,
+    );
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [list, host, workspace, key]);
+  return {
+    list,
+    error: failed?.text ?? null,
+    offered: offersWiki({ listed: list !== null, errorCode: failed?.code ?? null }),
+    reload: () => {
+      again.current = null;
+      setRound((r) => r + 1);
+    },
+  };
 }
 
 /** The phone's box of rows, as a teammate's page draws them. */
@@ -256,7 +289,7 @@ function PageView({ screen, path }: { screen: WikiScreenRef; path: string }) {
   const listed = pages.find((p) => p.path === path);
   const title = shownTitle(path, pages);
   const changed = read?.text?.changed ?? listed?.changed;
-  const since = changed === undefined ? null : staleSince({ changed, history: listed?.history }, now);
+  const since = changed === undefined ? null : readerStaleSince(changed, listed, now);
   const html = useMemo(() => (read?.text ? renderWikiMarkdown(withoutTitle(read.text.text)) : ""), [read?.text]);
   const onClick = (e: React.MouseEvent) => {
     const a = (e.target as HTMLElement).closest("a");

@@ -89,6 +89,9 @@ function makeWorld(root: string): World {
       MOONLET_TRACKER_BASE: `http://127.0.0.1:${trackerPort(root)}`,
       // Cloud machines (X63) are scratch daemons made by the fake provider, steered by files there.
       MOONLET_CLOUD_FAKE: join(root, "cloud-fake"),
+      // The team check every second, not 15 s: it indexes the wiki's pages
+      // (X142 5f), so a page a spec writes is listed with its title at once.
+      MOONLET_TEST_TEAM_WATCH_MS: "1000",
       // Delete in the Files tab (X98) moves here, not to the user's own Trash.
       MOONLET_TRASH_DIR: join(root, "trash"),
       // Download as HTML (X99) saves here, with no save dialog.
