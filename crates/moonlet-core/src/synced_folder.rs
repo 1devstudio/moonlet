@@ -7,9 +7,11 @@
 //! (ties by member name, the stamp's own order) and the other is handed
 //! back to be set aside.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use moonlet_proto::types::Stamp;
+
+use crate::account::Log;
 
 /// A file's content id: the SHA-256 of its bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -180,6 +182,111 @@ pub fn check_bundle(m: &Checked, blobs: &BTreeMap<Blob, Vec<u8>>) -> Result<(), 
     Ok(())
 }
 
+/// What is on disk now: blob by path.
+pub type Disk = BTreeMap<String, Blob>;
+
+/// How far past the central host's wall clock an offered stamp may be. One
+/// further ahead is taken as made now, so a host whose clock is fast does
+/// not win every page from then on. Apart from the account's own one-day
+/// limit ([`crate::account::AHEAD_MS`]): a clamped stamp never moves the
+/// account's clock.
+pub const FUTURE_MS: u64 = 5 * 60 * 1000;
+
+/// The member side: `mine` (what this host last had, its own unsent
+/// changes included) brought up to `disk`. Each path that differs gets a
+/// version stamped now by the account's clock, never by the file's time.
+pub fn detect(clock: &mut Log, now_ms: u64, mine: &Manifest, disk: &Disk) -> Manifest {
+    let mut out = mine.clone();
+    let paths: BTreeSet<&String> = mine.keys().chain(disk.keys()).collect();
+    for path in paths {
+        let had = mine.get(path);
+        let now = disk.get(path).copied();
+        if had.and_then(|v| v.blob) == now {
+            continue;
+        }
+        let version = Version { stamp: clock.stamp_now(now_ms), blob: now, base: had.map(|v| v.stamp.clone()) };
+        out.insert(path.clone(), version);
+    }
+    out
+}
+
+/// What the central host keeps for a folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Head {
+    pub files: Manifest,
+    /// Every stamp that was once the head of its path, as offered: an
+    /// offer naming one again (a reply it never got) is old news.
+    pub seen: BTreeSet<Stamp>,
+}
+
+/// What an offer did besides changing the head.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Merged {
+    /// The versions that lost to a later change of their path, to be set
+    /// aside by the caller. A delete that loses leaves nothing to set
+    /// aside.
+    pub aside: Vec<(String, Version)>,
+    /// The paths whose offered stamp was too far ahead, with that stamp:
+    /// for the log only. The head keeps the stamp it was taken as.
+    pub clamped: Vec<(String, Stamp)>,
+}
+
+/// The central side of an offer: takes `offered` into `head`. A version on
+/// top of the head replaces it; any other meets it, and the later stamp
+/// wins (ties by member name). A stamp more than [`FUTURE_MS`] ahead of
+/// `now_ms` is taken as made now before the central host's clock sees it.
+pub fn offer(head: &mut Head, offered: &Checked, clock: &mut Log, now_ms: u64) -> Merged {
+    let mut merged = Merged::default();
+    for (path, o) in &offered.0 {
+        let current = head.files.get(path);
+        if current == Some(o) || head.seen.contains(&o.stamp) {
+            continue;
+        }
+        let mut o = o.clone();
+        if o.stamp.ms > now_ms.saturating_add(FUTURE_MS) {
+            let now = clock.stamp_now(now_ms);
+            head.seen.insert(o.stamp.clone());
+            let member = o.stamp.member.clone();
+            merged.clamped.push((path.clone(), std::mem::replace(&mut o.stamp, Stamp { ms: now.ms, n: now.n, member })));
+        } else {
+            clock.witness(now_ms, &o.stamp);
+        }
+        head.seen.insert(o.stamp.clone());
+        let (winner, loser) = match current {
+            // On top of nothing: a new file, unless it replaced a version
+            // whose delete was forgotten; that one is never brought back.
+            None if o.base.is_some() => (None, Some(o)),
+            None => (Some(o), None),
+            Some(h) if o.base.as_ref() == Some(&h.stamp) => (Some(o), None),
+            Some(h) if o.stamp > h.stamp => (Some(o), Some(h.clone())),
+            Some(_) => (None, Some(o)),
+        };
+        if let Some(l) = loser.filter(|l| l.blob.is_some()) {
+            merged.aside.push((path.clone(), l));
+        }
+        if let Some(w) = winner {
+            head.files.insert(path.clone(), w);
+        }
+    }
+    merged
+}
+
+/// The member side of a fetch: the head becomes this host's, its stamps
+/// move the clock, and what this host changed since `offered` stays a
+/// change on top. A member never clamps: the central host did.
+pub fn take(clock: &mut Log, now_ms: u64, mine: &Manifest, offered: &Manifest, head: &Manifest) -> Manifest {
+    let mut out = head.clone();
+    for v in head.values() {
+        clock.witness(now_ms, &v.stamp);
+    }
+    for (path, v) in mine {
+        if offered.get(path) != Some(v) {
+            out.insert(path.clone(), v.clone());
+        }
+    }
+    out
+}
+
 struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
@@ -342,5 +449,218 @@ mod tests {
         assert_eq!(check_bundle(&m, &BTreeMap::from([(Blob(ABC), b"abd".to_vec())])), Err(Refused::HashMismatch));
         let stray = BTreeMap::from([(Blob(ABC), b"abc".to_vec()), (Blob([9; 32]), Vec::new())]);
         assert_eq!(check_bundle(&m, &stray), Err(Refused::StrayBlob));
+    }
+
+    const MIN: u64 = 60_000;
+
+    struct Host {
+        clock: Log,
+        mine: Manifest,
+    }
+
+    struct Central {
+        head: Head,
+        clock: Log,
+    }
+
+    fn central() -> Central {
+        Central { head: Head::default(), clock: Log::new("central.zzzzzz") }
+    }
+
+    fn b(text: &str) -> Blob {
+        use sha2::Digest;
+        Blob(sha2::Sha256::digest(text).into())
+    }
+
+    impl Host {
+        fn new(name: &str) -> Host {
+            Host { clock: Log::new(name), mine: Manifest::new() }
+        }
+        fn disk(&self) -> Disk {
+            self.mine.iter().filter_map(|(p, v)| v.blob.map(|o| (p.clone(), o))).collect()
+        }
+        fn edit(&mut self, at: u64, path: &str, text: &str) {
+            let mut disk = self.disk();
+            disk.insert(path.into(), b(text));
+            self.mine = detect(&mut self.clock, at, &self.mine, &disk);
+        }
+        fn delete(&mut self, at: u64, path: &str) {
+            let mut disk = self.disk();
+            disk.remove(path);
+            self.mine = detect(&mut self.clock, at, &self.mine, &disk);
+        }
+        /// One round: offer, then take the head.
+        fn sync(&mut self, at: u64, c: &mut Central) -> Merged {
+            let offered = self.mine.clone();
+            let merged = offer(&mut c.head, &check(offered.clone(), wiki).unwrap(), &mut c.clock, at);
+            self.mine = take(&mut self.clock, at, &self.mine, &offered, &c.head.files);
+            merged
+        }
+    }
+
+    fn live(m: &Manifest) -> BTreeMap<String, Blob> {
+        m.iter().filter_map(|(p, v)| v.blob.map(|o| (p.clone(), o))).collect()
+    }
+
+    fn texts(aside: &[(String, Version)]) -> Vec<(String, Option<Blob>)> {
+        aside.iter().map(|(p, v)| (p.clone(), v.blob)).collect()
+    }
+
+    #[test]
+    fn a_change_is_stamped_by_the_accounts_clock_on_top_of_what_it_replaced() {
+        let mut laptop = Host::new("laptop.aaaaaa");
+        laptop.edit(T0, "index.md", "v1");
+        laptop.edit(T0 + MIN, "index.md", "v2");
+        assert_eq!(laptop.mine["index.md"], Version { stamp: stamp(T0 + MIN, 0, "laptop.aaaaaa"), blob: Some(b("v2")), base: Some(stamp(T0, 0, "laptop.aaaaaa")) });
+        laptop.delete(T0 + 2 * MIN, "index.md");
+        assert_eq!(laptop.mine["index.md"], Version { stamp: stamp(T0 + 2 * MIN, 0, "laptop.aaaaaa"), blob: None, base: Some(stamp(T0 + MIN, 0, "laptop.aaaaaa")) });
+    }
+
+    /// The laptop edits `team/a.md` offline at 10:10; the mini edits it at
+    /// 10:15 and syncs; the laptop is back at 11:00. The mini's text wins
+    /// and the laptop's is handed back to be set aside, whichever offer the
+    /// central host takes first, and every host holds the same files.
+    #[test]
+    fn an_offline_edit_made_earlier_loses_to_a_later_one_on_every_host() {
+        for laptop_first in [false, true] {
+            let mut c = central();
+            let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+            laptop.edit(T0, "team/a.md", "v0");
+            laptop.sync(T0, &mut c);
+            mini.sync(T0 + 1, &mut c);
+            laptop.edit(T0 + 10 * MIN, "team/a.md", "laptop-offline");
+            mini.edit(T0 + 15 * MIN, "team/a.md", "mini-later");
+            let aside = if laptop_first {
+                let a = laptop.sync(T0 + 60 * MIN, &mut c).aside;
+                [a, mini.sync(T0 + 61 * MIN, &mut c).aside].concat()
+            } else {
+                let a = mini.sync(T0 + 16 * MIN, &mut c).aside;
+                [a, laptop.sync(T0 + 60 * MIN, &mut c).aside].concat()
+            };
+            assert_eq!(texts(&aside), vec![("team/a.md".to_string(), Some(b("laptop-offline")))], "laptop first: {laptop_first}");
+            laptop.sync(T0 + 62 * MIN, &mut c);
+            let want = BTreeMap::from([("team/a.md".to_string(), b("mini-later"))]);
+            assert_eq!((live(&laptop.mine), live(&mini.mine)), (want.clone(), want), "laptop first: {laptop_first}");
+        }
+    }
+
+    #[test]
+    fn an_edit_on_top_of_the_latest_replaces_it_whenever_it_is_offered() {
+        let mut c = central();
+        let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+        mini.edit(T0, "index.md", "v1");
+        mini.sync(T0, &mut c);
+        laptop.sync(T0 + MIN, &mut c);
+        laptop.edit(T0 + 2 * MIN, "index.md", "v2");
+        assert_eq!(laptop.sync(T0 + 30 * MIN, &mut c), Merged::default());
+        mini.sync(T0 + 31 * MIN, &mut c);
+        assert_eq!(live(&mini.mine), BTreeMap::from([("index.md".to_string(), b("v2"))]));
+    }
+
+    /// The mini's clock is 3 minutes behind the laptop's: its edit of what
+    /// it took still comes after it.
+    #[test]
+    fn a_host_whose_clock_is_behind_still_stamps_after_what_it_took() {
+        let mut c = central();
+        let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+        laptop.edit(T0 + 10 * MIN, "team/a.md", "laptop");
+        laptop.sync(T0 + 10 * MIN, &mut c);
+        mini.sync(T0 + 7 * MIN, &mut c);
+        mini.edit(T0 + 8 * MIN, "team/a.md", "mini");
+        assert_eq!(mini.mine["team/a.md"].stamp, stamp(T0 + 10 * MIN, 1, "mini.bbbbbb"));
+    }
+
+    #[test]
+    fn an_offer_sent_again_after_a_lost_reply_is_old_news() {
+        let mut c = central();
+        let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+        laptop.edit(T0, "team/a.md", "v1");
+        let lost = check(laptop.mine.clone(), wiki).unwrap();
+        offer(&mut c.head, &lost, &mut c.clock, T0);
+        mini.sync(T0 + MIN, &mut c);
+        mini.edit(T0 + 2 * MIN, "team/a.md", "v2");
+        mini.sync(T0 + 2 * MIN, &mut c);
+        assert_eq!(offer(&mut c.head, &lost, &mut c.clock, T0 + 3 * MIN), Merged::default());
+        assert_eq!(live(&c.head.files), BTreeMap::from([("team/a.md".to_string(), b("v2"))]));
+    }
+
+    /// Deleted on the laptop, changed on the mini at 10:15 without seeing
+    /// the delete: the later of the two wins. A delete that loses leaves
+    /// nothing to set aside; a change that loses to a delete is set aside.
+    #[test]
+    fn a_delete_and_a_change_follow_the_latest_rule() {
+        for (delete_at, page_kept) in [(10, true), (20, false)] {
+            let mut c = central();
+            let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+            laptop.edit(T0, "team/a.md", "v0");
+            laptop.sync(T0, &mut c);
+            mini.sync(T0, &mut c);
+            laptop.delete(T0 + delete_at * MIN, "team/a.md");
+            mini.edit(T0 + 15 * MIN, "team/a.md", "mini");
+            let a = laptop.sync(T0 + 30 * MIN, &mut c).aside;
+            let aside = [a, mini.sync(T0 + 31 * MIN, &mut c).aside].concat();
+            laptop.sync(T0 + 32 * MIN, &mut c);
+            let want = if page_kept { BTreeMap::from([("team/a.md".to_string(), b("mini"))]) } else { BTreeMap::new() };
+            assert_eq!((live(&laptop.mine), live(&mini.mine)), (want.clone(), want), "delete at {delete_at}");
+            let want_aside = if page_kept { vec![] } else { vec![("team/a.md".to_string(), Some(b("mini")))] };
+            assert_eq!(texts(&aside), want_aside, "delete at {delete_at}");
+        }
+    }
+
+    /// The laptop's clock is an hour fast. Its edit, stamped 11:00, reaches
+    /// the central host at 10:00 and is kept as made then: the head holds
+    /// the clamped stamp, the original goes to the log only, and the
+    /// central host's next stamp is still 10:00, so the mini's 10:30 edit,
+    /// made without seeing it, wins.
+    #[test]
+    fn a_stamp_too_far_ahead_is_taken_as_made_now_before_the_clock_sees_it() {
+        let mut c = central();
+        let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+        laptop.edit(T0, "team/a.md", "v0");
+        laptop.sync(T0, &mut c);
+        mini.sync(T0, &mut c);
+        laptop.edit(T0 + 120 * MIN, "team/a.md", "laptop-fast");
+        let merged = laptop.sync(T0 + 60 * MIN, &mut c);
+        assert_eq!(merged.clamped, vec![("team/a.md".to_string(), stamp(T0 + 120 * MIN, 0, "laptop.aaaaaa"))]);
+        assert_eq!(c.head.files["team/a.md"].stamp, stamp(T0 + 60 * MIN, 0, "laptop.aaaaaa"));
+        assert_eq!(c.clock.stamp_now(T0 + 60 * MIN), stamp(T0 + 60 * MIN, 1, "central.zzzzzz"));
+        mini.edit(T0 + 90 * MIN, "team/a.md", "mini");
+        mini.sync(T0 + 90 * MIN, &mut c);
+        laptop.sync(T0 + 91 * MIN, &mut c);
+        assert_eq!(live(&laptop.mine), BTreeMap::from([("team/a.md".to_string(), b("mini"))]));
+    }
+
+    #[test]
+    fn a_stamp_up_to_five_minutes_ahead_is_kept_and_moves_the_central_clock() {
+        let mut c = central();
+        let mut laptop = Host::new("laptop.aaaaaa");
+        laptop.edit(T0 + 5 * MIN, "team/a.md", "v0");
+        assert_eq!(laptop.sync(T0, &mut c).clamped, vec![]);
+        assert_eq!(c.head.files["team/a.md"].stamp, stamp(T0 + 5 * MIN, 0, "laptop.aaaaaa"));
+        assert_eq!(c.clock.stamp_now(T0), stamp(T0 + 5 * MIN, 1, "central.zzzzzz"));
+    }
+
+    /// Two hosts stamp one page in the same ms with the same counter: the
+    /// member name picks the same winner, whichever offer comes first.
+    #[test]
+    fn an_equal_stamp_tie_goes_to_the_later_member_name_everywhere() {
+        for mini_first in [false, true] {
+            let mut c = central();
+            let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+            laptop.edit(T0, "team/a.md", "v0");
+            laptop.sync(T0, &mut c);
+            mini.sync(T0, &mut c);
+            laptop.edit(T0 + MIN, "team/a.md", "laptop");
+            mini.edit(T0 + MIN, "team/a.md", "mini");
+            let mut aside = vec![];
+            for h in if mini_first { [&mut mini, &mut laptop] } else { [&mut laptop, &mut mini] } {
+                aside.extend(h.sync(T0 + 2 * MIN, &mut c).aside);
+            }
+            laptop.sync(T0 + 3 * MIN, &mut c);
+            mini.sync(T0 + 3 * MIN, &mut c);
+            assert_eq!(live(&c.head.files), BTreeMap::from([("team/a.md".to_string(), b("mini"))]), "mini first: {mini_first}");
+            assert_eq!(texts(&aside), vec![("team/a.md".to_string(), Some(b("laptop")))], "mini first: {mini_first}");
+            assert_eq!(live(&laptop.mine), live(&mini.mine));
+        }
     }
 }

@@ -402,6 +402,24 @@ impl Log {
         c
     }
 
+    /// A stamp for a change seen here at wall time `now_ms` outside this
+    /// log, such as a synced folder's file (X142): after every stamp seen
+    /// or made here, as a change of the log would be.
+    pub fn stamp_now(&mut self, now_ms: u64) -> Stamp {
+        self.next_stamp(now_ms)
+    }
+
+    /// Takes `s`, a stamp from outside this log, into the clock, so the
+    /// next stamp made here comes after it. One past [`Self::limit`] is
+    /// refused and leaves the clock as it was.
+    pub fn witness(&mut self, now_ms: u64, s: &Stamp) -> bool {
+        if s.ms > self.limit(now_ms) {
+            return false;
+        }
+        self.clock = self.clock.max((s.ms, s.n));
+        true
+    }
+
     /// The next stamp of a change made here at wall time `now_ms`. The
     /// clock stays the latest stamp seen or made, so a stamp left out now
     /// counts again once the wall clock is within a day of it.
