@@ -824,6 +824,22 @@ fn midpoint(a: &[u8], b: Option<&[u8]>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stamp from outside the log (a synced folder's file, X142) moves
+    /// the clock; one more than a day ahead of the wall clock is refused
+    /// and leaves it where it was.
+    #[test]
+    fn a_stamp_witnessed_moves_the_clock_unless_it_is_more_than_a_day_ahead() {
+        const NOW: u64 = 1_794_823_200_000;
+        const DAY: u64 = 24 * 60 * 60 * 1000;
+        let mut log = Log::new("mini.bbbbbb");
+        let far = Stamp { ms: NOW + DAY + 1, n: 0, member: "lap.aaaaaa".into() };
+        assert!(!log.witness(NOW, &far));
+        assert_eq!(log.stamp_now(NOW), Stamp { ms: NOW, n: 0, member: "mini.bbbbbb".into() });
+        let day = Stamp { ms: NOW + DAY, n: 4, member: "lap.aaaaaa".into() };
+        assert!(log.witness(NOW, &day));
+        assert_eq!(log.stamp_now(NOW), Stamp { ms: NOW + DAY, n: 5, member: "mini.bbbbbb".into() });
+    }
     use serde_json::json;
 
     fn set(
