@@ -99,10 +99,18 @@ describe("team wiki", () => {
     extra.slice(1).forEach((f, i) => fs.writeFileSync(f, `# Topic ${i}\n`));
     try {
       await reopen();
-      // "/" goes to the search field.
+      // The wiki's keys show the focus rings, as Tab does, also after a mouse click.
+      const kbdNav = () => browser.execute(() => document.body.classList.contains("kbd-nav"));
       await $(`${list}//button[@data-page="index.md"]`).click();
+      expect(await kbdNav()).toBe(false);
+      await browser.keys("ArrowDown");
+      expect(await kbdNav()).toBe(true);
+      // "/" goes to the search field. (A mouse press takes kbd-nav off in main.tsx; the driver's click sends none, so it is taken off here.)
+      await $(`${list}//button[@data-page="index.md"]`).click();
+      await browser.execute(() => document.body.classList.remove("kbd-nav"));
       await browser.keys("/");
       await expect($(`${list}//input[@type="search"]`)).toBeFocused();
+      expect(await kbdNav()).toBe(true);
       // A query is 200 characters at most, as the daemon takes it.
       await expect($(`${list}//input[@type="search"]`)).toHaveAttribute("maxlength", "200");
       // Team-wide holds 33 pages: 8 shown, then "Show all 33".

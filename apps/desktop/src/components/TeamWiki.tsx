@@ -28,6 +28,9 @@ import {
 import { ProjectMarkView } from "./SessionRowView";
 import { Button, Kbd, Pane, fieldRingCls, inputCls, ringCls } from "./ui";
 
+/** The wiki's own keys show the focus rings, as Tab does (`main.tsx` adds `kbd-nav` on Tab, a click takes it off). */
+const keyboardNav = () => document.body.classList.add("kbd-nav");
+
 function useNow() {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -163,6 +166,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
       const typing = e.target instanceof HTMLElement && (e.target.closest("input, textarea, [contenteditable]") !== null);
       if (e.key === "/" && !typing && !e.metaKey && !e.ctrlKey) {
         e.preventDefault();
+        keyboardNav();
         search.current?.focus();
       }
     };
@@ -178,6 +182,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
     const next = rows[at < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)))];
     if (next) {
       e.preventDefault();
+      keyboardNav();
       next.focus();
     }
   };
