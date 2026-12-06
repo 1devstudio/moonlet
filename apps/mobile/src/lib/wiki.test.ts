@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hitLabel, offersWiki, rowLabel, teamWikis } from "./wiki";
+import { backLabel, deviceName, hitLabel, offersWiki, teamWikis, voiceOverLabel, wikiRowText } from "./wiki";
 
 const NOW = 1_796_558_400_000;
 const HOUR = 3_600_000;
@@ -7,20 +7,20 @@ const DAY = 24 * HOUR;
 
 describe("wiki row labels", () => {
   it("reads a row as the design's VoiceOver label: title, group, age in words, stale", () => {
-    expect(rowLabel({ path: "index.md", title: "Index", group: "index", changed: NOW - 2 * HOUR }, NOW)).toBe("Index, changed 2 hours ago");
-    expect(rowLabel({ path: "team/release-process.md", title: "Release process", group: "team", changed: NOW - 2 * DAY }, NOW)).toBe("Release process, team-wide, changed 2 days ago");
-    expect(rowLabel({ path: "projects/jaunt/mobile-release.md", title: "Mobile release", group: "project", project: "jaunt", changed: NOW - 3 * DAY }, NOW)).toBe("Mobile release, jaunt, changed 3 days ago");
-    expect(rowLabel({ path: "team/onboarding.md", title: "Onboarding a teammate", group: "team", changed: NOW - 150 * DAY }, NOW)).toBe("Onboarding a teammate, team-wide, changed 5 months ago, stale");
+    expect(voiceOverLabel({ path: "index.md", title: "Index", group: "index", changed: NOW - 2 * HOUR }, NOW)).toBe("Index, changed 2 hours ago");
+    expect(voiceOverLabel({ path: "team/release-process.md", title: "Release process", group: "team", changed: NOW - 2 * DAY }, NOW)).toBe("Release process, team-wide, changed 2 days ago");
+    expect(voiceOverLabel({ path: "projects/storefront/mobile-release.md", title: "Mobile release", group: "project", project: "storefront", changed: NOW - 3 * DAY }, NOW)).toBe("Mobile release, storefront, changed 3 days ago");
+    expect(voiceOverLabel({ path: "team/onboarding.md", title: "Onboarding a teammate", group: "team", changed: NOW - 150 * DAY }, NOW)).toBe("Onboarding a teammate, team-wide, changed 5 months ago, stale");
   });
 
   it("names a page with a blank title by its file name", () => {
-    expect(rowLabel({ path: "team/code-review.md", title: "​", group: "team", changed: NOW - 6 * DAY }, NOW)).toBe("Code review, team-wide, changed 6 days ago");
+    expect(voiceOverLabel({ path: "team/code-review.md", title: "\u200b", group: "team", changed: NOW - 6 * DAY }, NOW)).toBe("Code review, team-wide, changed 6 days ago");
   });
 
   it("adds a search hit's lines after the row's label", () => {
-    const p = { path: "projects/reblnc/deploys.md", title: "Deploys", group: "project" as const, project: "reblnc", changed: NOW - 14 * DAY };
-    expect(hitLabel(p, ["A release tag on main deploys to production from studio-mini."], NOW)).toBe(
-      "Deploys, reblnc, changed 2 weeks ago. A release tag on main deploys to production from studio-mini.",
+    const p = { path: "projects/billing/deploys.md", title: "Deploys", group: "project" as const, project: "billing", changed: NOW - 14 * DAY };
+    expect(hitLabel(p, ["A release tag on main deploys to production from build-box."], NOW)).toBe(
+      "Deploys, billing, changed 2 weeks ago. A release tag on main deploys to production from build-box.",
     );
   });
 });
@@ -59,5 +59,27 @@ describe("offersWiki", () => {
     expect(offersWiki({ listed: false, errorCode: null })).toBe(false);
     expect(offersWiki({ listed: false, errorCode: "forbidden" })).toBe(false);
     expect(offersWiki({ listed: false, errorCode: "unknown_method" })).toBe(false);
+  });
+});
+
+describe("the screen's words", () => {
+  it("says where Back goes: Sessions or the teammate from the list, the list or the page before from a page", () => {
+    expect(backLabel({ path: null })).toEqual({ text: "Sessions", label: "Back to Sessions" });
+    expect(backLabel({ path: null, from: { kind: "teammate" } })).toEqual({ text: "Back", label: "Back" });
+    expect(backLabel({ path: "team/code-review.md", from: { kind: "wiki", path: null } })).toEqual({ text: "Wiki", label: "Back to Wiki" });
+    expect(backLabel({ path: "team/code-review.md", from: { kind: "wiki", path: "team/release-process.md" } })).toEqual({ text: "Back", label: "Back" });
+  });
+
+  it("names a Wiki row and what VoiceOver reads for it", () => {
+    expect(wikiRowText({ pages: 6, more: false })).toEqual({ name: "Wiki", count: "6 pages", label: "Wiki, 6 pages" });
+    expect(wikiRowText({ pages: 6, more: false, workspace: "Acme" })).toEqual({ name: "Wiki · Acme", count: "6 pages", label: "Wiki · Acme, 6 pages" });
+    expect(wikiRowText({ pages: 10, more: false, memory: true })).toEqual({ name: "Team wiki", count: "10 pages", label: "Team wiki, 10 pages, shared by the whole team" });
+    expect(wikiRowText({ pages: 0, more: false })).toEqual({ name: "Wiki", count: "", label: "Wiki" });
+  });
+
+  it("names the device the app runs on", () => {
+    expect(deviceName("phone")).toBe("iPhone");
+    expect(deviceName("split")).toBe("iPad");
+    expect(deviceName("wide")).toBe("iPad");
   });
 });

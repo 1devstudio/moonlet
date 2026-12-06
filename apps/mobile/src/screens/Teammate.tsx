@@ -410,7 +410,7 @@ function MemoryTab({ host, t }: { host: string; t: Teammate }) {
       )}
       {rows && !hits && (
         <>
-          <WikiRow host={host} workspace={t.workspace} from={{ kind: "teammate", host, id: t.id, tab: "memory" }} hint="Shared by the whole team" />
+          <WikiRow host={host} workspace={t.workspace} from={{ kind: "teammate", host, id: t.id, tab: "memory" }} memory />
           <Heading title="Always loaded" hint={`Every chat of ${t.name} starts with these two files.`} />
           <Files rows={rows.always} none="No files" onOpen={open} />
           {diff && night && (diff.added.length > 0 || diff.removed.length > 0) && (

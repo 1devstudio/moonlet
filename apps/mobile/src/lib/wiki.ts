@@ -1,10 +1,11 @@
 // The team wiki on the phone (X142 phase 5): what VoiceOver reads for a row.
 // Grouping, titles, ages and search lines are the desktop's `teamWiki.ts`.
 import type { WikiPage } from "@desktop/lib/protocol";
-import { ageWords, groupLabel, isStale, pageTitle } from "@desktop/lib/teamWiki";
+import { ageWords, groupLabel, isStale, pageCount, pageTitle } from "@desktop/lib/teamWiki";
+import type { LayoutKind } from "./layout";
 
-/** "Mobile release, jaunt, changed 3 days ago", with ", stale" past 90 days; the index names no group. */
-export function rowLabel(p: WikiPage, now: number): string {
+/** What VoiceOver reads for a row: "Mobile release, storefront, changed 3 days ago", with ", stale" past 90 days; the index names no group. */
+export function voiceOverLabel(p: WikiPage, now: number): string {
   const group = groupLabel(p);
   const where = group === null ? "" : `, ${p.group === "team" ? "team-wide" : group}`;
   return `${pageTitle(p)}${where}, changed ${ageWords(p.changed, now)}${isStale(p.changed, now) ? ", stale" : ""}`;
@@ -12,7 +13,7 @@ export function rowLabel(p: WikiPage, now: number): string {
 
 /** A search hit's row: its label, then the lines found. */
 export function hitLabel(p: WikiPage, lines: string[], now: number): string {
-  return `${rowLabel(p, now)}. ${lines.join(" ")}`;
+  return `${voiceOverLabel(p, now)}. ${lines.join(" ")}`;
 }
 
 /** The wikis the Team section offers: the shown workspace's, or with all
@@ -28,3 +29,19 @@ export function teamWikis(shown: { host: string; id: string } | null, team: Reco
 export function offersWiki(s: { listed: boolean; errorCode: string | null }): boolean {
   return s.listed || (s.errorCode !== null && s.errorCode !== "forbidden" && s.errorCode !== "unknown_method");
 }
+
+/** The Back button's text and its name for VoiceOver: from the list to Sessions or the teammate, from a page to the list or the page before. */
+export function backLabel(screen: { path: string | null; from?: { kind: string; path?: string | null } }): { text: string; label: string } {
+  const to = screen.path === null ? (screen.from?.kind === "teammate" ? null : "Sessions") : screen.from?.kind === "wiki" && screen.from.path === null ? "Wiki" : null;
+  return to ? { text: to, label: `Back to ${to}` } : { text: "Back", label: "Back" };
+}
+
+/** A Wiki row's name, page count and VoiceOver name; `workspace` names one of several, `memory` is a teammate's Memory tab's row. */
+export function wikiRowText(r: { pages: number; more: boolean; workspace?: string; memory?: boolean }): { name: string; count: string; label: string } {
+  const name = r.memory ? "Team wiki" : r.workspace ? `Wiki · ${r.workspace}` : "Wiki";
+  const count = r.pages > 0 || r.more ? pageCount(r.pages, r.more) : "";
+  return { name, count, label: [name, count, r.memory && "shared by the whole team"].filter(Boolean).join(", ") };
+}
+
+/** The device in "unavailable on this iPhone": the phone layout is an iPhone, the others an iPad (X126). */
+export const deviceName = (kind: LayoutKind): string => (kind === "phone" ? "iPhone" : "iPad");
