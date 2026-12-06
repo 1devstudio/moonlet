@@ -23,6 +23,11 @@ describe("wiki row labels", () => {
       "Deploys, billing, changed 2 weeks ago. A release tag on main deploys to production from build-box.",
     );
   });
+
+  it("reads a hit found only in its title as the row alone", () => {
+    const p = { path: "projects/billing/deploys.md", title: "Deploys", group: "project" as const, project: "billing", changed: NOW - 14 * DAY };
+    expect(hitLabel(p, [], NOW)).toBe("Deploys, billing, changed 2 weeks ago");
+  });
 });
 
 describe("teamWikis", () => {
