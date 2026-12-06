@@ -36,6 +36,12 @@ export function wikiGroups(pages: WikiPage[]): WikiGroup[] {
 const INVISIBLE = /[\s\u00ad\u034f\u180e\u200b-\u200f\u2060-\u2064\ufe00-\ufe0f\ufeff]/gu;
 const REGIONAL = /^[\u{1F1E6}-\u{1F1FF}]$/u;
 
+/** Bidi controls that reorder the text after them: marks, embeddings, overrides and isolates. */
+const BIDI = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/** Teammate-written text without bidi controls, so `safe \u202etxt.exe` cannot show as "safe exe.txt". */
+export const withoutBidi = (text: string) => text.replace(BIDI, "");
+
 /** A page's file name without `.md`, in words: `release-process` → "Release process". */
 function fileWords(path: string): string {
   const stem = (path.split("/").pop() ?? path).replace(/\.md$/i, "");
@@ -46,13 +52,13 @@ function fileWords(path: string): string {
 /**
  * The title a row and the reader show. Teammate-written: render it as text in
  * a `<bdi>`, never as Markdown. A title that shows as blank falls back to the
- * file name; a trailing joiner or lone regional indicator, which the daemon's
+ * file name; bidi controls are dropped; a trailing joiner or lone regional indicator, which the daemon's
  * 120-character cut can leave, is trimmed.
  */
 export function pageTitle(p: Pick<WikiPage, "path" | "title">): string {
   const stem = (p.path.split("/").pop() ?? "").replace(/\.md$/i, "");
   if (p.title === stem) return fileWords(p.path);
-  const chars = Array.from(p.title);
+  const chars = Array.from(withoutBidi(p.title));
   while (chars.at(-1) === "\u200d") chars.pop();
   let flags = 0;
   while (flags < chars.length && REGIONAL.test(chars[chars.length - 1 - flags])) flags++;
@@ -105,12 +111,12 @@ export interface HitGroup {
 }
 
 /**
- * A search line as text: no heading marks, list bullets or table pipes; a
+ * A search line as text: no bidi controls, heading marks, list bullets or table pipes; a
  * link as its text, an image as its alt text, and no address at all, also
  * where the daemon's 200-character window cut one short.
  */
 export function hitText(line: string): string {
-  let t = line.trim().replace(/^>\s?/, "").replace(/^#{1,6}\s+/, "").replace(/^(?:[-*+]|\d+[.)])\s+/, "");
+  let t = withoutBidi(line).trim().replace(/^>\s?/, "").replace(/^#{1,6}\s+/, "").replace(/^(?:[-*+]|\d+[.)])\s+/, "");
   if (t.startsWith("|")) t = t.split("|").map((c) => c.trim()).filter((c) => c && !/^:?-+:?$/.test(c)).join(" · ");
   return t
     .replace(/!?\[([^\]]*)\]\([^)]*\)?/g, "$1")
