@@ -69,6 +69,26 @@ describe("team wiki", () => {
     await fill(`${list}//input[@type="search"]`, "");
   });
 
+  it("shows a title with a bidi override in its order, in the row, the breadcrumb and the page", async () => {
+    const page = path.join(wiki, "team", "safe-name.md");
+    fs.writeFileSync(page, "# safe \u202etxt.exe\n\nOpen safe \u202etxt.exe or safe &#x202E;txt.exe.\n");
+    try {
+      await $(sel.sessionRow(SESSION)).click();
+      await expect($('//header[@aria-label="Wiki"]')).not.toExist();
+      await $('//section[@aria-label="Team"]//div[@role="button"][@data-team-wiki]').click();
+      const row = $(`${list}//button[@data-page="team/safe-name.md"]`);
+      await expect(row).toHaveText(expect.stringContaining("safe txt.exe"));
+      await fill(`${list}//input[@type="search"]`, "Open safe");
+      await expect($(`${list}//button[@data-hit="team/safe-name.md"]`)).toHaveText(expect.stringContaining("Open safe txt.exe or safe"));
+      await fill(`${list}//input[@type="search"]`, "");
+      await row.click();
+      await expect($(`${reader}//nav[@aria-label="Wiki page path"]//bdi[@aria-current="page"]`)).toHaveText("safe txt.exe");
+      await expect($(`${reader}//article`)).toHaveText(expect.stringContaining("Open safe txt.exe or safe txt.exe."));
+    } finally {
+      fs.unlinkSync(page);
+    }
+  });
+
   it("says the wiki is unavailable on this Mac, and still opens its pages", async () => {
     // `team/` swapped for a link: no chat gets the wiki (reason "folders").
     const outside = path.join(w.root, "wiki-team-outside");
