@@ -55,6 +55,13 @@ describe("team wiki", () => {
     await expect($(`${reader}//article//em[@class="wiki-alt"]`)).toHaveText("Release flow");
     await expect($(`${reader}//article//img`)).not.toExist();
     await expect($(`${list}//button[@aria-current="page"]`)).toHaveAttribute("data-page", "team/release-process.md");
+    // ⌘[ and ⌘] go back and forward, and show the focus rings as Tab does.
+    await browser.execute(() => document.body.classList.remove("kbd-nav"));
+    await browser.keys(["Meta", "["]);
+    await expect($(`${list}//button[@aria-current="page"]`)).toHaveAttribute("data-page", "index.md");
+    expect(await browser.execute(() => document.body.classList.contains("kbd-nav"))).toBe(true);
+    await browser.keys(["Meta", "]"]);
+    await expect($(`${list}//button[@aria-current="page"]`)).toHaveAttribute("data-page", "team/release-process.md");
 
     // Search lists the pages that mention the words, with the line.
     await fill(`${list}//input[@type="search"]`, "approvals");
@@ -134,7 +141,7 @@ describe("team wiki", () => {
       // The wiki's keys show the focus rings, as Tab does, also after a mouse click.
       const kbdNav = () => browser.execute(() => document.body.classList.contains("kbd-nav"));
       await $(`${list}//button[@data-page="index.md"]`).click();
-      expect(await kbdNav()).toBe(false);
+      await browser.execute(() => document.body.classList.remove("kbd-nav"));
       await browser.keys("ArrowDown");
       expect(await kbdNav()).toBe(true);
       // "/" goes to the search field. (A mouse press takes kbd-nav off in main.tsx; the driver's click sends none, so it is taken off here.)

@@ -214,8 +214,13 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
         e.preventDefault();
         keyboardNav();
         search.current?.focus();
-      } else if (e.metaKey && e.key === "[") back();
-      else if (e.metaKey && e.key === "]") forward();
+      } else if (e.metaKey && e.key === "[") {
+        keyboardNav();
+        back();
+      } else if (e.metaKey && e.key === "]") {
+        keyboardNav();
+        forward();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
