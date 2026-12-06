@@ -4,7 +4,11 @@
 
 use std::collections::BTreeMap;
 
-use crate::synced_folder::{Blob, Checked, Manifest, Refused};
+use std::collections::BTreeSet;
+
+use crate::account::Log;
+use crate::synced_folder::{Blob, Checked, Head, Manifest, Merged, Purge, Refused};
+use crate::synced_store::Store;
 
 /// The most a bundle's manifest takes: [`crate::synced_folder::MAX_FILES`]
 /// files of at most 1,214 bytes each (path, two stamps, a blob id), with
@@ -83,6 +87,51 @@ pub fn decode_bundle(bytes: &[u8]) -> Result<Bundle, Refused> {
     Ok(Bundle { manifest, blobs })
 }
 
+/// One synced folder as the central host sees it.
+pub struct Folder<'a> {
+    pub kind: &'a str,
+    pub workspace: &'a str,
+    /// The folder's own rule for a file's path.
+    pub is_file: &'a dyn Fn(&str) -> bool,
+    /// The account's members, the central host included.
+    pub members: &'a BTreeSet<String>,
+    /// The purges recorded for the account.
+    pub purges: &'a [Purge],
+}
+
+/// What taking an offer in did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Received {
+    pub merged: Merged,
+    /// The purge hashes of the versions dropped as purged: the offering
+    /// host had not heard of the purge yet.
+    pub purged: Vec<[u8; 32]>,
+}
+
+/// The central side of a bundle from `from`: refused whole, leaving
+/// nothing behind, or taken into `head` with the blobs it needs kept in
+/// `store`. Its blobs wait in a quarantine beside the store and are moved
+/// in only once the whole offer is taken.
+pub fn receive(store: &Store, head: &mut Head, folder: &Folder, from: &str, bytes: &[u8], clock: &mut Log, now_ms: u64) -> Result<Received, Refused> {
+    use crate::synced_folder::{check, check_bundle, missing_in_offer, offer};
+    let bundle = decode_bundle(bytes)?;
+    let sent = check(bundle.manifest, folder.is_file)?;
+    check_bundle(&sent, &bundle.blobs)?;
+    let needed = missing_in_offer(head, &sent, from, folder.members, now_ms, |b| store.len(b).is_some())?;
+    if needed.iter().any(|b| !bundle.blobs.contains_key(b)) {
+        return Err(Refused::MissingBlob);
+    }
+    let mut taken = head.clone();
+    let merged = offer(&mut taken, &sent, from, folder.members, clock, now_ms)?;
+    let mut quarantine = store.quarantine().map_err(|_| Refused::NotKept)?;
+    for b in &needed {
+        quarantine.hold(b, &bundle.blobs[b]).map_err(|_| Refused::NotKept)?;
+    }
+    quarantine.take_in().map_err(|_| Refused::NotKept)?;
+    *head = taken;
+    Ok(Received { merged, purged: Vec::new() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,6 +140,62 @@ mod tests {
     use moonlet_proto::types::Stamp;
 
     const T0: u64 = 1_794_823_200_000;
+
+    fn stamp(ms: u64, n: u32, member: &str) -> Stamp {
+        Stamp { ms, n, member: member.into() }
+    }
+
+    fn page(stamp: Stamp, blob: Option<Blob>) -> Version {
+        Version { stamp, blob, base: None }
+    }
+
+    fn sha(bytes: &[u8]) -> Blob {
+        use sha2::{Digest, Sha256};
+        Blob(Sha256::digest(bytes).into())
+    }
+
+    /// A central host `central` of an account with member `lap`.
+    struct Central {
+        _team: tempfile::TempDir,
+        store: Store,
+        head: Head,
+        clock: Log,
+        members: BTreeSet<String>,
+        purges: Vec<Purge>,
+    }
+
+    impl Central {
+        fn new() -> Central {
+            let team = tempfile::tempdir().unwrap();
+            let store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
+            let members = BTreeSet::from(["central".to_string(), "lap".to_string()]);
+            Central { _team: team, store, head: Head::default(), clock: Log::new("central"), members, purges: Vec::new() }
+        }
+
+        fn receive(&mut self, from: &str, m: Manifest, blobs: &[&[u8]]) -> Result<Received, Refused> {
+            let bytes = encode_bundle(&check(m, |_| true).unwrap(), &blobs.iter().map(|b| (sha(b), b.to_vec())).collect());
+            let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &self.members, purges: &self.purges };
+            receive(&self.store, &mut self.head, &folder, from, &bytes, &mut self.clock, T0)
+        }
+
+        /// Every file under the store's folder but its lock.
+        fn files(&self) -> Vec<String> {
+            fn walk(at: &std::path::Path, root: &std::path::Path, out: &mut Vec<String>) {
+                for e in std::fs::read_dir(at).unwrap().flatten() {
+                    if e.file_type().unwrap().is_dir() {
+                        walk(&e.path(), root, out);
+                    } else {
+                        out.push(e.path().strip_prefix(root).unwrap().display().to_string());
+                    }
+                }
+            }
+            let mut out = Vec::new();
+            walk(self.store.dir(), self.store.dir(), &mut out);
+            out.retain(|f| f != "lock");
+            out.sort();
+            out
+        }
+    }
 
     fn hex(s: &str) -> Vec<u8> {
         let s: String = s.split_whitespace().collect();
@@ -150,5 +255,45 @@ mod tests {
             twice.push(b'x');
         }
         assert_eq!(decode_bundle(&twice), Err(Refused::NotCanonical), "a blob twice");
+    }
+
+    #[test]
+    fn an_offer_taken_in_keeps_its_blobs_in_the_store_and_leaves_no_quarantine() {
+        let mut c = Central::new();
+        let v = page(stamp(T0, 0, "lap"), Some(sha(b"abc")));
+        let got = c.receive("lap", Manifest::from([("index.md".to_string(), v.clone())]), &[b"abc"]).unwrap();
+        assert_eq!(got, Received::default());
+        assert_eq!(c.head.files, Manifest::from([("index.md".to_string(), v)]));
+        assert_eq!(c.store.get(&sha(b"abc")), Some(b"abc".to_vec()));
+        assert_eq!(c.files(), [format!("objects/ba/{ABC}")]);
+    }
+
+    #[test]
+    fn a_refused_offer_leaves_nothing_in_the_store_or_the_head() {
+        let mut c = Central::new();
+        let m = |blob: Blob| Manifest::from([("index.md".to_string(), page(stamp(T0, 0, "lap"), Some(blob)))]);
+        // Its blob neither sent nor kept.
+        assert_eq!(c.receive("lap", m(sha(b"abc")), &[]), Err(Refused::MissingBlob));
+        // Sent with a blob the manifest does not name.
+        assert_eq!(c.receive("lap", m(sha(b"abc")), &[b"abc", b"other"]), Err(Refused::StrayBlob));
+        // Another member's change, inside the 30 days.
+        let theirs = Manifest::from([("index.md".to_string(), page(stamp(T0, 0, "central"), Some(sha(b"abc"))))]);
+        assert_eq!(c.receive("lap", theirs, &[b"abc"]), Err(Refused::NotYours));
+        assert_eq!(c.head, Head::default());
+        assert_eq!(c.files(), Vec::<String>::new());
+    }
+
+    /// A crash while an offer is held leaves its quarantine: the next load
+    /// removes it.
+    #[test]
+    fn a_quarantine_left_by_a_crash_is_removed_on_load() {
+        let c = Central::new();
+        let mut q = c.store.quarantine().unwrap();
+        q.hold(&sha(b"abc"), b"abc").unwrap();
+        std::mem::forget(q);
+        assert_eq!(c.files().len(), 1);
+        c.store.load(&mut Log::new("central"), T0, &[]).unwrap();
+        assert_eq!(c.files(), Vec::<String>::new());
+        assert!(!c.store.dir().join("quarantine").exists());
     }
 }

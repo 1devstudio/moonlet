@@ -71,6 +71,8 @@ pub enum Refused {
     MissingBlob,
     /// Taken in, the folder's store would hold more than its cap.
     Full,
+    /// The store could not keep it: a disk error, not the offer's fault.
+    NotKept,
 }
 
 /// The one byte form of a manifest: the same files give the same bytes on

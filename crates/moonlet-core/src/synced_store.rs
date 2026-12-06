@@ -96,7 +96,7 @@ impl Store {
     }
 
     fn blob_file(&self, blob: &Blob) -> PathBuf {
-        let hex: String = blob.0.iter().map(|b| format!("{b:02x}")).collect();
+        let hex = hex(blob);
         self.dir.join("objects").join(&hex[..2]).join(hex)
     }
 
@@ -213,8 +213,10 @@ impl Store {
         found
     }
 
-    /// Removes the files a crash left half written: `*.tmp` in the store.
+    /// Removes the files a crash left half written: `*.tmp` in the store,
+    /// and the quarantines of offers never taken in.
     fn remove_tmp(&self) {
+        let _ = std::fs::remove_dir_all(self.dir.join("quarantine"));
         let mut folders = vec![self.dir.clone(), self.dir.join("nights")];
         folders.extend(std::fs::read_dir(self.dir.join("objects")).into_iter().flatten().flatten().map(|e| e.path()));
         for folder in folders {
@@ -229,9 +231,11 @@ impl Store {
 
     /// The head this host kept, its stamps witnessed by `clock` so the next
     /// stamp comes after them. Files left half written by a crash are
-    /// removed first. A head that cannot be read gives way to the newest
-    /// night's; with none either, the folder needs a resync: it never starts
-    /// again from nothing. A store never saved starts empty.
+    /// removed first, quarantines too. A head that cannot be read gives way
+    /// to the newest night's; with none either, the folder needs a resync:
+    /// it never starts again from nothing. A store never saved starts empty.
+    /// The versions `purges` remove are dropped from whichever copy is read
+    /// (Kevin a127, P1).
     pub fn load(&self, clock: &mut Log, now_ms: u64, purges: &[Purge]) -> Result<Head> {
         self.remove_tmp();
         let file = self.dir.join("head.json");
@@ -331,6 +335,68 @@ impl Store {
         }
         Ok(removed)
     }
+}
+
+/// The blobs of one offer, held beside the store (on the same disk) until
+/// the offer is taken: [`Quarantine::take_in`] moves each into the store by
+/// a rename; dropped, it leaves nothing.
+pub struct Quarantine<'a> {
+    store: &'a Store,
+    dir: PathBuf,
+    held: Vec<Blob>,
+}
+
+impl Store {
+    /// A new quarantine for one offer.
+    pub fn quarantine(&self) -> Result<Quarantine<'_>> {
+        let root = self.dir.join("quarantine");
+        crate::paths::ensure_private_dir(&root)?;
+        let dir = root.join(uuid::Uuid::new_v4().simple().to_string());
+        crate::paths::ensure_private_dir(&dir)?;
+        Ok(Quarantine { store: self, dir, held: Vec::new() })
+    }
+
+    /// How many bytes `blob` holds; none when it is not kept.
+    pub fn len(&self, blob: &Blob) -> Option<u64> {
+        std::fs::symlink_metadata(self.blob_file(blob)).ok().filter(|m| m.is_file()).map(|m| m.len())
+    }
+}
+
+impl Quarantine<'_> {
+    /// Holds `bytes`, which must be `blob` and at most [`BLOB_CAP`].
+    pub fn hold(&mut self, blob: &Blob, bytes: &[u8]) -> Result<()> {
+        use sha2::{Digest, Sha256};
+        if bytes.len() as u64 > BLOB_CAP || Sha256::digest(bytes).as_slice() != blob.0 {
+            bail!("not the blob it is held as");
+        }
+        let file = self.dir.join(hex(blob));
+        crate::paths::write_whole(&file, &file.with_extension("tmp"), bytes, 0o600)?;
+        self.held.push(*blob);
+        Ok(())
+    }
+
+    /// Moves every blob held into the store.
+    pub fn take_in(self) -> Result<()> {
+        let _lock = self.store.lock()?;
+        for blob in &self.held {
+            let file = self.store.blob_file(blob);
+            let fan = file.parent().expect("a blob is in its fan-out folder");
+            crate::paths::ensure_private_dir(fan.parent().expect("in objects"))?;
+            crate::paths::ensure_private_dir(fan)?;
+            std::fs::rename(self.dir.join(hex(blob)), &file)?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Quarantine<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn hex(blob: &Blob) -> String {
+    blob.0.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 impl Drop for FolderLock {
