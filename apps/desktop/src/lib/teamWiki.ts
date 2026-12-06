@@ -263,11 +263,32 @@ export const readWikiPage = (call: WikiCall, workspace: string, path: string) =>
 export const searchWiki = (call: WikiCall, workspace: string, query: string) =>
   call<WikiHits>("team.wiki_search", { workspace, query });
 
-/** How long the app waits to ask for the list again: 2 s while the host has
- *  not indexed a page yet (5f), so its title and History day show; null once
- *  every page is indexed. */
-export function listAgainIn(l: Pick<WikiList, "pages">): number | null {
-  return l.pages.some((p) => p.pending) ? 2000 : null;
+/** The first wait before the list is asked for again, the longest, and how long the same pending pages are waited for (5f). */
+const LIST_AGAIN_FIRST = 2000;
+const LIST_AGAIN_MOST = 30_000;
+const LIST_AGAIN_FOR = 120_000;
+
+/** The app's wait to ask for the list again while pages are pending (5f):
+ *  which pages, the wait, and since when (ms) those pages have waited. */
+export interface ListAgain {
+  pending: string;
+  delay: number;
+  since: number;
+}
+
+/** When to ask for the list again: while the host has not indexed a page
+ *  yet, 2 s, then twice as long each time up to 30 s, and no more once the
+ *  same pages have waited 2 minutes (a page may never be read; Try again is
+ *  there). Other pages pending start again at 2 s; none pending, null. */
+export function listAgain(l: Pick<WikiList, "pages">, last: ListAgain | null, now: number): ListAgain | null {
+  const pending = l.pages
+    .filter((p) => p.pending)
+    .map((p) => p.path)
+    .join("\n");
+  if (!pending) return null;
+  if (!last || last.pending !== pending) return { pending, delay: LIST_AGAIN_FIRST, since: now };
+  if (now - last.since >= LIST_AGAIN_FOR) return null;
+  return { pending, delay: Math.min(last.delay * 2, LIST_AGAIN_MOST), since: last.since };
 }
 
 /** The page the wiki opens on: the index, else the first page; null with none. */

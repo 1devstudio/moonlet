@@ -8,7 +8,7 @@ import { DaemonError, rpc } from "@desktop/lib/daemon";
 import { markParts } from "@desktop/lib/artifacts";
 import { openableUrl, renderWikiMarkdown } from "@desktop/lib/markdown";
 import type { WikiHits, WikiList, WikiPage, WikiText } from "@desktop/lib/protocol";
-import { type WikiCall, hitGroups, isStale, listAgainIn, listWiki, longDate, staleSince, pageTitle, readWikiPage, searchLine, searchNote, searchWiki, shortAge, unavailableLine, wikiGroups, wikiLink } from "@desktop/lib/teamWiki";
+import { type WikiCall, hitGroups, isStale, type ListAgain, listAgain, listWiki, longDate, staleSince, pageTitle, readWikiPage, searchLine, searchNote, searchWiki, shortAge, unavailableLine, wikiGroups, wikiLink } from "@desktop/lib/teamWiki";
 import { ProjectMarkView } from "@desktop/components/SessionRowView";
 import { type Screen, showScreen, useApp } from "../lib/app";
 import { errorText } from "../lib/busy";
@@ -46,10 +46,14 @@ export function useWikiList(host: string, workspace: string, kept = false) {
     );
     return () => void (live = false);
   }, [host, workspace, key, round, kept]);
-  // A page the host has not indexed yet shows its file name: ask again until it is read (5f).
+  // A page the host has not indexed yet shows its file name: ask again,
+  // less often, until it is read or 2 minutes pass (5f); Try again restarts.
+  const again = useRef<{ for: WikiList; next: ListAgain | null } | null>(null);
   useEffect(() => {
-    const ms = list && listAgainIn(list);
-    if (!ms) return;
+    if (!list) return;
+    if (again.current?.for !== list) again.current = { for: list, next: listAgain(list, again.current?.next ?? null, Date.now()) };
+    const next = again.current.next;
+    if (!next) return;
     let live = true;
     const t = setTimeout(
       () =>
@@ -60,14 +64,22 @@ export function useWikiList(host: string, workspace: string, kept = false) {
           },
           () => {},
         ),
-      ms,
+      next.delay,
     );
     return () => {
       live = false;
       clearTimeout(t);
     };
   }, [list, host, workspace, key]);
-  return { list, error: failed?.text ?? null, offered: offersWiki({ listed: list !== null, errorCode: failed?.code ?? null }), reload: () => setRound((r) => r + 1) };
+  return {
+    list,
+    error: failed?.text ?? null,
+    offered: offersWiki({ listed: list !== null, errorCode: failed?.code ?? null }),
+    reload: () => {
+      again.current = null;
+      setRound((r) => r + 1);
+    },
+  };
 }
 
 /** The phone's box of rows, as a teammate's page draws them. */
