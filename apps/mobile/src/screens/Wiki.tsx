@@ -240,6 +240,7 @@ function ListView({ screen }: { screen: WikiScreenRef }) {
 function PageView({ screen, path }: { screen: WikiScreenRef; path: string }) {
   const { host, workspace } = screen;
   const pages = useWikiList(host, workspace, true).list?.pages ?? [];
+  const trouble = hostTrouble(useApp((s) => s.hosts[host]));
   const now = useNow();
   const [read, setRead] = useState<{ text?: WikiText; error?: string } | null>(null);
   const [round, setRound] = useState(0);
@@ -280,7 +281,7 @@ function PageView({ screen, path }: { screen: WikiScreenRef; path: string }) {
         </span>
       )}
       {read === null && <Skeleton />}
-      {read?.error && <Failed title="Couldn't read this page" error={read.error} onRetry={() => setRound((r) => r + 1)} />}
+      {read?.error && <Failed title={trouble ?? "Couldn't read this page"} error={trouble ? null : read.error} onRetry={() => setRound((r) => r + 1)} />}
       {read?.text?.cut && <span className="text-[13px] text-muted">Only the page's first MiB is shown.</span>}
       {read?.text && <div className="chat-md wiki-doc selectable pt-2 text-[15px] leading-[1.5] [&_.code-block>pre]:pt-8!" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />}
     </article>
