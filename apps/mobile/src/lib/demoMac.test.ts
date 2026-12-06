@@ -267,13 +267,14 @@ describe("the demo Mac (X123)", () => {
       expect(list.pages.map((p) => [p.path, p.group, p.project ?? null, p.title])).toEqual([
         ["index.md", "index", null, "Index"],
         ["team/code-review.md", "team", null, "Code review"],
+        ["team/naming.md", "team", null, "Naming"],
         ["team/onboarding.md", "team", null, "Onboarding a teammate"],
         ["team/release-process.md", "team", null, "Release process"],
         ["projects/storefront/checkout.md", "project", "storefront", "Checkout"],
         ["projects/storefront/react-upgrades.md", "project", "storefront", "React upgrades"],
       ]);
       // Onboarding has not changed in 90 days: stale.
-      expect(NOW - list.pages[2].changed).toBeGreaterThan(90 * 86_400_000);
+      expect(NOW - (list.pages.find((p) => p.path === "team/onboarding.md")?.changed ?? NOW)).toBeGreaterThan(90 * 86_400_000);
 
       const page = call<{ text: string; changed: number; cut: boolean }>("demo-mac", "team.wiki_read", { workspace: "personal", path: "team/release-process.md" });
       expect(page.text).toContain("## Current");
@@ -297,6 +298,19 @@ describe("the demo Mac (X123)", () => {
       for (const method of ["team.wiki", "team.wiki_read", "team.wiki_search"]) {
         expect(() => call("demo-mac", method, { workspace: "missing", path: "index.md", query: "re" })).toThrow(expect.objectContaining({ code: "not_found" }));
       }
+    });
+
+    // X142 5g
+    it("has a permanent page beside the stale one, unchanged for over a year and marked Permanent: yes in its Current part", () => {
+      type List = { pages: { path: string; title: string; changed: number; permanent?: boolean }[] };
+      const pages = call<List>("demo-mac", "team.wiki", { workspace: "personal" }).pages;
+      const naming = pages.find((p) => p.path === "team/naming.md");
+      expect(naming?.title).toBe("Naming");
+      expect(naming?.permanent).toBe(true);
+      expect(NOW - (naming?.changed ?? NOW)).toBeGreaterThan(365 * 86_400_000);
+      expect(pages.filter((p) => p.permanent).map((p) => p.path)).toEqual(["team/naming.md"]);
+      const text = call<{ text: string }>("demo-mac", "team.wiki_read", { workspace: "personal", path: "team/naming.md" }).text;
+      expect(text).toMatch(/## Current\n\nPermanent: yes\n/);
     });
   });
 });
