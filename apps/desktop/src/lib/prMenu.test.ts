@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { prMenu } from "./prMenu";
+import { linkInput, refusalText, prMenu } from "./prMenu";
 import { stackView } from "./prStack";
 import type { PrStack, SessionPr, StackPr } from "./protocol";
 
@@ -41,5 +41,22 @@ describe("the menu beside the PR button (X140)", () => {
     const m = prMenu(null, [linked(7, "merged")], 8);
     expect(m.current).toBeNull();
     expect(m.earlier.map((p) => p.number)).toEqual([7]);
+  });
+});
+
+describe("linkInput", () => {
+  it("trims what the user typed and says nothing to link for an empty field", () => {
+    expect(linkInput("  #13 ")).toBe("#13");
+    expect(linkInput("https://github.com/acme/web/pull/13")).toBe("https://github.com/acme/web/pull/13");
+    expect(linkInput("   ")).toBeNull();
+    expect(linkInput("")).toBeNull();
+  });
+});
+
+describe("refusalText", () => {
+  it("shows the daemon's message without its error code", () => {
+    expect(refusalText(new Error("failed: Not a pull request of this repository"))).toBe("Not a pull request of this repository");
+    expect(refusalText({ message: "internal: gh is not installed" })).toBe("gh is not installed");
+    expect(refusalText("plain text")).toBe("plain text");
   });
 });

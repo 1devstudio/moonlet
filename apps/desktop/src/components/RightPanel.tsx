@@ -4,7 +4,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { Check, ChevronDown, ExternalLink, Layers, MoreHorizontal, Play, Plus } from "lucide-react";
 import { hostsApi, rpc } from "../lib/daemon";
 import { M, type PrStack, type ProjectConfig, type PullRequest, type Session, type SessionPr } from "../lib/protocol";
-import { prMenu } from "../lib/prMenu";
+import { linkInput, prMenu, refusalText } from "../lib/prMenu";
 import { errorToast, pollPr, projectOf, type RightTab, useStore, sesKey } from "../lib/store";
 import { archiveSession, openProjectSettings, runScript } from "../lib/actions";
 import { autoFixMenu } from "../lib/autoFix";
@@ -166,7 +166,7 @@ function PrRow({ p, current, onUnlink, onPick }: { p: PrLine; current: boolean; 
 
 /** The session's pull requests: its GitHub stack as X11 lists it, the PRs
  *  it opened earlier, and Link pull request… (X140). */
-function StackMenu({ host, ws, view, current }: { host: string; ws: Session; view: StackView | null; current: PullRequest }) {
+function PrMenu({ host, ws, view, current }: { host: string; ws: Session; view: StackView | null; current: PullRequest }) {
   const [open, setOpen] = useState(false);
   const [linked, setLinked] = useState<SessionPr[]>([]);
   const [linking, setLinking] = useState<string | null>(null);
@@ -184,6 +184,8 @@ function StackMenu({ host, ws, view, current }: { host: string; ws: Session; vie
     };
   }, [open, host, ws.path, linkedNumbers]);
   const menu = useMemo(() => prMenu(view, linked, ws.pr), [view, linked, ws.pr]);
+  // The session's PR may have changed with the list: ask GitHub again.
+  const askAgain = () => void pollPr(host, ws.id, ws.path, Date.now(), true).catch(() => {});
   const isLinked = (n: number) => (ws.prs ?? []).some((l) => l.number === n);
   const close = () => {
     setOpen(false);
@@ -191,20 +193,20 @@ function StackMenu({ host, ws, view, current }: { host: string; ws: Session; vie
     setRefused(null);
   };
   const link = async () => {
-    const text = (linking ?? "").trim();
+    const text = linkInput(linking ?? "");
     if (!text) return;
     try {
       await rpc(host, M.sessionLinkPr, { id: ws.id, pr: text });
       close();
-      void pollPr(host, ws.id, ws.path, Date.now(), true).catch(() => {});
+      askAgain();
     } catch (e) {
-      setRefused(String((e as { message?: string })?.message ?? e).replace(/^[a-z_]+: /, ""));
+      setRefused(refusalText(e));
     }
   };
   const unlink = (number: number) => {
     void rpc(host, M.sessionUnlinkPr, { id: ws.id, number })
       .then(() => setLinked((l) => l.filter((p) => p.number !== number)))
-      .then(() => pollPr(host, ws.id, ws.path, Date.now(), true))
+      .then(askAgain)
       .catch((e) => errorToast(e));
   };
   const rows = (list: PrLine[], currentNumber: number) =>
@@ -305,7 +307,7 @@ function TopActions({ host, ws }: { host: string; ws: Session }) {
     const load = (refresh = false) => {
       const isLatest = polls.start();
       const latest = () => live && isLatest();
-      void pollPr(host, ws.id, ws.path)
+      void pollPr(host, ws.id, ws.path, Date.now(), refresh)
         .then((p) => {
           if (!latest()) return;
           if (!p) return shown.fetched(null);
@@ -347,7 +349,7 @@ function TopActions({ host, ws }: { host: string; ws: Session }) {
         <Play size={13} fill="currentColor" strokeWidth={0} />
         <span className="@max-[340px]:hidden">Run</span>
       </button>
-      {pr && <StackMenu host={host} ws={ws} view={view} current={pr} />}
+      {pr && <PrMenu host={host} ws={ws} view={view} current={pr} />}
       <button
         className="no-drag group flex h-8 min-w-0 items-center gap-2 whitespace-nowrap rounded-md px-2.5 ui-text-14 text-fg hover:bg-raised"
         title={pr ? `#${pr.number} ${pr.title} · Open in browser` : "Create pull request (⇧⌘P)"}

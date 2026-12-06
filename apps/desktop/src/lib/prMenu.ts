@@ -22,3 +22,16 @@ export function prMenu(stack: StackView | null, linked: SessionPr[], current: nu
   const own = stack ? null : (rest.find((p) => p.number === current) ?? null);
   return { stack, current: own, earlier: rest.filter((p) => p !== own) };
 }
+
+/** What to send to `session.link_pr` for the text typed in the Link field;
+ *  null when the field is empty. */
+export function linkInput(text: string): string | null {
+  return text.trim() || null;
+}
+
+/** A daemon refusal as the Link field shows it: its message, without the
+ *  `code: ` in front. */
+export function refusalText(e: unknown): string {
+  const message = (e as { message?: unknown } | null)?.message ?? e;
+  return String(message).replace(/^[a-z_]+: /, "");
+}

@@ -2409,6 +2409,37 @@ async fn the_prs_a_gh_stack_submit_created_are_linked_by_number() {
     assert_eq!(linked.prs.iter().map(|l| (l.number, l.how)).collect::<Vec<_>>(), [(21, moonlet_proto::types::PrLink::Created), (22, moonlet_proto::types::PrLink::Created)]);
 }
 
+/// X140: a session saved before the list existed has its PR but no list;
+/// asking GitHub about it puts the PR in the list.
+#[tokio::test]
+async fn a_pr_saved_before_the_list_existed_joins_the_list() {
+    let mut d = fake_gh_home_daemon(GH_PRS_IN_FILES).await;
+    write_pr(&d, 12, "OPEN", "2099-01-01T00:00:00Z");
+    let sid = {
+        let mut c = d.client().await;
+        let p = home_project(&d, &mut c).await;
+        let s = new_session(&mut c, &p.id, "Gift cards").await;
+        let _: serde_json::Value = c.request(methods::GH_PR_STATUS, serde_json::json!({"path": s.path})).await.unwrap();
+        s.id
+    };
+    d.stop();
+    let file = d.home.path().join(".moonlet/state.json");
+    let mut state: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    for w in state["sessions"].as_array_mut().unwrap() {
+        w.as_object_mut().unwrap().remove("prs");
+    }
+    std::fs::write(&file, state.to_string()).unwrap();
+    d.start_again().await;
+
+    let mut c = d.client().await;
+    let before = session_once(&mut c, &sid, |_| false).await;
+    assert_eq!((before.pr, before.prs.len()), (Some(12), 0));
+    let path = before.path.clone();
+    let _: serde_json::Value = c.request(methods::GH_PR_STATUS, serde_json::json!({"path": path})).await.unwrap();
+    let after = session_once(&mut c, &sid, |s| !s.prs.is_empty()).await;
+    assert_eq!(after.prs.iter().map(|l| l.number).collect::<Vec<_>>(), [12]);
+}
+
 /// X140: a command that created no PR, and a PR of another repository, link
 /// nothing.
 #[tokio::test]
@@ -2452,6 +2483,7 @@ async fn a_pr_is_linked_by_number_or_url_unlinked_and_listed() {
     }
     let mine = session_once(&mut c, &s.id, |_| false).await;
     assert_eq!(mine.prs.iter().map(|l| (l.number, l.how)).collect::<Vec<_>>(), [(30, moonlet_proto::types::PrLink::Manual), (31, moonlet_proto::types::PrLink::Manual)]);
+    assert_eq!(mine.pr, Some(30), "an old merged PR linked beside an open one does not replace it");
 
     let listed: Vec<serde_json::Value> = c.request(methods::GH_SESSION_PRS, serde_json::json!({"path": s.path})).await.unwrap();
     let rows: Vec<_> = listed.iter().map(|r| (r["number"].as_u64().unwrap(), r["state"].as_str().unwrap().to_string(), r["how"].as_str().unwrap().to_string())).collect();
