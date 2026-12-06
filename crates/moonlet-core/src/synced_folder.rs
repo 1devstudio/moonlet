@@ -279,6 +279,15 @@ fn screen(head: &Head, offered: &Checked, from: &str, members: &BTreeSet<String>
     Ok(dropped)
 }
 
+/// The blobs of `offered` the central host lacks: [`missing`] after the
+/// same screen as [`offer`], so a refused offer names no blob and a
+/// dropped version's blob is never fetched (Kevin a112, C2).
+pub fn missing_in_offer(head: &Head, offered: &Checked, from: &str, members: &BTreeSet<String>, now_ms: u64, have: impl Fn(&Blob) -> bool) -> Result<Vec<Blob>, Refused> {
+    let dropped = screen(head, offered, from, members, now_ms)?;
+    let named: BTreeSet<Blob> = offered.0.iter().filter(|(path, _)| !dropped.contains(*path)).filter_map(|(_, v)| v.blob).collect();
+    Ok(named.into_iter().filter(|b| !have(b)).collect())
+}
+
 /// The central side of an offer: takes `offered` into `head`. A version on
 /// top of the head replaces it; any other meets it, and the later stamp
 /// wins (ties by member name). A stamp more than [`FUTURE_MS`] ahead of
@@ -984,5 +993,23 @@ mod tests {
         assert!(purge.covers("wiki", "ws-1", "team/a.md", &later(Some(stamp(T0, 1, "mini")))));
         assert!(!purge.covers("wiki", "ws-1", "team/a.md", &later(None)));
         assert!(!purge.covers("wiki", "ws-1", "team/a.md", &later(Some(stamp(T0, 3, "mini")))), "on the purge's delete");
+    }
+
+    /// Kevin a112 C2: the blob of a version the central host drops is
+    /// never asked for, and a refused offer asks for none.
+    #[test]
+    fn an_offer_asks_only_for_the_blobs_of_versions_it_takes() {
+        let mut c = central();
+        let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+        mini.edit(T0, "team/a.md", "old");
+        mini.sync(T0, &mut c);
+        laptop.sync(T0, &mut c);
+        mini.delete(T0 + MIN, "team/a.md");
+        mini.sync(T0 + MIN, &mut c);
+        prune(&mut c.head, T0 + 31 * DAY);
+        laptop.edit(T0 + 40 * DAY, "team/b.md", "new");
+        let offered = check(laptop.mine.clone(), wiki).unwrap();
+        assert_eq!(missing_in_offer(&c.head, &offered, "laptop.aaaaaa", &members(), T0 + 40 * DAY, |_| false), Ok(vec![b("new")]));
+        assert_eq!(missing_in_offer(&c.head, &offered, "mini.bbbbbb", &members(), T0 + 40 * DAY, |_| false), Err(Refused::NotYours));
     }
 }
