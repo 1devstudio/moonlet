@@ -515,4 +515,37 @@ mod tests {
         lap.round(&mut c, T0 + 3).unwrap();
         assert_eq!(lap.page("team/naming.md"), None);
     }
+
+    /// A link in the wiki is never read or written through: a page made a
+    /// link is not sent, and a folder made a link refuses the write.
+    #[test]
+    fn a_round_reads_and_writes_no_page_through_a_link() {
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret"), "token").unwrap();
+        let lap = Host::new("lap");
+        std::os::unix::fs::symlink(outside.path().join("secret"), lap.shared().join("wiki/team/leak.md")).unwrap();
+        assert_eq!(snapshot(&lap.store, &lap.shared(), &[]).unwrap(), Disk::new());
+
+        let mini = Host::new("mini");
+        std::fs::remove_dir(mini.shared().join("wiki/team")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), mini.shared().join("wiki/team")).unwrap();
+        let b = mini.store.put(b"planted").unwrap();
+        let taken = Taken { files: Manifest::from([("team/x.md".to_string(), page(stamp(T0, 0, "lap"), Some(b)))]), left_out: Vec::new() };
+        assert!(write_taken(&mini.store, &mini.shared(), &[], &Disk::new(), &taken).is_err());
+        assert!(!outside.path().join("x.md").exists());
+    }
+
+    #[test]
+    fn a_wiki_with_a_page_past_1_mib_or_past_64_mib_in_all_is_not_read_for_a_round() {
+        let lap = Host::new("lap");
+        lap.write("team/big.md", &"x".repeat(BLOB_CAP as usize + 1));
+        assert!(snapshot(&lap.store, &lap.shared(), &[]).is_err());
+        std::fs::remove_file(lap.shared().join("wiki/team/big.md")).unwrap();
+        for n in 0..65 {
+            lap.write(&format!("team/p{n}.md"), &"x".repeat(BLOB_CAP as usize));
+        }
+        assert!(snapshot(&lap.store, &lap.shared(), &[]).is_err());
+        std::fs::remove_file(lap.shared().join("wiki/team/p64.md")).unwrap();
+        assert_eq!(snapshot(&lap.store, &lap.shared(), &[]).unwrap().len(), 64);
+    }
 }
