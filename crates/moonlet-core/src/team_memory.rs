@@ -393,7 +393,7 @@ pub fn copy_wiki(shared: &Path, day: &str, projects: &[String]) -> Result<Option
         if std::fs::symlink_metadata(&to).is_ok() {
             bail!("the copy of {day} is there already");
         }
-        std::fs::rename(confined(&home, &tmp)?, to)?;
+        move_in(&confined(&home, &tmp)?, &to, day)?;
         // The move is kept through a power cut too.
         let _ = std::fs::File::open(confined(&home, &format!("{history}/{day}"))?).and_then(|d| d.sync_all());
         Ok(())
@@ -405,6 +405,16 @@ pub fn copy_wiki(shared: &Path, day: &str, projects: &[String]) -> Result<Option
     drop_old_copies(&home, &history);
     notes.sort();
     Ok(Some(notes))
+}
+
+/// Moves the made copy `from` to the day's place `to`. A day another
+/// daemon made meanwhile is said to be there, whatever error the system
+/// gave for it.
+fn move_in(from: &Path, to: &Path, day: &str) -> Result<()> {
+    match std::fs::rename(from, to) {
+        Err(_) if std::fs::symlink_metadata(to).is_ok() => bail!("the copy of {day} is there already"),
+        done => Ok(done?),
+    }
 }
 
 /// The error of a copy [`wiki_to_copy`] refused: no copy is made
@@ -1095,6 +1105,20 @@ mod tests {
         std::fs::write(shared.join("history/.wiki-0123/team/naming.md"), "half\n").unwrap();
         assert!(copy_wiki(&shared, "2026-12-06", &[]).unwrap().is_some());
         assert_eq!(history(&shared), ["2026-12-05", "2026-12-06"]);
+    }
+
+    /// X142 phase 2: a copy that finds the day made by another daemon at its
+    /// move says the day is there already, not the system's error.
+    #[test]
+    fn a_copy_moved_onto_a_day_made_meanwhile_says_it_is_there() {
+        let root = tempfile::tempdir().unwrap();
+        let (from, to) = (root.path().join(".wiki-1"), root.path().join("2026-12-05/wiki"));
+        std::fs::create_dir_all(from.join("team")).unwrap();
+        std::fs::create_dir_all(to.join("team")).unwrap();
+        std::fs::write(to.join("team/naming.md"), "theirs\n").unwrap();
+        let err = move_in(&from, &to, "2026-12-05").unwrap_err().to_string();
+        assert_eq!(err, "the copy of 2026-12-05 is there already");
+        assert_eq!(std::fs::read_to_string(to.join("team/naming.md")).unwrap(), "theirs\n");
     }
 
     /// X142 phase 2: a FIFO where a file is read returns at once, so no
