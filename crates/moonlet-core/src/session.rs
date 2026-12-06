@@ -1064,7 +1064,7 @@ impl SessionManager {
     fn with_wiki_index<T>(&self, ws: &str, f: impl FnOnce(&mut crate::team_memory::WikiIndex) -> T) -> T {
         let mut held = self.wiki_index.lock().unwrap();
         let dir = self.file.parent().unwrap_or(Path::new("/"));
-        let index = held.entry(ws.to_string()).or_insert_with(|| crate::team_memory::WikiIndex::load(&dir.join(Self::wiki_index_file(ws))));
+        let index = held.entry(ws.to_string()).or_insert_with(|| crate::team_memory::WikiIndex::load(dir, &Self::wiki_index_file(ws)));
         f(index)
     }
 

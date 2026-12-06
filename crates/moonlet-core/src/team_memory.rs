@@ -670,6 +670,9 @@ const HISTORY_READ_MOST: u64 = 64 * 1024;
 /// The most the index reads of all pages in one pass of the team check
 /// (5f); the pages left wait for the next pass.
 pub const INDEX_READ_MOST: u64 = 8 * 1024 * 1024;
+/// The most of a kept index file read at start (5f); a bigger one is
+/// dropped and the wiki indexed anew.
+const INDEX_FILE_MOST: u64 = 4 * 1024 * 1024;
 
 /// A page's parts, as the teammates' prompt names them in bold.
 const PARTS: [&str; 3] = ["current", "history", "sources"];
@@ -798,10 +801,17 @@ fn size_and_time(meta: &std::fs::Metadata) -> (u64, u64) {
 }
 
 impl WikiIndex {
-    /// The index kept in `file`, or an empty one when there is none or it
-    /// does not read.
-    pub fn load(file: &Path) -> Self {
-        std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    /// The index kept as `dir/name`, read like a page: never through a link,
+    /// and at most [`INDEX_FILE_MOST`] of it. An empty one when there is
+    /// none, or it does not read.
+    pub fn load(dir: &Path, name: &str) -> Self {
+        use std::io::Read;
+        let Ok((f, _)) = open_file(dir, name) else { return Self::default() };
+        let mut bytes = Vec::new();
+        if f.take(INDEX_FILE_MOST + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > INDEX_FILE_MOST {
+            return Self::default();
+        }
+        serde_json::from_slice(&bytes).unwrap_or_default()
     }
 
     /// Keeps the index as `dir/name`, readable by this user only, written
@@ -2580,11 +2590,38 @@ mod tests {
         assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
         // Other words at the same size and time: a list that read the page would show them.
         page(&w, "team/release.md", "# Rollout\n\n## History\n\n- 2026-09-02: first.\n");
-        let kept = WikiIndex::load(&file);
+        let kept = WikiIndex::load(&state, "wiki-index/w1.json");
         assert_eq!(in_index(&shared, &kept), [("team/release.md".to_string(), "Release".to_string(), Some("2026-08-02".to_string()), false)]);
         // No file, or one that does not read, is an empty index: every page waits.
         std::fs::write(&file, "not json").unwrap();
-        assert_eq!(in_index(&shared, &WikiIndex::load(&file)), [("team/release.md".to_string(), "release".to_string(), None, true)]);
+        assert_eq!(in_index(&shared, &WikiIndex::load(&state, "wiki-index/w1.json")), [("team/release.md".to_string(), "release".to_string(), None, true)]);
+    }
+
+    /// X142 5f (Kevin): the index file is read like a page, never through a
+    /// link and at most 4 MiB of it; a link or a bigger file is an empty
+    /// index, so every page is read anew.
+    #[test]
+    fn the_index_file_is_not_read_through_a_link_or_past_4_mib() {
+        let (root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        page(&w, "team/release.md", "# Release\n");
+        let mut index = WikiIndex::default();
+        index.refresh(&shared, &[], &mut { u64::MAX });
+        let state = root.path().join("state");
+        std::fs::create_dir(&state).unwrap();
+        index.save(&state, "wiki-index/w1.json").unwrap();
+        let kept = ("team/release.md".to_string(), "Release".to_string(), None, false);
+        let waits = ("team/release.md".to_string(), "release".to_string(), None, true);
+        assert_eq!(in_index(&shared, &WikiIndex::load(&state, "wiki-index/w1.json")), [kept.clone()]);
+        // A link to a good index, from outside the state folder.
+        std::fs::rename(state.join("wiki-index/w1.json"), root.path().join("planted.json")).unwrap();
+        std::os::unix::fs::symlink(root.path().join("planted.json"), state.join("wiki-index/w1.json")).unwrap();
+        assert_eq!(in_index(&shared, &WikiIndex::load(&state, "wiki-index/w1.json")), [waits.clone()]);
+        // A good index padded past 4 MiB.
+        std::fs::remove_file(state.join("wiki-index/w1.json")).unwrap();
+        let text = std::fs::read_to_string(root.path().join("planted.json")).unwrap();
+        std::fs::write(state.join("wiki-index/w1.json"), format!("{text}{}", " ".repeat(4 << 20))).unwrap();
+        assert_eq!(in_index(&shared, &WikiIndex::load(&state, "wiki-index/w1.json")), [waits]);
     }
 
     /// X142 5f: a page deleted leaves the index; made again later, it is
