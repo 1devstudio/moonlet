@@ -104,6 +104,13 @@ export function staleSince(p: Dated, now: number): string | null {
   return historyDay(p) === null ? `no change since ${longDate(p.changed)}` : `no History entry since ${longDate(staleFrom(p))}`;
 }
 
+/** The stale line of an open page, `changed` its read's change time: its
+ *  History day comes from the list, and a page the list lacks, or the host
+ *  has not indexed yet, has none (5f). */
+export function readerStaleSince(changed: number, listed: WikiPage | undefined, now: number): string | null {
+  return staleSince({ changed, history: listed?.history, pending: !listed || listed.pending }, now);
+}
+
 type AgeUnit = "h" | "d" | "wk" | "mo" | "yr";
 
 /** How long ago in whole units; null under an hour. */

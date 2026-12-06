@@ -20,13 +20,13 @@ import {
   historyStep,
   hitGroups,
   isStale,
-  staleSince,
   type ListAgain,
   listAgain,
   listWiki,
   longDate,
   pageTitle,
   readFailHint,
+  readerStaleSince,
   readWikiPage,
   rowLabel,
   searchLine,
@@ -365,7 +365,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
     if (!page.read) return <Skeleton rows={7} />;
     const changed = page.read.changed;
     // The read's change time is newer than the list's; History comes from the list.
-    const since = staleSince({ changed, history: current?.history, pending: !current || current.pending }, now);
+    const since = readerStaleSince(changed, current, now);
     return (
       <>
         {meta(changed)}

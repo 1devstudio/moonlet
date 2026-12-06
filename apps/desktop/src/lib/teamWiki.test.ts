@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { markParts } from "./artifacts";
 import { firstPage, groupLabel, headLine, pageCount, shownRows, historyGo, historyStep, searchLine, searchNote, unavailableLine, hitGroups, wikiLink, isStale, staleSince, longDate, pageTitle, readFailHint, rowLabel, shortAge, wikiGroups } from "./teamWiki";
-import { ageWords, hitText, listAgain } from "./teamWiki";
+import { ageWords, hitText, listAgain, readerStaleSince } from "./teamWiki";
 
 const page = (path: string, title: string, changed = 0, group?: "index" | "team" | "project", project?: string) => ({
   path,
@@ -359,5 +359,16 @@ describe("listAgain", () => {
     expect(listAgain(other, later, 6000)?.delay).toBe(2000);
     expect(listAgain({ pages: [page("index.md"), page("team/new.md")] }, later, 6000)).toBeNull();
     expect(listAgain({ pages: [] }, null, 0)).toBeNull();
+  });
+});
+
+describe("readerStaleSince", () => {
+  const now = new Date(2026, 11, 6).getTime();
+  const old = new Date(2026, 0, 2).getTime();
+  const listed = { path: "team/release.md", group: "team" as const, title: "Release", changed: old, history: "2026-01-02" };
+  it("dates an open page from its listed History day, and marks none the list lacks or the host has not indexed yet (5f)", () => {
+    expect(readerStaleSince(old, listed, now)).toBe("no History entry since 2 Jan 2026");
+    expect(readerStaleSince(old, undefined, now)).toBeNull();
+    expect(readerStaleSince(old, { ...listed, history: undefined, pending: true }, now)).toBeNull();
   });
 });
