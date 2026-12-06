@@ -96,6 +96,39 @@ describe("team wiki", () => {
     }
   });
 
+  it("shows an old permanent page without Stale in its row, and Permanent under its date, where an old page shows Stale (5g)", async () => {
+    const yearAgo = new Date(Date.now() - 365 * 86_400_000);
+    const kept = path.join(wiki, "team", "naming.md");
+    const old = path.join(wiki, "team", "old-rule.md");
+    fs.writeFileSync(kept, "# Naming\n\n## Current\n\nPermanent: yes\n\nKebab case for every file.\n\n## History\n\n- 2025-01-02: confirmed by the user.\n");
+    fs.writeFileSync(old, "# Old rule\n\n## Current\n\nShip on Fridays.\n\n## History\n\n- 2025-01-02: agreed.\n");
+    for (const f of [kept, old]) fs.utimesSync(f, yearAgo, yearAgo);
+    try {
+      await $(sel.sessionRow(SESSION)).click();
+      await $('//section[@aria-label="Team"]//div[@role="button"][@data-team-wiki]').click();
+      const keptRow = $(`${list}//button[@data-page="team/naming.md"]`);
+      const oldRow = $(`${list}//button[@data-page="team/old-rule.md"]`);
+      // Indexed: the titles are read, and the old page is stale.
+      await expect(keptRow).toHaveText(expect.stringContaining("Naming"));
+      await expect(oldRow).toHaveText(expect.stringContaining("Stale"));
+      await expect(keptRow).not.toHaveText(expect.stringContaining("Stale"));
+      // Its age shows as for any page.
+      await expect(keptRow).toHaveText(expect.stringMatching(/\d+ (mo|yr)/));
+      await oldRow.click();
+      await expect($(`${reader}//p[starts-with(@aria-label, "Stale, ")]`)).toExist();
+      await expect($(`${reader}//p[@aria-label="Permanent, doesn't go stale"]`)).not.toExist();
+      await keptRow.click();
+      const line = $(`${reader}//p[@aria-label="Permanent, doesn't go stale"]`);
+      await expect(line).toHaveText("Permanent · doesn't go stale");
+      await expect($(`${reader}//p[starts-with(@aria-label, "Stale, ")]`)).not.toExist();
+      // The page's own line stays in its text.
+      await expect($(`${reader}//article`)).toHaveText(expect.stringContaining("Permanent: yes"));
+    } finally {
+      fs.unlinkSync(kept);
+      fs.unlinkSync(old);
+    }
+  });
+
   it("says the wiki is unavailable on this Mac, and still opens its pages", async () => {
     // `team/` swapped for a link: no chat gets the wiki (reason "folders").
     const outside = path.join(w.root, "wiki-team-outside");

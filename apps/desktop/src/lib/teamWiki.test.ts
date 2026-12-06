@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { markParts } from "./artifacts";
 import { firstPage, groupLabel, headLine, pageCount, shownRows, historyGo, historyStep, searchLine, searchNote, unavailableLine, hitGroups, wikiLink, isStale, staleSince, longDate, pageTitle, readFailHint, rowLabel, shortAge, wikiGroups } from "./teamWiki";
-import { ageWords, hitText, listAgain, listAgainAfterFailure, readerStaleSince, NO_READS, readFinished, readStarted } from "./teamWiki";
+import { ageWords, hitText, listAgain, permanentLine, readerStaleSince, listAgainAfterFailure, NO_READS, readFinished, readStarted } from "./teamWiki";
 
 const page = (path: string, title: string, changed = 0, group?: "index" | "team" | "project", project?: string) => ({
   path,
@@ -431,5 +431,24 @@ describe("readerStaleSince", () => {
     expect(readerStaleSince(old, listed, now)).toBe("no History entry since 2 Jan 2026");
     expect(readerStaleSince(old, undefined, now)).toBeNull();
     expect(readerStaleSince(old, { ...listed, history: undefined, pending: true }, now)).toBeNull();
+  });
+});
+
+describe("permanent pages (5g)", () => {
+  const now = new Date(2026, 11, 6).getTime();
+  const old = new Date(2025, 0, 2).getTime();
+  const page = { path: "team/naming.md", group: "team" as const, title: "Naming", changed: old, history: "2025-01-02", permanent: true };
+  it("never marks a permanent page stale, however old its History day or file, and keeps the 90-day rule for every other page", () => {
+    expect(isStale(page, now)).toBe(false);
+    expect(isStale({ ...page, history: undefined }, now)).toBe(false);
+    expect(readerStaleSince(old, page, now)).toBeNull();
+    expect(isStale({ ...page, permanent: false }, now)).toBe(true);
+    expect(readerStaleSince(old, { ...page, permanent: undefined }, now)).toBe("no History entry since 2 Jan 2025");
+  });
+
+  it("gives an open permanent page its Permanent line and spoken label, and no other page any", () => {
+    expect(permanentLine(page)).toEqual({ text: "Permanent · doesn't go stale", label: "Permanent, doesn't go stale" });
+    expect(permanentLine({ ...page, permanent: false })).toBeNull();
+    expect(permanentLine(undefined)).toBeNull();
   });
 });
