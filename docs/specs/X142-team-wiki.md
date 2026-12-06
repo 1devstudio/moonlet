@@ -179,3 +179,4 @@ Known limits, as probed with Claude Code 2.1.337:
 ## Open questions
 
 - Projects whose names are not slugs: they have no pages until the user decides how they are named in the wiki.
+- The view of a set-aside copy ("Other version", sync, stack B) will need the copy's own `permanent` from `team.wiki_read`, since the list's flag is the live page's (5g).
