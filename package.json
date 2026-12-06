@@ -13,5 +13,8 @@
     "mobile:ios": "pnpm --filter @moonlet/mobile tauri ios dev",
     "homepage": "pnpm --filter @moonlet/homepage dev"
   },
-  "packageManager": "pnpm@11.20.0"
+  "packageManager": "pnpm@11.20.0",
+  "devDependencies": {
+    "playwright-core": "1.64.0"
+  }
 }
