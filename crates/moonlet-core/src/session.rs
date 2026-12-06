@@ -1100,6 +1100,34 @@ impl SessionManager {
         Ok(crate::team_memory::search(&self.teammate_dirs(&t)?.0, query, 50))
     }
 
+    /// The folder workspace `ws`'s teammates share, for the app's wiki
+    /// methods (X142): `ws` is an exact id the daemon knows; errors name no
+    /// path.
+    fn wiki_shared(&self, ws: &str) -> Result<(PathBuf, Vec<String>)> {
+        if !self.list_workspaces().iter().any(|w| w.id == ws) {
+            bail!("no such workspace");
+        }
+        // No team folder yet is a wiki with no page, read below where it would be.
+        let root = self.file.with_file_name("team");
+        let root = root.canonicalize().unwrap_or(root);
+        Ok((root.join(".shared").join(ws), self.workspace_project_names(ws)))
+    }
+
+    pub fn team_wiki(&self, ws: &str) -> Result<moonlet_proto::types::WikiList> {
+        let (shared, projects) = self.wiki_shared(ws)?;
+        Ok(crate::team_memory::wiki_list(&shared, &projects))
+    }
+
+    pub fn team_wiki_read(&self, ws: &str, path: &str) -> Result<moonlet_proto::types::WikiText> {
+        let (shared, projects) = self.wiki_shared(ws)?;
+        crate::team_memory::wiki_read(&shared, path, &projects)
+    }
+
+    pub fn team_wiki_search(&self, ws: &str, query: &str) -> Result<moonlet_proto::types::WikiHits> {
+        let (shared, projects) = self.wiki_shared(ws)?;
+        crate::team_memory::wiki_search(&shared, &projects, query)
+    }
+
     /// Goes through the teammates' memory at night (X133), once a night a
     /// workspace: each `MEMORY.md` is kept as the night's, what the logs of
     /// the day before note for the team goes into `TEAM.md`, and each
