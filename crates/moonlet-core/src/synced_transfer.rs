@@ -687,4 +687,20 @@ mod tests {
         assert_eq!(lap.page("team/a.md").as_deref(), Some("edited meanwhile\n"));
         assert_eq!(lap.page("team/b.md").as_deref(), Some("edited meanwhile\n"));
     }
+
+    /// The errors of a round name no page: they reach the app.
+    #[test]
+    fn a_rounds_errors_name_no_page() {
+        let outside = tempfile::tempdir().unwrap();
+        let mini = Host::new("mini");
+        std::fs::remove_dir(mini.shared().join("wiki/team")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), mini.shared().join("wiki/team")).unwrap();
+        let b = mini.store.put(b"x").unwrap();
+        let taken = Taken { files: Manifest::from([("team/secret-plan.md".to_string(), page(stamp(T0, 0, "lap"), Some(b)))]), left_out: Vec::new() };
+        let err = write_taken(&mini.store, &mini.shared(), &[], &Disk::new(), &taken).unwrap_err().to_string();
+        assert!(!err.contains("secret-plan"), "{err}");
+        let taken = Taken { files: Manifest::new(), left_out: vec!["team/secret-plan.md".to_string()] };
+        let err = write_taken(&mini.store, &mini.shared(), &[], &Disk::new(), &taken).unwrap_err().to_string();
+        assert!(!err.contains("secret-plan"), "{err}");
+    }
 }

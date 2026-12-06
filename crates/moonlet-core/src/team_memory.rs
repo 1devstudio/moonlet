@@ -1145,7 +1145,7 @@ pub fn wiki_put(shared: &Path, path: &str, bytes: &[u8], projects: &[String]) ->
         bail!("not a page of the team's wiki");
     }
     let (home, rel) = in_team(shared, &format!("wiki/{path}"))?;
-    write_bytes(&home, &rel, bytes, 0o600)
+    write_bytes(&home, &rel, bytes, 0o600).map_err(|_| anyhow::anyhow!("a page of the wiki cannot be written"))
 }
 
 /// The bytes of page `path` of the wiki in `shared`, at most 1 MiB, read
@@ -1168,10 +1168,11 @@ pub fn wiki_remove(shared: &Path, path: &str, projects: &[String]) -> Result<()>
     if !is_wiki_page(path, projects) {
         bail!("not a page of the team's wiki");
     }
-    let (home, rel) = in_team(shared, &format!("wiki/{path}"))?;
-    let file = confined(&home, &rel)?;
+    let refused = || anyhow::anyhow!("a page of the wiki cannot be removed");
+    let (home, rel) = in_team(shared, &format!("wiki/{path}")).map_err(|_| refused())?;
+    let file = confined(&home, &rel).map_err(|_| refused())?;
     match std::fs::symlink_metadata(&file) {
-        Ok(m) if m.is_file() => Ok(std::fs::remove_file(&file)?),
+        Ok(m) if m.is_file() => std::fs::remove_file(&file).map_err(|_| refused()),
         _ => Ok(()),
     }
 }
