@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { markParts } from "./artifacts";
 import { STALE_DAYS, headLine, searchLine, unavailableLine, hitGroups, wikiLink, isStale, longDate, pageTitle, rowLabel, shortAge, wikiGroups } from "./teamWiki";
 import { hitText } from "./teamWiki";
 
@@ -150,6 +151,16 @@ describe("hitText", () => {
     expect(hitText("__under__ and _it_ and *em*")).toBe("under and it and em");
     expect(hitText("<b>needle</b> html line<br/>")).toBe("needle html line");
     expect(hitText("snake_case and 2 * 3")).toBe("snake_case and 2 * 3");
+  });
+
+  it("shows a line whose match went with a stripped address or tag without a highlight", () => {
+    const shown = (line: string, query: string) => markParts(hitText(line), query);
+    expect(shown("Docs at https://acme.dev/release-notes", "release")).toEqual([{ text: "Docs at", mark: false }]);
+    expect(shown('<span title="release">Ship it</span> on Friday', "release")).toEqual([{ text: "Ship it on Friday", mark: false }]);
+    expect(shown("**Release** on Friday", "release")).toEqual([
+      { text: "Release", mark: true },
+      { text: " on Friday", mark: false },
+    ]);
   });
 
   it("drops a link or address the daemon's window cut short", () => {
