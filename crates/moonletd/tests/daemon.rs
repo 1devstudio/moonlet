@@ -6880,6 +6880,74 @@ async fn chats_start_agents_again_after_a_live_upgrade_that_failed() {
     assert!(gone_within(again, 1).await, "the new agent's server outlived the daemon");
 }
 
+/// X142: a live upgrade hands over no teammate chat's agent. The old
+/// daemon ends it before the handoff, and the new one starts the chat's
+/// next agent itself, by its teammate's rules as they are then.
+#[tokio::test]
+async fn a_live_upgrade_leaves_no_agent_of_an_idle_teammate_chat_running() {
+    use moonlet_proto::types::{Teammate, Workspace};
+    use serde_json::{Value, json};
+    // A `claude` that notes its pid next to `bin/`, idles between turns and
+    // outlives its input, so only a stop ends it.
+    let script = r#"#!/bin/sh
+trap '' HUP
+echo $$ >> "$(dirname "$0")/../claude.pids"
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"initialize"'*) echo '{"type":"system","subtype":"init","session_id":"s1","model":"fake"}' ;;
+    *'"type":"user"'*) echo '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1}}' ;;
+  esac
+done
+sleep 60
+"#;
+    let d = fake_claude_daemon(script).await;
+    let pids = d.home.path().join("claude.pids");
+    let started = || std::fs::read_to_string(&pids).unwrap_or_default().lines().filter_map(|l| l.trim().parse::<i32>().ok()).map(nix::unistd::Pid::from_raw).collect::<Vec<_>>();
+    let mut app = d.app().await;
+    let ws: Vec<Workspace> = app.request(methods::WORKSPACE_LIST, ()).await.unwrap();
+    let mira: Teammate = app.request(methods::TEAM_HIRE, json!({"workspace": ws[0].id, "name": "Mira", "role": "CTO"})).await.unwrap();
+    let chat: Value = app.request(methods::TEAM_CHAT, json!({"id": mira.id})).await.unwrap();
+    let chat = chat["chat"].as_u64().unwrap();
+    let _: Value = app.request(methods::CHAT_SEND, json!({"id": chat, "text": "hello"})).await.unwrap();
+    for _ in 0..100 {
+        if !started().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let before = started();
+    assert_eq!(before.len(), 1, "the chat's agent never started");
+
+    let _: bool = app.request(methods::DAEMON_UPGRADE, json!({ "binary": env!("CARGO_BIN_EXE_moonletd") })).await.unwrap();
+    drop(app);
+    assert!(gone_within(before[0], 10).await, "the teammate chat's agent outlived the upgrade");
+
+    // The new daemon serves the chat; its next message starts a new agent.
+    let mut sent = Err(String::new());
+    for _ in 0..100 {
+        let Ok(mut app) = Client::connect_app(&d.socket, &d.home.path().join(".moonlet")).await else {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        };
+        let info: DaemonInfo = app.request(methods::DAEMON_INFO, ()).await.unwrap();
+        if info.pid == d.child.id() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        }
+        sent = app.request::<_, Value>(methods::CHAT_SEND, json!({"id": chat, "text": "again"})).await.map_err(|e| e.to_string());
+        for _ in 0..100 {
+            if started().len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let _: bool = app.request(methods::DAEMON_SHUTDOWN, ()).await.unwrap();
+        break;
+    }
+    assert!(sent.is_ok(), "the new daemon took no message for the chat: {sent:?}");
+    assert_eq!(started().len(), 2, "the new daemon started no agent of its own");
+}
+
 /// X79: a daemon that crashed while an agent's server ran ends that server
 /// when it starts again, though nothing links the server to moonlet any more.
 #[tokio::test]
