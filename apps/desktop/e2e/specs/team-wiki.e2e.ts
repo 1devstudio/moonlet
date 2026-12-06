@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { $, $$, browser, expect } from "@wdio/globals";
-import { SESSION, fill, rpc, sel, world } from "../fixtures";
+import { SESSION, fill, labelNamesIn, rpc, sel, world } from "../fixtures";
 
 const w = world();
 const wikiDir = () => path.join(w.home, "team", ".shared", rpc<{ id: string }[]>(w, "workspace.list", {})[0].id, "wiki");
@@ -115,12 +115,14 @@ describe("team wiki", () => {
       // Its age shows as for any page.
       await expect(keptRow).toHaveText(expect.stringMatching(/\d+ (mo|yr)/));
       await oldRow.click();
-      await expect($(`${reader}//p[starts-with(@aria-label, "Stale, ")]`)).toExist();
-      await expect($(`${reader}//p[@aria-label="Permanent, doesn't go stale"]`)).not.toExist();
+      // A screen reader is told the whole line, by one element's name.
+      await browser.waitUntil(async () => (await labelNamesIn(reader)).some((n) => n.startsWith("Stale, ")), { timeoutMsg: "no Stale line named for a screen reader" });
+      const stale = (await labelNamesIn(reader)).filter((n) => n.startsWith("Stale, "));
+      expect(stale).toEqual([expect.stringMatching(/^Stale, no History entry since \d{1,2} Jan 2025$/)]);
+      expect(await labelNamesIn(reader)).not.toContain("Permanent, doesn't go stale");
       await keptRow.click();
-      const line = $(`${reader}//p[@aria-label="Permanent, doesn't go stale"]`);
-      await expect(line).toHaveText("Permanent · doesn't go stale");
-      await expect($(`${reader}//p[starts-with(@aria-label, "Stale, ")]`)).not.toExist();
+      await expect($(`${reader}//*[@aria-label="Permanent, doesn't go stale"]`)).toHaveText("Permanent · doesn't go stale");
+      expect((await labelNamesIn(reader)).filter((n) => n.startsWith("Permanent") || n.startsWith("Stale"))).toEqual(["Permanent, doesn't go stale"]);
       // The page's own line stays in its text.
       await expect($(`${reader}//article`)).toHaveText(expect.stringContaining("Permanent: yes"));
     } finally {

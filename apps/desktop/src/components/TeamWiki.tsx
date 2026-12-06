@@ -379,16 +379,19 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
       <>
         {meta(changed)}
         {since && (
-          <p className="m-0 flex items-center gap-2 pt-2 ui-text-12.5 text-muted" aria-label={`Stale, ${since}`}>
-            <StaleBadge />
-            <span aria-hidden="true">{`· ${since}`}</span>
-          </p>
+          // One element, named by the whole line: a <p> may not be named.
+          <div role="group" className="flex items-center gap-2 pt-2 ui-text-12.5 text-muted" aria-label={`Stale, ${since}`}>
+            <span aria-hidden="true" className="contents">
+              <StaleBadge />
+              <span>{`· ${since}`}</span>
+            </span>
+          </div>
         )}
         {permanent && (
-          <p className="m-0 flex items-center gap-2 pt-2 ui-text-12.5 text-muted" aria-label={permanent.label}>
+          <div role="group" className="flex items-center gap-2 pt-2 ui-text-12.5 text-muted" aria-label={permanent.label}>
             <BookmarkCheck size={14} className="shrink-0" aria-hidden="true" />
             <span aria-hidden="true">{permanent.text}</span>
-          </p>
+          </div>
         )}
         {page.read.cut && <p className="m-0 pt-2 ui-text-12.5 text-muted">Only the page's first MiB is shown.</p>}
         <article

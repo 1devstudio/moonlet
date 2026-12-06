@@ -316,16 +316,17 @@ function PageView({ screen, path }: { screen: WikiScreenRef; path: string }) {
       </h1>
       {changed !== undefined && <span className="text-[13px] text-muted">{`Changed ${longDate(changed)}`}</span>}
       {since && (
-        <span className="flex items-center gap-1.5 text-[13px] text-muted">
-          <Clock size={14} className="flex-none text-blocked" />
-          {`Stale · ${since}`}
-        </span>
+        // One element, named by the whole line: a <p> or <span> may not be named.
+        <div role="group" className="flex items-center gap-1.5 text-[13px] text-muted" aria-label={`Stale, ${since}`}>
+          <Clock size={14} className="flex-none text-blocked" aria-hidden="true" />
+          <span aria-hidden="true">{`Stale · ${since}`}</span>
+        </div>
       )}
       {permanent && (
-        <p className="m-0 flex items-center gap-1.5 text-[13px] text-muted" aria-label={permanent.label}>
+        <div role="group" className="flex items-center gap-1.5 text-[13px] text-muted" aria-label={permanent.label}>
           <BookmarkCheck size={14} className="flex-none" aria-hidden="true" />
           <span aria-hidden="true">{permanent.text}</span>
-        </p>
+        </div>
       )}
       {read === null && <Skeleton />}
       {read?.error && <Failed title={trouble ?? "Couldn't read this page"} error={trouble ? null : read.error} onRetry={() => setRound((r) => r + 1)} />}
