@@ -1166,7 +1166,8 @@ pub struct WikiList {
     pub reason: Option<String>,
     /// `index.md` first, then `team/`, then each project by name.
     pub pages: Vec<WikiPage>,
-    /// The wiki holds more than the 5,000 entries looked at.
+    /// The wiki holds more than the 5,000 entries looked at, or than 4 MiB
+    /// of pages.
     #[serde(default)]
     pub more: bool,
 }
@@ -1179,7 +1180,8 @@ pub struct WikiPage {
     pub group: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
-    /// Its first `# ` line in its first 4 KiB, else its file name without `.md`.
+    /// Its first `# ` line in its first 4 KiB, one clean line of 120
+    /// characters at most, else its file name without `.md`.
     pub title: String,
     /// When it last changed, in ms since the epoch.
     pub changed: u64,

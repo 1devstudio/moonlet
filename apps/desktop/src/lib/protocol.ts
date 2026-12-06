@@ -1103,7 +1103,7 @@ export interface WikiList {
   reason?: "folders" | "path" | "contents";
   /** `index.md` first, then `team/`, then each project by name. */
   pages: WikiPage[];
-  /** The wiki holds more than the 5,000 entries looked at. */
+  /** The wiki holds more than the 5,000 entries looked at, or than 4 MiB of pages. */
   more: boolean;
 }
 
@@ -1112,7 +1112,7 @@ export interface WikiPage {
   path: string;
   group: "index" | "team" | "project";
   project?: string;
-  /** Its first `# ` line in its first 4 KiB, else its file name without `.md`. */
+  /** Its first `# ` line in its first 4 KiB, one clean line of 120 characters at most, else its file name without `.md`. */
   title: string;
   /** When it last changed, ms since the epoch. */
   changed: number;
