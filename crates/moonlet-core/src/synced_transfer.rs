@@ -548,4 +548,29 @@ mod tests {
         std::fs::remove_file(lap.shared().join("wiki/team/p64.md")).unwrap();
         assert_eq!(snapshot(&lap.store, &lap.shared(), &[]).unwrap().len(), 64);
     }
+
+    /// Kevin a112, B6: the head forgot the delete while mini was away, so
+    /// mini's copy is left out of what it takes, and removed from its disk
+    /// before its next detect: it never comes back as a new page.
+    #[test]
+    fn a_page_deleted_while_a_host_was_away_31_days_exists_on_no_host_after_its_next_round() {
+        const DAY: u64 = 86_400_000;
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("team/x.md", "x\n");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        assert_eq!(mini.page("team/x.md").as_deref(), Some("x\n"));
+        std::fs::remove_file(lap.shared().join("wiki/team/x.md")).unwrap();
+        lap.round(&mut c, T0 + 2).unwrap();
+        let back = T0 + 31 * DAY;
+        crate::synced_folder::prune(&mut c.head, back);
+        mini.round(&mut c, back).unwrap();
+        assert_eq!(mini.page("team/x.md"), None);
+        mini.round(&mut c, back + 1).unwrap();
+        lap.round(&mut c, back + 2).unwrap();
+        assert_eq!((lap.page("team/x.md"), mini.page("team/x.md")), (None, None));
+        assert!(!c.head.files.contains_key("team/x.md"));
+    }
 }
