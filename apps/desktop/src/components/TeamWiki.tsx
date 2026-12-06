@@ -75,8 +75,9 @@ function GroupHead({ host, label, project }: { host: string; label: string; proj
   );
 }
 
+/** A list row; focused by keyboard, it shows the system's ring (2px accent, as `.button--ring`), inside the row. */
 const rowCls = (selected: boolean) =>
-  cx("mx-2 flex w-[calc(100%-16px)] items-center gap-2 rounded-md px-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-accent", selected ? "bg-raised shadow-[inset_0_0_0_1px_var(--color-border-strong)]" : "hover:bg-tab-hover");
+  cx("mx-2 flex w-[calc(100%-16px)] items-center gap-2 rounded-md px-2 text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent", selected ? "bg-raised shadow-[inset_0_0_0_1px_var(--color-border-strong)]" : "hover:bg-tab-hover");
 
 function PageRow({ p, now, selected, onOpen }: { p: WikiPage; now: number; selected: boolean; onOpen: () => void }) {
   const title = pageTitle(p);
