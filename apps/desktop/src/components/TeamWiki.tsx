@@ -1,0 +1,286 @@
+// The team wiki (X142 phase 4): the pages teammates write, read only here.
+// A list column: index, Team-wide, each project, or search hits. Titles and
+// search lines are teammate-written: text only, in <bdi>.
+import { AlertTriangle, FolderGit2, Search, Users } from "lucide-react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { markParts } from "../lib/artifacts";
+import { cx } from "../lib/cx";
+import { rpc } from "../lib/daemon";
+import type { WikiHits, WikiList, WikiPage } from "../lib/protocol";
+import { errorMessage, errorToast, useStore } from "../lib/store";
+import {
+  type WikiCall,
+  firstPage,
+  headLine,
+  hitGroups,
+  isStale,
+  listWiki,
+  pageTitle,
+  rowLabel,
+  searchLine,
+  searchWiki,
+  shortAge,
+  shownRows,
+  unavailableLine,
+  wikiGroups,
+} from "../lib/teamWiki";
+import { Button, Kbd, Pane, inputCls } from "./ui";
+
+function useNow() {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const tick = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(tick);
+  }, []);
+  return now;
+}
+
+function Alert({ tone, title, children }: { tone: "warning" | "error"; title: string; children?: ReactNode }) {
+  return (
+    <div role="alert" className={cx("flex max-w-[720px] items-start gap-2.5 rounded-lg border px-3 py-2.5 ui-text-12.5", tone === "warning" ? "border-[#4a3b17] bg-[#2a2210]" : "border-[#5a2a2a] bg-[#2a1616]")}>
+      <AlertTriangle size={14} className={cx("mt-0.5 shrink-0", tone === "warning" ? "text-[#e0b34a]" : "text-error")} />
+      <div className="flex min-w-0 flex-col gap-1">
+        <span className="text-fg">{title}</span>
+        {children && <span className="text-muted">{children}</span>}
+      </div>
+    </div>
+  );
+}
+
+function StaleBadge() {
+  return <span className="shrink-0 rounded-full border border-border-strong px-1.5 py-px ui-text-11 text-muted">Stale</span>;
+}
+
+function Marks({ p, now }: { p: WikiPage; now: number }) {
+  return (
+    <span className="flex shrink-0 items-center gap-1.5" aria-hidden="true">
+      {isStale(p.changed, now) && <StaleBadge />}
+      <span className="ui-text-11.5 text-faint">{shortAge(p.changed, now)}</span>
+    </span>
+  );
+}
+
+function GroupHead({ label, project }: { label: string; project: boolean }) {
+  return (
+    <div className="mx-2 mt-2 flex h-7 items-center gap-1.5 px-2 ui-text-12 font-medium text-muted" title={label}>
+      {project ? <FolderGit2 size={14} className="shrink-0" /> : <Users size={14} className="shrink-0" />}
+      <bdi className="truncate">{label}</bdi>
+    </div>
+  );
+}
+
+const rowCls = (selected: boolean) =>
+  cx("mx-2 flex w-[calc(100%-16px)] items-center gap-2 rounded-md px-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-accent", selected ? "bg-raised shadow-[inset_0_0_0_1px_var(--color-border-strong)]" : "hover:bg-tab-hover");
+
+function PageRow({ p, now, selected, onOpen }: { p: WikiPage; now: number; selected: boolean; onOpen: () => void }) {
+  const title = pageTitle(p);
+  return (
+    <button type="button" data-row data-page={p.path} title={title} aria-label={rowLabel(p, now)} aria-current={selected ? "page" : undefined} className={cx(rowCls(selected), "h-ui-34")} onClick={onOpen}>
+      <bdi className={cx("min-w-0 flex-1 truncate ui-text-13.5", selected ? "text-fg" : "text-[#cfcfcf]")}>{title}</bdi>
+      <Marks p={p} now={now} />
+    </button>
+  );
+}
+
+function Marked({ text, query }: { text: string; query: string }) {
+  return (
+    <bdi>
+      {markParts(text, query).map((part, i) =>
+        part.mark ? (
+          <mark key={i} className="bg-transparent font-semibold text-accent-2">
+            {part.text}
+          </mark>
+        ) : (
+          part.text
+        ),
+      )}
+    </bdi>
+  );
+}
+
+function Skeleton({ rows }: { rows: number }) {
+  return (
+    <div aria-hidden="true" className="flex flex-col gap-3 pt-2">
+      {Array.from({ length: rows }, (_, i) => (
+        <span key={i} className="mx-4 block h-2.5 animate-pulse rounded bg-raised" style={{ width: `${55 + ((i * 17) % 40)}%` }} />
+      ))}
+    </div>
+  );
+}
+
+export function TeamWiki({ host, workspace }: { host: string; workspace: string }) {
+  const call: WikiCall = useCallback((method, params) => rpc(host, method, params), [host]);
+  const name = useStore((s) => s.workspaces[host]?.find((w) => w.id === workspace)?.name ?? "");
+  const now = useNow();
+  const [list, setList] = useState<WikiList | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const [shown, setShown] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [hits, setHits] = useState<{ query: string; found: WikiHits } | null>(null);
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const search = useRef<HTMLInputElement>(null);
+
+  const load = useCallback(() => {
+    setListError(null);
+    setList(null);
+    listWiki(call, workspace).then(
+      (l) => {
+        setList(l);
+        const first = firstPage(l.pages);
+        setShown((s) => s ?? first);
+      },
+      (e) => setListError(errorMessage(e)),
+    );
+  }, [call, workspace]);
+  useEffect(load, [load]);
+
+  useEffect(() => {
+    const q = query.trim();
+    if (!q) return setHits(null);
+    let live = true;
+    const timer = setTimeout(() => void searchWiki(call, workspace, q).then((found) => live && setHits({ query: q, found }), errorToast), 200);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [call, workspace, query]);
+
+  const open = (path: string) => setShown(path);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const typing = e.target instanceof HTMLElement && (e.target.closest("input, textarea, [contenteditable]") !== null);
+      if (e.key === "/" && !typing && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        search.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  /** Up and down move between the list's rows. */
+  const moveFocus = (e: React.KeyboardEvent<HTMLElement>) => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const rows = [...e.currentTarget.querySelectorAll<HTMLElement>("[data-row]")];
+    const at = rows.indexOf(document.activeElement as HTMLElement);
+    const next = rows[at < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)))];
+    if (next) {
+      e.preventDefault();
+      next.focus();
+    }
+  };
+
+  const pages = list?.pages ?? [];
+  const groups = useMemo(() => wikiGroups(pages), [pages]);
+
+  const listBody = () => {
+    if (listError) return null;
+    if (!list) return <Skeleton rows={9} />;
+    if (hits) {
+      const found = hitGroups(hits.found.hits, pages);
+      const count = found.reduce((n, g) => n + g.pages.length, 0);
+      return (
+        <>
+          <div role="status" className="px-4 pb-1 pt-2 ui-text-12 text-muted">
+            {searchLine(hits.query, count, hits.found.more)}
+          </div>
+          {found.map((g) => (
+            <div key={g.key} role="group" aria-label={g.label || "Index"}>
+              {g.label && <GroupHead label={g.label} project={g.key !== "team"} />}
+              {g.pages.map(({ page: p, lines }) => (
+                <button key={p.path} type="button" data-row data-hit={p.path} aria-current={p.path === shown ? "page" : undefined} className={cx(rowCls(p.path === shown), "flex-col items-stretch gap-0.5 py-2")} onClick={() => open(p.path)}>
+                  <span className="flex items-center gap-2">
+                    <span className="min-w-0 flex-1 truncate ui-text-13.5 text-fg">
+                      <Marked text={pageTitle(p)} query={hits.query} />
+                    </span>
+                    <Marks p={p} now={now} />
+                  </span>
+                  {lines.map((l) => (
+                    <span key={l.line} className="truncate ui-text-12 text-muted">
+                      <Marked text={l.text} query={hits.query} />
+                    </span>
+                  ))}
+                </button>
+              ))}
+            </div>
+          ))}
+        </>
+      );
+    }
+    if (pages.length === 0) return null;
+    return (
+      <>
+        {groups.map((g) => {
+          const { rows, showAll } = shownRows(g, expanded.has(g.key));
+          return (
+            <div key={g.key} role={g.label ? "group" : undefined} aria-label={g.label || undefined}>
+              {g.label && <GroupHead label={g.label} project={g.key !== "team"} />}
+              {rows.map((p) => (
+                <PageRow key={p.path} p={p} now={now} selected={p.path === shown} onOpen={() => open(p.path)} />
+              ))}
+              {showAll > 0 && (
+                <Button variant="ghost" size="sm" className="ml-4 mt-1" onClick={() => setExpanded(new Set(expanded).add(g.key))}>
+                  {`Show all ${showAll}`}
+                </Button>
+              )}
+            </div>
+          );
+        })}
+        {groups.length === 1 && groups[0].key === "index" && <div className="px-4 py-2 ui-text-13 text-muted">No topic pages yet.</div>}
+        {list.more && <div className="px-4 pb-1 pt-2 ui-text-11.5 text-faint">Not everything is shown: the wiki holds more pages than are listed.</div>}
+      </>
+    );
+  };
+
+  return (
+    <Pane className="flex h-full flex-col">
+      <header data-tauri-drag-region="deep" aria-label="Wiki" className="drag flex h-ui-44 shrink-0 items-center gap-3 pl-4 pr-[10px]">
+        <div className="flex min-w-0 flex-1 flex-col">
+          <h1 className="truncate ui-text-14 font-semibold leading-tight text-fg">Wiki</h1>
+          <span className="truncate ui-text-12 leading-tight text-muted">{list ? headLine(name, pages.length, list.more) : name}</span>
+        </div>
+      </header>
+      {list && !list.available && (
+        <div className="px-3 pt-1">
+          <Alert tone="warning" title={unavailableLine(list.reason)}>
+            Teammates can't read or write it until this is fixed.
+          </Alert>
+        </div>
+      )}
+      {listError ? (
+        <div className="p-5">
+          <Alert tone="error" title="Couldn't read the wiki on this Mac">
+            {listError}
+          </Alert>
+          <Button size="sm" className="mt-3" onClick={load}>
+            Try again
+          </Button>
+        </div>
+      ) : list && pages.length === 0 ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
+          <div className="ui-text-13 font-medium text-fg">No wiki yet</div>
+          <div className="max-w-sm ui-text-12 text-muted">Teammates write it as they work. Pages show up here when one of them adds the first.</div>
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 pt-2">
+          <nav aria-label="Wiki pages" className="flex w-[280px] shrink-0 flex-col border-r border-border">
+            <label className="relative mx-3 mb-2 flex items-center">
+              <Search size={13} className="pointer-events-none absolute left-2.5 text-faint" />
+              <span className="sr-only">Search the wiki</span>
+              <input ref={search} type="search" aria-keyshortcuts="/" placeholder="Search the wiki" className={cx(inputCls, "pl-8 pr-8")} value={query} onChange={(e) => setQuery(e.target.value)} />
+              {!query && (
+                <span className="absolute right-2" aria-hidden="true">
+                  <Kbd>/</Kbd>
+                </span>
+              )}
+            </label>
+            <div className="min-h-0 flex-1 overflow-y-auto pb-3" aria-busy={!list} onKeyDown={moveFocus}>
+              {listBody()}
+            </div>
+          </nav>
+        </div>
+      )}
+    </Pane>
+  );
+}

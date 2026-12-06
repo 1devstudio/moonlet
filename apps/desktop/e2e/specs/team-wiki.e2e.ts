@@ -1,0 +1,108 @@
+// The team wiki (X142 phase 4): open it from the sidebar's Team section, the
+// index first, search it, and the unavailable state.
+
+import fs from "node:fs";
+import path from "node:path";
+import { $, $$, browser, expect } from "@wdio/globals";
+import { SESSION, fill, rpc, sel, world } from "../fixtures";
+
+const w = world();
+const wikiDir = () => path.join(w.home, "team", ".shared", rpc<{ id: string }[]>(w, "workspace.list", {})[0].id, "wiki");
+
+const list = '//nav[@aria-label="Wiki pages"]';
+
+describe("team wiki", () => {
+  let wiki = "";
+
+  before(() => {
+    wiki = wikiDir();
+    fs.mkdirSync(path.join(wiki, "team"), { recursive: true });
+    fs.mkdirSync(path.join(wiki, "projects"), { recursive: true });
+    fs.writeFileSync(path.join(wiki, "index.md"), "# Index\n\nStart at [Release process](team/release-process.md).\n");
+    fs.writeFileSync(path.join(wiki, "team", "code-review.md"), "# Code review\n\nTwo approvals before a merge.\n");
+    fs.writeFileSync(path.join(wiki, "team", "release-process.md"), "# Release process\n\n## Current\n\nWe release the phone app with fastlane.\n\n![Release flow](https://example.com/flow.png)\n");
+  });
+
+  after(() => {
+    fs.rmSync(wiki, { recursive: true, force: true });
+  });
+
+  it("opens from the Team section on the index and finds a page", async () => {
+    const row = $('//section[@aria-label="Team"]//div[@role="button"][@data-team-wiki]');
+    await expect(row).toBeDisplayed({ wait: 30_000 });
+    await row.click();
+
+    await expect($('//header[@aria-label="Wiki"]//h1')).toHaveText("Wiki");
+    await expect($('//header[@aria-label="Wiki"]')).toHaveText(expect.stringContaining("3 pages · written by the team, read only here"));
+    // The index first, then Team-wide.
+    await expect($(`${list}//button[@data-page]`)).toHaveAttribute("data-page", "index.md");
+    expect(await $$(`${list}//button[@data-page]`).map((b) => b.getAttribute("data-page"))).toEqual(["index.md", "team/code-review.md", "team/release-process.md"]);
+    await expect($(`${list}//button[@aria-current="page"]`)).toHaveAttribute("data-page", "index.md");
+    // Search lists the pages that mention the words, with the line.
+    await fill(`${list}//input[@type="search"]`, "approvals");
+    await expect($(`${list}//*[@role="status"]`)).toHaveText('1 page mentions "approvals"');
+    const hit = $(`${list}//button[@data-hit="team/code-review.md"]`);
+    await expect(hit).toHaveText(expect.stringContaining("Two approvals before a merge."));
+
+    await fill(`${list}//input[@type="search"]`, "kubernetes");
+    await expect($(`${list}//*[@role="status"]`)).toHaveText('No page mentions "kubernetes"');
+    await fill(`${list}//input[@type="search"]`, "");
+  });
+
+  it("says the wiki is unavailable on this Mac, and still lists its pages", async () => {
+    // `team/` swapped for a link: no chat gets the wiki (reason "folders").
+    const outside = path.join(w.root, "wiki-team-outside");
+    fs.renameSync(path.join(wiki, "team"), outside);
+    fs.symlinkSync(outside, path.join(wiki, "team"));
+    try {
+      // Leave for the session and come back, so the list is read again.
+      await $(sel.sessionRow(SESSION)).click();
+      await expect($('//header[@aria-label="Wiki"]')).not.toExist();
+      await $('//section[@aria-label="Team"]//div[@role="button"][@data-team-wiki]').click();
+      await expect($('//*[@role="alert"]')).toHaveText(expect.stringContaining("The team's wiki is unavailable on this Mac: a wiki folder is missing or is a link to another folder"));
+      await expect($('//*[@role="alert"]')).toHaveText(expect.stringContaining("Teammates can't read or write it until this is fixed."));
+      await expect($(`${list}//button[@data-page="index.md"]`)).toBeDisplayed();
+    } finally {
+      fs.rmSync(path.join(wiki, "team"));
+      fs.renameSync(outside, path.join(wiki, "team"));
+    }
+  });
+
+  it("says when there is no wiki, and opens a group whole", async () => {
+    const wikiRow = $('//section[@aria-label="Team"]//div[@role="button"][@data-team-wiki]');
+    const reopen = async () => {
+      await $(sel.sessionRow(SESSION)).click();
+      await expect($('//header[@aria-label="Wiki"]')).not.toExist();
+      await wikiRow.click();
+    };
+
+    fs.renameSync(wiki, `${wiki}-was`);
+    try {
+      await reopen();
+      await expect($(sel.text("No wiki yet"))).toBeDisplayed();
+      await expect($('//header[@aria-label="Wiki"]')).toHaveText(expect.stringContaining("Personal · written by the team, read only here"));
+    } finally {
+      fs.renameSync(`${wiki}-was`, wiki);
+    }
+
+    // A page that is not UTF-8 text is listed too.
+    const extra = ["broken.md", ...Array.from({ length: 8 }, (_, i) => `topic-${i}.md`)].map((f) => path.join(wiki, "team", f));
+    fs.writeFileSync(extra[0], Buffer.from([0x23, 0x20, 0xff, 0xfe, 0x0a]));
+    extra.slice(1).forEach((f, i) => fs.writeFileSync(f, `# Topic ${i}\n`));
+    try {
+      await reopen();
+      // "/" goes to the search field.
+      await $(`${list}//button[@data-page="index.md"]`).click();
+      await browser.keys("/");
+      await expect($(`${list}//input[@type="search"]`)).toBeFocused();
+      // Team-wide holds 11 pages: 8 shown, then "Show all 11".
+      await expect($$(`${list}//div[@aria-label="Team-wide"]//button[@data-page]`)).toBeElementsArrayOfSize(8);
+      await $(`${list}//button[normalize-space()="Show all 11"]`).click();
+      await expect($$(`${list}//div[@aria-label="Team-wide"]//button[@data-page]`)).toBeElementsArrayOfSize(11);
+
+      } finally {
+      for (const f of extra) fs.unlinkSync(f);
+    }
+
+  });
+});
