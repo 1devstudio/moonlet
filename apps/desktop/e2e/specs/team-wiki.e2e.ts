@@ -68,7 +68,7 @@ describe("team wiki", () => {
     }
   });
 
-  it("says when there is no wiki, and opens a group whole", async () => {
+  it("says when there is no wiki, opens a group whole, and opens from a teammate's Memory tab", async () => {
     const wikiRow = $('//section[@aria-label="Team"]//div[@role="button"][@data-team-wiki]');
     const reopen = async () => {
       await $(sel.sessionRow(SESSION)).click();
@@ -104,5 +104,19 @@ describe("team wiki", () => {
       for (const f of extra) fs.unlinkSync(f);
     }
 
+    // A teammate's Memory tab opens the same page.
+    const t = rpc<{ id: string }>(w, "team.hire", { workspace: rpc<{ id: string }[]>(w, "workspace.list", {})[0].id, name: "Wren", role: "Docs", all_projects: true });
+    try {
+      await $('//section[@aria-label="Team"]//div[@data-teammate="Wren"]').click();
+      await $('//div[@role="tablist"][@aria-label="Teammate panel"]//button[@role="tab"][normalize-space()="Memory"]').click();
+      const memoryRow = $('//aside[@aria-label="Memory"]//button[@data-team-wiki]');
+      await expect(memoryRow).toHaveText(expect.stringContaining("Team wiki"));
+      await expect(memoryRow).toHaveText(expect.stringContaining("3 pages"));
+      await memoryRow.click();
+      await expect($('//header[@aria-label="Wiki"]//h1')).toHaveText("Wiki");
+      await expect($('//section[@aria-label="Team"]//div[@data-team-wiki][@aria-current="true"]')).toBeDisplayed();
+    } finally {
+      rpc(w, "team.let_go", { id: t.id });
+    }
   });
 });
