@@ -6659,8 +6659,9 @@ mod tests {
         // It writes in its own folder, and never where the sessions' code is.
         let root = home.path().canonicalize().unwrap();
         assert!(args.contains(&format!(r#""Edit(/{}/team/{}/**)""#, root.display(), t.id)), "{args}");
-        // And the rules for its team's wiki name it by its real path (X142).
-        assert!(args.contains(&format!(r#""Edit(/{}/team/.shared/{}/wiki/**/.claude/**)""#, root.display(), t.workspace)), "{args}");
+        // And the pages of its team's wiki, by its real path, through the
+        // chat's hook (X142).
+        assert!(args.contains(&format!("team wiki-check --wiki '{}/team/.shared/{}/wiki'", root.display(), t.workspace)), "{args}");
         assert!(args.contains(&format!(r#""Edit(/{}/worktrees/**)""#, root.display())), "{args}");
         // By the path the folder was given by too, when a link leads to it.
         assert!(args.contains(&format!(r#""Edit(/{}/worktrees/**)""#, home.path().display())), "{args}");
@@ -6671,7 +6672,7 @@ mod tests {
         drop(chats);
     }
 
-    /// X142: a teammate's rules name its own workspace's wiki, never another's.
+    /// X142: a teammate is given its own workspace's wiki, never another's.
     #[tokio::test]
     async fn a_teammate_gets_only_its_own_workspaces_wiki() {
         let (_repo, home, mgr, _chats) = structured().await;
@@ -6688,10 +6689,11 @@ mod tests {
         let root = home.path().canonicalize().unwrap();
         let args = nth_line(&root.join("team").join(&t.id).join("claude-args"), 1).await;
         let wiki = |ws: &str| format!("{}/team/.shared/{ws}/wiki", root.display());
-        assert!(!args.contains("--add-dir"), "not an added folder until the page check guards it: {args}");
-        assert!(args.contains(&format!(r#""Edit(/{}/**/.claude/**)""#, wiki(&t.workspace))), "{args}");
+        assert!(args.contains(&format!("--add-dir {}", wiki(&t.workspace))), "{args}");
+        assert!(args.contains(&format!("team wiki-check --wiki '{}'", wiki(&t.workspace))), "{args}");
         assert!(!args.contains(&format!(".shared/{}", b.id)), "{args}");
-        assert!(args.contains(&format!(r#""Edit(/{}/projects/storefront/.*)""#, wiki(&t.workspace))), "{args}");
+        assert!(args.contains("--project 'storefront'"), "{args}");
+        assert!(!args.contains("--project 'api'"), "{args}");
         assert!(!args.contains("/projects/api/") && !args.contains("/projects/*/"), "{args}");
     }
 
@@ -6859,13 +6861,14 @@ mod tests {
         let chat = mgr.teammate_chat(&t.id, Path::new("/opt/moonlet")).unwrap();
         let st = chats.state(chat).unwrap();
         assert_eq!(st.mode.as_deref(), Some("acceptEdits"));
-        assert_eq!(st.add_dirs, vec![docs_dir]);
+        let wiki = format!("{own}/team/.shared/{}/wiki", t.workspace);
+        assert_eq!(st.add_dirs, vec![docs_dir, wiki.clone()]);
 
         // A chat that runs takes a change from its next message.
         change(Some("manual"), Some(vec![])).unwrap();
         let st = chats.state(chat).unwrap();
         assert_eq!(st.mode.as_deref(), Some("manual"));
-        assert_eq!(st.add_dirs, Vec::<String>::new());
+        assert_eq!(st.add_dirs, vec![wiki]);
     }
 
     /// A repository in a new folder `name` of `outer`.
