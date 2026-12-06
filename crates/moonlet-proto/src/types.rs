@@ -1166,6 +1166,9 @@ pub struct WikiList {
     pub reason: Option<String>,
     /// `index.md` first, then `team/`, then each project by name.
     pub pages: Vec<WikiPage>,
+    /// The wiki holds more than the 5,000 entries looked at.
+    #[serde(default)]
+    pub more: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
