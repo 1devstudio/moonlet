@@ -7,7 +7,7 @@
 
 ## Summary
 
-A teammate's memory (X133) is its own, and `TEAM.md` is short and rebuilt overnight. What the user and the team agreed needs a place every teammate of a workspace reads and keeps: a wiki, a folder of markdown pages that outlives any chat. This spec covers the wiki on one host: where it lives and which files count as its pages.
+A teammate's memory (X133) is its own, and `TEAM.md` is short and rebuilt overnight. What the user and the team agreed needs a place every teammate of a workspace reads and keeps: a wiki, a folder of markdown pages that outlives any chat. This spec covers the wiki on one host: where it lives, how teammates get to write it without being asked, and which files count as its pages.
 
 ## Behaviour and acceptance criteria
 
@@ -24,13 +24,24 @@ A teammate's memory (X133) is its own, and `TEAM.md` is short and rebuilt overni
 - [ ] `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `GEMINI.md`, in any letter case, are never pages.
 - [ ] Whatever lists, reads, copies or syncs the wiki asks this one check (`team_memory::is_wiki_page`).
 
+**Access**
+
+- [ ] A teammate's chat gets the rules for its own workspace's wiki, and never for another workspace's. The wiki is not one of its added folders until the page check guards it: in `acceptEdits` Claude writes an added folder's files without asking.
+- [ ] No rule allows a write in the wiki. Claude's rules ignore letter case, and a Bash redirect is matched against them too, so a rule allowing `team/*.md` would let a redirect to `team/Naming.md` replace `team/naming.md`.
+- [ ] In `team/` and each project's folder, deny rules refuse the names a rule was seen to refuse in a real `claude -p`: a space, dot or tab before `.md`, a name starting with a dot, a character outside ASCII, and every ASCII punctuation character but `-`, `?` and `\`, each its own rule (`team::BAD_PAGE_NAMES`).
+- [ ] What Claude reads its rules from (`.claude/`, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json`), and the files other agents read theirs from (`AGENTS.md`, `GEMINI.md`), are denied in the wiki at any depth, as written and in any letter case.
+- [ ] `TEAM.md` and `history/` beside the wiki stay closed to teammates.
+- [ ] A teammate's Claude loads no `CLAUDE.md` from its added folders: its settings set `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD` to `0`, which outranks the user's settings, and the variable is taken out of the environment its chat inherits.
+- [ ] When the wiki's folders are not there as real folders (a link where one belongs), or its path holds a character a rule reads as a pattern (`* ? [ ] { } ( ) ! \`), the chat gets no rule for it.
+- [ ] A session a teammate starts gets no access to the wiki.
+
 ## Data and config
 
 `<home>/team/.shared/<workspace>/wiki/`, beside the team's `TEAM.md` and `history/` (X133). Nothing is added to `team.json`.
 
 ## Security considerations
 
-- Every teammate of a workspace writes the wiki, so the daemon follows no link in it.
+- Every teammate of a workspace writes the wiki, so the daemon follows no link in it, and no rule allows a write there: Claude's rules ignore letter case, so a rule cannot tell a page from `Naming.md`.
 - A file a teammate wrote that the page check refuses is never treated as a page.
 - On the Mac's disk letter case does not tell folders apart, so `Team/x.md` would land in `team/x.md`. The page check refuses `Team/x.md` (upper case), so it is never written as a page: a page is reached only by its exact lowercase path.
 
@@ -44,6 +55,11 @@ A teammate's memory (X133) is its own, and `TEAM.md` is short and rebuilt overni
 ## Test plan
 
 - Unit (`moonlet-core/src/team_memory.rs`): the page check against a literal table; the wiki made with an empty index, an index already there kept; a file cut inside a character by the 1 MiB read limit read up to the last whole one; links in the wiki, or on the way to it, not followed; a wiki whose path a rule cannot name is not ready; nor one holding `.claude`, `.Claude`, a dot file three deep, `AGENTS.md`, a link, a FIFO or 5,001 entries.
+
+- Unit (`moonlet-core/src/team.rs`): the exact allow, deny and `env` settings of a teammate's chat, no allow rule, no hook and no added folder for the wiki; no rule for the wiki without a wiki.
+- Unit (`moonlet-core/src/session.rs`): a teammate's rules name only its own workspace's wiki; a session it starts gets none.
+- Unit (`moonlet-core/src/chat/runtime.rs`): a teammate's agent runs without `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`; another chat keeps it.
+- Manual, with real `claude -p`: the settings' `0` wins over a `1` in the environment or in project settings; a page that is a link to a file outside the wiki, existing or not, is neither read nor written without asking; `a_b.md`, a space, a tab and an emoji in `team/` are refused by the deny rules.
 
 ## Open questions
 

@@ -968,6 +968,8 @@ impl SessionManager {
         let root = self.file.with_file_name("team");
         let dir = root.join(&t.id);
         std::fs::create_dir_all(&dir)?;
+        // By its real path, as Claude resolves the wiki's rules (X142).
+        let root = root.canonicalize()?;
         Ok((dir.canonicalize()?, root.join(".shared").join(&t.workspace)))
     }
 
@@ -1078,7 +1080,17 @@ impl SessionManager {
         let (dir, shared) = self.teammate_dirs(t)?;
         crate::team_memory::ensure(&dir, &shared)?;
         let projects: Vec<String> = self.projects_for_teammate(t).into_iter().map(|p| p.name).collect();
-        Ok(crate::team::chat_launch(t, &projects, &self.code_dirs(), &dir, bin))
+        let wiki = crate::team_memory::wiki_ready(&shared);
+        let wiki_projects = self.workspace_project_names(&t.workspace);
+        let access = wiki.as_deref().map(|dir| crate::team::WikiAccess { dir, projects: &wiki_projects });
+        Ok(crate::team::chat_launch(t, &projects, &self.code_dirs(), &dir, access, bin))
+    }
+
+    /// The names of the projects workspace `ws` holds.
+    fn workspace_project_names(&self, ws: &str) -> Vec<String> {
+        let all = self.list_projects();
+        let st = self.state.lock().unwrap();
+        all.into_iter().filter(|p| st.holds_project(ws, &p.id, None)).map(|p| p.name).collect()
     }
 
     /// The folders that hold code on this host: each project's and the
@@ -6646,7 +6658,9 @@ mod tests {
         let args = nth_line(&dir.join("claude-args"), 1).await;
         // It writes in its own folder, and never where the sessions' code is.
         let root = home.path().canonicalize().unwrap();
-        assert!(args.contains(&format!(r#""Edit(/{}/team/{}/**)"]"#, root.display(), t.id)), "{args}");
+        assert!(args.contains(&format!(r#""Edit(/{}/team/{}/**)""#, root.display(), t.id)), "{args}");
+        // And the rules for its team's wiki name it by its real path (X142).
+        assert!(args.contains(&format!(r#""Edit(/{}/team/.shared/{}/wiki/**/.claude/**)""#, root.display(), t.workspace)), "{args}");
         assert!(args.contains(&format!(r#""Edit(/{}/worktrees/**)""#, root.display())), "{args}");
         // By the path the folder was given by too, when a link leads to it.
         assert!(args.contains(&format!(r#""Edit(/{}/worktrees/**)""#, home.path().display())), "{args}");
@@ -6657,6 +6671,30 @@ mod tests {
         drop(chats);
     }
 
+    /// X142: a teammate's rules name its own workspace's wiki, never another's.
+    #[tokio::test]
+    async fn a_teammate_gets_only_its_own_workspaces_wiki() {
+        let (_repo, home, mgr, _chats) = structured().await;
+        let b = mgr.create_workspace(WorkspaceCreate { name: "Other".into(), color: WorkspaceColor::Blue, move_sections: vec![], claude_profile: None }).unwrap();
+        // One project in each workspace: a page only for its own (QA D3).
+        let code = tempfile::tempdir().unwrap();
+        mgr.add_project(&repo_in(code.path(), "storefront").await.display().to_string()).await.unwrap();
+        let other = mgr.create_section(&b.id, "Other").unwrap();
+        mgr.add_project_to(&repo_in(code.path(), "api").await.display().to_string(), Some(&other.id), None).await.unwrap();
+        let quinn = mgr.hire_teammate(TeamHire { workspace: b.id.clone(), name: "Quinn".into(), role: "QA".into(), ..Default::default() }).unwrap();
+        mgr.teammate_chat(&quinn.id, Path::new("/opt/moonlet")).unwrap();
+        let (t, _chat) = teammate(&mgr, vec![]).await;
+        assert_ne!(t.workspace, b.id);
+        let root = home.path().canonicalize().unwrap();
+        let args = nth_line(&root.join("team").join(&t.id).join("claude-args"), 1).await;
+        let wiki = |ws: &str| format!("{}/team/.shared/{ws}/wiki", root.display());
+        assert!(!args.contains("--add-dir"), "not an added folder until the page check guards it: {args}");
+        assert!(args.contains(&format!(r#""Edit(/{}/**/.claude/**)""#, wiki(&t.workspace))), "{args}");
+        assert!(!args.contains(&format!(".shared/{}", b.id)), "{args}");
+        assert!(args.contains(&format!(r#""Edit(/{}/projects/storefront/.*)""#, wiki(&t.workspace))), "{args}");
+        assert!(!args.contains("/projects/api/") && !args.contains("/projects/*/"), "{args}");
+    }
+
     #[tokio::test]
     async fn a_session_a_teammate_starts_carries_the_teammate() {
         let (repo, _home, mgr, _chats) = structured().await;
@@ -6665,7 +6703,15 @@ mod tests {
         let s = mgr.create_session(spawn_req(&r.id, "Search bug", None, Some(chat))).await.unwrap();
         assert_eq!(s.teammate.as_deref(), Some(t.id.as_str()));
         assert_eq!(s.spawned_by, None);
-        assert_eq!(mgr.team_activity().into_iter().map(|e| (e.teammate, e.text)).collect::<Vec<_>>(), [(t.id.clone(), format!("started Search bug in {}", r.name))]);
+        // Its agent gets no access to the team's wiki: no folder, no rule (X142).
+        let req = SessionCreate { agent: Some("claude".into()), prompt: Some("Fix it".into()), ..spawn_req(&r.id, "Agent", None, Some(chat)) };
+        let agent = mgr.create_session(req).await.unwrap();
+        let args = nth_line(&Path::new(&agent.path).join("claude-args"), 1).await;
+        assert!(!args.contains("--add-dir") && !args.contains("/.shared/"), "{args}");
+        assert_eq!(
+            mgr.team_activity().into_iter().map(|e| (e.teammate, e.text)).collect::<Vec<_>>(),
+            [(t.id.clone(), format!("started Search bug in {}", r.name)), (t.id.clone(), format!("started Agent in {}", r.name))]
+        );
         let own = mgr.create_session(spawn_req(&r.id, "By hand", None, None)).await.unwrap();
         assert_eq!(own.teammate, None);
         // Let go: the session stays.
