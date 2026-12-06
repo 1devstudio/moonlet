@@ -1,0 +1,179 @@
+// The team wiki's page (X142 phase 4): grouping, titles, dates and search
+// hits. No desktop-only imports, so the phone can use it through @desktop.
+import type { WikiHits, WikiList, WikiPage, WikiText } from "./protocol";
+
+export interface WikiGroup {
+  /** "index", "team" or `project:<name>`. */
+  key: string;
+  /** "" for the index, "Team-wide", or the project's name. */
+  label: string;
+  pages: WikiPage[];
+}
+
+/** The index first, then Team-wide, then each project, in the daemon's order. */
+export function wikiGroups(pages: WikiPage[]): WikiGroup[] {
+  const out: WikiGroup[] = [];
+  const at = new Map<string, WikiGroup>();
+  const add = (key: string, label: string, p: WikiPage) => {
+    let g = at.get(key);
+    if (!g) {
+      g = { key, label, pages: [] };
+      at.set(key, g);
+      out.push(g);
+    }
+    g.pages.push(p);
+  };
+  for (const p of pages) {
+    if (p.group === "index") add("index", "", p);
+    else if (p.group === "team") add("team", "Team-wide", p);
+    else add(`project:${p.project ?? ""}`, p.project ?? "", p);
+  }
+  const rank = (g: WikiGroup) => (g.key === "index" ? 0 : g.key === "team" ? 1 : 2);
+  return out.sort((a, b) => rank(a) - rank(b));
+}
+
+/** Characters that show as nothing: zero-width spaces and joiners, BOM, word joiners, soft hyphen, variation selectors. */
+const INVISIBLE = /[\s\u00ad\u034f\u180e\u200b-\u200f\u2060-\u2064\ufe00-\ufe0f\ufeff]/gu;
+const REGIONAL = /^[\u{1F1E6}-\u{1F1FF}]$/u;
+
+/** A page's file name without `.md`, in words: `release-process` → "Release process". */
+function fileWords(path: string): string {
+  const stem = (path.split("/").pop() ?? path).replace(/\.md$/i, "");
+  const words = stem.replace(/[-_]+/g, " ").trim();
+  return words ? words[0].toUpperCase() + words.slice(1) : stem;
+}
+
+/**
+ * The title a row and the reader show. Teammate-written: render it as text in
+ * a `<bdi>`, never as Markdown. A title that shows as blank falls back to the
+ * file name; a trailing joiner or lone regional indicator, which the daemon's
+ * 120-character cut can leave, is trimmed.
+ */
+export function pageTitle(p: Pick<WikiPage, "path" | "title">): string {
+  const stem = (p.path.split("/").pop() ?? "").replace(/\.md$/i, "");
+  if (p.title === stem) return fileWords(p.path);
+  const chars = Array.from(p.title);
+  while (chars.at(-1) === "\u200d") chars.pop();
+  let flags = 0;
+  while (flags < chars.length && REGIONAL.test(chars[chars.length - 1 - flags])) flags++;
+  if (flags % 2 === 1) chars.pop();
+  const title = chars.join("").trim();
+  return title.replace(INVISIBLE, "") ? title : fileWords(p.path);
+}
+
+const DAY = 86_400_000;
+
+/** A page unchanged this many days carries a "Stale" badge (U5 may change it). */
+export const STALE_DAYS = 90;
+
+export function isStale(changed: number, now: number): boolean {
+  return now - changed >= STALE_DAYS * DAY;
+}
+
+/** How long ago, for a row: "now", "3 h", "2 d", "3 wk", "4 mo", "1 yr". */
+export function shortAge(changed: number, now: number): string {
+  const ms = Math.max(0, now - changed);
+  if (ms < 3_600_000) return "now";
+  if (ms < DAY) return `${Math.floor(ms / 3_600_000)} h`;
+  const days = Math.floor(ms / DAY);
+  if (days < 14) return `${days} d`;
+  if (days < 60) return `${Math.floor(days / 7)} wk`;
+  if (days < 365) return `${Math.floor(days / 30)} mo`;
+  return `${Math.floor(days / 365)} yr`;
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** A day in words, in this machine's time zone: "2 Aug 2026". */
+export function longDate(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+}
+
+/** A row's name for a screen reader: "Release process, stale, no change since 2 Aug 2026". */
+export function rowLabel(p: WikiPage, now: number): string {
+  const day = longDate(p.changed);
+  return `${pageTitle(p)}, ${isStale(p.changed, now) ? `stale, no change since ${day}` : `changed ${day}`}`;
+}
+
+export type WikiHit = WikiHits["hits"][number];
+
+export interface HitGroup {
+  key: string;
+  label: string;
+  pages: { page: WikiPage; lines: WikiHit[] }[];
+}
+
+/** Search hits grouped as the list is, each page once with its lines. */
+export function hitGroups(hits: WikiHit[], pages: WikiPage[]): HitGroup[] {
+  const lines = new Map<string, WikiHit[]>();
+  for (const h of hits) lines.set(h.path, [...(lines.get(h.path) ?? []), h]);
+  return wikiGroups(pages.filter((p) => lines.has(p.path))).map((g) => ({
+    key: g.key,
+    label: g.label,
+    pages: g.pages.map((page) => ({ page, lines: lines.get(page.path) ?? [] })),
+  }));
+}
+
+/**
+ * The page a link in a page names, or null when it is no page of the list: a
+ * web address (open it with `openableUrl`), an anchor, or a path out of the wiki.
+ */
+export function wikiLink(href: string, from: string, pages: WikiPage[]): string | null {
+  if (/^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith("//")) return null;
+  let target = href.split(/[?#]/)[0];
+  if (!target) return null;
+  try {
+    target = decodeURIComponent(target);
+  } catch {
+    return null;
+  }
+  const parts = target.startsWith("/") ? [] : from.split("/").slice(0, -1);
+  for (const part of target.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      if (!parts.length) return null;
+      parts.pop();
+    } else parts.push(part);
+  }
+  const path = parts.join("/");
+  return pages.some((p) => p.path === path) ? path : null;
+}
+
+/** "13 pages", "1 page"; `more` (the list is not whole) adds a "+". */
+export function pageCount(pages: number, more: boolean): string {
+  return `${pages}${more ? "+" : ""} page${pages === 1 && !more ? "" : "s"}`;
+}
+
+/** "Personal · 13 pages · written by the team, read only here". */
+export function headLine(workspace: string, pages: number, more: boolean): string {
+  return `${workspace} · ${pageCount(pages, more)} · written by the team, read only here`;
+}
+
+/** '6 pages mention "release"', or 'No page mentions "kubernetes"'. */
+export function searchLine(query: string, pages: number, more: boolean): string {
+  if (pages === 0 && !more) return `No page mentions "${query}"`;
+  const one = pages === 1 && !more;
+  return `${pages}${more ? "+" : ""} page${one ? "" : "s"} mention${one ? "s" : ""} "${query}"`;
+}
+
+const REASONS: Record<NonNullable<WikiList["reason"]>, string> = {
+  folders: "a wiki folder is missing or is a link to another folder",
+  path: "its path holds a character a chat's rules read as a pattern",
+  contents: "it holds something that is not a page",
+};
+
+/** The Alert's first line when `available` is false. */
+export function unavailableLine(reason: WikiList["reason"], device = "Mac"): string {
+  const why = reason ? REASONS[reason] : undefined;
+  return `The team's wiki is unavailable on this ${device}${why ? `: ${why}` : ""}`;
+}
+
+/** Sends one daemon method; the desktop passes its `rpc` bound to a host, the phone its own. */
+export type WikiCall = <T>(method: string, params: Record<string, unknown>) => Promise<T>;
+
+export const listWiki = (call: WikiCall, workspace: string) => call<WikiList>("team.wiki", { workspace });
+export const readWikiPage = (call: WikiCall, workspace: string, path: string) =>
+  call<WikiText>("team.wiki_read", { workspace, path });
+export const searchWiki = (call: WikiCall, workspace: string, query: string) =>
+  call<WikiHits>("team.wiki_search", { workspace, query });
