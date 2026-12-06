@@ -145,6 +145,13 @@ describe("hitText", () => {
     expect(hitText("\u2067rtl\u2069 and \u200fmark\u061c")).toBe("rtl and mark");
   });
 
+  it("shows emphasis, code and inline HTML as their text, and keeps a word's own underscores and a lone star", () => {
+    expect(hitText("**needle** bold and `code needle`")).toBe("needle bold and code needle");
+    expect(hitText("__under__ and _it_ and *em*")).toBe("under and it and em");
+    expect(hitText("<b>needle</b> html line<br/>")).toBe("needle html line");
+    expect(hitText("snake_case and 2 * 3")).toBe("snake_case and 2 * 3");
+  });
+
   it("drops a link or address the daemon's window cut short", () => {
     expect(hitText("![Release flow](https://example.com/flo")).toBe("Release flow");
     expect(hitText("see [the release runb")).toBe("see the release runb");
