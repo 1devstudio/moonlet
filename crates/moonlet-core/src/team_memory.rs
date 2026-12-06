@@ -781,9 +781,14 @@ fn newest_history_day(text: &str, latest: &str) -> Option<String> {
 
 /// Whether a line of `text`'s Current part says `Permanent: yes` (5g):
 /// `Permanent` bold or not, the colon inside or after the bold, any letter
-/// case, spaces about the colon, and nothing after `yes`.
+/// case, spaces about the colon, and nothing after `yes`; never a line
+/// indented by a tab.
 fn is_permanent(text: &str) -> bool {
     part_lines(text, "current").into_iter().any(|item| {
+        // A tab in front is code, as four spaces are.
+        if item.starts_with('\t') {
+            return false;
+        }
         let (name, rest) = match item.strip_prefix("**") {
             Some(r) => match r.find("**") {
                 Some(end) => (&r[..end], &r[end + 2..]),
@@ -2525,6 +2530,7 @@ mod tests {
         page(&w, "team/i-mid-line.md", "## Current\nThis is Permanent: yes\n");
         page(&w, "team/j-past-64-kib.md", &format!("## Current\n{}Permanent: yes\n", "a line of words\n".repeat(4_200)));
         page(&w, "team/k-more-words.md", "## Current\nPermanent: yes, for now\n");
+        page(&w, "team/l-tab.md", "## Current\n\tPermanent: yes\n");
         let permanent = indexed_list(&shared, &[]).pages.into_iter().filter(|p| p.permanent).map(|p| p.path).collect::<Vec<_>>();
         assert_eq!(permanent, ["team/a-heading.md", "team/b-bold.md", "team/c-label-line.md", "team/d-bold-colon.md"]);
     }
