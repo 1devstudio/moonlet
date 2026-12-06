@@ -2,7 +2,7 @@
 // and shown in an iframe with an empty `sandbox` (no scripts, no same-origin
 // access, so no IPC) and a CSP that blocks every remote request.
 
-import MarkdownIt, { type Env, type Token } from "markdown-it";
+import MarkdownIt, { type Token } from "markdown-it";
 import DOMPurify from "dompurify";
 import hljs from "highlight.js/lib/common";
 
@@ -460,15 +460,20 @@ export function renderUserMarkdown(source: string): string {
 /** What a piece of chat Markdown is: an agent's reply, a task's description
  *  (X46), a message the user sent (X92) or a subagent's brief (X42). */
 /** Whether chat Markdown would show no trace of some of `source`'s words
- *  (X141): a link reference definition, a written link, whose target and
- *  title the shown text hides, or an image. Parsed as the chat renders it,
- *  so a definition in a list or a quote counts too; a bare URL, shown as
- *  it is, does not. */
+ *  (X141): a link's target or title, a link definition, a code fence's
+ *  info string past a known language, a table cell past its header's, and whatever else the
+ *  renderer drops. Every word of the source must show in the rendered
+ *  text as often as it is written. */
 export function markdownHidesWords(source: string): boolean {
-  const env: Env = {};
-  const tokens = chatMd.parse(source, env);
-  if (Object.keys(env.references ?? {}).length > 0) return true;
-  return tokens.some((t) => t.children?.some((c) => c.type === "image" || (c.type === "link_open" && c.markup !== "linkify" && c.info !== "auto")));
+  const counts = (text: string) => {
+    const n = new Map<string, number>();
+    for (const w of text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []) n.set(w, (n.get(w) ?? 0) + 1);
+    return n;
+  };
+  // A fence's language is not shown; only one word highlight.js knows may stand there.
+  const written = source.replace(/^([ \t>*+\-.\d)]*(?:`{3,}|~{3,})[ \t]*)([\w+#-]+)[ \t]*$/gm, (line, fence: string, lang: string) => (hljs.getLanguage(lang) ? fence : line));
+  const shown = counts(new DOMParser().parseFromString(renderChatMarkdownAs(source, "chat"), "text/html").body.textContent ?? "");
+  return [...counts(written)].some(([w, n]) => (shown.get(w) ?? 0) < n);
 }
 
 export type ChatMarkdownKind = "chat" | "task" | "user" | "brief";
