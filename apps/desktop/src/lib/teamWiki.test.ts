@@ -120,6 +120,18 @@ describe("hitGroups", () => {
     ]);
   });
 
+  it("skips a line that only repeats the page's title, keeping the page", () => {
+    const hits = [
+      { path: "team/release-process.md", line: 1, text: "# Release process" },
+      { path: "team/release-process.md", line: 5, text: "a release needs two approvals" },
+      { path: "projects/web/mobile-release.md", line: 1, text: "# **Mobile release**" },
+    ];
+    expect(hitGroups(hits, PAGES).map((g) => g.pages.map((h) => [h.page.path, h.lines.map((l) => l.text)]))).toEqual([
+      [["team/release-process.md", ["a release needs two approvals"]]],
+      [["projects/web/mobile-release.md", []]],
+    ]);
+  });
+
   it("leaves out a hit on a page the list does not hold", () => {
     expect(hitGroups([{ path: "team/gone.md", line: 1, text: "x" }], PAGES)).toEqual([]);
   });

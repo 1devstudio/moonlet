@@ -133,14 +133,15 @@ export function hitText(line: string): string {
     .trim();
 }
 
-/** Search hits grouped as the list is, each page once with its lines, as text (`hitText`). */
+/** Search hits grouped as the list is, each page once with its lines, as text (`hitText`), less a line that is just the page's title. */
 export function hitGroups(hits: WikiHit[], pages: WikiPage[]): HitGroup[] {
   const lines = new Map<string, WikiHit[]>();
   for (const h of hits) lines.set(h.path, [...(lines.get(h.path) ?? []), { ...h, text: hitText(h.text) }]);
+  // A line that only repeats the title says nothing the row does not; the page stays.
   return wikiGroups(pages.filter((p) => lines.has(p.path))).map((g) => ({
     key: g.key,
     label: g.label,
-    pages: g.pages.map((page) => ({ page, lines: lines.get(page.path) ?? [] })),
+    pages: g.pages.map((page) => ({ page, lines: (lines.get(page.path) ?? []).filter((l) => l.text !== pageTitle(page)) })),
   }));
 }
 
