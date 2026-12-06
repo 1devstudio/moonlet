@@ -1,15 +1,16 @@
 // A host on the tailnet (X57): a second scratch daemon plays the remote host,
-// listening on loopback instead of a Tailscale address. `moonletd pair`
-// prints its link; the app pairs with it from Settings › Hosts, connects,
-// offers it for new projects, and on Remove the host forgets this Mac.
+// listening on loopback instead of a Tailscale address. The spec starts a
+// pairing there as its app would; the app pairs with it from Settings ›
+// Hosts, connects, offers it for new projects, and on Remove the host
+// forgets this Mac.
 // The token goes to the app's secret store (the Keychain; in e2e builds
 // `secrets.json`), and `app-hosts.json` keeps only its hash.
 
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { $, browser, expect } from "@wdio/globals";
-import { BIN_DIR, closeSettings, fill, openSettings, sel, socketRpc, world } from "../fixtures";
+import { BIN_DIR, closeSettings, fill, openSettings, pairingLink, sel, socketRpc, world } from "../fixtures";
 
 const w = world();
 const home = join(w.root, "remote-home");
@@ -27,23 +28,7 @@ const secrets = (): Record<string, string> => JSON.parse(readFileSync(join(w.hom
 /** One request to the remote daemon over its socket, as any client may send it. */
 const remoteRpc = <T>(method: string, params: object = {}) => socketRpc<T>(sock, env, method, params);
 
-/** Runs `moonletd pair` on the remote host; resolves with the link it prints. */
-function startPairing(): { proc: ChildProcess; link: Promise<string> } {
-  const proc = spawn(join(BIN_DIR, "moonletd"), ["pair"], { env });
-  const link = new Promise<string>((resolve, reject) => {
-    let out = "";
-    proc.stdout!.on("data", (d) => {
-      out += d.toString();
-      const m = out.match(/^(moonlet:\/\/pair\?\S+)$/m);
-      if (m) resolve(m[1]);
-    });
-    proc.on("exit", (code) => reject(new Error(`moonletd pair exited ${code} before printing a link: ${out}`)));
-  });
-  return { proc, link };
-}
-
 describe("tailnet host", () => {
-  let pairing: ChildProcess | undefined;
   let name = "";
 
   before(() => {
@@ -53,7 +38,6 @@ describe("tailnet host", () => {
   });
 
   after(async () => {
-    pairing?.kill();
     try {
       execFileSync(join(BIN_DIR, "moonlet"), ["rpc", "daemon.shutdown", "{}"], { env, stdio: "pipe" });
     } catch {
@@ -63,9 +47,7 @@ describe("tailnet host", () => {
   });
 
   it("pairs with a pasted link and connects", async () => {
-    const started = startPairing();
-    pairing = started.proc;
-    const link = await started.link;
+    const link = await pairingLink(sock, env);
     name = new URL(link).searchParams.get("host")!;
 
     await openSettings("Hosts");
@@ -104,16 +86,13 @@ describe("tailnet host", () => {
   });
 
   it("refuses a second host with the same name", async () => {
-    const again = startPairing();
-    pairing = again.proc;
-    const link = await again.link;
+    const link = await pairingLink(sock, env);
     await openSettings("Hosts");
     await $(sel.settingsButton("Add host")).click();
     await fill(`${dialog}//input`, link);
     await $(`${dialog}//button[normalize-space()="Add"]`).click();
     await expect($(`${dialog}//*[@role="alert"][normalize-space()=${JSON.stringify(`A host named ${name} already exists.`)}]`)).toBeDisplayed();
     await $(`${dialog}//button[normalize-space()="Cancel"]`).click();
-    pairing.kill();
   });
 
   it("removes it, and the host forgets this Mac", async () => {
