@@ -176,6 +176,27 @@ pub fn write_taken(store: &Store, shared: &std::path::Path, projects: &[String],
     Ok(())
 }
 
+/// The member side of the purges this host missed while away (Kevin B1),
+/// applied before it detects: each version of `mine` a purge removes is
+/// dropped, never set aside, its page removed from the wiki in `shared` and
+/// from this host's wiki index kept as `index_dir/index_name`. Gives the
+/// purges' hashes, all the log may say of them.
+pub fn apply_purges(mine: &mut Manifest, folder: &Folder, shared: &std::path::Path, projects: &[String], index_dir: &std::path::Path, index_name: &str) -> anyhow::Result<Vec<[u8; 32]>> {
+    let (kept, purged) = unpurged(mine.clone(), folder);
+    let gone: Vec<String> = mine.keys().filter(|p| !kept.contains_key(*p)).cloned().collect();
+    let mut index = crate::team_memory::WikiIndex::load(index_dir, index_name);
+    let mut forgot = false;
+    for path in &gone {
+        crate::team_memory::wiki_remove(shared, path, projects)?;
+        forgot |= index.forget(path);
+    }
+    if forgot {
+        index.save(index_dir, index_name)?;
+    }
+    *mine = kept;
+    Ok(purged)
+}
+
 /// What was dropped from offers and already logged, by host: each path
 /// and purge once while the daemon runs (Kevin a112, C1), not on every
 /// round a host offers it again.
@@ -572,5 +593,41 @@ mod tests {
         lap.round(&mut c, back + 2).unwrap();
         assert_eq!((lap.page("team/x.md"), mini.page("team/x.md")), (None, None));
         assert!(!c.head.files.contains_key("team/x.md"));
+    }
+
+    /// Kevin B1: a page is purged while mini is offline, and mini edited it
+    /// meanwhile. Back, mini drops both before its round: the page is gone
+    /// from its disk and its wiki index, nothing of it reaches the central
+    /// host, and only the purge's hash is said.
+    #[test]
+    fn a_purge_made_while_a_host_was_offline_removes_its_page_there_before_its_next_round() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("team/x.md", "# Secret plan\n");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        let state = mini.team.path().join("state");
+        let mut index = crate::team_memory::WikiIndex::default();
+        index.refresh(&mini.shared(), &[], &mut u64::MAX.clone());
+        index.save(&state, "wiki-index/ws-1.json").unwrap();
+        assert!(std::fs::read_to_string(state.join("wiki-index/ws-1.json")).unwrap().contains("Secret plan"));
+        // mini goes offline and edits the page; the purge is made meanwhile.
+        mini.write("team/x.md", "# Secret plan, v2\n");
+        let through = c.head.files["team/x.md"].stamp.clone();
+        c.purges.push(Purge::new("wiki", "ws-1", "team/x.md", through));
+        c.head.files.remove("team/x.md");
+
+        let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &c.members, purges: &c.purges };
+        let shared = mini.shared();
+        let said = apply_purges(&mut mini.mine, &folder, &shared, &[], &state, "wiki-index/ws-1.json").unwrap();
+        assert_eq!(said, [<[u8; 32]>::try_from(hex(X_HASH)).unwrap()]);
+        assert_eq!(mini.page("team/x.md"), None);
+        let kept = std::fs::read_to_string(state.join("wiki-index/ws-1.json")).unwrap();
+        assert!(!kept.contains("team/x.md") && !kept.contains("Secret plan"), "{kept}");
+        let got = mini.round(&mut c, T0 + 2).unwrap();
+        assert_eq!(got, Received::default());
+        assert!(!c.head.files.contains_key("team/x.md"));
+        assert_eq!(c.store.get(&sha(b"# Secret plan, v2\n")), None);
     }
 }

@@ -905,6 +905,12 @@ impl WikiIndex {
         self.unsaved
     }
 
+    /// Forgets page `path`, as when it is purged: its title is kept no
+    /// longer. Returns whether the index knew it.
+    pub fn forget(&mut self, path: &str) -> bool {
+        self.pages.remove(path).is_some()
+    }
+
     /// Brings the index up to the wiki's pages in `shared`: a page gone is
     /// dropped, and a page new or changed (size or change time) is read,
     /// at most [`HISTORY_READ_MOST`] of it, while `budget` lasts; what it
