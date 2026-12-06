@@ -31,11 +31,13 @@ The user asks an agent to change a teammate's profile ("make Mira's chat Auto an
 - [x] A process that does not run in a moonlet session's terminal or a teammate's chat is refused, whatever terminal it names (`session_e2e.rs` › `an_agent_changes_a_teammates_profile_and_the_user_allows_what_widens_it`). A session a teammate started changes nothing.
 - [x] The needs-input mark shows on a teammate whose profile change waits. Hires show on the workspace's team overview (`team.test.ts` › "what agents ask the user about the team (X141)"; `team.e2e.ts` › "allows a profile change and a hire an agent asked for")
 - [x] A teammate with the switch on is told the commands in its chat's first message (`team::tests::a_teammate_let_change_profiles_is_told_how`)
+- [x] Every field of an ask is one line, so words an agent wrote cannot start a change of their own; instructions and a routine's text keep their lines, with other control characters and those that reorder or hide text dropped, and come after every one-line change. The card shows them as Markdown in a framed block under their field, with Raw to see them as written; as written always when the formatted text would miss a word that is written (a link's target or title, a link definition, a fence's info past its language, an extra table cell) (`team.test.ts` › "shows instructions as they are when their Markdown would hide words"; `team::tests::what_steers_a_strong_teammate_waits_for_the_user`; `team::tests::a_hire_an_agent_asks_for_shows_what_the_teammate_would_reach`; `team.test.ts` › "shows instructions over several lines as Markdown under their field, a one-line change as it is")
+- [x] The cards under a teammate's chat take at most 30% of the window, however many wait: they scroll, and a card's changes scroll inside it so Allow and Deny stay in view (`team.e2e.ts` › "shows long instructions an agent asked for as Markdown that scrolls above Allow")
 
 ## UI
 
-- Under a teammate's chat, a "Profile change" card: the title, one line for each change, Allow and Deny.
-- On the team overview, above the table, a "Hire" card: the title, the lines, Hire and Deny.
+- Under a teammate's chat, a "Profile change" card, at most 30% of the window: the title, one line for each change, then instructions and routine text as Markdown in a framed block with Raw, scrolling, then Allow and Deny.
+- On the team overview, above the table, a "Hire" card: the title, the lines (instructions as on a Profile change card), Hire and Deny.
 - In Routines › Limits: "Change teammates' profiles", Not allowed / Allowed.
 
 ## Protocol and RPCs

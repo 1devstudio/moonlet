@@ -7,9 +7,9 @@ import { cx } from "../lib/cx";
 import { rpc } from "../lib/daemon";
 import { M, type AgentState, type Session, type SettingsAsk, type Teammate, type WorkspaceColor } from "../lib/protocol";
 import { errorMessage, selectSession, shownWorkspace, useStore } from "../lib/store";
-import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, type WorkLine, END_LABEL, teamDay, teamOverview, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, connectorSwitches, noConnectors, toggleConnector, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, limitCard, reportsOptions, sessionMode, teammateNotice, teammateWork, queueHint, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects, profileAsks } from "../lib/team";
+import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, type WorkLine, END_LABEL, teamDay, teamOverview, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, connectorSwitches, noConnectors, toggleConnector, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, limitCard, reportsOptions, sessionMode, teammateNotice, teammateWork, queueHint, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects, profileAsks, askLine } from "../lib/team";
 import { activityOf, answerBoardAsk, answerSettingsAsk, cancelQueued, asksOf, boardAsksOf, settingsAsksOf, hire, letGo, openOverview, openTeammate, setPaused, startChat, stopAll, takeOver, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
-import { AgentView } from "./AgentView";
+import { AgentView, Markdown } from "./AgentView";
 import { Memory } from "./TeamMemory";
 import { Routines } from "./TeamRoutines";
 import { Menu } from "./Menu";
@@ -338,16 +338,22 @@ export function TeammateView({ host, id }: { host: string; id: string }) {
  *  as it is and as it would be. */
 function ProfileAskCard({ host, ask }: { host: string; ask: SettingsAsk }) {
   return (
-    <div role="group" aria-label={ask.teammate ? "Profile change" : "Hire"} className="flex flex-col gap-2 rounded-[10px] border border-border bg-panel p-3">
-      <span className="ui-text-13 font-medium text-fg">{ask.title}</span>
-      <ul className="flex flex-col gap-0.5 ui-text-12 text-muted">
-        {ask.lines.map((l) => (
-          <li key={l} className="whitespace-pre-wrap break-words">
-            {l}
-          </li>
-        ))}
+    <div role="group" aria-label={ask.teammate ? "Profile change" : "Hire"} className="flex max-h-[calc(30vh-2rem)] shrink-0 flex-col gap-2 rounded-[10px] border border-border bg-panel p-3">
+      <span className="shrink-0 ui-text-13 font-medium text-fg">{ask.title}</span>
+      {/* Long instructions scroll here, so Allow and Deny stay in view. */}
+      <ul aria-label="Changes" className="flex min-h-0 flex-col gap-1 overflow-y-auto ui-text-12 text-muted">
+        {ask.lines.map((l) => {
+          const block = askLine(l);
+          return block ? (
+            <AskBlock key={l} {...block} />
+          ) : (
+            <li key={l} className="whitespace-pre-wrap break-words">
+              {l}
+            </li>
+          );
+        })}
       </ul>
-      <div className="flex gap-2">
+      <div className="flex shrink-0 gap-2">
         <Button size="sm" variant="primary" onClick={() => answerSettingsAsk(host, ask.id, true)}>
           {ask.teammate ? "Allow" : "Hire"}
         </Button>
@@ -356,6 +362,32 @@ function ProfileAskCard({ host, ask }: { host: string; ask: SettingsAsk }) {
         </Button>
       </div>
     </div>
+  );
+}
+
+/** Text over several lines in an ask (X141), such as instructions: framed
+ *  under its field, so a line inside cannot pass for a change of its own.
+ *  Shown as Markdown, or as written ("Raw"); as written always when its
+ *  Markdown would hide words the teammate still gets. */
+function AskBlock({ label, markdown, hides }: { label: string; markdown: string; hides: boolean }) {
+  const [raw, setRaw] = useState(false);
+  const shownRaw = raw || hides;
+  return (
+    <li className="flex min-w-0 flex-col gap-1 break-words">
+      <div className="flex items-center gap-2">
+        <span className="min-w-0 flex-1">{label}:</span>
+        {hides ? (
+          <span className="ui-text-11.5 text-faint">As written: its Markdown would hide words</span>
+        ) : (
+          <button type="button" aria-pressed={raw} onClick={() => setRaw(!raw)} className="ui-text-11.5 text-faint hover:text-fg">
+            {raw ? "Formatted" : "Raw"}
+          </button>
+        )}
+      </div>
+      <div aria-label={`${label}, ${shownRaw ? "as written" : "formatted"}`} className="min-w-0 rounded-[6px] border border-border bg-bg px-3 py-1 text-fg">
+        {shownRaw ? <pre className="whitespace-pre-wrap break-words py-1 font-mono ui-text-12">{markdown}</pre> : <Markdown text={markdown} />}
+      </div>
+    </li>
   );
 }
 
@@ -374,7 +406,8 @@ function TeammateCards({ host, t, onLimits }: { host: string; t: Teammate; onLim
   }, [t.at_limit]);
   if (mine.length === 0 && changes.length === 0 && !limit && !notice) return null;
   return (
-    <div className="flex shrink-0 flex-col gap-2 border-t border-border p-3">
+    // At most 30% of the window, however many wait: they scroll.
+    <div className="flex max-h-[30vh] shrink-0 flex-col gap-2 overflow-y-auto border-t border-border p-3">
       {changes.map((a) => (
         <ProfileAskCard key={a.id} host={host} ask={a} />
       ))}

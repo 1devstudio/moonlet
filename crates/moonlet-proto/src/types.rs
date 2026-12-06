@@ -1211,7 +1211,8 @@ pub struct SettingsAsk {
     pub title: String,
     /// Who asked: a session's name or a teammate's.
     pub by: String,
-    /// Each change as "Mode of chat: Manual → Auto".
+    /// Each change as "Mode of chat: Manual → Auto"; text over several
+    /// lines, such as instructions, as "Instructions of Mira:\n<Markdown>".
     pub lines: Vec<String>,
     pub at: u64,
 }

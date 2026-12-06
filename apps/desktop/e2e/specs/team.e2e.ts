@@ -327,4 +327,45 @@ describe("team", () => {
     await expect(row("Rhea")).toBeDisplayed();
     await expect($('//table[@aria-label="Teammates"]//tr[@data-teammate="Rhea"]')).toHaveText(expect.stringContaining("QA"));
   });
+
+  // Long Markdown instructions scroll inside the card, which keeps to 30% of
+  // the window, so Allow stays in view.
+  it("shows long instructions an agent asked for as Markdown that scrolls above Allow", async () => {
+    for (const t of rpc<Teammate[]>(w, "team.list", {})) rpc(w, "team.let_go", { id: t.id });
+    const [project] = rpc<{ id: string }[]>(w, "project.list", {});
+    const s = rpc<{ id: string; path: string; workspace_id: string }>(w, "session.create", { project_id: project.id, name: "Long ask", agent: "none" });
+    // A teammate that changes tasks acts unasked, so new instructions wait for the user.
+    const nell = rpc<Teammate>(w, "team.hire", { workspace: s.workspace_id, name: "Nell", role: "CTO" });
+    rpc(w, "team.update", { id: nell.id, board_changes: true });
+    await expect(row("Nell")).toBeDisplayed();
+    // As an agent passes a file of Markdown: `--instructions "$(cat SKILL.md)"`.
+    const steps = Array.from({ length: 80 }, (_, i) => `- **Step ${i + 1}**: hand it over`).join("\n");
+    fs.writeFileSync(path.join(s.path, "NELL.md"), `You are Nell.\n\n## Delegate\n\n${steps}\n`);
+    rpc(w, "terminal.create", {
+      cwd: s.path,
+      session_id: s.id,
+      command: ["/bin/sh", "-c", `"${path.join(BIN_DIR, "moonlet")}" team set Nell --chat-mode auto --instructions "$(cat NELL.md)"; exec sleep 600`],
+      title: "e2e-team",
+    });
+
+    await row("Nell").click();
+    const card = $('//div[@role="group"][@aria-label="Profile change"]');
+    await expect(card.$('.//h2[normalize-space()="Delegate"]')).toBeExisting();
+    await expect(card.$('.//strong[normalize-space()="Step 80"]')).toBeExisting();
+    // Each one-line change comes before the long text, so none is out of view.
+    await expect(card.$('.//ul[@aria-label="Changes"]/li[1]')).toHaveText("Mode of Nell's chat: Manual → Auto");
+    // The area under the chat, with every card in it, keeps to 30% of the window.
+    const height = await $('//div[@role="group"][@aria-label="Profile change"]/..').getSize("height");
+    const viewport = await browser.execute(() => window.innerHeight);
+    expect(height).toBeLessThanOrEqual(Math.ceil(viewport * 0.3));
+    // Raw shows the instructions as they will be saved.
+    await card.$('.//button[normalize-space()="Raw"]').click();
+    await expect(card.$(".//pre")).toHaveText(expect.stringContaining("## Delegate\n\n- **Step 1**: hand it over"));
+    const allow = card.$('.//button[normalize-space()="Allow"]');
+    await expect(allow).toBeDisplayedInViewport();
+    await allow.click();
+    await expect(card).not.toBeExisting();
+    await browser.waitUntil(() => rpc<Teammate[]>(w, "team.list", {})[0].chat_mode === "auto");
+    expect(rpc<{ instructions: string }[]>(w, "team.list", {})[0].instructions).toContain("## Delegate\n\n- **Step 1**: hand it over");
+  });
 });

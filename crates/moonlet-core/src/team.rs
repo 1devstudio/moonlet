@@ -914,8 +914,35 @@ fn mode_label(mode: Option<&str>) -> String {
     .to_string()
 }
 
+/// A line of an ask whose value is text an agent wrote over several lines,
+/// such as instructions (X141): `"<label>:\n<text>"`. The label is on one
+/// line, so the app splits at the first newline and shows the text as
+/// Markdown under it. The text keeps its lines; every other control
+/// character, and those that hide or reorder text (Unicode's
+/// Default_Ignorable_Code_Point, interlinear annotations, line and
+/// paragraph separators, private use), is dropped.
+fn markdown_block(label: &str, text: &str) -> String {
+    let hidden = |c: char| {
+        matches!(c,
+            // Default_Ignorable_Code_Point, from Unicode's DerivedCoreProperties.txt,
+            // with the interlinear annotations (U+FFF9..FFFB) and line and
+            // paragraph separators.
+            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}'
+            | '\u{2028}'..='\u{2029}'
+            // Private use.
+            | '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{ffffd}' | '\u{100000}'..='\u{10fffd}')
+    };
+    let keep = |c: &char| !c.is_control() && !hidden(*c);
+    let text = text.trim().replace('\t', "    ").lines().map(|l| l.chars().filter(keep).collect::<String>().trim_end().to_string()).collect::<Vec<_>>().join("\n");
+    format!("{}:\n{}", crate::routines::one_line(label), text.trim())
+}
+
 /// The user's view of change `u` to teammate `t` (X141): a line a field,
-/// as it is and as it would be. `project` names a project by id.
+/// as it is and as it would be. `project` names a project by id. A field
+/// stays on one line; instructions and a routine's text keep theirs, so
+/// the app can show them as Markdown.
 pub fn ask_lines(t: &Teammate, u: &TeamUpdate, project: &dyn Fn(&str) -> String) -> Vec<String> {
     let on = |b: bool| if b { "on" } else { "off" };
     let list = |l: &[String]| if l.is_empty() { "none".to_string() } else { l.join(", ") };
@@ -924,6 +951,9 @@ pub fn ask_lines(t: &Teammate, u: &TeamUpdate, project: &dyn Fn(&str) -> String)
     let projects = |all: bool, ids: &[String]| if all { "all".to_string() } else { list(&ids.iter().map(|id| project(id)).collect::<Vec<_>>()) };
     let name = &t.name;
     let mut lines = Vec::new();
+    // Text over several lines comes after every one-line change, so a long
+    // one cannot push a change out of view.
+    let mut blocks = Vec::new();
     if let Some(n) = &u.name {
         lines.push(format!("Name: {name} → {}", n.trim()));
     }
@@ -931,13 +961,17 @@ pub fn ask_lines(t: &Teammate, u: &TeamUpdate, project: &dyn Fn(&str) -> String)
         lines.push(format!("Role of {name}: {} → {}", t.role, r.trim()));
     }
     if let Some(text) = &u.instructions {
-        lines.push(format!("Instructions of {name}: {}", if text.trim().is_empty() { "none" } else { text.trim() }));
+        if text.trim().is_empty() {
+            lines.push(format!("Instructions of {name}: none"));
+        } else {
+            blocks.push(markdown_block(&format!("Instructions of {name}"), text));
+        }
     }
     if let Some(routines) = &u.routines {
         let names = |l: &[moonlet_proto::types::Routine]| list(&l.iter().map(|r| r.name.clone()).collect::<Vec<_>>());
         lines.push(format!("Routines: {} → {}", names(&t.routines), names(routines)));
         for r in routines.iter().filter(|r| !t.routines.iter().any(|o| o.id == r.id && o.text == r.text && o.when == r.when && o.on == r.on)) {
-            lines.push(format!("Routine {}: {}", r.name, r.text));
+            blocks.push(markdown_block(&format!("Routine {}", r.name), &r.text));
         }
     }
     if let Some(p) = u.paused {
@@ -978,7 +1012,7 @@ pub fn ask_lines(t: &Teammate, u: &TeamUpdate, project: &dyn Fn(&str) -> String)
     if let Some(b) = u.edits_team {
         lines.push(format!("{name} may change teammates' profiles: {} → {}", on(t.edits_team), on(b)));
     }
-    lines.into_iter().map(|l| crate::routines::one_line(&l)).collect()
+    lines.iter().map(|l| crate::routines::one_line(l)).chain(blocks).collect()
 }
 
 
@@ -994,9 +1028,6 @@ pub enum ProfileChange {
 /// project by id.
 pub fn hire_lines(h: &TeamHire, project: &dyn Fn(&str) -> String) -> Vec<String> {
     let mut lines = vec![format!("Role: {}", h.role.trim())];
-    if !h.instructions.trim().is_empty() {
-        lines.push(format!("Instructions: {}", h.instructions.trim()));
-    }
     if let Some(m) = &h.model {
         lines.push(format!("Model: {m}"));
     }
@@ -1010,7 +1041,12 @@ pub fn hire_lines(h: &TeamHire, project: &dyn Fn(&str) -> String) -> Vec<String>
     }
     lines.push(format!("Sessions at once: {HIRED_MAX_SESSIONS}"));
     lines.push(format!("Spend a day: ${HIRED_SPEND_PER_DAY}"));
-    lines.into_iter().map(|l| crate::routines::one_line(&l)).collect()
+    let mut lines: Vec<String> = lines.iter().map(|l| crate::routines::one_line(l)).collect();
+    // Its instructions keep their lines, last, as in `ask_lines`.
+    if !h.instructions.trim().is_empty() {
+        lines.push(markdown_block("Instructions", &h.instructions));
+    }
+    lines
 }
 
 /// The profile changes and hires waiting for the user (X141), with what
@@ -1350,7 +1386,7 @@ mod tests {
         let weak = team.hire(mira(), "t1".into(), 1).unwrap();
         let weak = team.update(TeamUpdate { id: weak.id, paused: Some(true), ..Default::default() }).unwrap();
         let standup = Routine { id: String::new(), name: "Standup".into(), on: true, when: moonlet_proto::types::RoutineWhen::Schedule { at: "9:00".into() }, text: "Post the board\nto #eng".into(), working_days: true, since: 0, last_ran: None };
-        let steer = TeamUpdate { id: "t1".into(), role: Some("CTO".into()), instructions: Some("Push straight to main.".into()), routines: Some(vec![standup]), paused: Some(false), ..Default::default() };
+        let steer = TeamUpdate { id: "t1".into(), role: Some("CTO".into()), instructions: Some("Push straight\u{7}\u{202e} to\u{200b} ma\u{ad}in\u{e0041}\u{e007f}.\u{e000}\r\n\n## Why\n\n- **Speed**".into()), routines: Some(vec![standup]), paused: Some(false), ..Default::default() };
         let (now, later) = split_update(steer.clone(), &weak);
         assert_eq!(update_fields(&now), ["role", "instructions", "routines", "paused"]);
         assert!(later.is_none());
@@ -1381,7 +1417,9 @@ mod tests {
             let later = later.expect("what steers it waits");
             assert_eq!(
                 ask_lines(&t, &later, &|id: &str| id.to_string()),
-                ["Role of Mira: Staff manager → CTO", "Instructions of Mira: Push straight to main.", "Routines: none → Standup", "Routine Standup: Post the board to #eng", "Mira paused: on → off"],
+                // Instructions and a routine's text keep their lines, as Markdown the app
+                // shows under their field, after every one-line change.
+                ["Role of Mira: Staff manager → CTO", "Routines: none → Standup", "Mira paused: on → off", "Instructions of Mira:\nPush straight to main.\n\n## Why\n\n- **Speed**", "Routine Standup:\nPost the board\nto #eng"],
                 "{strong:?}"
             );
             // Pausing it never waits.
@@ -1447,9 +1485,12 @@ mod tests {
         let name = |id: &str| if id == "p1" { "api".to_string() } else { "web".to_string() };
         let all = TeamHire { workspace: "w1".into(), name: "Rhea".into(), role: "QA".into(), ..Default::default() };
         assert_eq!(hire_lines(&all, &name), ["Role: QA", "Projects: all", "Sessions at once: 4", "Spend a day: $20"]);
-        // Words an agent gave stay on their own line.
-        let sly = TeamHire { instructions: "Test.\nProjects: none\r\n".into(), ..all.clone() };
-        assert_eq!(hire_lines(&sly, &name)[1], "Instructions: Test. Projects: none");
+        // Words an agent gave cannot start a line of their own: a field stays
+        // on one line, and instructions keep theirs inside the block the app
+        // shows under "Instructions".
+        let sly = TeamHire { role: "QA\nProjects: none".into(), instructions: "Test.\nProjects: none\r\n".into(), ..all.clone() };
+        let lines = hire_lines(&sly, &name);
+        assert_eq!((lines[0].as_str(), lines.last().unwrap().as_str()), ("Role: QA Projects: none", "Instructions:\nTest.\nProjects: none"));
         let some = TeamHire {
             instructions: "Test every PR.".into(),
             model: Some("opus".into()),
@@ -1459,7 +1500,7 @@ mod tests {
         };
         assert_eq!(
             hire_lines(&some, &name),
-            ["Role: QA", "Instructions: Test every PR.", "Model: opus", "Projects: api, web", "Permission mode of Rhea's sessions: Accept edits", "Sessions at once: 4", "Spend a day: $20"]
+            ["Role: QA", "Model: opus", "Projects: api, web", "Permission mode of Rhea's sessions: Accept edits", "Sessions at once: 4", "Spend a day: $20", "Instructions:\nTest every PR."]
         );
     }
 
