@@ -792,6 +792,10 @@ export interface Session {
   archived_restore?: { kind: string; title: string; agent: string | null }[];
   /** Its pull request's number, kept by the daemon. */
   pr?: number | null;
+  /** The pull requests it opened, in the order they were linked (X140). */
+  prs?: LinkedPr[];
+  /** Numbers of PRs the user took out of `prs` (X140). */
+  pr_unlinked?: number[];
   /** The workspace the session belongs to (X32). */
   workspace_id?: string | null;
   model?: string | null;
@@ -1296,6 +1300,21 @@ export interface PullRequest {
   /** The PR branch's last commit; GitHub keeps it after a merge (X55). */
   head_oid?: string | null;
 }
+
+/** How a pull request got into a session's list (X140). */
+export type PrLink = "created" | "found" | "manual";
+
+/** A pull request the session opened (X140). */
+export interface LinkedPr {
+  number: number;
+  url: string;
+  how: PrLink;
+  at: number;
+}
+
+/** A PR of a session's list with its state: `gh.session_prs` (X140). The
+ *  state is `unknown` for one GitHub did not answer for. */
+export type SessionPr = PullRequest & { how: PrLink };
 
 /** A session's PR as the daemon last heard it from GitHub (X108). */
 export interface KnownPr {
@@ -1910,6 +1929,9 @@ export const M = {
   prStatus: "gh.pr_status",
   prStack: "gh.pr_stack",
   prKnown: "gh.pr_known",
+  sessionPrs: "gh.session_prs",
+  sessionLinkPr: "session.link_pr",
+  sessionUnlinkPr: "session.unlink_pr",
   ghAutoFix: "gh.auto_fix",
   fsList: "fs.list",
   fsFiles: "fs.files",

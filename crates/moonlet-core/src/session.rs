@@ -3915,7 +3915,8 @@ impl SessionManager {
         if url.is_some_and(|u| u != pr.url) {
             return Err(refused());
         }
-        self.link_pr(path, number, &pr.url, PrLink::Manual, true)?;
+        // An old PR linked beside an open current one does not replace it.
+        self.link_pr(path, number, &pr.url, PrLink::Manual, pr.state == "open" || s.pr.is_none())?;
         self.prs.set_merged(&s.project_id, &pr, now_ms());
         Ok(pr)
     }
@@ -3964,7 +3965,7 @@ impl SessionManager {
         let mut linked = false;
         for one in made.iter().take(LINKED_PRS_MAX) {
             let Ok(Some(pr)) = git::pr_view(path, Some(one.number)).await else { continue };
-            if pr.url == one.url && self.link_pr(path, pr.number, &pr.url, PrLink::Created, false).is_ok() {
+            if (one.url.is_empty() || pr.url == one.url) && self.link_pr(path, pr.number, &pr.url, PrLink::Created, false).is_ok() {
                 linked = true;
             }
         }
@@ -3982,6 +3983,12 @@ impl SessionManager {
             Some(n) => git::pr_view(path, Some(n)).await?,
             None => None,
         };
+        // A PR saved before the list existed joins it.
+        if let Some(pr) = &known
+            && !s.prs.iter().any(|l| l.number == pr.number)
+        {
+            self.link_pr(path, pr.number, &pr.url, PrLink::Found, false)?;
+        }
         if known.as_ref().is_some_and(|pr| pr.state == "open") {
             return Ok(known);
         }
@@ -3999,6 +4006,10 @@ impl SessionManager {
         }
         // A PR the session opened on a branch of another name.
         for n in other_prs_to_check(&s.prs, s.pr) {
+            // A merged PR cannot change: it is not asked about again.
+            if self.prs.merged(&s.project_id, n).is_some() {
+                continue;
+            }
             if let Ok(Some(pr)) = git::pr_view(path, Some(n)).await
                 && pr.state == "open"
             {
