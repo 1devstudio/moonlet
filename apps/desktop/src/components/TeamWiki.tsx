@@ -2,7 +2,7 @@
 // A list column (index, Team-wide, each project, or search hits) and a
 // reader. Titles and search lines are teammate-written: text only, in <bdi>.
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { AlertTriangle, ChevronRight, Search, Users } from "lucide-react";
+import { AlertTriangle, ChevronLeft, ChevronRight, Search, Users } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { markParts } from "../lib/artifacts";
 import { cx } from "../lib/cx";
@@ -12,9 +12,12 @@ import type { WikiHits, WikiList, WikiPage, WikiText } from "../lib/protocol";
 import { errorMessage, errorToast, projKey, useStore } from "../lib/store";
 import {
   type WikiCall,
+  type WikiHistory,
   firstPage,
   groupLabel,
   headLine,
+  historyGo,
+  historyStep,
   hitGroups,
   isStale,
   listWiki,
@@ -32,7 +35,7 @@ import {
   wikiLink,
 } from "../lib/teamWiki";
 import { ProjectMarkView } from "./SessionRowView";
-import { Button, Kbd, Pane, fieldRingCls, inputCls, ringCls } from "./ui";
+import { Button, IconButton, Kbd, Pane, fieldRingCls, inputCls, ringCls } from "./ui";
 
 /** The wiki's own keys show the focus rings, as Tab does (`main.tsx` adds `kbd-nav` on Tab, a click takes it off). */
 const keyboardNav = () => document.body.classList.add("kbd-nav");
@@ -142,13 +145,14 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
   const now = useNow();
   const [list, setList] = useState<WikiList | null>(null);
   const [listError, setListError] = useState<string | null>(null);
-  const [shown, setShown] = useState<string | null>(null);
+  const [history, setHistory] = useState<WikiHistory>({ at: -1, paths: [] });
   const [page, setPage] = useState<PageState | null>(null);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<{ query: string; found: WikiHits } | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [failed, setFailed] = useState<Set<string>>(new Set());
   const search = useRef<HTMLInputElement>(null);
+  const shown = history.paths[history.at] ?? null;
   const scroller = useRef<HTMLDivElement>(null);
   // New results (or the list again) show from the top.
   useEffect(() => scroller.current?.scrollTo({ top: 0 }), [hits]);
@@ -160,7 +164,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
       (l) => {
         setList(l);
         const first = firstPage(l.pages);
-        setShown((s) => s ?? first);
+        setHistory((h) => (h.at >= 0 || !first ? h : historyGo(h, first)));
       },
       (e) => setListError(errorMessage(e)),
     );
@@ -198,7 +202,9 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
     };
   }, [call, workspace, query]);
 
-  const open = (path: string) => setShown(path);
+  const open = (path: string) => setHistory((h) => historyGo(h, path));
+  const back = () => setHistory((h) => historyStep(h, -1));
+  const forward = () => setHistory((h) => historyStep(h, 1));
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -207,7 +213,8 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
         e.preventDefault();
         keyboardNav();
         search.current?.focus();
-      }
+      } else if (e.metaKey && e.key === "[") back();
+      else if (e.metaKey && e.key === "]") forward();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -402,7 +409,13 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
           </nav>
           <section aria-label="Wiki page" className="flex min-w-0 flex-1 flex-col">
             <div className="flex h-ui-38 shrink-0 items-center gap-1 border-b border-border pl-3 pr-5">
-              <nav aria-label="Wiki page path" className="flex min-w-0 items-center gap-1 ui-text-12.5 text-muted">
+              <IconButton title="Back (⌘[)" disabled={history.at <= 0} onClick={back}>
+                <ChevronLeft size={14} />
+              </IconButton>
+              <IconButton title="Forward (⌘])" disabled={history.at >= history.paths.length - 1} onClick={forward}>
+                <ChevronRight size={14} />
+              </IconButton>
+              <nav aria-label="Wiki page path" className="ml-2 flex min-w-0 items-center gap-1 ui-text-12.5 text-muted">
                 <span className="shrink-0">Wiki</span>
                 {group && (
                   <>
