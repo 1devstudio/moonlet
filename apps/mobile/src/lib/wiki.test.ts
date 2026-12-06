@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { backLabel, hitLabel, hostTrouble, offersWiki, teamWikis, voiceOverLabel, wikiRowText } from "./wiki";
+import { backLabel, hitLabel, hostTrouble, offersWiki, teamWikis, voiceOverLabel, wikiRowText, withoutTitle } from "./wiki";
 
 const NOW = 1_796_558_400_000;
 const HOUR = 3_600_000;
@@ -51,6 +51,18 @@ describe("teamWikis", () => {
       { host: "mac", workspace: "personal" },
       { host: "mac", workspace: "acme" },
     ]);
+  });
+});
+
+describe("withoutTitle", () => {
+  it("drops the page's opening # line, which the screen shows as its title", () => {
+    expect(withoutTitle("# Release process\n\n## Current\n\n- Weekly.\n")).toBe("\n## Current\n\n- Weekly.\n");
+    expect(withoutTitle("\ufeff\n# Release process\nText\n")).toBe("Text\n");
+  });
+
+  it("keeps a page that opens with anything else", () => {
+    expect(withoutTitle("## Current\n# Later\n")).toBe("## Current\n# Later\n");
+    expect(withoutTitle("Intro\n# Title\n")).toBe("Intro\n# Title\n");
   });
 });
 

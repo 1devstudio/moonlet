@@ -22,6 +22,11 @@ export function teamWikis(shown: { host: string; id: string } | null, team: Reco
   return Object.entries(team).flatMap(([host, mates]) => (connected(host) ? [...new Set(mates.map((t) => t.workspace))].map((workspace) => ({ host, workspace })) : []));
 }
 
+/** A page's text without its opening `# ` line: the screen shows the title above the page's date. */
+export function withoutTitle(text: string): string {
+  return text.replace(/^﻿?(?:[ \t]*\n)*# [^\n]*(?:\n|$)/, "");
+}
+
 /** Whether a Wiki row shows: once the list is read, or when reading it failed
  *  here. A moonletd from before X142 refuses a phone (`forbidden`) or does
  *  not know the method; it has no wiki to offer. */
