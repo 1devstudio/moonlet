@@ -55,8 +55,9 @@ describe("pageTitle", () => {
     expect(pageTitle(page("team/a.md", "Flag \u{1F1F5}\u{1F1F1}"))).toBe("Flag \u{1F1F5}\u{1F1F1}");
   });
 
-  it("keeps bidi controls for the page to isolate", () => {
-    expect(pageTitle(page("team/a.md", "abc\u202edef"))).toBe("abc\u202edef");
+  it("drops the bidi controls that would reorder a title: overrides, embeddings, isolates and marks", () => {
+    expect(pageTitle(page("team/a.md", "safe \u202etxt.exe"))).toBe("safe txt.exe");
+    expect(pageTitle(page("team/a.md", "a\u202ab\u202bc\u202cd\u202de\u2066f\u2067g\u2068h\u2069i\u200ej\u200fk\u061cl"))).toBe("abcdefghijkl");
   });
 });
 
@@ -137,6 +138,11 @@ describe("hitText", () => {
     );
     expect(hitText("![Release flow](https://example.com/flow.png)")).toBe("Release flow");
     expect(hitText("- [Runbook](https://example.com/runbook) and <https://example.com/x> or https://example.com/y.")).toBe("Runbook and or");
+  });
+
+  it("drops the bidi controls that would reorder a search line", () => {
+    expect(hitText("The bidi line: report \u202ebidineedle.exe here.")).toBe("The bidi line: report bidineedle.exe here.");
+    expect(hitText("\u2067rtl\u2069 and \u200fmark\u061c")).toBe("rtl and mark");
   });
 
   it("drops a link or address the daemon's window cut short", () => {
