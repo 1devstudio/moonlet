@@ -408,9 +408,11 @@ mod tests {
     #[test]
     fn a_quarantine_left_by_a_crash_is_removed_on_load() {
         let c = Central::new();
-        let mut q = c.store.quarantine().unwrap();
-        q.hold(&sha(b"abc"), b"abc").unwrap();
-        std::mem::forget(q);
+        // What a daemon killed while it held an offer leaves: its lock goes
+        // with the process, its quarantine stays.
+        let left = c.store.dir().join("quarantine/0123456789abcdef0123456789abcdef");
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::write(left.join(ABC), b"abc").unwrap();
         assert_eq!(c.files().len(), 1);
         c.store.load(&mut Log::new("central"), T0, &[]).unwrap();
         assert_eq!(c.files(), Vec::<String>::new());

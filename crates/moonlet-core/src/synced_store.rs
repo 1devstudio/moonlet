@@ -105,6 +105,14 @@ impl Store {
         &self.dir
     }
 
+    /// The lock of every synced folder's store on this host, held while an
+    /// offer is measured against [`STORE_CAP`] and taken in, so two
+    /// folders' offers cannot pass it together.
+    pub fn host_lock(&self) -> Result<FolderLock> {
+        let root = self.dir.parent().and_then(Path::parent).expect("a store is .store/<kind>/<workspace>");
+        lock_file(&root.join("lock"))
+    }
+
     /// The bytes the blobs of every synced folder's store on this host
     /// hold: what [`STORE_CAP`] counts.
     pub fn host_bytes(&self) -> u64 {
@@ -237,7 +245,9 @@ impl Store {
     /// The versions `purges` remove are dropped from whichever copy is read
     /// (Kevin a127, P1).
     pub fn load(&self, clock: &mut Log, now_ms: u64, purges: &[Purge]) -> Result<Head> {
+        let lock = self.lock()?;
         self.remove_tmp();
+        drop(lock);
         let file = self.dir.join("head.json");
         let nights = self.nights();
         let head = match read_capped(&file, HEAD_CAP).and_then(|b| parse_head(&b)) {
@@ -307,13 +317,7 @@ pub struct FolderLock(std::fs::File);
 impl Store {
     /// Waits for the folder's lock.
     pub fn lock(&self) -> Result<FolderLock> {
-        use std::os::unix::fs::OpenOptionsExt;
-        use std::os::unix::io::AsRawFd;
-        let f = std::fs::OpenOptions::new().read(true).write(true).create(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(self.dir.join("lock"))?;
-        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        Ok(FolderLock(f))
+        lock_file(&self.dir.join("lock"))
     }
 
     /// Removes every blob that neither `head`, a night's copy, nor a
@@ -344,16 +348,20 @@ pub struct Quarantine<'a> {
     store: &'a Store,
     dir: PathBuf,
     held: Vec<Blob>,
+    /// The folder's lock, held until the offer is taken in or dropped: no
+    /// sweep or load works on the folder meanwhile.
+    _lock: FolderLock,
 }
 
 impl Store {
     /// A new quarantine for one offer.
     pub fn quarantine(&self) -> Result<Quarantine<'_>> {
+        let lock = self.lock()?;
         let root = self.dir.join("quarantine");
         crate::paths::ensure_private_dir(&root)?;
         let dir = root.join(uuid::Uuid::new_v4().simple().to_string());
         crate::paths::ensure_private_dir(&dir)?;
-        Ok(Quarantine { store: self, dir, held: Vec::new() })
+        Ok(Quarantine { store: self, dir, held: Vec::new(), _lock: lock })
     }
 
     /// How many bytes `blob` holds; none when it is not kept.
@@ -377,13 +385,14 @@ impl Quarantine<'_> {
 
     /// Moves every blob held into the store.
     pub fn take_in(self) -> Result<()> {
-        let _lock = self.store.lock()?;
         for blob in &self.held {
             let file = self.store.blob_file(blob);
             let fan = file.parent().expect("a blob is in its fan-out folder");
             crate::paths::ensure_private_dir(fan.parent().expect("in objects"))?;
             crate::paths::ensure_private_dir(fan)?;
             std::fs::rename(self.dir.join(hex(blob)), &file)?;
+            // Flushed before the head that names it is written.
+            crate::paths::sync_dir(&file)?;
         }
         Ok(())
     }
@@ -397,6 +406,18 @@ impl Drop for Quarantine<'_> {
 
 fn hex(blob: &Blob) -> String {
     blob.0.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Waits for the lock of `file`, made 0600 if missing, never through a
+/// link.
+fn lock_file(file: &Path) -> Result<FolderLock> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::AsRawFd;
+    let f = std::fs::OpenOptions::new().read(true).write(true).create(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(file)?;
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(FolderLock(f))
 }
 
 impl Drop for FolderLock {
@@ -671,5 +692,24 @@ mod tests {
         let purge = Purge::new("wiki", "ws-1", "team/a.md", stamp(T0, 0, "lap.aaaaaa"));
         let loaded = open(team.path()).load(&mut Log::new("mini.bbbbbb"), T0, &[purge]).unwrap();
         assert!(loaded.files.is_empty(), "{loaded:?}");
+    }
+
+    /// A daemon loading the folder while an offer is held waits for it: the
+    /// quarantine is a crash's to clear, not a live offer's.
+    #[test]
+    fn a_load_waits_for_an_offer_held_in_quarantine() {
+        let team = tempfile::tempdir().unwrap();
+        let store = open(team.path());
+        let bytes: Vec<u8> = (0..64).step_by(2).map(|i| u8::from_str_radix(&ABC[i..i + 2], 16).unwrap()).collect();
+        let blob = Blob(bytes.try_into().unwrap());
+        let mut q = store.quarantine().unwrap();
+        q.hold(&blob, b"abc").unwrap();
+        std::thread::scope(|s| {
+            let loading = s.spawn(|| open(team.path()).load(&mut Log::new("mini.bbbbbb"), T0, &[]).unwrap());
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            q.take_in().unwrap();
+            loading.join().unwrap();
+        });
+        assert_eq!(store.get(&blob), Some(b"abc".to_vec()));
     }
 }
