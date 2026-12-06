@@ -486,7 +486,8 @@ export function moveUnderTargets(s: Session, sessions: readonly Session[]): { di
 
 /** Whether a session's row shows as selected: only while the main area
  *  shows that session, so the sidebar never marks two rows at once. A
- *  teammate's page, the team overview (X127) or History takes its place. */
+ *  teammate's page, the team overview (X127), the team wiki (X142) or
+ *  History takes its place. */
 export function sessionRowSelected(
   st: { showHistory: boolean; selected: { host: string; session: string } | null },
   teamPage: boolean,
