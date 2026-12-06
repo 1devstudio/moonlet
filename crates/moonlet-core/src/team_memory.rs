@@ -664,6 +664,34 @@ fn wiki_pages(w: &Path, projects: &[String]) -> (Vec<String>, bool) {
 
 /// The most of a page read for its title.
 const TITLE_READ_MOST: u64 = 4 * 1024;
+/// The most of a page read for its History days (U5), and of all the
+/// list's pages together; past it a page has none.
+const HISTORY_READ_MOST: u64 = 64 * 1024;
+const LIST_READ_MOST: u64 = 32 * 1024 * 1024;
+
+/// The newest real day that starts a line of the `## History` section of
+/// `text`, bare or as a `-`, `*` or `+` list item. The section runs to the
+/// next `# ` or `## ` heading.
+fn newest_history_day(text: &str) -> Option<String> {
+    let mut inside = false;
+    let mut newest: Option<&str> = None;
+    for line in text.lines() {
+        if line.starts_with("# ") || line.starts_with("## ") {
+            inside = line.trim_end() == "## History";
+            continue;
+        }
+        if !inside {
+            continue;
+        }
+        let item = line.strip_prefix(['-', '*', '+']).map_or(line, |rest| rest.trim_start());
+        let Some(day) = item.get(..10) else { continue };
+        let ends = item[10..].chars().next().is_none_or(|c| !c.is_ascii_alphanumeric());
+        if ends && is_day(day) && newest.is_none_or(|n| day > n) {
+            newest = Some(day);
+        }
+    }
+    newest.map(str::to_string)
+}
 
 /// The team's wiki in `shared` as the app lists it (X142): whether a chat
 /// is given it and, either way, its pages that read as text, each read as
@@ -671,12 +699,26 @@ const TITLE_READ_MOST: u64 = 4 * 1024;
 pub fn wiki_list(shared: &Path, projects: &[String]) -> WikiList {
     use std::io::Read;
     let (home, rel, paths, more) = wiki_paths(shared, projects);
+    let mut read: u64 = 0;
     let pages = paths
         .into_iter()
         .filter_map(|path| {
-            let (f, changed) = open_file(&home, &format!("{rel}/{path}")).ok()?;
+            let (mut f, changed) = open_file(&home, &format!("{rel}/{path}")).ok()?;
             let mut head = Vec::new();
-            f.take(TITLE_READ_MOST).read_to_end(&mut head).ok()?;
+            (&mut f).take(TITLE_READ_MOST).read_to_end(&mut head).ok()?;
+            let history = (read + HISTORY_READ_MOST <= LIST_READ_MOST)
+                .then(|| {
+                    let mut rest = head.clone();
+                    let got = (&mut f).take(HISTORY_READ_MOST - head.len() as u64).read_to_end(&mut rest).ok();
+                    read += rest.len() as u64;
+                    got?;
+                    // A line cut at 64 KiB is not read: its day may go on.
+                    if rest.len() as u64 == HISTORY_READ_MOST {
+                        rest.truncate(rest.iter().rposition(|&b| b == b'\n').map_or(0, |n| n + 1));
+                    }
+                    newest_history_day(&String::from_utf8_lossy(&rest))
+                })
+                .flatten();
             // Cut inside a character at 4 KiB, the title is what reads; a
             // page not text is titled by its name.
             let whole = match std::str::from_utf8(&head) {
@@ -693,7 +735,7 @@ pub fn wiki_list(shared: &Path, projects: &[String]) -> WikiList {
                 (Some("team"), ..) => ("team", None),
                 _ => ("index", None),
             };
-            Some(WikiPage { group: group.into(), project, title, changed, path })
+            Some(WikiPage { group: group.into(), project, title, changed, path, history })
         });
     let (pages, cut) = within_list_cap(pages, LIST_MOST_BYTES);
     let more = more || cut;
@@ -2193,7 +2235,7 @@ mod tests {
     /// and says there is more.
     #[test]
     fn the_list_stops_at_its_size_cap() {
-        let page = |n: usize| WikiPage { path: format!("team/p-{n}.md"), group: "team".into(), project: None, title: "t".repeat(100), changed: 0 };
+        let page = |n: usize| WikiPage { path: format!("team/p-{n}.md"), group: "team".into(), project: None, title: "t".repeat(100), changed: 0, history: None };
         let size = serde_json::to_vec(&page(0)).unwrap().len();
         let (kept, more) = within_list_cap((0..10).map(page), (size + 1) * 3);
         assert_eq!((kept.len(), more), (3, true));
@@ -2211,6 +2253,77 @@ mod tests {
         bytes.extend([0xff, 0xfe, b'\n']);
         std::fs::write(w.join("team/binary.md"), bytes).unwrap();
         assert_eq!(listed(&shared, &[]), [row("index.md", "index", None, "index"), row("team/binary.md", "team", None, "binary")]);
+    }
+
+    fn histories(shared: &Path) -> Vec<(String, Option<String>)> {
+        wiki_list(shared, &[]).pages.into_iter().map(|p| (p.path, p.history)).collect()
+    }
+
+    /// X142 U5: a page's `history` is the newest real day that starts a
+    /// line of its `## History` section, as a list item or a bare line;
+    /// a day in Current or Sources, mid-line or not a real day is not one.
+    #[test]
+    fn a_page_s_history_is_the_newest_day_of_its_history_section() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        page(
+            &w,
+            "team/release.md",
+            "# Release process\n\n## Current\n\n- 2026-11-30: ship on Tuesdays.\n\n## History\n\n\
+             - 2026-03-04: two approvals.\n2026-08-02: confirmed by the user.\n* 2026-05-01 moved to Tuesdays.\n\
+             - 2026-13-40: not a day.\n- 2026-02-30: not a day.\n- 2026-12-011: too many digits.\n\
+             - see 2026-10-10, mid-line.\n### 2026-10-11\n\n## Sources\n\n- 2026-12-01: PR #12.\n",
+        );
+        page(&w, "team/current.md", "# Naming\n\n## Current\n\n- 2026-11-30: kebab case.\n");
+        page(&w, "team/plus.md", "## History\n+ 2026-01-02 first\n");
+        assert_eq!(
+            histories(&shared),
+            [
+                ("index.md".into(), None),
+                ("team/current.md".into(), None),
+                ("team/plus.md".into(), Some("2026-01-02".into())),
+                ("team/release.md".into(), Some("2026-08-02".into())),
+            ]
+        );
+    }
+
+    /// X142 U5: History days are looked for in a page's first 64 KiB
+    /// (65,536 bytes); a line that 64 KiB cuts is not read.
+    #[test]
+    fn a_history_day_past_64_kib_is_none() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        // "## History\n" is 11 bytes, "- 2026-08-02\n" 13: the day's line ends at byte 65,536.
+        page(&w, "team/a-within.md", &format!("## History\n{}\n- 2026-08-02\n", "a".repeat(65_511)));
+        page(&w, "team/b-past.md", &format!("## History\n{}\n- 2026-08-02\n", "a".repeat(65_512)));
+        // 64 KiB ends right after "- 2026-08-02" of "- 2026-08-021".
+        page(&w, "team/c-cut.md", &format!("## History\n{}\n- 2026-08-021\n", "a".repeat(65_512)));
+        assert_eq!(
+            histories(&shared),
+            [("index.md".into(), None), ("team/a-within.md".into(), Some("2026-08-02".into())), ("team/b-past.md".into(), None), ("team/c-cut.md".into(), None)]
+        );
+    }
+
+    /// X142 U5: the list reads at most 32 MiB of its pages for History
+    /// days: 512 pages of 64 KiB. Past that a page has none, but keeps
+    /// its title.
+    #[test]
+    fn history_days_stop_at_the_list_s_32_mib_read_budget() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        // 28 bytes of heading and day, then padding to 65,536.
+        let text = format!("# P\n## History\n- 2026-08-02\n{}\n", "a".repeat(65_536 - 29));
+        assert_eq!(text.len(), 65_536);
+        page(&w, "index.md", &text);
+        for n in 0..520 {
+            std::fs::write(w.join(format!("team/p-{n:04}.md")), &text).unwrap();
+        }
+        let pages = wiki_list(&shared, &[]).pages;
+        assert_eq!(pages.len(), 521);
+        assert_eq!(pages.iter().filter(|p| p.history.as_deref() == Some("2026-08-02")).count(), 512);
+        assert_eq!(pages.iter().position(|p| p.history.is_none()), Some(512));
+        assert_eq!(pages[512].path, "team/p-0511.md");
+        assert!(pages.iter().all(|p| p.title == "P" || p.path == "index.md"));
     }
 
     /// X142 phase 3 (Noa O2): a link at a project's folder refuses the
