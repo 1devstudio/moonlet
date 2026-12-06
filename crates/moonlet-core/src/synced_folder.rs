@@ -31,7 +31,7 @@ pub type Manifest = BTreeMap<String, Version>;
 pub const MAX_FILES: usize = 5_000;
 /// The longest path, in bytes.
 pub const MAX_PATH: usize = 1_024;
-/// The most folders a path goes through: `projects/<project>/<page>`.
+/// The most parts a path has, as the wiki's `projects/<project>/<page>`.
 pub const MAX_DEPTH: usize = 3;
 /// The longest member name a stamp may carry, in bytes.
 pub const MAX_MEMBER: usize = 64;
@@ -48,6 +48,8 @@ pub enum Refused {
     TooMany,
     /// A path or member name past its limit, or empty.
     TooLong,
+    /// A path of more than [`MAX_DEPTH`] parts.
+    TooDeep,
     /// A path twice, or out of order.
     NotCanonical,
     /// A path the folder's check refuses, a delete's included.
@@ -122,6 +124,60 @@ pub fn decode(bytes: &[u8]) -> Result<Manifest, Refused> {
         return Err(Refused::Malformed);
     }
     Ok(m)
+}
+
+/// A manifest whose every path, a delete's too, the folder takes as a
+/// file. Only a checked manifest is looked into further: a refused one
+/// names no blob to fetch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checked(Manifest);
+
+impl Checked {
+    pub fn files(&self) -> &Manifest {
+        &self.0
+    }
+}
+
+/// Checks the whole tree of `m` with the folder's own rule, `is_file`.
+pub fn check(m: Manifest, is_file: impl Fn(&str) -> bool) -> Result<Checked, Refused> {
+    for path in m.keys() {
+        if path.is_empty() || path.len() > MAX_PATH {
+            return Err(Refused::TooLong);
+        }
+        if path.split('/').count() > MAX_DEPTH {
+            return Err(Refused::TooDeep);
+        }
+        if !is_file(path) {
+            return Err(Refused::NotAFile);
+        }
+    }
+    Ok(Checked(m))
+}
+
+/// The blobs `m` names that `have` says this host lacks, each once.
+///
+/// ```compile_fail
+/// use moonlet_core::synced_folder::{missing, Manifest};
+/// missing(&Manifest::new(), |_| false); // only a checked manifest
+/// ```
+pub fn missing(m: &Checked, have: impl Fn(&Blob) -> bool) -> Vec<Blob> {
+    let named: std::collections::BTreeSet<Blob> = m.0.values().filter_map(|v| v.blob).collect();
+    named.into_iter().filter(|b| !have(b)).collect()
+}
+
+/// Checks the blobs sent with `m`: each is what its id says and named by
+/// `m`.
+pub fn check_bundle(m: &Checked, blobs: &BTreeMap<Blob, Vec<u8>>) -> Result<(), Refused> {
+    use sha2::{Digest, Sha256};
+    for (id, bytes) in blobs {
+        if !m.0.values().any(|v| v.blob == Some(*id)) {
+            return Err(Refused::StrayBlob);
+        }
+        if Sha256::digest(bytes).as_slice() != id.0 {
+            return Err(Refused::HashMismatch);
+        }
+    }
+    Ok(())
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -231,5 +287,60 @@ mod tests {
         ] {
             assert_eq!(decode(&hex(&bad)), Err(Refused::Malformed), "{bad}");
         }
+    }
+
+    fn page(path: &str, stamp_ms: u64, blob: Option<Blob>) -> (String, Version) {
+        (path.into(), Version { stamp: stamp(stamp_ms, 0, "mini"), blob, base: None })
+    }
+
+    fn wiki(p: &str) -> bool {
+        crate::team_memory::is_wiki_page(p, &["shop".into()])
+    }
+
+    #[test]
+    fn a_manifest_is_checked_whole_with_the_folders_own_rule_deletes_included() {
+        let fine = Manifest::from([page("index.md", T0, Some(Blob([1; 32]))), page("projects/shop/naming.md", T0, None)]);
+        assert_eq!(check(fine.clone(), wiki).map(|c| c.files().clone()), Ok(fine));
+        // A write and a delete of a file the wiki holds no page as.
+        for bad in ["team/AGENTS.md", "team/Naming.md", "projects/other/naming.md", "notes.txt"] {
+            for blob in [Some(Blob([1; 32])), None] {
+                let m = Manifest::from([page("index.md", T0, None), page(bad, T0, blob)]);
+                assert_eq!(check(m, wiki), Err(Refused::NotAFile), "{bad} {blob:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_path_of_more_than_three_parts_is_refused_whatever_the_folder_takes() {
+        let m = Manifest::from([page("a/b/c/d.md", T0, None)]);
+        assert_eq!(check(m, |_| true), Err(Refused::TooDeep));
+        assert!(check(Manifest::from([page("a/b/c.md", T0, None)]), |_| true).is_ok());
+    }
+
+    #[test]
+    fn only_the_blobs_this_host_lacks_are_missing_each_once() {
+        let m = Manifest::from([
+            page("index.md", T0, Some(Blob([1; 32]))),
+            page("team/a.md", T0, Some(Blob([2; 32]))),
+            page("team/b.md", T0, Some(Blob([2; 32]))),
+            page("team/c.md", T0, None),
+        ]);
+        let m = check(m, wiki).unwrap();
+        assert_eq!(missing(&m, |b| *b == Blob([1; 32])), vec![Blob([2; 32])]);
+    }
+
+    /// SHA-256 of `abc`, from FIPS 180-2's worked example.
+    const ABC: [u8; 32] = [
+        0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17,
+        0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad,
+    ];
+
+    #[test]
+    fn a_bundle_is_refused_for_a_blob_that_is_not_what_its_id_says_or_that_no_file_names() {
+        let m = check(Manifest::from([page("index.md", T0, Some(Blob(ABC)))]), wiki).unwrap();
+        assert_eq!(check_bundle(&m, &BTreeMap::from([(Blob(ABC), b"abc".to_vec())])), Ok(()));
+        assert_eq!(check_bundle(&m, &BTreeMap::from([(Blob(ABC), b"abd".to_vec())])), Err(Refused::HashMismatch));
+        let stray = BTreeMap::from([(Blob(ABC), b"abc".to_vec()), (Blob([9; 32]), Vec::new())]);
+        assert_eq!(check_bundle(&m, &stray), Err(Refused::StrayBlob));
     }
 }
