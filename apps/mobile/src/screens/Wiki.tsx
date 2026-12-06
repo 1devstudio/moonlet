@@ -2,13 +2,13 @@
 // page. Grouping, titles, ages and search lines come from the desktop's
 // teamWiki.ts. Titles and search lines are teammate-written: text in <bdi>.
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, BookOpen, ChevronLeft, ChevronRight, Clock, Search, Users, X } from "lucide-react";
+import { AlertTriangle, BookmarkCheck, BookOpen, ChevronLeft, ChevronRight, Clock, Search, Users, X } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { DaemonError, rpc } from "@desktop/lib/daemon";
 import { markParts } from "@desktop/lib/artifacts";
 import { openableUrl, renderWikiMarkdown } from "@desktop/lib/markdown";
 import type { WikiHits, WikiList, WikiPage, WikiText } from "@desktop/lib/protocol";
-import { type WikiCall, hitGroups, isStale, type ListAgain, listAgain, listWiki, longDate, readerStaleSince, pageTitle, readWikiPage, searchLine, searchNote, searchWiki, shortAge, unavailableLine, wikiGroups, wikiLink } from "@desktop/lib/teamWiki";
+import { type WikiCall, hitGroups, isStale, type ListAgain, listAgain, listWiki, longDate, permanentLine, readerStaleSince, pageTitle, readWikiPage, searchLine, searchNote, searchWiki, shortAge, unavailableLine, wikiGroups, wikiLink } from "@desktop/lib/teamWiki";
 import { ProjectMarkView } from "@desktop/components/SessionRowView";
 import { type Screen, showScreen, useApp } from "../lib/app";
 import { errorText } from "../lib/busy";
@@ -290,6 +290,7 @@ function PageView({ screen, path }: { screen: WikiScreenRef; path: string }) {
   const title = shownTitle(path, pages);
   const changed = read?.text?.changed ?? listed?.changed;
   const since = changed === undefined ? null : readerStaleSince(changed, listed, now);
+  const permanent = permanentLine(listed);
   const html = useMemo(() => (read?.text ? renderWikiMarkdown(withoutTitle(read.text.text)) : ""), [read?.text]);
   const onClick = (e: React.MouseEvent) => {
     const a = (e.target as HTMLElement).closest("a");
@@ -313,6 +314,12 @@ function PageView({ screen, path }: { screen: WikiScreenRef; path: string }) {
           <Clock size={14} className="flex-none text-blocked" />
           {`Stale · ${since}`}
         </span>
+      )}
+      {permanent && (
+        <p className="m-0 flex items-center gap-1.5 text-[13px] text-muted" aria-label={permanent.label}>
+          <BookmarkCheck size={14} className="flex-none" aria-hidden="true" />
+          <span aria-hidden="true">{permanent.text}</span>
+        </p>
       )}
       {read === null && <Skeleton />}
       {read?.error && <Failed title={trouble ?? "Couldn't read this page"} error={trouble ? null : read.error} onRetry={() => setRound((r) => r + 1)} />}

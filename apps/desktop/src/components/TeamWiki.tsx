@@ -2,7 +2,7 @@
 // A list column (index, Team-wide, each project, or search hits) and a
 // reader. Titles and search lines are teammate-written: text only, in <bdi>.
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { AlertTriangle, ChevronLeft, ChevronRight, Search, Users } from "lucide-react";
+import { AlertTriangle, BookmarkCheck, ChevronLeft, ChevronRight, Search, Users } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { markParts } from "../lib/artifacts";
 import { cx } from "../lib/cx";
@@ -26,6 +26,7 @@ import {
   longDate,
   pageTitle,
   readFailHint,
+  permanentLine,
   readerStaleSince,
   readWikiPage,
   rowLabel,
@@ -366,6 +367,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
     const changed = page.read.changed;
     // The read's change time is newer than the list's; History comes from the list.
     const since = readerStaleSince(changed, current, now);
+    const permanent = permanentLine(current);
     return (
       <>
         {meta(changed)}
@@ -373,6 +375,12 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
           <p className="m-0 flex items-center gap-2 pt-2 ui-text-12.5 text-muted" aria-label={`Stale, ${since}`}>
             <StaleBadge />
             <span aria-hidden="true">{`· ${since}`}</span>
+          </p>
+        )}
+        {permanent && (
+          <p className="m-0 flex items-center gap-2 pt-2 ui-text-12.5 text-muted" aria-label={permanent.label}>
+            <BookmarkCheck size={14} className="shrink-0" aria-hidden="true" />
+            <span aria-hidden="true">{permanent.text}</span>
           </p>
         )}
         {page.read.cut && <p className="m-0 pt-2 ui-text-12.5 text-muted">Only the page's first MiB is shown.</p>}

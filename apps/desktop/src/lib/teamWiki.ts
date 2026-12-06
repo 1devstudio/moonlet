@@ -76,7 +76,7 @@ const DAY = 86_400_000;
 /** A page carries a "Stale" badge this many days after its newest History day (U5). */
 export const STALE_DAYS = 90;
 
-type Dated = Pick<WikiPage, "changed" | "history" | "pending">;
+type Dated = Pick<WikiPage, "changed" | "history" | "pending" | "permanent">;
 
 /** The newest History day at local midnight, if the page has one. */
 function historyDay(p: Dated): number | null {
@@ -91,7 +91,7 @@ function staleFrom(p: Dated): number {
 
 /** Whether a page is stale: never while the host's index has not read it (5f). */
 export function isStale(p: Dated, now: number): boolean {
-  return !p.pending && now - staleFrom(p) >= STALE_DAYS * DAY;
+  return !p.pending && !p.permanent && now - staleFrom(p) >= STALE_DAYS * DAY;
 }
 
 /**
@@ -108,7 +108,14 @@ export function staleSince(p: Dated, now: number): string | null {
  *  History day comes from the list, and a page the list lacks, or the host
  *  has not indexed yet, has none (5f). */
 export function readerStaleSince(changed: number, listed: WikiPage | undefined, now: number): string | null {
-  return staleSince({ changed, history: listed?.history, pending: !listed || listed.pending }, now);
+  return staleSince({ changed, history: listed?.history, pending: !listed || listed.pending, permanent: listed?.permanent }, now);
+}
+
+/** The line an open permanent page shows where a stale one shows Stale
+ *  (5g): its words, and how a screen reader says them; null for any other
+ *  page, as the list has it. */
+export function permanentLine(listed: WikiPage | undefined): { text: string; label: string } | null {
+  return listed?.permanent ? { text: "Permanent · doesn't go stale", label: "Permanent, doesn't go stale" } : null;
 }
 
 type AgeUnit = "h" | "d" | "wk" | "mo" | "yr";
