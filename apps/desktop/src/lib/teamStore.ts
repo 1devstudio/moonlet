@@ -24,9 +24,11 @@ interface TeamState {
   open: { host: string; id: string } | null;
   /** The workspace whose team overview the main area shows (X134). */
   overview: { host: string; workspace: string } | null;
+  /** The workspace whose team wiki the main area shows (X142). */
+  wiki: { host: string; workspace: string } | null;
 }
 
-export const useTeam = create<TeamState>(() => ({ team: {}, asks: {}, boardAsks: {}, settingsAsks: {}, activity: {}, memory: {}, open: null, overview: null }));
+export const useTeam = create<TeamState>(() => ({ team: {}, asks: {}, boardAsks: {}, settingsAsks: {}, activity: {}, memory: {}, open: null, overview: null, wiki: null }));
 
 const NONE: Teammate[] = [];
 export const teamOf = (s: TeamState, host: string | undefined): Teammate[] => (host ? s.team[host] : undefined) ?? NONE;
@@ -154,13 +156,19 @@ export async function startChat(host: string, id: string): Promise<number> {
 }
 
 export function openTeammate(host: string, id: string) {
-  useTeam.setState({ open: { host, id }, overview: null });
+  useTeam.setState({ open: { host, id }, overview: null, wiki: null });
   useStore.setState({ showArtifacts: false, showHistory: false });
 }
 
 /** Shows the team overview of a workspace in the main area. */
 export function openOverview(host: string, workspace: string) {
-  useTeam.setState({ open: null, overview: { host, workspace } });
+  useTeam.setState({ open: null, overview: { host, workspace }, wiki: null });
+  useStore.setState({ showArtifacts: false, showHistory: false });
+}
+
+/** Shows the team wiki of a workspace in the main area (X142). */
+export function openWiki(host: string, workspace: string) {
+  useTeam.setState({ open: null, overview: null, wiki: { host, workspace } });
   useStore.setState({ showArtifacts: false, showHistory: false });
 }
 
@@ -216,6 +224,6 @@ export function startTeam() {
   // Opening a session, or another workspace, leaves the teammate's page.
   useStore.subscribe((s, p) => {
     const t = useTeam.getState();
-    if ((s.selected !== p.selected || s.workspace !== p.workspace) && (t.open || t.overview)) useTeam.setState({ open: null, overview: null });
+    if ((s.selected !== p.selected || s.workspace !== p.workspace) && (t.open || t.overview || t.wiki)) useTeam.setState({ open: null, overview: null, wiki: null });
   });
 }
