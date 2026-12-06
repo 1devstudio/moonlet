@@ -2782,6 +2782,16 @@ pub struct PrCreate {
     pub draft: bool,
 }
 
+/// `gh.pr_status`: the session at `path`'s PR. With `refresh`, as when the
+/// session was just opened, a newer PR is looked for even when the saved
+/// one is merged (X140).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrStatusParams {
+    pub path: String,
+    #[serde(default)]
+    pub refresh: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PrStackParams {
     pub path: String,
