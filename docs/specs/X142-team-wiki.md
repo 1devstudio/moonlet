@@ -7,7 +7,7 @@
 
 ## Summary
 
-A teammate's memory (X133) is its own, and `TEAM.md` is short and rebuilt overnight. What the user and the team agreed needs a place every teammate of a workspace reads and keeps: a wiki, a folder of markdown pages that outlives any chat. This spec covers the wiki on one host: where it lives, how teammates get to write it without being asked, and which files count as its pages.
+A teammate's memory (X133) is its own, and `TEAM.md` is short and rebuilt overnight. What the user and the team agreed needs a place every teammate of a workspace reads and keeps: a wiki, a folder of markdown pages that outlives any chat. This spec covers the wiki on one host: where it lives, which files count as its pages, and the deny rules a teammate's chat gets for it. It gives no write access yet: no added folder, no rule allowing a write and no page-check hook, so a teammate writing a page is asked as for any file. Writing pages without being asked waits for the page-check hook.
 
 ## Behaviour and acceptance criteria
 
@@ -34,6 +34,7 @@ A teammate's memory (X133) is its own, and `TEAM.md` is short and rebuilt overni
 - [ ] A teammate's Claude loads no `CLAUDE.md` from its added folders: its settings set `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD` to `0`, which outranks the user's settings, and the variable is taken out of the environment its chat inherits.
 - [ ] When the wiki's folders are not there as real folders (a link where one belongs), or its path holds a character a rule reads as a pattern (`* ? [ ] { } ( ) ! \`), the chat gets no rule for it.
 - [ ] A session a teammate starts gets no access to the wiki.
+- [ ] A teammate's chat is started by its teammate's rules as they are at each start, never by those saved with the chat: after a restart or an upgrade, and for a message held while the daemon started, the chat gets the rules above. When they cannot be built, the chat takes no message ("this teammate's chat needs restarting"). A project renamed in its workspace, or one that joins it, gives a running chat its rules from the next message.
 
 ## Data and config
 
@@ -56,9 +57,10 @@ A teammate's memory (X133) is its own, and `TEAM.md` is short and rebuilt overni
 
 - Unit (`moonlet-core/src/team_memory.rs`): the page check against a literal table; the wiki made with an empty index, an index already there kept; a file cut inside a character by the 1 MiB read limit read up to the last whole one; links in the wiki, or on the way to it, not followed; a wiki whose path a rule cannot name is not ready; nor one holding `.claude`, `.Claude`, a dot file three deep, `AGENTS.md`, a link, a FIFO or 5,001 entries.
 
-- Unit (`moonlet-core/src/team.rs`): the exact allow, deny and `env` settings of a teammate's chat, no allow rule, no hook and no added folder for the wiki; no rule for the wiki without a wiki.
-- Unit (`moonlet-core/src/session.rs`): a teammate's rules name only its own workspace's wiki; a session it starts gets none.
-- Unit (`moonlet-core/src/chat/runtime.rs`): a teammate's agent runs without `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`; another chat keeps it.
+- Unit (`moonlet-core/src/team.rs`): `a_teammate_writes_the_wiki_pages_and_nothing_else_there` (the exact allow, deny and `env` settings, no allow rule, no hook and no added folder for the wiki, no rule without a wiki); `a_teammates_chat_refuses_bad_page_names_in_the_wiki`; `a_teammates_chat_starts_with_who_it_is_and_what_it_may_do` (`TEAM.md` and `history/` closed).
+- Unit (`moonlet-core/src/session.rs`): `a_teammate_gets_only_its_own_workspaces_wiki`; `a_session_a_teammate_starts_carries_the_teammate` (a session it starts gets no rule); `a_restored_teammate_chat_starts_with_the_rules_its_teammate_has_now`; `a_held_message_of_a_restored_teammate_chat_runs_by_the_rules_now`; `a_teammate_chat_whose_rules_cannot_be_built_does_not_start`; `a_running_teammate_chat_that_cannot_take_new_rules_takes_no_more_messages`; `a_running_teammate_chat_follows_its_workspaces_project_names`.
+- Unit (`moonlet-core/src/chat/runtime.rs`): `a_teammates_agent_loads_no_claude_md_from_its_added_folders` (another chat keeps the variable).
+- Daemon (`moonletd/tests/daemon.rs`): `a_live_upgrade_leaves_no_agent_of_an_idle_teammate_chat_running`.
 - Manual, with real `claude -p`: the settings' `0` wins over a `1` in the environment or in project settings; a page that is a link to a file outside the wiki, existing or not, is neither read nor written without asking; `a_b.md`, a space, a tab and an emoji in `team/` are refused by the deny rules.
 
 ## Open questions
