@@ -32,7 +32,7 @@ A teammate's memory (X133) is its own, and `TEAM.md` is short and rebuilt overni
 
 - Every teammate of a workspace writes the wiki, so the daemon follows no link in it.
 - A file a teammate wrote that the page check refuses is never treated as a page.
-- On the Mac's disk letter case does not tell folders apart, so `Team/x.md` is written to `team/x.md`, as a page.
+- On the Mac's disk letter case does not tell folders apart, so `Team/x.md` would land in `team/x.md`. The page check refuses `Team/x.md` (upper case), so it is never written as a page: a page is reached only by its exact lowercase path.
 
 ## Out of scope
 
