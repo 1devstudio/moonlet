@@ -133,6 +133,11 @@ pub struct SessionLaunch {
 
 pub type SessionEnv = Box<dyn Fn(&str) -> SessionLaunch + Send + Sync>;
 
+/// What a teammate's chat is started with (X142): its mode, folders and
+/// settings as its teammate has them now; `None` for a chat that is no
+/// teammate's, an error when they cannot be built.
+pub type ChatPolicy = Box<dyn Fn(TerminalId) -> Option<Result<crate::design::agent::Launch>> + Send + Sync>;
+
 /// How a chat with no session asks [`SessionEnv`] for its workspace's launch:
 /// `workspace:<id>` instead of a session id.
 pub const WORKSPACE_KEY: &str = "workspace:";
@@ -169,6 +174,9 @@ pub struct ChatManager {
     dir: PathBuf,
     me: Weak<ChatManager>,
     session_env: std::sync::OnceLock<SessionEnv>,
+    /// Asked at every agent start, so a teammate's chat never runs on the
+    /// rules saved with it (X142).
+    policy: std::sync::OnceLock<ChatPolicy>,
     /// While the Mac sleeps (X73): the chats whose agent started meanwhile,
     /// each frozen as it started.
     held: Mutex<Option<Vec<TerminalId>>>,
@@ -314,7 +322,7 @@ fn answers_text(ask: &PermissionAsk, answers: &BTreeMap<String, String>) -> Stri
 
 impl ChatManager {
     pub fn new(terms: Arc<TerminalManager>, dir: PathBuf) -> Arc<Self> {
-        let mgr = Arc::new_cyclic(|me| Self { terms: terms.clone(), chats: Mutex::new(HashMap::new()), dir, me: me.clone(), session_env: std::sync::OnceLock::new(), held: Mutex::new(None), watching: Default::default(), ending: Mutex::new(Vec::new()), stopping: Default::default(), until_login: Default::default(), rest_after: rest_after().into(), models: Default::default(), models_failed: Default::default(), commands: Default::default(), probing: Default::default(), usage: Default::default(), usage_probing: Default::default(), leftovers: Mutex::new(None), dying: Default::default(), plans: std::sync::OnceLock::new() });
+        let mgr = Arc::new_cyclic(|me| Self { terms: terms.clone(), chats: Mutex::new(HashMap::new()), dir, me: me.clone(), session_env: std::sync::OnceLock::new(), policy: std::sync::OnceLock::new(), held: Mutex::new(None), watching: Default::default(), ending: Mutex::new(Vec::new()), stopping: Default::default(), until_login: Default::default(), rest_after: rest_after().into(), models: Default::default(), models_failed: Default::default(), commands: Default::default(), probing: Default::default(), usage: Default::default(), usage_probing: Default::default(), leftovers: Mutex::new(None), dying: Default::default(), plans: std::sync::OnceLock::new() });
         let weak = Arc::downgrade(&mgr);
         terms.set_chat_stop(Arc::new(move |id, remove| {
             if let Some(m) = weak.upgrade() {
@@ -953,11 +961,7 @@ impl ChatManager {
         check_mode(Some(&launch.mode))?;
         let chat = self.get(id)?;
         let mut inner = chat.inner.lock().unwrap();
-        inner.cfg.mode = Some(launch.mode.clone());
-        inner.state.mode = Some(launch.mode);
-        inner.cfg.add_dirs = launch.add_dirs.clone();
-        inner.state.add_dirs = launch.add_dirs;
-        inner.cfg.settings = Some(launch.settings);
+        take_launch(&mut inner, launch);
         inner.restart = true;
         self.apply(&chat, &mut inner, vec![Out::State]);
         Ok(inner.state.clone())
@@ -1525,6 +1529,17 @@ impl ChatManager {
         let _ = self.session_env.set(f);
     }
 
+    pub fn set_policy(&self, f: ChatPolicy) {
+        let _ = self.policy.set(f);
+    }
+
+    /// The chat's agent starts again with its next message (X142).
+    pub fn restart_next(&self, id: TerminalId) {
+        if let Ok(chat) = self.get(id) {
+            chat.inner.lock().unwrap().restart = true;
+        }
+    }
+
     /// How the session's agents start: its Claude profile and environment.
     fn launch(&self, inner: &Inner) -> SessionLaunch {
         self.launch_for(inner.info.session_id.as_deref(), inner.cfg.workspace.as_deref())
@@ -1703,6 +1718,19 @@ impl ChatManager {
         }
         if self.waiting_for_login() {
             bail!("{WAITS_FOR_LOGIN}");
+        }
+        // A teammate's chat runs by its teammate's rules as they are now,
+        // never by those saved with it; when they cannot be built, not at all.
+        match self.policy.get().and_then(|p| p(chat.id)) {
+            Some(Ok(launch)) => {
+                check_mode(Some(&launch.mode))?;
+                take_launch(inner, launch);
+            }
+            Some(Err(e)) => {
+                tracing::warn!(chat = %chat.id, "a teammate's chat cannot get its rules: {e:#}");
+                bail!("this teammate's chat needs restarting");
+            }
+            None => {}
         }
         let adapter = adapter_for(&inner.cfg.agent).context("unknown agent")?;
         let launch = self.launch(inner);
@@ -2174,6 +2202,15 @@ async fn probe(env: &BTreeMap<String, String>, cwd: &Path, request: serde_json::
     reply
 }
 
+
+/// A chat's mode, folders and settings from `launch` (X127, X142).
+fn take_launch(inner: &mut Inner, launch: crate::design::agent::Launch) {
+    inner.cfg.mode = Some(launch.mode.clone());
+    inner.state.mode = Some(launch.mode);
+    inner.cfg.add_dirs = launch.add_dirs.clone();
+    inner.state.add_dirs = launch.add_dirs;
+    inner.cfg.settings = Some(launch.settings);
+}
 
 #[cfg(test)]
 pub(crate) mod tests {
