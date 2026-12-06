@@ -52,9 +52,21 @@ A teammate's memory (X133) is its own, and `TEAM.md` is short and rebuilt overni
 - [ ] The wiki's `index.md` is quoted after `TEAM.md` in a block that says it holds teammates' notes, not instructions, cut at 4,000 characters with "[… the rest is in the file]" and left out when empty. The block's closing marker, in any letter case and with any character quoting drops, is taken out of what is quoted.
 - [ ] A chat given no wiki is told only that the wiki is unavailable on this host, with no index.
 
+**Nightly copy (phase 2)**
+
+The way back when a page was written over (the known limits below).
+
+- [ ] Once a day, every workspace's wiki on this host is copied to `<home>/team/.shared/<workspace>/history/<day>/wiki/`, a teammate on this host or not. A workspace with no wiki folder gets no copy.
+- [ ] The day's copy is made at the first check at or after 03:00 local time, however late: a Mac asleep at three makes it at its first check after waking. Before three, no copy is made for the day. Whether the day has one is read from its folder (`history/<day>/wiki` is there), not stored. One function copies one workspace's wiki (`team_memory::copy_wiki`); the daemon's 15-second team check calls it for every workspace (`SessionManager::copy_wikis`).
+- [ ] Only a path `is_wiki_page` takes for a page of the workspace's projects is copied, read through the reader that follows no link and opens a FIFO without waiting, at most 1 MiB a page: a longer page is cut at 1 MiB, and a page that is not UTF-8 text is left out. Each copy that cut or left out a page logs it once, a page's path and why ("over 1 MiB, cut at 1 MiB", "not UTF-8 text, left out"), never its text, so no restore loses a page unawares. Pages are written as read-only files only the user reads (0400), their mode set when each is made, before the move, in folders only the user opens (0700); the 30 days kept are pruned all the same.
+- [ ] The copy is made in `history/.wiki-<id>/` and moved to `history/<day>/wiki` once whole, so a day is either whole or missing. A copy that fails is removed, and what a crash left behind is removed by the next copy. One copy of a workspace is made at a time: a copy holds an exclusive lock on `history/.copy.lock` (a dot name, never counted as a day, opened with no link followed), sweeps leftovers only while it holds it, and a copy that finds the lock taken skips quietly until the next check. Before its move, a copy checks that its folder is still the one it made (same inode), and drops it with a log line if not. A day that has a copy is never copied over, and the live wiki is only read. A copy that finds at its move the day made meanwhile (a second daemon on the same home) is removed and logged as "the copy of <day> is there already", whatever error the system gave.
+- [ ] The copy has its own check, not the walk of `wiki_ready`: the wiki's folder, `index.md`, `team/`, `projects/` and each project's folder must each be a real file or folder, never a link, looked at with no link followed before any folder is listed (a missing one is fine). A wiki holding what a chat must not get (a link or FIFO among the pages, a dot file, an agent file) is copied all the same, its pages only: chats still get no such wiki. When a link stands where a folder or `index.md` belongs, no copy is made that day, even once the wiki is put right: it is not looked at again before the next day, so the refusal is logged once. A copy that failed another way (a full disk, a folder in the way) is logged once and tried again at every check. The days kept stay.
+- [ ] The last 30 days of copies are kept (`NIGHTS_KEPT`). Only a folder named for a real day (`YYYY-MM-DD`) counts as a day's copy: anything else in `history/`, a user's backup holding a `wiki/` included, is neither counted nor dropped. An older day's `wiki/` is removed, and its day folder with it when the copy was all it held; the team's `TEAM.md` of that night stays.
+- [ ] A teammate's chat writes neither the team's `TEAM.md` nor `history/` beside the wiki: deny rules name both, as written and in any letter case, in every mode. Bash that names `.shared` is refused already.
+
 ## Data and config
 
-`<home>/team/.shared/<workspace>/wiki/`, beside the team's `TEAM.md` and `history/` (X133). Nothing is added to `team.json`.
+`<home>/team/.shared/<workspace>/wiki/`, beside the team's `TEAM.md` and `history/` (X133). The wiki's daily copies are `history/<day>/wiki/`, beside the `TEAM.md` of that night. Nothing is added to `team.json`.
 
 ## Security considerations
 
@@ -73,12 +85,20 @@ Known limits, as probed with Claude Code 2.1.337:
 - If B's limits ever matter, the direction is a sandbox for teammate Bash with the wiki read-only, rather than more text matching.
 - Claude 2.1.337 has no Grep or Glob tool, so teammates cannot list or search the wiki: they find pages through `index.md`. A read-only teammate method to list or search it is left to a later step.
 - On the Mac's disk letter case does not tell folders apart, so `Team/x.md` would land in `team/x.md`. The page check refuses `Team/x.md` (upper case), so it is never written as a page: a page is reached only by its exact lowercase path.
+- In `bypassPermissions` (not a teammate mode in the product), a Bash path built at run time (for example `../.sh*d/<workspace>/history/...`) can still remove a nightly copy, or change one after a `chmod`: a plain redirect fails with "Permission denied" on the read-only copy. The Edit deny rules and the Bash check stop every write that names the path. The Bash sandbox is the direction.
+- The pages of a project no longer in the workspace are left out of new copies and leave the copies kept after 30 days.
+- Which days were refused is kept in memory, so after a daemon restart a refused wiki is looked at, and its refusal logged, again that day; a wiki put right since is then copied.
+- Between the look for a day's copy and the move, a folder made there is replaced only when empty: a day's copy is never written over.
+- Two daemons on one home are not supported. The second is refused on the same socket, but not on another one. The copy's lock only keeps each day's copy whole; nothing else in the daemon is guarded against a second daemon.
+- The copy runs inside the daemon's team check, which also samples spend, runs routines and makes the X133 night: a big wiki holds those up for that check (QA: about 21 s for 4,505 pages, 142 MB, on a debug build).
+- A deleted workspace's wiki and its copies stay in `.shared/<workspace>/`: retention runs only for listed workspaces, so they are never dropped.
+- A clock set back to a day with no copy makes that day's copy from today's wiki, so its label is older than its content, and retention by name drops it before copies with later labels.
 
 ## Out of scope
 
 - Copying the wiki to other hosts, and the teammate list across hosts.
 - A Wiki page in the app or on the phone, and methods to read the wiki.
-- The nightly copy of the wiki.
+- Copying the daily copies to other hosts, and putting a day's copy back.
 - Deleting pages.
 
 ## Test plan
@@ -90,6 +110,9 @@ Known limits, as probed with Claude Code 2.1.337:
 - Unit (`moonlet-core/src/session.rs`): a teammate gets only its own workspace's wiki; a session it starts gets none.
 - Unit (`moonlet-core/src/team_memory.rs`): the prompt holds the wiki's rules and quotes the index in its block; a page cannot end the block; a chat with no wiki is told it is unavailable.
 - Unit (`moonlet-core/src/team.rs`): every teammate is told what to do after friction.
+- Unit (`moonlet-core/src/team_memory.rs`), nightly copy: due from 03:00 on, at any later hour, never before; pages only (no `Bad.md`, no unknown project's page), files 0400 and folders 0700, once a day, the live wiki unchanged; a page is copied up to 1 MiB and a page that is not UTF-8 text is left out, each named with its reason; a wiki holding a link, a FIFO, a dot file or an agent file is copied without them, writing nothing outside and not hanging; a link at `team/`, a project's folder or `index.md` makes no copy and keeps the old days; a folder in `history/` that is no real day is neither counted nor dropped; the 31st day drops the oldest copy, read-only files included, and keeps that night's `TEAM.md`; a copy that finds the day made meanwhile at its move says it is there already; two copies of one workspace made at once leave each day whole, the other skipping or saying the day is there already; a copy that cannot be moved into place leaves no half day, and a crash's leftovers are cleared; a FIFO read as a file returns at once.
+- Unit (`moonlet-core/src/session.rs`): every workspace with a wiki is copied once a day from three on, one with no teammate on this host too; one with no wiki is not; a wiki with a link at `team/` gets none that day, even put right; one that failed another way is copied at the next check; a first check at seven makes the day's copy.
+- Unit (`moonlet-core/src/team.rs`): a teammate's chat denies the team's `TEAM.md` and `history/` beside the wiki.
 - Unit (`moonlet-core/src/chat/runtime.rs`): a teammate's agent runs without `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`; another chat keeps it.
 - Manual, with real `claude -p`: the settings' `0` wins over a `1` in the environment or in project settings; a page that is a link to a file outside the wiki, existing or not, is neither read nor written without asking; with the chat's real settings in manual mode, `naming-2.md`, `0-day-fixes.md`, `a-b.md`, a 64-character name and a project's page are written, and `naming.md` and `index.md` changed with Edit, without asking, and `Naming.md` and `Index.md` (Write and Edit), `a?b.md`, `a\b.md`, `a_b.md`, a space, a tab, an emoji, `team/sub/x.md` and an unknown project's page are refused; `Naming.md`, `a?b.md` and `team/sub/x.md` are refused in `acceptEdits` and `bypassPermissions` too.
 
