@@ -205,8 +205,8 @@ pub fn wiki_ready(shared: &Path) -> Option<PathBuf> {
 }
 
 /// Why [`wiki_ready`] gives the wiki in `shared` to no chat, as the code
-/// the app is told (`folders`, `path`, `contents`), and for `contents` the
-/// name of what it holds.
+/// the app is told (`folders`, `path`, `contents`, `size`), and for
+/// `contents` and `size` the name of the entry the walk stopped at.
 fn wiki_refused(shared: &Path) -> Option<(&'static str, Option<String>)> {
     let real_folder = |sub: &str| in_team(shared, sub).and_then(|(home, r)| confined(&home, &r)).is_ok_and(|f| std::fs::symlink_metadata(f).is_ok_and(|m| m.is_dir()));
     if !WIKI_FOLDERS.into_iter().all(real_folder) {
@@ -221,7 +221,7 @@ fn wiki_refused(shared: &Path) -> Option<(&'static str, Option<String>)> {
         return Some(("path", None));
     }
     let mut seen = 0;
-    walk_wiki(&wiki(shared), 1, &mut seen).err().map(|name| ("contents", Some(name)))
+    walk_wiki(&wiki(shared), 1, &mut seen).err().map(|(code, name)| (code, Some(name)))
 }
 
 /// The most entries, and the deepest, a wiki given to a chat holds:
@@ -232,18 +232,21 @@ const WIKI_DEPTH: usize = 3;
 /// Looks at every entry of the wiki folder `dir`, at depth `depth`, without
 /// following a link: the name of the first that a running chat could load
 /// as its own (Claude reads skills, commands and agents from `.claude/`
-/// while it runs), or that makes the walk too long, is the error.
-fn walk_wiki(dir: &Path, depth: usize, seen: &mut usize) -> std::result::Result<(), String> {
-    let entries = std::fs::read_dir(dir).map_err(|_| dir.display().to_string())?;
+/// while it runs) is the error as `contents`; one past the walk's caps
+/// (5,000 entries, a folder three deep) as `size`.
+fn walk_wiki(dir: &Path, depth: usize, seen: &mut usize) -> std::result::Result<(), (&'static str, String)> {
+    let entries = std::fs::read_dir(dir).map_err(|_| ("contents", dir.display().to_string()))?;
     for entry in entries {
-        let entry = entry.map_err(|_| dir.display().to_string())?;
+        let entry = entry.map_err(|_| ("contents", dir.display().to_string()))?;
         let name = entry.file_name().to_string_lossy().into_owned();
         *seen += 1;
         let agent_file = crate::team::AGENT_FILES.iter().chain(&crate::team::OTHER_AGENT_FILES).any(|f| f.trim_end_matches("/**").eq_ignore_ascii_case(&name));
-        let meta = std::fs::symlink_metadata(entry.path()).map_err(|_| name.clone())?;
-        let kind_ok = meta.is_file() || (meta.is_dir() && depth < WIKI_DEPTH);
-        if *seen > WIKI_MOST_ENTRIES || depth > WIKI_DEPTH || name.starts_with('.') || agent_file || !kind_ok {
-            return Err(name);
+        let meta = std::fs::symlink_metadata(entry.path()).map_err(|_| ("contents", name.clone()))?;
+        if name.starts_with('.') || agent_file || !(meta.is_file() || meta.is_dir()) {
+            return Err(("contents", name));
+        }
+        if *seen > WIKI_MOST_ENTRIES || depth > WIKI_DEPTH || (meta.is_dir() && depth >= WIKI_DEPTH) {
+            return Err(("size", name));
         }
         if meta.is_dir() {
             walk_wiki(&entry.path(), depth + 1, seen)?;
@@ -2304,6 +2307,29 @@ mod tests {
         for path in ["../TEAM.md", "team/../../TEAM.md", "/etc/hosts", "notes.txt", "team/CLAUDE.md", "projects/unknown/x.md", ""] {
             assert_eq!(wiki_read(&shared, path, &["storefront".into()]).unwrap_err().to_string(), "not a page of the team's wiki", "{path}");
         }
+    }
+
+    /// X142 phase 4 QA (E3): a wiki past the walk's caps, over 5,000
+    /// entries or a folder too deep, is refused as `size`, not `contents`;
+    /// what a chat could load as its own is still `contents`.
+    #[test]
+    fn a_wiki_past_the_walks_caps_is_refused_as_too_big() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        for n in 0..5_001 {
+            std::fs::write(w.join(format!("team/n-{n:04}.md")), "x\n").unwrap();
+        }
+        assert_eq!(wiki_list(&shared, &[]).reason.as_deref(), Some("size"));
+        assert_eq!(wiki_ready(&shared), None);
+
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        page(&w, "projects/storefront/drafts/old.md", "x\n");
+        assert_eq!(wiki_list(&shared, &[]).reason.as_deref(), Some("size"));
+
+        let (_root, _dir, shared) = folders();
+        page(&wiki(&shared), "team/.hidden.md", "x\n");
+        assert_eq!(wiki_list(&shared, &[]).reason.as_deref(), Some("contents"));
     }
 
     /// X142 phase 3: a link at the wiki, at `team/` or at a page, and a
