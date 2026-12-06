@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { arrange, arrangeShared, clampSidebarWidth, compact, lastActive, sectionParts, sharedSessionOrder, shownSections, groupHeading, holdsProject, hostSections, projectRemoval, sessionBadge, sessionGlyph, sessionMenu, openShortcut, moveUnderTargets, workspaceSections } from "./sidebar";
+import { arrange, arrangeShared, clampSidebarWidth, sessionRowSelected, compact, lastActive, sectionParts, sharedSessionOrder, shownSections, groupHeading, holdsProject, hostSections, projectRemoval, sessionBadge, sessionGlyph, sessionMenu, openShortcut, moveUnderTargets, workspaceSections } from "./sidebar";
 import type { Project, Section, Session, Workspace } from "./protocol";
 import { taskGroups } from "./sessionRows";
 
@@ -514,5 +514,20 @@ describe("lastActive", () => {
     expect(lastActive([{ last_output_at: 300 }, { last_output_at: 700 }, { last_output_at: 50 }], s)).toBe(700);
     expect(lastActive([{ last_output_at: 50 }], s)).toBe(100);
     expect(lastActive([], s)).toBe(100);
+  });
+});
+
+describe("sessionRowSelected", () => {
+  const picked = { showHistory: false, selected: { host: "local", session: "s1" } };
+  it("marks the picked session while it is what the main area shows", () => {
+    expect(sessionRowSelected(picked, false, "local", "s1")).toBe(true);
+    expect(sessionRowSelected(picked, false, "local", "s2")).toBe(false);
+    expect(sessionRowSelected(picked, false, "studio", "s1")).toBe(false);
+  });
+  it("marks no session while a teammate's page or the team overview is open", () => {
+    expect(sessionRowSelected(picked, true, "local", "s1")).toBe(false);
+  });
+  it("marks no session while History is open", () => {
+    expect(sessionRowSelected({ ...picked, showHistory: true }, false, "local", "s1")).toBe(false);
   });
 });

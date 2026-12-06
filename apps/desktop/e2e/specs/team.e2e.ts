@@ -4,8 +4,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { $, browser, expect } from "@wdio/globals";
-import { BIN_DIR, choose, fill, rpc, sel, world } from "../fixtures";
+import { $, $$, browser, expect } from "@wdio/globals";import { BIN_DIR, choose, fill, rpc, sel, world } from "../fixtures";
 
 const w = world();
 
@@ -181,9 +180,14 @@ describe("team", () => {
     await expect($(sel.button("Take over"))).not.toBeDisplayed();
     const session = rpc<{ id: string; teammate?: string | null; taken_from?: string | null }[]>(w, "session.list", {}).find((s) => s.id === started.id);
     expect([session?.teammate ?? null, session?.taken_from]).toEqual([null, mira.id]);
+    // The sidebar marks one row: the open session, then the teammate in its place.
+    const current = '//*[@role="button"][@aria-current="true"]';
+    await expect($$(current)).toBeElementsArrayOfSize(1);
+    await expect($(current)).toHaveText(expect.stringContaining("Search results"));
     await row("Mira").click();
     await expect($(`${work}//span[@aria-label="Work summary"]`)).toHaveText("No sessions");
-  });
+    await expect($$(current)).toBeElementsArrayOfSize(1);
+    await expect(row("Mira")).toHaveAttribute("aria-current", "true");  });
 
   // X132: the Routines tab adds a routine, switches it off, and sets the limits.
   it("adds a routine to a teammate and sets its limits", async () => {
