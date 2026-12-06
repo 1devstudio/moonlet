@@ -10,9 +10,9 @@ export function voiceOverLabel(p: WikiPage, now: number): string {
   return `${pageTitle(p)}${where}, changed ${ageWords(p.changed, now)}${isStale(p.changed, now) ? ", stale" : ""}`;
 }
 
-/** A search hit's row: its label, then the lines found. */
+/** A search hit's row: its label, then the lines found, if any (a hit in the title alone has none). */
 export function hitLabel(p: WikiPage, lines: string[], now: number): string {
-  return `${voiceOverLabel(p, now)}. ${lines.join(" ")}`;
+  return lines.length ? `${voiceOverLabel(p, now)}. ${lines.join(" ")}` : voiceOverLabel(p, now);
 }
 
 /** The wikis the Team section offers: the shown workspace's, or with all
