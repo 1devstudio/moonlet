@@ -170,20 +170,28 @@ pub fn snapshot(store: &Store, shared: &std::path::Path, projects: &[String]) ->
 /// each page `taken` holds that `disk` (what [`snapshot`] read) lacks is
 /// written from `store`, through no link; each page it deletes, and each
 /// it [left out](crate::synced_folder::Taken::left_out), is removed, so the
-/// next detect does not offer it again as new (Kevin a112, B6).
+/// next detect does not offer it again as new (Kevin a112, B6). A page
+/// changed on disk since `disk` was read is left as it is.
 pub fn write_taken(store: &Store, shared: &std::path::Path, projects: &[String], disk: &Disk, taken: &Taken) -> anyhow::Result<()> {
-    use crate::team_memory::{wiki_put, wiki_remove};
+    use crate::team_memory::{wiki_bytes, wiki_put, wiki_remove};
+    use sha2::{Digest, Sha256};
+    // A page changed since the round read it keeps the change: it is the
+    // next round's to offer.
+    let as_read = |path: &str| {
+        let now = wiki_bytes(shared, path, projects).map(|b| Blob(Sha256::digest(&b).into()));
+        now.as_ref() == disk.get(path)
+    };
     for (path, v) in &taken.files {
         match v.blob {
-            Some(b) if disk.get(path) != Some(&b) => {
+            Some(b) if disk.get(path) != Some(&b) && as_read(path) => {
                 let bytes = store.get(&b).ok_or_else(|| anyhow::anyhow!("a page's blob is not kept"))?;
                 wiki_put(shared, path, &bytes, projects)?;
             }
-            None if disk.contains_key(path) => wiki_remove(shared, path, projects)?,
+            None if disk.contains_key(path) && as_read(path) => wiki_remove(shared, path, projects)?,
             _ => {}
         }
     }
-    for path in &taken.left_out {
+    for path in taken.left_out.iter().filter(|p| as_read(p)) {
         wiki_remove(shared, path, projects)?;
     }
     Ok(())
@@ -658,5 +666,25 @@ mod tests {
         let before = c.head.clone();
         assert_eq!(c.receive("lap", m("team/b.md", 1, b"d"), &[b"d"]), Err(Refused::Full));
         assert_eq!((c.head == before, c.store.get(&sha(b"d"))), (true, None));
+    }
+
+    /// A page edited after the round read the wiki is not written over or
+    /// removed: the edit is the next round's change.
+    #[test]
+    fn a_page_edited_during_a_round_keeps_its_edit() {
+        let lap = Host::new("lap");
+        lap.write("team/a.md", "read\n");
+        lap.write("team/b.md", "read\n");
+        let disk = snapshot(&lap.store, &lap.shared(), &[]).unwrap();
+        lap.write("team/a.md", "edited meanwhile\n");
+        lap.write("team/b.md", "edited meanwhile\n");
+        let theirs = lap.store.put(b"theirs\n").unwrap();
+        let taken = Taken {
+            files: Manifest::from([("team/a.md".to_string(), page(stamp(T0, 0, "mini"), Some(theirs)))]),
+            left_out: vec!["team/b.md".to_string()],
+        };
+        write_taken(&lap.store, &lap.shared(), &[], &disk, &taken).unwrap();
+        assert_eq!(lap.page("team/a.md").as_deref(), Some("edited meanwhile\n"));
+        assert_eq!(lap.page("team/b.md").as_deref(), Some("edited meanwhile\n"));
     }
 }

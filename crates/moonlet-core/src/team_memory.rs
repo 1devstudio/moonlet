@@ -1148,6 +1148,20 @@ pub fn wiki_put(shared: &Path, path: &str, bytes: &[u8], projects: &[String]) ->
     write_bytes(&home, &rel, bytes, 0o600)
 }
 
+/// The bytes of page `path` of the wiki in `shared`, at most 1 MiB, read
+/// through no link; none when it is missing, no file or longer.
+pub fn wiki_bytes(shared: &Path, path: &str, projects: &[String]) -> Option<Vec<u8>> {
+    use std::io::Read;
+    if !is_wiki_page(path, projects) {
+        return None;
+    }
+    let (home, rel) = in_team(shared, &format!("wiki/{path}")).ok()?;
+    let (f, _) = open_file(&home, &rel).ok()?;
+    let mut bytes = Vec::new();
+    f.take(crate::synced_store::BLOB_CAP + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= crate::synced_store::BLOB_CAP).then_some(bytes)
+}
+
 /// Removes page `path` of the wiki in `shared` when it is a file; a link
 /// put in its place is left, and nothing is removed through one.
 pub fn wiki_remove(shared: &Path, path: &str, projects: &[String]) -> Result<()> {
