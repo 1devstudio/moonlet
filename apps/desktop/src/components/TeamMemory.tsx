@@ -67,7 +67,7 @@ export function Memory({ host, t }: { host: string; t: Teammate }) {
     <aside aria-label="Memory" className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-4">
       <input aria-label="Search memory" className={inputCls} placeholder={`Search ${t.name}'s memory`} value={query} onChange={(e) => setQuery(e.target.value)} />
       <Card>
-        <button type="button" data-team-wiki className="flex items-center gap-3 px-4 py-3 text-left hover:bg-hover" onClick={() => openWiki(host, t.workspace)}>
+        <button type="button" data-team-wiki className="flex items-center gap-3 px-4 py-3 text-left hover:bg-hover" onClick={() => openWiki(host, t.workspace, { id: t.id, tab: "Memory" })}>
           <span className="ui-text-13 min-w-0 flex-1 truncate">Team wiki</span>
           {wikiPages && <span className="ui-text-12 shrink-0 text-muted">{pageCount(wikiPages.n, wikiPages.more)}</span>}
           <ChevronRight size={14} className="shrink-0 text-faint" />

@@ -115,6 +115,11 @@ describe("team wiki", () => {
       await memoryRow.click();
       await expect($('//header[@aria-label="Wiki"]//h1')).toHaveText("Wiki");
       await expect($('//section[@aria-label="Team"]//div[@data-team-wiki][@aria-current="true"]')).toBeDisplayed();
+
+      // Back to the teammate: its Memory tab is still the one selected.
+      await $('//section[@aria-label="Team"]//div[@data-teammate="Wren"]').click();
+      await expect($('//div[@role="tablist"][@aria-label="Teammate panel"]//button[@role="tab"][@aria-selected="true"]')).toHaveText("Memory");
+      await expect($('//aside[@aria-label="Memory"]//button[@data-team-wiki]')).toBeDisplayed();
     } finally {
       rpc(w, "team.let_go", { id: t.id });
     }

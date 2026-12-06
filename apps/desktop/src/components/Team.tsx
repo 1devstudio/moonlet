@@ -305,7 +305,15 @@ export function TeammateView({ host, id }: { host: string; id: string }) {
   const workspace = useStore((s) => s.workspaces[host]?.find((w) => w.id === t?.workspace)?.name ?? "");
   const team = useTeam((s) => teamOf(s, host));
   const [panel, setPanel] = useState(true);
-  const [tab, setTab] = useState<PanelTab>("Work");
+  // Back from the wiki, the page opens on the tab it was left on, once.
+  const [tab, setTab] = useState<PanelTab>(() => PANEL_TABS.find((p) => p === useTeam.getState().backTab[id]) ?? "Work");
+  useEffect(() => {
+    if (useTeam.getState().backTab[id] === undefined) return;
+    useTeam.setState((s) => {
+      const { [id]: _, ...rest } = s.backTab;
+      return { backTab: rest };
+    });
+  }, [id]);
   if (!t) return null;
   return (
     <div className="flex h-full min-w-0 flex-col">
