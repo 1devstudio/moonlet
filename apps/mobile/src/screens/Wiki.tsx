@@ -271,7 +271,7 @@ export function WikiScreen({ screen }: { screen: WikiScreenRef }) {
           {back.text}
         </button>
       </header>
-      <div className="scroll min-h-0 flex-1 overflow-x-hidden px-4 pb-8">
+      <div className="scroll min-h-0 flex-1 overflow-x-hidden px-4" style={{ paddingBottom: "calc(2rem + var(--safe-bottom))" }}>
         {screen.path === null ? (
           <>
             <h1 className="m-0 text-[28px] font-semibold tracking-[-0.01em]">Wiki</h1>
