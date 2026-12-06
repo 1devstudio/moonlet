@@ -244,7 +244,8 @@ describe("lines", () => {
     expect(searchLine("the", 1234, true)).toBe('1,234+ pages mention "the"');
     expect(searchLine("release", 1, false)).toBe('1 page mentions "release"');
     expect(searchLine("kubernetes", 0, false)).toBe('No page mentions "kubernetes"');
-    expect(searchLine("the", 17, true)).toBe('17+ pages mention "the"');
+    expect(searchLine("the", 17, true)).toBe('More than 17 pages mention "the"');
+    expect(searchLine("the", 1, true)).toBe('More than 1 page mentions "the"');
   });
 
   it("says why the wiki is unavailable, by the daemon's reason", () => {
