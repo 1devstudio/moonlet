@@ -124,6 +124,9 @@ pub fn receive(store: &Store, head: &mut Head, folder: &Folder, from: &str, byte
     // stray, but it is never kept.
     let (kept, purged) = unpurged(bundle.manifest, folder);
     let sent = check(kept, folder.is_file)?;
+    // The folder's lock from here on: no sweep removes a blob counted as
+    // kept before the head that names it is taken.
+    let mut quarantine = store.quarantine().map_err(|_| Refused::NotKept)?;
     let needed = missing_in_offer(head, &sent, from, folder.members, now_ms, |b| store.len(b).is_some())?;
     if needed.iter().any(|b| !bundle.blobs.contains_key(b)) {
         return Err(Refused::MissingBlob);
@@ -137,11 +140,12 @@ pub fn receive(store: &Store, head: &mut Head, folder: &Folder, from: &str, byte
         return Err(Refused::Full);
     }
     // Every folder's store on this host together, with the blobs this
-    // offer adds.
+    // offer adds: measured before any is written, and taken in under the
+    // same host-wide lock (after the folder's, always in that order).
+    let _host = store.host_lock().map_err(|_| Refused::NotKept)?;
     if store.host_bytes() + needed.iter().map(size).sum::<u64>() > folder.store_cap {
         return Err(Refused::Full);
     }
-    let mut quarantine = store.quarantine().map_err(|_| Refused::NotKept)?;
     for b in &needed {
         quarantine.hold(b, &bundle.blobs[b]).map_err(|_| Refused::NotKept)?;
     }
