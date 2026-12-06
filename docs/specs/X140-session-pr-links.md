@@ -1,6 +1,6 @@
 # X140 — A session keeps the pull requests it opened
 
-- **Status:** implemented (`gh stack submit` output format and the real Claude hook untried on a live PR)
+- **Status:** implemented (the real Claude hook untried on a live `gh pr create`)
 - **Priority / phase:** P1 · phase 4 (extends [X2](X2-pull-requests-and-checks.md), [X11](X11-pr-stacks.md) and [X108](X108-saved-pr-states.md))
 - **Related specs:** [X116](X116-archive-when-pr-merges.md), [X68](X68-account-state.md), [X86](X86-archived-sessions-on-tasks.md), [X127](X127-teammates.md)
 
@@ -35,7 +35,7 @@ The session now keeps a list of the PRs it opened. A PR gets into the list when 
 
 ### Linking from what the session does
 
-- [ ] A `PostToolUse` event of a Bash call whose command ran `gh pr create` or `gh stack submit`, and that did not fail, sends the `https://github.com/<owner>/<repo>/pull/<n>` URLs of its output to the daemon, which links each as `created`. A command that printed a PR URL without creating one (`gh pr view`, `gh pr list`, `gh pr checks`) links nothing. A failed command links nothing.
+- [ ] A `PostToolUse` event of a Bash call whose command ran `gh pr create` or `gh stack submit`, and that did not fail, sends what it printed to the daemon: the `https://github.com/<owner>/<repo>/pull/<n>` URLs (`gh pr create`), or the `Created PR #<n> for <branch>` lines (`gh stack submit` 0.1.0 prints no URL, only these, on stderr). The daemon links each as `created`. A command that printed a PR URL without creating one (`gh pr view`, `gh pr list`, `gh pr checks`) links nothing. A failed command links nothing.
 - [ ] The hook only sends; it never waits for GitHub. The daemon answers it at once and verifies in the background: it links a URL only after `gh pr view <n>` in the session's worktree returns the same URL, so a PR of another repository is not linked. A hook that cannot reach the daemon, or an answer that never comes, never fails or slows the agent's command.
 - [ ] The session is the one the hook runs in (`MOONLET_SESSION`, as `exec.route` has it). The hook also sends its terminal (`MOONLET_TERMINAL_ID`), and the daemon refuses the call unless that terminal belongs to the session (the app may name any session), as it does for `artifact.save`. The method grants nothing: the daemon's `gh pr view` check guards the link itself.
 - [ ] The branch lookup (`gh pr list --head <branch>`, with the rule that an older closed PR of a reused branch name is not the session's) links the PR it finds as `found`.

@@ -2383,6 +2383,32 @@ async fn a_pr_the_agent_created_is_linked_to_its_session_whatever_its_branch() {
     assert_eq!(linked.prs.iter().map(|l| (l.number, l.url.as_str(), l.how)).collect::<Vec<_>>(), [(21, "https://github.com/acme/web/pull/21", moonlet_proto::types::PrLink::Created)]);
 }
 
+/// X140: `gh stack submit` names its PRs by number only, on stderr (real
+/// output of gh stack 0.1.0); each PR it created is linked, one it found up
+/// to date is not.
+#[tokio::test]
+async fn the_prs_a_gh_stack_submit_created_are_linked_by_number() {
+    let d = fake_gh_home_daemon(GH_PRS_IN_FILES).await;
+    std::fs::write(d.home.path().join("bin/gh.log.nolist"), "").unwrap();
+    for n in [21, 22, 23] {
+        write_pr(&d, n, "OPEN", "2099-01-01T00:00:00Z");
+    }
+    let mut c = d.client().await;
+    let p = home_project(&d, &mut c).await;
+    let s = new_session(&mut c, &p.id, "Gift cards").await;
+
+    let _: bool = c
+        .request(
+            methods::SESSION_PR_CREATED,
+            serde_json::json!({"session": s.id, "command": "gh stack submit --auto --open", "stdout": "", "stderr": "Pushing to origin...\n\u{2713} Created PR #21 for x/core\n\u{2713} Created PR #22 for x/menu\nPR #23 for x/hook is up to date\n"}),
+        )
+        .await
+        .unwrap();
+
+    let linked = session_once(&mut c, &s.id, |s| s.prs.len() == 2).await;
+    assert_eq!(linked.prs.iter().map(|l| (l.number, l.how)).collect::<Vec<_>>(), [(21, moonlet_proto::types::PrLink::Created), (22, moonlet_proto::types::PrLink::Created)]);
+}
+
 /// X140: a command that created no PR, and a PR of another repository, link
 /// nothing.
 #[tokio::test]

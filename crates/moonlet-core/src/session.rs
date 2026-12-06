@@ -3934,7 +3934,7 @@ impl SessionManager {
         let mut linked = false;
         for one in made.iter().take(LINKED_PRS_MAX) {
             let Ok(Some(pr)) = git::pr_view(path, Some(one.number)).await else { continue };
-            if pr.url == one.url && self.link_pr(path, pr.number, &pr.url, PrLink::Created, false).is_ok() {
+            if (one.url.is_empty() || pr.url == one.url) && self.link_pr(path, pr.number, &pr.url, PrLink::Created, false).is_ok() {
                 linked = true;
             }
         }
