@@ -269,9 +269,10 @@ pub fn offer(head: &mut Head, offered: &Checked, clock: &mut Log, now_ms: u64) -
         }
         head.seen.insert(o.stamp.clone());
         let (winner, loser) = match current {
-            // On top of nothing: a new file, unless it replaced a version
-            // whose delete was forgotten; that one is never brought back.
-            None if o.base.is_some() => (None, Some(o)),
+            // On top of nothing: a new file, unless it replaced a version,
+            // or is older than the deletes kept, so its delete may be
+            // forgotten. That one is handed back, never brought back.
+            None if o.base.is_some() || o.stamp.ms < now_ms.saturating_sub(KEEP_MS) => (None, Some(o)),
             None => (Some(o), None),
             Some(h) if o.base.as_ref().is_some_and(|b| *b == h.stamp || head.taken_as.get(b) == Some(&h.stamp)) => (Some(o), None),
             Some(h) if o.stamp > h.stamp => (Some(o), Some(h.clone())),
@@ -820,5 +821,23 @@ mod tests {
         let merged = laptop.sync(T0 + 61 * MIN, &mut c);
         assert_eq!(blobs_aside(&merged.aside), vec![]);
         assert_eq!(live(&c.head.files), BTreeMap::from([("team/a.md".to_string(), b("v2"))]));
+    }
+
+    /// A page deleted, its delete forgotten, and a host away all that time
+    /// still holds the page as first made, with no base: it is handed back,
+    /// not brought back.
+    #[test]
+    fn a_host_away_past_the_kept_days_does_not_bring_back_a_page_it_never_changed() {
+        let mut c = central();
+        let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+        mini.edit(T0, "team/a.md", "v0");
+        mini.sync(T0, &mut c);
+        laptop.sync(T0, &mut c);
+        mini.delete(T0 + MIN, "team/a.md");
+        mini.sync(T0 + MIN, &mut c);
+        prune(&mut c.head, T0 + 31 * DAY);
+        let merged = laptop.sync(T0 + 40 * DAY, &mut c);
+        assert_eq!(blobs_aside(&merged.aside), vec![("team/a.md".to_string(), Some(b("v0")))]);
+        assert_eq!((live(&c.head.files), live(&laptop.mine)), (BTreeMap::new(), BTreeMap::new()));
     }
 }
