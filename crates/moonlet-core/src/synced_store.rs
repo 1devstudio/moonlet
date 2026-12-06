@@ -27,6 +27,10 @@ pub const WIKI_CAP: u64 = 64 * 1024 * 1024;
 /// full wiki (Edgar a9: 100-200 MiB).
 pub const LIVE_CAP: u64 = 128 * 1024 * 1024;
 
+/// The most the stores of all synced folders on one host may hold
+/// together: the central host refuses an offer past it.
+pub const STORE_CAP: u64 = 1024 * 1024 * 1024;
+
 /// A synced folder's store on this host, its lock held while it is open:
 /// one writer or prune at a time.
 pub struct Store {
@@ -92,6 +96,26 @@ impl Store {
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// The bytes the blobs of every synced folder's store on this host
+    /// hold: what [`STORE_CAP`] counts.
+    pub fn host_bytes(&self) -> u64 {
+        // `team/.store/<kind>/<workspace>/objects/<fan>/<blob>`, no link
+        // followed.
+        let dirs = |p: &Path| -> Vec<PathBuf> {
+            std::fs::read_dir(p).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect()
+        };
+        let root = self.dir.parent().and_then(Path::parent).expect("a store is .store/<kind>/<workspace>");
+        let mut total = 0;
+        for folder in dirs(root).iter().flat_map(|k| dirs(k)) {
+            for fan in dirs(&folder.join("objects")) {
+                for e in std::fs::read_dir(fan).into_iter().flatten().flatten() {
+                    total += e.metadata().ok().filter(|m| m.is_file()).map_or(0, |m| m.len());
+                }
+            }
+        }
+        total
     }
 
     /// Keeps `bytes`, at most [`BLOB_CAP`], and gives its id.
@@ -462,5 +486,18 @@ mod tests {
         drop(held);
         let id = writer.join().unwrap();
         assert_eq!(store.get(&id), Some(b"abc".to_vec()));
+    }
+
+    #[test]
+    fn a_hosts_store_size_counts_the_blobs_of_every_folder() {
+        let team = tempfile::tempdir().unwrap();
+        let both = vec!["ws-1".to_string(), "ws-2".to_string()];
+        let one = Store::open(team.path(), "wiki", "ws-1", &both).unwrap();
+        let mut two = Store::open(team.path(), "wiki", "ws-2", &both).unwrap();
+        one.put(b"abc").unwrap();
+        two.put(&[7u8; 1000]).unwrap();
+        two.save_head(&Head::default(), 0).unwrap();
+        assert_eq!(one.host_bytes(), 1003);
+        assert_eq!(two.host_bytes(), 1003);
     }
 }
