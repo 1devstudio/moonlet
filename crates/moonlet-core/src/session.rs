@@ -370,6 +370,9 @@ pub struct SessionManager {
     /// The workspace and day of each wiki copy that failed, so a failure is
     /// logged once a day, not at every check (X142).
     wiki_copy_failed: Mutex<std::collections::BTreeMap<(String, String), bool>>,
+    /// Each workspace's wiki index (X142 5f), loaded from its file the first
+    /// time it is needed: at the daemon's first team check.
+    wiki_index: Mutex<HashMap<String, crate::team_memory::WikiIndex>>,
     /// Set when an unreadable state file could not be backed up: saving
     /// would destroy the only copy, so it is refused.
     save_blocked: bool,
@@ -618,6 +621,7 @@ impl SessionManager {
             chats: std::sync::OnceLock::new(),
             cli: std::sync::OnceLock::new(),
             wiki_copy_failed: Mutex::new(std::collections::BTreeMap::new()),
+            wiki_index: Mutex::new(HashMap::new()),
             save_blocked,
             lifecycles: Mutex::new(HashMap::new()),
             kept_listed: Mutex::new(std::collections::BTreeSet::new()),
@@ -1042,9 +1046,46 @@ impl SessionManager {
         Ok((root.join(".shared").join(ws), self.workspace_project_names(ws)))
     }
 
+    /// The wiki of workspace `ws` as its index has it: no page is read.
     pub fn team_wiki(&self, ws: &str) -> Result<moonlet_proto::types::WikiList> {
         let (shared, projects) = self.wiki_shared(ws)?;
-        Ok(crate::team_memory::wiki_list(&shared, &projects))
+        Ok(self.with_wiki_index(ws, |index| crate::team_memory::wiki_list(&shared, &projects, index)))
+    }
+
+    /// The file, below the daemon's own folder, where this host keeps a
+    /// workspace's wiki index (5f): outside the team's shared folder, so no
+    /// teammate reaches it and it is never synced.
+    fn wiki_index_file(ws: &str) -> String {
+        format!("wiki-index/{ws}.json")
+    }
+
+    /// Runs `f` on workspace `ws`'s wiki index, loaded from its file the
+    /// first time.
+    fn with_wiki_index<T>(&self, ws: &str, f: impl FnOnce(&mut crate::team_memory::WikiIndex) -> T) -> T {
+        let mut held = self.wiki_index.lock().unwrap();
+        let dir = self.file.parent().unwrap_or(Path::new("/"));
+        let index = held.entry(ws.to_string()).or_insert_with(|| crate::team_memory::WikiIndex::load(&dir.join(Self::wiki_index_file(ws))));
+        f(index)
+    }
+
+    /// Brings each workspace's wiki index up to its pages (5f), reading at
+    /// most [`INDEX_READ_MOST`](crate::team_memory::INDEX_READ_MOST) in all;
+    /// an index that changed is saved. Run at every team check.
+    pub fn index_wikis(&self) {
+        let mut budget = crate::team_memory::INDEX_READ_MOST;
+        let dir = self.file.parent().unwrap_or(Path::new("/")).to_path_buf();
+        for ws in self.list_workspaces() {
+            let Ok((shared, projects)) = self.wiki_shared(&ws.id) else { continue };
+            let saved = self.with_wiki_index(&ws.id, |index| {
+                if !index.refresh(&shared, &projects, &mut budget) {
+                    return Ok(());
+                }
+                index.save(&dir, &Self::wiki_index_file(&ws.id))
+            });
+            if let Err(e) = saved {
+                tracing::warn!("the wiki index of {}: {e:#}", ws.name);
+            }
+        }
     }
 
     pub fn team_wiki_read(&self, ws: &str, path: &str) -> Result<moonlet_proto::types::WikiText> {
