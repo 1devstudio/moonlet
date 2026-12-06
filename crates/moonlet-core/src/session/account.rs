@@ -250,8 +250,9 @@ fn default_sign_ins() -> Vec<moonlet_proto::types::SignIn> {
 const OWNERSHIP: &[&str] = &["owner", "epoch", "pinned"];
 
 /// A session record's fields left out until first set: Pin to top and
-/// Move under (X112), and its labels (X130).
-const UNTIL_SET: &[&str] = &["pinned_top", "parent", "labels"];
+/// Move under (X112), its labels (X130), and the PRs it opened and the ones
+/// taken out of that list (X140).
+const UNTIL_SET: &[&str] = &["pinned_top", "parent", "labels", "prs", "pr_unlinked"];
 
 type Listener = Arc<dyn Fn(Vec<Change>) + Send + Sync>;
 type Applied = Arc<dyn Fn(&[Change]) + Send + Sync>;
@@ -1818,6 +1819,9 @@ fn session_fields(st: &State, s: &Session, owner: &str) -> Record {
         ("pinned_top".to_string(), json!(s.pinned_top)),
         ("parent".to_string(), json!(s.parent)),
         ("labels".to_string(), json!(s.labels)),
+        // The pull requests it opened (X140).
+        ("prs".to_string(), json!(s.prs)),
+        ("pr_unlinked".to_string(), json!(s.pr_unlinked)),
     ])
 }
 
@@ -4557,6 +4561,35 @@ mod tests {
         sync(&book, &mini);
 
         assert_eq!(mini.session_records()[&session.id]["workspace"], serde_json::json!(acme.id));
+    }
+
+    /// X140: the pull requests a session opened, and the ones taken out of
+    /// its list, reach every member, and a session that opened none adds
+    /// nothing to the log.
+    #[tokio::test]
+    async fn a_sessions_linked_prs_reach_every_member() {
+        use moonlet_proto::types::PrLink;
+        let shop = repo_named("shop").await;
+        let path = shop.path().display().to_string();
+        let (_h1, book) = member("book").await;
+        let (_h2, mini) = member("mini").await;
+        let mine = book.list_sections()[0].clone();
+        let p = book.section_add_project(&mine.id, &path).await.unwrap();
+        let fix = book
+            .create_session(SessionCreate { name: Some("Fix cart".into()), agent: Some("none".into()), cols: 80, rows: 24, ..SessionCreate::new(&p.id) })
+            .await
+            .unwrap();
+        sync(&book, &mini);
+        assert_eq!(mini.session_records()[&fix.id].get("prs"), None);
+        assert_eq!(mini.session_records()[&fix.id].get("pr_unlinked"), None);
+
+        let at = std::path::Path::new(&fix.path);
+        book.link_pr(at, 12, "https://github.com/acme/shop/pull/12", PrLink::Created, true).unwrap();
+        book.link_pr(at, 13, "https://github.com/acme/shop/pull/13", PrLink::Found, true).unwrap();
+        sync(&book, &mini);
+        let recorded = &mini.session_records()[&fix.id]["prs"];
+        let numbers: Vec<_> = recorded.as_array().unwrap().iter().map(|l| (l["number"].as_u64().unwrap(), l["how"].as_str().unwrap().to_string())).collect();
+        assert_eq!(numbers, [(12, "created".to_string()), (13, "found".to_string())]);
     }
 
     /// X130: a session's labels reach every member, and a session never

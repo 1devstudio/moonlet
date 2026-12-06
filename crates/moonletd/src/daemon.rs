@@ -6062,6 +6062,8 @@ impl Daemon {
                 effort: text("effort").filter(|e| moonlet_core::chat::plain_setting(e)),
                 mode: None,
                 pr: None,
+                prs: moonlet_core::session::prs_of_record(record.get("prs")),
+                pr_unlinked: moonlet_core::session::unlinked_of_record(record.get("pr_unlinked")),
                 spawned_by: None,
                 teammate: None,
                 taken_from: None,
@@ -6414,6 +6416,8 @@ impl Daemon {
                 effort: None,
                 mode: None,
                 pr: None,
+                prs: moonlet_core::session::prs_of_record(record.get("prs")),
+                pr_unlinked: moonlet_core::session::unlinked_of_record(record.get("pr_unlinked")),
                 spawned_by: None,
                 teammate: None,
                 taken_from: None,
@@ -8805,6 +8809,8 @@ impl Daemon {
                     effort: None,
                     mode: None,
                     pr: None,
+                    prs: moonlet_core::session::prs_of_record(r.get("prs")),
+                    pr_unlinked: moonlet_core::session::unlinked_of_record(r.get("pr_unlinked")),
                     spawned_by: None,
                     teammate: None,
                     taken_from: None,
@@ -9626,14 +9632,14 @@ impl Daemon {
                     .map_err(internal)?;
                 // The PR exists either way; a failed save only means it is
                 // found again by the next `gh.pr_status`.
-                if let Err(e) = w.set_pr(&dir, pr.number) {
+                if let Err(e) = w.link_pr(&dir, pr.number, &pr.url, moonlet_proto::types::PrLink::Created, true) {
                     tracing::warn!(pr = pr.number, "could not record the session's PR: {e:#}");
                 }
                 ok(pr)
             }
             m::GH_PR_STATUS => {
-                let r: m::GitPath = params(p)?;
-                let pr = w.pr_status(&path(&r.path)).await.map_err(internal)?;
+                let r: m::PrStatusParams = params(p)?;
+                let pr = w.pr_status_asking(&path(&r.path), r.refresh).await.map_err(internal)?;
                 // What the app's poll found archives at once (X116).
                 if let Some(s) = w.list_sessions().into_iter().find(|s| !s.archived && Path::new(&s.path) == path(&r.path)) {
                     let d = self.clone();

@@ -2315,6 +2315,47 @@ async fn a_merged_pr_is_answered_from_what_the_daemon_saved() {
     assert_eq!(known, serde_json::json!({}), "an archived session's PR is not listed");
 }
 
+/// A fake `gh` whose pull requests are the files `$GH_LOG.pr.<number>`,
+/// each holding one PR as `gh pr view --json` prints it: `pr list` prints
+/// them all, `pr view <n>` one.
+const GH_PRS_IN_FILES: &str = "#!/bin/sh\necho \"$@\" >> \"$GH_LOG\"\n\
+     case \"$1 $2\" in\n\
+     \"pr list\") list=\"[\"; sep=\"\"; for f in \"$GH_LOG\".pr.*; do [ -f \"$f\" ] || continue; list=\"$list$sep$(cat \"$f\")\"; sep=\",\"; done; echo \"$list]\";;\n\
+     \"pr view\") cat \"$GH_LOG.pr.$3\" 2>/dev/null || { echo 'no pull requests found for branch' >&2; exit 1; };;\n\
+     *) exit 1;;\n\
+     esac\n";
+
+/// Writes PR `number` for [`GH_PRS_IN_FILES`], made at `created`.
+fn write_pr(d: &HomeDaemon, number: u64, state: &str, created: &str) {
+    let pr = format!(
+        "{{\"number\":{number},\"url\":\"https://github.com/acme/web/pull/{number}\",\"state\":\"{state}\",\"title\":\"PR {number}\",\"isDraft\":false,\"reviewDecision\":\"\",\"statusCheckRollup\":[],\"headRefOid\":\"4b825dc\",\"createdAt\":\"{created}\"}}"
+    );
+    std::fs::write(d.home.path().join(format!("bin/gh.log.pr.{number}")), pr).unwrap();
+}
+
+/// X140: after a PR merged, the session goes on and opens a follow-up. The
+/// merged PR no longer answers for the session once GitHub shows a newer
+/// PR of its branch; the first PR stays among the session's PRs.
+#[tokio::test]
+async fn a_follow_up_pr_after_a_merge_becomes_the_sessions_pr() {
+    let d = fake_gh_home_daemon(GH_PRS_IN_FILES).await;
+    write_pr(&d, 12, "MERGED", "2099-01-01T00:00:00Z");
+    let mut c = d.client().await;
+    let p = home_project(&d, &mut c).await;
+    let s = new_session(&mut c, &p.id, "Gift cards").await;
+    let first: serde_json::Value = c.request(methods::GH_PR_STATUS, serde_json::json!({"path": s.path})).await.unwrap();
+    assert_eq!((first["number"].as_u64(), first["state"].as_str()), (Some(12), Some("merged")), "{first}");
+
+    write_pr(&d, 13, "OPEN", "2099-01-02T00:00:00Z");
+    let next: serde_json::Value = c.request(methods::GH_PR_STATUS, serde_json::json!({"path": s.path, "refresh": true})).await.unwrap();
+
+    assert_eq!((next["number"].as_u64(), next["state"].as_str()), (Some(13), Some("open")), "{next}");
+    let list: Vec<moonlet_proto::types::Session> = c.request(methods::SESSION_LIST, ()).await.unwrap();
+    let mine = list.into_iter().find(|x| x.id == s.id).unwrap();
+    assert_eq!(mine.pr, Some(13));
+    assert_eq!(mine.prs.iter().map(|l| l.number).collect::<Vec<_>>(), [12, 13]);
+}
+
 /// X108: a failed lookup leaves the saved PR as it was, `gh.pr_known` never
 /// asks GitHub, and a path no session owns is looked up without being saved.
 #[tokio::test]

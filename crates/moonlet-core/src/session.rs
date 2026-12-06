@@ -15,7 +15,7 @@ use moonlet_proto::methods::{
 };
 use moonlet_proto::types::{
     Teammate,
-    ClaudeProfile, Project, ProjectConfig, ProjectIdentity, ProjectConfigFile, PrStack, PullRequest, RestoreEntry, Section, SectionView, Session, SessionArchived, StartFrom,
+    ClaudeProfile, LinkedPr, PrLink, Project, ProjectConfig, ProjectIdentity, ProjectConfigFile, PrStack, PullRequest, RestoreEntry, Section, SectionView, Session, SessionArchived, StartFrom,
     TerminalInfo, TerminalKind, Workspace, WorkspaceColor,
 };
 use moonlet_proto::{Message, TerminalId};
@@ -519,6 +519,48 @@ pub fn labels_of_record(recorded: Option<&serde_json::Value>) -> Vec<moonlet_pro
         }
     }
     kept
+}
+
+/// The most PRs a session keeps linked (X140).
+const LINKED_PRS_MAX: usize = 100;
+
+/// How long a saved merged PR answers before GitHub is asked for a newer one
+/// of the session's branch (X140).
+const MERGED_RECHECK_MS: u64 = 5 * 60_000;
+
+/// `list`, a `gh pr list` answer, without the PRs numbered `numbers`.
+fn without_numbers(list: serde_json::Value, numbers: &[u64]) -> serde_json::Value {
+    match list {
+        serde_json::Value::Array(all) => serde_json::Value::Array(
+            all.into_iter().filter(|v| !v["number"].as_u64().is_some_and(|n| numbers.contains(&n))).collect(),
+        ),
+        other => other,
+    }
+}
+
+/// A session's linked PRs as its account record keeps them (X140), which
+/// another member may have written: one that cannot be read, or repeats a
+/// number, is left out, and no more than [`LINKED_PRS_MAX`] are kept.
+pub fn prs_of_record(recorded: Option<&serde_json::Value>) -> Vec<moonlet_proto::types::LinkedPr> {
+    let mut kept: Vec<moonlet_proto::types::LinkedPr> = Vec::new();
+    for one in recorded.and_then(|v| v.as_array()).into_iter().flatten() {
+        let Ok(pr) = serde_json::from_value::<moonlet_proto::types::LinkedPr>(one.clone()) else { continue };
+        if kept.len() < LINKED_PRS_MAX && !kept.iter().any(|k| k.number == pr.number) {
+            kept.push(pr);
+        }
+    }
+    kept
+}
+
+/// The PR numbers a session's account record says were unlinked (X140).
+pub fn unlinked_of_record(recorded: Option<&serde_json::Value>) -> Vec<u64> {
+    recorded
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_u64)
+        .take(LINKED_PRS_MAX)
+        .collect()
 }
 
 /// A session's labels as they are kept (X130): names trimmed, one label
@@ -3097,6 +3139,8 @@ impl SessionManager {
             mode: req.mode.clone(),
             // A session opened from a PR is that PR's session.
             pr: req.pr,
+            prs: Vec::new(),
+            pr_unlinked: Vec::new(),
             spawned_by: parent.as_ref().and_then(|p| p.session_id.clone()),
             teammate: teammate.as_ref().map(|t| t.id.clone()),
             taken_from: None,
@@ -3659,17 +3703,56 @@ impl SessionManager {
         Ok(())
     }
 
-    /// Records PR `number` as the pull request of the session at `path`, if
-    /// a session lives there.
-    pub fn set_pr(&self, path: &Path, number: u64) -> Result<()> {
+    /// Links PR `number` (at `url`) to the session at `path`, if a session
+    /// lives there and the user did not unlink it, and with `current` makes
+    /// it the session's PR (X140). Linking a PR again changes nothing, and
+    /// linking one by hand takes it off the unlinked list.
+    pub fn link_pr(&self, path: &Path, number: u64, url: &str, how: PrLink, current: bool) -> Result<()> {
+        let at = now_ms();
         let changed = self.mutate(|st| {
-            Ok(match st.sessions.iter_mut().find(|w| live_at(w, path)) {
-                Some(w) if w.pr != Some(number) => {
-                    w.pr = Some(number);
-                    true
-                }
-                _ => false,
-            })
+            let Some(w) = st.sessions.iter_mut().find(|w| live_at(w, path)) else {
+                return Ok(false);
+            };
+            if how == PrLink::Manual {
+                w.pr_unlinked.retain(|n| *n != number);
+            } else if w.pr_unlinked.contains(&number) {
+                return Ok(false);
+            }
+            let mut changed = false;
+            if !w.prs.iter().any(|l| l.number == number) && w.prs.len() < LINKED_PRS_MAX {
+                w.prs.push(LinkedPr { number, url: url.to_string(), how, at });
+                changed = true;
+            }
+            if current && w.pr != Some(number) {
+                w.pr = Some(number);
+                changed = true;
+            }
+            Ok(changed)
+        })?;
+        if changed {
+            self.emit_sessions();
+        }
+        Ok(())
+    }
+
+    /// Takes PR `number` out of session `id`'s list and remembers that the
+    /// user did (X140). The session's PR is then the newest one left.
+    pub fn unlink_pr(&self, id: &str, number: u64) -> Result<()> {
+        let changed = self.mutate(|st| {
+            let w = st.sessions.iter_mut().find(|w| w.id == id).context("no such session")?;
+            let before = w.prs.len();
+            w.prs.retain(|l| l.number != number);
+            if w.prs.len() == before && w.pr_unlinked.contains(&number) {
+                return Ok(false);
+            }
+            if !w.pr_unlinked.contains(&number) {
+                w.pr_unlinked.push(number);
+                w.pr_unlinked.drain(..w.pr_unlinked.len().saturating_sub(LINKED_PRS_MAX));
+            }
+            if w.pr == Some(number) {
+                w.pr = w.prs.iter().map(|l| l.number).max();
+            }
+            Ok(true)
         })?;
         if changed {
             self.emit_sessions();
@@ -3683,11 +3766,21 @@ impl SessionManager {
     /// is saved (X108), and a saved merged PR is answered without asking
     /// GitHub again. A path no session owns gets its branch's PR.
     pub async fn pr_status(&self, path: &Path) -> Result<Option<PullRequest>> {
+        self.pr_status_asking(path, false).await
+    }
+
+    /// [`Self::pr_status`], which with `refresh` (the session was just
+    /// opened) also looks for a newer PR when the saved one is merged.
+    pub async fn pr_status_asking(&self, path: &Path, refresh: bool) -> Result<Option<PullRequest>> {
         let Some(s) = self.session_at(path) else {
             return git::pr_status(path).await;
         };
-        let saved = self.prs.session(&s.id).and_then(|k| k.pr);
-        if let Some(pr) = saved.clone().filter(|pr| pr.state == "merged" && s.pr == Some(pr.number)) {
+        let known = self.prs.session(&s.id);
+        let saved = known.as_ref().and_then(|k| k.pr.clone());
+        // A merged PR cannot change, and a newer one is looked for only now
+        // and then (X140): when asked to, or once the last check is old.
+        let recent = known.as_ref().is_some_and(|k| now_ms().saturating_sub(k.checked_at) < MERGED_RECHECK_MS);
+        if let Some(pr) = saved.clone().filter(|pr| pr.state == "merged" && s.pr == Some(pr.number) && recent && !refresh) {
             return Ok(Some(pr));
         }
         // The desktop and a phone ask about the same rows: one waits for
@@ -3786,13 +3879,16 @@ impl SessionManager {
         Ok(found)
     }
 
-    /// The session's PR as GitHub has it now.
+    /// The session's PR as GitHub has it now. While the current PR is open
+    /// that is it. Once it merged or closed, or when there is none, a newer
+    /// PR of the session's branch is the session's (a follow-up, X140), and
+    /// failing that an open PR the session linked, whatever its branch.
     async fn look_up_pr(&self, path: &Path, s: &Session) -> Result<Option<PullRequest>> {
         let known = match s.pr {
             Some(n) => git::pr_view(path, Some(n)).await?,
             None => None,
         };
-        if known.as_ref().is_some_and(|pr| pr.state != "closed") {
+        if known.as_ref().is_some_and(|pr| pr.state == "open") {
             return Ok(known);
         }
         let branch = git::current_branch(path).await.unwrap_or_else(|_| s.branch.clone());
@@ -3802,13 +3898,23 @@ impl SessionManager {
             Err(_) if known.is_some() => return Ok(known),
             Err(e) => return Err(e),
         };
-        match git::session_pr(&list, s.created_at, s.pr.unwrap_or(0)) {
-            Some(pr) => {
-                self.set_pr(path, pr.number)?;
-                Ok(Some(pr))
-            }
-            None => Ok(known),
+        let list = without_numbers(list, &s.pr_unlinked);
+        if let Some(pr) = git::session_pr(&list, s.created_at, s.pr.unwrap_or(0)) {
+            self.link_pr(path, pr.number, &pr.url, PrLink::Found, true)?;
+            return Ok(Some(pr));
         }
+        // A PR the session opened on a branch of another name.
+        let mut others: Vec<u64> = s.prs.iter().map(|l| l.number).filter(|n| Some(*n) != s.pr).collect();
+        others.sort_unstable_by(|a, b| b.cmp(a));
+        for n in others {
+            if let Ok(Some(pr)) = git::pr_view(path, Some(n)).await
+                && pr.state == "open"
+            {
+                self.link_pr(path, pr.number, &pr.url, PrLink::Found, true)?;
+                return Ok(Some(pr));
+            }
+        }
+        Ok(known)
     }
 
     fn session_at(&self, path: &Path) -> Option<Session> {
@@ -4515,7 +4621,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(s.pr, None);
-        mgr.set_pr(Path::new(&s.path), 38).unwrap();
+        mgr.link_pr(Path::new(&s.path), 38, "", PrLink::Found, true).unwrap();
         assert_eq!(mgr.session(&s.id).unwrap().pr, Some(38));
 
         let env: BTreeMap<String, String> = std::env::vars().collect();
@@ -4560,7 +4666,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(next.path, s.path);
-        again.set_pr(Path::new(&next.path), 41).unwrap();
+        again.link_pr(Path::new(&next.path), 41, "", PrLink::Found, true).unwrap();
         assert_eq!(again.session(&next.id).unwrap().pr, Some(41));
         assert_eq!(again.session(&s.id).unwrap().pr, Some(38));
     }
@@ -6285,6 +6391,38 @@ mod tests {
         assert!(args.contains(&format!("--resume {id} --fork-session")), "{args}");
     }
 
+    /// X140: a PR is in a session's list once; Unlink takes it out for good
+    /// (the lookup and the agent's `gh pr create` do not link it again) and
+    /// the session's PR is then the newest left; linking it by hand puts it
+    /// back.
+    #[tokio::test]
+    async fn a_linked_pr_is_listed_once_and_stays_unlinked_until_linked_by_hand() {
+        let (repo, _home, mgr) = setup().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let s = mgr.create_session(new_session(&r.id, None)).await.unwrap();
+        let at = Path::new(&s.path);
+        let url = |n: u64| format!("https://github.com/acme/shop/pull/{n}");
+        let numbers = || mgr.session(&s.id).unwrap().prs.iter().map(|l| l.number).collect::<Vec<_>>();
+
+        mgr.link_pr(at, 12, &url(12), PrLink::Created, true).unwrap();
+        mgr.link_pr(at, 12, &url(12), PrLink::Found, true).unwrap();
+        mgr.link_pr(at, 13, &url(13), PrLink::Created, true).unwrap();
+        assert_eq!((numbers(), mgr.session(&s.id).unwrap().pr), (vec![12, 13], Some(13)));
+
+        mgr.unlink_pr(&s.id, 13).unwrap();
+        let after = mgr.session(&s.id).unwrap();
+        assert_eq!((numbers(), after.pr, after.pr_unlinked), (vec![12], Some(12), vec![13]));
+        mgr.link_pr(at, 13, &url(13), PrLink::Found, true).unwrap();
+        assert_eq!(numbers(), vec![12], "the lookup does not link an unlinked PR again");
+
+        mgr.link_pr(at, 13, &url(13), PrLink::Manual, true).unwrap();
+        let back = mgr.session(&s.id).unwrap();
+        assert_eq!((numbers(), back.pr, back.pr_unlinked), (vec![12, 13], Some(13), vec![]));
+        mgr.unlink_pr(&s.id, 12).unwrap();
+        mgr.unlink_pr(&s.id, 13).unwrap();
+        assert_eq!(mgr.session(&s.id).unwrap().pr, None, "no PR is left");
+    }
+
     /// X130: a session's labels are replaced as a whole, kept in order,
     /// and left alone by an update that names none.
     #[tokio::test]
@@ -6611,6 +6749,8 @@ mod tests {
             effort: Some("high".into()),
             mode: Some("plan".into()),
             pr: None,
+            prs: Vec::new(),
+            pr_unlinked: Vec::new(),
             spawned_by: None,
             teammate: None,
             taken_from: None,
