@@ -1186,8 +1186,9 @@ pub struct WikiPage {
     pub title: String,
     /// When it last changed, in ms since the epoch.
     pub changed: u64,
-    /// The newest day, `YYYY-MM-DD`, that starts a line of its
-    /// `## History` section, in its first 64 KiB; none past the list's
+    /// The newest day, `YYYY-MM-DD`, that starts a line of its History
+    /// section (`## History` or the bold label `**History**`), in its first
+    /// 64 KiB; none past the list's
     /// 32 MiB read budget. The app counts stale from it (U5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<String>,
