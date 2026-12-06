@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { backLabel, deviceName, hitLabel, offersWiki, teamWikis, voiceOverLabel, wikiRowText } from "./wiki";
+import { backLabel, deviceName, hitLabel, hostTrouble, offersWiki, teamWikis, voiceOverLabel, wikiRowText } from "./wiki";
 
 const NOW = 1_796_558_400_000;
 const HOUR = 3_600_000;
@@ -81,5 +81,14 @@ describe("the screen's words", () => {
     expect(deviceName("phone")).toBe("iPhone");
     expect(deviceName("split")).toBe("iPad");
     expect(deviceName("wide")).toBe("iPad");
+  });
+
+  it("says why the Mac's wiki can't be read, by the phone's status of that Mac", () => {
+    expect(hostTrouble({ status: "refused", label: "Studio Mac" })).toBe("Not paired with Studio Mac any more");
+    expect(hostTrouble({ status: "reconnecting", label: "Studio Mac" })).toBe("Can't reach Studio Mac");
+    expect(hostTrouble({ status: "connecting", label: "Studio Mac" })).toBe("Can't reach Studio Mac");
+    expect(hostTrouble({ status: "error", label: "Studio Mac" })).toBe("Can't reach Studio Mac");
+    expect(hostTrouble({ status: "connected", label: "Studio Mac" })).toBeNull();
+    expect(hostTrouble(undefined)).toBe("Not paired with the Mac any more");
   });
 });
