@@ -556,6 +556,8 @@ const LOCAL_METHODS: &[&str] = &[
     m::EXEC_RUN,
     m::EXEC_ROUTE,
     m::EXEC_CANCEL,
+    // The hook that links the PRs an agent created to its session (X140).
+    m::SESSION_PR_CREATED,
     // `moonlet worker cloud …` (X63).
     m::CLOUD_MACHINES,
     m::CLOUD_UP,
@@ -619,6 +621,7 @@ const TEAMMATE_SCOPED: &[&str] = &[
     // Heavy commands and cloud machines, by the session or project they run for.
     m::EXEC_RUN,
     m::EXEC_ROUTE,
+    m::SESSION_PR_CREATED,
     m::CLOUD_UP,
     m::CLOUD_DOWN,
     // Design mode, by workspace, session and the projects a system reads.
@@ -8062,7 +8065,7 @@ impl Daemon {
         match method {
             m::TERMINAL_CREATE => session(text("session_id")),
             m::SESSION_PROCESSES | m::SESSION_KILL_PROCESSES => session(text("id")),
-            m::EXEC_RUN | m::EXEC_ROUTE => session(text("session")),
+            m::EXEC_RUN | m::EXEC_ROUTE | m::SESSION_PR_CREATED => session(text("session")),
             // A machine is named, not its project: the user's to stop.
             m::CLOUD_DOWN => Err(RpcError::new("forbidden", format!("{} does not stop cloud machines", t.name))),
             m::CLOUD_UP => {
@@ -9277,6 +9280,29 @@ impl Daemon {
                 ok(m::SessionHistory { chats: w.history(&r.id).map_err(internal)? })
             }
             m::SESSION_UPDATE => ok(w.update(params(p)?).map_err(internal)?),
+            m::SESSION_LINK_PR => {
+                let r: m::LinkPr = params(p)?;
+                ok(w.link_pr_by_hand(&r.id, &r.pr).await.map_err(internal)?)
+            }
+            m::SESSION_UNLINK_PR => {
+                let r: m::UnlinkPr = params(p)?;
+                w.unlink_pr(&r.id, r.number).map_err(internal)?;
+                ok(true)
+            }
+            m::SESSION_PR_CREATED => {
+                let r: m::PrCreated = params(p)?;
+                let made = moonlet_core::pr_links::created_prs(&r.command, &r.stdout, &r.stderr);
+                // The hook never waits for GitHub: the PRs are checked and
+                // linked in the background.
+                if !made.is_empty()
+                    && let Ok(s) = w.session(&r.session)
+                    && !s.archived
+                {
+                    let w = w.clone();
+                    tokio::spawn(async move { w.link_created_prs(&s, &made).await });
+                }
+                ok(true)
+            }
             m::SESSION_FORK => {
                 let r: m::SessionFork = params(p)?;
                 ok(w.fork_session(&r.id).await.map_err(internal)?)
@@ -9658,6 +9684,10 @@ impl Daemon {
                     .map_err(internal)?)
             }
             m::GH_PR_KNOWN => ok(w.known_prs()),
+            m::GH_SESSION_PRS => {
+                let r: m::GitPath = params(p)?;
+                ok(w.session_prs(&path(&r.path)).await.map_err(internal)?)
+            }
             m::GH_AUTO_FIX => {
                 let r: m::AutoFixSet = params(p)?;
                 let s = w.session(&r.session).map_err(internal)?;

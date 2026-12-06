@@ -2317,10 +2317,11 @@ async fn a_merged_pr_is_answered_from_what_the_daemon_saved() {
 
 /// A fake `gh` whose pull requests are the files `$GH_LOG.pr.<number>`,
 /// each holding one PR as `gh pr view --json` prints it: `pr list` prints
-/// them all, `pr view <n>` one.
+/// them all (none while `$GH_LOG.nolist` exists, as for a PR whose head
+/// branch has another name), `pr view <n>` one.
 const GH_PRS_IN_FILES: &str = "#!/bin/sh\necho \"$@\" >> \"$GH_LOG\"\n\
      case \"$1 $2\" in\n\
-     \"pr list\") list=\"[\"; sep=\"\"; for f in \"$GH_LOG\".pr.*; do [ -f \"$f\" ] || continue; list=\"$list$sep$(cat \"$f\")\"; sep=\",\"; done; echo \"$list]\";;\n\
+     \"pr list\") [ -f \"$GH_LOG.nolist\" ] && { echo '[]'; exit 0; }; list=\"[\"; sep=\"\"; for f in \"$GH_LOG\".pr.*; do [ -f \"$f\" ] || continue; list=\"$list$sep$(cat \"$f\")\"; sep=\",\"; done; echo \"$list]\";;\n\
      \"pr view\") cat \"$GH_LOG.pr.$3\" 2>/dev/null || { echo 'no pull requests found for branch' >&2; exit 1; };;\n\
      *) exit 1;;\n\
      esac\n";
@@ -2354,6 +2355,108 @@ async fn a_follow_up_pr_after_a_merge_becomes_the_sessions_pr() {
     let mine = list.into_iter().find(|x| x.id == s.id).unwrap();
     assert_eq!(mine.pr, Some(13));
     assert_eq!(mine.prs.iter().map(|l| l.number).collect::<Vec<_>>(), [12, 13]);
+}
+
+/// X140: the agent's `gh pr create` links its PR to its session even when
+/// the PR's head branch is not the session's (the hook sends what the call
+/// ran and printed, and the daemon checks the PR with gh before linking).
+#[tokio::test]
+async fn a_pr_the_agent_created_is_linked_to_its_session_whatever_its_branch() {
+    let d = fake_gh_home_daemon(GH_PRS_IN_FILES).await;
+    std::fs::write(d.home.path().join("bin/gh.log.nolist"), "").unwrap();
+    write_pr(&d, 21, "OPEN", "2099-01-01T00:00:00Z");
+    let mut c = d.client().await;
+    let p = home_project(&d, &mut c).await;
+    let s = new_session(&mut c, &p.id, "Gift cards").await;
+    assert_eq!(s.pr, None);
+
+    let _: bool = c
+        .request(
+            methods::SESSION_PR_CREATED,
+            serde_json::json!({"session": s.id, "command": "git push -u origin HEAD && gh pr create --fill", "stdout": "https://github.com/acme/web/pull/21\n", "stderr": "Creating pull request for feat/cards into main in acme/web\n"}),
+        )
+        .await
+        .unwrap();
+
+    let linked = session_once(&mut c, &s.id, |s| s.pr == Some(21)).await;
+    assert_eq!(linked.pr, Some(21), "{linked:?}");
+    assert_eq!(linked.prs.iter().map(|l| (l.number, l.url.as_str(), l.how)).collect::<Vec<_>>(), [(21, "https://github.com/acme/web/pull/21", moonlet_proto::types::PrLink::Created)]);
+}
+
+/// X140: a command that created no PR, and a PR of another repository, link
+/// nothing.
+#[tokio::test]
+async fn a_command_that_created_no_pr_and_a_pr_of_another_repository_link_nothing() {
+    let d = fake_gh_home_daemon(GH_PRS_IN_FILES).await;
+    write_pr(&d, 21, "OPEN", "2099-01-01T00:00:00Z");
+    let mut c = d.client().await;
+    let p = home_project(&d, &mut c).await;
+    let s = new_session(&mut c, &p.id, "Gift cards").await;
+    let call = |command: &str, stdout: &str| serde_json::json!({"session": s.id, "command": command, "stdout": stdout, "stderr": ""});
+
+    let _: bool = c.request(methods::SESSION_PR_CREATED, call("gh pr view 21 --json url -q .url", "https://github.com/acme/web/pull/21\n")).await.unwrap();
+    let _: bool = c.request(methods::SESSION_PR_CREATED, call("gh pr create --fill", "https://github.com/other/repo/pull/21\n")).await.unwrap();
+    let _: bool = c.request(methods::SESSION_PR_CREATED, call("gh pr create --fill", "https://github.com/acme/web/pull/99\n")).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+
+    let after = session_once(&mut c, &s.id, |_| false).await;
+    assert_eq!((after.pr, after.prs), (None, vec![]));
+}
+
+/// X140: Link pull request takes a number or a URL, checks the PR with gh
+/// and refuses one of another repository or one that is not there; Unlink
+/// takes it out again; the session's PRs are listed with their states.
+#[tokio::test]
+async fn a_pr_is_linked_by_number_or_url_unlinked_and_listed() {
+    let d = fake_gh_home_daemon(GH_PRS_IN_FILES).await;
+    std::fs::write(d.home.path().join("bin/gh.log.nolist"), "").unwrap();
+    write_pr(&d, 30, "OPEN", "2099-01-01T00:00:00Z");
+    write_pr(&d, 31, "MERGED", "2099-01-02T00:00:00Z");
+    let mut c = d.client().await;
+    let p = home_project(&d, &mut c).await;
+    let s = new_session(&mut c, &p.id, "Gift cards").await;
+
+    let one: serde_json::Value = c.request(methods::SESSION_LINK_PR, serde_json::json!({"id": s.id, "pr": "30"})).await.unwrap();
+    assert_eq!((one["number"].as_u64(), one["state"].as_str()), (Some(30), Some("open")), "{one}");
+    let two: serde_json::Value = c.request(methods::SESSION_LINK_PR, serde_json::json!({"id": s.id, "pr": "https://github.com/acme/web/pull/31"})).await.unwrap();
+    assert_eq!(two["number"].as_u64(), Some(31));
+    for bad in ["https://github.com/other/repo/pull/31", "99", "not a pr", "https://github.com/acme/web/issues/31"] {
+        let e = c.request::<_, serde_json::Value>(methods::SESSION_LINK_PR, serde_json::json!({"id": s.id, "pr": bad})).await.unwrap_err();
+        assert!(e.to_string().contains("Not a pull request of this repository"), "{bad}: {e}");
+    }
+    let mine = session_once(&mut c, &s.id, |_| false).await;
+    assert_eq!(mine.prs.iter().map(|l| (l.number, l.how)).collect::<Vec<_>>(), [(30, moonlet_proto::types::PrLink::Manual), (31, moonlet_proto::types::PrLink::Manual)]);
+
+    let listed: Vec<serde_json::Value> = c.request(methods::GH_SESSION_PRS, serde_json::json!({"path": s.path})).await.unwrap();
+    let rows: Vec<_> = listed.iter().map(|r| (r["number"].as_u64().unwrap(), r["state"].as_str().unwrap().to_string(), r["how"].as_str().unwrap().to_string())).collect();
+    assert_eq!(rows, [(31, "merged".to_string(), "manual".to_string()), (30, "open".to_string(), "manual".to_string())]);
+
+    let gone: bool = c.request(methods::SESSION_UNLINK_PR, serde_json::json!({"id": s.id, "number": 31})).await.unwrap();
+    assert!(gone);
+    let after = session_once(&mut c, &s.id, |_| false).await;
+    assert_eq!((after.prs.iter().map(|l| l.number).collect::<Vec<_>>(), after.pr_unlinked), (vec![30], vec![31]));
+}
+
+/// X140: only the moonlet app links, unlinks and lists a session's PRs; a
+/// local process that is not the app (the CLI, an agent) may only tell the
+/// daemon what a call created.
+#[tokio::test]
+async fn only_the_app_links_unlinks_or_lists_a_sessions_prs() {
+    let d = fake_gh_home_daemon(GH_PRS_IN_FILES).await;
+    let mut c = d.client().await;
+    let p = home_project(&d, &mut c).await;
+    let s = new_session(&mut c, &p.id, "Gift cards").await;
+    let mut cli = Client::connect(&d.socket, "moonlet-cli").await.unwrap();
+    for (method, params) in [
+        (methods::SESSION_LINK_PR, serde_json::json!({"id": s.id, "pr": "30"})),
+        (methods::SESSION_UNLINK_PR, serde_json::json!({"id": s.id, "number": 30})),
+        (methods::GH_SESSION_PRS, serde_json::json!({"path": s.path})),
+    ] {
+        let e = cli.request::<_, serde_json::Value>(method, params).await.unwrap_err();
+        assert_eq!(e.to_string(), "forbidden: only the moonlet app does that", "{method}");
+    }
+    let told: bool = cli.request(methods::SESSION_PR_CREATED, serde_json::json!({"session": s.id, "command": "gh pr view 1", "stdout": ""})).await.unwrap();
+    assert!(told);
 }
 
 /// X108: a failed lookup leaves the saved PR as it was, `gh.pr_known` never

@@ -97,9 +97,60 @@ fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// What a finished Bash call printed, when it created a pull request.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Created {
+    pub command: String,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// The Bash call in a Claude Code `PostToolUse` payload that created a PR
+/// (X140). A call that failed fires `PostToolUseFailure` instead, which
+/// moonlet does not listen to, so it links nothing.
+pub fn created(payload: &Value) -> Option<Created> {
+    if payload["hook_event_name"] != "PostToolUse" || payload["tool_name"] != "Bash" {
+        return None;
+    }
+    let command = payload["tool_input"]["command"].as_str()?;
+    let text = |key: &str| payload["tool_response"][key].as_str().unwrap_or_default().to_string();
+    let (stdout, stderr) = (text("stdout"), text("stderr"));
+    if moonlet_core::pr_links::created_prs(command, &stdout, &stderr).is_empty() {
+        return None;
+    }
+    Some(Created { command: command.to_string(), stdout, stderr })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Claude Code 2.1.337's `PostToolUse` payload of a Bash call that
+    /// printed a PR URL (its command was `echo <url>`), and its
+    /// `PostToolUseFailure` payload of one that printed one and failed.
+    #[test]
+    fn the_hook_reports_only_a_bash_call_that_created_a_pr() {
+        let ok: Value = serde_json::from_str(include_str!("fixtures/post_tool_use_bash.json")).unwrap();
+        let failed: Value = serde_json::from_str(include_str!("fixtures/post_tool_use_failure_bash.json")).unwrap();
+        // The URL is printed, but nothing was created.
+        assert_eq!(created(&ok), None);
+        assert_eq!(created(&failed), None);
+
+        let mut made = ok.clone();
+        made["tool_input"]["command"] = json!("gh pr create --fill");
+        assert_eq!(
+            created(&made),
+            Some(Created { command: "gh pr create --fill".into(), stdout: "https://github.com/acme/shop/pull/12".into(), stderr: String::new() })
+        );
+        // Not by a call that failed (its own event, whatever it printed), nor
+        // by another tool.
+        let mut fails = failed.clone();
+        fails["tool_input"]["command"] = json!("gh pr create --fill");
+        assert_eq!(created(&fails), None);
+        let mut other = made.clone();
+        other["tool_name"] = json!("Read");
+        assert_eq!(created(&other), None);
+    }
 
     fn captured() -> Value {
         serde_json::from_str(include_str!("fixtures/pre_tool_use_bash.json")).unwrap()

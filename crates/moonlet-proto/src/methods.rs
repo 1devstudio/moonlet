@@ -199,6 +199,17 @@ pub const SESSION_UNARCHIVE: &str = "session.unarchive";
 /// An archived session's kept chats, with their transcripts (X86).
 pub const SESSION_HISTORY: &str = "session.history";
 pub const SESSION_UPDATE: &str = "session.update";
+/// [`PrCreated`] → `true`: what a Bash call of a session's agent ran and
+/// printed, from moonlet's `PostToolUse` hook. When it created pull
+/// requests, the daemon checks each with gh and links it to the session in
+/// the background (X140).
+pub const SESSION_PR_CREATED: &str = "session.pr_created";
+/// [`LinkPr`] → [`PullRequest`]: links a pull request, by number or URL, to
+/// a session. The app only (X140).
+pub const SESSION_LINK_PR: &str = "session.link_pr";
+/// [`UnlinkPr`] → `true`: takes a PR out of a session's list. The app only
+/// (X140).
+pub const SESSION_UNLINK_PR: &str = "session.unlink_pr";
 /// Fork a session (X112): params [`SessionFork`], result the new [`crate::types::Session`].
 pub const SESSION_FORK: &str = "session.fork";
 pub const SESSION_RUN: &str = "session.run";
@@ -401,6 +412,9 @@ pub const GH_PR_STACK: &str = "gh.pr_stack";
 /// `{}` → `{ [session id]: { pr, checked_at } }`: each live session's PR as
 /// the daemon last heard it from GitHub, without asking again (X108).
 pub const GH_PR_KNOWN: &str = "gh.pr_known";
+/// `{path}` → the session's linked PRs, newest first, as [`SessionPr`]s
+/// (X140). The app only.
+pub const GH_SESSION_PRS: &str = "gh.session_prs";
 /// `{ session, on }` → the session's `AutoFix`: turns auto-fix of its PR
 /// on or off (X117).
 pub const GH_AUTO_FIX: &str = "gh.auto_fix";
@@ -2780,6 +2794,31 @@ pub struct PrCreate {
     pub base: Option<String>,
     #[serde(default)]
     pub draft: bool,
+}
+
+/// `session.link_pr` params: `pr` is a number or the URL of the PR's page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LinkPr {
+    pub id: String,
+    pub pr: String,
+}
+
+/// `session.unlink_pr` params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UnlinkPr {
+    pub id: String,
+    pub number: u64,
+}
+
+/// `session.pr_created` params, from moonlet's `PostToolUse` hook (X140).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PrCreated {
+    pub session: String,
+    pub command: String,
+    #[serde(default)]
+    pub stdout: String,
+    #[serde(default)]
+    pub stderr: String,
 }
 
 /// `gh.pr_status`: the session at `path`'s PR. With `refresh`, as when the

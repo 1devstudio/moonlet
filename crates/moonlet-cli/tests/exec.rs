@@ -250,6 +250,25 @@ async fn the_hook_prints_nothing_when_the_daemon_is_gone() {
     assert!(started.elapsed() < Duration::from_secs(3));
 }
 
+/// X140: the `PostToolUse` hook of a call that created a PR tells the daemon,
+/// and with no daemon it prints nothing and ends at once, so the agent's
+/// command is never slowed or failed by it.
+#[tokio::test]
+async fn the_hook_of_a_created_pr_is_silent_and_quick_when_the_daemon_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let post = serde_json::json!({
+        "hook_event_name": "PostToolUse", "tool_name": "Bash",
+        "tool_input": {"command": "gh pr create --fill"},
+        "tool_response": {"stdout": "https://github.com/acme/shop/pull/12\n", "stderr": ""},
+    })
+    .to_string();
+    let started = Instant::now();
+    let out = hook(&dir.path().join("no.sock"), "s1", &post);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+    assert!(started.elapsed() < Duration::from_secs(3));
+}
+
 #[test]
 fn moonlet_exec_without_routing_runs_the_command_here() {
     let out = Command::new(env!("CARGO_BIN_EXE_moonlet"))

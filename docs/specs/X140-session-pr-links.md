@@ -37,7 +37,7 @@ The session now keeps a list of the PRs it opened. A PR gets into the list when 
 
 - [ ] A `PostToolUse` event of a Bash call whose command ran `gh pr create` or `gh stack submit`, and that did not fail, sends the `https://github.com/<owner>/<repo>/pull/<n>` URLs of its output to the daemon, which links each as `created`. A command that printed a PR URL without creating one (`gh pr view`, `gh pr list`, `gh pr checks`) links nothing. A failed command links nothing.
 - [ ] The hook only sends; it never waits for GitHub. The daemon answers it at once and verifies in the background: it links a URL only after `gh pr view <n>` in the session's worktree returns the same URL, so a PR of another repository is not linked. A hook that cannot reach the daemon, or an answer that never comes, never fails or slows the agent's command.
-- [ ] The session is the one the hook runs in, proved as other local calls prove it (its terminal), not a session named by the caller.
+- [ ] The session is the one the hook runs in (`MOONLET_SESSION`, as `exec.route` has it). The method is a local one that grants nothing: the daemon's `gh pr view` check is the guard.
 - [ ] The branch lookup (`gh pr list --head <branch>`, with the rule that an older closed PR of a reused branch name is not the session's) links the PR it finds as `found`.
 - [ ] Asking GitHub about the session's PR also looks for a newer one when the current PR is merged or closed: any PR of the checked-out branch with a number above every linked one, created after the session, is linked. This is what finds a follow-up on the same branch.
 - [ ] `session.link_pr {id, pr}` takes a number or a URL of this session's repository, checks it with `gh pr view` like the hook's URL, and links it as `manual`. A PR of another repository is refused with "Not a pull request of this repository".
@@ -64,8 +64,8 @@ A chevron beside the PR button opens the menu; the PR button keeps its look. Emp
 ## Protocol and RPCs
 
 - `Session.prs: Vec<LinkedPr>` and `Session.pr_unlinked: Vec<u64>` (`#[serde(default)]`), `LinkedPr { number, url, how, at }`. Both in `session_fields` and `UNTIL_SET`, and read by the copy-session builder.
-- New `session.link_pr` and `session.unlink_pr` (app methods, and in `TEAMMATE_SCOPED` for a teammate's own session). New `gh.session_prs {path}` → the linked PRs with their states (app method; merged ones from `prs.json`, which stays host-local as X108 has it, so a copy asks its owner host through the forward list).
-- `moonlet hook claude` sends `session.link_pr` for a Bash `PostToolUse`. It is a local method, so any local process can call it: the daemon's own `gh pr view` check is the guard, and the session comes from the caller's proven terminal.
+- New `session.link_pr {id, pr}` and `session.unlink_pr {id, number}`. New `gh.session_prs {path}` → the linked PRs with their states, a PR GitHub does not answer for with the state `unknown` (merged ones from `prs.json`, which stays host-local as X108 has it).
+- `moonlet hook claude` sends `session.pr_created {session, command, stdout, stderr}` for a Bash `PostToolUse` that created a PR (a failed call fires `PostToolUseFailure`, which moonlet does not listen to). It is a local method and in `TEAMMATE_SCOPED`, so any local process can call it: the daemon's own `gh pr view` check is the guard. `session.link_pr`, `session.unlink_pr` and `gh.session_prs` are for the app only.
 - `PR_FIELDS` gains `headRefName`, so the list can tell which PR is on the checked-out branch.
 
 ## Data and config
@@ -74,7 +74,7 @@ The list and the unlinked numbers live in the session record (`state.json` and t
 
 ## Security considerations
 
-The hook turns text a tool printed into a link, which crosses a trust boundary: an agent can print any URL. A link is made only for a PR that `gh pr view` returns for the session's own worktree (so its repository), only for the caller's own session, and only as a record that the PR exists; it grants no permission and runs nothing. An unlinked PR is never linked again by the hook or the lookup. A last-writer-wins field of the account log is written by the owner host only, so two hosts do not drop each other's links.
+The hook turns text a tool printed into a link, which crosses a trust boundary: an agent can print any URL. A link is made only for a PR that `gh pr view` returns for the session's own worktree (so its repository), only for the caller's own session, and only as a record that the PR exists; it grants no permission and runs nothing. An unlinked PR is never linked again by the hook or the lookup. A last-writer-wins field of the account log is written by the owner host only, so two hosts do not drop each other's links. A list read from another member's record is held to its limits: no more than 100 PRs, each with a URL that is that PR's page, and when the session's PR has merged only the newest 5 other linked PRs are asked about, so a bad record cannot make the daemon run `gh` a hundred times.
 
 ## Out of scope
 
