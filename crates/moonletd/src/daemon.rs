@@ -759,6 +759,10 @@ pub(crate) const PHONE_METHODS: &[&str] = &[
     m::TEAM_TAKE_OVER,
     // X138: cancelling what waits in a teammate's queue.
     m::TEAM_QUEUE_CANCEL,
+    // X142: reading the team's wiki, which has no write method.
+    m::TEAM_WIKI,
+    m::TEAM_WIKI_READ,
+    m::TEAM_WIKI_SEARCH,
 ];
 
 /// What a phone's `team.hire` and `team.update` carry (X134): what the
@@ -9466,6 +9470,18 @@ impl Daemon {
             m::TEAM_MEMORY_SEARCH => {
                 let r: m::TeamMemorySearch = params(p)?;
                 ok({ let w = self.sessions.clone(); blocking(move || w.team_memory_search(&r.id, &r.query)).await? })
+            }
+            m::TEAM_WIKI => {
+                let r: m::TeamWiki = params(p)?;
+                ok({ let w = self.sessions.clone(); blocking(move || w.team_wiki(&r.workspace)).await? })
+            }
+            m::TEAM_WIKI_READ => {
+                let r: m::TeamWikiPage = params(p)?;
+                ok({ let w = self.sessions.clone(); blocking(move || w.team_wiki_read(&r.workspace, &r.path)).await? })
+            }
+            m::TEAM_WIKI_SEARCH => {
+                let r: m::TeamWikiSearch = params(p)?;
+                ok({ let w = self.sessions.clone(); blocking(move || w.team_wiki_search(&r.workspace, &r.query)).await? })
             }
             m::TEAM_SHOW | m::TEAM_SET | m::TEAM_HIRE_ASK => {
                 // Only the caller's own processes say who it is: a terminal

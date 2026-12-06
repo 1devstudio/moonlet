@@ -1096,6 +1096,41 @@ export interface MemoryHit {
   text: string;
 }
 
+/** The team's wiki of a workspace (X142): `team.wiki`. */
+export interface WikiList {
+  /** False when the wiki is given to no chat; `reason` says why. */
+  available: boolean;
+  reason?: "folders" | "path" | "contents";
+  /** `index.md` first, then `team/`, then each project by name. */
+  pages: WikiPage[];
+}
+
+export interface WikiPage {
+  /** In the wiki folder, such as `team/naming.md`. */
+  path: string;
+  group: "index" | "team" | "project";
+  project?: string;
+  /** Its first `# ` line, else its file name. */
+  title: string;
+  /** When it last changed, ms since the epoch. */
+  changed: number;
+}
+
+/** A wiki page, at most 1 MiB of it: `team.wiki_read`. */
+export interface WikiText {
+  text: string;
+  changed: number;
+  /** Over 1 MiB: `text` is its first MiB. */
+  cut: boolean;
+}
+
+/** `team.wiki_search`: up to 50 lines, 3 a page. */
+export interface WikiHits {
+  hits: { path: string; line: number; text: string }[];
+  /** More lines hold the query than are listed. */
+  more: boolean;
+}
+
 /** A change to a task a teammate waits for the user to allow (X132). */
 export interface BoardAsk {
   id: string;
@@ -1875,6 +1910,9 @@ export const M = {
   teamMemoryWrite: "team.memory_write",
   teamMemoryRestore: "team.memory_restore",
   teamMemorySearch: "team.memory_search",
+  teamWiki: "team.wiki",
+  teamWikiRead: "team.wiki_read",
+  teamWikiSearch: "team.wiki_search",
   teamBoardAsks: "team.board_asks",
   teamBoardAnswer: "team.board_answer",
   teamSettingsAsks: "team.settings_asks",

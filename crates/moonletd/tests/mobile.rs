@@ -1037,6 +1037,7 @@ const PHONE_APP_SENDS: &[&str] = &[
     "team.list", "team.hire", "team.update", "team.chat", "team.asks", "team.board_asks",
     "team.board_answer", "team.memory", "team.memory_read", "team.memory_restore",
     "team.memory_write", "team.memory_search", "team.let_go", "team.take_over", "team.queue_cancel",
+    "team.wiki", "team.wiki_read", "team.wiki_search",
 ];
 
 #[tokio::test]
@@ -1125,6 +1126,9 @@ async fn a_phone_runs_the_team_but_does_not_widen_a_teammates_chat() {
     assert_eq!(hits, json!([{ "path": "MEMORY.md", "line": 1, "text": "Deploys go out on Tuesdays." }]));
     let Message::Response { error: Some(e), .. } = call_with(&mut phone, 6, "team.memory_write", json!({ "id": id, "path": "../../team.json", "text": "{}" })).await else { panic!("a phone wrote outside the memory") };
     assert!(e.message.contains("../../team.json is not edited here"), "{}", e.message);
+    // X142: the phone reads the team's wiki as the Mac's app does.
+    let Message::Response { result: Some(wiki), .. } = call_with(&mut phone, 9, "team.wiki", json!({ "workspace": ws })).await else { panic!("a phone listed no wiki") };
+    assert_eq!(wiki["available"], json!(true));
     // A session that is no teammate's is refused as on the Mac, not as a phone.
     let Message::Response { error: Some(e), .. } = call_with(&mut phone, 7, "team.take_over", json!({ "id": "nope" })).await else { panic!("a phone took over no session") };
     assert_ne!(e.message, "a phone does not do that");
