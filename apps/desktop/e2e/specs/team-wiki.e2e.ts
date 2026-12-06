@@ -88,7 +88,7 @@ describe("team wiki", () => {
     }
   });
 
-  it("says when there is no wiki, opens a group whole, and opens from a teammate's Memory tab", async () => {
+  it("says when there is no wiki, marks a page it cannot read, and opens from a teammate's Memory tab", async () => {
     const wikiRow = $('//section[@aria-label="Team"]//div[@role="button"][@data-team-wiki]');
     const reopen = async () => {
       await $(sel.sessionRow(SESSION)).click();
@@ -105,7 +105,7 @@ describe("team wiki", () => {
       fs.renameSync(`${wiki}-was`, wiki);
     }
 
-    // A page that is not UTF-8 text is listed too.
+    // A page that is not UTF-8 text is listed, and cannot be read.
     const extra = ["broken.md", ...Array.from({ length: 30 }, (_, i) => `topic-${i}.md`)].map((f) => path.join(wiki, "team", f));
     fs.writeFileSync(extra[0], Buffer.from([0x23, 0x20, 0xff, 0xfe, 0x0a]));
     extra.slice(1).forEach((f, i) => fs.writeFileSync(f, `# Topic ${i}\n`));
@@ -153,6 +153,14 @@ describe("team wiki", () => {
       await expect($(`${list}//*[@role="status"]`)).toHaveText('30 pages mention "opic"');
       expect(await listScroll()).toBe(0);
       await fill(`${list}//input[@type="search"]`, "");
+
+      const broken = $(`${list}//button[@data-page="team/broken.md"]`);
+      await broken.click();
+      await expect($(`${reader}//*[@role="alert"]`)).toHaveText(expect.stringContaining("Couldn't read this page"));
+      await expect($(`${reader}//*[@role="alert"]`)).toHaveText(expect.stringContaining("the page is not UTF-8 text"));
+      await expect($(reader)).toHaveText(expect.stringContaining("team/broken.md"));
+      await expect(broken).toHaveAttribute("aria-label", expect.stringContaining(", can't read"));
+      await expect($(`${reader}//button[normalize-space()="Try again"]`)).toBeDisplayed();
     } finally {
       for (const f of extra) fs.unlinkSync(f);
     }
