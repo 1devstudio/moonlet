@@ -295,7 +295,7 @@ export class DemoMac {
     const pages = (h.wiki[workspace] ?? []).map((w) => {
       const [group, project] = w.path === "index.md" ? ["index" as const] : w.path.startsWith("team/") ? ["team" as const] : ["project" as const, w.path.split("/")[1]];
       const title = /^# (.+)$/m.exec(w.text)?.[1] ?? w.path;
-      return { path: w.path, group, ...(project && { project }), title, changed: w.changed };
+      return { path: w.path, group, ...(project && { project }), title, changed: w.changed, ...(w.permanent && { permanent: true }) };
     });
     return { available: true, pages, more: false };
   }
