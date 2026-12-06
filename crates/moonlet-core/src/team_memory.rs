@@ -697,16 +697,46 @@ fn list_item(line: &str) -> &str {
     }
 }
 
+/// `line` without up to three leading spaces, as Markdown reads it; none
+/// when it is indented further (code).
+fn unindented(line: &str) -> Option<&str> {
+    let t = line.trim_start_matches(' ');
+    (line.len() - t.len() <= 3).then_some(t)
+}
+
+/// A code fence's character and length: three or more of ` or ~, after up
+/// to three spaces.
+fn fence(line: &str) -> Option<(char, usize)> {
+    let t = unindented(line)?;
+    let c = t.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let n = t.len() - t.trim_start_matches(c).len();
+    (n >= 3).then_some((c, n))
+}
+
 /// The newest real day that starts a line of the History section of
 /// `text`, bare or as a list item, bulleted or numbered. The section starts
 /// at a `## History` heading or a line that starts with the bold label
 /// `**History**`, whose own line counts when a day follows the label; it
 /// runs to the next `# ` or `## ` heading or bold part label. A day after
 /// `latest` (`YYYY-MM-DD`) is skipped: a future day cannot vouch for a page.
+/// Inside a fenced code block nothing counts.
 fn newest_history_day(text: &str, latest: &str) -> Option<String> {
     let mut inside = false;
     let mut newest: Option<&str> = None;
+    let mut open: Option<(char, usize)> = None;
     for line in text.lines() {
+        if let Some((c, n)) = open {
+            // Closed by the same character, at least as many, and nothing after.
+            let closes = fence(line).is_some_and(|(d, m)| d == c && m >= n && line.trim().trim_start_matches(c).is_empty());
+            if closes {
+                open = None;
+            }
+            continue;
+        }
+        if let Some(f) = fence(line) {
+            open = Some(f);
+            continue;
+        }
         if line.starts_with("# ") || line.starts_with("## ") {
             inside = line.trim_end() == "## History";
             continue;
@@ -2344,6 +2374,21 @@ mod tests {
         assert_eq!(
             histories(&shared),
             [("index.md".into(), None), ("team/a-typo.md".into(), Some("2026-03-04".into())), ("team/b-later.md".into(), None), ("team/c-tomorrow.md".into(), Some(in_days(1)))]
+        );
+    }
+
+    /// X142 U5 (Noa D4): a line inside a fenced code block, ``` or ~~~, is
+    /// neither a section's start nor an item.
+    #[test]
+    fn a_code_fence_holds_no_history() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        page(&w, "team/a-fence-in.md", "## History\n\n```\n2026-08-01 in a fence\n```\n- 2026-03-04: two approvals.\n");
+        page(&w, "team/b-fence-heading.md", "## Current\n\nA page looks like this:\n\n~~~markdown\n## History\n- 2026-08-01 example\n**History**: 2026-08-02\n~~~\n");
+        page(&w, "team/c-after-fence.md", "## History\n\n````\n```\n2026-08-01 still in the fence\n````\n- 2026-03-05: after it.\n");
+        assert_eq!(
+            histories(&shared),
+            [("index.md".into(), None), ("team/a-fence-in.md".into(), Some("2026-03-04".into())), ("team/b-fence-heading.md".into(), None), ("team/c-after-fence.md".into(), Some("2026-03-05".into()))]
         );
     }
 
