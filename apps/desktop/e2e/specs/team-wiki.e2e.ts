@@ -1,5 +1,5 @@
 // The team wiki (X142 phase 4): open it from the sidebar's Team section, the
-// index first, search it, and the unavailable state.
+// index first, search it, open a page, and the unavailable state.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -10,6 +10,7 @@ const w = world();
 const wikiDir = () => path.join(w.home, "team", ".shared", rpc<{ id: string }[]>(w, "workspace.list", {})[0].id, "wiki");
 
 const list = '//nav[@aria-label="Wiki pages"]';
+const reader = '//section[@aria-label="Wiki page"]';
 
 /** The list's scroll offset, or sets it when `to` is given. */
 const listScroll = (to?: number) =>
@@ -35,7 +36,7 @@ describe("team wiki", () => {
     fs.rmSync(wiki, { recursive: true, force: true });
   });
 
-  it("opens from the Team section on the index and finds a page", async () => {
+  it("opens from the Team section on the index, finds a page and follows a link", async () => {
     const row = $('//section[@aria-label="Team"]//div[@role="button"][@data-team-wiki]');
     await expect(row).toBeDisplayed({ wait: 30_000 });
     await row.click();
@@ -46,18 +47,29 @@ describe("team wiki", () => {
     await expect($(`${list}//button[@data-page]`)).toHaveAttribute("data-page", "index.md");
     expect(await $$(`${list}//button[@data-page]`).map((b) => b.getAttribute("data-page"))).toEqual(["index.md", "team/code-review.md", "team/release-process.md"]);
     await expect($(`${list}//button[@aria-current="page"]`)).toHaveAttribute("data-page", "index.md");
+    await expect($(`${reader}//article`)).toHaveText(expect.stringContaining("Start at Release process."));
+
+    // A wiki link opens the page in the reader; its image shows as alt text.
+    await $(`${reader}//article//a[normalize-space()="Release process"]`).click();
+    await expect($(`${reader}//article`)).toHaveText(expect.stringContaining("We release the phone app with fastlane."));
+    await expect($(`${reader}//article//em[@class="wiki-alt"]`)).toHaveText("Release flow");
+    await expect($(`${reader}//article//img`)).not.toExist();
+    await expect($(`${list}//button[@aria-current="page"]`)).toHaveAttribute("data-page", "team/release-process.md");
+
     // Search lists the pages that mention the words, with the line.
     await fill(`${list}//input[@type="search"]`, "approvals");
     await expect($(`${list}//*[@role="status"]`)).toHaveText('1 page mentions "approvals"');
     const hit = $(`${list}//button[@data-hit="team/code-review.md"]`);
     await expect(hit).toHaveText(expect.stringContaining("Two approvals before a merge."));
+    await hit.click();
+    await expect($(`${reader}//article`)).toHaveText(expect.stringContaining("Two approvals before a merge."));
 
     await fill(`${list}//input[@type="search"]`, "kubernetes");
     await expect($(`${list}//*[@role="status"]`)).toHaveText('No page mentions "kubernetes"');
     await fill(`${list}//input[@type="search"]`, "");
   });
 
-  it("says the wiki is unavailable on this Mac, and still lists its pages", async () => {
+  it("says the wiki is unavailable on this Mac, and still opens its pages", async () => {
     // `team/` swapped for a link: no chat gets the wiki (reason "folders").
     const outside = path.join(w.root, "wiki-team-outside");
     fs.renameSync(path.join(wiki, "team"), outside);
@@ -69,7 +81,7 @@ describe("team wiki", () => {
       await $('//section[@aria-label="Team"]//div[@role="button"][@data-team-wiki]').click();
       await expect($('//*[@role="alert"]')).toHaveText(expect.stringContaining("The team's wiki is unavailable on this Mac: a wiki folder is missing or is a link to another folder"));
       await expect($('//*[@role="alert"]')).toHaveText(expect.stringContaining("Teammates can't read or write it until this is fixed."));
-      await expect($(`${list}//button[@data-page="index.md"]`)).toBeDisplayed();
+      await expect($(`${reader}//article`)).toHaveText(expect.stringContaining("Start at Release process."));
     } finally {
       fs.rmSync(path.join(wiki, "team"));
       fs.renameSync(outside, path.join(wiki, "team"));

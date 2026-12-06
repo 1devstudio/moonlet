@@ -507,6 +507,10 @@ body:not(.kbd-nav) button:focus {
 .chat-md table { border-collapse: collapse; display: block; overflow: auto; }
 .chat-md th, .chat-md td { border: 1px solid var(--color-border-strong); padding: 4px 10px; }
 .chat-md hr { border: 0; border-top: 1px solid var(--color-border); margin: 1em 0; }
+/* A team wiki page (X142): wide tables scroll in their box and keep each cell on one line; an image shows as its alt text. */
+.wiki-doc .wiki-table { overflow-x: auto; }
+.wiki-doc th, .wiki-doc td { white-space: nowrap; }
+.wiki-doc .wiki-alt { color: var(--color-muted); font-style: italic; }
 /* A task's description in the Task tab (X46): the panel's smaller text, checklist items with boxes. */
 .chat-md.task-md { font-size: calc(12.5px * var(--ui-scale, 1)); }
 /* A subagent's brief (X42): smaller than the conversation, in its card. */
