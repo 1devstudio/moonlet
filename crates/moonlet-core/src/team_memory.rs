@@ -1410,7 +1410,8 @@ fn wiki_section(wiki: &Path) -> String {
          A session cannot read the wiki: write what it needs into its brief. If the answer you build is worth keeping, offer it to the user as a page.\n\
          - **Lint.** Every so often, go through the wiki for contradictions, missing links, \
          lines of `index.md` that no longer match their page, claims newer sources have overtaken, and {STALE}. \
-         Report them to the user as a short list, and change nothing until they answer.\n\
+         Report them to the user as a short list, and change nothing until they answer. \
+         A page whose Current part says `Permanent: yes` is never stale for its age, but report it like any other page when newer pages or sources contradict it.\n\
          \n\
          Each page has three parts:\n\
          \n\
@@ -1418,6 +1419,7 @@ fn wiki_section(wiki: &Path) -> String {
          - **History**: one dated line per change, newest first: \"2026-12-05: replaced X with Y because Z.\" \
          A line is never edited once written. A page the user confirmed without a change gets a line too: \"2026-12-05: confirmed by the user.\"\n\
          - **Sources**: links to the PR, the issue or the session report.\n\
+         - A page gets the line `Permanent: yes` in its Current part only for a fact the user confirmed as permanent. Never add it on your own judgement.\n\
          \n\
          {RETIRING}\n\
          \n\
@@ -2068,6 +2070,22 @@ mod tests {
         std::fs::write(w.join("index.md"), "ż".repeat(4_001)).unwrap();
         let told = prompt_section(&dir, Some(&w), "2026-12-04", "2026-12-03");
         assert!(told.contains(&format!("<team-wiki-index>\n> {}\n> [… the rest is in the file]\n</team-wiki-index>\n", "ż".repeat(4_000))), "{told}");
+    }
+
+    /// X142 5g: a new chat is told that only a fact the user confirmed as
+    /// permanent gets `Permanent: yes`, and that Lint never flags such a page
+    /// for its age but still for what contradicts it.
+    #[test]
+    fn a_new_chat_is_told_only_the_user_makes_a_page_permanent() {
+        let (_root, dir, shared) = folders();
+        let told = prompt_section(&dir, Some(&shared.join("wiki")), "2026-12-04", "2026-12-03");
+        for line in [
+            "- A page gets the line `Permanent: yes` in its Current part only for a fact the user confirmed as permanent. Never add it on your own judgement.\n",
+            "Report them to the user as a short list, and change nothing until they answer. \
+             A page whose Current part says `Permanent: yes` is never stale for its age, but report it like any other page when newer pages or sources contradict it.\n",
+        ] {
+            assert!(told.contains(line), "{line}\n---\n{told}");
+        }
     }
 
     /// X142: a chat that was given no wiki, as when a link sits where one
