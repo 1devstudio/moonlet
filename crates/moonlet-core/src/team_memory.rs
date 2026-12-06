@@ -856,7 +856,7 @@ impl WikiIndex {
     /// Keeps the index as `dir/name`, readable by this user only, written
     /// through a new file and never through a link.
     pub fn save(&self, dir: &Path, name: &str) -> Result<()> {
-        write(dir, name, &serde_json::to_string(&Self { version: INDEX_VERSION, pages: self.pages.clone() })?)
+        write(dir, name, &serde_json::json!({ "version": INDEX_VERSION, "pages": &self.pages }).to_string())
     }
 
     /// Brings the index up to the wiki's pages in `shared`: a page gone is
