@@ -663,9 +663,9 @@ pub fn wiki_list(shared: &Path, projects: &[String]) -> WikiList {
                 Ok(text) => text,
                 Err(e) => std::str::from_utf8(&head[..e.valid_up_to()]).unwrap_or_default(),
             };
-            let named = whole.lines().filter_map(|l| l.strip_prefix("# ")).map(str::trim).find(|t| !t.is_empty());
+            let named = whole.lines().filter_map(|l| l.strip_prefix("# ")).map(clean_title).find(|t| !t.is_empty());
             let name = path.rsplit('/').next().unwrap_or(&path);
-            let title = named.unwrap_or_else(|| name.strip_suffix(".md").unwrap_or(name)).to_string();
+            let title = named.unwrap_or_else(|| name.strip_suffix(".md").unwrap_or(name).to_string());
             let mut parts = path.split('/');
             let (group, project) = match (parts.next(), parts.next(), parts.next()) {
                 (Some("projects"), Some(p), Some(_)) => ("project", Some(p.to_string())),
@@ -673,13 +673,42 @@ pub fn wiki_list(shared: &Path, projects: &[String]) -> WikiList {
                 _ => ("index", None),
             };
             Some(WikiPage { group: group.into(), project, title, changed, path })
-        })
-        .collect();
+        });
+    let (pages, cut) = within_list_cap(pages, LIST_MOST_BYTES);
+    let more = more || cut;
     if std::fs::symlink_metadata(wiki(shared)).is_err() {
         return WikiList { available: true, reason: None, pages, more };
     }
     let reason = wiki_refused(shared).map(|(code, _)| code.to_string());
     WikiList { available: reason.is_none(), reason, pages, more }
+}
+
+/// The most characters of a page's title the list shows.
+const TITLE_MOST_CHARS: usize = 120;
+/// The most of its pages, as JSON, the app's list holds: well under a
+/// frame's limit (Noa D1).
+const LIST_MOST_BYTES: usize = 4 * 1024 * 1024;
+
+/// A `# ` line as a title: each control character a space, spaces run
+/// together, trimmed, at most [`TITLE_MOST_CHARS`].
+fn clean_title(line: &str) -> String {
+    let spaced: String = line.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    spaced.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(TITLE_MOST_CHARS).collect::<String>().trim_end().to_string()
+}
+
+/// `pages` up to `most` bytes of them as JSON, each read only when there
+/// is room; and whether some were left out.
+fn within_list_cap(pages: impl Iterator<Item = WikiPage>, most: usize) -> (Vec<WikiPage>, bool) {
+    let (mut kept, mut size) = (Vec::new(), 0);
+    for page in pages {
+        // A comma between pages.
+        size += serde_json::to_vec(&page).map_or(most, |j| j.len()) + 1;
+        if size > most {
+            return (kept, true);
+        }
+        kept.push(page);
+    }
+    (kept, false)
 }
 
 /// The wiki's pages in `shared`, in the list's order: `index.md`, `team/`,
@@ -2071,6 +2100,47 @@ mod tests {
         page(&w, "team/early.md", &format!("# Early\n{}", "é".repeat(4_000)));
         assert_eq!(listed(&shared, &[]), [row("index.md", "index", None, "Team wiki"), row("team/bin.md", "team", None, "bin"), row("team/early.md", "team", None, "Early"), row("team/late.md", "team", None, "late")]);
         assert_eq!(wiki_read(&shared, "team/bin.md", &[]).unwrap_err().to_string(), "the page is not UTF-8 text");
+    }
+
+    /// X142 phase 3 (Noa D1): a title is one clean line of 120 characters
+    /// at most: control characters are spaces, spaces run together, and a
+    /// title left empty is the file name.
+    #[test]
+    fn a_title_is_one_clean_line_of_120_characters() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        page(&w, "index.md", "# Team\twiki\u{1}\u{7f}  home \r\n");
+        page(&w, "team/blank.md", "# \u{1}\u{2}\t\n");
+        page(&w, "team/long.md", &format!("# {}\n", "é".repeat(130)));
+        assert_eq!(listed(&shared, &[]), [row("index.md", "index", None, "Team wiki home"), row("team/blank.md", "team", None, "blank"), row("team/long.md", "team", None, &"é".repeat(120))]);
+    }
+
+    /// X142 phase 3 (Noa D1): 5,000 pages with 4,000-character titles give
+    /// a list well under the frame cap, saying there is more.
+    #[test]
+    fn a_list_of_5000_long_titles_stays_small() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        let title = format!("# {}\n", "t".repeat(4_000));
+        for n in 0..5_001 {
+            std::fs::write(w.join(format!("team/p-{n:04}.md")), &title).unwrap();
+        }
+        let list = wiki_list(&shared, &[]);
+        let size = serde_json::to_vec(&list).unwrap().len();
+        assert!(size < 4 * 1024 * 1024, "{size}");
+        assert_eq!((list.pages.len(), list.more), (5_001, true));
+    }
+
+    /// X142 phase 3 (Noa D1): the list stops adding pages at 4 MiB of them
+    /// and says there is more.
+    #[test]
+    fn the_list_stops_at_its_size_cap() {
+        let page = |n: usize| WikiPage { path: format!("team/p-{n}.md"), group: "team".into(), project: None, title: "t".repeat(100), changed: 0 };
+        let size = serde_json::to_vec(&page(0)).unwrap().len();
+        let (kept, more) = within_list_cap((0..10).map(page), (size + 1) * 3);
+        assert_eq!((kept.len(), more), (3, true));
+        let (kept, more) = within_list_cap((0..3).map(page), (size + 1) * 3);
+        assert_eq!((kept.len(), more), (3, false));
     }
 
     /// X142 phase 3: the list looks at 5,000 entries at most, as the walk
