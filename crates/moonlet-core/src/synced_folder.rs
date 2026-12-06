@@ -60,6 +60,11 @@ pub enum Refused {
     HashMismatch,
     /// A blob the manifest does not name.
     StrayBlob,
+    /// A stamp or base naming no member of the account.
+    UnknownMember,
+    /// A version new to the central host stamped by another member than
+    /// the one offering it.
+    NotYours,
 }
 
 /// The one byte form of a manifest: the same files give the same bytes on
@@ -249,7 +254,19 @@ pub struct Merged {
 /// top of the head replaces it; any other meets it, and the later stamp
 /// wins (ties by member name). A stamp more than [`FUTURE_MS`] ahead of
 /// `now_ms` is taken as made now before the central host's clock sees it.
-pub fn offer(head: &mut Head, offered: &Checked, clock: &mut Log, now_ms: u64) -> Merged {
+/// `from` is the member offering, `members` the account's members, the
+/// central host included.
+pub fn offer(head: &mut Head, offered: &Checked, from: &str, members: &BTreeSet<String>, clock: &mut Log, now_ms: u64) -> Result<Merged, Refused> {
+    let known = |s: &Stamp| members.contains(&s.member);
+    if !offered.0.values().all(|v| known(&v.stamp) && v.base.as_ref().is_none_or(known)) {
+        return Err(Refused::UnknownMember);
+    }
+    // What the member got from the head passes as it is; what is new to
+    // the head is the member's own change.
+    let new = |path: &String, v: &Version| head.files.get(path) != Some(v) && !head.seen.contains(&v.stamp);
+    if offered.0.iter().any(|(path, v)| new(path, v) && v.stamp.member != from) {
+        return Err(Refused::NotYours);
+    }
     let mut merged = Merged::default();
     for (path, o) in &offered.0 {
         let current = head.files.get(path);
@@ -285,7 +302,7 @@ pub fn offer(head: &mut Head, offered: &Checked, clock: &mut Log, now_ms: u64) -
             head.files.insert(path.clone(), w);
         }
     }
-    merged
+    Ok(merged)
 }
 
 /// The member side of a fetch: the head becomes this host's, its stamps
@@ -522,6 +539,10 @@ mod tests {
         Central { head: Head::default(), clock: Log::new("central.zzzzzz") }
     }
 
+    fn members() -> BTreeSet<String> {
+        ["central.zzzzzz", "laptop.aaaaaa", "mini.bbbbbb"].map(String::from).into()
+    }
+
     fn b(text: &str) -> Blob {
         use sha2::Digest;
         Blob(sha2::Sha256::digest(text).into())
@@ -547,7 +568,7 @@ mod tests {
         /// One round: offer, then take the head.
         fn sync(&mut self, at: u64, c: &mut Central) -> Merged {
             let offered = self.mine.clone();
-            let merged = offer(&mut c.head, &check(offered.clone(), wiki).unwrap(), &mut c.clock, at);
+            let merged = offer(&mut c.head, &check(offered.clone(), wiki).unwrap(), self.clock.member(), &members(), &mut c.clock, at).unwrap();
             self.mine = take(&mut self.clock, at, &self.mine, &offered, &c.head.files);
             merged
         }
@@ -631,11 +652,11 @@ mod tests {
         let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
         laptop.edit(T0, "team/a.md", "v1");
         let lost = check(laptop.mine.clone(), wiki).unwrap();
-        offer(&mut c.head, &lost, &mut c.clock, T0);
+        offer(&mut c.head, &lost, "laptop.aaaaaa", &members(), &mut c.clock, T0).unwrap();
         mini.sync(T0 + MIN, &mut c);
         mini.edit(T0 + 2 * MIN, "team/a.md", "v2");
         mini.sync(T0 + 2 * MIN, &mut c);
-        assert_eq!(offer(&mut c.head, &lost, &mut c.clock, T0 + 3 * MIN), Merged::default());
+        assert_eq!(offer(&mut c.head, &lost, "laptop.aaaaaa", &members(), &mut c.clock, T0 + 3 * MIN), Ok(Merged::default()));
         assert_eq!(live(&c.head.files), BTreeMap::from([("team/a.md".to_string(), b("v2"))]));
     }
 
@@ -816,7 +837,7 @@ mod tests {
         let mut c = central();
         let mut laptop = Host::new("laptop.aaaaaa");
         laptop.edit(T0 + 120 * MIN, "team/a.md", "v1");
-        offer(&mut c.head, &check(laptop.mine.clone(), wiki).unwrap(), &mut c.clock, T0 + 60 * MIN);
+        offer(&mut c.head, &check(laptop.mine.clone(), wiki).unwrap(), "laptop.aaaaaa", &members(), &mut c.clock, T0 + 60 * MIN).unwrap();
         laptop.edit(T0 + 121 * MIN, "team/a.md", "v2");
         let merged = laptop.sync(T0 + 61 * MIN, &mut c);
         assert_eq!(blobs_aside(&merged.aside), vec![]);
@@ -824,8 +845,10 @@ mod tests {
     }
 
     /// A page deleted, its delete forgotten, and a host away all that time
-    /// still holds the page as first made, with no base: it is handed back,
-    /// not brought back.
+    /// still holds the page as first made, with no base: not brought back.
+    /// Made by the host itself, it is handed back to be set aside; made by
+    /// another member, the head no longer knows it, so the whole offer is
+    /// refused and the host replaces its tree.
     #[test]
     fn a_host_away_past_the_kept_days_does_not_bring_back_a_page_it_never_changed() {
         let mut c = central();
@@ -836,8 +859,68 @@ mod tests {
         mini.delete(T0 + MIN, "team/a.md");
         mini.sync(T0 + MIN, &mut c);
         prune(&mut c.head, T0 + 31 * DAY);
+        let offered = check(laptop.mine.clone(), wiki).unwrap();
+        assert_eq!(offer(&mut c.head, &offered, "laptop.aaaaaa", &members(), &mut c.clock, T0 + 40 * DAY), Err(Refused::NotYours));
+        assert_eq!(live(&c.head.files), BTreeMap::new());
+    }
+
+    #[test]
+    fn a_host_away_past_the_kept_days_does_not_bring_back_its_own_page_it_never_changed() {
+        let mut c = central();
+        let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+        laptop.edit(T0, "team/a.md", "v0");
+        laptop.sync(T0, &mut c);
+        mini.sync(T0, &mut c);
+        mini.delete(T0 + MIN, "team/a.md");
+        mini.sync(T0 + MIN, &mut c);
+        prune(&mut c.head, T0 + 31 * DAY);
         let merged = laptop.sync(T0 + 40 * DAY, &mut c);
         assert_eq!(blobs_aside(&merged.aside), vec![("team/a.md".to_string(), Some(b("v0")))]);
         assert_eq!((live(&c.head.files), live(&laptop.mine)), (BTreeMap::new(), BTreeMap::new()));
+    }
+
+    /// Kevin a109 M1: a member offers a new version only under its own
+    /// name, so it cannot win a tie, take another's credit, or make another
+    /// member's real change old news. The whole offer is refused.
+    #[test]
+    fn a_new_version_under_another_members_name_is_refused_whole() {
+        for name in ["mini.bbbbbb", "central.zzzzzz"] {
+            let mut c = central();
+            let mut laptop = Host::new("laptop.aaaaaa");
+            laptop.edit(T0, "index.md", "mine");
+            let mut offered = laptop.mine.clone();
+            offered.insert("team/a.md".into(), Version { stamp: stamp(T0, 0, name), blob: Some(b("spoofed")), base: None });
+            let refused = offer(&mut c.head, &check(offered, wiki).unwrap(), "laptop.aaaaaa", &members(), &mut c.clock, T0);
+            assert_eq!(refused, Err(Refused::NotYours), "{name}");
+            assert_eq!(c.head, Head::default(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_stamp_or_base_naming_no_member_is_refused_whole() {
+        let mut c = central();
+        let own = |base| Version { stamp: stamp(T0, 0, "laptop.aaaaaa"), blob: Some(b("x")), base };
+        for v in [Version { stamp: stamp(T0, 0, "stranger.cccccc"), blob: None, base: None }, own(Some(stamp(T0 - 1, 0, "stranger.cccccc")))] {
+            let offered = Manifest::from([("index.md".to_string(), own(None)), ("team/a.md".to_string(), v.clone())]);
+            let refused = offer(&mut c.head, &check(offered, wiki).unwrap(), "laptop.aaaaaa", &members(), &mut c.clock, T0);
+            assert_eq!(refused, Err(Refused::UnknownMember), "{v:?}");
+            assert_eq!(c.head, Head::default());
+        }
+    }
+
+    /// What a member took from the head, it offers back under its author's
+    /// name, the central host's clamped stamps included.
+    #[test]
+    fn a_head_version_offered_back_under_its_author_passes() {
+        let mut c = central();
+        let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+        mini.edit(T0, "index.md", "by mini");
+        mini.edit(T0 + 120 * MIN, "team/a.md", "fast");
+        mini.sync(T0, &mut c);
+        laptop.sync(T0 + MIN, &mut c);
+        laptop.edit(T0 + 2 * MIN, "team/b.md", "by laptop");
+        let offered = check(laptop.mine.clone(), wiki).unwrap();
+        assert_eq!(offer(&mut c.head, &offered, "laptop.aaaaaa", &members(), &mut c.clock, T0 + 3 * MIN), Ok(Merged::default()));
+        assert_eq!(live(&c.head.files).len(), 3);
     }
 }
