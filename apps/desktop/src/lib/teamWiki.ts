@@ -190,7 +190,7 @@ const REASONS: Record<NonNullable<WikiList["reason"]>, string> = {
   folders: "a wiki folder is missing or is a link to another folder",
   path: "its path holds a character a chat's rules read as a pattern",
   contents: "it holds something that is not a page",
-  size: "it is too big to hand to teammates (over 5,000 entries)",
+  size: "it is too big to hand to teammates (over 5,000 entries, or folders too deep)",
 };
 
 /** The Alert's first line when `available` is false. */
