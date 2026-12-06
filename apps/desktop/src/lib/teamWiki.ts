@@ -203,6 +203,11 @@ const REASONS: Record<NonNullable<WikiList["reason"]>, string> = {
   size: "it is too big to hand to teammates (over 5,000 entries, or folders too deep)",
 };
 
+/** Advice under a page that would not read; none when the daemon says the page is gone, as trying again cannot bring it back. */
+export function readFailHint(error: string): string | null {
+  return error === "no such page" ? null : "The other pages read fine. The file may be half written; try again in a moment.";
+}
+
 /** The Alert's first line when `available` is false; `where` is "this Mac", or the phone's name of the Mac. */
 export function unavailableLine(reason: WikiList["reason"], where = "this Mac"): string {
   const why = reason ? REASONS[reason] : undefined;
