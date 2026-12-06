@@ -257,5 +257,35 @@ describe("the demo Mac (X123)", () => {
       expect(call("demo-mac", "team.board_asks")).toEqual([]);
       expect(events.at(-1)?.name).toBe("team.changed");
     });
+
+    // X142
+    it("lists the Personal workspace's wiki, reads a page and finds a word in it", () => {
+      type List = { available: boolean; more: boolean; pages: { path: string; group: string; project?: string; title: string; changed: number }[] };
+      const list = call<List>("demo-mac", "team.wiki", { workspace: "personal" });
+      expect(list.available).toBe(true);
+      expect(list.more).toBe(false);
+      expect(list.pages.map((p) => [p.path, p.group, p.project ?? null, p.title])).toEqual([
+        ["index.md", "index", null, "Index"],
+        ["team/code-review.md", "team", null, "Code review"],
+        ["team/onboarding.md", "team", null, "Onboarding a teammate"],
+        ["team/release-process.md", "team", null, "Release process"],
+        ["projects/storefront/checkout.md", "project", "storefront", "Checkout"],
+        ["projects/storefront/react-upgrades.md", "project", "storefront", "React upgrades"],
+      ]);
+      // Onboarding has not changed in 90 days: stale.
+      expect(NOW - list.pages[2].changed).toBeGreaterThan(90 * 86_400_000);
+
+      const page = call<{ text: string; changed: number; cut: boolean }>("demo-mac", "team.wiki_read", { workspace: "personal", path: "team/release-process.md" });
+      expect(page.text).toContain("## Current");
+      expect(page.text).toContain("[Code review](code-review.md)");
+      expect(page.cut).toBe(false);
+      expect(() => call("demo-mac", "team.wiki_read", { workspace: "personal", path: "team/none.md" })).toThrow(expect.objectContaining({ code: "failed" }));
+
+      expect(call("demo-mac", "team.wiki_search", { workspace: "personal", query: "TESTFLIGHT" })).toEqual({
+        hits: [{ path: "team/release-process.md", line: 5, text: "- The phone app goes to TestFlight from Demo Mac every weekday at 18:00." }],
+        more: false,
+      });
+      expect(call("demo-mac", "team.wiki", { workspace: "acme" })).toEqual({ available: true, pages: [], more: false });
+    });
   });
 });

@@ -6,7 +6,7 @@
 import { withStatus } from "@desktop/lib/boardColumns";
 import { taskId } from "@desktop/lib/tasks";
 import type { TaskAction } from "@desktop/lib/tasksRelay";
-import { EV, type ChatItem, type ChatState, type FileChange, type GitStatus, type MemoryFile, type MemoryHit, type MemoryOverview, type Session, type TeamHire, type Teammate, type TerminalInfo } from "@desktop/lib/protocol";
+import { EV, type ChatItem, type ChatState, type FileChange, type GitStatus, type MemoryFile, type MemoryHit, type MemoryOverview, type Session, type TeamHire, type Teammate, type TerminalInfo, type WikiHits, type WikiList, type WikiText } from "@desktop/lib/protocol";
 import { type TeamPatch, nextColor } from "@desktop/lib/team";
 import { MEMORY_LIMIT, charCount, editable, fits } from "@desktop/lib/teamMemory";
 import type { HostEntry } from "./app";
@@ -203,6 +203,12 @@ export class DemoMac {
         return this.writeMemory(h, p.id as string, p.path as string, p.text as string);
       case "team.memory_search":
         return this.searchMemory(h, p.id as string, p.query as string);
+      case "team.wiki":
+        return this.wiki(h, p.workspace as string);
+      case "team.wiki_read":
+        return this.wikiPage(h, p.workspace as string, p.path as string);
+      case "team.wiki_search":
+        return this.searchWiki(h, p.workspace as string, p.query as string);
       case "team.let_go":
         this.teammate(h, p.id as string);
         h.team = h.team.filter((t) => t.id !== p.id);
@@ -283,6 +289,28 @@ export class DemoMac {
     const files = h.memory[this.teammate(h, id).id]?.files ?? {};
     if (!q) return [];
     return Object.entries(files).flatMap(([path, text]) => text.split("\n").flatMap((line, i) => (line.toLowerCase().includes(q) ? [{ path, line: i + 1, text: line.trim() }] : [])));
+  }
+
+  private wiki(h: DemoHost, workspace: string): WikiList {
+    const pages = (h.wiki[workspace] ?? []).map((w) => {
+      const [group, project] = w.path === "index.md" ? ["index" as const] : w.path.startsWith("team/") ? ["team" as const] : ["project" as const, w.path.split("/")[1]];
+      const title = /^# (.+)$/m.exec(w.text)?.[1] ?? w.path;
+      return { path: w.path, group, ...(project && { project }), title, changed: w.changed };
+    });
+    return { available: true, pages, more: false };
+  }
+
+  private wikiPage(h: DemoHost, workspace: string, path: string): WikiText {
+    const w = h.wiki[workspace]?.find((x) => x.path === path);
+    if (!w) throw new DemoError("failed", `${path} is no wiki page`);
+    return { text: w.text, changed: w.changed, cut: false };
+  }
+
+  /** Up to 3 lines a page, as the daemon finds them. */
+  private searchWiki(h: DemoHost, workspace: string, query: string): WikiHits {
+    const q = query.trim().toLowerCase();
+    const hits = !q ? [] : (h.wiki[workspace] ?? []).flatMap((w) => w.text.split("\n").flatMap((line, i) => (line.toLowerCase().includes(q) ? [{ path: w.path, line: i + 1, text: line.trim() }] : [])).slice(0, 3));
+    return { hits, more: false };
   }
 
   private emit(host: string, name: string, data: unknown) {
