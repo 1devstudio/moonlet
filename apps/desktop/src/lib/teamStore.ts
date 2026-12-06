@@ -26,9 +26,11 @@ interface TeamState {
   overview: { host: string; workspace: string } | null;
   /** The workspace whose team wiki the main area shows (X142). */
   wiki: { host: string; workspace: string } | null;
+  /** The panel tab a teammate's page opens on once, by teammate id: the tab it was left on for the wiki. */
+  backTab: Record<string, string>;
 }
 
-export const useTeam = create<TeamState>(() => ({ team: {}, asks: {}, boardAsks: {}, settingsAsks: {}, activity: {}, memory: {}, open: null, overview: null, wiki: null }));
+export const useTeam = create<TeamState>(() => ({ team: {}, asks: {}, boardAsks: {}, settingsAsks: {}, activity: {}, memory: {}, open: null, overview: null, wiki: null, backTab: {} }));
 
 const NONE: Teammate[] = [];
 export const teamOf = (s: TeamState, host: string | undefined): Teammate[] => (host ? s.team[host] : undefined) ?? NONE;
@@ -166,9 +168,10 @@ export function openOverview(host: string, workspace: string) {
   useStore.setState({ showArtifacts: false, showHistory: false });
 }
 
-/** Shows the team wiki of a workspace in the main area (X142). */
-export function openWiki(host: string, workspace: string) {
-  useTeam.setState({ open: null, overview: null, wiki: { host, workspace } });
+/** Shows the team wiki of a workspace in the main area (X142). `from` is the
+ * teammate tab it was opened from, which the teammate's page opens on again. */
+export function openWiki(host: string, workspace: string, from?: { id: string; tab: string }) {
+  useTeam.setState((s) => ({ open: null, overview: null, wiki: { host, workspace }, backTab: from ? { ...s.backTab, [from.id]: from.tab } : s.backTab }));
   useStore.setState({ showArtifacts: false, showHistory: false });
 }
 
