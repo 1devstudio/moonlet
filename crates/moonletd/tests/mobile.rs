@@ -1128,7 +1128,13 @@ async fn a_phone_runs_the_team_but_does_not_widen_a_teammates_chat() {
     assert!(e.message.contains("../../team.json is not edited here"), "{}", e.message);
     // X142: the phone reads the team's wiki as the Mac's app does.
     let Message::Response { result: Some(wiki), .. } = call_with(&mut phone, 9, "team.wiki", json!({ "workspace": ws })).await else { panic!("a phone listed no wiki") };
-    assert_eq!(wiki["available"], json!(true));
+    // The teammate's memory made the wiki, with an empty index.
+    let pages: Vec<&str> = wiki["pages"].as_array().unwrap().iter().map(|p| p["path"].as_str().unwrap()).collect();
+    assert_eq!((wiki["available"].clone(), pages), (json!(true), vec!["index.md"]));
+    let Message::Response { result: Some(index), .. } = call_with(&mut phone, 10, "team.wiki_read", json!({ "workspace": ws, "path": "index.md" })).await else { panic!("a phone read no page") };
+    assert_eq!((index["text"].clone(), index["cut"].clone()), (json!(""), json!(false)));
+    let Message::Response { result: Some(hits), .. } = call_with(&mut phone, 11, "team.wiki_search", json!({ "workspace": ws, "query": "naming" })).await else { panic!("a phone searched no wiki") };
+    assert_eq!(hits, json!({ "hits": [], "more": false }));
     // A session that is no teammate's is refused as on the Mac, not as a phone.
     let Message::Response { error: Some(e), .. } = call_with(&mut phone, 7, "team.take_over", json!({ "id": "nope" })).await else { panic!("a phone took over no session") };
     assert_ne!(e.message, "a phone does not do that");
