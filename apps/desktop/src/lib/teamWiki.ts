@@ -80,16 +80,32 @@ export function isStale(changed: number, now: number): boolean {
   return now - changed >= STALE_DAYS * DAY;
 }
 
+type AgeUnit = "h" | "d" | "wk" | "mo" | "yr";
+
+/** How long ago in whole units; null under an hour. */
+function age(changed: number, now: number): { n: number; unit: AgeUnit } | null {
+  const ms = Math.max(0, now - changed);
+  if (ms < 3_600_000) return null;
+  if (ms < DAY) return { n: Math.floor(ms / 3_600_000), unit: "h" };
+  const days = Math.floor(ms / DAY);
+  if (days < 14) return { n: days, unit: "d" };
+  if (days < 60) return { n: Math.floor(days / 7), unit: "wk" };
+  if (days < 365) return { n: Math.floor(days / 30), unit: "mo" };
+  return { n: Math.floor(days / 365), unit: "yr" };
+}
+
 /** How long ago, for a row: "now", "3 h", "2 d", "3 wk", "4 mo", "1 yr". */
 export function shortAge(changed: number, now: number): string {
-  const ms = Math.max(0, now - changed);
-  if (ms < 3_600_000) return "now";
-  if (ms < DAY) return `${Math.floor(ms / 3_600_000)} h`;
-  const days = Math.floor(ms / DAY);
-  if (days < 14) return `${days} d`;
-  if (days < 60) return `${Math.floor(days / 7)} wk`;
-  if (days < 365) return `${Math.floor(days / 30)} mo`;
-  return `${Math.floor(days / 365)} yr`;
+  const a = age(changed, now);
+  return a ? `${a.n} ${a.unit}` : "now";
+}
+
+const UNIT_WORDS: Record<AgeUnit, string> = { h: "hour", d: "day", wk: "week", mo: "month", yr: "year" };
+
+/** The same age in words, for a screen reader: "just now", "1 hour ago", "2 days ago". */
+export function ageWords(changed: number, now: number): string {
+  const a = age(changed, now);
+  return a ? `${a.n} ${UNIT_WORDS[a.unit]}${a.n === 1 ? "" : "s"} ago` : "just now";
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
