@@ -658,10 +658,12 @@ pub fn wiki_list(shared: &Path, projects: &[String]) -> WikiList {
             let (f, changed) = open_file(&home, &format!("{rel}/{path}")).ok()?;
             let mut head = Vec::new();
             f.take(TITLE_READ_MOST).read_to_end(&mut head).ok()?;
-            // Cut inside a character, or not text: the title is what reads.
+            // Cut inside a character at 4 KiB, the title is what reads; a
+            // page not text is titled by its name.
             let whole = match std::str::from_utf8(&head) {
                 Ok(text) => text,
-                Err(e) => std::str::from_utf8(&head[..e.valid_up_to()]).unwrap_or_default(),
+                Err(e) if e.error_len().is_none() => std::str::from_utf8(&head[..e.valid_up_to()]).unwrap_or_default(),
+                Err(_) => "",
             };
             let named = whole.lines().filter_map(|l| l.strip_prefix("# ")).map(clean_title).find(|t| !t.is_empty());
             let name = path.rsplit('/').next().unwrap_or(&path);
@@ -2141,6 +2143,18 @@ mod tests {
         assert_eq!((kept.len(), more), (3, true));
         let (kept, more) = within_list_cap((0..3).map(page), (size + 1) * 3);
         assert_eq!((kept.len(), more), (3, false));
+    }
+
+    /// X142 phase 3 (Noa O1): a page whose first 4 KiB are not UTF-8 is
+    /// titled by its file name, whatever its `# ` line says.
+    #[test]
+    fn a_page_not_text_is_titled_by_its_file_name() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        let mut bytes = b"# Bin\n".to_vec();
+        bytes.extend([0xff, 0xfe, b'\n']);
+        std::fs::write(w.join("team/binary.md"), bytes).unwrap();
+        assert_eq!(listed(&shared, &[]), [row("index.md", "index", None, "index"), row("team/binary.md", "team", None, "binary")]);
     }
 
     /// X142 phase 3: the list looks at 5,000 entries at most, as the walk
