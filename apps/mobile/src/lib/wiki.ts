@@ -1,0 +1,54 @@
+// The team wiki on the phone (X142 phase 5): what VoiceOver reads for a row.
+// Grouping, titles, ages and search lines are the desktop's `teamWiki.ts`.
+import type { HostStatus, WikiPage } from "@desktop/lib/protocol";
+import { ageWords, groupLabel, isStale, pageCount, pageTitle } from "@desktop/lib/teamWiki";
+
+/** What VoiceOver reads for a row: "Mobile release, storefront, changed 3 days ago", with ", stale" past 90 days; the index names no group. */
+export function voiceOverLabel(p: WikiPage, now: number): string {
+  const group = groupLabel(p);
+  const where = group === null ? "" : `, ${p.group === "team" ? "team-wide" : group}`;
+  return `${pageTitle(p)}${where}, changed ${ageWords(p.changed, now)}${isStale(p.changed, now) ? ", stale" : ""}`;
+}
+
+/** A search hit's row: its label, then the lines found, if any (a hit in the title alone has none). */
+export function hitLabel(p: WikiPage, lines: string[], now: number): string {
+  return lines.length ? `${voiceOverLabel(p, now)}. ${lines.join(" ")}` : voiceOverLabel(p, now);
+}
+
+/** The wikis the Team section offers: the shown workspace's, or with all
+ *  workspaces shown, each workspace with teammates on a connected host. */
+export function teamWikis(shown: { host: string; id: string } | null, team: Record<string, readonly { workspace: string }[]>, connected: (host: string) => boolean): { host: string; workspace: string }[] {
+  if (shown) return connected(shown.host) ? [{ host: shown.host, workspace: shown.id }] : [];
+  return Object.entries(team).flatMap(([host, mates]) => (connected(host) ? [...new Set(mates.map((t) => t.workspace))].map((workspace) => ({ host, workspace })) : []));
+}
+
+/** Whether a Wiki row shows: once the list is read, or when reading it failed
+ *  here. A moonletd from before X142 refuses a phone (`forbidden`) or does
+ *  not know the method; it has no wiki to offer. */
+export function offersWiki(s: { listed: boolean; errorCode: string | null }): boolean {
+  return s.listed || (s.errorCode !== null && s.errorCode !== "forbidden" && s.errorCode !== "unknown_method");
+}
+
+/** The Back button's text and its name for VoiceOver: from the list to Sessions or the teammate, from a page to the list or the page before. */
+export function backLabel(screen: { path: string | null; from?: { kind: string; path?: string | null } }): { text: string; label: string } {
+  const to = screen.path === null ? (screen.from?.kind === "teammate" ? null : "Sessions") : screen.from?.kind === "wiki" && screen.from.path === null ? "Wiki" : null;
+  return to ? { text: to, label: `Back to ${to}` } : { text: "Back", label: "Back" };
+}
+
+/** A Wiki row's name, page count and VoiceOver name; `workspace` names one of several, `memory` is a teammate's Memory tab's row. */
+export function wikiRowText(r: { pages: number; more: boolean; workspace?: string; memory?: boolean }): { name: string; count: string; label: string } {
+  const name = r.memory ? "Team wiki" : r.workspace ? `Wiki · ${r.workspace}` : "Wiki";
+  const count = r.pages > 0 || r.more ? pageCount(r.pages, r.more) : "";
+  return { name, count, label: [name, count, r.memory && "shared by the whole team"].filter(Boolean).join(", ") };
+}
+
+/** Why the wiki can't be read, from the phone's status of the Mac it is on:
+ *  "Not paired with Studio Mac any more", "Can't reach Studio Mac"; null while
+ *  connected, when the daemon's own error says why. A Mac the phone no longer
+ *  lists was forgotten or unpaired. */
+export function hostTrouble(h: { status: HostStatus; label: string } | undefined): string | null {
+  if (!h) return "Not paired with the Mac any more";
+  if (h.status === "connected") return null;
+  return h.status === "refused" ? `Not paired with ${h.label} any more` : `Can't reach ${h.label}`;
+}
+

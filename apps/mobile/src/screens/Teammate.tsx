@@ -18,6 +18,7 @@ import { TEAMMATE_TABS, type TeammateTab, teammateLine, waited } from "../lib/te
 import { Sheet } from "../components/Sheet";
 import { Btn, Switch, cx } from "../components/ui";
 import { ChatView } from "./Chat";
+import { WikiRow } from "./Wiki";
 
 /** A teammate's mark: its initial on its colour. */
 export function TeamMark({ name, color, size }: { name: string; color: Teammate["color"]; size: number }) {
@@ -409,6 +410,7 @@ function MemoryTab({ host, t }: { host: string; t: Teammate }) {
       )}
       {rows && !hits && (
         <>
+          <WikiRow host={host} workspace={t.workspace} from={{ kind: "teammate", host, id: t.id, tab: "memory" }} memory />
           <Heading title="Always loaded" hint={`Every chat of ${t.name} starts with these two files.`} />
           <Files rows={rows.always} none="No files" onOpen={open} />
           {diff && night && (diff.added.length > 0 || diff.removed.length > 0) && (

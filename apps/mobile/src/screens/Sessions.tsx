@@ -22,6 +22,8 @@ import { HireSheet } from "../components/HireSheet";
 import { useTeamData } from "../lib/teamData";
 import { rowEnd, shownTeam } from "../lib/teamView";
 import { TeamMark } from "./Teammate";
+import { WikiRow } from "./Wiki";
+import { teamWikis } from "../lib/wiki";
 
 const CHIP_TONE = { behind: "text-accent", pulling: "text-muted", diverged: "text-error" } as const;
 
@@ -245,6 +247,7 @@ function TeamSection() {
     shown,
   );
   const canHire = !!shown && hosts[shown.host]?.status === "connected";
+  const wikis = teamWikis(shown, team, (h) => hosts[h]?.status === "connected");
   if (rows.length === 0 && !canHire) return null;
   return (
     <section aria-label="Team" className="mb-3">
@@ -256,6 +259,9 @@ function TeamSection() {
           </button>
         )}
       </div>
+      {wikis.map((w) => (
+        <WikiRow key={`${w.host}/${w.workspace}`} host={w.host} workspace={w.workspace} name={wikis.length > 1 ? (data[w.host]?.workspaces.find((x) => x.id === w.workspace)?.name ?? w.workspace) : undefined} />
+      ))}
       {rows.map(({ host, row }) => {
         const end = rowEnd(row.end);
         return (

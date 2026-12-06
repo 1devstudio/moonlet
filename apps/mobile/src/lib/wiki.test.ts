@@ -1,0 +1,93 @@
+import { describe, expect, it } from "vitest";
+import { backLabel, hitLabel, hostTrouble, offersWiki, teamWikis, voiceOverLabel, wikiRowText } from "./wiki";
+
+const NOW = 1_796_558_400_000;
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+
+describe("wiki row labels", () => {
+  it("reads a row as the design's VoiceOver label: title, group, age in words, stale", () => {
+    expect(voiceOverLabel({ path: "index.md", title: "Index", group: "index", changed: NOW - 2 * HOUR }, NOW)).toBe("Index, changed 2 hours ago");
+    expect(voiceOverLabel({ path: "team/release-process.md", title: "Release process", group: "team", changed: NOW - 2 * DAY }, NOW)).toBe("Release process, team-wide, changed 2 days ago");
+    expect(voiceOverLabel({ path: "projects/storefront/mobile-release.md", title: "Mobile release", group: "project", project: "storefront", changed: NOW - 3 * DAY }, NOW)).toBe("Mobile release, storefront, changed 3 days ago");
+    expect(voiceOverLabel({ path: "team/onboarding.md", title: "Onboarding a teammate", group: "team", changed: NOW - 150 * DAY }, NOW)).toBe("Onboarding a teammate, team-wide, changed 5 months ago, stale");
+  });
+
+  it("names a page with a blank title by its file name", () => {
+    expect(voiceOverLabel({ path: "team/code-review.md", title: "\u200b", group: "team", changed: NOW - 6 * DAY }, NOW)).toBe("Code review, team-wide, changed 6 days ago");
+  });
+
+  it("adds a search hit's lines after the row's label", () => {
+    const p = { path: "projects/billing/deploys.md", title: "Deploys", group: "project" as const, project: "billing", changed: NOW - 14 * DAY };
+    expect(hitLabel(p, ["A release tag on main deploys to production from build-box."], NOW)).toBe(
+      "Deploys, billing, changed 2 weeks ago. A release tag on main deploys to production from build-box.",
+    );
+  });
+
+  it("reads a hit found only in its title as the row alone", () => {
+    const p = { path: "projects/billing/deploys.md", title: "Deploys", group: "project" as const, project: "billing", changed: NOW - 14 * DAY };
+    expect(hitLabel(p, [], NOW)).toBe("Deploys, billing, changed 2 weeks ago");
+  });
+});
+
+describe("teamWikis", () => {
+  const team = {
+    mac: [
+      { workspace: "personal", name: "Mira" },
+      { workspace: "personal", name: "Quinn" },
+      { workspace: "acme", name: "Dez" },
+    ],
+    box: [{ workspace: "data", name: "Bo" }],
+  };
+  const connected = (host: string) => host !== "box";
+
+  it("is the shown workspace's wiki alone, once one is chosen", () => {
+    expect(teamWikis({ host: "mac", id: "acme" }, team, connected)).toEqual([{ host: "mac", workspace: "acme" }]);
+    expect(teamWikis({ host: "box", id: "data" }, team, connected)).toEqual([]);
+  });
+
+  it("is each workspace with teammates on a connected host, with all workspaces shown", () => {
+    expect(teamWikis(null, team, connected)).toEqual([
+      { host: "mac", workspace: "personal" },
+      { host: "mac", workspace: "acme" },
+    ]);
+  });
+});
+
+describe("offersWiki", () => {
+  it("offers the wiki once it is read, or when reading it failed on this host", () => {
+    expect(offersWiki({ listed: true, errorCode: null })).toBe(true);
+    expect(offersWiki({ listed: false, errorCode: "failed" })).toBe(true);
+  });
+
+  it("offers nothing while reading, or when the host's moonletd has no wiki for phones", () => {
+    expect(offersWiki({ listed: false, errorCode: null })).toBe(false);
+    expect(offersWiki({ listed: false, errorCode: "forbidden" })).toBe(false);
+    expect(offersWiki({ listed: false, errorCode: "unknown_method" })).toBe(false);
+  });
+});
+
+describe("the screen's words", () => {
+  it("says where Back goes: Sessions or the teammate from the list, the list or the page before from a page", () => {
+    expect(backLabel({ path: null })).toEqual({ text: "Sessions", label: "Back to Sessions" });
+    expect(backLabel({ path: null, from: { kind: "teammate" } })).toEqual({ text: "Back", label: "Back" });
+    expect(backLabel({ path: "team/code-review.md", from: { kind: "wiki", path: null } })).toEqual({ text: "Wiki", label: "Back to Wiki" });
+    expect(backLabel({ path: "team/code-review.md", from: { kind: "wiki", path: "team/release-process.md" } })).toEqual({ text: "Back", label: "Back" });
+  });
+
+  it("names a Wiki row and what VoiceOver reads for it", () => {
+    expect(wikiRowText({ pages: 6, more: false })).toEqual({ name: "Wiki", count: "6 pages", label: "Wiki, 6 pages" });
+    expect(wikiRowText({ pages: 6, more: false, workspace: "Acme" })).toEqual({ name: "Wiki · Acme", count: "6 pages", label: "Wiki · Acme, 6 pages" });
+    expect(wikiRowText({ pages: 10, more: false, memory: true })).toEqual({ name: "Team wiki", count: "10 pages", label: "Team wiki, 10 pages, shared by the whole team" });
+    expect(wikiRowText({ pages: 0, more: false })).toEqual({ name: "Wiki", count: "", label: "Wiki" });
+  });
+
+  it("says why the Mac's wiki can't be read, by the phone's status of that Mac", () => {
+    expect(hostTrouble({ status: "refused", label: "Studio Mac" })).toBe("Not paired with Studio Mac any more");
+    expect(hostTrouble({ status: "reconnecting", label: "Studio Mac" })).toBe("Can't reach Studio Mac");
+    expect(hostTrouble({ status: "connecting", label: "Studio Mac" })).toBe("Can't reach Studio Mac");
+    expect(hostTrouble({ status: "error", label: "Studio Mac" })).toBe("Can't reach Studio Mac");
+    expect(hostTrouble({ status: "connected", label: "Studio Mac" })).toBeNull();
+    expect(hostTrouble(undefined)).toBe("Not paired with the Mac any more");
+  });
+});
