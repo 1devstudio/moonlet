@@ -22,6 +22,15 @@ export function needsPrPoll(
   return pr === undefined || checkedAt === undefined || now - checkedAt >= NO_PR_GAP_MS;
 }
 
+/** The daemon holds a PR for the session that is not the one the app
+ *  holds: an agent's hook linked it, or another host did (X140). Not before
+ *  the app has polled the session at all (`held` undefined), as the first
+ *  poll reads it. */
+export function prLinkedBehindUs(session: { pr?: number | null }, held: { number: number } | null | undefined): boolean {
+  if (held === undefined || session.pr == null) return false;
+  return held?.number !== session.pr;
+}
+
 /** Coming back to the window re-reads PRs, since the user may have just
  *  merged one in the browser. At most once per `gapMs`, so switching apps
  *  back and forth does not run `gh` each time. */

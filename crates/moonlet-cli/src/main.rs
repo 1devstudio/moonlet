@@ -804,9 +804,6 @@ async fn hook(socket: &std::path::Path, agent: HookAgent, payload: Option<String
     Ok(())
 }
 
-/// Prints the answer that sends an approved heavy command of an agent in a
-/// session through `moonlet exec`, or, once per session for each reason,
-/// why a line with one stays here; prints nothing otherwise.
 /// Tells the daemon about a PR the session's agent just created, so it
 /// links it to the session (X140). The daemon answers at once and checks the
 /// PR in the background.
@@ -827,6 +824,9 @@ async fn pr_created(socket: &std::path::Path, payload: &serde_json::Value) -> Re
     Ok(())
 }
 
+/// Prints the answer that sends an approved heavy command of an agent in a
+/// session through `moonlet exec`, or, once per session for each reason,
+/// why a line with one stays here; prints nothing otherwise.
 async fn route(socket: &std::path::Path, payload: &serde_json::Value) -> Result<()> {
     let Ok(session) = std::env::var("MOONLET_SESSION") else {
         return Ok(());
