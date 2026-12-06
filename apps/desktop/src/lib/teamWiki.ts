@@ -104,10 +104,28 @@ export interface HitGroup {
   pages: { page: WikiPage; lines: WikiHit[] }[];
 }
 
-/** Search hits grouped as the list is, each page once with its lines. */
+/**
+ * A search line as text: no heading marks, list bullets or table pipes; a
+ * link as its text, an image as its alt text, and no address at all, also
+ * where the daemon's 200-character window cut one short.
+ */
+export function hitText(line: string): string {
+  let t = line.trim().replace(/^>\s?/, "").replace(/^#{1,6}\s+/, "").replace(/^(?:[-*+]|\d+[.)])\s+/, "");
+  if (t.startsWith("|")) t = t.split("|").map((c) => c.trim()).filter((c) => c && !/^:?-+:?$/.test(c)).join(" · ");
+  return t
+    .replace(/!?\[([^\]]*)\]\([^)]*\)?/g, "$1")
+    .replace(/!?\[([^\]]*)$/, "$1")
+    .replace(/\]\([^)]*\)?/g, "")
+    .replace(/<[a-z][a-z0-9+.-]*:[^>]*>?/gi, "")
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S*/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Search hits grouped as the list is, each page once with its lines, as text (`hitText`). */
 export function hitGroups(hits: WikiHit[], pages: WikiPage[]): HitGroup[] {
   const lines = new Map<string, WikiHit[]>();
-  for (const h of hits) lines.set(h.path, [...(lines.get(h.path) ?? []), h]);
+  for (const h of hits) lines.set(h.path, [...(lines.get(h.path) ?? []), { ...h, text: hitText(h.text) }]);
   return wikiGroups(pages.filter((p) => lines.has(p.path))).map((g) => ({
     key: g.key,
     label: g.label,

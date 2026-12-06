@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { STALE_DAYS, headLine, searchLine, unavailableLine, hitGroups, wikiLink, isStale, longDate, pageTitle, rowLabel, shortAge, wikiGroups } from "./teamWiki";
+import { hitText } from "./teamWiki";
 
 const page = (path: string, title: string, changed = 0, group?: "index" | "team" | "project", project?: string) => ({
   path,
@@ -119,6 +120,29 @@ describe("hitGroups", () => {
 
   it("leaves out a hit on a page the list does not hold", () => {
     expect(hitGroups([{ path: "team/gone.md", line: 1, text: "x" }], PAGES)).toEqual([]);
+  });
+});
+
+describe("hitText", () => {
+  it("shows a search line as text, without Markdown or addresses", () => {
+    expect(hitText("# Release process")).toBe("Release process");
+    expect(hitText("## Current")).toBe("Current");
+    expect(hitText("- 2026-12-03 moved release to fastlane")).toBe("2026-12-03 moved release to fastlane");
+    expect(hitText("3. Tag the build")).toBe("Tag the build");
+    expect(hitText("> Ask Bob first")).toBe("Ask Bob first");
+    expect(hitText("| Release | Mobile | team/release-process.md |")).toBe("Release · Mobile · team/release-process.md");
+    expect(hitText("|---|---|")).toBe("");
+    expect(hitText("Start at [Release process](team/release-process.md) and [Code review](team/code-review.md).")).toBe(
+      "Start at Release process and Code review.",
+    );
+    expect(hitText("![Release flow](https://example.com/flow.png)")).toBe("Release flow");
+    expect(hitText("- [Runbook](https://example.com/runbook) and <https://example.com/x> or https://example.com/y.")).toBe("Runbook and or");
+  });
+
+  it("drops a link or address the daemon's window cut short", () => {
+    expect(hitText("![Release flow](https://example.com/flo")).toBe("Release flow");
+    expect(hitText("see [the release runb")).toBe("see the release runb");
+    expect(hitText("ship.](https://example.com/a) then release")).toBe("ship. then release");
   });
 });
 
