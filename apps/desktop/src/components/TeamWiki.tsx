@@ -190,7 +190,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
       const count = found.reduce((n, g) => n + g.pages.length, 0);
       return (
         <>
-          <div role="status" className="px-4 pb-1 pt-2 ui-text-12 text-muted">
+          <div role="status" className="truncate px-4 pb-1 pt-2 ui-text-12 text-muted">
             {searchLine(hits.query, count)}
           </div>
           {searchNote(hits.found.more) && <div className="px-4 pb-1 ui-text-12 text-faint">{searchNote(hits.found.more)}</div>}
@@ -277,7 +277,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
             <label className="relative mx-3 mb-2 flex items-center">
               <Search size={13} className="pointer-events-none absolute left-2.5 text-faint" />
               <span className="sr-only">Search the wiki</span>
-              <input ref={search} type="search" aria-keyshortcuts="/" placeholder="Search the wiki" className={cx(inputCls, "pl-8 pr-8")} value={query} onChange={(e) => setQuery(e.target.value)} />
+              <input ref={search} type="search" maxLength={200} aria-keyshortcuts="/" placeholder="Search the wiki" className={cx(inputCls, "pl-8 pr-8")} value={query} onChange={(e) => setQuery(e.target.value)} />
               {!query && (
                 <span className="absolute right-2" aria-hidden="true">
                   <Kbd>/</Kbd>

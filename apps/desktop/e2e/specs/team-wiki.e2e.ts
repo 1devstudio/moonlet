@@ -95,6 +95,8 @@ describe("team wiki", () => {
       await $(`${list}//button[@data-page="index.md"]`).click();
       await browser.keys("/");
       await expect($(`${list}//input[@type="search"]`)).toBeFocused();
+      // A query is 200 characters at most, as the daemon takes it.
+      await expect($(`${list}//input[@type="search"]`)).toHaveAttribute("maxlength", "200");
       // Team-wide holds 11 pages: 8 shown, then "Show all 11".
       await expect($$(`${list}//div[@aria-label="Team-wide"]//button[@data-page]`)).toBeElementsArrayOfSize(8);
       await $(`${list}//button[normalize-space()="Show all 11"]`).click();
