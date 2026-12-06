@@ -47,6 +47,15 @@ export function profileAsks(asks: readonly SettingsAsk[], of: { teammate: string
   return "teammate" in of ? asks.filter((a) => a.teammate === of.teammate) : asks.filter((a) => a.teammate === "" && a.workspace === of.workspace);
 }
 
+/** One line of a profile ask (X141), "Instructions of Mira: …", as its
+ *  field and its Markdown value when the value runs over several lines, as
+ *  instructions do; null for a one-line change, shown as it is. */
+export function askLine(line: string): { label: string; markdown: string } | null {
+  const at = line.indexOf(": ");
+  if (at < 0 || !line.includes("\n", at)) return null;
+  return { label: line.slice(0, at), markdown: line.slice(at + 2) };
+}
+
 /** What the Hire dialog holds. No project picked means all of them. */
 export interface HireForm {
   name: string;

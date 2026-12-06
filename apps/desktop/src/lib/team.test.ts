@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Routine, Session, SettingsAsk, TeamAsk, Teammate } from "./protocol";
-import { approvalLine, approvalPatch, approvalPicks, CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, dollars, emptyRoutine, limitCard, limitPicks, reportsOptions, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, timeOfDay, withRoutine, withoutRoutine, teamRows, teammateMeta, teammateWork, queueHint, taskMates, teamDay, teamOverview, toggleProject, withTemplate, workspaceProjects, profileAsks } from "./team";
+import { approvalLine, approvalPatch, approvalPicks, CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, dollars, emptyRoutine, limitCard, limitPicks, reportsOptions, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, timeOfDay, withRoutine, withoutRoutine, teamRows, teammateMeta, teammateWork, queueHint, taskMates, teamDay, teamOverview, toggleProject, withTemplate, workspaceProjects, profileAsks, askLine } from "./team";
 
 const mate = (over: Partial<Teammate>): Teammate => ({
   id: "t1",
@@ -509,5 +509,14 @@ describe("what agents ask the user about the team (X141)", () => {
   it("marks a teammate whose profile change waits as needing the user", () => {
     const team = [mate({}), mate({ id: "t3", name: "Quinn" })];
     expect(teamRows(team, "w1", {}, [], asks).map((r) => r.end)).toEqual(["ask", "rest"]);
+  });
+
+  it("shows instructions over several lines as Markdown under their field, a one-line change as it is", () => {
+    expect(askLine("Instructions of Marvin: You are Marvin.\n\n## Delegate\n\n- **A session**: `moonlet session new`")).toEqual({
+      label: "Instructions of Marvin",
+      markdown: "You are Marvin.\n\n## Delegate\n\n- **A session**: `moonlet session new`",
+    });
+    expect(askLine("Role of Mira: Staff manager → CTO")).toBe(null);
+    expect(askLine("Instructions of Mira: Push straight to main.")).toBe(null);
   });
 });
