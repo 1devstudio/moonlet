@@ -348,9 +348,11 @@ impl Purge {
     }
 
     /// Whether this purge removes `v`, a version of `path` in the folder
-    /// of `kind` in `workspace`.
+    /// of `kind` in `workspace`: one up to its stamp, or one made on top of
+    /// such a version by a host that did not hear of the purge yet.
     pub fn covers(&self, kind: &str, workspace: &str, path: &str, v: &Version) -> bool {
-        v.stamp <= self.through && purge_hash(kind, workspace, path) == self.hash
+        let removed = |s: &Stamp| *s <= self.through;
+        (removed(&v.stamp) || v.base.as_ref().is_some_and(removed)) && purge_hash(kind, workspace, path) == self.hash
     }
 }
 
@@ -922,5 +924,20 @@ mod tests {
         let offered = check(laptop.mine.clone(), wiki).unwrap();
         assert_eq!(offer(&mut c.head, &offered, "laptop.aaaaaa", &members(), &mut c.clock, T0 + 3 * MIN), Ok(Merged::default()));
         assert_eq!(live(&c.head.files).len(), 3);
+    }
+
+    /// Kevin a109 M2: a host offline during the purge edits the purged page
+    /// later. Its edit is stamped after the purge, but stands on the purged
+    /// version, so it is covered too. A new page made after the purge,
+    /// with no base or on the purge's own delete, is not.
+    #[test]
+    fn an_edit_on_top_of_a_purged_version_is_purged_too() {
+        let purged = stamp(T0, 2, "mini");
+        let purge = Purge::new("wiki", "ws-1", "team/a.md", purged.clone());
+        let later = |base| Version { stamp: stamp(T0 + DAY, 0, "lap"), blob: Some(Blob([1; 32])), base };
+        assert!(purge.covers("wiki", "ws-1", "team/a.md", &later(Some(purged.clone()))));
+        assert!(purge.covers("wiki", "ws-1", "team/a.md", &later(Some(stamp(T0, 1, "mini")))));
+        assert!(!purge.covers("wiki", "ws-1", "team/a.md", &later(None)));
+        assert!(!purge.covers("wiki", "ws-1", "team/a.md", &later(Some(stamp(T0, 3, "mini")))), "on the purge's delete");
     }
 }
