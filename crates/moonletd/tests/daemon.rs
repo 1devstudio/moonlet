@@ -2455,8 +2455,21 @@ async fn only_the_app_links_unlinks_or_lists_a_sessions_prs() {
         let e = cli.request::<_, serde_json::Value>(method, params).await.unwrap_err();
         assert_eq!(e.to_string(), "forbidden: only the moonlet app does that", "{method}");
     }
-    let told: bool = cli.request(methods::SESSION_PR_CREATED, serde_json::json!({"session": s.id, "command": "gh pr view 1", "stdout": ""})).await.unwrap();
+    // The hook of an agent names its own terminal; a local process that
+    // names another session's terminal, or none, links nothing for it.
+    let other = new_session(&mut c, &p.id, "Other work").await;
+    let told: bool = cli
+        .request(methods::SESSION_PR_CREATED, serde_json::json!({"session": s.id, "command": "gh pr view 1", "stdout": "", "terminal": s.terminals[0]}))
+        .await
+        .unwrap();
     assert!(told);
+    for terminal in [serde_json::json!(other.terminals[0]), serde_json::Value::Null] {
+        let e = cli
+            .request::<_, serde_json::Value>(methods::SESSION_PR_CREATED, serde_json::json!({"session": s.id, "command": "gh pr create", "stdout": "https://github.com/acme/web/pull/21\n", "terminal": terminal}))
+            .await
+            .unwrap_err();
+        assert!(e.to_string().starts_with("forbidden"), "{terminal}: {e}");
+    }
 }
 
 /// X108: a failed lookup leaves the saved PR as it was, `gh.pr_known` never

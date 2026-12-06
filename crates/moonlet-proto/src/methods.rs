@@ -2819,6 +2819,9 @@ pub struct PrCreated {
     pub stdout: String,
     #[serde(default)]
     pub stderr: String,
+    /// The agent's hook: its terminal, which must be the session's.
+    #[serde(default)]
+    pub terminal: Option<crate::TerminalId>,
 }
 
 /// `gh.pr_status`: the session at `path`'s PR. With `refresh`, as when the

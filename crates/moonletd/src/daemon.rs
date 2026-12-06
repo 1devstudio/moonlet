@@ -9291,6 +9291,11 @@ impl Daemon {
             }
             m::SESSION_PR_CREATED => {
                 let r: m::PrCreated = params(p)?;
+                // An agent's hook links PRs to its own session only: the
+                // terminal its process was started from, when the daemon
+                // can find it, else the one it names (as `team.roster`).
+                let terminal = self.calling_terminal(conn).await.or(r.terminal);
+                self.own_session_or_app(conn, terminal, &r.session, "an agent's PRs are linked to its own session only", "linking a created PR")?;
                 let made = moonlet_core::pr_links::created_prs(&r.command, &r.stdout, &r.stderr);
                 // The hook never waits for GitHub: the PRs are checked and
                 // linked in the background.

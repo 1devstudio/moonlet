@@ -821,7 +821,7 @@ async fn pr_created(socket: &std::path::Path, payload: &serde_json::Value) -> Re
     let _: bool = c
         .request(
             methods::SESSION_PR_CREATED,
-            methods::PrCreated { session, command: made.command, stdout: made.stdout, stderr: made.stderr },
+            methods::PrCreated { session, command: made.command, stdout: made.stdout, stderr: made.stderr, terminal: terminal_from_env() },
         )
         .await?;
     Ok(())
