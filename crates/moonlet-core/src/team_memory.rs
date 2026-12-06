@@ -369,7 +369,8 @@ pub fn copy_wiki(shared: &Path, day: &str, projects: &[String]) -> Result<Option
     // One copy of the workspace at a time, whoever makes it: a copy the
     // lock is taken for skips, to be tried at the next check.
     make_folders(&home, &history)?;
-    let Some(_lock) = CopyLock::take(&confined(&home, &format!("{history}/{COPY_LOCK}"))?)? else { return Ok(None) };
+    let lock_rel = format!("{history}/{COPY_LOCK}");
+    let Some(_lock) = CopyLock::take(&confined(&home, &history)?.join(COPY_LOCK), &lock_rel)? else { return Ok(None) };
     if std::fs::symlink_metadata(confined(&home, &dest)?).is_ok() {
         return Ok(None);
     }
@@ -429,11 +430,34 @@ struct CopyLock(std::fs::File);
 
 impl CopyLock {
     /// The lock on `file`, opened with no link followed; none when another
-    /// copy holds it.
-    fn take(file: &Path) -> Result<Option<CopyLock>> {
-        use std::os::unix::fs::OpenOptionsExt;
+    /// copy holds it. Its errors name the lock by `rel`, its path in the
+    /// team's folder, and say what is wrong with it.
+    fn take(file: &Path, rel: &str) -> Result<Option<CopyLock>> {
+        use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
         use std::os::unix::io::AsRawFd;
-        let f = std::fs::OpenOptions::new().read(true).write(true).create(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(file)?;
+        if let Ok(m) = std::fs::symlink_metadata(file) {
+            let t = m.file_type();
+            let what = if t.is_symlink() {
+                "a link"
+            } else if t.is_dir() {
+                "a folder"
+            } else if !t.is_file() || t.is_fifo() {
+                "no regular file"
+            } else {
+                ""
+            };
+            if !what.is_empty() {
+                bail!("{rel} is {what}, not the wiki copy's lock file");
+            }
+        }
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+            .open(file)
+            .with_context(|| format!("{rel} cannot be opened as the wiki copy's lock file"))?;
         if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
             return Ok(Some(CopyLock(f)));
         }
@@ -1202,6 +1226,34 @@ mod tests {
             assert_eq!(copied, pages, "{day} is whole");
         }
         assert!(history(&shared).iter().all(|n| !n.starts_with(".wiki-")), "{:?}", history(&shared));
+    }
+
+    /// X142 phase 2: something other than the lock file where the copy's
+    /// lock belongs gives no copy, and the error names the lock and says
+    /// what is wrong with it.
+    #[test]
+    fn a_plant_at_the_copys_lock_is_named_in_the_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, _dir, shared) = folders();
+        let lock = shared.join("history/.copy.lock");
+        std::fs::create_dir_all(shared.join("history")).unwrap();
+        // As the daemon logs it, with its causes.
+        let copy = |shared: &Path| format!("{:#}", copy_wiki(shared, "2026-12-05", &[]).unwrap_err());
+        std::os::unix::fs::symlink(root.path().join("elsewhere"), &lock).unwrap();
+        assert_eq!(copy(&shared), ".shared/w1/history/.copy.lock is a link, not the wiki copy's lock file");
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        assert_eq!(copy(&shared), ".shared/w1/history/.copy.lock is a folder, not the wiki copy's lock file");
+        std::fs::remove_dir(&lock).unwrap();
+        let fifo = std::ffi::CString::new(lock.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        assert_eq!(copy(&shared), ".shared/w1/history/.copy.lock is no regular file, not the wiki copy's lock file");
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::write(&lock, "").unwrap();
+        std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o400)).unwrap();
+        assert_eq!(copy(&shared), ".shared/w1/history/.copy.lock cannot be opened as the wiki copy's lock file: Permission denied (os error 13)");
+        assert!(!root.path().join("elsewhere").exists(), "nothing made through the link");
+        assert_eq!(history(&shared), Vec::<String>::new());
     }
 
     /// X142 phase 2: a FIFO where a file is read returns at once, so no
