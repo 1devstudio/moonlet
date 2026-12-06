@@ -31,6 +31,10 @@ pub const LIVE_CAP: u64 = 128 * 1024 * 1024;
 /// together: the central host refuses an offer past it.
 pub const STORE_CAP: u64 = 1024 * 1024 * 1024;
 
+/// How many nights' copies of the head a store keeps (9a may revisit it
+/// against the 30 days a set-aside copy is kept).
+pub const NIGHTS_KEPT: usize = 7;
+
 /// A synced folder's store on this host, its lock held while it is open:
 /// one writer or prune at a time.
 pub struct Store {
@@ -177,7 +181,8 @@ impl Store {
         Ok(())
     }
 
-    /// Keeps `head` as the copy of night `day` (`2026-12-06`).
+    /// Keeps `head` as the copy of night `day` (`2026-12-06`), and only the
+    /// last [`NIGHTS_KEPT`] nights.
     pub fn save_night(&self, head: &Head, day: &str) -> Result<()> {
         if day.len() != 10 || !day.chars().all(|c| c.is_ascii_digit() || c == '-') {
             bail!("no day: {day}");
@@ -186,6 +191,9 @@ impl Store {
         let nights = self.dir.join("nights");
         crate::paths::ensure_private_dir(&nights)?;
         crate::paths::write_whole(&nights.join(format!("{day}.json")), &nights.join(format!("{day}.tmp")), &head_bytes(head)?, 0o600)?;
+        for old in self.nights().into_iter().skip(NIGHTS_KEPT) {
+            let _ = std::fs::remove_file(old);
+        }
         Ok(())
     }
 
@@ -499,5 +507,18 @@ mod tests {
         two.save_head(&Head::default(), 0).unwrap();
         assert_eq!(one.host_bytes(), 1003);
         assert_eq!(two.host_bytes(), 1003);
+    }
+
+    /// Eight nights saved: the oldest goes, seven are kept.
+    #[test]
+    fn a_store_keeps_its_last_seven_nights() {
+        let team = tempfile::tempdir().unwrap();
+        let store = Store::open(team.path(), "wiki", "ws-1", &ws()).unwrap();
+        for d in 1..=8 {
+            store.save_night(&Head::default(), &format!("2026-12-0{d}")).unwrap();
+        }
+        let mut kept: Vec<String> = std::fs::read_dir(store.dir().join("nights")).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        kept.sort();
+        assert_eq!(kept, ["2026-12-02.json", "2026-12-03.json", "2026-12-04.json", "2026-12-05.json", "2026-12-06.json", "2026-12-07.json", "2026-12-08.json"]);
     }
 }
