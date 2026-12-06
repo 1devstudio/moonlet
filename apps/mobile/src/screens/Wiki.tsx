@@ -69,9 +69,12 @@ function GroupHead({ label, project }: { label: string; project: boolean }) {
 
 function Row({ p, now, label, onOpen, children }: { p: WikiPage; now: number; label: string; onOpen: () => void; children?: ReactNode }) {
   return (
-    <button type="button" data-page={p.path} aria-label={label} onClick={onOpen} className="flex min-h-[46px] items-center gap-3 px-3.5 py-2 text-left">
-      {p.group === "index" && <BookOpen size={16} className="flex-none text-muted" />}
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">{children ?? <bdi className="line-clamp-2 text-[15px] leading-snug">{pageTitle(p)}</bdi>}</span>
+    <button type="button" data-page={p.path} aria-label={label} onClick={onOpen} className="flex min-h-[46px] flex-wrap items-center gap-x-3 gap-y-1 px-3.5 py-2 text-left">
+      {/* At least 10em for the icon and title: when Stale and the age don't fit beside that, they go under it. */}
+      <span className="flex min-w-[min(100%,10em)] flex-[1_1_0] items-center gap-3">
+        {p.group === "index" && <BookOpen size={16} className="flex-none text-muted" />}
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">{children ?? <bdi className="line-clamp-2 text-[15px] leading-snug">{pageTitle(p)}</bdi>}</span>
+      </span>
       <span className="flex flex-none items-center gap-1.5" aria-hidden="true">
         {isStale(p.changed, now) && <Stale />}
         <span className="text-[12.5px] text-muted">{shortAge(p.changed, now)}</span>
