@@ -417,21 +417,18 @@ mod tests {
         assert!(!c.store.dir().join("quarantine").exists());
     }
 
-    /// Two full bundles fill a folder's 128 MiB; a byte more is refused,
+    /// Two pages fill a folder held to 8 bytes; a byte more is refused,
     /// and the head keeps what it had.
     #[test]
     fn an_offer_that_would_pass_the_folders_cap_is_refused_whole() {
         let mut c = Central::new();
-        let mib = |n: u32| -> Vec<u8> { [n.to_be_bytes().as_slice(), &vec![0u8; BLOB_CAP as usize - 4]].concat() };
-        for half in 0..2u32 {
-            let pages: Vec<Vec<u8>> = (0..64).map(|n| mib(half * 64 + n)).collect();
-            let m = pages.iter().enumerate().map(|(n, p)| (format!("team/p{half}-{n}.md"), page(stamp(T0, half * 64 + n as u32, "lap"), Some(sha(p))))).collect();
-            c.receive("lap", m, &pages.iter().map(Vec::as_slice).collect::<Vec<_>>()).unwrap();
-        }
+        c.live_cap = 8;
+        let m = |name: &str, n: u32, blob: &[u8]| Manifest::from([(name.to_string(), page(stamp(T0, n, "lap"), Some(sha(blob))))]);
+        c.receive("lap", m("team/a.md", 0, b"abcd"), &[b"abcd"]).unwrap();
+        c.receive("lap", m("team/b.md", 1, b"efgh"), &[b"efgh"]).unwrap();
         let full = c.head.clone();
-        assert_eq!(full.files.len(), 128);
-        let one = Manifest::from([("team/one.md".to_string(), page(stamp(T0, 200, "lap"), Some(sha(b"x"))))]);
-        assert_eq!(c.receive("lap", one, &[b"x"]), Err(Refused::Full));
+        assert_eq!(full.files.len(), 2);
+        assert_eq!(c.receive("lap", m("team/one.md", 2, b"x"), &[b"x"]), Err(Refused::Full));
         assert_eq!(c.head, full);
         assert_eq!(c.store.get(&sha(b"x")), None);
     }
