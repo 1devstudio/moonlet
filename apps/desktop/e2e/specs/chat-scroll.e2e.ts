@@ -75,7 +75,7 @@ describe("a chat's transcript in its pane (X94)", () => {
     writeFileSync(FAKE, blocked);
   });
 
-  it("pads the transcript 24 px above and below and 28 at the sides, as wide as its pane, and the composer 4 above, 14 below and 16 at the sides", async () => {
+  it("pads the transcript 24 px above and below and 28 at the sides, as wide as its pane, and the composer 4 above, 4 below and 16 at the sides", async () => {
     // A window wide enough that the chat's pane is wider than the old 880 px cap.
     const before = await browser.getWindowSize();
     await browser.setWindowSize(1900, before.height);
@@ -98,12 +98,12 @@ describe("a chat's transcript in its pane (X94)", () => {
     } finally {
       await browser.setWindowSize(before.width, before.height);
     }
-    // The composer: 4 px above, 14 below, 16 at the sides.
+    // The composer: 4 px above, 4 below, 16 at the sides.
     const composer = await browser.execute(() => {
       const c = getComputedStyle(document.querySelector('section[aria-label="Chat input"]') as HTMLElement);
       return { top: c.paddingTop, bottom: c.paddingBottom, left: c.paddingLeft, right: c.paddingRight };
     });
-    expect(composer).toEqual({ top: "4px", bottom: "14px", left: "16px", right: "16px" });
+    expect(composer).toEqual({ top: "4px", bottom: "4px", left: "16px", right: "16px" });
   });
 
   it("fades only the top at the end, keeps the overscroll in, and offers no Latest", async () => {
