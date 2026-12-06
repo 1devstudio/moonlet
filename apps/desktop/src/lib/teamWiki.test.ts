@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { markParts } from "./artifacts";
-import { firstPage, groupLabel, headLine, pageCount, shownRows, historyGo, historyStep, searchLine, searchNote, unavailableLine, hitGroups, wikiLink, isStale, longDate, pageTitle, rowLabel, shortAge, wikiGroups } from "./teamWiki";
+import { firstPage, groupLabel, headLine, pageCount, shownRows, historyGo, historyStep, searchLine, searchNote, unavailableLine, hitGroups, wikiLink, isStale, longDate, pageTitle, readFailHint, rowLabel, shortAge, wikiGroups } from "./teamWiki";
 import { hitText } from "./teamWiki";
 
 const page = (path: string, title: string, changed = 0, group?: "index" | "team" | "project", project?: string) => ({
@@ -249,6 +249,11 @@ describe("lines", () => {
     expect(searchLine("the", 17)).toBe('17 pages mention "the"');
     expect(searchNote(true)).toBe("There may be more matches.");
     expect(searchNote(false)).toBeNull();
+  });
+
+  it("advises trying again on a page that failed to read, but not on one that is gone", () => {
+    expect(readFailHint("no such page")).toBeNull();
+    expect(readFailHint("the page is not UTF-8 text")).toBe("The other pages read fine. The file may be half written; try again in a moment.");
   });
 
   it("says why the wiki is unavailable, by the daemon's reason", () => {

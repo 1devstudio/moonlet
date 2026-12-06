@@ -23,6 +23,7 @@ import {
   listWiki,
   longDate,
   pageTitle,
+  readFailHint,
   readWikiPage,
   rowLabel,
   searchLine,
@@ -327,7 +328,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
           {current && meta(current.changed)}
           <div className="mt-4">
           <Alert tone="error" title="Couldn't read this page">
-            The other pages read fine. The file may be half written; try again in a moment.
+            {readFailHint(page.error)}
             <span className="mt-1 block font-mono ui-text-11.5 text-faint">{page.error}</span>
           </Alert>
           <Button size="sm" className="mt-3" onClick={() => readPage(shown)}>
