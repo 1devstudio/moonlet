@@ -1,17 +1,19 @@
 // The team wiki on the phone (X142 phase 5): the list, search and a read-only
 // page. Grouping, titles, ages and search lines come from the desktop's
 // teamWiki.ts. Titles and search lines are teammate-written: text in <bdi>.
-import { type ReactNode, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, BookOpen, ChevronLeft, ChevronRight, Search, Users, X } from "lucide-react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, BookOpen, ChevronLeft, ChevronRight, Clock, Search, Users, X } from "lucide-react";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { DaemonError, rpc } from "@desktop/lib/daemon";
 import { markParts } from "@desktop/lib/artifacts";
-import type { WikiHits, WikiList, WikiPage } from "@desktop/lib/protocol";
-import { type WikiCall, hitGroups, isStale, listWiki, pageTitle, searchLine, searchNote, searchWiki, shortAge, unavailableLine, wikiGroups } from "@desktop/lib/teamWiki";
+import { openableUrl, renderWikiMarkdown } from "@desktop/lib/markdown";
+import type { WikiHits, WikiList, WikiPage, WikiText } from "@desktop/lib/protocol";
+import { type WikiCall, hitGroups, isStale, listWiki, longDate, pageTitle, readWikiPage, searchLine, searchNote, searchWiki, shortAge, unavailableLine, wikiGroups, wikiLink } from "@desktop/lib/teamWiki";
 import { ProjectMarkView } from "@desktop/components/SessionRowView";
 import { type Screen, showScreen, useApp } from "../lib/app";
 import { errorText } from "../lib/busy";
 import { useNow } from "../lib/now";
-import { backLabel, hitLabel, hostTrouble, offersWiki, voiceOverLabel, wikiRowText } from "../lib/wiki";
+import { backLabel, hitLabel, hostTrouble, offersWiki, voiceOverLabel, shownTitle, wikiRowText, withoutTitle } from "../lib/wiki";
 import { Btn, cx } from "../components/ui";
 
 type WikiScreenRef = Extract<Screen, { kind: "wiki" }>;
@@ -24,13 +26,15 @@ const callOn =
 /** The last list read per host and workspace, shown at once while it is read again. */
 const lists = new Map<string, WikiList>();
 
-/** A workspace's wiki list: the one kept, then read again. */
-export function useWikiList(host: string, workspace: string) {
+/** A workspace's wiki list: the one kept, then read again; with `kept`, a list
+ *  already read is used as it is (a page needs only its title and History day). */
+export function useWikiList(host: string, workspace: string, kept = false) {
   const key = `${host}/${workspace}`;
   const [list, setList] = useState<WikiList | null>(() => lists.get(key) ?? null);
   const [failed, setFailed] = useState<{ text: string; code: string } | null>(null);
   const [round, setRound] = useState(0);
   useEffect(() => {
+    if (kept && lists.has(key)) return;
     let live = true;
     setFailed(null);
     listWiki(callOn(host), workspace).then(
@@ -41,7 +45,7 @@ export function useWikiList(host: string, workspace: string) {
       (e) => live && setFailed({ text: errorText(e), code: e instanceof DaemonError ? e.code : "failed" }),
     );
     return () => void (live = false);
-  }, [host, workspace, key, round]);
+  }, [host, workspace, key, round, kept]);
   return { list, error: failed?.text ?? null, offered: offersWiki({ listed: list !== null, errorCode: failed?.code ?? null }), reload: () => setRound((r) => r + 1) };
 }
 
@@ -233,6 +237,57 @@ function ListView({ screen }: { screen: WikiScreenRef }) {
   );
 }
 
+function PageView({ screen, path }: { screen: WikiScreenRef; path: string }) {
+  const { host, workspace } = screen;
+  const pages = useWikiList(host, workspace, true).list?.pages ?? [];
+  const trouble = hostTrouble(useApp((s) => s.hosts[host]));
+  const now = useNow();
+  const [read, setRead] = useState<{ text?: WikiText; error?: string } | null>(null);
+  const [round, setRound] = useState(0);
+  useEffect(() => {
+    let live = true;
+    setRead(null);
+    readWikiPage(callOn(host), workspace, path).then(
+      (text) => live && setRead({ text }),
+      (e) => live && setRead({ error: errorText(e) }),
+    );
+    return () => void (live = false);
+  }, [host, workspace, path, round]);
+  const listed = pages.find((p) => p.path === path);
+  const title = shownTitle(path, pages);
+  const changed = read?.text?.changed ?? listed?.changed;
+  const html = useMemo(() => (read?.text ? renderWikiMarkdown(withoutTitle(read.text.text)) : ""), [read?.text]);
+  const onClick = (e: React.MouseEvent) => {
+    const a = (e.target as HTMLElement).closest("a");
+    if (!a) return;
+    e.preventDefault();
+    const href = a.getAttribute("href") ?? "";
+    const target = wikiLink(href, path, pages);
+    if (target) return showScreen({ ...screen, path: target, from: screen });
+    const url = openableUrl(href);
+    if (url) void openUrl(url).catch(console.error);
+  };
+  return (
+    <article aria-label="Wiki page" className="flex flex-col gap-1 pt-1">
+      <span className="font-mono text-[12px] leading-snug break-all text-muted">{path}</span>
+      <h1 className="m-0 text-[20px] leading-tight font-semibold">
+        <bdi>{title}</bdi>
+      </h1>
+      {changed !== undefined && <span className="text-[13px] text-muted">{`Changed ${longDate(changed)}`}</span>}
+      {changed !== undefined && isStale(changed, now) && (
+        <span className="flex items-center gap-1.5 text-[13px] text-muted">
+          <Clock size={14} className="flex-none text-blocked" />
+          {`Stale · no change since ${longDate(changed)}`}
+        </span>
+      )}
+      {read === null && <Skeleton />}
+      {read?.error && <Failed title={trouble ?? "Couldn't read this page"} error={trouble ? null : read.error} onRetry={() => setRound((r) => r + 1)} />}
+      {read?.text?.cut && <span className="text-[13px] text-muted">Only the page's first MiB is shown.</span>}
+      {read?.text && <div className="chat-md wiki-doc selectable pt-2 text-[15px] leading-[1.5] [&_.code-block>pre]:pt-8!" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />}
+    </article>
+  );
+}
+
 /** The Wiki row of the Team section, or with `memory` a teammate's Memory tab's; `workspace` names one of several. Shown once the list is read (`offersWiki`). */
 export function WikiRow({ host, workspace, from, memory = false, name }: { host: string; workspace: string; from?: Screen; memory?: boolean; name?: string }) {
   const { list, offered } = useWikiList(host, workspace);
@@ -266,6 +321,12 @@ export function WikiRow({ host, workspace, from, memory = false, name }: { host:
 
 export function WikiScreen({ screen }: { screen: WikiScreenRef }) {
   const back = backLabel(screen);
+  // The list and a page share one scroller: a page opens at its top, and Back finds the list where it was.
+  const scroller = useRef<HTMLDivElement>(null);
+  const listTop = useRef(0);
+  useLayoutEffect(() => {
+    if (scroller.current) scroller.current.scrollTop = screen.path === null ? listTop.current : 0;
+  }, [screen.path]);
   return (
     <div className="flex h-full flex-col bg-window">
       <header className="flex flex-none items-center px-1 pb-1" style={{ paddingTop: "calc(var(--safe-top) + 6px)" }}>
@@ -274,13 +335,22 @@ export function WikiScreen({ screen }: { screen: WikiScreenRef }) {
           {back.text}
         </button>
       </header>
-      <div className="scroll min-h-0 flex-1 overflow-x-hidden px-4" style={{ paddingBottom: "calc(2rem + var(--safe-bottom))" }}>
+      <div
+        ref={scroller}
+        onScroll={(e) => {
+          if (screen.path === null) listTop.current = e.currentTarget.scrollTop;
+        }}
+        className="scroll min-h-0 flex-1 overflow-x-hidden px-4"
+        style={{ paddingBottom: "calc(2rem + var(--safe-bottom))" }}
+      >
         {screen.path === null ? (
           <>
             <h1 className="m-0 text-[28px] font-semibold tracking-[-0.01em]">Wiki</h1>
             <ListView key={`${screen.host}/${screen.workspace}`} screen={screen} />
           </>
-        ) : null}
+        ) : (
+          <PageView key={screen.path} screen={screen} path={screen.path} />
+        )}
       </div>
     </div>
   );

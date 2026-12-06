@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { backLabel, hitLabel, hostTrouble, offersWiki, teamWikis, voiceOverLabel, wikiRowText } from "./wiki";
+import { backLabel, hitLabel, hostTrouble, offersWiki, teamWikis, voiceOverLabel, wikiRowText, withoutTitle, shownTitle } from "./wiki";
 
 const NOW = 1_796_558_400_000;
 const HOUR = 3_600_000;
@@ -54,6 +54,18 @@ describe("teamWikis", () => {
   });
 });
 
+describe("withoutTitle", () => {
+  it("drops the page's opening # line, which the screen shows as its title", () => {
+    expect(withoutTitle("# Release process\n\n## Current\n\n- Weekly.\n")).toBe("\n## Current\n\n- Weekly.\n");
+    expect(withoutTitle("\ufeff\n# Release process\nText\n")).toBe("Text\n");
+  });
+
+  it("keeps a page that opens with anything else", () => {
+    expect(withoutTitle("## Current\n# Later\n")).toBe("## Current\n# Later\n");
+    expect(withoutTitle("Intro\n# Title\n")).toBe("Intro\n# Title\n");
+  });
+});
+
 describe("offersWiki", () => {
   it("offers the wiki once it is read, or when reading it failed on this host", () => {
     expect(offersWiki({ listed: true, errorCode: null })).toBe(true);
@@ -89,5 +101,14 @@ describe("the screen's words", () => {
     expect(hostTrouble({ status: "error", label: "Studio Mac" })).toBe("Can't reach Studio Mac");
     expect(hostTrouble({ status: "connected", label: "Studio Mac" })).toBeNull();
     expect(hostTrouble(undefined)).toBe("Not paired with the Mac any more");
+  });
+});
+
+describe("shownTitle", () => {
+  const pages = [{ path: "team/release-process.md", title: "Release process", group: "team" as const, changed: 0 }];
+  it("is the listed page's title, else its file name in words, and the index's is Index", () => {
+    expect(shownTitle("team/release-process.md", pages)).toBe("Release process");
+    expect(shownTitle("projects/storefront/checkout-rules.md", pages)).toBe("Checkout rules");
+    expect(shownTitle("index.md", [])).toBe("Index");
   });
 });
