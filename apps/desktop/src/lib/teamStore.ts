@@ -33,6 +33,10 @@ interface TeamState {
 export const useTeam = create<TeamState>(() => ({ team: {}, asks: {}, boardAsks: {}, settingsAsks: {}, activity: {}, memory: {}, open: null, overview: null, wiki: null, backTab: {} }));
 
 const NONE: Teammate[] = [];
+/** Whether a team page fills the main area: a teammate's page, the team
+ *  overview (X134) or the team wiki (X142). The sidebar then marks no
+ *  session row. */
+export const teamPageShown = (t: Pick<TeamState, "open" | "overview" | "wiki">): boolean => !!t.open || !!t.overview || !!t.wiki;
 export const teamOf = (s: TeamState, host: string | undefined): Teammate[] => (host ? s.team[host] : undefined) ?? NONE;
 const NO_ASKS: TeamAsk[] = [];
 const NO_BOARD_ASKS: BoardAsk[] = [];
