@@ -3014,7 +3014,9 @@ async fn a_session_design_is_copied_to_the_other_member_and_is_its_own_once_the_
         listed_team(&mini, &workspace).await.is_some_and(|t| t["owner"].is_null())
     })
     .await;
-    assert!(!mini.home.path().join(format!("design/.copies/sessions/{session}")).exists(), "the copy stayed");
+    // The copy goes after the design is listed as studio-mini's own.
+    let copy = mini.home.path().join(format!("design/.copies/sessions/{session}"));
+    within(Duration::from_secs(30), "the copy gone from studio-mini", || async { !copy.exists() }).await;
     let _: Value = mini
         .call("design.viewport", json!({ "session": session, "slug": "team", "viewport": "390x844" }))
         .await;
