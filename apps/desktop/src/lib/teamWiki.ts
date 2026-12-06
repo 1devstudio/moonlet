@@ -185,10 +185,10 @@ export function headLine(workspace: string, pages: number, more: boolean): strin
   return `${workspace} · ${count}written by the team, read only here`;
 }
 
-/** '6 pages mention "release"', or 'No page mentions "kubernetes"'. */
+/** '6 pages mention "release"', 'More than 16 pages mention "release"' past a cap, or 'No page mentions "kubernetes"'. */
 export function searchLine(query: string, pages: number, more: boolean): string {
   if (pages === 0 && !more) return `No page mentions "${query}"`;
-  return `${pageCount(pages, more)} mention${pages === 1 && !more ? "s" : ""} "${query}"`;
+  return `${more ? "More than " : ""}${pageCount(pages, false)} mention${pages === 1 ? "s" : ""} "${query}"`;
 }
 
 const REASONS: Record<NonNullable<WikiList["reason"]>, string> = {
