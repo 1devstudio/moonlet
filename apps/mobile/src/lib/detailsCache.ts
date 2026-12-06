@@ -24,6 +24,10 @@ export function detailsCache(ttl: number, now: () => number = Date.now) {
     peek<T>(key: string): T | undefined {
       return values.get(key)?.value as T | undefined;
     },
+    /** When the value kept for `key` was loaded, if one is. */
+    loadedAt(key: string): number | undefined {
+      return values.get(key)?.at;
+    },
     /** Drops the values of every key starting with `prefix`. */
     forget(prefix: string) {
       for (const k of values.keys()) if (k.startsWith(prefix)) values.delete(k);

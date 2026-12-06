@@ -11,6 +11,7 @@ import { prTone } from "@desktop/components/ui";
 import { showScreen, useApp } from "../lib/app";
 import { checkMark, checkNote, checksSummary, fixPrompt, reviewText, stackedOn, startsDraft, updatedAgo } from "../lib/checks";
 import { sessionChat } from "../lib/chatView";
+import { prKey } from "../lib/boardPolls";
 import { forget, useGitStatus, usePr } from "../lib/rowDetails";
 import { errorText, useBusy } from "../lib/busy";
 import { sendFor } from "../lib/held";
@@ -68,7 +69,7 @@ export function PrTab({ host, session }: { host: string; session: Session }) {
   const [fixError, setFixError] = useState<string | null>(null);
   const now = useNow(5_000);
   const refresh = () => {
-    forget(`pr:${host}:${session.id}`);
+    forget(prKey(host, session.id));
     reload();
     setLoadedAt(Date.now());
   };
