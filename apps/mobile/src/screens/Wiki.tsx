@@ -185,7 +185,7 @@ function ListView({ screen }: { screen: WikiScreenRef }) {
               ) : found.length === 0 && !hits.found.more ? (
                 <div role="status" className="flex flex-col items-center gap-2 px-6 pt-16 text-center">
                   <Search size={22} className="text-muted" />
-                  <span className="text-[15px] font-semibold">{searchLine(hits.query, 0)}</span>
+                  <span className="text-[15px] font-semibold [overflow-wrap:anywhere]">{searchLine(hits.query, 0)}</span>
                   <span className="text-[13.5px] leading-snug text-muted">Search reads the titles and text of every page in the wiki.</span>
                 </div>
               ) : (
