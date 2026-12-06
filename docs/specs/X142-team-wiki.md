@@ -89,6 +89,9 @@ Known limits, as probed with Claude Code 2.1.337:
 - The pages of a project no longer in the workspace are left out of new copies and leave the copies kept after 30 days.
 - Which days were refused is kept in memory, so after a daemon restart a refused wiki is looked at, and its refusal logged, again that day; a wiki put right since is then copied.
 - Between the look for a day's copy and the move, a folder made there is replaced only when empty: a day's copy is never written over.
+- The copy runs inside the daemon's team check, which also samples spend, runs routines and makes the X133 night: a big wiki holds those up for that check (QA: about 21 s for 4,505 pages, 142 MB, on a debug build).
+- A deleted workspace's wiki and its copies stay in `.shared/<workspace>/`: retention runs only for listed workspaces, so they are never dropped.
+- A clock set back to a day with no copy makes that day's copy from today's wiki, so its label is older than its content, and retention by name drops it before copies with later labels.
 
 ## Out of scope
 
