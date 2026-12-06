@@ -123,6 +123,12 @@ pub fn receive(store: &Store, head: &mut Head, folder: &Folder, from: &str, byte
     }
     let mut taken = head.clone();
     let merged = offer(&mut taken, &sent, from, folder.members, clock, now_ms)?;
+    // The live files and the copies set aside, each blob once.
+    let live: BTreeSet<Blob> = taken.files.values().chain(merged.aside.iter().map(|(_, v)| v)).filter_map(|v| v.blob).collect();
+    let size = |b: &Blob| bundle.blobs.get(b).map(|bytes| bytes.len() as u64).or_else(|| store.len(b)).unwrap_or(0);
+    if live.iter().map(size).sum::<u64>() > crate::synced_store::LIVE_CAP {
+        return Err(Refused::Full);
+    }
     let mut quarantine = store.quarantine().map_err(|_| Refused::NotKept)?;
     for b in &needed {
         quarantine.hold(b, &bundle.blobs[b]).map_err(|_| Refused::NotKept)?;
@@ -295,5 +301,24 @@ mod tests {
         c.store.load(&mut Log::new("central"), T0, &[]).unwrap();
         assert_eq!(c.files(), Vec::<String>::new());
         assert!(!c.store.dir().join("quarantine").exists());
+    }
+
+    /// Two full bundles fill a folder's 128 MiB; a byte more is refused,
+    /// and the head keeps what it had.
+    #[test]
+    fn an_offer_that_would_pass_the_folders_cap_is_refused_whole() {
+        let mut c = Central::new();
+        let mib = |n: u32| -> Vec<u8> { [n.to_be_bytes().as_slice(), &vec![0u8; BLOB_CAP as usize - 4]].concat() };
+        for half in 0..2u32 {
+            let pages: Vec<Vec<u8>> = (0..64).map(|n| mib(half * 64 + n)).collect();
+            let m = pages.iter().enumerate().map(|(n, p)| (format!("team/p{half}-{n}.md"), page(stamp(T0, half * 64 + n as u32, "lap"), Some(sha(p))))).collect();
+            c.receive("lap", m, &pages.iter().map(Vec::as_slice).collect::<Vec<_>>()).unwrap();
+        }
+        let full = c.head.clone();
+        assert_eq!(full.files.len(), 128);
+        let one = Manifest::from([("team/one.md".to_string(), page(stamp(T0, 200, "lap"), Some(sha(b"x"))))]);
+        assert_eq!(c.receive("lap", one, &[b"x"]), Err(Refused::Full));
+        assert_eq!(c.head, full);
+        assert_eq!(c.store.get(&sha(b"x")), None);
     }
 }
