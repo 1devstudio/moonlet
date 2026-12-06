@@ -266,7 +266,8 @@ pub fn unpurged(mut m: Manifest, folder: &Folder) -> (Manifest, Vec<[u8; 32]>) {
 mod tests {
     use super::*;
     use crate::synced_folder::{Version, check};
-    use crate::synced_store::{BLOB_CAP, WIKI_CAP};
+    /// 1 MiB, the spec's cap on a page.
+    const MIB: u64 = 1_048_576;
     use moonlet_proto::types::Stamp;
 
     const T0: u64 = 1_794_823_200_000;
@@ -363,19 +364,18 @@ mod tests {
     #[test]
     fn a_bundle_is_refused_by_its_lengths_before_their_bytes_are_read() {
         let head = |manifest_len: u64| [b"MSB1".as_slice(), &(manifest_len as u32).to_be_bytes()].concat();
-        assert_eq!(decode_bundle(&head(8 * 1024 * 1024 + 1)), Err(Refused::TooBig));
+        assert_eq!(decode_bundle(&head(8_388_609)), Err(Refused::TooBig));
         let m = encode_bundle(&one_page(), &BTreeMap::new());
         let blob = |len: u64| [&m[..m.len() - 4], &1u32.to_be_bytes(), &[7u8; 32], &(len as u32).to_be_bytes()].concat();
-        assert_eq!(decode_bundle(&blob(BLOB_CAP + 1)), Err(Refused::TooBig));
-        assert_eq!(decode_bundle(&blob(BLOB_CAP)), Err(Refused::Malformed), "at the cap, only cut short");
+        assert_eq!(decode_bundle(&blob(MIB + 1)), Err(Refused::TooBig));
+        assert_eq!(decode_bundle(&blob(MIB)), Err(Refused::Malformed), "at the cap, only cut short");
         // 65 blobs of 1 MiB pass 64 MiB, refused at the 65th's length.
         let mut many = [&m[..m.len() - 4], &65u32.to_be_bytes()].concat();
         for n in 0..64u8 {
             many.extend_from_slice(&[n; 32]);
-            many.extend_from_slice(&(BLOB_CAP as u32).to_be_bytes());
-            many.extend(std::iter::repeat_n(n, BLOB_CAP as usize));
+            many.extend_from_slice(&(MIB as u32).to_be_bytes());
+            many.extend(std::iter::repeat_n(n, MIB as usize));
         }
-        assert_eq!(64 * BLOB_CAP, WIKI_CAP);
         many.extend_from_slice(&[64u8; 32]);
         many.extend_from_slice(&1u32.to_be_bytes());
         assert_eq!(decode_bundle(&many), Err(Refused::TooBig));
@@ -581,11 +581,11 @@ mod tests {
     #[test]
     fn a_wiki_with_a_page_past_1_mib_or_past_64_mib_in_all_is_not_read_for_a_round() {
         let lap = Host::new("lap");
-        lap.write("team/big.md", &"x".repeat(BLOB_CAP as usize + 1));
+        lap.write("team/big.md", &"x".repeat(MIB as usize + 1));
         assert!(snapshot(&lap.store, &lap.shared(), &[]).is_err());
         std::fs::remove_file(lap.shared().join("wiki/team/big.md")).unwrap();
         for n in 0..65 {
-            lap.write(&format!("team/p{n}.md"), &"x".repeat(BLOB_CAP as usize));
+            lap.write(&format!("team/p{n}.md"), &"x".repeat(MIB as usize));
         }
         assert!(snapshot(&lap.store, &lap.shared(), &[]).is_err());
         std::fs::remove_file(lap.shared().join("wiki/team/p64.md")).unwrap();
