@@ -630,7 +630,7 @@ pub fn wiki_list(shared: &Path, projects: &[String]) -> WikiList {
                 (Some("team"), ..) => ("team", None),
                 _ => ("index", None),
             };
-            let named = text.lines().find_map(|l| l.strip_prefix("# ")).map(str::trim).filter(|t| !t.is_empty());
+            let named = text.lines().filter_map(|l| l.strip_prefix("# ")).map(str::trim).find(|t| !t.is_empty());
             let title = named.unwrap_or_else(|| path.rsplit('/').next().unwrap_or(&path)).to_string();
             WikiPage { group: group.into(), project, title, changed, path }
         })
@@ -1979,7 +1979,8 @@ mod tests {
         let w = wiki(&shared);
         page(&w, "projects/storefront/checkout.md", "# Checkout\ntwo retries\n");
         page(&w, "team/naming.md", "intro\n# Naming rules\n");
-        page(&w, "team/api.md", "no heading\n");
+        page(&w, "team/api.md", "no heading\n#\n#  \n");
+        page(&w, "team/blank.md", "# \n# Blank heading first\n");
         page(&w, "projects/admin/login.md", "# Login\n");
         page(&w, "projects/unknown/x.md", "# X\n");
         page(&w, "team/Bad.md", "# Bad\n");
@@ -1992,6 +1993,7 @@ mod tests {
             [
                 row("index.md", "index", None, "Team wiki"),
                 row("team/api.md", "team", None, "api.md"),
+                row("team/blank.md", "team", None, "Blank heading first"),
                 row("team/naming.md", "team", None, "Naming rules"),
                 row("projects/admin/login.md", "project", Some("admin"), "Login"),
                 row("projects/storefront/checkout.md", "project", Some("storefront"), "Checkout"),
