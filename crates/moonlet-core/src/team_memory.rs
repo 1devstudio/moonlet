@@ -71,10 +71,8 @@ enum Unread {
     Refused,
 }
 
-/// The text of `root/rel` up to [`READ_MOST`], whether it was cut there,
-/// and when it changed (ms).
-fn read_text(root: &Path, rel: &str) -> std::result::Result<(String, bool, u64), Unread> {
-    use std::io::Read;
+/// `root/rel` opened for reading when it is a file, and when it changed (ms).
+fn open_file(root: &Path, rel: &str) -> std::result::Result<(std::fs::File, u64), Unread> {
     use std::os::unix::fs::OpenOptionsExt;
     let file = confined(root, rel).map_err(|_| Unread::Refused)?;
     // The last part is not followed either, whatever happened since the
@@ -87,6 +85,14 @@ fn read_text(root: &Path, rel: &str) -> std::result::Result<(String, bool, u64),
         return Err(Unread::Refused);
     }
     let changed = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64);
+    Ok((f, changed))
+}
+
+/// The text of `root/rel` up to [`READ_MOST`], whether it was cut there,
+/// and when it changed (ms).
+fn read_text(root: &Path, rel: &str) -> std::result::Result<(String, bool, u64), Unread> {
+    use std::io::Read;
+    let (f, changed) = open_file(root, rel)?;
     let mut bytes = Vec::new();
     f.take(READ_MOST + 1).read_to_end(&mut bytes).map_err(|_| Unread::Refused)?;
     let cut = bytes.len() as u64 > READ_MOST;
@@ -419,7 +425,7 @@ pub fn copy_wiki(shared: &Path, day: &str, projects: &[String]) -> Result<Option
     let made = (|| -> Result<()> {
         make_folders(&home, &tmp)?;
         let made_as = std::fs::symlink_metadata(confined(&home, &tmp)?)?.ino();
-        for rel in wiki_pages(&w, projects) {
+        for rel in wiki_pages(&w, projects).0 {
             let Some(text) = read_in(&w, &rel) else {
                 let file = std::fs::symlink_metadata(w.join(&rel)).is_ok_and(|m| m.is_file());
                 notes.push(format!("{rel}: {}", if file { "not UTF-8 text, left out" } else { "no longer a file, left out" }));
@@ -602,57 +608,93 @@ fn wiki_to_copy(shared: &Path) -> Option<PathBuf> {
 }
 
 /// The pages in the wiki folder `w`, by their path in it, looked at
-/// without following a link.
-fn wiki_pages(w: &Path, projects: &[String]) -> Vec<String> {
+/// without following a link, of the first [`WIKI_MOST_ENTRIES`] entries of
+/// its folders, whoever asks; and whether there were more.
+fn wiki_pages(w: &Path, projects: &[String]) -> (Vec<String>, bool) {
+    let most = WIKI_MOST_ENTRIES;
+    let mut seen = 0;
+    let mut more = false;
     // A folder that is a link is not listed: its names are not the wiki's.
-    let names = |rel: &str| -> Vec<String> {
+    let mut names = |rel: &str| -> Vec<String> {
         let Ok(dir) = confined(w, rel) else { return Vec::new() };
-        std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str().map(|n| format!("{rel}/{n}"))).collect()
+        let mut found = Vec::new();
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if seen == most {
+                more = true;
+                break;
+            }
+            seen += 1;
+            found.extend(e.file_name().to_str().map(|n| format!("{rel}/{n}")));
+        }
+        found
     };
-    let folders = names("projects").into_iter().filter(|p| std::fs::symlink_metadata(w.join(p)).is_ok_and(|m| m.is_dir()));
-    std::iter::once("index.md".to_string())
-        .chain(names("team"))
-        .chain(folders.flat_map(|p| names(&p)))
-        .filter(|rel| is_wiki_page(rel, projects) && std::fs::symlink_metadata(w.join(rel)).is_ok_and(|m| m.is_file()))
-        .collect()
+    let mut found = vec!["index.md".to_string()];
+    found.extend(names("team"));
+    for p in names("projects") {
+        if std::fs::symlink_metadata(w.join(&p)).is_ok_and(|m| m.is_dir()) {
+            found.extend(names(&p));
+        }
+    }
+    found.retain(|rel| is_wiki_page(rel, projects) && std::fs::symlink_metadata(w.join(rel)).is_ok_and(|m| m.is_file()));
+    (found, more)
 }
+
+/// The most of a page read for its title.
+const TITLE_READ_MOST: u64 = 4 * 1024;
 
 /// The team's wiki in `shared` as the app lists it (X142): whether a chat
 /// is given it and, either way, its pages that read as text, each read as
 /// [`wiki_read`] reads it. No wiki folder is a wiki with no page.
 pub fn wiki_list(shared: &Path, projects: &[String]) -> WikiList {
-    let pages = wiki_texts(shared, projects)
+    use std::io::Read;
+    let (home, rel, paths, more) = wiki_paths(shared, projects);
+    let pages = paths
         .into_iter()
-        .map(|(path, text, changed)| {
+        .filter_map(|path| {
+            let (f, changed) = open_file(&home, &format!("{rel}/{path}")).ok()?;
+            let mut head = Vec::new();
+            f.take(TITLE_READ_MOST).read_to_end(&mut head).ok()?;
+            // Cut inside a character, or not text: the title is what reads.
+            let whole = match std::str::from_utf8(&head) {
+                Ok(text) => text,
+                Err(e) => std::str::from_utf8(&head[..e.valid_up_to()]).unwrap_or_default(),
+            };
+            let named = whole.lines().filter_map(|l| l.strip_prefix("# ")).map(str::trim).find(|t| !t.is_empty());
+            let name = path.rsplit('/').next().unwrap_or(&path);
+            let title = named.unwrap_or_else(|| name.strip_suffix(".md").unwrap_or(name)).to_string();
             let mut parts = path.split('/');
             let (group, project) = match (parts.next(), parts.next(), parts.next()) {
                 (Some("projects"), Some(p), Some(_)) => ("project", Some(p.to_string())),
                 (Some("team"), ..) => ("team", None),
                 _ => ("index", None),
             };
-            let named = text.lines().filter_map(|l| l.strip_prefix("# ")).map(str::trim).find(|t| !t.is_empty());
-            let title = named.unwrap_or_else(|| path.rsplit('/').next().unwrap_or(&path)).to_string();
-            WikiPage { group: group.into(), project, title, changed, path }
+            Some(WikiPage { group: group.into(), project, title, changed, path })
         })
         .collect();
     if std::fs::symlink_metadata(wiki(shared)).is_err() {
-        return WikiList { available: true, reason: None, pages };
+        return WikiList { available: true, reason: None, pages, more };
     }
     let reason = wiki_refused(shared).map(|(code, _)| code.to_string());
-    WikiList { available: reason.is_none(), reason, pages }
+    WikiList { available: reason.is_none(), reason, pages, more }
 }
 
-/// The wiki's pages in `shared` that read as text, in the list's order:
-/// `index.md`, `team/`, then each project by name, by name within each.
-/// Each is read when the walk gets to it.
-fn wiki_texts(shared: &Path, projects: &[String]) -> impl Iterator<Item = (String, String, u64)> {
+/// The wiki's pages in `shared`, in the list's order: `index.md`, `team/`,
+/// then each project by name, by name within each; with the team folder
+/// and the wiki's path in it they are read from, and whether the wiki
+/// held more entries than were looked at.
+fn wiki_paths(shared: &Path, projects: &[String]) -> (PathBuf, String, Vec<String>, bool) {
     let found = in_team(shared, "wiki").ok().and_then(|(home, rel)| confined(&home, &rel).ok().map(|w| (home, rel, w)));
-    let (home, rel, mut pages) = match found {
-        Some((home, rel, w)) => (home, rel, wiki_pages(&w, projects)),
-        None => (PathBuf::new(), String::new(), Vec::new()),
-    };
+    let Some((home, rel, w)) = found else { return (PathBuf::new(), String::new(), Vec::new(), false) };
+    let (mut pages, more) = wiki_pages(&w, projects);
     pages.sort_by_key(|p| (p != "index.md", p.starts_with("projects/"), p.clone()));
-    pages.into_iter().filter_map(move |p| read_text(&home, &format!("{rel}/{p}")).ok().map(|(text, _, changed)| (p, text, changed)))
+    (home, rel, pages, more)
+}
+
+/// The wiki's pages in `shared` that read as text, in the list's order,
+/// each read when the walk gets to it; and whether there were more.
+fn wiki_texts(shared: &Path, projects: &[String]) -> (impl Iterator<Item = (String, String, u64)>, bool) {
+    let (home, rel, pages, more) = wiki_paths(shared, projects);
+    (pages.into_iter().filter_map(move |p| read_text(&home, &format!("{rel}/{p}")).ok().map(|(text, _, changed)| (p, text, changed))), more)
 }
 
 /// Page `path` of the team's wiki in `shared` (X142), at most 1 MiB of it.
@@ -684,8 +726,9 @@ pub fn wiki_search(shared: &Path, projects: &[String], query: &str) -> Result<Wi
     if !(1..=200).contains(&query.trim().chars().count()) {
         bail!("a search is 1 to 200 characters");
     }
-    let mut found = WikiHits { hits: Vec::new(), more: false };
-    for (path, text, _) in wiki_texts(shared, projects) {
+    let (pages, walked_more) = wiki_texts(shared, projects);
+    let mut found = WikiHits { hits: Vec::new(), more: walked_more };
+    for (path, text, _) in pages {
         let mut on_page = 0;
         for (n, line) in text.lines().enumerate() {
             // Lowercased a character at a time, each lowercased character
@@ -1992,7 +2035,7 @@ mod tests {
             listed(&shared, &["storefront".into(), "admin".into()]),
             [
                 row("index.md", "index", None, "Team wiki"),
-                row("team/api.md", "team", None, "api.md"),
+                row("team/api.md", "team", None, "api"),
                 row("team/blank.md", "team", None, "Blank heading first"),
                 row("team/naming.md", "team", None, "Naming rules"),
                 row("projects/admin/login.md", "project", Some("admin"), "Login"),
@@ -2001,13 +2044,44 @@ mod tests {
         );
     }
 
+    /// X142 phase 3: a page that is not UTF-8 text is listed, by its file
+    /// name, and a title is looked for in a page's first 4 KiB only.
+    #[test]
+    fn a_page_not_text_is_listed_and_a_title_is_looked_for_in_4_kib() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        page(&w, "index.md", "# Team wiki\n");
+        std::fs::write(w.join("team/bin.md"), [0xff, 0xfe, 0x00]).unwrap();
+        page(&w, "team/late.md", &format!("{}\n# Late\n", "a".repeat(4_096)));
+        page(&w, "team/early.md", &format!("# Early\n{}", "é".repeat(4_000)));
+        assert_eq!(listed(&shared, &[]), [row("index.md", "index", None, "Team wiki"), row("team/bin.md", "team", None, "bin"), row("team/early.md", "team", None, "Early"), row("team/late.md", "team", None, "late")]);
+        assert_eq!(wiki_read(&shared, "team/bin.md", &[]).unwrap_err().to_string(), "the page is not UTF-8 text");
+    }
+
+    /// X142 phase 3: the list looks at 5,000 entries at most, as the walk
+    /// of `wiki_ready` does, and says when there were more.
+    #[test]
+    fn the_list_looks_at_5000_entries_at_most() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        for n in 0..5_000 {
+            std::fs::write(w.join(format!("team/p-{n:04}.md")), "x\n").unwrap();
+        }
+        let list = wiki_list(&shared, &[]);
+        assert_eq!((list.pages.len(), list.more), (5_001, false));
+        std::fs::write(w.join("team/p-5000.md"), "x\n").unwrap();
+        let list = wiki_list(&shared, &[]);
+        assert_eq!((list.pages.len(), list.more), (5_001, true));
+        assert_eq!(wiki_search(&shared, &[], "x").unwrap().more, true);
+    }
+
     /// X142 phase 3: no wiki folder is an empty wiki, not a refused one.
     #[test]
     fn no_wiki_folder_lists_no_page() {
         let root = tempfile::tempdir().unwrap();
         let shared = root.path().join(".shared/w1");
         std::fs::create_dir_all(&shared).unwrap();
-        assert_eq!(wiki_list(&shared, &[]), WikiList { available: true, reason: None, pages: vec![] });
+        assert_eq!(wiki_list(&shared, &[]), WikiList { available: true, reason: None, pages: vec![], more: false });
     }
 
     /// X142 phase 3: a page reads back with when it changed; one over 1 MiB
@@ -2072,7 +2146,7 @@ mod tests {
         // The wiki a link: nothing is listed or read.
         std::fs::rename(&w, root.path().join("wiki-was")).unwrap();
         std::os::unix::fs::symlink(&outside, &w).unwrap();
-        assert_eq!(wiki_list(&shared, &[]), WikiList { available: false, reason: Some("folders".into()), pages: vec![] });
+        assert_eq!(wiki_list(&shared, &[]), WikiList { available: false, reason: Some("folders".into()), pages: vec![], more: false });
         assert_eq!(wiki_read(&shared, "index.md", &[]).unwrap_err().to_string(), "the page cannot be read");
         assert_eq!(wiki_search(&shared, &[], "secret").unwrap(), WikiHits { hits: vec![], more: false });
     }
