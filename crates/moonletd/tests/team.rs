@@ -138,7 +138,7 @@ async fn the_app_lists_reads_and_searches_a_workspaces_wiki() {
     let ws: Vec<Workspace> = d.call(methods::WORKSPACE_LIST, json!({})).await;
     let id = ws[0].id.clone();
     let none: Value = d.call(methods::TEAM_WIKI, json!({"workspace": id})).await;
-    assert_eq!(none, json!({"available": true, "pages": []}));
+    assert_eq!(none, json!({"available": true, "pages": [], "more": false}));
 
     let w = d.home.path().join("team/.shared").join(&id).join("wiki");
     std::fs::create_dir_all(w.join("team")).unwrap();

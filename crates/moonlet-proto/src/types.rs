@@ -1187,7 +1187,7 @@ pub struct WikiPage {
     pub group: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
-    /// Its first `# ` line, else its file name.
+    /// Its first `# ` line in its first 4 KiB, else its file name without `.md`.
     pub title: String,
     /// When it last changed, in ms since the epoch.
     pub changed: u64,
