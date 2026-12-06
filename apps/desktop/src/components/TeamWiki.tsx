@@ -18,6 +18,7 @@ import {
   pageTitle,
   rowLabel,
   searchLine,
+  searchNote,
   searchWiki,
   shortAge,
   shownRows,
@@ -190,8 +191,9 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
       return (
         <>
           <div role="status" className="px-4 pb-1 pt-2 ui-text-12 text-muted">
-            {searchLine(hits.query, count, hits.found.more)}
+            {searchLine(hits.query, count)}
           </div>
+          {searchNote(hits.found.more) && <div className="px-4 pb-1 ui-text-12 text-faint">{searchNote(hits.found.more)}</div>}
           {found.map((g) => (
             <div key={g.key} role="group" aria-label={g.label || "Index"}>
               {g.label && <GroupHead host={host} label={g.label} project={g.key !== "team"} />}

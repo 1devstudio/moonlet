@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { markParts } from "./artifacts";
-import { firstPage, groupLabel, headLine, pageCount, shownRows, searchLine, unavailableLine, hitGroups, wikiLink, isStale, longDate, pageTitle, rowLabel, shortAge, wikiGroups } from "./teamWiki";
+import { firstPage, groupLabel, headLine, pageCount, shownRows, searchLine, searchNote, unavailableLine, hitGroups, wikiLink, isStale, longDate, pageTitle, rowLabel, shortAge, wikiGroups } from "./teamWiki";
 import { hitText } from "./teamWiki";
 
 const page = (path: string, title: string, changed = 0, group?: "index" | "team" | "project", project?: string) => ({
@@ -231,11 +231,15 @@ describe("lines", () => {
   });
 
   it("says how many pages a search found", () => {
-    expect(searchLine("release", 6, false)).toBe('6 pages mention "release"');
-    expect(searchLine("release", 1, false)).toBe('1 page mentions "release"');
-    expect(searchLine("kubernetes", 0, false)).toBe('No page mentions "kubernetes"');
-    expect(searchLine("the", 17, true)).toBe('More than 17 pages mention "the"');
-    expect(searchLine("the", 1, true)).toBe('More than 1 page mentions "the"');
+    expect(searchLine("release", 6)).toBe('6 pages mention "release"');
+    expect(searchLine("release", 1)).toBe('1 page mentions "release"');
+    expect(searchLine("kubernetes", 0)).toBe('No page mentions "kubernetes"');
+  });
+
+  it("counts the pages found exactly, and notes apart when a cap stopped the search", () => {
+    expect(searchLine("the", 17)).toBe('17 pages mention "the"');
+    expect(searchNote(true)).toBe("Not every page was searched");
+    expect(searchNote(false)).toBeNull();
   });
 
   it("says why the wiki is unavailable, by the daemon's reason", () => {
