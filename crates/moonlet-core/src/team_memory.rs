@@ -701,8 +701,9 @@ fn list_item(line: &str) -> &str {
 /// `text`, bare or as a list item, bulleted or numbered. The section starts
 /// at a `## History` heading or a line that starts with the bold label
 /// `**History**`, whose own line counts when a day follows the label; it
-/// runs to the next `# ` or `## ` heading or bold part label.
-fn newest_history_day(text: &str) -> Option<String> {
+/// runs to the next `# ` or `## ` heading or bold part label. A day after
+/// `latest` (`YYYY-MM-DD`) is skipped: a future day cannot vouch for a page.
+fn newest_history_day(text: &str, latest: &str) -> Option<String> {
     let mut inside = false;
     let mut newest: Option<&str> = None;
     for line in text.lines() {
@@ -724,7 +725,7 @@ fn newest_history_day(text: &str) -> Option<String> {
         };
         let Some(day) = item.get(..10) else { continue };
         let ends = item[10..].chars().next().is_none_or(|c| !c.is_ascii_alphanumeric());
-        if ends && is_day(day) && newest.is_none_or(|n| day > n) {
+        if ends && is_day(day) && day <= latest && newest.is_none_or(|n| day > n) {
             newest = Some(day);
         }
     }
@@ -738,6 +739,9 @@ pub fn wiki_list(shared: &Path, projects: &[String]) -> WikiList {
     use std::io::Read;
     let (home, rel, paths, more) = wiki_paths(shared, projects);
     let mut read: u64 = 0;
+    // Tomorrow on this host: a day of slack for a teammate a time zone ahead.
+    let now = crate::paths::now_ms();
+    let latest = crate::routines::day(now + 86_400_000, crate::team::local_offset_s(now));
     let pages = paths
         .into_iter()
         .filter_map(|path| {
@@ -754,7 +758,7 @@ pub fn wiki_list(shared: &Path, projects: &[String]) -> WikiList {
                     if rest.len() as u64 == HISTORY_READ_MOST {
                         rest.truncate(rest.iter().rposition(|&b| b == b'\n').map_or(0, |n| n + 1));
                     }
-                    newest_history_day(&String::from_utf8_lossy(&rest))
+                    newest_history_day(&String::from_utf8_lossy(&rest), &latest)
                 })
                 .flatten();
             // Cut inside a character at 4 KiB, the title is what reads; a
@@ -2322,6 +2326,24 @@ mod tests {
                 ("team/plus.md".into(), Some("2026-01-02".into())),
                 ("team/release.md".into(), Some("2026-08-02".into())),
             ]
+        );
+    }
+
+    /// X142 U5 (Noa D3): a day after tomorrow, this host's local date plus
+    /// a day for time zones, cannot vouch for a page: a typo like 2062 is
+    /// skipped and the newest real day wins, else none.
+    #[test]
+    fn a_history_day_in_the_future_is_skipped() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        let now = crate::paths::now_ms();
+        let in_days = |n: u64| crate::routines::day(now + n * 86_400_000, crate::team::local_offset_s(now));
+        page(&w, "team/a-typo.md", "## History\n- 2062-01-01: a typo.\n- 2026-03-04: two approvals.\n");
+        page(&w, "team/b-later.md", &format!("## History\n- {}: not yet.\n", in_days(2)));
+        page(&w, "team/c-tomorrow.md", &format!("## History\n- {}: ahead by a time zone.\n", in_days(1)));
+        assert_eq!(
+            histories(&shared),
+            [("index.md".into(), None), ("team/a-typo.md".into(), Some("2026-03-04".into())), ("team/b-later.md".into(), None), ("team/c-tomorrow.md".into(), Some(in_days(1)))]
         );
     }
 
