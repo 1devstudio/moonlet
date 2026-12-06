@@ -3,13 +3,13 @@
 // 127.0.0.1: each counts its own address as its own and never takes the
 // other's for itself. The app pairs with both, marks the first Central host
 // and turns on "Use for heavy commands" on the second, which then pairs with
-// the central host using a code from `moonletd pair` there.
+// the central host using a code from a pairing started there.
 
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { $, browser, expect } from "@wdio/globals";
-import { accountSnapshot, BIN_DIR, closeSettings, fill, openSettings, restoreAccount, sel, socketRpc, world } from "../fixtures";
+import { accountSnapshot, BIN_DIR, closeSettings, fill, openSettings, pairingLink, restoreAccount, sel, socketRpc, world } from "../fixtures";
 
 const w = world();
 const dialog = (label: string) => `//div[@role="dialog"][@aria-label="${label}"]`;
@@ -35,33 +35,18 @@ function daemon(dir: string, addr: string) {
       }
     },
     rpc: <T>(method: string, params: object = {}) => socketRpc<T>(sock, env, method, params),
+    /** Starts a pairing as this host's app; resolves with its link. */
+    pair: () => pairingLink(sock, env),
   };
 }
 
 const central = daemon("central", "::1");
 const remote = daemon("remote", "127.0.0.1");
 
-/** Runs `moonletd pair` on `d`; resolves with the link it prints. */
-function startPairing(d: ReturnType<typeof daemon>): { proc: ChildProcess; link: Promise<string> } {
-  const proc = spawn(join(BIN_DIR, "moonletd"), ["pair"], { env: d.env });
-  const link = new Promise<string>((resolve, reject) => {
-    let out = "";
-    proc.stdout!.on("data", (d) => {
-      out += d.toString();
-      const m = out.match(/^(moonlet:\/\/pair\?\S+)$/m);
-      if (m) resolve(m[1]);
-    });
-    proc.on("exit", (code) => reject(new Error(`moonletd pair exited ${code} before printing a link: ${out}`)));
-  });
-  return { proc, link };
-}
-
 /** Adds the host behind a fresh pairing link on `d` as `name`: both
  * daemons run on this machine, so their own labels are the same. */
 async function addHost(d: ReturnType<typeof daemon>, name: string) {
-  const started = startPairing(d);
-  pairings.push(started.proc);
-  const link = new URL(await started.link);
+  const link = new URL(await d.pair());
   link.searchParams.set("host", name);
   await $(sel.settingsButton("Add host")).click();
   await fill(`${dialog("Add host")}//input`, link.toString());
@@ -69,7 +54,6 @@ async function addHost(d: ReturnType<typeof daemon>, name: string) {
   await $(`//*[@data-setting="host-${name}"]//*[starts-with(normalize-space(), "Connected · moonletd ")]`).waitForExist({ timeout: 20000 });
 }
 
-const pairings: ChildProcess[] = [];
 const heavy = '//*[@data-setting="heavy-commands-build-box"]';
 const heavySwitch = `${heavy}//button[@role="switch"]`;
 
@@ -83,7 +67,6 @@ describe("remote worker", () => {
   });
 
   after(async () => {
-    for (const p of pairings) p.kill();
     // Removing the central host also clears it as this Mac's.
     for (const name of ["build-box", "studio-mini"]) {
       if (await $(`button[title="Remove ${name}"]`).isExisting()) {
@@ -120,9 +103,7 @@ describe("remote worker", () => {
     await expect($(`${code}//*[@role="alert"]`)).toHaveText("The code was not accepted. Start pairing again on studio-mini.", { wait: 20000 });
     await expect($(heavySwitch)).toHaveAttribute("aria-checked", "false");
 
-    const started = startPairing(central);
-    pairings.push(started.proc);
-    await fill(`${code}//input`, new URL(await started.link).searchParams.get("code")!);
+    await fill(`${code}//input`, new URL(await central.pair()).searchParams.get("code")!);
     await $(`${code}//button[normalize-space()="Pair"]`).click();
     await $(code).waitForExist({ reverse: true, timeout: 20000 });
 
