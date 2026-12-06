@@ -247,7 +247,7 @@ describe("lines", () => {
 
   it("counts the pages found exactly, and notes apart when a cap stopped the search", () => {
     expect(searchLine("the", 17)).toBe('17 pages mention "the"');
-    expect(searchNote(true)).toBe("Not everything is shown");
+    expect(searchNote(true)).toBe("There may be more matches.");
     expect(searchNote(false)).toBeNull();
   });
 
