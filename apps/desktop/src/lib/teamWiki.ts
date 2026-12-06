@@ -76,7 +76,7 @@ const DAY = 86_400_000;
 /** A page carries a "Stale" badge this many days after its newest History day (U5). */
 export const STALE_DAYS = 90;
 
-type Dated = Pick<WikiPage, "changed" | "history">;
+type Dated = Pick<WikiPage, "changed" | "history" | "pending">;
 
 /** The newest History day at local midnight, if the page has one. */
 function historyDay(p: Dated): number | null {
@@ -93,8 +93,9 @@ function staleFrom(p: Dated): number {
   return historyDay(p) ?? p.changed;
 }
 
+/** Whether a page is stale: never while the host's index has not read it (5f). */
 export function isStale(p: Dated, now: number): boolean {
-  return now - staleFrom(p) >= STALE_DAYS * DAY;
+  return !p.pending && now - staleFrom(p) >= STALE_DAYS * DAY;
 }
 
 /**
