@@ -160,7 +160,7 @@ function ListView({ screen }: { screen: WikiScreenRef }) {
         <>
           <label className="relative flex items-center">
             <Search size={16} className="pointer-events-none absolute left-3 text-muted" />
-            <input type="search" aria-label="Search the wiki" placeholder="Search the wiki" maxLength={200} value={query} onChange={(e) => setQuery(e.target.value)} className="h-11 w-full rounded-[10px] border border-border-strong bg-bg pr-10 pl-9 text-[16px] outline-none" />
+            <input type="search" aria-label="Search the wiki" placeholder="Search the wiki" maxLength={200} value={query} onChange={(e) => setQuery(e.target.value)} className="h-11 w-full rounded-[10px] border border-border-strong bg-bg pr-10 pl-9 text-[16px] outline-none focus:border-accent [&::-webkit-search-cancel-button]:hidden" />
             {query && (
               <button type="button" aria-label="Clear search" onClick={() => setQuery("")} className="absolute right-0 flex h-11 w-11 items-center justify-center text-muted">
                 <X size={16} />
