@@ -234,6 +234,6 @@ describe("lines", () => {
     expect(unavailableLine("size")).toBe(
       "The team's wiki is unavailable on this Mac: it is too big to hand to teammates (over 5,000 entries, or folders too deep)",
     );
-    expect(unavailableLine(undefined, "iPhone")).toBe("The team's wiki is unavailable on this iPhone");
+    expect(unavailableLine(undefined, "Studio Mac")).toBe("The team's wiki is unavailable on Studio Mac");
   });
 });
