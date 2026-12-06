@@ -203,6 +203,11 @@ const REASONS: Record<NonNullable<WikiList["reason"]>, string> = {
   size: "it is too big to hand to teammates (over 5,000 entries, or folders too deep)",
 };
 
+/** Advice under a page that would not read; none when the daemon says the page is gone, as trying again cannot bring it back. */
+export function readFailHint(error: string): string | null {
+  return error === "no such page" ? null : "The other pages read fine. The file may be half written; try again in a moment.";
+}
+
 /** The Alert's first line when `available` is false; `where` is "this Mac", or the phone's name of the Mac. */
 export function unavailableLine(reason: WikiList["reason"], where = "this Mac"): string {
   const why = reason ? REASONS[reason] : undefined;
@@ -229,4 +234,21 @@ export const GROUP_ROWS = 8;
 /** A group's rows as shown, and the N of its "Show all N" (0 when none is hidden). */
 export function shownRows(g: WikiGroup, whole: boolean): { rows: WikiPage[]; showAll: number } {
   return whole || g.pages.length <= GROUP_ROWS ? { rows: g.pages, showAll: 0 } : { rows: g.pages.slice(0, GROUP_ROWS), showAll: g.pages.length };
+}
+
+/** The pages read, for Back and Forward; `at` is the one shown, -1 before any. */
+export interface WikiHistory {
+  at: number;
+  paths: string[];
+}
+
+/** Opens a page: the pages ahead of the shown one are dropped; the shown page again changes nothing. */
+export function historyGo(h: WikiHistory, path: string): WikiHistory {
+  return h.paths[h.at] === path ? h : { at: h.at + 1, paths: [...h.paths.slice(0, h.at + 1), path] };
+}
+
+/** Back (-1) or Forward (1), staying put at either end. */
+export function historyStep(h: WikiHistory, by: -1 | 1): WikiHistory {
+  const at = Math.max(0, Math.min(h.paths.length - 1, h.at + by));
+  return at === h.at ? h : { ...h, at };
 }

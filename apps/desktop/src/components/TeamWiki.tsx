@@ -1,21 +1,30 @@
 // The team wiki (X142 phase 4): the pages teammates write, read only here.
-// A list column: index, Team-wide, each project, or search hits. Titles and
-// search lines are teammate-written: text only, in <bdi>.
-import { AlertTriangle, Search, Users } from "lucide-react";
+// A list column (index, Team-wide, each project, or search hits) and a
+// reader. Titles and search lines are teammate-written: text only, in <bdi>.
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { AlertTriangle, ChevronLeft, ChevronRight, Search, Users } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { markParts } from "../lib/artifacts";
 import { cx } from "../lib/cx";
 import { rpc } from "../lib/daemon";
-import type { WikiHits, WikiList, WikiPage } from "../lib/protocol";
+import { openableUrl, renderWikiMarkdown } from "../lib/markdown";
+import type { WikiHits, WikiList, WikiPage, WikiText } from "../lib/protocol";
 import { errorMessage, errorToast, projKey, useStore } from "../lib/store";
 import {
   type WikiCall,
+  type WikiHistory,
   firstPage,
+  groupLabel,
   headLine,
+  historyGo,
+  historyStep,
   hitGroups,
   isStale,
   listWiki,
+  longDate,
   pageTitle,
+  readFailHint,
+  readWikiPage,
   rowLabel,
   searchLine,
   searchNote,
@@ -24,9 +33,10 @@ import {
   shownRows,
   unavailableLine,
   wikiGroups,
+  wikiLink,
 } from "../lib/teamWiki";
 import { ProjectMarkView } from "./SessionRowView";
-import { Button, Kbd, Pane, fieldRingCls, inputCls, ringCls } from "./ui";
+import { Button, IconButton, Kbd, Pane, fieldRingCls, inputCls, ringCls } from "./ui";
 
 /** The wiki's own keys show the focus rings, as Tab does (`main.tsx` adds `kbd-nav` on Tab, a click takes it off). */
 const keyboardNav = () => document.body.classList.add("kbd-nav");
@@ -83,15 +93,20 @@ function GroupHead({ host, label, project }: { host: string; label: string; proj
 const rowCls = (selected: boolean) =>
   cx("mx-2 flex w-[calc(100%-16px)] items-center gap-2 rounded-md px-2 text-left outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-accent", selected ? "bg-raised shadow-[inset_0_0_0_1px_var(--color-border-strong)]" : "hover:bg-tab-hover");
 
-function PageRow({ p, now, selected, onOpen }: { p: WikiPage; now: number; selected: boolean; onOpen: () => void }) {
+function PageRow({ p, now, selected, failed, onOpen }: { p: WikiPage; now: number; selected: boolean; failed: boolean; onOpen: () => void }) {
   const title = pageTitle(p);
   return (
-    <button type="button" data-row data-page={p.path} title={title} aria-label={rowLabel(p, now)} aria-current={selected ? "page" : undefined} className={cx(rowCls(selected), "h-ui-34")} onClick={(e) => {
+    <button type="button" data-row data-page={p.path} title={title} aria-label={`${rowLabel(p, now)}${failed ? ", can't read" : ""}`} aria-current={selected ? "page" : undefined} className={cx(rowCls(selected), "h-ui-34")} onClick={(e) => {
       // WebKit focuses no button on click: the row takes focus, so Up and Down go on from it.
       e.currentTarget.focus();
       onOpen();
     }}>
       <bdi className={cx("min-w-0 flex-1 truncate ui-text-13.5", selected ? "text-fg" : "text-[#cfcfcf]")}>{title}</bdi>
+      {failed && (
+        <span className="shrink-0 text-error" aria-hidden="true">
+          <AlertTriangle size={12} />
+        </span>
+      )}
       <Marks p={p} now={now} />
     </button>
   );
@@ -123,17 +138,22 @@ function Skeleton({ rows }: { rows: number }) {
   );
 }
 
+type PageState = { path: string; read?: WikiText; error?: string };
+
 export function TeamWiki({ host, workspace }: { host: string; workspace: string }) {
   const call: WikiCall = useCallback((method, params) => rpc(host, method, params), [host]);
   const name = useStore((s) => s.workspaces[host]?.find((w) => w.id === workspace)?.name ?? "");
   const now = useNow();
   const [list, setList] = useState<WikiList | null>(null);
   const [listError, setListError] = useState<string | null>(null);
-  const [shown, setShown] = useState<string | null>(null);
+  const [history, setHistory] = useState<WikiHistory>({ at: -1, paths: [] });
+  const [page, setPage] = useState<PageState | null>(null);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<{ query: string; found: WikiHits } | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [failed, setFailed] = useState<Set<string>>(new Set());
   const search = useRef<HTMLInputElement>(null);
+  const shown = history.paths[history.at] ?? null;
   const scroller = useRef<HTMLDivElement>(null);
   // New results (or the list again) show from the top.
   useEffect(() => scroller.current?.scrollTo({ top: 0 }), [hits]);
@@ -145,12 +165,32 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
       (l) => {
         setList(l);
         const first = firstPage(l.pages);
-        setShown((s) => s ?? first);
+        setHistory((h) => (h.at >= 0 || !first ? h : historyGo(h, first)));
       },
       (e) => setListError(errorMessage(e)),
     );
   }, [call, workspace]);
   useEffect(load, [load]);
+
+  const readPage = useCallback(
+    (path: string) => {
+      setPage({ path });
+      readWikiPage(call, workspace, path).then(
+        (read) => {
+          setPage((p) => (p?.path === path ? { path, read } : p));
+          setFailed((f) => (f.has(path) ? new Set([...f].filter((x) => x !== path)) : f));
+        },
+        (e) => {
+          setPage((p) => (p?.path === path ? { path, error: errorMessage(e) } : p));
+          setFailed((f) => new Set(f).add(path));
+        },
+      );
+    },
+    [call, workspace],
+  );
+  useEffect(() => {
+    if (shown) readPage(shown);
+  }, [shown, readPage]);
 
   useEffect(() => {
     const q = query.trim();
@@ -163,7 +203,9 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
     };
   }, [call, workspace, query]);
 
-  const open = (path: string) => setShown(path);
+  const open = (path: string) => setHistory((h) => historyGo(h, path));
+  const back = () => setHistory((h) => historyStep(h, -1));
+  const forward = () => setHistory((h) => historyStep(h, 1));
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -172,6 +214,12 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
         e.preventDefault();
         keyboardNav();
         search.current?.focus();
+      } else if (e.metaKey && e.key === "[") {
+        keyboardNav();
+        back();
+      } else if (e.metaKey && e.key === "]") {
+        keyboardNav();
+        forward();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -192,7 +240,20 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
   };
 
   const pages = list?.pages ?? [];
+  const current = pages.find((p) => p.path === shown);
   const groups = useMemo(() => wikiGroups(pages), [pages]);
+  const html = useMemo(() => (page?.read ? renderWikiMarkdown(page.read.text) : ""), [page?.read]);
+
+  const onDocClick = (e: React.MouseEvent) => {
+    const a = (e.target as HTMLElement).closest("a");
+    if (!a || !shown) return;
+    e.preventDefault();
+    const href = a.getAttribute("href") ?? "";
+    const target = wikiLink(href, shown, pages);
+    if (target) return open(target);
+    const url = openableUrl(href);
+    if (url) void openUrl(url).catch(errorToast);
+  };
 
   const listBody = () => {
     if (listError) return null;
@@ -241,7 +302,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
             <div key={g.key} role={g.label ? "group" : undefined} aria-label={g.label || undefined}>
               {g.label && <GroupHead host={host} label={g.label} project={g.key !== "team"} />}
               {rows.map((p) => (
-                <PageRow key={p.path} p={p} now={now} selected={p.path === shown} onOpen={() => open(p.path)} />
+                <PageRow key={p.path} p={p} now={now} selected={p.path === shown} failed={failed.has(p.path)} onOpen={() => open(p.path)} />
               ))}
               {showAll > 0 && (
                 <Button variant="ghost" size="sm" className={cx("ml-4 mt-1", ringCls)} onClick={() => setExpanded(new Set(expanded).add(g.key))}>
@@ -257,6 +318,55 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
     );
   };
 
+  const reader = () => {
+    if (!shown || !page) return null;
+    const meta = (changed: number) => (
+      <div className="flex flex-wrap items-center gap-2 ui-text-12.5 text-muted">
+        <span>{`Changed ${longDate(changed)}`}</span>
+        <span className="text-faint">·</span>
+        <bdi className="font-mono ui-text-11.5 text-faint">{shown}</bdi>
+      </div>
+    );
+    if (page.error) {
+      return (
+        <div>
+          {current && meta(current.changed)}
+          <div className="mt-4">
+          <Alert tone="error" title="Couldn't read this page">
+            {readFailHint(page.error)}
+            <span className="mt-1 block font-mono ui-text-11.5 text-faint">{page.error}</span>
+          </Alert>
+          <Button size="sm" className={cx("mt-3", ringCls)} onClick={() => readPage(shown)}>
+            Try again
+          </Button>
+          </div>
+        </div>
+      );
+    }
+    if (!page.read) return <Skeleton rows={7} />;
+    const changed = page.read.changed;
+    return (
+      <>
+        {meta(changed)}
+        {isStale(changed, now) && (
+          <p className="m-0 flex items-center gap-2 pt-2 ui-text-12.5 text-muted" aria-label={`Stale, no change since ${longDate(changed)}`}>
+            <StaleBadge />
+            <span aria-hidden="true">{`· no change since ${longDate(changed)}`}</span>
+          </p>
+        )}
+        {page.read.cut && <p className="m-0 pt-2 ui-text-12.5 text-muted">Only the page's first MiB is shown.</p>}
+        <article
+          aria-label={current ? pageTitle(current) : shown}
+          className="chat-md wiki-doc selectable mt-4 max-w-[720px]"
+          // Sanitized: markdown-it with HTML disabled, then DOMPurify; images as their alt text.
+          dangerouslySetInnerHTML={{ __html: html }}
+          onClick={onDocClick}
+        />
+      </>
+    );
+  };
+
+  const group = current ? groupLabel(current) : null;
   return (
     <Pane className="flex h-full flex-col">
       <header data-tauri-drag-region="deep" aria-label="Wiki" className="drag flex h-ui-44 shrink-0 items-center gap-3 pl-4 pr-[10px]">
@@ -303,6 +413,34 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
               {listBody()}
             </div>
           </nav>
+          <section aria-label="Wiki page" className="flex min-w-0 flex-1 flex-col">
+            <div className="flex h-ui-38 shrink-0 items-center gap-1 border-b border-border pl-3 pr-5">
+              <IconButton title="Back (⌘[)" className={ringCls} disabled={history.at <= 0} onClick={back}>
+                <ChevronLeft size={14} />
+              </IconButton>
+              <IconButton title="Forward (⌘])" className={ringCls} disabled={history.at >= history.paths.length - 1} onClick={forward}>
+                <ChevronRight size={14} />
+              </IconButton>
+              <nav aria-label="Wiki page path" className="ml-2 flex min-w-0 items-center gap-1 ui-text-12.5 text-muted">
+                <span className="shrink-0">Wiki</span>
+                {group && (
+                  <>
+                    <ChevronRight size={11} className="shrink-0 text-faint" />
+                    <bdi className="truncate">{group}</bdi>
+                  </>
+                )}
+                {current && (
+                  <>
+                    <ChevronRight size={11} className="shrink-0 text-faint" />
+                    <bdi aria-current="page" className="truncate text-fg">
+                      {pageTitle(current)}
+                    </bdi>
+                  </>
+                )}
+              </nav>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-8 pt-4">{reader()}</div>
+          </section>
         </div>
       )}
     </Pane>

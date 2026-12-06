@@ -5,6 +5,7 @@
 import MarkdownIt, { type Token } from "markdown-it";
 import DOMPurify from "dompurify";
 import hljs from "highlight.js/lib/common";
+import { withoutBidi } from "./teamWiki";
 
 function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -411,23 +412,21 @@ export function codeToCopy(target: Element | null, key?: string): string | null 
 // each as a link to it, named by its alt text.
 const defaultImage = chatMd.renderer.rules.image!;
 chatMd.renderer.rules.image = (tokens, idx, options, env, self) => {
-  const e = env as { task?: boolean; wiki?: boolean } | undefined;
-  if (!e?.task && !e?.wiki) return defaultImage(tokens, idx, options, env, self);
+  const where = env as { task?: boolean; wiki?: boolean } | undefined;
+  if (!where?.task && !where?.wiki) return defaultImage(tokens, idx, options, env, self);
   const alt = self.renderInlineAsText(tokens[idx].children ?? [], options, env).trim();
   // A team wiki page (X142) shows its alt text, in muted italics.
-  if (e.wiki) return `<em class="wiki-alt">${escapeHtml(alt || "Image")}</em>`;
+  if (where.wiki) return `<em class="wiki-alt">${escapeHtml(alt || "Image")}</em>`;
   return `<a href="${escapeHtml(String(tokens[idx].attrGet("src") ?? ""))}">${escapeHtml(alt ? `Image: ${alt}` : "Image")}</a>`;
 };
 
 // A wiki page's tables sit in a box that scrolls sideways (X142).
-for (const [rule, html] of [["table_open", '<div class="wiki-table">'], ["table_close", ""]] as const) {
-  const defaultRender = chatMd.renderer.rules[rule] ?? ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
-  chatMd.renderer.rules[rule] = (tokens, idx, options, env, self) => {
-    const out = defaultRender(tokens, idx, options, env, self);
-    if (!(env as { wiki?: boolean } | undefined)?.wiki) return out;
-    return rule === "table_open" ? html + out : `${out}</div>\n`;
-  };
-}
+const renderToken: NonNullable<typeof chatMd.renderer.rules.table_open> = (tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options);
+const defaultTableOpen = chatMd.renderer.rules.table_open ?? renderToken;
+const defaultTableClose = chatMd.renderer.rules.table_close ?? renderToken;
+const inWiki = (env: unknown) => !!(env as { wiki?: boolean } | undefined)?.wiki;
+chatMd.renderer.rules.table_open = (tokens, idx, options, env, self) => `${inWiki(env) ? '<div class="wiki-table">' : ""}${defaultTableOpen(tokens, idx, options, env, self)}`;
+chatMd.renderer.rules.table_close = (tokens, idx, options, env, self) => `${defaultTableClose(tokens, idx, options, env, self)}${inWiki(env) ? "</div>\n" : ""}`;
 
 // The user's own messages (X92): a single newline they typed stays a line break.
 const defaultSoftbreak = chatMd.renderer.rules.softbreak!;
@@ -462,7 +461,8 @@ export function renderTaskMarkdown(source: string): string {
 
 /** A team wiki page (X142): chat Markdown, images as their alt text, tables in a sideways-scrolling box. */
 export function renderWikiMarkdown(source: string): string {
-  return chatSanitize(chatMd.render(source, { wiki: true }));
+  // After sanitizing: `&#x202E;` is a bidi control by then too, and none may reverse a teammate's text.
+  return withoutBidi(chatSanitize(chatMd.render(source, { wiki: true })));
 }
 
 /** Agent message HTML; only paths `exists` accepts become file links (X30), none without it. */
