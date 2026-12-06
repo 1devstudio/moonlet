@@ -66,7 +66,8 @@ fn read_in(root: &Path, rel: &str) -> Option<String> {
 #[derive(Debug, PartialEq, Eq)]
 enum Unread {
     Missing,
-    NotText,
+    /// Not UTF-8 text; how many bytes were read of it.
+    NotText(u64),
     /// A link on the way, a FIFO, a folder: anything but a file.
     Refused,
 }
@@ -95,7 +96,8 @@ fn read_text(root: &Path, rel: &str) -> std::result::Result<(String, bool, u64),
     let (f, changed) = open_file(root, rel)?;
     let mut bytes = Vec::new();
     f.take(READ_MOST + 1).read_to_end(&mut bytes).map_err(|_| Unread::Refused)?;
-    let cut = bytes.len() as u64 > READ_MOST;
+    let read = bytes.len() as u64;
+    let cut = read > READ_MOST;
     bytes.truncate(READ_MOST as usize);
     match String::from_utf8(bytes) {
         Ok(text) => Ok((text, cut, changed)),
@@ -104,9 +106,9 @@ fn read_text(root: &Path, rel: &str) -> std::result::Result<(String, bool, u64),
             let whole = e.utf8_error().valid_up_to();
             let mut bytes = e.into_bytes();
             bytes.truncate(whole);
-            String::from_utf8(bytes).map(|text| (text, cut, changed)).map_err(|_| Unread::NotText)
+            String::from_utf8(bytes).map(|text| (text, cut, changed)).map_err(|_| Unread::NotText(read))
         }
-        Err(_) => Err(Unread::NotText),
+        Err(_) => Err(Unread::NotText(read)),
     }
 }
 
@@ -741,7 +743,7 @@ pub fn wiki_read(shared: &Path, path: &str, projects: &[String]) -> Result<WikiT
     match read_text(&home, &rel) {
         Ok((text, cut, changed)) => Ok(WikiText { text, changed, cut }),
         Err(Unread::Missing) => bail!("no such page"),
-        Err(Unread::NotText) => bail!("the page is not UTF-8 text"),
+        Err(Unread::NotText(_)) => bail!("the page is not UTF-8 text"),
         Err(Unread::Refused) => bail!("the page cannot be read"),
     }
 }
@@ -772,9 +774,9 @@ pub fn wiki_search(shared: &Path, projects: &[String], query: &str) -> Result<Wi
         }
         let text = match read_text(&home, &format!("{rel}/{path}")) {
             Ok((text, _, _)) => text,
-            // Read all the same, as far as the limit: counted as all of it.
-            Err(Unread::NotText) => {
-                read += READ_MOST + 1;
+            // Read all the same, as far as the limit: counted as read.
+            Err(Unread::NotText(bytes)) => {
+                read += bytes;
                 continue;
             }
             Err(_) => continue,
@@ -2171,6 +2173,19 @@ mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         std::os::unix::fs::symlink(&outside, wiki(&shared).join("projects/storefront")).unwrap();
         assert_eq!(wiki_list(&shared, &["storefront".into()]).reason.as_deref(), Some("folders"));
+    }
+
+    /// X142 phase 3 (Noa O4): a short page that is not text counts what was
+    /// read of it, not 1 MiB: 40 of them do not stop a search.
+    #[test]
+    fn short_pages_that_are_not_text_do_not_stop_a_search() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        for n in 0..40 {
+            std::fs::write(w.join(format!("team/a-{n:02}.md")), [0xff, 0xfe]).unwrap();
+        }
+        page(&w, "team/z.md", "needle\n");
+        assert_eq!(wiki_search(&shared, &[], "needle").unwrap(), WikiHits { hits: vec![hit("team/z.md", 1, "needle")], more: false });
     }
 
     /// X142 phase 3: the list looks at 5,000 entries at most, as the walk
