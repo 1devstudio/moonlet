@@ -23,7 +23,8 @@ import {
   hitGroups,
   isStale,
   staleSince,
-  listAgainIn,
+  type ListAgain,
+  listAgain,
   listWiki,
   longDate,
   pageTitle,
@@ -164,7 +165,9 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
   // New results (or the list again) show from the top.
   useEffect(() => scroller.current?.scrollTo({ top: 0 }), [hits]);
 
+  const again = useRef<{ for: WikiList; next: ListAgain | null } | null>(null);
   const load = useCallback(() => {
+    again.current = null;
     setListError(null);
     setList(null);
     listWiki(call, workspace).then(
@@ -177,12 +180,15 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
     );
   }, [call, workspace]);
   useEffect(load, [load]);
-  // A page the host has not indexed yet shows its file name: ask again until it is read (5f).
+  // A page the host has not indexed yet shows its file name: ask again,
+  // less often, until it is read or 2 minutes pass (5f); Try again restarts.
   useEffect(() => {
-    const ms = list && listAgainIn(list);
-    if (!ms) return;
+    if (!list) return;
+    if (again.current?.for !== list) again.current = { for: list, next: listAgain(list, again.current?.next ?? null, Date.now()) };
+    const next = again.current.next;
+    if (!next) return;
     let live = true;
-    const t = setTimeout(() => listWiki(call, workspace).then((l) => live && setList(l), () => {}), ms);
+    const t = setTimeout(() => listWiki(call, workspace).then((l) => live && setList(l), () => {}), next.delay);
     return () => {
       live = false;
       clearTimeout(t);

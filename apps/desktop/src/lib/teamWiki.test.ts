@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { markParts } from "./artifacts";
 import { firstPage, groupLabel, headLine, pageCount, shownRows, historyGo, historyStep, searchLine, searchNote, unavailableLine, hitGroups, wikiLink, isStale, staleSince, longDate, pageTitle, readFailHint, rowLabel, shortAge, wikiGroups } from "./teamWiki";
-import { ageWords, hitText, listAgainIn, NO_READS, readFinished, readStarted } from "./teamWiki";
+import { ageWords, hitText, listAgain, NO_READS, readFinished, readStarted } from "./teamWiki";
 
 const page = (path: string, title: string, changed = 0, group?: "index" | "team" | "project", project?: string) => ({
   path,
@@ -380,11 +380,33 @@ describe("reads", () => {
   });
 });
 
-describe("listAgainIn", () => {
+describe("listAgain", () => {
   const page = (path: string, pending?: boolean) => ({ path, group: "team" as const, title: path, changed: 0, ...(pending ? { pending } : {}) });
-  it("asks for the list again in 2 s while the host has not indexed a page yet, and not once every page is indexed (5f)", () => {
-    expect(listAgainIn({ pages: [page("index.md"), page("team/new.md", true)] })).toBe(2000);
-    expect(listAgainIn({ pages: [page("index.md"), page("team/new.md")] })).toBeNull();
-    expect(listAgainIn({ pages: [] })).toBeNull();
+  const waiting = { pages: [page("index.md"), page("team/new.md", true)] };
+  /** The waits the app keeps while the same pages stay pending, each list arriving when the last wait ends. */
+  const waits = (list: typeof waiting, start = 0) => {
+    const out: number[] = [];
+    let now = start;
+    let last = listAgain(list, null, now);
+    while (last && out.length < 20) {
+      out.push(last.delay);
+      now += last.delay;
+      last = listAgain(list, last, now);
+    }
+    return out;
+  };
+
+  it("asks again in 2 s, then doubles the wait up to 30 s, and stops once the same pages have waited 2 minutes (5f, Kevin P1)", () => {
+    expect(waits(waiting)).toEqual([2000, 4000, 8000, 16000, 30000, 30000, 30000]);
+  });
+
+  it("starts again at 2 s when other pages are pending, and asks no more once none is", () => {
+    const first = listAgain(waiting, null, 0);
+    const later = listAgain(waiting, first, 2000);
+    expect(later?.delay).toBe(4000);
+    const other = { pages: [page("index.md"), page("team/other.md", true)] };
+    expect(listAgain(other, later, 6000)?.delay).toBe(2000);
+    expect(listAgain({ pages: [page("index.md"), page("team/new.md")] }, later, 6000)).toBeNull();
+    expect(listAgain({ pages: [] }, null, 0)).toBeNull();
   });
 });
