@@ -1743,6 +1743,9 @@ async fn the_sweep_books_the_time_of_a_machine_the_provider_lost() {
     let dir = c.fake_dirs()[0].clone();
     let pid: i32 = std::fs::read_to_string(dir.join("pid")).unwrap().trim().parse().unwrap();
     let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), nix::sys::signal::Signal::SIGKILL);
+    // Its pid goes too, so the test's end does not kill it again once the
+    // number may belong to another process.
+    std::fs::remove_file(dir.join("pid")).unwrap();
     std::fs::remove_file(dir.join("meta.json")).unwrap();
     for _ in 0..100 {
         let all = c.machines().await;
