@@ -2108,6 +2108,8 @@ impl SessionManager {
     /// projects only it held in its old workspace.
     pub fn move_section(&self, id: &str, workspace_id: &str) -> Result<()> {
         self.mutate(|st| st.move_section(id, workspace_id))?;
+        // Its projects join the teammates' chats of the workspace it goes to (X142).
+        self.refresh_teammate_chats();
         self.emit_all();
         Ok(())
     }
@@ -2259,6 +2261,8 @@ impl SessionManager {
             p.name = name.to_string();
             Ok(p.clone())
         })?;
+        // The teammates' chats name the wiki's project pages by it (X142).
+        self.refresh_teammate_chats();
         self.emit_projects();
         Ok(project)
     }
@@ -2298,6 +2302,8 @@ impl SessionManager {
                     }
                     Ok(())
                 })?;
+                // It may join a workspace whose teammates' chats lack its name (X142).
+                self.refresh_teammate_chats();
                 self.emit_sections();
             }
             return Ok(r);
@@ -6705,6 +6711,46 @@ mod tests {
         assert!(!args.contains(&format!(".shared/{}", b.id)), "{args}");
         assert!(args.contains(&format!(r#""Edit(/{}/projects/storefront/.*)""#, wiki(&t.workspace))), "{args}");
         assert!(!args.contains("/projects/api/") && !args.contains("/projects/*/"), "{args}");
+    }
+
+    /// X142: a running teammate's chat gets the bad-name rules of a project
+    /// renamed in its workspace, and of a project that joins it, from its
+    /// next message.
+    #[tokio::test]
+    async fn a_running_teammate_chat_follows_its_workspaces_project_names() {
+        let (_repo, home, mgr, chats) = structured().await;
+        let b = mgr.create_workspace(WorkspaceCreate { name: "Other".into(), color: WorkspaceColor::Blue, move_sections: vec![], claude_profile: None }).unwrap();
+        let code = tempfile::tempdir().unwrap();
+        let storefront = mgr.add_project(&repo_in(code.path(), "storefront").await.display().to_string()).await.unwrap();
+        let other = mgr.create_section(&b.id, "Other").unwrap();
+        let api = repo_in(code.path(), "api").await.display().to_string();
+        mgr.add_project_to(&api, Some(&other.id), None).await.unwrap();
+        let (t, chat) = teammate(&mgr, vec![]).await;
+        let root = home.path().canonicalize().unwrap();
+        let args_file = root.join("team").join(&t.id).join("claude-args");
+        let wiki = format!("{}/team/.shared/{}/wiki", root.display(), t.workspace);
+        nth_line(&args_file, 1).await;
+
+        mgr.rename_project(&storefront.id, "shop").unwrap();
+        chats.send(chat, "Go on", &[]).unwrap();
+        let args = nth_line(&args_file, 2).await;
+        assert!(args.contains(&format!(r#""Edit(/{wiki}/projects/shop/.*)""#)), "{args}");
+        assert!(!args.contains("/projects/storefront/"), "{args}");
+
+        let mine = mgr.list_sections().into_iter().find(|s| s.project_ids.contains(&storefront.id)).unwrap();
+        mgr.section_add_project(&mine.id, &api).await.unwrap();
+        chats.send(chat, "And on", &[]).unwrap();
+        let args = nth_line(&args_file, 3).await;
+        assert!(args.contains(&format!(r#""Edit(/{wiki}/projects/api/.*)""#)), "{args}");
+
+        let billing = mgr.create_section(&b.id, "Billing").unwrap();
+        mgr.add_project_to(&repo_in(code.path(), "billing").await.display().to_string(), Some(&billing.id), None).await.unwrap();
+        chats.send(chat, "Still on", &[]).unwrap();
+        assert!(!nth_line(&args_file, 4).await.contains("/projects/billing/"));
+        mgr.move_section(&billing.id, &t.workspace).unwrap();
+        chats.send(chat, "Last one", &[]).unwrap();
+        let args = nth_line(&args_file, 5).await;
+        assert!(args.contains(&format!(r#""Edit(/{wiki}/projects/billing/.*)""#)), "{args}");
     }
 
     /// A teammate's chat saved by a daemon before the wiki's rules (X142),
