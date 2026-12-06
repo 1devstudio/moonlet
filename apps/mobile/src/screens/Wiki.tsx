@@ -6,7 +6,7 @@ import { AlertTriangle, BookOpen, ChevronLeft, ChevronRight, Search, Users, X } 
 import { DaemonError, rpc } from "@desktop/lib/daemon";
 import { markParts } from "@desktop/lib/artifacts";
 import type { WikiHits, WikiList, WikiPage } from "@desktop/lib/protocol";
-import { type WikiCall, hitGroups, isStale, listWiki, pageTitle, searchLine, searchWiki, shortAge, unavailableLine, wikiGroups } from "@desktop/lib/teamWiki";
+import { type WikiCall, hitGroups, isStale, listWiki, pageTitle, searchLine, searchNote, searchWiki, shortAge, unavailableLine, wikiGroups } from "@desktop/lib/teamWiki";
 import { ProjectMarkView } from "@desktop/components/SessionRowView";
 import { type Screen, showScreen } from "../lib/app";
 import { errorText } from "../lib/busy";
@@ -174,12 +174,13 @@ function ListView({ screen }: { screen: WikiScreenRef }) {
               ) : found.length === 0 && !hits.found.more ? (
                 <div role="status" className="flex flex-col items-center gap-2 px-6 pt-16 text-center">
                   <Search size={22} className="text-muted" />
-                  <span className="text-[15px] font-semibold">{searchLine(hits.query, 0, false)}</span>
+                  <span className="text-[15px] font-semibold">{searchLine(hits.query, 0)}</span>
                   <span className="text-[13.5px] leading-snug text-muted">Search reads the titles and text of every page in the wiki.</span>
                 </div>
               ) : (
                 <p role="status" className="m-0 px-1 pt-3 text-[13px] text-muted">
-                  {searchLine(hits.query, found.reduce((n, g) => n + g.pages.length, 0), hits.found.more)}
+                  {searchLine(hits.query, found.reduce((n, g) => n + g.pages.length, 0))}
+                  {searchNote(hits.found.more) && <span className="block text-[12.5px]">{searchNote(hits.found.more)}</span>}
                 </p>
               )}
               {found.map((g) => (
