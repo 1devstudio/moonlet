@@ -1,0 +1,180 @@
+// scripts/qa-env/qa-env.sh: its isolation guard, its port refusal and its
+// teardown. Each test gets a fake HOME, so the real ~/.moonlet is never near.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const SCRIPT = fileURLToPath(new URL("./qa-env/qa-env.sh", import.meta.url));
+
+function scratch() {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "qa-env-test-")));
+  const home = path.join(dir, "home");
+  fs.mkdirSync(path.join(home, ".moonlet"), { recursive: true });
+  return { dir, home };
+}
+
+function qa(home, args, extra = {}) {
+  const env = { PATH: process.env.PATH, HOME: home, USER: os.userInfo().username, TMPDIR: os.tmpdir(), ...extra };
+  const r = spawnSync("bash", [SCRIPT, ...args], { env, encoding: "utf8", timeout: 60_000 });
+  return { code: r.status, out: r.stdout + r.stderr };
+}
+
+async function freePort() {
+  const s = net.createServer().listen(0, "127.0.0.1");
+  await new Promise((r) => s.once("listening", r));
+  const { port } = s.address();
+  await new Promise((r) => s.close(r));
+  return port;
+}
+
+async function answers(port) {
+  try {
+    return (await fetch(`http://127.0.0.1:${port}/probe`)).status;
+  } catch {
+    return null;
+  }
+}
+
+const up = (home, root, port) => ["up", "--root", root, "--no-build", "--no-daemon", "--listener-port", String(port), "--node", process.execPath];
+
+test("up refuses a run folder inside ~/.moonlet and creates nothing", () => {
+  const { home } = scratch();
+  const root = path.join(home, ".moonlet", "qa");
+  const r = qa(home, ["up", "--root", root, "--no-build", "--no-daemon"]);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /refusing .*: it is inside the real moonlet home/);
+  assert.equal(fs.existsSync(root), false);
+});
+
+test("up refuses a run folder that reaches ~/.moonlet through a link", () => {
+  const { dir, home } = scratch();
+  fs.symlinkSync(path.join(home, ".moonlet"), path.join(dir, "link"));
+  const r = qa(home, ["up", "--root", path.join(dir, "link", "qa"), "--no-build", "--no-daemon"]);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /it is inside the real moonlet home/);
+  assert.deepEqual(fs.readdirSync(path.join(home, ".moonlet")), []);
+});
+
+test("up refuses a run folder that holds ~/.moonlet, such as HOME itself", () => {
+  const { home } = scratch();
+  const r = qa(home, ["up", "--root", home, "--no-build", "--no-daemon"]);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /it holds the real moonlet home/);
+});
+
+test("up refuses a run folder inside the calling session's MOONLET_HOME", () => {
+  const { dir, home } = scratch();
+  const session = path.join(dir, "session-home");
+  fs.mkdirSync(session);
+  const r = qa(home, ["up", "--root", path.join(session, "qa"), "--no-build", "--no-daemon"], { MOONLET_HOME: session });
+  assert.equal(r.code, 1);
+  assert.match(r.out, /it is inside the real moonlet home/);
+});
+
+test("up refuses to start when a port it needs is busy", async () => {
+  const { dir, home } = scratch();
+  const busy = net.createServer().listen(0, "127.0.0.1");
+  await new Promise((r) => busy.once("listening", r));
+  const port = busy.address().port;
+  try {
+    const root = path.join(dir, "run");
+    const r = qa(home, up(home, root, port));
+    assert.equal(r.code, 1);
+    assert.match(r.out, new RegExp(`refusing to start: port\\(s\\) ${port} busy`));
+    assert.equal(fs.existsSync(root), false);
+  } finally {
+    busy.close();
+  }
+});
+
+test("down stops what up started, twice without harm, and keeps the run folder until --purge", async () => {
+  const { dir, home } = scratch();
+  const root = path.join(dir, "run");
+  const port = await freePort();
+  const started = qa(home, up(home, root, port));
+  assert.equal(started.code, 0, started.out);
+  assert.equal(await answers(port), 204);
+
+  const first = qa(home, ["down", "--root", root]);
+  assert.equal(first.code, 0, first.out);
+  assert.match(first.out, /listener: stopped \d+/);
+  assert.match(first.out, /ports free/);
+  assert.equal(await answers(port), null);
+  assert.equal(fs.existsSync(root), true);
+
+  const second = qa(home, ["down", "--root", root]);
+  assert.equal(second.code, 0, second.out);
+  assert.doesNotMatch(second.out, /stopped/);
+  assert.match(second.out, /ports free/);
+
+  const purge = qa(home, ["down", "--root", root, "--purge"]);
+  assert.equal(purge.code, 0, purge.out);
+  assert.equal(fs.existsSync(root), false);
+  const again = qa(home, ["down", "--root", root, "--purge"]);
+  assert.equal(again.code, 0, again.out);
+  assert.match(again.out, /nothing to do/);
+});
+
+test("down leaves alone a recorded pid that is not this run's", async () => {
+  const { dir, home } = scratch();
+  const root = path.join(dir, "run");
+  const started = qa(home, up(home, root, await freePort()));
+  assert.equal(started.code, 0, started.out);
+  // Another process, as if the pid had been reused, recorded under a name up uses.
+  const other = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { env: { HOME: home }, stdio: "ignore" });
+  try {
+    fs.writeFileSync(path.join(root, "pids", "vite.pid"), `${other.pid}\n`);
+    const r = qa(home, ["down", "--root", root]);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, new RegExp(`vite: pid ${other.pid} is not this run's; left alone`));
+    assert.equal(other.exitCode, null);
+    process.kill(other.pid, 0);
+  } finally {
+    other.kill();
+  }
+});
+
+test("the daemon is not started unless the bin folder's claude is the stub", async () => {
+  const { dir, home } = scratch();
+  const root = path.join(dir, "run");
+  const started = qa(home, up(home, root, await freePort()));
+  assert.equal(started.code, 0, started.out);
+  try {
+    const ok = qa(home, ["check-claude", "--root", root]);
+    assert.equal(ok.code, 0, ok.out);
+    assert.match(ok.out, new RegExp(`claude for a manual launch: ${root}/bin-stub/claude \\(the stub, verified\\)`));
+    assert.match(fs.readFileSync(path.join(root, "claude-launches.log"), "utf8"), /=== .* STUB pid .*\nARG: qa-env-gate\n/);
+
+    // The stub swapped for something else, as when a real wrapper is put back.
+    fs.writeFileSync(path.join(root, "bin-stub", "claude"), "#!/bin/sh\necho real >&2\nexit 0\n", { mode: 0o755 });
+    const r = qa(home, ["restart-daemon", "--root", root]);
+    assert.equal(r.code, 1);
+    assert.match(r.out, /refusing to start daemon: .*bin-stub\/claude is not the stub \(exit 0, stderr "real"\)/);
+    assert.equal(fs.existsSync(path.join(root, "pids", "daemon.pid")), false);
+  } finally {
+    qa(home, ["down", "--root", root, "--purge"]);
+  }
+});
+
+test("the daemon is not started when its login shell finds another claude first", async () => {
+  const { dir, home } = scratch();
+  const root = path.join(dir, "run");
+  const started = qa(home, up(home, root, await freePort()));
+  assert.equal(started.code, 0, started.out);
+  try {
+    const other = path.join(dir, "other-bin");
+    fs.mkdirSync(other);
+    fs.writeFileSync(path.join(other, "claude"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    fs.appendFileSync(path.join(root, "uh", ".zshrc"), `export PATH=${other}:$PATH\n`);
+    const r = qa(home, ["restart-daemon", "--root", root]);
+    assert.equal(r.code, 1);
+    assert.match(r.out, new RegExp(`refusing to start daemon: its login shell finds claude at '${other}/claude'`));
+  } finally {
+    qa(home, ["down", "--root", root, "--purge"]);
+  }
+});
