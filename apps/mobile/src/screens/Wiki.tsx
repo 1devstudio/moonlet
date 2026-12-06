@@ -26,13 +26,15 @@ const callOn =
 /** The last list read per host and workspace, shown at once while it is read again. */
 const lists = new Map<string, WikiList>();
 
-/** A workspace's wiki list: the one kept, then read again. */
-export function useWikiList(host: string, workspace: string) {
+/** A workspace's wiki list: the one kept, then read again; with `kept`, a list
+ *  already read is used as it is (a page needs only its title and History day). */
+export function useWikiList(host: string, workspace: string, kept = false) {
   const key = `${host}/${workspace}`;
   const [list, setList] = useState<WikiList | null>(() => lists.get(key) ?? null);
   const [failed, setFailed] = useState<{ text: string; code: string } | null>(null);
   const [round, setRound] = useState(0);
   useEffect(() => {
+    if (kept && lists.has(key)) return;
     let live = true;
     setFailed(null);
     listWiki(callOn(host), workspace).then(
@@ -43,7 +45,7 @@ export function useWikiList(host: string, workspace: string) {
       (e) => live && setFailed({ text: errorText(e), code: e instanceof DaemonError ? e.code : "failed" }),
     );
     return () => void (live = false);
-  }, [host, workspace, key, round]);
+  }, [host, workspace, key, round, kept]);
   return { list, error: failed?.text ?? null, offered: offersWiki({ listed: list !== null, errorCode: failed?.code ?? null }), reload: () => setRound((r) => r + 1) };
 }
 
@@ -237,7 +239,7 @@ function ListView({ screen }: { screen: WikiScreenRef }) {
 
 function PageView({ screen, path }: { screen: WikiScreenRef; path: string }) {
   const { host, workspace } = screen;
-  const pages = useWikiList(host, workspace).list?.pages ?? [];
+  const pages = useWikiList(host, workspace, true).list?.pages ?? [];
   const now = useNow();
   const [read, setRead] = useState<{ text?: WikiText; error?: string } | null>(null);
   const [round, setRound] = useState(0);
