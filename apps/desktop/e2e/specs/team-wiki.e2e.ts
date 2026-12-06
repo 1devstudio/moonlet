@@ -118,6 +118,21 @@ describe("team wiki", () => {
       await $(`${list}//button[normalize-space()="Show all 33"]`).click();
       await expect($$(`${list}//div[@aria-label="Team-wide"]//button[@data-page]`)).toBeElementsArrayOfSize(33);
 
+      // A mouse click focuses the row it hits (WebKit focuses no button on click), so Down goes on from there.
+      const focused = () => browser.execute(() => document.activeElement?.getAttribute("data-page") ?? document.activeElement?.getAttribute("data-hit") ?? null);
+      const press = async (xpath: string) => {
+        await browser.execute((x: string) => (document.evaluate(x, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue as HTMLElement).scrollIntoView({ block: "center" }), xpath);
+        await browser.action("pointer", { parameters: { pointerType: "mouse" } }).move({ origin: await $(xpath) }).down().up().perform();
+      };
+      await press(`${list}//button[@data-page="team/code-review.md"]`);
+      expect(await focused()).toBe("team/code-review.md");
+      await browser.keys("ArrowDown");
+      expect(await focused()).toBe("team/release-process.md");
+      await fill(`${list}//input[@type="search"]`, "approvals");
+      await press(`${list}//button[@data-hit="team/code-review.md"]`);
+      expect(await focused()).toBe("team/code-review.md");
+      await fill(`${list}//input[@type="search"]`, "");
+
       // Scrolled down one search's results, the next search shows its own from the top.
       await fill(`${list}//input[@type="search"]`, "Topic");
       await expect($(`${list}//*[@role="status"]`)).toHaveText('30 pages mention "Topic"');

@@ -86,7 +86,11 @@ const rowCls = (selected: boolean) =>
 function PageRow({ p, now, selected, onOpen }: { p: WikiPage; now: number; selected: boolean; onOpen: () => void }) {
   const title = pageTitle(p);
   return (
-    <button type="button" data-row data-page={p.path} title={title} aria-label={rowLabel(p, now)} aria-current={selected ? "page" : undefined} className={cx(rowCls(selected), "h-ui-34")} onClick={onOpen}>
+    <button type="button" data-row data-page={p.path} title={title} aria-label={rowLabel(p, now)} aria-current={selected ? "page" : undefined} className={cx(rowCls(selected), "h-ui-34")} onClick={(e) => {
+      // WebKit focuses no button on click: the row takes focus, so Up and Down go on from it.
+      e.currentTarget.focus();
+      onOpen();
+    }}>
       <bdi className={cx("min-w-0 flex-1 truncate ui-text-13.5", selected ? "text-fg" : "text-[#cfcfcf]")}>{title}</bdi>
       <Marks p={p} now={now} />
     </button>
@@ -206,7 +210,10 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
             <div key={g.key} role="group" aria-label={g.label || "Index"}>
               {g.label && <GroupHead host={host} label={g.label} project={g.key !== "team"} />}
               {g.pages.map(({ page: p, lines }) => (
-                <button key={p.path} type="button" data-row data-hit={p.path} aria-current={p.path === shown ? "page" : undefined} className={cx(rowCls(p.path === shown), "flex-col items-stretch gap-0.5 py-2")} onClick={() => open(p.path)}>
+                <button key={p.path} type="button" data-row data-hit={p.path} aria-current={p.path === shown ? "page" : undefined} className={cx(rowCls(p.path === shown), "flex-col items-stretch gap-0.5 py-2")} onClick={(e) => {
+                  e.currentTarget.focus();
+                  open(p.path);
+                }}>
                   <span className="flex items-center gap-2">
                     <span className="min-w-0 flex-1 truncate ui-text-13.5 text-fg">
                       <Marked text={pageTitle(p)} query={hits.query} />
