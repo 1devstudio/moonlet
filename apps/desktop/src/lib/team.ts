@@ -47,13 +47,21 @@ export function profileAsks(asks: readonly SettingsAsk[], of: { teammate: string
   return "teammate" in of ? asks.filter((a) => a.teammate === of.teammate) : asks.filter((a) => a.teammate === "" && a.workspace === of.workspace);
 }
 
-/** One line of a profile ask (X141), "Instructions of Mira: …", as its
- *  field and its Markdown value when the value runs over several lines, as
- *  instructions do; null for a one-line change, shown as it is. */
-export function askLine(line: string): { label: string; markdown: string } | null {
-  const at = line.indexOf(": ");
-  if (at < 0 || !line.includes("\n", at)) return null;
-  return { label: line.slice(0, at), markdown: line.slice(at + 2) };
+/** Markdown that shows no trace of some of its words: a link reference
+ *  definition ("[//]: # (…)") or a link, whose target and title the
+ *  rendered text hides. */
+const HIDING_MARKDOWN = /^ {0,3}\[[^\]]*\]:|\]\(/m;
+
+/** One line of a profile ask (X141) whose value runs over several lines,
+ *  "Instructions of Mira:\n…" as the daemon writes it, as its field and its
+ *  Markdown; null for a one-line change, shown as it is. `hides` is set
+ *  when Markdown would hide words the teammate still gets, so the card
+ *  shows the text as it is. */
+export function askLine(line: string): { label: string; markdown: string; hides: boolean } | null {
+  const at = line.indexOf("\n");
+  if (at < 0) return null;
+  const markdown = line.slice(at + 1);
+  return { label: line.slice(0, at).replace(/:$/, ""), markdown, hides: HIDING_MARKDOWN.test(markdown) };
 }
 
 /** What the Hire dialog holds. No project picked means all of them. */

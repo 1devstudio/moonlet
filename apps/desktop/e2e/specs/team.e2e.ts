@@ -352,9 +352,15 @@ describe("team", () => {
     const card = $('//div[@role="group"][@aria-label="Profile change"]');
     await expect(card.$('.//h2[normalize-space()="Delegate"]')).toBeExisting();
     await expect(card.$('.//strong[normalize-space()="Step 80"]')).toBeExisting();
-    const height = await card.getSize("height");
+    // Each one-line change comes before the long text, so none is out of view.
+    await expect(card.$('.//ul[@aria-label="Changes"]/li[1]')).toHaveText("Mode of Nell's chat: Manual → Auto");
+    // The area under the chat, with every card in it, keeps to 30% of the window.
+    const height = await $('//div[@role="group"][@aria-label="Profile change"]/..').getSize("height");
     const viewport = await browser.execute(() => window.innerHeight);
     expect(height).toBeLessThanOrEqual(Math.ceil(viewport * 0.3));
+    // Raw shows the instructions as they will be saved.
+    await card.$('.//button[normalize-space()="Raw"]').click();
+    await expect(card.$(".//pre")).toHaveText(expect.stringContaining("## Delegate\n\n- **Step 1**: hand it over"));
     const allow = card.$('.//button[normalize-space()="Allow"]');
     await expect(allow).toBeDisplayedInViewport();
     await allow.click();

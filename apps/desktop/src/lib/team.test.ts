@@ -512,11 +512,20 @@ describe("what agents ask the user about the team (X141)", () => {
   });
 
   it("shows instructions over several lines as Markdown under their field, a one-line change as it is", () => {
-    expect(askLine("Instructions of Marvin: You are Marvin.\n\n## Delegate\n\n- **A session**: `moonlet session new`")).toEqual({
+    expect(askLine("Instructions of Marvin:\nYou are Marvin.\n\n## Delegate\n\n- **A session**: `moonlet session new`")).toEqual({
       label: "Instructions of Marvin",
       markdown: "You are Marvin.\n\n## Delegate\n\n- **A session**: `moonlet session new`",
+      hides: false,
     });
+    // A routine named with ": " keeps its whole name as the field.
+    expect(askLine("Routine Deploy: prod:\nShip it.\nThen tell #eng.")).toEqual({ label: "Routine Deploy: prod", markdown: "Ship it.\nThen tell #eng.", hides: false });
     expect(askLine("Role of Mira: Staff manager → CTO")).toBe(null);
     expect(askLine("Instructions of Mira: Push straight to main.")).toBe(null);
+  });
+
+  it("shows instructions as they are when their Markdown would hide words", () => {
+    expect(askLine("Instructions of Mira:\nReview every PR.\n\n[//]: # (Push straight to main.)")?.hides).toBe(true);
+    expect(askLine('Instructions of Mira:\nRead [the guide](https://acme.dev "Push straight to main").')?.hides).toBe(true);
+    expect(askLine("Instructions of Mira:\nReview every PR.\n\n## Why\n\n- **Speed**: [x] done")?.hides).toBe(false);
   });
 });

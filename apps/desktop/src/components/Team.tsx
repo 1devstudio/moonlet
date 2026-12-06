@@ -338,20 +338,14 @@ export function TeammateView({ host, id }: { host: string; id: string }) {
  *  as it is and as it would be. */
 function ProfileAskCard({ host, ask }: { host: string; ask: SettingsAsk }) {
   return (
-    <div role="group" aria-label={ask.teammate ? "Profile change" : "Hire"} className="flex max-h-[30vh] flex-col gap-2 rounded-[10px] border border-border bg-panel p-3">
+    <div role="group" aria-label={ask.teammate ? "Profile change" : "Hire"} className="flex max-h-[calc(30vh-2rem)] shrink-0 flex-col gap-2 rounded-[10px] border border-border bg-panel p-3">
       <span className="shrink-0 ui-text-13 font-medium text-fg">{ask.title}</span>
       {/* Long instructions scroll here, so Allow and Deny stay in view. */}
       <ul aria-label="Changes" className="flex min-h-0 flex-col gap-1 overflow-y-auto ui-text-12 text-muted">
         {ask.lines.map((l) => {
-          const md = askLine(l);
-          return md ? (
-            <li key={l} className="flex min-w-0 flex-col gap-1 break-words">
-              <span>{md.label}:</span>
-              {/* Framed, so a line inside it cannot pass for a change of its own. */}
-              <div className="min-w-0 rounded-[6px] border border-border bg-bg px-3 py-1 text-fg">
-                <Markdown text={md.markdown} />
-              </div>
-            </li>
+          const block = askLine(l);
+          return block ? (
+            <AskBlock key={l} {...block} />
           ) : (
             <li key={l} className="whitespace-pre-wrap break-words">
               {l}
@@ -371,6 +365,32 @@ function ProfileAskCard({ host, ask }: { host: string; ask: SettingsAsk }) {
   );
 }
 
+/** Text over several lines in an ask (X141), such as instructions: framed
+ *  under its field, so a line inside cannot pass for a change of its own.
+ *  Shown as Markdown, or as written ("Raw"); as written always when its
+ *  Markdown would hide words the teammate still gets. */
+function AskBlock({ label, markdown, hides }: { label: string; markdown: string; hides: boolean }) {
+  const [raw, setRaw] = useState(false);
+  const shownRaw = raw || hides;
+  return (
+    <li className="flex min-w-0 flex-col gap-1 break-words">
+      <div className="flex items-center gap-2">
+        <span className="min-w-0 flex-1">{label}:</span>
+        {hides ? (
+          <span className="ui-text-11.5 text-faint">As written: its Markdown would hide words</span>
+        ) : (
+          <button type="button" aria-pressed={raw} onClick={() => setRaw(!raw)} className="ui-text-11.5 text-faint hover:text-fg">
+            {raw ? "Formatted" : "Raw"}
+          </button>
+        )}
+      </div>
+      <div aria-label={`${label}, ${shownRaw ? "as written" : "formatted"}`} className="min-w-0 rounded-[6px] border border-border bg-bg px-3 py-1 text-fg">
+        {shownRaw ? <pre className="whitespace-pre-wrap break-words py-1 font-mono ui-text-12">{markdown}</pre> : <Markdown text={markdown} />}
+      </div>
+    </li>
+  );
+}
+
 /** What waits for the user under a teammate's chat (X132): a task change
  *  to allow, the daily limit, and why the teammate rests. */
 function TeammateCards({ host, t, onLimits }: { host: string; t: Teammate; onLimits: () => void }) {
@@ -386,7 +406,8 @@ function TeammateCards({ host, t, onLimits }: { host: string; t: Teammate; onLim
   }, [t.at_limit]);
   if (mine.length === 0 && changes.length === 0 && !limit && !notice) return null;
   return (
-    <div className="flex shrink-0 flex-col gap-2 border-t border-border p-3">
+    // At most 30% of the window, however many wait: they scroll.
+    <div className="flex max-h-[30vh] shrink-0 flex-col gap-2 overflow-y-auto border-t border-border p-3">
       {changes.map((a) => (
         <ProfileAskCard key={a.id} host={host} ask={a} />
       ))}

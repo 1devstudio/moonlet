@@ -1116,7 +1116,8 @@ export interface SettingsAsk {
   title: string;
   /** The session or teammate that asked. */
   by: string;
-  /** Each change as "Mode of Mira's chat: Manual → Auto". */
+  /** Each change as "Mode of Mira's chat: Manual → Auto"; text over
+   *  several lines, such as instructions, as "Instructions of Mira:\n<Markdown>" (`askLine`). */
   lines: string[];
   at: number;
 }
