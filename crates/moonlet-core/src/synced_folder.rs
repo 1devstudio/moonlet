@@ -255,10 +255,10 @@ pub fn offer(head: &mut Head, offered: &Checked, clock: &mut Log, now_ms: u64) -
         }
         let mut o = o.clone();
         if o.stamp.ms > now_ms.saturating_add(FUTURE_MS) {
-            let now = clock.stamp_now(now_ms);
+            // The central host's own stamp: one the author makes later can
+            // never be the same.
             head.seen.insert(o.stamp.clone());
-            let member = o.stamp.member.clone();
-            merged.clamped.push((path.clone(), std::mem::replace(&mut o.stamp, Stamp { ms: now.ms, n: now.n, member })));
+            merged.clamped.push((path.clone(), std::mem::replace(&mut o.stamp, clock.stamp_now(now_ms))));
         } else {
             clock.witness(now_ms, &o.stamp);
         }
@@ -657,7 +657,7 @@ mod tests {
 
     /// The laptop's clock is an hour fast. Its edit, stamped 11:00, reaches
     /// the central host at 10:00 and is kept as made then: the head holds
-    /// the clamped stamp, the original goes to the log only, and the
+    /// the central host's stamp, the original goes to the log only, and the
     /// central host's next stamp is still 10:00, so the mini's 10:30 edit,
     /// made without seeing it, wins.
     #[test]
@@ -670,7 +670,7 @@ mod tests {
         laptop.edit(T0 + 120 * MIN, "team/a.md", "laptop-fast");
         let merged = laptop.sync(T0 + 60 * MIN, &mut c);
         assert_eq!(merged.clamped, vec![("team/a.md".to_string(), stamp(T0 + 120 * MIN, 0, "laptop.aaaaaa"))]);
-        assert_eq!(c.head.files["team/a.md"].stamp, stamp(T0 + 60 * MIN, 0, "laptop.aaaaaa"));
+        assert_eq!(c.head.files["team/a.md"].stamp, stamp(T0 + 60 * MIN, 0, "central.zzzzzz"));
         assert_eq!(c.clock.stamp_now(T0 + 60 * MIN), stamp(T0 + 60 * MIN, 1, "central.zzzzzz"));
         mini.edit(T0 + 90 * MIN, "team/a.md", "mini");
         mini.sync(T0 + 90 * MIN, &mut c);
@@ -785,5 +785,20 @@ mod tests {
         assert_eq!(check(named, wiki), Err(Refused::TooLong));
         let based = Manifest::from([("index.md".into(), Version { stamp: stamp(T0, 0, "mini"), blob: None, base: Some(stamp(T0, 0, "")) })]);
         assert_eq!(check(based, wiki), Err(Refused::TooLong));
+    }
+
+    /// A clamped stamp is the central host's own, so it never stands for a
+    /// stamp the author makes later: the laptop's daemon, started again,
+    /// stamps another page just as the central host clamped its first.
+    #[test]
+    fn a_clamped_stamp_never_hides_a_later_change_of_its_author() {
+        let mut c = central();
+        let mut laptop = Host::new("laptop.aaaaaa");
+        laptop.edit(T0 + 120 * MIN, "team/a.md", "fast");
+        laptop.sync(T0 + 60 * MIN, &mut c);
+        let mut again = Host::new("laptop.aaaaaa");
+        again.edit(T0 + 60 * MIN, "team/b.md", "b");
+        again.sync(T0 + 60 * MIN, &mut c);
+        assert_eq!(live(&c.head.files), BTreeMap::from([("team/a.md".to_string(), b("fast")), ("team/b.md".to_string(), b("b"))]));
     }
 }
