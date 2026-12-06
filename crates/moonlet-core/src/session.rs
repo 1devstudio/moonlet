@@ -5546,17 +5546,11 @@ mod tests {
         let (repo, home, mgr, _chats) = structured().await;
         mgr.set_design_store(crate::design::store::Store::new(home.path()));
         let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        // The fake records its arguments as one line in the worktree: read
+        // the line once it is whole, not as soon as the file is made.
         let started = |s: &Session| {
             let args = std::path::Path::new(&s.path).join("claude-args");
-            async move {
-                for _ in 0..200 {
-                    if args.exists() {
-                        break;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-                std::fs::read_to_string(&args).unwrap()
-            }
+            async move { nth_line(&args, 1).await }
         };
         let mut req = spawn_req(&r.id, "In the project", None, None);
         req.agent = Some("claude".into());
