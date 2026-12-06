@@ -813,8 +813,9 @@ impl WikiIndex {
     /// Brings the index up to the wiki's pages in `shared`: a page gone is
     /// dropped, and a page new or changed (size or change time) is read,
     /// at most [`HISTORY_READ_MOST`] of it, while `budget` lasts; what it
-    /// reads is taken off `budget`. A page left waits for the next call.
-    /// Returns whether the index changed.
+    /// reads is taken off `budget`. A page left waits for the next call. A
+    /// page that does not open or read is kept by its file name, with no
+    /// History day, until it changes. Returns whether the index changed.
     pub fn refresh(&mut self, shared: &Path, projects: &[String], budget: &mut u64) -> bool {
         use std::io::Read;
         let (home, rel, paths, _) = wiki_paths(shared, projects);
@@ -837,17 +838,25 @@ impl WikiIndex {
             if cost > *budget {
                 continue;
             }
-            let Ok((mut f, _)) = open_file(&home, &format!("{rel}/{path}")) else { continue };
             // What was read is what the file was when opened.
-            let Ok(meta) = f.metadata() else { continue };
-            let (size, mtime_ns) = size_and_time(&meta);
-            let mut bytes = Vec::new();
-            if (&mut f).take(HISTORY_READ_MOST).read_to_end(&mut bytes).is_err() {
-                continue;
-            }
-            *budget = budget.saturating_sub(bytes.len() as u64);
-            let (title, history) = page_facts(&path, &bytes, &latest);
-            self.pages.insert(path, IndexedPage { size, mtime_ns, title, history });
+            let read = open_file(&home, &format!("{rel}/{path}")).ok().and_then(|(f, _)| {
+                let at = size_and_time(&f.metadata().ok()?);
+                let mut bytes = Vec::new();
+                f.take(HISTORY_READ_MOST).read_to_end(&mut bytes).ok()?;
+                Some((at, bytes))
+            });
+            let page = match read {
+                Some(((size, mtime_ns), bytes)) => {
+                    *budget = budget.saturating_sub(bytes.len() as u64);
+                    let (title, history) = page_facts(&path, &bytes, &latest);
+                    IndexedPage { size, mtime_ns, title, history }
+                }
+                // One that does not open or read (mode 0000, an I/O error) is
+                // indexed by its name, so it is not pending: it is tried again
+                // once it changes.
+                None => IndexedPage { size, mtime_ns, title: file_title(&path), history: None },
+            };
+            self.pages.insert(path, page);
             changed = true;
         }
         changed
@@ -2614,6 +2623,29 @@ mod tests {
         assert_eq!(in_index(&shared, &index), [("team/real.md".to_string(), "Real".to_string(), None, false)]);
         // Only the real page and the empty index.md were read.
         assert_eq!(u64::MAX - budget, "# Real\n".len() as u64);
+    }
+
+    /// X142 5f (Kevin P1): a page that cannot be opened or read, such as one
+    /// with mode 0000, is indexed by its file name with no History day, so
+    /// it is not pending and the app stops asking; it is tried again only
+    /// once it changes.
+    #[test]
+    fn a_page_that_does_not_open_is_indexed_by_its_file_name_and_not_tried_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        page(&w, "team/locked.md", "# Locked\n\n## History\n\n- 2026-08-02: first.\n");
+        std::fs::set_permissions(w.join("team/locked.md"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let mut index = WikiIndex::default();
+        assert!(index.refresh(&shared, &[], &mut { u64::MAX }));
+        assert_eq!(in_index(&shared, &index), [("team/locked.md".to_string(), "locked".to_string(), None, false)]);
+        // Unchanged, it is not tried again.
+        assert!(!index.refresh(&shared, &[], &mut { u64::MAX }));
+        // Readable again and changed, it is read.
+        std::fs::set_permissions(w.join("team/locked.md"), std::fs::Permissions::from_mode(0o600)).unwrap();
+        page(&w, "team/locked.md", "# Locked away\n\n## History\n\n- 2026-08-03: second.\n");
+        assert!(index.refresh(&shared, &[], &mut { u64::MAX }));
+        assert_eq!(in_index(&shared, &index), [("team/locked.md".to_string(), "Locked away".to_string(), Some("2026-08-03".to_string()), false)]);
     }
 
     /// X142 5f: one pass of the index reads at most its budget; the pages
