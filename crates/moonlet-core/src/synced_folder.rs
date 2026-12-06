@@ -248,6 +248,35 @@ pub struct Merged {
     /// The paths whose offered stamp was too far ahead, with that stamp:
     /// for the log only. The head keeps the stamp it was taken as.
     pub clamped: Vec<(String, Stamp)>,
+    /// The versions dropped, with their stamps, for the log only (by the
+    /// path's hash): another member's, new to the head and older than
+    /// [`KEEP_MS`], so the head cannot tell them from versions whose delete
+    /// it forgot. Not taken, not set aside, not seen.
+    pub dropped: Vec<(String, Stamp)>,
+}
+
+/// What a central host makes of `offered` from `from` before it takes
+/// anything: refused whole when a stamp names no member, or when a version
+/// new to the head and from inside [`KEEP_MS`] is another member's (a
+/// spoof). Another member's version older than that is one the head can
+/// no longer tell from a version whose delete it forgot: its path is
+/// returned, to be dropped.
+fn screen(head: &Head, offered: &Checked, from: &str, members: &BTreeSet<String>, now_ms: u64) -> Result<BTreeSet<String>, Refused> {
+    let known = |s: &Stamp| members.contains(&s.member);
+    if !offered.0.values().all(|v| known(&v.stamp) && v.base.as_ref().is_none_or(known)) {
+        return Err(Refused::UnknownMember);
+    }
+    // What the member got from the head passes as it is; what is new to
+    // the head is the member's own change.
+    let new = |path: &String, v: &Version| head.files.get(path) != Some(v) && !head.seen.contains(&v.stamp);
+    let mut dropped = BTreeSet::new();
+    for (path, v) in offered.0.iter().filter(|(path, v)| new(path, v) && v.stamp.member != from) {
+        if v.stamp.ms >= now_ms.saturating_sub(KEEP_MS) {
+            return Err(Refused::NotYours);
+        }
+        dropped.insert(path.clone());
+    }
+    Ok(dropped)
 }
 
 /// The central side of an offer: takes `offered` into `head`. A version on
@@ -257,18 +286,13 @@ pub struct Merged {
 /// `from` is the member offering, `members` the account's members, the
 /// central host included.
 pub fn offer(head: &mut Head, offered: &Checked, from: &str, members: &BTreeSet<String>, clock: &mut Log, now_ms: u64) -> Result<Merged, Refused> {
-    let known = |s: &Stamp| members.contains(&s.member);
-    if !offered.0.values().all(|v| known(&v.stamp) && v.base.as_ref().is_none_or(known)) {
-        return Err(Refused::UnknownMember);
-    }
-    // What the member got from the head passes as it is; what is new to
-    // the head is the member's own change.
-    let new = |path: &String, v: &Version| head.files.get(path) != Some(v) && !head.seen.contains(&v.stamp);
-    if offered.0.iter().any(|(path, v)| new(path, v) && v.stamp.member != from) {
-        return Err(Refused::NotYours);
-    }
+    let dropped = screen(head, offered, from, members, now_ms)?;
     let mut merged = Merged::default();
     for (path, o) in &offered.0 {
+        if dropped.contains(path) {
+            merged.dropped.push((path.clone(), o.stamp.clone()));
+            continue;
+        }
         let current = head.files.get(path);
         if current == Some(o) || head.seen.contains(&o.stamp) {
             continue;
@@ -861,9 +885,30 @@ mod tests {
         mini.delete(T0 + MIN, "team/a.md");
         mini.sync(T0 + MIN, &mut c);
         prune(&mut c.head, T0 + 31 * DAY);
+        laptop.edit(T0 + 40 * DAY, "team/b.md", "new");
         let offered = check(laptop.mine.clone(), wiki).unwrap();
-        assert_eq!(offer(&mut c.head, &offered, "laptop.aaaaaa", &members(), &mut c.clock, T0 + 40 * DAY), Err(Refused::NotYours));
-        assert_eq!(live(&c.head.files), BTreeMap::new());
+        let merged = offer(&mut c.head, &offered, "laptop.aaaaaa", &members(), &mut c.clock, T0 + 40 * DAY).unwrap();
+        assert_eq!(merged.dropped, vec![("team/a.md".to_string(), stamp(T0, 0, "mini.bbbbbb"))]);
+        assert_eq!(blobs_aside(&merged.aside), vec![]);
+        assert_eq!(live(&c.head.files), BTreeMap::from([("team/b.md".to_string(), b("new"))]));
+        // Not taken as seen either: offered again, it is dropped again.
+        let again = offer(&mut c.head, &offered, "laptop.aaaaaa", &members(), &mut c.clock, T0 + 40 * DAY + 1).unwrap();
+        assert_eq!(again.dropped, vec![("team/a.md".to_string(), stamp(T0, 0, "mini.bbbbbb"))]);
+    }
+
+    /// Bob: another member's version new to the head but stamped inside the
+    /// kept days is a spoof, not a forgotten page: the whole offer is
+    /// refused.
+    #[test]
+    fn another_members_version_new_to_the_head_from_inside_the_kept_days_is_refused_whole() {
+        let mut c = central();
+        let mut laptop = Host::new("laptop.aaaaaa");
+        laptop.edit(T0 + 40 * DAY, "team/b.md", "new");
+        let mut offered = laptop.mine.clone();
+        offered.insert("team/a.md".into(), Version { stamp: stamp(T0 + 10 * DAY + 1, 0, "mini.bbbbbb"), blob: Some(b("x")), base: None });
+        let refused = offer(&mut c.head, &check(offered, wiki).unwrap(), "laptop.aaaaaa", &members(), &mut c.clock, T0 + 40 * DAY);
+        assert_eq!(refused, Err(Refused::NotYours));
+        assert_eq!(c.head, Head::default());
     }
 
     #[test]
