@@ -65,6 +65,16 @@ The way back when a page was written over (the known limits below).
 - [ ] The last 30 days of copies are kept (`NIGHTS_KEPT`). Only a folder named for a real day (`YYYY-MM-DD`) counts as a day's copy: anything else in `history/`, a user's backup holding a `wiki/` included, is neither counted nor dropped. An older day's `wiki/` is removed, and its day folder with it when the copy was all it held; the team's `TEAM.md` of that night stays.
 - [ ] A teammate's chat writes neither the team's `TEAM.md` nor `history/` beside the wiki: deny rules name both, as written and in any letter case, in every mode. Bash that names `.shared` is refused already.
 
+**The app's methods (phase 3)**
+
+Three read-only methods, each taking a workspace by its exact id; an unknown workspace is an error. There is no method that writes the wiki. Errors name no path.
+
+- [ ] `team.wiki {workspace}` → `{available, reason?, pages}`. Each page is `{path, group, project?, title, changed}`: `path` in the wiki folder (`team/naming.md`), `group` `index`, `team` or `project`, `project` for a project's page, `title` its first `# ` line or else its file name, `changed` its mtime in ms. `index.md` comes first, then `team/`, then each project the workspace knows by name, by name within each.
+- [ ] When `wiki_ready` would give the wiki to no chat, `available` is false and `reason` is a code with no path: `folders` (a wiki folder missing or a link), `path` (a character a rule reads as a pattern) or `contents` (something that is no page). The list still holds the pages that read safely. No wiki folder: `available` true and no page.
+- [ ] `team.wiki_read {workspace, path}` → `{text, changed, cut}`. Only a path `is_wiki_page` takes, with the workspace's projects, is read: `../`, an absolute path, a file that is no page and an unknown project's page are refused ("not a page of the team's wiki"). The daemon builds the path itself, follows no link anywhere on it (each folder looked at, the file opened `O_NOFOLLOW`), and reads only a regular file: a FIFO is an error at once, never a wait ("the page cannot be read"). At most 1 MiB is read, with `cut` true past it; a page that is not UTF-8 text is an error.
+- [ ] `team.wiki_search {workspace, query}` → `{hits: [{path, line, text}], more}`: plain text in any letter case, no pattern; a query of 1 to 200 characters, trimmed. At most 50 lines, 3 a page, each up to 200 characters around the match, in the list's order; `more` says there were more. Only the pages the list holds are searched, read as `team.wiki_read` reads them.
+- [ ] The methods are in `PHONE_METHODS` only: the Mac's app and a phone call them; a teammate's `moonlet`, the CLI and any other local caller, a worker link and a cloud machine do not.
+
 ## Data and config
 
 `<home>/team/.shared/<workspace>/wiki/`, beside the team's `TEAM.md` and `history/` (X133). The wiki's daily copies are `history/<day>/wiki/`, beside the `TEAM.md` of that night. Nothing is added to `team.json`.
@@ -98,7 +108,7 @@ Known limits, as probed with Claude Code 2.1.337:
 ## Out of scope
 
 - Copying the wiki to other hosts, and the teammate list across hosts.
-- A Wiki page in the app or on the phone, and methods to read the wiki.
+- A Wiki page in the app or on the phone (phase 4).
 - Copying the daily copies to other hosts, and putting a day's copy back.
 - Deleting pages.
 
@@ -114,6 +124,8 @@ Known limits, as probed with Claude Code 2.1.337:
 - Unit (`moonlet-core/src/team_memory.rs`), nightly copy: due from 03:00 on, at any later hour, never before; pages only (no `Bad.md`, no unknown project's page), files 0400 and folders 0700, once a day, the live wiki unchanged; a page is copied up to 1 MiB and a page that is not UTF-8 text is left out, each named with its reason; a wiki holding a link, a FIFO, a dot file or an agent file is copied without them, writing nothing outside and not hanging; a link at `team/`, a project's folder or `index.md` makes no copy and keeps the old days; a folder in `history/` that is no real day is neither counted nor dropped; the 31st day drops the oldest copy, read-only files included, and keeps that night's `TEAM.md`; a copy that finds the day made meanwhile at its move says it is there already; two copies of one workspace made at once leave each day whole, the other skipping or saying the day is there already; a copy that cannot be moved into place leaves no half day, and a crash's leftovers are cleared; a FIFO read as a file returns at once.
 - Unit (`moonlet-core/src/session.rs`): every workspace with a wiki is copied once a day from three on, one with no teammate on this host too; one with no wiki is not; a wiki with a link at `team/` gets none that day, even put right; one that failed another way is copied at the next check; a first check at seven makes the day's copy.
 - Unit (`moonlet-core/src/team.rs`): a teammate's chat denies the team's `TEAM.md` and `history/` beside the wiki.
+- Unit (`moonlet-core/src/team_memory.rs`), the app's methods: the list's order and titles; no wiki folder lists no page; a page reads back, one over 1 MiB is cut, one not text is an error; `../`, absolute, no-page and unknown-project paths refused; a link at the wiki, at `team/` or at a page and a FIFO page neither listed, read nor searched, with no wait; a search in any letter case, as plain text, within its caps.
+- Daemon (`moonletd/tests/team.rs`): the app lists, reads and searches a wiki; no path in the errors; an unknown workspace refused; the CLI refused. (`moonletd/tests/mobile.rs`): a phone reaches the three methods.
 - Unit (`moonlet-core/src/chat/runtime.rs`): `a_teammates_agent_loads_no_claude_md_from_its_added_folders` (another chat keeps the variable).
 - Daemon (`moonletd/tests/daemon.rs`): `a_live_upgrade_leaves_no_agent_of_an_idle_teammate_chat_running`.
 - Manual, with real `claude -p`: the settings' `0` wins over a `1` in the environment or in project settings; a page that is a link to a file outside the wiki, existing or not, is neither read nor written without asking; with the chat's real settings in manual mode, `naming-2.md`, `0-day-fixes.md`, `a-b.md`, a 64-character name and a project's page are written, and `naming.md` and `index.md` changed with Edit, without asking, and `Naming.md` and `Index.md` (Write and Edit), `a?b.md`, `a\b.md`, `a_b.md`, a space, a tab, an emoji, `team/sub/x.md` and an unknown project's page are refused; `Naming.md`, `a?b.md` and `team/sub/x.md` are refused in `acceptEdits` and `bypassPermissions` too.
