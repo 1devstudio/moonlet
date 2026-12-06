@@ -6,6 +6,7 @@ import type { BoardColumn, BoardConfig } from "@desktop/lib/boards";
 import { DEFAULT_RULES } from "@desktop/lib/keepInStep";
 import type { Task } from "@desktop/lib/tasks";
 import type { TaskSnapshot } from "@desktop/lib/taskSnapshot";
+import { longDate } from "@desktop/lib/teamWiki";
 import type { BoardAsk, ChatItem, ChatState, Commit, Job, PermissionAsk, Project, PrStack, PullRequest, Section, Session, TeamAsk, Teammate, TerminalInfo, Workspace } from "@desktop/lib/protocol";
 import type { HostEntry } from "./app";
 
@@ -47,6 +48,14 @@ export interface DemoHost {
   teamAsks: TeamAsk[];
   /** Each teammate's memory files by path, and `MEMORY.md` before the last night. */
   memory: Record<string, DemoMemory>;
+  /** The team wiki's pages (X142) by workspace id, in the daemon's order: index, team/, projects/. */
+  wiki: Record<string, DemoWikiPage[]>;
+}
+
+export interface DemoWikiPage {
+  path: string;
+  text: string;
+  changed: number;
 }
 
 export interface DemoMemory {
@@ -100,6 +109,21 @@ const teamChat = (now: number, id: number, name: string): TerminalInfo => ({
 
 const MIRA_BEFORE = "The storefront deploys on Tuesdays.\nSHOP-176 is blocked on the partner sandbox.\n";
 const MIRA_NOW = "The storefront deploys on Tuesdays.\nUpgrades need the whole test suite green before a pull request.\n";
+
+/** The Personal workspace's team wiki (X142): Current, History and Sources on every page. */
+function demoWiki(now: number): DemoWikiPage[] {
+  const DAY = 24 * 60 * MIN;
+  const on = (daysAgo: number) => longDate(now - daysAgo * DAY);
+  const page = (path: string, daysAgo: number, lines: string[]): DemoWikiPage => ({ path, changed: now - daysAgo * DAY, text: `${lines.join("\n")}\n` });
+  return [
+    page("index.md", 0.1, ["# Index", "", "## Team-wide", "", "- [Code review](team/code-review.md)", "- [Onboarding a teammate](team/onboarding.md)", "- [Release process](team/release-process.md)", "", "## storefront", "", "- [Checkout](projects/storefront/checkout.md)", "- [React upgrades](projects/storefront/react-upgrades.md)"]),
+    page("team/code-review.md", 6, ["# Code review", "", "## Current", "", "- Two approvals before a merge to `main`; one for docs.", "- Quinn tests every upgrade before it merges.", "", "## History", "", `- ${on(6)} · Docs need one approval.`, "", "## Sources", "", "- [Release process](release-process.md)"]),
+    page("team/onboarding.md", 150, ["# Onboarding a teammate", "", "## Current", "", "- A new teammate reads `TEAM.md` and this wiki's index first.", "", "## History", "", `- ${on(150)} · Page started.`]),
+    page("team/release-process.md", 2, ["# Release process", "", "## Current", "", "- The phone app goes to TestFlight from Demo Mac every weekday at 18:00.", "- A release needs two approvals; see [Code review](code-review.md).", "", "![The release checklist](https://example.com/checklist.png)", "", "## History", "", `- ${on(2)} · Builds moved to Demo Mac.`, "", "## Sources", "", "- [Storefront pull request #128](https://github.com/acme/storefront/pull/128)"]),
+    page("projects/storefront/checkout.md", 1, ["# Checkout", "", "## Current", "", "- Totals round half up, to the cent, after tax.", "", "| Case | Before | After | Note |", "| --- | --- | --- | --- |", "| 0.125 | 0.12 | 0.13 | half up after tax, as the partner's invoices |", "", "```ts", "export const total = (cents: number, tax: number) => Math.round(cents * (1 + tax));", "```", "", "## History", "", `- ${on(1)} · Rounding after tax, SHOP-201.`]),
+    page("projects/storefront/react-upgrades.md", 3, ["# React upgrades", "", "## Current", "", "- Upgrades need the whole test suite green before a pull request.", "", "## History", "", `- ${on(3)} · React 19 tested by Quinn.`, "", "## Sources", "", "- [Code review](../../team/code-review.md)"]),
+  ];
+}
 
 function demoTeam(now: number, session: { react: Session; rounding: Session }): Pick<DemoHost, "team" | "boardAsks" | "teamAsks" | "memory"> & { terminals: TerminalInfo[]; chats: Record<number, ChatState> } {
   const t0 = now - 40 * MIN;
@@ -594,6 +618,7 @@ export function demoWorld(now: number): Record<string, DemoHost> {
     projects: [storefront, docs],
     sessions: [rounding, dark, react, guide],
     ...team,
+    wiki: { personal: demoWiki(now) },
     terminals: [
       ...team.terminals,
       terminal(now, 1, rounding, { agent_state: "working", agent_message: "Running pnpm test src/checkout", last_output_at: now - 5_000 }),
@@ -654,6 +679,7 @@ export function demoWorld(now: number): Record<string, DemoHost> {
     boardAsks: [],
     teamAsks: [],
     memory: {},
+    wiki: {},
   };
 
   return { [DEMO_MAC]: mac, [DEMO_BOX]: box };
