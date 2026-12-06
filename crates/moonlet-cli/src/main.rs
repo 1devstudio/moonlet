@@ -776,6 +776,7 @@ async fn hook(socket: &std::path::Path, agent: HookAgent, payload: Option<String
     // Routing comes first: Claude Code waits for this answer (X62).
     if matches!(agent, HookAgent::Claude) {
         let _ = route(socket, &value).await;
+        let _ = pr_created(socket, &value).await;
     }
     let Some(session) = terminal_from_env() else {
         return Ok(());
@@ -806,6 +807,26 @@ async fn hook(socket: &std::path::Path, agent: HookAgent, payload: Option<String
 /// Prints the answer that sends an approved heavy command of an agent in a
 /// session through `moonlet exec`, or, once per session for each reason,
 /// why a line with one stays here; prints nothing otherwise.
+/// Tells the daemon about a PR the session's agent just created, so it
+/// links it to the session (X140). The daemon answers at once and checks the
+/// PR in the background.
+async fn pr_created(socket: &std::path::Path, payload: &serde_json::Value) -> Result<()> {
+    let Ok(session) = std::env::var("MOONLET_SESSION") else {
+        return Ok(());
+    };
+    let Some(made) = hook::created(payload) else {
+        return Ok(());
+    };
+    let mut c = connect(socket).await?;
+    let _: bool = c
+        .request(
+            methods::SESSION_PR_CREATED,
+            methods::PrCreated { session, command: made.command, stdout: made.stdout, stderr: made.stderr, terminal: terminal_from_env() },
+        )
+        .await?;
+    Ok(())
+}
+
 async fn route(socket: &std::path::Path, payload: &serde_json::Value) -> Result<()> {
     let Ok(session) = std::env::var("MOONLET_SESSION") else {
         return Ok(());

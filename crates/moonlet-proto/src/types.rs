@@ -1305,6 +1305,14 @@ pub struct LinkedPr {
     pub at: u64,
 }
 
+/// A pull request of a session's list with its state (X140).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionPr {
+    #[serde(flatten)]
+    pub pr: PullRequest,
+    pub how: PrLink,
+}
+
 /// A label on a session (X130): a short name in one of the workspace
 /// colours.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

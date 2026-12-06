@@ -524,6 +524,21 @@ pub fn labels_of_record(recorded: Option<&serde_json::Value>) -> Vec<moonlet_pro
 /// The most PRs a session keeps linked (X140).
 const LINKED_PRS_MAX: usize = 100;
 
+/// The most PRs the menu lists with their states (X140).
+const LISTED_PRS_MAX: usize = 30;
+
+/// The most linked PRs, other than the session's own, asked about at once.
+const OTHER_PRS_CHECKED: usize = 5;
+
+/// The newest linked PRs other than `current`, newest first: the ones asked
+/// about when the session's PR is merged and its branch has no newer one.
+fn other_prs_to_check(prs: &[LinkedPr], current: Option<u64>) -> Vec<u64> {
+    let mut others: Vec<u64> = prs.iter().map(|l| l.number).filter(|n| Some(*n) != current).collect();
+    others.sort_unstable_by(|a, b| b.cmp(a));
+    others.truncate(OTHER_PRS_CHECKED);
+    others
+}
+
 /// How long a saved merged PR answers before GitHub is asked for a newer one
 /// of the session's branch (X140).
 const MERGED_RECHECK_MS: u64 = 5 * 60_000;
@@ -545,7 +560,9 @@ pub fn prs_of_record(recorded: Option<&serde_json::Value>) -> Vec<moonlet_proto:
     let mut kept: Vec<moonlet_proto::types::LinkedPr> = Vec::new();
     for one in recorded.and_then(|v| v.as_array()).into_iter().flatten() {
         let Ok(pr) = serde_json::from_value::<moonlet_proto::types::LinkedPr>(one.clone()) else { continue };
-        if kept.len() < LINKED_PRS_MAX && !kept.iter().any(|k| k.number == pr.number) {
+        // Its URL is that PR's page: nothing else is shown or opened.
+        let page = pr.url.starts_with("https://") && pr.url.ends_with(&format!("/pull/{}", pr.number));
+        if page && kept.len() < LINKED_PRS_MAX && !kept.iter().any(|k| k.number == pr.number) {
             kept.push(pr);
         }
     }
@@ -3879,6 +3896,83 @@ impl SessionManager {
         Ok(found)
     }
 
+    /// Links the PR a user named, by number or by the URL of its page
+    /// (X140): only one `gh pr view` shows in the session's worktree, so a
+    /// PR of another repository, or one that is not there, is refused. It
+    /// becomes the session's PR.
+    pub async fn link_pr_by_hand(&self, id: &str, input: &str) -> Result<PullRequest> {
+        let refused = || anyhow::anyhow!("Not a pull request of this repository");
+        let s = self.session(id)?;
+        let (number, url) = crate::pr_links::parse_pr_input(input).ok_or_else(refused)?;
+        let path = Path::new(&s.path);
+        let pr = match git::pr_view(path, Some(number)).await {
+            Ok(Some(pr)) => pr,
+            Ok(None) => return Err(refused()),
+            // What gh says of a number that is no PR.
+            Err(e) if e.to_string().contains("Could not resolve") => return Err(refused()),
+            Err(e) => return Err(e),
+        };
+        if url.is_some_and(|u| u != pr.url) {
+            return Err(refused());
+        }
+        self.link_pr(path, number, &pr.url, PrLink::Manual, true)?;
+        self.prs.set_merged(&s.project_id, &pr, now_ms());
+        Ok(pr)
+    }
+
+    /// The PRs in the list of the session at `path`, newest first, each as
+    /// GitHub has it (a merged one as saved); one GitHub does not answer
+    /// for is listed with the state "unknown" (X140).
+    pub async fn session_prs(&self, path: &Path) -> Result<Vec<moonlet_proto::types::SessionPr>> {
+        let Some(s) = self.session_at(path) else { return Ok(Vec::new()) };
+        let mut linked = s.prs.clone();
+        linked.sort_unstable_by(|a, b| b.number.cmp(&a.number));
+        let mut rows = Vec::new();
+        for l in linked.into_iter().take(LISTED_PRS_MAX) {
+            let pr = match self.prs.merged(&s.project_id, l.number) {
+                Some(pr) => pr,
+                None => match git::pr_view(path, Some(l.number)).await {
+                    Ok(Some(pr)) => {
+                        self.prs.set_merged(&s.project_id, &pr, now_ms());
+                        pr
+                    }
+                    _ => PullRequest {
+                        number: l.number,
+                        url: l.url.clone(),
+                        state: "unknown".into(),
+                        title: String::new(),
+                        checks: Vec::new(),
+                        review_decision: None,
+                        draft: false,
+                        head_oid: None,
+                        updated_at: None,
+                        created_at: None,
+                    },
+                },
+            };
+            rows.push(moonlet_proto::types::SessionPr { pr, how: l.how });
+        }
+        Ok(rows)
+    }
+
+    /// Links the PRs session `s` created (X140): each only once `gh pr view`
+    /// in its worktree returns the URL that was printed, so a PR of another
+    /// repository, or one that is not there, is not linked. Then the
+    /// session's PR is worked out again.
+    pub async fn link_created_prs(&self, s: &Session, made: &[crate::pr_links::PrRef]) {
+        let path = Path::new(&s.path);
+        let mut linked = false;
+        for one in made.iter().take(LINKED_PRS_MAX) {
+            let Ok(Some(pr)) = git::pr_view(path, Some(one.number)).await else { continue };
+            if pr.url == one.url && self.link_pr(path, pr.number, &pr.url, PrLink::Created, false).is_ok() {
+                linked = true;
+            }
+        }
+        if linked && let Err(e) = self.pr_status_asking(path, true).await {
+            tracing::debug!(session = %s.id, "PR check after a PR was created failed: {e:#}");
+        }
+    }
+
     /// The session's PR as GitHub has it now. While the current PR is open
     /// that is it. Once it merged or closed, or when there is none, a newer
     /// PR of the session's branch is the session's (a follow-up, X140), and
@@ -3904,9 +3998,7 @@ impl SessionManager {
             return Ok(Some(pr));
         }
         // A PR the session opened on a branch of another name.
-        let mut others: Vec<u64> = s.prs.iter().map(|l| l.number).filter(|n| Some(*n) != s.pr).collect();
-        others.sort_unstable_by(|a, b| b.cmp(a));
-        for n in others {
+        for n in other_prs_to_check(&s.prs, s.pr) {
             if let Ok(Some(pr)) = git::pr_view(path, Some(n)).await
                 && pr.state == "open"
             {
@@ -6455,6 +6547,28 @@ mod tests {
         assert_eq!(mgr.session(&s.id).unwrap().labels, got.labels);
         assert_eq!(mgr.unarchive(&s.id).await.unwrap().labels, got.labels);
         assert_eq!(set(vec![]).unwrap().labels, []);
+    }
+
+    /// X140: another member's record may list any PRs, so only the newest
+    /// few other than the session's PR are asked about, and an entry whose
+    /// URL is not that PR's page is left out of the list.
+    #[test]
+    fn a_record_of_linked_prs_is_held_to_its_limits() {
+        let linked = |n: u64| LinkedPr { number: n, url: format!("https://github.com/acme/shop/pull/{n}"), how: PrLink::Created, at: 0 };
+        let many: Vec<LinkedPr> = (1..=30).map(linked).collect();
+        assert_eq!(other_prs_to_check(&many, Some(30)), [29, 28, 27, 26, 25]);
+        assert_eq!(other_prs_to_check(&many[..2], None), [2, 1]);
+
+        let recorded = serde_json::json!([
+            {"number": 12, "url": "https://github.com/acme/shop/pull/12", "how": "created", "at": 1},
+            {"number": 13, "url": "https://github.com/acme/shop/pull/99", "how": "found", "at": 2},
+            {"number": 14, "url": "javascript:alert(1)", "how": "manual", "at": 3},
+            {"number": 15, "url": "https://github.com/acme/shop/issues/15", "how": "manual", "at": 4},
+            {"number": 12, "url": "https://github.com/acme/shop/pull/12", "how": "found", "at": 5},
+            {"number": 16, "url": "https://github.com/acme/shop/pull/16", "how": "manual", "at": 6}
+        ]);
+        let kept: Vec<_> = prs_of_record(Some(&recorded)).iter().map(|l| l.number).collect();
+        assert_eq!(kept, [12, 16]);
     }
 
     /// X130: labels read from another member's record are held to the same
