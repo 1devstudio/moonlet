@@ -1,21 +1,26 @@
 // The team wiki (X142 phase 4): the pages teammates write, read only here.
-// A list column: index, Team-wide, each project, or search hits. Titles and
-// search lines are teammate-written: text only, in <bdi>.
-import { AlertTriangle, Search, Users } from "lucide-react";
+// A list column (index, Team-wide, each project, or search hits) and a
+// reader. Titles and search lines are teammate-written: text only, in <bdi>.
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { AlertTriangle, ChevronRight, Search, Users } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { markParts } from "../lib/artifacts";
 import { cx } from "../lib/cx";
 import { rpc } from "../lib/daemon";
-import type { WikiHits, WikiList, WikiPage } from "../lib/protocol";
+import { openableUrl, renderWikiMarkdown } from "../lib/markdown";
+import type { WikiHits, WikiList, WikiPage, WikiText } from "../lib/protocol";
 import { errorMessage, errorToast, projKey, useStore } from "../lib/store";
 import {
   type WikiCall,
   firstPage,
+  groupLabel,
   headLine,
   hitGroups,
   isStale,
   listWiki,
+  longDate,
   pageTitle,
+  readWikiPage,
   rowLabel,
   searchLine,
   searchNote,
@@ -24,6 +29,7 @@ import {
   shownRows,
   unavailableLine,
   wikiGroups,
+  wikiLink,
 } from "../lib/teamWiki";
 import { ProjectMarkView } from "./SessionRowView";
 import { Button, Kbd, Pane, fieldRingCls, inputCls, ringCls } from "./ui";
@@ -123,6 +129,8 @@ function Skeleton({ rows }: { rows: number }) {
   );
 }
 
+type PageState = { path: string; read?: WikiText };
+
 export function TeamWiki({ host, workspace }: { host: string; workspace: string }) {
   const call: WikiCall = useCallback((method, params) => rpc(host, method, params), [host]);
   const name = useStore((s) => s.workspaces[host]?.find((w) => w.id === workspace)?.name ?? "");
@@ -130,6 +138,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
   const [list, setList] = useState<WikiList | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [shown, setShown] = useState<string | null>(null);
+  const [page, setPage] = useState<PageState | null>(null);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<{ query: string; found: WikiHits } | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -151,6 +160,20 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
     );
   }, [call, workspace]);
   useEffect(load, [load]);
+
+  const readPage = useCallback(
+    (path: string) => {
+      setPage({ path });
+      readWikiPage(call, workspace, path).then(
+        (read) => setPage((p) => (p?.path === path ? { path, read } : p)),
+        errorToast,
+      );
+    },
+    [call, workspace],
+  );
+  useEffect(() => {
+    if (shown) readPage(shown);
+  }, [shown, readPage]);
 
   useEffect(() => {
     const q = query.trim();
@@ -192,7 +215,20 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
   };
 
   const pages = list?.pages ?? [];
+  const current = pages.find((p) => p.path === shown);
   const groups = useMemo(() => wikiGroups(pages), [pages]);
+  const html = useMemo(() => (page?.read ? renderWikiMarkdown(page.read.text) : ""), [page?.read]);
+
+  const onDocClick = (e: React.MouseEvent) => {
+    const a = (e.target as HTMLElement).closest("a");
+    if (!a || !shown) return;
+    e.preventDefault();
+    const href = a.getAttribute("href") ?? "";
+    const target = wikiLink(href, shown, pages);
+    if (target) return open(target);
+    const url = openableUrl(href);
+    if (url) void openUrl(url).catch(errorToast);
+  };
 
   const listBody = () => {
     if (listError) return null;
@@ -257,6 +293,39 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
     );
   };
 
+  const reader = () => {
+    if (!shown || !page) return null;
+    const meta = (changed: number) => (
+      <div className="flex flex-wrap items-center gap-2 ui-text-12.5 text-muted">
+        <span>{`Changed ${longDate(changed)}`}</span>
+        <span className="text-faint">·</span>
+        <bdi className="font-mono ui-text-11.5 text-faint">{shown}</bdi>
+      </div>
+    );
+    if (!page.read) return <Skeleton rows={7} />;
+    const changed = page.read.changed;
+    return (
+      <>
+        {meta(changed)}
+        {isStale(changed, now) && (
+          <p className="m-0 flex items-center gap-2 pt-2 ui-text-12.5 text-muted" aria-label={`Stale, no change since ${longDate(changed)}`}>
+            <StaleBadge />
+            <span aria-hidden="true">{`· no change since ${longDate(changed)}`}</span>
+          </p>
+        )}
+        {page.read.cut && <p className="m-0 pt-2 ui-text-12.5 text-muted">Only the page's first MiB is shown.</p>}
+        <article
+          aria-label={current ? pageTitle(current) : shown}
+          className="chat-md wiki-doc selectable mt-4 max-w-[720px]"
+          // Sanitized: markdown-it with HTML disabled, then DOMPurify; images as their alt text.
+          dangerouslySetInnerHTML={{ __html: html }}
+          onClick={onDocClick}
+        />
+      </>
+    );
+  };
+
+  const group = current ? groupLabel(current) : null;
   return (
     <Pane className="flex h-full flex-col">
       <header data-tauri-drag-region="deep" aria-label="Wiki" className="drag flex h-ui-44 shrink-0 items-center gap-3 pl-4 pr-[10px]">
@@ -303,6 +372,28 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
               {listBody()}
             </div>
           </nav>
+          <section aria-label="Wiki page" className="flex min-w-0 flex-1 flex-col">
+            <div className="flex h-ui-38 shrink-0 items-center gap-1 border-b border-border pl-3 pr-5">
+              <nav aria-label="Wiki page path" className="flex min-w-0 items-center gap-1 ui-text-12.5 text-muted">
+                <span className="shrink-0">Wiki</span>
+                {group && (
+                  <>
+                    <ChevronRight size={11} className="shrink-0 text-faint" />
+                    <bdi className="truncate">{group}</bdi>
+                  </>
+                )}
+                {current && (
+                  <>
+                    <ChevronRight size={11} className="shrink-0 text-faint" />
+                    <bdi aria-current="page" className="truncate text-fg">
+                      {pageTitle(current)}
+                    </bdi>
+                  </>
+                )}
+              </nav>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-8 pt-4">{reader()}</div>
+          </section>
         </div>
       )}
     </Pane>
