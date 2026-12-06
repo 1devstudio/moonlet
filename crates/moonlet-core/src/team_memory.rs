@@ -345,15 +345,16 @@ fn real(p: &Path) -> PathBuf {
 }
 
 /// Copies the pages of the team's wiki in `shared` to
-/// `history/<day>/wiki/` (X142), once a day: true when it made the copy
-/// now, false when the day has one, or there is no wiki. A wiki with a
+/// `history/<day>/wiki/` (X142), once a day: when it made the copy now,
+/// what it left out or cut, a line a page (none when the day has a copy,
+/// or there is no wiki). A wiki with a
 /// link where a folder belongs is not copied ([`wiki_to_copy`]); what else
 /// was planted in it is left out. Only what [`is_wiki_page`]
 /// takes for a page of `projects` is read, with no link followed; the copy
 /// is made in a folder of its own beside the days and moved into place,
 /// so a day is either whole or missing. The last [`NIGHTS_KEPT`] days are
 /// kept.
-pub fn copy_wiki(shared: &Path, day: &str, projects: &[String]) -> Result<bool> {
+pub fn copy_wiki(shared: &Path, day: &str, projects: &[String]) -> Result<Option<Vec<String>>> {
     if !is_day(day) {
         bail!("{day} is no day");
     }
@@ -361,7 +362,7 @@ pub fn copy_wiki(shared: &Path, day: &str, projects: &[String]) -> Result<bool> 
     let history = format!("{base}/history");
     let dest = format!("{history}/{day}/wiki");
     if std::fs::symlink_metadata(confined(&home, &dest)?).is_ok() || std::fs::symlink_metadata(wiki(shared)).is_err() {
-        return Ok(false);
+        return Ok(None);
     }
     let w = wiki_to_copy(shared).ok_or_else(|| WikiRefused(format!("the team's wiki in {} is not copied on {day}", shared.display())))?;
     // What a copy cut off before its move left behind.
@@ -372,13 +373,20 @@ pub fn copy_wiki(shared: &Path, day: &str, projects: &[String]) -> Result<bool> 
         }
     }
     let tmp = format!("{history}/.wiki-{}", uuid::Uuid::new_v4().simple());
+    let mut notes = Vec::new();
     let made = (|| -> Result<()> {
         make_folders(&home, &tmp)?;
         for rel in wiki_pages(&w, projects) {
-            if let Some(text) = read_in(&w, &rel) {
-                // Read only: a redirect cannot change a copy (X142).
-                write_mode(&home, &format!("{tmp}/{rel}"), &text, 0o400)?;
+            let Some(text) = read_in(&w, &rel) else {
+                let file = std::fs::symlink_metadata(w.join(&rel)).is_ok_and(|m| m.is_file());
+                notes.push(format!("{rel}: {}", if file { "not UTF-8 text, left out" } else { "no longer a file, left out" }));
+                continue;
+            };
+            if std::fs::symlink_metadata(w.join(&rel)).is_ok_and(|m| m.len() > READ_MOST) {
+                notes.push(format!("{rel}: over 1 MiB, cut at 1 MiB"));
             }
+            // Read only: a redirect cannot change a copy (X142).
+            write_mode(&home, &format!("{tmp}/{rel}"), &text, 0o400)?;
         }
         make_folders(&home, &format!("{history}/{day}"))?;
         let to = confined(&home, &dest)?;
@@ -395,7 +403,8 @@ pub fn copy_wiki(shared: &Path, day: &str, projects: &[String]) -> Result<bool> 
     }
     made?;
     drop_old_copies(&home, &history);
-    Ok(true)
+    notes.sort();
+    Ok(Some(notes))
 }
 
 /// The error of a copy [`wiki_to_copy`] refused: no copy is made
@@ -902,7 +911,7 @@ mod tests {
         std::fs::write(w.join("projects/unknown/x.md"), "x\n").unwrap();
         let projects = ["storefront".to_string()];
 
-        assert!(copy_wiki(&shared, "2026-12-05", &projects).unwrap());
+        assert!(copy_wiki(&shared, "2026-12-05", &projects).unwrap().is_some());
         let copy = shared.join("history/2026-12-05/wiki");
         let mut files: Vec<String> = Vec::new();
         let mut folders: Vec<(String, u32)> = Vec::new();
@@ -929,7 +938,7 @@ mod tests {
 
         // Once a day: a later change is not copied over the day's copy.
         std::fs::write(w.join("team/naming.md"), "changed\n").unwrap();
-        assert!(!copy_wiki(&shared, "2026-12-05", &projects).unwrap());
+        assert!(copy_wiki(&shared, "2026-12-05", &projects).unwrap().is_none());
         assert_eq!(std::fs::read_to_string(copy.join("team/naming.md")).unwrap(), "real\n");
         // Nothing in the live wiki was changed or added.
         assert_eq!(std::fs::read_to_string(w.join("team/naming.md")).unwrap(), "changed\n");
@@ -953,7 +962,9 @@ mod tests {
         let w = wiki(&shared);
         std::fs::write(w.join("team/big.md"), "a".repeat(1_048_586)).unwrap();
         std::fs::write(w.join("team/bin.md"), [0xff, 0xfe, 0x00]).unwrap();
-        assert!(copy_wiki(&shared, "2026-12-05", &[]).unwrap());
+        // Said once, by page, with no content, so no restore loses a page
+        // unawares.
+        assert_eq!(copy_wiki(&shared, "2026-12-05", &[]).unwrap().unwrap(), ["team/big.md: over 1 MiB, cut at 1 MiB", "team/bin.md: not UTF-8 text, left out"]);
         let copy = shared.join("history/2026-12-05/wiki/team");
         assert_eq!(std::fs::metadata(copy.join("big.md")).unwrap().len(), 1_048_576);
         assert!(!copy.join("bin.md").exists());
@@ -981,7 +992,7 @@ mod tests {
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
         assert!(wiki_ready(&shared).is_none(), "no chat gets this wiki");
 
-        assert!(copy_wiki(&shared, "2026-12-05", &[]).unwrap());
+        assert!(copy_wiki(&shared, "2026-12-05", &[]).unwrap().is_some());
         let copy = shared.join("history/2026-12-05/wiki");
         let mut names: Vec<String> = std::fs::read_dir(copy.join("team")).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
         names.sort();
@@ -1001,7 +1012,7 @@ mod tests {
         let outside = root.path().join("outside");
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("naming.md"), "secret\n").unwrap();
-        assert!(copy_wiki(&shared, "2026-12-04", &[]).unwrap());
+        assert!(copy_wiki(&shared, "2026-12-04", &[]).unwrap().is_some());
         std::fs::rename(w.join("team"), root.path().join("team-was")).unwrap();
         std::os::unix::fs::symlink(&outside, w.join("team")).unwrap();
         let refused = copy_wiki(&shared, "2026-12-05", &[]).unwrap_err();
@@ -1027,18 +1038,18 @@ mod tests {
         let (_root, _dir, shared) = folders();
         std::fs::write(wiki(&shared).join("team/naming.md"), "real\n").unwrap();
         for d in 1..=30 {
-            assert!(copy_wiki(&shared, &format!("2026-11-{d:02}"), &[]).unwrap());
+            assert!(copy_wiki(&shared, &format!("2026-11-{d:02}"), &[]).unwrap().is_some());
         }
         std::fs::write(shared.join("history/2026-11-01/TEAM.md"), "before\n").unwrap();
         let oldest = shared.join("history/2026-11-01/wiki/team/naming.md");
         assert_eq!(std::fs::metadata(&oldest).unwrap().permissions().mode() & 0o777, 0o400);
-        assert!(copy_wiki(&shared, "2026-12-01", &[]).unwrap());
+        assert!(copy_wiki(&shared, "2026-12-01", &[]).unwrap().is_some());
         let copies: Vec<String> = history(&shared).into_iter().filter(|d| shared.join("history").join(d).join("wiki").is_dir()).collect();
         assert_eq!((copies.len(), copies[0].as_str(), copies[29].as_str()), (30, "2026-11-02", "2026-12-01"));
         assert!(!oldest.exists());
         assert_eq!(std::fs::read_to_string(shared.join("history/2026-11-01/TEAM.md")).unwrap(), "before\n");
         // A day whose copy was all it held goes with it.
-        assert!(copy_wiki(&shared, "2026-12-02", &[]).unwrap());
+        assert!(copy_wiki(&shared, "2026-12-02", &[]).unwrap().is_some());
         assert!(!shared.join("history/2026-11-02").exists());
     }
 
@@ -1049,14 +1060,14 @@ mod tests {
     fn a_folder_in_history_that_is_no_day_is_left_alone() {
         let (_root, _dir, shared) = folders();
         for d in 1..=30 {
-            assert!(copy_wiki(&shared, &format!("2026-11-{d:02}"), &[]).unwrap());
+            assert!(copy_wiki(&shared, &format!("2026-11-{d:02}"), &[]).unwrap().is_some());
         }
         let others = ["0-manual-backup", "1999-01-01x", "2026-02-30", "2026-13-01", "zz-notes"];
         for name in others {
             std::fs::create_dir_all(shared.join("history").join(name).join("wiki/team")).unwrap();
             std::fs::write(shared.join("history").join(name).join("wiki/team/naming.md"), "kept\n").unwrap();
         }
-        assert!(copy_wiki(&shared, "2026-12-01", &[]).unwrap());
+        assert!(copy_wiki(&shared, "2026-12-01", &[]).unwrap().is_some());
         let days: Vec<String> = history(&shared).into_iter().filter(|d| !others.contains(&d.as_str())).collect();
         assert_eq!((days.len(), days[0].as_str(), days[29].as_str()), (30, "2026-11-02", "2026-12-01"));
         for name in others {
@@ -1082,7 +1093,7 @@ mod tests {
         // A crash before the move: the next copy clears it.
         std::fs::create_dir_all(shared.join("history/.wiki-0123/team")).unwrap();
         std::fs::write(shared.join("history/.wiki-0123/team/naming.md"), "half\n").unwrap();
-        assert!(copy_wiki(&shared, "2026-12-06", &[]).unwrap());
+        assert!(copy_wiki(&shared, "2026-12-06", &[]).unwrap().is_some());
         assert_eq!(history(&shared), ["2026-12-05", "2026-12-06"]);
     }
 
