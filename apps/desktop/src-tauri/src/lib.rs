@@ -536,6 +536,21 @@ fn app_info() -> Value {
     })
 }
 
+/// Whether the app starts in the background: on macOS, not activated at
+/// launch, so it neither comes to the front nor takes focus. Only an e2e build
+/// that the e2e harness starts does, which it tells by setting the WebDriver
+/// port (X12); every other start keeps Tauri's default.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn starts_in_background(e2e_build: bool, webdriver_port: Option<&std::ffi::OsStr>) -> bool {
+    e2e_build && webdriver_port.is_some_and(|p| !p.is_empty())
+}
+
+/// Whether this start is in the background, from the build and its environment.
+#[cfg(target_os = "macos")]
+fn in_background() -> bool {
+    starts_in_background(cfg!(feature = "e2e"), std::env::var_os("TAURI_WEBDRIVER_PORT").as_deref())
+}
+
 /// The main window, as `tauri.conf.json` describes it. It is made here
 /// (`"create": false` there) because on macOS its webview needs site
 /// isolation from its first load to run each design card in its own web
@@ -585,6 +600,10 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_plugin_wdio_webdriver::init())
         .plugin(tauri_plugin_wdio::init());
+    // An e2e run leaves the app the user works in at the front: Tauri would
+    // otherwise activate this one at launch, over whichever is active.
+    #[cfg(target_os = "macos")]
+    let builder = if in_background() { builder.activate_ignoring_other_apps(false) } else { builder };
     // Only release builds update themselves (X35): a dev or e2e build has no
     // bundle to replace and must not pick up a published release.
     #[cfg(not(debug_assertions))]
@@ -702,6 +721,18 @@ mod tests {
             args("zed", "/w/fix-cart/a.ts", Some("devbox"), Some("/w/fix-cart")),
             Err(RpcError::new("unsupported", "this app cannot open remote folders"))
         );
+    }
+
+    #[test]
+    fn only_an_e2e_build_run_by_the_e2e_harness_starts_in_the_background() {
+        use std::ffi::OsStr;
+        // The e2e harness sets the WebDriver port; a normal start does not.
+        assert!(starts_in_background(true, Some(OsStr::new("4547"))));
+        assert!(!starts_in_background(true, None));
+        assert!(!starts_in_background(true, Some(OsStr::new(""))));
+        // A normal build keeps Tauri's default focus, even with the variable set.
+        assert!(!starts_in_background(false, None));
+        assert!(!starts_in_background(false, Some(OsStr::new("4547"))));
     }
 
     #[test]
