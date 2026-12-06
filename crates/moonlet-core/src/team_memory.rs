@@ -690,8 +690,11 @@ fn part_label(line: &str) -> Option<(&'static str, &str)> {
 }
 
 /// A line without its list marker: `-`, `*` or `+`, or a number with `.`
-/// or `)`.
+/// or `)`. A line that starts in bold (`**`) has none.
 fn list_item(line: &str) -> &str {
+    if line.starts_with("**") {
+        return line;
+    }
     if let Some(rest) = line.strip_prefix(['-', '*', '+']) {
         return rest.trim_start();
     }
@@ -718,19 +721,15 @@ fn fence(line: &str) -> Option<(char, usize)> {
     (n >= 3).then_some((c, n))
 }
 
-/// The newest real day that starts a line of the History section of
-/// `text`, bare or as a list item, bulleted or numbered, up to three spaces
-/// in. The section starts at a `## History` heading (any letter case, with or
-/// without a colon) or a line that starts with the bold label
-/// `**History**`, whose own line counts when a day follows the label; it
-/// runs to the next `# ` or `## ` heading or bold part label. A day after
-/// `latest` (`YYYY-MM-DD`) is skipped: a future day cannot vouch for a page;
-/// the first of those comes second, so the page is read again once it is
-/// reached. Inside a fenced code block nothing counts.
-fn newest_history_day(text: &str, latest: &str) -> (Option<String>, Option<String>) {
+/// The lines of `text`'s part `part` ("current", "history" or "sources"),
+/// without their list markers, up to three spaces in. The part starts at a
+/// `## <Part>` heading (any letter case, with or without a colon) or a line
+/// that starts with the bold label `**<Part>**`, whose own line counts with
+/// what follows the label; it runs to the next `# ` or `## ` heading or bold
+/// part label. Inside a fenced code block nothing counts.
+fn part_lines<'a>(text: &'a str, part: &str) -> Vec<&'a str> {
     let mut inside = false;
-    let mut newest: Option<&str> = None;
-    let mut ahead: Option<&str> = None;
+    let mut out = Vec::new();
     let mut open: Option<(char, usize)> = None;
     for line in text.lines() {
         if let Some((c, n)) = open {
@@ -747,25 +746,32 @@ fn newest_history_day(text: &str, latest: &str) -> (Option<String>, Option<Strin
         }
         if let Some(head) = unindented(line).filter(|t| t.starts_with("# ") || t.starts_with("## ")) {
             // `## History`, `## history` or `## History:`.
-            inside = head.strip_prefix("## ").is_some_and(|h| h.trim().trim_end_matches(':').trim_end().eq_ignore_ascii_case("history"));
+            inside = head.strip_prefix("## ").is_some_and(|h| h.trim().trim_end_matches(':').trim_end().eq_ignore_ascii_case(part));
             continue;
         }
-        let item = match part_label(line) {
-            // The label's own line counts when a day follows it.
+        match part_label(line) {
             Some((name, after)) => {
-                inside = name.eq_ignore_ascii_case("history");
-                if !inside {
-                    continue;
+                inside = name.eq_ignore_ascii_case(part);
+                if inside {
+                    out.push(after);
                 }
-                after
             }
-            None if !inside => continue,
             // Up to three spaces in; four is code.
-            None => match unindented(line) {
-                Some(t) => list_item(t),
-                None => continue,
-            },
-        };
+            None if inside => out.extend(unindented(line).map(list_item)),
+            None => {}
+        }
+    }
+    out
+}
+
+/// The newest real day that starts a line of the History part of `text`
+/// ([`part_lines`]). A day after `latest` (`YYYY-MM-DD`) is skipped: a
+/// future day cannot vouch for a page; the first of those comes second, so
+/// the page is read again once it is reached.
+fn newest_history_day(text: &str, latest: &str) -> (Option<String>, Option<String>) {
+    let mut newest: Option<&str> = None;
+    let mut ahead: Option<&str> = None;
+    for item in part_lines(text, "history") {
         let Some(day) = item.get(..10) else { continue };
         let ends = item[10..].chars().next().is_none_or(|c| !c.is_ascii_alphanumeric());
         if !ends || !is_day(day) {
@@ -778,6 +784,30 @@ fn newest_history_day(text: &str, latest: &str) -> (Option<String>, Option<Strin
         }
     }
     (newest.map(str::to_string), ahead.map(str::to_string))
+}
+
+/// Whether a line of `text`'s Current part says `Permanent: yes` (5g):
+/// `Permanent` bold or not, the colon inside or after the bold, any letter
+/// case, spaces about the colon, and nothing after `yes`.
+fn is_permanent(text: &str) -> bool {
+    part_lines(text, "current").into_iter().any(|item| {
+        let (name, rest) = match item.strip_prefix("**") {
+            Some(r) => match r.find("**") {
+                Some(end) => (&r[..end], &r[end + 2..]),
+                None => return false,
+            },
+            None => match item.find(':') {
+                Some(at) => (&item[..at], &item[at..]),
+                None => return false,
+            },
+        };
+        let name = name.trim();
+        let (name, rest) = match name.strip_suffix(':') {
+            Some(n) => (n.trim_end(), Some(rest)),
+            None => (name, rest.trim_start().strip_prefix(':')),
+        };
+        name.eq_ignore_ascii_case("permanent") && rest.is_some_and(|r| r.trim().eq_ignore_ascii_case("yes"))
+    })
 }
 
 /// A page as the wiki index keeps it (5f): when it was read, by its size
@@ -794,6 +824,8 @@ struct IndexedPage {
     /// read again once that day is reached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ahead: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    permanent: bool,
 }
 
 /// A host's index of one workspace's wiki (X142 5f): each page's title and
@@ -802,11 +834,18 @@ struct IndexedPage {
 /// folder and never synced; each host builds it from its own pages.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WikiIndex {
+    /// Which pages it knows of: [`INDEX_VERSION`] when kept; one kept by an
+    /// older daemon, which knew less of a page, is read anew.
+    #[serde(default)]
+    version: u32,
     pages: std::collections::BTreeMap<String, IndexedPage>,
     /// Changed since it was last saved: a save that failed is tried again.
     #[serde(skip)]
     unsaved: bool,
 }
+
+/// The kept index's version: 1 from 5g, when pages became permanent.
+const INDEX_VERSION: u32 = 1;
 
 /// A wiki file's size and change time (ns since the epoch, before it
 /// negative), not following a link.
@@ -829,13 +868,13 @@ impl WikiIndex {
         if f.take(INDEX_FILE_MOST + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > INDEX_FILE_MOST {
             return Self::default();
         }
-        serde_json::from_slice(&bytes).unwrap_or_default()
+        serde_json::from_slice::<Self>(&bytes).ok().filter(|i| i.version == INDEX_VERSION).unwrap_or_default()
     }
 
     /// Keeps the index as `dir/name`, readable by this user only, written
     /// through a new file and never through a link.
     pub fn save(&mut self, dir: &Path, name: &str) -> Result<()> {
-        write(dir, name, &serde_json::to_string(self)?)?;
+        write(dir, name, &serde_json::to_string(&Self { version: INDEX_VERSION, pages: self.pages.clone(), unsaved: false })?)?;
         self.unsaved = false;
         Ok(())
     }
@@ -880,7 +919,7 @@ impl WikiIndex {
             // One that does not open or read (mode 0000, an I/O error) is
             // indexed by its name, so it is not pending: it is tried again
             // once it changes.
-            let unread = IndexedPage { size, mtime_ns, title: file_title(&path), history: None, ahead: None };
+            let unread = IndexedPage { size, mtime_ns, title: file_title(&path), history: None, ahead: None, permanent: false };
             // What was read is what the file was when opened: its size then
             // is charged, never more than the budget left.
             let opened = open_file(&home, &format!("{rel}/{path}")).ok().and_then(|(f, _)| Some((size_and_time(&f.metadata().ok()?), f)));
@@ -896,8 +935,8 @@ impl WikiIndex {
                     *budget -= bytes.len() as u64;
                     match read {
                         Ok(_) => {
-                            let (title, history, ahead) = page_facts(&path, &bytes, &latest, bytes.len() as u64 == size);
-                            IndexedPage { size, mtime_ns, title, history, ahead }
+                            let (title, history, ahead, permanent) = page_facts(&path, &bytes, &latest, bytes.len() as u64 == size);
+                            IndexedPage { size, mtime_ns, title, history, ahead, permanent }
                         }
                         Err(_) => IndexedPage { size, mtime_ns, ..unread },
                     }
@@ -915,14 +954,15 @@ impl WikiIndex {
 /// A page's title and newest History day from its first bytes, at most
 /// [`HISTORY_READ_MOST`]: the title from its first [`TITLE_READ_MOST`],
 /// else its file name.
-fn page_facts(path: &str, bytes: &[u8], latest: &str, whole: bool) -> (String, Option<String>, Option<String>) {
+fn page_facts(path: &str, bytes: &[u8], latest: &str, whole: bool) -> (String, Option<String>, Option<String>, bool) {
     let mut rest = bytes;
     // A line cut at 64 KiB is not read: its day may go on. A page read
     // whole keeps its last line.
     if !whole {
         rest = &rest[..rest.iter().rposition(|&b| b == b'\n').map_or(0, |n| n + 1)];
     }
-    let (history, ahead) = newest_history_day(&String::from_utf8_lossy(rest), latest);
+    let text = String::from_utf8_lossy(rest);
+    let ((history, ahead), permanent) = (newest_history_day(&text, latest), is_permanent(&text));
     let head = &bytes[..bytes.len().min(TITLE_READ_MOST as usize)];
     // Cut inside a character at 4 KiB, the title is what reads; a page not
     // text is titled by its name.
@@ -932,7 +972,7 @@ fn page_facts(path: &str, bytes: &[u8], latest: &str, whole: bool) -> (String, O
         Err(_) => "",
     };
     let named = whole.lines().filter_map(|l| l.strip_prefix("# ")).map(clean_title).find(|t| !t.is_empty());
-    (named.unwrap_or_else(|| file_title(path)), history, ahead)
+    (named.unwrap_or_else(|| file_title(path)), history, ahead, permanent)
 }
 
 /// A page's file name without `.md`.
@@ -952,9 +992,9 @@ pub fn wiki_list(shared: &Path, projects: &[String], index: &WikiIndex) -> WikiL
         let (size, mtime_ns) = size_and_time(&meta);
         let changed = u64::try_from(mtime_ns / 1_000_000).unwrap_or(0);
         let read = index.pages.get(&path).filter(|p| (p.size, p.mtime_ns) == (size, mtime_ns));
-        let (title, history, pending) = match read {
-            Some(p) => (p.title.clone(), p.history.clone(), false),
-            None => (file_title(&path), None, true),
+        let (title, history, pending, permanent) = match read {
+            Some(p) => (p.title.clone(), p.history.clone(), false, p.permanent),
+            None => (file_title(&path), None, true, false),
         };
         let mut parts = path.split('/');
         let (group, project) = match (parts.next(), parts.next(), parts.next()) {
@@ -962,7 +1002,7 @@ pub fn wiki_list(shared: &Path, projects: &[String], index: &WikiIndex) -> WikiL
             (Some("team"), ..) => ("team", None),
             _ => ("index", None),
         };
-        Some(WikiPage { group: group.into(), project, title, changed, path, history, pending })
+        Some(WikiPage { group: group.into(), project, title, changed, path, history, pending, permanent })
     });
     let (pages, cut) = within_list_cap(pages, LIST_MOST_BYTES);
     let more = more || cut;
@@ -2469,7 +2509,7 @@ mod tests {
     /// and says there is more.
     #[test]
     fn the_list_stops_at_its_size_cap() {
-        let page = |n: usize| WikiPage { path: format!("team/p-{n}.md"), group: "team".into(), project: None, title: "t".repeat(100), changed: 0, history: None, pending: false };
+        let page = |n: usize| WikiPage { path: format!("team/p-{n}.md"), group: "team".into(), project: None, title: "t".repeat(100), changed: 0, history: None, pending: false, permanent: false };
         let size = serde_json::to_vec(&page(0)).unwrap().len();
         let (kept, more) = within_list_cap((0..10).map(page), (size + 1) * 3);
         assert_eq!((kept.len(), more), (3, true));
@@ -2568,6 +2608,47 @@ mod tests {
 
     fn histories(shared: &Path) -> Vec<(String, Option<String>)> {
         indexed_list(shared, &[]).pages.into_iter().map(|p| (p.path, p.history)).collect()
+    }
+
+    /// X142 5g: a page is permanent only by a `Permanent: yes` line in its
+    /// Current part (`## Current` or the bold label), bold or not, any
+    /// letter case, spaces about the colon, as a list item or a bare line;
+    /// `no`, the line outside Current, in a code fence or block, mid-line,
+    /// or past the first 64 KiB is not.
+    #[test]
+    fn a_page_is_permanent_only_by_a_permanent_yes_line_in_its_current_part() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        page(&w, "team/a-heading.md", "# A\n\n## Current\n\nPermanent: yes\n\n## History\n\n- 2020-01-02: first.\n");
+        page(&w, "team/b-bold.md", "# B\n\n**Current**\n- **Permanent**: YES\n\n**History**\n- 2020-01-02: first.\n");
+        page(&w, "team/c-label-line.md", "**current**: Permanent : yes\n");
+        page(&w, "team/d-bold-colon.md", "## current:\n**Permanent:** Yes\n");
+        page(&w, "team/e-no.md", "## Current\nPermanent: no\n");
+        page(&w, "team/f-outside.md", "# F\n\nPermanent: yes\n\n## History\nPermanent: yes\n\n## Sources\nPermanent: yes\n");
+        page(&w, "team/g-fence.md", "## Current\n```\nPermanent: yes\n```\n");
+        page(&w, "team/h-indented.md", "## Current\n    Permanent: yes\n");
+        page(&w, "team/i-mid-line.md", "## Current\nThis is Permanent: yes\n");
+        page(&w, "team/j-past-64-kib.md", &format!("## Current\n{}Permanent: yes\n", "a line of words\n".repeat(4_200)));
+        page(&w, "team/k-more-words.md", "## Current\nPermanent: yes, for now\n");
+        let permanent = indexed_list(&shared, &[]).pages.into_iter().filter(|p| p.permanent).map(|p| p.path).collect::<Vec<_>>();
+        assert_eq!(permanent, ["team/a-heading.md", "team/b-bold.md", "team/c-label-line.md", "team/d-bold-colon.md"]);
+    }
+
+    /// X142 5g: an index kept before pages could be permanent says nothing
+    /// of it, so it is read anew rather than trusted.
+    #[test]
+    fn an_index_kept_before_permanent_pages_is_read_anew() {
+        let (root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        let text = "# Release\n\n## Current\n\nPermanent: yes\n";
+        page(&w, "team/release.md", text);
+        let state = root.path().join("state");
+        std::fs::create_dir_all(state.join("wiki-index")).unwrap();
+        // As 5f kept it: the page's size and time, its title, no version.
+        let kept = format!(r#"{{"pages":{{"team/release.md":{{"size":{},"mtime_ns":1796439600000000000,"title":"Release"}}}}}}"#, text.len());
+        std::fs::write(state.join("wiki-index/w1.json"), kept).unwrap();
+        let loaded = WikiIndex::load(&state, "wiki-index/w1.json");
+        assert_eq!(in_index(&shared, &loaded), [("team/release.md".to_string(), "release".to_string(), None, true)]);
     }
 
     /// X142 U5: a page's `history` is the newest real day that starts a
