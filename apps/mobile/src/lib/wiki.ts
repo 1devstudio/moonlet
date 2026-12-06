@@ -1,6 +1,6 @@
 // The team wiki on the phone (X142 phase 5): what VoiceOver reads for a row.
 // Grouping, titles, ages and search lines are the desktop's `teamWiki.ts`.
-import type { WikiPage } from "@desktop/lib/protocol";
+import type { HostStatus, WikiPage } from "@desktop/lib/protocol";
 import { ageWords, groupLabel, isStale, pageCount, pageTitle } from "@desktop/lib/teamWiki";
 import type { LayoutKind } from "./layout";
 
@@ -41,6 +41,16 @@ export function wikiRowText(r: { pages: number; more: boolean; workspace?: strin
   const name = r.memory ? "Team wiki" : r.workspace ? `Wiki · ${r.workspace}` : "Wiki";
   const count = r.pages > 0 || r.more ? pageCount(r.pages, r.more) : "";
   return { name, count, label: [name, count, r.memory && "shared by the whole team"].filter(Boolean).join(", ") };
+}
+
+/** Why the wiki can't be read, from the phone's status of the Mac it is on:
+ *  "Not paired with Studio Mac any more", "Can't reach Studio Mac"; null while
+ *  connected, when the daemon's own error says why. A Mac the phone no longer
+ *  lists was forgotten or unpaired. */
+export function hostTrouble(h: { status: HostStatus; label: string } | undefined): string | null {
+  if (!h) return "Not paired with the Mac any more";
+  if (h.status === "connected") return null;
+  return h.status === "refused" ? `Not paired with ${h.label} any more` : `Can't reach ${h.label}`;
 }
 
 /** The device in "unavailable on this iPhone": the phone layout is an iPhone, the others an iPad (X126). */

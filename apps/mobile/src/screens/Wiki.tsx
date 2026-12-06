@@ -8,10 +8,10 @@ import { markParts } from "@desktop/lib/artifacts";
 import type { WikiHits, WikiList, WikiPage } from "@desktop/lib/protocol";
 import { type WikiCall, hitGroups, isStale, listWiki, pageTitle, searchLine, searchNote, searchWiki, shortAge, unavailableLine, wikiGroups } from "@desktop/lib/teamWiki";
 import { ProjectMarkView } from "@desktop/components/SessionRowView";
-import { type Screen, showScreen } from "../lib/app";
+import { type Screen, showScreen, useApp } from "../lib/app";
 import { errorText } from "../lib/busy";
 import { useNow } from "../lib/now";
-import { backLabel, deviceName, hitLabel, offersWiki, voiceOverLabel, wikiRowText } from "../lib/wiki";
+import { backLabel, deviceName, hitLabel, hostTrouble, offersWiki, voiceOverLabel, wikiRowText } from "../lib/wiki";
 import { useLayout } from "../lib/layout";
 import { Btn, cx } from "../components/ui";
 
@@ -102,12 +102,12 @@ function Skeleton() {
   );
 }
 
-function Failed({ title, error, onRetry }: { title: string; error: string; onRetry: () => void }) {
+function Failed({ title, error, onRetry }: { title: string; error: string | null; onRetry: () => void }) {
   return (
     <div role="alert" className="flex flex-col items-center gap-2 px-6 pt-16 text-center">
       <AlertTriangle size={22} className="text-muted" />
       <span className="text-[15px] font-semibold">{title}</span>
-      <span className="text-[13.5px] leading-snug text-muted">{error}</span>
+      {error && <span className="text-[13.5px] leading-snug text-muted">{error}</span>}
       <Btn className="mt-2 h-10 px-5" onClick={onRetry}>
         Try again
       </Btn>
@@ -136,11 +136,19 @@ function ListView({ screen }: { screen: WikiScreenRef }) {
   const open = (path: string) => showScreen({ ...screen, path, from: { ...screen, query } });
   const device = deviceName(useLayout().kind);
 
-  if (error) return <Failed title={`Couldn't read the wiki on this ${device}`} error={error} onRetry={reload} />;
+  // The link's own error names the Mac by its id: say what the phone knows instead.
+  const trouble = hostTrouble(useApp((s) => s.hosts[host]));
+  if (error) return trouble ? <Failed title={trouble} error={null} onRetry={reload} /> : <Failed title={`Couldn't read the wiki on this ${device}`} error={error} onRetry={reload} />;
   if (!list) return <Skeleton />;
   const found = hits ? hitGroups(hits.found.hits, pages) : null;
   return (
     <div className="flex flex-col pt-2">
+      {trouble && (
+        <p role="status" className="m-0 mb-3 flex items-center gap-2 rounded-[12px] border border-border bg-panel px-3.5 py-2.5 text-[13.5px] text-muted">
+          <AlertTriangle size={16} className="flex-none" />
+          {trouble}
+        </p>
+      )}
       {!list.available && (
         <div role="alert" className="mb-3 flex items-start gap-2.5 rounded-[12px] border border-[#4a3b17] bg-[#2a2210] px-3.5 py-3 text-[13.5px] leading-snug">
           <AlertTriangle size={16} className="mt-0.5 flex-none text-[#e0b34a]" />
