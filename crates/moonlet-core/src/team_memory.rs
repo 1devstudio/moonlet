@@ -355,6 +355,7 @@ fn real(p: &Path) -> PathBuf {
 /// so a day is either whole or missing. The last [`NIGHTS_KEPT`] days are
 /// kept.
 pub fn copy_wiki(shared: &Path, day: &str, projects: &[String]) -> Result<Option<Vec<String>>> {
+    use std::os::unix::fs::MetadataExt;
     if !is_day(day) {
         bail!("{day} is no day");
     }
@@ -365,7 +366,15 @@ pub fn copy_wiki(shared: &Path, day: &str, projects: &[String]) -> Result<Option
         return Ok(None);
     }
     let w = wiki_to_copy(shared).ok_or_else(|| WikiRefused(format!("the team's wiki in {} is not copied on {day}", shared.display())))?;
-    // What a copy cut off before its move left behind.
+    // One copy of the workspace at a time, whoever makes it: a copy the
+    // lock is taken for skips, to be tried at the next check.
+    make_folders(&home, &history)?;
+    let Some(_lock) = CopyLock::take(&confined(&home, &format!("{history}/{COPY_LOCK}"))?)? else { return Ok(None) };
+    if std::fs::symlink_metadata(confined(&home, &dest)?).is_ok() {
+        return Ok(None);
+    }
+    // What a copy cut off before its move left behind: with the lock held,
+    // no other copy is under way.
     for e in confined(&home, &history).and_then(|h| Ok(std::fs::read_dir(h)?)).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         if name.starts_with(".wiki-") && std::fs::symlink_metadata(e.path()).is_ok_and(|m| m.is_dir()) {
@@ -376,6 +385,7 @@ pub fn copy_wiki(shared: &Path, day: &str, projects: &[String]) -> Result<Option
     let mut notes = Vec::new();
     let made = (|| -> Result<()> {
         make_folders(&home, &tmp)?;
+        let made_as = std::fs::symlink_metadata(confined(&home, &tmp)?)?.ino();
         for rel in wiki_pages(&w, projects) {
             let Some(text) = read_in(&w, &rel) else {
                 let file = std::fs::symlink_metadata(w.join(&rel)).is_ok_and(|m| m.is_file());
@@ -387,6 +397,10 @@ pub fn copy_wiki(shared: &Path, day: &str, projects: &[String]) -> Result<Option
             }
             // Read only: a redirect cannot change a copy (X142).
             write_mode(&home, &format!("{tmp}/{rel}"), &text, 0o400)?;
+        }
+        // Still the folder this copy made, or some pages went with another.
+        if std::fs::symlink_metadata(confined(&home, &tmp)?).map(|m| m.ino()).ok() != Some(made_as) {
+            bail!("the copy of {day} was changed by someone else while it was made, and is dropped");
         }
         make_folders(&home, &format!("{history}/{day}"))?;
         let to = confined(&home, &dest)?;
@@ -405,6 +419,39 @@ pub fn copy_wiki(shared: &Path, day: &str, projects: &[String]) -> Result<Option
     drop_old_copies(&home, &history);
     notes.sort();
     Ok(Some(notes))
+}
+
+/// The lock file in history/ a copy holds: a dot name, never a day.
+const COPY_LOCK: &str = ".copy.lock";
+
+/// The lock one copy at a time holds, let go when dropped.
+struct CopyLock(std::fs::File);
+
+impl CopyLock {
+    /// The lock on `file`, opened with no link followed; none when another
+    /// copy holds it.
+    fn take(file: &Path) -> Result<Option<CopyLock>> {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::io::AsRawFd;
+        let f = std::fs::OpenOptions::new().read(true).write(true).create(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(file)?;
+        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(Some(CopyLock(f)));
+        }
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() == Some(libc::EWOULDBLOCK) {
+            return Ok(None);
+        }
+        Err(e.into())
+    }
+}
+
+impl Drop for CopyLock {
+    /// Let go outright: a process forked meanwhile may still hold the file
+    /// until it runs its program, and would keep the lock with it.
+    fn drop(&mut self) {
+        use std::os::unix::io::AsRawFd;
+        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+    }
 }
 
 /// Moves the made copy `from` to the day's place `to`. A day another
@@ -957,9 +1004,10 @@ mod tests {
         assert_eq!(history(&shared), ["2026-12-05"]);
     }
 
-    /// What the shared folder's history/ holds, by name, sorted.
+    /// What the shared folder's history/ holds, by name, sorted, but the
+    /// copy's lock file.
     fn history(shared: &Path) -> Vec<String> {
-        let mut names: Vec<String> = std::fs::read_dir(shared.join("history")).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        let mut names: Vec<String> = std::fs::read_dir(shared.join("history")).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).filter(|n| n != ".copy.lock").collect();
         names.sort();
         names
     }
@@ -1119,6 +1167,41 @@ mod tests {
         let err = move_in(&from, &to, "2026-12-05").unwrap_err().to_string();
         assert_eq!(err, "the copy of 2026-12-05 is there already");
         assert_eq!(std::fs::read_to_string(to.join("team/naming.md")).unwrap(), "theirs\n");
+    }
+
+    /// X142 phase 2: two copies of one workspace's wiki made at once (two
+    /// daemons on one home) leave each day whole: the one that does not make
+    /// it skips, or says the day is there already.
+    #[test]
+    fn two_copies_at_once_leave_each_day_whole() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        for n in 0..200 {
+            std::fs::write(w.join(format!("team/page-{n:03}.md")), "x".repeat(2000)).unwrap();
+        }
+        let pages = 201; // and index.md
+        for d in 1..=4 {
+            let day = format!("2026-11-{d:02}");
+            let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let racers: Vec<_> = (0..2u64)
+                .map(|i| {
+                    let (shared, day, start) = (shared.clone(), day.clone(), start.clone());
+                    std::thread::spawn(move || {
+                        start.wait();
+                        std::thread::sleep(std::time::Duration::from_millis(i * 3 * d));
+                        copy_wiki(&shared, &day, &[]).map_err(|e| e.to_string())
+                    })
+                })
+                .collect();
+            let results: Vec<_> = racers.into_iter().map(|r| r.join().unwrap()).collect();
+            assert_eq!(results.iter().filter(|r| matches!(r, Ok(Some(_)))).count(), 1, "{day}: {results:?}");
+            for r in &results {
+                assert!(matches!(r, Ok(_)) || *r == Err(format!("the copy of {day} is there already")), "{day}: {r:?}");
+            }
+            let copied = std::fs::read_dir(shared.join(format!("history/{day}/wiki/team"))).unwrap().count() + 1;
+            assert_eq!(copied, pages, "{day} is whole");
+        }
+        assert!(history(&shared).iter().all(|n| !n.starts_with(".wiki-")), "{:?}", history(&shared));
     }
 
     /// X142 phase 2: a FIFO where a file is read returns at once, so no
