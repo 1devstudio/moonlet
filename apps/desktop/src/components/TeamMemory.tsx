@@ -1,11 +1,14 @@
 // A teammate's Memory tab (X133): the two files every chat starts with,
 // what the last night changed, the daily log and the topic notes; and the
 // dialog that shows a file, edits it, or puts an earlier night back.
+import { ChevronRight } from "lucide-react";
 import { useEffect, useState } from "react";
+import { rpc } from "../lib/daemon";
 import type { MemoryHit, Teammate } from "../lib/protocol";
 import { useStore } from "../lib/store";
 import { MEMORY_LIMIT, type MemoryRow, charCount, dayOf, editable, fileNote, fits, memoryRows, nightDiff } from "../lib/teamMemory";
-import { loadMemory, readMemory, restoreMemory, saveMemory, searchMemory, teamOf, useTeam } from "../lib/teamStore";
+import { loadMemory, openWiki, readMemory, restoreMemory, saveMemory, searchMemory, teamOf, useTeam } from "../lib/teamStore";
+import { listWiki, pageCount } from "../lib/teamWiki";
 import { Card, Row, Section } from "./settings/controls";
 import { Button, Dialog, inputCls, selectCls } from "./ui";
 
@@ -29,6 +32,15 @@ export function Memory({ host, t }: { host: string; t: Teammate }) {
   const [hits, setHits] = useState<MemoryHit[] | null>(null);
   const [current, setCurrent] = useState<string | null>(null);
   useEffect(() => void loadMemory(host, t.id), [host, t.id]);
+  const [wikiPages, setWikiPages] = useState<{ n: number; more: boolean } | null>(null);
+  useEffect(() => {
+    let live = true;
+    listWiki((m, p) => rpc(host, m, p), t.workspace).then(
+      (l) => live && setWikiPages({ n: l.pages.length, more: l.more }),
+      () => live && setWikiPages(null),
+    );
+    return () => void (live = false);
+  }, [host, t.workspace]);
   // What the last night changed is read against the file as it is now.
   useEffect(() => {
     let live = true;
@@ -54,6 +66,13 @@ export function Memory({ host, t }: { host: string; t: Teammate }) {
   return (
     <aside aria-label="Memory" className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-4">
       <input aria-label="Search memory" className={inputCls} placeholder={`Search ${t.name}'s memory`} value={query} onChange={(e) => setQuery(e.target.value)} />
+      <Card>
+        <button type="button" data-team-wiki className="flex items-center gap-3 px-4 py-3 text-left hover:bg-hover" onClick={() => openWiki(host, t.workspace, { id: t.id, tab: "Memory" })}>
+          <span className="ui-text-13 min-w-0 flex-1 truncate">Team wiki</span>
+          {wikiPages && <span className="ui-text-12 shrink-0 text-muted">{pageCount(wikiPages.n, wikiPages.more)}</span>}
+          <ChevronRight size={14} className="shrink-0 text-faint" />
+        </button>
+      </Card>
       {hits ? (
         <Section title="Found" hint={hits.length === 0 ? "Nothing found." : undefined}>
           {hits.length > 0 && (

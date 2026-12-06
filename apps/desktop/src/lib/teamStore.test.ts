@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { startTeam, teamOf, useTeam } from "./teamStore";
+import { openOverview, openTeammate, openWiki, startTeam, teamOf, teamPageShown, useTeam } from "./teamStore";
 
 /** What the daemon answers, by method. */
 const answers = vi.hoisted(() => ({}) as Record<string, () => unknown>);
@@ -23,6 +23,8 @@ vi.mock("./store", () => ({
   errorToast: vi.fn(),
   useStore: {
     getState: () => ({ hosts: app.hosts }),
+    // Opening a team page also closes History and Artifacts there.
+    setState: vi.fn(),
     subscribe: (cb: (s: unknown, p: unknown) => void) => {
       app.listeners.push(cb);
       return () => {};
@@ -57,5 +59,19 @@ describe("the teammates the app keeps (X127)", () => {
     ];
     await hostsBecome({ local: { id: "local", status: "connected" } });
     expect(teamOf(useTeam.getState(), "local").map((t) => t.name)).toEqual(["Marvin", "Watson"]);
+  });
+});
+
+describe("teamPageShown", () => {
+  it("is true while a teammate's page, the team overview or the team wiki fills the main area, so no session row is marked", () => {
+    useTeam.setState({ open: null, overview: null, wiki: null });
+    expect(teamPageShown(useTeam.getState())).toBe(false);
+    openTeammate("local", "t1");
+    expect(teamPageShown(useTeam.getState())).toBe(true);
+    openOverview("local", "w1");
+    expect(teamPageShown(useTeam.getState())).toBe(true);
+    openWiki("local", "w1");
+    expect(teamPageShown(useTeam.getState())).toBe(true);
+    useTeam.setState({ open: null, overview: null, wiki: null });
   });
 });
