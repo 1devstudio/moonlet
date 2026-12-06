@@ -120,12 +120,12 @@ function ListView({ screen }: { screen: WikiScreenRef }) {
   const { list, error, reload } = useWikiList(host, workspace);
   const now = useNow();
   const [query, setQuery] = useState(screen.query ?? "");
-  const [hits, setHits] = useState<{ query: string; found: WikiHits } | null>(null);
+  const [hits, setHits] = useState<{ query: string; found: WikiHits; error?: string } | null>(null);
   useEffect(() => {
     const q = query.trim();
     if (!q) return setHits(null);
     let live = true;
-    const wait = setTimeout(() => void searchWiki(callOn(host), workspace, q).then((found) => live && setHits({ query: q, found }), () => live && setHits({ query: q, found: { hits: [], more: false } })), 200);
+    const wait = setTimeout(() => void searchWiki(callOn(host), workspace, q).then((found) => live && setHits({ query: q, found }), (e) => live && setHits({ query: q, found: { hits: [], more: false }, error: errorText(e) })), 200);
     return () => {
       live = false;
       clearTimeout(wait);
@@ -136,7 +136,7 @@ function ListView({ screen }: { screen: WikiScreenRef }) {
   const open = (path: string) => showScreen({ ...screen, path, from: { ...screen, query } });
   const device = deviceName(useLayout().kind);
 
-  if (!list && error) return <Failed title={`Couldn't read the wiki on this ${device}`} error={error} onRetry={reload} />;
+  if (error) return <Failed title={`Couldn't read the wiki on this ${device}`} error={error} onRetry={reload} />;
   if (!list) return <Skeleton />;
   const found = hits ? hitGroups(hits.found.hits, pages) : null;
   return (
@@ -169,9 +169,19 @@ function ListView({ screen }: { screen: WikiScreenRef }) {
           </label>
           {found && hits ? (
             <>
-              <p role="status" className="m-0 px-1 pt-3 text-[13px] text-muted">
-                {searchLine(hits.query, found.reduce((n, g) => n + g.pages.length, 0), hits.found.more)}
-              </p>
+              {hits.error ? (
+                <p role="alert" className="m-0 px-1 pt-3 text-[13px] text-error">{`Couldn't search the wiki: ${hits.error}`}</p>
+              ) : found.length === 0 && !hits.found.more ? (
+                <div role="status" className="flex flex-col items-center gap-2 px-6 pt-16 text-center">
+                  <Search size={22} className="text-muted" />
+                  <span className="text-[15px] font-semibold">{searchLine(hits.query, 0, false)}</span>
+                  <span className="text-[13.5px] leading-snug text-muted">Search reads the titles and text of every page in the wiki.</span>
+                </div>
+              ) : (
+                <p role="status" className="m-0 px-1 pt-3 text-[13px] text-muted">
+                  {searchLine(hits.query, found.reduce((n, g) => n + g.pages.length, 0), hits.found.more)}
+                </p>
+              )}
               {found.map((g) => (
                 <div key={g.key}>
                   {g.label && <GroupHead label={g.label} project={g.key !== "team"} />}
