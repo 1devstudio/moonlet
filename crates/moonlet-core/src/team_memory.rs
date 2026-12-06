@@ -714,8 +714,9 @@ fn fence(line: &str) -> Option<(char, usize)> {
 }
 
 /// The newest real day that starts a line of the History section of
-/// `text`, bare or as a list item, bulleted or numbered. The section starts
-/// at a `## History` heading or a line that starts with the bold label
+/// `text`, bare or as a list item, bulleted or numbered, up to three spaces
+/// in. The section starts at a `## History` heading (any letter case, with or
+/// without a colon) or a line that starts with the bold label
 /// `**History**`, whose own line counts when a day follows the label; it
 /// runs to the next `# ` or `## ` heading or bold part label. A day after
 /// `latest` (`YYYY-MM-DD`) is skipped: a future day cannot vouch for a page.
@@ -737,8 +738,9 @@ fn newest_history_day(text: &str, latest: &str) -> Option<String> {
             open = Some(f);
             continue;
         }
-        if line.starts_with("# ") || line.starts_with("## ") {
-            inside = line.trim_end() == "## History";
+        if let Some(head) = unindented(line).filter(|t| t.starts_with("# ") || t.starts_with("## ")) {
+            // `## History`, `## history` or `## History:`.
+            inside = head.strip_prefix("## ").is_some_and(|h| h.trim().trim_end_matches(':').trim_end().eq_ignore_ascii_case("history"));
             continue;
         }
         let item = match part_label(line) {
@@ -751,7 +753,11 @@ fn newest_history_day(text: &str, latest: &str) -> Option<String> {
                 after
             }
             None if !inside => continue,
-            None => list_item(line),
+            // Up to three spaces in; four is code.
+            None => match unindented(line) {
+                Some(t) => list_item(t),
+                None => continue,
+            },
         };
         let Some(day) = item.get(..10) else { continue };
         let ends = item[10..].chars().next().is_none_or(|c| !c.is_ascii_alphanumeric());
@@ -2374,6 +2380,29 @@ mod tests {
         assert_eq!(
             histories(&shared),
             [("index.md".into(), None), ("team/a-typo.md".into(), Some("2026-03-04".into())), ("team/b-later.md".into(), None), ("team/c-tomorrow.md".into(), Some(in_days(1)))]
+        );
+    }
+
+    /// X142 U5 (Noa O5): the `## History` heading takes any letter case and
+    /// a colon, as the bold label does, and items may be indented up to
+    /// three spaces; four is code, and `### History` stays no section.
+    #[test]
+    fn a_history_heading_takes_any_case_and_items_up_to_three_spaces_in() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        page(&w, "team/a-lower.md", "## history\n- 2026-03-04: lower case.\n");
+        page(&w, "team/b-colon.md", "## HISTORY:\n2026-03-05: with a colon.\n");
+        page(&w, "team/c-indent.md", "## History\n   - 2026-03-06: three spaces.\n    - 2026-09-09: four is code.\n  1. 2026-03-01: numbered.\n");
+        page(&w, "team/d-h3.md", "### History\n- 2026-03-07: not a section.\n");
+        assert_eq!(
+            histories(&shared),
+            [
+                ("index.md".into(), None),
+                ("team/a-lower.md".into(), Some("2026-03-04".into())),
+                ("team/b-colon.md".into(), Some("2026-03-05".into())),
+                ("team/c-indent.md".into(), Some("2026-03-06".into())),
+                ("team/d-h3.md".into(), None),
+            ]
         );
     }
 
