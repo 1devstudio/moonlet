@@ -500,12 +500,8 @@ impl DesignCopies {
     }
 
     fn save(&self, kept: &BTreeMap<String, Local>) -> Result<()> {
-        let path = self.copies_file();
-        std::fs::create_dir_all(path.parent().context("no folder")?)?;
-        let tmp = path.with_extension(format!("json.{}", uuid::Uuid::new_v4()));
-        std::fs::write(&tmp, serde_json::to_vec_pretty(kept)?)?;
-        std::fs::rename(&tmp, &path)?;
-        Ok(())
+        // This user's alone to read, as the rest of moonlet's state.
+        crate::mobile::write_private(&self.copies_file(), &serde_json::to_vec_pretty(kept)?)
     }
 
     /// The account's records of items, by id.

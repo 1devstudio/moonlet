@@ -1138,6 +1138,28 @@ async fn a_copy_cut_off_between_its_two_writes_is_copied_again_at_the_next_start
     assert!(refused.contains("not_owner"), "{refused}");
 }
 
+#[tokio::test]
+async fn what_a_member_notes_of_its_copies_only_its_user_can_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mini, addr) = central().await;
+    let book = mac(BOOK, "Alex's MacBook Pro").await;
+    link(&book, &mini, &addr, "Alex's MacBook Pro").await;
+    let minis = mini.workspaces().await[0].id.clone();
+    let _: Value = mini
+        .call(
+            "design.system.create",
+            json!({ "workspace": minis, "name": "Acme web", "sources": [], "cover": "none", "agent": false }),
+        )
+        .await;
+    within(Duration::from_secs(10), "Acme web copied to the MacBook", || async {
+        design_file(&book, "acme-web", "config.toml").is_some()
+    })
+    .await;
+    let noted = book.home.path().join("design/.store/copies.json");
+    let mode = std::fs::metadata(&noted).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "{mode:o}");
+}
+
 /// `method` on `d`, with its error's code when it fails.
 async fn try_call(d: &Daemon, method: &str, params: Value) -> Result<Value, String> {
     d.app()
