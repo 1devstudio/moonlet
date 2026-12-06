@@ -20,7 +20,7 @@ import {
   historyStep,
   hitGroups,
   isStale,
-  staleDay,
+  staleSince,
   listWiki,
   longDate,
   pageTitle,
@@ -347,14 +347,14 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
     if (!page.read) return <Skeleton rows={7} />;
     const changed = page.read.changed;
     // The read's change time is newer than the list's; History comes from the list.
-    const since = staleDay({ changed, history: current?.history }, now);
+    const since = staleSince({ changed, history: current?.history }, now);
     return (
       <>
         {meta(changed)}
         {since && (
-          <p className="m-0 flex items-center gap-2 pt-2 ui-text-12.5 text-muted" aria-label={`Stale, no change since ${since}`}>
+          <p className="m-0 flex items-center gap-2 pt-2 ui-text-12.5 text-muted" aria-label={`Stale, ${since}`}>
             <StaleBadge />
-            <span aria-hidden="true">{`· no change since ${since}`}</span>
+            <span aria-hidden="true">{`· ${since}`}</span>
           </p>
         )}
         {page.read.cut && <p className="m-0 pt-2 ui-text-12.5 text-muted">Only the page's first MiB is shown.</p>}

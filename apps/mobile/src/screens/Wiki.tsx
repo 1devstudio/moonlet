@@ -8,7 +8,7 @@ import { DaemonError, rpc } from "@desktop/lib/daemon";
 import { markParts } from "@desktop/lib/artifacts";
 import { openableUrl, renderWikiMarkdown } from "@desktop/lib/markdown";
 import type { WikiHits, WikiList, WikiPage, WikiText } from "@desktop/lib/protocol";
-import { type WikiCall, hitGroups, isStale, listWiki, longDate, staleDay, pageTitle, readWikiPage, searchLine, searchNote, searchWiki, shortAge, unavailableLine, wikiGroups, wikiLink } from "@desktop/lib/teamWiki";
+import { type WikiCall, hitGroups, isStale, listWiki, longDate, staleSince, pageTitle, readWikiPage, searchLine, searchNote, searchWiki, shortAge, unavailableLine, wikiGroups, wikiLink } from "@desktop/lib/teamWiki";
 import { ProjectMarkView } from "@desktop/components/SessionRowView";
 import { type Screen, showScreen, useApp } from "../lib/app";
 import { errorText } from "../lib/busy";
@@ -256,7 +256,7 @@ function PageView({ screen, path }: { screen: WikiScreenRef; path: string }) {
   const listed = pages.find((p) => p.path === path);
   const title = shownTitle(path, pages);
   const changed = read?.text?.changed ?? listed?.changed;
-  const since = changed === undefined ? null : staleDay({ changed, history: listed?.history }, now);
+  const since = changed === undefined ? null : staleSince({ changed, history: listed?.history }, now);
   const html = useMemo(() => (read?.text ? renderWikiMarkdown(withoutTitle(read.text.text)) : ""), [read?.text]);
   const onClick = (e: React.MouseEvent) => {
     const a = (e.target as HTMLElement).closest("a");
@@ -278,7 +278,7 @@ function PageView({ screen, path }: { screen: WikiScreenRef; path: string }) {
       {since && (
         <span className="flex items-center gap-1.5 text-[13px] text-muted">
           <Clock size={14} className="flex-none text-blocked" />
-          {`Stale · no change since ${since}`}
+          {`Stale · ${since}`}
         </span>
       )}
       {read === null && <Skeleton />}
