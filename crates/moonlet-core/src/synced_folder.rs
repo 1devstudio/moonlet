@@ -210,7 +210,9 @@ pub fn detect(clock: &mut Log, now_ms: u64, mine: &Manifest, disk: &Disk) -> Man
     out
 }
 
-/// What the central host keeps for a folder.
+/// What the central host keeps for a folder. The account's clock is not
+/// saved with it: a daemon that loads a head witnesses its stamps first,
+/// so its next stamp comes after them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Head {
     pub files: Manifest,
