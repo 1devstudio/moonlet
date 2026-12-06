@@ -61,8 +61,9 @@ fn read_in(root: &Path, rel: &str) -> Option<String> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
     let file = confined(root, rel).ok()?;
-    // The last part is not followed either, whatever happened since the look.
-    let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(&file).ok()?;
+    // The last part is not followed either, whatever happened since the
+    // look, and a FIFO put there opens at once instead of waiting.
+    let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&file).ok()?;
     if !f.metadata().ok()?.is_file() {
         return None;
     }
@@ -90,27 +91,45 @@ fn read_or_empty(root: &Path, rel: &str) -> String {
 /// it, moved into place, so even a link put there since is replaced and
 /// never written through.
 fn write(root: &Path, rel: &str, text: &str) -> Result<()> {
+    write_mode(root, rel, text, 0o600)
+}
+
+/// [`write`], the file made with `mode`, set when it is made, before it
+/// is moved into place.
+fn write_mode(root: &Path, rel: &str, text: &str, mode: u32) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let file = confined(root, rel)?;
     let parent = file.parent().context("no folder")?;
-    std::fs::create_dir_all(root)?;
-    // Folder by folder below the root, each looked at before the next is made.
-    let mut at = root.to_path_buf();
-    for part in rel.split('/').take(rel.split('/').count() - 1) {
-        at.push(part);
-        if std::fs::symlink_metadata(&at).is_err() {
-            std::fs::create_dir(&at)?;
-        }
+    match rel.rsplit_once('/') {
+        Some((folders, _)) => make_folders(root, folders)?,
+        None => std::fs::create_dir_all(root)?,
     }
     confined(root, rel)?;
     let tmp = parent.join(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&tmp)?;
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).custom_flags(libc::O_NOFOLLOW).open(&tmp)?;
     let done = f.write_all(text.as_bytes()).and_then(|_| f.sync_all()).and_then(|_| std::fs::rename(&tmp, &file));
     if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     Ok(done?)
+}
+
+/// Makes the folders of `root/rel` that are missing, only the user's
+/// (0700), folder by folder below the root, each looked at before the next
+/// is made, so none is made through a link.
+fn make_folders(root: &Path, rel: &str) -> Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    confined(root, rel)?;
+    std::fs::create_dir_all(root)?;
+    let mut at = root.to_path_buf();
+    for part in rel.split('/') {
+        at.push(part);
+        if std::fs::symlink_metadata(&at).is_err() {
+            std::fs::DirBuilder::new().mode(0o700).create(&at)?;
+        }
+    }
+    confined(root, rel).map(|_| ())
 }
 
 /// The team's wiki (X142), in the folder its workspace's teammates share:
@@ -325,6 +344,221 @@ fn real(p: &Path) -> PathBuf {
     }
 }
 
+/// Copies the pages of the team's wiki in `shared` to
+/// `history/<day>/wiki/` (X142), once a day: when it made the copy now,
+/// what it left out or cut, a line a page (none when the day has a copy,
+/// or there is no wiki). A wiki with a
+/// link where a folder belongs is not copied ([`wiki_to_copy`]); what else
+/// was planted in it is left out. Only what [`is_wiki_page`]
+/// takes for a page of `projects` is read, with no link followed; the copy
+/// is made in a folder of its own beside the days and moved into place,
+/// so a day is either whole or missing. The last [`NIGHTS_KEPT`] days are
+/// kept.
+pub fn copy_wiki(shared: &Path, day: &str, projects: &[String]) -> Result<Option<Vec<String>>> {
+    use std::os::unix::fs::MetadataExt;
+    if !is_day(day) {
+        bail!("{day} is no day");
+    }
+    let (home, base) = in_team(shared, "")?;
+    let history = format!("{base}/history");
+    let dest = format!("{history}/{day}/wiki");
+    if std::fs::symlink_metadata(confined(&home, &dest)?).is_ok() || std::fs::symlink_metadata(wiki(shared)).is_err() {
+        return Ok(None);
+    }
+    let w = wiki_to_copy(shared).ok_or_else(|| WikiRefused(format!("the team's wiki in {} is not copied on {day}", shared.display())))?;
+    // One copy of the workspace at a time, whoever makes it: a copy the
+    // lock is taken for skips, to be tried at the next check.
+    make_folders(&home, &history)?;
+    let Some(_lock) = CopyLock::take(&confined(&home, &format!("{history}/{COPY_LOCK}"))?)? else { return Ok(None) };
+    if std::fs::symlink_metadata(confined(&home, &dest)?).is_ok() {
+        return Ok(None);
+    }
+    // What a copy cut off before its move left behind: with the lock held,
+    // no other copy is under way.
+    for e in confined(&home, &history).and_then(|h| Ok(std::fs::read_dir(h)?)).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with(".wiki-") && std::fs::symlink_metadata(e.path()).is_ok_and(|m| m.is_dir()) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+    let tmp = format!("{history}/.wiki-{}", uuid::Uuid::new_v4().simple());
+    let mut notes = Vec::new();
+    let made = (|| -> Result<()> {
+        make_folders(&home, &tmp)?;
+        let made_as = std::fs::symlink_metadata(confined(&home, &tmp)?)?.ino();
+        for rel in wiki_pages(&w, projects) {
+            let Some(text) = read_in(&w, &rel) else {
+                let file = std::fs::symlink_metadata(w.join(&rel)).is_ok_and(|m| m.is_file());
+                notes.push(format!("{rel}: {}", if file { "not UTF-8 text, left out" } else { "no longer a file, left out" }));
+                continue;
+            };
+            if std::fs::symlink_metadata(w.join(&rel)).is_ok_and(|m| m.len() > READ_MOST) {
+                notes.push(format!("{rel}: over 1 MiB, cut at 1 MiB"));
+            }
+            // Read only: a redirect cannot change a copy (X142).
+            write_mode(&home, &format!("{tmp}/{rel}"), &text, 0o400)?;
+        }
+        // Still the folder this copy made, or some pages went with another.
+        if std::fs::symlink_metadata(confined(&home, &tmp)?).map(|m| m.ino()).ok() != Some(made_as) {
+            bail!("the copy of {day} was changed by someone else while it was made, and is dropped");
+        }
+        make_folders(&home, &format!("{history}/{day}"))?;
+        let to = confined(&home, &dest)?;
+        if std::fs::symlink_metadata(&to).is_ok() {
+            bail!("the copy of {day} is there already");
+        }
+        move_in(&confined(&home, &tmp)?, &to, day)?;
+        // The move is kept through a power cut too.
+        let _ = std::fs::File::open(confined(&home, &format!("{history}/{day}"))?).and_then(|d| d.sync_all());
+        Ok(())
+    })();
+    if made.is_err() {
+        let _ = confined(&home, &tmp).map(std::fs::remove_dir_all);
+    }
+    made?;
+    drop_old_copies(&home, &history);
+    notes.sort();
+    Ok(Some(notes))
+}
+
+/// The lock file in history/ a copy holds: a dot name, never a day.
+const COPY_LOCK: &str = ".copy.lock";
+
+/// The lock one copy at a time holds, let go when dropped.
+struct CopyLock(std::fs::File);
+
+impl CopyLock {
+    /// The lock on `file`, opened with no link followed; none when another
+    /// copy holds it.
+    fn take(file: &Path) -> Result<Option<CopyLock>> {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::io::AsRawFd;
+        let f = std::fs::OpenOptions::new().read(true).write(true).create(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(file)?;
+        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(Some(CopyLock(f)));
+        }
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() == Some(libc::EWOULDBLOCK) {
+            return Ok(None);
+        }
+        Err(e.into())
+    }
+}
+
+impl Drop for CopyLock {
+    /// Let go outright: a process forked meanwhile may still hold the file
+    /// until it runs its program, and would keep the lock with it.
+    fn drop(&mut self) {
+        use std::os::unix::io::AsRawFd;
+        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
+/// Moves the made copy `from` to the day's place `to`. A day another
+/// daemon made meanwhile is said to be there, whatever error the system
+/// gave for it.
+fn move_in(from: &Path, to: &Path, day: &str) -> Result<()> {
+    match std::fs::rename(from, to) {
+        Err(_) if std::fs::symlink_metadata(to).is_ok() => bail!("the copy of {day} is there already"),
+        done => Ok(done?),
+    }
+}
+
+/// The error of a copy [`wiki_to_copy`] refused: no copy is made
+/// that day, while a copy that failed another way is tried again.
+#[derive(Debug)]
+pub struct WikiRefused(String);
+
+impl std::fmt::Display for WikiRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for WikiRefused {}
+
+/// Removes the wiki's copies in `home/history` past the newest
+/// [`NIGHTS_KEPT`] days, and a day's folder with its copy when the copy
+/// was all it held.
+fn drop_old_copies(home: &Path, history: &str) {
+    let has_copy = |d: &str| is_day(d) && confined(home, &format!("{history}/{d}/wiki")).is_ok_and(|c| std::fs::symlink_metadata(c).is_ok_and(|m| m.is_dir()));
+    for old in days_in(home, history, has_copy).into_iter().skip(NIGHTS_KEPT) {
+        if let Ok(copy) = confined(home, &format!("{history}/{old}/wiki")) {
+            let _ = std::fs::remove_dir_all(&copy);
+            let _ = copy.parent().map(std::fs::remove_dir);
+        }
+    }
+}
+
+/// Whether `name` is a real day, `YYYY-MM-DD`: only such a folder in
+/// history/ is a day's copy, so nothing else there is counted or dropped.
+fn is_day(name: &str) -> bool {
+    let b = name.as_bytes();
+    let digits = |r: std::ops::Range<usize>| b[r.clone()].iter().all(u8::is_ascii_digit).then(|| name[r].parse::<u32>().ok()).flatten();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    let (Some(y), Some(m), Some(d)) = (digits(0..4), digits(5..7), digits(8..10)) else { return false };
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let last = match m {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => 0,
+    };
+    (1..=last).contains(&d)
+}
+
+/// The names in the folder `root/rel` that `keep` takes, newest first.
+fn days_in(root: &Path, rel: &str, keep: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut days: Vec<String> = confined(root, rel)
+        .and_then(|folder| Ok(std::fs::read_dir(folder)?))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().map(str::to_string))
+        .filter(|day| keep(day))
+        .collect();
+    days.sort();
+    days.reverse();
+    days
+}
+
+/// The team's wiki in `shared` when its folder, `index.md`, `team/`,
+/// `projects/` and each project's folder are what they look like, none a
+/// link, looked at before any is listed. Unlike [`wiki_ready`], what else
+/// was planted in it does not stop the copy: only pages are read.
+fn wiki_to_copy(shared: &Path) -> Option<PathBuf> {
+    let (home, rel) = in_team(shared, "wiki").ok()?;
+    let w = confined(&home, &rel).ok()?;
+    let is = |p: &Path, dir: bool| std::fs::symlink_metadata(p).map(|m| if dir { m.is_dir() } else { m.is_file() });
+    if !is(&w, true).ok()? {
+        return None;
+    }
+    // Missing is fine: there is nothing to copy there.
+    let real = |p: &Path, dir: bool| is(p, dir).unwrap_or(true);
+    if !(real(&w.join("index.md"), false) && real(&w.join("team"), true) && real(&w.join("projects"), true)) {
+        return None;
+    }
+    let projects = std::fs::read_dir(w.join("projects")).into_iter().flatten().flatten();
+    projects.into_iter().all(|e| std::fs::symlink_metadata(e.path()).is_ok_and(|m| !m.is_symlink())).then_some(w)
+}
+
+/// The pages in the wiki folder `w`, by their path in it, looked at
+/// without following a link.
+fn wiki_pages(w: &Path, projects: &[String]) -> Vec<String> {
+    let names = |rel: &str| -> Vec<String> {
+        std::fs::read_dir(w.join(rel)).into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str().map(|n| format!("{rel}/{n}"))).collect()
+    };
+    let folders = names("projects").into_iter().filter(|p| std::fs::symlink_metadata(w.join(p)).is_ok_and(|m| m.is_dir()));
+    std::iter::once("index.md".to_string())
+        .chain(names("team"))
+        .chain(folders.flat_map(|p| names(&p)))
+        .filter(|rel| is_wiki_page(rel, projects) && std::fs::symlink_metadata(w.join(rel)).is_ok_and(|m| m.is_file()))
+        .collect()
+}
+
 /// Makes the memory folder of the teammate whose folder is `dir`, with an
 /// empty `MEMORY.md` when it has none and the team's `TEAM.md` as `shared`
 /// has it.
@@ -425,17 +659,7 @@ fn md_files(m: &Path, sub: &str) -> Vec<(String, usize)> {
 /// The nights whose `MEMORY.md` is kept, newest first.
 pub fn nights(dir: &Path) -> Vec<String> {
     let m = memory(dir);
-    let mut days: Vec<String> = confined(&m, "history")
-        .and_then(|folder| Ok(std::fs::read_dir(folder)?))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| e.file_name().to_str().map(str::to_string))
-        .filter(|day| read_in(&m, &format!("history/{day}/{OWN}")).is_some())
-        .collect();
-    days.sort();
-    days.reverse();
-    days
+    days_in(&m, "history", |day| read_in(&m, &format!("history/{day}/{OWN}")).is_some())
 }
 
 /// What the Memory tab lists.
@@ -671,9 +895,21 @@ pub fn night_message(day: &str) -> String {
 /// The day whose night is due at `now`, `offset_s` seconds east of UTC:
 /// today, during the hour of the night, unless `done` is today already.
 pub fn night_due(now: u64, offset_s: i64, done: Option<&str>) -> Option<String> {
-    let local = (now / 1000) as i64 + offset_s;
     let today = crate::routines::day(now, offset_s);
-    (local.rem_euclid(86_400) / 3600 == NIGHT_HOUR && done != Some(today.as_str())).then_some(today)
+    (local_hour(now, offset_s) == NIGHT_HOUR && done != Some(today.as_str())).then_some(today)
+}
+
+/// The hour of the day at `now`, `offset_s` seconds east of UTC.
+fn local_hour(now: u64, offset_s: i64) -> i64 {
+    ((now / 1000) as i64 + offset_s).rem_euclid(86_400) / 3600
+}
+
+/// The day whose copy of the team's wiki is due at `now`, `offset_s`
+/// seconds east of UTC (X142): today, from [`NIGHT_HOUR`] on. Whether it
+/// was made is read from its folder, so the first check after three makes
+/// it, however late the Mac woke.
+pub fn wiki_copy_due(now: u64, offset_s: i64) -> Option<String> {
+    (local_hour(now, offset_s) >= NIGHT_HOUR).then(|| crate::routines::day(now, offset_s))
 }
 
 /// The lines of the teammate's memory that hold `query`, whatever its
@@ -711,6 +947,291 @@ mod tests {
 
     fn put(dir: &Path, path: &str, text: &str) {
         write(&memory(dir), path, text).unwrap();
+    }
+
+    /// X142 phase 2: a day's copy of the wiki holds its pages only, as
+    /// files only the user reads, and is made once: a second copy that day
+    /// changes nothing, and the live wiki is never changed.
+    #[test]
+    fn a_days_copy_holds_the_wikis_pages_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        let pages = [("index.md", "- [Naming](team/naming.md)\n"), ("team/naming.md", "real\n"), ("projects/storefront/checkout.md", "two retries\n")];
+        std::fs::create_dir_all(w.join("projects/storefront")).unwrap();
+        std::fs::create_dir_all(w.join("projects/unknown")).unwrap();
+        for (p, text) in pages {
+            std::fs::write(w.join(p), text).unwrap();
+        }
+        // No pages: another name, an unknown project's.
+        std::fs::write(w.join("team/Bad.md"), "bad\n").unwrap();
+        std::fs::write(w.join("projects/unknown/x.md"), "x\n").unwrap();
+        let projects = ["storefront".to_string()];
+
+        assert!(copy_wiki(&shared, "2026-12-05", &projects).unwrap().is_some());
+        let copy = shared.join("history/2026-12-05/wiki");
+        let mut files: Vec<String> = Vec::new();
+        let mut folders: Vec<(String, u32)> = Vec::new();
+        fn walk(at: &Path, base: &Path, files: &mut Vec<String>, folders: &mut Vec<(String, u32)>) {
+            for e in std::fs::read_dir(at).unwrap().flatten() {
+                let rel = e.path().strip_prefix(base).unwrap().display().to_string();
+                let m = std::fs::symlink_metadata(e.path()).unwrap();
+                if m.is_dir() {
+                    folders.push((rel, m.permissions().mode() & 0o777));
+                    walk(&e.path(), base, files, folders);
+                } else {
+                    files.push(format!("{rel} {:o}", m.permissions().mode() & 0o777));
+                }
+            }
+        }
+        walk(&copy, &copy, &mut files, &mut folders);
+        files.sort();
+        folders.sort();
+        // Read only, so a redirect cannot change a copy without a chmod.
+        assert_eq!(files, ["index.md 400", "projects/storefront/checkout.md 400", "team/naming.md 400"]);
+        assert_eq!(folders, [("projects".to_string(), 0o700), ("projects/storefront".to_string(), 0o700), ("team".to_string(), 0o700)]);
+        assert_eq!(std::fs::metadata(&copy).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::read_to_string(copy.join("team/naming.md")).unwrap(), "real\n");
+
+        // Once a day: a later change is not copied over the day's copy.
+        std::fs::write(w.join("team/naming.md"), "changed\n").unwrap();
+        assert!(copy_wiki(&shared, "2026-12-05", &projects).unwrap().is_none());
+        assert_eq!(std::fs::read_to_string(copy.join("team/naming.md")).unwrap(), "real\n");
+        // Nothing in the live wiki was changed or added.
+        assert_eq!(std::fs::read_to_string(w.join("team/naming.md")).unwrap(), "changed\n");
+        assert_eq!(std::fs::read_dir(w.join("team")).unwrap().count(), 2);
+        // Nothing but the day is left in history/.
+        assert_eq!(history(&shared), ["2026-12-05"]);
+    }
+
+    /// What the shared folder's history/ holds, by name, sorted, but the
+    /// copy's lock file.
+    fn history(shared: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(shared.join("history")).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).filter(|n| n != ".copy.lock").collect();
+        names.sort();
+        names
+    }
+
+    /// X142 phase 2: a page is copied up to 1 MiB, and a page that is not
+    /// UTF-8 text is left out of the copy.
+    #[test]
+    fn a_copy_holds_a_page_up_to_1_mib_and_no_page_that_is_not_text() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        std::fs::write(w.join("team/big.md"), "a".repeat(1_048_586)).unwrap();
+        std::fs::write(w.join("team/bin.md"), [0xff, 0xfe, 0x00]).unwrap();
+        // Said once, by page, with no content, so no restore loses a page
+        // unawares.
+        assert_eq!(copy_wiki(&shared, "2026-12-05", &[]).unwrap().unwrap(), ["team/big.md: over 1 MiB, cut at 1 MiB", "team/bin.md: not UTF-8 text, left out"]);
+        let copy = shared.join("history/2026-12-05/wiki/team");
+        assert_eq!(std::fs::metadata(copy.join("big.md")).unwrap().len(), 1_048_576);
+        assert!(!copy.join("bin.md").exists());
+    }
+
+    /// X142 phase 2: a wiki holding what a chat must not get (a link, a
+    /// FIFO, a dot file, an agent file) is copied all the same, with its
+    /// pages only: nothing planted is copied or followed, and the copy does
+    /// not hang.
+    #[test]
+    fn a_wiki_with_planted_files_is_copied_without_them() {
+        let (root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        let outside = root.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.md"), "secret\n").unwrap();
+        std::fs::write(w.join("index.md"), "- [Naming](team/naming.md)\n").unwrap();
+        std::fs::write(w.join("team/naming.md"), "real\n").unwrap();
+        std::fs::write(w.join("team/.hidden.md"), "dot\n").unwrap();
+        std::fs::write(w.join("team/AGENTS.md"), "agent\n").unwrap();
+        std::fs::create_dir_all(w.join(".claude")).unwrap();
+        std::fs::write(w.join(".claude/settings.json"), "{}\n").unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.md"), w.join("team/secret.md")).unwrap();
+        let fifo = std::ffi::CString::new(w.join("team/pipe.md").to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        assert!(wiki_ready(&shared).is_none(), "no chat gets this wiki");
+
+        assert!(copy_wiki(&shared, "2026-12-05", &[]).unwrap().is_some());
+        let copy = shared.join("history/2026-12-05/wiki");
+        let mut names: Vec<String> = std::fs::read_dir(copy.join("team")).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        names.sort();
+        assert_eq!(names, ["naming.md"]);
+        assert_eq!(std::fs::read_dir(&copy).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).filter(|n| n.starts_with('.')).count(), 0);
+        assert_eq!(std::fs::read_to_string(copy.join("index.md")).unwrap(), "- [Naming](team/naming.md)\n");
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1, "nothing written outside");
+    }
+
+    /// X142 phase 2: a link where the wiki's folder, `team/`, `projects/`,
+    /// a project's folder or `index.md` belongs gives no copy that day, and
+    /// the days kept stay.
+    #[test]
+    fn a_link_where_a_wiki_folder_belongs_gives_no_copy() {
+        let (root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        let outside = root.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("naming.md"), "secret\n").unwrap();
+        assert!(copy_wiki(&shared, "2026-12-04", &[]).unwrap().is_some());
+        std::fs::rename(w.join("team"), root.path().join("team-was")).unwrap();
+        std::os::unix::fs::symlink(&outside, w.join("team")).unwrap();
+        let refused = copy_wiki(&shared, "2026-12-05", &[]).unwrap_err();
+        assert!(refused.is::<WikiRefused>());
+        assert_eq!(refused.to_string(), format!("the team's wiki in {} is not copied on 2026-12-05", shared.display()));
+        std::fs::remove_file(w.join("team")).unwrap();
+        std::fs::rename(root.path().join("team-was"), w.join("team")).unwrap();
+        for (at, to) in [("projects/storefront", outside.clone()), ("index.md", outside.join("naming.md"))] {
+            let _ = std::fs::remove_file(w.join(at));
+            std::os::unix::fs::symlink(&to, w.join(at)).unwrap();
+            assert!(copy_wiki(&shared, "2026-12-05", &["storefront".to_string()]).unwrap_err().is::<WikiRefused>(), "{at}");
+            std::fs::remove_file(w.join(at)).unwrap();
+        }
+        assert_eq!(history(&shared), ["2026-12-04"]);
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1, "nothing written outside");
+    }
+
+    /// X142 phase 2: thirty days of copies are kept; the 31st day drops the
+    /// oldest copy, and a day's other files (the TEAM.md of that night) stay.
+    #[test]
+    fn the_31st_days_copy_drops_the_oldest() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_root, _dir, shared) = folders();
+        std::fs::write(wiki(&shared).join("team/naming.md"), "real\n").unwrap();
+        for d in 1..=30 {
+            assert!(copy_wiki(&shared, &format!("2026-11-{d:02}"), &[]).unwrap().is_some());
+        }
+        std::fs::write(shared.join("history/2026-11-01/TEAM.md"), "before\n").unwrap();
+        let oldest = shared.join("history/2026-11-01/wiki/team/naming.md");
+        assert_eq!(std::fs::metadata(&oldest).unwrap().permissions().mode() & 0o777, 0o400);
+        assert!(copy_wiki(&shared, "2026-12-01", &[]).unwrap().is_some());
+        let copies: Vec<String> = history(&shared).into_iter().filter(|d| shared.join("history").join(d).join("wiki").is_dir()).collect();
+        assert_eq!((copies.len(), copies[0].as_str(), copies[29].as_str()), (30, "2026-11-02", "2026-12-01"));
+        assert!(!oldest.exists());
+        assert_eq!(std::fs::read_to_string(shared.join("history/2026-11-01/TEAM.md")).unwrap(), "before\n");
+        // A day whose copy was all it held goes with it.
+        assert!(copy_wiki(&shared, "2026-12-02", &[]).unwrap().is_some());
+        assert!(!shared.join("history/2026-11-02").exists());
+    }
+
+    /// X142 phase 2: only a folder named for a real day counts as a day's
+    /// copy: anything else in history/, a user's backup holding a wiki/
+    /// included, is neither dropped nor counted among the thirty days.
+    #[test]
+    fn a_folder_in_history_that_is_no_day_is_left_alone() {
+        let (_root, _dir, shared) = folders();
+        for d in 1..=30 {
+            assert!(copy_wiki(&shared, &format!("2026-11-{d:02}"), &[]).unwrap().is_some());
+        }
+        let others = ["0-manual-backup", "1999-01-01x", "2026-02-30", "2026-13-01", "zz-notes"];
+        for name in others {
+            std::fs::create_dir_all(shared.join("history").join(name).join("wiki/team")).unwrap();
+            std::fs::write(shared.join("history").join(name).join("wiki/team/naming.md"), "kept\n").unwrap();
+        }
+        assert!(copy_wiki(&shared, "2026-12-01", &[]).unwrap().is_some());
+        let days: Vec<String> = history(&shared).into_iter().filter(|d| !others.contains(&d.as_str())).collect();
+        assert_eq!((days.len(), days[0].as_str(), days[29].as_str()), (30, "2026-11-02", "2026-12-01"));
+        for name in others {
+            assert_eq!(std::fs::read_to_string(shared.join("history").join(name).join("wiki/team/naming.md")).unwrap(), "kept\n", "{name}");
+        }
+    }
+
+    /// X142 phase 2: a copy that fails half way leaves no half day, and
+    /// what a crash left behind is cleared by the next copy.
+    #[test]
+    fn a_copy_cut_off_half_way_leaves_no_half_day() {
+        let (_root, _dir, shared) = folders();
+        std::fs::write(wiki(&shared).join("team/naming.md"), "real\n").unwrap();
+        // The pages are written, then the copy cannot be moved into the
+        // day's folder, which takes no new entry.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(shared.join("history/2026-12-05")).unwrap();
+        std::fs::set_permissions(shared.join("history/2026-12-05"), std::fs::Permissions::from_mode(0o500)).unwrap();
+        assert!(copy_wiki(&shared, "2026-12-05", &[]).is_err());
+        std::fs::set_permissions(shared.join("history/2026-12-05"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(history(&shared), ["2026-12-05"]);
+        assert_eq!(std::fs::read_dir(shared.join("history/2026-12-05")).unwrap().count(), 0);
+        // A crash before the move: the next copy clears it.
+        std::fs::create_dir_all(shared.join("history/.wiki-0123/team")).unwrap();
+        std::fs::write(shared.join("history/.wiki-0123/team/naming.md"), "half\n").unwrap();
+        assert!(copy_wiki(&shared, "2026-12-06", &[]).unwrap().is_some());
+        assert_eq!(history(&shared), ["2026-12-05", "2026-12-06"]);
+    }
+
+    /// X142 phase 2: a copy that finds the day made by another daemon at its
+    /// move says the day is there already, not the system's error.
+    #[test]
+    fn a_copy_moved_onto_a_day_made_meanwhile_says_it_is_there() {
+        let root = tempfile::tempdir().unwrap();
+        let (from, to) = (root.path().join(".wiki-1"), root.path().join("2026-12-05/wiki"));
+        std::fs::create_dir_all(from.join("team")).unwrap();
+        std::fs::create_dir_all(to.join("team")).unwrap();
+        std::fs::write(to.join("team/naming.md"), "theirs\n").unwrap();
+        let err = move_in(&from, &to, "2026-12-05").unwrap_err().to_string();
+        assert_eq!(err, "the copy of 2026-12-05 is there already");
+        assert_eq!(std::fs::read_to_string(to.join("team/naming.md")).unwrap(), "theirs\n");
+    }
+
+    /// X142 phase 2: two copies of one workspace's wiki made at once (two
+    /// daemons on one home) leave each day whole: the one that does not make
+    /// it skips, or says the day is there already.
+    #[test]
+    fn two_copies_at_once_leave_each_day_whole() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        for n in 0..200 {
+            std::fs::write(w.join(format!("team/page-{n:03}.md")), "x".repeat(2000)).unwrap();
+        }
+        let pages = 201; // and index.md
+        for d in 1..=4 {
+            let day = format!("2026-11-{d:02}");
+            let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let racers: Vec<_> = (0..2u64)
+                .map(|i| {
+                    let (shared, day, start) = (shared.clone(), day.clone(), start.clone());
+                    std::thread::spawn(move || {
+                        start.wait();
+                        std::thread::sleep(std::time::Duration::from_millis(i * 3 * d));
+                        copy_wiki(&shared, &day, &[]).map_err(|e| e.to_string())
+                    })
+                })
+                .collect();
+            let results: Vec<_> = racers.into_iter().map(|r| r.join().unwrap()).collect();
+            assert_eq!(results.iter().filter(|r| matches!(r, Ok(Some(_)))).count(), 1, "{day}: {results:?}");
+            for r in &results {
+                assert!(matches!(r, Ok(_)) || *r == Err(format!("the copy of {day} is there already")), "{day}: {r:?}");
+            }
+            let copied = std::fs::read_dir(shared.join(format!("history/{day}/wiki/team"))).unwrap().count() + 1;
+            assert_eq!(copied, pages, "{day} is whole");
+        }
+        assert!(history(&shared).iter().all(|n| !n.starts_with(".wiki-")), "{:?}", history(&shared));
+    }
+
+    /// X142 phase 2: a FIFO where a file is read returns at once, so no
+    /// reader hangs on one planted since the walk.
+    #[test]
+    fn a_fifo_read_as_a_file_returns_at_once() {
+        let (_root, dir, _shared) = folders();
+        let fifo = std::ffi::CString::new(memory(&dir).join("notes/pipe.md").to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(read(&dir, "notes/pipe.md").is_err()).unwrap());
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(true));
+    }
+
+    /// X142 phase 2: the wiki's copy of a day is due from 03:00 local
+    /// time on, at the first check after it, so a Mac asleep at three
+    /// makes it when it wakes; never before three.
+    #[test]
+    fn the_wikis_copy_is_due_from_three_on() {
+        // 2026-12-05 in UTC, at 00:00.
+        let midnight = 1_796_428_800_000;
+        let at = |h: u64, m: u64| midnight + (h * 60 + m) * 60_000;
+        assert_eq!(wiki_copy_due(at(2, 59), 0), None);
+        assert_eq!(wiki_copy_due(at(3, 0), 0).as_deref(), Some("2026-12-05"));
+        assert_eq!(wiki_copy_due(at(3, 20), 0).as_deref(), Some("2026-12-05"));
+        assert_eq!(wiki_copy_due(at(7, 0), 0).as_deref(), Some("2026-12-05"), "first check after sleeping through three");
+        assert_eq!(wiki_copy_due(at(23, 59), 0).as_deref(), Some("2026-12-05"));
+        // An hour east of UTC, 02:30 UTC is 03:30 local.
+        assert_eq!(wiki_copy_due(at(2, 30), 3_600).as_deref(), Some("2026-12-05"));
+        assert_eq!(wiki_copy_due(at(1, 30), 3_600), None);
     }
 
     #[test]
