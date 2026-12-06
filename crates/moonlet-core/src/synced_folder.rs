@@ -172,7 +172,7 @@ pub fn check(m: Manifest, is_file: impl Fn(&str) -> bool) -> Result<Checked, Ref
 /// missing(&Manifest::new(), |_| false); // only a checked manifest
 /// ```
 pub fn missing(m: &Checked, have: impl Fn(&Blob) -> bool) -> Vec<Blob> {
-    let named: std::collections::BTreeSet<Blob> = m.0.values().filter_map(|v| v.blob).collect();
+    let named: BTreeSet<Blob> = m.0.values().filter_map(|v| v.blob).collect();
     named.into_iter().filter(|b| !have(b)).collect()
 }
 
@@ -550,7 +550,7 @@ mod tests {
         m.iter().filter_map(|(p, v)| v.blob.map(|o| (p.clone(), o))).collect()
     }
 
-    fn texts(aside: &[(String, Version)]) -> Vec<(String, Option<Blob>)> {
+    fn blobs_aside(aside: &[(String, Version)]) -> Vec<(String, Option<Blob>)> {
         aside.iter().map(|(p, v)| (p.clone(), v.blob)).collect()
     }
 
@@ -585,7 +585,7 @@ mod tests {
                 let a = mini.sync(T0 + 16 * MIN, &mut c).aside;
                 [a, laptop.sync(T0 + 60 * MIN, &mut c).aside].concat()
             };
-            assert_eq!(texts(&aside), vec![("team/a.md".to_string(), Some(b("laptop-offline")))], "laptop first: {laptop_first}");
+            assert_eq!(blobs_aside(&aside), vec![("team/a.md".to_string(), Some(b("laptop-offline")))], "laptop first: {laptop_first}");
             laptop.sync(T0 + 62 * MIN, &mut c);
             let want = BTreeMap::from([("team/a.md".to_string(), b("mini-later"))]);
             assert_eq!((live(&laptop.mine), live(&mini.mine)), (want.clone(), want), "laptop first: {laptop_first}");
@@ -651,7 +651,7 @@ mod tests {
             let want = if page_kept { BTreeMap::from([("team/a.md".to_string(), b("mini"))]) } else { BTreeMap::new() };
             assert_eq!((live(&laptop.mine), live(&mini.mine)), (want.clone(), want), "delete at {delete_at}");
             let want_aside = if page_kept { vec![] } else { vec![("team/a.md".to_string(), Some(b("mini")))] };
-            assert_eq!(texts(&aside), want_aside, "delete at {delete_at}");
+            assert_eq!(blobs_aside(&aside), want_aside, "delete at {delete_at}");
         }
     }
 
@@ -707,7 +707,7 @@ mod tests {
             laptop.sync(T0 + 3 * MIN, &mut c);
             mini.sync(T0 + 3 * MIN, &mut c);
             assert_eq!(live(&c.head.files), BTreeMap::from([("team/a.md".to_string(), b("mini"))]), "mini first: {mini_first}");
-            assert_eq!(texts(&aside), vec![("team/a.md".to_string(), Some(b("laptop")))], "mini first: {mini_first}");
+            assert_eq!(blobs_aside(&aside), vec![("team/a.md".to_string(), Some(b("laptop")))], "mini first: {mini_first}");
             assert_eq!(live(&laptop.mine), live(&mini.mine));
         }
     }
@@ -743,12 +743,13 @@ mod tests {
         mini.sync(T0 + 2 * MIN, &mut c);
         prune(&mut c.head, T0 + 31 * DAY);
         let merged = laptop.sync(T0 + 40 * DAY, &mut c);
-        assert_eq!(texts(&merged.aside), vec![("team/a.md".to_string(), Some(b("laptop-away")))]);
+        assert_eq!(blobs_aside(&merged.aside), vec![("team/a.md".to_string(), Some(b("laptop-away")))]);
         assert_eq!(live(&laptop.mine), BTreeMap::new());
     }
 
     #[test]
     fn a_purge_names_no_path_and_removes_the_versions_up_to_its_stamp() {
+        // `printf 'wiki\0ws-1\0team/a.md' | shasum -a 256`
         let purge = Purge::new("wiki", "ws-1", "team/a.md", stamp(T0, 2, "mini"));
         assert_eq!(purge.hash.to_vec(), hex("a0e912a89b3f8e0f748d129fbc82a355a229b9aea36836bd5701dd1f65931c73"));
         let at = |ms, n| Version { stamp: stamp(ms, n, "lap"), blob: Some(Blob([1; 32])), base: None };
