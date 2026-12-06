@@ -1371,6 +1371,17 @@ async fn a_members_link_credential_is_refused_the_apps_methods_whatever_it_says_
             .collect();
         assert_eq!(got, forbidden, "{client}");
     }
+    // Nor the team's wiki, the app's and the phone's to read (X142).
+    let mut s = raw(&addr, &token, "moonletd-worker").await;
+    let wiki = [
+        ("team.wiki", json!({ "workspace": "w1" })),
+        ("team.wiki_read", json!({ "workspace": "w1", "path": "index.md" })),
+        ("team.wiki_search", json!({ "workspace": "w1", "query": "naming" })),
+    ];
+    for (id, (method, params)) in (1..).zip(wiki) {
+        let Some(Message::Response { error: Some(e), .. }) = ask(&mut s, id, method, params).await else { panic!("{method}: no refusal") };
+        assert_eq!(e.code, "forbidden", "{method}");
+    }
     // Nor in place of hello (X69).
     let e = moonlet_link::tailnet::update(std::slice::from_ref(&addr), &token, "0.0.1")
         .await

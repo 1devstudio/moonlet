@@ -127,6 +127,48 @@ async fn hears_team_changed(app: &mut moonlet_core::client::Client) {
     }
 }
 
+/// X142 phase 3: the app lists, reads and searches a workspace's wiki by
+/// its exact id; a path that is no page and an unknown workspace are
+/// refused with no path in the error, and a local caller that is not the
+/// app (a teammate's `moonlet`, the CLI) reads no wiki.
+#[tokio::test]
+async fn the_app_lists_reads_and_searches_a_workspaces_wiki() {
+    use serde_json::Value;
+    let d = Daemon::start(tempfile::tempdir().unwrap(), &[]).await;
+    let ws: Vec<Workspace> = d.call(methods::WORKSPACE_LIST, json!({})).await;
+    let id = ws[0].id.clone();
+    let none: Value = d.call(methods::TEAM_WIKI, json!({"workspace": id})).await;
+    assert_eq!(none, json!({"available": true, "pages": [], "more": false}));
+
+    let w = d.home.path().join("team/.shared").join(&id).join("wiki");
+    std::fs::create_dir_all(w.join("team")).unwrap();
+    std::fs::create_dir_all(w.join("projects")).unwrap();
+    std::fs::write(w.join("index.md"), "# Team wiki\n- [Naming](team/naming.md)\n").unwrap();
+    std::fs::write(w.join("team/naming.md"), "# Naming\nUse kebab-case for slugs.\n").unwrap();
+    let list: Value = d.call(methods::TEAM_WIKI, json!({"workspace": id})).await;
+    let rows: Vec<(&str, &str, &str)> = list["pages"].as_array().unwrap().iter().map(|p| (p["path"].as_str().unwrap(), p["group"].as_str().unwrap(), p["title"].as_str().unwrap())).collect();
+    assert_eq!((list["available"].clone(), rows), (json!(true), vec![("index.md", "index", "Team wiki"), ("team/naming.md", "team", "Naming")]));
+    let page: Value = d.call(methods::TEAM_WIKI_READ, json!({"workspace": id, "path": "team/naming.md"})).await;
+    assert_eq!((page["text"].clone(), page["cut"].clone()), (json!("# Naming\nUse kebab-case for slugs.\n"), json!(false)));
+    let hits: Value = d.call(methods::TEAM_WIKI_SEARCH, json!({"workspace": id, "query": "KEBAB"})).await;
+    assert_eq!(hits, json!({"hits": [{"path": "team/naming.md", "line": 2, "text": "Use kebab-case for slugs."}], "more": false}));
+
+    let home = d.home.path().display().to_string();
+    for path in ["../TEAM.md", "/etc/hosts", "notes.txt", "projects/storefront/x.md"] {
+        let err = d.try_call(methods::TEAM_WIKI_READ, json!({"workspace": id, "path": path})).await.unwrap_err();
+        assert!(err.contains("not a page of the team's wiki") && !err.contains(&home), "{path}: {err}");
+    }
+    for (method, params) in [(methods::TEAM_WIKI, json!({"workspace": "nope"})), (methods::TEAM_WIKI_READ, json!({"workspace": "nope", "path": "index.md"})), (methods::TEAM_WIKI_SEARCH, json!({"workspace": "nope", "query": "x"}))] {
+        let err = d.try_call(method, params).await.unwrap_err();
+        assert!(err.contains("no such workspace"), "{method}: {err}");
+    }
+    let mut cli = moonlet_core::client::Client::connect(&d.socket, "moonlet-cli").await.unwrap();
+    for (method, params) in [(methods::TEAM_WIKI, json!({"workspace": id})), (methods::TEAM_WIKI_READ, json!({"workspace": id, "path": "index.md"})), (methods::TEAM_WIKI_SEARCH, json!({"workspace": id, "query": "naming"}))] {
+        let err = cli.request::<_, Value>(method, params).await.unwrap_err();
+        assert!(err.to_string().contains("only the moonlet app does that"), "{method}: {err}");
+    }
+}
+
 /// X133: the Memory tab's RPCs: the user reads and edits a teammate's
 /// notes and the team's file, which outlive a restart; a path outside the
 /// memory folder and a caller that is not the app are refused.
