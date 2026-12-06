@@ -1196,10 +1196,14 @@ pub struct WikiPage {
     pub changed: u64,
     /// The newest day, `YYYY-MM-DD`, that starts a line of its History
     /// section (`## History` or the bold label `**History**`), in its first
-    /// 64 KiB; none past the list's
-    /// 32 MiB read budget. The app counts stale from it (U5).
+    /// 64 KiB. The app counts stale from it (U5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<String>,
+    /// Not read into the host's wiki index yet (5f): its title is its file
+    /// name, it has no History day, and the app marks it stale or not only
+    /// once it is read, within seconds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending: bool,
 }
 
 /// A wiki page's text, at most 1 MiB of it (X142).

@@ -664,10 +664,12 @@ fn wiki_pages(w: &Path, projects: &[String]) -> (Vec<String>, bool) {
 
 /// The most of a page read for its title.
 const TITLE_READ_MOST: u64 = 4 * 1024;
-/// The most of a page read for its History days (U5), and of all the
-/// list's pages together; past it a page has none.
+/// The most of a page the index reads, for its title and History days (U5);
+/// a day past it is none.
 const HISTORY_READ_MOST: u64 = 64 * 1024;
-const LIST_READ_MOST: u64 = 32 * 1024 * 1024;
+/// The most the index reads of all pages in one pass of the team check
+/// (5f); the pages left wait for the next pass.
+pub const INDEX_READ_MOST: u64 = 8 * 1024 * 1024;
 
 /// A page's parts, as the teammates' prompt names them in bold.
 const PARTS: [&str; 3] = ["current", "history", "sources"];
@@ -768,55 +770,141 @@ fn newest_history_day(text: &str, latest: &str) -> Option<String> {
     newest.map(str::to_string)
 }
 
+/// A page as the wiki index keeps it (5f): when it was read, by its size
+/// and change time, and what was read of it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct IndexedPage {
+    size: u64,
+    /// Its change time in ns since the epoch.
+    mtime_ns: u64,
+    title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    history: Option<String>,
+}
+
+/// A host's index of one workspace's wiki (X142 5f): each page's title and
+/// newest History day, read once and again only when the page changes, so
+/// the list reads no page. It is this host's own, kept outside the shared
+/// folder and never synced; each host builds it from its own pages.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WikiIndex {
+    pages: std::collections::BTreeMap<String, IndexedPage>,
+}
+
+/// A wiki file's size and change time (ns), not following a link.
+fn size_and_time(meta: &std::fs::Metadata) -> (u64, u64) {
+    let ns = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
+    (meta.len(), ns)
+}
+
+impl WikiIndex {
+    /// The index kept in `file`, or an empty one when there is none or it
+    /// does not read.
+    pub fn load(file: &Path) -> Self {
+        std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    /// Keeps the index as `dir/name`, readable by this user only, written
+    /// through a new file and never through a link.
+    pub fn save(&self, dir: &Path, name: &str) -> Result<()> {
+        write(dir, name, &serde_json::to_string(self)?)
+    }
+
+    /// Brings the index up to the wiki's pages in `shared`: a page gone is
+    /// dropped, and a page new or changed (size or change time) is read,
+    /// at most [`HISTORY_READ_MOST`] of it, while `budget` lasts; what it
+    /// reads is taken off `budget`. A page left waits for the next call.
+    /// Returns whether the index changed.
+    pub fn refresh(&mut self, shared: &Path, projects: &[String], budget: &mut u64) -> bool {
+        use std::io::Read;
+        let (home, rel, paths, _) = wiki_paths(shared, projects);
+        let before = self.pages.len();
+        let mut changed = false;
+        self.pages.retain(|p, _| paths.contains(p));
+        changed |= self.pages.len() != before;
+        let now = crate::paths::now_ms();
+        let latest = crate::routines::day(now + 86_400_000, crate::team::local_offset_s(now));
+        for path in paths {
+            let Ok(file) = confined(&home, &format!("{rel}/{path}")) else { continue };
+            let Ok(meta) = std::fs::symlink_metadata(&file) else { continue };
+            let (size, mtime_ns) = size_and_time(&meta);
+            if self.pages.get(&path).is_some_and(|p| (p.size, p.mtime_ns) == (size, mtime_ns)) {
+                continue;
+            }
+            // Out of date: not shown as read until it is read again.
+            changed |= self.pages.remove(&path).is_some();
+            let cost = size.min(HISTORY_READ_MOST);
+            if cost > *budget {
+                continue;
+            }
+            let Ok((mut f, _)) = open_file(&home, &format!("{rel}/{path}")) else { continue };
+            // What was read is what the file was when opened.
+            let Ok(meta) = f.metadata() else { continue };
+            let (size, mtime_ns) = size_and_time(&meta);
+            let mut bytes = Vec::new();
+            if (&mut f).take(HISTORY_READ_MOST).read_to_end(&mut bytes).is_err() {
+                continue;
+            }
+            *budget = budget.saturating_sub(bytes.len() as u64);
+            let (title, history) = page_facts(&path, &bytes, &latest);
+            self.pages.insert(path, IndexedPage { size, mtime_ns, title, history });
+            changed = true;
+        }
+        changed
+    }
+}
+
+/// A page's title and newest History day from its first bytes, at most
+/// [`HISTORY_READ_MOST`]: the title from its first [`TITLE_READ_MOST`],
+/// else its file name.
+fn page_facts(path: &str, bytes: &[u8], latest: &str) -> (String, Option<String>) {
+    let mut rest = bytes;
+    // A line cut at 64 KiB is not read: its day may go on.
+    if rest.len() as u64 == HISTORY_READ_MOST {
+        rest = &rest[..rest.iter().rposition(|&b| b == b'\n').map_or(0, |n| n + 1)];
+    }
+    let history = newest_history_day(&String::from_utf8_lossy(rest), latest);
+    let head = &bytes[..bytes.len().min(TITLE_READ_MOST as usize)];
+    // Cut inside a character at 4 KiB, the title is what reads; a page not
+    // text is titled by its name.
+    let whole = match std::str::from_utf8(head) {
+        Ok(text) => text,
+        Err(e) if e.error_len().is_none() => std::str::from_utf8(&head[..e.valid_up_to()]).unwrap_or_default(),
+        Err(_) => "",
+    };
+    let named = whole.lines().filter_map(|l| l.strip_prefix("# ")).map(clean_title).find(|t| !t.is_empty());
+    (named.unwrap_or_else(|| file_title(path)), history)
+}
+
+/// A page's file name without `.md`.
+fn file_title(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.strip_suffix(".md").unwrap_or(name).to_string()
+}
+
 /// The team's wiki in `shared` as the app lists it (X142): whether a chat
-/// is given it and, either way, its pages that read as text, each read as
-/// [`wiki_read`] reads it. No wiki folder is a wiki with no page.
-pub fn wiki_list(shared: &Path, projects: &[String]) -> WikiList {
-    use std::io::Read;
+/// is given it and, either way, its pages as `index` read them, no page
+/// read here. A page the index has not read, or not since it changed, is
+/// `pending`. No wiki folder is a wiki with no page.
+pub fn wiki_list(shared: &Path, projects: &[String], index: &WikiIndex) -> WikiList {
     let (home, rel, paths, more) = wiki_paths(shared, projects);
-    let mut read: u64 = 0;
-    // Tomorrow on this host: a day of slack for a teammate a time zone ahead.
-    let now = crate::paths::now_ms();
-    let latest = crate::routines::day(now + 86_400_000, crate::team::local_offset_s(now));
-    let pages = paths
-        .into_iter()
-        .filter_map(|path| {
-            let (mut f, changed) = open_file(&home, &format!("{rel}/{path}")).ok()?;
-            let mut head = Vec::new();
-            (&mut f).take(TITLE_READ_MOST).read_to_end(&mut head).ok()?;
-            let history = (read + HISTORY_READ_MOST <= LIST_READ_MOST)
-                .then(|| {
-                    let mut rest = head.clone();
-                    let got = (&mut f).take(HISTORY_READ_MOST - head.len() as u64).read_to_end(&mut rest).ok();
-                    read += rest.len() as u64;
-                    got?;
-                    // A line cut at 64 KiB is not read: its day may go on. A
-                    // file that ends there has its last line whole.
-                    let cut = rest.len() as u64 == HISTORY_READ_MOST && (&mut f).take(1).read(&mut [0u8]).is_ok_and(|n| n == 1);
-                    if cut {
-                        rest.truncate(rest.iter().rposition(|&b| b == b'\n').map_or(0, |n| n + 1));
-                    }
-                    newest_history_day(&String::from_utf8_lossy(&rest), &latest)
-                })
-                .flatten();
-            // Cut inside a character at 4 KiB, the title is what reads; a
-            // page not text is titled by its name.
-            let whole = match std::str::from_utf8(&head) {
-                Ok(text) => text,
-                Err(e) if e.error_len().is_none() => std::str::from_utf8(&head[..e.valid_up_to()]).unwrap_or_default(),
-                Err(_) => "",
-            };
-            let named = whole.lines().filter_map(|l| l.strip_prefix("# ")).map(clean_title).find(|t| !t.is_empty());
-            let name = path.rsplit('/').next().unwrap_or(&path);
-            let title = named.unwrap_or_else(|| name.strip_suffix(".md").unwrap_or(name).to_string());
-            let mut parts = path.split('/');
-            let (group, project) = match (parts.next(), parts.next(), parts.next()) {
-                (Some("projects"), Some(p), Some(_)) => ("project", Some(p.to_string())),
-                (Some("team"), ..) => ("team", None),
-                _ => ("index", None),
-            };
-            Some(WikiPage { group: group.into(), project, title, changed, path, history })
-        });
+    let pages = paths.into_iter().filter_map(|path| {
+        let meta = confined(&home, &format!("{rel}/{path}")).ok().and_then(|f| std::fs::symlink_metadata(f).ok())?;
+        let (size, mtime_ns) = size_and_time(&meta);
+        let changed = mtime_ns / 1_000_000;
+        let read = index.pages.get(&path).filter(|p| (p.size, p.mtime_ns) == (size, mtime_ns));
+        let (title, history, pending) = match read {
+            Some(p) => (p.title.clone(), p.history.clone(), false),
+            None => (file_title(&path), None, true),
+        };
+        let mut parts = path.split('/');
+        let (group, project) = match (parts.next(), parts.next(), parts.next()) {
+            (Some("projects"), Some(p), Some(_)) => ("project", Some(p.to_string())),
+            (Some("team"), ..) => ("team", None),
+            _ => ("index", None),
+        };
+        Some(WikiPage { group: group.into(), project, title, changed, path, history, pending })
+    });
     let (pages, cut) = within_list_cap(pages, LIST_MOST_BYTES);
     let more = more || cut;
     if std::fs::symlink_metadata(wiki(shared)).is_err() {
@@ -2217,8 +2305,15 @@ mod tests {
         std::fs::File::options().write(true).open(w.join(rel)).unwrap().set_modified(at).unwrap();
     }
 
+    /// The wiki's list once the index has read every page.
+    fn indexed_list(shared: &Path, projects: &[String]) -> WikiList {
+        let mut index = WikiIndex::default();
+        index.refresh(shared, projects, &mut { u64::MAX });
+        wiki_list(shared, projects, &index)
+    }
+
     fn listed(shared: &Path, projects: &[String]) -> Vec<(String, String, Option<String>, String)> {
-        wiki_list(shared, projects).pages.into_iter().map(|p| (p.path, p.group, p.project, p.title)).collect()
+        indexed_list(shared, projects).pages.into_iter().map(|p| (p.path, p.group, p.project, p.title)).collect()
     }
 
     fn row(path: &str, group: &str, project: Option<&str>, title: &str) -> (String, String, Option<String>, String) {
@@ -2240,7 +2335,7 @@ mod tests {
         page(&w, "projects/unknown/x.md", "# X\n");
         page(&w, "team/Bad.md", "# Bad\n");
         page(&w, "index.md", "# Team wiki\n");
-        let list = wiki_list(&shared, &["storefront".into(), "admin".into()]);
+        let list = indexed_list(&shared, &["storefront".into(), "admin".into()]);
         assert_eq!((list.available, list.reason.as_deref()), (true, None));
         assert_eq!(list.pages[0].changed, 1_796_439_600_000);
         assert_eq!(
@@ -2305,7 +2400,7 @@ mod tests {
         for n in 0..5_001 {
             std::fs::write(w.join(format!("team/p-{n:04}.md")), &title).unwrap();
         }
-        let list = wiki_list(&shared, &[]);
+        let list = indexed_list(&shared, &[]);
         let size = serde_json::to_vec(&list).unwrap().len();
         assert!(size < 4 * 1024 * 1024, "{size}");
         assert_eq!((list.pages.len(), list.more), (5_001, true));
@@ -2315,7 +2410,7 @@ mod tests {
     /// and says there is more.
     #[test]
     fn the_list_stops_at_its_size_cap() {
-        let page = |n: usize| WikiPage { path: format!("team/p-{n}.md"), group: "team".into(), project: None, title: "t".repeat(100), changed: 0, history: None };
+        let page = |n: usize| WikiPage { path: format!("team/p-{n}.md"), group: "team".into(), project: None, title: "t".repeat(100), changed: 0, history: None, pending: false };
         let size = serde_json::to_vec(&page(0)).unwrap().len();
         let (kept, more) = within_list_cap((0..10).map(page), (size + 1) * 3);
         assert_eq!((kept.len(), more), (3, true));
@@ -2335,8 +2430,39 @@ mod tests {
         assert_eq!(listed(&shared, &[]), [row("index.md", "index", None, "index"), row("team/binary.md", "team", None, "binary")]);
     }
 
+    /// The index's pages under `team/`: path, title, History day, and
+    /// whether the page waits to be indexed.
+    fn in_index(shared: &Path, index: &WikiIndex) -> Vec<(String, String, Option<String>, bool)> {
+        wiki_list(shared, &[], index).pages.into_iter().filter(|p| p.path.starts_with("team/")).map(|p| (p.path, p.title, p.history, p.pending)).collect()
+    }
+
+    /// X142 5f: the index reads a page again only when its size or change
+    /// time changed; otherwise the list keeps what it read before.
+    #[test]
+    fn the_index_reads_a_page_again_only_when_its_size_or_change_time_changed() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        page(&w, "team/release.md", "# Release\n\n## History\n\n- 2026-08-02: first.\n");
+        let mut index = WikiIndex::default();
+        index.refresh(&shared, &[], &mut { u64::MAX });
+        let first = vec![("team/release.md".to_string(), "Release".to_string(), Some("2026-08-02".to_string()), false)];
+        assert_eq!(in_index(&shared, &index), first);
+        // Other words, the same size and change time: not read again.
+        page(&w, "team/release.md", "# Rollout\n\n## History\n\n- 2026-09-02: first.\n");
+        index.refresh(&shared, &[], &mut { u64::MAX });
+        assert_eq!(in_index(&shared, &index), first);
+        // The same size at a new change time: read again.
+        std::fs::File::options().write(true).open(w.join("team/release.md")).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_796_526_000)).unwrap();
+        index.refresh(&shared, &[], &mut { u64::MAX });
+        assert_eq!(in_index(&shared, &index), [("team/release.md".to_string(), "Rollout".to_string(), Some("2026-09-02".to_string()), false)]);
+        // A new size: read again.
+        page(&w, "team/release.md", "# Rollout plan\n\n## History\n\n- 2026-10-02: first.\n");
+        index.refresh(&shared, &[], &mut { u64::MAX });
+        assert_eq!(in_index(&shared, &index), [("team/release.md".to_string(), "Rollout plan".to_string(), Some("2026-10-02".to_string()), false)]);
+    }
+
     fn histories(shared: &Path) -> Vec<(String, Option<String>)> {
-        wiki_list(shared, &[]).pages.into_iter().map(|p| (p.path, p.history)).collect()
+        indexed_list(shared, &[]).pages.into_iter().map(|p| (p.path, p.history)).collect()
     }
 
     /// X142 U5: a page's `history` is the newest real day that starts a
@@ -2473,26 +2599,104 @@ mod tests {
         );
     }
 
-    /// X142 U5: the list reads at most 32 MiB of its pages for History
-    /// days: 512 pages of 64 KiB. Past that a page has none, but keeps
-    /// its title.
+    /// X142 5f: the index is kept in a file of this user's only, and a
+    /// daemon started again lists from it without reading a page.
     #[test]
-    fn history_days_stop_at_the_list_s_32_mib_read_budget() {
+    fn the_index_kept_in_its_file_lists_after_a_restart_without_reading() {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        page(&w, "team/release.md", "# Release\n\n## History\n\n- 2026-08-02: first.\n");
+        let mut index = WikiIndex::default();
+        index.refresh(&shared, &[], &mut { u64::MAX });
+        let state = root.path().join("state");
+        std::fs::create_dir(&state).unwrap();
+        index.save(&state, "wiki-index/w1.json").unwrap();
+        let file = state.join("wiki-index/w1.json");
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        // Other words at the same size and time: a list that read the page would show them.
+        page(&w, "team/release.md", "# Rollout\n\n## History\n\n- 2026-09-02: first.\n");
+        let kept = WikiIndex::load(&file);
+        assert_eq!(in_index(&shared, &kept), [("team/release.md".to_string(), "Release".to_string(), Some("2026-08-02".to_string()), false)]);
+        // No file, or one that does not read, is an empty index: every page waits.
+        std::fs::write(&file, "not json").unwrap();
+        assert_eq!(in_index(&shared, &WikiIndex::load(&file)), [("team/release.md".to_string(), "release".to_string(), None, true)]);
+    }
+
+    /// X142 5f: a page deleted leaves the index; made again later, it is
+    /// read anew, never shown from what the old one said.
+    #[test]
+    fn a_deleted_page_leaves_the_index() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        page(&w, "team/release.md", "# Release\n\n## History\n\n- 2026-08-02: first.\n");
+        let mut index = WikiIndex::default();
+        index.refresh(&shared, &[], &mut { u64::MAX });
+        std::fs::remove_file(w.join("team/release.md")).unwrap();
+        assert!(index.refresh(&shared, &[], &mut { u64::MAX }));
+        assert_eq!(in_index(&shared, &index), []);
+        // Back at the same size and time with other words, and no budget to read it.
+        page(&w, "team/release.md", "# Rollout\n\n## History\n\n- 2026-09-02: first.\n");
+        index.refresh(&shared, &[], &mut 0);
+        assert_eq!(in_index(&shared, &index), [("team/release.md".to_string(), "release".to_string(), None, true)]);
+    }
+
+    /// X142 5f: the index reads no link and no FIFO, and waits on none: a
+    /// link where a page would be and a FIFO named like one are not pages.
+    #[test]
+    fn the_index_reads_no_link_and_no_fifo() {
+        let (root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        let outside = root.path().join("secret.md");
+        std::fs::write(&outside, "# Secret\n").unwrap();
+        std::os::unix::fs::symlink(&outside, w.join("team/linked.md")).unwrap();
+        let fifo = std::ffi::CString::new(w.join("team/fifo.md").to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        page(&w, "team/real.md", "# Real\n");
+        let mut index = WikiIndex::default();
+        let mut budget = u64::MAX;
+        index.refresh(&shared, &[], &mut budget);
+        assert_eq!(in_index(&shared, &index), [("team/real.md".to_string(), "Real".to_string(), None, false)]);
+        // Only the real page and the empty index.md were read.
+        assert_eq!(u64::MAX - budget, "# Real\n".len() as u64);
+    }
+
+    /// X142 5f: one pass of the index reads at most its budget; the pages
+    /// past it wait, listed by file name with no History day and marked
+    /// pending, until a later pass reads them.
+    #[test]
+    fn one_pass_of_the_index_reads_at_most_its_budget() {
         let (_root, _dir, shared) = folders();
         let w = wiki(&shared);
         // 28 bytes of heading and day, then padding to 65,536.
         let text = format!("# P\n## History\n- 2026-08-02\n{}\n", "a".repeat(65_536 - 29));
         assert_eq!(text.len(), 65_536);
-        page(&w, "index.md", &text);
-        for n in 0..520 {
-            std::fs::write(w.join(format!("team/p-{n:04}.md")), &text).unwrap();
+        for n in 0..5 {
+            page(&w, &format!("team/p-{n}.md"), &text);
         }
-        let pages = wiki_list(&shared, &[]).pages;
-        assert_eq!(pages.len(), 521);
-        assert_eq!(pages.iter().filter(|p| p.history.as_deref() == Some("2026-08-02")).count(), 512);
-        assert_eq!(pages.iter().position(|p| p.history.is_none()), Some(512));
-        assert_eq!(pages[512].path, "team/p-0511.md");
-        assert!(pages.iter().all(|p| p.title == "P" || p.path == "index.md"));
+        let read = |index: &WikiIndex| in_index(&shared, index).into_iter().map(|(path, title, history, pending)| format!("{path} {title} {history:?} {pending}")).collect::<Vec<_>>();
+        let mut index = WikiIndex::default();
+        // The empty index.md is read first; three pages fit with it.
+        let mut budget = 3 * 65_536;
+        assert!(index.refresh(&shared, &[], &mut budget));
+        assert_eq!(budget, 0);
+        assert_eq!(
+            read(&index),
+            [
+                "team/p-0.md P Some(\"2026-08-02\") false",
+                "team/p-1.md P Some(\"2026-08-02\") false",
+                "team/p-2.md P Some(\"2026-08-02\") false",
+                "team/p-3.md p-3 None true",
+                "team/p-4.md p-4 None true",
+            ]
+        );
+        // The next pass reads the two left.
+        assert!(index.refresh(&shared, &[], &mut { 3 * 65_536 }));
+        assert!(read(&index).iter().all(|p| p.ends_with("Some(\"2026-08-02\") false")), "{:?}", read(&index));
+        // Nothing changed: a pass reads nothing and changes nothing.
+        let mut budget = 65_536;
+        assert!(!index.refresh(&shared, &[], &mut budget));
+        assert_eq!(budget, 65_536);
     }
 
     /// X142 phase 3 (Noa O2): a link at a project's folder refuses the
@@ -2503,7 +2707,7 @@ mod tests {
         let outside = root.path().join("outside");
         std::fs::create_dir_all(&outside).unwrap();
         std::os::unix::fs::symlink(&outside, wiki(&shared).join("projects/storefront")).unwrap();
-        assert_eq!(wiki_list(&shared, &["storefront".into()]).reason.as_deref(), Some("folders"));
+        assert_eq!(indexed_list(&shared, &["storefront".into()]).reason.as_deref(), Some("folders"));
     }
 
     /// X142 phase 3 (Noa O4): a short page that is not text counts what was
@@ -2545,11 +2749,11 @@ mod tests {
         for n in 0..4_999 {
             std::fs::write(w.join(format!("team/n-{n:04}.txt")), "x\n").unwrap();
         }
-        let list = wiki_list(&shared, &[]);
+        let list = indexed_list(&shared, &[]);
         assert_eq!((list.pages.len(), list.more), (2, false));
         assert_eq!(wiki_search(&shared, &[], "x").unwrap(), WikiHits { hits: vec![hit("team/naming.md", 1, "x")], more: false });
         std::fs::write(w.join("team/n-4999.txt"), "x\n").unwrap();
-        assert!(wiki_list(&shared, &[]).more);
+        assert!(indexed_list(&shared, &[]).more);
         assert!(wiki_search(&shared, &[], "x").unwrap().more);
         // The nightly copy is walked the same way, and says what it left out.
         let notes = copy_wiki(&shared, "2026-12-05", &[]).unwrap().unwrap();
@@ -2596,7 +2800,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let shared = root.path().join(".shared/w1");
         std::fs::create_dir_all(&shared).unwrap();
-        assert_eq!(wiki_list(&shared, &[]), WikiList { available: true, reason: None, pages: vec![], more: false });
+        assert_eq!(indexed_list(&shared, &[]), WikiList { available: true, reason: None, pages: vec![], more: false });
     }
 
     /// X142 phase 3: a page reads back with when it changed; one over 1 MiB
@@ -2638,17 +2842,17 @@ mod tests {
         for n in 0..5_001 {
             std::fs::write(w.join(format!("team/n-{n:04}.md")), "x\n").unwrap();
         }
-        assert_eq!(wiki_list(&shared, &[]).reason.as_deref(), Some("size"));
+        assert_eq!(indexed_list(&shared, &[]).reason.as_deref(), Some("size"));
         assert_eq!(wiki_ready(&shared), None);
 
         let (_root, _dir, shared) = folders();
         let w = wiki(&shared);
         page(&w, "projects/storefront/drafts/old.md", "x\n");
-        assert_eq!(wiki_list(&shared, &[]).reason.as_deref(), Some("size"));
+        assert_eq!(indexed_list(&shared, &[]).reason.as_deref(), Some("size"));
 
         let (_root, _dir, shared) = folders();
         page(&wiki(&shared), "team/.hidden.md", "x\n");
-        assert_eq!(wiki_list(&shared, &[]).reason.as_deref(), Some("contents"));
+        assert_eq!(indexed_list(&shared, &[]).reason.as_deref(), Some("contents"));
     }
 
     /// X142 phase 3: a link at the wiki, at `team/` or at a page, and a
@@ -2666,7 +2870,7 @@ mod tests {
         std::os::unix::fs::symlink(outside.join("team/secret.md"), w.join("team/linked.md")).unwrap();
         let fifo = std::ffi::CString::new(w.join("team/fifo.md").to_str().unwrap()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-        let list = wiki_list(&shared, &[]);
+        let list = indexed_list(&shared, &[]);
         assert_eq!((list.available, list.reason.as_deref()), (false, Some("contents")));
         assert_eq!(listed(&shared, &[]), [row("index.md", "index", None, "Team wiki"), row("team/naming.md", "team", None, "Naming")]);
         for path in ["team/linked.md", "team/fifo.md"] {
@@ -2677,14 +2881,14 @@ mod tests {
         // `team/` a link: its pages are gone, the index stays.
         std::fs::rename(w.join("team"), root.path().join("team-was")).unwrap();
         std::os::unix::fs::symlink(outside.join("team"), w.join("team")).unwrap();
-        assert_eq!(wiki_list(&shared, &[]).reason.as_deref(), Some("folders"));
+        assert_eq!(indexed_list(&shared, &[]).reason.as_deref(), Some("folders"));
         assert_eq!(listed(&shared, &[]), [row("index.md", "index", None, "Team wiki")]);
         assert_eq!(wiki_read(&shared, "team/secret.md", &[]).unwrap_err().to_string(), "the page cannot be read");
 
         // The wiki a link: nothing is listed or read.
         std::fs::rename(&w, root.path().join("wiki-was")).unwrap();
         std::os::unix::fs::symlink(&outside, &w).unwrap();
-        assert_eq!(wiki_list(&shared, &[]), WikiList { available: false, reason: Some("folders".into()), pages: vec![], more: false });
+        assert_eq!(indexed_list(&shared, &[]), WikiList { available: false, reason: Some("folders".into()), pages: vec![], more: false });
         assert_eq!(wiki_read(&shared, "index.md", &[]).unwrap_err().to_string(), "the page cannot be read");
         assert_eq!(wiki_search(&shared, &[], "secret").unwrap(), WikiHits { hits: vec![], more: false });
     }

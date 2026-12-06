@@ -5312,6 +5312,8 @@ impl Daemon {
                     sessions.run_nightly(now, offset);
                     // Each workspace's wiki is copied once a day (X142).
                     sessions.copy_wikis(now, offset);
+                    // And its index catches up with its pages (X142 5f).
+                    sessions.index_wikis();
                     // What a teammate's sessions ask goes to the teammate that approves it (X137).
                     if let Ok(bin) = moonlet_cli_path() {
                         sessions.hand_session_asks(&bin);
