@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { $, browser, expect } from "@wdio/globals";
+import { $, $$, browser, expect } from "@wdio/globals";
 import { BIN_DIR, choose, fill, rpc, sel, world } from "../fixtures";
 
 const w = world();
@@ -181,8 +181,14 @@ describe("team", () => {
     await expect($(sel.button("Take over"))).not.toBeDisplayed();
     const session = rpc<{ id: string; teammate?: string | null; taken_from?: string | null }[]>(w, "session.list", {}).find((s) => s.id === started.id);
     expect([session?.teammate ?? null, session?.taken_from]).toEqual([null, mira.id]);
+    // The sidebar marks one row: the open session, then the teammate in its place.
+    const current = '//*[@role="button"][@aria-current="true"]';
+    await expect($$(current)).toBeElementsArrayOfSize(1);
+    await expect($(current)).toHaveText(expect.stringContaining("Search results"));
     await row("Mira").click();
     await expect($(`${work}//span[@aria-label="Work summary"]`)).toHaveText("No sessions");
+    await expect($$(current)).toBeElementsArrayOfSize(1);
+    await expect(row("Mira")).toHaveAttribute("aria-current", "true");
   });
 
   // X132: the Routines tab adds a routine, switches it off, and sets the limits.
@@ -261,7 +267,11 @@ describe("team", () => {
     const [ws] = rpc<{ id: string; name: string }[]>(w, "workspace.list", {});
     rpc<Teammate>(w, "team.hire", { workspace: ws.id, name: "Ola", role: "Reviewer" });
     await expect(row("Ola")).toBeDisplayed();
-    await $('//section[@aria-label="Team"]//button[@title="Team overview"]').click();
+    const overviewButton = $('//section[@aria-label="Team"]//button[@title="Team overview"]');
+    await overviewButton.click();
+    // The overview's button is the one thing the sidebar marks while it shows.
+    await expect(overviewButton).toHaveAttribute("aria-current", "true");
+    await expect($$('//*[@role="button" or self::button][@aria-current="true"]')).toBeElementsArrayOfSize(1);
     await expect($('//header[@aria-label="Team overview"]//span[@aria-label="Team summary"]')).toHaveText(`1 teammate in ${ws.name} · No sessions running · $0 of $20 spent today`);
     const line = $('//table[@aria-label="Teammates"]//tr[@data-teammate="Ola"]');
     await expect(line).toHaveText(expect.stringContaining("Reviewer · reports to you"));
@@ -276,6 +286,8 @@ describe("team", () => {
     await expect($('//section[@aria-label="Today"]//li')).toHaveText(expect.stringContaining(`Ola started Fix login in ${project.name}`));
     await line.click();
     await expect($('//header[@aria-label="Teammate"]//h1')).toHaveText("Ola");
+    await expect(overviewButton).not.toHaveAttribute("aria-current");
+    await expect(row("Ola")).toHaveAttribute("aria-current", "true");
   });
 
   // X141: an agent changes a teammate's profile and asks to hire one; what

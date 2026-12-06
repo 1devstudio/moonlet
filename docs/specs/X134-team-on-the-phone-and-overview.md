@@ -53,6 +53,7 @@ The demo
 Desktop
 
 - [ ] The Team section has **Team overview** while the workspace has a teammate. It shows in the main area "<n> teammates in <workspace> · <n> sessions running · <spent> of <limit> spent today" (the limit left out unless every teammate has one), **Hire a teammate**, and a row a teammate: mark, name, "<role> · reports to <name>", state, sessions ("2 running", "1 idle", "none") and "<spent> / <limit>". A row opens the teammate's page. A session runs while its agent works or waits for the user.
+- [ ] While the overview shows, its **Team overview** button is the one thing the sidebar marks: no session's or teammate's row. (`team.e2e.ts`)
 - [ ] A task's card on the board shows, in its head, the mark of each teammate that started a session on the task, each once, titled "<name> works on this".
 
 ## UI

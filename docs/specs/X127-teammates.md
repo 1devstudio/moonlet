@@ -84,6 +84,7 @@ Sidebar (pages of the `team` design)
 - [ ] `index`: the teammate's page header (m136) shows its mark, name, and "<role> · <workspace> workspace · <projects>", with Pause and, under More, Let go. `paused`: Pause reads Resume.
 - [ ] `session`: a session a teammate started shows the teammate's mark on its row (m90) and a bar "Started by <name>" over its chat (m150) with "Open <name>". Once the teammate is let go, neither shows.
 - [ ] UI text names the teammate, and never uses a pronoun for it.
+- [ ] The sidebar marks one row: while a teammate's page shows, its row and no session's row; opening a session marks that session only. (`sidebar.test.ts` › `sessionRowSelected`, `team.e2e.ts`)
 
 Profile (page `index--profile`)
 
