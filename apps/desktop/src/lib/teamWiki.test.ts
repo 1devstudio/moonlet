@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { markParts } from "./artifacts";
-import { STALE_DAYS, headLine, searchLine, unavailableLine, hitGroups, wikiLink, isStale, longDate, pageTitle, rowLabel, shortAge, wikiGroups } from "./teamWiki";
+import { STALE_DAYS, headLine, pageCount, searchLine, unavailableLine, hitGroups, wikiLink, isStale, longDate, pageTitle, rowLabel, shortAge, wikiGroups } from "./teamWiki";
 import { hitText } from "./teamWiki";
 
 const page = (path: string, title: string, changed = 0, group?: "index" | "team" | "project", project?: string) => ({
@@ -193,7 +193,13 @@ describe("lines", () => {
   it("heads the page with the workspace and how many pages", () => {
     expect(headLine("Personal", 13, false)).toBe("Personal · 13 pages · written by the team, read only here");
     expect(headLine("Personal", 1, false)).toBe("Personal · 1 page · written by the team, read only here");
-    expect(headLine("Personal", 5000, true)).toBe("Personal · 5000+ pages · written by the team, read only here");
+    expect(headLine("Personal", 5000, true)).toBe("Personal · 5,000+ pages · written by the team, read only here");
+  });
+
+  it("writes a count of thousands with a separator", () => {
+    expect(pageCount(5001, true)).toBe("5,001+ pages");
+    expect(pageCount(1234, false)).toBe("1,234 pages");
+    expect(pageCount(999, false)).toBe("999 pages");
   });
 
   it("says how many pages a search found", () => {
