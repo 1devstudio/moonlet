@@ -15,7 +15,7 @@ import { Routines } from "./TeamRoutines";
 import { Menu } from "./Menu";
 import { Card, Row, Section, SwitchRow } from "./settings/controls";
 import { WorkspaceMark } from "./WorkspaceSwitcher";
-import { Button, Dialog, Empty, Field, IconButton, Pane, inputCls, selectCls } from "./ui";
+import { Button, Dialog, Empty, Field, IconButton, Pane, inputCls, ringCls, selectCls } from "./ui";
 
 /** Three z's, as the design draws a resting teammate. */
 function Zzz({ size = 14 }: { size?: number }) {
@@ -94,7 +94,7 @@ export function TeamSection() {
             tabIndex={0}
             aria-current={wikiOpen || undefined}
             data-team-wiki
-            className={cx("group relative mx-2 flex h-ui-38 cursor-default items-center gap-2.5 rounded-md pl-2 pr-2 text-left transition-colors", wikiOpen ? "bg-bg" : "hover:bg-tab-hover")}
+            className={cx("group relative mx-2 flex h-ui-38 cursor-default items-center gap-2.5 rounded-md pl-2 pr-2 text-left outline-none transition-colors", ringCls, "focus-visible:-outline-offset-2", wikiOpen ? "bg-bg" : "hover:bg-tab-hover")}
             onClick={() => openWiki(shown.host, shown.id)}
             onKeyDown={(e) => {
               if (e.key !== "Enter" && e.key !== " ") return;

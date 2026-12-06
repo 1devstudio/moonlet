@@ -379,6 +379,12 @@ export function Field({ label, hint, children }: { label: string; hint?: ReactNo
   );
 }
 
+/** The design system's focus ring (2px accent), shown only when reached by keyboard. */
+export const ringCls = "focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-accent";
+
+/** The same ring on a text field, shown on any focus: a field takes typing however it was reached. */
+export const fieldRingCls = "focus:outline-2 focus:outline-solid focus:outline-accent";
+
 export const inputCls =
   "w-full rounded-md border border-border-strong bg-panel-2 px-2.5 py-1.5 ui-text-13 text-fg outline-none placeholder:text-faint focus:border-accent";
 
