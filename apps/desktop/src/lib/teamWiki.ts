@@ -195,10 +195,15 @@ export function headLine(workspace: string, pages: number, more: boolean): strin
   return `${workspace} · ${count}written by the team, read only here`;
 }
 
-/** '6 pages mention "release"', 'More than 16 pages mention "release"' past a cap, or 'No page mentions "kubernetes"'. */
-export function searchLine(query: string, pages: number, more: boolean): string {
-  if (pages === 0 && !more) return `No page mentions "${query}"`;
-  return `${more ? "More than " : ""}${pageCount(pages, false)} mention${pages === 1 ? "s" : ""} "${query}"`;
+/** '6 pages mention "release"' or 'No page mentions "kubernetes"': the exact count of pages found. */
+export function searchLine(query: string, pages: number): string {
+  if (pages === 0) return `No page mentions "${query}"`;
+  return `${pageCount(pages, false)} mention${pages === 1 ? "s" : ""} "${query}"`;
+}
+
+/** A quiet note under the count when `more` is set: a page, line or walk cap stopped the search. */
+export function searchNote(more: boolean): string | null {
+  return more ? "Not every page was searched" : null;
 }
 
 const REASONS: Record<NonNullable<WikiList["reason"]>, string> = {
