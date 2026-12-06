@@ -354,7 +354,6 @@ fn real(p: &Path) -> PathBuf {
 /// so a day is either whole or missing. The last [`NIGHTS_KEPT`] days are
 /// kept.
 pub fn copy_wiki(shared: &Path, day: &str, projects: &[String]) -> Result<bool> {
-    let is_day = |d: &str| d.len() == 10 && d.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() });
     if !is_day(day) {
         bail!("{day} is no day");
     }
@@ -416,13 +415,33 @@ impl std::error::Error for WikiRefused {}
 /// [`NIGHTS_KEPT`] days, and a day's folder with its copy when the copy
 /// was all it held.
 fn drop_old_copies(home: &Path, history: &str) {
-    let has_copy = |d: &str| confined(home, &format!("{history}/{d}/wiki")).is_ok_and(|c| std::fs::symlink_metadata(c).is_ok_and(|m| m.is_dir()));
+    let has_copy = |d: &str| is_day(d) && confined(home, &format!("{history}/{d}/wiki")).is_ok_and(|c| std::fs::symlink_metadata(c).is_ok_and(|m| m.is_dir()));
     for old in days_in(home, history, has_copy).into_iter().skip(NIGHTS_KEPT) {
         if let Ok(copy) = confined(home, &format!("{history}/{old}/wiki")) {
             let _ = std::fs::remove_dir_all(&copy);
             let _ = copy.parent().map(std::fs::remove_dir);
         }
     }
+}
+
+/// Whether `name` is a real day, `YYYY-MM-DD`: only such a folder in
+/// history/ is a day's copy, so nothing else there is counted or dropped.
+fn is_day(name: &str) -> bool {
+    let b = name.as_bytes();
+    let digits = |r: std::ops::Range<usize>| b[r.clone()].iter().all(u8::is_ascii_digit).then(|| name[r].parse::<u32>().ok()).flatten();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    let (Some(y), Some(m), Some(d)) = (digits(0..4), digits(5..7), digits(8..10)) else { return false };
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let last = match m {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => 0,
+    };
+    (1..=last).contains(&d)
 }
 
 /// The names in the folder `root/rel` that `keep` takes, newest first.
@@ -1021,6 +1040,28 @@ mod tests {
         // A day whose copy was all it held goes with it.
         assert!(copy_wiki(&shared, "2026-12-02", &[]).unwrap());
         assert!(!shared.join("history/2026-11-02").exists());
+    }
+
+    /// X142 phase 2: only a folder named for a real day counts as a day's
+    /// copy: anything else in history/, a user's backup holding a wiki/
+    /// included, is neither dropped nor counted among the thirty days.
+    #[test]
+    fn a_folder_in_history_that_is_no_day_is_left_alone() {
+        let (_root, _dir, shared) = folders();
+        for d in 1..=30 {
+            assert!(copy_wiki(&shared, &format!("2026-11-{d:02}"), &[]).unwrap());
+        }
+        let others = ["0-manual-backup", "1999-01-01x", "2026-02-30", "2026-13-01", "zz-notes"];
+        for name in others {
+            std::fs::create_dir_all(shared.join("history").join(name).join("wiki/team")).unwrap();
+            std::fs::write(shared.join("history").join(name).join("wiki/team/naming.md"), "kept\n").unwrap();
+        }
+        assert!(copy_wiki(&shared, "2026-12-01", &[]).unwrap());
+        let days: Vec<String> = history(&shared).into_iter().filter(|d| !others.contains(&d.as_str())).collect();
+        assert_eq!((days.len(), days[0].as_str(), days[29].as_str()), (30, "2026-11-02", "2026-12-01"));
+        for name in others {
+            assert_eq!(std::fs::read_to_string(shared.join("history").join(name).join("wiki/team/naming.md")).unwrap(), "kept\n", "{name}");
+        }
     }
 
     /// X142 phase 2: a copy that fails half way leaves no half day, and
