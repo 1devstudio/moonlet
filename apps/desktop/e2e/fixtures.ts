@@ -14,6 +14,13 @@ const here = dirname(fileURLToPath(import.meta.url));
 export const BIN_DIR = join(here, "..", "..", "..", "target", "e2e", "debug");
 export const APP = join(BIN_DIR, "moonlet-app");
 
+/** The executable of the app in front on macOS, as `lsappinfo` reports it. */
+export function frontApp(): string {
+  const asn = execFileSync("lsappinfo", ["front"], { encoding: "utf8" }).trim();
+  const info = execFileSync("lsappinfo", ["info", asn], { encoding: "utf8" });
+  return /executable path="([^"]*)"/.exec(info)?.[1] ?? "";
+}
+
 export const PROJECT = "e2e-repo";
 export const SESSION = "Fix checkout button";
 
