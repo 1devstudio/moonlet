@@ -492,3 +492,13 @@ export async function labelNamesIn(root: string): Promise<string[]> {
       .map((el) => el.getAttribute("aria-label") ?? "");
   }, root);
 }
+
+/** Starts a pairing on the scratch daemon at `sock` as its app does, and
+ *  resolves with the `moonlet://pair?…` link (X75). `moonletd pair` run from
+ *  wdio has no login or sshd above it, so the daemon refuses it. The daemon
+ *  takes this Node for its app when `env` keeps the world's
+ *  `MOONLET_TEST_APP_EXE`, as `{ ...w.env, … }` does. The pairing lives in the
+ *  daemon until a device uses it or it runs out. */
+export async function pairingLink(sock: string, env: NodeJS.ProcessEnv): Promise<string> {
+  return (await socketRpc<{ url: string }>(sock, env, "mobile.pair_start", { kind: "desktop" })).url;
+}
