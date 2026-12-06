@@ -210,6 +210,11 @@ fn wiki_refused(shared: &Path) -> Option<(&'static str, Option<String>)> {
     if !WIKI_FOLDERS.into_iter().all(real_folder) {
         return Some(("folders", None));
     }
+    // A project's folder a link, as `team/` would be.
+    let projects = std::fs::read_dir(wiki(shared).join("projects")).into_iter().flatten().flatten();
+    if projects.into_iter().any(|e| std::fs::symlink_metadata(e.path()).is_ok_and(|m| m.is_symlink())) {
+        return Some(("folders", None));
+    }
     if wiki(shared).to_string_lossy().contains(crate::team::RULE_PATTERN_CHARS) {
         return Some(("path", None));
     }
@@ -2155,6 +2160,17 @@ mod tests {
         bytes.extend([0xff, 0xfe, b'\n']);
         std::fs::write(w.join("team/binary.md"), bytes).unwrap();
         assert_eq!(listed(&shared, &[]), [row("index.md", "index", None, "index"), row("team/binary.md", "team", None, "binary")]);
+    }
+
+    /// X142 phase 3 (Noa O2): a link at a project's folder refuses the
+    /// wiki as a link at `team/` does.
+    #[test]
+    fn a_link_at_a_projects_folder_is_a_folders_refusal() {
+        let (root, _dir, shared) = folders();
+        let outside = root.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, wiki(&shared).join("projects/storefront")).unwrap();
+        assert_eq!(wiki_list(&shared, &["storefront".into()]).reason.as_deref(), Some("folders"));
     }
 
     /// X142 phase 3: the list looks at 5,000 entries at most, as the walk
