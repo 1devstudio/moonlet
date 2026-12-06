@@ -210,6 +210,119 @@ pub fn is_wiki_page(path: &str, projects: &[String]) -> bool {
     }
 }
 
+/// What the hook of a teammate's chat says of a file tool call in the
+/// team's wiki (X142), from the `PreToolUse` payload Claude hands its hooks.
+#[derive(Debug, PartialEq, Eq)]
+pub enum WikiWrite {
+    /// A page of the wiki by its exact path: the hook allows it, as no
+    /// rule does (rules ignore letter case, so a rule allowing
+    /// `team/*.md` would let `Naming.md` replace `naming.md`).
+    Page,
+    /// Outside the wiki: the hook says nothing and Claude's rules decide.
+    Outside,
+    /// A file in the wiki that is no page: the hook denies it, with why.
+    NoPage(String),
+    /// A path that reaches the wiki another way (another letter case, a
+    /// link), or no path: refused outright, whatever it names.
+    Refused(String),
+}
+
+/// What the hook of a teammate's chat says of `payload`, a file tool call,
+/// for the team's wiki `wiki`.
+pub fn wiki_write(payload: &serde_json::Value, wiki: &Path, projects: &[String]) -> WikiWrite {
+    let input = &payload["tool_input"];
+    let Some(named) = input["file_path"].as_str().or_else(|| input["notebook_path"].as_str()) else {
+        return WikiWrite::Refused("no file path to check against the team's wiki".to_string());
+    };
+    let mut path = PathBuf::from(payload["cwd"].as_str().unwrap_or("/"));
+    // As the disk will take it: `..` leaves the folder a link leads to,
+    // so the links before it are resolved first.
+    for part in Path::new(named).components() {
+        match part {
+            std::path::Component::ParentDir => {
+                path = real(&path);
+                path.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => path.push(other),
+        }
+    }
+    let another_way = || WikiWrite::Refused(format!("this path reaches the team's wiki another way: write it by its path {}", wiki.display()));
+    if let Ok(rel) = path.strip_prefix(wiki) {
+        let rel = rel.to_str().unwrap_or_default();
+        if !is_wiki_page(rel, projects) {
+            return WikiWrite::NoPage(format!(
+                "{rel} is no page of the team's wiki: its pages are index.md, team/<name>.md and projects/<project>/<name>.md, named in lowercase letters, digits and -"
+            ));
+        }
+        // Allowed by its exact path only: not through a link put in the
+        // wiki since the chat started, nor onto a file whose name on disk
+        // differs in letter case.
+        return if real(&path) == path { WikiWrite::Page } else { another_way() };
+    }
+    let folded = |p: &Path| real(p).to_string_lossy().to_lowercase();
+    let (at, w) = (folded(&path), folded(wiki));
+    if at == w || at.starts_with(&format!("{w}/")) { another_way() } else { WikiWrite::Outside }
+}
+
+/// Why the hook of a teammate's chat refuses a Bash command (X142).
+#[derive(Debug, PartialEq, Eq)]
+pub enum BashInWiki {
+    /// It runs in the team's `.shared` folder, the wiki's grandparent, or
+    /// anywhere inside it: the shell stays there, so only a new chat helps.
+    RunsInside,
+    /// Its text, in any letter case, holds the wiki's path as given, its
+    /// real path, the `/tmp` or `/private/tmp` form of either, or `.shared`.
+    Names,
+}
+
+/// Whether, and why, a Bash command of a teammate's chat that runs in
+/// `cwd` reaches the team's wiki `wiki` (X142). Nothing is parsed: a Bash
+/// redirect is matched against rules that ignore letter case (QA N1), so
+/// the chat's hook refuses every such command, and the wiki is read with
+/// Read.
+pub fn bash_in_wiki(command: &str, cwd: &Path, wiki: &Path) -> Option<BashInWiki> {
+    let folded = |p: &Path| real(p).to_string_lossy().to_lowercase();
+    let runs_inside = wiki.parent().and_then(Path::parent).is_some_and(|shared| {
+        let (at, shared) = (folded(cwd), folded(shared));
+        at == shared || at.starts_with(&format!("{shared}/"))
+    });
+    if runs_inside {
+        return Some(BashInWiki::RunsInside);
+    }
+    let command = command.to_lowercase();
+    let mut forms = vec![".shared".to_string()];
+    for path in [wiki.to_path_buf(), real(wiki)] {
+        let path = path.to_string_lossy().to_lowercase();
+        if let Some(rest) = path.strip_prefix("/private/tmp/") {
+            forms.push(format!("/tmp/{rest}"));
+        } else if let Some(rest) = path.strip_prefix("/tmp/") {
+            forms.push(format!("/private/tmp/{rest}"));
+        }
+        forms.push(path);
+    }
+    forms.iter().any(|f| command.contains(f.as_str())).then_some(BashInWiki::Names)
+}
+
+/// `p` with every link in the part of it that exists resolved.
+fn real(p: &Path) -> PathBuf {
+    let mut tail = Vec::new();
+    let mut at = p;
+    loop {
+        if let Ok(mut found) = std::fs::canonicalize(at) {
+            found.extend(tail.iter().rev());
+            return found;
+        }
+        match (at.file_name(), at.parent()) {
+            (Some(name), Some(parent)) => {
+                tail.push(name);
+                at = parent;
+            }
+            _ => return p.to_path_buf(),
+        }
+    }
+}
+
 /// Makes the memory folder of the teammate whose folder is `dir`, with an
 /// empty `MEMORY.md` when it has none and the team's `TEAM.md` as `shared`
 /// has it.
@@ -885,6 +998,56 @@ mod tests {
         assert_eq!(wiki_ready(&shared), None);
         assert_eq!(std::fs::read_to_string(outside.join("index.md")).unwrap(), "the user's own file\n");
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1, "nothing was added outside");
+    }
+
+    /// Security review 2026-12-05 (D2): Claude's rules ignore letter case,
+    /// so a Write to `team/Naming.md` replaced `team/naming.md` with no
+    /// prompt; the chat's hook refuses every write in the wiki that is no page.
+    #[test]
+    fn the_hook_refuses_a_write_in_the_wiki_that_is_no_page() {
+        let root = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(root.path()).unwrap();
+        let (dir, shared) = (root.join("t1"), root.join(".shared/w1"));
+        ensure(&dir, &shared).unwrap();
+        let w = wiki_ready(&shared).unwrap();
+        let ws = w.display().to_string();
+        let projects = ["storefront".to_string()];
+        let call = |tool: &str, field: &str, path: &str, cwd: &str| {
+            let p = serde_json::json!({ "hook_event_name": "PreToolUse", "tool_name": tool, "cwd": cwd, "tool_input": { field: path } });
+            wiki_write(&p, &w, &projects)
+        };
+        let not_a_page = |rel: &str| WikiWrite::NoPage(format!("{rel} is no page of the team's wiki: its pages are index.md, team/<name>.md and projects/<project>/<name>.md, named in lowercase letters, digits and -"));
+        let another_way = WikiWrite::Refused(format!("this path reaches the team's wiki another way: write it by its path {ws}"));
+        let home = root.display().to_string();
+        for page in ["index.md", "team/naming.md", "team/0-day-fixes.md", "projects/storefront/checkout.md"] {
+            assert_eq!(call("Write", "file_path", &format!("{ws}/{page}"), &home), WikiWrite::Page, "{page}");
+            assert_eq!(call("Edit", "file_path", &format!("{ws}/{page}"), &home), WikiWrite::Page, "{page}");
+        }
+        assert_eq!(call("Write", "file_path", "team/naming.md", &ws), WikiWrite::Page, "relative to the chat's folder");
+        assert_eq!(call("Write", "file_path", &format!("{home}/t1/memory/notes/x.md"), &home), WikiWrite::Outside, "outside the wiki");
+        assert_eq!(call("Write", "file_path", &format!("{ws}/team/Naming.md"), &home), not_a_page("team/Naming.md"));
+        assert_eq!(call("Edit", "file_path", &format!("{ws}/team/Naming.md"), &home), not_a_page("team/Naming.md"));
+        assert_eq!(call("MultiEdit", "file_path", &format!("{ws}/team/a?b.md"), &home), not_a_page("team/a?b.md"));
+        assert_eq!(call("Write", "file_path", &format!("{ws}/team/a\\b.md"), &home), not_a_page("team/a\\b.md"));
+        assert_eq!(call("Write", "file_path", &format!("{ws}/team/../Naming.md"), &home), not_a_page("Naming.md"));
+        assert_eq!(call("Write", "file_path", &format!("{ws}/projects/api/x.md"), &home), not_a_page("projects/api/x.md"));
+        assert_eq!(call("NotebookEdit", "notebook_path", &format!("{ws}/team/x.ipynb"), &home), not_a_page("team/x.ipynb"));
+        assert_eq!(call("Write", "file_path", &format!("{}/team/naming.md", ws.replace("/wiki", "/WIKI")), &home), another_way);
+        std::os::unix::fs::symlink(&shared, root.join("alias")).unwrap();
+        assert_eq!(call("Write", "file_path", &format!("{home}/alias/wiki/team/naming.md"), &home), another_way);
+        // `..` after a link leaves the folder the link leads to, as the disk
+        // takes it, not the folder the link is in (security review).
+        std::os::unix::fs::symlink(w.join("team"), root.join("pages")).unwrap();
+        assert_eq!(call("Write", "file_path", &format!("{home}/pages/../team/Naming.md"), &home), not_a_page("team/Naming.md"));
+        let no_path = serde_json::json!({ "hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {} });
+        assert_eq!(wiki_write(&no_path, &w, &projects), WikiWrite::Refused("no file path to check against the team's wiki".to_string()));
+        // A page's path is allowed only as it is on disk: not through a link
+        // put in the wiki once the chat started, nor onto a file whose name
+        // differs in letter case.
+        std::os::unix::fs::symlink(root.join("t1"), w.join("team/notes.md")).unwrap();
+        assert_eq!(call("Write", "file_path", &format!("{ws}/team/notes.md"), &home), another_way);
+        std::fs::write(w.join("team/Upper.md"), "x").unwrap();
+        assert_eq!(call("Write", "file_path", &format!("{ws}/team/upper.md"), &home), another_way);
     }
 
     /// X142: what is a page of the team's wiki, by its path in the wiki:

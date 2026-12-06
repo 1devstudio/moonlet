@@ -235,6 +235,22 @@ enum TeamAction {
         #[arg(required = true)]
         why: Vec<String>,
     },
+    /// The hook of a teammate's chat (X142): reads Claude's `PreToolUse`
+    /// call on stdin and prints Claude's decision for a write in the team's
+    /// wiki: allow for a page, deny for any other file there. It needs no
+    /// daemon.
+    #[command(hide = true)]
+    WikiCheck {
+        #[arg(long)]
+        wiki: std::path::PathBuf,
+        /// A project whose pages may be written; once for each.
+        #[arg(long = "project")]
+        projects: Vec<String>,
+        /// Check a Bash call instead: refused when its command names the
+        /// wiki or runs in the team's `.shared` folder.
+        #[arg(long)]
+        bash: bool,
+    },
 }
 
 /// What `moonlet team set` changes; each given setting replaces the old.
@@ -697,6 +713,9 @@ impl From<StateArg> for AgentState {
 
 fn main() {
     let cli = Cli::parse();
+    if let Cmd::Team { action: TeamAction::WikiCheck { wiki, projects, bash } } = &cli.cmd {
+        wiki_check(wiki, projects, *bash);
+    }
     moonlet_core::paths::migrate_legacy_home();
     let socket = cli
         .socket
@@ -727,6 +746,59 @@ fn main() {
         eprintln!("moonlet: {e:#}");
         std::process::exit(1);
     }
+}
+
+/// How long the team's wiki check may take: less than the 10 s Claude
+/// waits for it (X142).
+const WIKI_CHECK_MOST: Duration = Duration::from_secs(8);
+
+/// Claude's decision on the file tool call on stdin, for the team's wiki
+/// `wiki`: allow for a page by its exact path, deny for another file in
+/// the wiki, nothing for a path outside it. A path that reaches the wiki
+/// another way, or a call it cannot read, exits 2 with the reason: Claude
+/// then refuses the call. With `bash`, the call is a Bash one, refused
+/// with exit 2 when its command names the wiki or runs in the team's
+/// `.shared` folder, and otherwise let be.
+fn wiki_check(wiki: &std::path::Path, projects: &[String], bash: bool) -> ! {
+    use moonlet_core::team_memory::WikiWrite;
+    // Past Claude's 10 s hook timeout the call would go on as with no
+    // hook: a check that hangs refuses it first.
+    std::thread::spawn(|| {
+        std::thread::sleep(WIKI_CHECK_MOST);
+        eprintln!("moonlet: the team's wiki check took too long");
+        std::process::exit(2)
+    });
+    let mut raw = String::new();
+    let call = std::io::stdin().read_to_string(&mut raw).ok().and_then(|_| serde_json::from_str::<serde_json::Value>(&raw).ok());
+    let decide = |decision: &str, why: &str| {
+        let out = serde_json::json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": decision, "permissionDecisionReason": format!("moonlet: {why}") } });
+        println!("{out}");
+        std::process::exit(0)
+    };
+    if let (true, Some(call)) = (bash, &call) {
+        let command = call["tool_input"]["command"].as_str().unwrap_or_default();
+        // Where it runs is part of the check: a call that does not say is refused.
+        let Some(cwd) = call["cwd"].as_str().map(std::path::Path::new) else {
+            eprintln!("moonlet: the team's wiki check got no folder the command runs in");
+            std::process::exit(2)
+        };
+        use moonlet_core::team_memory::BashInWiki;
+        match moonlet_core::team_memory::bash_in_wiki(command, cwd, wiki) {
+            None => std::process::exit(0),
+            Some(BashInWiki::RunsInside) => eprintln!("moonlet: your shell is in the team's shared folder; ask the user to start a new chat"),
+            Some(BashInWiki::Names) => eprintln!("moonlet: use Read on the team's wiki, by the paths index.md lists; never Bash"),
+        }
+        std::process::exit(2)
+    }
+    let why = match call.map(|call| moonlet_core::team_memory::wiki_write(&call, wiki, projects)) {
+        Some(WikiWrite::Page) => decide("allow", "a page of the team's wiki"),
+        Some(WikiWrite::Outside) => std::process::exit(0),
+        Some(WikiWrite::NoPage(why)) => decide("deny", &why),
+        Some(WikiWrite::Refused(why)) => why,
+        None => "the team's wiki check could not read the tool call".to_string(),
+    };
+    eprintln!("moonlet: {why}");
+    std::process::exit(2)
 }
 
 async fn connect(socket: &std::path::Path) -> Result<Client> {
@@ -1194,6 +1266,8 @@ async fn run(cmd: Cmd, socket: PathBuf) -> Result<()> {
                     let _: serde_json::Value = c.request(methods::TEAM_PERMISSION, deny).await.map_err(plain)?;
                     println!("Refused request {request}.");
                 }
+                // Answered in `main`, before any daemon is reached.
+                TeamAction::WikiCheck { .. } => unreachable!(),
             }
         }
         Cmd::Project {
