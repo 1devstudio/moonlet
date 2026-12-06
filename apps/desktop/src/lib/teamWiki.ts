@@ -194,10 +194,10 @@ const REASONS: Record<NonNullable<WikiList["reason"]>, string> = {
   size: "it is too big to hand to teammates (over 5,000 entries, or folders too deep)",
 };
 
-/** The Alert's first line when `available` is false. */
-export function unavailableLine(reason: WikiList["reason"], device = "Mac"): string {
+/** The Alert's first line when `available` is false; `where` is "this Mac", or the phone's name of the Mac. */
+export function unavailableLine(reason: WikiList["reason"], where = "this Mac"): string {
   const why = reason ? REASONS[reason] : undefined;
-  return `The team's wiki is unavailable on this ${device}${why ? `: ${why}` : ""}`;
+  return `The team's wiki is unavailable on ${where}${why ? `: ${why}` : ""}`;
 }
 
 /** Sends one daemon method; the desktop passes its `rpc` bound to a host, the phone its own. */
