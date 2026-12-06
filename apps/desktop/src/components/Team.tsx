@@ -60,6 +60,8 @@ export function TeamSection() {
   const shown = useStore((s) => shownWorkspace(s));
   const team = useTeam((s) => teamOf(s, shown?.host));
   const open = useTeam((s) => s.open);
+  // The overview has no row: its button is what the sidebar marks while it shows.
+  const overviewOpen = useTeam((s) => !!shown && s.overview?.host === shown.host && s.overview.workspace === shown.id);
   const states = useChatStates(shown?.host);
   const boardAsks = useTeam((s) => boardAsksOf(s, shown?.host));
   const settingsAsks = useTeam((s) => settingsAsksOf(s, shown?.host));
@@ -74,7 +76,7 @@ export function TeamSection() {
           {collapsed ? <ChevronRight size={13} className="text-faint" /> : <ChevronDown size={13} className="text-faint opacity-0 group-hover:opacity-100" />}
         </button>
         {rows.length > 0 && (
-          <IconButton title="Team overview" className="h-7 w-7" onClick={() => openOverview(shown.host, shown.id)}>
+          <IconButton title="Team overview" aria-current={overviewOpen || undefined} className={cx("h-7 w-7", overviewOpen && "bg-hover text-fg")} onClick={() => openOverview(shown.host, shown.id)}>
             <Users size={15} />
           </IconButton>
         )}
