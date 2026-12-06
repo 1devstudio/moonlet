@@ -5,7 +5,7 @@
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { $, browser, expect } from "@wdio/globals";
-import { fill, projectId, world } from "../fixtures";
+import { fill, projectId, rpc, world } from "../fixtures";
 
 const w = world();
 const FAKE = join(w.root, "bin", "claude");
@@ -22,29 +22,59 @@ done
 `;
 
 const opt = (label: string) => `//button[.//span[normalize-space()="${label}"]]`;
+const PROMPT = '//textarea[@placeholder="What do you want to work on?"]';
+
+/** The account's defaults for a new Claude session (X122). */
+type Defaults = { model?: string; effort?: string };
+const setDefaults = (d: Defaults) => rpc<Defaults>(w, "claude.set_defaults", d);
+
+/** Opens New session, typing `prompt`, until its picker is `picker`. The app
+ *  hears new defaults a moment after the daemon keeps them, and a form takes
+ *  them when it opens, so one opened before that is closed and opened again. */
+async function openWith(prompt: string, picker: string) {
+  await browser.waitUntil(
+    async () => {
+      if (await $(PROMPT).isExisting()) await browser.keys("Escape");
+      await $(PROMPT).waitForExist({ reverse: true });
+      await $('button[title="New session"]').click();
+      await fill(PROMPT, prompt);
+      return $(picker).waitForDisplayed({ timeout: 5_000 }).then(
+        () => true,
+        () => false,
+      );
+    },
+    { timeout: 45_000, timeoutMsg: `New session never opened on ${picker}` },
+  );
+}
 
 describe("models from Claude Code (X105)", () => {
   let before_: string;
-  before(async () => {
+  let defaults: Defaults = {};
+  before(() => {
     before_ = readFileSync(FAKE, "utf8");
     writeFileSync(FAKE, FAKE_CLAUDE);
     chmodSync(FAKE, 0o755);
-    await browser.execute((id: string) => localStorage.setItem(`moonlet.composer.${id}`, JSON.stringify({ agent: "claude", model: "fable", effort: "xhigh" })), projectId(w));
+    // New session starts from the account's defaults, not what the project
+    // remembered (X122).
+    defaults = rpc<Defaults>(w, "claude.defaults", {});
+    setDefaults({ model: "fable", effort: "xhigh" });
   });
 
+  // The account outlives this spec in the run's one daemon. A default can't
+  // be unset, so one never set goes back to what a form starts with then.
   after(async () => {
     writeFileSync(FAKE, before_);
     chmodSync(FAKE, 0o755);
+    setDefaults({ model: defaults.model ?? "sonnet", effort: defaults.effort ?? "high" });
+    // The agent the form remembered for the project.
     await browser.execute((id: string) => localStorage.removeItem(`moonlet.composer.${id}`), projectId(w));
     await browser.keys("Escape");
   });
 
   it("lists the newest models, the older ones under More models, and the efforts of the chosen one", async () => {
-    await $('button[title="New session"]').click();
-    await fill('//textarea[@placeholder="What do you want to work on?"]', "Pick a model");
     // The picker names the model as Claude Code does once the host has answered.
     const picker = '//button[.//span[normalize-space()="Fable 5.2"]][.//span[normalize-space()="Extra high"]]';
-    await expect($(picker)).toBeDisplayed({ wait: 30_000 });
+    await openWith("Pick a model", picker);
     await $(picker).click();
 
     for (const label of ["Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5", "More models"]) await expect($(opt(label))).toBeDisplayed();
@@ -62,12 +92,8 @@ describe("models from Claude Code (X105)", () => {
     await browser.keys("Escape");
   });
 
-  it("drops a saved effort the model turns out not to support", async () => {
-    await browser.execute((id: string) => localStorage.setItem(`moonlet.composer.${id}`, JSON.stringify({ agent: "claude", model: "claude-opus-4-6", effort: "xhigh" })), projectId(w));
-    await $('button[title="New session"]').click();
-    await fill('//textarea[@placeholder="What do you want to work on?"]', "Saved effort");
-    await expect($('//button[.//span[normalize-space()="Opus 4.6"]][.//span[normalize-space()="High"]]')).toBeDisplayed({ wait: 30_000 });
-    const saved = await browser.execute((id: string) => localStorage.getItem(`moonlet.composer.${id}`), projectId(w));
-    expect(JSON.parse(saved ?? "{}").effort).toBe("high");
+  it("drops a default effort the model turns out not to support", async () => {
+    setDefaults({ model: "claude-opus-4-6", effort: "xhigh" });
+    await openWith("Default effort", '//button[.//span[normalize-space()="Opus 4.6"]][.//span[normalize-space()="High"]]');
   });
 });
