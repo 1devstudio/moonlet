@@ -73,11 +73,24 @@ export function pageTitle(p: Pick<WikiPage, "path" | "title" | "group">): string
 
 const DAY = 86_400_000;
 
-/** A page unchanged this many days carries a "Stale" badge (U5 may change it). */
+/** A page carries a "Stale" badge this many days after its newest History day (U5). */
 export const STALE_DAYS = 90;
 
-export function isStale(changed: number, now: number): boolean {
-  return now - changed >= STALE_DAYS * DAY;
+type Dated = Pick<WikiPage, "changed" | "history">;
+
+/** When a page's stale count starts: its newest History day, at local midnight, else its file's change time. */
+function staleFrom(p: Dated): number {
+  const m = p.history && /^(\d{4})-(\d{2})-(\d{2})$/.exec(p.history);
+  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime() : p.changed;
+}
+
+export function isStale(p: Dated, now: number): boolean {
+  return now - staleFrom(p) >= STALE_DAYS * DAY;
+}
+
+/** The day a stale page has had no change since, "2 Aug 2026"; null when it is not stale. */
+export function staleDay(p: Dated, now: number): string | null {
+  return isStale(p, now) ? longDate(staleFrom(p)) : null;
 }
 
 type AgeUnit = "h" | "d" | "wk" | "mo" | "yr";
@@ -118,8 +131,8 @@ export function longDate(ms: number): string {
 
 /** A row's name for a screen reader: "Release process, stale, no change since 2 Aug 2026". */
 export function rowLabel(p: WikiPage, now: number): string {
-  const day = longDate(p.changed);
-  return `${pageTitle(p)}, ${isStale(p.changed, now) ? `stale, no change since ${day}` : `changed ${day}`}`;
+  const since = staleDay(p, now);
+  return `${pageTitle(p)}, ${since ? `stale, no change since ${since}` : `changed ${longDate(p.changed)}`}`;
 }
 
 export type WikiHit = WikiHits["hits"][number];

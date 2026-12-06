@@ -7,7 +7,7 @@ import { ageWords, groupLabel, isStale, pageCount, pageTitle } from "@desktop/li
 export function voiceOverLabel(p: WikiPage, now: number): string {
   const group = groupLabel(p);
   const where = group === null ? "" : `, ${p.group === "team" ? "team-wide" : group}`;
-  return `${pageTitle(p)}${where}, changed ${ageWords(p.changed, now)}${isStale(p.changed, now) ? ", stale" : ""}`;
+  return `${pageTitle(p)}${where}, changed ${ageWords(p.changed, now)}${isStale(p, now) ? ", stale" : ""}`;
 }
 
 /** A search hit's row: its label, then the lines found, if any (a hit in the title alone has none). */

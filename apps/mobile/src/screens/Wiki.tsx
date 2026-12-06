@@ -8,7 +8,7 @@ import { DaemonError, rpc } from "@desktop/lib/daemon";
 import { markParts } from "@desktop/lib/artifacts";
 import { openableUrl, renderWikiMarkdown } from "@desktop/lib/markdown";
 import type { WikiHits, WikiList, WikiPage, WikiText } from "@desktop/lib/protocol";
-import { type WikiCall, hitGroups, isStale, listWiki, longDate, pageTitle, readWikiPage, searchLine, searchNote, searchWiki, shortAge, unavailableLine, wikiGroups, wikiLink } from "@desktop/lib/teamWiki";
+import { type WikiCall, hitGroups, isStale, listWiki, longDate, staleDay, pageTitle, readWikiPage, searchLine, searchNote, searchWiki, shortAge, unavailableLine, wikiGroups, wikiLink } from "@desktop/lib/teamWiki";
 import { ProjectMarkView } from "@desktop/components/SessionRowView";
 import { type Screen, showScreen, useApp } from "../lib/app";
 import { errorText } from "../lib/busy";
@@ -80,7 +80,7 @@ function Row({ p, now, label, onOpen, children }: { p: WikiPage; now: number; la
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">{children ?? <bdi className="line-clamp-2 text-[15px] leading-snug">{pageTitle(p)}</bdi>}</span>
       </span>
       <span className="flex flex-none items-center gap-1.5" aria-hidden="true">
-        {isStale(p.changed, now) && <Stale />}
+        {isStale(p, now) && <Stale />}
         <span className="text-[12.5px] text-muted">{shortAge(p.changed, now)}</span>
       </span>
     </button>
@@ -256,6 +256,7 @@ function PageView({ screen, path }: { screen: WikiScreenRef; path: string }) {
   const listed = pages.find((p) => p.path === path);
   const title = shownTitle(path, pages);
   const changed = read?.text?.changed ?? listed?.changed;
+  const since = changed === undefined ? null : staleDay({ changed, history: listed?.history }, now);
   const html = useMemo(() => (read?.text ? renderWikiMarkdown(withoutTitle(read.text.text)) : ""), [read?.text]);
   const onClick = (e: React.MouseEvent) => {
     const a = (e.target as HTMLElement).closest("a");
@@ -274,10 +275,10 @@ function PageView({ screen, path }: { screen: WikiScreenRef; path: string }) {
         <bdi>{title}</bdi>
       </h1>
       {changed !== undefined && <span className="text-[13px] text-muted">{`Changed ${longDate(changed)}`}</span>}
-      {changed !== undefined && isStale(changed, now) && (
+      {since && (
         <span className="flex items-center gap-1.5 text-[13px] text-muted">
           <Clock size={14} className="flex-none text-blocked" />
-          {`Stale · no change since ${longDate(changed)}`}
+          {`Stale · no change since ${since}`}
         </span>
       )}
       {read === null && <Skeleton />}

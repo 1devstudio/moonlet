@@ -20,6 +20,7 @@ import {
   historyStep,
   hitGroups,
   isStale,
+  staleDay,
   listWiki,
   longDate,
   pageTitle,
@@ -69,7 +70,7 @@ function StaleBadge() {
 function Marks({ p, now }: { p: WikiPage; now: number }) {
   return (
     <span className="flex shrink-0 items-center gap-1.5" aria-hidden="true">
-      {isStale(p.changed, now) && <StaleBadge />}
+      {isStale(p, now) && <StaleBadge />}
       <span className="ui-text-11.5 text-faint">{shortAge(p.changed, now)}</span>
     </span>
   );
@@ -345,13 +346,15 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
     }
     if (!page.read) return <Skeleton rows={7} />;
     const changed = page.read.changed;
+    // The read's change time is newer than the list's; History comes from the list.
+    const since = staleDay({ changed, history: current?.history }, now);
     return (
       <>
         {meta(changed)}
-        {isStale(changed, now) && (
-          <p className="m-0 flex items-center gap-2 pt-2 ui-text-12.5 text-muted" aria-label={`Stale, no change since ${longDate(changed)}`}>
+        {since && (
+          <p className="m-0 flex items-center gap-2 pt-2 ui-text-12.5 text-muted" aria-label={`Stale, no change since ${since}`}>
             <StaleBadge />
-            <span aria-hidden="true">{`· no change since ${longDate(changed)}`}</span>
+            <span aria-hidden="true">{`· no change since ${since}`}</span>
           </p>
         )}
         {page.read.cut && <p className="m-0 pt-2 ui-text-12.5 text-muted">Only the page's first MiB is shown.</p>}
