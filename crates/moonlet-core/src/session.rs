@@ -373,6 +373,9 @@ pub struct SessionManager {
     /// Each workspace's wiki index (X142 5f), loaded from its file the first
     /// time it is needed: at the daemon's first team check.
     wiki_index: Mutex<HashMap<String, crate::team_memory::WikiIndex>>,
+    /// Which workspace the wiki index's next check starts at (5f), so the
+    /// budget they share goes to each in turn.
+    wiki_index_turn: std::sync::atomic::AtomicUsize,
     /// Set when an unreadable state file could not be backed up: saving
     /// would destroy the only copy, so it is refused.
     save_blocked: bool,
@@ -622,6 +625,7 @@ impl SessionManager {
             cli: std::sync::OnceLock::new(),
             wiki_copy_failed: Mutex::new(std::collections::BTreeMap::new()),
             wiki_index: Mutex::new(HashMap::new()),
+            wiki_index_turn: std::sync::atomic::AtomicUsize::new(0),
             save_blocked,
             lifecycles: Mutex::new(HashMap::new()),
             kept_listed: Mutex::new(std::collections::BTreeSet::new()),
@@ -1069,12 +1073,20 @@ impl SessionManager {
     }
 
     /// Brings each workspace's wiki index up to its pages (5f), reading at
-    /// most [`INDEX_READ_MOST`](crate::team_memory::INDEX_READ_MOST) in all;
-    /// an index that changed is saved. Run at every team check.
+    /// most [`INDEX_READ_MOST`](crate::team_memory::INDEX_READ_MOST) in all,
+    /// starting at the next workspace each time, so one whose pages keep
+    /// changing past the budget keeps no other waiting; an index that
+    /// changed is saved. Run at every team check.
     pub fn index_wikis(&self) {
         let mut budget = crate::team_memory::INDEX_READ_MOST;
         let dir = self.file.parent().unwrap_or(Path::new("/")).to_path_buf();
-        for ws in self.list_workspaces() {
+        let mut workspaces = self.list_workspaces();
+        if !workspaces.is_empty() {
+            let turn = self.wiki_index_turn.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let start = turn % workspaces.len();
+            workspaces.rotate_left(start);
+        }
+        for ws in workspaces {
             let Ok((shared, projects)) = self.wiki_shared(&ws.id) else { continue };
             let saved = self.with_wiki_index(&ws.id, |index| {
                 if !index.refresh(&shared, &projects, &mut budget) {
@@ -7246,6 +7258,41 @@ mod tests {
         assert_eq!(mgr.copy_wikis(three + 86_400_000 + 4 * 3_600_000, 0), 4);
         assert!(shared(&b).join("history/2026-12-06/wiki/index.md").is_file());
         assert!(shared(&d).join("history/2026-12-06/wiki/index.md").is_file());
+    }
+
+    /// X142 5f: the 8 MiB the wiki index reads in one check is shared by
+    /// the workspaces in turn, starting at a different one each check, so
+    /// a workspace whose pages change past the budget every check does not
+    /// keep another's new page waiting.
+    #[tokio::test]
+    async fn a_workspace_changing_past_the_index_budget_does_not_keep_anothers_page_waiting() {
+        let (_repo, home, mgr, _chats) = structured().await;
+        let a = mgr.list_workspaces()[0].id.clone();
+        let b = mgr.create_workspace(WorkspaceCreate { name: "B".into(), color: WorkspaceColor::Blue, move_sections: vec![], claude_profile: None }).unwrap().id;
+        let shared = |ws: &str| home.path().canonicalize().unwrap().join("team/.shared").join(ws).join("wiki");
+        for ws in [&a, &b] {
+            std::fs::create_dir_all(shared(ws).join("team")).unwrap();
+            std::fs::create_dir_all(shared(ws).join("projects")).unwrap();
+            std::fs::write(shared(ws).join("index.md"), "- pages\n").unwrap();
+        }
+        // 129 pages of 64 KiB in A: more than 8 MiB, all changed before every check.
+        let text = format!("# Busy\n{}\n", "a".repeat(65_536 - 8));
+        let busy = |check: u64| {
+            for n in 0..129 {
+                let file = shared(&a).join(format!("team/busy-{n}.md"));
+                std::fs::write(&file, &text).unwrap();
+                let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_796_439_600 + check);
+                std::fs::File::options().write(true).open(&file).unwrap().set_modified(at).unwrap();
+            }
+        };
+        // B's new page is as big, so it never fits in what A leaves.
+        std::fs::write(shared(&b).join("team/new.md"), format!("# New page\n{}\n", "b".repeat(65_536 - 12))).unwrap();
+        let listed = || mgr.team_wiki(&b).unwrap().pages.into_iter().find(|p| p.path == "team/new.md").map(|p| (p.title, p.pending)).unwrap();
+        for check in 0..3 {
+            busy(check);
+            mgr.index_wikis();
+        }
+        assert_eq!(listed(), ("New page".to_string(), false));
     }
 
     /// X132: a teammate starts no more sessions at once than its limit.
