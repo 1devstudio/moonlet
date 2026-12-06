@@ -669,9 +669,39 @@ const TITLE_READ_MOST: u64 = 4 * 1024;
 const HISTORY_READ_MOST: u64 = 64 * 1024;
 const LIST_READ_MOST: u64 = 32 * 1024 * 1024;
 
-/// The newest real day that starts a line of the `## History` section of
-/// `text`, bare or as a `-`, `*` or `+` list item. The section runs to the
-/// next `# ` or `## ` heading.
+/// A page's parts, as the teammates' prompt names them in bold.
+const PARTS: [&str; 3] = ["current", "history", "sources"];
+
+/// The part a line starts with as its bold label, `**History**`,
+/// `**History**:` or `**History:**` in any letter case, and the rest of the
+/// line after it and its colon. Mid-line, or any other bold word, it is none.
+fn part_label(line: &str) -> Option<(&'static str, &str)> {
+    let rest = line.strip_prefix("**")?;
+    let end = rest.find("**")?;
+    let name = rest[..end].trim().trim_end_matches(':');
+    let part = PARTS.into_iter().find(|p| name.eq_ignore_ascii_case(p))?;
+    let after = rest[end + 2..].trim_start();
+    Some((part, after.strip_prefix(':').unwrap_or(after).trim_start()))
+}
+
+/// A line without its list marker: `-`, `*` or `+`, or a number with `.`
+/// or `)`.
+fn list_item(line: &str) -> &str {
+    if let Some(rest) = line.strip_prefix(['-', '*', '+']) {
+        return rest.trim_start();
+    }
+    let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    match line[digits..].strip_prefix(['.', ')']) {
+        Some(rest) if digits > 0 => rest.trim_start(),
+        _ => line,
+    }
+}
+
+/// The newest real day that starts a line of the History section of
+/// `text`, bare or as a list item, bulleted or numbered. The section starts
+/// at a `## History` heading or a line that starts with the bold label
+/// `**History**`, whose own line counts when a day follows the label; it
+/// runs to the next `# ` or `## ` heading or bold part label.
 fn newest_history_day(text: &str) -> Option<String> {
     let mut inside = false;
     let mut newest: Option<&str> = None;
@@ -680,10 +710,18 @@ fn newest_history_day(text: &str) -> Option<String> {
             inside = line.trim_end() == "## History";
             continue;
         }
-        if !inside {
-            continue;
-        }
-        let item = line.strip_prefix(['-', '*', '+']).map_or(line, |rest| rest.trim_start());
+        let item = match part_label(line) {
+            // The label's own line counts when a day follows it.
+            Some((name, after)) => {
+                inside = name.eq_ignore_ascii_case("history");
+                if !inside {
+                    continue;
+                }
+                after
+            }
+            None if !inside => continue,
+            None => list_item(line),
+        };
         let Some(day) = item.get(..10) else { continue };
         let ends = item[10..].chars().next().is_none_or(|c| !c.is_ascii_alphanumeric());
         if ends && is_day(day) && newest.is_none_or(|n| day > n) {
@@ -2283,6 +2321,31 @@ mod tests {
                 ("team/current.md".into(), None),
                 ("team/plus.md".into(), Some("2026-01-02".into())),
                 ("team/release.md".into(), Some("2026-08-02".into())),
+            ]
+        );
+    }
+
+    /// X142 U5: a History section also starts at the bold label the
+    /// teammates' prompt teaches (`**History**`, with or without a colon,
+    /// any case), up to the next heading or bold part label at line start;
+    /// a day after the label's colon counts, and so do numbered items. A
+    /// `**History**` inside a paragraph starts nothing.
+    #[test]
+    fn a_bold_history_label_starts_a_section_as_the_prompt_teaches() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        page(&w, "team/a-bold.md", "# A\n\n**Current**: ship on Tuesdays.\n- 2026-11-30: not History.\n\n**History**\n- 2026-03-04: two approvals.\n- 2026-08-02: confirmed by the user.\n\n**Sources**\n- 2026-12-01: PR #12.\n");
+        page(&w, "team/b-label-day.md", "# B\n\n**history**: 2026-09-09 Bob: moved to Tuesdays.\n2026-01-02: first.\n**Sources**: 2026-12-01\n");
+        page(&w, "team/c-numbered.md", "# C\n\n## History\n\n1. 2026-10-10: renamed.\n2) 2026-04-04: started.\n");
+        page(&w, "team/d-mid-line.md", "# D\n\nSee the **History** part below.\n- 2026-11-11: not a section.\n\n**History:**\n- 2026-05-05: the real one.\n");
+        assert_eq!(
+            histories(&shared),
+            [
+                ("index.md".into(), None),
+                ("team/a-bold.md".into(), Some("2026-08-02".into())),
+                ("team/b-label-day.md".into(), Some("2026-09-09".into())),
+                ("team/c-numbered.md".into(), Some("2026-10-10".into())),
+                ("team/d-mid-line.md".into(), Some("2026-05-05".into())),
             ]
         );
     }
