@@ -338,10 +338,21 @@ pub fn offer(head: &mut Head, offered: &Checked, from: &str, members: &BTreeSet<
     Ok(merged)
 }
 
+/// What a member holds after a fetch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Taken {
+    /// This host's manifest now.
+    pub files: Manifest,
+    /// The files this host still has on disk that the manifest no longer
+    /// lists, as the head dropped them: to be cleared from the disk before
+    /// the next [`detect`], or they come back as new (Kevin a112, B6).
+    pub left_out: Vec<String>,
+}
+
 /// The member side of a fetch: the head becomes this host's, its stamps
 /// move the clock, and what this host changed since `offered` stays a
 /// change on top. A member never clamps: the central host did.
-pub fn take(clock: &mut Log, now_ms: u64, mine: &Manifest, offered: &Manifest, head: &Manifest) -> Manifest {
+pub fn take(clock: &mut Log, now_ms: u64, mine: &Manifest, offered: &Manifest, head: &Manifest) -> Taken {
     let mut out = head.clone();
     for v in head.values() {
         clock.witness(now_ms, &v.stamp);
@@ -351,7 +362,8 @@ pub fn take(clock: &mut Log, now_ms: u64, mine: &Manifest, offered: &Manifest, h
             out.insert(path.clone(), v.clone());
         }
     }
-    out
+    let left_out = mine.iter().filter(|(path, v)| v.blob.is_some() && !out.contains_key(*path)).map(|(path, _)| path.clone()).collect();
+    Taken { files: out, left_out }
 }
 
 /// How long deletes and seen stamps are kept: a host away longer replaces
@@ -604,7 +616,7 @@ mod tests {
         fn sync(&mut self, at: u64, c: &mut Central) -> Merged {
             let offered = self.mine.clone();
             let merged = offer(&mut c.head, &check(offered.clone(), wiki).unwrap(), self.clock.member(), &members(), &mut c.clock, at).unwrap();
-            self.mine = take(&mut self.clock, at, &self.mine, &offered, &c.head.files);
+            self.mine = take(&mut self.clock, at, &self.mine, &offered, &c.head.files).files;
             merged
         }
     }
@@ -1011,5 +1023,26 @@ mod tests {
         let offered = check(laptop.mine.clone(), wiki).unwrap();
         assert_eq!(missing_in_offer(&c.head, &offered, "laptop.aaaaaa", &members(), T0 + 40 * DAY, |_| false), Ok(vec![b("new")]));
         assert_eq!(missing_in_offer(&c.head, &offered, "mini.bbbbbb", &members(), T0 + 40 * DAY, |_| false), Err(Refused::NotYours));
+    }
+
+    /// Kevin a112 B6: the page the head dropped is no longer in the away
+    /// host's manifest, but still on its disk: `take` names it, so it is
+    /// cleared before the next round makes it a new version.
+    #[test]
+    fn a_fetch_names_the_files_the_head_dropped_that_this_host_still_holds() {
+        let mut c = central();
+        let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+        mini.edit(T0, "team/a.md", "old");
+        mini.sync(T0, &mut c);
+        laptop.sync(T0, &mut c);
+        mini.delete(T0 + MIN, "team/a.md");
+        mini.sync(T0 + MIN, &mut c);
+        prune(&mut c.head, T0 + 31 * DAY);
+        laptop.edit(T0 + 40 * DAY, "team/b.md", "new");
+        let offered = laptop.mine.clone();
+        offer(&mut c.head, &check(offered.clone(), wiki).unwrap(), "laptop.aaaaaa", &members(), &mut c.clock, T0 + 40 * DAY).unwrap();
+        let taken = take(&mut laptop.clock, T0 + 40 * DAY, &laptop.mine, &offered, &c.head.files);
+        assert_eq!(taken.left_out, vec!["team/a.md".to_string()]);
+        assert_eq!(live(&taken.files), BTreeMap::from([("team/b.md".to_string(), b("new"))]));
     }
 }
