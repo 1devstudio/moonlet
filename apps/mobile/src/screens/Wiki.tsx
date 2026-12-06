@@ -2,16 +2,18 @@
 // page. Grouping, titles, ages and search lines come from the desktop's
 // teamWiki.ts. Titles and search lines are teammate-written: text in <bdi>.
 import { type ReactNode, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, BookOpen, ChevronLeft, ChevronRight, Search, Users, X } from "lucide-react";
+import { AlertTriangle, BookOpen, ChevronLeft, ChevronRight, Clock, Search, Users, X } from "lucide-react";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { DaemonError, rpc } from "@desktop/lib/daemon";
 import { markParts } from "@desktop/lib/artifacts";
-import type { WikiHits, WikiList, WikiPage } from "@desktop/lib/protocol";
-import { type WikiCall, hitGroups, isStale, listWiki, pageTitle, searchLine, searchNote, searchWiki, shortAge, unavailableLine, wikiGroups } from "@desktop/lib/teamWiki";
+import { openableUrl, renderWikiMarkdown } from "@desktop/lib/markdown";
+import type { WikiHits, WikiList, WikiPage, WikiText } from "@desktop/lib/protocol";
+import { type WikiCall, hitGroups, isStale, listWiki, longDate, pageTitle, readWikiPage, searchLine, searchNote, searchWiki, shortAge, unavailableLine, wikiGroups, wikiLink } from "@desktop/lib/teamWiki";
 import { ProjectMarkView } from "@desktop/components/SessionRowView";
 import { type Screen, showScreen, useApp } from "../lib/app";
 import { errorText } from "../lib/busy";
 import { useNow } from "../lib/now";
-import { backLabel, hitLabel, hostTrouble, offersWiki, voiceOverLabel, wikiRowText } from "../lib/wiki";
+import { backLabel, hitLabel, hostTrouble, offersWiki, voiceOverLabel, wikiRowText, withoutTitle } from "../lib/wiki";
 import { Btn, cx } from "../components/ui";
 
 type WikiScreenRef = Extract<Screen, { kind: "wiki" }>;
@@ -233,6 +235,56 @@ function ListView({ screen }: { screen: WikiScreenRef }) {
   );
 }
 
+function PageView({ screen, path }: { screen: WikiScreenRef; path: string }) {
+  const { host, workspace } = screen;
+  const pages = useWikiList(host, workspace).list?.pages ?? [];
+  const now = useNow();
+  const [read, setRead] = useState<{ text?: WikiText; error?: string } | null>(null);
+  const [round, setRound] = useState(0);
+  useEffect(() => {
+    let live = true;
+    setRead(null);
+    readWikiPage(callOn(host), workspace, path).then(
+      (text) => live && setRead({ text }),
+      (e) => live && setRead({ error: errorText(e) }),
+    );
+    return () => void (live = false);
+  }, [host, workspace, path, round]);
+  const listed = pages.find((p) => p.path === path);
+  const title = pageTitle(listed ?? { path, title: "", group: path === "index.md" ? "index" : "team" });
+  const changed = read?.text?.changed ?? listed?.changed;
+  const html = useMemo(() => (read?.text ? renderWikiMarkdown(withoutTitle(read.text.text)) : ""), [read?.text]);
+  const onClick = (e: React.MouseEvent) => {
+    const a = (e.target as HTMLElement).closest("a");
+    if (!a) return;
+    e.preventDefault();
+    const href = a.getAttribute("href") ?? "";
+    const target = wikiLink(href, path, pages);
+    if (target) return showScreen({ ...screen, path: target, from: screen });
+    const url = openableUrl(href);
+    if (url) void openUrl(url).catch(console.error);
+  };
+  return (
+    <article aria-label="Wiki page" className="flex flex-col gap-1 pt-1">
+      <span className="truncate text-[12.5px] text-muted">{path}</span>
+      <h1 className="m-0 text-[22px] leading-tight font-semibold">
+        <bdi>{title}</bdi>
+      </h1>
+      {changed !== undefined && <span className="text-[13px] text-muted">{`Changed ${longDate(changed)}`}</span>}
+      {changed !== undefined && isStale(changed, now) && (
+        <span className="flex items-center gap-1.5 text-[13px] text-muted">
+          <Clock size={14} className="flex-none text-blocked" />
+          {`Stale · no change since ${longDate(changed)}`}
+        </span>
+      )}
+      {read === null && <Skeleton />}
+      {read?.error && <Failed title="Couldn't read this page" error={read.error} onRetry={() => setRound((r) => r + 1)} />}
+      {read?.text?.cut && <span className="text-[13px] text-muted">Only the page's first MiB is shown.</span>}
+      {read?.text && <div className="chat-md wiki-doc selectable pt-2 text-[15px] leading-[1.5]" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />}
+    </article>
+  );
+}
+
 /** The Wiki row of the Team section, or with `memory` a teammate's Memory tab's; `workspace` names one of several. Shown once the list is read (`offersWiki`). */
 export function WikiRow({ host, workspace, from, memory = false, name }: { host: string; workspace: string; from?: Screen; memory?: boolean; name?: string }) {
   const { list, offered } = useWikiList(host, workspace);
@@ -280,7 +332,9 @@ export function WikiScreen({ screen }: { screen: WikiScreenRef }) {
             <h1 className="m-0 text-[28px] font-semibold tracking-[-0.01em]">Wiki</h1>
             <ListView key={`${screen.host}/${screen.workspace}`} screen={screen} />
           </>
-        ) : null}
+        ) : (
+          <PageView key={screen.path} screen={screen} path={screen.path} />
+        )}
       </div>
     </div>
   );
