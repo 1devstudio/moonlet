@@ -1154,6 +1154,62 @@ pub struct MemoryHit {
     pub text: String,
 }
 
+/// The team's wiki of a workspace as the app lists it (X142).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiList {
+    /// False when the wiki is given to no chat; `reason` says why.
+    pub available: bool,
+    /// `folders`: a wiki folder is missing or a link; `path`: its path
+    /// holds characters no rule can name; `contents`: it holds something
+    /// that is no page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// `index.md` first, then `team/`, then each project by name.
+    pub pages: Vec<WikiPage>,
+    /// The wiki holds more than the 5,000 entries looked at.
+    #[serde(default)]
+    pub more: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiPage {
+    /// In the wiki folder: `index.md`, `team/naming.md`, `projects/<p>/x.md`.
+    pub path: String,
+    /// `index`, `team` or `project`.
+    pub group: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// Its first `# ` line, else its file name.
+    pub title: String,
+    /// When it last changed, in ms since the epoch.
+    pub changed: u64,
+}
+
+/// A wiki page's text, at most 1 MiB of it (X142).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiText {
+    pub text: String,
+    pub changed: u64,
+    /// The page is over 1 MiB and `text` is its first MiB.
+    pub cut: bool,
+}
+
+/// What a search of the team's wiki found (X142).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiHits {
+    pub hits: Vec<WikiHit>,
+    /// More lines hold the query than are listed.
+    pub more: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiHit {
+    pub path: String,
+    pub line: usize,
+    /// Up to 200 characters of the line, around the match.
+    pub text: String,
+}
+
 /// Something a teammate does on its own (X132).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Routine {
