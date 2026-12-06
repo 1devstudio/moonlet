@@ -644,12 +644,15 @@ pub fn wiki_list(shared: &Path, projects: &[String]) -> WikiList {
 
 /// The wiki's pages in `shared` that read as text, in the list's order:
 /// `index.md`, `team/`, then each project by name, by name within each.
-fn wiki_texts(shared: &Path, projects: &[String]) -> Vec<(String, String, u64)> {
-    let Ok((home, rel)) = in_team(shared, "wiki") else { return Vec::new() };
-    let Ok(w) = confined(&home, &rel) else { return Vec::new() };
-    let mut pages = wiki_pages(&w, projects);
+/// Each is read when the walk gets to it.
+fn wiki_texts(shared: &Path, projects: &[String]) -> impl Iterator<Item = (String, String, u64)> {
+    let found = in_team(shared, "wiki").ok().and_then(|(home, rel)| confined(&home, &rel).ok().map(|w| (home, rel, w)));
+    let (home, rel, mut pages) = match found {
+        Some((home, rel, w)) => (home, rel, wiki_pages(&w, projects)),
+        None => (PathBuf::new(), String::new(), Vec::new()),
+    };
     pages.sort_by_key(|p| (p != "index.md", p.starts_with("projects/"), p.clone()));
-    pages.into_iter().filter_map(|p| read_text(&home, &format!("{rel}/{p}")).ok().map(|(text, _, changed)| (p, text, changed))).collect()
+    pages.into_iter().filter_map(move |p| read_text(&home, &format!("{rel}/{p}")).ok().map(|(text, _, changed)| (p, text, changed)))
 }
 
 /// Page `path` of the team's wiki in `shared` (X142), at most 1 MiB of it.
@@ -685,7 +688,15 @@ pub fn wiki_search(shared: &Path, projects: &[String], query: &str) -> Result<Wi
     for (path, text, _) in wiki_texts(shared, projects) {
         let mut on_page = 0;
         for (n, line) in text.lines().enumerate() {
-            let lower = line.to_lowercase();
+            // Lowercased a character at a time, each lowercased character
+            // knowing the one of `line` it came from: `İ` lowercases to two.
+            let (mut lower, mut from_char) = (String::new(), Vec::new());
+            for (i, c) in line.chars().enumerate() {
+                for l in c.to_lowercase() {
+                    lower.push(l);
+                    from_char.push(i);
+                }
+            }
             let Some(at) = lower.find(&needle) else { continue };
             if on_page == WIKI_HITS_A_PAGE || found.hits.len() == WIKI_HITS {
                 found.more = true;
@@ -693,7 +704,9 @@ pub fn wiki_search(shared: &Path, projects: &[String], query: &str) -> Result<Wi
             }
             on_page += 1;
             // The match in the middle of what is shown, as far as the line allows.
-            let (start, len) = (lower[..at].chars().count(), needle.chars().count());
+            let first = lower[..at].chars().count();
+            let (start, end) = (from_char[first], from_char[first + needle.chars().count() - 1]);
+            let len = end + 1 - start;
             let total = line.chars().count();
             let from = start.saturating_sub(WIKI_HIT_CHARS.saturating_sub(len) / 2).min(total.saturating_sub(WIKI_HIT_CHARS));
             found.hits.push(WikiHit { path: path.clone(), line: n + 1, text: line.chars().skip(from).take(WIKI_HIT_CHARS).collect::<String>().trim().to_string() });
@@ -2084,6 +2097,9 @@ mod tests {
         );
         assert_eq!(wiki_search(&shared, &[], "a.c").unwrap().hits, [hit("team/regex.md", 1, "a.c is not abc")]);
         assert_eq!(wiki_search(&shared, &[], "needle").unwrap().hits, [hit("team/long.md", 1, &format!("{}needle{}", "x".repeat(97), "y".repeat(97)))]);
+        // A letter that lowercases to two keeps the match in what is shown.
+        page(&w, "team/dotted.md", &format!("{}needle{}", "İ".repeat(150), "y".repeat(300)));
+        assert_eq!(wiki_search(&shared, &[], "needle").unwrap().hits[0], hit("team/dotted.md", 1, &format!("{}needle{}", "İ".repeat(97), "y".repeat(97))));
 
         for n in 0..20 {
             page(&w, &format!("team/many-{n:02}.md"), "word\nword\nword\nword\n");
