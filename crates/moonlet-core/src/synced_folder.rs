@@ -287,6 +287,43 @@ pub fn take(clock: &mut Log, now_ms: u64, mine: &Manifest, offered: &Manifest, h
     out
 }
 
+/// How long deletes and seen stamps are kept: a host away longer replaces
+/// its tree rather than offer it.
+pub const KEEP_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+
+/// Forgets the deletes and seen stamps older than [`KEEP_MS`].
+pub fn prune(head: &mut Head, now_ms: u64) {
+    let cut = now_ms.saturating_sub(KEEP_MS);
+    head.files.retain(|_, v| v.blob.is_some() || v.stamp.ms >= cut);
+    head.seen.retain(|s| s.ms >= cut);
+}
+
+/// A file removed from every host for good: the hash of its folder kind,
+/// workspace and path, so the record names no path, and the latest stamp it
+/// removes. A later version of the path is a new file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Purge {
+    pub hash: [u8; 32],
+    pub through: Stamp,
+}
+
+impl Purge {
+    pub fn new(kind: &str, workspace: &str, path: &str, through: Stamp) -> Purge {
+        Purge { hash: purge_hash(kind, workspace, path), through }
+    }
+
+    /// Whether this purge removes `v`, a version of `path` in the folder
+    /// of `kind` in `workspace`.
+    pub fn covers(&self, kind: &str, workspace: &str, path: &str, v: &Version) -> bool {
+        v.stamp <= self.through && purge_hash(kind, workspace, path) == self.hash
+    }
+}
+
+fn purge_hash(kind: &str, workspace: &str, path: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(format!("{kind}\0{workspace}\0{path}")).into()
+}
+
 struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
@@ -662,5 +699,52 @@ mod tests {
             assert_eq!(texts(&aside), vec![("team/a.md".to_string(), Some(b("laptop")))], "mini first: {mini_first}");
             assert_eq!(live(&laptop.mine), live(&mini.mine));
         }
+    }
+
+    const DAY: u64 = 24 * 60 * MIN;
+
+    #[test]
+    fn a_delete_is_forgotten_after_thirty_days_and_a_live_file_never_is() {
+        let mut c = central();
+        let mut laptop = Host::new("laptop.aaaaaa");
+        laptop.edit(T0, "team/a.md", "a");
+        laptop.edit(T0, "team/b.md", "b");
+        laptop.sync(T0, &mut c);
+        laptop.delete(T0 + MIN, "team/b.md");
+        laptop.sync(T0 + MIN, &mut c);
+        prune(&mut c.head, T0 + MIN + 30 * DAY);
+        assert!(c.head.files.contains_key("team/b.md"), "30 days to the ms: kept");
+        prune(&mut c.head, T0 + MIN + 30 * DAY + 1);
+        assert_eq!(c.head.files.keys().collect::<Vec<_>>(), ["team/a.md"]);
+    }
+
+    /// A page deleted, its delete forgotten, and a host away all that time
+    /// offers its old edit: handed back to be set aside, not brought back.
+    #[test]
+    fn a_host_away_past_the_kept_days_does_not_bring_back_a_deleted_page() {
+        let mut c = central();
+        let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+        laptop.edit(T0, "team/a.md", "v0");
+        laptop.sync(T0, &mut c);
+        mini.sync(T0, &mut c);
+        laptop.edit(T0 + MIN, "team/a.md", "laptop-away");
+        mini.delete(T0 + 2 * MIN, "team/a.md");
+        mini.sync(T0 + 2 * MIN, &mut c);
+        prune(&mut c.head, T0 + 31 * DAY);
+        let merged = laptop.sync(T0 + 40 * DAY, &mut c);
+        assert_eq!(texts(&merged.aside), vec![("team/a.md".to_string(), Some(b("laptop-away")))]);
+        assert_eq!(live(&laptop.mine), BTreeMap::new());
+    }
+
+    #[test]
+    fn a_purge_names_no_path_and_removes_the_versions_up_to_its_stamp() {
+        let purge = Purge::new("wiki", "ws-1", "team/a.md", stamp(T0, 2, "mini"));
+        assert_eq!(purge.hash.to_vec(), hex("a0e912a89b3f8e0f748d129fbc82a355a229b9aea36836bd5701dd1f65931c73"));
+        let at = |ms, n| Version { stamp: stamp(ms, n, "lap"), blob: Some(Blob([1; 32])), base: None };
+        assert!(purge.covers("wiki", "ws-1", "team/a.md", &at(T0, 1)));
+        assert!(purge.covers("wiki", "ws-1", "team/a.md", &at(T0, 2)), "lap's stamp sorts before mini's at the same ms and counter");
+        assert!(!purge.covers("wiki", "ws-1", "team/a.md", &at(T0, 3)));
+        assert!(!purge.covers("wiki", "ws-1", "team/b.md", &at(T0, 1)));
+        assert!(!purge.covers("wiki", "ws-2", "team/a.md", &at(T0, 1)));
     }
 }
