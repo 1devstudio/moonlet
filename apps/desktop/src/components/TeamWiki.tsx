@@ -1,13 +1,13 @@
 // The team wiki (X142 phase 4): the pages teammates write, read only here.
 // A list column: index, Team-wide, each project, or search hits. Titles and
 // search lines are teammate-written: text only, in <bdi>.
-import { AlertTriangle, FolderGit2, Search, Users } from "lucide-react";
+import { AlertTriangle, Search, Users } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { markParts } from "../lib/artifacts";
 import { cx } from "../lib/cx";
 import { rpc } from "../lib/daemon";
 import type { WikiHits, WikiList, WikiPage } from "../lib/protocol";
-import { errorMessage, errorToast, useStore } from "../lib/store";
+import { errorMessage, errorToast, projKey, useStore } from "../lib/store";
 import {
   type WikiCall,
   firstPage,
@@ -24,6 +24,7 @@ import {
   unavailableLine,
   wikiGroups,
 } from "../lib/teamWiki";
+import { ProjectMarkView } from "./SessionRowView";
 import { Button, Kbd, Pane, inputCls } from "./ui";
 
 function useNow() {
@@ -60,10 +61,15 @@ function Marks({ p, now }: { p: WikiPage; now: number }) {
   );
 }
 
-function GroupHead({ label, project }: { label: string; project: boolean }) {
+/** A group's head: Team-wide with the team icon, a project with its mark, as the sidebar shows it. */
+function GroupHead({ host, label, project }: { host: string; label: string; project: boolean }) {
+  const avatar = useStore((s) => {
+    const id = project ? s.projects[host]?.find((p) => p.name === label)?.id : undefined;
+    return id ? s.avatars[projKey(host, id)] : null;
+  });
   return (
-    <div className="mx-2 mt-2 flex h-7 items-center gap-1.5 px-2 ui-text-12 font-medium text-muted" title={label}>
-      {project ? <FolderGit2 size={14} className="shrink-0" /> : <Users size={14} className="shrink-0" />}
+    <div className="mx-2 mt-2 flex h-7 items-center gap-1.5 px-2 ui-text-14 font-semibold text-fg" title={label}>
+      {project ? <ProjectMarkView src={avatar} /> : <Users size={15} className="shrink-0 text-muted" />}
       <bdi className="truncate">{label}</bdi>
     </div>
   );
@@ -187,7 +193,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
           </div>
           {found.map((g) => (
             <div key={g.key} role="group" aria-label={g.label || "Index"}>
-              {g.label && <GroupHead label={g.label} project={g.key !== "team"} />}
+              {g.label && <GroupHead host={host} label={g.label} project={g.key !== "team"} />}
               {g.pages.map(({ page: p, lines }) => (
                 <button key={p.path} type="button" data-row data-hit={p.path} aria-current={p.path === shown ? "page" : undefined} className={cx(rowCls(p.path === shown), "flex-col items-stretch gap-0.5 py-2")} onClick={() => open(p.path)}>
                   <span className="flex items-center gap-2">
@@ -215,7 +221,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
           const { rows, showAll } = shownRows(g, expanded.has(g.key));
           return (
             <div key={g.key} role={g.label ? "group" : undefined} aria-label={g.label || undefined}>
-              {g.label && <GroupHead label={g.label} project={g.key !== "team"} />}
+              {g.label && <GroupHead host={host} label={g.label} project={g.key !== "team"} />}
               {rows.map((p) => (
                 <PageRow key={p.path} p={p} now={now} selected={p.path === shown} onOpen={() => open(p.path)} />
               ))}
