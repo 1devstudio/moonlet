@@ -1,6 +1,7 @@
 // Teammates (X127): the rows of the sidebar's Team section, the Hire
 // dialog's checks, and who started a session.
 import { ago } from "./mobile";
+import { markdownHidesWords } from "./markdown";
 import type { AgentState, BoardAsk, Routine, SettingsAsk, RoutineWhen, Session, TeamAsk, TeamEvent, TeamHire, Teammate, WorkspaceColor } from "./protocol";
 
 /** What a teammate's row ends with: an icon each. */
@@ -47,11 +48,6 @@ export function profileAsks(asks: readonly SettingsAsk[], of: { teammate: string
   return "teammate" in of ? asks.filter((a) => a.teammate === of.teammate) : asks.filter((a) => a.teammate === "" && a.workspace === of.workspace);
 }
 
-/** Markdown that shows no trace of some of its words: a link reference
- *  definition ("[//]: # (…)") or a link, whose target and title the
- *  rendered text hides. */
-const HIDING_MARKDOWN = /^ {0,3}\[[^\]]*\]:|\]\(/m;
-
 /** One line of a profile ask (X141) whose value runs over several lines,
  *  "Instructions of Mira:\n…" as the daemon writes it, as its field and its
  *  Markdown; null for a one-line change, shown as it is. `hides` is set
@@ -61,7 +57,7 @@ export function askLine(line: string): { label: string; markdown: string; hides:
   const at = line.indexOf("\n");
   if (at < 0) return null;
   const markdown = line.slice(at + 1);
-  return { label: line.slice(0, at).replace(/:$/, ""), markdown, hides: HIDING_MARKDOWN.test(markdown) };
+  return { label: line.slice(0, at).replace(/:$/, ""), markdown, hides: markdownHidesWords(markdown) };
 }
 
 /** What the Hire dialog holds. No project picked means all of them. */

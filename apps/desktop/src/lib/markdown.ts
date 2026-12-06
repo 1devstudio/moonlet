@@ -2,7 +2,7 @@
 // and shown in an iframe with an empty `sandbox` (no scripts, no same-origin
 // access, so no IPC) and a CSP that blocks every remote request.
 
-import MarkdownIt, { type Token } from "markdown-it";
+import MarkdownIt, { type Env, type Token } from "markdown-it";
 import DOMPurify from "dompurify";
 import hljs from "highlight.js/lib/common";
 
@@ -459,6 +459,18 @@ export function renderUserMarkdown(source: string): string {
 
 /** What a piece of chat Markdown is: an agent's reply, a task's description
  *  (X46), a message the user sent (X92) or a subagent's brief (X42). */
+/** Whether chat Markdown would show no trace of some of `source`'s words
+ *  (X141): a link reference definition, a written link, whose target and
+ *  title the shown text hides, or an image. Parsed as the chat renders it,
+ *  so a definition in a list or a quote counts too; a bare URL, shown as
+ *  it is, does not. */
+export function markdownHidesWords(source: string): boolean {
+  const env: Env = {};
+  const tokens = chatMd.parse(source, env);
+  if (Object.keys(env.references ?? {}).length > 0) return true;
+  return tokens.some((t) => t.children?.some((c) => c.type === "image" || (c.type === "link_open" && c.markup !== "linkify" && c.info !== "auto")));
+}
+
 export type ChatMarkdownKind = "chat" | "task" | "user" | "brief";
 
 /** Chat Markdown HTML for `kind`. A brief is written like a user message, so

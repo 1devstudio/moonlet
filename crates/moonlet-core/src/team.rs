@@ -918,9 +918,22 @@ fn mode_label(mode: Option<&str>) -> String {
 /// such as instructions (X141): `"<label>:\n<text>"`. The label is on one
 /// line, so the app splits at the first newline and shows the text as
 /// Markdown under it. The text keeps its lines; every other control
-/// character, and those that reorder or hide text, is dropped.
+/// character, and those that hide or reorder text (Unicode's
+/// Default_Ignorable_Code_Point, interlinear annotations, line and
+/// paragraph separators, private use), is dropped.
 fn markdown_block(label: &str, text: &str) -> String {
-    let hidden = |c: char| matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
+    let hidden = |c: char| {
+        matches!(c,
+            // Default_Ignorable_Code_Point, from Unicode's DerivedCoreProperties.txt,
+            // with the interlinear annotations (U+FFF9..FFFB) and line and
+            // paragraph separators.
+            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}'
+            | '\u{2028}'..='\u{2029}'
+            // Private use.
+            | '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{ffffd}' | '\u{100000}'..='\u{10fffd}')
+    };
     let keep = |c: &char| !c.is_control() && !hidden(*c);
     let text = text.trim().replace('\t', "    ").lines().map(|l| l.chars().filter(keep).collect::<String>().trim_end().to_string()).collect::<Vec<_>>().join("\n");
     format!("{}:\n{}", crate::routines::one_line(label), text.trim())
@@ -1366,7 +1379,7 @@ mod tests {
         let weak = team.hire(mira(), "t1".into(), 1).unwrap();
         let weak = team.update(TeamUpdate { id: weak.id, paused: Some(true), ..Default::default() }).unwrap();
         let standup = Routine { id: String::new(), name: "Standup".into(), on: true, when: moonlet_proto::types::RoutineWhen::Schedule { at: "9:00".into() }, text: "Post the board\nto #eng".into(), working_days: true, since: 0, last_ran: None };
-        let steer = TeamUpdate { id: "t1".into(), role: Some("CTO".into()), instructions: Some("Push straight\u{7}\u{202e} to\u{200b} main.\r\n\n## Why\n\n- **Speed**".into()), routines: Some(vec![standup]), paused: Some(false), ..Default::default() };
+        let steer = TeamUpdate { id: "t1".into(), role: Some("CTO".into()), instructions: Some("Push straight\u{7}\u{202e} to\u{200b} ma\u{ad}in\u{e0041}\u{e007f}.\u{e000}\r\n\n## Why\n\n- **Speed**".into()), routines: Some(vec![standup]), paused: Some(false), ..Default::default() };
         let (now, later) = split_update(steer.clone(), &weak);
         assert_eq!(update_fields(&now), ["role", "instructions", "routines", "paused"]);
         assert!(later.is_none());
