@@ -11,8 +11,7 @@ import { ProjectMarkView } from "@desktop/components/SessionRowView";
 import { type Screen, showScreen, useApp } from "../lib/app";
 import { errorText } from "../lib/busy";
 import { useNow } from "../lib/now";
-import { backLabel, deviceName, hitLabel, hostTrouble, offersWiki, voiceOverLabel, wikiRowText } from "../lib/wiki";
-import { useLayout } from "../lib/layout";
+import { backLabel, hitLabel, hostTrouble, offersWiki, voiceOverLabel, wikiRowText } from "../lib/wiki";
 import { Btn, cx } from "../components/ui";
 
 type WikiScreenRef = Extract<Screen, { kind: "wiki" }>;
@@ -134,11 +133,12 @@ function ListView({ screen }: { screen: WikiScreenRef }) {
   const pages = list?.pages ?? [];
   const groups = useMemo(() => wikiGroups(pages), [pages]);
   const open = (path: string) => showScreen({ ...screen, path, from: { ...screen, query } });
-  const device = deviceName(useLayout().kind);
 
   // The link's own error names the Mac by its id: say what the phone knows instead.
-  const trouble = hostTrouble(useApp((s) => s.hosts[host]));
-  if (error) return trouble ? <Failed title={trouble} error={null} onRetry={reload} /> : <Failed title={`Couldn't read the wiki on this ${device}`} error={error} onRetry={reload} />;
+  const mac = useApp((s) => s.hosts[host]);
+  const trouble = hostTrouble(mac);
+  const where = mac?.label ?? "the Mac";
+  if (error) return trouble ? <Failed title={trouble} error={null} onRetry={reload} /> : <Failed title={`Couldn't read the wiki on ${where}`} error={error} onRetry={reload} />;
   if (!list) return <Skeleton />;
   const found = hits ? hitGroups(hits.found.hits, pages) : null;
   return (
@@ -153,7 +153,7 @@ function ListView({ screen }: { screen: WikiScreenRef }) {
         <div role="alert" className="mb-3 flex items-start gap-2.5 rounded-[12px] border border-[#4a3b17] bg-[#2a2210] px-3.5 py-3 text-[13.5px] leading-snug">
           <AlertTriangle size={16} className="mt-0.5 flex-none text-[#e0b34a]" />
           <span className="flex flex-col gap-1">
-            <span>{unavailableLine(list.reason, device)}</span>
+            <span>{unavailableLine(list.reason, where)}</span>
             <span className="text-muted">Teammates can't read or write it until this is fixed.</span>
           </span>
         </div>

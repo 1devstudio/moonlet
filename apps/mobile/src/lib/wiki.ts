@@ -2,7 +2,6 @@
 // Grouping, titles, ages and search lines are the desktop's `teamWiki.ts`.
 import type { HostStatus, WikiPage } from "@desktop/lib/protocol";
 import { ageWords, groupLabel, isStale, pageCount, pageTitle } from "@desktop/lib/teamWiki";
-import type { LayoutKind } from "./layout";
 
 /** What VoiceOver reads for a row: "Mobile release, storefront, changed 3 days ago", with ", stale" past 90 days; the index names no group. */
 export function voiceOverLabel(p: WikiPage, now: number): string {
@@ -53,5 +52,3 @@ export function hostTrouble(h: { status: HostStatus; label: string } | undefined
   return h.status === "refused" ? `Not paired with ${h.label} any more` : `Can't reach ${h.label}`;
 }
 
-/** The device in "unavailable on this iPhone": the phone layout is an iPhone, the others an iPad (X126). */
-export const deviceName = (kind: LayoutKind): string => (kind === "phone" ? "iPhone" : "iPad");
