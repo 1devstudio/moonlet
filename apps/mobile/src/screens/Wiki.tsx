@@ -6,12 +6,13 @@ import { AlertTriangle, BookOpen, ChevronLeft, ChevronRight, Search, Users, X } 
 import { DaemonError, rpc } from "@desktop/lib/daemon";
 import { markParts } from "@desktop/lib/artifacts";
 import type { WikiHits, WikiList, WikiPage } from "@desktop/lib/protocol";
-import { type WikiCall, hitGroups, isStale, listWiki, pageCount, pageTitle, searchLine, searchWiki, shortAge, unavailableLine, wikiGroups } from "@desktop/lib/teamWiki";
+import { type WikiCall, hitGroups, isStale, listWiki, pageTitle, searchLine, searchWiki, shortAge, unavailableLine, wikiGroups } from "@desktop/lib/teamWiki";
 import { ProjectMarkView } from "@desktop/components/SessionRowView";
 import { type Screen, showScreen } from "../lib/app";
 import { errorText } from "../lib/busy";
 import { useNow } from "../lib/now";
-import { hitLabel, offersWiki, rowLabel } from "../lib/wiki";
+import { backLabel, deviceName, hitLabel, offersWiki, voiceOverLabel, wikiRowText } from "../lib/wiki";
+import { useLayout } from "../lib/layout";
 import { Btn, cx } from "../components/ui";
 
 type WikiScreenRef = Extract<Screen, { kind: "wiki" }>;
@@ -133,8 +134,9 @@ function ListView({ screen }: { screen: WikiScreenRef }) {
   const pages = list?.pages ?? [];
   const groups = useMemo(() => wikiGroups(pages), [pages]);
   const open = (path: string) => showScreen({ ...screen, path, from: { ...screen, query } });
+  const device = deviceName(useLayout().kind);
 
-  if (!list && error) return <Failed title="Couldn't read the wiki on this iPhone" error={error} onRetry={reload} />;
+  if (!list && error) return <Failed title={`Couldn't read the wiki on this ${device}`} error={error} onRetry={reload} />;
   if (!list) return <Skeleton />;
   const found = hits ? hitGroups(hits.found.hits, pages) : null;
   return (
@@ -143,7 +145,7 @@ function ListView({ screen }: { screen: WikiScreenRef }) {
         <div role="alert" className="mb-3 flex items-start gap-2.5 rounded-[12px] border border-[#4a3b17] bg-[#2a2210] px-3.5 py-3 text-[13.5px] leading-snug">
           <AlertTriangle size={16} className="mt-0.5 flex-none text-[#e0b34a]" />
           <span className="flex flex-col gap-1">
-            <span>{unavailableLine(list.reason, "iPhone")}</span>
+            <span>{unavailableLine(list.reason, device)}</span>
             <span className="text-muted">Teammates can't read or write it until this is fixed.</span>
           </span>
         </div>
@@ -196,7 +198,7 @@ function ListView({ screen }: { screen: WikiScreenRef }) {
                 {g.label && <GroupHead label={g.label} project={g.key !== "team"} />}
                 <Box label={g.label || "Index"}>
                   {g.pages.map((p) => (
-                    <Row key={p.path} p={p} now={now} label={rowLabel(p, now)} onOpen={() => open(p.path)} />
+                    <Row key={p.path} p={p} now={now} label={voiceOverLabel(p, now)} onOpen={() => open(p.path)} />
                   ))}
                 </Box>
               </div>
@@ -209,30 +211,29 @@ function ListView({ screen }: { screen: WikiScreenRef }) {
   );
 }
 
-/** The Wiki row of the Team section and of a teammate's Memory tab: "10 pages", once the list is read; `name` replaces "Wiki". */
-export function WikiRow({ host, workspace, from, hint, name: named }: { host: string; workspace: string; from?: Screen; hint?: string; name?: string }) {
+/** The Wiki row of the Team section, or with `memory` a teammate's Memory tab's; `workspace` names one of several. Shown once the list is read (`offersWiki`). */
+export function WikiRow({ host, workspace, from, memory = false, name }: { host: string; workspace: string; from?: Screen; memory?: boolean; name?: string }) {
   const { list, offered } = useWikiList(host, workspace);
   if (!offered) return null;
-  const count = list && (list.pages.length > 0 || list.more) ? pageCount(list.pages.length, list.more) : "";
-  const name = named ?? (hint ? "Team wiki" : "Wiki");
+  const text = wikiRowText({ pages: list?.pages.length ?? 0, more: list?.more ?? false, workspace: name, memory });
   const row = (
     <button
       type="button"
       data-wiki-row
-      aria-label={[name, count, hint?.toLowerCase()].filter(Boolean).join(", ")}
+      aria-label={text.label}
       onClick={() => showScreen({ kind: "wiki", host, workspace, path: null, from })}
-      className={cx("flex items-center gap-2.5 text-left", hint ? "min-h-[46px] px-3.5 py-2" : "mx-2 h-[44px] w-[calc(100%-1rem)] rounded-lg px-2.5")}
+      className={cx("flex items-center gap-2.5 text-left", memory ? "min-h-[46px] px-3.5 py-2" : "mx-2 h-[44px] w-[calc(100%-1rem)] rounded-lg px-2.5")}
     >
-      <BookOpen size={hint ? 16 : 20} className="flex-none text-muted" />
+      <BookOpen size={memory ? 16 : 20} className="flex-none text-muted" />
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate text-[15px]">{name}</span>
-        {hint && <span className="truncate text-[12.5px] text-muted">{hint}</span>}
+        <span className="truncate text-[15px]">{text.name}</span>
+        {memory && <span className="truncate text-[12.5px] text-muted">Shared by the whole team</span>}
       </span>
-      {count && <span className="flex-none text-[13px] text-muted">{count}</span>}
+      {text.count && <span className="flex-none text-[13px] text-muted">{text.count}</span>}
       <ChevronRight size={16} className="flex-none text-muted" />
     </button>
   );
-  return hint ? (
+  return memory ? (
     <div className="pt-3">
       <Box>{row}</Box>
     </div>
@@ -242,16 +243,16 @@ export function WikiRow({ host, workspace, from, hint, name: named }: { host: st
 }
 
 export function WikiScreen({ screen }: { screen: WikiScreenRef }) {
-  const back = screen.path === null ? (screen.from?.kind === "teammate" ? "Back" : "Sessions") : screen.from?.kind === "wiki" && screen.from.path === null ? "Wiki" : "Back";
+  const back = backLabel(screen);
   return (
     <div className="flex h-full flex-col bg-window">
       <header className="flex flex-none items-center px-1 pb-1" style={{ paddingTop: "calc(var(--safe-top) + 6px)" }}>
-        <button type="button" aria-label={`Back to ${back === "Back" ? "the last page" : back}`} onClick={() => showScreen(screen.from ?? null)} className="flex h-11 items-center gap-0.5 pr-3 text-[16px] text-accent">
+        <button type="button" aria-label={back.label} onClick={() => showScreen(screen.from ?? null)} className="flex h-11 items-center gap-0.5 pr-3 text-[16px] text-accent">
           <ChevronLeft size={24} />
-          {back}
+          {back.text}
         </button>
       </header>
-      <div className="scroll min-h-0 flex-1 px-4 pb-8">
+      <div className="scroll min-h-0 flex-1 overflow-x-hidden px-4 pb-8">
         {screen.path === null ? (
           <>
             <h1 className="m-0 text-[28px] font-semibold tracking-[-0.01em]">Wiki</h1>

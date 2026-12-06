@@ -260,7 +260,7 @@ function TeamSection() {
         )}
       </div>
       {wikis.map((w) => (
-        <WikiRow key={`${w.host}/${w.workspace}`} host={w.host} workspace={w.workspace} name={wikis.length > 1 ? `Wiki · ${data[w.host]?.workspaces.find((x) => x.id === w.workspace)?.name ?? w.workspace}` : undefined} />
+        <WikiRow key={`${w.host}/${w.workspace}`} host={w.host} workspace={w.workspace} name={wikis.length > 1 ? (data[w.host]?.workspaces.find((x) => x.id === w.workspace)?.name ?? w.workspace) : undefined} />
       ))}
       {rows.map(({ host, row }) => {
         const end = rowEnd(row.end);
