@@ -115,8 +115,11 @@ pub struct Received {
 pub fn receive(store: &Store, head: &mut Head, folder: &Folder, from: &str, bytes: &[u8], clock: &mut Log, now_ms: u64) -> Result<Received, Refused> {
     use crate::synced_folder::{check, check_bundle, missing_in_offer, offer};
     let bundle = decode_bundle(bytes)?;
-    let sent = check(bundle.manifest, folder.is_file)?;
-    check_bundle(&sent, &bundle.blobs)?;
+    check_bundle(&check(bundle.manifest.clone(), folder.is_file)?, &bundle.blobs)?;
+    // Checked whole first: a purged version's blob is the offer's, not a
+    // stray, but it is never kept.
+    let (kept, purged) = unpurged(bundle.manifest, folder);
+    let sent = check(kept, folder.is_file)?;
     let needed = missing_in_offer(head, &sent, from, folder.members, now_ms, |b| store.len(b).is_some())?;
     if needed.iter().any(|b| !bundle.blobs.contains_key(b)) {
         return Err(Refused::MissingBlob);
@@ -135,7 +138,24 @@ pub fn receive(store: &Store, head: &mut Head, folder: &Folder, from: &str, byte
     }
     quarantine.take_in().map_err(|_| Refused::NotKept)?;
     *head = taken;
-    Ok(Received { merged, purged: Vec::new() })
+    Ok(Received { merged, purged })
+}
+
+/// `m` without the versions a purge in `folder` removes, and the hash of
+/// each purge that removed one, once. Applied before anything is taken,
+/// on either side: what it drops is never set aside.
+pub fn unpurged(mut m: Manifest, folder: &Folder) -> (Manifest, Vec<[u8; 32]>) {
+    let mut purged = Vec::new();
+    m.retain(|path, v| match folder.purges.iter().find(|p| p.covers(folder.kind, folder.workspace, path, v)) {
+        Some(p) => {
+            if !purged.contains(&p.hash) {
+                purged.push(p.hash);
+            }
+            false
+        }
+        None => true,
+    });
+    (m, purged)
 }
 
 #[cfg(test)]
@@ -320,5 +340,28 @@ mod tests {
         assert_eq!(c.receive("lap", one, &[b"x"]), Err(Refused::Full));
         assert_eq!(c.head, full);
         assert_eq!(c.store.get(&sha(b"x")), None);
+    }
+
+    /// `sha256("wiki\0ws-1\0team/x.md")`, worked out with `shasum`.
+    const X_HASH: &str = "db91162cc93bf67cdf1f910c1a2743a179d76687bb9116852b7b20c2e8d1b04e";
+
+    /// A host that missed a purge offers the page again, and an edit made
+    /// on top of it: both are dropped, never set aside, their blobs never
+    /// kept, and only the purge's hash is said.
+    #[test]
+    fn an_offer_from_a_host_that_missed_a_purge_brings_nothing_of_the_page_back() {
+        let mut c = Central::new();
+        let old = stamp(T0 - 10, 0, "lap");
+        c.purges.push(Purge::new("wiki", "ws-1", "team/x.md", old.clone()));
+        let edited = Version { stamp: stamp(T0, 0, "lap"), blob: Some(sha(b"edit")), base: Some(old.clone()) };
+        for v in [page(old, Some(sha(b"x"))), edited] {
+            let blob = v.blob.unwrap();
+            let bytes: &[u8] = if blob == sha(b"x") { b"x" } else { b"edit" };
+            let got = c.receive("lap", Manifest::from([("team/x.md".to_string(), v)]), &[bytes]).unwrap();
+            assert_eq!(got, Received { merged: Merged::default(), purged: vec![hex(X_HASH).try_into().unwrap()] });
+            assert_eq!(c.store.get(&blob), None);
+        }
+        assert_eq!(c.head, Head::default());
+        assert_eq!(c.files(), Vec::<String>::new());
     }
 }
