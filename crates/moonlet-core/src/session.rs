@@ -669,6 +669,13 @@ impl SessionManager {
     pub fn set_chats(self: &Arc<Self>, chats: Arc<crate::chat::runtime::ChatManager>) {
         let me = Arc::downgrade(self);
         chats.set_session_env(Box::new(move |id| me.upgrade().map(|m| m.session_launch(id)).unwrap_or_default()));
+        // A teammate's chat starts by its teammate's rules as they are now (X142).
+        let me = Arc::downgrade(self);
+        chats.set_policy(Box::new(move |chat| {
+            let m = me.upgrade()?;
+            let t = m.team.list().into_iter().find(|t| t.chat == Some(chat))?;
+            Some(m.cli.get().context("no moonlet binary yet").and_then(|bin| m.teammate_launch(&t, bin)))
+        }));
         let _ = self.chats.set(chats);
     }
 
@@ -918,8 +925,13 @@ impl SessionManager {
     fn refresh_teammate_chats(&self) {
         let (Some(chats), Some(bin)) = (self.chats.get(), self.cli.get()) else { return };
         for t in self.team.list() {
-            if let (Some(chat), Ok(launch)) = (t.chat, self.teammate_launch(&t, bin)) {
-                let _ = chats.relaunch(chat, launch);
+            let Some(chat) = t.chat else { continue };
+            // One that cannot take its new rules restarts too, and its next
+            // start refuses rather than run by the old ones (X142).
+            let took = self.teammate_launch(&t, bin).and_then(|launch| chats.relaunch(chat, launch));
+            if let Err(e) = took {
+                tracing::warn!("{}'s chat cannot take its new rules: {e:#}", t.name);
+                chats.restart_next(chat);
             }
         }
     }
@@ -968,6 +980,8 @@ impl SessionManager {
         let root = self.file.with_file_name("team");
         let dir = root.join(&t.id);
         std::fs::create_dir_all(&dir)?;
+        // By its real path, as Claude resolves the wiki's rules (X142).
+        let root = root.canonicalize()?;
         Ok((dir.canonicalize()?, root.join(".shared").join(&t.workspace)))
     }
 
@@ -1078,7 +1092,17 @@ impl SessionManager {
         let (dir, shared) = self.teammate_dirs(t)?;
         crate::team_memory::ensure(&dir, &shared)?;
         let projects: Vec<String> = self.projects_for_teammate(t).into_iter().map(|p| p.name).collect();
-        Ok(crate::team::chat_launch(t, &projects, &self.code_dirs(), &dir, bin))
+        let wiki = crate::team_memory::wiki_ready(&shared);
+        let wiki_projects = self.workspace_project_names(&t.workspace);
+        let access = wiki.as_deref().map(|dir| crate::team::WikiAccess { dir, projects: &wiki_projects });
+        Ok(crate::team::chat_launch(t, &projects, &self.code_dirs(), &dir, access, bin))
+    }
+
+    /// The names of the projects workspace `ws` holds.
+    fn workspace_project_names(&self, ws: &str) -> Vec<String> {
+        let all = self.list_projects();
+        let st = self.state.lock().unwrap();
+        all.into_iter().filter(|p| st.holds_project(ws, &p.id, None)).map(|p| p.name).collect()
     }
 
     /// The folders that hold code on this host: each project's and the
@@ -2084,6 +2108,8 @@ impl SessionManager {
     /// projects only it held in its old workspace.
     pub fn move_section(&self, id: &str, workspace_id: &str) -> Result<()> {
         self.mutate(|st| st.move_section(id, workspace_id))?;
+        // Its projects join the teammates' chats of the workspace it goes to (X142).
+        self.refresh_teammate_chats();
         self.emit_all();
         Ok(())
     }
@@ -2235,6 +2261,8 @@ impl SessionManager {
             p.name = name.to_string();
             Ok(p.clone())
         })?;
+        // The teammates' chats name the wiki's project pages by it (X142).
+        self.refresh_teammate_chats();
         self.emit_projects();
         Ok(project)
     }
@@ -2274,6 +2302,8 @@ impl SessionManager {
                     }
                     Ok(())
                 })?;
+                // It may join a workspace whose teammates' chats lack its name (X142).
+                self.refresh_teammate_chats();
                 self.emit_sections();
             }
             return Ok(r);
@@ -6646,7 +6676,9 @@ mod tests {
         let args = nth_line(&dir.join("claude-args"), 1).await;
         // It writes in its own folder, and never where the sessions' code is.
         let root = home.path().canonicalize().unwrap();
-        assert!(args.contains(&format!(r#""Edit(/{}/team/{}/**)"]"#, root.display(), t.id)), "{args}");
+        assert!(args.contains(&format!(r#""Edit(/{}/team/{}/**)""#, root.display(), t.id)), "{args}");
+        // And the rules for its team's wiki name it by its real path (X142).
+        assert!(args.contains(&format!(r#""Edit(/{}/team/.shared/{}/wiki/**/.claude/**)""#, root.display(), t.workspace)), "{args}");
         assert!(args.contains(&format!(r#""Edit(/{}/worktrees/**)""#, root.display())), "{args}");
         // By the path the folder was given by too, when a link leads to it.
         assert!(args.contains(&format!(r#""Edit(/{}/worktrees/**)""#, home.path().display())), "{args}");
@@ -6657,6 +6689,171 @@ mod tests {
         drop(chats);
     }
 
+    /// X142: a teammate's rules name its own workspace's wiki, never another's.
+    #[tokio::test]
+    async fn a_teammate_gets_only_its_own_workspaces_wiki() {
+        let (_repo, home, mgr, _chats) = structured().await;
+        let b = mgr.create_workspace(WorkspaceCreate { name: "Other".into(), color: WorkspaceColor::Blue, move_sections: vec![], claude_profile: None }).unwrap();
+        // One project in each workspace: a page only for its own (QA D3).
+        let code = tempfile::tempdir().unwrap();
+        mgr.add_project(&repo_in(code.path(), "storefront").await.display().to_string()).await.unwrap();
+        let other = mgr.create_section(&b.id, "Other").unwrap();
+        mgr.add_project_to(&repo_in(code.path(), "api").await.display().to_string(), Some(&other.id), None).await.unwrap();
+        let quinn = mgr.hire_teammate(TeamHire { workspace: b.id.clone(), name: "Quinn".into(), role: "QA".into(), ..Default::default() }).unwrap();
+        mgr.teammate_chat(&quinn.id, Path::new("/opt/moonlet")).unwrap();
+        let (t, _chat) = teammate(&mgr, vec![]).await;
+        assert_ne!(t.workspace, b.id);
+        let root = home.path().canonicalize().unwrap();
+        let args = nth_line(&root.join("team").join(&t.id).join("claude-args"), 1).await;
+        let wiki = |ws: &str| format!("{}/team/.shared/{ws}/wiki", root.display());
+        assert!(!args.contains("--add-dir"), "not an added folder until the page check guards it: {args}");
+        assert!(args.contains(&format!(r#""Edit(/{}/**/.claude/**)""#, wiki(&t.workspace))), "{args}");
+        assert!(!args.contains(&format!(".shared/{}", b.id)), "{args}");
+        assert!(args.contains(&format!(r#""Edit(/{}/projects/storefront/.*)""#, wiki(&t.workspace))), "{args}");
+        assert!(!args.contains("/projects/api/") && !args.contains("/projects/*/"), "{args}");
+    }
+
+    /// X142: a running teammate's chat gets the bad-name rules of a project
+    /// renamed in its workspace, and of a project that joins it, from its
+    /// next message.
+    #[tokio::test]
+    async fn a_running_teammate_chat_follows_its_workspaces_project_names() {
+        let (_repo, home, mgr, chats) = structured().await;
+        let b = mgr.create_workspace(WorkspaceCreate { name: "Other".into(), color: WorkspaceColor::Blue, move_sections: vec![], claude_profile: None }).unwrap();
+        let code = tempfile::tempdir().unwrap();
+        let storefront = mgr.add_project(&repo_in(code.path(), "storefront").await.display().to_string()).await.unwrap();
+        let other = mgr.create_section(&b.id, "Other").unwrap();
+        let api = repo_in(code.path(), "api").await.display().to_string();
+        mgr.add_project_to(&api, Some(&other.id), None).await.unwrap();
+        let (t, chat) = teammate(&mgr, vec![]).await;
+        let root = home.path().canonicalize().unwrap();
+        let args_file = root.join("team").join(&t.id).join("claude-args");
+        let wiki = format!("{}/team/.shared/{}/wiki", root.display(), t.workspace);
+        nth_line(&args_file, 1).await;
+
+        mgr.rename_project(&storefront.id, "shop").unwrap();
+        chats.send(chat, "Go on", &[]).unwrap();
+        let args = nth_line(&args_file, 2).await;
+        assert!(args.contains(&format!(r#""Edit(/{wiki}/projects/shop/.*)""#)), "{args}");
+        assert!(!args.contains("/projects/storefront/"), "{args}");
+
+        let mine = mgr.list_sections().into_iter().find(|s| s.project_ids.contains(&storefront.id)).unwrap();
+        mgr.section_add_project(&mine.id, &api).await.unwrap();
+        chats.send(chat, "And on", &[]).unwrap();
+        let args = nth_line(&args_file, 3).await;
+        assert!(args.contains(&format!(r#""Edit(/{wiki}/projects/api/.*)""#)), "{args}");
+
+        let billing = mgr.create_section(&b.id, "Billing").unwrap();
+        mgr.add_project_to(&repo_in(code.path(), "billing").await.display().to_string(), Some(&billing.id), None).await.unwrap();
+        chats.send(chat, "Still on", &[]).unwrap();
+        assert!(!nth_line(&args_file, 4).await.contains("/projects/billing/"));
+        mgr.move_section(&billing.id, &t.workspace).unwrap();
+        chats.send(chat, "Last one", &[]).unwrap();
+        let args = nth_line(&args_file, 5).await;
+        assert!(args.contains(&format!(r#""Edit(/{wiki}/projects/billing/.*)""#)), "{args}");
+    }
+
+    /// A teammate's chat saved by a daemon before the wiki's rules (X142),
+    /// and this daemon's managers over the same folders, the chat restored.
+    async fn restored_with_old_rules(home: &Path, mgr: Arc<SessionManager>, chats: Arc<crate::chat::runtime::ChatManager>, chat: TerminalId) -> (Arc<SessionManager>, Arc<crate::chat::runtime::ChatManager>) {
+        let mode = chats.state(chat).unwrap().mode.unwrap();
+        let old = crate::design::agent::Launch { cwd: String::new(), add_dirs: vec![], settings: "{}".into(), title: String::new(), mode, prompt: String::new() };
+        chats.relaunch(chat, old).unwrap();
+        restarted(home, mgr, chats, false).await
+    }
+
+    /// This daemon stopped, and the next one's managers over the same
+    /// folders, its chats restored; `boot` for one started at system start,
+    /// whose chats hold their messages until login (X113).
+    async fn restarted(home: &Path, mgr: Arc<SessionManager>, chats: Arc<crate::chat::runtime::ChatManager>, boot: bool) -> (Arc<SessionManager>, Arc<crate::chat::runtime::ChatManager>) {
+        chats.shutdown().await;
+        drop(mgr);
+        let terminals = TerminalManager::new(home.join("s2.sock"), crate::chat::runtime::tests::fake_claude_env(home));
+        let chats = crate::chat::runtime::ChatManager::new(terminals.clone(), home.join("chats"));
+        let mgr = SessionManager::load(home.join("state.json"), home.join("worktrees"), terminals);
+        mgr.set_chats(chats.clone());
+        mgr.set_cli(Path::new("/opt/moonlet"));
+        if boot {
+            chats.wait_for_login();
+        }
+        assert_eq!(chats.restore(), 1);
+        (mgr, chats)
+    }
+
+    /// X142 (Kevin a83, R3): a teammate's chat is started with the rules its
+    /// teammate has now, never with the ones saved with it: restored after
+    /// an upgrade from before the wiki's rules, its next agent has them.
+    #[tokio::test]
+    async fn a_restored_teammate_chat_starts_with_the_rules_its_teammate_has_now() {
+        let (_repo, home, mgr, chats) = structured().await;
+        let (t, chat) = teammate(&mgr, vec![]).await;
+        let root = home.path().canonicalize().unwrap();
+        let args_file = root.join("team").join(&t.id).join("claude-args");
+        let first = nth_line(&args_file, 1).await;
+        let deny = format!(r#""Edit(/{}/team/.shared/{}/wiki/**/.claude/**)""#, root.display(), t.workspace);
+        assert!(first.contains(&deny), "{first}");
+        let (_mgr, chats) = restored_with_old_rules(home.path(), mgr, chats, chat).await;
+        chats.send(chat, "Go on", &[]).unwrap();
+        let again = nth_line(&args_file, 2).await;
+        assert!(again.contains(&deny), "{again}");
+    }
+
+    /// X142 (R3): a message a teammate's chat held until login (X113), sent
+    /// by the daemon after it, starts the agent by the teammate's rules now.
+    #[tokio::test]
+    async fn a_held_message_of_a_restored_teammate_chat_runs_by_the_rules_now() {
+        let (_repo, home, mgr, chats) = structured().await;
+        let (t, chat) = teammate(&mgr, vec![]).await;
+        let root = home.path().canonicalize().unwrap();
+        let args_file = root.join("team").join(&t.id).join("claude-args");
+        nth_line(&args_file, 1).await;
+        let deny = format!(r#""Edit(/{}/team/.shared/{}/wiki/**/.claude/**)""#, root.display(), t.workspace);
+        let (mgr, chats) = restored_with_old_rules(home.path(), mgr, chats, chat).await;
+        // Started at system start: the chat holds it.
+        let (mgr, chats) = restarted(home.path(), mgr, chats, true).await;
+        chats.send(chat, "Go on", &[]).unwrap();
+        assert_eq!(chats.state(chat).unwrap().queued.len(), 1);
+        let (_mgr, chats) = restarted(home.path(), mgr, chats, false).await;
+        chats.start_waiting();
+        let again = nth_line(&args_file, 2).await;
+        assert!(again.contains(&deny), "{again}");
+    }
+
+    /// X142 (R2): a teammate's chat whose rules cannot be built is not
+    /// started: its message is refused, never run by the rules saved with it.
+    #[tokio::test]
+    async fn a_teammate_chat_whose_rules_cannot_be_built_does_not_start() {
+        let (_repo, home, mgr, chats) = structured().await;
+        let (t, chat) = teammate(&mgr, vec![]).await;
+        let root = home.path().canonicalize().unwrap();
+        let args_file = root.join("team").join(&t.id).join("claude-args");
+        nth_line(&args_file, 1).await;
+        let (_mgr, chats) = restored_with_old_rules(home.path(), mgr, chats, chat).await;
+        // Its folder is no folder: no rules can be built for it.
+        std::fs::rename(root.join("team").join(&t.id), root.join("moved-away")).unwrap();
+        std::fs::write(root.join("team").join(&t.id), "not a folder").unwrap();
+        let refused = chats.send(chat, "Go on", &[]).unwrap_err();
+        assert_eq!(format!("{refused:#}"), "this teammate's chat needs restarting");
+        assert!(!args_file.exists());
+    }
+
+    /// X142 (R2): when the folders of code change and a running teammate's
+    /// chat cannot get its new rules, its agent is not left running by the
+    /// old ones: its next message is refused.
+    #[tokio::test]
+    async fn a_running_teammate_chat_that_cannot_take_new_rules_takes_no_more_messages() {
+        let (_repo, home, mgr, chats) = structured().await;
+        let (t, chat) = teammate(&mgr, vec![]).await;
+        let root = home.path().canonicalize().unwrap();
+        nth_line(&root.join("team").join(&t.id).join("claude-args"), 1).await;
+        std::fs::rename(root.join("team").join(&t.id), root.join("moved-away")).unwrap();
+        std::fs::write(root.join("team").join(&t.id), "not a folder").unwrap();
+        let code = tempfile::tempdir().unwrap();
+        mgr.add_project(&repo_in(code.path(), "storefront").await.display().to_string()).await.unwrap();
+        let refused = chats.send(chat, "Go on", &[]).unwrap_err();
+        assert_eq!(format!("{refused:#}"), "this teammate's chat needs restarting");
+    }
+
     #[tokio::test]
     async fn a_session_a_teammate_starts_carries_the_teammate() {
         let (repo, _home, mgr, _chats) = structured().await;
@@ -6665,7 +6862,15 @@ mod tests {
         let s = mgr.create_session(spawn_req(&r.id, "Search bug", None, Some(chat))).await.unwrap();
         assert_eq!(s.teammate.as_deref(), Some(t.id.as_str()));
         assert_eq!(s.spawned_by, None);
-        assert_eq!(mgr.team_activity().into_iter().map(|e| (e.teammate, e.text)).collect::<Vec<_>>(), [(t.id.clone(), format!("started Search bug in {}", r.name))]);
+        // Its agent gets no access to the team's wiki: no folder, no rule (X142).
+        let req = SessionCreate { agent: Some("claude".into()), prompt: Some("Fix it".into()), ..spawn_req(&r.id, "Agent", None, Some(chat)) };
+        let agent = mgr.create_session(req).await.unwrap();
+        let args = nth_line(&Path::new(&agent.path).join("claude-args"), 1).await;
+        assert!(!args.contains("--add-dir") && !args.contains("/.shared/"), "{args}");
+        assert_eq!(
+            mgr.team_activity().into_iter().map(|e| (e.teammate, e.text)).collect::<Vec<_>>(),
+            [(t.id.clone(), format!("started Search bug in {}", r.name)), (t.id.clone(), format!("started Agent in {}", r.name))]
+        );
         let own = mgr.create_session(spawn_req(&r.id, "By hand", None, None)).await.unwrap();
         assert_eq!(own.teammate, None);
         // Let go: the session stays.

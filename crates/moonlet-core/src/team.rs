@@ -1131,14 +1131,18 @@ fn connector_rule(name: &str) -> String {
     format!("mcp__{server}__*")
 }
 
+/// Claude loads `CLAUDE.md` from its added folders when this is set (X142).
+pub const ADDED_DIRS_CLAUDE_MD: &str = "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD";
+
 /// The files Claude reads its settings, memory and MCP servers from.
 pub(crate) const AGENT_FILES: [&str; 4] = [".claude/**", "CLAUDE.md", "CLAUDE.local.md", ".mcp.json"];
 
 /// The characters a permission rule reads as a pattern, not as a path.
 pub(crate) const RULE_PATTERN_CHARS: [char; 10] = ['*', '?', '[', ']', '{', '}', '(', ')', '!', '\\'];
 
-/// The files other agents read their rules from, never pages of the
-/// team's wiki (X142).
+/// The files other agents read their rules from. Claude does not, so a
+/// teammate's own folders keep to [`AGENT_FILES`]; the wiki is shared, read
+/// by whatever agent the user runs there, so it closes these too (X142).
 pub(crate) const OTHER_AGENT_FILES: [&str; 2] = ["AGENTS.md", "GEMINI.md"];
 
 /// Refuses `dir` as a folder a teammate writes in when it holds one of the
@@ -1180,8 +1184,26 @@ fn edit_in(dir: &str) -> String {
     format!("Edit(/{}/**)", dir.trim_end_matches('/'))
 }
 
-/// The launch of a teammate's chat in its folder `dir`. `projects` are the
-/// names of the projects it may work in, `code` the folders that hold code
+/// Names no page of the team's wiki has, as rules that were seen to refuse
+/// them in a real `claude -p` (2.1.337): a space, a dot or a tab before
+/// `.md`, a name starting with a dot, a character outside ASCII, and ASCII
+/// punctuation but `-`. No rule tried refuses `?` or `\`, so only the
+/// page check refuses those. Each is its own rule: a set or escape a rule
+/// cannot read makes the whole rule refuse nothing.
+const BAD_PAGE_NAMES: [&str; 30] = [
+    "*[ .\t]*.md", ".*", "*[\u{80}-\u{ffff}]*.md", "*[[]*.md", "*!*.md", "*\\]*.md", "*\\**.md", "*[:]*.md", "*_*.md", "*+*.md", "*,*.md", "*;*.md", "*'*.md",
+    "*\"*.md", "*&*.md", "*%*.md", "*$*.md", "*#*.md", "*@*.md", "*=*.md", "*~*.md", "*`*.md", "*^*.md", "*|*.md", "*<*.md", "*>*.md", "*(*.md", "*)*.md", "*{*.md", "*}*.md",
+];
+
+/// A team's wiki as a teammate's chat is given it (X142): its folder, and
+/// the names of its workspace's projects, whose pages it may write.
+pub struct WikiAccess<'a> {
+    pub dir: &'a Path,
+    pub projects: &'a [String],
+}
+
+/// The launch of a teammate's chat in its folder `dir`, with the rules
+/// for its team's wiki `wiki` when it has one (X142). `projects` are the names of the projects it may work in, `code` the folders that hold code
 /// on this host (the projects and the sessions' worktrees), each by every
 /// path that names it, and `bin` the
 /// real path of the `moonlet` binary: a command naming it another way is
@@ -1191,9 +1213,12 @@ fn edit_in(dir: &str) -> String {
 /// never in a folder of code: a deny rule beats every allow, so a folder of
 /// code the user gave it a folder in is left to the chat's mode instead.
 /// A folder of code inside a folder it was given stays denied.
-pub fn chat_launch(t: &Teammate, projects: &[String], code: &[Vec<String>], dir: &Path, bin: &Path) -> Launch {
+pub fn chat_launch(t: &Teammate, projects: &[String], code: &[Vec<String>], dir: &Path, wiki: Option<WikiAccess>, bin: &Path) -> Launch {
     let bin = bin.display();
     let own = dir.display().to_string();
+    // Only a project whose name is a slug has pages.
+    let wiki_projects: Vec<&String> = wiki.as_ref().map_or(&[][..], |w| w.projects).iter().filter(|p| crate::team_memory::is_wiki_slug(p)).collect();
+    let wiki: Option<String> = wiki.map(|w| w.dir.display().to_string());
     let mut allow = vec![
         format!("Bash({bin} session:*)"),
         format!("Bash({bin} project:*)"),
@@ -1204,6 +1229,10 @@ pub fn chat_launch(t: &Teammate, projects: &[String], code: &[Vec<String>], dir:
         edit_in(&own),
     ];
     allow.extend(t.write_dirs.iter().map(|d| edit_in(d)));
+    // No rule allows a write in the wiki: rules ignore letter case, and a
+    // Bash redirect is matched against them too, so `team/*.md` would let
+    // `Naming.md` replace `naming.md` (QA N1). Only a hook can allow a
+    // page by its exact path.
     allow.extend(t.connectors.iter().map(|c| connector_rule(c)));
     // Each is named twice, as written and in any letter case, should a
     // matcher not take the second form.
@@ -1213,8 +1242,16 @@ pub fn chat_launch(t: &Teammate, projects: &[String], code: &[Vec<String>], dir:
     // it whatever it asked for at its next start.
     let mut deny: Vec<String> = std::iter::once(&own)
         .chain(&t.write_dirs)
+        .chain(&wiki)
         .flat_map(|d| AGENT_FILES.into_iter().flat_map(move |f| [f.to_string(), any_case(f)]).map(move |f| format!("Edit(/{}/**/{f})", d.trim_end_matches('/'))))
         .collect();
+    if let Some(w) = &wiki {
+        deny.extend(OTHER_AGENT_FILES.into_iter().flat_map(|f| [f.to_string(), any_case(f)]).map(|f| format!("Edit(/{w}/**/{f})")));
+        // Names no page has, in each folder of pages: the hook below is the
+        // gate, these hold should hooks be turned off.
+        let folders = std::iter::once("team".to_string()).chain(wiki_projects.iter().map(|p| format!("projects/{p}")));
+        deny.extend(folders.flat_map(|f| BAD_PAGE_NAMES.map(|n| format!("Edit(/{w}/{f}/{n})"))));
+    }
     // Its memory (X133): the team's file is rebuilt overnight and the
     // nights kept are the user's way back, so it writes neither.
     // In every letter case too: macOS opens `Memory/team.md` as the same file.
@@ -1235,7 +1272,12 @@ pub fn chat_launch(t: &Teammate, projects: &[String], code: &[Vec<String>], dir:
             deny.extend(names.iter().map(|c| edit_in(c)));
         }
     }
-    let settings = serde_json::json!({ "permissions": { "allow": allow, "deny": deny } });
+    // It loads no CLAUDE.md from a folder it was given, such as the wiki
+    // every teammate writes (X142): these settings outrank the `env` of the
+    // user's own settings, and the chat's runtime drops the variable from
+    // the environment it inherits.
+    let env = serde_json::json!({ ADDED_DIRS_CLAUDE_MD: "0" });
+    let settings = serde_json::json!({ "permissions": { "allow": allow, "deny": deny }, "env": env });
     let mut prompt = format!(
         "You are {}, {} on this moonlet workspace's team.\n\n",
         t.name, t.role
@@ -1289,6 +1331,9 @@ pub fn chat_launch(t: &Teammate, projects: &[String], code: &[Vec<String>], dir:
     ));
     Launch {
         cwd: dir.display().to_string(),
+        // The wiki is no added folder yet: in `acceptEdits` Claude writes
+        // an added folder's files without asking, and only the page check
+        // tells a page from `Naming.md` (X142).
         add_dirs: t.write_dirs.clone(),
         settings: settings.to_string(),
         title: t.name.clone(),
@@ -1456,9 +1501,9 @@ mod tests {
         let (_dir, team) = team();
         let t = team.hire(mira(), "t1".into(), 1).unwrap();
         let told = "`team show <name>` prints a teammate's profile";
-        assert!(!chat_launch(&t, &[], &[], Path::new("/home/team/t1"), Path::new("/opt/moonlet")).prompt.contains(told));
+        assert!(!chat_launch(&t, &[], &[], Path::new("/home/team/t1"), None, Path::new("/opt/moonlet")).prompt.contains(told));
         let t = team.update(TeamUpdate { id: "t1".into(), edits_team: Some(true), ..Default::default() }).unwrap();
-        let prompt = chat_launch(&t, &[], &[], Path::new("/home/team/t1"), Path::new("/opt/moonlet")).prompt;
+        let prompt = chat_launch(&t, &[], &[], Path::new("/home/team/t1"), None, Path::new("/opt/moonlet")).prompt;
         assert!(prompt.contains("- `team show <name>` prints a teammate's profile, yours too, and `team set <name> --<setting> <value>…` changes it when the user asks you to"), "{prompt}");
     }
 
@@ -1737,6 +1782,15 @@ mod tests {
         (dir, team)
     }
 
+    /// A chat's settings without the wiki's rules for bad page names and
+    /// its hook, which `a_teammates_chat_refuses_bad_page_names_in_the_wiki` checks.
+    fn without_page_names(settings: &str) -> String {
+        let mut s: serde_json::Value = serde_json::from_str(settings).unwrap();
+        s["permissions"]["deny"].as_array_mut().unwrap().retain(|r| !r.as_str().unwrap().starts_with("Edit(//home/team/.shared/w1/wiki/team/"));
+        s.as_object_mut().unwrap().remove("hooks");
+        s.to_string()
+    }
+
     fn mira() -> TeamHire {
         TeamHire {
             workspace: "w1".into(),
@@ -1910,6 +1964,7 @@ mod tests {
             &["storefront".to_string(), "api".to_string()],
             &[vec!["/code/storefront".to_string()], vec!["/home/worktrees".to_string()]],
             Path::new("/home/team/t1"),
+            Some(WikiAccess { dir: Path::new("/home/team/.shared/w1/wiki"), projects: &[] }),
             Path::new("/opt/moonlet"),
         );
         assert_eq!(launch.cwd, "/home/team/t1");
@@ -1940,8 +1995,8 @@ mod tests {
             launch.prompt
         );
         assert_eq!(
-            launch.settings,
-            r#"{"permissions":{"allow":["Bash(/opt/moonlet session:*)","Bash(/opt/moonlet project:*)","Bash(/opt/moonlet task:*)","Bash(/opt/moonlet team:*)","WebFetch","WebSearch","Edit(//home/team/t1/**)"],"deny":["Edit(//home/team/t1/**/.claude/**)","Edit(//home/team/t1/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//home/team/t1/**/CLAUDE.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//home/team/t1/**/CLAUDE.local.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//home/team/t1/**/.mcp.json)","Edit(//home/team/t1/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//home/team/t1/memory/TEAM.md)","Edit(//home/team/t1/[mM][eE][mM][oO][rR][yY]/[tT][eE][aA][mM].[mM][dD])","Edit(//home/team/t1/memory/history/**)","Edit(//home/team/t1/[mM][eE][mM][oO][rR][yY]/[hH][iI][sS][tT][oO][rR][yY]/**)","Edit(//code/storefront/**)","Edit(//home/worktrees/**)"]}}"#
+            without_page_names(&launch.settings),
+            r#"{"permissions":{"allow":["Bash(/opt/moonlet session:*)","Bash(/opt/moonlet project:*)","Bash(/opt/moonlet task:*)","Bash(/opt/moonlet team:*)","WebFetch","WebSearch","Edit(//home/team/t1/**)"],"deny":["Edit(//home/team/t1/**/.claude/**)","Edit(//home/team/t1/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//home/team/t1/**/CLAUDE.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//home/team/t1/**/CLAUDE.local.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//home/team/t1/**/.mcp.json)","Edit(//home/team/t1/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//home/team/.shared/w1/wiki/**/.claude/**)","Edit(//home/team/.shared/w1/wiki/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//home/team/.shared/w1/wiki/**/CLAUDE.md)","Edit(//home/team/.shared/w1/wiki/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//home/team/.shared/w1/wiki/**/CLAUDE.local.md)","Edit(//home/team/.shared/w1/wiki/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//home/team/.shared/w1/wiki/**/.mcp.json)","Edit(//home/team/.shared/w1/wiki/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//home/team/.shared/w1/wiki/**/AGENTS.md)","Edit(//home/team/.shared/w1/wiki/**/[aA][gG][eE][nN][tT][sS].[mM][dD])","Edit(//home/team/.shared/w1/wiki/**/GEMINI.md)","Edit(//home/team/.shared/w1/wiki/**/[gG][eE][mM][iI][nN][iI].[mM][dD])","Edit(//home/team/t1/memory/TEAM.md)","Edit(//home/team/t1/[mM][eE][mM][oO][rR][yY]/[tT][eE][aA][mM].[mM][dD])","Edit(//home/team/t1/memory/history/**)","Edit(//home/team/t1/[mM][eE][mM][oO][rR][yY]/[hH][iI][sS][tT][oO][rR][yY]/**)","Edit(//code/storefront/**)","Edit(//home/worktrees/**)"]},"env":{"CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD":"0"}}"#
         );
         assert_eq!(launch.add_dirs, Vec::<String>::new());
         assert!(
@@ -1966,7 +2021,7 @@ mod tests {
         assert_eq!(t.chat_mode.as_deref(), Some("auto"));
         assert_eq!(t.write_dirs, ["/Users/alex/notes", "/code/storefront/docs"]);
         let code = ["/code/storefront", "/code/api", "/Users/alex/notes/site", "/home/worktrees"].map(|c| vec![c.to_string()]);
-        let launch = chat_launch(&t, &[], &code, Path::new("/home/team/t1"), Path::new("/opt/moonlet"));
+        let launch = chat_launch(&t, &[], &code, Path::new("/home/team/t1"), Some(WikiAccess { dir: Path::new("/home/team/.shared/w1/wiki"), projects: &[] }), Path::new("/opt/moonlet"));
         assert_eq!(launch.mode, "auto");
         assert_eq!(launch.add_dirs, ["/Users/alex/notes", "/code/storefront/docs"]);
         // A folder of code is closed to it, also inside a folder it was
@@ -1974,8 +2029,8 @@ mod tests {
         // that one too. What an agent reads its own rules from is closed in
         // every folder it writes in.
         assert_eq!(
-            launch.settings,
-            r#"{"permissions":{"allow":["Bash(/opt/moonlet session:*)","Bash(/opt/moonlet project:*)","Bash(/opt/moonlet task:*)","Bash(/opt/moonlet team:*)","WebFetch","WebSearch","Edit(//home/team/t1/**)","Edit(//Users/alex/notes/**)","Edit(//code/storefront/docs/**)"],"deny":["Edit(//home/team/t1/**/.claude/**)","Edit(//home/team/t1/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//home/team/t1/**/CLAUDE.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//home/team/t1/**/CLAUDE.local.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//home/team/t1/**/.mcp.json)","Edit(//home/team/t1/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//Users/alex/notes/**/.claude/**)","Edit(//Users/alex/notes/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//Users/alex/notes/**/CLAUDE.md)","Edit(//Users/alex/notes/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//Users/alex/notes/**/CLAUDE.local.md)","Edit(//Users/alex/notes/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//Users/alex/notes/**/.mcp.json)","Edit(//Users/alex/notes/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//code/storefront/docs/**/.claude/**)","Edit(//code/storefront/docs/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//code/storefront/docs/**/CLAUDE.md)","Edit(//code/storefront/docs/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//code/storefront/docs/**/CLAUDE.local.md)","Edit(//code/storefront/docs/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//code/storefront/docs/**/.mcp.json)","Edit(//code/storefront/docs/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//home/team/t1/memory/TEAM.md)","Edit(//home/team/t1/[mM][eE][mM][oO][rR][yY]/[tT][eE][aA][mM].[mM][dD])","Edit(//home/team/t1/memory/history/**)","Edit(//home/team/t1/[mM][eE][mM][oO][rR][yY]/[hH][iI][sS][tT][oO][rR][yY]/**)","Edit(//code/api/**)","Edit(//Users/alex/notes/site/**)","Edit(//home/worktrees/**)"]}}"#
+            without_page_names(&launch.settings),
+            r#"{"permissions":{"allow":["Bash(/opt/moonlet session:*)","Bash(/opt/moonlet project:*)","Bash(/opt/moonlet task:*)","Bash(/opt/moonlet team:*)","WebFetch","WebSearch","Edit(//home/team/t1/**)","Edit(//Users/alex/notes/**)","Edit(//code/storefront/docs/**)"],"deny":["Edit(//home/team/t1/**/.claude/**)","Edit(//home/team/t1/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//home/team/t1/**/CLAUDE.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//home/team/t1/**/CLAUDE.local.md)","Edit(//home/team/t1/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//home/team/t1/**/.mcp.json)","Edit(//home/team/t1/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//Users/alex/notes/**/.claude/**)","Edit(//Users/alex/notes/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//Users/alex/notes/**/CLAUDE.md)","Edit(//Users/alex/notes/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//Users/alex/notes/**/CLAUDE.local.md)","Edit(//Users/alex/notes/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//Users/alex/notes/**/.mcp.json)","Edit(//Users/alex/notes/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//code/storefront/docs/**/.claude/**)","Edit(//code/storefront/docs/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//code/storefront/docs/**/CLAUDE.md)","Edit(//code/storefront/docs/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//code/storefront/docs/**/CLAUDE.local.md)","Edit(//code/storefront/docs/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//code/storefront/docs/**/.mcp.json)","Edit(//code/storefront/docs/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//home/team/.shared/w1/wiki/**/.claude/**)","Edit(//home/team/.shared/w1/wiki/**/.[cC][lL][aA][uU][dD][eE]/**)","Edit(//home/team/.shared/w1/wiki/**/CLAUDE.md)","Edit(//home/team/.shared/w1/wiki/**/[cC][lL][aA][uU][dD][eE].[mM][dD])","Edit(//home/team/.shared/w1/wiki/**/CLAUDE.local.md)","Edit(//home/team/.shared/w1/wiki/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])","Edit(//home/team/.shared/w1/wiki/**/.mcp.json)","Edit(//home/team/.shared/w1/wiki/**/.[mM][cC][pP].[jJ][sS][oO][nN])","Edit(//home/team/.shared/w1/wiki/**/AGENTS.md)","Edit(//home/team/.shared/w1/wiki/**/[aA][gG][eE][nN][tT][sS].[mM][dD])","Edit(//home/team/.shared/w1/wiki/**/GEMINI.md)","Edit(//home/team/.shared/w1/wiki/**/[gG][eE][mM][iI][nN][iI].[mM][dD])","Edit(//home/team/t1/memory/TEAM.md)","Edit(//home/team/t1/[mM][eE][mM][oO][rR][yY]/[tT][eE][aA][mM].[mM][dD])","Edit(//home/team/t1/memory/history/**)","Edit(//home/team/t1/[mM][eE][mM][oO][rR][yY]/[hH][iI][sS][tT][oO][rR][yY]/**)","Edit(//code/api/**)","Edit(//Users/alex/notes/site/**)","Edit(//home/worktrees/**)"]},"env":{"CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD":"0"}}"#
         );
         assert!(
             launch
@@ -1986,6 +2041,77 @@ mod tests {
         );
     }
 
+    /// X142: no rule allows a write in the team's wiki: Claude's rules
+    /// ignore letter case, and a Bash redirect is matched against them
+    /// too (QA N1). What agents read their rules from is denied there.
+    #[test]
+    fn a_teammate_writes_the_wiki_pages_and_nothing_else_there() {
+        let (_dir, team) = team();
+        let t = team.hire(mira(), "t1".into(), 1).unwrap();
+        // The workspace's projects: a page only for one whose name is a slug.
+        let projects = ["storefront".to_string(), "Acme Shop".to_string(), "api-v2".to_string()];
+        let launch = chat_launch(&t, &[], &[], Path::new("/home/team/t1"), Some(WikiAccess { dir: Path::new("/home/team/.shared/w1/wiki"), projects: &projects }), Path::new("/opt/moonlet"));
+        // Not an added folder until the page check guards it.
+        assert_eq!(launch.add_dirs, Vec::<String>::new());
+        let rules: serde_json::Value = serde_json::from_str(&launch.settings).unwrap();
+        let of = |kind: &str| -> Vec<String> {
+            // The rules for bad page names are another test's.
+            rules["permissions"][kind].as_array().unwrap().iter().filter_map(|r| r.as_str()).filter(|r| r.contains("/.shared/") && (kind == "allow" || r.contains("/wiki/**/"))).map(String::from).collect()
+        };
+        assert_eq!(of("allow"), Vec::<String>::new());
+        assert_eq!(
+            of("deny"),
+            [
+                "Edit(//home/team/.shared/w1/wiki/**/.claude/**)",
+                "Edit(//home/team/.shared/w1/wiki/**/.[cC][lL][aA][uU][dD][eE]/**)",
+                "Edit(//home/team/.shared/w1/wiki/**/CLAUDE.md)",
+                "Edit(//home/team/.shared/w1/wiki/**/[cC][lL][aA][uU][dD][eE].[mM][dD])",
+                "Edit(//home/team/.shared/w1/wiki/**/CLAUDE.local.md)",
+                "Edit(//home/team/.shared/w1/wiki/**/[cC][lL][aA][uU][dD][eE].[lL][oO][cC][aA][lL].[mM][dD])",
+                "Edit(//home/team/.shared/w1/wiki/**/.mcp.json)",
+                "Edit(//home/team/.shared/w1/wiki/**/.[mM][cC][pP].[jJ][sS][oO][nN])",
+                // Other agents' rule files: never pages, and closed (QA D5).
+                "Edit(//home/team/.shared/w1/wiki/**/AGENTS.md)",
+                "Edit(//home/team/.shared/w1/wiki/**/[aA][gG][eE][nN][tT][sS].[mM][dD])",
+                "Edit(//home/team/.shared/w1/wiki/**/GEMINI.md)",
+                "Edit(//home/team/.shared/w1/wiki/**/[gG][eE][mM][iI][nN][iI].[mM][dD])",
+            ]
+        );
+        // Nor a CLAUDE.md from it, whatever the user's own settings say:
+        // the flag's settings outrank theirs.
+        assert_eq!(rules["env"], serde_json::json!({ "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD": "0" }));
+        // No wiki to give, as when a link was put where its folder belongs.
+        let launch = chat_launch(&t, &[], &[], Path::new("/home/team/t1"), None, Path::new("/opt/moonlet"));
+        assert_eq!(launch.add_dirs, Vec::<String>::new());
+        assert!(!launch.settings.contains("/.shared/"), "{}", launch.settings);
+    }
+
+    /// QA 2026-12-05 (D2): a page's name is lowercase letters, digits and
+    /// `-`, but Claude's rules ignore letter case and cannot hold that
+    /// naming. Deny rules refuse the names a rule was seen to refuse in a
+    /// real `claude -p`; no hook is set yet.
+    #[test]
+    fn a_teammates_chat_refuses_bad_page_names_in_the_wiki() {
+        let (_dir, team) = team();
+        let t = team.hire(mira(), "t1".into(), 1).unwrap();
+        let projects = ["storefront".to_string(), "Acme Shop".to_string()];
+        let launch = chat_launch(&t, &[], &[], Path::new("/home/team/t1"), Some(WikiAccess { dir: Path::new("/home/team/.shared/w1/wiki"), projects: &projects }), Path::new("/opt/moonlet"));
+        let rules: serde_json::Value = serde_json::from_str(&launch.settings).unwrap();
+        assert_eq!(rules["hooks"], serde_json::Value::Null);
+        let bad_names = |folder: &str| -> Vec<String> {
+            rules["permissions"]["deny"].as_array().unwrap().iter().filter_map(|r| r.as_str()).filter_map(|r| r.strip_prefix(&format!("Edit(//home/team/.shared/w1/wiki/{folder}/"))).map(String::from).collect()
+        };
+        let expected = [
+            "*[ .\t]*.md)", ".*)", "*[\u{80}-\u{ffff}]*.md)", "*[[]*.md)", "*!*.md)", "*\\]*.md)", "*\\**.md)", "*[:]*.md)", "*_*.md)", "*+*.md)", "*,*.md)", "*;*.md)", "*'*.md)",
+            "*\"*.md)", "*&*.md)", "*%*.md)", "*$*.md)", "*#*.md)", "*@*.md)", "*=*.md)", "*~*.md)", "*`*.md)", "*^*.md)", "*|*.md)", "*<*.md)", "*>*.md)", "*(*.md)", "*)*.md)", "*{*.md)", "*}*.md)",
+        ];
+        assert_eq!(bad_names("team"), expected);
+        assert_eq!(bad_names("projects/storefront"), expected);
+        assert_eq!(bad_names("projects/Acme Shop"), Vec::<String>::new());
+        let launch = chat_launch(&t, &[], &[], Path::new("/home/team/t1"), None, Path::new("/opt/moonlet"));
+        assert!(!launch.settings.contains("hooks"), "{}", launch.settings);
+    }
+
     #[test]
     fn code_stays_closed_inside_a_folder_a_teammate_was_given() {
         let (_dir, team) = team();
@@ -1993,7 +2119,7 @@ mod tests {
         let dirs = vec!["/code".to_string(), "/code/storefront/docs".to_string()];
         let t = team.update(TeamUpdate { id: "t1".into(), write_dirs: Some(dirs), ..Default::default() }).unwrap();
         let code = ["/code/storefront", "/code/api"].map(|c| vec![c.to_string()]);
-        let launch = chat_launch(&t, &[], &code, Path::new("/home/team/t1"), Path::new("/opt/moonlet"));
+        let launch = chat_launch(&t, &[], &code, Path::new("/home/team/t1"), Some(WikiAccess { dir: Path::new("/home/team/.shared/w1/wiki"), projects: &[] }), Path::new("/opt/moonlet"));
         let rules: serde_json::Value = serde_json::from_str(&launch.settings).unwrap();
         let deny: Vec<&str> = rules["permissions"]["deny"].as_array().unwrap().iter().filter_map(|r| r.as_str()).collect();
         // The folder given inside storefront does not open it: /code, given
@@ -2011,7 +2137,7 @@ mod tests {
         // The project is named by its real path and by the linked one it
         // was added by, and the disk does not tell letter case apart.
         let code = [vec!["/private/code/storefront".to_string(), "/code/storefront".to_string()], vec!["/code/api".to_string()]];
-        let launch = chat_launch(&t, &[], &code, Path::new("/home/team/t1"), Path::new("/opt/moonlet"));
+        let launch = chat_launch(&t, &[], &code, Path::new("/home/team/t1"), Some(WikiAccess { dir: Path::new("/home/team/.shared/w1/wiki"), projects: &[] }), Path::new("/opt/moonlet"));
         let rules: serde_json::Value = serde_json::from_str(&launch.settings).unwrap();
         let deny: Vec<&str> = rules["permissions"]["deny"].as_array().unwrap().iter().filter_map(|r| r.as_str()).filter(|r| r.contains("/code/")).filter(|r| !r.contains("/docs/")).collect();
         assert_eq!(deny, ["Edit(//code/api/**)"]);
@@ -2061,7 +2187,7 @@ mod tests {
         let given = vec!["claude.ai Atlassian".to_string(), " linear-server ".to_string(), "linear-server".to_string()];
         let t = team.update(TeamUpdate { id: "t1".into(), connectors: Some(given), ..Default::default() }).unwrap();
         assert_eq!(t.connectors, ["claude.ai Atlassian", "linear-server"]);
-        let launch = chat_launch(&t, &[], &[], Path::new("/home/team/t1"), Path::new("/opt/moonlet"));
+        let launch = chat_launch(&t, &[], &[], Path::new("/home/team/t1"), Some(WikiAccess { dir: Path::new("/home/team/.shared/w1/wiki"), projects: &[] }), Path::new("/opt/moonlet"));
         let rules: serde_json::Value = serde_json::from_str(&launch.settings).unwrap();
         let allow: Vec<&str> = rules["permissions"]["allow"].as_array().unwrap().iter().filter_map(|r| r.as_str()).filter(|r| r.starts_with("mcp__")).collect();
         // A tool is named by its server with every other character as "_".
