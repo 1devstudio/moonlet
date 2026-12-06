@@ -1100,7 +1100,7 @@ export interface MemoryHit {
 export interface WikiList {
   /** False when the wiki is given to no chat; `reason` says why. */
   available: boolean;
-  reason?: "folders" | "path" | "contents";
+  reason?: "folders" | "path" | "contents" | "size";
   /** `index.md` first, then `team/`, then each project by name. */
   pages: WikiPage[];
   /** The wiki holds more than the 5,000 entries looked at, or than 4 MiB of pages. */
