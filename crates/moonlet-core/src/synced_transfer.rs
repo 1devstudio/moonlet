@@ -97,6 +97,10 @@ pub struct Folder<'a> {
     pub members: &'a BTreeSet<String>,
     /// The purges recorded for the account.
     pub purges: &'a [Purge],
+    /// The caps an offer is held to: [`crate::synced_store::LIVE_CAP`]
+    /// and [`crate::synced_store::STORE_CAP`].
+    pub live_cap: u64,
+    pub store_cap: u64,
 }
 
 /// What taking an offer in did.
@@ -129,7 +133,12 @@ pub fn receive(store: &Store, head: &mut Head, folder: &Folder, from: &str, byte
     // The live files and the copies set aside, each blob once.
     let live: BTreeSet<Blob> = taken.files.values().chain(merged.aside.iter().map(|(_, v)| v)).filter_map(|v| v.blob).collect();
     let size = |b: &Blob| bundle.blobs.get(b).map(|bytes| bytes.len() as u64).or_else(|| store.len(b)).unwrap_or(0);
-    if live.iter().map(size).sum::<u64>() > crate::synced_store::LIVE_CAP {
+    if live.iter().map(size).sum::<u64>() > folder.live_cap {
+        return Err(Refused::Full);
+    }
+    // Every folder's store on this host together, with the blobs this
+    // offer adds.
+    if store.host_bytes() + needed.iter().map(size).sum::<u64>() > folder.store_cap {
         return Err(Refused::Full);
     }
     let mut quarantine = store.quarantine().map_err(|_| Refused::NotKept)?;
@@ -271,6 +280,8 @@ mod tests {
         clock: Log,
         members: BTreeSet<String>,
         purges: Vec<Purge>,
+        live_cap: u64,
+        store_cap: u64,
     }
 
     impl Central {
@@ -278,12 +289,12 @@ mod tests {
             let team = tempfile::tempdir().unwrap();
             let store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
             let members = BTreeSet::from(["central".to_string(), "lap".to_string()]);
-            Central { _team: team, store, head: Head::default(), clock: Log::new("central"), members, purges: Vec::new() }
+            Central { _team: team, store, head: Head::default(), clock: Log::new("central"), members, purges: Vec::new(), live_cap: crate::synced_store::LIVE_CAP, store_cap: crate::synced_store::STORE_CAP }
         }
 
         fn receive(&mut self, from: &str, m: Manifest, blobs: &[&[u8]]) -> Result<Received, Refused> {
             let bytes = encode_bundle(&check(m, |_| true).unwrap(), &blobs.iter().map(|b| (sha(b), b.to_vec())).collect());
-            let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &self.members, purges: &self.purges };
+            let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &self.members, purges: &self.purges, live_cap: self.live_cap, store_cap: self.store_cap };
             receive(&self.store, &mut self.head, &folder, from, &bytes, &mut self.clock, T0)
         }
 
@@ -505,7 +516,7 @@ mod tests {
             let sent = crate::synced_folder::detect(&mut self.clock, now, &self.mine, &disk);
             let checked = check(sent.clone(), |_| true).unwrap();
             let blobs = checked.files().values().filter_map(|v| v.blob).map(|b| (b, self.store.get(&b).unwrap())).collect();
-            let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &c.members, purges: &c.purges };
+            let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
             let me = self.clock.member().to_string();
             let got = receive(&c.store, &mut c.head, &folder, &me, &encode_bundle(&checked, &blobs), &mut c.clock, now)?;
             for b in c.head.files.values().filter_map(|v| v.blob) {
@@ -618,7 +629,7 @@ mod tests {
         c.purges.push(Purge::new("wiki", "ws-1", "team/x.md", through));
         c.head.files.remove("team/x.md");
 
-        let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &c.members, purges: &c.purges };
+        let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
         let shared = mini.shared();
         let said = apply_purges(&mut mini.mine, &folder, &shared, &[], &state, "wiki-index/ws-1.json").unwrap();
         assert_eq!(said, [<[u8; 32]>::try_from(hex(X_HASH)).unwrap()]);
@@ -629,5 +640,20 @@ mod tests {
         assert_eq!(got, Received::default());
         assert!(!c.head.files.contains_key("team/x.md"));
         assert_eq!(c.store.get(&sha(b"# Secret plan, v2\n")), None);
+    }
+
+    /// The host's stores together are held to their cap: another
+    /// workspace's store counts too.
+    #[test]
+    fn an_offer_that_would_take_the_hosts_stores_past_their_cap_is_refused_whole() {
+        let mut c = Central::new();
+        c.store_cap = 10;
+        let other = Store::open(c._team.path(), "wiki", "ws-2", &["ws-2".to_string()]).unwrap();
+        other.put(b"1234567").unwrap();
+        let m = |name: &str, n: u32, blob: &[u8]| Manifest::from([(name.to_string(), page(stamp(T0, n, "lap"), Some(sha(blob))))]);
+        c.receive("lap", m("team/a.md", 0, b"abc"), &[b"abc"]).unwrap();
+        let before = c.head.clone();
+        assert_eq!(c.receive("lap", m("team/b.md", 1, b"d"), &[b"d"]), Err(Refused::Full));
+        assert_eq!((c.head == before, c.store.get(&sha(b"d"))), (true, None));
     }
 }
