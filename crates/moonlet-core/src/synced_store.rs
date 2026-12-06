@@ -166,10 +166,15 @@ impl Store {
         Ok(())
     }
 
-    /// Writes a head that waits for its second.
-    pub fn flush(&mut self) -> Result<()> {
+    /// Writes a head that waits for its second, at `now_ms`: the next save
+    /// waits a second from then.
+    pub fn flush(&mut self, now_ms: u64) -> Result<()> {
         match self.pending.take() {
-            Some(head) => self.write_head(&head),
+            Some(head) => {
+                self.write_head(&head)?;
+                self.saved_at = Some(now_ms);
+                Ok(())
+            }
             None => Ok(()),
         }
     }
@@ -359,7 +364,7 @@ mod tests {
         let id = store.put(b"abc").unwrap();
         std::fs::write(store.dir().join("objects/ba").join(ABC), b"ab").unwrap();
         assert_eq!(store.get(&id), None, "cut short by a crash");
-        assert!(store.put(&vec![b'x'; BLOB_CAP as usize + 1]).is_err());
+        assert!(store.put(&vec![b'x'; 1_048_577]).is_err(), "1 MiB and a byte");
         assert_eq!(store.get(&id), None);
         assert_eq!(store.put(b"abc").unwrap(), id, "written again whole");
         assert_eq!(store.get(&id), Some(b"abc".to_vec()));
@@ -422,9 +427,11 @@ mod tests {
         store.save_head(&first, T0).unwrap();
         store.save_head(&second, T0 + 999).unwrap();
         assert_eq!(load(), first);
-        store.flush().unwrap();
+        store.flush(T0 + 1_500).unwrap();
         assert_eq!(load(), second);
         store.save_head(&first, T0 + 1_999).unwrap();
+        assert_eq!(load(), second, "half a second after the flush wrote");
+        store.save_head(&first, T0 + 2_500).unwrap();
         assert_eq!(load(), first, "a second after the last write");
     }
 
