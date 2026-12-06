@@ -105,8 +105,7 @@ struct Remote {
 struct Going {
     job: String,
     session: String,
-    client: Arc<Conn>,
-    /// Stopped from the Jobs panel.
+    /// Stopped from the Jobs panel: the run says so when it ends.
     stopped: bool,
 }
 
@@ -233,6 +232,19 @@ fn own_used_in_tests() -> u32 {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(0)
+}
+
+/// In tests only (`MOONLET_TEST_CLOUD_SAY_MS`), how long a run waiting for
+/// a cloud machine pauses after it checked for a Stop and before it says
+/// it still waits, so a Stop can be made to come in between.
+async fn pause_before_saying_it_waits() {
+    let pause = std::env::var("MOONLET_TEST_CLOUD_SAY_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map(Duration::from_millis);
+    if let Some(pause) = pause {
+        tokio::time::sleep(pause).await;
+    }
 }
 
 /// `40 s`, `1 min 20 s`.
@@ -375,7 +387,6 @@ impl Runs {
             Going {
                 job: job.clone(),
                 session: plan.session.clone(),
-                client: client.clone(),
                 stopped: false,
             },
         );
@@ -394,6 +405,10 @@ impl Runs {
                 .unwrap()
                 .remove(&run)
                 .is_some_and(|g| g.stopped);
+            if stopped {
+                let line = b"moonlet: stopped from the Jobs panel\n".to_vec();
+                runs.emit(run, &job, &client, 2, line);
+            }
             runs.jobs.update(&job, |j| {
                 event(j, format!("Exited {status} · status went to Claude"), None);
                 j.phases.push(JobPhase {
@@ -880,6 +895,7 @@ impl Runs {
             let waited = started.elapsed().as_secs();
             if said.is_none_or(|s: u64| waited >= s + 10) {
                 said = Some(waited - waited % 10);
+                pause_before_saying_it_waits().await;
                 say(format!("waiting for {name} to start ({})", clock(waited)));
             }
             match m.state_of(&id) {
@@ -958,6 +974,7 @@ impl Runs {
             let waited = started.elapsed().as_secs();
             if said.is_none_or(|s: u64| waited >= s + 10) {
                 said = Some(waited - waited % 10);
+                pause_before_saying_it_waits().await;
                 say(format!("waiting for {name} to start ({})", clock(waited)));
             }
             if checked.elapsed() >= Duration::from_secs(1) {
@@ -1480,7 +1497,8 @@ impl Runs {
         self.stop(run, 130).await
     }
 
-    /// `job.stop`: stops the run of job `job`, saying so in its output.
+    /// `job.stop`: stops the run of job `job`, which says so as its last
+    /// output when it ends.
     pub async fn stop_job(&self, job: &str) -> bool {
         let found = {
             let mut going = self.going.lock().unwrap();
@@ -1489,19 +1507,14 @@ impl Runs {
                 .find(|(_, g)| g.job == job)
                 .map(|(run, g)| {
                     g.stopped = true;
-                    (*run, g.client.clone())
+                    *run
                 })
         };
-        let Some((run, client)) = found else {
+        let Some(run) = found else {
             return false;
         };
-        self.emit(
-            run,
-            job,
-            &client,
-            2,
-            b"moonlet: stopped from the Jobs panel\n".to_vec(),
-        );
+        // The run says it was stopped when it ends, so the line comes after
+        // anything it says until then.
         self.stop(run, 143).await
     }
 
