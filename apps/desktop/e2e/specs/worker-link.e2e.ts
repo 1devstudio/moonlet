@@ -4,11 +4,11 @@
 // The app pairs with it, makes it the central host, turns on "Use this Mac for
 // heavy commands", and the central host lists this Mac as a worker.
 
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { $, browser, expect } from "@wdio/globals";
-import { accountSnapshot, BIN_DIR, closeSettings, fill, openSettings, rpc, restoreAccount, sel, socketRpc, world } from "../fixtures";
+import { accountSnapshot, BIN_DIR, closeSettings, fill, openSettings, pairingLink, rpc, restoreAccount, sel, socketRpc, world } from "../fixtures";
 
 const w = world();
 const home = join(w.root, "central-home");
@@ -23,23 +23,7 @@ const centralTag = (row: string) => `${row}//span[normalize-space()="Central hos
 /** One request to the central host's daemon over its socket. */
 const centralRpc = <T>(method: string, params: object = {}) => socketRpc<T>(sock, env, method, params);
 
-/** Runs `moonletd pair` on the central host; resolves with the link it prints. */
-function startPairing(): { proc: ChildProcess; link: Promise<string> } {
-  const proc = spawn(join(BIN_DIR, "moonletd"), ["pair"], { env });
-  const link = new Promise<string>((resolve, reject) => {
-    let out = "";
-    proc.stdout!.on("data", (d) => {
-      out += d.toString();
-      const m = out.match(/^(moonlet:\/\/pair\?\S+)$/m);
-      if (m) resolve(m[1]);
-    });
-    proc.on("exit", (code) => reject(new Error(`moonletd pair exited ${code} before printing a link: ${out}`)));
-  });
-  return { proc, link };
-}
-
 describe("worker link", () => {
-  let pairing: ChildProcess | undefined;
   let name = "";
   // What the app's daemon shared while linked goes again (X68).
   let shared = { workspaces: [] as string[], sections: [] as string[] };
@@ -53,7 +37,6 @@ describe("worker link", () => {
   });
 
   after(async () => {
-    pairing?.kill();
     // The app's daemon keeps link.json across specs: leave it unlinked.
     if (name && (await $(`button[title="Remove ${name}"]`).isExisting())) await $(`button[title="Remove ${name}"]`).click();
     if ((await $(`${heavy}//button[@role="switch"]`).isExisting()) && (await $(`${heavy}//button[@role="switch"]`).getAttribute("aria-checked")) === "true") {
@@ -69,9 +52,7 @@ describe("worker link", () => {
   });
 
   it("marks a paired tailnet host as the central host", async () => {
-    const started = startPairing();
-    pairing = started.proc;
-    const link = await started.link;
+    const link = await pairingLink(sock, env);
     name = new URL(link).searchParams.get("host")!;
 
     await openSettings("Hosts");
