@@ -1169,7 +1169,13 @@ impl SessionManager {
             }
             let shared = root.join(".shared").join(&ws.id);
             match crate::team_memory::copy_wiki(&shared, &day, &self.workspace_project_names(&ws.id)) {
-                Ok(made) => copied += usize::from(made),
+                Ok(None) => {}
+                Ok(Some(notes)) => {
+                    copied += 1;
+                    if !notes.is_empty() {
+                        tracing::warn!("the team's wiki of {} is copied for {day} without all of it: {}", ws.name, notes.join("; "));
+                    }
+                }
                 Err(e) => {
                     let refused = e.is::<crate::team_memory::WikiRefused>();
                     if self.wiki_copy_failed.lock().unwrap().insert(key, refused).is_none() {
