@@ -63,8 +63,10 @@ pub enum Refused {
 }
 
 /// The one byte form of a manifest: the same files give the same bytes on
-/// every host.
-pub fn encode(m: &Manifest) -> Vec<u8> {
+/// every host. Only a checked manifest is written, so every length fits
+/// its field and [`decode`] reads back what was written.
+pub fn encode(m: &Checked) -> Vec<u8> {
+    let m = &m.0;
     fn stamp(out: &mut Vec<u8>, s: &Stamp) {
         out.extend_from_slice(&s.ms.to_be_bytes());
         out.extend_from_slice(&s.n.to_be_bytes());
@@ -142,6 +144,13 @@ impl Checked {
 
 /// Checks the whole tree of `m` with the folder's own rule, `is_file`.
 pub fn check(m: Manifest, is_file: impl Fn(&str) -> bool) -> Result<Checked, Refused> {
+    if m.len() > MAX_FILES {
+        return Err(Refused::TooMany);
+    }
+    let named = |s: &Stamp| !s.member.is_empty() && s.member.len() <= MAX_MEMBER;
+    if !m.values().all(|v| named(&v.stamp) && v.base.as_ref().is_none_or(named)) {
+        return Err(Refused::TooLong);
+    }
     for path in m.keys() {
         if path.is_empty() || path.len() > MAX_PATH {
             return Err(Refused::TooLong);
@@ -395,7 +404,7 @@ mod tests {
              0009 7465616d2f612e6d64 000001a1e3cc9d01 00000000 03 6c6170
                00 01 000001a1e3cc9d00 00000001 04 6d696e69",
         );
-        assert_eq!(encode(&m), want);
+        assert_eq!(encode(&check(m.clone(), wiki).unwrap()), want);
         assert_eq!(decode(&want), Ok(m));
     }
 
@@ -762,5 +771,18 @@ mod tests {
         assert_eq!(mini.mine["team/a.md"].stamp, stamp(T0 + 10 * MIN, 0, "laptop.aaaaaa"));
         mini.edit(T0, "team/a.md", "v1");
         assert_eq!(mini.mine["team/a.md"].stamp, stamp(T0 + 10 * MIN, 1, "mini.bbbbbb"));
+    }
+
+    /// A manifest made here is held to the limits a peer's is: what
+    /// [`encode`] writes, [`decode`] reads back.
+    #[test]
+    fn a_manifest_past_the_byte_forms_limits_is_refused_before_it_is_written() {
+        let many: Manifest = (0..5_001).map(|i| page(&format!("team/p{i}.md"), T0, None)).collect();
+        assert_eq!(check(many, |_| true), Err(Refused::TooMany));
+        let long = "m".repeat(65);
+        let named = Manifest::from([("index.md".into(), Version { stamp: stamp(T0, 0, &long), blob: None, base: None })]);
+        assert_eq!(check(named, wiki), Err(Refused::TooLong));
+        let based = Manifest::from([("index.md".into(), Version { stamp: stamp(T0, 0, "mini"), blob: None, base: Some(stamp(T0, 0, "")) })]);
+        assert_eq!(check(based, wiki), Err(Refused::TooLong));
     }
 }
