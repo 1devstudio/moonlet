@@ -468,8 +468,17 @@ pub fn copy_wiki(shared: &Path, day: &str, projects: &[String]) -> Result<Option
     made?;
     drop_old_copies(&home, &history);
     notes.sort();
+    // The log line stays short: 20 named, then how many more.
+    if notes.len() > NOTES_NAMED {
+        let more = notes.len() - NOTES_NAMED;
+        notes.truncate(NOTES_NAMED);
+        notes.push(format!("and {more} more"));
+    }
     Ok(Some(notes))
 }
+
+/// The most pages a copy's notes name.
+const NOTES_NAMED: usize = 20;
 
 /// The lock file in history/ a copy holds: a dot name, never a day.
 const COPY_LOCK: &str = ".copy.lock";
@@ -2186,6 +2195,21 @@ mod tests {
         }
         page(&w, "team/z.md", "needle\n");
         assert_eq!(wiki_search(&shared, &[], "needle").unwrap(), WikiHits { hits: vec![hit("team/z.md", 1, "needle")], more: false });
+    }
+
+    /// X142 phase 3 (Noa O7): a copy names 20 of the pages it cut or left
+    /// out, then how many more.
+    #[test]
+    fn a_copy_names_20_pages_left_out_then_how_many_more() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        for n in 0..25 {
+            std::fs::write(w.join(format!("team/b-{n:02}.md")), [0xff, 0xfe]).unwrap();
+        }
+        let notes = copy_wiki(&shared, "2026-12-05", &[]).unwrap().unwrap();
+        let mut named: Vec<String> = (0..20).map(|n| format!("team/b-{n:02}.md: not UTF-8 text, left out")).collect();
+        named.push("and 5 more".into());
+        assert_eq!(notes, named);
     }
 
     /// X142 phase 3: the list looks at 5,000 entries at most, as the walk
