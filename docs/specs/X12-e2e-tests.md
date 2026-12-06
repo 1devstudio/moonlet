@@ -22,6 +22,7 @@ Unit tests cover the daemon and the app's `lib/` logic, but nothing exercises th
 - [x] `pnpm e2e` runs every spec in `apps/desktop/e2e/specs` against that build and exits non-zero on a failure. A failing test leaves a window screenshot in `apps/desktop/e2e/artifacts/`.
 - [x] Release and dev builds do not contain the WebDriver plugins (`cargo tree -p moonlet-app` lists them only with `--features e2e`).
 - [x] A run never touches `~/.moonlet` or a real repository, and leaves no daemon or temp dir behind. The daemon runs with a scratch `HOME`, `SHELL=/bin/zsh` (so shells get the integration, T3), and a `PATH` whose `claude` and `codex` are stubs that fail; every zsh startup file and `.profile` put the stubs first.
+- [x] **In the background** (`background-launch.e2e.ts`): the app the harness starts never comes to the front or takes focus. `document.hasFocus()` is false and the app in front is not the e2e app. On macOS, Tauri activates an app at launch over whichever is active; an e2e build that the harness starts (it sets `TAURI_WEBDRIVER_PORT`) asks not to (`activate_ignoring_other_apps(false)`). Other builds and starts keep Tauri's default (`only_an_e2e_build_run_by_the_e2e_harness_starts_in_the_background` in `lib.rs`).
 - [x] **Smoke** (`smoke.e2e.ts`): the app starts, connects to the scratch daemon, and the sidebar shows the seeded project and session.
 - [x] **Project settings** (`project-settings.e2e.ts`, X8 and M10):
   - with no `run` command, clicking Run opens the dialog with the Run field focused;
@@ -42,6 +43,7 @@ Unit tests cover the daemon and the app's `lib/` logic, but nothing exercises th
 These are quirks of the embedded driver (`tauri-plugin-wdio-webdriver` 1.4), worked around in `e2e/fixtures.ts`:
 
 - `isEnabled` and `setValue` ignore a disabled `<fieldset>`, so a test can type into a form that is still loading and lose the text when it loads. `fill()` waits for `:disabled` to be false and types with the native value setter plus an `input` event.
+- An unfocused window is enough for the specs: the driver's clicks and typing reach it without focus. The window's own `focused(false)` does not keep the app back: in 5 of 5 runs the app still came to the front, because the activation at launch does that. Turning the activation off alone kept it back in 5 of 5.
 - `browser.execute` runs in an isolated JavaScript world: it sees the DOM and `localStorage`, but not the app's globals.
 - Before every command the service probes window focus through Tauri, 5 s each when that fails. Switching to the main window once in `before` turns the probe off.
 - The specs never reload the window. They reset the config on disk, then make a no-op `project.set_config` call so the app gets `projects.changed`.
