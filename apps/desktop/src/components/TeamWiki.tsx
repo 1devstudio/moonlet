@@ -89,15 +89,20 @@ function GroupHead({ host, label, project }: { host: string; label: string; proj
 const rowCls = (selected: boolean) =>
   cx("mx-2 flex w-[calc(100%-16px)] items-center gap-2 rounded-md px-2 text-left outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-accent", selected ? "bg-raised shadow-[inset_0_0_0_1px_var(--color-border-strong)]" : "hover:bg-tab-hover");
 
-function PageRow({ p, now, selected, onOpen }: { p: WikiPage; now: number; selected: boolean; onOpen: () => void }) {
+function PageRow({ p, now, selected, failed, onOpen }: { p: WikiPage; now: number; selected: boolean; failed: boolean; onOpen: () => void }) {
   const title = pageTitle(p);
   return (
-    <button type="button" data-row data-page={p.path} title={title} aria-label={rowLabel(p, now)} aria-current={selected ? "page" : undefined} className={cx(rowCls(selected), "h-ui-34")} onClick={(e) => {
+    <button type="button" data-row data-page={p.path} title={title} aria-label={`${rowLabel(p, now)}${failed ? ", can't read" : ""}`} aria-current={selected ? "page" : undefined} className={cx(rowCls(selected), "h-ui-34")} onClick={(e) => {
       // WebKit focuses no button on click: the row takes focus, so Up and Down go on from it.
       e.currentTarget.focus();
       onOpen();
     }}>
       <bdi className={cx("min-w-0 flex-1 truncate ui-text-13.5", selected ? "text-fg" : "text-[#cfcfcf]")}>{title}</bdi>
+      {failed && (
+        <span className="shrink-0 text-error" aria-hidden="true">
+          <AlertTriangle size={12} />
+        </span>
+      )}
       <Marks p={p} now={now} />
     </button>
   );
@@ -129,7 +134,7 @@ function Skeleton({ rows }: { rows: number }) {
   );
 }
 
-type PageState = { path: string; read?: WikiText };
+type PageState = { path: string; read?: WikiText; error?: string };
 
 export function TeamWiki({ host, workspace }: { host: string; workspace: string }) {
   const call: WikiCall = useCallback((method, params) => rpc(host, method, params), [host]);
@@ -142,6 +147,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<{ query: string; found: WikiHits } | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [failed, setFailed] = useState<Set<string>>(new Set());
   const search = useRef<HTMLInputElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   // New results (or the list again) show from the top.
@@ -165,8 +171,14 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
     (path: string) => {
       setPage({ path });
       readWikiPage(call, workspace, path).then(
-        (read) => setPage((p) => (p?.path === path ? { path, read } : p)),
-        errorToast,
+        (read) => {
+          setPage((p) => (p?.path === path ? { path, read } : p));
+          setFailed((f) => (f.has(path) ? new Set([...f].filter((x) => x !== path)) : f));
+        },
+        (e) => {
+          setPage((p) => (p?.path === path ? { path, error: errorMessage(e) } : p));
+          setFailed((f) => new Set(f).add(path));
+        },
       );
     },
     [call, workspace],
@@ -277,7 +289,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
             <div key={g.key} role={g.label ? "group" : undefined} aria-label={g.label || undefined}>
               {g.label && <GroupHead host={host} label={g.label} project={g.key !== "team"} />}
               {rows.map((p) => (
-                <PageRow key={p.path} p={p} now={now} selected={p.path === shown} onOpen={() => open(p.path)} />
+                <PageRow key={p.path} p={p} now={now} selected={p.path === shown} failed={failed.has(p.path)} onOpen={() => open(p.path)} />
               ))}
               {showAll > 0 && (
                 <Button variant="ghost" size="sm" className={cx("ml-4 mt-1", ringCls)} onClick={() => setExpanded(new Set(expanded).add(g.key))}>
@@ -302,6 +314,22 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
         <bdi className="font-mono ui-text-11.5 text-faint">{shown}</bdi>
       </div>
     );
+    if (page.error) {
+      return (
+        <div>
+          {current && meta(current.changed)}
+          <div className="mt-4">
+          <Alert tone="error" title="Couldn't read this page">
+            The other pages read fine. The file may be half written; try again in a moment.
+            <span className="mt-1 block font-mono ui-text-11.5 text-faint">{page.error}</span>
+          </Alert>
+          <Button size="sm" className="mt-3" onClick={() => readPage(shown)}>
+            Try again
+          </Button>
+          </div>
+        </div>
+      );
+    }
     if (!page.read) return <Skeleton rows={7} />;
     const changed = page.read.changed;
     return (
