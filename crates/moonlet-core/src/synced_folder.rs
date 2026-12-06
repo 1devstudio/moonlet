@@ -228,6 +228,9 @@ pub struct Head {
     /// Every stamp that was once the head of its path, as offered: an
     /// offer naming one again (a reply it never got) is old news.
     pub seen: BTreeSet<Stamp>,
+    /// Each stamp clamped, by the stamp it was taken as: a change made on
+    /// top of it before its author heard back names the first as its base.
+    pub taken_as: BTreeMap<Stamp, Stamp>,
 }
 
 /// What an offer did besides changing the head.
@@ -257,8 +260,10 @@ pub fn offer(head: &mut Head, offered: &Checked, clock: &mut Log, now_ms: u64) -
         if o.stamp.ms > now_ms.saturating_add(FUTURE_MS) {
             // The central host's own stamp: one the author makes later can
             // never be the same.
-            head.seen.insert(o.stamp.clone());
-            merged.clamped.push((path.clone(), std::mem::replace(&mut o.stamp, clock.stamp_now(now_ms))));
+            let original = std::mem::replace(&mut o.stamp, clock.stamp_now(now_ms));
+            head.seen.insert(original.clone());
+            head.taken_as.insert(original.clone(), o.stamp.clone());
+            merged.clamped.push((path.clone(), original));
         } else {
             clock.witness(now_ms, &o.stamp);
         }
@@ -268,7 +273,7 @@ pub fn offer(head: &mut Head, offered: &Checked, clock: &mut Log, now_ms: u64) -
             // whose delete was forgotten; that one is never brought back.
             None if o.base.is_some() => (None, Some(o)),
             None => (Some(o), None),
-            Some(h) if o.base.as_ref() == Some(&h.stamp) => (Some(o), None),
+            Some(h) if o.base.as_ref().is_some_and(|b| *b == h.stamp || head.taken_as.get(b) == Some(&h.stamp)) => (Some(o), None),
             Some(h) if o.stamp > h.stamp => (Some(o), Some(h.clone())),
             Some(_) => (None, Some(o)),
         };
@@ -307,6 +312,7 @@ pub fn prune(head: &mut Head, now_ms: u64) {
     let cut = now_ms.saturating_sub(KEEP_MS);
     head.files.retain(|_, v| v.blob.is_some() || v.stamp.ms >= cut);
     head.seen.retain(|s| s.ms >= cut);
+    head.taken_as.retain(|_, s| s.ms >= cut);
 }
 
 /// A file removed from every host for good: the hash of its folder kind,
@@ -800,5 +806,19 @@ mod tests {
         again.edit(T0 + 60 * MIN, "team/b.md", "b");
         again.sync(T0 + 60 * MIN, &mut c);
         assert_eq!(live(&c.head.files), BTreeMap::from([("team/a.md".to_string(), b("fast")), ("team/b.md".to_string(), b("b"))]));
+    }
+
+    /// The reply to a clamped offer is lost: the laptop's next edit names
+    /// its own first stamp as its base, and still replaces it plainly.
+    #[test]
+    fn an_edit_on_top_of_a_clamped_version_whose_reply_was_lost_is_no_conflict() {
+        let mut c = central();
+        let mut laptop = Host::new("laptop.aaaaaa");
+        laptop.edit(T0 + 120 * MIN, "team/a.md", "v1");
+        offer(&mut c.head, &check(laptop.mine.clone(), wiki).unwrap(), &mut c.clock, T0 + 60 * MIN);
+        laptop.edit(T0 + 121 * MIN, "team/a.md", "v2");
+        let merged = laptop.sync(T0 + 61 * MIN, &mut c);
+        assert_eq!(blobs_aside(&merged.aside), vec![]);
+        assert_eq!(live(&c.head.files), BTreeMap::from([("team/a.md".to_string(), b("v2"))]));
     }
 }
