@@ -5,6 +5,7 @@
 import MarkdownIt, { type Token } from "markdown-it";
 import DOMPurify from "dompurify";
 import hljs from "highlight.js/lib/common";
+import { withoutBidi } from "./teamWiki";
 
 function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -460,7 +461,8 @@ export function renderTaskMarkdown(source: string): string {
 
 /** A team wiki page (X142): chat Markdown, images as their alt text, tables in a sideways-scrolling box. */
 export function renderWikiMarkdown(source: string): string {
-  return chatSanitize(chatMd.render(source, { wiki: true }));
+  // After sanitizing: `&#x202E;` is a bidi control by then too, and none may reverse a teammate's text.
+  return withoutBidi(chatSanitize(chatMd.render(source, { wiki: true })));
 }
 
 /** Agent message HTML; only paths `exists` accepts become file links (X30), none without it. */

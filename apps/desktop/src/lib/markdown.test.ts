@@ -345,6 +345,15 @@ describe("a team wiki page (X142)", () => {
     expect(body.querySelector("a[href^='javascript']")).toBeNull();
   });
 
+  it("drops bidi controls from the page's text, typed or as entities, so none reverses it", () => {
+    const body = parse(renderWikiMarkdown("Run safe \u202etxt.exe and safe &#x202E;txt.exe, then &#x2067;b&#x2069; [link \u202ex](team/a.md)"));
+    expect(body.textContent?.trim()).toBe("Run safe txt.exe and safe txt.exe, then b link x");
+  });
+
+  it("leaves a chat message's bidi controls as they are", () => {
+    expect(parse(renderChatMarkdown("safe \u202etxt.exe")).textContent?.trim()).toBe("safe \u202etxt.exe");
+  });
+
   it("puts a table in a box that scrolls sideways", () => {
     const body = parse(renderWikiMarkdown("| Host | Role |\n|---|---|\n| studio-mini | builds |"));
     expect(body.querySelector(".wiki-table > table td")?.textContent).toBe("studio-mini");
