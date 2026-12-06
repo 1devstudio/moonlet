@@ -57,3 +57,7 @@ export function hostTrouble(h: { status: HostStatus; label: string } | undefined
   return h.status === "refused" ? `Not paired with ${h.label} any more` : `Can't reach ${h.label}`;
 }
 
+/** The title a page shows: the list's, else (a page not listed yet) its file name in words; the index is "Index". */
+export function shownTitle(path: string, pages: readonly WikiPage[]): string {
+  return pageTitle(pages.find((p) => p.path === path) ?? { path, title: "", group: path === "index.md" ? "index" : "team" });
+}

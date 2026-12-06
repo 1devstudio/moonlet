@@ -13,7 +13,7 @@ import { ProjectMarkView } from "@desktop/components/SessionRowView";
 import { type Screen, showScreen, useApp } from "../lib/app";
 import { errorText } from "../lib/busy";
 import { useNow } from "../lib/now";
-import { backLabel, hitLabel, hostTrouble, offersWiki, voiceOverLabel, wikiRowText, withoutTitle } from "../lib/wiki";
+import { backLabel, hitLabel, hostTrouble, offersWiki, voiceOverLabel, shownTitle, wikiRowText, withoutTitle } from "../lib/wiki";
 import { Btn, cx } from "../components/ui";
 
 type WikiScreenRef = Extract<Screen, { kind: "wiki" }>;
@@ -251,7 +251,7 @@ function PageView({ screen, path }: { screen: WikiScreenRef; path: string }) {
     return () => void (live = false);
   }, [host, workspace, path, round]);
   const listed = pages.find((p) => p.path === path);
-  const title = pageTitle(listed ?? { path, title: "", group: path === "index.md" ? "index" : "team" });
+  const title = shownTitle(path, pages);
   const changed = read?.text?.changed ?? listed?.changed;
   const html = useMemo(() => (read?.text ? renderWikiMarkdown(withoutTitle(read.text.text)) : ""), [read?.text]);
   const onClick = (e: React.MouseEvent) => {
@@ -267,7 +267,7 @@ function PageView({ screen, path }: { screen: WikiScreenRef; path: string }) {
   return (
     <article aria-label="Wiki page" className="flex flex-col gap-1 pt-1">
       <span className="truncate text-[12.5px] text-muted">{path}</span>
-      <h1 className="m-0 text-[22px] leading-tight font-semibold">
+      <h1 className="m-0 text-[20px] leading-tight font-semibold">
         <bdi>{title}</bdi>
       </h1>
       {changed !== undefined && <span className="text-[13px] text-muted">{`Changed ${longDate(changed)}`}</span>}
