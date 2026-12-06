@@ -65,6 +65,12 @@ pub enum Refused {
     /// A version new to the central host stamped by another member than
     /// the one offering it.
     NotYours,
+    /// A blob past its 1 MiB cap, or a bundle past the wiki's.
+    TooBig,
+    /// A blob the offer needs that is in neither the bundle nor the store.
+    MissingBlob,
+    /// Taken in, the folder's store would hold more than its cap.
+    Full,
 }
 
 /// The one byte form of a manifest: the same files give the same bytes on
