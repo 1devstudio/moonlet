@@ -1041,6 +1041,103 @@ async fn a_workspace_design_and_its_comments_reach_the_other_members() {
     }
 }
 
+/// The MacBook, linked to studio-mini, which holds a design system: each
+/// copy then waits between its two writes while the file `gate` is there.
+/// Returns studio-mini's workspace.
+async fn held_copies(gate: &std::path::Path) -> (Daemon, Daemon, String) {
+    let (mini, addr) = central().await;
+    let book = mac_with(BOOK, "Alex's MacBook Pro", &[("MOONLET_TEST_HOLD_COPY", gate.to_str().unwrap())]).await;
+    link(&book, &mini, &addr, "Alex's MacBook Pro").await;
+    let minis = mini.workspaces().await[0].id.clone();
+    let _: Value = mini
+        .call(
+            "design.system.create",
+            json!({ "workspace": minis, "name": "Acme web", "sources": [], "cover": "none", "agent": false }),
+        )
+        .await;
+    within(Duration::from_secs(10), "Acme web copied to the MacBook", || async {
+        design_file(&book, "acme-web", "config.toml").is_some()
+    })
+    .await;
+    std::fs::write(gate, "hold").unwrap();
+    let checkout = mini.home.path().join("design").join(&minis).join("designs/checkout");
+    std::fs::create_dir_all(checkout.join("pages")).unwrap();
+    std::fs::write(checkout.join("design.toml"), "name = \"Checkout\"\nsystem = \"acme-web\"\n").unwrap();
+    std::fs::write(checkout.join("pages/index.html"), "<main data-mid=\"m1\">Pay</main>\n").unwrap();
+    within(Duration::from_secs(10), "the MacBook's copy of Checkout held", || async {
+        std::fs::read_to_string(gate).is_ok_and(|s| s == "held")
+    })
+    .await;
+    (mini, book, minis)
+}
+
+/// What `d` lists of workspace `ws`'s designs: slug, owner's worker id
+/// (null when `d`'s own) and error.
+async fn designs_listed(d: &Daemon, ws: &str) -> Vec<(String, Value, Value)> {
+    let list: Vec<Value> = d.call("design.list", json!({ "workspace": ws })).await;
+    list.iter()
+        .filter(|x| x["kind"] == "workspace")
+        .map(|x| (x["slug"].as_str().unwrap_or_default().to_string(), x["owner"]["worker"].clone(), x["error"].clone()))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_design_being_copied_is_never_listed_as_this_macs_own_nor_written() {
+    let gate = tempfile::tempdir().unwrap();
+    let gate = gate.path().join("copy");
+    let (_mini, book, minis) = held_copies(&gate).await;
+    // Between the copy's two writes: Checkout is not listed yet, so never
+    // as the MacBook's own, and a change is refused as the owner's.
+    assert_eq!(designs_listed(&book, &minis).await, []);
+    let refused = try_call(
+        &book,
+        "design.write_page",
+        json!({ "workspace": minis, "slug": "checkout", "page": "index", "html": "<main>Changed</main>" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.contains("not_owner"), "{refused}");
+    std::fs::remove_file(&gate).unwrap();
+    let listed = within_value(Duration::from_secs(10), "Checkout on the MacBook", || async {
+        let l = designs_listed(&book, &minis).await;
+        l.iter().any(|(s, _, _)| s == "checkout").then_some(l)
+    })
+    .await;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert!(listed[0].1.is_string() && listed[0].2.is_null(), "{listed:?}");
+}
+
+#[tokio::test]
+async fn a_copy_cut_off_between_its_two_writes_is_copied_again_at_the_next_start() {
+    let gate = tempfile::tempdir().unwrap();
+    let gate = gate.path().join("copy");
+    let (_mini, mut book, minis) = held_copies(&gate).await;
+    // moonletd stops between the copy's two writes.
+    book.stop();
+    std::fs::remove_file(&gate).unwrap();
+    book.restart().await;
+    let listed = within_value(Duration::from_secs(20), "Checkout on the MacBook after a restart", || async {
+        let l = designs_listed(&book, &minis).await;
+        for (slug, owner, error) in &l {
+            assert!(!owner.is_null(), "{slug} listed as the MacBook's own: {l:?}");
+            assert!(error.is_null(), "{slug} listed broken: {l:?}");
+        }
+        l.iter().any(|(s, _, _)| s == "checkout").then_some(l)
+    })
+    .await;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0].0, "checkout");
+    // Once fetched, it stays the owner's.
+    let refused = try_call(
+        &book,
+        "design.write_page",
+        json!({ "workspace": minis, "slug": "checkout", "page": "index", "html": "<main>Changed</main>" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.contains("not_owner"), "{refused}");
+}
+
 /// `method` on `d`, with its error's code when it fails.
 async fn try_call(d: &Daemon, method: &str, params: Value) -> Result<Value, String> {
     d.app()
