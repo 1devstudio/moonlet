@@ -205,6 +205,18 @@ fn same_key(key: &str, sent: &str) -> bool {
 #[derive(Default)]
 pub struct Callbacks {
     list: Mutex<BTreeMap<u16, Callback>>,
+    /// In unit tests: where a check stops after asking what listens.
+    #[cfg(test)]
+    paused: Mutex<Option<std::sync::Arc<Pause>>>,
+}
+
+/// In unit tests: a check of a callback that stopped after asking what
+/// listens says so with `reached`, and goes on once `resume` is notified.
+#[cfg(test)]
+#[derive(Default)]
+struct Pause {
+    reached: tokio::sync::Notify,
+    resume: tokio::sync::Notify,
 }
 
 impl Callbacks {
@@ -259,8 +271,22 @@ impl Callbacks {
         };
         // The same process still listens: another that took the port since
         // is never reached.
-        if !listening(port).await.iter().any(|p| pids.contains(p)) {
-            self.list.lock().unwrap().remove(&port);
+        let still = listening(port).await.iter().any(|p| pids.contains(p));
+        #[cfg(test)]
+        {
+            let paused = self.paused.lock().unwrap().clone();
+            if let Some(p) = paused {
+                p.reached.notify_one();
+                p.resume.notified().await;
+            }
+        }
+        if !still {
+            // Only the callback just checked: another sign-in may have
+            // registered for the port while `lsof` ran.
+            let mut list = self.list.lock().unwrap();
+            if list.get(&port).is_some_and(|c| same_key(&c.key, key)) {
+                list.remove(&port);
+            }
             return false;
         }
         true
@@ -883,6 +909,37 @@ srv.serve_forever()
                 .take("https://accounts.example.test/b", past)
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn a_late_check_of_an_ended_sign_in_leaves_the_next_one_on_its_port_waiting() {
+        // A command listened, opened its sign-in, and is gone.
+        let first = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = first.local_addr().unwrap().port();
+        let url =
+            format!("https://id.example.test/auth?redirect_uri=http%3A%2F%2Flocalhost%3A{port}%2F");
+        let callbacks = std::sync::Arc::new(Callbacks::default());
+        let me = std::process::id();
+        let daemon = parent_of(me).await.unwrap();
+        let (_, first_key) = callbacks.register_below(&url, me, daemon).await.unwrap();
+        drop(first);
+        // A late request for it is still being checked when the next
+        // sign-in on the same port registers, as `gcloud auth
+        // application-default login` right after `gcloud auth login`.
+        let pause = std::sync::Arc::new(Pause::default());
+        *callbacks.paused.lock().unwrap() = Some(pause.clone());
+        let late = tokio::spawn({
+            let callbacks = callbacks.clone();
+            async move { callbacks.waiting(port, &first_key).await }
+        });
+        pause.reached.notified().await;
+        *callbacks.paused.lock().unwrap() = None;
+        let second = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+        let (_, second_key) = callbacks.register_below(&url, me, daemon).await.unwrap();
+        pause.resume.notify_one();
+        assert!(!late.await.unwrap());
+        assert!(callbacks.waiting(port, &second_key).await);
+        drop(second);
     }
 
     #[tokio::test]
