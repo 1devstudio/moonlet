@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use crate::account::Log;
-use crate::synced_folder::{Blob, Checked, Head, Manifest, Merged, Purge, Refused};
+use crate::synced_folder::{Blob, Checked, Disk, Head, Manifest, Merged, Purge, Refused, Taken};
 use crate::synced_store::Store;
 
 /// The most a bundle's manifest takes: [`crate::synced_folder::MAX_FILES`]
@@ -139,6 +139,41 @@ pub fn receive(store: &Store, head: &mut Head, folder: &Folder, from: &str, byte
     quarantine.take_in().map_err(|_| Refused::NotKept)?;
     *head = taken;
     Ok(Received { merged, purged })
+}
+
+/// The member side before it [detects](crate::synced_folder::detect):
+/// the wiki's pages in `shared` as they are on disk, each read through no
+/// link and kept in `store`. Refused whole when a page is past 1 MiB or
+/// the pages pass [`crate::synced_store::WIKI_CAP`]: the wiki is over size.
+pub fn snapshot(store: &Store, shared: &std::path::Path, projects: &[String]) -> anyhow::Result<Disk> {
+    let mut disk = Disk::new();
+    for (path, bytes) in crate::team_memory::wiki_files(shared, projects)? {
+        disk.insert(path, store.put(&bytes)?);
+    }
+    Ok(disk)
+}
+
+/// The member side after it [took](crate::synced_folder::take) the head:
+/// each page `taken` holds that `disk` (what [`snapshot`] read) lacks is
+/// written from `store`, through no link; each page it deletes, and each
+/// it [left out](crate::synced_folder::Taken::left_out), is removed, so the
+/// next detect does not offer it again as new (Kevin a112, B6).
+pub fn write_taken(store: &Store, shared: &std::path::Path, projects: &[String], disk: &Disk, taken: &Taken) -> anyhow::Result<()> {
+    use crate::team_memory::{wiki_put, wiki_remove};
+    for (path, v) in &taken.files {
+        match v.blob {
+            Some(b) if disk.get(path) != Some(&b) => {
+                let bytes = store.get(&b).ok_or_else(|| anyhow::anyhow!("a page's blob is not kept"))?;
+                wiki_put(shared, path, &bytes, projects)?;
+            }
+            None if disk.contains_key(path) => wiki_remove(shared, path, projects)?,
+            _ => {}
+        }
+    }
+    for path in &taken.left_out {
+        wiki_remove(shared, path, projects)?;
+    }
+    Ok(())
 }
 
 /// What was dropped from offers and already logged, by host: each path
@@ -411,5 +446,73 @@ mod tests {
         );
         assert_eq!(log.lines("wiki", "ws-1", "lap", &got), Vec::<String>::new());
         assert_eq!(log.lines("wiki", "ws-1", "mini", &got).len(), 2, "another host");
+    }
+
+    /// A member host with its own team folder and wiki.
+    struct Host {
+        team: tempfile::TempDir,
+        store: Store,
+        clock: Log,
+        mine: Manifest,
+    }
+
+    impl Host {
+        fn new(name: &str) -> Host {
+            let team = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(team.path().join(".shared/ws-1/wiki/team")).unwrap();
+            std::fs::create_dir_all(team.path().join(".shared/ws-1/wiki/projects")).unwrap();
+            let store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
+            Host { team, store, clock: Log::new(name), mine: Manifest::new() }
+        }
+
+        fn shared(&self) -> std::path::PathBuf {
+            self.team.path().join(".shared/ws-1")
+        }
+
+        fn page(&self, path: &str) -> Option<String> {
+            std::fs::read_to_string(self.shared().join("wiki").join(path)).ok()
+        }
+
+        fn write(&self, path: &str, text: &str) {
+            std::fs::write(self.shared().join("wiki").join(path), text).unwrap();
+        }
+
+        /// Detects, offers all it has to `c`, takes the head back and
+        /// writes it out: one round.
+        fn round(&mut self, c: &mut Central, now: u64) -> Result<Received, Refused> {
+            let disk = snapshot(&self.store, &self.shared(), &[]).unwrap();
+            let sent = crate::synced_folder::detect(&mut self.clock, now, &self.mine, &disk);
+            let checked = check(sent.clone(), |_| true).unwrap();
+            let blobs = checked.files().values().filter_map(|v| v.blob).map(|b| (b, self.store.get(&b).unwrap())).collect();
+            let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &c.members, purges: &c.purges };
+            let me = self.clock.member().to_string();
+            let got = receive(&c.store, &mut c.head, &folder, &me, &encode_bundle(&checked, &blobs), &mut c.clock, now)?;
+            for b in c.head.files.values().filter_map(|v| v.blob) {
+                self.store.put(&c.store.get(&b).unwrap()).unwrap();
+            }
+            let taken = crate::synced_folder::take(&mut self.clock, now, &sent, &sent, &c.head.files);
+            write_taken(&self.store, &self.shared(), &[], &disk, &taken).unwrap();
+            self.mine = taken.files;
+            Ok(got)
+        }
+    }
+
+    #[test]
+    fn a_page_written_on_one_host_reaches_the_others_disk_through_the_central_host() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("team/naming.md", "# Naming\nkebab-case\n");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        assert_eq!(mini.page("team/naming.md").as_deref(), Some("# Naming\nkebab-case\n"));
+        let mode = std::fs::metadata(mini.shared().join("wiki/team/naming.md")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        // Deleted on mini, gone from lap after its next round.
+        std::fs::remove_file(mini.shared().join("wiki/team/naming.md")).unwrap();
+        mini.round(&mut c, T0 + 2).unwrap();
+        lap.round(&mut c, T0 + 3).unwrap();
+        assert_eq!(lap.page("team/naming.md"), None);
     }
 }
