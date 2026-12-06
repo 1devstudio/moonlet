@@ -1116,6 +1116,8 @@ export interface WikiPage {
   title: string;
   /** When it last changed, ms since the epoch. */
   changed: number;
+  /** The newest day, `YYYY-MM-DD`, starting a line of its History section (`## History` or the bold label `**History**`) in its first 64 KiB; none past the list's 32 MiB read budget (U5). */
+  history?: string;
 }
 
 /** A wiki page, at most 1 MiB of it: `team.wiki_read`. */

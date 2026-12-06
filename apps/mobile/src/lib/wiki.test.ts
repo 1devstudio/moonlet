@@ -13,6 +13,13 @@ describe("wiki row labels", () => {
     expect(voiceOverLabel({ path: "team/onboarding.md", title: "Onboarding a teammate", group: "team", changed: NOW - 150 * DAY }, NOW)).toBe("Onboarding a teammate, team-wide, changed 5 months ago, stale");
   });
 
+  it("reads stale from the page's newest History day, the age still from its file", () => {
+    const now = new Date(2026, 11, 6, 12).getTime();
+    const fresh = now - 2 * DAY;
+    expect(voiceOverLabel({ path: "team/release-process.md", title: "Release process", group: "team", changed: fresh, history: "2026-08-02" }, now)).toBe("Release process, team-wide, changed 2 days ago, stale");
+    expect(voiceOverLabel({ path: "team/naming.md", title: "Naming", group: "team", changed: now - 150 * DAY, history: "2026-11-30" }, now)).toBe("Naming, team-wide, changed 5 months ago");
+  });
+
   it("names a page with a blank title by its file name", () => {
     expect(voiceOverLabel({ path: "team/code-review.md", title: "\u200b", group: "team", changed: NOW - 6 * DAY }, NOW)).toBe("Code review, team-wide, changed 6 days ago");
   });

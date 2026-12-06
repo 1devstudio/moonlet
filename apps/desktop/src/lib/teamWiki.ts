@@ -73,11 +73,34 @@ export function pageTitle(p: Pick<WikiPage, "path" | "title" | "group">): string
 
 const DAY = 86_400_000;
 
-/** A page unchanged this many days carries a "Stale" badge (U5 may change it). */
+/** A page carries a "Stale" badge this many days after its newest History day (U5). */
 export const STALE_DAYS = 90;
 
-export function isStale(changed: number, now: number): boolean {
-  return now - changed >= STALE_DAYS * DAY;
+type Dated = Pick<WikiPage, "changed" | "history">;
+
+/** The newest History day at local midnight, if the page has one. */
+function historyDay(p: Dated): number | null {
+  const m = p.history && /^(\d{4})-(\d{2})-(\d{2})$/.exec(p.history);
+  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime() : null;
+}
+
+/** When a page's stale count starts: its newest History day, else its file's change time. */
+function staleFrom(p: Dated): number {
+  return historyDay(p) ?? p.changed;
+}
+
+export function isStale(p: Dated, now: number): boolean {
+  return now - staleFrom(p) >= STALE_DAYS * DAY;
+}
+
+/**
+ * What a stale page has gone without, by where its day comes from: "no History
+ * entry since 2 Aug 2026", or by its file, "no change since 3 Feb 2026"; null
+ * when it is not stale.
+ */
+export function staleSince(p: Dated, now: number): string | null {
+  if (!isStale(p, now)) return null;
+  return historyDay(p) === null ? `no change since ${longDate(p.changed)}` : `no History entry since ${longDate(staleFrom(p))}`;
 }
 
 type AgeUnit = "h" | "d" | "wk" | "mo" | "yr";
@@ -118,8 +141,8 @@ export function longDate(ms: number): string {
 
 /** A row's name for a screen reader: "Release process, stale, no change since 2 Aug 2026". */
 export function rowLabel(p: WikiPage, now: number): string {
-  const day = longDate(p.changed);
-  return `${pageTitle(p)}, ${isStale(p.changed, now) ? `stale, no change since ${day}` : `changed ${day}`}`;
+  const since = staleSince(p, now);
+  return `${pageTitle(p)}, ${since ? `stale, ${since}` : `changed ${longDate(p.changed)}`}`;
 }
 
 export type WikiHit = WikiHits["hits"][number];
