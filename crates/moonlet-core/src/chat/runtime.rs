@@ -135,7 +135,8 @@ pub type SessionEnv = Box<dyn Fn(&str) -> SessionLaunch + Send + Sync>;
 
 /// What a teammate's chat is started with (X142): its mode, folders and
 /// settings as its teammate has them now; `None` for a chat that is no
-/// teammate's, an error when they cannot be built.
+/// teammate's, an error when they cannot be built, and an error for any
+/// chat once nobody can tell whose it is (the daemon stopping).
 pub type ChatPolicy = Box<dyn Fn(TerminalId) -> Option<Result<crate::design::agent::Launch>> + Send + Sync>;
 
 /// How a chat with no session asks [`SessionEnv`] for its workspace's launch:
