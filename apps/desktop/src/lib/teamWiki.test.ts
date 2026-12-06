@@ -1,0 +1,170 @@
+import { describe, expect, it } from "vitest";
+import { STALE_DAYS, headLine, searchLine, unavailableLine, hitGroups, wikiLink, isStale, longDate, pageTitle, rowLabel, shortAge, wikiGroups } from "./teamWiki";
+
+const page = (path: string, title: string, changed = 0, group?: "index" | "team" | "project", project?: string) => ({
+  path,
+  title,
+  changed,
+  group: group ?? (path === "index.md" ? "index" : path.startsWith("team/") ? "team" : "project"),
+  ...(project ? { project } : {}),
+});
+
+describe("wikiGroups", () => {
+  it("puts the index first, then Team-wide, then each project, as the daemon listed them", () => {
+    const pages = [
+      page("index.md", "Index"),
+      page("team/code-review.md", "Code review"),
+      page("team/release-process.md", "Release process"),
+      page("projects/api/charts.md", "Charts", 0, "project", "api"),
+      page("projects/web/design-system.md", "Design system", 0, "project", "web"),
+      page("projects/web/mobile-release.md", "Mobile release", 0, "project", "web"),
+    ];
+    expect(wikiGroups(pages).map((g) => [g.label, g.pages.map((p) => p.path)])).toEqual([
+      ["", ["index.md"]],
+      ["Team-wide", ["team/code-review.md", "team/release-process.md"]],
+      ["api", ["projects/api/charts.md"]],
+      ["web", ["projects/web/design-system.md", "projects/web/mobile-release.md"]],
+    ]);
+  });
+
+  it("leaves out a group with no page", () => {
+    expect(wikiGroups([page("projects/web/a.md", "A", 0, "project", "web")]).map((g) => g.label)).toEqual(["web"]);
+  });
+});
+
+describe("pageTitle", () => {
+  it("shows the page's own title", () => {
+    expect(pageTitle(page("team/naming.md", "How we name things"))).toBe("How we name things");
+  });
+
+  it("turns a file-name title into words", () => {
+    expect(pageTitle(page("team/release-process.md", "release-process"))).toBe("Release process");
+    expect(pageTitle(page("projects/web/design_system.md", "design_system", 0, "project", "web"))).toBe("Design system");
+  });
+
+  it("falls back to the file name when the title shows as blank", () => {
+    expect(pageTitle(page("team/hosts.md", "\u200b\u200b"))).toBe("Hosts");
+    expect(pageTitle(page("team/hosts.md", "\ufeff \u200d"))).toBe("Hosts");
+    expect(pageTitle(page("index.md", "\u2060"))).toBe("Index");
+  });
+
+  it("trims a trailing joiner or a lone regional indicator the daemon's cut left", () => {
+    expect(pageTitle(page("team/a.md", "Release \u{1F469}\u200d"))).toBe("Release \u{1F469}");
+    expect(pageTitle(page("team/a.md", "Flags \u{1F1F5}\u{1F1F1}\u{1F1E9}"))).toBe("Flags \u{1F1F5}\u{1F1F1}");
+    expect(pageTitle(page("team/a.md", "Flag \u{1F1F5}\u{1F1F1}"))).toBe("Flag \u{1F1F5}\u{1F1F1}");
+  });
+
+  it("keeps bidi controls for the page to isolate", () => {
+    expect(pageTitle(page("team/a.md", "abc\u202edef"))).toBe("abc\u202edef");
+  });
+});
+
+// 2026-12-06 12:00 UTC; the times below are at noon UTC, the same day in any zone from -11 to +11.
+const NOW = 1_796_558_400_000;
+
+describe("dates", () => {
+  it("says how long ago a page changed, short", () => {
+    expect(shortAge(NOW - 20 * 60_000, NOW)).toBe("now");
+    expect(shortAge(1_796_547_600_000, NOW)).toBe("3 h");
+    expect(shortAge(1_796_385_600_000, NOW)).toBe("2 d");
+    expect(shortAge(1_795_435_200_000, NOW)).toBe("13 d");
+    expect(shortAge(1_795_348_800_000, NOW)).toBe("2 wk");
+    expect(shortAge(1_791_460_800_000, NOW)).toBe("8 wk");
+    expect(shortAge(1_791_374_400_000, NOW)).toBe("2 mo");
+    expect(shortAge(1_785_672_000_000, NOW)).toBe("4 mo");
+    expect(shortAge(1_761_998_400_000, NOW)).toBe("1 yr");
+  });
+
+  it("says a page's day in words", () => {
+    expect(longDate(1_785_672_000_000)).toBe("2 Aug 2026");
+    expect(longDate(1_796_385_600_000)).toBe("4 Dec 2026");
+  });
+
+  it("calls a page stale from 90 days without a change", () => {
+    expect(STALE_DAYS).toBe(90);
+    expect(isStale(1_788_782_400_000, NOW)).toBe(true);
+    expect(isStale(1_788_868_800_000, NOW)).toBe(false);
+  });
+
+  it("names a row for a screen reader with its state and day", () => {
+    expect(rowLabel(page("team/release-process.md", "Release process", 1_785_672_000_000), NOW)).toBe(
+      "Release process, stale, no change since 2 Aug 2026",
+    );
+    expect(rowLabel(page("index.md", "Index", 1_796_385_600_000), NOW)).toBe("Index, changed 4 Dec 2026");
+  });
+});
+
+const PAGES = [
+  page("index.md", "Index"),
+  page("team/naming.md", "Naming"),
+  page("team/release-process.md", "Release process"),
+  page("projects/web/mobile-release.md", "Mobile release", 0, "project", "web"),
+];
+
+describe("hitGroups", () => {
+  it("groups hits by page, pages in the list's order, lines as found", () => {
+    const hits = [
+      { path: "projects/web/mobile-release.md", line: 4, text: "release with fastlane" },
+      { path: "team/release-process.md", line: 2, text: "how a release goes" },
+      { path: "team/release-process.md", line: 9, text: "- 2026-12-03 moved release" },
+      { path: "index.md", line: 3, text: "[Release process](team/release-process.md)" },
+    ];
+    const groups = hitGroups(hits, PAGES);
+    expect(groups.map((g) => [g.label, g.pages.map((h) => [h.page.path, h.lines.map((l) => l.line)])])).toEqual([
+      ["", [["index.md", [3]]]],
+      ["Team-wide", [["team/release-process.md", [2, 9]]]],
+      ["web", [["projects/web/mobile-release.md", [4]]]],
+    ]);
+  });
+
+  it("leaves out a hit on a page the list does not hold", () => {
+    expect(hitGroups([{ path: "team/gone.md", line: 1, text: "x" }], PAGES)).toEqual([]);
+  });
+});
+
+describe("wikiLink", () => {
+  it("finds the page a link names, from the page it is on", () => {
+    expect(wikiLink("team/naming.md", "index.md", PAGES)).toBe("team/naming.md");
+    expect(wikiLink("naming.md#rules", "team/release-process.md", PAGES)).toBe("team/naming.md");
+    expect(wikiLink("../../team/naming.md", "projects/web/mobile-release.md", PAGES)).toBe("team/naming.md");
+    expect(wikiLink("/index.md", "team/naming.md", PAGES)).toBe("index.md");
+    expect(wikiLink("./release%20process.md", "team/naming.md", [page("team/release process.md", "R")])).toBe(
+      "team/release process.md",
+    );
+  });
+
+  it("is no wiki link for a web address, an anchor, a page the list lacks or a path out of the wiki", () => {
+    expect(wikiLink("https://example.com/a.md", "index.md", PAGES)).toBeNull();
+    expect(wikiLink("#rules", "index.md", PAGES)).toBeNull();
+    expect(wikiLink("team/gone.md", "index.md", PAGES)).toBeNull();
+    expect(wikiLink("../index.md", "index.md", PAGES)).toBeNull();
+  });
+});
+
+describe("lines", () => {
+  it("heads the page with the workspace and how many pages", () => {
+    expect(headLine("Personal", 13, false)).toBe("Personal · 13 pages · written by the team, read only here");
+    expect(headLine("Personal", 1, false)).toBe("Personal · 1 page · written by the team, read only here");
+    expect(headLine("Personal", 5000, true)).toBe("Personal · 5000+ pages · written by the team, read only here");
+  });
+
+  it("says how many pages a search found", () => {
+    expect(searchLine("release", 6, false)).toBe('6 pages mention "release"');
+    expect(searchLine("release", 1, false)).toBe('1 page mentions "release"');
+    expect(searchLine("kubernetes", 0, false)).toBe('No page mentions "kubernetes"');
+    expect(searchLine("the", 17, true)).toBe('17+ pages mention "the"');
+  });
+
+  it("says why the wiki is unavailable, by the daemon's reason", () => {
+    expect(unavailableLine("folders")).toBe(
+      "The team's wiki is unavailable on this Mac: a wiki folder is missing or is a link to another folder",
+    );
+    expect(unavailableLine("path")).toBe(
+      "The team's wiki is unavailable on this Mac: its path holds a character a chat's rules read as a pattern",
+    );
+    expect(unavailableLine("contents")).toBe(
+      "The team's wiki is unavailable on this Mac: it holds something that is not a page",
+    );
+    expect(unavailableLine(undefined, "iPhone")).toBe("The team's wiki is unavailable on this iPhone");
+  });
+});

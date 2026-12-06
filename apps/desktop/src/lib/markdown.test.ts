@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { codeToCopy, fileToOpen, isMarkdownPath, linkToOpen, linkToolbarPosition, openableUrl, previewDocument, renderChatMarkdown, renderChatMarkdownAs, renderMarkdown, renderTaskMarkdown, renderUserMarkdown } from "./markdown";
+import { codeToCopy, fileToOpen, isMarkdownPath, linkToOpen, linkToolbarPosition, openableUrl, previewDocument, renderChatMarkdown, renderChatMarkdownAs, renderMarkdown, renderTaskMarkdown, renderUserMarkdown, renderWikiMarkdown } from "./markdown";
 
 describe("markdown preview", () => {
   it("renders tables, code and highlights", async () => {
@@ -326,5 +326,27 @@ describe("isMarkdownPath (X26, X77)", () => {
 
   it("is false for anything else", () => {
     for (const p of ["app.ts", "notes.md.bak", "md", "docs.md/index.html", "README"]) expect(isMarkdownPath(p)).toBe(false);
+  });
+});
+
+describe("a team wiki page (X142)", () => {
+  const parse = (html: string) => new DOMParser().parseFromString(html, "text/html").body;
+
+  it("shows an image as its alt text, loading nothing", () => {
+    const body = parse(renderWikiMarkdown("Flow:\n\n![Release flow](https://example.com/flow.png) and ![](x.png)"));
+    expect(body.querySelector("img")).toBeNull();
+    expect([...body.querySelectorAll("em.wiki-alt")].map((e) => e.textContent)).toEqual(["Release flow", "Image"]);
+  });
+
+  it("keeps HTML as text and drops what could run", () => {
+    const body = parse(renderWikiMarkdown('<img src=x onerror="alert(1)"> <b>bold</b>\n\n[x](javascript:alert(1))'));
+    expect(body.querySelector("img, b")).toBeNull();
+    expect(body.textContent).toContain('<img src=x onerror="alert(1)"> <b>bold</b>');
+    expect(body.querySelector("a[href^='javascript']")).toBeNull();
+  });
+
+  it("puts a table in a box that scrolls sideways", () => {
+    const body = parse(renderWikiMarkdown("| Host | Role |\n|---|---|\n| studio-mini | builds |"));
+    expect(body.querySelector(".wiki-table > table td")?.textContent).toBe("studio-mini");
   });
 });
