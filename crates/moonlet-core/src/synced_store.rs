@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 
-use crate::synced_folder::Blob;
+use crate::account::Log;
+use crate::synced_folder::{Blob, Head};
 
 /// The kinds of synced folder.
 pub const KINDS: &[&str] = &["wiki"];
@@ -21,6 +22,41 @@ pub const BLOB_CAP: u64 = 1024 * 1024;
 /// one writer or prune at a time.
 pub struct Store {
     dir: PathBuf,
+    /// When `head.json` was last written, and a head waiting for its second.
+    saved_at: Option<u64>,
+    pending: Option<Head>,
+}
+
+/// The most of `head.json` or a night's copy that is read.
+const HEAD_CAP: u64 = 16 * 1024 * 1024;
+
+/// `head.json`: the head with its clamped stamps as pairs, as JSON keys are
+/// text.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct HeadFile {
+    files: Vec<(String, crate::synced_folder::Version)>,
+    seen: Vec<moonlet_proto::types::Stamp>,
+    taken_as: Vec<(moonlet_proto::types::Stamp, moonlet_proto::types::Stamp)>,
+}
+
+/// The bytes of the file at `path`, at most `cap` of them; none when it is
+/// missing, a link, no regular file, or longer.
+fn read_capped(path: &Path, cap: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).ok()?;
+    let meta = f.metadata().ok()?;
+    if !meta.is_file() || meta.len() > cap {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    f.take(cap + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= cap).then_some(bytes)
+}
+
+fn parse_head(bytes: &[u8]) -> Option<Head> {
+    let f: HeadFile = serde_json::from_slice(bytes).ok()?;
+    Some(Head { files: f.files.into_iter().collect(), seen: f.seen.into_iter().collect(), taken_as: f.taken_as.into_iter().collect() })
 }
 
 impl Store {
@@ -37,7 +73,7 @@ impl Store {
             dir.push(part);
             crate::paths::ensure_private_dir(&dir)?;
         }
-        Ok(Store { dir })
+        Ok(Store { dir, saved_at: None, pending: None })
     }
 
     fn blob_file(&self, blob: &Blob) -> PathBuf {
@@ -73,17 +109,105 @@ impl Store {
     /// its id says (a blob cut short by a crash counts as missing).
     pub fn get(&self, blob: &Blob) -> Option<Vec<u8>> {
         use sha2::{Digest, Sha256};
-        use std::io::Read;
-        use std::os::unix::fs::OpenOptionsExt;
-        let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(self.blob_file(blob)).ok()?;
-        let meta = f.metadata().ok()?;
-        if !meta.is_file() || meta.len() > BLOB_CAP {
-            return None;
-        }
-        let mut bytes = Vec::with_capacity(meta.len() as usize);
-        f.take(BLOB_CAP + 1).read_to_end(&mut bytes).ok()?;
+        let bytes = read_capped(&self.blob_file(blob), BLOB_CAP)?;
         (Sha256::digest(&bytes).as_slice() == blob.0).then_some(bytes)
     }
+}
+
+impl Store {
+    /// Saves `head` as `head.json`, at most once a second: a save sooner
+    /// waits for the next one or for [`Self::flush`].
+    pub fn save_head(&mut self, head: &Head, now_ms: u64) -> Result<()> {
+        if self.saved_at.is_some_and(|at| now_ms < at.saturating_add(1000)) {
+            self.pending = Some(head.clone());
+            return Ok(());
+        }
+        self.write_head(head)?;
+        self.saved_at = Some(now_ms);
+        Ok(())
+    }
+
+    /// Writes a head that waits for its second.
+    pub fn flush(&mut self) -> Result<()> {
+        match self.pending.take() {
+            Some(head) => self.write_head(&head),
+            None => Ok(()),
+        }
+    }
+
+    fn write_head(&mut self, head: &Head) -> Result<()> {
+        self.pending = None;
+        let bytes = head_bytes(head)?;
+        crate::paths::write_whole(&self.dir.join("head.json"), &self.dir.join("head.tmp"), &bytes, 0o600)?;
+        Ok(())
+    }
+
+    /// Keeps `head` as the copy of night `day` (`2026-12-06`).
+    pub fn save_night(&self, head: &Head, day: &str) -> Result<()> {
+        if day.len() != 10 || !day.chars().all(|c| c.is_ascii_digit() || c == '-') {
+            bail!("no day: {day}");
+        }
+        let nights = self.dir.join("nights");
+        crate::paths::ensure_private_dir(&nights)?;
+        crate::paths::write_whole(&nights.join(format!("{day}.json")), &nights.join(format!("{day}.tmp")), &head_bytes(head)?, 0o600)?;
+        Ok(())
+    }
+
+    /// The nights kept, newest first.
+    fn nights(&self) -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(self.dir.join("nights")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+        found.sort();
+        found.reverse();
+        found
+    }
+
+    /// Removes the files a crash left half written: `*.tmp` in the store.
+    fn remove_tmp(&self) {
+        let mut folders = vec![self.dir.clone(), self.dir.join("nights")];
+        folders.extend(std::fs::read_dir(self.dir.join("objects")).into_iter().flatten().flatten().map(|e| e.path()));
+        for folder in folders {
+            for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+                let tmp = entry.path().extension().is_some_and(|x| x == "tmp");
+                if tmp && entry.file_type().is_ok_and(|t| t.is_file() || t.is_symlink()) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+
+    /// The head this host kept, its stamps witnessed by `clock` so the next
+    /// stamp comes after them. Files left half written by a crash are
+    /// removed first. A head that cannot be read gives way to the newest
+    /// night's; with none either, the folder needs a resync: it never starts
+    /// again from nothing. A store never saved starts empty.
+    pub fn load(&self, clock: &mut Log, now_ms: u64) -> Result<Head> {
+        self.remove_tmp();
+        let file = self.dir.join("head.json");
+        let nights = self.nights();
+        let head = match read_capped(&file, HEAD_CAP).and_then(|b| parse_head(&b)) {
+            Some(head) => head,
+            None => match nights.iter().find_map(|n| read_capped(n, HEAD_CAP).and_then(|b| parse_head(&b))) {
+                Some(head) => head,
+                None if std::fs::symlink_metadata(&file).is_err() && nights.is_empty() => Head::default(),
+                None => bail!("this synced folder's head cannot be read: it needs a resync"),
+            },
+        };
+        // The files' stamps only: `seen` holds the stamps clamped, which
+        // must never move the clock.
+        for v in head.files.values() {
+            clock.witness(now_ms, &v.stamp);
+        }
+        Ok(head)
+    }
+}
+
+fn head_bytes(head: &Head) -> Result<Vec<u8>> {
+    let file = HeadFile {
+        files: head.files.clone().into_iter().collect(),
+        seen: head.seen.iter().cloned().collect(),
+        taken_as: head.taken_as.clone().into_iter().collect(),
+    };
+    Ok(serde_json::to_vec(&file)?)
 }
 
 #[cfg(test)]
@@ -163,5 +287,93 @@ mod tests {
         std::os::unix::fs::symlink(&elsewhere, store.dir().join("objects/ba").join(ABC)).unwrap();
         let id = Blob(std::array::from_fn(|i| u8::from_str_radix(&ABC[2 * i..2 * i + 2], 16).unwrap()));
         assert_eq!(store.get(&id), None);
+    }
+
+    use crate::synced_folder::Version;
+    use moonlet_proto::types::Stamp;
+
+    const T0: u64 = 1_794_823_200_000;
+
+    fn stamp(ms: u64, n: u32, member: &str) -> Stamp {
+        Stamp { ms, n, member: member.into() }
+    }
+
+    fn a_head(store: &Store, text: &[u8], ms: u64) -> Head {
+        let blob = store.put(text).unwrap();
+        let mut head = Head::default();
+        head.files.insert("team/a.md".into(), Version { stamp: stamp(ms, 0, "lap.aaaaaa"), blob: Some(blob), base: None });
+        head.seen.insert(stamp(ms, 0, "lap.aaaaaa"));
+        head.taken_as.insert(stamp(ms + 600_000, 0, "lap.aaaaaa"), stamp(ms, 0, "lap.aaaaaa"));
+        head
+    }
+
+    fn open(team: &Path) -> Store {
+        Store::open(team, "wiki", "ws-1", &ws()).unwrap()
+    }
+
+    #[test]
+    fn a_head_saved_is_loaded_back_and_its_stamps_move_the_clock() {
+        let team = tempfile::tempdir().unwrap();
+        let mut store = open(team.path());
+        let mut head = a_head(&store, b"v1", T0 + 60_000);
+        // A stamp clamped an hour ahead, kept as offered: never witnessed.
+        head.seen.insert(stamp(T0 + 3_600_000, 0, "lap.aaaaaa"));
+        store.save_head(&head, T0).unwrap();
+        assert_eq!(mode(&store.dir().join("head.json")), 0o600);
+        let mut clock = Log::new("mini.bbbbbb");
+        assert_eq!(open(team.path()).load(&mut clock, T0).unwrap(), head);
+        assert_eq!(clock.stamp_now(T0), stamp(T0 + 60_000, 1, "mini.bbbbbb"));
+    }
+
+    #[test]
+    fn a_head_is_written_at_most_once_a_second() {
+        let team = tempfile::tempdir().unwrap();
+        let mut store = open(team.path());
+        let (first, second) = (a_head(&store, b"v1", T0), a_head(&store, b"v2", T0));
+        let load = || open(team.path()).load(&mut Log::new("mini.bbbbbb"), T0).unwrap();
+        store.save_head(&first, T0).unwrap();
+        store.save_head(&second, T0 + 999).unwrap();
+        assert_eq!(load(), first);
+        store.flush().unwrap();
+        assert_eq!(load(), second);
+        store.save_head(&first, T0 + 1_999).unwrap();
+        assert_eq!(load(), first, "a second after the last write");
+    }
+
+    /// A crash after a blob is in place but before the head names it: the
+    /// last head is loaded, and the half-written head left by the crash is
+    /// removed.
+    #[test]
+    fn a_crash_between_a_blobs_rename_and_the_head_leaves_the_last_head() {
+        let team = tempfile::tempdir().unwrap();
+        let mut store = open(team.path());
+        let head = a_head(&store, b"v1", T0);
+        store.save_head(&head, T0).unwrap();
+        store.put(b"v2").unwrap();
+        std::fs::write(store.dir().join("head.tmp"), b"{\"files\": [[\"team/a").unwrap();
+        std::fs::create_dir_all(store.dir().join("objects/ba")).unwrap();
+        std::fs::write(store.dir().join("objects/ba/cut.tmp"), b"ab").unwrap();
+        assert_eq!(open(team.path()).load(&mut Log::new("mini.bbbbbb"), T0).unwrap(), head);
+        assert!(!store.dir().join("head.tmp").exists());
+        assert!(!store.dir().join("objects/ba/cut.tmp").exists());
+    }
+
+    #[test]
+    fn a_head_that_cannot_be_read_gives_way_to_the_newest_night_and_never_to_nothing() {
+        let team = tempfile::tempdir().unwrap();
+        let mut store = open(team.path());
+        let (older, newer) = (a_head(&store, b"v1", T0), a_head(&store, b"v2", T0 + 1));
+        store.save_night(&older, "2026-12-05").unwrap();
+        store.save_night(&newer, "2026-12-06").unwrap();
+        store.save_head(&a_head(&store, b"v3", T0 + 2), T0).unwrap();
+        std::fs::write(store.dir().join("head.json"), b"not json").unwrap();
+        let load = || open(team.path()).load(&mut Log::new("mini.bbbbbb"), T0);
+        assert_eq!(load().unwrap(), newer);
+        for night in ["2026-12-05", "2026-12-06"] {
+            std::fs::write(store.dir().join("nights").join(format!("{night}.json")), b"").unwrap();
+        }
+        assert!(load().is_err(), "needs a resync");
+        let fresh = tempfile::tempdir().unwrap();
+        assert_eq!(open(fresh.path()).load(&mut Log::new("mini.bbbbbb"), T0).unwrap(), Head::default());
     }
 }
