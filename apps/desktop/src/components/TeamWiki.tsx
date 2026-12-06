@@ -127,6 +127,9 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
   const [hits, setHits] = useState<{ query: string; found: WikiHits } | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const search = useRef<HTMLInputElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  // New results (or the list again) show from the top.
+  useEffect(() => scroller.current?.scrollTo({ top: 0 }), [hits]);
 
   const load = useCallback(() => {
     setListError(null);
@@ -284,7 +287,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
                 </span>
               )}
             </label>
-            <div className="min-h-0 flex-1 overflow-y-auto pb-3" aria-busy={!list} onKeyDown={moveFocus}>
+            <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto pb-3" aria-busy={!list} onKeyDown={moveFocus}>
               {listBody()}
             </div>
           </nav>

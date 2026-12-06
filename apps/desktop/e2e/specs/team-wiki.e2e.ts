@@ -11,6 +11,14 @@ const wikiDir = () => path.join(w.home, "team", ".shared", rpc<{ id: string }[]>
 
 const list = '//nav[@aria-label="Wiki pages"]';
 
+/** The list's scroll offset, or sets it when `to` is given. */
+const listScroll = (to?: number) =>
+  browser.execute((x: string, t: number | null) => {
+    const el = document.evaluate(x, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue as HTMLElement;
+    if (typeof t === "number") el.scrollTop = t;
+    return el.scrollTop;
+  }, `${list}//div[@aria-busy]`, to ?? null);
+
 describe("team wiki", () => {
   let wiki = "";
 
@@ -86,7 +94,7 @@ describe("team wiki", () => {
     }
 
     // A page that is not UTF-8 text is listed too.
-    const extra = ["broken.md", ...Array.from({ length: 8 }, (_, i) => `topic-${i}.md`)].map((f) => path.join(wiki, "team", f));
+    const extra = ["broken.md", ...Array.from({ length: 30 }, (_, i) => `topic-${i}.md`)].map((f) => path.join(wiki, "team", f));
     fs.writeFileSync(extra[0], Buffer.from([0x23, 0x20, 0xff, 0xfe, 0x0a]));
     extra.slice(1).forEach((f, i) => fs.writeFileSync(f, `# Topic ${i}\n`));
     try {
@@ -97,12 +105,20 @@ describe("team wiki", () => {
       await expect($(`${list}//input[@type="search"]`)).toBeFocused();
       // A query is 200 characters at most, as the daemon takes it.
       await expect($(`${list}//input[@type="search"]`)).toHaveAttribute("maxlength", "200");
-      // Team-wide holds 11 pages: 8 shown, then "Show all 11".
+      // Team-wide holds 33 pages: 8 shown, then "Show all 33".
       await expect($$(`${list}//div[@aria-label="Team-wide"]//button[@data-page]`)).toBeElementsArrayOfSize(8);
-      await $(`${list}//button[normalize-space()="Show all 11"]`).click();
-      await expect($$(`${list}//div[@aria-label="Team-wide"]//button[@data-page]`)).toBeElementsArrayOfSize(11);
+      await $(`${list}//button[normalize-space()="Show all 33"]`).click();
+      await expect($$(`${list}//div[@aria-label="Team-wide"]//button[@data-page]`)).toBeElementsArrayOfSize(33);
 
-      } finally {
+      // Scrolled down one search's results, the next search shows its own from the top.
+      await fill(`${list}//input[@type="search"]`, "Topic");
+      await expect($(`${list}//*[@role="status"]`)).toHaveText('30 pages mention "Topic"');
+      expect(await listScroll(100_000)).toBeGreaterThan(0);
+      await fill(`${list}//input[@type="search"]`, "opic");
+      await expect($(`${list}//*[@role="status"]`)).toHaveText('30 pages mention "opic"');
+      expect(await listScroll()).toBe(0);
+      await fill(`${list}//input[@type="search"]`, "");
+    } finally {
       for (const f of extra) fs.unlinkSync(f);
     }
 
