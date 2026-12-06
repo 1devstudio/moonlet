@@ -193,7 +193,7 @@ export function searchLine(query: string, pages: number): string {
 
 /** A quiet note under the count when `more` is set: a page, line or walk cap stopped the search. */
 export function searchNote(more: boolean): string | null {
-  return more ? "Not everything is shown" : null;
+  return more ? "There may be more matches." : null;
 }
 
 const REASONS: Record<NonNullable<WikiList["reason"]>, string> = {
