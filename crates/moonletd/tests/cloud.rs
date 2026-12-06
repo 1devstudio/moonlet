@@ -1132,6 +1132,10 @@ async fn a_cloud_device_may_call_only_worker_methods() {
         "mobile.status",
         // A cloud machine is a worker, never a member of the account (X68).
         "account.sync",
+        // Nor does it read the team's wiki (X142).
+        "team.wiki",
+        "team.wiki_read",
+        "team.wiki_search",
     ] {
         assert_eq!(
             as_device_client(&c.addr, &token, "moonletd-worker", method, json!({}))
