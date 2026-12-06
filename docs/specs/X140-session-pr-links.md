@@ -1,6 +1,6 @@
 # X140 — A session keeps the pull requests it opened
 
-- **Status:** draft
+- **Status:** implemented (`gh stack submit` output format and the real Claude hook untried on a live PR)
 - **Priority / phase:** P1 · phase 4 (extends [X2](X2-pull-requests-and-checks.md), [X11](X11-pr-stacks.md) and [X108](X108-saved-pr-states.md))
 - **Related specs:** [X116](X116-archive-when-pr-merges.md), [X68](X68-account-state.md), [X86](X86-archived-sessions-on-tasks.md), [X127](X127-teammates.md)
 
@@ -45,7 +45,7 @@ The session now keeps a list of the PRs it opened. A PR gets into the list when 
 
 ### The row after a merge, and the follow-up
 
-- [ ] A session whose only PR is merged shows merged, as now. For a session whose current PR is merged or closed, GitHub is asked for a newer PR at most every 5 minutes by the background polls (the pause of X108), and at once when the session is opened or the hook links one.
+- [ ] A session whose only PR is merged shows merged, as now. The background polls keep skipping a merged session (X108's storm); a newer PR is asked for when the session is opened (`gh.pr_status` with `refresh`), at most every 5 minutes while it stays open (the daemon's gate on a saved merged answer), and at once when the hook links one or the user links one by hand.
 - [ ] Once a follow-up PR is linked and open, the row, the PR button and the Checks tab show it. When it merges they show merged again. The first PR stays in the list.
 - [ ] A merged PR in the list is never asked about again (X108's saved states, now kept per PR number).
 - [ ] X116 is unchanged: it archives a session when its current PR merges. A session with an open follow-up PR is not archived by the first PR's merge. A session already archived takes no follow-up until Restore (X86).
@@ -53,8 +53,8 @@ The session now keeps a list of the PRs it opened. A PR gets into the list when 
 ### The menu beside the PR button
 
 - [ ] A menu button sits beside the PR button whenever the session has a PR (today only a stacked session has one). It lists the session's PRs, newest first: `#number`, title, state (open, draft, merged, closed). A click opens the PR on GitHub. The current stack keeps its place and the "Stack of n" heading as in X11; PRs that are not in it are under "Earlier in this session".
-- [ ] **Link pull request…** is the menu's last row, and is also in the session row's context menu, so a session with no PR can use it. It asks for a number or a URL, shows the daemon's refusal in place, and links on success.
-- [ ] Every row has **Unlink** in its context menu.
+- [ ] **Link pull request…** is the menu's last row. It asks for a number or a URL, shows the daemon's refusal in place, and links on success. A session with no PR has no menu yet, so it has no Link either (see Open questions).
+- [ ] Every row of a PR the session linked has an **Unlink** button, shown on hover.
 - [ ] While GitHub has not answered, a row shows what is saved; a failed answer leaves it.
 
 ## UI
@@ -89,10 +89,11 @@ Each criterion gets one test when it is built, named for it.
 - Rust unit: the URL reader (captured `gh pr create` and `gh stack submit` output), the current-PR rule, link idempotence, unlink and the unlinked list, a follow-up found after a merged PR, the 5-minute pause.
 - Hook: a real captured Claude Code `PostToolUse` payload of a Bash call (captured first, as `claude-stream-capture` does for streams, and with a failed call to see which event it fires), the hook ending in under its timeout with the daemon down.
 - Daemon end-to-end with a stub `gh`: a successful `gh pr create` links the PR; a failed one, `gh pr view` and a PR of another repository link nothing; `link_pr`'s refusal; a follow-up becomes current; the list syncs to another member; the method allowlists (app, teammate, local, phone refused).
-- Desktop `lib/`: the menu's grouping and order.
-- e2e: a session whose agent opens a PR under a head branch with another name shows it, and the menu lists it with the earlier merged one (stub `gh`).
+- Desktop `lib/`: the menu's grouping and order (`prMenu.test.ts`), and when the app polls a PR the daemon linked (`prPoll.test.ts`).
+- e2e (`session-prs.e2e.ts`, stub `gh`): the merged first PR shows; a PR of no repository is refused in the menu; linking the follow-up by number shows it on the PR button, and the menu lists it with the earlier merged one. The hook's link is covered by the daemon end-to-end tests, as the e2e app has no real agent hook.
 
 ## Open questions
 
+- Whether a session with no PR gets **Link pull request…** in its row's context menu (X112) or a chevron that is always there. Not built: the branch lookup and the hook find a PR in the usual cases.
 - Whether a PR created in a terminal the app does not see needs more than the branch lookup.
 - Whether a session archived on a merge should offer "Start a follow-up here" instead of Restore.
