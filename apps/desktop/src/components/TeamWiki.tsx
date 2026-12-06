@@ -26,7 +26,7 @@ import {
   wikiGroups,
 } from "../lib/teamWiki";
 import { ProjectMarkView } from "./SessionRowView";
-import { Button, Kbd, Pane, inputCls } from "./ui";
+import { Button, Kbd, Pane, fieldRingCls, inputCls, ringCls } from "./ui";
 
 function useNow() {
   const [now, setNow] = useState(Date.now);
@@ -78,7 +78,7 @@ function GroupHead({ host, label, project }: { host: string; label: string; proj
 
 /** A list row; focused by keyboard, it shows the system's ring (2px accent, as `.button--ring`), inside the row. */
 const rowCls = (selected: boolean) =>
-  cx("mx-2 flex w-[calc(100%-16px)] items-center gap-2 rounded-md px-2 text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent", selected ? "bg-raised shadow-[inset_0_0_0_1px_var(--color-border-strong)]" : "hover:bg-tab-hover");
+  cx("mx-2 flex w-[calc(100%-16px)] items-center gap-2 rounded-md px-2 text-left outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-accent", selected ? "bg-raised shadow-[inset_0_0_0_1px_var(--color-border-strong)]" : "hover:bg-tab-hover");
 
 function PageRow({ p, now, selected, onOpen }: { p: WikiPage; now: number; selected: boolean; onOpen: () => void }) {
   const title = pageTitle(p);
@@ -232,7 +232,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
                 <PageRow key={p.path} p={p} now={now} selected={p.path === shown} onOpen={() => open(p.path)} />
               ))}
               {showAll > 0 && (
-                <Button variant="ghost" size="sm" className="ml-4 mt-1" onClick={() => setExpanded(new Set(expanded).add(g.key))}>
+                <Button variant="ghost" size="sm" className={cx("ml-4 mt-1", ringCls)} onClick={() => setExpanded(new Set(expanded).add(g.key))}>
                   {`Show all ${showAll}`}
                 </Button>
               )}
@@ -265,7 +265,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
           <Alert tone="error" title="Couldn't read the wiki on this Mac">
             {listError}
           </Alert>
-          <Button size="sm" className="mt-3" onClick={load}>
+          <Button size="sm" className={cx("mt-3", ringCls)} onClick={load}>
             Try again
           </Button>
         </div>
@@ -280,7 +280,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
             <label className="relative mx-3 mb-2 flex items-center">
               <Search size={13} className="pointer-events-none absolute left-2.5 text-faint" />
               <span className="sr-only">Search the wiki</span>
-              <input ref={search} type="search" maxLength={200} aria-keyshortcuts="/" placeholder="Search the wiki" className={cx(inputCls, "pl-8 pr-8")} value={query} onChange={(e) => setQuery(e.target.value)} />
+              <input ref={search} type="search" maxLength={200} aria-keyshortcuts="/" placeholder="Search the wiki" className={cx(inputCls, "pl-8 pr-8", fieldRingCls)} value={query} onChange={(e) => setQuery(e.target.value)} />
               {!query && (
                 <span className="absolute right-2" aria-hidden="true">
                   <Kbd>/</Kbd>
