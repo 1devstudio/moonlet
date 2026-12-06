@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { markParts } from "./artifacts";
 import { firstPage, groupLabel, headLine, pageCount, shownRows, historyGo, historyStep, searchLine, searchNote, unavailableLine, hitGroups, wikiLink, isStale, staleSince, longDate, pageTitle, readFailHint, rowLabel, shortAge, wikiGroups } from "./teamWiki";
-import { ageWords, hitText } from "./teamWiki";
+import { ageWords, hitText, listAgainIn } from "./teamWiki";
 
 const page = (path: string, title: string, changed = 0, group?: "index" | "team" | "project", project?: string) => ({
   path,
@@ -328,5 +328,14 @@ describe("the page's choices", () => {
     h = historyGo(h, "team/release-process.md");
     expect(h).toEqual({ at: 1, paths: ["index.md", "team/release-process.md"] });
     expect(historyStep(h, 1)).toEqual(h);
+  });
+});
+
+describe("listAgainIn", () => {
+  const page = (path: string, pending?: boolean) => ({ path, group: "team" as const, title: path, changed: 0, ...(pending ? { pending } : {}) });
+  it("asks for the list again in 2 s while the host has not indexed a page yet, and not once every page is indexed (5f)", () => {
+    expect(listAgainIn({ pages: [page("index.md"), page("team/new.md", true)] })).toBe(2000);
+    expect(listAgainIn({ pages: [page("index.md"), page("team/new.md")] })).toBeNull();
+    expect(listAgainIn({ pages: [] })).toBeNull();
   });
 });
