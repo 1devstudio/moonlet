@@ -3,7 +3,8 @@ import { useShallow } from "zustand/react/shallow";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Check, ChevronDown, ExternalLink, Layers, MoreHorizontal, Play, Plus } from "lucide-react";
 import { hostsApi, rpc } from "../lib/daemon";
-import { M, type PrStack, type ProjectConfig, type Session } from "../lib/protocol";
+import { M, type PrStack, type ProjectConfig, type PullRequest, type Session, type SessionPr } from "../lib/protocol";
+import { prMenu } from "../lib/prMenu";
 import { errorToast, pollPr, projectOf, type RightTab, useStore, sesKey } from "../lib/store";
 import { archiveSession, openProjectSettings, runScript } from "../lib/actions";
 import { autoFixMenu } from "../lib/autoFix";
@@ -128,46 +129,152 @@ function PrIcon({ className }: { className: string }) {
   );
 }
 
-/** Position in the GitHub stack and its PRs, top of the stack first (spec X11). */
-function StackMenu({ view, current }: { view: StackView; current: number }) {
+/** What a row of the menu shows of a PR: a stack's rows have a branch, the
+ *  session's own have none. */
+type PrLine = { number: number; title: string; url: string; state: string; draft?: boolean; branch?: string };
+
+/** One PR of the menu: its title, number and state; Unlink for one the
+ *  session linked (X140). */
+function PrRow({ p, current, onUnlink, onPick }: { p: PrLine; current: boolean; onUnlink?: () => void; onPick: () => void }) {
+  return (
+    <div className={cx("group/row flex w-full items-start gap-1 hover:bg-hover", current && "bg-raised")}>
+      <button title={`${p.title} · Open in browser`} className="flex min-w-0 flex-1 items-start gap-2.5 px-3 py-1.5 text-left" onClick={onPick}>
+        <PrIcon className={cx("mt-1 shrink-0", prTone(p.state))} />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate ui-text-13 text-fg">{p.title}</span>
+          <span className="block truncate ui-text-12 text-muted">
+            #{p.number}
+            {p.branch && ` · ${p.branch}`}
+            {p.draft && " · draft"}
+            {p.state !== "open" && ` · ${p.state}`}
+          </span>
+        </span>
+        {current && <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-fg" title="This session's pull request" />}
+      </button>
+      {onUnlink && (
+        <button
+          className="mr-2 mt-1.5 hidden h-6 shrink-0 items-center rounded px-1.5 ui-text-12 text-muted hover:bg-raised hover:text-fg group-hover/row:flex"
+          title="Take this pull request out of the session's list"
+          onClick={onUnlink}
+        >
+          Unlink
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** The session's pull requests: its GitHub stack as X11 lists it, the PRs
+ *  it opened earlier, and Link pull request… (X140). */
+function StackMenu({ host, ws, view, current }: { host: string; ws: Session; view: StackView | null; current: PullRequest }) {
   const [open, setOpen] = useState(false);
+  const [linked, setLinked] = useState<SessionPr[]>([]);
+  const [linking, setLinking] = useState<string | null>(null);
+  const [refused, setRefused] = useState<string | null>(null);
+  const linkedNumbers = (ws.prs ?? []).map((l) => `${l.number}`).join(",");
+  // The saved states come at once; GitHub's answer replaces them.
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    void rpc<SessionPr[]>(host, M.sessionPrs, { path: ws.path })
+      .then((l) => live && setLinked(l))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [open, host, ws.path, linkedNumbers]);
+  const menu = useMemo(() => prMenu(view, linked, ws.pr), [view, linked, ws.pr]);
+  const isLinked = (n: number) => (ws.prs ?? []).some((l) => l.number === n);
+  const close = () => {
+    setOpen(false);
+    setLinking(null);
+    setRefused(null);
+  };
+  const link = async () => {
+    const text = (linking ?? "").trim();
+    if (!text) return;
+    try {
+      await rpc(host, M.sessionLinkPr, { id: ws.id, pr: text });
+      close();
+      void pollPr(host, ws.id, ws.path, Date.now(), true).catch(() => {});
+    } catch (e) {
+      setRefused(String((e as { message?: string })?.message ?? e).replace(/^[a-z_]+: /, ""));
+    }
+  };
+  const unlink = (number: number) => {
+    void rpc(host, M.sessionUnlinkPr, { id: ws.id, number })
+      .then(() => setLinked((l) => l.filter((p) => p.number !== number)))
+      .then(() => pollPr(host, ws.id, ws.path, Date.now(), true))
+      .catch((e) => errorToast(e));
+  };
+  const rows = (list: PrLine[], currentNumber: number) =>
+    list.map((p) => (
+      <PrRow
+        key={p.number}
+        p={p}
+        current={p.number === currentNumber}
+        onUnlink={isLinked(p.number) ? () => unlink(p.number) : undefined}
+        onPick={() => {
+          close();
+          void openUrl(p.url);
+        }}
+      />
+    ));
   return (
     <div className="no-drag relative">
       <button
         className="flex h-8 items-center gap-1.5 rounded-md px-2.5 ui-text-14 text-fg hover:bg-raised"
-        title={`Stack of ${view.size} pull requests`}
-        onClick={() => setOpen(!open)}
+        title={view ? `Stack of ${view.size} pull requests` : "This session's pull requests"}
+        onClick={() => (open ? close() : setOpen(true))}
       >
-        <Layers size={13} className="text-muted" />
-        <span className="tabular-nums">
-          {view.position}/{view.size}
-        </span>
+        {view ? (
+          <>
+            <Layers size={13} className="text-muted" />
+            <span className="tabular-nums">
+              {view.position}/{view.size}
+            </span>
+          </>
+        ) : (
+          <ChevronDown size={13} className="text-muted" />
+        )}
       </button>
       {open && (
         <>
-          <div data-tauri-drag-region="false" className="fixed inset-0 z-30" onClick={() => setOpen(false)} />
+          <div data-tauri-drag-region="false" className="fixed inset-0 z-30" onClick={close} />
           <div data-tauri-drag-region="false" className="absolute left-0 z-40 mt-1 max-h-[60vh] w-[360px] overflow-y-auto rounded-lg border border-border-strong bg-panel-2 py-1 shadow-2xl">
-            {view.rows.map((p) => (
-              <button
-                key={p.number}
-                title={`${p.title} · Open in browser`}
-                className={cx("flex w-full items-start gap-2.5 px-3 py-1.5 text-left hover:bg-hover", p.number === current && "bg-raised")}
-                onClick={() => {
-                  setOpen(false);
-                  void openUrl(p.url);
-                }}
-              >
-                <PrIcon className={cx("mt-1 shrink-0", prTone(p.state))} />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate ui-text-13 text-fg">{p.title}</span>
-                  <span className="block truncate ui-text-12 text-muted">
-                    #{p.number} · {p.branch}
-                    {p.draft && " · draft"}
-                  </span>
-                </span>
-                {p.number === current && <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-fg" title="This session's pull request" />}
-              </button>
-            ))}
+            {menu.stack && rows(menu.stack.rows, current.number)}
+            {menu.current && rows([menu.current], current.number)}
+            {menu.earlier.length > 0 && (
+              <>
+                <div className="px-3 pb-1 pt-2 ui-text-12 text-faint">Earlier in this session</div>
+                {rows(menu.earlier, current.number)}
+              </>
+            )}
+            <div className="mt-1 border-t border-border px-3 py-1.5">
+              {linking === null ? (
+                <button className="ui-text-13 text-muted hover:text-fg" onClick={() => setLinking("")}>
+                  Link pull request…
+                </button>
+              ) : (
+                <>
+                  <input
+                    autoFocus
+                    value={linking}
+                    placeholder="Number or link of a pull request"
+                    className="h-7 w-full rounded border border-border bg-raised px-2 ui-text-13 text-fg outline-none focus:border-border-strong"
+                    onChange={(e) => {
+                      setLinking(e.target.value);
+                      setRefused(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void link();
+                      if (e.key === "Escape") setLinking(null);
+                    }}
+                  />
+                  {refused && <div className="mt-1 ui-text-12 text-error">{refused}</div>}
+                </>
+              )}
+            </div>
           </div>
         </>
       )}
@@ -240,7 +347,7 @@ function TopActions({ host, ws }: { host: string; ws: Session }) {
         <Play size={13} fill="currentColor" strokeWidth={0} />
         <span className="@max-[340px]:hidden">Run</span>
       </button>
-      {pr && view && <StackMenu view={view} current={pr.number} />}
+      {pr && <StackMenu host={host} ws={ws} view={view} current={pr} />}
       <button
         className="no-drag group flex h-8 min-w-0 items-center gap-2 whitespace-nowrap rounded-md px-2.5 ui-text-14 text-fg hover:bg-raised"
         title={pr ? `#${pr.number} ${pr.title} · Open in browser` : "Create pull request (⇧⌘P)"}

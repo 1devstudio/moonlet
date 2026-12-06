@@ -63,7 +63,7 @@ import { spawnedNotices } from "./spawned";
 import { continueFailed, copyEntries, copyView } from "./centralCopies";
 import { parseCopyHost } from "./copyHost";
 import { currentWorkspace, isShown, lastSessionKey, restoreTarget, sharedNotice, switcherRows, workspaceMembers, wsKey, type HostWorkspaces, type WorkspaceRef } from "./workspaces";
-import { focusThrottle, knownPrs, latestPerKey, needsPrPoll } from "./prPoll";
+import { focusThrottle, knownPrs, latestPerKey, needsPrPoll, prLinkedBehindUs } from "./prPoll";
 import type { ChatItem, ChatState, ClaudeDefaults, CloneDone, CloneProgress, ProjectIdentity, ReadRequest } from "./protocol";
 import { readWaits, type ReadQueue } from "./terminalRead";
 import type { Shortcuts } from "./runActions";
@@ -1064,9 +1064,11 @@ const prPolls = latestPerKey();
 /** Reads a session's PR and records it, unless a newer poll for the same
  *  session started meanwhile; that one records instead. `askedAt` is when
  *  the check counts as made (X108). */
-export async function pollPr(host: string, sessionId: string, path: string, askedAt = Date.now()): Promise<PullRequest | null> {
+export async function pollPr(host: string, sessionId: string, path: string, askedAt = Date.now(), refresh = false): Promise<PullRequest | null> {
   const isLatest = prPolls.start(sesKey(host, sessionId));
-  const pr = await rpc<PullRequest | null>(host, M.prStatus, { path });
+  // `refresh`: the session was just opened, so a follow-up PR is looked for
+  // even when the saved one is merged (X140).
+  const pr = await rpc<PullRequest | null>(host, M.prStatus, refresh ? { path, refresh } : { path });
   if (isLatest()) recordPr(host, sessionId, pr, askedAt);
   return pr;
 }
@@ -1600,6 +1602,10 @@ function handleEvent(e: DaemonEvent) {
       // An agent opened a session (X22): say so, and leave the user where they are.
       for (const n of notices) toast(n.text, "info", { label: "Go to", run: () => selectSession(host, n.session) });
       for (const w of list) if (!w.archived) syncLayout(host, w);
+      // A PR the daemon linked (the agent's hook, another host) shows at once (X140).
+      for (const w of list) {
+        if (!w.archived && prLinkedBehindUs(w, get().prs[sesKey(host, w.id)])) void pollPr(host, w.id, w.path).catch(() => {});
+      }
       // Another member's sessions changed with it, or their records came (X88).
       if (host === "local") void loadCopies();
       break;

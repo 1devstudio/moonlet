@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { focusThrottle, knownPrs, latestPerKey, needsPrPoll } from "./prPoll";
+import { focusThrottle, knownPrs, latestPerKey, needsPrPoll, prLinkedBehindUs } from "./prPoll";
 
 describe("needsPrPoll", () => {
   it("stops polling a session once its PR is merged", () => {
@@ -73,5 +73,19 @@ describe("knownPrs", () => {
   it("keeps a PR the app has already polled over a saved one", () => {
     const got = knownPrs("local", { "local/s1": open }, { s1: { pr: merged, checked_at: 1_000 } });
     expect(got).toEqual({ prs: {}, checkedAt: {} });
+  });
+});
+
+describe("prLinkedBehindUs", () => {
+  it("is true when the daemon's PR for a session is not the one the app holds (an agent's hook linked one, X140)", () => {
+    expect(prLinkedBehindUs({ pr: 21 }, { number: 12 })).toBe(true);
+    expect(prLinkedBehindUs({ pr: 21 }, null)).toBe(true);
+  });
+
+  it("is false when they agree, when the daemon has none, and before the app has polled at all", () => {
+    expect(prLinkedBehindUs({ pr: 12 }, { number: 12 })).toBe(false);
+    expect(prLinkedBehindUs({ pr: null }, { number: 12 })).toBe(false);
+    expect(prLinkedBehindUs({}, null)).toBe(false);
+    expect(prLinkedBehindUs({ pr: 21 }, undefined)).toBe(false);
   });
 });
