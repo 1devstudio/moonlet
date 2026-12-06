@@ -225,8 +225,8 @@ pub fn detect(clock: &mut Log, now_ms: u64, mine: &Manifest, disk: &Disk) -> Man
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Head {
     pub files: Manifest,
-    /// Every stamp that was once the head of its path, as offered: an
-    /// offer naming one again (a reply it never got) is old news.
+    /// Every stamp offered and taken in, as offered, whether it won or
+    /// lost: an offer naming one again (a reply it never got) is old news.
     pub seen: BTreeSet<Stamp>,
     /// Each stamp clamped, by the stamp it was taken as: a change made on
     /// top of it before its author heard back names the first as its base.
