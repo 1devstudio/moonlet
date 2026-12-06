@@ -111,7 +111,8 @@ export interface HitGroup {
 }
 
 /**
- * A search line as text: no bidi controls, heading marks, list bullets or table pipes; a
+ * A search line as text: no bidi controls, heading marks, list bullets, table
+ * pipes, emphasis or code marks, or HTML tags (a word's own `_` stays); a
  * link as its text, an image as its alt text, and no address at all, also
  * where the daemon's 200-character window cut one short.
  */
@@ -124,6 +125,10 @@ export function hitText(line: string): string {
     .replace(/\]\([^)]*\)?/g, "")
     .replace(/<[a-z][a-z0-9+.-]*:[^>]*>?/gi, "")
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S*/gi, "")
+    .replace(/<\/?[a-z][a-z0-9-]*(?:\s[^<>]*)?\/?>/gi, "")
+    .replace(/\*\*|__|`/g, "")
+    .replace(/(^|[^\w*])[*_](?=[^\s*_])/g, "$1")
+    .replace(/([^\s*_])[*_](?=[^\w*]|$)/g, "$1")
     .replace(/\s+/g, " ")
     .trim();
 }
