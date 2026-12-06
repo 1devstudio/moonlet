@@ -1,7 +1,7 @@
 // The team wiki on the phone (X142 phase 5): the list, search and a read-only
 // page. Grouping, titles, ages and search lines come from the desktop's
 // teamWiki.ts. Titles and search lines are teammate-written: text in <bdi>.
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, BookOpen, ChevronLeft, ChevronRight, Clock, Search, Users, X } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { DaemonError, rpc } from "@desktop/lib/daemon";
@@ -318,6 +318,12 @@ export function WikiRow({ host, workspace, from, memory = false, name }: { host:
 
 export function WikiScreen({ screen }: { screen: WikiScreenRef }) {
   const back = backLabel(screen);
+  // The list and a page share one scroller: a page opens at its top, and Back finds the list where it was.
+  const scroller = useRef<HTMLDivElement>(null);
+  const listTop = useRef(0);
+  useLayoutEffect(() => {
+    if (scroller.current) scroller.current.scrollTop = screen.path === null ? listTop.current : 0;
+  }, [screen.path]);
   return (
     <div className="flex h-full flex-col bg-window">
       <header className="flex flex-none items-center px-1 pb-1" style={{ paddingTop: "calc(var(--safe-top) + 6px)" }}>
@@ -326,7 +332,14 @@ export function WikiScreen({ screen }: { screen: WikiScreenRef }) {
           {back.text}
         </button>
       </header>
-      <div className="scroll min-h-0 flex-1 overflow-x-hidden px-4" style={{ paddingBottom: "calc(2rem + var(--safe-bottom))" }}>
+      <div
+        ref={scroller}
+        onScroll={(e) => {
+          if (screen.path === null) listTop.current = e.currentTarget.scrollTop;
+        }}
+        className="scroll min-h-0 flex-1 overflow-x-hidden px-4"
+        style={{ paddingBottom: "calc(2rem + var(--safe-bottom))" }}
+      >
         {screen.path === null ? (
           <>
             <h1 className="m-0 text-[28px] font-semibold tracking-[-0.01em]">Wiki</h1>
