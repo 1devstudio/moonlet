@@ -254,7 +254,16 @@ fn ensure_wiki(shared: &Path) -> Result<()> {
     let (home, rel) = in_team(shared, "wiki/index.md")?;
     let index = confined(&home, &rel)?;
     match std::fs::symlink_metadata(&index) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => write(&home, &rel, "")?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            use std::os::unix::fs::OpenOptionsExt;
+            // Made only while still absent: a file made since, by an editor
+            // or a sync, is the team's and kept as it is.
+            let made = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&index);
+            match made {
+                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e.into()),
+                _ => {}
+            }
+        }
         Err(e) => return Err(e.into()),
         Ok(_) if read_in(&home, &rel).is_none() => {
             tracing::warn!("the team's index {} cannot be read as text; left as it is", index.display());
