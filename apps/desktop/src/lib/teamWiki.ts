@@ -277,6 +277,13 @@ export const readWikiPage = (call: WikiCall, workspace: string, path: string) =>
 export const searchWiki = (call: WikiCall, workspace: string, query: string) =>
   call<WikiHits>("team.wiki_search", { workspace, query });
 
+/** How long the app waits to ask for the list again: 2 s while the host has
+ *  not indexed a page yet (5f), so its title and History day show; null once
+ *  every page is indexed. */
+export function listAgainIn(l: Pick<WikiList, "pages">): number | null {
+  return l.pages.some((p) => p.pending) ? 2000 : null;
+}
+
 /** The page the wiki opens on: the index, else the first page; null with none. */
 export function firstPage(pages: WikiPage[]): string | null {
   return (pages.find((p) => p.group === "index") ?? pages[0])?.path ?? null;

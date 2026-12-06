@@ -23,6 +23,7 @@ import {
   hitGroups,
   isStale,
   staleSince,
+  listAgainIn,
   listWiki,
   longDate,
   pageTitle,
@@ -176,6 +177,17 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
     );
   }, [call, workspace]);
   useEffect(load, [load]);
+  // A page the host has not indexed yet shows its file name: ask again until it is read (5f).
+  useEffect(() => {
+    const ms = list && listAgainIn(list);
+    if (!ms) return;
+    let live = true;
+    const t = setTimeout(() => listWiki(call, workspace).then((l) => live && setList(l), () => {}), ms);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [list, call, workspace]);
 
   const readPage = useCallback(
     (path: string) => {
