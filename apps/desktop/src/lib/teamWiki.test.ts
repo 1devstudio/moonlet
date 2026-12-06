@@ -108,6 +108,15 @@ describe("dates", () => {
     expect(isStale({ changed: 1_788_868_800_000 }, NOW)).toBe(false);
   });
 
+  it("marks no page stale that the host's index has not read yet, however old its file (5f)", () => {
+    const now = new Date(2026, 11, 6, 12).getTime();
+    const old = new Date(2026, 1, 3, 12).getTime();
+    expect(isStale({ changed: old, pending: true }, now)).toBe(false);
+    expect(staleSince({ changed: old, pending: true }, now)).toBe(null);
+    // Once read, the old file counts again.
+    expect(staleSince({ changed: old }, now)).toBe("no change since 3 Feb 2026");
+  });
+
   it("counts stale from the page's newest History day, and says which day it counts from", () => {
     const now = new Date(2026, 11, 6, 12).getTime();
     const fresh = new Date(2026, 11, 5, 12).getTime();
