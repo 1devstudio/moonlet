@@ -280,7 +280,7 @@ function PageView({ screen, path }: { screen: WikiScreenRef; path: string }) {
       {read === null && <Skeleton />}
       {read?.error && <Failed title="Couldn't read this page" error={read.error} onRetry={() => setRound((r) => r + 1)} />}
       {read?.text?.cut && <span className="text-[13px] text-muted">Only the page's first MiB is shown.</span>}
-      {read?.text && <div className="chat-md wiki-doc selectable pt-2 text-[15px] leading-[1.5]" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />}
+      {read?.text && <div className="chat-md wiki-doc selectable pt-2 text-[15px] leading-[1.5] [&_.code-block>pre]:pt-8!" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />}
     </article>
   );
 }
