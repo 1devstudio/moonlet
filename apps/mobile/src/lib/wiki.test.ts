@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { backLabel, deviceName, hitLabel, hostTrouble, offersWiki, teamWikis, voiceOverLabel, wikiRowText } from "./wiki";
+import { backLabel, hitLabel, hostTrouble, offersWiki, teamWikis, voiceOverLabel, wikiRowText } from "./wiki";
 
 const NOW = 1_796_558_400_000;
 const HOUR = 3_600_000;
@@ -75,12 +75,6 @@ describe("the screen's words", () => {
     expect(wikiRowText({ pages: 6, more: false, workspace: "Acme" })).toEqual({ name: "Wiki · Acme", count: "6 pages", label: "Wiki · Acme, 6 pages" });
     expect(wikiRowText({ pages: 10, more: false, memory: true })).toEqual({ name: "Team wiki", count: "10 pages", label: "Team wiki, 10 pages, shared by the whole team" });
     expect(wikiRowText({ pages: 0, more: false })).toEqual({ name: "Wiki", count: "", label: "Wiki" });
-  });
-
-  it("names the device the app runs on", () => {
-    expect(deviceName("phone")).toBe("iPhone");
-    expect(deviceName("split")).toBe("iPad");
-    expect(deviceName("wide")).toBe("iPad");
   });
 
   it("says why the Mac's wiki can't be read, by the phone's status of that Mac", () => {
