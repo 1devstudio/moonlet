@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hitLabel, rowLabel } from "./wiki";
+import { hitLabel, offersWiki, rowLabel, teamWikis } from "./wiki";
 
 const NOW = 1_796_558_400_000;
 const HOUR = 3_600_000;
@@ -22,5 +22,42 @@ describe("wiki row labels", () => {
     expect(hitLabel(p, ["A release tag on main deploys to production from studio-mini."], NOW)).toBe(
       "Deploys, reblnc, changed 2 weeks ago. A release tag on main deploys to production from studio-mini.",
     );
+  });
+});
+
+describe("teamWikis", () => {
+  const team = {
+    mac: [
+      { workspace: "personal", name: "Mira" },
+      { workspace: "personal", name: "Quinn" },
+      { workspace: "acme", name: "Dez" },
+    ],
+    box: [{ workspace: "data", name: "Bo" }],
+  };
+  const connected = (host: string) => host !== "box";
+
+  it("is the shown workspace's wiki alone, once one is chosen", () => {
+    expect(teamWikis({ host: "mac", id: "acme" }, team, connected)).toEqual([{ host: "mac", workspace: "acme" }]);
+    expect(teamWikis({ host: "box", id: "data" }, team, connected)).toEqual([]);
+  });
+
+  it("is each workspace with teammates on a connected host, with all workspaces shown", () => {
+    expect(teamWikis(null, team, connected)).toEqual([
+      { host: "mac", workspace: "personal" },
+      { host: "mac", workspace: "acme" },
+    ]);
+  });
+});
+
+describe("offersWiki", () => {
+  it("offers the wiki once it is read, or when reading it failed on this host", () => {
+    expect(offersWiki({ listed: true, errorCode: null })).toBe(true);
+    expect(offersWiki({ listed: false, errorCode: "failed" })).toBe(true);
+  });
+
+  it("offers nothing while reading, or when the host's moonletd has no wiki for phones", () => {
+    expect(offersWiki({ listed: false, errorCode: null })).toBe(false);
+    expect(offersWiki({ listed: false, errorCode: "forbidden" })).toBe(false);
+    expect(offersWiki({ listed: false, errorCode: "unknown_method" })).toBe(false);
   });
 });
