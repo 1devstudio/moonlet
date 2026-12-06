@@ -425,7 +425,11 @@ pub fn copy_wiki(shared: &Path, day: &str, projects: &[String]) -> Result<Option
     let made = (|| -> Result<()> {
         make_folders(&home, &tmp)?;
         let made_as = std::fs::symlink_metadata(confined(&home, &tmp)?)?.ino();
-        for rel in wiki_pages(&w, projects).0 {
+        let (pages, more) = wiki_pages(&w, projects);
+        if more {
+            notes.push(format!("the wiki holds over 5,000 entries; only the pages among the first 5,000 are copied"));
+        }
+        for rel in pages {
             let Some(text) = read_in(&w, &rel) else {
                 let file = std::fs::symlink_metadata(w.join(&rel)).is_ok_and(|m| m.is_file());
                 notes.push(format!("{rel}: {}", if file { "not UTF-8 text, left out" } else { "no longer a file, left out" }));
@@ -690,13 +694,6 @@ fn wiki_paths(shared: &Path, projects: &[String]) -> (PathBuf, String, Vec<Strin
     (home, rel, pages, more)
 }
 
-/// The wiki's pages in `shared` that read as text, in the list's order,
-/// each read when the walk gets to it; and whether there were more.
-fn wiki_texts(shared: &Path, projects: &[String]) -> (impl Iterator<Item = (String, String, u64)>, bool) {
-    let (home, rel, pages, more) = wiki_paths(shared, projects);
-    (pages.into_iter().filter_map(move |p| read_text(&home, &format!("{rel}/{p}")).ok().map(|(text, _, changed)| (p, text, changed))), more)
-}
-
 /// Page `path` of the team's wiki in `shared` (X142), at most 1 MiB of it.
 /// Only a [page](is_wiki_page) is read, through no link and only as a file;
 /// the errors name no path.
@@ -718,6 +715,8 @@ pub fn wiki_read(shared: &Path, path: &str, projects: &[String]) -> Result<WikiT
 const WIKI_HITS: usize = 50;
 const WIKI_HITS_A_PAGE: usize = 3;
 const WIKI_HIT_CHARS: usize = 200;
+/// The most a wiki search reads of its pages (Kevin S1).
+const SEARCH_READ_MOST: u64 = 32 * 1024 * 1024;
 
 /// The lines of the wiki's pages in `shared` that hold `query` as plain
 /// text, whatever its case (X142), in the list's order.
@@ -726,9 +725,25 @@ pub fn wiki_search(shared: &Path, projects: &[String], query: &str) -> Result<Wi
     if !(1..=200).contains(&query.trim().chars().count()) {
         bail!("a search is 1 to 200 characters");
     }
-    let (pages, walked_more) = wiki_texts(shared, projects);
+    let (home, rel, pages, walked_more) = wiki_paths(shared, projects);
     let mut found = WikiHits { hits: Vec::new(), more: walked_more };
-    for (path, text, _) in pages {
+    let mut read = 0;
+    for path in pages {
+        // A page read whole would go over what a search reads: stop here.
+        if read + READ_MOST + 1 > SEARCH_READ_MOST {
+            found.more = true;
+            break;
+        }
+        let text = match read_text(&home, &format!("{rel}/{path}")) {
+            Ok((text, _, _)) => text,
+            // Read all the same, as far as the limit: counted as all of it.
+            Err(Unread::NotText) => {
+                read += READ_MOST + 1;
+                continue;
+            }
+            Err(_) => continue,
+        };
+        read += text.len() as u64;
         let mut on_page = 0;
         for (n, line) in text.lines().enumerate() {
             // Lowercased a character at a time, each lowercased character
@@ -2064,15 +2079,54 @@ mod tests {
     fn the_list_looks_at_5000_entries_at_most() {
         let (_root, _dir, shared) = folders();
         let w = wiki(&shared);
-        for n in 0..5_000 {
-            std::fs::write(w.join(format!("team/p-{n:04}.md")), "x\n").unwrap();
+        page(&w, "team/naming.md", "x\n");
+        // Entries that are no page count too.
+        for n in 0..4_999 {
+            std::fs::write(w.join(format!("team/n-{n:04}.txt")), "x\n").unwrap();
         }
         let list = wiki_list(&shared, &[]);
-        assert_eq!((list.pages.len(), list.more), (5_001, false));
-        std::fs::write(w.join("team/p-5000.md"), "x\n").unwrap();
-        let list = wiki_list(&shared, &[]);
-        assert_eq!((list.pages.len(), list.more), (5_001, true));
-        assert_eq!(wiki_search(&shared, &[], "x").unwrap().more, true);
+        assert_eq!((list.pages.len(), list.more), (2, false));
+        assert_eq!(wiki_search(&shared, &[], "x").unwrap(), WikiHits { hits: vec![hit("team/naming.md", 1, "x")], more: false });
+        std::fs::write(w.join("team/n-4999.txt"), "x\n").unwrap();
+        assert!(wiki_list(&shared, &[]).more);
+        assert!(wiki_search(&shared, &[], "x").unwrap().more);
+        // The nightly copy is walked the same way, and says what it left out.
+        let notes = copy_wiki(&shared, "2026-12-05", &[]).unwrap().unwrap();
+        assert_eq!(notes, ["the wiki holds over 5,000 entries; only the pages among the first 5,000 are copied"]);
+    }
+
+    /// X142 phase 3 (Kevin S1): a search reads 32 MiB at most: 40 pages of
+    /// 1 MiB, the word on the last, give no hit and say there is more.
+    #[test]
+    fn a_search_reads_32_mib_at_most() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        let mib = "a\n".repeat(512 * 1024);
+        for n in 0..39 {
+            std::fs::write(w.join(format!("team/p-{n:02}.md")), &mib).unwrap();
+        }
+        std::fs::write(w.join("team/p-39.md"), format!("needle\n{}", &mib[7..])).unwrap();
+        assert_eq!(wiki_search(&shared, &[], "needle").unwrap(), WikiHits { hits: vec![], more: true });
+        // Under the cap the same page is found.
+        for n in 0..20 {
+            std::fs::remove_file(w.join(format!("team/p-{n:02}.md"))).unwrap();
+        }
+        assert_eq!(wiki_search(&shared, &[], "needle").unwrap(), WikiHits { hits: vec![hit("team/p-39.md", 1, "needle")], more: false });
+    }
+
+    /// X142 phase 3 (Kevin S1): a page that is not text is read too, and
+    /// counts toward what a search reads.
+    #[test]
+    fn a_search_counts_pages_that_are_not_text() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        let mut bytes = vec![b'a'; 1024 * 1024];
+        bytes[0] = 0xff;
+        for n in 0..39 {
+            std::fs::write(w.join(format!("team/p-{n:02}.md")), &bytes).unwrap();
+        }
+        std::fs::write(w.join("team/p-39.md"), "needle\n").unwrap();
+        assert_eq!(wiki_search(&shared, &[], "needle").unwrap(), WikiHits { hits: vec![], more: true });
     }
 
     /// X142 phase 3: no wiki folder is an empty wiki, not a refused one.
