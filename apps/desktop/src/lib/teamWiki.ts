@@ -169,9 +169,9 @@ export function wikiLink(href: string, from: string, pages: WikiPage[]): string 
   return pages.some((p) => p.path === path) ? path : null;
 }
 
-/** "13 pages", "1 page"; `more` (the list is not whole) adds a "+". */
+/** "13 pages", "1 page", "1,234 pages"; `more` (the list is not whole) adds a "+". */
 export function pageCount(pages: number, more: boolean): string {
-  return `${pages}${more ? "+" : ""} page${pages === 1 && !more ? "" : "s"}`;
+  return `${pages.toLocaleString("en-US")}${more ? "+" : ""} page${pages === 1 && !more ? "" : "s"}`;
 }
 
 /** "Personal · 13 pages · written by the team, read only here". */
