@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { markParts } from "./artifacts";
-import { firstPage, groupLabel, headLine, pageCount, shownRows, searchLine, searchNote, unavailableLine, hitGroups, wikiLink, isStale, longDate, pageTitle, rowLabel, shortAge, wikiGroups } from "./teamWiki";
+import { firstPage, groupLabel, headLine, pageCount, shownRows, historyGo, historyStep, searchLine, searchNote, unavailableLine, hitGroups, wikiLink, isStale, longDate, pageTitle, rowLabel, shortAge, wikiGroups } from "./teamWiki";
 import { hitText } from "./teamWiki";
 
 const page = (path: string, title: string, changed = 0, group?: "index" | "team" | "project", project?: string) => ({
@@ -285,5 +285,18 @@ describe("the page's choices", () => {
     expect(shownRows(team, false)).toEqual({ rows: many.slice(0, 8), showAll: 10 });
     expect(shownRows(team, true)).toEqual({ rows: many, showAll: 0 });
     expect(shownRows(wikiGroups(many.slice(0, 8))[0], false)).toEqual({ rows: many.slice(0, 8), showAll: 0 });
+  });
+
+  it("goes back and forward through the pages read, a new page dropping the ones ahead", () => {
+    let h = historyGo({ at: -1, paths: [] }, "index.md");
+    h = historyGo(h, "team/naming.md");
+    h = historyGo(h, "team/naming.md");
+    expect(h).toEqual({ at: 1, paths: ["index.md", "team/naming.md"] });
+    h = historyStep(h, -1);
+    expect(h.paths[h.at]).toBe("index.md");
+    expect(historyStep(h, -1)).toEqual(h);
+    h = historyGo(h, "team/release-process.md");
+    expect(h).toEqual({ at: 1, paths: ["index.md", "team/release-process.md"] });
+    expect(historyStep(h, 1)).toEqual(h);
   });
 });
