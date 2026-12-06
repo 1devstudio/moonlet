@@ -1169,7 +1169,8 @@ pub struct WikiList {
     pub available: bool,
     /// `folders`: a wiki folder is missing or a link; `path`: its path
     /// holds characters no rule can name; `contents`: it holds something
-    /// that is no page.
+    /// that is no page; `size`: it is past the walk's caps (over 5,000
+    /// entries, or a folder three deep).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// `index.md` first, then `team/`, then each project by name.
