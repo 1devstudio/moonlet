@@ -266,7 +266,7 @@ function PageView({ screen, path }: { screen: WikiScreenRef; path: string }) {
   };
   return (
     <article aria-label="Wiki page" className="flex flex-col gap-1 pt-1">
-      <span className="truncate text-[12.5px] text-muted">{path}</span>
+      <span className="font-mono text-[12px] leading-snug break-all text-muted">{path}</span>
       <h1 className="m-0 text-[20px] leading-tight font-semibold">
         <bdi>{title}</bdi>
       </h1>
