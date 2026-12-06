@@ -21,6 +21,20 @@ pub fn created_prs(command: &str, stdout: &str, stderr: &str) -> Vec<PrRef> {
     }
 }
 
+/// What a user typed to link a PR: its number (`12` or `#12`), or the URL
+/// of its page, whose number and URL are both returned.
+pub fn parse_pr_input(input: &str) -> Option<(u64, Option<String>)> {
+    let input = input.trim();
+    if let Some(digits) = input.strip_prefix('#').or(Some(input)).filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())) {
+        return digits.parse().ok().filter(|n| *n > 0).map(|n| (n, None));
+    }
+    let input = input.trim_end_matches('/');
+    match pr_urls(input).as_slice() {
+        [one] if one.url == input => Some((one.number, Some(one.url.clone()))),
+        _ => None,
+    }
+}
+
 /// Whether one of the command's simple commands is `gh <words…>`.
 fn runs(command: &str, words: &[&str]) -> bool {
     command
@@ -79,6 +93,17 @@ mod tests {
             created_prs("cd app && gh stack submit --auto", out, err),
             [pr("acme/shop", 21), pr("acme/shop", 22), pr("acme/shop", 23)]
         );
+    }
+
+    #[test]
+    fn a_number_or_the_url_of_a_prs_page_names_a_pr_and_nothing_else_does() {
+        assert_eq!(parse_pr_input("12"), Some((12, None)));
+        assert_eq!(parse_pr_input(" #12 "), Some((12, None)));
+        assert_eq!(parse_pr_input("https://github.com/acme/shop/pull/12"), Some((12, Some("https://github.com/acme/shop/pull/12".into()))));
+        assert_eq!(parse_pr_input("https://github.com/acme/shop/pull/12/"), Some((12, Some("https://github.com/acme/shop/pull/12".into()))));
+        for no in ["", "0", "not a pr", "https://github.com/acme/shop/issues/12", "see https://github.com/acme/shop/pull/12", "-3", "12abc"] {
+            assert_eq!(parse_pr_input(no), None, "{no:?}");
+        }
     }
 
     /// A command that only shows a PR, or merely mentions the command that

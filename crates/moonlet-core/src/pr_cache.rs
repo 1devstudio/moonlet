@@ -66,6 +66,15 @@ struct Saved {
     /// `<project id>#<PR number>` → when that PR was found in no stack.
     #[serde(default)]
     unstacked: BTreeMap<String, u64>,
+    /// `<project id>#<PR number>` → a merged PR, which cannot change (X140).
+    #[serde(default)]
+    merged: BTreeMap<String, KnownPrAt>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct KnownPrAt {
+    pr: PullRequest,
+    checked_at: u64,
 }
 
 pub struct PrCache {
@@ -156,6 +165,23 @@ impl PrCache {
             .copied()
     }
 
+    /// The merged PR `number` of `project`, as saved.
+    pub fn merged(&self, project: &str, number: u64) -> Option<PullRequest> {
+        let saved = self.saved.lock().unwrap();
+        saved.merged.get(&unstacked_key(project, number)).map(|k| k.pr.clone())
+    }
+
+    /// Saves `pr` of `project` when it is merged; any other state can still
+    /// change, so it is not.
+    pub fn set_merged(&self, project: &str, pr: &PullRequest, now: u64) {
+        if pr.state != "merged" {
+            return;
+        }
+        let mut saved = self.saved.lock().unwrap();
+        saved.merged.insert(unstacked_key(project, pr.number), KnownPrAt { pr: pr.clone(), checked_at: now });
+        self.save(&mut saved, now);
+    }
+
     /// Saves `stack`, fetched at `now`, in place of its older copy.
     pub fn set_stack(&self, project: &str, stack: &PrStack, now: u64) {
         let mut saved = self.saved.lock().unwrap();
@@ -190,6 +216,7 @@ impl PrCache {
             stacks.retain(|k| now.saturating_sub(k.checked_at) < STACK_KEPT_MS);
         }
         saved.stacks.retain(|_, stacks| !stacks.is_empty());
+        saved.merged.retain(|_, k| now.saturating_sub(k.checked_at) < STACK_KEPT_MS);
         let write = || -> anyhow::Result<()> {
             use std::os::unix::fs::OpenOptionsExt;
             if let Some(dir) = self.file.parent() {
@@ -236,6 +263,34 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    /// X140: a merged PR is saved by number and answers without GitHub; an
+    /// open one can still change, so it is not saved.
+    #[test]
+    fn a_merged_pr_is_saved_by_number_and_an_open_one_is_not() {
+        let pr = |number: u64, state: &str| PullRequest {
+            number,
+            url: format!("https://github.com/acme/web/pull/{number}"),
+            state: state.into(),
+            title: format!("PR {number}"),
+            checks: Vec::new(),
+            review_decision: None,
+            draft: false,
+            head_oid: None,
+            updated_at: None,
+            created_at: None,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let cache = PrCache::load(dir.path().join("prs.json"));
+        cache.set_merged("p1", &pr(12, "merged"), 1_000);
+        cache.set_merged("p1", &pr(13, "open"), 1_000);
+        assert_eq!(cache.merged("p1", 12).map(|p| p.title), Some("PR 12".to_string()));
+        assert_eq!(cache.merged("p1", 13), None);
+        assert_eq!(cache.merged("p2", 12), None, "another project's PR 12 is another PR");
+        // It is still there after the daemon starts again.
+        let again = PrCache::load(dir.path().join("prs.json"));
+        assert!(again.merged("p1", 12).is_some());
     }
 
     #[test]

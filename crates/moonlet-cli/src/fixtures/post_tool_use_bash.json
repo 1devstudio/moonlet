@@ -1,0 +1,25 @@
+{
+  "session_id": "3f1c9a42-7b1e-4d0a-9c55-0d2c1f6a8e10",
+  "transcript_path": "/Users/alex/.claude/projects/-Users-alex--moonlet-worktrees-shop-fix-cart/3f1c9a42-7b1e-4d0a-9c55-0d2c1f6a8e10.jsonl",
+  "cwd": "/Users/alex/.moonlet/worktrees/shop/fix-cart",
+  "prompt_id": "a41b7c02-5d3e-4f6a-8b19-2e7d90c3f154",
+  "permission_mode": "bypassPermissions",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "echo https://github.com/acme/shop/pull/12",
+    "description": "Echo first PR URL"
+  },
+  "tool_response": {
+    "stdout": "https://github.com/acme/shop/pull/12",
+    "stderr": "",
+    "interrupted": false,
+    "isImage": false,
+    "noOutputExpected": false
+  },
+  "tool_use_id": "toolu_01UR4fAj9uHivwgdGyb35Nwc",
+  "duration_ms": 1774
+}
