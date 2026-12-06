@@ -98,6 +98,7 @@ impl Store {
         self.dir.join("objects").join(&hex[..2]).join(hex)
     }
 
+    /// The store's folder, `team/.store/<kind>/<workspace>`.
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -122,7 +123,9 @@ impl Store {
         total
     }
 
-    /// Keeps `bytes`, at most [`BLOB_CAP`], and gives its id.
+    /// Keeps `bytes`, at most [`BLOB_CAP`], and gives its id. A blob no head
+    /// names yet is kept by a sweep only when the caller lists it as in
+    /// flight.
     pub fn put(&self, bytes: &[u8]) -> Result<Blob> {
         use sha2::{Digest, Sha256};
         if bytes.len() as u64 > BLOB_CAP {
@@ -132,8 +135,6 @@ impl Store {
         let file = self.blob_file(&blob);
         let _lock = self.lock()?;
         if self.get(&blob).is_some() {
-            // Used again: a sweep running now keeps it.
-            std::fs::File::open(&file)?.set_modified(std::time::SystemTime::now())?;
             return Ok(blob);
         }
         let fan = file.parent().expect("a blob is in its fan-out folder");
