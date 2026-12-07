@@ -1361,6 +1361,8 @@ fn design_changes(ws: &str, slug: &str) -> Vec<(&'static str, Value)> {
         ("design.share", d(json!({}))),
         ("design.unshare", d(json!({ "into": ws }))),
         ("design.agent.start", d(json!({ "fresh": false }))),
+        ("design.adopt", d(json!({}))),
+        ("design.system.update", d(json!({}))),
         ("design.remove", d(json!({}))),
     ]
 }
@@ -1415,13 +1417,61 @@ async fn every_call_that_changes_a_design_is_refused_on_a_copy_and_not_on_this_m
         let refused = try_call(&book, method, params).await.unwrap_err();
         assert!(refused.contains("not_owner"), "{method} on a copy: {refused}");
     }
-    let starts_an_agent = ["design.agent.start", "design.settle", "design.system.sync", "design.share", "design.unshare"];
+    let starts_an_agent = ["design.agent.start", "design.adopt", "design.settle", "design.system.sync", "design.share", "design.unshare"];
     let own = design_changes(&minis, "billing").into_iter().chain(system_changes(&minis, "billing-web"));
     for (method, params) in own.filter(|(m, _)| !starts_an_agent.contains(m)) {
         if let Err(e) = try_call(&book, method, params).await {
             assert!(!e.contains("not_owner"), "{method} on the MacBook's own: {e}");
         }
     }
+}
+
+/// The design calls that work on a copy, as the daemon's `ON_COPIES`:
+/// they read it, or make a new item of this member's own.
+const ON_COPIES: &[&str] = &[
+    "design.systems",
+    "design.system.create",
+    "design.list",
+    "design.cards",
+    "design.file",
+    "design.standalone",
+    "design.comments",
+    "design.history",
+    "design.page",
+    "design.kit",
+    "design.detect",
+    "design.open",
+    "design.create",
+    "design.copy",
+    "design.move",
+    "design.snap",
+    "design.render.ready",
+    "design.render.done",
+];
+
+/// The central host's object store for copies, not a design's folder:
+/// members' daemons only.
+const OBJECT_STORE: &[&str] = &["design.offer", "design.fetch"];
+
+// SAN-17 G3: every design call in the method table is one a copy refuses
+// (tested above), one that works on a copy, or the object store, so a new
+// one cannot be missed.
+#[test]
+fn every_design_call_is_refused_on_a_copy_or_left_to_copies_on_purpose() {
+    let table = include_str!("../../moonlet-proto/src/methods.rs");
+    let methods: Vec<&str> = table
+        .lines()
+        .filter(|l| l.starts_with("pub const DESIGN_"))
+        .filter_map(|l| l.split('"').nth(1))
+        .collect();
+    assert!(methods.contains(&"design.write_page"), "{methods:?}");
+    let tested: Vec<&str> =
+        design_changes("w", "s").into_iter().chain(system_changes("w", "s")).map(|(m, _)| m).collect();
+    let missed: Vec<&str> = methods
+        .into_iter()
+        .filter(|m| !tested.contains(m) && !ON_COPIES.contains(m) && !OBJECT_STORE.contains(m))
+        .collect();
+    assert_eq!(missed, Vec::<&str>::new());
 }
 
 /// `method` on `d`, with its error's code when it fails.
