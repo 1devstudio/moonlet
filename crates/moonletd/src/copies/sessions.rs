@@ -524,20 +524,7 @@ impl DesignCopies {
         let root = self.home.join("sync-leftovers");
         let name = format!("design-session-{}-{}", r.session, r.slug);
         tokio::task::spawn_blocking(move || -> Result<()> {
-            let dir = crate::sync::make_leftovers_folder(&root, &name)?;
-            let written = (|| -> Result<()> {
-                for (path, bytes) in &files {
-                    let rel = path.strip_prefix("files/").unwrap_or(path);
-                    let to = dir.join(rel);
-                    std::fs::create_dir_all(to.parent().context("no folder")?)?;
-                    std::fs::write(to, bytes)?;
-                }
-                Ok(())
-            })();
-            if written.is_err() {
-                let _ = std::fs::remove_dir_all(&dir);
-            }
-            written
+            super::write_leftovers(&root, &name, &files)
         })
         .await??;
         tracing::info!(session = r.session, slug = r.slug, "kept a session design's changes in sync-leftovers");

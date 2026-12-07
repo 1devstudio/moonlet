@@ -55,11 +55,13 @@ impl Rec {
                 slug: text("slug")?,
             },
             name: text("name").unwrap_or_default(),
-            owner: text("owner")?,
+            // An owner that cannot be read is nobody's: the record still
+            // names its place, which is then never this member's own.
+            owner: text("owner").unwrap_or_default(),
             tree: text("tree"),
             // Only the owner's own field: each member writes its own.
-            agent: fields
-                .get(&agent_field(&text("owner")?))
+            agent: text("owner")
+                .and_then(|o| fields.get(&agent_field(&o)))
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
         })
@@ -152,6 +154,11 @@ pub enum Step {
     Repoint { id: String, item: Item },
     /// An item whose record is gone: its copy goes.
     Drop { id: String, item: Item, owned: bool },
+    /// A folder nothing kept names in another member's place, as SAN-13 P9
+    /// left them, or copies.json lost, emptied or without its entry: that
+    /// member's copy again, never this member's own, taking `tree`, what
+    /// it held set aside when it differs.
+    Adopt { id: String, item: Item, tree: String },
 }
 
 /// What an owner does with a tree a former owner published late (X71):
@@ -276,22 +283,27 @@ fn plan_current(
             item: (*to).clone(),
         });
     }
+    let mut adopted: BTreeSet<&String> = BTreeSet::new();
     for item in folders
         .iter()
         .filter(|i| !tracked.contains(i) && !found.contains(*i))
     {
-        let placed = records.values().find(|r| r.item == *item);
+        let placed = records.iter().find(|(_, r)| r.item == *item);
+        let mine = records.values().any(|r| r.item == *item && r.owner == me);
         match placed {
             // This member's own, its record already made: kept again.
-            Some(r) if r.owner == me => continue,
-            Some(_) => {
-                let to = free(item, &taken);
-                taken.insert(to.clone());
-                steps.push(Step::Claim {
+            Some(_) if mine => continue,
+            Some((id, r)) if !merged.contains_key(&item.workspace) && r.tree.is_some() => {
+                adopted.insert(id);
+                steps.push(Step::Adopt {
+                    id: id.clone(),
                     item: item.clone(),
-                    rename: Some(to.slug),
+                    tree: r.tree.clone().unwrap_or_default(),
                 });
             }
+            // Never claimed in another member's place, nor published: it
+            // waits, read only, for a tree to adopt it with.
+            Some(_) => {}
             None => steps.push(Step::Claim {
                 item: item.clone(),
                 rename: None,
@@ -308,6 +320,9 @@ fn plan_current(
         .collect();
     for (id, r) in records {
         let local = kept.get(id);
+        if adopted.contains(id) {
+            continue;
+        }
         if !keeper(id, r) {
             // Another record has this place: the one of this member's own
             // moves; another member's waits for its owner to move it.
@@ -374,6 +389,53 @@ fn plan_current(
     steps
 }
 
+/// Who owns an item another member owns: its worker id, its name and
+/// whether its agent works.
+pub type Owner = (String, String, bool);
+
+/// The owner of each item another member owns, by where its copy is here,
+/// given what this member keeps and the account's records (by id). The
+/// account's record decides, not what this member noted, so a member that
+/// lost an item refuses changes to it at once. Whatever cannot be told
+/// counts as another member's, never this member's own (SAN-17): a copy
+/// whose record is gone or cannot be read, and an item nothing kept names
+/// at the place of another member's record and of none of this member's.
+pub fn owners_of(
+    me: &str,
+    kept: &BTreeMap<String, Local>,
+    records: &BTreeMap<String, Rec>,
+    names: &BTreeMap<String, String>,
+) -> BTreeMap<Item, Owner> {
+    let owner = |r: &Rec| {
+        let name = match names.get(&r.owner) {
+            Some(n) => n.clone(),
+            None if r.owner.is_empty() => "another member".to_string(),
+            None => r.owner.clone(),
+        };
+        (r.owner.clone(), name, r.agent)
+    };
+    let mine: BTreeSet<&Item> = records.values().filter(|r| r.owner == me).map(|r| &r.item).collect();
+    // Lowest id first, as the plan keeps a place for it.
+    let mut owners: BTreeMap<Item, Owner> = BTreeMap::new();
+    for r in records.values().filter(|r| r.owner != me && !mine.contains(&r.item)) {
+        owners.entry(r.item.clone()).or_insert_with(|| owner(r));
+    }
+    for (id, l) in kept {
+        match records.get(id) {
+            Some(r) if r.owner != me => {
+                owners.insert(l.item(), owner(r));
+            }
+            None if !l.owned => {
+                owners.insert(l.item(), (String::new(), "another member".into(), false));
+            }
+            _ => {
+                owners.remove(&l.item());
+            }
+        }
+    }
+    owners
+}
+
 /// How long changes to the design folders must settle before a round.
 fn quiet() -> Duration {
     std::env::var("MOONLET_DESIGN_COPY_QUIET_MS")
@@ -398,6 +460,38 @@ async fn hold_copy() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// Writes `files` of a design's tree (`files/` taken off their paths) into
+/// a new folder `name` in `root`, all of it or none, so a retry never
+/// leaves half a copy. What is set aside can be another member's design:
+/// folders 0700 and files 0600, this user's alone whatever the umask.
+pub(crate) fn write_leftovers(root: &Path, name: &str, files: &BTreeMap<String, Vec<u8>>) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+    let dir = crate::sync::make_leftovers_folder(root, name)?;
+    let written = (|| -> Result<()> {
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        for (path, bytes) in files {
+            // `check` let only plain paths into the tree; a design
+            // system's record goes beside its files.
+            let rel = path.strip_prefix("files/").unwrap_or(path);
+            let to = dir.join(rel);
+            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(to.parent().context("no folder")?)?;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .mode(0o600)
+                .open(&to)?
+                .write_all(bytes)?;
+        }
+        Ok(())
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    written
 }
 
 /// A round even when nothing said so, for a fetch that failed.
@@ -572,6 +666,7 @@ impl DesignCopies {
             blocked: BTreeSet::new(),
             offered: true,
         };
+        self.diverged(&mut round, &folders, &mut kept).await?;
         for step in plan(&me, &records, &kept, &folders, &merged) {
             if let Err(e) = self.step(&mut round, &step, &mut kept).await {
                 tracing::warn!(?step, "design copies: {e:#}");
@@ -596,6 +691,42 @@ impl DesignCopies {
         if reoffer && !round.offered {
             self.reoffer
                 .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
+    /// A copy of a design whose folder no longer holds the tree it was
+    /// given, changed here, as one could be while its owner could not be
+    /// told (SAN-17): the owner's tree goes back in, what it held set aside
+    /// ([`Step::Adopt`]). Read when its folder changed, or every [`FULL`].
+    /// A design system's copy is left out: it places its sources on this
+    /// member, so it never reads as the owner's tree.
+    async fn diverged(&self, round: &mut Round<'_>, folders: &BTreeSet<Item>, kept: &mut BTreeMap<String, Local>) -> Result<()> {
+        let copies: Vec<(String, Item, String, String)> = kept
+            .iter()
+            .filter(|(_, l)| !l.owned && l.kind == "design")
+            .filter_map(|(id, l)| {
+                let item = l.item();
+                let r = round.records.get(id).filter(|r| r.owner != round.me && r.item == item)?;
+                let read = folders.contains(&item) && (round.full || round.dirty.contains(&item));
+                read.then(|| Some((id.clone(), item, l.tree.clone()?, r.tree.clone()?))).flatten()
+            })
+            .collect();
+        for (id, item, had, tree) in copies {
+            let now = match self.replicas.snapshot(&item).await {
+                Ok(now) => now,
+                Err(e) => {
+                    tracing::warn!(?item, "design copies: cannot read a copy: {e:#}");
+                    continue;
+                }
+            };
+            if now != had {
+                let step = Step::Adopt { id, item, tree };
+                if let Err(e) = self.step(round, &step, kept).await {
+                    tracing::warn!(?step, "design copies: {e:#}");
+                }
+                self.save(kept)?;
+            }
         }
         Ok(())
     }
@@ -769,14 +900,19 @@ impl DesignCopies {
                 if let Some(from) = from {
                     self.remove_folder(from).await?;
                 }
-                kept.insert(id.clone(), Local::of(item, None, false));
-                self.save(kept)?;
-                hold_copy().await;
-                self.replicas.apply(item, tree, &self.locate()).await?;
-                if let Some(l) = kept.get_mut(id) {
-                    l.tree = Some(tree.clone());
+                self.copy_in(id, item, tree, kept).await
+            }
+            Step::Adopt { id, item, tree } => {
+                self.fetch(tree, kept).await?;
+                // What it held, when not the owner's tree, goes to the
+                // leftovers before anything records it as a copy, so a stop
+                // or failure meanwhile adopts it again, never copies over
+                // it. Meanwhile [`owners_of`] refuses changes to it.
+                let now = self.replicas.snapshot(item).await?;
+                if now != *tree {
+                    self.leftovers(item, &now).await?;
                 }
-                Ok(())
+                self.copy_in(id, item, tree, kept).await
             }
             Step::Drop { id, item, owned } => {
                 if !owned {
@@ -786,6 +922,19 @@ impl DesignCopies {
                 Ok(())
             }
         }
+    }
+
+    /// Writes copy `id` of `item` at `tree`, recorded first with no tree,
+    /// which it notes once the folder holds it (SAN-13 P9).
+    async fn copy_in(&self, id: &str, item: &Item, tree: &str, kept: &mut BTreeMap<String, Local>) -> Result<()> {
+        kept.insert(id.to_string(), Local::of(item, None, false));
+        self.save(kept)?;
+        hold_copy().await;
+        self.replicas.apply(item, tree, &self.locate()).await?;
+        if let Some(l) = kept.get_mut(id) {
+            l.tree = Some(tree.to_string());
+        }
+        Ok(())
     }
 
     /// Moves this member's own item to slug `to`, which the plan picked
@@ -844,55 +993,45 @@ impl DesignCopies {
         let root = self.home.join("sync-leftovers");
         let name = format!("design-{}-{}", item.workspace, item.slug);
         tokio::task::spawn_blocking(move || -> Result<()> {
-            let dir = crate::sync::make_leftovers_folder(&root, &name)?;
-            let written = (|| -> Result<()> {
-                for (path, bytes) in &files {
-                    // `check` let only plain paths into the tree; a design
-                    // system's record goes beside its files.
-                    let rel = path.strip_prefix("files/").unwrap_or(path);
-                    let to = dir.join(rel);
-                    std::fs::create_dir_all(to.parent().context("no folder")?)?;
-                    std::fs::write(to, bytes)?;
-                }
-                Ok(())
-            })();
-            // All of it or none, so a retry never leaves half a copy.
-            if written.is_err() {
-                let _ = std::fs::remove_dir_all(&dir);
-            }
-            written
+            write_leftovers(&root, &name, &files)
         })
         .await??;
         tracing::info!(item = ?item, "kept changes the new owner never got in sync-leftovers");
         Ok(())
     }
 
-    /// The owner of each item another member owns, by where its copy is
-    /// here: its worker id, its name and whether its agent works. The
-    /// account's record decides, not what this member noted, so a member
-    /// that lost an item refuses changes to it at once.
-    pub fn owners(&self) -> BTreeMap<Item, (String, String, bool)> {
+    /// [`owners_of`] for what this member keeps now; the records alone
+    /// while that cannot be read.
+    pub fn owners(&self) -> BTreeMap<Item, Owner> {
         let me = self.link.info().worker.id;
-        let (Ok(kept), records, names) =
-            (self.load(), self.records(), self.sessions.member_names())
-        else {
-            return BTreeMap::new();
-        };
-        kept.iter()
-            .filter_map(|(id, l)| {
-                let rec = records.get(id).filter(|r| r.owner != me)?;
-                let name = names
-                    .get(&rec.owner)
-                    .cloned()
-                    .unwrap_or_else(|| rec.owner.clone());
-                Some((l.item(), (rec.owner.clone(), name, rec.agent)))
-            })
-            .collect()
+        let kept = self.load().unwrap_or_default();
+        owners_of(&me, &kept, &self.records(), &self.sessions.member_names())
     }
 
-    /// [`Self::owners`] of one item.
-    pub fn owner_of(&self, item: &Item) -> Option<(String, String, bool)> {
-        self.owners().remove(item)
+    /// Who owns `item`, for a change to it: another member (its worker id,
+    /// name and whether its agent works), or none when it is this
+    /// member's own. While what this member keeps cannot be read, the
+    /// account's records alone decide: one naming this member makes it its
+    /// own, one naming another member a copy, and an item no record names
+    /// cannot be told from a copy, so it is an error.
+    pub fn owner_of(&self, item: &Item) -> Result<Option<Owner>> {
+        // Read once, so the answer comes from one state of both.
+        let me = self.link.info().worker.id;
+        let records = self.records();
+        let kept = self.load();
+        let empty = BTreeMap::new();
+        let mut owners = owners_of(&me, kept.as_ref().unwrap_or(&empty), &records, &self.sessions.member_names());
+        if let Some(owner) = owners.remove(item) {
+            return Ok(Some(owner));
+        }
+        if let Err(e) = kept
+            && !records.values().any(|r| r.item == *item && r.owner == me)
+        {
+            // The file's path and the parse error stay in this Mac's log.
+            tracing::warn!("design copies: {e:#}");
+            bail!("cannot tell who owns {}: this Mac's notes of its copies cannot be read", item.slug);
+        }
+        Ok(None)
     }
 
     /// `design.move`: this member becomes the owner of an item it holds a
@@ -1299,6 +1438,7 @@ mod tests {
     ) -> Vec<Step> {
         super::plan(me, records, kept, folders, &BTreeMap::new())
     }
+
     const MINI: &str = "studio-mini";
 
     fn acme() -> Item {
@@ -1335,6 +1475,62 @@ mod tests {
         list.iter().cloned().collect()
     }
 
+    fn studio(item: Item) -> BTreeMap<Item, Owner> {
+        BTreeMap::from([(item, ("studio".to_string(), "Studio".to_string(), false))])
+    }
+
+    fn named() -> BTreeMap<String, String> {
+        BTreeMap::from([("studio".to_string(), "Studio".to_string())])
+    }
+
+    #[test]
+    fn a_copy_is_its_owners_and_this_members_own_items_are_nobodys() {
+        let kept = kept(&[
+            ("d-1", Local::of(&checkout(), Some("t1".into()), false)),
+            ("d-2", Local::of(&acme(), Some("t2".into()), true)),
+            ("d-3", Local::of(&Item::design("w-1", "billing"), None, true)),
+        ]);
+        let records = records(&[("d-1", rec(checkout(), "studio", Some("t1"))), ("d-2", rec(acme(), "me", Some("t2")))]);
+        assert_eq!(owners_of("me", &kept, &records, &named()), studio(checkout()));
+    }
+
+    // SAN-17 G2: a copy whose record is gone or cannot be read is still
+    // another member's, never this member's own.
+    #[test]
+    fn a_copy_whose_record_is_missing_or_unreadable_is_another_members() {
+        let kept = kept(&[("d-1", Local::of(&checkout(), Some("t1".into()), false))]);
+        assert_eq!(
+            owners_of("me", &kept, &BTreeMap::new(), &named()),
+            BTreeMap::from([(checkout(), (String::new(), "another member".to_string(), false))])
+        );
+    }
+
+    // A record whose owner cannot be read still names its place: the item
+    // is never this member's own, even with nothing kept.
+    #[test]
+    fn an_item_a_record_names_without_a_readable_owner_is_another_members() {
+        let fields: BTreeMap<String, Value> = serde_json::from_str(
+            r#"{"kind":"design","workspace":"w-1","slug":"checkout","tree":"t1","owner":7}"#,
+        )
+        .unwrap();
+        let records = BTreeMap::from([("d-1".to_string(), Rec::parse(&fields).unwrap())]);
+        assert_eq!(
+            owners_of("me", &BTreeMap::new(), &records, &named()),
+            BTreeMap::from([(checkout(), (String::new(), "another member".to_string(), false))])
+        );
+    }
+
+    // A folder nothing kept names, at the place of another member's record:
+    // a copy written before its record was kept (SAN-13 P9), or one this
+    // member kept in a file it cannot read now.
+    #[test]
+    fn an_item_only_another_members_record_names_is_theirs_unless_one_of_this_members_is_there() {
+        let theirs = records(&[("d-1", rec(checkout(), "studio", Some("t1")))]);
+        assert_eq!(owners_of("me", &BTreeMap::new(), &theirs, &named()), studio(checkout()));
+        let both = records(&[("d-1", rec(checkout(), "studio", Some("t1"))), ("d-2", rec(checkout(), "me", None))]);
+        assert_eq!(owners_of("me", &BTreeMap::new(), &both, &named()), BTreeMap::new());
+    }
+
     // X95: a member older than X95 keeps its systems under a workspace.
     // Neither its record nor such a folder is copied, claimed or dropped:
     // the system comes once its owner moves it into the library.
@@ -1358,7 +1554,7 @@ mod tests {
     }
 
     #[test]
-    fn a_record_reads_its_fields_and_one_missing_its_owner_is_none() {
+    fn a_record_reads_its_fields_and_one_missing_its_owner_is_nobodys() {
         let fields: BTreeMap<String, Value> = serde_json::from_value(serde_json::json!({
             "workspace": "w-1", "kind": "design", "slug": "checkout", "name": "Checkout",
             "owner": MINI, "tree": "06441c7ba8234cb1db38b4de7e2351bbced1745d", "agent:studio-mini": true
@@ -1376,7 +1572,16 @@ mod tests {
         );
         let mut no_owner = fields.clone();
         no_owner.remove("owner");
-        assert_eq!(Rec::parse(&no_owner), None);
+        assert_eq!(
+            Rec::parse(&no_owner),
+            Some(Rec {
+                item: Item::design("w-1", "checkout"),
+                name: "Checkout".into(),
+                owner: String::new(),
+                tree: Some("06441c7ba8234cb1db38b4de7e2351bbced1745d".into()),
+                agent: false,
+            })
+        );
     }
 
     // Each member says only whether its own agent works: a former owner's
@@ -1399,7 +1604,9 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_no_record_names_is_claimed_and_one_in_another_members_place_moves_first() {
+    // SAN-17 (QA D-2): one in another member's place is that member's copy
+    // again, never claimed: what it held is set aside.
+    fn a_folder_no_record_names_is_claimed_and_one_in_another_members_place_is_its_copy() {
         let billing = Item::system("w-1", "billing");
         let steps = plan(
             ME,
@@ -1410,19 +1617,14 @@ mod tests {
         assert_eq!(
             steps,
             vec![
-                Step::Claim {
+                Step::Adopt {
+                    id: "d-1".into(),
                     item: acme(),
-                    rename: Some("acme-web-2".into())
+                    tree: "t1".into()
                 },
                 Step::Claim {
                     item: billing,
                     rename: None
-                },
-                Step::Copy {
-                    id: "d-1".into(),
-                    item: acme(),
-                    tree: "t1".into(),
-                    from: None
                 },
             ]
         );

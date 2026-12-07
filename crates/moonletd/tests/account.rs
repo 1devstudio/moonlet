@@ -1160,6 +1160,186 @@ async fn what_a_member_notes_of_its_copies_only_its_user_can_read() {
     assert_eq!(mode, 0o600, "{mode:o}");
 }
 
+/// Writes design `slug` of workspace `ws` into `d`'s design folder, with
+/// one page saying `text`.
+fn design_folder(d: &Daemon, ws: &str, slug: &str, text: &str) {
+    let dir = d.home.path().join("design").join(ws).join("designs").join(slug);
+    std::fs::create_dir_all(dir.join("pages")).unwrap();
+    std::fs::write(dir.join("design.toml"), format!("name = \"{slug}\"\nsystem = \"acme-web\"\n")).unwrap();
+    std::fs::write(dir.join("pages/index.html"), format!("<main data-mid=\"m1\">{text}</main>\n")).unwrap();
+}
+
+/// Saves `html` as page index of design `slug` on `d`, as the app does.
+async fn save_page(d: &Daemon, ws: &str, slug: &str, html: &str) -> Result<Value, String> {
+    let page: Value = d.call("design.page", json!({ "workspace": ws, "slug": slug, "page": "index" })).await;
+    try_call(
+        d,
+        "design.write_page",
+        json!({ "workspace": ws, "slug": slug, "page": "index", "html": html, "base_version": page["version"] }),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn while_what_a_member_notes_of_its_copies_cannot_be_read_copies_are_refused_and_its_own_designs_save() {
+    let (mini, addr) = central().await;
+    let book = mac(BOOK, "Alex's MacBook Pro").await;
+    link(&book, &mini, &addr, "Alex's MacBook Pro").await;
+    let minis = mini.workspaces().await[0].id.clone();
+    let _: Value = mini
+        .call(
+            "design.system.create",
+            json!({ "workspace": minis, "name": "Acme web", "sources": [], "cover": "none", "agent": false }),
+        )
+        .await;
+    within(Duration::from_secs(10), "both Personal on the MacBook", || async { book.names().await.len() == 2 }).await;
+    design_folder(&mini, &minis, "checkout", "Pay");
+    design_folder(&book, &minis, "billing", "Invoices");
+    // Checkout is studio-mini's, copied to the MacBook; Billing the MacBook's.
+    within(Duration::from_secs(15), "each design on the other member", || async {
+        let (on_book, on_mini) = (designs_listed(&book, &minis).await, designs_listed(&mini, &minis).await);
+        on_book.iter().any(|(s, o, _)| s == "checkout" && o.is_string())
+            && on_mini.iter().any(|(s, o, _)| s == "billing" && *o == json!(BOOK))
+    })
+    .await;
+    std::fs::write(book.home.path().join("design/.store/copies.json"), "not json").unwrap();
+    let refused = save_page(&book, &minis, "checkout", "<main data-mid=\"m1\">Changed</main>\n").await.unwrap_err();
+    assert!(refused.contains("not_owner"), "{refused}");
+    save_page(&book, &minis, "billing", "<main data-mid=\"m1\">Paid</main>\n").await.unwrap();
+}
+
+// SAN-17: a member that hit the SAN-13 P9 race holds a copy's folder that
+// nothing it keeps names. At its next start that folder becomes the
+// owner's copy again, what it held set aside, and never this Mac's own.
+#[tokio::test]
+async fn a_copys_folder_nothing_names_is_the_owners_copy_again_at_the_next_start() {
+    let (mini, addr) = central().await;
+    let mut book = mac(BOOK, "Alex's MacBook Pro").await;
+    link(&book, &mini, &addr, "Alex's MacBook Pro").await;
+    let minis = mini.workspaces().await[0].id.clone();
+    let _: Value = mini
+        .call(
+            "design.system.create",
+            json!({ "workspace": minis, "name": "Acme web", "sources": [], "cover": "none", "agent": false }),
+        )
+        .await;
+    within(Duration::from_secs(10), "both Personal on the MacBook", || async { book.names().await.len() == 2 }).await;
+    design_folder(&mini, &minis, "checkout", "Pay");
+    within(Duration::from_secs(15), "Checkout copied to the MacBook", || async {
+        designs_listed(&book, &minis).await.iter().any(|(s, o, _)| s == "checkout" && o.is_string())
+    })
+    .await;
+    book.stop();
+    std::fs::remove_file(book.home.path().join("design/.store/copies.json")).unwrap();
+    let page = book.home.path().join("design").join(&minis).join("designs/checkout/pages/index.html");
+    std::fs::write(&page, "<main data-mid=\"m1\">Stale</main>\n").unwrap();
+    book.restart().await;
+    within(Duration::from_secs(20), "Checkout the owner's again on the MacBook", || async {
+        std::fs::read_to_string(&page).is_ok_and(|t| t == "<main data-mid=\"m1\">Pay</main>\n")
+    })
+    .await;
+    let listed = designs_listed(&book, &minis).await;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!((listed[0].0.as_str(), listed[0].1.is_string()), ("checkout", true), "{listed:?}");
+    // What it held is in the leftovers, and studio-mini never got it.
+    let aside: Vec<String> = std::fs::read_dir(book.home.path().join("sync-leftovers"))
+        .unwrap()
+        .filter_map(|e| std::fs::read_to_string(e.ok()?.path().join("pages/index.html")).ok())
+        .collect();
+    assert_eq!(aside, ["<main data-mid=\"m1\">Stale</main>\n"]);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(designs_listed(&mini, &minis).await, [("checkout".to_string(), Value::Null, Value::Null)]);
+}
+
+// SAN-17 (QA D-1): a copy whose folder took a change, as one could while
+// its owner could not be told, holds the owner's design again; the change
+// is set aside, never kept as if it were the owner's.
+#[tokio::test]
+async fn a_copy_changed_here_holds_the_owners_design_again_and_the_change_is_set_aside() {
+    let (mini, addr) = central().await;
+    let book = mac(BOOK, "Alex's MacBook Pro").await;
+    link(&book, &mini, &addr, "Alex's MacBook Pro").await;
+    let minis = mini.workspaces().await[0].id.clone();
+    let _: Value = mini
+        .call(
+            "design.system.create",
+            json!({ "workspace": minis, "name": "Acme web", "sources": [], "cover": "none", "agent": false }),
+        )
+        .await;
+    within(Duration::from_secs(10), "both Personal on the MacBook", || async { book.names().await.len() == 2 }).await;
+    design_folder(&mini, &minis, "checkout", "Pay");
+    within(Duration::from_secs(15), "Checkout copied to the MacBook", || async {
+        designs_listed(&book, &minis).await.iter().any(|(s, o, _)| s == "checkout" && o.is_string())
+    })
+    .await;
+    let page = book.home.path().join("design").join(&minis).join("designs/checkout/pages/index.html");
+    std::fs::write(&page, "<main data-mid=\"m1\">Changed here</main>\n").unwrap();
+    within(Duration::from_secs(15), "the owner's Checkout back on the MacBook", || async {
+        std::fs::read_to_string(&page).is_ok_and(|t| t == "<main data-mid=\"m1\">Pay</main>\n")
+    })
+    .await;
+    let aside: Vec<String> = std::fs::read_dir(book.home.path().join("sync-leftovers"))
+        .unwrap()
+        .filter_map(|e| std::fs::read_to_string(e.ok()?.path().join("pages/index.html")).ok())
+        .collect();
+    assert_eq!(aside, ["<main data-mid=\"m1\">Changed here</main>\n"]);
+    // What is set aside can be another member's design: this user's alone.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let folder = std::fs::read_dir(book.home.path().join("sync-leftovers")).unwrap().next().unwrap().unwrap().path();
+        let modes = [mode(&folder), mode(&folder.join("pages")), mode(&folder.join("pages/index.html"))];
+        assert_eq!(modes, [0o700, 0o700, 0o600]);
+    }
+    // Nothing more goes aside once it holds the owner's design.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(std::fs::read_dir(book.home.path().join("sync-leftovers")).unwrap().count(), 1);
+}
+
+// SAN-13 P9 QA D-2: copies.json emptied or gone while moonletd runs. A
+// folder in the place another member's record names is never this Mac's
+// own, listed or published: it stays that member's copy.
+#[tokio::test]
+async fn copies_whose_notes_are_emptied_or_gone_stay_the_owners_and_are_never_published() {
+    let (mini, addr) = central().await;
+    let book = mac(BOOK, "Alex's MacBook Pro").await;
+    link(&book, &mini, &addr, "Alex's MacBook Pro").await;
+    let minis = mini.workspaces().await[0].id.clone();
+    let _: Value = mini
+        .call(
+            "design.system.create",
+            json!({ "workspace": minis, "name": "Acme web", "sources": [], "cover": "none", "agent": false }),
+        )
+        .await;
+    within(Duration::from_secs(10), "both Personal on the MacBook", || async { book.names().await.len() == 2 }).await;
+    design_folder(&mini, &minis, "checkout", "Pay");
+    design_folder(&mini, &minis, "cart", "Basket");
+    within(Duration::from_secs(15), "both designs copied to the MacBook", || async {
+        designs_listed(&book, &minis).await.iter().filter(|(_, o, _)| o.is_string()).count() == 2
+    })
+    .await;
+    let noted = book.home.path().join("design/.store/copies.json");
+    for (how, emptied) in [("emptied", Some("{}")), ("gone", None)] {
+        match emptied {
+            Some(text) => std::fs::write(&noted, text).unwrap(),
+            None => std::fs::remove_file(&noted).unwrap(),
+        }
+        // A change on the MacBook makes it look at its folders again.
+        design_folder(&book, &minis, &format!("own-{how}"), "Mine");
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(6) {
+            for (slug, owner, _) in designs_listed(&book, &minis).await {
+                assert!(slug.starts_with("own-") || owner.is_string(), "{how}: {slug} listed as the MacBook's own");
+            }
+            let refused = save_page(&book, &minis, "checkout", "<main data-mid=\"m1\">Changed</main>\n").await.unwrap_err();
+            assert!(refused.contains("not_owner"), "{how}: {refused}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let on_mini: Vec<String> = designs_listed(&mini, &minis).await.into_iter().map(|(s, _, _)| s).collect();
+        assert!(!on_mini.iter().any(|s| s.ends_with("-2")), "{how}: published as the MacBook's: {on_mini:?}");
+    }
+}
+
 /// `method` on `d`, with its error's code when it fails.
 async fn try_call(d: &Daemon, method: &str, params: Value) -> Result<Value, String> {
     d.app()
