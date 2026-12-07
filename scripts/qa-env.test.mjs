@@ -312,3 +312,14 @@ test("a seed session is created in its workspace, on one of that workspace's pro
   );
   assert.throws(() => sessionParams({ key: "X", project: "ledger", name: "Elsewhere" }, "w-alpha", projects), /session X: ledger is not a project of this workspace/);
 });
+
+test("the seed refuses two things under one key, so ids.sh never loses one", async () => {
+  const { addId } = await seedLib();
+  const ids = {};
+  addId(ids, "A", "w-alpha");
+  addId(ids, "SA", "s-alpha");
+  assert.deepEqual(ids, { A: "w-alpha", SA: "s-alpha" });
+  assert.throws(() => addId(ids, "SA", "t-mira"), /key SA is used twice/);
+  assert.throws(() => addId(ids, "1x", "t"), /key 1x is not a shell name/);
+  assert.deepEqual(ids, { A: "w-alpha", SA: "s-alpha" });
+});

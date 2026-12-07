@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { connect } from './rpc.mjs';
-import { pageBytes, sessionParams, urlsIn } from './seed-lib.mjs';
+import { addId, pageBytes, sessionParams, urlsIn } from './seed-lib.mjs';
 
 const { QA_HOME: H, QA_ROOT: ROOT, QA_UH: UH, QA_LISTENER_PORT: LP } = process.env;
 const L = `http://127.0.0.1:${LP}`;
@@ -35,13 +35,13 @@ const pages = [];
 try {
   for (const ws of seed.workspaces ?? []) {
     const w = await c.call('workspace.create', { name: ws.name, color: ws.color ?? 'blue' });
-    ids[ws.key] = w.id;
+    addId(ids, ws.key, w.id);
     const s = await c.call('section.create', { workspace_id: w.id, name: ws.section ?? 'Projects' });
-    ids[`S${ws.key}`] = s.id;
+    addId(ids, `S${ws.key}`, s.id);
     const projects = {};
     for (const p of ws.projects ?? []) projects[p] = (await c.call('section.add_project', { id: s.id, path: repo(p) })).id;
-    for (const { key, ...t } of ws.teammates ?? []) ids[key] = (await c.call('team.hire', { workspace: w.id, ...t })).id;
-    for (const se of ws.sessions ?? []) ids[se.key] = (await c.call('session.create', sessionParams(se, w.id, projects))).id;
+    for (const { key, ...t } of ws.teammates ?? []) addId(ids, key, (await c.call('team.hire', { workspace: w.id, ...t })).id);
+    for (const se of ws.sessions ?? []) addId(ids, se.key, (await c.call('session.create', sessionParams(se, w.id, projects))).id);
     const wiki = path.join(H, 'team', '.shared', w.id, 'wiki');
     for (const [rel, page] of Object.entries(ws.pages ?? {})) {
       const f = path.resolve(wiki, rel);
