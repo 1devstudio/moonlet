@@ -171,8 +171,10 @@ pub fn snapshot(store: &Store, shared: &std::path::Path, projects: &[String]) ->
 /// written from `store`, through no link; each page it deletes, and each
 /// it [left out](crate::synced_folder::Taken::left_out), is removed, so the
 /// next detect does not offer it again as new (Kevin a112, B6). A page
-/// changed on disk since `disk` was read is left as it is.
-pub fn write_taken(store: &Store, shared: &std::path::Path, projects: &[String], disk: &Disk, taken: &Taken) -> anyhow::Result<()> {
+/// changed on disk since `disk` was read is left as it is; a page that
+/// cannot be written is skipped. Gives how many were skipped, for the log
+/// (a count, never a path).
+pub fn write_taken(store: &Store, shared: &std::path::Path, projects: &[String], disk: &Disk, taken: &Taken) -> anyhow::Result<usize> {
     use crate::team_memory::{wiki_bytes, wiki_put, wiki_remove};
     use sha2::{Digest, Sha256};
     // A page changed since the round read it keeps the change: it is the
@@ -181,20 +183,24 @@ pub fn write_taken(store: &Store, shared: &std::path::Path, projects: &[String],
         let now = wiki_bytes(shared, path, projects).map(|b| Blob(Sha256::digest(&b).into()));
         now.as_ref() == disk.get(path)
     };
+    // A page that cannot be written (a link planted at its path) is
+    // skipped, counted for the log, and the round goes on.
+    let mut skipped = 0;
     for (path, v) in &taken.files {
-        match v.blob {
+        let done = match v.blob {
             Some(b) if disk.get(path) != Some(&b) && as_read(path) => {
                 let bytes = store.get(&b).ok_or_else(|| anyhow::anyhow!("a page's blob is not kept"))?;
-                wiki_put(shared, path, &bytes, projects)?;
+                wiki_put(shared, path, &bytes, projects)
             }
-            None if disk.contains_key(path) && as_read(path) => wiki_remove(shared, path, projects)?,
-            _ => {}
-        }
+            None if disk.contains_key(path) && as_read(path) => wiki_remove(shared, path, projects),
+            _ => Ok(()),
+        };
+        skipped += usize::from(done.is_err());
     }
     for path in taken.left_out.iter().filter(|p| as_read(p)) {
-        wiki_remove(shared, path, projects)?;
+        skipped += usize::from(wiki_remove(shared, path, projects).is_err());
     }
-    Ok(())
+    Ok(skipped)
 }
 
 /// The member side of the purges this host missed while away (Kevin B1),
@@ -574,7 +580,7 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), mini.shared().join("wiki/team")).unwrap();
         let b = mini.store.put(b"planted").unwrap();
         let taken = Taken { files: Manifest::from([("team/x.md".to_string(), page(stamp(T0, 0, "lap"), Some(b)))]), left_out: Vec::new() };
-        assert!(write_taken(&mini.store, &mini.shared(), &[], &Disk::new(), &taken).is_err());
+        assert_eq!(write_taken(&mini.store, &mini.shared(), &[], &Disk::new(), &taken).unwrap(), 1);
         assert!(!outside.path().join("x.md").exists());
     }
 
@@ -688,19 +694,37 @@ mod tests {
         assert_eq!(lap.page("team/b.md").as_deref(), Some("edited meanwhile\n"));
     }
 
-    /// The errors of a round name no page: they reach the app.
+    /// The errors of writing or removing a page name no page: they reach
+    /// the app.
     #[test]
     fn a_rounds_errors_name_no_page() {
+        use crate::team_memory::{wiki_put, wiki_remove};
         let outside = tempfile::tempdir().unwrap();
         let mini = Host::new("mini");
         std::fs::remove_dir(mini.shared().join("wiki/team")).unwrap();
         std::os::unix::fs::symlink(outside.path(), mini.shared().join("wiki/team")).unwrap();
-        let b = mini.store.put(b"x").unwrap();
-        let taken = Taken { files: Manifest::from([("team/secret-plan.md".to_string(), page(stamp(T0, 0, "lap"), Some(b)))]), left_out: Vec::new() };
-        let err = write_taken(&mini.store, &mini.shared(), &[], &Disk::new(), &taken).unwrap_err().to_string();
+        let err = wiki_put(&mini.shared(), "team/secret-plan.md", b"x", &[]).unwrap_err().to_string();
         assert!(!err.contains("secret-plan"), "{err}");
-        let taken = Taken { files: Manifest::new(), left_out: vec!["team/secret-plan.md".to_string()] };
-        let err = write_taken(&mini.store, &mini.shared(), &[], &Disk::new(), &taken).unwrap_err().to_string();
+        let err = wiki_remove(&mini.shared(), "team/secret-plan.md", &[]).unwrap_err().to_string();
         assert!(!err.contains("secret-plan"), "{err}");
+    }
+
+    #[test]
+    fn a_link_at_one_pages_path_skips_that_page_and_the_round_goes_on() {
+        let outside = tempfile::tempdir().unwrap();
+        let mini = Host::new("mini");
+        std::os::unix::fs::symlink(outside.path().join("x"), mini.shared().join("wiki/team/a.md")).unwrap();
+        let (a, b) = (mini.store.put(b"a\n").unwrap(), mini.store.put(b"b\n").unwrap());
+        let taken = Taken {
+            files: Manifest::from([
+                ("team/a.md".to_string(), page(stamp(T0, 0, "lap"), Some(a))),
+                ("team/b.md".to_string(), page(stamp(T0, 1, "lap"), Some(b))),
+            ]),
+            left_out: Vec::new(),
+        };
+        let skipped = write_taken(&mini.store, &mini.shared(), &[], &Disk::new(), &taken).unwrap();
+        assert_eq!(skipped, 1);
+        assert_eq!(mini.page("team/b.md").as_deref(), Some("b\n"));
+        assert!(!outside.path().join("x").exists());
     }
 }
