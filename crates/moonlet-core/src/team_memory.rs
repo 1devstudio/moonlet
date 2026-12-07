@@ -690,17 +690,27 @@ fn part_label(line: &str) -> Option<(&'static str, &str)> {
 }
 
 /// A line without its list marker: `-`, `*` or `+`, or a number with `.`
-/// or `)`. A line that starts in bold (`**`) has none.
+/// or `)`, followed by one to four spaces or a tab. A line that starts in
+/// bold (`**`) has none, and one whose marker has no space after it, or code
+/// (five spaces) after it, comes back whole.
 fn list_item(line: &str) -> &str {
     if line.starts_with("**") {
         return line;
     }
-    if let Some(rest) = line.strip_prefix(['-', '*', '+']) {
-        return rest.trim_start();
-    }
     let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-    match line[digits..].strip_prefix(['.', ')']) {
-        Some(rest) if digits > 0 => rest.trim_start(),
+    let rest = match digits {
+        0 => line.strip_prefix(['-', '*', '+']),
+        _ => line[digits..].strip_prefix(['.', ')']),
+    };
+    let Some(rest) = rest else { return line };
+    if let Some(item) = rest.strip_prefix('\t') {
+        return item.trim_start();
+    }
+    let item = rest.trim_start_matches(' ');
+    match rest.len() - item.len() {
+        1..=4 => item,
+        // A blank item is empty either way.
+        _ if item.is_empty() => item,
         _ => line,
     }
 }
@@ -740,7 +750,8 @@ fn part_lines<'a>(text: &'a str, part: &str) -> Vec<&'a str> {
             }
             continue;
         }
-        if let Some(f) = fence(line) {
+        // A fence opens on its own line or as a list item's first line.
+        if let Some(f) = fence(line).or_else(|| unindented(line).map(list_item).and_then(fence)) {
             open = Some(f);
             continue;
         }
@@ -2654,8 +2665,13 @@ mod tests {
         page(&w, "team/j-past-64-kib.md", &format!("## Current\n{}Permanent: yes\n", "a line of words\n".repeat(4_200)));
         page(&w, "team/k-more-words.md", "## Current\nPermanent: yes, for now\n");
         page(&w, "team/l-tab.md", "## Current\n\tPermanent: yes\n");
+        // A list item counts by its marker and a space; code in an item does not.
+        page(&w, "team/m-numbered.md", "## Current\n1. Permanent: yes\n");
+        page(&w, "team/n-no-space.md", "## Current\n-Permanent: yes\n1.Permanent: yes\n");
+        page(&w, "team/o-item-code.md", "## Current\n-     Permanent: yes\n");
+        page(&w, "team/p-item-fence.md", "## Current\n- ~~~\n  Permanent: yes\n  ~~~\n");
         let permanent = indexed_list(&shared, &[]).pages.into_iter().filter(|p| p.permanent).map(|p| p.path).collect::<Vec<_>>();
-        assert_eq!(permanent, ["team/a-heading.md", "team/b-bold.md", "team/c-label-line.md", "team/d-bold-colon.md"]);
+        assert_eq!(permanent, ["team/a-heading.md", "team/b-bold.md", "team/c-label-line.md", "team/d-bold-colon.md", "team/m-numbered.md"]);
     }
 
     /// X142 5g: an index kept before pages could be permanent says nothing
