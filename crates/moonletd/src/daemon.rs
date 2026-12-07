@@ -857,19 +857,6 @@ pub const APP_CLIENT: &str = "moonlet-app";
 /// The name the phone app gives in its hello (X40).
 pub const MOBILE_CLIENT: &str = "moonlet-mobile";
 
-/// A blob's id from its SHA-256 in lowercase hex.
-fn blob_of(hex: &str) -> Option<moonlet_core::synced_folder::Blob> {
-    let digits = hex.as_bytes();
-    if digits.len() != 64 || !digits.iter().all(|d| d.is_ascii_digit() || (b'a'..=b'f').contains(d)) {
-        return None;
-    }
-    let mut out = [0u8; 32];
-    for (i, b) in out.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
-    }
-    Some(moonlet_core::synced_folder::Blob(out))
-}
-
 fn params<T: DeserializeOwned>(v: Value) -> Result<T, RpcError> {
     serde_json::from_value(v).map_err(|e| RpcError::new("invalid_params", e.to_string()))
 }
@@ -3925,7 +3912,7 @@ impl Daemon {
                 let have = r
                     .have
                     .iter()
-                    .map(|h| blob_of(h).ok_or_else(|| RpcError::new("invalid_params", "a blob is named by its SHA-256 in hex")))
+                    .map(|h| moonlet_core::hash::sha256_from_hex(h).map(moonlet_core::synced_folder::Blob).ok_or_else(|| RpcError::new("invalid_params", "a blob is named by its SHA-256 in hex")))
                     .collect::<Result<_, _>>()?;
                 let join = |clock: &moonlet_core::account::Log| self.sessions.clock_join(clock);
                 let out = self.team_folders.fetch(&folder.kind, &folder.workspace, account, join, have).await;
