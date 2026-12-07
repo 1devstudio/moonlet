@@ -194,7 +194,7 @@ export function headLine(workspace: string, pages: number, more: boolean): strin
 export function searchLine(query: string, pages: number, more: boolean): string {
   if (pages === 0 && !more) return `No page mentions "${query}"`;
   const one = pages === 1 && !more;
-  return `${pages}${more ? "+" : ""} page${one ? "" : "s"} mention${one ? "s" : ""} "${query}"`;
+  return `${pages.toLocaleString("en-US")}${more ? "+" : ""} page${one ? "" : "s"} mention${one ? "s" : ""} "${query}"`;
 }
 
 const REASONS: Record<NonNullable<WikiList["reason"]>, string> = {

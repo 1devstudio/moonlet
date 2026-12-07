@@ -225,6 +225,8 @@ describe("lines", () => {
 
   it("says how many pages a search found", () => {
     expect(searchLine("release", 6, false)).toBe('6 pages mention "release"');
+    expect(searchLine("release", 1234, false)).toBe('1,234 pages mention "release"');
+    expect(searchLine("the", 1234, true)).toBe('1,234+ pages mention "the"');
     expect(searchLine("release", 1, false)).toBe('1 page mentions "release"');
     expect(searchLine("kubernetes", 0, false)).toBe('No page mentions "kubernetes"');
     expect(searchLine("the", 17, true)).toBe('17+ pages mention "the"');
