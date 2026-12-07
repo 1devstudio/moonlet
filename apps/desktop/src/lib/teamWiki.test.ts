@@ -304,4 +304,10 @@ describe("the page's choices", () => {
     expect(h).toEqual({ at: 1, paths: ["index.md", "team/release-process.md"] });
     expect(historyStep(h, 1)).toEqual(h);
   });
+
+  it("stays at no page when Back or Forward comes before any page", () => {
+    const none = { at: -1, paths: [] };
+    expect(historyStep(none, -1)).toEqual({ at: -1, paths: [] });
+    expect(historyStep(none, 1)).toEqual({ at: -1, paths: [] });
+  });
 });

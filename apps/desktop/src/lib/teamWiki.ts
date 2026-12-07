@@ -257,8 +257,9 @@ export function historyGo(h: WikiHistory, path: string): WikiHistory {
   return h.paths[h.at] === path ? h : { at: h.at + 1, paths: [...h.paths.slice(0, h.at + 1), path] };
 }
 
-/** Back (-1) or Forward (1), staying put at either end. */
+/** Back (-1) or Forward (1), staying put at either end and before any page. */
 export function historyStep(h: WikiHistory, by: -1 | 1): WikiHistory {
+  if (!h.paths.length) return h;
   const at = Math.max(0, Math.min(h.paths.length - 1, h.at + by));
   return at === h.at ? h : { ...h, at };
 }
