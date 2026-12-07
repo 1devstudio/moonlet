@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { markParts } from "./artifacts";
 import { firstPage, groupLabel, headLine, pageCount, shownRows, historyGo, historyStep, searchLine, searchNote, unavailableLine, hitGroups, wikiLink, isStale, staleSince, longDate, pageTitle, readFailHint, rowLabel, shortAge, wikiGroups } from "./teamWiki";
-import { ageWords, hitText, NO_READS, readFinished, readStarted } from "./teamWiki";
+import { ageWords, hitText, listAgain, listAgainAfterFailure, readerStaleSince, NO_READS, readFinished, readStarted } from "./teamWiki";
 
 const page = (path: string, title: string, changed = 0, group?: "index" | "team" | "project", project?: string) => ({
   path,
@@ -107,6 +107,15 @@ describe("dates", () => {
   it("calls a page with no History day stale from 90 days without a change", () => {
     expect(isStale({ changed: 1_788_782_400_000 }, NOW)).toBe(true);
     expect(isStale({ changed: 1_788_868_800_000 }, NOW)).toBe(false);
+  });
+
+  it("marks no page stale that the host's index has not read yet, however old its file (5f)", () => {
+    const now = new Date(2026, 11, 6, 12).getTime();
+    const old = new Date(2026, 1, 3, 12).getTime();
+    expect(isStale({ changed: old, pending: true }, now)).toBe(false);
+    expect(staleSince({ changed: old, pending: true }, now)).toBe(null);
+    // Once read, the old file counts again.
+    expect(staleSince({ changed: old }, now)).toBe("no change since 3 Feb 2026");
   });
 
   it("counts stale from the page's newest History day, and says which day it counts from", () => {
@@ -368,5 +377,59 @@ describe("reads", () => {
   it("shows a failed read of the page shown as its error", () => {
     const r = readFinished(readStarted(NO_READS, "team/a.md", 1), "team/a.md", 1, { error: "no such page" });
     expect(r.page).toEqual({ path: "team/a.md", error: "no such page" });
+  });
+});
+
+describe("listAgain", () => {
+  const page = (path: string, pending?: boolean) => ({ path, group: "team" as const, title: path, changed: 0, ...(pending ? { pending } : {}) });
+  const waiting = { pages: [page("index.md"), page("team/new.md", true)] };
+  /** The waits the app keeps while the same pages stay pending, each list arriving when the last wait ends. */
+  const waits = (list: typeof waiting, start = 0) => {
+    const out: number[] = [];
+    let now = start;
+    let last = listAgain(list, null, now);
+    while (last && out.length < 20) {
+      out.push(last.delay);
+      now += last.delay;
+      last = listAgain(list, last, now);
+    }
+    return out;
+  };
+
+  it("asks again in 2 s, then doubles the wait up to 30 s, and stops once the same pages have waited 2 minutes (5f, Kevin P1)", () => {
+    expect(waits(waiting)).toEqual([2000, 4000, 8000, 16000, 30000, 30000, 30000]);
+  });
+
+  it("starts again at 2 s when other pages are pending, and asks no more once none is", () => {
+    const first = listAgain(waiting, null, 0);
+    const later = listAgain(waiting, first, 2000);
+    expect(later?.delay).toBe(4000);
+    const other = { pages: [page("index.md"), page("team/other.md", true)] };
+    expect(listAgain(other, later, 6000)?.delay).toBe(2000);
+    expect(listAgain({ pages: [page("index.md"), page("team/new.md")] }, later, 6000)).toBeNull();
+    expect(listAgain({ pages: [] }, null, 0)).toBeNull();
+  });
+
+  it("keeps asking after an ask that failed, on the same waits and within the same 2 minutes", () => {
+    const out: number[] = [];
+    let now = 0;
+    let last = listAgain(waiting, null, now);
+    while (last && out.length < 20) {
+      out.push(last.delay);
+      now += last.delay;
+      last = listAgainAfterFailure(last, now);
+    }
+    expect(out).toEqual([2000, 4000, 8000, 16000, 30000, 30000, 30000]);
+  });
+});
+
+describe("readerStaleSince", () => {
+  const now = new Date(2026, 11, 6).getTime();
+  const old = new Date(2026, 0, 2).getTime();
+  const listed = { path: "team/release.md", group: "team" as const, title: "Release", changed: old, history: "2026-01-02" };
+  it("dates an open page from its listed History day, and marks none the list lacks or the host has not indexed yet (5f)", () => {
+    expect(readerStaleSince(old, listed, now)).toBe("no History entry since 2 Jan 2026");
+    expect(readerStaleSince(old, undefined, now)).toBeNull();
+    expect(readerStaleSince(old, { ...listed, history: undefined, pending: true }, now)).toBeNull();
   });
 });

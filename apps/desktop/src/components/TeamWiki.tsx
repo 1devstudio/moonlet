@@ -22,13 +22,16 @@ import {
   historyStep,
   hitGroups,
   isStale,
-  staleSince,
+  type ListAgain,
+  listAgain,
+  listAgainAfterFailure,
   listWiki,
   longDate,
   pageTitle,
   readFailHint,
   readFinished,
   readStarted,
+  readerStaleSince,
   readWikiPage,
   rowLabel,
   searchLine,
@@ -163,7 +166,9 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
   // New results (or the list again) show from the top.
   useEffect(() => scroller.current?.scrollTo({ top: 0 }), [hits]);
 
+  const again = useRef<{ for: WikiList; next: ListAgain | null } | null>(null);
   const load = useCallback(() => {
+    again.current = null;
     setListError(null);
     setList(null);
     listWiki(call, workspace).then(
@@ -176,6 +181,27 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
     );
   }, [call, workspace]);
   useEffect(load, [load]);
+  // A page the host has not indexed yet shows its file name: ask again,
+  // less often, until it is read or 2 minutes pass (5f), a failed ask
+  // included; opening the wiki again starts again.
+  const [failedAsks, setFailedAsks] = useState(0);
+  useEffect(() => {
+    if (!list) return;
+    if (again.current?.for !== list) again.current = { for: list, next: listAgain(list, again.current?.next ?? null, Date.now()) };
+    const next = again.current.next;
+    if (!next) return;
+    let live = true;
+    const failedAsk = () => {
+      if (!live || !again.current) return;
+      again.current.next = listAgainAfterFailure(next, Date.now());
+      setFailedAsks((n) => n + 1);
+    };
+    const t = setTimeout(() => listWiki(call, workspace).then((l) => live && setList(l), failedAsk), next.delay);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [list, call, workspace, failedAsks]);
 
   const readPage = useCallback(
     (path: string) => {
@@ -346,7 +372,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
     if (!page.read) return <Skeleton rows={7} />;
     const changed = page.read.changed;
     // The read's change time is newer than the list's; History comes from the list.
-    const since = staleSince({ changed, history: current?.history }, now);
+    const since = readerStaleSince(changed, current, now);
     return (
       <>
         {meta(changed)}
