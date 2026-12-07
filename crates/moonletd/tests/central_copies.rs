@@ -3046,7 +3046,11 @@ async fn a_session_design_copy_stays_read_only_while_its_notes_cannot_be_read() 
     })
     .await;
     let held = std::fs::read_to_string(&copy).unwrap();
-    std::fs::write(mini.home.path().join("design/.store/session-copies.json"), "not json").unwrap();
+    let notes = mini.home.path().join("design/.store/session-copies.json");
+    // What it notes of its copies, its user's alone to read.
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(std::fs::metadata(&notes).unwrap().permissions().mode() & 0o777, 0o600);
+    std::fs::write(&notes, "not json").unwrap();
     for (method, params) in [
         ("design.viewport", json!({ "session": session, "slug": "team", "viewport": "390x844" })),
         ("design.check", json!({ "design": { "session": session, "slug": "team" }, "fix": true })),
