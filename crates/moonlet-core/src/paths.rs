@@ -182,8 +182,12 @@ pub fn write_flushed(path: &Path, tmp: &Path, bytes: &[u8], mode: u32) -> std::i
     // link itself, never what it leads to); the file is then made new and
     // never through a link, so neither keeps its mode nor takes the write
     // elsewhere (SAN-17 N-3). A folder there stays, and the write fails.
+    // Callers save one file at a time; one gone meanwhile is no error.
     match std::fs::symlink_metadata(tmp) {
-        Ok(m) if !m.is_dir() => std::fs::remove_file(tmp)?,
+        Ok(m) if !m.is_dir() => match std::fs::remove_file(tmp) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        },
         _ => {}
     }
     let mut f = std::fs::OpenOptions::new()
