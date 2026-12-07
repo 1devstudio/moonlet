@@ -374,6 +374,46 @@ fn plan_current(
     steps
 }
 
+/// Who owns an item another member owns: its worker id, its name and
+/// whether its agent works.
+pub type Owner = (String, String, bool);
+
+/// The owner of each item another member owns, by where its copy is here,
+/// given what this member keeps and the account's records (by id). The
+/// account's record decides, not what this member noted, so a member that
+/// lost an item refuses changes to it at once. Whatever cannot be told
+/// counts as another member's, never this member's own (SAN-17): a copy
+/// whose record is gone or cannot be read, and an item nothing kept names
+/// at the place of another member's record and of none of this member's.
+pub fn owners_of(
+    me: &str,
+    kept: &BTreeMap<String, Local>,
+    records: &BTreeMap<String, Rec>,
+    names: &BTreeMap<String, String>,
+) -> BTreeMap<Item, Owner> {
+    let owner = |r: &Rec| (r.owner.clone(), names.get(&r.owner).cloned().unwrap_or_else(|| r.owner.clone()), r.agent);
+    let mine: BTreeSet<&Item> = records.values().filter(|r| r.owner == me).map(|r| &r.item).collect();
+    // Lowest id first, as the plan keeps a place for it.
+    let mut owners: BTreeMap<Item, Owner> = BTreeMap::new();
+    for r in records.values().filter(|r| r.owner != me && !mine.contains(&r.item)) {
+        owners.entry(r.item.clone()).or_insert_with(|| owner(r));
+    }
+    for (id, l) in kept {
+        match records.get(id) {
+            Some(r) if r.owner != me => {
+                owners.insert(l.item(), owner(r));
+            }
+            None if !l.owned => {
+                owners.insert(l.item(), (String::new(), "another member".into(), false));
+            }
+            _ => {
+                owners.remove(&l.item());
+            }
+        }
+    }
+    owners
+}
+
 /// How long changes to the design folders must settle before a round.
 fn quiet() -> Duration {
     std::env::var("MOONLET_DESIGN_COPY_QUIET_MS")
@@ -867,27 +907,12 @@ impl DesignCopies {
         Ok(())
     }
 
-    /// The owner of each item another member owns, by where its copy is
-    /// here: its worker id, its name and whether its agent works. The
-    /// account's record decides, not what this member noted, so a member
-    /// that lost an item refuses changes to it at once.
-    pub fn owners(&self) -> BTreeMap<Item, (String, String, bool)> {
+    /// [`owners_of`] for what this member keeps now; the records alone
+    /// while that cannot be read.
+    pub fn owners(&self) -> BTreeMap<Item, Owner> {
         let me = self.link.info().worker.id;
-        let (Ok(kept), records, names) =
-            (self.load(), self.records(), self.sessions.member_names())
-        else {
-            return BTreeMap::new();
-        };
-        kept.iter()
-            .filter_map(|(id, l)| {
-                let rec = records.get(id).filter(|r| r.owner != me)?;
-                let name = names
-                    .get(&rec.owner)
-                    .cloned()
-                    .unwrap_or_else(|| rec.owner.clone());
-                Some((l.item(), (rec.owner.clone(), name, rec.agent)))
-            })
-            .collect()
+        let kept = self.load().unwrap_or_default();
+        owners_of(&me, &kept, &self.records(), &self.sessions.member_names())
     }
 
     /// Who owns `item`, for a change to it: another member (its worker id,
@@ -896,21 +921,17 @@ impl DesignCopies {
     /// account's records alone decide: one naming this member makes it its
     /// own, one naming another member a copy, and an item no record names
     /// cannot be told from a copy, so it is an error.
-    pub fn owner_of(&self, item: &Item) -> Result<Option<(String, String, bool)>> {
+    pub fn owner_of(&self, item: &Item) -> Result<Option<Owner>> {
+        if let Some(owner) = self.owners().remove(item) {
+            return Ok(Some(owner));
+        }
         if let Err(e) = self.load() {
             let me = self.link.info().worker.id;
-            let names = self.sessions.member_names();
-            let records: Vec<Rec> = self.records().into_values().filter(|r| r.item == *item).collect();
-            if records.iter().any(|r| r.owner == me) {
-                return Ok(None);
-            }
-            let Some(r) = records.first() else {
+            if !self.records().values().any(|r| r.item == *item && r.owner == me) {
                 return Err(e.context(format!("cannot tell who owns {}", item.slug)));
-            };
-            let name = names.get(&r.owner).cloned().unwrap_or_else(|| r.owner.clone());
-            return Ok(Some((r.owner.clone(), name, r.agent)));
+            }
         }
-        Ok(self.owners().remove(item))
+        Ok(None)
     }
 
     /// `design.move`: this member becomes the owner of an item it holds a
@@ -1351,6 +1372,47 @@ mod tests {
 
     fn folders(list: &[Item]) -> BTreeSet<Item> {
         list.iter().cloned().collect()
+    }
+
+    fn studio(item: Item) -> BTreeMap<Item, Owner> {
+        BTreeMap::from([(item, ("studio".to_string(), "Studio".to_string(), false))])
+    }
+
+    fn named() -> BTreeMap<String, String> {
+        BTreeMap::from([("studio".to_string(), "Studio".to_string())])
+    }
+
+    #[test]
+    fn a_copy_is_its_owners_and_this_members_own_items_are_nobodys() {
+        let kept = kept(&[
+            ("d-1", Local::of(&checkout(), Some("t1".into()), false)),
+            ("d-2", Local::of(&acme(), Some("t2".into()), true)),
+            ("d-3", Local::of(&Item::design("w-1", "billing"), None, true)),
+        ]);
+        let records = records(&[("d-1", rec(checkout(), "studio", Some("t1"))), ("d-2", rec(acme(), "me", Some("t2")))]);
+        assert_eq!(owners_of("me", &kept, &records, &named()), studio(checkout()));
+    }
+
+    // SAN-17 G2: a copy whose record is gone or cannot be read is still
+    // another member's, never this member's own.
+    #[test]
+    fn a_copy_whose_record_is_missing_or_unreadable_is_another_members() {
+        let kept = kept(&[("d-1", Local::of(&checkout(), Some("t1".into()), false))]);
+        assert_eq!(
+            owners_of("me", &kept, &BTreeMap::new(), &named()),
+            BTreeMap::from([(checkout(), (String::new(), "another member".to_string(), false))])
+        );
+    }
+
+    // A folder nothing kept names, at the place of another member's record:
+    // a copy written before its record was kept (SAN-13 P9), or one this
+    // member kept in a file it cannot read now.
+    #[test]
+    fn an_item_only_another_members_record_names_is_theirs_unless_one_of_this_members_is_there() {
+        let theirs = records(&[("d-1", rec(checkout(), "studio", Some("t1")))]);
+        assert_eq!(owners_of("me", &BTreeMap::new(), &theirs, &named()), studio(checkout()));
+        let both = records(&[("d-1", rec(checkout(), "studio", Some("t1"))), ("d-2", rec(checkout(), "me", None))]);
+        assert_eq!(owners_of("me", &BTreeMap::new(), &both, &named()), BTreeMap::new());
     }
 
     // X95: a member older than X95 keeps its systems under a workspace.
