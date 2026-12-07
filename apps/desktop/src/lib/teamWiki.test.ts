@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { markParts } from "./artifacts";
-import { STALE_DAYS, headLine, pageCount, searchLine, unavailableLine, hitGroups, wikiLink, isStale, longDate, pageTitle, rowLabel, shortAge, wikiGroups } from "./teamWiki";
+import { firstPage, groupLabel, headLine, pageCount, shownRows, searchLine, searchNote, unavailableLine, hitGroups, wikiLink, isStale, longDate, pageTitle, rowLabel, shortAge, wikiGroups } from "./teamWiki";
 import { hitText } from "./teamWiki";
 
 const page = (path: string, title: string, changed = 0, group?: "index" | "team" | "project", project?: string) => ({
@@ -56,6 +56,14 @@ describe("pageTitle", () => {
     expect(pageTitle(page("team/a.md", "Flag \u{1F1F5}\u{1F1F1}"))).toBe("Flag \u{1F1F5}\u{1F1F1}");
   });
 
+  it("calls the index Index, whatever its heading", () => {
+    expect(pageTitle(page("index.md", "Team wiki"))).toBe("Index");
+  });
+
+  it("falls back to the file name when the title is bidi controls only", () => {
+    expect(pageTitle(page("team/hosts.md", "\u202e\u2066\u2069"))).toBe("Hosts");
+  });
+
   it("drops the bidi controls that would reorder a title: overrides, embeddings, isolates and marks", () => {
     expect(pageTitle(page("team/a.md", "safe \u202etxt.exe"))).toBe("safe txt.exe");
     expect(pageTitle(page("team/a.md", "a\u202ab\u202bc\u202cd\u202de\u2066f\u2067g\u2068h\u2069i\u200ej\u200fk\u061cl"))).toBe("abcdefghijkl");
@@ -86,16 +94,16 @@ describe("dates", () => {
   });
 
   it("calls a page stale from 90 days without a change", () => {
-    expect(STALE_DAYS).toBe(90);
     expect(isStale(1_788_782_400_000, NOW)).toBe(true);
     expect(isStale(1_788_868_800_000, NOW)).toBe(false);
   });
 
   it("names a row for a screen reader with its state and day", () => {
-    expect(rowLabel(page("team/release-process.md", "Release process", noon(2026, 8, 2)), NOW)).toBe(
+    const now = new Date(2026, 11, 6, 12).getTime();
+    expect(rowLabel(page("team/release-process.md", "Release process", new Date(2026, 7, 2, 12).getTime()), now)).toBe(
       "Release process, stale, no change since 2 Aug 2026",
     );
-    expect(rowLabel(page("index.md", "Index", noon(2026, 12, 4)), NOW)).toBe("Index, changed 4 Dec 2026");
+    expect(rowLabel(page("index.md", "Index", new Date(2026, 11, 4, 12).getTime()), now)).toBe("Index, changed 4 Dec 2026");
   });
 });
 
@@ -215,6 +223,13 @@ describe("lines", () => {
     expect(headLine("Personal", 13, false)).toBe("Personal · 13 pages · written by the team, read only here");
     expect(headLine("Personal", 1, false)).toBe("Personal · 1 page · written by the team, read only here");
     expect(headLine("Personal", 5000, true)).toBe("Personal · 5,000+ pages · written by the team, read only here");
+    expect(headLine("Personal", 0, false)).toBe("Personal · written by the team, read only here");
+  });
+
+  it("counts pages for the Memory tab's row", () => {
+    expect(pageCount(17, false)).toBe("17 pages");
+    expect(pageCount(1, false)).toBe("1 page");
+    expect(pageCount(1, true)).toBe("1+ pages");
   });
 
   it("writes a count of thousands with a separator", () => {
@@ -224,12 +239,16 @@ describe("lines", () => {
   });
 
   it("says how many pages a search found", () => {
-    expect(searchLine("release", 6, false)).toBe('6 pages mention "release"');
-    expect(searchLine("release", 1234, false)).toBe('1,234 pages mention "release"');
-    expect(searchLine("the", 1234, true)).toBe('1,234+ pages mention "the"');
-    expect(searchLine("release", 1, false)).toBe('1 page mentions "release"');
-    expect(searchLine("kubernetes", 0, false)).toBe('No page mentions "kubernetes"');
-    expect(searchLine("the", 17, true)).toBe('17+ pages mention "the"');
+    expect(searchLine("release", 6)).toBe('6 pages mention "release"');
+    expect(searchLine("release", 1234)).toBe('1,234 pages mention "release"');
+    expect(searchLine("release", 1)).toBe('1 page mentions "release"');
+    expect(searchLine("kubernetes", 0)).toBe('No page mentions "kubernetes"');
+  });
+
+  it("counts the pages found exactly, and notes apart when a cap stopped the search", () => {
+    expect(searchLine("the", 17)).toBe('17 pages mention "the"');
+    expect(searchNote(true)).toBe("There may be more matches.");
+    expect(searchNote(false)).toBeNull();
   });
 
   it("says why the wiki is unavailable, by the daemon's reason", () => {
@@ -246,5 +265,25 @@ describe("lines", () => {
       "The team's wiki is unavailable on this Mac: it is too big to hand to teammates (over 5,000 entries, or folders too deep)",
     );
     expect(unavailableLine(undefined, "Studio Mac")).toBe("The team's wiki is unavailable on Studio Mac");
+  });
+});
+
+describe("the page's choices", () => {
+  it("opens on the index, or the first page without one", () => {
+    expect(firstPage(PAGES)).toBe("index.md");
+    expect(firstPage(PAGES.slice(1))).toBe("team/naming.md");
+    expect(firstPage([])).toBeNull();
+  });
+
+  it("names a page's group for the path line", () => {
+    expect(PAGES.map(groupLabel)).toEqual([null, "Team-wide", "Team-wide", "web"]);
+  });
+
+  it("shows 8 rows of a group until it is opened whole", () => {
+    const many = Array.from({ length: 10 }, (_, i) => page(`team/p${i}.md`, `P${i}`));
+    const [team] = wikiGroups(many);
+    expect(shownRows(team, false)).toEqual({ rows: many.slice(0, 8), showAll: 10 });
+    expect(shownRows(team, true)).toEqual({ rows: many, showAll: 0 });
+    expect(shownRows(wikiGroups(many.slice(0, 8))[0], false)).toEqual({ rows: many.slice(0, 8), showAll: 0 });
   });
 });

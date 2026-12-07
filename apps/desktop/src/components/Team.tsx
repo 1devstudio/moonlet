@@ -1,6 +1,6 @@
 // Teammates (X127): the sidebar's Team section, a teammate's page with its
 // chat, the Hire dialog, and the line saying who started a session.
-import { ChevronDown, ChevronRight, CircleDollarSign, MessageCircleQuestion, MoreHorizontal, Pause, Plus, Users } from "lucide-react";
+import { BookOpen, ChevronDown, ChevronRight, CircleDollarSign, MessageCircleQuestion, MoreHorizontal, Pause, Plus, Users } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { chatKey, useChat } from "../lib/chat";
 import { cx } from "../lib/cx";
@@ -8,14 +8,14 @@ import { rpc } from "../lib/daemon";
 import { M, type AgentState, type Session, type SettingsAsk, type Teammate, type WorkspaceColor } from "../lib/protocol";
 import { errorMessage, selectSession, shownWorkspace, useStore } from "../lib/store";
 import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, type WorkLine, END_LABEL, teamDay, teamOverview, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, connectorSwitches, noConnectors, toggleConnector, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, limitCard, reportsOptions, sessionMode, teammateNotice, teammateWork, queueHint, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects, profileAsks, askLine } from "../lib/team";
-import { activityOf, answerBoardAsk, answerSettingsAsk, cancelQueued, asksOf, boardAsksOf, settingsAsksOf, hire, letGo, openOverview, openTeammate, setPaused, startChat, stopAll, takeOver, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
+import { activityOf, answerBoardAsk, answerSettingsAsk, cancelQueued, asksOf, boardAsksOf, settingsAsksOf, hire, letGo, openOverview, openTeammate, openWiki, setPaused, startChat, stopAll, takeOver, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
 import { AgentView, Markdown } from "./AgentView";
 import { Memory } from "./TeamMemory";
 import { Routines } from "./TeamRoutines";
 import { Menu } from "./Menu";
 import { Card, Row, Section, SwitchRow } from "./settings/controls";
 import { WorkspaceMark } from "./WorkspaceSwitcher";
-import { Button, Dialog, Empty, Field, IconButton, Pane, inputCls, selectCls } from "./ui";
+import { Button, Dialog, Empty, Field, IconButton, Pane, inputCls, ringCls, selectCls } from "./ui";
 
 /** Three z's, as the design draws a resting teammate. */
 function Zzz({ size = 14 }: { size?: number }) {
@@ -62,12 +62,14 @@ export function TeamSection() {
   const open = useTeam((s) => s.open);
   // The overview has no row: its button is what the sidebar marks while it shows.
   const overviewOpen = useTeam((s) => !!shown && s.overview?.host === shown.host && s.overview.workspace === shown.id);
+  const wiki = useTeam((s) => s.wiki);
   const states = useChatStates(shown?.host);
   const boardAsks = useTeam((s) => boardAsksOf(s, shown?.host));
   const settingsAsks = useTeam((s) => settingsAsksOf(s, shown?.host));
   const [collapsed, setCollapsed] = useState(false);
   if (!shown) return null;
   const rows = teamRows(team, shown.id, states, boardAsks, settingsAsks);
+  const wikiOpen = wiki?.host === shown.host && wiki.workspace === shown.id;
   return (
     <section aria-label="Team" className="mb-3">
       <div className="group mx-2 flex h-ui-38 items-center gap-1 rounded-lg bg-bg pl-2.5 pr-1.5">
@@ -84,8 +86,27 @@ export function TeamSection() {
           <Plus size={16} />
         </IconButton>
       </div>
-      {!collapsed && rows.length > 0 && (
+      {!collapsed && (
         <div className="pt-1">
+          {/* The workspace's wiki (X142), above the teammates; no teammate is picked. */}
+          <div
+            role="button"
+            tabIndex={0}
+            aria-current={wikiOpen || undefined}
+            data-team-wiki
+            className={cx("group relative mx-2 flex h-ui-38 cursor-default items-center gap-2.5 rounded-md pl-2 pr-2 text-left outline-none transition-colors", ringCls, "focus-visible:-outline-offset-2", wikiOpen ? "bg-bg" : "hover:bg-tab-hover")}
+            onClick={() => openWiki(shown.host, shown.id)}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter" && e.key !== " ") return;
+              e.preventDefault();
+              openWiki(shown.host, shown.id);
+            }}
+          >
+            <span className="flex w-[18px] shrink-0 justify-center text-muted">
+              <BookOpen size={15} />
+            </span>
+            <span className={cx("min-w-0 flex-1 truncate ui-text-14", wikiOpen ? "text-fg" : "text-[#cfcfcf]")}>Wiki</span>
+          </div>
           {rows.map((r) => {
             const selected = open?.host === shown.host && open.id === r.id;
             return (
@@ -284,7 +305,15 @@ export function TeammateView({ host, id }: { host: string; id: string }) {
   const workspace = useStore((s) => s.workspaces[host]?.find((w) => w.id === t?.workspace)?.name ?? "");
   const team = useTeam((s) => teamOf(s, host));
   const [panel, setPanel] = useState(true);
-  const [tab, setTab] = useState<PanelTab>("Work");
+  // Back from the wiki, the page opens on the tab it was left on, once.
+  const [tab, setTab] = useState<PanelTab>(() => PANEL_TABS.find((p) => p === useTeam.getState().backTab[id]) ?? "Work");
+  useEffect(() => {
+    if (useTeam.getState().backTab[id] === undefined) return;
+    useTeam.setState((s) => {
+      const { [id]: _, ...rest } = s.backTab;
+      return { backTab: rest };
+    });
+  }, [id]);
   if (!t) return null;
   return (
     <div className="flex h-full min-w-0 flex-col">

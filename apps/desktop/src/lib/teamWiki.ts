@@ -10,6 +10,11 @@ export interface WikiGroup {
   pages: WikiPage[];
 }
 
+/** A page's group by name: "Team-wide" or its project; null for the index. */
+export function groupLabel(p: Pick<WikiPage, "group" | "project">): string | null {
+  return p.group === "index" ? null : p.group === "team" ? "Team-wide" : (p.project ?? "");
+}
+
 /** The index first, then Team-wide, then each project, in the daemon's order. */
 export function wikiGroups(pages: WikiPage[]): WikiGroup[] {
   const out: WikiGroup[] = [];
@@ -23,17 +28,13 @@ export function wikiGroups(pages: WikiPage[]): WikiGroup[] {
     }
     g.pages.push(p);
   };
-  for (const p of pages) {
-    if (p.group === "index") add("index", "", p);
-    else if (p.group === "team") add("team", "Team-wide", p);
-    else add(`project:${p.project ?? ""}`, p.project ?? "", p);
-  }
+  for (const p of pages) add(p.group === "project" ? `project:${p.project ?? ""}` : p.group, groupLabel(p) ?? "", p);
   const rank = (g: WikiGroup) => (g.key === "index" ? 0 : g.key === "team" ? 1 : 2);
   return out.sort((a, b) => rank(a) - rank(b));
 }
 
-/** Characters that show as nothing: zero-width spaces and joiners, BOM, word joiners, soft hyphen, variation selectors. */
-const INVISIBLE = /[\s\u00ad\u034f\u180e\u200b-\u200f\u2060-\u2064\ufe00-\ufe0f\ufeff]/gu;
+/** Characters that show as nothing: zero-width spaces and joiners, bidi controls, BOM, word joiners, soft hyphen, variation selectors. */
+const INVISIBLE = /[\s\u00ad\u034f\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufe00-\ufe0f\ufeff]/gu;
 const REGIONAL = /^[\u{1F1E6}-\u{1F1FF}]$/u;
 
 /** Bidi controls that reorder the text after them: marks, embeddings, overrides and isolates. */
@@ -42,22 +43,25 @@ const BIDI = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 /** Teammate-written text without bidi controls, so `safe \u202etxt.exe` cannot show as "safe exe.txt". */
 export const withoutBidi = (text: string) => text.replace(BIDI, "");
 
-/** A page's file name without `.md`, in words: `release-process` → "Release process". */
+/** A page's file name without `.md`: `team/release-process.md` → "release-process". */
+const fileStem = (path: string) => (path.split("/").pop() ?? path).replace(/\.md$/i, "");
+
+/** A page's file name in words: `release-process` → "Release process". */
 function fileWords(path: string): string {
-  const stem = (path.split("/").pop() ?? path).replace(/\.md$/i, "");
+  const stem = fileStem(path);
   const words = stem.replace(/[-_]+/g, " ").trim();
   return words ? words[0].toUpperCase() + words.slice(1) : stem;
 }
 
 /**
- * The title a row and the reader show. Teammate-written: render it as text in
+ * The title a row and the reader show; the index is always "Index". Teammate-written: render it as text in
  * a `<bdi>`, never as Markdown. A title that shows as blank falls back to the
  * file name; bidi controls are dropped; a trailing joiner or lone regional indicator, which the daemon's
  * 120-character cut can leave, is trimmed.
  */
-export function pageTitle(p: Pick<WikiPage, "path" | "title">): string {
-  const stem = (p.path.split("/").pop() ?? "").replace(/\.md$/i, "");
-  if (p.title === stem) return fileWords(p.path);
+export function pageTitle(p: Pick<WikiPage, "path" | "title" | "group">): string {
+  if (p.group === "index") return "Index";
+  if (p.title === fileStem(p.path)) return fileWords(p.path);
   const chars = Array.from(withoutBidi(p.title));
   while (chars.at(-1) === "\u200d") chars.pop();
   let flags = 0;
@@ -187,14 +191,19 @@ export function pageCount(pages: number, more: boolean): string {
 
 /** "Personal · 13 pages · written by the team, read only here". */
 export function headLine(workspace: string, pages: number, more: boolean): string {
-  return `${workspace} · ${pageCount(pages, more)} · written by the team, read only here`;
+  const count = pages === 0 && !more ? "" : `${pageCount(pages, more)} · `;
+  return `${workspace} · ${count}written by the team, read only here`;
 }
 
-/** '6 pages mention "release"', or 'No page mentions "kubernetes"'. */
-export function searchLine(query: string, pages: number, more: boolean): string {
-  if (pages === 0 && !more) return `No page mentions "${query}"`;
-  const one = pages === 1 && !more;
-  return `${pages.toLocaleString("en-US")}${more ? "+" : ""} page${one ? "" : "s"} mention${one ? "s" : ""} "${query}"`;
+/** '6 pages mention "release"' or 'No page mentions "kubernetes"': the exact count of pages found. */
+export function searchLine(query: string, pages: number): string {
+  if (pages === 0) return `No page mentions "${query}"`;
+  return `${pageCount(pages, false)} mention${pages === 1 ? "s" : ""} "${query}"`;
+}
+
+/** A quiet note under the count when `more` is set: a page, line or walk cap stopped the search. */
+export function searchNote(more: boolean): string | null {
+  return more ? "There may be more matches." : null;
 }
 
 const REASONS: Record<NonNullable<WikiList["reason"]>, string> = {
@@ -218,3 +227,16 @@ export const readWikiPage = (call: WikiCall, workspace: string, path: string) =>
   call<WikiText>("team.wiki_read", { workspace, path });
 export const searchWiki = (call: WikiCall, workspace: string, query: string) =>
   call<WikiHits>("team.wiki_search", { workspace, query });
+
+/** The page the wiki opens on: the index, else the first page; null with none. */
+export function firstPage(pages: WikiPage[]): string | null {
+  return (pages.find((p) => p.group === "index") ?? pages[0])?.path ?? null;
+}
+
+/** Rows a group shows before "Show all". */
+export const GROUP_ROWS = 8;
+
+/** A group's rows as shown, and the N of its "Show all N" (0 when none is hidden). */
+export function shownRows(g: WikiGroup, whole: boolean): { rows: WikiPage[]; showAll: number } {
+  return whole || g.pages.length <= GROUP_ROWS ? { rows: g.pages, showAll: 0 } : { rows: g.pages.slice(0, GROUP_ROWS), showAll: g.pages.length };
+}

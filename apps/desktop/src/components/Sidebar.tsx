@@ -9,7 +9,7 @@ import { menuTop } from "../lib/menuPlace";
 import { copyOffers } from "../lib/centralCopies";
 import { M, type Copy, type HostInfo, type Project, type Section, type SectionView, type Session, type Workspace } from "../lib/protocol";
 import { arrangeShared, sessionRowSelected, connectedHosts, filterAfterToggle, groupCollapseKey, groupHeading, lastActive, projectRemoval, sectionCollapseKey, sectionParts, sessionBadge, sessionGlyph, moveUnderTargets, nestedIn, openShortcut, sessionMenu, shownSections, type HostSession, type SharedGroup } from "../lib/sidebar";
-import { useTeam } from "../lib/teamStore";
+import { teamPageShown, useTeam } from "../lib/teamStore";
 import { closeClaudeUpdate, errorToast, markRead, markUnread, projKey, pullBaseEverywhere, selectSession, updateActions, updateClaude, sesKey, sessionState, sessionTerminals, shownWorkspace, termKey, toast, updateSettings, useStore } from "../lib/store";
 import { followMenu, offlineLine, readyMark, rowMark } from "../lib/follow";
 import { clockLines, notSyncingLine } from "../lib/workspaces";
@@ -269,7 +269,7 @@ interface RowMenuState {
 }
 
 function SessionRow({ host, s, onMenu, cell, nested, on }: { host: string; s: Session; onMenu: (e: React.MouseEvent) => void; cell?: { text: string; outOfSync: boolean; width: number }; nested?: boolean; on?: string }) {
-  const teamPage = useTeam((t) => !!t.open || !!t.overview);
+  const teamPage = useTeam(teamPageShown);
   const selected = useStore((st) => sessionRowSelected(st, teamPage, host, s.id));
   const state = useStore((st) => sessionState(st, host, s.id));
   const git = useStore((st) => st.git[sesKey(host, s.id)]);

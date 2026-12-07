@@ -24,11 +24,19 @@ interface TeamState {
   open: { host: string; id: string } | null;
   /** The workspace whose team overview the main area shows (X134). */
   overview: { host: string; workspace: string } | null;
+  /** The workspace whose team wiki the main area shows (X142). */
+  wiki: { host: string; workspace: string } | null;
+  /** The panel tab a teammate's page opens on once, by teammate id: the tab it was left on for the wiki. */
+  backTab: Record<string, string>;
 }
 
-export const useTeam = create<TeamState>(() => ({ team: {}, asks: {}, boardAsks: {}, settingsAsks: {}, activity: {}, memory: {}, open: null, overview: null }));
+export const useTeam = create<TeamState>(() => ({ team: {}, asks: {}, boardAsks: {}, settingsAsks: {}, activity: {}, memory: {}, open: null, overview: null, wiki: null, backTab: {} }));
 
 const NONE: Teammate[] = [];
+/** Whether a team page fills the main area: a teammate's page, the team
+ *  overview (X134) or the team wiki (X142). The sidebar then marks no
+ *  session row. */
+export const teamPageShown = (t: Pick<TeamState, "open" | "overview" | "wiki">): boolean => !!t.open || !!t.overview || !!t.wiki;
 export const teamOf = (s: TeamState, host: string | undefined): Teammate[] => (host ? s.team[host] : undefined) ?? NONE;
 const NO_ASKS: TeamAsk[] = [];
 const NO_BOARD_ASKS: BoardAsk[] = [];
@@ -154,13 +162,20 @@ export async function startChat(host: string, id: string): Promise<number> {
 }
 
 export function openTeammate(host: string, id: string) {
-  useTeam.setState({ open: { host, id }, overview: null });
+  useTeam.setState({ open: { host, id }, overview: null, wiki: null });
   useStore.setState({ showArtifacts: false, showHistory: false });
 }
 
 /** Shows the team overview of a workspace in the main area. */
 export function openOverview(host: string, workspace: string) {
-  useTeam.setState({ open: null, overview: { host, workspace } });
+  useTeam.setState({ open: null, overview: { host, workspace }, wiki: null });
+  useStore.setState({ showArtifacts: false, showHistory: false });
+}
+
+/** Shows the team wiki of a workspace in the main area (X142). `from` is the
+ * teammate tab it was opened from, which the teammate's page opens on again. */
+export function openWiki(host: string, workspace: string, from?: { id: string; tab: string }) {
+  useTeam.setState((s) => ({ open: null, overview: null, wiki: { host, workspace }, backTab: from ? { ...s.backTab, [from.id]: from.tab } : s.backTab }));
   useStore.setState({ showArtifacts: false, showHistory: false });
 }
 
@@ -216,6 +231,6 @@ export function startTeam() {
   // Opening a session, or another workspace, leaves the teammate's page.
   useStore.subscribe((s, p) => {
     const t = useTeam.getState();
-    if ((s.selected !== p.selected || s.workspace !== p.workspace) && (t.open || t.overview)) useTeam.setState({ open: null, overview: null });
+    if ((s.selected !== p.selected || s.workspace !== p.workspace) && (t.open || t.overview || t.wiki)) useTeam.setState({ open: null, overview: null, wiki: null });
   });
 }
