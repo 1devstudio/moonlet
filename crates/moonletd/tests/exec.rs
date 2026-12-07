@@ -2837,6 +2837,21 @@ async fn a_job_going_on_when_the_daemon_stops_is_lost() {
     assert_eq!(jobs(&c).await[0]["ended_at"], ended);
 }
 
+/// Reads `client`'s output until its first stdout; gives that and the
+/// stderr before it.
+async fn first_stdout(client: &mut Client) -> (String, String) {
+    let mut stderr = Vec::new();
+    loop {
+        match client.next_frame().await.unwrap().unwrap() {
+            Frame::RunOutput { stream: 1, data, .. } => {
+                return (String::from_utf8_lossy(&data).into(), String::from_utf8_lossy(&stderr).into());
+            }
+            Frame::RunOutput { data, .. } => stderr.extend(data),
+            _ => {}
+        }
+    }
+}
+
 /// A job's stored output as the user reads it: every stream, in order.
 async fn stored_as_read(c: &Central, job: &str) -> String {
     let (mut text, mut from) = (String::new(), 0u64);
@@ -2967,13 +2982,7 @@ async fn a_stop_after_the_command_ended_by_itself_leaves_it_done_without_the_lin
     let (mut client, run) = c
         .start(&["sh", "-c", "echo $$; sleep 30 & exit 0"], &c.worktree.clone(), json!({}))
         .await;
-    let line = loop {
-        if let Frame::RunOutput { stream: 1, data, .. } = client.next_frame().await.unwrap().unwrap() {
-            break data;
-        }
-    };
-    let shell: i32 = String::from_utf8_lossy(&line).trim().parse().unwrap();
-    let shell = nix::unistd::Pid::from_raw(shell);
+    let shell = nix::unistd::Pid::from_raw(first_stdout(&mut client).await.0.trim().parse().unwrap());
     while nix::sys::signal::kill(shell, None).is_ok() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -2987,6 +2996,29 @@ async fn a_stop_after_the_command_ended_by_itself_leaves_it_done_without_the_lin
     let job = jobs(&c).await[0].clone();
     assert_eq!(job["state"], json!({ "kind": "done", "exit": 0 }));
     assert!(!stored_as_read(&c, &id).await.contains(STOPPED_LINE));
+}
+
+#[tokio::test]
+async fn a_stop_as_the_command_exits_by_itself_leaves_it_done_without_the_line() {
+    // The run leaves the exited command unreaped a while: the Stop comes
+    // in after the exit and before the run sees it.
+    let c = central_with(RUN_CONFIG, &[("MOONLET_TEST_REAP_LATE_MS", "3000")]).await;
+    c.approve_runs().await;
+    let (mut client, run) = c
+        .start(&["sh", "-c", "echo $$; exit 3"], &c.worktree.clone(), json!({}))
+        .await;
+    let shell = first_stdout(&mut client).await.0.trim().to_string();
+    // Exited: a zombie until it is reaped.
+    while !Command::new("ps").args(["-o", "stat=", "-p", &shell]).output().unwrap().stdout.starts_with(b"Z") {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let id = jobs(&c).await[0]["id"].as_str().unwrap().to_string();
+    let stopped: bool = c.daemon.call("job.stop", json!({ "job": id })).await;
+    assert!(stopped);
+    let ran = collect(client, run).await;
+    assert_eq!(ran.status, 3);
+    assert!(!ran.stderr.contains(STOPPED_LINE), "{}", ran.stderr);
+    assert_eq!(jobs(&c).await[0]["state"], json!({ "kind": "done", "exit": 3 }));
 }
 
 #[tokio::test]

@@ -249,6 +249,15 @@ fn drain() -> Duration {
         .map_or(DRAIN, Duration::from_millis)
 }
 
+/// In tests only (`MOONLET_TEST_REAP_LATE_MS`), how long a run leaves its
+/// exited command unreaped, so a Stop can be made to come in between.
+fn reap_late() -> Duration {
+    std::env::var("MOONLET_TEST_REAP_LATE_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map_or(Duration::ZERO, Duration::from_millis)
+}
+
 /// In tests only (`MOONLET_TEST_CLOUD_SAY_MS`), how long a run waiting for
 /// a cloud machine pauses after it checked for a Stop and before it says
 /// it still waits, so a Stop can be made to come in between.
@@ -2188,9 +2197,10 @@ fn tilde(path: &str) -> String {
 }
 
 /// Runs `cmd` to its end and returns its exit status, and whether it was
-/// signalled to stop before it exited. It stops the command when `cancel`
-/// is notified or `gone` says the run's listener went away, and holds it
-/// back while `full` says its listener is not reading.
+/// signalled to stop before it exited: not when it then exited 0, which a
+/// signal landing as it exited by itself cannot be told from. It stops the
+/// command when `cancel` is notified or `gone` says the run's listener went
+/// away, and holds it back while `full` says its listener is not reading.
 async fn execute(
     cmd: &Command,
     gone: &(impl Fn() -> bool + Sync),
@@ -2228,13 +2238,20 @@ async fn execute(
     let (status, stopped) = {
         let mut stopping: Option<tokio::time::Instant> = None;
         let mut tick = tokio::time::interval(Duration::from_millis(250));
+        let reap_from = tokio::time::Instant::now() + reap_late();
         loop {
             tokio::select! {
                 // A command that exits as a Stop comes in ended by itself.
                 biased;
-                status = child.wait() => break (status, stopping.is_some()),
+                status = child.wait(), if tokio::time::Instant::now() >= reap_from => {
+                    break (status, stopping.is_some())
+                }
                 _ = &mut pumps, if !pumped => pumped = true,
                 _ = cancel.notified(), if stopping.is_none() => {
+                    // Exited and not yet reaped: it ended by itself.
+                    if let Ok(Some(status)) = child.try_wait() {
+                        break (Ok(status), false);
+                    }
                     signal(group, Signal::SIGTERM);
                     stopping = Some(tokio::time::Instant::now());
                 }
@@ -2271,7 +2288,8 @@ async fn execute(
             125
         }
     };
-    (status, stopped)
+    // A signal that came as it exited 0 by itself, too late to end it.
+    (status, stopped && status != 0)
 }
 
 fn signal(group: Option<Pid>, sig: Signal) {
