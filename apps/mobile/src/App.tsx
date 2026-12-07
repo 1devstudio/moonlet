@@ -15,6 +15,7 @@ import { SessionScreen } from "./screens/Session";
 import { DiffScreen } from "./screens/Diff";
 import { AgentScreen } from "./screens/Agent";
 import { TeammateScreen } from "./screens/Teammate";
+import { WikiScreen } from "./screens/Wiki";
 import { PairScreen, PairedScreen } from "./screens/Pair";
 import { inDemo, leaveDemo } from "./lib/demo";
 
@@ -49,6 +50,12 @@ function screenView(screen: Screen | null, layout: Layout): ReactNode {
         </Readable>
         <PlanSheet host={screen.host} terminal={screen.terminal} ask={screen.ask} from={screen.from} />
       </>
+    );
+  if (screen?.kind === "wiki")
+    return (
+      <Readable layout={layout}>
+        <WikiScreen screen={screen} />
+      </Readable>
     );
   if (screen?.kind === "diff") return <DiffScreen host={screen.host} id={screen.id} path={screen.path} against={screen.against} />;
   // A plan opened from a session's chat sits over that session.

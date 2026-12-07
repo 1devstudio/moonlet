@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { markParts } from "./artifacts";
 import { firstPage, groupLabel, headLine, pageCount, shownRows, historyGo, historyStep, searchLine, searchNote, unavailableLine, hitGroups, wikiLink, isStale, longDate, pageTitle, readFailHint, rowLabel, shortAge, wikiGroups } from "./teamWiki";
-import { NO_READS, hitText, readFinished, readStarted } from "./teamWiki";
+import { NO_READS, ageWords, hitText, readFinished, readStarted } from "./teamWiki";
 
 const page = (path: string, title: string, changed = 0, group?: "index" | "team" | "project", project?: string) => ({
   path,
@@ -86,6 +86,17 @@ describe("dates", () => {
     expect(shortAge(1_791_374_400_000, NOW)).toBe("2 mo");
     expect(shortAge(1_785_672_000_000, NOW)).toBe("4 mo");
     expect(shortAge(1_761_998_400_000, NOW)).toBe("1 yr");
+  });
+
+  it("says how long ago a page changed, in words, for a screen reader", () => {
+    expect(ageWords(NOW - 20 * 60_000, NOW)).toBe("just now");
+    expect(ageWords(NOW - 3_600_000, NOW)).toBe("1 hour ago");
+    expect(ageWords(1_796_547_600_000, NOW)).toBe("3 hours ago");
+    expect(ageWords(NOW - 86_400_000, NOW)).toBe("1 day ago");
+    expect(ageWords(1_796_385_600_000, NOW)).toBe("2 days ago");
+    expect(ageWords(1_795_348_800_000, NOW)).toBe("2 weeks ago");
+    expect(ageWords(1_785_672_000_000, NOW)).toBe("4 months ago");
+    expect(ageWords(1_761_998_400_000, NOW)).toBe("1 year ago");
   });
 
   it("says a page's day in words", () => {
