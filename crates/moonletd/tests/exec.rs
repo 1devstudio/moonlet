@@ -2974,6 +2974,23 @@ async fn a_job_stopped_before_the_daemon_stops_still_shows_the_stop_after_a_rest
 }
 
 #[tokio::test]
+async fn a_command_that_exits_0_on_sigterm_is_done_without_the_line() {
+    let c = central_with(RUN_CONFIG, &[]).await;
+    c.approve_runs().await;
+    let (mut client, run) = c
+        .start(&["sh", "-c", "trap 'exit 0' TERM; echo started; while :; do sleep 0.1; done"], &c.worktree.clone(), json!({}))
+        .await;
+    until_printed(&mut client, b"started").await;
+    let id = jobs(&c).await[0]["id"].as_str().unwrap().to_string();
+    let stopped: bool = c.daemon.call("job.stop", json!({ "job": id })).await;
+    assert!(stopped);
+    let ran = collect(client, run).await;
+    assert_eq!(ran.status, 0);
+    assert!(!ran.stderr.contains(STOPPED_LINE), "{}", ran.stderr);
+    assert_eq!(jobs(&c).await[0]["state"], json!({ "kind": "done", "exit": 0 }));
+}
+
+#[tokio::test]
 async fn a_stop_after_the_command_ended_by_itself_leaves_it_done_without_the_line() {
     let c = central_with(RUN_CONFIG, &[("MOONLET_TEST_DRAIN_MS", "5000")]).await;
     c.approve_runs().await;
@@ -3002,14 +3019,19 @@ async fn a_stop_after_the_command_ended_by_itself_leaves_it_done_without_the_lin
 async fn a_stop_as_the_command_exits_by_itself_leaves_it_done_without_the_line() {
     // The run leaves the exited command unreaped a while: the Stop comes
     // in after the exit and before the run sees it.
-    let c = central_with(RUN_CONFIG, &[("MOONLET_TEST_REAP_LATE_MS", "3000")]).await;
+    let c = central_with(RUN_CONFIG, &[("MOONLET_TEST_REAP_LATE_MS", "10000")]).await;
     c.approve_runs().await;
     let (mut client, run) = c
         .start(&["sh", "-c", "echo $$; exit 3"], &c.worktree.clone(), json!({}))
         .await;
     let shell = first_stdout(&mut client).await.0.trim().to_string();
     // Exited: a zombie until it is reaped.
-    while !Command::new("ps").args(["-o", "stat=", "-p", &shell]).output().unwrap().stdout.starts_with(b"Z") {
+    loop {
+        let stat = Command::new("ps").args(["-o", "stat=", "-p", &shell]).output().unwrap().stdout;
+        assert!(!stat.is_empty(), "reaped before the Stop");
+        if stat.starts_with(b"Z") {
+            break;
+        }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let id = jobs(&c).await[0]["id"].as_str().unwrap().to_string();
