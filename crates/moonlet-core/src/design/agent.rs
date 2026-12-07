@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
 use super::anchor::CardStatus;
 use super::designs::DesignConfig;
@@ -103,18 +103,49 @@ fn settings(allow: &[String], read_only: &[String]) -> String {
 
 /// `settings` (a launch's, from [`settings`]) with every tool that edits
 /// files also denied on moonlet's own state under `home` (a real path):
-/// `design/.store/`, whose copies.json says which designs are copies, and
-/// `account.json`, whose records say who owns each (SAN-17). A design
+/// `design/.store/`, whose copies.json says which designs are copies,
+/// `account.json`, whose records say who owns each, and `state.json`,
+/// `session-copies.json`, `moves.json` and `takes.json`, which say which
+/// sessions run here and where they are moving (SAN-17). A design
 /// agent's mode may be the user's default, which edits outside its folder
 /// without asking.
-pub fn deny_state(settings: &str, home: &Path) -> String {
-    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(settings) else { return settings.to_string() };
-    let home = home.display();
-    let guarded = [format!("Edit(/{home}/design/.store/**)"), format!("Edit(/{home}/account.json)")];
-    if let Some(deny) = v.pointer_mut("/permissions/deny").and_then(serde_json::Value::as_array_mut) {
-        deny.extend(guarded.map(serde_json::Value::from));
+///
+/// An `Edit` rule binds every file tool that writes (Write, MultiEdit,
+/// NotebookEdit too); Read stays allowed. Settings with no deny list get
+/// one, and settings that cannot be read are replaced by the deny rules
+/// alone, and logged, so the agent never starts without them.
+pub fn deny_state(settings: &str, home: &Path) -> Result<String> {
+    use serde_json::{Value, json};
+    // A rule must name the files exactly: a lossy or pattern-like home
+    // would name others, and deny nothing.
+    let home = home.to_str().with_context(|| format!("{} is not UTF-8", home.display()))?;
+    no_pattern(&[home.to_string()])?;
+    let guarded = [
+        format!("Edit(/{home}/design/.store/**)"),
+        format!("Edit(/{home}/account.json)"),
+        format!("Edit(/{home}/session-copies.json)"),
+        format!("Edit(/{home}/state.json)"),
+        format!("Edit(/{home}/moves.json)"),
+        format!("Edit(/{home}/takes.json)"),
+    ]
+    .map(Value::from);
+    let mut v = match serde_json::from_str::<Value>(settings) {
+        Ok(v) if v.is_object() => v,
+        _ => {
+            tracing::warn!("a design agent's launch settings cannot be read: it starts with moonlet's deny rules alone");
+            json!({})
+        }
+    };
+    let permissions = v.as_object_mut().unwrap().entry("permissions").or_insert_with(|| json!({}));
+    if !permissions.is_object() {
+        *permissions = json!({});
     }
-    v.to_string()
+    let deny = permissions.as_object_mut().unwrap().entry("deny").or_insert_with(|| json!([]));
+    if !deny.is_array() {
+        *deny = json!([]);
+    }
+    deny.as_array_mut().unwrap().extend(guarded);
+    Ok(v.to_string())
 }
 
 /// The design rules (X65), as the `moonlet-design` skill installs them in
@@ -230,6 +261,51 @@ pub fn needs_you(pending: &[moonlet_proto::types::PermissionAsk]) -> Option<Need
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    // SAN-17: whatever settings a design agent's launch carries, it starts
+    // with moonlet's state denied to every file tool (an `Edit` rule covers
+    // Write, MultiEdit and NotebookEdit too).
+    #[test]
+    fn a_design_agent_is_denied_moonlets_state_whatever_its_settings_say() {
+        let home = Path::new("/Users/alex/.moonlet");
+        for (settings, want) in [
+            (
+                r#"{"permissions":{"allow":["Edit(//d/**)"],"deny":["Edit(//d/.claude/**)"]}}"#,
+                r#"{"permissions":{"allow":["Edit(//d/**)"],"deny":["Edit(//d/.claude/**)","Edit(//Users/alex/.moonlet/design/.store/**)","Edit(//Users/alex/.moonlet/account.json)","Edit(//Users/alex/.moonlet/session-copies.json)","Edit(//Users/alex/.moonlet/state.json)","Edit(//Users/alex/.moonlet/moves.json)","Edit(//Users/alex/.moonlet/takes.json)"]}}"#,
+            ),
+            (
+                r#"{"permissions":{"allow":["Edit(//d/**)"]}}"#,
+                r#"{"permissions":{"allow":["Edit(//d/**)"],"deny":["Edit(//Users/alex/.moonlet/design/.store/**)","Edit(//Users/alex/.moonlet/account.json)","Edit(//Users/alex/.moonlet/session-copies.json)","Edit(//Users/alex/.moonlet/state.json)","Edit(//Users/alex/.moonlet/moves.json)","Edit(//Users/alex/.moonlet/takes.json)"]}}"#,
+            ),
+            (
+                r#"{"env":{"A":"1"}}"#,
+                r#"{"env":{"A":"1"},"permissions":{"deny":["Edit(//Users/alex/.moonlet/design/.store/**)","Edit(//Users/alex/.moonlet/account.json)","Edit(//Users/alex/.moonlet/session-copies.json)","Edit(//Users/alex/.moonlet/state.json)","Edit(//Users/alex/.moonlet/moves.json)","Edit(//Users/alex/.moonlet/takes.json)"]}}"#,
+            ),
+            (
+                r#"{"permissions":{"deny":"Edit(//d/**)"}}"#,
+                r#"{"permissions":{"deny":["Edit(//Users/alex/.moonlet/design/.store/**)","Edit(//Users/alex/.moonlet/account.json)","Edit(//Users/alex/.moonlet/session-copies.json)","Edit(//Users/alex/.moonlet/state.json)","Edit(//Users/alex/.moonlet/moves.json)","Edit(//Users/alex/.moonlet/takes.json)"]}}"#,
+            ),
+            (
+                r#"{"permissions":true}"#,
+                r#"{"permissions":{"deny":["Edit(//Users/alex/.moonlet/design/.store/**)","Edit(//Users/alex/.moonlet/account.json)","Edit(//Users/alex/.moonlet/session-copies.json)","Edit(//Users/alex/.moonlet/state.json)","Edit(//Users/alex/.moonlet/moves.json)","Edit(//Users/alex/.moonlet/takes.json)"]}}"#,
+            ),
+            ("[]", r#"{"permissions":{"deny":["Edit(//Users/alex/.moonlet/design/.store/**)","Edit(//Users/alex/.moonlet/account.json)","Edit(//Users/alex/.moonlet/session-copies.json)","Edit(//Users/alex/.moonlet/state.json)","Edit(//Users/alex/.moonlet/moves.json)","Edit(//Users/alex/.moonlet/takes.json)"]}}"#),
+            ("not json", r#"{"permissions":{"deny":["Edit(//Users/alex/.moonlet/design/.store/**)","Edit(//Users/alex/.moonlet/account.json)","Edit(//Users/alex/.moonlet/session-copies.json)","Edit(//Users/alex/.moonlet/state.json)","Edit(//Users/alex/.moonlet/moves.json)","Edit(//Users/alex/.moonlet/takes.json)"]}}"#),
+        ] {
+            assert_eq!(deny_state(settings, home).unwrap(), want, "{settings}");
+        }
+    }
+
+    // A home Claude's rules would read as a pattern would make the rules
+    // name other files, and deny nothing: no agent starts there.
+    #[test]
+    fn a_home_with_glob_characters_starts_no_design_agent() {
+        let refused = deny_state(r#"{"permissions":{"deny":[]}}"#, Path::new("/Users/a[1]/.moonlet"));
+        assert_eq!(
+            refused.map_err(|e| e.to_string()),
+            Err("/Users/a[1]/.moonlet has a character Claude's permission rules read as a pattern; move or rename the folder".to_string())
+        );
+    }
 
     fn config() -> SystemConfig {
         SystemConfig {

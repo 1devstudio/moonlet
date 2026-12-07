@@ -385,8 +385,8 @@ impl std::error::Error for DesignBusy {}
 /// The chat of a Design mode agent (X64, X65): Claude Code, with no
 /// session, in the Claude profile of workspace `profile` (the default one
 /// without), started as `launch` says, in `mode` when given, and tagged so.
-fn agent_chat_create(launch: &moonlet_core::design::agent::Launch, mode: Option<String>, tag: moonlet_proto::types::DesignAgent, profile: Option<String>) -> ChatCreate {
-    ChatCreate {
+fn agent_chat_create(launch: &moonlet_core::design::agent::Launch, mode: Option<String>, tag: moonlet_proto::types::DesignAgent, profile: Option<String>) -> anyhow::Result<ChatCreate> {
+    Ok(ChatCreate {
         cwd: launch.cwd.clone(),
         agent: "claude".into(),
         model: None,
@@ -398,10 +398,10 @@ fn agent_chat_create(launch: &moonlet_core::design::agent::Launch, mode: Option<
         env: Default::default(),
         add_dirs: launch.add_dirs.clone(),
         // Never moonlet's own state, whatever the agent's mode (SAN-17).
-        settings: Some(moonlet_core::design::agent::deny_state(&launch.settings, &real_home())),
+        settings: Some(moonlet_core::design::agent::deny_state(&launch.settings, &real_home())?),
         workspace: profile,
         design: Some(tag),
-    }
+    })
 }
 
 /// moonlet's home as a real path, as Claude's rules match paths.
@@ -4664,7 +4664,7 @@ impl Daemon {
             return self.agent_chat(&launch, mode, tag, profile, |id| self.design.set_design_agent(at, id));
         };
         // Its kept conversation, in the folder it is in now.
-        let info = self.chats.create_moved(agent_chat_create(&launch, mode, tag, profile), kept.state, &kept.cwd, kept.claude.as_deref().map(Path::new))?;
+        let info = self.chats.create_moved(agent_chat_create(&launch, mode, tag, profile)?, kept.state, &kept.cwd, kept.claude.as_deref().map(Path::new))?;
         // The chat has it now: a kept one left behind would be gone on from again later.
         if let Err(e) = self.design.set_design_agent(at, Some(info.id)).and_then(|()| self.design.forget_conversation(at)) {
             let _ = self.design.set_design_agent(at, None);
@@ -4707,7 +4707,7 @@ impl Daemon {
         profile: Option<String>,
         record: impl Fn(Option<u32>) -> anyhow::Result<()>,
     ) -> anyhow::Result<u32> {
-        let info = self.chats.create(agent_chat_create(launch, mode, tag, profile))?;
+        let info = self.chats.create(agent_chat_create(launch, mode, tag, profile)?)?;
         let id = info.id;
         let started = record(Some(id)).and_then(|()| {
             self.chats.send(id, &launch.prompt, &[]).inspect_err(|_| {
