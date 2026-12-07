@@ -11,10 +11,19 @@ import { fileURLToPath } from "node:url";
 
 const SCRIPT = fileURLToPath(new URL("./qa-env/qa-env.sh", import.meta.url));
 
-function scratch() {
+// A test's own folder, with a fake HOME holding a .moonlet. After the test,
+// passed or failed, every run folder made under it is taken down and the
+// folder removed. That down runs with another HOME, so the guard does not
+// refuse a run a broken guard let into the fake ~/.moonlet.
+function scratch(t) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "qa-env-test-")));
   const home = path.join(dir, "home");
   fs.mkdirSync(path.join(home, ".moonlet"), { recursive: true });
+  t.after(() => {
+    const roots = fs.readdirSync(dir, { recursive: true }).filter((f) => path.basename(f) === ".qa-env").map((f) => path.dirname(path.join(dir, f)));
+    for (const root of roots) qa(path.join(dir, "cleanup-home"), ["down", "--root", root]);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
   return { dir, home };
 }
 
@@ -40,44 +49,47 @@ async function answers(port) {
   }
 }
 
+// Even a run a broken guard lets through stays off the default ports.
+const anyPort = (port) => ["--listener-port", String(port)];
+
 const up = (home, root, port) => ["up", "--root", root, "--no-build", "--no-daemon", "--listener-port", String(port), "--node", process.execPath];
 
-test("up refuses a run folder inside ~/.moonlet and creates nothing", () => {
-  const { home } = scratch();
+test("up refuses a run folder inside ~/.moonlet and creates nothing", async (t) => {
+  const { home } = scratch(t);
   const root = path.join(home, ".moonlet", "qa");
-  const r = qa(home, ["up", "--root", root, "--no-build", "--no-daemon"]);
+  const r = qa(home, ["up", "--root", root, "--no-build", "--no-daemon", ...anyPort(await freePort())]);
   assert.equal(r.code, 1);
   assert.match(r.out, /refusing .*: it is inside the real moonlet home/);
   assert.equal(fs.existsSync(root), false);
 });
 
-test("up refuses a run folder that reaches ~/.moonlet through a link", () => {
-  const { dir, home } = scratch();
+test("up refuses a run folder that reaches ~/.moonlet through a link", async (t) => {
+  const { dir, home } = scratch(t);
   fs.symlinkSync(path.join(home, ".moonlet"), path.join(dir, "link"));
-  const r = qa(home, ["up", "--root", path.join(dir, "link", "qa"), "--no-build", "--no-daemon"]);
+  const r = qa(home, ["up", "--root", path.join(dir, "link", "qa"), "--no-build", "--no-daemon", ...anyPort(await freePort())]);
   assert.equal(r.code, 1);
   assert.match(r.out, /it is inside the real moonlet home/);
   assert.deepEqual(fs.readdirSync(path.join(home, ".moonlet")), []);
 });
 
-test("up refuses a run folder that holds ~/.moonlet, such as HOME itself", () => {
-  const { home } = scratch();
-  const r = qa(home, ["up", "--root", home, "--no-build", "--no-daemon"]);
+test("up refuses a run folder that holds ~/.moonlet, such as HOME itself", async (t) => {
+  const { home } = scratch(t);
+  const r = qa(home, ["up", "--root", home, "--no-build", "--no-daemon", ...anyPort(await freePort())]);
   assert.equal(r.code, 1);
   assert.match(r.out, /it holds the real moonlet home/);
 });
 
-test("up refuses a run folder inside the calling session's MOONLET_HOME", () => {
-  const { dir, home } = scratch();
+test("up refuses a run folder inside the calling session's MOONLET_HOME", async (t) => {
+  const { dir, home } = scratch(t);
   const session = path.join(dir, "session-home");
   fs.mkdirSync(session);
-  const r = qa(home, ["up", "--root", path.join(session, "qa"), "--no-build", "--no-daemon"], { MOONLET_HOME: session });
+  const r = qa(home, ["up", "--root", path.join(session, "qa"), "--no-build", "--no-daemon", ...anyPort(await freePort())], { MOONLET_HOME: session });
   assert.equal(r.code, 1);
   assert.match(r.out, /it is inside the real moonlet home/);
 });
 
-test("up refuses to start when a port it needs is busy", async () => {
-  const { dir, home } = scratch();
+test("up refuses to start when a port it needs is busy", async (t) => {
+  const { dir, home } = scratch(t);
   const busy = net.createServer().listen(0, "127.0.0.1");
   await new Promise((r) => busy.once("listening", r));
   const port = busy.address().port;
@@ -92,8 +104,8 @@ test("up refuses to start when a port it needs is busy", async () => {
   }
 });
 
-test("down stops what up started, twice without harm, and keeps the run folder until --purge", async () => {
-  const { dir, home } = scratch();
+test("down stops what up started, twice without harm, and keeps the run folder until --purge", async (t) => {
+  const { dir, home } = scratch(t);
   const root = path.join(dir, "run");
   const port = await freePort();
   const started = qa(home, up(home, root, port));
@@ -120,8 +132,8 @@ test("down stops what up started, twice without harm, and keeps the run folder u
   assert.match(again.out, /nothing to do/);
 });
 
-test("down leaves alone a recorded pid that is not this run's", async () => {
-  const { dir, home } = scratch();
+test("down leaves alone a recorded pid that is not this run's", async (t) => {
+  const { dir, home } = scratch(t);
   const root = path.join(dir, "run");
   const started = qa(home, up(home, root, await freePort()));
   assert.equal(started.code, 0, started.out);
@@ -139,8 +151,8 @@ test("down leaves alone a recorded pid that is not this run's", async () => {
   }
 });
 
-test("the daemon is not started unless the bin folder's claude is the stub", async () => {
-  const { dir, home } = scratch();
+test("the daemon is not started unless the bin folder's claude is the stub", async (t) => {
+  const { dir, home } = scratch(t);
   const root = path.join(dir, "run");
   const started = qa(home, up(home, root, await freePort()));
   assert.equal(started.code, 0, started.out);
@@ -161,8 +173,8 @@ test("the daemon is not started unless the bin folder's claude is the stub", asy
   }
 });
 
-test("the daemon is not started when its login shell finds another claude first", async () => {
-  const { dir, home } = scratch();
+test("the daemon is not started when its login shell finds another claude first", async (t) => {
+  const { dir, home } = scratch(t);
   const root = path.join(dir, "run");
   const started = qa(home, up(home, root, await freePort()));
   assert.equal(started.code, 0, started.out);
