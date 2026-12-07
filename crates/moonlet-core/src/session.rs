@@ -1163,7 +1163,8 @@ impl SessionManager {
         for ws in workspaces {
             let Ok((shared, projects)) = self.wiki_shared(&ws.id) else { continue };
             let saved = self.with_wiki_index(&ws.id, |index| {
-                if !index.refresh(&shared, &projects, &mut budget) {
+                // One a failed save left unsaved is saved again too.
+                if !index.refresh(&shared, &projects, &mut budget) && !index.unsaved() {
                     return Ok(());
                 }
                 index.save(&dir, &Self::wiki_index_file(&ws.id))
@@ -7764,6 +7765,30 @@ mod tests {
             mgr.index_wikis();
         }
         assert_eq!(listed(), ("New page".to_string(), false));
+    }
+
+    /// X142 5f (CodeRabbit on #808): an index that changed but could not be
+    /// saved is saved at a later check, once it can be, though no page
+    /// changed meanwhile.
+    #[tokio::test]
+    async fn a_wiki_index_that_could_not_be_saved_is_saved_once_it_can_be() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_repo, home, mgr, _chats) = structured().await;
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let wiki = home.path().canonicalize().unwrap().join("team/.shared").join(&ws).join("wiki");
+        std::fs::create_dir_all(wiki.join("team")).unwrap();
+        std::fs::create_dir_all(wiki.join("projects")).unwrap();
+        std::fs::write(wiki.join("index.md"), "- pages\n").unwrap();
+        std::fs::write(wiki.join("team/release.md"), "# Release\n").unwrap();
+        let folder = home.path().join("wiki-index");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+        mgr.index_wikis();
+        let file = folder.join(format!("{ws}.json"));
+        assert!(!file.exists());
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        mgr.index_wikis();
+        assert!(std::fs::read_to_string(&file).is_ok_and(|t| t.contains("Release")), "the index was not saved");
     }
 
     /// X132: a teammate starts no more sessions at once than its limit.

@@ -792,6 +792,9 @@ struct IndexedPage {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WikiIndex {
     pages: std::collections::BTreeMap<String, IndexedPage>,
+    /// Changed since it was last saved: a save that failed is tried again.
+    #[serde(skip)]
+    unsaved: bool,
 }
 
 /// A wiki file's size and change time (ns), not following a link.
@@ -816,8 +819,15 @@ impl WikiIndex {
 
     /// Keeps the index as `dir/name`, readable by this user only, written
     /// through a new file and never through a link.
-    pub fn save(&self, dir: &Path, name: &str) -> Result<()> {
-        write(dir, name, &serde_json::to_string(self)?)
+    pub fn save(&mut self, dir: &Path, name: &str) -> Result<()> {
+        write(dir, name, &serde_json::to_string(self)?)?;
+        self.unsaved = false;
+        Ok(())
+    }
+
+    /// Whether it changed since it was last saved.
+    pub fn unsaved(&self) -> bool {
+        self.unsaved
     }
 
     /// Brings the index up to the wiki's pages in `shared`: a page gone is
@@ -869,6 +879,7 @@ impl WikiIndex {
             self.pages.insert(path, page);
             changed = true;
         }
+        self.unsaved |= changed;
         changed
     }
 }
