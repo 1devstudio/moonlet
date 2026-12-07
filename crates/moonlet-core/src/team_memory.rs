@@ -724,11 +724,13 @@ fn fence(line: &str) -> Option<(char, usize)> {
 /// without a colon) or a line that starts with the bold label
 /// `**History**`, whose own line counts when a day follows the label; it
 /// runs to the next `# ` or `## ` heading or bold part label. A day after
-/// `latest` (`YYYY-MM-DD`) is skipped: a future day cannot vouch for a page.
-/// Inside a fenced code block nothing counts.
-fn newest_history_day(text: &str, latest: &str) -> Option<String> {
+/// `latest` (`YYYY-MM-DD`) is skipped: a future day cannot vouch for a page;
+/// the first of those comes second, so the page is read again once it is
+/// reached. Inside a fenced code block nothing counts.
+fn newest_history_day(text: &str, latest: &str) -> (Option<String>, Option<String>) {
     let mut inside = false;
     let mut newest: Option<&str> = None;
+    let mut ahead: Option<&str> = None;
     let mut open: Option<(char, usize)> = None;
     for line in text.lines() {
         if let Some((c, n)) = open {
@@ -766,11 +768,16 @@ fn newest_history_day(text: &str, latest: &str) -> Option<String> {
         };
         let Some(day) = item.get(..10) else { continue };
         let ends = item[10..].chars().next().is_none_or(|c| !c.is_ascii_alphanumeric());
-        if ends && is_day(day) && day <= latest && newest.is_none_or(|n| day > n) {
-            newest = Some(day);
+        if !ends || !is_day(day) {
+            continue;
+        }
+        if day <= latest {
+            newest = newest.max(Some(day));
+        } else if ahead.is_none_or(|a| day < a) {
+            ahead = Some(day);
         }
     }
-    newest.map(str::to_string)
+    (newest.map(str::to_string), ahead.map(str::to_string))
 }
 
 /// A page as the wiki index keeps it (5f): when it was read, by its size
@@ -778,11 +785,15 @@ fn newest_history_day(text: &str, latest: &str) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct IndexedPage {
     size: u64,
-    /// Its change time in ns since the epoch.
-    mtime_ns: u64,
+    /// Its change time in ns since the epoch, before it negative.
+    mtime_ns: i64,
     title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     history: Option<String>,
+    /// The first History day past the day it was read for: the page is
+    /// read again once that day is reached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ahead: Option<String>,
 }
 
 /// A host's index of one workspace's wiki (X142 5f): each page's title and
@@ -797,9 +808,13 @@ pub struct WikiIndex {
     unsaved: bool,
 }
 
-/// A wiki file's size and change time (ns), not following a link.
-fn size_and_time(meta: &std::fs::Metadata) -> (u64, u64) {
-    let ns = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
+/// A wiki file's size and change time (ns since the epoch, before it
+/// negative), not following a link.
+fn size_and_time(meta: &std::fs::Metadata) -> (u64, i64) {
+    let ns = meta.modified().ok().map_or(0, |t| match t.duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => i64::try_from(d.as_nanos()).unwrap_or(i64::MAX),
+        Err(e) => i64::try_from(e.duration().as_nanos()).map_or(i64::MIN, |n| -n),
+    });
     (meta.len(), ns)
 }
 
@@ -837,44 +852,57 @@ impl WikiIndex {
     /// page that does not open or read is kept by its file name, with no
     /// History day, until it changes. Returns whether the index changed.
     pub fn refresh(&mut self, shared: &Path, projects: &[String], budget: &mut u64) -> bool {
+        self.refresh_at(shared, projects, budget, crate::paths::now_ms())
+    }
+
+    /// [`Self::refresh`] at wall time `now` (ms).
+    fn refresh_at(&mut self, shared: &Path, projects: &[String], budget: &mut u64, now: u64) -> bool {
         use std::io::Read;
         let (home, rel, paths, _) = wiki_paths(shared, projects);
         let before = self.pages.len();
         let mut changed = false;
         self.pages.retain(|p, _| paths.contains(p));
         changed |= self.pages.len() != before;
-        let now = crate::paths::now_ms();
         let latest = crate::routines::day(now + 86_400_000, crate::team::local_offset_s(now));
         for path in paths {
             let Ok(file) = confined(&home, &format!("{rel}/{path}")) else { continue };
             let Ok(meta) = std::fs::symlink_metadata(&file) else { continue };
             let (size, mtime_ns) = size_and_time(&meta);
-            if self.pages.get(&path).is_some_and(|p| (p.size, p.mtime_ns) == (size, mtime_ns)) {
+            let due = |p: &IndexedPage| p.ahead.as_deref().is_some_and(|a| a <= latest.as_str());
+            if self.pages.get(&path).is_some_and(|p| (p.size, p.mtime_ns) == (size, mtime_ns) && !due(p)) {
                 continue;
             }
             // Out of date: not shown as read until it is read again.
             changed |= self.pages.remove(&path).is_some();
-            let cost = size.min(HISTORY_READ_MOST);
-            if cost > *budget {
+            if size.min(HISTORY_READ_MOST) > *budget {
                 continue;
             }
-            // What was read is what the file was when opened.
-            let read = open_file(&home, &format!("{rel}/{path}")).ok().and_then(|(f, _)| {
-                let at = size_and_time(&f.metadata().ok()?);
-                let mut bytes = Vec::new();
-                f.take(HISTORY_READ_MOST).read_to_end(&mut bytes).ok()?;
-                Some((at, bytes))
-            });
-            let page = match read {
-                Some(((size, mtime_ns), bytes)) => {
-                    *budget = budget.saturating_sub(bytes.len() as u64);
-                    let (title, history) = page_facts(&path, &bytes, &latest);
-                    IndexedPage { size, mtime_ns, title, history }
+            // One that does not open or read (mode 0000, an I/O error) is
+            // indexed by its name, so it is not pending: it is tried again
+            // once it changes.
+            let unread = IndexedPage { size, mtime_ns, title: file_title(&path), history: None, ahead: None };
+            // What was read is what the file was when opened: its size then
+            // is charged, never more than the budget left.
+            let opened = open_file(&home, &format!("{rel}/{path}")).ok().and_then(|(f, _)| Some((size_and_time(&f.metadata().ok()?), f)));
+            let page = match opened {
+                Some(((size, mtime_ns), f)) => {
+                    let cost = size.min(HISTORY_READ_MOST);
+                    if cost > *budget {
+                        continue;
+                    }
+                    let mut bytes = Vec::new();
+                    let read = f.take(cost).read_to_end(&mut bytes);
+                    // What was read counts, a failed read's part too.
+                    *budget -= bytes.len() as u64;
+                    match read {
+                        Ok(_) => {
+                            let (title, history, ahead) = page_facts(&path, &bytes, &latest, bytes.len() as u64 == size);
+                            IndexedPage { size, mtime_ns, title, history, ahead }
+                        }
+                        Err(_) => IndexedPage { size, mtime_ns, ..unread },
+                    }
                 }
-                // One that does not open or read (mode 0000, an I/O error) is
-                // indexed by its name, so it is not pending: it is tried again
-                // once it changes.
-                None => IndexedPage { size, mtime_ns, title: file_title(&path), history: None },
+                None => unread,
             };
             self.pages.insert(path, page);
             changed = true;
@@ -887,13 +915,14 @@ impl WikiIndex {
 /// A page's title and newest History day from its first bytes, at most
 /// [`HISTORY_READ_MOST`]: the title from its first [`TITLE_READ_MOST`],
 /// else its file name.
-fn page_facts(path: &str, bytes: &[u8], latest: &str) -> (String, Option<String>) {
+fn page_facts(path: &str, bytes: &[u8], latest: &str, whole: bool) -> (String, Option<String>, Option<String>) {
     let mut rest = bytes;
-    // A line cut at 64 KiB is not read: its day may go on.
-    if rest.len() as u64 == HISTORY_READ_MOST {
+    // A line cut at 64 KiB is not read: its day may go on. A page read
+    // whole keeps its last line.
+    if !whole {
         rest = &rest[..rest.iter().rposition(|&b| b == b'\n').map_or(0, |n| n + 1)];
     }
-    let history = newest_history_day(&String::from_utf8_lossy(rest), latest);
+    let (history, ahead) = newest_history_day(&String::from_utf8_lossy(rest), latest);
     let head = &bytes[..bytes.len().min(TITLE_READ_MOST as usize)];
     // Cut inside a character at 4 KiB, the title is what reads; a page not
     // text is titled by its name.
@@ -903,7 +932,7 @@ fn page_facts(path: &str, bytes: &[u8], latest: &str) -> (String, Option<String>
         Err(_) => "",
     };
     let named = whole.lines().filter_map(|l| l.strip_prefix("# ")).map(clean_title).find(|t| !t.is_empty());
-    (named.unwrap_or_else(|| file_title(path)), history)
+    (named.unwrap_or_else(|| file_title(path)), history, ahead)
 }
 
 /// A page's file name without `.md`.
@@ -921,7 +950,7 @@ pub fn wiki_list(shared: &Path, projects: &[String], index: &WikiIndex) -> WikiL
     let pages = paths.into_iter().filter_map(|path| {
         let meta = confined(&home, &format!("{rel}/{path}")).ok().and_then(|f| std::fs::symlink_metadata(f).ok())?;
         let (size, mtime_ns) = size_and_time(&meta);
-        let changed = mtime_ns / 1_000_000;
+        let changed = u64::try_from(mtime_ns / 1_000_000).unwrap_or(0);
         let read = index.pages.get(&path).filter(|p| (p.size, p.mtime_ns) == (size, mtime_ns));
         let (title, history, pending) = match read {
             Some(p) => (p.title.clone(), p.history.clone(), false),
@@ -2489,6 +2518,52 @@ mod tests {
         page(&w, "team/release.md", "# Rollout plan\n\n## History\n\n- 2026-10-02: first.\n");
         index.refresh(&shared, &[], &mut { u64::MAX });
         assert_eq!(in_index(&shared, &index), [("team/release.md".to_string(), "Rollout plan".to_string(), Some("2026-10-02".to_string()), false)]);
+    }
+
+    /// X142 5f (CodeRabbit on #808): a change time before 1970 is kept as
+    /// it is, so a page changed again at another such time is read again.
+    #[test]
+    fn the_index_reads_again_a_page_changed_at_another_time_before_1970() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        let at = |secs: u64| std::fs::File::options().write(true).open(w.join("team/old.md")).unwrap().set_modified(std::time::UNIX_EPOCH - std::time::Duration::from_secs(secs)).unwrap();
+        page(&w, "team/old.md", "# Old\n");
+        at(100);
+        let mut index = WikiIndex::default();
+        index.refresh(&shared, &[], &mut { u64::MAX });
+        page(&w, "team/old.md", "# New\n");
+        at(200);
+        index.refresh(&shared, &[], &mut { u64::MAX });
+        assert_eq!(in_index(&shared, &index), [("team/old.md".to_string(), "New".to_string(), None, false)]);
+    }
+
+    /// X142 5f (CodeRabbit on #808): a History day past tomorrow is no day
+    /// yet; once the days reach it, the page's day is that one, though the
+    /// page did not change.
+    #[test]
+    fn a_history_day_ahead_counts_once_it_is_reached_without_the_page_changing() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        page(&w, "team/release.md", "# Release\n\n## History\n\n- 2026-08-02: first.\n- 2026-12-08: planned.\n");
+        let noon_utc = |day: u64| 1_796_558_400_000 + (day - 6) * 86_400_000;
+        let mut index = WikiIndex::default();
+        index.refresh_at(&shared, &[], &mut { u64::MAX }, noon_utc(6));
+        assert_eq!(in_index(&shared, &index)[0].2.as_deref(), Some("2026-08-02"));
+        assert!(index.refresh_at(&shared, &[], &mut { u64::MAX }, noon_utc(8)));
+        assert_eq!(in_index(&shared, &index)[0].2.as_deref(), Some("2026-12-08"));
+    }
+
+    /// X142 5f (CodeRabbit on #808): a page of exactly 64 KiB was read
+    /// whole, so its last line counts though no newline ends it.
+    #[test]
+    fn a_page_of_exactly_64_kib_keeps_its_last_line() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        let head = "# P\n## History\n";
+        let text = format!("{head}{}\n- 2026-08-02", "a".repeat(65_536 - head.len() - 13));
+        assert_eq!(text.len(), 65_536);
+        page(&w, "team/p.md", &text);
+        assert_eq!(histories(&shared), [("index.md".to_string(), None), ("team/p.md".to_string(), Some("2026-08-02".to_string()))]);
     }
 
     fn histories(shared: &Path) -> Vec<(String, Option<String>)> {
