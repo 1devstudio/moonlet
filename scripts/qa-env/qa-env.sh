@@ -272,7 +272,7 @@ cmd_up() {
   [ -n "$REAL_CLAUDE" ] && BIN=$ROOT/bin-real QA_REAL_CLAUDE=1
   mkdir -p "$H" "$UH" "$BIN" "$ROOT/logs" "$ROOT/pids" "$ROOT/trash" "$ROOT/downloads" "$ROOT/shots" "$ROOT/tmp" "$ROOT/proj"
   touch "$ROOT/.qa-env"
-  echo "up: running, pid $$, since $(date '+%F %T')" > "$ROOT/up.status"
+  echo "up: running, pid $$ (started $(ps -o lstart= -p $$)), since $(date '+%F %T')" > "$ROOT/up.status"
   echo "{ \"enabled\": false, \"port\": $MOBILE_PORT }" > "$H/mobile.json"
   {
     echo "$PASS"
@@ -537,11 +537,14 @@ cmd_status() {
   local f name pid p
   load_root
   echo "run folder $ROOT ($WT at $(git -C "$WT" rev-parse --short HEAD))"
-  # up's result: done, FAILED (and why), or a pid that is gone with no result.
-  local st; st=$(cat "$ROOT/up.status" 2>/dev/null || echo "up: no result recorded")
+  # up's result: done, FAILED (and why), or a pid that is gone with no result. The
+  # pid counts as up's only while it has up's start time: a pid can be used again.
+  local st started; st=$(cat "$ROOT/up.status" 2>/dev/null || echo "up: no result recorded")
   case $st in "up: running, pid "*)
-    p=${st#up: running, pid }; p=${p%%,*}
-    kill -0 "$p" 2>/dev/null || st="up: stopped part way, with no result (pid $p is gone)" ;;
+    p=${st#up: running, pid }; p=${p%%[ ,]*}
+    started=""; case $st in *"(started "*) started=${st#*(started }; started=${started%%)*} ;; esac
+    [ -n "$started" ] && [ "$(ps -o lstart= -p "$p" 2>/dev/null)" = "$started" ] \
+      || st="up: stopped part way, with no result (pid $p is gone)" ;;
   esac
   echo "  $st"
   for f in "$ROOT"/pids/*.pid; do

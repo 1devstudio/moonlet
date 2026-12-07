@@ -323,3 +323,18 @@ test("the seed refuses two things under one key, so ids.sh never loses one", asy
   assert.throws(() => addId(ids, "1x", "t"), /key 1x is not a shell name/);
   assert.deepEqual(ids, { A: "w-alpha", SA: "s-alpha" });
 });
+
+test("status does not take another process on up's old pid for a running up", async (t) => {
+  const { dir, home } = scratch(t);
+  const wt = path.join(dir, "checkout");
+  fs.mkdirSync(wt);
+  const git = (...a) => spawnSync("git", ["-c", "user.name=QA", "-c", "user.email=qa@example.invalid", ...a], { cwd: wt, env: { HOME: home, PATH: "/usr/bin:/bin" } });
+  git("init", "-q");
+  git("commit", "-q", "--allow-empty", "-m", "init");
+  const root = path.join(dir, "run");
+  qa(home, ["up", "--root", root, "--worktree", wt, "--no-build", "--no-app", "--no-phones", ...anyPort(await freePort()), "--node", process.execPath]);
+  // An up killed part way leaves "running"; its pid now belongs to this test's node.
+  fs.writeFileSync(path.join(root, "up.status"), `up: running, pid ${process.pid}, since 2026-12-07 01:00:00\n`);
+  const status = qa(home, ["status", "--root", root]);
+  assert.match(status.out, new RegExp(`up: stopped part way, with no result \\(pid ${process.pid} is gone\\)`));
+});
