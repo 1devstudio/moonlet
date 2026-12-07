@@ -4255,15 +4255,30 @@ async fn a_bring_whose_answer_is_lost_ends_with_one_host_running_the_session() {
     let (mini, book, made, network) = continued_and_back_through_a_network(&origin).await;
     // studio-mini gives the session up, and the network goes down before
     // its answer reaches the MacBook; it is back soon after, the answer
-    // lost for good.
+    // lost for good. It is back only once studio-mini has closed the
+    // MacBook's connection, as it does after missed pings: back sooner, the
+    // test's network would carry on that connection with the answer's
+    // bytes missing, which a real one never does.
+    within(Duration::from_secs(10), "the MacBook linked to studio-mini", || async {
+        let linked: Vec<Value> = mini.call("worker.list", json!({})).await;
+        linked.iter().any(|w| w["id"] == json!(BOOK))
+    })
+    .await;
     network.cut_after("session.take");
     let (brought, _) = tokio::join!(
         book.try_call("session.bring", json!({ "session": made["id"], "message": "Back here" })),
         async {
-            within(Duration::from_secs(30), "studio-mini giving fix-cart up, its answer dropped", || async {
-                let theirs: Vec<Value> = mini.call("session.list", json!({})).await;
-                theirs.iter().all(|s| s["id"] != made["id"]) && network.dropped("\"transcripts\"")
-            })
+            within(
+                Duration::from_secs(30),
+                "studio-mini giving fix-cart up, its answer dropped and the MacBook's link closed",
+                || async {
+                    let theirs: Vec<Value> = mini.call("session.list", json!({})).await;
+                    let linked: Vec<Value> = mini.call("worker.list", json!({})).await;
+                    theirs.iter().all(|s| s["id"] != made["id"])
+                        && network.dropped("\"transcripts\"")
+                        && linked.iter().all(|w| w["id"] != json!(BOOK))
+                },
+            )
             .await;
             network.cut_back();
         }
