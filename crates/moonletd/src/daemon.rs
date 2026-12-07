@@ -1448,8 +1448,9 @@ impl Daemon {
             _ => Item::system(&d.workspace, &d.slug),
         };
         match self.copies.owner_of(&item) {
-            Some((_, owner, _)) => Err(RpcError::new("not_owner", format!("{} is a copy from {owner}: its agent runs there", d.slug))),
-            None => Ok(()),
+            Ok(Some((_, owner, _))) => Err(RpcError::new("not_owner", format!("{} is a copy from {owner}: its agent runs there", d.slug))),
+            Ok(None) => Ok(()),
+            Err(e) => Err(RpcError::new("not_owner", format!("{e:#}"))),
         }
     }
 
@@ -3836,14 +3837,19 @@ impl Daemon {
                 format!("this design is a copy from {owner}: its session runs there"),
             ));
         }
-        // Another member's design system or design is read only here (X71).
-        if let Some(item) = changed_item(method, &p)
-            && let Some((_, owner, _)) = self.copies.owner_of(&item)
-        {
-            return Err(RpcError::new(
-                "not_owner",
-                format!("{} is a copy from {owner}: change it there, or move it here", item.slug),
-            ));
+        // Another member's design system or design is read only here (X71),
+        // and so is one whose owner cannot be told.
+        if let Some(item) = changed_item(method, &p) {
+            match self.copies.owner_of(&item) {
+                Ok(None) => {}
+                Ok(Some((_, owner, _))) => {
+                    return Err(RpcError::new(
+                        "not_owner",
+                        format!("{} is a copy from {owner}: change it there, or move it here", item.slug),
+                    ));
+                }
+                Err(e) => return Err(RpcError::new("not_owner", format!("{e:#}"))),
+            }
         }
         match method {
             m::DESIGN_MOVE => {

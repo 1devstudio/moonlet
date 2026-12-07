@@ -1160,6 +1160,54 @@ async fn what_a_member_notes_of_its_copies_only_its_user_can_read() {
     assert_eq!(mode, 0o600, "{mode:o}");
 }
 
+/// Writes design `slug` of workspace `ws` into `d`'s design folder, with
+/// one page saying `text`.
+fn design_folder(d: &Daemon, ws: &str, slug: &str, text: &str) {
+    let dir = d.home.path().join("design").join(ws).join("designs").join(slug);
+    std::fs::create_dir_all(dir.join("pages")).unwrap();
+    std::fs::write(dir.join("design.toml"), format!("name = \"{slug}\"\nsystem = \"acme-web\"\n")).unwrap();
+    std::fs::write(dir.join("pages/index.html"), format!("<main data-mid=\"m1\">{text}</main>\n")).unwrap();
+}
+
+/// Saves `html` as page index of design `slug` on `d`, as the app does.
+async fn save_page(d: &Daemon, ws: &str, slug: &str, html: &str) -> Result<Value, String> {
+    let page: Value = d.call("design.page", json!({ "workspace": ws, "slug": slug, "page": "index" })).await;
+    try_call(
+        d,
+        "design.write_page",
+        json!({ "workspace": ws, "slug": slug, "page": "index", "html": html, "base_version": page["version"] }),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn while_what_a_member_notes_of_its_copies_cannot_be_read_copies_are_refused_and_its_own_designs_save() {
+    let (mini, addr) = central().await;
+    let book = mac(BOOK, "Alex's MacBook Pro").await;
+    link(&book, &mini, &addr, "Alex's MacBook Pro").await;
+    let minis = mini.workspaces().await[0].id.clone();
+    let _: Value = mini
+        .call(
+            "design.system.create",
+            json!({ "workspace": minis, "name": "Acme web", "sources": [], "cover": "none", "agent": false }),
+        )
+        .await;
+    within(Duration::from_secs(10), "both Personal on the MacBook", || async { book.names().await.len() == 2 }).await;
+    design_folder(&mini, &minis, "checkout", "Pay");
+    design_folder(&book, &minis, "billing", "Invoices");
+    // Checkout is studio-mini's, copied to the MacBook; Billing the MacBook's.
+    within(Duration::from_secs(15), "each design on the other member", || async {
+        let (on_book, on_mini) = (designs_listed(&book, &minis).await, designs_listed(&mini, &minis).await);
+        on_book.iter().any(|(s, o, _)| s == "checkout" && o.is_string())
+            && on_mini.iter().any(|(s, o, _)| s == "billing" && *o == json!(BOOK))
+    })
+    .await;
+    std::fs::write(book.home.path().join("design/.store/copies.json"), "not json").unwrap();
+    let refused = save_page(&book, &minis, "checkout", "<main data-mid=\"m1\">Changed</main>\n").await.unwrap_err();
+    assert!(refused.contains("not_owner"), "{refused}");
+    save_page(&book, &minis, "billing", "<main data-mid=\"m1\">Paid</main>\n").await.unwrap();
+}
+
 /// `method` on `d`, with its error's code when it fails.
 async fn try_call(d: &Daemon, method: &str, params: Value) -> Result<Value, String> {
     d.app()

@@ -890,9 +890,27 @@ impl DesignCopies {
             .collect()
     }
 
-    /// [`Self::owners`] of one item.
-    pub fn owner_of(&self, item: &Item) -> Option<(String, String, bool)> {
-        self.owners().remove(item)
+    /// Who owns `item`, for a change to it: another member (its worker id,
+    /// name and whether its agent works), or none when it is this
+    /// member's own. While what this member keeps cannot be read, the
+    /// account's records alone decide: one naming this member makes it its
+    /// own, one naming another member a copy, and an item no record names
+    /// cannot be told from a copy, so it is an error.
+    pub fn owner_of(&self, item: &Item) -> Result<Option<(String, String, bool)>> {
+        if let Err(e) = self.load() {
+            let me = self.link.info().worker.id;
+            let names = self.sessions.member_names();
+            let records: Vec<Rec> = self.records().into_values().filter(|r| r.item == *item).collect();
+            if records.iter().any(|r| r.owner == me) {
+                return Ok(None);
+            }
+            let Some(r) = records.first() else {
+                return Err(e.context(format!("cannot tell who owns {}", item.slug)));
+            };
+            let name = names.get(&r.owner).cloned().unwrap_or_else(|| r.owner.clone());
+            return Ok(Some((r.owner.clone(), name, r.agent)));
+        }
+        Ok(self.owners().remove(item))
     }
 
     /// `design.move`: this member becomes the owner of an item it holds a
