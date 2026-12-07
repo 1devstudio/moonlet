@@ -101,10 +101,11 @@ impl Moves {
     }
 }
 
-/// Writes `bytes` to `path` whole or not at all, through `<path>.json.tmp`
-/// ([`moonlet_core::paths::write_whole`]).
+/// Writes `bytes` to `path` whole or not at all, through a temp file of
+/// its own ([`moonlet_core::paths::write_whole`]).
 pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    moonlet_core::paths::write_whole(path, &path.with_extension("json.tmp"), bytes, 0o666)
+    // This user's alone to read: it names sessions handed between hosts.
+    moonlet_core::paths::write_whole(path, bytes, 0o600)
 }
 
 #[cfg(test)]
@@ -117,6 +118,10 @@ mod tests {
         let moves = Moves::open(home.path());
         moves.add(&[("fix-cart".into(), 3), ("big-refactor".into(), 1)]);
         drop(moves);
+        // This user's alone to read (SAN-17 N-3).
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(home.path().join("moves.json")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{mode:o}");
 
         let again = Moves::open(home.path());
         assert_eq!(

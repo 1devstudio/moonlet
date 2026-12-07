@@ -604,11 +604,18 @@ impl Saves {
         let Some((latest, bytes)) = self.pending.lock().unwrap().take() else {
             return;
         };
-        let tmp = file.with_extension("tmp");
-        match moonlet_core::paths::write_whole(file, &tmp, &bytes, 0o666) {
+        // The fixed temp file saves used before SAN-17 N-3, readable by
+        // others when one was cut off: a file or link, never a folder.
+        let old = file.with_extension("tmp");
+        if std::fs::symlink_metadata(&old).is_ok_and(|m| !m.is_dir()) {
+            let _ = std::fs::remove_file(&old);
+        }
+        // This user's alone (SAN-17 N-3), whole even after a power cut.
+        let saved = crate::mobile::write_private(file, &bytes).and_then(|()| Ok(moonlet_core::paths::sync_dir(file)?));
+        match saved {
             Ok(()) => *written = latest,
             Err(e) => {
-                tracing::warn!("cannot save {}: {e}", file.display());
+                tracing::warn!("cannot save {}: {e:#}", file.display());
                 self.pending.lock().unwrap().get_or_insert((latest, bytes));
             }
         }
@@ -2949,22 +2956,30 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let file = home.path().join("session-copies.json");
         let saves = Saves::default();
+        // What a save cut off left before SAN-17 N-3, readable by others:
+        // gone with the first save; a folder there is left.
+        let old = home.path().join("session-copies.tmp");
+        std::fs::write(&old, "{\"held\":{\"fix-cart\":{}}}").unwrap();
         let first = saves.queue(b"{\"held\":{}}".to_vec());
         let second = saves.queue(b"{\"held\":{\"fix-cart\":{}}}".to_vec());
         // The first to write writes the latest; the other has nothing left.
         saves.flush(first, &file);
+        assert!(std::fs::symlink_metadata(&old).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"{\"held\":{\"fix-cart\":{}}}");
+        // This user's alone to read (SAN-17 N-3).
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
         std::fs::remove_file(&file).unwrap();
         saves.flush(second, &file);
         assert!(!file.exists());
 
-        // A folder in the way: the save stays queued for the next one.
-        let tmp = home.path().join("session-copies.tmp");
-        std::fs::create_dir(&tmp).unwrap();
+        // A folder nothing can be written in: the save stays queued for
+        // the next one.
+        std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
         let third = saves.queue(b"{\"forced\":{\"fix-cart\":2}}".to_vec());
         saves.flush(third, &file);
         assert!(!file.exists());
-        std::fs::remove_dir(&tmp).unwrap();
+        std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         saves.flush(third, &file);
         assert_eq!(std::fs::read(&file).unwrap(), b"{\"forced\":{\"fix-cart\":2}}");
     }

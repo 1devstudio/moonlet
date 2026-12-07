@@ -770,8 +770,7 @@ impl SessionManager {
         }
         // Whole or not at all, even after a power cut: the account's log
         // is made again from it when it cannot be read.
-        let tmp = self.file.with_extension("json.tmp");
-        crate::paths::write_whole(&self.file, &tmp, &serde_json::to_vec_pretty(state)?, 0o666)?;
+        crate::paths::write_whole(&self.file, &serde_json::to_vec_pretty(state)?, 0o600)?;
         Ok(())
     }
 
@@ -5063,6 +5062,17 @@ mod tests {
         std::fs::write(repo.path().join(".moonlet/config.toml"), "run = \"echo $CLAUDE_CONFIG_DIR > ran-with\"\n").unwrap();
         mgr.run_script(&s.id, "run", 80, 24).await.unwrap();
         assert_eq!(nth_line(&Path::new(&s.path).join("ran-with"), 1).await, folder(&home, "claude-work"));
+    }
+
+    /// SAN-17 N-3: the state the account's log is made again from is this
+    /// user's alone to read.
+    #[tokio::test]
+    async fn the_state_file_is_this_users_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_repo, home, mgr) = setup().await;
+        mgr.create_profile("Work", Some(&folder(&home, "claude-work"))).unwrap();
+        let mode = std::fs::metadata(home.path().join("state.json")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{mode:o}");
     }
 
     /// X33: a workspace's profile is kept across a daemon restart.

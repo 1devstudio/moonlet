@@ -356,12 +356,11 @@ fn write_log(path: &Path, log: &Log, whole: bool) -> Result<()> {
     if let Some(dir) = path.parent() {
         crate::paths::ensure_private_dir(dir)?;
     }
-    let tmp = path.with_extension("tmp");
     let bytes = serde_json::to_vec(&log.to_file())?;
     if whole {
-        crate::paths::write_whole(path, &tmp, &bytes, 0o600)?;
+        crate::paths::write_whole(path, &bytes, 0o600)?;
     } else {
-        crate::paths::write_flushed(path, &tmp, &bytes, 0o600)?;
+        crate::paths::write_flushed(path, &bytes, 0o600)?;
     }
     Ok(())
 }
