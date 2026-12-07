@@ -706,14 +706,39 @@ pub fn wiki_list(shared: &Path, projects: &[String]) -> WikiList {
 
 /// The most characters of a page's title the list shows.
 const TITLE_MOST_CHARS: usize = 120;
+/// `line` without code marks, and without each run of `*` or `_` that
+/// marks emphasis: one inside a word (`build__id`) or between spaces
+/// (`2 * 3`) stays.
+fn without_emphasis(line: &str) -> String {
+    let chars: Vec<char> = line.chars().filter(|c| *c != '`').collect();
+    let (mut out, mut i) = (String::new(), 0);
+    while i < chars.len() {
+        let c = chars[i];
+        if c != '*' && c != '_' {
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        let end = chars[i..].iter().position(|x| *x != c).map_or(chars.len(), |n| i + n);
+        let before = i.checked_sub(1).map_or(' ', |b| chars[b]);
+        let after = chars.get(end).copied().unwrap_or(' ');
+        if (before.is_alphanumeric() && after.is_alphanumeric()) || (before.is_whitespace() && after.is_whitespace()) {
+            out.extend(&chars[i..end]);
+        }
+        i = end;
+    }
+    out
+}
+
 /// The most of its pages, as JSON, the app's list holds: well under a
 /// frame's limit (Noa D1).
 const LIST_MOST_BYTES: usize = 4 * 1024 * 1024;
 
-/// A `# ` line as a title: each control character a space, spaces run
-/// together, trimmed, at most [`TITLE_MOST_CHARS`].
+/// A `# ` line as a title: each control character a space, code marks and
+/// emphasis left out ([`without_emphasis`]), spaces run together, trimmed,
+/// at most [`TITLE_MOST_CHARS`].
 fn clean_title(line: &str) -> String {
-    let spaced: String = line.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let spaced: String = without_emphasis(line).chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     spaced.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(TITLE_MOST_CHARS).collect::<String>().trim_end().to_string()
 }
 
@@ -2134,6 +2159,18 @@ mod tests {
         page(&w, "team/blank.md", "# \u{1}\u{2}\t\n");
         page(&w, "team/long.md", &format!("# {}\n", "é".repeat(130)));
         assert_eq!(listed(&shared, &[]), [row("index.md", "index", None, "Team wiki home"), row("team/blank.md", "team", None, "blank"), row("team/long.md", "team", None, &"é".repeat(120))]);
+    }
+
+    /// X142 phase 4 (CodeRabbit on #794): a title is text, so its
+    /// emphasis and code marks are left out; a word's own `_` and a lone
+    /// `*` stay.
+    #[test]
+    fn a_titles_emphasis_and_code_marks_are_left_out() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        page(&w, "team/bold.md", "# **Mobile** _release_ `notes`\n");
+        page(&w, "team/words.md", "# build__id, é_nom and 2 * 3\n");
+        assert_eq!(listed(&shared, &[]), [row("index.md", "index", None, "index"), row("team/bold.md", "team", None, "Mobile release notes"), row("team/words.md", "team", None, "build__id, é_nom and 2 * 3")]);
     }
 
     /// X142 phase 3 (Noa D1): 5,000 pages with 4,000-character titles give

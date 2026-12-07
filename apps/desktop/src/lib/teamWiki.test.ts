@@ -134,6 +134,12 @@ describe("hitGroups", () => {
     ]);
   });
 
+  it("skips a title line when the title itself holds emphasis marks", () => {
+    const pages = [page("team/bold.md", "**Bold** title")];
+    const hits = [{ path: "team/bold.md", line: 1, text: "# **Bold** title" }];
+    expect(hitGroups(hits, pages).map((g) => g.pages.map((h) => h.lines.length))).toEqual([[0]]);
+  });
+
   it("leaves out a hit on a page the list does not hold", () => {
     expect(hitGroups([{ path: "team/gone.md", line: 1, text: "x" }], PAGES)).toEqual([]);
   });

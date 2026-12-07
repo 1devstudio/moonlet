@@ -151,7 +151,7 @@ export function hitGroups(hits: WikiHit[], pages: WikiPage[]): HitGroup[] {
   return wikiGroups(pages.filter((p) => lines.has(p.path))).map((g) => ({
     key: g.key,
     label: g.label,
-    pages: g.pages.map((page) => ({ page, lines: (lines.get(page.path) ?? []).filter((l) => l.text !== pageTitle(page)) })),
+    pages: g.pages.map((page) => ({ page, lines: (lines.get(page.path) ?? []).filter((l) => l.text !== hitText(pageTitle(page))) })),
   }));
 }
 
