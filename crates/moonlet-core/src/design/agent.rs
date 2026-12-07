@@ -107,13 +107,25 @@ fn settings(allow: &[String], read_only: &[String]) -> String {
 /// `account.json`, whose records say who owns each (SAN-17). A design
 /// agent's mode may be the user's default, which edits outside its folder
 /// without asking.
+///
+/// An `Edit` rule binds every file tool that writes (Write, MultiEdit,
+/// NotebookEdit too); Read stays allowed. Settings with no deny list get
+/// one, and settings that cannot be read are replaced by the deny rules
+/// alone, so the agent never starts without them.
 pub fn deny_state(settings: &str, home: &Path) -> String {
-    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(settings) else { return settings.to_string() };
+    use serde_json::{Value, json};
     let home = home.display();
-    let guarded = [format!("Edit(/{home}/design/.store/**)"), format!("Edit(/{home}/account.json)")];
-    if let Some(deny) = v.pointer_mut("/permissions/deny").and_then(serde_json::Value::as_array_mut) {
-        deny.extend(guarded.map(serde_json::Value::from));
+    let guarded = [format!("Edit(/{home}/design/.store/**)"), format!("Edit(/{home}/account.json)")].map(Value::from);
+    let mut v = serde_json::from_str::<Value>(settings).ok().filter(Value::is_object).unwrap_or_else(|| json!({}));
+    let permissions = v.as_object_mut().unwrap().entry("permissions").or_insert_with(|| json!({}));
+    if !permissions.is_object() {
+        *permissions = json!({});
     }
+    let deny = permissions.as_object_mut().unwrap().entry("deny").or_insert_with(|| json!([]));
+    if !deny.is_array() {
+        *deny = json!([]);
+    }
+    deny.as_array_mut().unwrap().extend(guarded);
     v.to_string()
 }
 
@@ -230,6 +242,23 @@ pub fn needs_you(pending: &[moonlet_proto::types::PermissionAsk]) -> Option<Need
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    // SAN-17: whatever settings a design agent's launch carries, it starts
+    // with moonlet's state denied to every file tool (an `Edit` rule covers
+    // Write, MultiEdit and NotebookEdit too).
+    #[test]
+    fn a_design_agent_is_denied_moonlets_state_whatever_its_settings_say() {
+        let home = Path::new("/Users/alex/.moonlet");
+        let denied = r#"["Edit(//Users/alex/.moonlet/design/.store/**)","Edit(//Users/alex/.moonlet/account.json)"]"#;
+        for (settings, want) in [
+            (r#"{"permissions":{"allow":["Edit(//d/**)"],"deny":["Edit(//d/.claude/**)"]}}"#.to_string(), format!(r#"{{"permissions":{{"allow":["Edit(//d/**)"],"deny":["Edit(//d/.claude/**)",{}]}}}}"#, &denied[1..denied.len() - 1])),
+            (r#"{"permissions":{"allow":["Edit(//d/**)"]}}"#.to_string(), format!(r#"{{"permissions":{{"allow":["Edit(//d/**)"],"deny":{denied}}}}}"#)),
+            (r#"{"env":{"A":"1"}}"#.to_string(), format!(r#"{{"env":{{"A":"1"}},"permissions":{{"deny":{denied}}}}}"#)),
+            ("not json".to_string(), format!(r#"{{"permissions":{{"deny":{denied}}}}}"#)),
+        ] {
+            assert_eq!(deny_state(&settings, home), want, "{settings}");
+        }
+    }
 
     fn config() -> SystemConfig {
         SystemConfig {
