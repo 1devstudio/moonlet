@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 
 use crate::account::Log;
-use crate::synced_folder::{Blob, Head};
+use crate::synced_folder::{Blob, Head, Purge};
 
 /// The kinds of synced folder.
 pub const KINDS: &[&str] = &["wiki"];
@@ -39,6 +39,8 @@ pub const NIGHTS_KEPT: usize = 7;
 /// one writer or prune at a time.
 pub struct Store {
     dir: PathBuf,
+    kind: String,
+    workspace: String,
     /// When `head.json` was last written, and a head waiting for its second.
     saved_at: Option<u64>,
     pending: Option<Head>,
@@ -90,7 +92,7 @@ impl Store {
             dir.push(part);
             crate::paths::ensure_private_dir(&dir)?;
         }
-        Ok(Store { dir, saved_at: None, pending: None })
+        Ok(Store { dir, kind: kind.into(), workspace: workspace.into(), saved_at: None, pending: None })
     }
 
     fn blob_file(&self, blob: &Blob) -> PathBuf {
@@ -230,7 +232,7 @@ impl Store {
     /// removed first. A head that cannot be read gives way to the newest
     /// night's; with none either, the folder needs a resync: it never starts
     /// again from nothing. A store never saved starts empty.
-    pub fn load(&self, clock: &mut Log, now_ms: u64) -> Result<Head> {
+    pub fn load(&self, clock: &mut Log, now_ms: u64, purges: &[Purge]) -> Result<Head> {
         self.remove_tmp();
         let file = self.dir.join("head.json");
         let nights = self.nights();
@@ -242,12 +244,47 @@ impl Store {
                 None => bail!("this synced folder's head cannot be read: it needs a resync"),
             },
         };
+        // Whichever copy it is, a purge recorded since it was written
+        // removes its versions: a night never brings a purged page back.
+        let mut head = head;
+        self.unpurged(&mut head, purges);
         // The files' stamps only: `seen` holds the stamps clamped, which
         // must never move the clock.
         for v in head.files.values() {
             clock.witness(now_ms, &v.stamp);
         }
         Ok(head)
+    }
+}
+
+impl Store {
+    /// Applies `purges` to this host's copies of the folder: drops the
+    /// versions they remove from `head`, writes it, and writes every night
+    /// again without them, then sweeps, so their blobs leave the store at
+    /// once (`in_flight` as for [`Self::sweep`]).
+    pub fn purge(&mut self, head: &mut Head, purges: &[Purge], in_flight: &std::collections::BTreeSet<Blob>) -> Result<()> {
+        {
+            let _lock = self.lock()?;
+            self.unpurged(head, purges);
+            self.pending = None;
+            crate::paths::write_whole(&self.dir.join("head.json"), &self.dir.join("head.tmp"), &head_bytes(head)?, 0o600)?;
+            for night in self.nights() {
+                // A night that does not read is never loaded either.
+                let Some(mut kept) = read_capped(&night, HEAD_CAP).and_then(|b| parse_head(&b)) else { continue };
+                if self.unpurged(&mut kept, purges) {
+                    crate::paths::write_whole(&night, &night.with_extension("tmp"), &head_bytes(&kept)?, 0o600)?;
+                }
+            }
+        }
+        self.sweep(head, in_flight)?;
+        Ok(())
+    }
+
+    /// Drops from `head` the versions `purges` remove; whether any was.
+    fn unpurged(&self, head: &mut Head, purges: &[Purge]) -> bool {
+        let before = head.files.len();
+        head.files.retain(|path, v| !purges.iter().any(|p| p.covers(&self.kind, &self.workspace, path, v)));
+        head.files.len() != before
     }
 }
 
@@ -414,7 +451,7 @@ mod tests {
         store.save_head(&head, T0).unwrap();
         assert_eq!(mode(&store.dir().join("head.json")), 0o600);
         let mut clock = Log::new("mini.bbbbbb");
-        assert_eq!(open(team.path()).load(&mut clock, T0).unwrap(), head);
+        assert_eq!(open(team.path()).load(&mut clock, T0, &[]).unwrap(), head);
         assert_eq!(clock.stamp_now(T0), stamp(T0 + 60_000, 1, "mini.bbbbbb"));
     }
 
@@ -423,7 +460,7 @@ mod tests {
         let team = tempfile::tempdir().unwrap();
         let mut store = open(team.path());
         let (first, second) = (a_head(&store, b"v1", T0), a_head(&store, b"v2", T0));
-        let load = || open(team.path()).load(&mut Log::new("mini.bbbbbb"), T0).unwrap();
+        let load = || open(team.path()).load(&mut Log::new("mini.bbbbbb"), T0, &[]).unwrap();
         store.save_head(&first, T0).unwrap();
         store.save_head(&second, T0 + 999).unwrap();
         assert_eq!(load(), first);
@@ -448,7 +485,7 @@ mod tests {
         std::fs::write(store.dir().join("head.tmp"), b"{\"files\": [[\"team/a").unwrap();
         std::fs::create_dir_all(store.dir().join("objects/ba")).unwrap();
         std::fs::write(store.dir().join("objects/ba/cut.tmp"), b"ab").unwrap();
-        assert_eq!(open(team.path()).load(&mut Log::new("mini.bbbbbb"), T0).unwrap(), head);
+        assert_eq!(open(team.path()).load(&mut Log::new("mini.bbbbbb"), T0, &[]).unwrap(), head);
         assert!(!store.dir().join("head.tmp").exists());
         assert!(!store.dir().join("objects/ba/cut.tmp").exists());
     }
@@ -462,14 +499,14 @@ mod tests {
         store.save_night(&newer, "2026-12-06").unwrap();
         store.save_head(&a_head(&store, b"v3", T0 + 2), T0).unwrap();
         std::fs::write(store.dir().join("head.json"), b"not json").unwrap();
-        let load = || open(team.path()).load(&mut Log::new("mini.bbbbbb"), T0);
+        let load = || open(team.path()).load(&mut Log::new("mini.bbbbbb"), T0, &[]);
         assert_eq!(load().unwrap(), newer);
         for night in ["2026-12-05", "2026-12-06"] {
             std::fs::write(store.dir().join("nights").join(format!("{night}.json")), b"").unwrap();
         }
         assert!(load().is_err(), "needs a resync");
         let fresh = tempfile::tempdir().unwrap();
-        assert_eq!(open(fresh.path()).load(&mut Log::new("mini.bbbbbb"), T0).unwrap(), Head::default());
+        assert_eq!(open(fresh.path()).load(&mut Log::new("mini.bbbbbb"), T0, &[]).unwrap(), Head::default());
     }
 
     #[test]
@@ -528,5 +565,45 @@ mod tests {
         let mut kept: Vec<String> = std::fs::read_dir(store.dir().join("nights")).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
         kept.sort();
         assert_eq!(kept, ["2026-12-02.json", "2026-12-03.json", "2026-12-04.json", "2026-12-05.json", "2026-12-06.json", "2026-12-07.json", "2026-12-08.json"]);
+    }
+
+    /// Kevin a127, P1: a purge reaches the nights too. A head that cannot
+    /// be read gives way to a night, which then holds no purged page, and
+    /// the page's blob has left the store.
+    #[test]
+    fn a_purged_page_comes_back_from_no_night_and_its_blob_leaves_at_once() {
+        let team = tempfile::tempdir().unwrap();
+        let mut store = open(team.path());
+        let mut head = a_head(&store, b"secret plan", T0);
+        let blob = head.files["team/a.md"].blob.unwrap();
+        store.save_head(&head, T0).unwrap();
+        store.save_night(&head, "2026-12-05").unwrap();
+        store.save_night(&head, "2026-12-06").unwrap();
+        let purge = Purge::new("wiki", "ws-1", "team/a.md", stamp(T0, 0, "lap.aaaaaa"));
+        store.purge(&mut head, std::slice::from_ref(&purge), &Default::default()).unwrap();
+        assert!(head.files.is_empty());
+        std::fs::write(store.dir().join("head.json"), b"{").unwrap();
+        let loaded = open(team.path()).load(&mut Log::new("mini.bbbbbb"), T0, std::slice::from_ref(&purge)).unwrap();
+        assert!(loaded.files.is_empty(), "{loaded:?}");
+        for night in ["2026-12-05", "2026-12-06"] {
+            let text = std::fs::read_to_string(store.dir().join(format!("nights/{night}.json"))).unwrap();
+            assert!(!text.contains("team/a.md"), "{night}: {text}");
+        }
+        assert_eq!(store.get(&blob), None);
+    }
+
+    /// A purge this host never applied (it was off) still keeps a night
+    /// from bringing the page back when the head cannot be read.
+    #[test]
+    fn a_head_loaded_from_a_night_drops_what_a_purge_removed() {
+        let team = tempfile::tempdir().unwrap();
+        let mut store = open(team.path());
+        let head = a_head(&store, b"secret plan", T0);
+        store.save_head(&head, T0).unwrap();
+        store.save_night(&head, "2026-12-05").unwrap();
+        std::fs::write(store.dir().join("head.json"), b"{").unwrap();
+        let purge = Purge::new("wiki", "ws-1", "team/a.md", stamp(T0, 0, "lap.aaaaaa"));
+        let loaded = open(team.path()).load(&mut Log::new("mini.bbbbbb"), T0, &[purge]).unwrap();
+        assert!(loaded.files.is_empty(), "{loaded:?}");
     }
 }
