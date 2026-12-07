@@ -364,3 +364,21 @@ test("up refuses --compare with --no-build, which would build nothing to compare
   assert.match(r.out, /--compare builds a daemon: it cannot go with --no-build/);
   assert.equal(fs.existsSync(root), false);
 });
+
+test("up installs with the lockfile frozen, so a lockfile change fails the build", async (t) => {
+  const { dir, home } = scratch(t);
+  const wt = path.join(dir, "checkout");
+  fs.mkdirSync(wt);
+  const git = (...a) => spawnSync("git", ["-c", "user.name=QA", "-c", "user.email=qa@example.invalid", ...a], { cwd: wt, env: { HOME: home, PATH: "/usr/bin:/bin" } });
+  git("init", "-q");
+  git("commit", "-q", "--allow-empty", "-m", "init");
+  // The builds run with node's folder first on PATH: fake pnpm and cargo sit beside it.
+  const tools = path.join(dir, "tools");
+  fs.mkdirSync(tools);
+  fs.symlinkSync(process.execPath, path.join(tools, "node"));
+  const calls = path.join(dir, "calls");
+  for (const tool of ["pnpm", "cargo"]) fs.writeFileSync(path.join(tools, tool), `#!/bin/sh\necho "${tool} $*" >> '${calls}'\n`, { mode: 0o755 });
+  const r = qa(home, ["up", "--root", path.join(dir, "run"), "--worktree", wt, "--no-app", "--no-phones", ...anyPort(await freePort()), "--node", path.join(tools, "node")]);
+  assert.match(r.out, /FAILED: no .*\/target\/e2e\/debug\/moonletd/);
+  assert.equal(fs.readFileSync(calls, "utf8"), "pnpm install --frozen-lockfile\npnpm e2e:build\ncargo build -p moonletd -p moonlet-cli\n");
+});
