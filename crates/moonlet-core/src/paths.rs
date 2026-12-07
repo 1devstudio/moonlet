@@ -201,7 +201,7 @@ pub fn write_flushed(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()
         .open(&tmp)?;
     let written = (|| {
         #[cfg(test)]
-        tests::PAUSE.with(|p| p.borrow_mut().as_mut().map(|p| p()));
+        PAUSE.with(|p| p.borrow_mut().as_mut().map(|p| p()));
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
@@ -211,6 +211,13 @@ pub fn write_flushed(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()
         let _ = std::fs::remove_file(&tmp);
     }
     written
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// For tests: run by a write on this thread once its temp file is made,
+    /// before anything is written into it.
+    static PAUSE: std::cell::RefCell<Option<Box<dyn FnMut()>>> = std::cell::RefCell::new(None);
 }
 
 /// How old a temp file of a save is before it counts as one a save cut
@@ -260,7 +267,7 @@ fn clear_left_temps_once(path: &Path, name: &str) {
             continue;
         }
         let old = meta.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age >= LEFT_AFTER);
-        if old {
+        if old && (meta.is_file() || meta.is_symlink()) {
             let _ = std::fs::remove_file(e.path());
         }
     }
@@ -322,11 +329,7 @@ pub fn find_program(program: &str, env: &BTreeMap<String, String>) -> Option<Pat
 
 #[cfg(test)]
 mod tests {
-    std::thread_local! {
-        /// For tests: run by a write on this thread once its temp file is
-        /// made, before anything is written into it.
-        pub(super) static PAUSE: std::cell::RefCell<Option<Box<dyn FnMut()>>> = std::cell::RefCell::new(None);
-    }
+    use super::PAUSE;
 
     // SAN-17 L1: two writers of one file at once, as an old and a new
     // daemon at an upgrade: A's temp file is made, then B's, then A goes
