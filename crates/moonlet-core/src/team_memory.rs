@@ -1105,8 +1105,9 @@ fn wiki_paths(shared: &Path, projects: &[String]) -> (PathBuf, String, Vec<Strin
     (home, rel, pages, more)
 }
 
-/// A page's size, change time (ns) and inode, as `lstat` gives them.
-pub type PageStat = (u64, u64, u64);
+/// A page's size, change time (ns since the epoch, before it negative)
+/// and inode, as `lstat` gives them.
+pub type PageStat = (u64, i64, u64);
 
 fn page_stat(meta: &std::fs::Metadata) -> PageStat {
     use std::os::unix::fs::MetadataExt;
