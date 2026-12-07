@@ -549,6 +549,18 @@ pub const DESIGN_OFFER: &str = "design.offer";
 /// [`DesignFetch`] → [`DesignFetched`]: the objects of a tree a member's
 /// copy needs, from the central host (X71). Members' daemons only.
 pub const DESIGN_FETCH: &str = "design.fetch";
+/// [`FolderOffer`] → `true` once the central host expects the offer's
+/// pack: a member's synced folder (X142 6c), checked against the gate, the
+/// workspace, its team files switch and the bundle's cap before any byte
+/// of it arrives. Members' daemons only.
+pub const FOLDER_OFFER: &str = "folder.offer";
+/// [`FolderPut`] → `true`: the pack a [`FOLDER_OFFER`] declared, taken into
+/// the central host's head (X142 6c). Members' daemons only.
+pub const FOLDER_PUT: &str = "folder.put";
+/// [`FolderFetch`] → [`FolderFetched`]: the central host's head of a
+/// synced folder and the blobs the member lacks (X142 6c). Members'
+/// daemons only.
+pub const FOLDER_FETCH: &str = "folder.fetch";
 /// [`DesignMove`] → `true`: this member becomes the owner of a design
 /// system or workspace design it holds a copy of, so its agent runs here
 /// (X71). Refused with `not_current` while the copy is older than the
@@ -4007,6 +4019,11 @@ pub struct WorkerRegister {
     /// central host (`peer.call`, X89). Absent from a member before X89.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub peer: bool,
+    /// It keeps synced folders (`folder.*`, X142 6c): a member's Mac from
+    /// 6c on, never a cloud machine. In the central host's reply to
+    /// `worker.register`, the central host keeps them too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub synced_folders: bool,
 }
 
 /// A linked worker in `worker.list`.
@@ -4186,6 +4203,48 @@ pub struct DesignOffer {
     pub tree: String,
     #[serde(default)]
     pub pack: Option<u32>,
+}
+
+/// A synced folder (X142 6c): its kind (`wiki`) and workspace id.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderRef {
+    pub kind: String,
+    pub workspace: String,
+}
+
+/// `folder.offer`: the folder, and the size and transfer id of the pack
+/// the member sends once the central host said yes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderOffer {
+    #[serde(flatten)]
+    pub folder: FolderRef,
+    pub size: u64,
+    pub transfer: u32,
+}
+
+/// `folder.put`: the folder, and the transfer its offer declared.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderPut {
+    #[serde(flatten)]
+    pub folder: FolderRef,
+    pub transfer: u32,
+}
+
+/// `folder.fetch`: the folder, and the blobs (hex SHA-256) the member
+/// holds already.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderFetch {
+    #[serde(flatten)]
+    pub folder: FolderRef,
+    #[serde(default)]
+    pub have: Vec<String>,
+}
+
+/// The head a `folder.fetch` asked for, as a bundle in `pack` (a transfer
+/// id).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderFetched {
+    pub pack: u32,
 }
 
 /// `design.move`: the item to own here.

@@ -244,6 +244,20 @@ impl Conn {
         Ok(transfer)
     }
 
+    /// Holds the client's transfer `transfer` to `size` bytes from its first
+    /// chunk, as a request declared it before sending (X142 6c): false when
+    /// the transfer already began or too many wait. A chunk past the size
+    /// ends the connection.
+    pub fn expect_pack(&self, transfer: u32, size: usize) -> bool {
+        self.packs.lock().unwrap().expect(transfer, size)
+    }
+
+    /// The pack of transfer `transfer` once whole, only if a request
+    /// declared it ([`Self::expect_pack`]); once.
+    pub fn take_expected_pack(&self, transfer: u32) -> Option<Vec<u8>> {
+        self.packs.lock().unwrap().take_expected(transfer)
+    }
+
     /// The pack the client sent as `transfer`, once it is whole; once.
     pub fn take_pack(&self, transfer: u32) -> Option<Vec<u8>> {
         self.packs.lock().unwrap().take(transfer)

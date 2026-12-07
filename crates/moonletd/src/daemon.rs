@@ -88,6 +88,8 @@ pub struct Daemon {
     ref_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Design systems and workspace designs on every member (X71).
     pub copies: Arc<crate::copies::DesignCopies>,
+    /// Synced folders this host keeps as the central host (X142 6c).
+    team_folders: Arc<crate::team_files::TeamFolders>,
     /// Copies of every member's sessions on the central host (X72).
     pub session_copies: Arc<crate::session_copies::SessionCopies>,
     /// One look at a time for sessions another member now owns (X73).
@@ -508,6 +510,10 @@ const WORKER_LINK_METHODS: &[&str] = &[
     // Design copies (X71).
     m::DESIGN_OFFER,
     m::DESIGN_FETCH,
+    // Synced folders: the team's wiki (X142 6c).
+    m::FOLDER_OFFER,
+    m::FOLDER_PUT,
+    m::FOLDER_FETCH,
     // Where the user is, URLs and sign-ins between members (X75).
     m::PRESENCE_ACTIVE,
     m::BROWSER_ROUTE,
@@ -846,6 +852,19 @@ pub const APP_CLIENT: &str = "moonlet-app";
 
 /// The name the phone app gives in its hello (X40).
 pub const MOBILE_CLIENT: &str = "moonlet-mobile";
+
+/// A blob's id from its SHA-256 in lowercase hex.
+fn blob_of(hex: &str) -> Option<moonlet_core::synced_folder::Blob> {
+    let digits = hex.as_bytes();
+    if digits.len() != 64 || !digits.iter().all(|d| d.is_ascii_digit() || (b'a'..=b'f').contains(d)) {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(moonlet_core::synced_folder::Blob(out))
+}
 
 fn params<T: DeserializeOwned>(v: Value) -> Result<T, RpcError> {
     serde_json::from_value(v).map_err(|e| RpcError::new("invalid_params", e.to_string()))
@@ -1377,6 +1396,7 @@ impl Daemon {
         );
         Arc::new(Self {
             copies,
+            team_folders: Default::default(),
             session_copies,
             letting_go: Default::default(),
             bringing_back: Default::default(),
@@ -3041,6 +3061,7 @@ impl Daemon {
                     ok(m::DesignFetched { pack })
                 }
             }
+            m::FOLDER_OFFER | m::FOLDER_PUT | m::FOLDER_FETCH => self.handle_folder(conn, method, p).await,
             method if method.starts_with("design.") => self.handle_design(conn, method, p).await,
             m::REPO_GH_STATUS => ok(moonlet_core::repo_clone::gh_status().await),
             m::REPO_LOOKUP => {
@@ -3681,6 +3702,7 @@ impl Daemon {
                     || self.mobile.kind_of(device) != Some(m::DeviceKind::Desktop);
                 if cloud {
                     r.peer = false;
+                    r.synced_folders = false;
                 }
                 let id = r.id.clone();
                 let mobile = self.mobile.clone();
@@ -3695,7 +3717,8 @@ impl Daemon {
                 }
                 // It may have approved meanwhile: the next run asks again.
                 self.runs.forget_not_approved(&id);
-                ok(true)
+                // This host keeps synced folders for a member's Mac (X142 6c).
+                ok(serde_json::json!({ "synced_folders": !cloud }))
             }
             // A copy clones and writes on this Mac: only its app starts one
             // (X60). Anyone may list them.
@@ -3823,6 +3846,85 @@ impl Daemon {
                 ok(true)
             }
             _ => Err(RpcError::new("unknown_method", format!("unknown method {method}"))),
+        }
+    }
+
+    /// A member's synced folder on its central host (X142 6c): `folder.*`
+    /// from a linked Mac's daemon only, as design copies (X71), for a
+    /// workspace this host knows with team files on. An offer is checked
+    /// whole before any byte of its pack arrives, and holds the pack to the
+    /// size it declared; a put takes only a pack an offer declared. The
+    /// offer is the linked worker's, under its latest log: never a name it
+    /// gives.
+    async fn handle_folder(self: &Arc<Self>, conn: &Conn, method: &str, p: Value) -> HandlerResult {
+        use moonlet_core::synced_transfer::FOLDER_BUNDLE_CAP;
+        let refused = || RpcError::new("forbidden", "only a member of the account keeps synced folders");
+        let device = conn.phone.as_deref().ok_or_else(refused)?;
+        let mac = self.mobile.kind_of(device) == Some(m::DeviceKind::Desktop);
+        let cloud = conn.cloud.load(std::sync::atomic::Ordering::Relaxed);
+        let worker = self.workers.worker_on(conn.id).filter(|_| mac && !cloud).ok_or_else(refused)?;
+        if !self.sessions.has_account() {
+            return Err(RpcError::new("no_account", "this host shares no account"));
+        }
+        let folder: m::FolderRef = params(p.clone())?;
+        if !moonlet_core::synced_store::KINDS.contains(&folder.kind.as_str()) {
+            return Err(RpcError::new("invalid_params", "no synced folder of that kind"));
+        }
+        // An unknown workspace has its team files off too.
+        if !self.sessions.team_files_enabled(&folder.workspace) {
+            return Err(RpcError::new("forbidden", "team files are off for that workspace"));
+        }
+        let account = || crate::team_files::Account {
+            team: self.sessions.team_root(),
+            workspaces: self.sessions.list_workspaces().into_iter().map(|w| w.id).collect(),
+            projects: self.sessions.workspace_project_names(&folder.workspace),
+            purges: self.sessions.folder_purges(),
+            clock: self.sessions.clock_fork().unwrap_or_else(|| moonlet_core::account::Log::new("")),
+        };
+        match method {
+            m::FOLDER_OFFER => {
+                let r: m::FolderOffer = params(p)?;
+                if r.size > FOLDER_BUNDLE_CAP {
+                    return Err(RpcError::new("too_large", format!("a synced folder's bundle is at most {FOLDER_BUNDLE_CAP} bytes")));
+                }
+                if !conn.expect_pack(r.transfer, r.size as usize) {
+                    return Err(RpcError::new("invalid_params", "that transfer is under way already"));
+                }
+                ok(true)
+            }
+            m::FOLDER_PUT => {
+                let r: m::FolderPut = params(p)?;
+                let pack = conn
+                    .take_expected_pack(r.transfer)
+                    .ok_or_else(|| RpcError::new("invalid_params", "no offer declared that pack, or it did not arrive"))?;
+                let (members, from) = self
+                    .sessions
+                    .folder_members(&worker)
+                    .ok_or_else(|| RpcError::new("forbidden", "the account has not heard from this Mac yet"))?;
+                let (out, clock) = self.team_folders.put(&folder.kind, &folder.workspace, account(), from, members, pack).await;
+                self.sessions.clock_join(&clock);
+                let folders = self.team_folders.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+                    folders.flush().await;
+                });
+                out?;
+                ok(true)
+            }
+            _ => {
+                let r: m::FolderFetch = params(p)?;
+                if r.have.len() > moonlet_core::synced_folder::MAX_FILES {
+                    return Err(RpcError::new("invalid_params", "too many blobs named"));
+                }
+                let have = r
+                    .have
+                    .iter()
+                    .map(|h| blob_of(h).ok_or_else(|| RpcError::new("invalid_params", "a blob is named by its SHA-256 in hex")))
+                    .collect::<Result<_, _>>()?;
+                let (out, clock) = self.team_folders.fetch(&folder.kind, &folder.workspace, account(), have).await;
+                self.sessions.clock_join(&clock);
+                ok(m::FolderFetched { pack: conn.send_pack(&out?)? })
+            }
         }
     }
 

@@ -1110,6 +1110,12 @@ impl SessionManager {
         Ok(crate::team_memory::search(&self.teammate_dirs(&t)?.0, query, 50))
     }
 
+    /// The team folder, `~/.moonlet/team`, beside the state file: the
+    /// teammates' folders, the wiki and synced folders' stores (X142).
+    pub fn team_root(&self) -> PathBuf {
+        self.file.with_file_name("team")
+    }
+
     /// The folder workspace `ws`'s teammates share, for the app's wiki
     /// methods (X142): `ws` is an exact id the daemon knows; errors name no
     /// path.
@@ -1283,7 +1289,7 @@ impl SessionManager {
     }
 
     /// The names of the projects workspace `ws` holds.
-    fn workspace_project_names(&self, ws: &str) -> Vec<String> {
+    pub fn workspace_project_names(&self, ws: &str) -> Vec<String> {
         let all = self.list_projects();
         let st = self.state.lock().unwrap();
         all.into_iter().filter(|p| st.holds_project(ws, &p.id, None)).map(|p| p.name).collect()
