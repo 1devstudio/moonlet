@@ -3022,6 +3022,42 @@ async fn a_session_design_is_copied_to_the_other_member_and_is_its_own_once_the_
         .await;
 }
 
+/// SAN-17: a design of a session that runs on another member is that
+/// member's, read only here, even while what this member notes of its
+/// session design copies cannot be read; the copy stays as it was.
+#[tokio::test]
+async fn a_session_design_copy_stays_read_only_while_its_notes_cannot_be_read() {
+    let origin = Origin::new();
+    let (mini, book, _network, made, _agent) = idle_session_through_a_network(&origin, &[], &[]).await;
+    let workspace = made["workspace_id"].as_str().expect("a workspace").to_string();
+    let session = made["id"].as_str().unwrap().to_string();
+    let mine = session_designs_folder(&book, &session, &workspace);
+    let projects: Vec<Value> = mini.call("project.list", json!({})).await;
+    for p in &projects {
+        let config = Path::new(p["path"].as_str().unwrap()).join(".moonlet/config.toml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(config, "[design]\nstore = \"moonlet\"\n").unwrap();
+    }
+    let _: Vec<Value> = book.call("design.list", json!({ "workspace": workspace })).await;
+    write_team(&mine, "first");
+    let copy = mini.home.path().join(format!("design/.copies/sessions/{session}/designs/team/pages/index.html"));
+    within(Duration::from_secs(20), "the design copied to studio-mini", || async {
+        std::fs::read_to_string(&copy).is_ok_and(|t| t.contains("first"))
+    })
+    .await;
+    let held = std::fs::read_to_string(&copy).unwrap();
+    std::fs::write(mini.home.path().join("design/.store/session-copies.json"), "not json").unwrap();
+    for (method, params) in [
+        ("design.viewport", json!({ "session": session, "slug": "team", "viewport": "390x844" })),
+        ("design.check", json!({ "design": { "session": session, "slug": "team" }, "fix": true })),
+        ("design.comment.put", json!({ "session": session, "slug": "team", "page": "index", "mid": "m1", "tag": "main", "comment": "Bigger" })),
+    ] {
+        let refused = mini.try_call(method, params).await.unwrap_err();
+        assert!(refused.starts_with("not_owner"), "{method}: {refused}");
+    }
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), held);
+}
+
 /// X128: archiving a session on its member turns its designs into
 /// workspace designs there (X101), and their session design copies go
 /// from the other member.

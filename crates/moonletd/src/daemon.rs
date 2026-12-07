@@ -5123,11 +5123,19 @@ impl Daemon {
 
     /// Who runs a session this member holds copies of the designs of
     /// (X128), when it runs elsewhere: `{worker, name}`.
+    /// A session this member does not run, whose designs the account's
+    /// records name, is another member's: its designs here are copies even
+    /// when what this member notes of them cannot be read (SAN-17), then
+    /// from "another member".
     fn session_copy_owner(&self, session: &str) -> Option<(String, String, bool)> {
         if self.sessions.session(session).is_ok() {
             return None;
         }
-        self.copies.session_copy_owners().remove(session).map(|(_, worker, name)| (worker, name, false))
+        if let Some((_, worker, name)) = self.copies.session_copy_owners().remove(session) {
+            return Some((worker, name, false));
+        }
+        let recorded = self.copies.session_records().values().any(|r| r.session == session);
+        recorded.then(|| (String::new(), "another member".into(), false))
     }
 
     /// The projects in a workspace's sections, each once.

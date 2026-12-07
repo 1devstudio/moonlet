@@ -201,12 +201,8 @@ impl DesignCopies {
     }
 
     fn save_sessions(&self, kept: &BTreeMap<String, Kept>) -> Result<()> {
-        let path = self.session_copies_file();
-        std::fs::create_dir_all(path.parent().context("no folder")?)?;
-        let tmp = path.with_extension(format!("json.{}", uuid::Uuid::new_v4()));
-        std::fs::write(&tmp, serde_json::to_vec_pretty(kept)?)?;
-        std::fs::rename(&tmp, &path)?;
-        Ok(())
+        // This user's alone to read, as copies.json.
+        crate::mobile::write_private(&self.session_copies_file(), &serde_json::to_vec_pretty(kept)?)
     }
 
     /// The account's session design records, by id.
@@ -406,8 +402,14 @@ impl DesignCopies {
                 let r = records.get(id).context("no record")?;
                 self.fetch(tree, items).await?;
                 let at = session_place(&r.session, &self.store.make_copy_shelf(&r.session)?, &r.slug);
+                // Recorded before its folder is written, its tree once the
+                // folder holds it (SAN-13 P9): a stop meanwhile copies it again.
+                kept.insert(id.clone(), Kept { session: r.session.clone(), slug: r.slug.clone(), tree: None, owned: false });
+                self.save_sessions(kept)?;
                 self.replicas.apply_session(&at, tree).await?;
-                kept.insert(id.clone(), Kept { session: r.session.clone(), slug: r.slug.clone(), tree: Some(tree.clone()), owned: false });
+                if let Some(k) = kept.get_mut(id) {
+                    k.tree = Some(tree.clone());
+                }
                 Ok(())
             }
             Step::Drop { id, unrecord } => {
