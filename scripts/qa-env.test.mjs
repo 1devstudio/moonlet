@@ -285,3 +285,30 @@ test("the front watcher reads whether the screen is locked from ioreg", () => {
   assert.equal(screenLock(LOCKED.replace("<key>CGSSessionScreenIsLocked</key>\n\t\t\t<true/>", "<key>CGSSessionScreenIsLocked</key>\n\t\t\t<false/>")).stdout, "false\n");
   assert.equal(screenLock("").stdout, "?\n");
 });
+
+const seedLib = () => import("./qa-env/seed-lib.mjs");
+
+test("a seed page is text with the listener's URL, or bytes from base64 that need not be UTF-8", async () => {
+  const { pageBytes } = await seedLib();
+  assert.deepEqual(pageBytes("See {{listener}}/a", "http://127.0.0.1:8799"), Buffer.from("See http://127.0.0.1:8799/a"));
+  assert.deepEqual(pageBytes({ text: "{{listener}}", age_days: 3 }, "http://127.0.0.1:1"), Buffer.from("http://127.0.0.1:1"));
+  assert.deepEqual(pageBytes({ base64: "b2v//n4=" }, "http://127.0.0.1:8799"), Buffer.from([0x6f, 0x6b, 0xff, 0xfe, 0x7e]));
+  assert.throws(() => pageBytes({ text: "a", base64: "YQ==" }, ""), /either text or base64/);
+  assert.throws(() => pageBytes({ base64: "not base64!" }, ""), /not base64/);
+});
+
+test("the seed's URL check finds URLs in a page that is not UTF-8", async () => {
+  const { urlsIn } = await seedLib();
+  const page = Buffer.concat([Buffer.from([0x6f, 0x6b, 0xff, 0xfe]), Buffer.from(' see http://evil.example/x and (mailto:a@b.example) '), Buffer.from([0x00]), Buffer.from('"http://127.0.0.1:8799/a"')]);
+  assert.deepEqual(urlsIn(page), ["http://evil.example/x", "mailto:a@b.example", "http://127.0.0.1:8799/a"]);
+});
+
+test("a seed session is created in its workspace, on one of that workspace's projects", async () => {
+  const { sessionParams } = await seedLib();
+  const projects = { storefront: "p-store", api: "p-api" };
+  assert.deepEqual(
+    sessionParams({ key: "CC", project: "storefront", name: "Checkout copy", branch: "qa-rb3-checkout", agent: "claude" }, "w-alpha", projects),
+    { workspace_id: "w-alpha", project_id: "p-store", name: "Checkout copy", branch: "qa-rb3-checkout", agent: "claude" },
+  );
+  assert.throws(() => sessionParams({ key: "X", project: "ledger", name: "Elsewhere" }, "w-alpha", projects), /session X: ledger is not a project of this workspace/);
+});

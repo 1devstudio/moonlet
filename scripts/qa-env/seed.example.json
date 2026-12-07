@@ -5,11 +5,13 @@
       "name": "Alpha",
       "projects": ["storefront", "api"],
       "teammates": [{ "key": "M", "name": "Mira", "role": "CTO" }],
+      "sessions": [{ "key": "CC", "project": "storefront", "name": "Checkout copy", "branch": "qa-rb3-checkout", "agent": "claude" }],
       "pages": {
         "index.md": "# Alpha home\n\nStart here.\n\n- [Branch naming](team/naming.md)\n- [Release process](team/release-process.md)\n",
         "team/naming.md": "# Branch naming\n\n## Current\n\nEvery branch is kebab-case.\n\n## History\n\n- 2026-11-01 agreed\n",
         "team/release-process.md": "# Release process\n\n## Current\n\nWe release with fastlane. See [naming](naming.md).\n\n![Release flow]({{listener}}/flow.png)\n",
-        "team/stale-90.md": { "text": "# Stale ninety\n\nAged page.\n", "age_days": 90.05 }
+        "team/stale-90.md": { "text": "# Stale ninety\n\nAged page.\n", "age_days": 90.05 },
+        "team/binary.md": { "base64": "IyD//gpB" }
       }
     },
     {

@@ -1,12 +1,14 @@
-// seed.mjs <seed.json>: workspaces, projects (fixture repos), teammates and wiki pages
-// on the scratch daemon only (QA_SOCK, QA_HOME, QA_ROOT, QA_UH, QA_LISTENER_PORT).
-// Pages go only under $QA_HOME/team/.shared/<workspace>/wiki; "{{listener}}" in a page
-// becomes the listener's URL, and any other URL in the pages fails the seed.
+// seed.mjs <seed.json>: workspaces, projects (fixture repos), teammates, sessions and
+// wiki pages on the scratch daemon only (QA_SOCK, QA_HOME, QA_ROOT, QA_UH,
+// QA_LISTENER_PORT). up runs it before the app starts. Pages go only under
+// $QA_HOME/team/.shared/<workspace>/wiki; "{{listener}}" in a page becomes the
+// listener's URL, and any other URL in the pages, binary ones too, fails the seed.
 // Writes <root>/ids.sh (A=<workspace id>, SA=<its section>, M=<teammate>…) and ids.json.
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { connect } from './rpc.mjs';
+import { pageBytes, sessionParams, urlsIn } from './seed-lib.mjs';
 
 const { QA_HOME: H, QA_ROOT: ROOT, QA_UH: UH, QA_LISTENER_PORT: LP } = process.env;
 const L = `http://127.0.0.1:${LP}`;
@@ -29,23 +31,26 @@ function repo(name) {
 
 const c = await connect();
 const ids = {};
-const wikis = [];
+const pages = [];
 try {
   for (const ws of seed.workspaces ?? []) {
     const w = await c.call('workspace.create', { name: ws.name, color: ws.color ?? 'blue' });
     ids[ws.key] = w.id;
     const s = await c.call('section.create', { workspace_id: w.id, name: ws.section ?? 'Projects' });
     ids[`S${ws.key}`] = s.id;
-    for (const p of ws.projects ?? []) await c.call('section.add_project', { id: s.id, path: repo(p) });
+    const projects = {};
+    for (const p of ws.projects ?? []) projects[p] = (await c.call('section.add_project', { id: s.id, path: repo(p) })).id;
     for (const { key, ...t } of ws.teammates ?? []) ids[key] = (await c.call('team.hire', { workspace: w.id, ...t })).id;
+    for (const se of ws.sessions ?? []) ids[se.key] = (await c.call('session.create', sessionParams(se, w.id, projects))).id;
     const wiki = path.join(H, 'team', '.shared', w.id, 'wiki');
-    wikis.push(wiki);
     for (const [rel, page] of Object.entries(ws.pages ?? {})) {
       const f = path.resolve(wiki, rel);
       if (!inside(H, f) || !inside(wiki, f)) throw new Error(`page ${rel}: not in ${wiki}`);
-      const { text, age_days } = typeof page === 'string' ? { text: page } : page;
+      const bytes = pageBytes(page, L);
       fs.mkdirSync(path.dirname(f), { recursive: true });
-      fs.writeFileSync(f, text.replaceAll('{{listener}}', L));
+      fs.writeFileSync(f, bytes);
+      pages.push(bytes);
+      const { age_days } = typeof page === 'string' ? {} : page;
       if (age_days !== undefined) { const t = new Date(Date.now() - age_days * 86_400_000); fs.utimesSync(f, t, t); }
     }
   }
@@ -54,9 +59,7 @@ try {
 }
 fs.writeFileSync(path.join(ROOT, 'ids.json'), JSON.stringify(ids, null, 2) + '\n');
 fs.writeFileSync(path.join(ROOT, 'ids.sh'), Object.entries(ids).map(([k, v]) => `${k}=${v}`).join('\n') + '\n');
-const dirs = wikis.filter((d) => fs.existsSync(d));
-let all = [];
-try { all = dirs.length ? execFileSync('grep', ['-rhoE', 'https?://[^ )"\'>]+|mailto:[^ )]+', ...dirs]).toString().split('\n').filter(Boolean) : []; } catch { /* grep found none */ }
+const all = pages.flatMap(urlsIn);
 const outside = all.filter((u) => !u.startsWith(L));
 console.log('seeded', JSON.stringify(ids), '| URLs in pages:', all.length, '| not the listener:', JSON.stringify(outside));
 process.exit(outside.length ? 1 : 0);
