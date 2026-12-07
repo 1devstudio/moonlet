@@ -1158,6 +1158,9 @@ async fn what_a_member_notes_of_its_copies_only_its_user_can_read() {
     let noted = book.home.path().join("design/.store/copies.json");
     let mode = std::fs::metadata(&noted).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600, "{mode:o}");
+    // Nor the folder that holds the copies and the folders above them.
+    let design = std::fs::metadata(book.home.path().join("design")).unwrap().permissions().mode() & 0o777;
+    assert_eq!(design, 0o700, "{design:o}");
 }
 
 /// Writes design `slug` of workspace `ws` into `d`'s design folder, with
