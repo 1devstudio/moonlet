@@ -567,7 +567,7 @@ fn step_session(step: &Step, records: &BTreeMap<String, Rec>) -> Option<String> 
 /// removes its designs.
 pub fn session_copy_refusal(worker: &str, name: &str) -> String {
     if worker.is_empty() {
-        "this design's session is not on this Mac and which member runs it cannot be told here: to change it, move the session here from the member that runs it; if the session was deleted here, its designs go at the next copy round".into()
+        "this design's session is not on this Mac and which member runs it cannot be told here: if the session was deleted here, wait, as its designs go at the next copy round; otherwise, to change it, move the session here from the member that runs it".into()
     } else {
         format!("this design is a copy from {name}: its session runs there; to change it here, move the session here")
     }
@@ -585,7 +585,7 @@ mod tests {
         );
         assert_eq!(
             super::session_copy_refusal("", "another member"),
-            "this design's session is not on this Mac and which member runs it cannot be told here: to change it, move the session here from the member that runs it; if the session was deleted here, its designs go at the next copy round"
+            "this design's session is not on this Mac and which member runs it cannot be told here: if the session was deleted here, wait, as its designs go at the next copy round; otherwise, to change it, move the session here from the member that runs it"
         );
     }
 
