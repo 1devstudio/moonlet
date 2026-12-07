@@ -81,7 +81,7 @@ describe("remote worker", () => {
     restoreAccount(w, shared);
   });
 
-  it("offers the switch on a connected tailnet host, not on the central host", async () => {
+  it("offers Use for heavy commands on a connected tailnet host, and the central host takes them itself (X89)", async () => {
     await openSettings("Hosts");
     await addHost(central, "studio-mini");
     await addHost(remote, "build-box");
@@ -90,7 +90,11 @@ describe("remote worker", () => {
 
     await $(`//*[@data-setting="host-studio-mini"]//button[normalize-space()="Make central host"]`).click();
     await $(`${heavy}//*[normalize-space()="Not linked"]`).waitForExist({ timeout: 10000 });
-    await expect($('//*[@data-setting="heavy-commands-studio-mini"]')).not.toExist();
+    // Since X89 the central host's row has its own Takes heavy commands from
+    // other hosts, set on it directly; X61's pairing switch stays off it.
+    const centralRow = '//*[@data-setting="heavy-commands-studio-mini"]';
+    await expect($(`${centralRow}//*[normalize-space()="Takes heavy commands from other hosts"]`)).toBeDisplayed();
+    await expect($(`${centralRow}//*[normalize-space()="Use for heavy commands"]`)).not.toExist();
   });
 
   it("pairs the remote host with the central host with a code, and links it", async () => {
