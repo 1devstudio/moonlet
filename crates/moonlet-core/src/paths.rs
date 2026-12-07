@@ -178,10 +178,18 @@ pub fn write_whole(path: &Path, tmp: &Path, bytes: &[u8], mode: u32) -> std::io:
 pub fn write_flushed(path: &Path, tmp: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
+    // What a save cut off left at `tmp`, or a link there, goes first (a
+    // link itself, never what it leads to); the file is then made new and
+    // never through a link, so neither keeps its mode nor takes the write
+    // elsewhere (SAN-17 N-3). A folder there stays, and the write fails.
+    match std::fs::symlink_metadata(tmp) {
+        Ok(m) if !m.is_dir() => std::fs::remove_file(tmp)?,
+        _ => {}
+    }
     let mut f = std::fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
+        .custom_flags(libc::O_NOFOLLOW)
         .mode(mode)
         .open(tmp)?;
     f.write_all(bytes)?;
@@ -261,6 +269,28 @@ mod tests {
         std::fs::create_dir(&tmp).unwrap();
         assert!(super::write_whole(&file, &tmp, b"new", 0o600).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"member\":\"book.k3x9q2\"}");
+    }
+
+    // SAN-17 N-3: what a save cut off left at the temporary name, or a link
+    // put there, never decides the file's mode or takes the write elsewhere.
+    #[test]
+    fn a_left_over_temp_file_or_a_link_at_its_name_never_leaks_the_write() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let file = t.path().join("account.json");
+        let tmp = t.path().join("account.tmp");
+        std::fs::write(&tmp, "cut off").unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+        super::write_whole(&file, &tmp, b"{}", 0o600).unwrap();
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        let victim = elsewhere.path().join("victim.txt");
+        std::fs::write(&victim, "keep me").unwrap();
+        std::os::unix::fs::symlink(&victim, &tmp).unwrap();
+        super::write_whole(&file, &tmp, b"{\"n\":2}", 0o600).unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"n\":2}");
+        assert!(std::fs::symlink_metadata(&file).unwrap().is_file());
     }
 
     #[test]
