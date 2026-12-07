@@ -66,13 +66,6 @@ const ENDED_KEPT: Duration = Duration::from_secs(300);
 /// it was not run again, as when the central host's daemon stops (X62).
 const LOST: i32 = 125;
 
-/// Whether a run that was asked to stop ended because of it: with 143,
-/// from SIGTERM or before its command started, or 137, killed after
-/// [`GRACE`]. Any other status is its command's own: it had ended by itself
-/// while its output still drained.
-fn ended_by_a_stop(status: i32) -> bool {
-    matches!(status, 143 | 137)
-}
 /// How long a machine that refused a command for want of a slot is left
 /// out of that command's picks.
 const REFUSED_HOLD: Duration = Duration::from_secs(10);
@@ -117,6 +110,9 @@ struct Going {
     stopped: bool,
     /// Its output so far ends without a newline.
     mid_line: bool,
+    /// Its command here had exited by itself before it was signalled: a
+    /// Stop that came after, while its output drained, did not end it.
+    ended_by_itself: bool,
 }
 
 pub struct Runs {
@@ -242,6 +238,16 @@ fn own_used_in_tests() -> u32 {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(0)
+}
+
+/// How long a run whose command exited waits for what it left in the
+/// background: [`DRAIN`], or in tests only `MOONLET_TEST_DRAIN_MS`, so a
+/// Stop can be made to come in that while.
+fn drain() -> Duration {
+    std::env::var("MOONLET_TEST_DRAIN_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map_or(DRAIN, Duration::from_millis)
 }
 
 /// In tests only (`MOONLET_TEST_CLOUD_SAY_MS`), how long a run waiting for
@@ -399,6 +405,7 @@ impl Runs {
                 session: plan.session.clone(),
                 stopped: false,
                 mid_line: false,
+                ended_by_itself: false,
             },
         );
         let started = ExecRunStarted {
@@ -411,7 +418,7 @@ impl Runs {
             runs.owners.lock().unwrap().remove(&run);
             runs.stops.lock().unwrap().remove(&run);
             let going = runs.going.lock().unwrap().remove(&run);
-            let stopped = going.as_ref().is_some_and(|g| g.stopped) && ended_by_a_stop(status);
+            let stopped = going.as_ref().is_some_and(|g| g.stopped && !g.ended_by_itself);
             if stopped {
                 // On its own line, after output that did not end one.
                 let start = if going.is_some_and(|g| g.mid_line) { "\n" } else { "" };
@@ -1434,7 +1441,10 @@ impl Runs {
         }
         let send = |stream: u8, data: Vec<u8>| self.emit(run, job, client, stream, data);
         let full = || client.tx.queued() > MAX_QUEUED && !client.is_gone();
-        let status = execute(cmd, &|| client.is_gone(), &full, &cancel, &send).await;
+        let (status, signalled) = execute(cmd, &|| client.is_gone(), &full, &cancel, &send).await;
+        if !signalled && let Some(g) = self.going.lock().unwrap().get_mut(&run) {
+            g.ended_by_itself = true;
+        }
         self.running.lock().unwrap().remove(&run);
         self.runs_changed();
         status
@@ -1516,19 +1526,22 @@ impl Runs {
     pub async fn stop_job(&self, job: &str) -> bool {
         let found = {
             let mut going = self.going.lock().unwrap();
-            going
-                .iter_mut()
-                .find(|(_, g)| g.job == job)
-                .map(|(run, g)| (*run, !std::mem::replace(&mut g.stopped, true)))
+            let found = going.iter_mut().find(|(_, g)| g.job == job);
+            found.map(|(run, g)| {
+                let first = !g.stopped;
+                g.stopped = true;
+                // Kept with the job at once, so it shows even if the daemon
+                // stops before the run ends; under the lock, so it comes
+                // before the run's end.
+                if first {
+                    self.jobs.update(job, |j| event(j, "Asked to stop from the Jobs panel".into(), None));
+                }
+                *run
+            })
         };
-        let Some((run, first)) = found else {
+        let Some(run) = found else {
             return false;
         };
-        // Kept with the job at once, so it shows even if the daemon stops
-        // before the run ends.
-        if first {
-            self.jobs.update(job, |j| event(j, "Asked to stop from the Jobs panel".into(), None));
-        }
         // The run says it was stopped when it ends, so the line comes after
         // anything it says until then.
         self.stop(run, 143).await
@@ -1828,7 +1841,7 @@ impl Runs {
                 !abandoned.load(Ordering::Relaxed)
             };
             // The link has no queue to read yet: a worker does not hold back.
-            let status = execute(&cmd, &|| !connected(), &|| false, &cancel, &send).await;
+            let (status, _) = execute(&cmd, &|| !connected(), &|| false, &cancel, &send).await;
             for (i, r) in rewriters.iter().enumerate() {
                 let rest = r.lock().unwrap().finish();
                 if !rest.is_empty() {
@@ -2175,16 +2188,17 @@ fn tilde(path: &str) -> String {
     }
 }
 
-/// Runs `cmd` to its end and returns its exit status. It stops the command
-/// when `cancel` is notified or `gone` says the run's listener went away,
-/// and holds it back while `full` says its listener is not reading.
+/// Runs `cmd` to its end and returns its exit status, and whether it was
+/// signalled to stop before it exited. It stops the command when `cancel`
+/// is notified or `gone` says the run's listener went away, and holds it
+/// back while `full` says its listener is not reading.
 async fn execute(
     cmd: &Command,
     gone: &(impl Fn() -> bool + Sync),
     full: &(impl Fn() -> bool + Sync),
     cancel: &Notify,
     send: &(impl Fn(u8, Vec<u8>) -> bool + Sync),
-) -> i32 {
+) -> (i32, bool) {
     let mut child = match tokio::process::Command::new(&cmd.argv[0])
         .args(&cmd.argv[1..])
         .current_dir(&cmd.cwd)
@@ -2204,7 +2218,7 @@ async fn execute(
                 2,
                 format!("moonlet: cannot run {}: {e}\n", cmd.argv[0]).into_bytes(),
             );
-            return 127;
+            return (127, false);
         }
     };
     let group = child.id().map(|id| Pid::from_raw(id as i32));
@@ -2241,11 +2255,11 @@ async fn execute(
         signal(group, Signal::SIGKILL);
     }
     // What it left running in the background ends with it.
-    if !pumped && tokio::time::timeout(DRAIN, &mut pumps).await.is_err() {
+    if !pumped && tokio::time::timeout(drain(), &mut pumps).await.is_err() {
         signal(group, Signal::SIGKILL);
-        let _ = tokio::time::timeout(DRAIN, &mut pumps).await;
+        let _ = tokio::time::timeout(drain(), &mut pumps).await;
     }
-    match status {
+    let status = match status {
         Ok(s) => {
             use std::os::unix::process::ExitStatusExt;
             s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0))
@@ -2254,7 +2268,8 @@ async fn execute(
             send(2, format!("moonlet: lost the command: {e}\n").into_bytes());
             125
         }
-    }
+    };
+    (status, stopped)
 }
 
 fn signal(group: Option<Pid>, sig: Signal) {

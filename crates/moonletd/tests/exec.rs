@@ -2837,20 +2837,6 @@ async fn a_job_going_on_when_the_daemon_stops_is_lost() {
     assert_eq!(jobs(&c).await[0]["ended_at"], ended);
 }
 
-/// Reads `client`'s frames until stdout starts with `prefix`; gives that
-/// output.
-async fn output_starting(client: &mut Client, prefix: &[u8]) -> Vec<u8> {
-    loop {
-        if let Frame::RunOutput {
-            stream: 1, data, ..
-        } = client.next_frame().await.unwrap().unwrap()
-            && data.starts_with(prefix)
-        {
-            return data;
-        }
-    }
-}
-
 /// A job's stored output as the user reads it: every stream, in order.
 async fn stored_as_read(c: &Central, job: &str) -> String {
     let (mut text, mut from) = (String::new(), 0u64);
@@ -2879,7 +2865,7 @@ async fn a_job_stopped_twice_or_then_by_stop_all_says_it_was_stopped_once() {
         let (mut client, run) = c
             .start(&["sh", "-c", "echo started; sleep 30"], &c.worktree.clone(), json!({}))
             .await;
-        output_starting(&mut client, b"started").await;
+        until_printed(&mut client, b"started").await;
         let id = jobs(&c).await[0]["id"].as_str().unwrap().to_string();
         let stopped: bool = c.daemon.call("job.stop", json!({ "job": id })).await;
         assert!(stopped);
@@ -2907,7 +2893,7 @@ async fn a_command_that_ignores_sigterm_says_it_was_stopped_after_its_output_and
             json!({}),
         )
         .await;
-    output_starting(&mut client, b"started").await;
+    until_printed(&mut client, b"started").await;
     let id = jobs(&c).await[0]["id"].as_str().unwrap().to_string();
     let stopped: bool = c.daemon.call("job.stop", json!({ "job": id })).await;
     assert!(stopped);
@@ -2926,6 +2912,30 @@ async fn a_command_that_ignores_sigterm_says_it_was_stopped_after_its_output_and
 }
 
 #[tokio::test]
+async fn a_command_that_handles_sigterm_and_exits_1_is_still_stopped() {
+    let c = central_with(RUN_CONFIG, &[]).await;
+    c.approve_runs().await;
+    let (mut client, run) = c
+        .start(
+            &["sh", "-c", "trap 'exit 1' TERM; echo started; while :; do sleep 0.1; done"],
+            &c.worktree.clone(),
+            json!({}),
+        )
+        .await;
+    until_printed(&mut client, b"started").await;
+    let id = jobs(&c).await[0]["id"].as_str().unwrap().to_string();
+    let stopped: bool = c.daemon.call("job.stop", json!({ "job": id })).await;
+    assert!(stopped);
+    let ran = collect(client, run).await;
+    assert_eq!(ran.status, 1);
+    assert!(ran.stderr.ends_with(STOPPED_LINE), "{}", ran.stderr);
+    assert_eq!(
+        jobs(&c).await[0]["state"],
+        json!({ "kind": "stopped", "exit": 1 })
+    );
+}
+
+#[tokio::test]
 async fn a_job_stopped_before_the_daemon_stops_still_shows_the_stop_after_a_restart() {
     let mut c = central_with(RUN_CONFIG, &[]).await;
     c.approve_runs().await;
@@ -2936,7 +2946,7 @@ async fn a_job_stopped_before_the_daemon_stops_still_shows_the_stop_after_a_rest
             json!({}),
         )
         .await;
-    output_starting(&mut client, b"started").await;
+    until_printed(&mut client, b"started").await;
     let id = jobs(&c).await[0]["id"].as_str().unwrap().to_string();
     let stopped: bool = c.daemon.call("job.stop", json!({ "job": id })).await;
     assert!(stopped);
@@ -2945,25 +2955,23 @@ async fn a_job_stopped_before_the_daemon_stops_still_shows_the_stop_after_a_rest
     c.daemon.restart().await;
     let job = jobs(&c).await[0].clone();
     assert_eq!(job["state"], json!({ "kind": "lost" }));
-    let texts: Vec<&str> = job["timeline"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|e| e["text"].as_str().unwrap())
-        .collect();
-    assert_eq!(texts, ["Started on studio-mini", "Asked to stop from the Jobs panel"]);
+    assert_eq!(timeline(&job), ["Started on studio-mini", "Asked to stop from the Jobs panel"]);
 }
 
 #[tokio::test]
 async fn a_stop_after_the_command_ended_by_itself_leaves_it_done_without_the_line() {
-    let c = central_with(RUN_CONFIG, &[]).await;
+    let c = central_with(RUN_CONFIG, &[("MOONLET_TEST_DRAIN_MS", "5000")]).await;
     c.approve_runs().await;
-    // Its shell exits at once; what it left in the background still holds
-    // the output open a while.
+    // Its shell exits at once; what it left in the background holds the
+    // output open while the run waits for it.
     let (mut client, run) = c
-        .start(&["sh", "-c", "echo $$; sleep 3 & exit 0"], &c.worktree.clone(), json!({}))
+        .start(&["sh", "-c", "echo $$; sleep 30 & exit 0"], &c.worktree.clone(), json!({}))
         .await;
-    let line = output_starting(&mut client, b"").await;
+    let line = loop {
+        if let Frame::RunOutput { stream: 1, data, .. } = client.next_frame().await.unwrap().unwrap() {
+            break data;
+        }
+    };
     let shell: i32 = String::from_utf8_lossy(&line).trim().parse().unwrap();
     let shell = nix::unistd::Pid::from_raw(shell);
     while nix::sys::signal::kill(shell, None).is_ok() {
@@ -2988,7 +2996,7 @@ async fn the_stopped_line_starts_on_its_own_line_after_output_without_one() {
     let (mut client, run) = c
         .start(&["sh", "-c", "printf partial; sleep 30"], &c.worktree.clone(), json!({}))
         .await;
-    output_starting(&mut client, b"partial").await;
+    until_printed(&mut client, b"partial").await;
     let id = jobs(&c).await[0]["id"].as_str().unwrap().to_string();
     let stopped: bool = c.daemon.call("job.stop", json!({ "job": id })).await;
     assert!(stopped);
