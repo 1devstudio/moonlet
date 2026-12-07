@@ -142,7 +142,7 @@ impl Store {
         let fan = file.parent().expect("a blob is in its fan-out folder");
         crate::paths::ensure_private_dir(fan.parent().expect("in objects"))?;
         crate::paths::ensure_private_dir(fan)?;
-        crate::paths::write_whole(&file, &file.with_extension("tmp"), bytes, 0o600)?;
+        crate::paths::write_whole(&file, bytes, 0o600)?;
         Ok(blob)
     }
 
@@ -185,7 +185,7 @@ impl Store {
         let _lock = self.lock()?;
         self.pending = None;
         let bytes = head_bytes(head)?;
-        crate::paths::write_whole(&self.dir.join("head.json"), &self.dir.join("head.tmp"), &bytes, 0o600)?;
+        crate::paths::write_whole(&self.dir.join("head.json"), &bytes, 0o600)?;
         Ok(())
     }
 
@@ -198,7 +198,7 @@ impl Store {
         let _lock = self.lock()?;
         let nights = self.dir.join("nights");
         crate::paths::ensure_private_dir(&nights)?;
-        crate::paths::write_whole(&nights.join(format!("{day}.json")), &nights.join(format!("{day}.tmp")), &head_bytes(head)?, 0o600)?;
+        crate::paths::write_whole(&nights.join(format!("{day}.json")), &head_bytes(head)?, 0o600)?;
         for old in self.nights().into_iter().skip(NIGHTS_KEPT) {
             let _ = std::fs::remove_file(old);
         }
@@ -267,12 +267,12 @@ impl Store {
             let _lock = self.lock()?;
             self.unpurged(head, purges);
             self.pending = None;
-            crate::paths::write_whole(&self.dir.join("head.json"), &self.dir.join("head.tmp"), &head_bytes(head)?, 0o600)?;
+            crate::paths::write_whole(&self.dir.join("head.json"), &head_bytes(head)?, 0o600)?;
             for night in self.nights() {
                 // A night that does not read is never loaded either.
                 let Some(mut kept) = read_capped(&night, HEAD_CAP).and_then(|b| parse_head(&b)) else { continue };
                 if self.unpurged(&mut kept, purges) {
-                    crate::paths::write_whole(&night, &night.with_extension("tmp"), &head_bytes(&kept)?, 0o600)?;
+                    crate::paths::write_whole(&night, &head_bytes(&kept)?, 0o600)?;
                 }
             }
         }
