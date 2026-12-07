@@ -1189,7 +1189,9 @@ pub(crate) fn write_private(path: &std::path::Path, bytes: &[u8]) -> Result<()> 
         all.entry(path.to_path_buf()).or_default().clone()
     };
     let _one = one.lock().unwrap_or_else(|e| e.into_inner());
-    let tmp = path.with_extension("json.tmp");
+    // A name of its own each time, made new: a file or link already at
+    // some temp name is never written through, nor keeps its mode.
+    let tmp = path.with_extension(format!("json.{}.tmp", uuid::Uuid::new_v4().simple()));
     let written = write_through(&tmp, path, bytes);
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -1203,8 +1205,8 @@ fn write_through(tmp: &std::path::Path, path: &std::path::Path, bytes: &[u8]) ->
     use std::os::unix::fs::OpenOptionsExt;
     let mut f = std::fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
+        .custom_flags(libc::O_NOFOLLOW)
         .mode(0o600)
         .open(tmp)
         .with_context(|| format!("open {}", tmp.display()))?;
@@ -1523,6 +1525,37 @@ mod tests {
             assert_eq!(p.check("nope", 1), PairCheck::Wrong);
         }
         assert_eq!(p.check("nope", 1), PairCheck::Exhausted);
+    }
+
+    // SAN-13 P9 QA D-3 (a): a temp file left beside it, readable by
+    // others, never makes the written file readable by others.
+    #[test]
+    fn a_left_over_temp_file_never_makes_the_written_file_readable_by_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("copies.json");
+        let left = dir.path().join("copies.json.tmp");
+        std::fs::write(&left, "old").unwrap();
+        std::fs::set_permissions(&left, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&path, b"{}").unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
+    }
+
+    // SAN-13 P9 QA D-3 (b): a temp name that is a link to a file elsewhere
+    // never writes through to that file.
+    #[test]
+    fn a_link_at_the_temp_name_never_writes_through_to_its_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let victim = elsewhere.path().join("victim.txt");
+        std::fs::write(&victim, "keep me").unwrap();
+        let path = dir.path().join("copies.json");
+        std::os::unix::fs::symlink(&victim, dir.path().join("copies.json.tmp")).unwrap();
+        write_private(&path, b"{}").unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+        assert!(std::fs::symlink_metadata(&path).unwrap().is_file());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
     }
 
     #[test]
