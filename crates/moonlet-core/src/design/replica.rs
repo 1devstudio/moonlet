@@ -495,6 +495,27 @@ impl Replicas {
         Ok(())
     }
 
+    /// Run once at start, before any copy is written: puts back what
+    /// [`Self::recover`] puts back, then drops every other folder a copy
+    /// staged in `.store/incoming` and never swapped in. A first copy
+    /// that failed leaves its staged folder with no note of its place.
+    pub fn clear_staged(&self) -> Result<()> {
+        self.recover()?;
+        let root = self.store.root()?.to_path_buf();
+        let incoming = self.repo.join("incoming");
+        let Some(entries) = super::fsx::read_dir_if_there(&incoming)? else {
+            return Ok(());
+        };
+        for e in entries.flatten() {
+            if e.file_type()?.is_dir() {
+                super::fsx::remove_dir_inside(&root, &e.path())?;
+            } else {
+                std::fs::remove_file(e.path())?;
+            }
+        }
+        Ok(())
+    }
+
     /// Makes the repository when it is not there yet.
     async fn init(&self) -> Result<()> {
         if self.repo.join("HEAD").exists() {
@@ -1100,6 +1121,32 @@ mod tests {
         replicas.recover().unwrap();
         assert!(replicas.dir(&Item::system("w-acme", "acme-web")).is_ok());
         assert!(!aside.exists());
+    }
+
+    #[tokio::test]
+    async fn folders_staged_by_copies_that_failed_are_gone_after_a_start() {
+        let home = tempfile::tempdir().unwrap();
+        let replicas = Replicas::new(home.path());
+        let incoming = home.path().join("design/.store/incoming");
+        // Two first copies that failed before their swap: no note of a place.
+        write(&incoming.join("0b7e"), "index.html", "<h1>Checkout</h1>\n");
+        write(&incoming.join("9a20"), "pages/cart.html", "<h1>Cart</h1>\n");
+        // A replacement that stopped midway: the old folder comes back.
+        write(
+            &incoming.join("3f1c-old"),
+            "config.toml",
+            "name = \"Acme web\"\ncreated_at = 1\n",
+        );
+        std::fs::create_dir_all(home.path().join("design/library/systems")).unwrap();
+        std::fs::write(incoming.join("3f1c.target"), "library/systems/acme-web").unwrap();
+        replicas.clear_staged().unwrap();
+        assert!(replicas.dir(&Item::system("w-acme", "acme-web")).is_ok());
+        let mut left: Vec<String> = std::fs::read_dir(&incoming)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, Vec::<String>::new());
     }
 
     #[tokio::test]

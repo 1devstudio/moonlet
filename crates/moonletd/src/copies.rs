@@ -566,6 +566,14 @@ impl DesignCopies {
     pub fn spawn(self: &Arc<Self>) {
         let me = self.clone();
         tokio::spawn(async move {
+            {
+                // Before any round writes a copy: what a copy that failed
+                // staged and never swapped in.
+                let _one = me.round.lock().await;
+                if let Err(e) = me.replicas.clear_staged() {
+                    tracing::warn!("design copies: {e:#}");
+                }
+            }
             loop {
                 if let Err(e) = me.round().await {
                     tracing::warn!("design copies: {e:#}");
