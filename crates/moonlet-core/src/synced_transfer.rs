@@ -163,12 +163,19 @@ pub fn receive(store: &Store, head: &mut Head, folder: &Folder, from: &str, byte
 
 /// The central side of a fetch: the head's files whole, and the blobs
 /// of its live files that `have` lacks. A blob the store lost fails the
-/// fetch, never goes as nothing.
+/// fetch, never goes as nothing, and so do blobs past
+/// [`crate::synced_store::WIKI_CAP`] together, which the member would refuse.
 pub fn bundle_head(store: &Store, head: &Head, have: &BTreeSet<Blob>, is_file: &dyn Fn(&str) -> bool) -> anyhow::Result<Vec<u8>> {
     use anyhow::Context;
     let checked = crate::synced_folder::check(head.files.clone(), is_file).map_err(|e| anyhow::anyhow!("the head is not a folder's: {e:?}"))?;
+    let wanted: BTreeSet<Blob> = head.files.values().filter_map(|v| v.blob).filter(|b| !have.contains(b)).collect();
+    // The member refuses a bundle past the wiki's cap: said here, before
+    // any of it is read.
+    if wanted.iter().map(|b| store.len(b).unwrap_or(0)).sum::<u64>() > crate::synced_store::WIKI_CAP {
+        anyhow::bail!("the wiki's pages pass the 64 MiB a fetch carries");
+    }
     let mut blobs = BTreeMap::new();
-    for b in head.files.values().filter_map(|v| v.blob).filter(|b| !have.contains(b)) {
+    for b in wanted {
         blobs.insert(b, store.get(&b).context("the store lacks a blob the head names")?);
     }
     Ok(encode_bundle(&checked, &blobs))
@@ -393,6 +400,26 @@ mod tests {
         // A blob the store lost is not sent as nothing: the fetch fails.
         std::fs::remove_file(c.store.dir().join("objects").join(&BLOB_XYZ[..2]).join(BLOB_XYZ)).unwrap();
         assert!(bundle_head(&c.store, &c.head, &BTreeSet::new(), &|_| true).is_err());
+    }
+
+    /// A head whose live pages pass the 64 MiB a bundle carries (two
+    /// members each added pages) is not fetched whole: the member would
+    /// refuse it. What the member holds already is not counted.
+    #[test]
+    fn a_fetch_past_the_wikis_cap_is_refused_before_it_is_bundled() {
+        let c = Central::new();
+        let mut head = Head::default();
+        let mut blobs = BTreeSet::new();
+        for n in 0..65u8 {
+            let b = c.store.put(&vec![n; MIB as usize]).unwrap();
+            head.files.insert(format!("team/p{n}.md"), page(stamp(T0, n.into(), "lap"), Some(b)));
+            blobs.insert(b);
+        }
+        let err = bundle_head(&c.store, &head, &BTreeSet::new(), &|_| true).err().map(|e| format!("{e:#}"));
+        assert!(err.as_deref().is_some_and(|e| e.contains("64 MiB")), "{err:?}");
+        let one = BTreeSet::from([*blobs.first().unwrap()]);
+        let bytes = bundle_head(&c.store, &head, &one, &|_| true).unwrap();
+        assert_eq!(decode_bundle(&bytes).unwrap().blobs.len(), 64);
     }
 
     /// `printf xyz | shasum -a 256`
