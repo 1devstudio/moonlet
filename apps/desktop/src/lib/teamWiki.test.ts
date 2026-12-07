@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { markParts } from "./artifacts";
 import { firstPage, groupLabel, headLine, pageCount, shownRows, historyGo, historyStep, searchLine, searchNote, unavailableLine, hitGroups, wikiLink, isStale, longDate, pageTitle, readFailHint, rowLabel, shortAge, wikiGroups } from "./teamWiki";
-import { hitText } from "./teamWiki";
+import { NO_READS, hitText, readFinished, readStarted } from "./teamWiki";
 
 const page = (path: string, title: string, changed = 0, group?: "index" | "team" | "project", project?: string) => ({
   path,
@@ -309,5 +309,37 @@ describe("the page's choices", () => {
     const none = { at: -1, paths: [] };
     expect(historyStep(none, -1)).toEqual({ at: -1, paths: [] });
     expect(historyStep(none, 1)).toEqual({ at: -1, paths: [] });
+  });
+});
+
+describe("reads", () => {
+  const text = (t: string) => ({ text: t, changed: 0, cut: false });
+
+  it("keeps a page's latest read whatever order its reads finish in", () => {
+    // A, then B, then A again: the first read of A fails after the second came back.
+    let r = readStarted(NO_READS, "team/a.md", 1);
+    r = readStarted(r, "team/b.md", 2);
+    r = readStarted(r, "team/a.md", 3);
+    r = readFinished(r, "team/a.md", 3, { read: text("second") });
+    r = readFinished(r, "team/a.md", 1, { error: "gone" });
+    expect(r.page).toEqual({ path: "team/a.md", read: text("second") });
+    expect([...r.failed]).toEqual([]);
+  });
+
+  it("marks a row that could not be read, and clears it once a read of it works", () => {
+    let r = readStarted(NO_READS, "team/b.md", 1);
+    r = readStarted(r, "team/a.md", 2);
+    r = readFinished(r, "team/b.md", 1, { error: "gone" });
+    expect(r.page).toEqual({ path: "team/a.md" });
+    expect([...r.failed]).toEqual(["team/b.md"]);
+    r = readStarted(r, "team/b.md", 3);
+    r = readFinished(r, "team/b.md", 3, { read: text("back") });
+    expect(r.page).toEqual({ path: "team/b.md", read: text("back") });
+    expect([...r.failed]).toEqual([]);
+  });
+
+  it("shows a failed read of the page shown as its error", () => {
+    const r = readFinished(readStarted(NO_READS, "team/a.md", 1), "team/a.md", 1, { error: "no such page" });
+    expect(r.page).toEqual({ path: "team/a.md", error: "no such page" });
   });
 });

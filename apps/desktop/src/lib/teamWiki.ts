@@ -263,3 +263,34 @@ export function historyStep(h: WikiHistory, by: -1 | 1): WikiHistory {
   const at = Math.max(0, Math.min(h.paths.length - 1, h.at + by));
   return at === h.at ? h : { ...h, at };
 }
+
+/** The page the reader shows: read, failed, or still being read. */
+export interface PageState {
+  path: string;
+  read?: WikiText;
+  error?: string;
+}
+
+/** The reader's page, the rows whose last read failed, and the number of each page's latest read. */
+export interface WikiReads {
+  page: PageState | null;
+  failed: ReadonlySet<string>;
+  latest: Readonly<Record<string, number>>;
+}
+
+export const NO_READS: WikiReads = { page: null, failed: new Set(), latest: {} };
+
+/** Read `n` of `path` starts: the reader shows `path` while it is read. */
+export function readStarted(r: WikiReads, path: string, n: number): WikiReads {
+  return { ...r, page: { path }, latest: { ...r.latest, [path]: n } };
+}
+
+/** Read `n` of `path` ended: only a page's latest read changes the reader or its row's mark, whatever order reads end in. */
+export function readFinished(r: WikiReads, path: string, n: number, outcome: { read: WikiText } | { error: string }): WikiReads {
+  if (r.latest[path] !== n) return r;
+  const failed = new Set(r.failed);
+  if ("error" in outcome) failed.add(path);
+  else failed.delete(path);
+  const page = r.page?.path === path ? { path, ...outcome } : r.page;
+  return { ...r, page, failed };
+}

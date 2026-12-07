@@ -8,11 +8,13 @@ import { markParts } from "../lib/artifacts";
 import { cx } from "../lib/cx";
 import { rpc } from "../lib/daemon";
 import { openableUrl, renderWikiMarkdown } from "../lib/markdown";
-import type { WikiHits, WikiList, WikiPage, WikiText } from "../lib/protocol";
+import type { WikiHits, WikiList, WikiPage } from "../lib/protocol";
 import { errorMessage, errorToast, projKey, useStore } from "../lib/store";
 import {
   type WikiCall,
   type WikiHistory,
+  type WikiReads,
+  NO_READS,
   firstPage,
   groupLabel,
   headLine,
@@ -24,6 +26,8 @@ import {
   longDate,
   pageTitle,
   readFailHint,
+  readFinished,
+  readStarted,
   readWikiPage,
   rowLabel,
   searchLine,
@@ -138,7 +142,6 @@ function Skeleton({ rows }: { rows: number }) {
   );
 }
 
-type PageState = { path: string; read?: WikiText; error?: string };
 
 export function TeamWiki({ host, workspace }: { host: string; workspace: string }) {
   const call: WikiCall = useCallback((method, params) => rpc(host, method, params), [host]);
@@ -147,11 +150,12 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
   const [list, setList] = useState<WikiList | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [history, setHistory] = useState<WikiHistory>({ at: -1, paths: [] });
-  const [page, setPage] = useState<PageState | null>(null);
+  const [reads, setReads] = useState<WikiReads>(NO_READS);
+  const readCount = useRef(0);
+  const { page, failed } = reads;
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<{ query: string; found: WikiHits } | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const [failed, setFailed] = useState<Set<string>>(new Set());
   const search = useRef<HTMLInputElement>(null);
   const shown = history.paths[history.at] ?? null;
   const scroller = useRef<HTMLDivElement>(null);
@@ -174,16 +178,11 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
 
   const readPage = useCallback(
     (path: string) => {
-      setPage({ path });
+      const n = ++readCount.current;
+      setReads((r) => readStarted(r, path, n));
       readWikiPage(call, workspace, path).then(
-        (read) => {
-          setPage((p) => (p?.path === path ? { path, read } : p));
-          setFailed((f) => (f.has(path) ? new Set([...f].filter((x) => x !== path)) : f));
-        },
-        (e) => {
-          setPage((p) => (p?.path === path ? { path, error: errorMessage(e) } : p));
-          setFailed((f) => new Set(f).add(path));
-        },
+        (read) => setReads((r) => readFinished(r, path, n, { read })),
+        (e) => setReads((r) => readFinished(r, path, n, { error: errorMessage(e) })),
       );
     },
     [call, workspace],
