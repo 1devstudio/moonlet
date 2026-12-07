@@ -65,7 +65,6 @@ const ENDED_KEPT: Duration = Duration::from_secs(300);
 /// The exit status of a run moonlet lost: its runner went away mid-run and
 /// it was not run again, as when the central host's daemon stops (X62).
 const LOST: i32 = 125;
-
 /// How long a machine that refused a command for want of a slot is left
 /// out of that command's picks.
 const REFUSED_HOLD: Duration = Duration::from_secs(10);
@@ -2231,6 +2230,8 @@ async fn execute(
         let mut tick = tokio::time::interval(Duration::from_millis(250));
         loop {
             tokio::select! {
+                // A command that exits as a Stop comes in ended by itself.
+                biased;
                 status = child.wait() => break (status, stopping.is_some()),
                 _ = &mut pumps, if !pumped => pumped = true,
                 _ = cancel.notified(), if stopping.is_none() => {
@@ -2255,9 +2256,10 @@ async fn execute(
         signal(group, Signal::SIGKILL);
     }
     // What it left running in the background ends with it.
-    if !pumped && tokio::time::timeout(drain(), &mut pumps).await.is_err() {
+    let drain = drain();
+    if !pumped && tokio::time::timeout(drain, &mut pumps).await.is_err() {
         signal(group, Signal::SIGKILL);
-        let _ = tokio::time::timeout(drain(), &mut pumps).await;
+        let _ = tokio::time::timeout(drain, &mut pumps).await;
     }
     let status = match status {
         Ok(s) => {
