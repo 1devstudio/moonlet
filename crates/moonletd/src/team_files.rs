@@ -92,38 +92,42 @@ impl TeamFolders {
         let key = (kind.to_string(), workspace.to_string());
         let taken = held.remove(&key);
         let (kind, workspace) = key.clone();
+        // The folder goes back whatever happens to the request: a head an
+        // earlier put took may still wait for its second in it.
         let run = tokio::task::spawn_blocking(move || {
             let now = moonlet_core::account::now_ms();
-            let out = (|| {
-                let mut h = match taken {
-                    Some(h) => h,
-                    None => {
-                        let store = Store::open(&a.team, &kind, &workspace, &a.workspaces).map_err(|e| RpcError::new("invalid_params", format!("{e:#}")))?;
-                        let head = store.load(&mut a.clock, now, &a.purges).map_err(internal)?;
-                        Held { night: None, kind: kind.clone(), workspace: workspace.clone(), store, head, purged: Purges::default() }
+            let mut h = match taken {
+                Some(h) => h,
+                None => {
+                    let loaded = Store::open(&a.team, &kind, &workspace, &a.workspaces)
+                        .map_err(|e| RpcError::new("invalid_params", format!("{e:#}")))
+                        .and_then(|store| store.load(&mut a.clock, now, &a.purges).map(|head| (store, head)).map_err(internal));
+                    match loaded {
+                        Ok((store, head)) => Held { night: None, kind: kind.clone(), workspace: workspace.clone(), store, head, purged: Purges::default() },
+                        Err(e) => return (None, Err(e), a.clock),
                     }
-                };
-                if h.purged != *a.purges {
-                    h.store.purge(&mut h.head, &a.purges, &BTreeSet::new()).map_err(internal)?;
-                    h.purged = (*a.purges).clone();
                 }
-                let out = f(&mut h, &mut a, now);
-                Ok::<_, RpcError>((h, out))
-            })();
-            (out, a.clock)
+            };
+            if h.purged != *a.purges {
+                if let Err(e) = h.store.purge(&mut h.head, &a.purges, &BTreeSet::new()) {
+                    return (Some(h), Err(internal(e)), a.clock);
+                }
+                h.purged = (*a.purges).clone();
+            }
+            let out = f(&mut h, &mut a, now);
+            (Some(h), out, a.clock)
         })
         .await;
-        let (out, clock) = match run {
-            Ok(r) => r,
-            Err(e) => return Err(internal(e)),
-        };
-        join(&clock);
-        match out {
-            Ok((h, out)) => {
-                held.insert(key, h);
+        match run {
+            Ok((h, out, clock)) => {
+                join(&clock);
+                if let Some(h) = h {
+                    held.insert(key, h);
+                }
                 out
             }
-            Err(e) => Err(e),
+            // Only a panic: the folder is loaded again from its files.
+            Err(e) => Err(internal(e)),
         }
     }
 
