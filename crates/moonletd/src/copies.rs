@@ -152,6 +152,11 @@ pub enum Step {
     Repoint { id: String, item: Item },
     /// An item whose record is gone: its copy goes.
     Drop { id: String, item: Item, owned: bool },
+    /// A folder nothing kept names in another member's place, as SAN-13 P9
+    /// left them, or copies.json lost, emptied or without its entry: that
+    /// member's copy again, never this member's own, taking `tree`, what
+    /// it held set aside when it differs.
+    Adopt { id: String, item: Item, tree: String },
 }
 
 /// What an owner does with a tree a former owner published late (X71):
@@ -276,22 +281,27 @@ fn plan_current(
             item: (*to).clone(),
         });
     }
+    let mut adopted: BTreeSet<&String> = BTreeSet::new();
     for item in folders
         .iter()
         .filter(|i| !tracked.contains(i) && !found.contains(*i))
     {
-        let placed = records.values().find(|r| r.item == *item);
+        let placed = records.iter().find(|(_, r)| r.item == *item);
+        let mine = records.values().any(|r| r.item == *item && r.owner == me);
         match placed {
             // This member's own, its record already made: kept again.
-            Some(r) if r.owner == me => continue,
-            Some(_) => {
-                let to = free(item, &taken);
-                taken.insert(to.clone());
-                steps.push(Step::Claim {
+            Some(_) if mine => continue,
+            Some((id, r)) if !merged.contains_key(&item.workspace) && r.tree.is_some() => {
+                adopted.insert(id);
+                steps.push(Step::Adopt {
+                    id: id.clone(),
                     item: item.clone(),
-                    rename: Some(to.slug),
+                    tree: r.tree.clone().unwrap_or_default(),
                 });
             }
+            // Never claimed in another member's place, nor published: it
+            // waits, read only, for a tree to adopt it with.
+            Some(_) => {}
             None => steps.push(Step::Claim {
                 item: item.clone(),
                 rename: None,
@@ -308,6 +318,9 @@ fn plan_current(
         .collect();
     for (id, r) in records {
         let local = kept.get(id);
+        if adopted.contains(id) {
+            continue;
+        }
         if !keeper(id, r) {
             // Another record has this place: the one of this member's own
             // moves; another member's waits for its owner to move it.
@@ -809,14 +822,19 @@ impl DesignCopies {
                 if let Some(from) = from {
                     self.remove_folder(from).await?;
                 }
-                kept.insert(id.clone(), Local::of(item, None, false));
-                self.save(kept)?;
-                hold_copy().await;
-                self.replicas.apply(item, tree, &self.locate()).await?;
-                if let Some(l) = kept.get_mut(id) {
-                    l.tree = Some(tree.clone());
+                self.copy_in(id, item, tree, kept).await
+            }
+            Step::Adopt { id, item, tree } => {
+                self.fetch(tree, kept).await?;
+                // What it held, when not the owner's tree, goes to the
+                // leftovers before anything records it as a copy, so a stop
+                // or failure meanwhile adopts it again, never copies over
+                // it. Meanwhile [`owners_of`] refuses changes to it.
+                let now = self.replicas.snapshot(item).await?;
+                if now != *tree {
+                    self.leftovers(item, &now).await?;
                 }
-                Ok(())
+                self.copy_in(id, item, tree, kept).await
             }
             Step::Drop { id, item, owned } => {
                 if !owned {
@@ -826,6 +844,19 @@ impl DesignCopies {
                 Ok(())
             }
         }
+    }
+
+    /// Writes copy `id` of `item` at `tree`, recorded first with no tree,
+    /// which it notes once the folder holds it (SAN-13 P9).
+    async fn copy_in(&self, id: &str, item: &Item, tree: &str, kept: &mut BTreeMap<String, Local>) -> Result<()> {
+        kept.insert(id.to_string(), Local::of(item, None, false));
+        self.save(kept)?;
+        hold_copy().await;
+        self.replicas.apply(item, tree, &self.locate()).await?;
+        if let Some(l) = kept.get_mut(id) {
+            l.tree = Some(tree.to_string());
+        }
+        Ok(())
     }
 
     /// Moves this member's own item to slug `to`, which the plan picked
@@ -1338,6 +1369,7 @@ mod tests {
     ) -> Vec<Step> {
         super::plan(me, records, kept, folders, &BTreeMap::new())
     }
+
     const MINI: &str = "studio-mini";
 
     fn acme() -> Item {
@@ -1479,7 +1511,9 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_no_record_names_is_claimed_and_one_in_another_members_place_moves_first() {
+    // SAN-17 (QA D-2): one in another member's place is that member's copy
+    // again, never claimed: what it held is set aside.
+    fn a_folder_no_record_names_is_claimed_and_one_in_another_members_place_is_its_copy() {
         let billing = Item::system("w-1", "billing");
         let steps = plan(
             ME,
@@ -1490,19 +1524,14 @@ mod tests {
         assert_eq!(
             steps,
             vec![
-                Step::Claim {
+                Step::Adopt {
+                    id: "d-1".into(),
                     item: acme(),
-                    rename: Some("acme-web-2".into())
+                    tree: "t1".into()
                 },
                 Step::Claim {
                     item: billing,
                     rename: None
-                },
-                Step::Copy {
-                    id: "d-1".into(),
-                    item: acme(),
-                    tree: "t1".into(),
-                    from: None
                 },
             ]
         );
