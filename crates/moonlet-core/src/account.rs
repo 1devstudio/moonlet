@@ -427,6 +427,20 @@ impl Log {
         self.next_stamp(now_ms)
     }
 
+    /// A log of this member's name holding nothing but this log's clock:
+    /// stamps made on it outside the account's lock (a synced folder's
+    /// offer, X142) come after every stamp seen here.
+    pub fn clock_fork(&self) -> Log {
+        let mut fork = Log::new(&self.member);
+        fork.clock = self.clock;
+        fork
+    }
+
+    /// Takes back the stamps made or seen on `fork` ([`Self::clock_fork`]).
+    pub fn clock_join(&mut self, fork: &Log) {
+        self.clock = self.clock.max(fork.clock);
+    }
+
     /// Takes `s`, a stamp from outside this log, into the clock, so the
     /// next stamp made here comes after it. One past [`Self::limit`] is
     /// refused and leaves the clock as it was.
@@ -844,6 +858,24 @@ fn midpoint(a: &[u8], b: Option<&[u8]>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A synced folder's offer is stamped off the account's lock (X142):
+    /// on a fork of its clock, taken back once done, so the log's next
+    /// change still comes after every stamp the fork made.
+    #[test]
+    fn a_stamp_made_on_a_fork_of_the_clock_comes_before_the_logs_next_change() {
+        const NOW: u64 = 1_794_823_200_000;
+        let mut log = Log::new("mini.bbbbbb");
+        assert_eq!(log.stamp_now(NOW).n, 0);
+        let mut fork = log.clock_fork();
+        assert_eq!(fork.stamp_now(NOW), Stamp { ms: NOW, n: 1, member: "mini.bbbbbb".into() });
+        assert_eq!(fork.stamp_now(NOW), Stamp { ms: NOW, n: 2, member: "mini.bbbbbb".into() });
+        log.clock_join(&fork);
+        assert_eq!(log.stamp_now(NOW), Stamp { ms: NOW, n: 3, member: "mini.bbbbbb".into() });
+        // A fork behind the log takes nothing back.
+        log.clock_join(&Log::new("mini.bbbbbb"));
+        assert_eq!(log.stamp_now(NOW), Stamp { ms: NOW, n: 4, member: "mini.bbbbbb".into() });
+    }
 
     /// A stamp from outside the log (a synced folder's file, X142) moves
     /// the clock; one more than a day ahead of the wall clock is refused
