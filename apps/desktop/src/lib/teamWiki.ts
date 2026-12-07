@@ -108,18 +108,25 @@ export function staleSince(p: Dated, now: number): string | null {
   return historyDay(p) === null ? `no change since ${longDate(p.changed)}` : `no History entry since ${longDate(staleFrom(p))}`;
 }
 
+/** Whether the list's facts are about the text that was read, changed at
+ *  `changed`: not when the list lacks the page, or read it before or after. */
+function listedForRead(changed: number | undefined, listed: WikiPage | undefined): listed is WikiPage {
+  return !!listed && (changed === undefined || listed.changed === changed);
+}
+
 /** The stale line of an open page, `changed` its read's change time: its
- *  History day comes from the list, and a page the list lacks, or the host
- *  has not indexed yet, has none (5f). */
+ *  History day comes from the list, and a page the list lacks, has not
+ *  indexed yet (5f), or listed at another change, has none. */
 export function readerStaleSince(changed: number, listed: WikiPage | undefined, now: number): string | null {
-  return staleSince({ changed, history: listed?.history, pending: !listed || listed.pending, permanent: listed?.permanent }, now);
+  const same = listedForRead(changed, listed);
+  return staleSince({ changed, history: listed?.history, pending: !same || listed.pending, permanent: same && listed.permanent }, now);
 }
 
 /** The line an open permanent page shows where a stale one shows Stale
  *  (5g): its words, and how a screen reader says them; null for any other
- *  page, as the list has it. */
-export function permanentLine(listed: WikiPage | undefined): { text: string; label: string } | null {
-  return listed?.permanent ? { text: "Permanent · doesn't go stale", label: "Permanent, doesn't go stale" } : null;
+ *  page, as the list has it, and while the list is of another change. */
+export function permanentLine(changed: number | undefined, listed: WikiPage | undefined): { text: string; label: string } | null {
+  return listedForRead(changed, listed) && listed.permanent ? { text: "Permanent · doesn't go stale", label: "Permanent, doesn't go stale" } : null;
 }
 
 type AgeUnit = "h" | "d" | "wk" | "mo" | "yr";

@@ -296,7 +296,7 @@ function PageView({ screen, path }: { screen: WikiScreenRef; path: string }) {
   const title = shownTitle(path, pages);
   const changed = read?.text?.changed ?? listed?.changed;
   const since = changed === undefined ? null : readerStaleSince(changed, listed, now);
-  const permanent = permanentLine(listed);
+  const permanent = permanentLine(changed, listed);
   const html = useMemo(() => (read?.text ? renderWikiMarkdown(withoutTitle(read.text.text)) : ""), [read?.text]);
   const onClick = (e: React.MouseEvent) => {
     const a = (e.target as HTMLElement).closest("a");

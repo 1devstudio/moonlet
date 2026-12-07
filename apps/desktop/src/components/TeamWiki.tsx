@@ -372,9 +372,9 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
     }
     if (!page.read) return <Skeleton rows={7} />;
     const changed = page.read.changed;
-    // The read's change time is newer than the list's; History comes from the list.
+    // History and Permanent come from the list, and count only while it lists this change.
     const since = readerStaleSince(changed, current, now);
-    const permanent = permanentLine(current);
+    const permanent = permanentLine(changed, current);
     return (
       <>
         {meta(changed)}

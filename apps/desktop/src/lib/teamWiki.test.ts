@@ -444,11 +444,15 @@ describe("permanent pages (5g)", () => {
     expect(readerStaleSince(old, page, now)).toBeNull();
     expect(isStale({ ...page, permanent: false }, now)).toBe(true);
     expect(readerStaleSince(old, { ...page, permanent: undefined }, now)).toBe("no History entry since 2 Jan 2025");
+    // The page changed since the list was read: its listed state is not this text's.
+    expect(readerStaleSince(old + 1, page, now)).toBeNull();
   });
 
   it("gives an open permanent page its Permanent line and spoken label, and no other page any", () => {
-    expect(permanentLine(page)).toEqual({ text: "Permanent · doesn't go stale", label: "Permanent, doesn't go stale" });
-    expect(permanentLine({ ...page, permanent: false })).toBeNull();
-    expect(permanentLine(undefined)).toBeNull();
+    expect(permanentLine(old, page)).toEqual({ text: "Permanent · doesn't go stale", label: "Permanent, doesn't go stale" });
+    expect(permanentLine(old, { ...page, permanent: false })).toBeNull();
+    expect(permanentLine(old, undefined)).toBeNull();
+    // Opened after it changed: the list's Permanent may be gone from this text.
+    expect(permanentLine(old + 1, page)).toBeNull();
   });
 });
