@@ -5546,17 +5546,11 @@ mod tests {
         let (repo, home, mgr, _chats) = structured().await;
         mgr.set_design_store(crate::design::store::Store::new(home.path()));
         let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        // The fake records its arguments as one line in the worktree: read
+        // the line once it is whole, not as soon as the file is made.
         let started = |s: &Session| {
             let args = std::path::Path::new(&s.path).join("claude-args");
-            async move {
-                for _ in 0..200 {
-                    if args.exists() {
-                        break;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-                std::fs::read_to_string(&args).unwrap()
-            }
+            async move { nth_line(&args, 1).await }
         };
         let mut req = spawn_req(&r.id, "In the project", None, None);
         req.agent = Some("claude".into());
@@ -7441,11 +7435,14 @@ mod tests {
     /// running chat cannot be given its new rules, nothing is saved.
     #[tokio::test]
     async fn a_connector_is_not_taken_away_when_the_chat_cannot_get_its_new_rules() {
-        let (_repo, home, mgr, _chats) = structured().await;
+        let (_repo, home, mgr, chats) = structured().await;
         let ws = mgr.list_workspaces()[0].id.clone();
         let bin = Path::new("/opt/moonlet");
         let t = mgr.hire_teammate(TeamHire { workspace: ws, name: "Mira".into(), role: "CTO".into(), ..Default::default() }).unwrap();
-        mgr.teammate_chat(&t.id, bin).unwrap();
+        let chat = mgr.teammate_chat(&t.id, bin).unwrap();
+        // The fake claude writes into the teammate's folder until its first
+        // turn ends, so the folder is only removed once it has.
+        wait_until("the first turn never ended", || chats.state(chat).is_ok_and(|st| st.status == "done")).await;
         let given = mgr.update_teammate(TeamUpdate { id: t.id.clone(), connectors: Some(vec!["linear".into()]), ..Default::default() }, bin).unwrap();
         assert_eq!(given.connectors, ["linear"]);
         // Its folder is gone and cannot be made again.

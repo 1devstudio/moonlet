@@ -1736,9 +1736,17 @@ async fn the_sweep_books_the_time_of_a_machine_the_provider_lost() {
     let m = c.ready().await;
     // Usage counts whole seconds: rented for more than one.
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    // Gone at the provider without moonlet removing it.
+    // Gone at the provider without moonlet removing it: its daemon stops
+    // as the fake's destroy stops it, and the fake knows a machine only by
+    // its meta.json. Its folder stays, since the daemon may still be writing
+    // under it when killed.
     let dir = c.fake_dirs()[0].clone();
-    std::fs::remove_dir_all(&dir).unwrap();
+    let pid: i32 = std::fs::read_to_string(dir.join("pid")).unwrap().trim().parse().unwrap();
+    let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), nix::sys::signal::Signal::SIGKILL);
+    // Its pid goes too, so the test's end does not kill it again once the
+    // number may belong to another process.
+    std::fs::remove_file(dir.join("pid")).unwrap();
+    std::fs::remove_file(dir.join("meta.json")).unwrap();
     for _ in 0..100 {
         let all = c.machines().await;
         if all["machines"].as_array().unwrap().is_empty() {
