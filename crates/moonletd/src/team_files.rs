@@ -1,21 +1,23 @@
-//! The central host's side of a synced folder (X142 6c): each folder's
-//! store and head, kept while the daemon runs, taking members' offers in
-//! and handing its head out. Who may call, and for which folder, is the
-//! daemon's to check first (`Daemon::handle_folder`).
+//! Synced folders (X142 6c). The central host's side keeps each folder's
+//! store and head while the daemon runs, takes members' offers in and
+//! hands its head out; who may call, and for which folder, is the
+//! daemon's to check first (`Daemon::handle_folder`). A member's side
+//! runs rounds over its link: offer what changed, take the head.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use moonlet_core::account::Log;
-use moonlet_core::synced_folder::{Blob, Head, Purges};
+use moonlet_core::synced_folder::{Blob, Head, Manifest, Purges};
 use moonlet_core::synced_store::{LIVE_CAP, STORE_CAP, Store};
-use moonlet_core::synced_transfer::{Folder, bundle_head, receive};
+use moonlet_core::synced_transfer::{Folder, Member, Offer, bundle_head, offer_round, receive, take_round};
 use moonlet_proto::RpcError;
 
 /// One folder as this host holds it: its store, its head, and the purges
 /// last applied to them.
 struct Held {
+    night: Option<String>,
     kind: String,
     workspace: String,
     store: Store,
@@ -98,7 +100,7 @@ impl TeamFolders {
                     None => {
                         let store = Store::open(&a.team, &kind, &workspace, &a.workspaces).map_err(|e| RpcError::new("invalid_params", format!("{e:#}")))?;
                         let head = store.load(&mut a.clock, now, &a.purges).map_err(internal)?;
-                        Held { kind: kind.clone(), workspace: workspace.clone(), store, head, purged: Purges::default() }
+                        Held { night: None, kind: kind.clone(), workspace: workspace.clone(), store, head, purged: Purges::default() }
                     }
                 };
                 if h.purged != *a.purges {
@@ -135,6 +137,180 @@ impl TeamFolders {
             }
         }
     }
+
+    /// Keeps each head held as night `day`'s copy, once a day, then sweeps
+    /// what no copy names. Run on the team's tick.
+    pub async fn night(&self, day: &str) {
+        let mut held = self.held.lock().await;
+        for h in held.values_mut() {
+            nightly(&h.store, &h.head, &mut h.night, day);
+        }
+    }
+}
+
+/// Writes `head` as night `day`'s copy and sweeps, unless `last` says
+/// that was done today.
+fn nightly(store: &Store, head: &Head, last: &mut Option<String>, day: &str) {
+    if last.as_deref() == Some(day) {
+        return;
+    }
+    match store.save_night(head, day).and_then(|()| store.sweep(head, &BTreeSet::new())) {
+        Ok(_) => *last = Some(day.to_string()),
+        Err(e) => tracing::warn!("a synced folder's night cannot be kept: {e:#}"),
+    }
+}
+
+/// This host's own copy of each workspace's wiki, as a member (X142 6c).
+#[derive(Default)]
+pub struct MemberFolders {
+    held: tokio::sync::Mutex<HashMap<String, Mine>>,
+}
+
+/// A member's folder: its store, and its manifest after the last round.
+struct Mine {
+    store: Store,
+    mine: Manifest,
+    night: Option<String>,
+}
+
+/// Where a member's wiki of one workspace lives on this host.
+pub struct Place {
+    pub team: PathBuf,
+    pub workspaces: Vec<String>,
+    /// The workspace's shared folder, holding `wiki/`.
+    pub shared: PathBuf,
+    pub projects: Vec<String>,
+    pub index_dir: PathBuf,
+    pub index_name: String,
+    pub purges: Arc<Purges>,
+    /// A fork of the account's clock, taken back once the round is done.
+    pub clock: Log,
+}
+
+/// What a member's round did.
+#[derive(Debug, Default)]
+pub struct Round {
+    /// Pages the round could not write (a count, never a path).
+    pub skipped: usize,
+    /// Whether purges it missed were applied, so the wiki index changed.
+    pub purged: bool,
+}
+
+impl MemberFolders {
+    /// One round of workspace `ws`'s wiki with the central host over
+    /// `host`: the purges missed applied, what changed offered, the head
+    /// fetched and written out. One round at a time. Gives back the clock.
+    pub async fn round(&self, ws: &str, mut p: Place, host: Arc<moonlet_link::Host>) -> (anyhow::Result<Round>, Log) {
+        let mut held = self.held.lock().await;
+        let taken = held.remove(ws);
+        let ws_owned = ws.to_string();
+        // First half, off the async threads.
+        let first = tokio::task::spawn_blocking(move || {
+            let now = moonlet_core::account::now_ms();
+            let out = (|| {
+                let mut m = match taken {
+                    Some(m) => m,
+                    None => {
+                        let store = Store::open(&p.team, "wiki", &ws_owned, &p.workspaces)?;
+                        let mine = store.load(&mut p.clock, now, &p.purges)?.files;
+                        Mine { store, mine, night: None }
+                    }
+                };
+                let offer = {
+                    let Place { shared, projects, index_dir, index_name, purges, clock, .. } = &mut p;
+                    let mut member = Member { store: &mut m.store, shared, projects, index_dir, index_name };
+                    let is_file = |path: &str| moonlet_core::team_memory::is_wiki_page(path, projects);
+                    let no_members = BTreeSet::new();
+                    // The caps and members are the central host's to hold an offer to.
+                    let folder = Folder { kind: "wiki", workspace: &ws_owned, is_file: &is_file, members: &no_members, purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
+                    offer_round(&mut member, &mut m.mine, &folder, clock, now)
+                };
+                Ok::<_, anyhow::Error>((m, offer))
+            })();
+            (out, p)
+        })
+        .await;
+        let (out, mut p) = match first {
+            Ok(r) => r,
+            Err(e) => return (Err(e.into()), Log::new("")),
+        };
+        let (mut m, offer) = match out {
+            Ok(r) => r,
+            Err(e) => return (Err(e), p.clock),
+        };
+        let offer = match offer {
+            Ok(o) => o,
+            Err(e) => {
+                held.insert(ws.to_string(), m);
+                return (Err(e), p.clock);
+            }
+        };
+        let fetched = exchange(ws, &offer, &host).await;
+        let fetched = match fetched {
+            Ok(f) => f,
+            Err(e) => {
+                held.insert(ws.to_string(), m);
+                return (Err(e), p.clock);
+            }
+        };
+        // Second half.
+        let second = tokio::task::spawn_blocking(move || {
+            let now = moonlet_core::account::now_ms();
+            let out = {
+                let Place { shared, projects, index_dir, index_name, clock, .. } = &mut p;
+                let mut member = Member { store: &mut m.store, shared, projects, index_dir, index_name };
+                let is_file = |path: &str| moonlet_core::team_memory::is_wiki_page(path, projects);
+                take_round(&mut member, &offer, &fetched, &is_file, clock, now)
+            };
+            let round = out.map(|(mine, skipped)| {
+                m.mine = mine;
+                Round { skipped, purged: !offer.purged.is_empty() }
+            });
+            (m, round, p.clock)
+        })
+        .await;
+        match second {
+            Ok((m, round, clock)) => {
+                held.insert(ws.to_string(), m);
+                (round, clock)
+            }
+            Err(e) => (Err(e.into()), Log::new("")),
+        }
+    }
+
+    /// Writes every head that waits for its second, and once a day, after
+    /// the night hour (`night`), keeps each as that night's copy, then sweeps. Run on the team's tick,
+    /// never during a round: both wait for the same lock.
+    pub async fn tick(&self, night: Option<&str>) {
+        let mut held = self.held.lock().await;
+        let now = moonlet_core::account::now_ms();
+        for m in held.values_mut() {
+            if let Err(e) = m.store.flush(now) {
+                tracing::warn!("a synced folder's head cannot be written: {e:#}");
+            }
+            if let Some(day) = night {
+                let head = Head { files: m.mine.clone(), ..Head::default() };
+                nightly(&m.store, &head, &mut m.night, day);
+            }
+        }
+    }
+}
+
+/// The round's talk with the central host: the offer declared, its pack
+/// sent and put, then the head fetched with what this host holds left out.
+async fn exchange(ws: &str, offer: &Offer, host: &moonlet_link::Host) -> anyhow::Result<Vec<u8>> {
+    use moonlet_proto::methods as m;
+    let rpc = |e: RpcError| anyhow::anyhow!("{}: {}", e.code, e.message);
+    let folder = m::FolderRef { kind: "wiki".into(), workspace: ws.into() };
+    let transfer = host.reserve_transfer();
+    let size = offer.bundle.len() as u64;
+    host.request(m::FOLDER_OFFER, serde_json::to_value(m::FolderOffer { folder: folder.clone(), size, transfer })?).await.map_err(rpc)?;
+    host.send_pack_as(transfer, &offer.bundle).map_err(rpc)?;
+    host.request(m::FOLDER_PUT, serde_json::to_value(m::FolderPut { folder: folder.clone(), transfer })?).await.map_err(rpc)?;
+    let have = offer.have.iter().map(|b| moonlet_core::hash::hex(&b.0)).collect();
+    let reply = host.request(m::FOLDER_FETCH, serde_json::to_value(m::FolderFetch { folder, have })?).await.map_err(rpc)?;
+    let fetched: m::FolderFetched = serde_json::from_value(reply)?;
+    host.take_pack(fetched.pack).ok_or_else(|| anyhow::anyhow!("the central host's head did not arrive"))
 }
 
 fn internal(e: impl std::fmt::Display) -> RpcError {

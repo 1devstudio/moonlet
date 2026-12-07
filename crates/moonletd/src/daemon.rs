@@ -90,6 +90,10 @@ pub struct Daemon {
     pub copies: Arc<crate::copies::DesignCopies>,
     /// Synced folders this host keeps as the central host (X142 6c).
     team_folders: Arc<crate::team_files::TeamFolders>,
+    /// This host's own copy of each synced folder, as a member (X142 6c).
+    member_folders: Arc<crate::team_files::MemberFolders>,
+    /// A tick's synced folder work is under way: the next tick skips it.
+    folders_busy: Arc<std::sync::atomic::AtomicBool>,
     /// Copies of every member's sessions on the central host (X72).
     pub session_copies: Arc<crate::session_copies::SessionCopies>,
     /// One look at a time for sessions another member now owns (X73).
@@ -1397,6 +1401,8 @@ impl Daemon {
         Arc::new(Self {
             copies,
             team_folders: Default::default(),
+            member_folders: Default::default(),
+            folders_busy: Default::default(),
             session_copies,
             letting_go: Default::default(),
             bringing_back: Default::default(),
@@ -5532,6 +5538,15 @@ impl Daemon {
                     }
                 })
                 .await;
+                // Each workspace's wiki goes between the Macs (X142 6c), on a
+                // task of its own: a round waits for the central host.
+                if !d.folders_busy.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    let d = d.clone();
+                    tokio::spawn(async move {
+                        d.keep_team_folders().await;
+                        d.folders_busy.store(false, std::sync::atomic::Ordering::SeqCst);
+                    });
+                }
                 // What waits in a teammate's queue starts once it has room (X138).
                 // On a task of its own: making a session takes a while, and
                 // the tick's other work does not wait for it.
@@ -5543,6 +5558,53 @@ impl Daemon {
                 }
             }
         });
+    }
+
+    /// One round of each workspace's wiki whose team files are on, with
+    /// the central host, when this Mac is a member whose central host keeps
+    /// synced folders; then every head waiting for its second is written
+    /// and, after the night hour, each kept as the night's copy (X142 6c).
+    async fn keep_team_folders(self: &Arc<Self>) {
+        let cloud = self.link.info().worker.cloud;
+        if let Some(host) = self.link.folders_host().filter(|_| !cloud && self.sessions.has_account()) {
+            let workspaces: Vec<String> = self.sessions.list_workspaces().into_iter().map(|w| w.id).collect();
+            for ws in workspaces.iter().filter(|ws| self.sessions.team_files_enabled(ws)) {
+                let Ok((shared, projects)) = self.sessions.wiki_shared(ws) else { continue };
+                let Some(clock) = self.sessions.clock_fork() else { continue };
+                let (index_dir, index_name) = self.sessions.wiki_index_place(ws);
+                let place = crate::team_files::Place {
+                    team: self.sessions.team_root(),
+                    workspaces: workspaces.clone(),
+                    shared,
+                    projects,
+                    index_dir,
+                    index_name,
+                    purges: self.sessions.folder_purges(),
+                    clock,
+                };
+                let (out, clock) = self.member_folders.round(ws, place, host.clone()).await;
+                self.sessions.clock_join(&clock);
+                match out {
+                    Ok(round) => {
+                        if round.purged {
+                            self.sessions.reload_wiki_index(ws);
+                        }
+                        if round.skipped > 0 {
+                            tracing::warn!(skipped = round.skipped, "a wiki round could not write some pages");
+                        }
+                    }
+                    // A workspace name says no page; the error names none.
+                    Err(e) => tracing::info!("a wiki round did not complete: {e:#}"),
+                }
+            }
+        }
+        let now = now_ms();
+        let night = moonlet_core::team_memory::wiki_copy_due(now, moonlet_core::team::local_offset_s(now));
+        self.member_folders.tick(night.as_deref()).await;
+        self.team_folders.flush().await;
+        if let Some(day) = night {
+            self.team_folders.night(&day).await;
+        }
     }
 
     /// Follows this host's sessions' PRs: archives a session once its PR
