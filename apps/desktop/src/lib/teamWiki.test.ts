@@ -115,6 +115,8 @@ describe("dates", () => {
     expect(isStale({ changed: fresh, history: "2026-09-07" }, now)).toBe(true);
     expect(isStale({ changed: fresh, history: "2026-09-08" }, now)).toBe(false);
     expect(staleSince({ changed: fresh, history: "2026-08-02" }, now)).toBe("no History entry since 2 Aug 2026");
+    // A year below 100 is that year, not 19xx.
+    expect(staleSince({ changed: fresh, history: "0099-01-01" }, now)).toBe("no History entry since 1 Jan 99");
     expect(staleSince({ changed: new Date(2026, 1, 3, 12).getTime(), history: "2026-11-30" }, now)).toBe(null);
     expect(staleSince({ changed: new Date(2026, 1, 3, 12).getTime() }, now)).toBe("no change since 3 Feb 2026");
     expect(rowLabel({ ...page("team/release-process.md", "Release process", fresh), history: "2026-08-02" }, now)).toBe(

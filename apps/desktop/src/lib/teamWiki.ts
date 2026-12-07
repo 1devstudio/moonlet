@@ -81,7 +81,11 @@ type Dated = Pick<WikiPage, "changed" | "history">;
 /** The newest History day at local midnight, if the page has one. */
 function historyDay(p: Dated): number | null {
   const m = p.history && /^(\d{4})-(\d{2})-(\d{2})$/.exec(p.history);
-  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime() : null;
+  if (!m) return null;
+  // Set with setFullYear: the constructor reads a year below 100 as 19xx.
+  const d = new Date(2000, 0, 1);
+  d.setFullYear(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return d.getTime();
 }
 
 /** When a page's stale count starts: its newest History day, else its file's change time. */
