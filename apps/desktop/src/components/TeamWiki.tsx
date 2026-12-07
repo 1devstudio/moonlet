@@ -24,6 +24,7 @@ import {
   isStale,
   type ListAgain,
   listAgain,
+  listAgainAfterFailure,
   listWiki,
   longDate,
   pageTitle,
@@ -181,19 +182,26 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
   }, [call, workspace]);
   useEffect(load, [load]);
   // A page the host has not indexed yet shows its file name: ask again,
-  // less often, until it is read or 2 minutes pass (5f); Try again restarts.
+  // less often, until it is read or 2 minutes pass (5f), a failed ask
+  // included; opening the wiki again starts again.
+  const [failedAsks, setFailedAsks] = useState(0);
   useEffect(() => {
     if (!list) return;
     if (again.current?.for !== list) again.current = { for: list, next: listAgain(list, again.current?.next ?? null, Date.now()) };
     const next = again.current.next;
     if (!next) return;
     let live = true;
-    const t = setTimeout(() => listWiki(call, workspace).then((l) => live && setList(l), () => {}), next.delay);
+    const failedAsk = () => {
+      if (!live || !again.current) return;
+      again.current.next = listAgainAfterFailure(next, Date.now());
+      setFailedAsks((n) => n + 1);
+    };
+    const t = setTimeout(() => listWiki(call, workspace).then((l) => live && setList(l), failedAsk), next.delay);
     return () => {
       live = false;
       clearTimeout(t);
     };
-  }, [list, call, workspace]);
+  }, [list, call, workspace, failedAsks]);
 
   const readPage = useCallback(
     (path: string) => {

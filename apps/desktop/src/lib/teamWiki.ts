@@ -299,8 +299,8 @@ export interface ListAgain {
 
 /** When to ask for the list again: while the host has not indexed a page
  *  yet, 2 s, then twice as long each time up to 30 s, and no more once the
- *  same pages have waited 2 minutes (a page may never be read; Try again is
- *  there). Other pages pending start again at 2 s; none pending, null. */
+ *  same pages have waited 2 minutes (a page may never be read; opening the
+ *  wiki again starts again). Other pages pending start again at 2 s; none pending, null. */
 export function listAgain(l: Pick<WikiList, "pages">, last: ListAgain | null, now: number): ListAgain | null {
   const pending = l.pages
     .filter((p) => p.pending)
@@ -308,8 +308,13 @@ export function listAgain(l: Pick<WikiList, "pages">, last: ListAgain | null, no
     .join("\n");
   if (!pending) return null;
   if (!last || last.pending !== pending) return { pending, delay: LIST_AGAIN_FIRST, since: now };
+  return listAgainAfterFailure(last, now);
+}
+
+/** When to ask for the list again after an ask that failed: as if the same pages were still pending. */
+export function listAgainAfterFailure(last: ListAgain, now: number): ListAgain | null {
   if (now - last.since >= LIST_AGAIN_FOR) return null;
-  return { pending, delay: Math.min(last.delay * 2, LIST_AGAIN_MOST), since: last.since };
+  return { ...last, delay: Math.min(last.delay * 2, LIST_AGAIN_MOST) };
 }
 
 /** The page the wiki opens on: the index, else the first page; null with none. */

@@ -8,7 +8,7 @@ import { DaemonError, rpc } from "@desktop/lib/daemon";
 import { markParts } from "@desktop/lib/artifacts";
 import { openableUrl, renderWikiMarkdown } from "@desktop/lib/markdown";
 import type { WikiHits, WikiList, WikiPage, WikiText } from "@desktop/lib/protocol";
-import { type WikiCall, hitGroups, isStale, type ListAgain, listAgain, listWiki, longDate, readerStaleSince, pageTitle, readWikiPage, searchLine, searchNote, searchWiki, shortAge, unavailableLine, wikiGroups, wikiLink } from "@desktop/lib/teamWiki";
+import { type WikiCall, hitGroups, isStale, type ListAgain, listAgain, listAgainAfterFailure, listWiki, longDate, readerStaleSince, pageTitle, readWikiPage, searchLine, searchNote, searchWiki, shortAge, unavailableLine, wikiGroups, wikiLink } from "@desktop/lib/teamWiki";
 import { ProjectMarkView } from "@desktop/components/SessionRowView";
 import { type Screen, showScreen, useApp } from "../lib/app";
 import { errorText } from "../lib/busy";
@@ -47,8 +47,10 @@ export function useWikiList(host: string, workspace: string, kept = false) {
     return () => void (live = false);
   }, [host, workspace, key, round, kept]);
   // A page the host has not indexed yet shows its file name: ask again,
-  // less often, until it is read or 2 minutes pass (5f); Try again restarts.
+  // less often, until it is read or 2 minutes pass (5f), a failed ask
+  // included; opening the wiki again starts again.
   const again = useRef<{ for: WikiList; next: ListAgain | null } | null>(null);
+  const [failedAsks, setFailedAsks] = useState(0);
   useEffect(() => {
     if (!list) return;
     if (again.current?.for !== list) again.current = { for: list, next: listAgain(list, again.current?.next ?? null, Date.now()) };
@@ -62,7 +64,11 @@ export function useWikiList(host: string, workspace: string, kept = false) {
             lists.set(key, l);
             if (live) setList(l);
           },
-          () => {},
+          () => {
+            if (!live || !again.current) return;
+            again.current.next = listAgainAfterFailure(next, Date.now());
+            setFailedAsks((n) => n + 1);
+          },
         ),
       next.delay,
     );
@@ -70,7 +76,7 @@ export function useWikiList(host: string, workspace: string, kept = false) {
       live = false;
       clearTimeout(t);
     };
-  }, [list, host, workspace, key]);
+  }, [list, host, workspace, key, failedAsks]);
   return {
     list,
     error: failed?.text ?? null,

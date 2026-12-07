@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { markParts } from "./artifacts";
 import { firstPage, groupLabel, headLine, pageCount, shownRows, historyGo, historyStep, searchLine, searchNote, unavailableLine, hitGroups, wikiLink, isStale, staleSince, longDate, pageTitle, readFailHint, rowLabel, shortAge, wikiGroups } from "./teamWiki";
-import { ageWords, hitText, listAgain, readerStaleSince, NO_READS, readFinished, readStarted } from "./teamWiki";
+import { ageWords, hitText, listAgain, listAgainAfterFailure, readerStaleSince, NO_READS, readFinished, readStarted } from "./teamWiki";
 
 const page = (path: string, title: string, changed = 0, group?: "index" | "team" | "project", project?: string) => ({
   path,
@@ -408,6 +408,18 @@ describe("listAgain", () => {
     expect(listAgain(other, later, 6000)?.delay).toBe(2000);
     expect(listAgain({ pages: [page("index.md"), page("team/new.md")] }, later, 6000)).toBeNull();
     expect(listAgain({ pages: [] }, null, 0)).toBeNull();
+  });
+
+  it("keeps asking after an ask that failed, on the same waits and within the same 2 minutes", () => {
+    const out: number[] = [];
+    let now = 0;
+    let last = listAgain(waiting, null, now);
+    while (last && out.length < 20) {
+      out.push(last.delay);
+      now += last.delay;
+      last = listAgainAfterFailure(last, now);
+    }
+    expect(out).toEqual([2000, 4000, 8000, 16000, 30000, 30000, 30000]);
   });
 });
 
