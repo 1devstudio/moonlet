@@ -625,6 +625,7 @@ impl DesignCopies {
             blocked: BTreeSet::new(),
             offered: true,
         };
+        self.diverged(&mut round, &folders, &mut kept).await?;
         for step in plan(&me, &records, &kept, &folders, &merged) {
             if let Err(e) = self.step(&mut round, &step, &mut kept).await {
                 tracing::warn!(?step, "design copies: {e:#}");
@@ -649,6 +650,35 @@ impl DesignCopies {
         if reoffer && !round.offered {
             self.reoffer
                 .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
+    /// A copy of a design whose folder no longer holds the tree it was
+    /// given, changed here, as one could be while its owner could not be
+    /// told (SAN-17): the owner's tree goes back in, what it held set aside
+    /// ([`Step::Adopt`]). Read when its folder changed, or every [`FULL`].
+    /// A design system's copy is left out: it places its sources on this
+    /// member, so it never reads as the owner's tree.
+    async fn diverged(&self, round: &mut Round<'_>, folders: &BTreeSet<Item>, kept: &mut BTreeMap<String, Local>) -> Result<()> {
+        let copies: Vec<(String, Item, String, String)> = kept
+            .iter()
+            .filter(|(_, l)| !l.owned && l.kind == "design")
+            .filter_map(|(id, l)| {
+                let item = l.item();
+                let r = round.records.get(id).filter(|r| r.owner != round.me && r.item == item)?;
+                let read = folders.contains(&item) && (round.full || round.dirty.contains(&item));
+                read.then(|| Some((id.clone(), item, l.tree.clone()?, r.tree.clone()?))).flatten()
+            })
+            .collect();
+        for (id, item, had, tree) in copies {
+            if self.replicas.snapshot(&item).await.is_ok_and(|now| now != had) {
+                let step = Step::Adopt { id, item, tree };
+                if let Err(e) = self.step(round, &step, kept).await {
+                    tracing::warn!(?step, "design copies: {e:#}");
+                }
+                self.save(kept)?;
+            }
         }
         Ok(())
     }

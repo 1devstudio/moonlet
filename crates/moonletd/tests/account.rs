@@ -1251,6 +1251,43 @@ async fn a_copys_folder_nothing_names_is_the_owners_copy_again_at_the_next_start
     assert_eq!(designs_listed(&mini, &minis).await, [("checkout".to_string(), Value::Null, Value::Null)]);
 }
 
+// SAN-17 (QA D-1): a copy whose folder took a change, as one could while
+// its owner could not be told, holds the owner's design again; the change
+// is set aside, never kept as if it were the owner's.
+#[tokio::test]
+async fn a_copy_changed_here_holds_the_owners_design_again_and_the_change_is_set_aside() {
+    let (mini, addr) = central().await;
+    let book = mac(BOOK, "Alex's MacBook Pro").await;
+    link(&book, &mini, &addr, "Alex's MacBook Pro").await;
+    let minis = mini.workspaces().await[0].id.clone();
+    let _: Value = mini
+        .call(
+            "design.system.create",
+            json!({ "workspace": minis, "name": "Acme web", "sources": [], "cover": "none", "agent": false }),
+        )
+        .await;
+    within(Duration::from_secs(10), "both Personal on the MacBook", || async { book.names().await.len() == 2 }).await;
+    design_folder(&mini, &minis, "checkout", "Pay");
+    within(Duration::from_secs(15), "Checkout copied to the MacBook", || async {
+        designs_listed(&book, &minis).await.iter().any(|(s, o, _)| s == "checkout" && o.is_string())
+    })
+    .await;
+    let page = book.home.path().join("design").join(&minis).join("designs/checkout/pages/index.html");
+    std::fs::write(&page, "<main data-mid=\"m1\">Changed here</main>\n").unwrap();
+    within(Duration::from_secs(15), "the owner's Checkout back on the MacBook", || async {
+        std::fs::read_to_string(&page).is_ok_and(|t| t == "<main data-mid=\"m1\">Pay</main>\n")
+    })
+    .await;
+    let aside: Vec<String> = std::fs::read_dir(book.home.path().join("sync-leftovers"))
+        .unwrap()
+        .filter_map(|e| std::fs::read_to_string(e.ok()?.path().join("pages/index.html")).ok())
+        .collect();
+    assert_eq!(aside, ["<main data-mid=\"m1\">Changed here</main>\n"]);
+    // Nothing more goes aside once it holds the owner's design.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(std::fs::read_dir(book.home.path().join("sync-leftovers")).unwrap().count(), 1);
+}
+
 // SAN-13 P9 QA D-2: copies.json emptied or gone while moonletd runs. A
 // folder in the place another member's record names is never this Mac's
 // own, listed or published: it stays that member's copy.
