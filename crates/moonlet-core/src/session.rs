@@ -7264,11 +7264,15 @@ mod tests {
                 settings: None,
             })
             .unwrap();
+        // A new chat's agent starts at once, warm for its first message: it
+        // is the one line its folder gets before the sessions go.
+        let args = dir.path().join("claude-args");
+        nth_line(&args, 1).await;
         let (mgr, chats) = restarted(home.path(), mgr, chats, false).await;
         drop(mgr);
         let refused = chats.send(info.id, "hi", &[]).unwrap_err();
         assert_eq!(format!("{refused:#}"), "the daemon is stopping");
-        assert!(!dir.path().join("claude-args").exists(), "no agent started");
+        assert_eq!(lines_of(&args).len(), 1, "no second agent");
     }
 
     /// X142 (R2): when the folders of code change and a running teammate's
