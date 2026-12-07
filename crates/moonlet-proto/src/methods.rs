@@ -127,6 +127,12 @@ pub const TEAM_MEMORY_WRITE: &str = "team.memory_write";
 pub const TEAM_MEMORY_RESTORE: &str = "team.memory_restore";
 /// [`TeamMemorySearch`] → [`MemoryHit`]s.
 pub const TEAM_MEMORY_SEARCH: &str = "team.memory_search";
+/// [`TeamWiki`] → [`WikiList`](crate::types::WikiList): the team's wiki of a workspace (X142).
+pub const TEAM_WIKI: &str = "team.wiki";
+/// [`TeamWikiPage`] → [`WikiText`](crate::types::WikiText): a page of it.
+pub const TEAM_WIKI_READ: &str = "team.wiki_read";
+/// [`TeamWikiSearch`] → [`WikiHits`](crate::types::WikiHits).
+pub const TEAM_WIKI_SEARCH: &str = "team.wiki_search";
 /// `{}` → [`BoardAsk`]s: the task changes teammates wait for the user to
 /// allow (X132).
 pub const TEAM_BOARD_ASKS: &str = "team.board_asks";
@@ -2343,6 +2349,25 @@ pub struct TeamMemoryNight {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TeamMemorySearch {
     pub id: String,
+    pub query: String,
+}
+
+/// A workspace by its exact id (X142).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamWiki {
+    pub workspace: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamWikiPage {
+    pub workspace: String,
+    /// In the wiki folder, such as `team/naming.md`.
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamWikiSearch {
+    pub workspace: String,
     pub query: String,
 }
 

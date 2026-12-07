@@ -1169,12 +1169,14 @@ pub struct WikiList {
     pub available: bool,
     /// `folders`: a wiki folder is missing or a link; `path`: its path
     /// holds characters no rule can name; `contents`: it holds something
-    /// that is no page.
+    /// that is no page; `size`: it is past the walk's caps (over 5,000
+    /// entries, or a folder three deep).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// `index.md` first, then `team/`, then each project by name.
     pub pages: Vec<WikiPage>,
-    /// The wiki holds more than the 5,000 entries looked at.
+    /// The wiki holds more than the 5,000 entries looked at, or than 4 MiB
+    /// of pages.
     #[serde(default)]
     pub more: bool,
 }
@@ -1187,7 +1189,8 @@ pub struct WikiPage {
     pub group: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
-    /// Its first `# ` line, else its file name.
+    /// Its first `# ` line in its first 4 KiB, one clean line of 120
+    /// characters at most, else its file name without `.md`.
     pub title: String,
     /// When it last changed, in ms since the epoch.
     pub changed: u64,
