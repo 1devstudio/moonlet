@@ -3781,7 +3781,10 @@ done
         let id = chats.create(ChatCreate { cwd: dir.path().display().to_string(), agent: "claude".into(), ..Default::default() }).unwrap().id;
         wait_for(&chats, id, |s| s.agent_session.is_some()).await;
         chats.send(id, "write a long reply and exit", &[]).unwrap();
-        let end = Instant::now() + Duration::from_secs(60);
+        // Each of the reply's 1000 changes of mode saves the whole chat, its
+        // 100 KB text too: about 15 s under build load, and over a minute
+        // at load 47-61, where 3 runs in 108 were still reading at 60 s.
+        let end = Instant::now() + Duration::from_secs(180);
         let st = loop {
             let st = chats.state(id).unwrap();
             if matches!(st.status.as_str(), "done" | "error") || Instant::now() > end {
