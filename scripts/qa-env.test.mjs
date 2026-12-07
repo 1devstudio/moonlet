@@ -272,3 +272,16 @@ test("after an up that stopped part way, status says so and check runs the check
   assert.match(check.out, /--- ps eww[^]*\n  listener \d+: HOME=.*\/run\/uh /);
   assert.match(check.out, /--- claude\n  the daemon's login shell finds: .*\/run\/bin-stub\/claude\n  stub: exit 1, "QA stub: no Claude in this run"/);
 });
+
+// ioreg -n Root -d1 -a, captured with the screen locked (names and UUID replaced).
+const LOCKED = fs.readFileSync(new URL("./qa-env/fixtures/ioreg-root-locked.xml", import.meta.url), "utf8");
+const screenLock = (input) => spawnSync("bash", [fileURLToPath(new URL("./qa-env/desktop/screen-lock.sh", import.meta.url))], { input, encoding: "utf8" });
+
+test("the front watcher reads whether the screen is locked from ioreg", () => {
+  assert.equal(screenLock(LOCKED).stdout, "true\n");
+  const unlocked = LOCKED.replace("\t\t\t<key>CGSSessionScreenIsLocked</key>\n\t\t\t<true/>\n\t\t\t<key>CGSSessionScreenLockedTime</key>\n\t\t\t<integer>1796590901</integer>\n", "");
+  assert.notEqual(unlocked, LOCKED);
+  assert.equal(screenLock(unlocked).stdout, "false\n");
+  assert.equal(screenLock(LOCKED.replace("<key>CGSSessionScreenIsLocked</key>\n\t\t\t<true/>", "<key>CGSSessionScreenIsLocked</key>\n\t\t\t<false/>")).stdout, "false\n");
+  assert.equal(screenLock("").stdout, "?\n");
+});
