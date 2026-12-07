@@ -60,7 +60,7 @@ An **item** is one design system (`systems/<slug>/`) or one workspace design (`d
 - [ ] When two members move the same item at once, both end with the same owner: the one with the later stamp (X68's last-writer-wins).
 - [ ] An owner whose record names a tree it did not publish (a former owner's change sent late) takes that tree into its folder when its own folder has not changed since its last snapshot; otherwise it keeps its folder and writes the late tree to its leftovers. So a change made offline by the former owner is never lost.
 - [ ] A workspace design copy whose folder was changed here, outside moonlet, holds its owner's tree again within a round (SAN-17). The change is first set aside under `$MOONLET_HOME/sync-leftovers/` (`a_copy_changed_here_holds_the_owners_design_again_and_the_change_is_set_aside`). The check reads the copies the watcher saw change, and every copy on the 10-minute full round.
-- [ ] A design system copy is not checked this way: it places its sources locally, so it never matches its owner's tree byte for byte. A system copy changed here keeps the change until its owner publishes again, which replaces it. The change is never published from here, since this member does not own the copy.
+- [ ] A design system copy is not checked this way: it places its sources locally, so it never matches its owner's tree byte for byte. A system copy changed here keeps the change until its owner publishes again. That copy then replaces it, and the local change is discarded, not set aside. The change is never published from here, since this member does not own the copy.
 - [ ] What goes to the leftovers can be another member's design, so its folders are 0700 and its files 0600, whatever the umask.
 
 ### Merged workspaces
