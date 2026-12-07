@@ -170,7 +170,7 @@ start_daemon() {
     nohup "$bin" daemon >> "$ROOT/logs/daemon.log" 2>&1 &
   for i in $(seq 60); do [ -S "$H/run/d.sock" ] && rpc workspace.list >/dev/null 2>&1 && break; sleep 0.5; done
   rpc workspace.list >/dev/null 2>&1 || fail "the daemon did not answer workspace.list (logs/daemon.log)"
-  cat "$H/run/d.pid" > "$ROOT/pids/daemon.pid"
+  echo "$(cat "$H/run/d.pid")" > "$ROOT/pids/daemon.pid"
   ours_moonlet "$(cat "$ROOT/pids/daemon.pid")" || fail "the daemon's pid does not show this run's HOME and MOONLET_HOME"
   say "daemon: pid $(cat "$ROOT/pids/daemon.pid"), $bin"
 }
@@ -179,7 +179,7 @@ start_daemon() {
 stop_daemon() {
   stop_pid daemon ours_moonlet
   if [ -f "$H/run/d.pid" ] && kill -0 "$(cat "$H/run/d.pid")" 2>/dev/null; then
-    cp "$H/run/d.pid" "$ROOT/pids/daemon.pid" && stop_pid daemon ours_moonlet
+    echo "$(cat "$H/run/d.pid")" > "$ROOT/pids/daemon.pid" && stop_pid daemon ours_moonlet
   fi
 }
 
