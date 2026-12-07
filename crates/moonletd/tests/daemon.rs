@@ -3534,7 +3534,7 @@ async fn a_new_design_system_starts_its_sync_agent() {
     // each design (SAN-17).
     let home = d.home.path().join(".moonlet").canonicalize().unwrap().display().to_string();
     assert!(
-        args.contains(&format!("\"deny\":[\"Edit(/{real_repo}/**)\",\"Edit(/{home}/design/.store/**)\",\"Edit(/{home}/account.json)\"]")),
+        args.contains(&format!("\"deny\":[\"Edit(/{real_repo}/**)\",\"Edit(/{home}/design/.store/**)\",\"Edit(/{home}/account.json)\",\"Edit(/{home}/session-copies.json)\",\"Edit(/{home}/state.json)\",\"Edit(/{home}/moves.json)\",\"Edit(/{home}/takes.json)\"]")),
         "{args}"
     );
     assert!(args.contains("design system progress:*)"), "{args}");
@@ -3772,7 +3772,7 @@ async fn a_new_design_starts_its_agent_in_its_folder_on_its_design_system() {
     // each design (SAN-17).
     let home = d.home.path().join(".moonlet").canonicalize().unwrap().display().to_string();
     assert!(
-        args.contains(&format!("\"deny\":[\"Edit(/{real_system}/**)\",\"Edit(/{home}/design/.store/**)\",\"Edit(/{home}/account.json)\"]")),
+        args.contains(&format!("\"deny\":[\"Edit(/{real_system}/**)\",\"Edit(/{home}/design/.store/**)\",\"Edit(/{home}/account.json)\",\"Edit(/{home}/session-copies.json)\",\"Edit(/{home}/state.json)\",\"Edit(/{home}/moves.json)\",\"Edit(/{home}/takes.json)\"]")),
         "{args}"
     );
     assert!(args.contains("design check)"), "{args}");

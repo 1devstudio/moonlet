@@ -103,23 +103,39 @@ fn settings(allow: &[String], read_only: &[String]) -> String {
 
 /// `settings` (a launch's, from [`settings`]) with every tool that edits
 /// files also denied on moonlet's own state under `home` (a real path):
-/// `design/.store/`, whose copies.json says which designs are copies, and
-/// `account.json`, whose records say who owns each (SAN-17). A design
+/// `design/.store/`, whose copies.json says which designs are copies,
+/// `account.json`, whose records say who owns each, and `state.json`,
+/// `session-copies.json`, `moves.json` and `takes.json`, which say which
+/// sessions run here and where they are moving (SAN-17). A design
 /// agent's mode may be the user's default, which edits outside its folder
 /// without asking.
 ///
 /// An `Edit` rule binds every file tool that writes (Write, MultiEdit,
 /// NotebookEdit too); Read stays allowed. Settings with no deny list get
 /// one, and settings that cannot be read are replaced by the deny rules
-/// alone, so the agent never starts without them.
+/// alone, and logged, so the agent never starts without them.
 pub fn deny_state(settings: &str, home: &Path) -> Result<String> {
     use serde_json::{Value, json};
     // A rule must name the files exactly: a lossy or pattern-like home
     // would name others, and deny nothing.
     let home = home.to_str().with_context(|| format!("{} is not UTF-8", home.display()))?;
     no_pattern(&[home.to_string()])?;
-    let guarded = [format!("Edit(/{home}/design/.store/**)"), format!("Edit(/{home}/account.json)")].map(Value::from);
-    let mut v = serde_json::from_str::<Value>(settings).ok().filter(Value::is_object).unwrap_or_else(|| json!({}));
+    let guarded = [
+        format!("Edit(/{home}/design/.store/**)"),
+        format!("Edit(/{home}/account.json)"),
+        format!("Edit(/{home}/session-copies.json)"),
+        format!("Edit(/{home}/state.json)"),
+        format!("Edit(/{home}/moves.json)"),
+        format!("Edit(/{home}/takes.json)"),
+    ]
+    .map(Value::from);
+    let mut v = match serde_json::from_str::<Value>(settings) {
+        Ok(v) if v.is_object() => v,
+        _ => {
+            tracing::warn!("a design agent's launch settings cannot be read: it starts with moonlet's deny rules alone");
+            json!({})
+        }
+    };
     let permissions = v.as_object_mut().unwrap().entry("permissions").or_insert_with(|| json!({}));
     if !permissions.is_object() {
         *permissions = json!({});
@@ -255,26 +271,26 @@ mod tests {
         for (settings, want) in [
             (
                 r#"{"permissions":{"allow":["Edit(//d/**)"],"deny":["Edit(//d/.claude/**)"]}}"#,
-                r#"{"permissions":{"allow":["Edit(//d/**)"],"deny":["Edit(//d/.claude/**)","Edit(//Users/alex/.moonlet/design/.store/**)","Edit(//Users/alex/.moonlet/account.json)"]}}"#,
+                r#"{"permissions":{"allow":["Edit(//d/**)"],"deny":["Edit(//d/.claude/**)","Edit(//Users/alex/.moonlet/design/.store/**)","Edit(//Users/alex/.moonlet/account.json)","Edit(//Users/alex/.moonlet/session-copies.json)","Edit(//Users/alex/.moonlet/state.json)","Edit(//Users/alex/.moonlet/moves.json)","Edit(//Users/alex/.moonlet/takes.json)"]}}"#,
             ),
             (
                 r#"{"permissions":{"allow":["Edit(//d/**)"]}}"#,
-                r#"{"permissions":{"allow":["Edit(//d/**)"],"deny":["Edit(//Users/alex/.moonlet/design/.store/**)","Edit(//Users/alex/.moonlet/account.json)"]}}"#,
+                r#"{"permissions":{"allow":["Edit(//d/**)"],"deny":["Edit(//Users/alex/.moonlet/design/.store/**)","Edit(//Users/alex/.moonlet/account.json)","Edit(//Users/alex/.moonlet/session-copies.json)","Edit(//Users/alex/.moonlet/state.json)","Edit(//Users/alex/.moonlet/moves.json)","Edit(//Users/alex/.moonlet/takes.json)"]}}"#,
             ),
             (
                 r#"{"env":{"A":"1"}}"#,
-                r#"{"env":{"A":"1"},"permissions":{"deny":["Edit(//Users/alex/.moonlet/design/.store/**)","Edit(//Users/alex/.moonlet/account.json)"]}}"#,
+                r#"{"env":{"A":"1"},"permissions":{"deny":["Edit(//Users/alex/.moonlet/design/.store/**)","Edit(//Users/alex/.moonlet/account.json)","Edit(//Users/alex/.moonlet/session-copies.json)","Edit(//Users/alex/.moonlet/state.json)","Edit(//Users/alex/.moonlet/moves.json)","Edit(//Users/alex/.moonlet/takes.json)"]}}"#,
             ),
             (
                 r#"{"permissions":{"deny":"Edit(//d/**)"}}"#,
-                r#"{"permissions":{"deny":["Edit(//Users/alex/.moonlet/design/.store/**)","Edit(//Users/alex/.moonlet/account.json)"]}}"#,
+                r#"{"permissions":{"deny":["Edit(//Users/alex/.moonlet/design/.store/**)","Edit(//Users/alex/.moonlet/account.json)","Edit(//Users/alex/.moonlet/session-copies.json)","Edit(//Users/alex/.moonlet/state.json)","Edit(//Users/alex/.moonlet/moves.json)","Edit(//Users/alex/.moonlet/takes.json)"]}}"#,
             ),
             (
                 r#"{"permissions":true}"#,
-                r#"{"permissions":{"deny":["Edit(//Users/alex/.moonlet/design/.store/**)","Edit(//Users/alex/.moonlet/account.json)"]}}"#,
+                r#"{"permissions":{"deny":["Edit(//Users/alex/.moonlet/design/.store/**)","Edit(//Users/alex/.moonlet/account.json)","Edit(//Users/alex/.moonlet/session-copies.json)","Edit(//Users/alex/.moonlet/state.json)","Edit(//Users/alex/.moonlet/moves.json)","Edit(//Users/alex/.moonlet/takes.json)"]}}"#,
             ),
-            ("[]", r#"{"permissions":{"deny":["Edit(//Users/alex/.moonlet/design/.store/**)","Edit(//Users/alex/.moonlet/account.json)"]}}"#),
-            ("not json", r#"{"permissions":{"deny":["Edit(//Users/alex/.moonlet/design/.store/**)","Edit(//Users/alex/.moonlet/account.json)"]}}"#),
+            ("[]", r#"{"permissions":{"deny":["Edit(//Users/alex/.moonlet/design/.store/**)","Edit(//Users/alex/.moonlet/account.json)","Edit(//Users/alex/.moonlet/session-copies.json)","Edit(//Users/alex/.moonlet/state.json)","Edit(//Users/alex/.moonlet/moves.json)","Edit(//Users/alex/.moonlet/takes.json)"]}}"#),
+            ("not json", r#"{"permissions":{"deny":["Edit(//Users/alex/.moonlet/design/.store/**)","Edit(//Users/alex/.moonlet/account.json)","Edit(//Users/alex/.moonlet/session-copies.json)","Edit(//Users/alex/.moonlet/state.json)","Edit(//Users/alex/.moonlet/moves.json)","Edit(//Users/alex/.moonlet/takes.json)"]}}"#),
         ] {
             assert_eq!(deny_state(settings, home).unwrap(), want, "{settings}");
         }
