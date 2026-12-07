@@ -664,6 +664,109 @@ fn wiki_pages(w: &Path, projects: &[String]) -> (Vec<String>, bool) {
 
 /// The most of a page read for its title.
 const TITLE_READ_MOST: u64 = 4 * 1024;
+/// The most of a page read for its History days (U5), and of all the
+/// list's pages together; past it a page has none.
+const HISTORY_READ_MOST: u64 = 64 * 1024;
+const LIST_READ_MOST: u64 = 32 * 1024 * 1024;
+
+/// A page's parts, as the teammates' prompt names them in bold.
+const PARTS: [&str; 3] = ["current", "history", "sources"];
+
+/// The part a line starts with as its bold label, `**History**`,
+/// `**History**:` or `**History:**` in any letter case, and the rest of the
+/// line after it and its colon. Mid-line, or any other bold word, it is none.
+fn part_label(line: &str) -> Option<(&'static str, &str)> {
+    let rest = line.strip_prefix("**")?;
+    let end = rest.find("**")?;
+    let name = rest[..end].trim().trim_end_matches(':');
+    let part = PARTS.into_iter().find(|p| name.eq_ignore_ascii_case(p))?;
+    let after = rest[end + 2..].trim_start();
+    Some((part, after.strip_prefix(':').unwrap_or(after).trim_start()))
+}
+
+/// A line without its list marker: `-`, `*` or `+`, or a number with `.`
+/// or `)`.
+fn list_item(line: &str) -> &str {
+    if let Some(rest) = line.strip_prefix(['-', '*', '+']) {
+        return rest.trim_start();
+    }
+    let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    match line[digits..].strip_prefix(['.', ')']) {
+        Some(rest) if digits > 0 => rest.trim_start(),
+        _ => line,
+    }
+}
+
+/// `line` without up to three leading spaces, as Markdown reads it; none
+/// when it is indented further (code).
+fn unindented(line: &str) -> Option<&str> {
+    let t = line.trim_start_matches(' ');
+    (line.len() - t.len() <= 3).then_some(t)
+}
+
+/// A code fence's character and length: three or more of ` or ~, after up
+/// to three spaces.
+fn fence(line: &str) -> Option<(char, usize)> {
+    let t = unindented(line)?;
+    let c = t.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let n = t.len() - t.trim_start_matches(c).len();
+    (n >= 3).then_some((c, n))
+}
+
+/// The newest real day that starts a line of the History section of
+/// `text`, bare or as a list item, bulleted or numbered, up to three spaces
+/// in. The section starts at a `## History` heading (any letter case, with or
+/// without a colon) or a line that starts with the bold label
+/// `**History**`, whose own line counts when a day follows the label; it
+/// runs to the next `# ` or `## ` heading or bold part label. A day after
+/// `latest` (`YYYY-MM-DD`) is skipped: a future day cannot vouch for a page.
+/// Inside a fenced code block nothing counts.
+fn newest_history_day(text: &str, latest: &str) -> Option<String> {
+    let mut inside = false;
+    let mut newest: Option<&str> = None;
+    let mut open: Option<(char, usize)> = None;
+    for line in text.lines() {
+        if let Some((c, n)) = open {
+            // Closed by the same character, at least as many, and nothing after.
+            let closes = fence(line).is_some_and(|(d, m)| d == c && m >= n && line.trim().trim_start_matches(c).is_empty());
+            if closes {
+                open = None;
+            }
+            continue;
+        }
+        if let Some(f) = fence(line) {
+            open = Some(f);
+            continue;
+        }
+        if let Some(head) = unindented(line).filter(|t| t.starts_with("# ") || t.starts_with("## ")) {
+            // `## History`, `## history` or `## History:`.
+            inside = head.strip_prefix("## ").is_some_and(|h| h.trim().trim_end_matches(':').trim_end().eq_ignore_ascii_case("history"));
+            continue;
+        }
+        let item = match part_label(line) {
+            // The label's own line counts when a day follows it.
+            Some((name, after)) => {
+                inside = name.eq_ignore_ascii_case("history");
+                if !inside {
+                    continue;
+                }
+                after
+            }
+            None if !inside => continue,
+            // Up to three spaces in; four is code.
+            None => match unindented(line) {
+                Some(t) => list_item(t),
+                None => continue,
+            },
+        };
+        let Some(day) = item.get(..10) else { continue };
+        let ends = item[10..].chars().next().is_none_or(|c| !c.is_ascii_alphanumeric());
+        if ends && is_day(day) && day <= latest && newest.is_none_or(|n| day > n) {
+            newest = Some(day);
+        }
+    }
+    newest.map(str::to_string)
+}
 
 /// The team's wiki in `shared` as the app lists it (X142): whether a chat
 /// is given it and, either way, its pages that read as text, each read as
@@ -671,12 +774,31 @@ const TITLE_READ_MOST: u64 = 4 * 1024;
 pub fn wiki_list(shared: &Path, projects: &[String]) -> WikiList {
     use std::io::Read;
     let (home, rel, paths, more) = wiki_paths(shared, projects);
+    let mut read: u64 = 0;
+    // Tomorrow on this host: a day of slack for a teammate a time zone ahead.
+    let now = crate::paths::now_ms();
+    let latest = crate::routines::day(now + 86_400_000, crate::team::local_offset_s(now));
     let pages = paths
         .into_iter()
         .filter_map(|path| {
-            let (f, changed) = open_file(&home, &format!("{rel}/{path}")).ok()?;
+            let (mut f, changed) = open_file(&home, &format!("{rel}/{path}")).ok()?;
             let mut head = Vec::new();
-            f.take(TITLE_READ_MOST).read_to_end(&mut head).ok()?;
+            (&mut f).take(TITLE_READ_MOST).read_to_end(&mut head).ok()?;
+            let history = (read + HISTORY_READ_MOST <= LIST_READ_MOST)
+                .then(|| {
+                    let mut rest = head.clone();
+                    let got = (&mut f).take(HISTORY_READ_MOST - head.len() as u64).read_to_end(&mut rest).ok();
+                    read += rest.len() as u64;
+                    got?;
+                    // A line cut at 64 KiB is not read: its day may go on. A
+                    // file that ends there has its last line whole.
+                    let cut = rest.len() as u64 == HISTORY_READ_MOST && (&mut f).take(1).read(&mut [0u8]).is_ok_and(|n| n == 1);
+                    if cut {
+                        rest.truncate(rest.iter().rposition(|&b| b == b'\n').map_or(0, |n| n + 1));
+                    }
+                    newest_history_day(&String::from_utf8_lossy(&rest), &latest)
+                })
+                .flatten();
             // Cut inside a character at 4 KiB, the title is what reads; a
             // page not text is titled by its name.
             let whole = match std::str::from_utf8(&head) {
@@ -693,7 +815,7 @@ pub fn wiki_list(shared: &Path, projects: &[String]) -> WikiList {
                 (Some("team"), ..) => ("team", None),
                 _ => ("index", None),
             };
-            Some(WikiPage { group: group.into(), project, title, changed, path })
+            Some(WikiPage { group: group.into(), project, title, changed, path, history })
         });
     let (pages, cut) = within_list_cap(pages, LIST_MOST_BYTES);
     let more = more || cut;
@@ -2193,7 +2315,7 @@ mod tests {
     /// and says there is more.
     #[test]
     fn the_list_stops_at_its_size_cap() {
-        let page = |n: usize| WikiPage { path: format!("team/p-{n}.md"), group: "team".into(), project: None, title: "t".repeat(100), changed: 0 };
+        let page = |n: usize| WikiPage { path: format!("team/p-{n}.md"), group: "team".into(), project: None, title: "t".repeat(100), changed: 0, history: None };
         let size = serde_json::to_vec(&page(0)).unwrap().len();
         let (kept, more) = within_list_cap((0..10).map(page), (size + 1) * 3);
         assert_eq!((kept.len(), more), (3, true));
@@ -2211,6 +2333,166 @@ mod tests {
         bytes.extend([0xff, 0xfe, b'\n']);
         std::fs::write(w.join("team/binary.md"), bytes).unwrap();
         assert_eq!(listed(&shared, &[]), [row("index.md", "index", None, "index"), row("team/binary.md", "team", None, "binary")]);
+    }
+
+    fn histories(shared: &Path) -> Vec<(String, Option<String>)> {
+        wiki_list(shared, &[]).pages.into_iter().map(|p| (p.path, p.history)).collect()
+    }
+
+    /// X142 U5: a page's `history` is the newest real day that starts a
+    /// line of its `## History` section, as a list item or a bare line;
+    /// a day in Current or Sources, mid-line or not a real day is not one.
+    #[test]
+    fn a_page_s_history_is_the_newest_day_of_its_history_section() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        page(
+            &w,
+            "team/release.md",
+            "# Release process\n\n## Current\n\n- 2026-11-30: ship on Tuesdays.\n\n## History\n\n\
+             - 2026-03-04: two approvals.\n2026-08-02: confirmed by the user.\n* 2026-05-01 moved to Tuesdays.\n\
+             - 2026-13-40: not a day.\n- 2026-02-30: not a day.\n- 2026-12-011: too many digits.\n\
+             - see 2026-10-10, mid-line.\n### 2026-10-11\n\n## Sources\n\n- 2026-12-01: PR #12.\n",
+        );
+        page(&w, "team/current.md", "# Naming\n\n## Current\n\n- 2026-11-30: kebab case.\n");
+        page(&w, "team/plus.md", "## History\n+ 2026-01-02 first\n");
+        assert_eq!(
+            histories(&shared),
+            [
+                ("index.md".into(), None),
+                ("team/current.md".into(), None),
+                ("team/plus.md".into(), Some("2026-01-02".into())),
+                ("team/release.md".into(), Some("2026-08-02".into())),
+            ]
+        );
+    }
+
+    /// X142 U5 (Noa D3): a day after tomorrow, this host's local date plus
+    /// a day for time zones, cannot vouch for a page: a typo like 2062 is
+    /// skipped and the newest real day wins, else none.
+    #[test]
+    fn a_history_day_in_the_future_is_skipped() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        let now = crate::paths::now_ms();
+        let in_days = |n: u64| crate::routines::day(now + n * 86_400_000, crate::team::local_offset_s(now));
+        page(&w, "team/a-typo.md", "## History\n- 2062-01-01: a typo.\n- 2026-03-04: two approvals.\n");
+        page(&w, "team/b-later.md", &format!("## History\n- {}: not yet.\n", in_days(2)));
+        page(&w, "team/c-tomorrow.md", &format!("## History\n- {}: ahead by a time zone.\n", in_days(1)));
+        assert_eq!(
+            histories(&shared),
+            [("index.md".into(), None), ("team/a-typo.md".into(), Some("2026-03-04".into())), ("team/b-later.md".into(), None), ("team/c-tomorrow.md".into(), Some(in_days(1)))]
+        );
+    }
+
+    /// X142 U5 (Noa O5): the `## History` heading takes any letter case and
+    /// a colon, as the bold label does, and items may be indented up to
+    /// three spaces; four is code, and `### History` stays no section.
+    #[test]
+    fn a_history_heading_takes_any_case_and_items_up_to_three_spaces_in() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        page(&w, "team/a-lower.md", "## history\n- 2026-03-04: lower case.\n");
+        page(&w, "team/b-colon.md", "## HISTORY:\n2026-03-05: with a colon.\n");
+        page(&w, "team/c-indent.md", "## History\n   - 2026-03-06: three spaces.\n    - 2026-09-09: four is code.\n  1. 2026-03-01: numbered.\n");
+        page(&w, "team/d-h3.md", "### History\n- 2026-03-07: not a section.\n");
+        assert_eq!(
+            histories(&shared),
+            [
+                ("index.md".into(), None),
+                ("team/a-lower.md".into(), Some("2026-03-04".into())),
+                ("team/b-colon.md".into(), Some("2026-03-05".into())),
+                ("team/c-indent.md".into(), Some("2026-03-06".into())),
+                ("team/d-h3.md".into(), None),
+            ]
+        );
+    }
+
+    /// X142 U5 (Noa D4): a line inside a fenced code block, ``` or ~~~, is
+    /// neither a section's start nor an item.
+    #[test]
+    fn a_code_fence_holds_no_history() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        page(&w, "team/a-fence-in.md", "## History\n\n```\n2026-08-01 in a fence\n```\n- 2026-03-04: two approvals.\n");
+        page(&w, "team/b-fence-heading.md", "## Current\n\nA page looks like this:\n\n~~~markdown\n## History\n- 2026-08-01 example\n**History**: 2026-08-02\n~~~\n");
+        page(&w, "team/c-after-fence.md", "## History\n\n````\n```\n2026-08-01 still in the fence\n````\n- 2026-03-05: after it.\n");
+        assert_eq!(
+            histories(&shared),
+            [("index.md".into(), None), ("team/a-fence-in.md".into(), Some("2026-03-04".into())), ("team/b-fence-heading.md".into(), None), ("team/c-after-fence.md".into(), Some("2026-03-05".into()))]
+        );
+    }
+
+    /// X142 U5: a History section also starts at the bold label the
+    /// teammates' prompt teaches (`**History**`, with or without a colon,
+    /// any case), up to the next heading or bold part label at line start;
+    /// a day after the label's colon counts, and so do numbered items. A
+    /// `**History**` inside a paragraph starts nothing.
+    #[test]
+    fn a_bold_history_label_starts_a_section_as_the_prompt_teaches() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        page(&w, "team/a-bold.md", "# A\n\n**Current**: ship on Tuesdays.\n- 2026-11-30: not History.\n\n**History**\n- 2026-03-04: two approvals.\n- 2026-08-02: confirmed by the user.\n\n**Sources**\n- 2026-12-01: PR #12.\n");
+        page(&w, "team/b-label-day.md", "# B\n\n**history**: 2026-09-09 Bob: moved to Tuesdays.\n2026-01-02: first.\n**Sources**: 2026-12-01\n");
+        page(&w, "team/c-numbered.md", "# C\n\n## History\n\n1. 2026-10-10: renamed.\n2) 2026-04-04: started.\n");
+        page(&w, "team/d-mid-line.md", "# D\n\nSee the **History** part below.\n- 2026-11-11: not a section.\n\n**History:**\n- 2026-05-05: the real one.\n");
+        assert_eq!(
+            histories(&shared),
+            [
+                ("index.md".into(), None),
+                ("team/a-bold.md".into(), Some("2026-08-02".into())),
+                ("team/b-label-day.md".into(), Some("2026-09-09".into())),
+                ("team/c-numbered.md".into(), Some("2026-10-10".into())),
+                ("team/d-mid-line.md".into(), Some("2026-05-05".into())),
+            ]
+        );
+    }
+
+    /// X142 U5: History days are looked for in a page's first 64 KiB
+    /// (65,536 bytes); a line that 64 KiB cuts is not read.
+    #[test]
+    fn a_history_day_past_64_kib_is_none() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        // "## History\n" is 11 bytes, "- 2026-08-02\n" 13: the day's line ends at byte 65,536.
+        page(&w, "team/a-within.md", &format!("## History\n{}\n- 2026-08-02\n", "a".repeat(65_511)));
+        page(&w, "team/b-past.md", &format!("## History\n{}\n- 2026-08-02\n", "a".repeat(65_512)));
+        // 64 KiB ends right after "- 2026-08-02" of "- 2026-08-021".
+        page(&w, "team/c-cut.md", &format!("## History\n{}\n- 2026-08-021\n", "a".repeat(65_512)));
+        // The file ends at 64 KiB with "- 2026-08-02": its last line is whole.
+        page(&w, "team/d-ends.md", &format!("## History\n{}\n- 2026-08-02", "a".repeat(65_512)));
+        assert_eq!(
+            histories(&shared),
+            [
+                ("index.md".into(), None),
+                ("team/a-within.md".into(), Some("2026-08-02".into())),
+                ("team/b-past.md".into(), None),
+                ("team/c-cut.md".into(), None),
+                ("team/d-ends.md".into(), Some("2026-08-02".into())),
+            ]
+        );
+    }
+
+    /// X142 U5: the list reads at most 32 MiB of its pages for History
+    /// days: 512 pages of 64 KiB. Past that a page has none, but keeps
+    /// its title.
+    #[test]
+    fn history_days_stop_at_the_list_s_32_mib_read_budget() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        // 28 bytes of heading and day, then padding to 65,536.
+        let text = format!("# P\n## History\n- 2026-08-02\n{}\n", "a".repeat(65_536 - 29));
+        assert_eq!(text.len(), 65_536);
+        page(&w, "index.md", &text);
+        for n in 0..520 {
+            std::fs::write(w.join(format!("team/p-{n:04}.md")), &text).unwrap();
+        }
+        let pages = wiki_list(&shared, &[]).pages;
+        assert_eq!(pages.len(), 521);
+        assert_eq!(pages.iter().filter(|p| p.history.as_deref() == Some("2026-08-02")).count(), 512);
+        assert_eq!(pages.iter().position(|p| p.history.is_none()), Some(512));
+        assert_eq!(pages[512].path, "team/p-0511.md");
+        assert!(pages.iter().all(|p| p.title == "P" || p.path == "index.md"));
     }
 
     /// X142 phase 3 (Noa O2): a link at a project's folder refuses the

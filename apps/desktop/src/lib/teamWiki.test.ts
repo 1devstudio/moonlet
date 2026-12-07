@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { markParts } from "./artifacts";
-import { firstPage, groupLabel, headLine, pageCount, shownRows, historyGo, historyStep, searchLine, searchNote, unavailableLine, hitGroups, wikiLink, isStale, longDate, pageTitle, readFailHint, rowLabel, shortAge, wikiGroups } from "./teamWiki";
-import { NO_READS, ageWords, hitText, readFinished, readStarted } from "./teamWiki";
+import { firstPage, groupLabel, headLine, pageCount, shownRows, historyGo, historyStep, searchLine, searchNote, unavailableLine, hitGroups, wikiLink, isStale, staleSince, longDate, pageTitle, readFailHint, rowLabel, shortAge, wikiGroups } from "./teamWiki";
+import { ageWords, hitText, NO_READS, readFinished, readStarted } from "./teamWiki";
 
 const page = (path: string, title: string, changed = 0, group?: "index" | "team" | "project", project?: string) => ({
   path,
@@ -104,9 +104,25 @@ describe("dates", () => {
     expect(longDate(noon(2026, 12, 4))).toBe("4 Dec 2026");
   });
 
-  it("calls a page stale from 90 days without a change", () => {
-    expect(isStale(1_788_782_400_000, NOW)).toBe(true);
-    expect(isStale(1_788_868_800_000, NOW)).toBe(false);
+  it("calls a page with no History day stale from 90 days without a change", () => {
+    expect(isStale({ changed: 1_788_782_400_000 }, NOW)).toBe(true);
+    expect(isStale({ changed: 1_788_868_800_000 }, NOW)).toBe(false);
+  });
+
+  it("counts stale from the page's newest History day, and says which day it counts from", () => {
+    const now = new Date(2026, 11, 6, 12).getTime();
+    const fresh = new Date(2026, 11, 5, 12).getTime();
+    expect(isStale({ changed: fresh, history: "2026-09-07" }, now)).toBe(true);
+    expect(isStale({ changed: fresh, history: "2026-09-08" }, now)).toBe(false);
+    expect(staleSince({ changed: fresh, history: "2026-08-02" }, now)).toBe("no History entry since 2 Aug 2026");
+    // A year below 100 is that year, not 19xx.
+    expect(staleSince({ changed: fresh, history: "0099-01-01" }, now)).toBe("no History entry since 1 Jan 99");
+    expect(staleSince({ changed: new Date(2026, 1, 3, 12).getTime(), history: "2026-11-30" }, now)).toBe(null);
+    expect(staleSince({ changed: new Date(2026, 1, 3, 12).getTime() }, now)).toBe("no change since 3 Feb 2026");
+    expect(rowLabel({ ...page("team/release-process.md", "Release process", fresh), history: "2026-08-02" }, now)).toBe(
+      "Release process, stale, no History entry since 2 Aug 2026",
+    );
+    expect(rowLabel({ ...page("team/naming.md", "Naming", new Date(2026, 1, 3, 12).getTime()), history: "2026-11-30" }, now)).toBe("Naming, changed 3 Feb 2026");
   });
 
   it("names a row for a screen reader with its state and day", () => {
