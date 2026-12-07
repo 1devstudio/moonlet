@@ -355,13 +355,17 @@ async fn a_phone_where_the_user_is_gets_the_url_and_the_macs_app_leaves_it() {
 }
 
 /// A command that listens on `port` like gcloud's redirect server, opens
-/// its sign-in with `$BROWSER`, answers one request and exits.
+/// its sign-in with `$BROWSER`, and exits once it has answered the
+/// browser's callback, the request with the `code`. It answers anything
+/// before it too: another program on the machine may probe a new port.
 fn sign_in_command(port: u16) -> String {
     format!(
         r#"python3 -c '
 import http.server, os, subprocess
 class H(http.server.BaseHTTPRequestHandler):
+    done = False
     def do_GET(self):
+        H.done = "code=" in self.path
         body = b"You are now authenticated"
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
@@ -371,7 +375,8 @@ class H(http.server.BaseHTTPRequestHandler):
         pass
 srv = http.server.HTTPServer(("127.0.0.1", {port}), H)
 subprocess.Popen([os.environ["BROWSER"], "https://accounts.example.test/auth?redirect_uri=http%3A%2F%2Flocalhost%3A{port}%2F"])
-srv.handle_request()
+while not H.done:
+    srv.handle_request()
 '"#
     )
 }

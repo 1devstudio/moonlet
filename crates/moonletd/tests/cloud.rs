@@ -2259,7 +2259,9 @@ async fn two_first_commands_at_once_share_one_machine() {
 
 #[tokio::test]
 async fn stop_ends_a_job_waiting_for_a_cloud_machine() {
-    let c = routing(&[]).await;
+    // The Stop comes in after the job shows as waiting but before it says
+    // so, as it can at any time: the "stopped" line still comes last.
+    let c = routing(&[("MOONLET_TEST_CLOUD_SAY_MS", "1500")]).await;
     c.steer("slow-create", "60000");
     let s = c.session("big-refactor", true).await;
     let (client, run) = c.start(&s, &["sh", "run.sh"]).await;
@@ -2283,7 +2285,7 @@ async fn stop_ends_a_job_waiting_for_a_cloud_machine() {
         "{ran:?}"
     );
     assert_eq!(ran.stdout, "");
-    assert_ne!(ran.status, 0);
+    assert_eq!(ran.status, 143);
 }
 
 /// The routing copies on the first fake machine.

@@ -2837,6 +2837,224 @@ async fn a_job_going_on_when_the_daemon_stops_is_lost() {
     assert_eq!(jobs(&c).await[0]["ended_at"], ended);
 }
 
+/// Reads `client`'s output until its first stdout; gives that and the
+/// stderr before it.
+async fn first_stdout(client: &mut Client) -> (String, String) {
+    let mut stderr = Vec::new();
+    loop {
+        match client.next_frame().await.unwrap().unwrap() {
+            Frame::RunOutput { stream: 1, data, .. } => {
+                return (String::from_utf8_lossy(&data).into(), String::from_utf8_lossy(&stderr).into());
+            }
+            Frame::RunOutput { data, .. } => stderr.extend(data),
+            _ => {}
+        }
+    }
+}
+
+/// A job's stored output as the user reads it: every stream, in order.
+async fn stored_as_read(c: &Central, job: &str) -> String {
+    let (mut text, mut from) = (String::new(), 0u64);
+    loop {
+        let got: Value = c
+            .daemon
+            .call("job.output", json!({ "job": job, "from": from }))
+            .await;
+        for chunk in got["chunks"].as_array().unwrap() {
+            text.push_str(chunk["text"].as_str().unwrap());
+        }
+        from = got["next"].as_u64().unwrap();
+        if got["more"] != json!(true) {
+            return text;
+        }
+    }
+}
+
+const STOPPED_LINE: &str = "moonlet: stopped from the Jobs panel\n";
+
+/// Runs `script` until it prints `started`, stops its job from the Jobs
+/// panel and collects the run: gives that and the job's id.
+async fn stopped_once_started(c: &Central, script: &str) -> (Ran, String) {
+    let (mut client, run) = c.start(&["sh", "-c", script], &c.worktree.clone(), json!({})).await;
+    until_printed(&mut client, b"started").await;
+    let id = jobs(c).await[0]["id"].as_str().unwrap().to_string();
+    let stopped: bool = c.daemon.call("job.stop", json!({ "job": id })).await;
+    assert!(stopped);
+    (collect(client, run).await, id)
+}
+
+#[tokio::test]
+async fn a_job_stopped_twice_or_then_by_stop_all_says_it_was_stopped_once() {
+    let c = central_with(RUN_CONFIG, &[]).await;
+    c.approve_runs().await;
+    for again in ["job.stop", "job.stop_all"] {
+        let (mut client, run) = c
+            .start(&["sh", "-c", "echo started; sleep 30"], &c.worktree.clone(), json!({}))
+            .await;
+        until_printed(&mut client, b"started").await;
+        let id = jobs(&c).await[0]["id"].as_str().unwrap().to_string();
+        let stopped: bool = c.daemon.call("job.stop", json!({ "job": id })).await;
+        assert!(stopped);
+        let params = if again == "job.stop" {
+            json!({ "job": id })
+        } else {
+            json!({ "session": c.session })
+        };
+        let _: Value = c.daemon.call(again, params).await;
+        let ran = collect(client, run).await;
+        assert_eq!(ran.status, 143);
+        assert_eq!(ran.stderr.matches(STOPPED_LINE).count(), 1, "{again}: {}", ran.stderr);
+        assert_eq!(stored_as_read(&c, &id).await.matches(STOPPED_LINE).count(), 1, "{again}");
+    }
+}
+
+#[tokio::test]
+async fn a_command_that_ignores_sigterm_says_it_was_stopped_after_its_output_and_exits_137() {
+    let c = central_with(RUN_CONFIG, &[]).await;
+    c.approve_runs().await;
+    // It goes on until it is killed after the grace period.
+    let (ran, id) = stopped_once_started(&c, "trap '' TERM; echo started; while :; do echo tick; sleep 0.1; done").await;
+    assert_eq!(ran.status, 137);
+    assert!(ran.stdout.matches("tick\n").count() > 10, "{}", ran.stdout);
+    assert!(ran.stderr.ends_with(STOPPED_LINE), "{}", ran.stderr);
+    let read = stored_as_read(&c, &id).await;
+    assert!(read.ends_with(&format!("tick\n{STOPPED_LINE}")), "{read}");
+    assert_eq!(read.matches(STOPPED_LINE).count(), 1, "{read}");
+    assert_eq!(jobs(&c).await[0]["state"], json!({ "kind": "stopped", "exit": 137 }));
+}
+
+#[tokio::test]
+async fn a_command_that_handles_sigterm_and_exits_1_is_still_stopped() {
+    let c = central_with(RUN_CONFIG, &[]).await;
+    c.approve_runs().await;
+    let (ran, _) = stopped_once_started(&c, "trap 'exit 1' TERM; echo started; while :; do sleep 0.1; done").await;
+    assert_eq!(ran.status, 1);
+    assert!(ran.stderr.ends_with(STOPPED_LINE), "{}", ran.stderr);
+    assert_eq!(jobs(&c).await[0]["state"], json!({ "kind": "stopped", "exit": 1 }));
+}
+
+#[tokio::test]
+async fn a_job_stopped_before_the_daemon_stops_still_shows_the_stop_after_a_restart() {
+    let mut c = central_with(RUN_CONFIG, &[]).await;
+    c.approve_runs().await;
+    let (mut client, _run) = c
+        .start(
+            &["sh", "-c", "trap '' TERM; echo started; sleep 30"],
+            &c.worktree.clone(),
+            json!({}),
+        )
+        .await;
+    until_printed(&mut client, b"started").await;
+    let id = jobs(&c).await[0]["id"].as_str().unwrap().to_string();
+    let stopped: bool = c.daemon.call("job.stop", json!({ "job": id })).await;
+    assert!(stopped);
+    // The daemon stops within the command's grace period, before the run
+    // ends.
+    c.daemon.restart().await;
+    let job = jobs(&c).await[0].clone();
+    assert_eq!(job["state"], json!({ "kind": "lost" }));
+    assert_eq!(timeline(&job), ["Started on studio-mini", "Asked to stop from the Jobs panel"]);
+}
+
+#[tokio::test]
+async fn a_command_that_exits_0_on_sigterm_is_stopped_with_the_line_last() {
+    let c = central_with(RUN_CONFIG, &[]).await;
+    c.approve_runs().await;
+    let (ran, _) = stopped_once_started(&c, "trap 'exit 0' TERM; echo started; while :; do sleep 0.1; done").await;
+    assert_eq!(ran.status, 0);
+    assert!(ran.stderr.ends_with(STOPPED_LINE), "{}", ran.stderr);
+    assert_eq!(jobs(&c).await[0]["state"], json!({ "kind": "stopped", "exit": 0 }));
+}
+
+#[tokio::test]
+async fn a_stop_after_the_command_ended_by_itself_leaves_it_done_without_the_line() {
+    let c = central_with(RUN_CONFIG, &[("MOONLET_TEST_DRAIN_MS", "5000")]).await;
+    c.approve_runs().await;
+    // Its shell exits at once; what it left in the background holds the
+    // output open while the run waits for it.
+    let (mut client, run) = c
+        .start(&["sh", "-c", "echo $$; sleep 30 & exit 0"], &c.worktree.clone(), json!({}))
+        .await;
+    let shell = nix::unistd::Pid::from_raw(first_stdout(&mut client).await.0.trim().parse().unwrap());
+    while nix::sys::signal::kill(shell, None).is_ok() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let id = jobs(&c).await[0]["id"].as_str().unwrap().to_string();
+    // The run is still going while its output drains: the Stop is taken.
+    let stopped: bool = c.daemon.call("job.stop", json!({ "job": id })).await;
+    assert!(stopped);
+    let ran = collect(client, run).await;
+    assert_eq!(ran.status, 0);
+    assert!(!ran.stderr.contains(STOPPED_LINE), "{}", ran.stderr);
+    let job = jobs(&c).await[0].clone();
+    assert_eq!(job["state"], json!({ "kind": "done", "exit": 0 }));
+    assert!(!stored_as_read(&c, &id).await.contains(STOPPED_LINE));
+}
+
+#[tokio::test]
+async fn a_stop_after_the_command_exited_before_it_was_reaped_leaves_it_done() {
+    // The run leaves the exited command unreaped a while: the Stop comes
+    // in after the exit and before the run sees it.
+    let c = central_with(RUN_CONFIG, &[("MOONLET_TEST_REAP_LATE_MS", "10000")]).await;
+    c.approve_runs().await;
+    let (mut client, run) = c
+        .start(&["sh", "-c", "echo $$; exit 3"], &c.worktree.clone(), json!({}))
+        .await;
+    let shell = first_stdout(&mut client).await.0.trim().to_string();
+    // Exited: a zombie until it is reaped.
+    loop {
+        let stat = Command::new("ps").args(["-o", "stat=", "-p", &shell]).output().unwrap().stdout;
+        assert!(!stat.is_empty(), "reaped before the Stop");
+        if stat.starts_with(b"Z") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let id = jobs(&c).await[0]["id"].as_str().unwrap().to_string();
+    let stopped: bool = c.daemon.call("job.stop", json!({ "job": id })).await;
+    assert!(stopped);
+    let ran = collect(client, run).await;
+    assert_eq!(ran.status, 3);
+    assert!(!ran.stderr.contains(STOPPED_LINE), "{}", ran.stderr);
+    assert_eq!(jobs(&c).await[0]["state"], json!({ "kind": "done", "exit": 3 }));
+}
+
+#[tokio::test]
+async fn the_stopped_line_starts_on_its_own_line_after_partial_output_on_its_stream() {
+    let c = central_with(RUN_CONFIG, &[]).await;
+    c.approve_runs().await;
+    let (mut client, run) = c
+        .start(
+            &["sh", "-c", "printf partial >&2; sleep 0.3; printf 'out\\n'; sleep 30"],
+            &c.worktree.clone(),
+            json!({}),
+        )
+        .await;
+    let (_, stderr) = first_stdout(&mut client).await;
+    let id = jobs(&c).await[0]["id"].as_str().unwrap().to_string();
+    let stopped: bool = c.daemon.call("job.stop", json!({ "job": id })).await;
+    assert!(stopped);
+    let ran = collect(client, run).await;
+    assert_eq!(stderr + &ran.stderr, format!("moonlet: running on studio-mini\npartial\n{STOPPED_LINE}"));
+}
+
+#[tokio::test]
+async fn the_stopped_line_starts_on_its_own_line_after_output_without_one() {
+    let c = central_with(RUN_CONFIG, &[]).await;
+    c.approve_runs().await;
+    let (mut client, run) = c
+        .start(&["sh", "-c", "printf partial; sleep 30"], &c.worktree.clone(), json!({}))
+        .await;
+    until_printed(&mut client, b"partial").await;
+    let id = jobs(&c).await[0]["id"].as_str().unwrap().to_string();
+    let stopped: bool = c.daemon.call("job.stop", json!({ "job": id })).await;
+    assert!(stopped);
+    let ran = collect(client, run).await;
+    assert_eq!(ran.status, 143);
+    let read = stored_as_read(&c, &id).await;
+    assert!(read.ends_with(&format!("partial\n{STOPPED_LINE}")), "{read:?}");
+}
+
 #[tokio::test]
 async fn a_job_still_going_on_is_kept_past_the_limit() {
     let c = central_with(RUN_CONFIG, &[("MOONLET_TEST_JOBS_KEPT", "1")]).await;
