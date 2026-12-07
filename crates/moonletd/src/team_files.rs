@@ -11,7 +11,7 @@ use std::sync::Arc;
 use moonlet_core::account::Log;
 use moonlet_core::synced_folder::{Blob, Head, Manifest, Purges};
 use moonlet_core::synced_store::{LIVE_CAP, STORE_CAP, Store};
-use moonlet_core::synced_transfer::{Folder, Member, Offer, adopt_round, bundle_head, offer_round, receive, take_round};
+use moonlet_core::synced_transfer::{Folder, Member, Offer, Seen, adopt_round, bundle_head, offer_round, receive, take_round};
 use moonlet_proto::RpcError;
 
 /// One folder as this host holds it: its store, its head, and the purges
@@ -175,6 +175,9 @@ struct Mine {
     store: Store,
     mine: Manifest,
     night: Option<String>,
+    /// What its last round read of each page, so an unchanged page is not
+    /// read again.
+    seen: Seen,
     /// Its head and nights could not be read: its next round takes the
     /// central host's head as its tree and offers nothing.
     adopt: bool,
@@ -221,10 +224,10 @@ impl MemberFolders {
                 Some(m) => m,
                 None => match Store::open(&p.team, "wiki", &ws_owned, &p.workspaces) {
                     Ok(store) => match store.load(&mut p.clock, now, &p.purges) {
-                        Ok(head) => Mine { store, mine: head.files, night: None, adopt: false },
+                        Ok(head) => Mine { store, mine: head.files, night: None, seen: Seen::new(), adopt: false },
                         Err(e) => {
                             tracing::warn!("a synced folder takes its central host's tree: {e:#}");
-                            Mine { store, mine: Manifest::new(), night: None, adopt: true }
+                            Mine { store, mine: Manifest::new(), night: None, seen: Seen::new(), adopt: true }
                         }
                     },
                     Err(e) => return (None, Err(e), p),
@@ -235,7 +238,7 @@ impl MemberFolders {
             }
             let offer = {
                 let Place { shared, projects, index_dir, index_name, purges, clock, .. } = &mut p;
-                let mut member = Member { store: &mut m.store, shared, projects, index_dir, index_name };
+                let mut member = Member { store: &mut m.store, shared, projects, index_dir, index_name, seen: &mut m.seen };
                 let is_file = |path: &str| moonlet_core::team_memory::is_wiki_page(path, projects);
                 let no_members = BTreeSet::new();
                 // The caps and members are the central host's to hold an offer to.
@@ -273,7 +276,7 @@ impl MemberFolders {
             let now = moonlet_core::account::now_ms();
             let out = {
                 let Place { shared, projects, index_dir, index_name, clock, .. } = &mut p;
-                let mut member = Member { store: &mut m.store, shared, projects, index_dir, index_name };
+                let mut member = Member { store: &mut m.store, shared, projects, index_dir, index_name, seen: &mut m.seen };
                 let is_file = |path: &str| moonlet_core::team_memory::is_wiki_page(path, projects);
                 match &offer {
                     Some(o) => take_round(&mut member, o, &fetched, &is_file, clock, now),

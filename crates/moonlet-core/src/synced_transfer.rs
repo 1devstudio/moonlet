@@ -181,15 +181,28 @@ pub fn bundle_head(store: &Store, head: &Head, have: &BTreeSet<Blob>, is_file: &
     Ok(encode_bundle(&checked, &blobs))
 }
 
+/// What a member's last round read of each page: its stat and its blob.
+pub type Seen = BTreeMap<String, (crate::team_memory::PageStat, Blob)>;
+
 /// The member side before it [detects](crate::synced_folder::detect):
 /// the wiki's pages in `shared` as they are on disk, each read through no
-/// link and kept in `store`. Refused whole when a page is past 1 MiB or
+/// link and kept in `store`. A page whose size, change time and inode are
+/// as `seen` holds them, its blob still kept, is not read again; `seen`
+/// is then what this read saw. Refused whole when a page is past 1 MiB or
 /// the pages pass [`crate::synced_store::WIKI_CAP`]: the wiki is over size.
-pub fn snapshot(store: &Store, shared: &std::path::Path, projects: &[String]) -> anyhow::Result<Disk> {
-    let mut disk = Disk::new();
-    for (path, bytes) in crate::team_memory::wiki_files(shared, projects)? {
-        disk.insert(path, store.put(&bytes)?);
+pub fn snapshot(store: &Store, shared: &std::path::Path, projects: &[String], seen: &mut Seen) -> anyhow::Result<Disk> {
+    let same = |path: &str, stat| seen.get(path).is_some_and(|(s, b)| *s == stat && store.len(b).is_some());
+    let files = crate::team_memory::wiki_files(shared, projects, &same)?;
+    let (mut disk, mut now) = (Disk::new(), Seen::new());
+    for (path, (stat, bytes)) in files {
+        let blob = match bytes {
+            Some(bytes) => store.put(&bytes)?,
+            None => seen[&path].1,
+        };
+        disk.insert(path.clone(), blob);
+        now.insert(path, (stat, blob));
     }
+    *seen = now;
     Ok(disk)
 }
 
@@ -260,6 +273,8 @@ pub struct Member<'a> {
     pub projects: &'a [String],
     pub index_dir: &'a std::path::Path,
     pub index_name: &'a str,
+    /// What its last round read, kept between rounds.
+    pub seen: &'a mut Seen,
 }
 
 /// A round's first half, what the member sends: the disk as it read it,
@@ -288,7 +303,7 @@ pub fn offer_round(m: &mut Member, mine: &mut Manifest, folder: &Folder, clock: 
         let mut head = Head { files: mine.clone(), ..Head::default() };
         m.store.purge(&mut head, folder.purges, &BTreeSet::new())?;
     }
-    let disk = snapshot(m.store, m.shared, m.projects)?;
+    let disk = snapshot(m.store, m.shared, m.projects, m.seen)?;
     let sent = crate::synced_folder::detect(clock, now_ms, mine, &disk);
     let checked = crate::synced_folder::check(sent.clone(), folder.is_file).map_err(|e| anyhow::anyhow!("the wiki cannot be offered: {e:?}"))?;
     let mut blobs = BTreeMap::new();
@@ -322,7 +337,7 @@ pub fn adopt_round(m: &mut Member, fetched: &[u8], is_file: &dyn Fn(&str) -> boo
     for v in head.values() {
         clock.witness(now_ms, &v.stamp);
     }
-    let disk = snapshot(m.store, m.shared, m.projects)?;
+    let disk = snapshot(m.store, m.shared, m.projects, m.seen)?;
     let left_out = disk.keys().filter(|p| !head.contains_key(*p)).cloned().collect();
     Ok(write_round(m, &disk, crate::synced_folder::Taken { files: head, left_out }, now_ms)?)
 }
@@ -683,6 +698,7 @@ mod tests {
         store: Store,
         clock: Log,
         mine: Manifest,
+        seen: Seen,
     }
 
     impl Host {
@@ -691,7 +707,7 @@ mod tests {
             std::fs::create_dir_all(team.path().join(".shared/ws-1/wiki/team")).unwrap();
             std::fs::create_dir_all(team.path().join(".shared/ws-1/wiki/projects")).unwrap();
             let store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
-            Host { team, store, clock: Log::new(name), mine: Manifest::new() }
+            Host { team, store, clock: Log::new(name), mine: Manifest::new(), seen: Seen::new() }
         }
 
         fn shared(&self) -> std::path::PathBuf {
@@ -711,7 +727,7 @@ mod tests {
         /// the bundle the round sent.
         fn round_sent(&mut self, c: &mut Central, now: u64) -> Result<(Received, Bundle), Refused> {
             let shared = self.shared();
-            let mut member = Member { store: &mut self.store, shared: &shared, projects: &[], index_dir: &shared, index_name: "index.json" };
+            let mut member = Member { store: &mut self.store, shared: &shared, projects: &[], index_dir: &shared, index_name: "index.json", seen: &mut self.seen };
             let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
             let offer = offer_round(&mut member, &mut self.mine, &folder, &mut self.clock, now).unwrap();
             let me = self.clock.member().to_string();
@@ -741,7 +757,7 @@ mod tests {
         std::fs::write(mini.store.dir().join("head.json"), b"{").unwrap();
         assert!(mini.store.load(&mut mini.clock, T0, &Purges::default()).is_err(), "it needs a resync");
         let shared = mini.shared();
-        let mut member = Member { store: &mut mini.store, shared: &shared, projects: &[], index_dir: &shared, index_name: "index.json" };
+        let mut member = Member { store: &mut mini.store, shared: &shared, projects: &[], index_dir: &shared, index_name: "index.json", seen: &mut Seen::new() };
         let fetched = bundle_head(&c.store, &c.head, &BTreeSet::new(), &|_| true).unwrap();
         let (mine, skipped) = adopt_round(&mut member, &fetched, &|_| true, &mut mini.clock, T0 + 1).unwrap();
         assert_eq!((skipped, mine.keys().map(String::as_str).collect::<Vec<_>>()), (0, vec!["team/a.md"]));
@@ -771,6 +787,27 @@ mod tests {
         assert_eq!(sent.manifest.len(), 2, "the manifest is whole");
     }
 
+    /// A round reads only the pages whose size, change time or inode moved
+    /// since the round before: an unchanged wiki reads no page, so one that
+    /// no longer opens goes on as it was, and a changed one is read again.
+    #[test]
+    fn a_round_reads_no_page_of_an_unchanged_wiki() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut c = Central::new();
+        let mut lap = Host::new("lap");
+        lap.write("team/a.md", "abc");
+        lap.write("team/b.md", "xyz");
+        lap.round(&mut c, T0).unwrap();
+        let a = lap.shared().join("wiki/team/a.md");
+        std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let (_, sent) = lap.round_sent(&mut c, T0 + 1).unwrap();
+        assert_eq!((sent.manifest.len(), sent.blobs.len()), (2, 0));
+        lap.write("team/b.md", "xyz, again");
+        let (_, sent) = lap.round_sent(&mut c, T0 + 2).unwrap();
+        assert_eq!(sent.blobs.into_values().collect::<Vec<_>>(), [b"xyz, again".to_vec()]);
+        std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
     #[test]
     fn a_page_written_on_one_host_reaches_the_others_disk_through_the_central_host() {
         use std::os::unix::fs::PermissionsExt;
@@ -798,7 +835,7 @@ mod tests {
         std::fs::write(outside.path().join("secret"), "token").unwrap();
         let lap = Host::new("lap");
         std::os::unix::fs::symlink(outside.path().join("secret"), lap.shared().join("wiki/team/leak.md")).unwrap();
-        assert_eq!(snapshot(&lap.store, &lap.shared(), &[]).unwrap(), Disk::new());
+        assert_eq!(snapshot(&lap.store, &lap.shared(), &[], &mut Seen::new()).unwrap(), Disk::new());
 
         let mini = Host::new("mini");
         std::fs::remove_dir(mini.shared().join("wiki/team")).unwrap();
@@ -813,14 +850,14 @@ mod tests {
     fn a_wiki_with_a_page_past_1_mib_or_past_64_mib_in_all_is_not_read_for_a_round() {
         let lap = Host::new("lap");
         lap.write("team/big.md", &"x".repeat(MIB as usize + 1));
-        assert!(snapshot(&lap.store, &lap.shared(), &[]).is_err());
+        assert!(snapshot(&lap.store, &lap.shared(), &[], &mut Seen::new()).is_err());
         std::fs::remove_file(lap.shared().join("wiki/team/big.md")).unwrap();
         for n in 0..65 {
             lap.write(&format!("team/p{n}.md"), &"x".repeat(MIB as usize));
         }
-        assert!(snapshot(&lap.store, &lap.shared(), &[]).is_err());
+        assert!(snapshot(&lap.store, &lap.shared(), &[], &mut Seen::new()).is_err());
         std::fs::remove_file(lap.shared().join("wiki/team/p64.md")).unwrap();
-        assert_eq!(snapshot(&lap.store, &lap.shared(), &[]).unwrap().len(), 64);
+        assert_eq!(snapshot(&lap.store, &lap.shared(), &[], &mut Seen::new()).unwrap().len(), 64);
     }
 
     /// Kevin a112, B6: the head forgot the delete while mini was away, so
@@ -906,7 +943,7 @@ mod tests {
         let lap = Host::new("lap");
         lap.write("team/a.md", "read\n");
         lap.write("team/b.md", "read\n");
-        let disk = snapshot(&lap.store, &lap.shared(), &[]).unwrap();
+        let disk = snapshot(&lap.store, &lap.shared(), &[], &mut Seen::new()).unwrap();
         lap.write("team/a.md", "edited meanwhile\n");
         lap.write("team/b.md", "edited meanwhile\n");
         let theirs = lap.store.put(b"theirs\n").unwrap();
