@@ -2981,7 +2981,22 @@ async fn a_stop_after_the_command_ended_by_itself_leaves_it_done_without_the_lin
     assert!(!stored_as_read(&c, &id).await.contains(STOPPED_LINE));
 }
 
-
+#[tokio::test]
+async fn the_stopped_line_starts_on_its_own_line_after_output_without_one() {
+    let c = central_with(RUN_CONFIG, &[]).await;
+    c.approve_runs().await;
+    let (mut client, run) = c
+        .start(&["sh", "-c", "printf partial; sleep 30"], &c.worktree.clone(), json!({}))
+        .await;
+    output_starting(&mut client, b"partial").await;
+    let id = jobs(&c).await[0]["id"].as_str().unwrap().to_string();
+    let stopped: bool = c.daemon.call("job.stop", json!({ "job": id })).await;
+    assert!(stopped);
+    let ran = collect(client, run).await;
+    assert_eq!(ran.status, 143);
+    let read = stored_as_read(&c, &id).await;
+    assert!(read.ends_with(&format!("partial\n{STOPPED_LINE}")), "{read:?}");
+}
 
 #[tokio::test]
 async fn a_job_still_going_on_is_kept_past_the_limit() {

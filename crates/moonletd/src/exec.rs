@@ -115,6 +115,8 @@ struct Going {
     session: String,
     /// Stopped from the Jobs panel: the run says so when it ends.
     stopped: bool,
+    /// Its output so far ends without a newline.
+    mid_line: bool,
 }
 
 pub struct Runs {
@@ -396,6 +398,7 @@ impl Runs {
                 job: job.clone(),
                 session: plan.session.clone(),
                 stopped: false,
+                mid_line: false,
             },
         );
         let started = ExecRunStarted {
@@ -407,16 +410,13 @@ impl Runs {
             let status = runs.route(run, &job, &client, &plan, &workers, &sync).await;
             runs.owners.lock().unwrap().remove(&run);
             runs.stops.lock().unwrap().remove(&run);
-            let stopped = runs
-                .going
-                .lock()
-                .unwrap()
-                .remove(&run)
-                .is_some_and(|g| g.stopped)
-                && ended_by_a_stop(status);
+            let going = runs.going.lock().unwrap().remove(&run);
+            let stopped = going.as_ref().is_some_and(|g| g.stopped) && ended_by_a_stop(status);
             if stopped {
-                let line = b"moonlet: stopped from the Jobs panel\n".to_vec();
-                runs.emit(run, &job, &client, 2, line);
+                // On its own line, after output that did not end one.
+                let start = if going.is_some_and(|g| g.mid_line) { "\n" } else { "" };
+                let line = format!("{start}moonlet: stopped from the Jobs panel\n");
+                runs.emit(run, &job, &client, 2, line.into_bytes());
             }
             runs.jobs.update(&job, |j| {
                 event(j, format!("Exited {status} · status went to Claude"), None);
@@ -445,6 +445,11 @@ impl Runs {
 
     /// Output of run `run` of job `job`: to `moonlet exec` and the job.
     fn emit(&self, run: u32, job: &str, client: &Conn, stream: u8, data: Vec<u8>) -> bool {
+        if let Some(last) = data.last()
+            && let Some(g) = self.going.lock().unwrap().get_mut(&run)
+        {
+            g.mid_line = *last != b'\n';
+        }
         self.jobs.output(job, stream, &data);
         client.tx.send(Frame::RunOutput { run, stream, data })
     }
