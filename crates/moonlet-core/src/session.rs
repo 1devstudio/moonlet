@@ -735,7 +735,10 @@ impl SessionManager {
         // A teammate's chat starts by its teammate's rules as they are now (X142).
         let me = Arc::downgrade(self);
         chats.set_policy(Box::new(move |chat| {
-            let m = me.upgrade()?;
+            // With the sessions gone (the daemon stopping) nobody can tell
+            // whose chat it is: no chat starts, a teammate's or not, rather
+            // than one by the rules saved with it.
+            let Some(m) = me.upgrade() else { return Some(Err(crate::chat::runtime::NoLongerKnown.into())) };
             let t = m.team.list().into_iter().find(|t| t.chat == Some(chat))?;
             Some(m.cli.get().context("no moonlet binary yet").and_then(|bin| m.teammate_launch(&t, bin)))
         }));
@@ -7165,6 +7168,53 @@ mod tests {
         let refused = chats.send(chat, "Go on", &[]).unwrap_err();
         assert_eq!(format!("{refused:#}"), "this teammate's chat needs restarting");
         assert!(!args_file.exists());
+    }
+
+    /// X142 (R2): a chat whose rules nobody can tell, as the
+    /// sessions are gone while the daemon stops, is not started by the rules
+    /// saved with it either.
+    #[tokio::test]
+    async fn a_chat_is_not_started_once_the_sessions_are_gone() {
+        let (_repo, home, mgr, chats) = structured().await;
+        let (t, chat) = teammate(&mgr, vec![]).await;
+        let root = home.path().canonicalize().unwrap();
+        let args_file = root.join("team").join(&t.id).join("claude-args");
+        nth_line(&args_file, 1).await;
+        let (mgr, chats) = restored_with_old_rules(home.path(), mgr, chats, chat).await;
+        drop(mgr);
+        let refused = chats.send(chat, "Go on", &[]).unwrap_err();
+        assert_eq!(format!("{refused:#}"), "the daemon is stopping");
+        assert_eq!(std::fs::read_to_string(&args_file).unwrap().lines().count(), 1, "no second agent");
+    }
+
+    /// X142 (R2): with the sessions gone, a chat that is no teammate's is not
+    /// started either, and says why in words true for any chat.
+    #[tokio::test]
+    async fn an_ordinary_chat_is_not_started_once_the_sessions_are_gone() {
+        let (_repo, home, mgr, chats) = structured().await;
+        let dir = tempfile::tempdir().unwrap();
+        let info = chats
+            .create(crate::chat::runtime::ChatCreate {
+                cwd: dir.path().display().to_string(),
+                agent: "claude".into(),
+                model: None,
+                effort: None,
+                mode: None,
+                name: "Chat".into(),
+                title: None,
+                session_id: None,
+                workspace: None,
+                design: None,
+                env: BTreeMap::new(),
+                add_dirs: vec![],
+                settings: None,
+            })
+            .unwrap();
+        let (mgr, chats) = restarted(home.path(), mgr, chats, false).await;
+        drop(mgr);
+        let refused = chats.send(info.id, "hi", &[]).unwrap_err();
+        assert_eq!(format!("{refused:#}"), "the daemon is stopping");
+        assert!(!dir.path().join("claude-args").exists(), "no agent started");
     }
 
     /// X142 (R2): when the folders of code change and a running teammate's
