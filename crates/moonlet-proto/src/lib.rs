@@ -126,6 +126,8 @@ pub struct PackAssembler {
     /// Packs in part dropped for being slow, with when: the rest of one
     /// that still arrives is thrown away, never taken for the whole pack.
     dropped: std::collections::HashMap<u32, std::time::Instant>,
+    /// The size a request said each of these transfers has, with when.
+    expected: std::collections::HashMap<u32, (usize, std::time::Instant)>,
 }
 
 /// How many dropped transfers [`PackAssembler`] remembers.
@@ -162,8 +164,9 @@ impl PackAssembler {
             return Ok(());
         }
         let so_far = self.partial.get(&transfer).map_or(0, |(p, _)| p.len());
-        if so_far + data.len() > l.max_pack {
-            return Err(PackError::TooLarge(transfer, l.max_pack));
+        let most = self.expected.get(&transfer).map_or(l.max_pack, |(size, _)| (*size).min(l.max_pack));
+        if so_far + data.len() > most {
+            return Err(PackError::TooLarge(transfer, most));
         }
         let buffered: usize = self.partial.values().map(|(p, _)| p.len()).sum::<usize>()
             + self.done.values().map(|(p, _)| p.len()).sum::<usize>();
@@ -179,6 +182,25 @@ impl PackAssembler {
         Ok(())
     }
 
+    /// Holds transfer `transfer` to `size` bytes from its first chunk, as a
+    /// request said ahead: false once a chunk of it came, or while as many
+    /// transfers wait as may.
+    pub fn expect(&mut self, transfer: u32, size: usize) -> bool {
+        self.drop_stale();
+        let known = self.partial.contains_key(&transfer) || self.done.contains_key(&transfer) || self.dropped.contains_key(&transfer);
+        if known || self.expected.contains_key(&transfer) || self.expected.len() >= self.limits.max_transfers {
+            return false;
+        }
+        self.expected.insert(transfer, (size, std::time::Instant::now()));
+        true
+    }
+
+    /// The pack of transfer `transfer`, whole, once: only one [expected](Self::expect).
+    pub fn take_expected(&mut self, transfer: u32) -> Option<Vec<u8>> {
+        self.expected.remove(&transfer)?;
+        self.take(transfer)
+    }
+
     /// A completed transfer's pack, once.
     pub fn take(&mut self, transfer: u32) -> Option<Vec<u8>> {
         self.drop_stale();
@@ -190,6 +212,9 @@ impl PackAssembler {
     fn drop_stale(&mut self) {
         let keep = self.limits.keep_done;
         self.done.retain(|_, (_, at)| at.elapsed() < keep);
+        // An expected pack none of which came in time is not waited for.
+        let (partial, done) = (&self.partial, &self.done);
+        self.expected.retain(|id, (_, at)| partial.contains_key(id) || done.contains_key(id) || at.elapsed() < keep);
         let now = std::time::Instant::now();
         let dropped = &mut self.dropped;
         self.partial.retain(|id, (_, at)| {

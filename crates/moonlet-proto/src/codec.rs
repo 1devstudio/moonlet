@@ -448,6 +448,27 @@ mod tests {
         assert_eq!(packs.take(1).map(|p| p.len()), Some(4));
     }
 
+    /// X142 6c (Kevin a127): a pack a request said the size of ahead is
+    /// held to that size from its first chunk, never buffered past it.
+    #[test]
+    fn a_pack_expected_at_a_size_is_refused_at_the_first_chunk_past_it() {
+        let mut packs = crate::PackAssembler::new(small());
+        assert!(packs.expect(1, 4));
+        packs.push(1, vec![0; 3]).unwrap();
+        assert_eq!(packs.push(1, vec![0; 2]), Err(crate::PackError::TooLarge(1, 4)));
+        // One whose first chunk came before it was expected is never.
+        packs.push(2, vec![0; 1]).unwrap();
+        assert!(!packs.expect(2, 4));
+        packs.push(2, vec![]).unwrap();
+        assert_eq!(packs.take_expected(2), None);
+        // Only an expected pack is taken as one, once.
+        assert!(packs.expect(3, 4));
+        packs.push(3, vec![1; 4]).unwrap();
+        packs.push(3, vec![]).unwrap();
+        assert_eq!(packs.take_expected(3), Some(vec![1; 4]));
+        assert_eq!(packs.take_expected(3), None);
+    }
+
     #[tokio::test]
     async fn eof_inside_a_header_is_an_error() {
         let mut clean: &[u8] = &[];
