@@ -15,6 +15,13 @@ use crate::synced_store::Store;
 /// room to spare.
 pub const MANIFEST_CAP: u64 = 8 * 1024 * 1024;
 
+/// The most a bundle's bytes take: [`crate::synced_store::WIKI_CAP`] of
+/// blobs, a [`MANIFEST_CAP`] manifest, an id and a length (36 bytes) for
+/// each of [`crate::synced_folder::MAX_FILES`] blobs, and the magic and the
+/// two counts (12 bytes). A member's offer is held to it before any byte
+/// of it is read.
+pub const FOLDER_BUNDLE_CAP: u64 = crate::synced_store::WIKI_CAP + MANIFEST_CAP + crate::synced_folder::MAX_FILES as u64 * 36 + 12;
+
 const MAGIC: &[u8; 4] = b"MSB1";
 
 /// A bundle as it came: a manifest not yet checked, and its blobs.
@@ -152,6 +159,19 @@ pub fn receive(store: &Store, head: &mut Head, folder: &Folder, from: &str, byte
     quarantine.take_in().map_err(|_| Refused::NotKept)?;
     *head = taken;
     Ok(Received { merged, purged })
+}
+
+/// The central side of a fetch: the head's files whole, and the blobs
+/// of its live files that `have` lacks. A blob the store lost fails the
+/// fetch, never goes as nothing.
+pub fn bundle_head(store: &Store, head: &Head, have: &BTreeSet<Blob>, is_file: &dyn Fn(&str) -> bool) -> anyhow::Result<Vec<u8>> {
+    use anyhow::Context;
+    let checked = crate::synced_folder::check(head.files.clone(), is_file).map_err(|e| anyhow::anyhow!("the head is not a folder's: {e:?}"))?;
+    let mut blobs = BTreeMap::new();
+    for b in head.files.values().filter_map(|v| v.blob).filter(|b| !have.contains(b)) {
+        blobs.insert(b, store.get(&b).context("the store lacks a blob the head names")?);
+    }
+    Ok(encode_bundle(&checked, &blobs))
 }
 
 /// The member side before it [detects](crate::synced_folder::detect):
@@ -348,6 +368,35 @@ mod tests {
         let v = Version { stamp: Stamp { ms: T0, n: 1, member: "mini".into() }, blob: Some(Blob(hex(ABC).try_into().unwrap())), base: None };
         check(Manifest::from([("index.md".to_string(), v)]), |_| true).unwrap()
     }
+
+    /// The spec's cap on a bundle's bytes: 64 MiB of blobs, an 8 MiB
+    /// manifest, 5,000 blob ids and lengths, the magic and two counts.
+    #[test]
+    fn a_folder_bundle_is_capped_at_its_parts_together() {
+        assert_eq!(FOLDER_BUNDLE_CAP, 75_677_484);
+    }
+
+    /// A fetch hands the head's files whole, and only the blobs of live
+    /// files the member lacks: it holds "abc" already, so only "xyz" goes.
+    #[test]
+    fn a_fetch_bundles_the_head_and_only_the_blobs_the_member_lacks() {
+        let mut c = Central::new();
+        let mut m = Manifest::new();
+        m.insert("team/a.md".into(), page(stamp(T0, 0, "lap"), Some(sha(b"abc"))));
+        m.insert("team/b.md".into(), page(stamp(T0, 1, "lap"), Some(sha(b"xyz"))));
+        m.insert("team/c.md".into(), page(stamp(T0, 2, "lap"), None));
+        c.receive("lap", m.clone(), &[b"abc", b"xyz"]).unwrap();
+        let bytes = bundle_head(&c.store, &c.head, &BTreeSet::from([sha(b"abc")]), &|_| true).unwrap();
+        let got = decode_bundle(&bytes).unwrap();
+        assert_eq!(got.manifest, m);
+        assert_eq!(got.blobs, BTreeMap::from([(sha(b"xyz"), b"xyz".to_vec())]));
+        // A blob the store lost is not sent as nothing: the fetch fails.
+        std::fs::remove_file(c.store.dir().join("objects").join(&BLOB_XYZ[..2]).join(BLOB_XYZ)).unwrap();
+        assert!(bundle_head(&c.store, &c.head, &BTreeSet::new(), &|_| true).is_err());
+    }
+
+    /// `printf xyz | shasum -a 256`
+    const BLOB_XYZ: &str = "3608bca1e44ea6c4d268eb6db02260269892c0b42b86bbf1e77a6fa16c3c9282";
 
     /// One page and its blob, as bytes worked out by hand.
     #[test]
