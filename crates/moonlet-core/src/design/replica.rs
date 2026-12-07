@@ -504,17 +504,25 @@ impl Replicas {
     /// staged in `.store/incoming` and never swapped in. A first copy
     /// that failed leaves its staged folder with no note of its place.
     pub fn clear_staged(&self) -> Result<()> {
-        self.recover()?;
         let root = self.store.root()?.to_path_buf();
         let incoming = self.repo.join("incoming");
+        // Only a folder of its own: never one a link leads to.
+        match std::fs::symlink_metadata(&incoming) {
+            Ok(m) if !m.is_dir() => bail!("{} is not a folder", incoming.display()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+            Ok(_) => {}
+        }
+        self.recover()?;
         let Some(entries) = super::fsx::read_dir_if_there(&incoming)? else {
             return Ok(());
         };
         for e in entries.flatten() {
+            // Each removed inside the design folder, through no link.
             if e.file_type()?.is_dir() {
                 super::fsx::remove_dir_inside(&root, &e.path())?;
             } else {
-                std::fs::remove_file(e.path())?;
+                super::fsx::remove_file_inside(&root, &e.path())?;
             }
         }
         Ok(())
@@ -1106,6 +1114,17 @@ mod tests {
             "png"
         );
         assert_eq!(copy.snapshot(&item).await.unwrap(), tree);
+    }
+
+    #[tokio::test]
+    async fn clearing_staged_folders_never_follows_a_link_out_of_the_design_folder() {
+        let (home, elsewhere) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let replicas = Replicas::new(home.path());
+        write(elsewhere.path(), "notes.txt", "mine\n");
+        std::fs::create_dir_all(home.path().join("design/.store")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), home.path().join("design/.store/incoming")).unwrap();
+        let _ = replicas.clear_staged();
+        assert_eq!(std::fs::read_to_string(elsewhere.path().join("notes.txt")).unwrap(), "mine\n");
     }
 
     /// Each folder and file in `dir`, hidden ones included, with its mode.
