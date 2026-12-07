@@ -60,6 +60,10 @@ pub enum RecordKind {
     /// What a new Claude session starts with (X122), under the one id
     /// `new_session`: its `model`, `effort` and `mode`.
     ClaudeDefaults,
+    /// Whether a workspace's team files (its wiki, X142) go between the
+    /// account's Macs, by workspace id: `enabled`. Only the central host
+    /// writes it, and turns it off with `enabled: false`, never a delete.
+    TeamFiles,
 }
 
 impl RecordKind {
@@ -73,6 +77,7 @@ impl RecordKind {
             RecordKind::Session => "session",
             RecordKind::ProjectFiles => "project_files",
             RecordKind::SignIn => "signin",
+            RecordKind::TeamFiles => "team_files",
             RecordKind::Worker => "worker",
             RecordKind::HeavyApproval => "heavy_approval",
             RecordKind::Referee => "referee",

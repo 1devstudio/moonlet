@@ -54,6 +54,7 @@ const APPROVED: &str = "approved";
 const REFEREE: RecordKind = RecordKind::Referee;
 /// A project's approved setup commands (X60): one field per command.
 const SETUP_APPROVAL: RecordKind = RecordKind::SetupApproval;
+const TEAM_FILES: RecordKind = RecordKind::TeamFiles;
 /// A project's setup on one member, as that member reports it, and the
 /// answers apps on other members give it (X60, X62).
 const SETUP: RecordKind = RecordKind::Setup;
@@ -67,7 +68,9 @@ const SETUP_REPORT: [&str; 6] = ["state", "project", "identity", "command", "exi
 /// The default mode of a new Claude session is one too (X122): it says
 /// how much Claude does without asking on every member. Its record's model
 /// and effort are not, and count from every member.
-const PERMISSIONS: [RecordKind; 5] = [WORKER, HEAVY_APPROVAL, PROJECT_FILES, SETUP_APPROVAL, CLAUDE_DEFAULTS];
+/// Whether a workspace's team files go between the Macs is one too
+/// (X142): the central host's alone, never asked for.
+const PERMISSIONS: [RecordKind; 6] = [WORKER, HEAVY_APPROVAL, PROJECT_FILES, SETUP_APPROVAL, CLAUDE_DEFAULTS, TEAM_FILES];
 /// The permissions a member asks its central host to make its own, once
 /// its app made one: those of a project, for the whole account. A host's
 /// worker settings are its own and the central host's to change.
@@ -94,13 +97,14 @@ fn refereed_by(log: &Log, referee: &str) -> bool {
 ///
 /// A setup approval counts from the central host alone: a setup runs
 /// code on every member, and a member's own word for it would be the word
-/// of any process there that can write its log (X60).
+/// of any process there that can write its log (X60). So do team files
+/// (X142): they put one Mac's pages on every other.
 fn permission_counts(c: &Change, me: Option<&str>, referee: &str) -> bool {
     let Some(author) = log_owner(&c.stamp.member) else { return false };
     if author == referee {
         return true;
     }
-    if c.kind == SETUP_APPROVAL.as_str() {
+    if c.kind == SETUP_APPROVAL.as_str() || c.kind == TEAM_FILES.as_str() {
         return false;
     }
     if c.kind == WORKER.as_str() {
@@ -116,7 +120,7 @@ fn permission_records(log: &Log, kind: RecordKind) -> Map<String, Record> {
     match permission_gate(log) {
         // Setup approvals are newer than the referee: none ever counted
         // from every member.
-        None if kind == SETUP_APPROVAL => Map::new(),
+        None if kind == SETUP_APPROVAL || kind == TEAM_FILES => Map::new(),
         None => log.records(kind),
         Some((me, referee)) => log.records_where(kind, |c| permission_counts(c, me, referee)),
     }
@@ -741,6 +745,36 @@ impl SessionManager {
         Ok(())
     }
 
+    /// Whether workspace `workspace`'s team files go between the account's
+    /// Macs (X142): only as the central host set it.
+    pub fn team_files_enabled(&self, workspace: &str) -> bool {
+        self.with_log(|log| team_files_enabled_in(log, workspace))
+    }
+
+    /// Turns workspace `workspace`'s team files on or off for the whole
+    /// account (X142). Only the central host does: off is `enabled: false`,
+    /// never a delete, so it can be turned on again.
+    pub fn set_team_files(&self, workspace: &str, enabled: bool) -> Result<()> {
+        let changes = {
+            let mut account = self.account.lock().unwrap();
+            let a = account.as_mut().context("team files are kept in the account")?;
+            let me = log_owner(a.log.member()).context("this Mac is in no account")?;
+            if a.log.account().is_some_and(|central| central != me) {
+                bail!("only the central host turns team files on or off");
+            }
+            if team_files_enabled_in(&a.log, workspace) == enabled {
+                return Ok(());
+            }
+            let mut log = a.log.clone();
+            let changes = vec![log.set(now_ms(), TEAM_FILES, workspace, "enabled", json!(enabled))];
+            write_private(&a.path, &log)?;
+            a.log = log;
+            changes
+        };
+        self.account_changed(changes);
+        Ok(())
+    }
+
     /// Whether `command` is approved as project `identity`'s setup on every
     /// member (X60): only once the central host made the approval its own.
     pub fn setup_approved(&self, identity: &ProjectIdentity, command: &str) -> bool {
@@ -1024,7 +1058,7 @@ impl SessionManager {
                 // Setup approvals never counted from every member: only
                 // those the central host before made its own carry over.
                 let counted = |c: &Change| match before {
-                    None => kind != SETUP_APPROVAL,
+                    None => kind != SETUP_APPROVAL && kind != TEAM_FILES,
                     Some(p) => permission_counts(c, Some(&me), p),
                 };
                 let (old, old_deleted) = latest_where(&a.log, kind, counted);
@@ -1480,6 +1514,10 @@ impl SessionManager {
 
 /// Whether `command` is approved, in `log`, as the setup of the project
 /// whose identity key is `key` ([`permission_records`]).
+fn team_files_enabled_in(log: &Log, workspace: &str) -> bool {
+    permission_records(log, TEAM_FILES).get(workspace).and_then(|r| r.get("enabled")) == Some(&Value::Bool(true))
+}
+
 fn setup_approved_in(log: &Log, key: &str, command: &str) -> bool {
     permission_records(log, SETUP_APPROVAL).get(key).and_then(|r| r.get(command)) == Some(&Value::Bool(true))
 }
@@ -2590,6 +2628,63 @@ mod tests {
             assert!(!m.setup_approved(&shop(), "pnpm install --ignore-scripts"));
         }
         assert_eq!(book.permission_asks(), vec![]);
+    }
+
+    /// A `team_files` change of a member's own, as its log would carry it.
+    fn team_files_by_itself(m: &SessionManager, enabled: bool) -> Change {
+        let (name, count) = m.own_log().unwrap();
+        Change {
+            stamp: moonlet_proto::types::Stamp { ms: now_ms() + 5, n: 0, member: name },
+            seq: count + 1,
+            kind: "team_files".into(),
+            id: "ws-1".into(),
+            op: moonlet_proto::types::ChangeOp::Set { field: "enabled".into(), value: serde_json::json!(enabled) },
+        }
+    }
+
+    /// Edgar a9: team files are the central host's to turn on and off; a
+    /// member's word, through its app or its log, counts nowhere, and off
+    /// is a change, never a delete.
+    #[tokio::test]
+    async fn team_files_are_turned_on_and_off_by_the_central_host_alone() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        assert!(book.set_team_files("ws-1", true).is_err());
+        book.apply_account(vec![team_files_by_itself(&book, true)]);
+        sync(&book, &mini);
+        sync(&mini, &air);
+        for m in [&mini, &book, &air] {
+            assert!(!m.team_files_enabled("ws-1"));
+        }
+        mini.set_team_files("ws-1", true).unwrap();
+        sync(&mini, &book);
+        sync(&mini, &air);
+        for m in [&mini, &book, &air] {
+            assert!(m.team_files_enabled("ws-1"));
+        }
+        mini.set_team_files("ws-1", false).unwrap();
+        sync(&mini, &book);
+        for m in [&mini, &book] {
+            assert!(!m.team_files_enabled("ws-1"));
+        }
+        mini.set_team_files("ws-1", true).unwrap();
+        sync(&mini, &book);
+        assert!(book.team_files_enabled("ws-1"), "turned on again: never deleted");
+    }
+
+    /// Changes a member made before the central host took over refereeing
+    /// do not count, then or after.
+    #[tokio::test]
+    async fn team_files_a_member_set_before_the_central_host_referees_never_count() {
+        let (_a, mini) = member("mini").await;
+        let (_b, book) = member("book").await;
+        book.set_central_account(Some("mini".into()));
+        book.apply_account(vec![team_files_by_itself(&book, true)]);
+        sync(&book, &mini);
+        assert!(!mini.team_files_enabled("ws-1"));
+        mini.referee_permissions(None);
+        sync(&mini, &book);
+        assert!(!mini.team_files_enabled("ws-1"));
+        assert!(!book.team_files_enabled("ws-1"));
     }
 
     #[tokio::test]
