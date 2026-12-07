@@ -1176,8 +1176,10 @@ async fn a_pairing_that_cannot_be_saved_says_how_to_undo_it() {
     let (remote, remote_addr) = remote_host().await;
     let token = pair(&remote, &remote_addr, "Alex's MacBook Pro").await;
     let mut mac = raw(&remote_addr, &token, "moonlet-app").await;
-    // `link.json` is written through `link.json.tmp`: a folder there stops it.
-    std::fs::create_dir(remote.home.path().join("link.json.tmp")).unwrap();
+    // A folder in `link.json`'s place: nothing can be renamed over it.
+    let file = remote.home.path().join("link.json");
+    let _ = std::fs::remove_file(&file);
+    std::fs::create_dir(&file).unwrap();
 
     let code: MobilePairing = central.call("mobile.pair_start", json!({ "kind": "desktop" })).await;
     let reply = ask(
