@@ -8,7 +8,7 @@ import { DaemonError, rpc } from "@desktop/lib/daemon";
 import { markParts } from "@desktop/lib/artifacts";
 import { openableUrl, renderWikiMarkdown } from "@desktop/lib/markdown";
 import type { WikiHits, WikiList, WikiPage, WikiText } from "@desktop/lib/protocol";
-import { type WikiCall, hitGroups, isStale, type ListAgain, listAgain, listAgainAfterFailure, listWiki, longDate, permanentLine, readerStaleSince, pageTitle, readWikiPage, searchLine, searchNote, searchWiki, shortAge, unavailableLine, wikiGroups, wikiLink } from "@desktop/lib/teamWiki";
+import { type WikiCall, hitGroups, isStale, type ListAgain, listAgain, type OpenRead, listAgainAfterFailure, listWiki, longDate, permanentLine, readerStaleSince, pageTitle, readWikiPage, searchLine, searchNote, searchWiki, shortAge, unavailableLine, wikiGroups, wikiLink } from "@desktop/lib/teamWiki";
 import { ProjectMarkView } from "@desktop/components/SessionRowView";
 import { type Screen, showScreen, useApp } from "../lib/app";
 import { errorText } from "../lib/busy";
@@ -28,7 +28,7 @@ const lists = new Map<string, WikiList>();
 
 /** A workspace's wiki list: the one kept, then read again; with `kept`, a list
  *  already read is used as it is (a page needs only its title and History day). */
-export function useWikiList(host: string, workspace: string, kept = false) {
+export function useWikiList(host: string, workspace: string, kept = false, open: OpenRead | null = null) {
   const key = `${host}/${workspace}`;
   const [list, setList] = useState<WikiList | null>(() => lists.get(key) ?? null);
   const [failed, setFailed] = useState<{ text: string; code: string } | null>(null);
@@ -49,11 +49,14 @@ export function useWikiList(host: string, workspace: string, kept = false) {
   // A page the host has not indexed yet shows its file name: ask again,
   // less often, until it is read or 2 minutes pass (5f), a failed ask
   // included; opening the wiki again starts again.
-  const again = useRef<{ for: WikiList; next: ListAgain | null } | null>(null);
+  const again = useRef<{ for: WikiList; open: string; next: ListAgain | null } | null>(null);
   const [failedAsks, setFailedAsks] = useState(0);
+  const openKey = open ? `${open.path}\n${open.changed}` : "";
   useEffect(() => {
     if (!list) return;
-    if (again.current?.for !== list) again.current = { for: list, next: listAgain(list, again.current?.next ?? null, Date.now()) };
+    if (again.current?.for !== list || again.current.open !== openKey) {
+      again.current = { for: list, open: openKey, next: listAgain(list, again.current?.next ?? null, Date.now(), open) };
+    }
     const next = again.current.next;
     if (!next) return;
     let live = true;
@@ -76,7 +79,8 @@ export function useWikiList(host: string, workspace: string, kept = false) {
       live = false;
       clearTimeout(t);
     };
-  }, [list, host, workspace, key, failedAsks]);
+    // `open` is read through `openKey`.
+  }, [list, host, workspace, key, failedAsks, openKey]);
   return {
     list,
     error: failed?.text ?? null,
@@ -278,7 +282,6 @@ function ListView({ screen }: { screen: WikiScreenRef }) {
 
 function PageView({ screen, path }: { screen: WikiScreenRef; path: string }) {
   const { host, workspace } = screen;
-  const pages = useWikiList(host, workspace, true).list?.pages ?? [];
   const trouble = hostTrouble(useApp((s) => s.hosts[host]));
   const now = useNow();
   const [read, setRead] = useState<{ text?: WikiText; error?: string } | null>(null);
@@ -292,6 +295,8 @@ function PageView({ screen, path }: { screen: WikiScreenRef; path: string }) {
     );
     return () => void (live = false);
   }, [host, workspace, path, round]);
+  // A read newer than the list asks for the list again until it has that change.
+  const pages = useWikiList(host, workspace, true, read?.text ? { path, changed: read.text.changed } : null).list?.pages ?? [];
   const listed = pages.find((p) => p.path === path);
   const title = shownTitle(path, pages);
   const changed = read?.text?.changed ?? listed?.changed;

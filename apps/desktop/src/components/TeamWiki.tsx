@@ -23,6 +23,7 @@ import {
   hitGroups,
   isStale,
   type ListAgain,
+  type OpenRead,
   listAgain,
   listAgainAfterFailure,
   listWiki,
@@ -167,7 +168,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
   // New results (or the list again) show from the top.
   useEffect(() => scroller.current?.scrollTo({ top: 0 }), [hits]);
 
-  const again = useRef<{ for: WikiList; next: ListAgain | null } | null>(null);
+  const again = useRef<{ for: WikiList; open: string; next: ListAgain | null } | null>(null);
   const load = useCallback(() => {
     again.current = null;
     setListError(null);
@@ -182,13 +183,18 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
     );
   }, [call, workspace]);
   useEffect(load, [load]);
-  // A page the host has not indexed yet shows its file name: ask again,
-  // less often, until it is read or 2 minutes pass (5f), a failed ask
-  // included; opening the wiki again starts again.
+  // A page the host has not indexed yet shows its file name, and an open
+  // page read at a newer change than the list waits for its line: ask
+  // again, less often, until the list has it or 2 minutes pass (5f), a
+  // failed ask included; opening the wiki again starts again.
   const [failedAsks, setFailedAsks] = useState(0);
+  const openRead: OpenRead | null = page?.read ? { path: page.path, changed: page.read.changed } : null;
+  const openKey = openRead ? `${openRead.path}\n${openRead.changed}` : "";
   useEffect(() => {
     if (!list) return;
-    if (again.current?.for !== list) again.current = { for: list, next: listAgain(list, again.current?.next ?? null, Date.now()) };
+    if (again.current?.for !== list || again.current.open !== openKey) {
+      again.current = { for: list, open: openKey, next: listAgain(list, again.current?.next ?? null, Date.now(), openRead) };
+    }
     const next = again.current.next;
     if (!next) return;
     let live = true;
@@ -202,7 +208,8 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
       live = false;
       clearTimeout(t);
     };
-  }, [list, call, workspace, failedAsks]);
+    // `openRead` is read through `openKey`.
+  }, [list, call, workspace, failedAsks, openKey]);
 
   const readPage = useCallback(
     (path: string) => {

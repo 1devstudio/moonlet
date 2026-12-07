@@ -410,6 +410,32 @@ describe("listAgain", () => {
     expect(listAgain({ pages: [] }, null, 0)).toBeNull();
   });
 
+  it("asks again while the open page's read is newer than the list, and once the list has it the page's line shows", () => {
+    const old = Date.UTC(2025, 0, 2);
+    const now = Date.UTC(2026, 0, 2);
+    const listed = { pages: [{ ...page("team/rules.md"), changed: old, permanent: true }] };
+    const open = { path: "team/rules.md", changed: old + 1 };
+    // Edited since the list was read: no line yet, and the list is asked for again, on the same waits.
+    expect(permanentLine(open.changed, listed.pages[0])).toBeNull();
+    const out: number[] = [];
+    let t = 0;
+    let last = listAgain(listed, null, t, open);
+    while (last && out.length < 20) {
+      out.push(last.delay);
+      t += last.delay;
+      last = listAgain(listed, last, t, open);
+    }
+    expect(out).toEqual([2000, 4000, 8000, 16000, 30000, 30000, 30000]);
+    // The list now has that change: no more asks, and the line is back.
+    const caught = { pages: [{ ...listed.pages[0], changed: old + 1 }] };
+    expect(listAgain(caught, last, t, open)).toBeNull();
+    expect(permanentLine(open.changed, caught.pages[0])?.text).toBe("Permanent · doesn't go stale");
+    // A read the list is already newer than, or the same, asks nothing.
+    expect(listAgain(listed, null, 0, { path: "team/rules.md", changed: old })).toBeNull();
+    expect(listAgain(listed, null, 0, { path: "team/rules.md", changed: old - 1 })).toBeNull();
+    expect(readerStaleSince(old + 1, caught.pages[0], now)).toBeNull();
+  });
+
   it("keeps asking after an ask that failed, on the same waits and within the same 2 minutes", () => {
     const out: number[] = [];
     let now = 0;

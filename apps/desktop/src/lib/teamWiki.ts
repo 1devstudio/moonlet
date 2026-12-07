@@ -311,13 +311,21 @@ export interface ListAgain {
   since: number;
 }
 
+/** The page open in the reader: its path and its read's change time. */
+export interface OpenRead {
+  path: string;
+  changed: number;
+}
+
 /** When to ask for the list again: while the host has not indexed a page
- *  yet, 2 s, then twice as long each time up to 30 s, and no more once the
- *  same pages have waited 2 minutes (a page may never be read; opening the
- *  wiki again starts again). Other pages pending start again at 2 s; none pending, null. */
-export function listAgain(l: Pick<WikiList, "pages">, last: ListAgain | null, now: number): ListAgain | null {
+ *  yet, or the open page was read at a change newer than the list has (its
+ *  line waits for the list), 2 s, then twice as long each time up to 30 s,
+ *  and no more once the same pages have waited 2 minutes (a page may never
+ *  be read; opening the wiki again starts again). Other pages pending start
+ *  again at 2 s; none pending, null. */
+export function listAgain(l: Pick<WikiList, "pages">, last: ListAgain | null, now: number, open?: OpenRead | null): ListAgain | null {
   const pending = l.pages
-    .filter((p) => p.pending)
+    .filter((p) => p.pending || (open && p.path === open.path && p.changed < open.changed))
     .map((p) => p.path)
     .join("\n");
   if (!pending) return null;
