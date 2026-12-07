@@ -22,6 +22,11 @@ export function teamWikis(shown: { host: string; id: string } | null, team: Reco
   return Object.entries(team).flatMap(([host, mates]) => (connected(host) ? [...new Set(mates.map((t) => t.workspace))].map((workspace) => ({ host, workspace })) : []));
 }
 
+/** A page's text without its opening `# ` line: the screen shows the title above the page's date. */
+export function withoutTitle(text: string): string {
+  return text.replace(/^﻿?(?:[ \t]*\n)*# [^\n]*(?:\n|$)/, "");
+}
+
 /** Whether a Wiki row shows: once the list is read, or when reading it failed
  *  here. A moonletd from before X142 refuses a phone (`forbidden`) or does
  *  not know the method; it has no wiki to offer. */
@@ -52,3 +57,7 @@ export function hostTrouble(h: { status: HostStatus; label: string } | undefined
   return h.status === "refused" ? `Not paired with ${h.label} any more` : `Can't reach ${h.label}`;
 }
 
+/** The title a page shows: the list's, else (a page not listed yet) its file name in words; the index is "Index". */
+export function shownTitle(path: string, pages: readonly WikiPage[]): string {
+  return pageTitle(pages.find((p) => p.path === path) ?? { path, title: "", group: path === "index.md" ? "index" : "team" });
+}
