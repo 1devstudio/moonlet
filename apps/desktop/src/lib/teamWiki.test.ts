@@ -165,6 +165,7 @@ describe("hitText", () => {
     expect(hitText("__under__ and _it_ and *em*")).toBe("under and it and em");
     expect(hitText("<b>needle</b> html line<br/>")).toBe("needle html line");
     expect(hitText("snake_case and 2 * 3")).toBe("snake_case and 2 * 3");
+    expect(hitText("build__id and é_nom and _énorme_ and **été**")).toBe("build__id and é_nom and énorme and été");
   });
 
   it("shows a line whose match went with a stripped address or tag without a highlight", () => {

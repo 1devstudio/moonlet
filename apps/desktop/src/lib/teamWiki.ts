@@ -126,11 +126,21 @@ export function hitText(line: string): string {
     .replace(/<[a-z][a-z0-9+.-]*:[^>]*>?/gi, "")
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S*/gi, "")
     .replace(/<\/?[a-z][a-z0-9-]*(?:\s[^<>]*)?\/?>/gi, "")
-    .replace(/\*\*|__|`/g, "")
-    .replace(/(^|[^\w*])[*_](?=[^\s*_])/g, "$1")
-    .replace(/([^\s*_])[*_](?=[^\w*]|$)/g, "$1")
+    .replace(/`/g, "")
+    .replace(/\*+|_+/g, emphasisRun)
     .replace(/\s+/g, " ")
     .trim();
+}
+
+const WORD_CHAR = /[\p{L}\p{N}]/u;
+
+/** A run of `*` or `_` at `at` in `all`: kept inside a word (`build__id`, `é_nom`) or between spaces (`2 * 3`), dropped as emphasis. */
+function emphasisRun(run: string, at: number, all: string): string {
+  const before = all[at - 1] ?? " ";
+  const after = all[at + run.length] ?? " ";
+  const inWord = WORD_CHAR.test(before) && WORD_CHAR.test(after);
+  const alone = /\s/.test(before) && /\s/.test(after);
+  return inWord || alone ? run : "";
 }
 
 /** Search hits grouped as the list is, each page once with its lines, as text (`hitText`), less a line that is just the page's title. */
