@@ -382,6 +382,24 @@ fn quiet() -> Duration {
         .map_or(Duration::from_millis(800), Duration::from_millis)
 }
 
+/// For tests: between a copy's two writes, while the file
+/// `MOONLET_TEST_HOLD_COPY` names is there, the copy waits (a minute at
+/// most). It writes `held` into the file first, so the test knows.
+async fn hold_copy() {
+    let Some(hold) = std::env::var_os("MOONLET_TEST_HOLD_COPY").map(PathBuf::from) else {
+        return;
+    };
+    if !hold.exists() || std::fs::write(&hold, "held").is_err() {
+        return;
+    }
+    for _ in 0..600 {
+        if !hold.exists() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// A round even when nothing said so, for a fetch that failed.
 const EVERY: Duration = Duration::from_secs(30);
 
@@ -482,12 +500,8 @@ impl DesignCopies {
     }
 
     fn save(&self, kept: &BTreeMap<String, Local>) -> Result<()> {
-        let path = self.copies_file();
-        std::fs::create_dir_all(path.parent().context("no folder")?)?;
-        let tmp = path.with_extension(format!("json.{}", uuid::Uuid::new_v4()));
-        std::fs::write(&tmp, serde_json::to_vec_pretty(kept)?)?;
-        std::fs::rename(&tmp, &path)?;
-        Ok(())
+        // This user's alone to read, as the rest of moonlet's state.
+        crate::mobile::write_private(&self.copies_file(), &serde_json::to_vec_pretty(kept)?)
     }
 
     /// The account's records of items, by id.
@@ -744,12 +758,24 @@ impl DesignCopies {
                     bail!("{} is still this member's own item", item.slug);
                 }
                 self.fetch(tree, kept).await?;
-                self.replicas.apply(item, tree, &self.locate()).await?;
-                // The old place goes once the new one holds the copy.
+                // No folder of a copy is ever there unrecorded, or it would
+                // pass as this member's own (writable, claimed at the next
+                // start). So the old place goes before the record moves off
+                // it, and the record names the new place before its folder
+                // is written, as `move_here` saves first. Its tree is noted
+                // only once the folder holds it: a stop or failure
+                // meanwhile leaves the record, and the next round copies
+                // it again.
                 if let Some(from) = from {
                     self.remove_folder(from).await?;
                 }
-                kept.insert(id.clone(), Local::of(item, Some(tree.clone()), false));
+                kept.insert(id.clone(), Local::of(item, None, false));
+                self.save(kept)?;
+                hold_copy().await;
+                self.replicas.apply(item, tree, &self.locate()).await?;
+                if let Some(l) = kept.get_mut(id) {
+                    l.tree = Some(tree.clone());
+                }
                 Ok(())
             }
             Step::Drop { id, item, owned } => {

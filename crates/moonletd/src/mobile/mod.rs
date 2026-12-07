@@ -1189,12 +1189,60 @@ pub(crate) fn write_private(path: &std::path::Path, bytes: &[u8]) -> Result<()> 
         all.entry(path.to_path_buf()).or_default().clone()
     };
     let _one = one.lock().unwrap_or_else(|e| e.into_inner());
-    let tmp = path.with_extension("json.tmp");
+    // Once per file and run: what saves cut off before left (N-2, N-1).
+    static CLEARED: std::sync::Mutex<Option<std::collections::HashSet<std::path::PathBuf>>> = std::sync::Mutex::new(None);
+    if CLEARED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(path.to_path_buf()) {
+        clear_left_temps(path);
+    }
+    // A name of its own each time, made new: a file or link already at
+    // some temp name is never written through, nor keeps its mode.
+    let tmp = path.with_extension(format!("json.{}.tmp", uuid::Uuid::new_v4().simple()));
     let written = write_through(&tmp, path, bytes);
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     written
+}
+
+/// Removes the temp files that saves of `path` cut off (a kill -9) left
+/// beside it: `<name>.json.<32 hex>.tmp`, and the old fixed
+/// `<name>.json.tmp`. Only files and links, a link itself and never what it
+/// leads to; a folder is left, and logged. Only those older than a few
+/// seconds, so another save's temp file in progress is never taken.
+fn clear_left_temps(path: &std::path::Path) {
+    // Temp names are made for `.json` files: another file's would be
+    // the names of its `.json` namesake's saves.
+    if path.extension().is_none_or(|e| e != "json") {
+        return;
+    }
+    let (Some(dir), Some(fixed)) = (path.parent(), path.with_extension("json.tmp").file_name().map(|n| n.to_string_lossy().into_owned())) else {
+        return;
+    };
+    let prefix = fixed.trim_end_matches("tmp").to_string();
+    let left = |name: &str| {
+        name == fixed
+            || name
+                .strip_prefix(&prefix)
+                .and_then(|r| r.strip_suffix(".tmp"))
+                .is_some_and(|hex| hex.len() == 32 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !left(&name) {
+            continue;
+        }
+        // Of the entry itself: a link is never followed.
+        let Ok(meta) = e.metadata() else { continue };
+        if meta.is_dir() {
+            tracing::warn!("{} is a folder where a save's temp file goes: left as it is", e.path().display());
+            continue;
+        }
+        let old = meta.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age >= std::time::Duration::from_secs(10));
+        if old && (meta.is_file() || meta.is_symlink()) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 /// Writes `bytes` to `tmp`, private, then renames it to `path`.
@@ -1203,8 +1251,8 @@ fn write_through(tmp: &std::path::Path, path: &std::path::Path, bytes: &[u8]) ->
     use std::os::unix::fs::OpenOptionsExt;
     let mut f = std::fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
+        .custom_flags(libc::O_NOFOLLOW)
         .mode(0o600)
         .open(tmp)
         .with_context(|| format!("open {}", tmp.display()))?;
@@ -1523,6 +1571,97 @@ mod tests {
             assert_eq!(p.check("nope", 1), PairCheck::Wrong);
         }
         assert_eq!(p.check("nope", 1), PairCheck::Exhausted);
+    }
+
+    // SAN-13 P9 QA D-3 (a): a temp file left beside it, readable by
+    // others, never makes the written file readable by others.
+    #[test]
+    fn a_left_over_temp_file_never_makes_the_written_file_readable_by_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("copies.json");
+        let left = dir.path().join("copies.json.tmp");
+        std::fs::write(&left, "old").unwrap();
+        std::fs::set_permissions(&left, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&path, b"{}").unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
+    }
+
+    // SAN-13 P9 QA D-3 (b): a temp name that is a link to a file elsewhere
+    // never writes through to that file.
+    #[test]
+    fn a_link_at_the_temp_name_never_writes_through_to_its_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let victim = elsewhere.path().join("victim.txt");
+        std::fs::write(&victim, "keep me").unwrap();
+        let path = dir.path().join("copies.json");
+        std::os::unix::fs::symlink(&victim, dir.path().join("copies.json.tmp")).unwrap();
+        write_private(&path, b"{}").unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+        assert!(std::fs::symlink_metadata(&path).unwrap().is_file());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
+    }
+
+    // SAN-13 P9 QA N-2 and N-1: saves cut off before (a kill -9) leave
+    // their temp files behind, at random names or the old fixed one; the
+    // next save clears them, but never a save's temp file in progress, nor
+    // a folder, nor what a link leads to.
+    #[test]
+    fn temp_files_saves_cut_off_left_go_and_one_in_progress_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let victim = elsewhere.path().join("victim.txt");
+        std::fs::write(&victim, "keep me").unwrap();
+        let path = dir.path().join("copies.json");
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        let at = |name: &str| dir.path().join(name);
+        for name in [
+            "copies.json.0f3a9c2e7b1d4e8f9a6b5c4d3e2f1a0b.tmp",
+            "copies.json.tmp",
+            "links.json.00000000000000000000000000000000.tmp",
+            // Not a name a save gives: its hex is lower case.
+            "copies.json.ABCDEF0123456789ABCDEF0123456789.tmp",
+        ] {
+            std::fs::write(at(name), "cut off").unwrap();
+            std::fs::File::options().write(true).open(at(name)).unwrap().set_modified(old).unwrap();
+        }
+        std::os::unix::fs::symlink(&victim, at("copies.json.1b2c3d4e5f60718293a4b5c6d7e8f901.tmp")).unwrap();
+        lchange_time(&at("copies.json.1b2c3d4e5f60718293a4b5c6d7e8f901.tmp"), 60);
+        std::fs::create_dir(at("copies.json.2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a.tmp")).unwrap();
+        // Another save's, being written now.
+        std::fs::write(at("copies.json.9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b.tmp"), "in progress").unwrap();
+        write_private(&path, b"{}").unwrap();
+        let mut left: Vec<String> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                "copies.json",
+                "copies.json.2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a.tmp",
+                "copies.json.9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b.tmp",
+                "copies.json.ABCDEF0123456789ABCDEF0123456789.tmp",
+                "links.json.00000000000000000000000000000000.tmp",
+            ]
+        );
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+
+        // A folder at the old fixed name is left, and the save goes on.
+        let other = tempfile::tempdir().unwrap();
+        std::fs::create_dir(other.path().join("copies.json.tmp")).unwrap();
+        write_private(&other.path().join("copies.json"), b"{}").unwrap();
+        assert!(other.path().join("copies.json.tmp").is_dir());
+    }
+
+    /// Sets the times of the link `path` itself `secs` seconds back.
+    fn lchange_time(path: &std::path::Path, secs: i64) {
+        use std::os::unix::ffi::OsStrExt;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        let t = libc::timeval { tv_sec: (now - secs) as _, tv_usec: 0 };
+        let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: a NUL-terminated path and two timevals, for the call's length.
+        assert_eq!(unsafe { libc::lutimes(c.as_ptr(), [t, t].as_ptr()) }, 0);
     }
 
     #[test]
