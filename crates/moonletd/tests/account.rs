@@ -1283,6 +1283,14 @@ async fn a_copy_changed_here_holds_the_owners_design_again_and_the_change_is_set
         .filter_map(|e| std::fs::read_to_string(e.ok()?.path().join("pages/index.html")).ok())
         .collect();
     assert_eq!(aside, ["<main data-mid=\"m1\">Changed here</main>\n"]);
+    // What is set aside can be another member's design: this user's alone.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let folder = std::fs::read_dir(book.home.path().join("sync-leftovers")).unwrap().next().unwrap().unwrap().path();
+        let modes = [mode(&folder), mode(&folder.join("pages")), mode(&folder.join("pages/index.html"))];
+        assert_eq!(modes, [0o700, 0o700, 0o600]);
+    }
     // Nothing more goes aside once it holds the owner's design.
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(std::fs::read_dir(book.home.path().join("sync-leftovers")).unwrap().count(), 1);

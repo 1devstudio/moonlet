@@ -462,6 +462,36 @@ async fn hold_copy() {
     }
 }
 
+/// Writes `files` of a design's tree (`files/` taken off their paths) into
+/// a new folder `name` in `root`, all of it or none, so a retry never
+/// leaves half a copy. What is set aside can be another member's design:
+/// folders 0700 and files 0600, this user's alone whatever the umask.
+pub(crate) fn write_leftovers(root: &Path, name: &str, files: &BTreeMap<String, Vec<u8>>) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+    let dir = crate::sync::make_leftovers_folder(root, name)?;
+    let written = (|| -> Result<()> {
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        for (path, bytes) in files {
+            let rel = path.strip_prefix("files/").unwrap_or(path);
+            let to = dir.join(rel);
+            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(to.parent().context("no folder")?)?;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .mode(0o600)
+                .open(&to)?
+                .write_all(bytes)?;
+        }
+        Ok(())
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    written
+}
+
 /// A round even when nothing said so, for a fetch that failed.
 const EVERY: Duration = Duration::from_secs(30);
 
@@ -961,23 +991,9 @@ impl DesignCopies {
         let root = self.home.join("sync-leftovers");
         let name = format!("design-{}-{}", item.workspace, item.slug);
         tokio::task::spawn_blocking(move || -> Result<()> {
-            let dir = crate::sync::make_leftovers_folder(&root, &name)?;
-            let written = (|| -> Result<()> {
-                for (path, bytes) in &files {
-                    // `check` let only plain paths into the tree; a design
-                    // system's record goes beside its files.
-                    let rel = path.strip_prefix("files/").unwrap_or(path);
-                    let to = dir.join(rel);
-                    std::fs::create_dir_all(to.parent().context("no folder")?)?;
-                    std::fs::write(to, bytes)?;
-                }
-                Ok(())
-            })();
-            // All of it or none, so a retry never leaves half a copy.
-            if written.is_err() {
-                let _ = std::fs::remove_dir_all(&dir);
-            }
-            written
+            // `check` let only plain paths into the tree; a design
+            // system's record goes beside its files.
+            write_leftovers(&root, &name, &files)
         })
         .await??;
         tracing::info!(item = ?item, "kept changes the new owner never got in sync-leftovers");
