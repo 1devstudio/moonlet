@@ -307,6 +307,29 @@ pub fn offer_round(m: &mut Member, mine: &mut Manifest, folder: &Folder, clock: 
 /// written out. Gives the member's manifest now, kept as its head, and how
 /// many pages could not be written.
 pub fn take_round(m: &mut Member, offer: &Offer, fetched: &[u8], is_file: &dyn Fn(&str) -> bool, clock: &mut Log, now_ms: u64) -> anyhow::Result<(Manifest, usize)> {
+    let head = checked_head(m, fetched, is_file)?;
+    let taken = crate::synced_folder::take(clock, now_ms, &offer.sent, &offer.sent, &head);
+    Ok(write_round(m, &offer.disk, taken, now_ms)?)
+}
+
+/// A member whose head cannot be read (it needs a resync) takes the
+/// central host's head `fetched` as its tree, offering nothing: each page
+/// the head holds is written, and each page on its disk the head lacks is
+/// removed. Gives its manifest now and how many pages could not be
+/// written.
+pub fn adopt_round(m: &mut Member, fetched: &[u8], is_file: &dyn Fn(&str) -> bool, clock: &mut Log, now_ms: u64) -> anyhow::Result<(Manifest, usize)> {
+    let head = checked_head(m, fetched, is_file)?;
+    for v in head.values() {
+        clock.witness(now_ms, &v.stamp);
+    }
+    let disk = snapshot(m.store, m.shared, m.projects)?;
+    let left_out = disk.keys().filter(|p| !head.contains_key(*p)).cloned().collect();
+    Ok(write_round(m, &disk, crate::synced_folder::Taken { files: head, left_out }, now_ms)?)
+}
+
+/// The central host's head as `fetched` brought it: checked by the
+/// folder's rule and each blob against its id, its blobs kept.
+fn checked_head(m: &mut Member, fetched: &[u8], is_file: &dyn Fn(&str) -> bool) -> anyhow::Result<Manifest> {
     let refused = |e: Refused| anyhow::anyhow!("the central host's head was refused: {e:?}");
     let bundle = decode_bundle(fetched).map_err(refused)?;
     let head = crate::synced_folder::check(bundle.manifest, is_file).map_err(refused)?;
@@ -317,9 +340,18 @@ pub fn take_round(m: &mut Member, offer: &Offer, fetched: &[u8], is_file: &dyn F
     if head.files().values().filter_map(|v| v.blob).any(|b| m.store.len(&b).is_none()) {
         anyhow::bail!("the central host's head names a page this host does not hold");
     }
-    let taken = crate::synced_folder::take(clock, now_ms, &offer.sent, &offer.sent, head.files());
-    let skipped = write_taken(m.store, m.shared, m.projects, &offer.disk, &taken)?;
-    m.store.save_head(&Head { files: taken.files.clone(), ..Head::default() }, now_ms)?;
+    Ok(head.files().clone())
+}
+
+/// Writes `taken` out over `disk` and keeps it as the member's head. Once
+/// the pages are written the manifest is the member's, though its head
+/// waits to be saved: a save that fails is logged and tried again, never
+/// leaves the pages to be detected as this host's edits.
+fn write_round(m: &mut Member, disk: &Disk, taken: crate::synced_folder::Taken, now_ms: u64) -> anyhow::Result<(Manifest, usize)> {
+    let skipped = write_taken(m.store, m.shared, m.projects, disk, &taken)?;
+    if let Err(e) = m.store.save_head(&Head { files: taken.files.clone(), ..Head::default() }, now_ms) {
+        tracing::warn!("a synced folder's head cannot be saved yet: {e:#}");
+    }
     Ok((taken.files, skipped))
 }
 
@@ -693,6 +725,32 @@ mod tests {
         fn round(&mut self, c: &mut Central, now: u64) -> Result<Received, Refused> {
             self.round_sent(c, now).map(|(got, _)| got)
         }
+    }
+
+    /// A member whose head and nights cannot be read takes the central
+    /// host's head as its tree, offering nothing: what its disk holds that
+    /// the head does not goes, and its next round goes on as any other.
+    #[test]
+    fn a_member_that_lost_its_head_takes_the_central_hosts_tree_and_offers_nothing() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("team/a.md", "from lap");
+        lap.round(&mut c, T0).unwrap();
+        mini.write("team/stale.md", "only here");
+        std::fs::write(mini.store.dir().join("head.json"), b"{").unwrap();
+        assert!(mini.store.load(&mut mini.clock, T0, &Purges::default()).is_err(), "it needs a resync");
+        let shared = mini.shared();
+        let mut member = Member { store: &mut mini.store, shared: &shared, projects: &[], index_dir: &shared, index_name: "index.json" };
+        let fetched = bundle_head(&c.store, &c.head, &BTreeSet::new(), &|_| true).unwrap();
+        let (mine, skipped) = adopt_round(&mut member, &fetched, &|_| true, &mut mini.clock, T0 + 1).unwrap();
+        assert_eq!((skipped, mine.keys().map(String::as_str).collect::<Vec<_>>()), (0, vec!["team/a.md"]));
+        assert_eq!((mini.page("team/a.md").as_deref(), mini.page("team/stale.md")), (Some("from lap"), None));
+        assert!(!c.head.files.contains_key("team/stale.md"));
+        mini.mine = mine;
+        mini.write("team/b.md", "from mini");
+        mini.round(&mut c, T0 + 2).unwrap();
+        assert_eq!(c.head.files["team/b.md"].stamp.member, "mini");
     }
 
     /// A round bundles only the blobs of the pages changed since the
