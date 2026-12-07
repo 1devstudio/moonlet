@@ -3867,12 +3867,16 @@ impl Daemon {
         if !self.sessions.team_files_enabled(&folder.workspace) {
             return Err(RpcError::new("forbidden", "team files are off for that workspace"));
         }
-        let account = || crate::team_files::Account {
-            team: self.sessions.team_root(),
-            workspaces: self.sessions.list_workspaces().into_iter().map(|w| w.id).collect(),
-            projects: self.sessions.workspace_project_names(&folder.workspace),
-            purges: self.sessions.folder_purges(),
-            clock: self.sessions.clock_fork().unwrap_or_else(|| moonlet_core::account::Log::new("")),
+        // Stamped on a fork of the account's clock: an account gone since
+        // the check above stamps nothing.
+        let account = || -> Result<crate::team_files::Account, RpcError> {
+            Ok(crate::team_files::Account {
+                team: self.sessions.team_root(),
+                workspaces: self.sessions.list_workspaces().into_iter().map(|w| w.id).collect(),
+                projects: self.sessions.workspace_project_names(&folder.workspace),
+                purges: self.sessions.folder_purges(),
+                clock: self.sessions.clock_fork().ok_or_else(|| RpcError::new("no_account", "this host shares no account"))?,
+            })
         };
         match method {
             m::FOLDER_OFFER => {

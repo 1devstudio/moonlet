@@ -48,7 +48,7 @@ impl TeamFolders {
     /// `workspace`; `members` are the account's logs. Refused whole, or
     /// taken. The clock it stamps with is forked by `account` and given
     /// back to `join`, both while it holds the folders.
-    pub async fn put(&self, kind: &str, workspace: &str, account: impl FnOnce() -> Account, join: impl FnOnce(&Log), from: String, members: BTreeSet<String>, pack: Vec<u8>) -> Result<(), RpcError> {
+    pub async fn put(&self, kind: &str, workspace: &str, account: impl FnOnce() -> Result<Account, RpcError>, join: impl FnOnce(&Log), from: String, members: BTreeSet<String>, pack: Vec<u8>) -> Result<(), RpcError> {
         self.with_folder(kind, workspace, account, join, move |held, a, now| {
             let is_file = |p: &str| moonlet_core::team_memory::is_wiki_page(p, &a.projects);
             let folder = Folder { kind: &held.kind, workspace: &held.workspace, is_file: &is_file, members: &members, purges: &a.purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
@@ -65,7 +65,7 @@ impl TeamFolders {
 
     /// The head of folder `kind` of `workspace` as a bundle, with the
     /// blobs of `have` left out.
-    pub async fn fetch(&self, kind: &str, workspace: &str, account: impl FnOnce() -> Account, join: impl FnOnce(&Log), have: BTreeSet<Blob>) -> Result<Vec<u8>, RpcError> {
+    pub async fn fetch(&self, kind: &str, workspace: &str, account: impl FnOnce() -> Result<Account, RpcError>, join: impl FnOnce(&Log), have: BTreeSet<Blob>) -> Result<Vec<u8>, RpcError> {
         self.with_folder(kind, workspace, account, join, move |held, a, _| {
             let is_file = |p: &str| moonlet_core::team_memory::is_wiki_page(p, &a.projects);
             bundle_head(&held.store, &held.head, &have, &is_file).map_err(internal)
@@ -81,14 +81,14 @@ impl TeamFolders {
         &self,
         kind: &str,
         workspace: &str,
-        account: impl FnOnce() -> Account,
+        account: impl FnOnce() -> Result<Account, RpcError>,
         join: impl FnOnce(&Log),
         f: impl FnOnce(&mut Held, &mut Account, u64) -> Result<T, RpcError> + Send + 'static,
     ) -> Result<T, RpcError> {
         let mut held = self.held.lock().await;
         // The clock is forked only now, and taken back before the next
         // request may fork it: two requests never stamp from one fork.
-        let mut a = account();
+        let mut a = account()?;
         let key = (kind.to_string(), workspace.to_string());
         let taken = held.remove(&key);
         let (kind, workspace) = key.clone();
@@ -349,12 +349,14 @@ mod tests {
         // counts on from there.
         let clock = Mutex::new(Log::new("central"));
         clock.lock().unwrap().witness(now, &Stamp { ms: now + hour, n: 5, member: "mini".into() });
-        let account = || Account {
-            team: team.path().to_path_buf(),
-            workspaces: vec!["ws-1".into()],
-            projects: vec![],
-            purges: Arc::new(Purges::default()),
-            clock: clock.lock().unwrap().clock_fork(),
+        let account = || {
+            Ok(Account {
+                team: team.path().to_path_buf(),
+                workspaces: vec!["ws-1".into()],
+                projects: vec![],
+                purges: Arc::new(Purges::default()),
+                clock: clock.lock().unwrap().clock_fork(),
+            })
         };
         let join = |fork: &Log| clock.lock().unwrap().clock_join(fork);
         let members = BTreeSet::from(["lap".to_string(), "mini".to_string()]);
