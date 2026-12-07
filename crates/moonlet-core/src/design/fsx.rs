@@ -571,6 +571,46 @@ pub(crate) fn create_dir_in(root: &Path, rel: &Path, name: &str) -> std::io::Res
     dir.create_dir(name)
 }
 
+/// Makes the folder `name` in the folder `rel` inside `root` (made when
+/// missing, never through a link) for this user alone (0700), whatever
+/// the umask; an error of kind `AlreadyExists` when it is there.
+pub(crate) fn create_private_dir_in(root: &Path, rel: &Path, name: &str) -> std::io::Result<()> {
+    use cap_std::fs::DirBuilderExt;
+    let dir = open_path(root, rel, true)
+        .map_err(std::io::Error::other)?
+        .ok_or_else(|| std::io::Error::other("a folder went away"))?;
+    let mut builder = cap_std::fs::DirBuilder::new();
+    builder.mode(0o700);
+    dir.create_dir_with(name, &builder)
+}
+
+/// Makes every folder in the folder `rel` inside `root` 0700 and every
+/// file 0600 (`rel` itself is left as it is: see
+/// [`create_private_dir_in`]), hidden ones included, so they are this
+/// user's alone whatever the umask they were made under. Links are left
+/// as they are, never followed.
+pub(crate) fn make_private(root: &Path, rel: &Path) -> Result<()> {
+    fn walk(dir: &Dir) -> Result<()> {
+        use cap_std::fs::PermissionsExt;
+        for entry in dir.entries()? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                let sub = open_folder(dir, &name, false)?.context("a folder went away")?;
+                walk(&sub)?;
+                dir.set_permissions(&name, cap_std::fs::Permissions::from_mode(0o700))?;
+            } else if kind.is_file() {
+                dir.set_permissions(&name, cap_std::fs::Permissions::from_mode(0o600))?;
+            }
+        }
+        Ok(())
+    }
+    let dir = open_path(root, rel, false)?
+        .with_context(|| format!("no {} in {}", rel.display(), root.display()))?;
+    walk(&dir)
+}
+
 /// Makes a folder in the folder `rel` inside `root` (made when missing,
 /// never through a link) named after `name`, or `<name> 2` (` 3`, …) when
 /// that one is taken, and returns the name and the folder's slug.

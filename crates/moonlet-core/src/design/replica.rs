@@ -414,7 +414,11 @@ impl Replicas {
         let name = uuid::Uuid::new_v4().to_string();
         let staged = incoming.join(&name);
         let base = incoming.strip_prefix(&root)?;
+        // A copy is this user's alone, whatever the umask: made private
+        // before it is filled, so no one else can add to it meanwhile.
+        super::fsx::create_private_dir_in(&root, base, &name)?;
         super::fsx::write_tree(&root, base, Path::new(&name), files, true)?;
+        super::fsx::make_private(&root, &base.join(&name))?;
         let there = std::fs::symlink_metadata(&target).is_ok();
         if there && let Some(entries) = super::fsx::read_dir_if_there(&target)? {
             for e in entries.flatten() {
@@ -491,6 +495,35 @@ impl Replicas {
             }
             super::fsx::remove_dir_inside(&root, &incoming.join(name))?;
             std::fs::remove_file(e.path())?;
+        }
+        Ok(())
+    }
+
+    /// Run once at start, before any copy is written: puts back what
+    /// [`Self::recover`] puts back, then drops every other folder a copy
+    /// staged in `.store/incoming` and never swapped in. A first copy
+    /// that failed leaves its staged folder with no note of its place.
+    pub fn clear_staged(&self) -> Result<()> {
+        let root = self.store.root()?.to_path_buf();
+        let incoming = self.repo.join("incoming");
+        // Only a folder of its own: never one a link leads to.
+        match std::fs::symlink_metadata(&incoming) {
+            Ok(m) if !m.is_dir() => bail!("{} is not a folder", incoming.display()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+            Ok(_) => {}
+        }
+        self.recover()?;
+        let Some(entries) = super::fsx::read_dir_if_there(&incoming)? else {
+            return Ok(());
+        };
+        for e in entries.flatten() {
+            // Each removed inside the design folder, through no link.
+            if e.file_type()?.is_dir() {
+                super::fsx::remove_dir_inside(&root, &e.path())?;
+            } else {
+                super::fsx::remove_file_inside(&root, &e.path())?;
+            }
         }
         Ok(())
     }
@@ -721,7 +754,10 @@ fn put_folder(root: &Path, rel: &Path, files: &BTreeMap<String, Vec<u8>>) -> Res
     fsx::make_dirs_inside(root, parent)?;
     let name = format!(".incoming-{}", uuid::Uuid::new_v4());
     let staged = parent.join(&name);
+    // This user's alone, whatever the umask, as in `Replicas::put`.
+    fsx::create_private_dir_in(root, parent, &name)?;
     fsx::write_tree(root, parent, Path::new(&name), files, true)?;
+    fsx::make_private(root, &staged)?;
     let target = root.join(rel);
     if std::fs::symlink_metadata(&target).is_err() {
         fsx::rename_inside(root, &root.join(&staged), &target)?;
@@ -1081,6 +1117,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn clearing_staged_folders_never_follows_a_link_out_of_the_design_folder() {
+        let (home, elsewhere) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let replicas = Replicas::new(home.path());
+        write(elsewhere.path(), "notes.txt", "mine\n");
+        std::fs::create_dir_all(home.path().join("design/.store")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), home.path().join("design/.store/incoming")).unwrap();
+        let _ = replicas.clear_staged();
+        assert_eq!(std::fs::read_to_string(elsewhere.path().join("notes.txt")).unwrap(), "mine\n");
+    }
+
+    /// Each folder and file in `dir`, hidden ones included, with its mode.
+    fn modes(dir: &Path) -> Vec<(String, u32)> {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o777;
+        let mut out = vec![(String::new(), mode(dir))];
+        let mut todo = vec![dir.to_path_buf()];
+        while let Some(at) = todo.pop() {
+            for e in std::fs::read_dir(&at).unwrap() {
+                let path = e.unwrap().path();
+                let rel = path.strip_prefix(dir).unwrap().to_string_lossy().into_owned();
+                out.push((rel, mode(&path)));
+                if path.is_dir() {
+                    todo.push(path);
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[tokio::test]
+    async fn a_copys_folders_and_files_are_this_users_alone() {
+        let (mini, book) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        acme(mini.path());
+        let item = Item::system("w-acme", "acme-web");
+        let owner = Replicas::new(mini.path());
+        let tree = owner.snapshot(&item).await.unwrap();
+        let copy = Replicas::new(book.path());
+        copy.accept(&owner.pack(&tree, &[]).await.unwrap(), &tree)
+            .await
+            .unwrap();
+        copy.apply(&item, &tree, &|_: &ProjectIdentity| None)
+            .await
+            .unwrap();
+        assert_eq!(
+            modes(&book.path().join("design/library/systems/acme-web")),
+            [
+                ("".to_string(), 0o700),
+                ("config.toml".to_string(), 0o600),
+                ("styles.css".to_string(), 0o600),
+                ("tokens".to_string(), 0o700),
+                ("tokens/colors.css".to_string(), 0o600),
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn a_folder_set_aside_by_a_replacement_that_stopped_comes_back() {
         let home = tempfile::tempdir().unwrap();
         let replicas = Replicas::new(home.path());
@@ -1100,6 +1193,32 @@ mod tests {
         replicas.recover().unwrap();
         assert!(replicas.dir(&Item::system("w-acme", "acme-web")).is_ok());
         assert!(!aside.exists());
+    }
+
+    #[tokio::test]
+    async fn folders_staged_by_copies_that_failed_are_gone_after_a_start() {
+        let home = tempfile::tempdir().unwrap();
+        let replicas = Replicas::new(home.path());
+        let incoming = home.path().join("design/.store/incoming");
+        // Two first copies that failed before their swap: no note of a place.
+        write(&incoming.join("0b7e"), "index.html", "<h1>Checkout</h1>\n");
+        write(&incoming.join("9a20"), "pages/cart.html", "<h1>Cart</h1>\n");
+        // A replacement that stopped midway: the old folder comes back.
+        write(
+            &incoming.join("3f1c-old"),
+            "config.toml",
+            "name = \"Acme web\"\ncreated_at = 1\n",
+        );
+        std::fs::create_dir_all(home.path().join("design/library/systems")).unwrap();
+        std::fs::write(incoming.join("3f1c.target"), "library/systems/acme-web").unwrap();
+        replicas.clear_staged().unwrap();
+        assert!(replicas.dir(&Item::system("w-acme", "acme-web")).is_ok());
+        let mut left: Vec<String> = std::fs::read_dir(&incoming)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, Vec::<String>::new());
     }
 
     #[tokio::test]
@@ -1326,6 +1445,24 @@ mod tests {
                 ("comments.json".to_string(), b"[]\n".to_vec()),
                 ("history/1.html".to_string(), b"<main>Old</main>\n".to_vec()),
             ])
+        );
+        // Both this user's alone, whatever the umask.
+        assert_eq!(
+            [modes(&copies.path().join("designs/team")), modes(&copies.path().join(".moonlet/design/team"))],
+            [
+                vec![
+                    ("".to_string(), 0o700),
+                    ("design.toml".to_string(), 0o600),
+                    ("pages".to_string(), 0o700),
+                    ("pages/index.html".to_string(), 0o600),
+                ],
+                vec![
+                    ("".to_string(), 0o700),
+                    ("comments.json".to_string(), 0o600),
+                    ("history".to_string(), 0o700),
+                    ("history/1.html".to_string(), 0o600),
+                ],
+            ]
         );
         // What it held is gone, with nothing hidden left beside it.
         let names: Vec<String> = std::fs::read_dir(copies.path().join("designs")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();

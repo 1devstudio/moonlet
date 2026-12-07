@@ -397,10 +397,17 @@ fn agent_chat_create(launch: &moonlet_core::design::agent::Launch, mode: Option<
         session_id: None,
         env: Default::default(),
         add_dirs: launch.add_dirs.clone(),
-        settings: Some(launch.settings.clone()),
+        // Never moonlet's own state, whatever the agent's mode (SAN-17).
+        settings: Some(moonlet_core::design::agent::deny_state(&launch.settings, &real_home())),
         workspace: profile,
         design: Some(tag),
     }
+}
+
+/// moonlet's home as a real path, as Claude's rules match paths.
+fn real_home() -> PathBuf {
+    let home = moonlet_core::paths::home();
+    home.canonicalize().unwrap_or(home)
 }
 
 /// A design system's or a workspace design's key in the daemon's maps.
@@ -853,6 +860,7 @@ const ON_COPIES: &[&str] = &[
     m::DESIGN_LIST,
     m::DESIGN_CARDS,
     m::DESIGN_FILE,
+    m::DESIGN_STANDALONE,
     m::DESIGN_COMMENTS,
     m::DESIGN_HISTORY,
     m::DESIGN_PAGE,
@@ -869,26 +877,44 @@ const ON_COPIES: &[&str] = &[
     m::DESIGN_RENDER_DONE,
 ];
 
-/// The design system or workspace design a design call names, when the
-/// call is one a copy refuses (X71).
-fn changed_item(method: &str, p: &Value) -> Option<moonlet_core::design::replica::Item> {
+/// The design system or workspace design a design call changes, when the
+/// call is one a copy refuses (X71): none for a call that only reads, or
+/// one that names a session design (its own gate, [`changed_session`]). A
+/// call that changes a design it does not place is refused (SAN-17).
+fn changed_item(method: &str, p: &Value) -> Result<Option<moonlet_core::design::replica::Item>, RpcError> {
     use moonlet_core::design::replica::Item;
     if ON_COPIES.contains(&method) {
-        return None;
+        return Ok(None);
     }
-    let text = |v: &Value, f: &str| v.get(f).and_then(Value::as_str).map(String::from);
+    let text = |v: &Value, f: &str| {
+        v.get(f)
+            .and_then(Value::as_str)
+            .map(String::from)
+            .ok_or_else(|| RpcError::new("invalid_params", format!("{method}: which design it changes is not named")))
+    };
+    // A session's design is left to the session gate only when that gate
+    // names its session: one predicate for both, so no call passes neither.
+    let sessions = changed_session(method, p).is_some();
+    let session = |v: &Value| sessions && v.get("workspace").is_none_or(Value::is_null);
     // A design's check names it in `design`, and reads it unless it fixes
     // its ids; a design system's check rewrites its generated files.
     if method == m::DESIGN_CHECK {
         if let Some(design) = p.get("design").filter(|d| !d.is_null()) {
             let fix = p.get("fix").and_then(Value::as_bool).unwrap_or(false);
-            return fix.then(|| Some(Item::design(&text(design, "workspace")?, &text(design, "slug")?))).flatten();
+            if !fix || session(design) {
+                return Ok(None);
+            }
+            return Ok(Some(Item::design(&text(design, "workspace")?, &text(design, "slug")?)));
         }
-        return Some(Item::system(&text(p, "workspace")?, &text(p, "slug")?));
+        return Ok(Some(Item::system("", &text(p, "slug")?)));
+    }
+    if session(p) {
+        return Ok(None);
     }
     let (workspace, slug) = (text(p, "workspace")?, text(p, "slug")?);
-    let system = method.starts_with("design.system.") || method == m::DESIGN_SETTLE;
-    Some(if system { Item::system(&workspace, &slug) } else { Item::design(&workspace, &slug) })
+    // `design.system.update` updates a session design's copy of its system.
+    let system = (method.starts_with("design.system.") && method != m::DESIGN_SYSTEM_UPDATE) || method == m::DESIGN_SETTLE;
+    Ok(Some(if system { Item::system(&workspace, &slug) } else { Item::design(&workspace, &slug) }))
 }
 
 /// The session whose design a design call names, when the call is one a
@@ -3830,16 +3856,13 @@ impl Daemon {
         }
         // Another member's session's design is read only here (X128).
         if let Some(session) = changed_session(method, &p)
-            && let Some((_, owner, _)) = self.session_copy_owner(&session)
+            && let Some((worker, owner, _)) = self.session_copy_owner(&session)
         {
-            return Err(RpcError::new(
-                "not_owner",
-                format!("this design is a copy from {owner}: its session runs there"),
-            ));
+            return Err(RpcError::new("not_owner", crate::copies::sessions::session_copy_refusal(&worker, &owner)));
         }
         // Another member's design system or design is read only here (X71),
         // and so is one whose owner cannot be told.
-        if let Some(item) = changed_item(method, &p) {
+        if let Some(item) = changed_item(method, &p)? {
             match self.copies.owner_of(&item) {
                 Ok(None) => {}
                 Ok(Some((_, owner, _))) => {
@@ -5100,11 +5123,36 @@ impl Daemon {
 
     /// Who runs a session this member holds copies of the designs of
     /// (X128), when it runs elsewhere: `{worker, name}`.
+    /// A session this member does not run, whose designs the account's
+    /// records name, is another member's: its designs here are copies even
+    /// when what this member notes of them cannot be read (SAN-17), then
+    /// from "another member".
     fn session_copy_owner(&self, session: &str) -> Option<(String, String, bool)> {
         if self.sessions.session(session).is_ok() {
             return None;
         }
-        self.copies.session_copy_owners().remove(session).map(|(_, worker, name)| (worker, name, false))
+        if let Some((_, worker, name)) = self.copies.session_copy_owners().remove(session) {
+            return Some((worker, name, false));
+        }
+        if !self.copies.session_records().values().any(|r| r.session == session) {
+            return None;
+        }
+        // What this member notes of its copies cannot tell: the account's
+        // record of the session can, unless it names this Mac, whose own
+        // session is then gone from here.
+        let me = self.link.info().worker.id;
+        let owner = self
+            .sessions
+            .session_record(session)
+            .and_then(|r| r.get("owner").and_then(Value::as_str).map(String::from))
+            .filter(|o| *o != me);
+        Some(match owner {
+            Some(o) => {
+                let name = self.sessions.member_names().remove(&o).unwrap_or_else(|| o.clone());
+                (o, name, false)
+            }
+            None => (String::new(), "another member".into(), false),
+        })
     }
 
     /// The projects in a workspace's sections, each once.

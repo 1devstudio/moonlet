@@ -428,9 +428,10 @@ pub fn owners_of(
             None if !l.owned => {
                 owners.insert(l.item(), (String::new(), "another member".into(), false));
             }
-            _ => {
-                owners.remove(&l.item());
-            }
+            // Only a record naming this member makes an item its own:
+            // what it keeps only ever adds a refusal, so copies.json alone,
+            // whoever wrote it, never unlocks a copy.
+            _ => {}
         }
     }
     owners
@@ -565,6 +566,14 @@ impl DesignCopies {
     pub fn spawn(self: &Arc<Self>) {
         let me = self.clone();
         tokio::spawn(async move {
+            {
+                // Before any round writes a copy: what a copy that failed
+                // staged and never swapped in.
+                let _one = me.round.lock().await;
+                if let Err(e) = me.replicas.clear_staged() {
+                    tracing::warn!("design copies: {e:#}");
+                }
+            }
             loop {
                 if let Err(e) = me.round().await {
                     tracing::warn!("design copies: {e:#}");
@@ -1529,6 +1538,19 @@ mod tests {
         assert_eq!(owners_of("me", &BTreeMap::new(), &theirs, &named()), studio(checkout()));
         let both = records(&[("d-1", rec(checkout(), "studio", Some("t1"))), ("d-2", rec(checkout(), "me", None))]);
         assert_eq!(owners_of("me", &BTreeMap::new(), &both, &named()), BTreeMap::new());
+    }
+
+    // SAN-17: what this member keeps never makes another member's item its
+    // own. Only a record naming this member does: an entry claiming an
+    // item another member's record names, as a design agent that wrote
+    // copies.json could make, is refused like the copy it is.
+    #[test]
+    fn what_this_member_keeps_never_makes_another_members_item_its_own() {
+        // An entry of its own, or one under the id of this member's own
+        // record, at another member's place.
+        let kept = kept(&[("d-9", Local::of(&checkout(), None, true)), ("d-5", Local::of(&checkout(), None, true))]);
+        let records = records(&[("d-1", rec(checkout(), "studio", Some("t1"))), ("d-5", rec(Item::design("w-1", "billing"), "me", None))]);
+        assert_eq!(owners_of("me", &kept, &records, &named()), studio(checkout()));
     }
 
     // X95: a member older than X95 keeps its systems under a workspace.

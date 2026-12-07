@@ -201,12 +201,8 @@ impl DesignCopies {
     }
 
     fn save_sessions(&self, kept: &BTreeMap<String, Kept>) -> Result<()> {
-        let path = self.session_copies_file();
-        std::fs::create_dir_all(path.parent().context("no folder")?)?;
-        let tmp = path.with_extension(format!("json.{}", uuid::Uuid::new_v4()));
-        std::fs::write(&tmp, serde_json::to_vec_pretty(kept)?)?;
-        std::fs::rename(&tmp, &path)?;
-        Ok(())
+        // This user's alone to read, as copies.json.
+        crate::mobile::write_private(&self.session_copies_file(), &serde_json::to_vec_pretty(kept)?)
     }
 
     /// The account's session design records, by id.
@@ -406,8 +402,14 @@ impl DesignCopies {
                 let r = records.get(id).context("no record")?;
                 self.fetch(tree, items).await?;
                 let at = session_place(&r.session, &self.store.make_copy_shelf(&r.session)?, &r.slug);
+                // Recorded before its folder is written, its tree once the
+                // folder holds it (SAN-13 P9): a stop meanwhile copies it again.
+                kept.insert(id.clone(), Kept { session: r.session.clone(), slug: r.slug.clone(), tree: None, owned: false });
+                self.save_sessions(kept)?;
                 self.replicas.apply_session(&at, tree).await?;
-                kept.insert(id.clone(), Kept { session: r.session.clone(), slug: r.slug.clone(), tree: Some(tree.clone()), owned: false });
+                if let Some(k) = kept.get_mut(id) {
+                    k.tree = Some(tree.clone());
+                }
                 Ok(())
             }
             Step::Drop { id, unrecord } => {
@@ -557,8 +559,36 @@ fn step_session(step: &Step, records: &BTreeMap<String, Rec>) -> Option<String> 
     }
 }
 
+/// Why a session design cannot be changed here, and the way out: its
+/// session runs on member `worker`, named `name`; or, with `worker` empty,
+/// the session is not here and which member runs it cannot be told, as
+/// while this member's notes of its copies cannot be read, or for a
+/// session of this Mac's that was deleted, until the next copy round
+/// removes its designs.
+pub fn session_copy_refusal(worker: &str, name: &str) -> String {
+    if worker.is_empty() {
+        "this design's session is not on this Mac and which member runs it cannot be told here: if the session was deleted here, wait, as its designs go at the next copy round; otherwise, to change it, move the session here from the member that runs it".into()
+    } else {
+        format!("this design is a copy from {name}: its session runs there; to change it here, move the session here")
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    // SAN-17: a refusal names who runs the session, when it can be told,
+    // and how to change the design.
+    #[test]
+    fn a_session_design_refused_here_says_the_way_out() {
+        assert_eq!(
+            super::session_copy_refusal("3c9a5e71", "studio-mini"),
+            "this design is a copy from studio-mini: its session runs there; to change it here, move the session here"
+        );
+        assert_eq!(
+            super::session_copy_refusal("", "another member"),
+            "this design's session is not on this Mac and which member runs it cannot be told here: if the session was deleted here, wait, as its designs go at the next copy round; otherwise, to change it, move the session here from the member that runs it"
+        );
+    }
+
     use super::*;
 
     fn rec(session: &str, slug: &str, tree: Option<&str>) -> Rec {
