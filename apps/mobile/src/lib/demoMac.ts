@@ -204,11 +204,11 @@ export class DemoMac {
       case "team.memory_search":
         return this.searchMemory(h, p.id as string, p.query as string);
       case "team.wiki":
-        return this.wiki(h, p.workspace as string);
+        return this.wiki(h, this.wikiOf(h, p.workspace as string));
       case "team.wiki_read":
-        return this.wikiPage(h, p.workspace as string, p.path as string);
+        return this.wikiPage(h, this.wikiOf(h, p.workspace as string), p.path as string);
       case "team.wiki_search":
-        return this.searchWiki(h, p.workspace as string, p.query as string);
+        return this.searchWiki(h, this.wikiOf(h, p.workspace as string), p.query as string);
       case "team.let_go":
         this.teammate(h, p.id as string);
         h.team = h.team.filter((t) => t.id !== p.id);
@@ -291,6 +291,12 @@ export class DemoMac {
     return Object.entries(files).flatMap(([path, text]) => text.split("\n").flatMap((line, i) => (line.toLowerCase().includes(q) ? [{ path, line: i + 1, text: line.trim() }] : [])));
   }
 
+  /** `workspace` when the demo Mac has it; the daemon refuses any other. */
+  private wikiOf(h: DemoHost, workspace: string): string {
+    if (!h.workspaces.some((w) => w.id === workspace)) throw new DemoError("not_found", "No such workspace.");
+    return workspace;
+  }
+
   private wiki(h: DemoHost, workspace: string): WikiList {
     const pages = (h.wiki[workspace] ?? []).map((w) => {
       const [group, project] = w.path === "index.md" ? ["index" as const] : w.path.startsWith("team/") ? ["team" as const] : ["project" as const, w.path.split("/")[1]];
@@ -306,11 +312,11 @@ export class DemoMac {
     return { text: w.text, changed: w.changed, cut: false };
   }
 
-  /** Up to 3 lines a page, as the daemon finds them. */
+  /** Up to 3 lines a page, as the daemon finds them; `more` when a page had more. */
   private searchWiki(h: DemoHost, workspace: string, query: string): WikiHits {
     const q = query.trim().toLowerCase();
-    const hits = !q ? [] : (h.wiki[workspace] ?? []).flatMap((w) => w.text.split("\n").flatMap((line, i) => (line.toLowerCase().includes(q) ? [{ path: w.path, line: i + 1, text: line.trim() }] : [])).slice(0, 3));
-    return { hits, more: false };
+    const pages = !q ? [] : (h.wiki[workspace] ?? []).map((w) => w.text.split("\n").flatMap((line, i) => (line.toLowerCase().includes(q) ? [{ path: w.path, line: i + 1, text: line.trim() }] : [])));
+    return { hits: pages.flatMap((found) => found.slice(0, 3)), more: pages.some((found) => found.length > 3) };
   }
 
   private emit(host: string, name: string, data: unknown) {

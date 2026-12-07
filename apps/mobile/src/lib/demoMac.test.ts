@@ -287,5 +287,16 @@ describe("the demo Mac (X123)", () => {
       });
       expect(call("demo-mac", "team.wiki", { workspace: "acme" })).toEqual({ available: true, pages: [], more: false });
     });
+
+    // X142: "re" is on lines 1, 3, 6, 8 and 16 of the release page; a page gives 3.
+    it("says a wiki search left lines out, and refuses a workspace it does not know", () => {
+      type Hits = { hits: { path: string; line: number }[]; more: boolean };
+      const found = call<Hits>("demo-mac", "team.wiki_search", { workspace: "personal", query: "re" });
+      expect(found.hits.filter((h) => h.path === "team/release-process.md").map((h) => h.line)).toEqual([1, 3, 6]);
+      expect(found.more).toBe(true);
+      for (const method of ["team.wiki", "team.wiki_read", "team.wiki_search"]) {
+        expect(() => call("demo-mac", method, { workspace: "missing", path: "index.md", query: "re" })).toThrow(expect.objectContaining({ code: "not_found" }));
+      }
+    });
   });
 });
