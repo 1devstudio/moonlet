@@ -2,13 +2,13 @@
 // page. Grouping, titles, ages and search lines come from the desktop's
 // teamWiki.ts. Titles and search lines are teammate-written: text in <bdi>.
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, BookOpen, ChevronLeft, ChevronRight, Clock, Search, Users, X } from "lucide-react";
+import { AlertTriangle, BookmarkCheck, BookOpen, ChevronLeft, ChevronRight, Clock, Search, Users, X } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { DaemonError, rpc } from "@desktop/lib/daemon";
 import { markParts } from "@desktop/lib/artifacts";
 import { openableUrl, renderWikiMarkdown } from "@desktop/lib/markdown";
 import type { WikiHits, WikiList, WikiPage, WikiText } from "@desktop/lib/protocol";
-import { type WikiCall, hitGroups, isStale, type ListAgain, listAgain, listAgainAfterFailure, listWiki, longDate, readerStaleSince, pageTitle, readWikiPage, searchLine, searchNote, searchWiki, shortAge, unavailableLine, wikiGroups, wikiLink } from "@desktop/lib/teamWiki";
+import { type WikiCall, hitGroups, isStale, type ListAgain, listAgain, type OpenRead, listAgainAfterFailure, listWiki, longDate, permanentLine, readerStaleSince, pageTitle, readWikiPage, searchLine, searchNote, searchWiki, shortAge, unavailableLine, wikiGroups, wikiLink } from "@desktop/lib/teamWiki";
 import { ProjectMarkView } from "@desktop/components/SessionRowView";
 import { type Screen, showScreen, useApp } from "../lib/app";
 import { errorText } from "../lib/busy";
@@ -28,7 +28,7 @@ const lists = new Map<string, WikiList>();
 
 /** A workspace's wiki list: the one kept, then read again; with `kept`, a list
  *  already read is used as it is (a page needs only its title and History day). */
-export function useWikiList(host: string, workspace: string, kept = false) {
+export function useWikiList(host: string, workspace: string, kept = false, open: OpenRead | null = null) {
   const key = `${host}/${workspace}`;
   const [list, setList] = useState<WikiList | null>(() => lists.get(key) ?? null);
   const [failed, setFailed] = useState<{ text: string; code: string } | null>(null);
@@ -49,11 +49,14 @@ export function useWikiList(host: string, workspace: string, kept = false) {
   // A page the host has not indexed yet shows its file name: ask again,
   // less often, until it is read or 2 minutes pass (5f), a failed ask
   // included; opening the wiki again starts again.
-  const again = useRef<{ for: WikiList; next: ListAgain | null } | null>(null);
+  const again = useRef<{ for: WikiList; open: string; next: ListAgain | null } | null>(null);
   const [failedAsks, setFailedAsks] = useState(0);
+  const openKey = open ? `${open.path}\n${open.changed}` : "";
   useEffect(() => {
     if (!list) return;
-    if (again.current?.for !== list) again.current = { for: list, next: listAgain(list, again.current?.next ?? null, Date.now()) };
+    if (again.current?.for !== list || again.current.open !== openKey) {
+      again.current = { for: list, open: openKey, next: listAgain(list, again.current?.next ?? null, Date.now(), open) };
+    }
     const next = again.current.next;
     if (!next) return;
     let live = true;
@@ -76,7 +79,8 @@ export function useWikiList(host: string, workspace: string, kept = false) {
       live = false;
       clearTimeout(t);
     };
-  }, [list, host, workspace, key, failedAsks]);
+    // `open` is read through `openKey`.
+  }, [list, host, workspace, key, failedAsks, openKey]);
   return {
     list,
     error: failed?.text ?? null,
@@ -278,7 +282,6 @@ function ListView({ screen }: { screen: WikiScreenRef }) {
 
 function PageView({ screen, path }: { screen: WikiScreenRef; path: string }) {
   const { host, workspace } = screen;
-  const pages = useWikiList(host, workspace, true).list?.pages ?? [];
   const trouble = hostTrouble(useApp((s) => s.hosts[host]));
   const now = useNow();
   const [read, setRead] = useState<{ text?: WikiText; error?: string } | null>(null);
@@ -292,10 +295,13 @@ function PageView({ screen, path }: { screen: WikiScreenRef; path: string }) {
     );
     return () => void (live = false);
   }, [host, workspace, path, round]);
+  // A read newer than the list asks for the list again until it has that change.
+  const pages = useWikiList(host, workspace, true, read?.text ? { path, changed: read.text.changed } : null).list?.pages ?? [];
   const listed = pages.find((p) => p.path === path);
   const title = shownTitle(path, pages);
   const changed = read?.text?.changed ?? listed?.changed;
   const since = changed === undefined ? null : readerStaleSince(changed, listed, now);
+  const permanent = permanentLine(changed, listed);
   const html = useMemo(() => (read?.text ? renderWikiMarkdown(withoutTitle(read.text.text)) : ""), [read?.text]);
   const onClick = (e: React.MouseEvent) => {
     const a = (e.target as HTMLElement).closest("a");
@@ -315,10 +321,17 @@ function PageView({ screen, path }: { screen: WikiScreenRef; path: string }) {
       </h1>
       {changed !== undefined && <span className="text-[13px] text-muted">{`Changed ${longDate(changed)}`}</span>}
       {since && (
-        <span className="flex items-center gap-1.5 text-[13px] text-muted">
-          <Clock size={14} className="flex-none text-blocked" />
-          {`Stale · ${since}`}
-        </span>
+        // One element, named by the whole line: a <p> or <span> may not be named.
+        <div role="group" className="flex items-center gap-1.5 text-[13px] text-muted" aria-label={`Stale, ${since}`}>
+          <Clock size={14} className="flex-none text-blocked" aria-hidden="true" />
+          <span aria-hidden="true">{`Stale · ${since}`}</span>
+        </div>
+      )}
+      {permanent && (
+        <div role="group" className="flex items-center gap-1.5 text-[13px] text-muted" aria-label={permanent.label}>
+          <BookmarkCheck size={14} className="flex-none" aria-hidden="true" />
+          <span aria-hidden="true">{permanent.text}</span>
+        </div>
       )}
       {read === null && <Skeleton />}
       {read?.error && <Failed title={trouble ?? "Couldn't read this page"} error={trouble ? null : read.error} onRetry={() => setRound((r) => r + 1)} />}

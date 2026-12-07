@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { $, $$, browser, expect } from "@wdio/globals";
-import { SESSION, fill, rpc, sel, world } from "../fixtures";
+import { SESSION, fill, labelNamesIn, rpc, sel, world } from "../fixtures";
 
 const w = world();
 const wikiDir = () => path.join(w.home, "team", ".shared", rpc<{ id: string }[]>(w, "workspace.list", {})[0].id, "wiki");
@@ -93,6 +93,41 @@ describe("team wiki", () => {
       await expect($(`${reader}//article`)).toHaveText(expect.stringContaining("Open safe txt.exe or safe txt.exe."));
     } finally {
       fs.unlinkSync(page);
+    }
+  });
+
+  it("shows an old permanent page without Stale in its row, and Permanent under its date, where an old page shows Stale (5g)", async () => {
+    const yearAgo = new Date(Date.now() - 365 * 86_400_000);
+    const kept = path.join(wiki, "team", "naming.md");
+    const old = path.join(wiki, "team", "old-rule.md");
+    fs.writeFileSync(kept, "# Naming\n\n## Current\n\nPermanent: yes\n\nKebab case for every file.\n\n## History\n\n- 2025-01-02: confirmed by the user.\n");
+    fs.writeFileSync(old, "# Old rule\n\n## Current\n\nShip on Fridays.\n\n## History\n\n- 2025-01-02: agreed.\n");
+    for (const f of [kept, old]) fs.utimesSync(f, yearAgo, yearAgo);
+    try {
+      await $(sel.sessionRow(SESSION)).click();
+      await $('//section[@aria-label="Team"]//div[@role="button"][@data-team-wiki]').click();
+      const keptRow = $(`${list}//button[@data-page="team/naming.md"]`);
+      const oldRow = $(`${list}//button[@data-page="team/old-rule.md"]`);
+      // Indexed: the titles are read, and the old page is stale.
+      await expect(keptRow).toHaveText(expect.stringContaining("Naming"));
+      await expect(oldRow).toHaveText(expect.stringContaining("Stale"));
+      await expect(keptRow).not.toHaveText(expect.stringContaining("Stale"));
+      // Its age shows as for any page.
+      await expect(keptRow).toHaveText(expect.stringMatching(/\d+ (mo|yr)/));
+      await oldRow.click();
+      // A screen reader is told the whole line, by one element's name.
+      await browser.waitUntil(async () => (await labelNamesIn(reader)).some((n) => n.startsWith("Stale, ")), { timeoutMsg: "no Stale line named for a screen reader" });
+      const stale = (await labelNamesIn(reader)).filter((n) => n.startsWith("Stale, "));
+      expect(stale).toEqual([expect.stringMatching(/^Stale, no History entry since \d{1,2} Jan 2025$/)]);
+      expect(await labelNamesIn(reader)).not.toContain("Permanent, doesn't go stale");
+      await keptRow.click();
+      await expect($(`${reader}//*[@aria-label="Permanent, doesn't go stale"]`)).toHaveText("Permanent · doesn't go stale");
+      expect((await labelNamesIn(reader)).filter((n) => n.startsWith("Permanent") || n.startsWith("Stale"))).toEqual(["Permanent, doesn't go stale"]);
+      // The page's own line stays in its text.
+      await expect($(`${reader}//article`)).toHaveText(expect.stringContaining("Permanent: yes"));
+    } finally {
+      fs.unlinkSync(kept);
+      fs.unlinkSync(old);
     }
   });
 

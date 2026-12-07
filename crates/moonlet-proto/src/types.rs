@@ -1204,6 +1204,10 @@ pub struct WikiPage {
     /// once it is read, within seconds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pending: bool,
+    /// Its Current part has a `Permanent: yes` line in its first 64 KiB
+    /// (5g): the app never marks it stale.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub permanent: bool,
 }
 
 /// A wiki page's text, at most 1 MiB of it (X142).

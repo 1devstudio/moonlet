@@ -76,7 +76,7 @@ const DAY = 86_400_000;
 /** A page carries a "Stale" badge this many days after its newest History day (U5). */
 export const STALE_DAYS = 90;
 
-type Dated = Pick<WikiPage, "changed" | "history" | "pending">;
+type Dated = Pick<WikiPage, "changed" | "history" | "pending" | "permanent">;
 
 /** The newest History day at local midnight, if the page has one. */
 function historyDay(p: Dated): number | null {
@@ -95,7 +95,7 @@ function staleFrom(p: Dated): number {
 
 /** Whether a page is stale: never while the host's index has not read it (5f). */
 export function isStale(p: Dated, now: number): boolean {
-  return !p.pending && now - staleFrom(p) >= STALE_DAYS * DAY;
+  return !p.pending && !p.permanent && now - staleFrom(p) >= STALE_DAYS * DAY;
 }
 
 /**
@@ -108,11 +108,25 @@ export function staleSince(p: Dated, now: number): string | null {
   return historyDay(p) === null ? `no change since ${longDate(p.changed)}` : `no History entry since ${longDate(staleFrom(p))}`;
 }
 
+/** Whether the list's facts are about the text that was read, changed at
+ *  `changed`: not when the list lacks the page, or read it before or after. */
+function listedForRead(changed: number | undefined, listed: WikiPage | undefined): listed is WikiPage {
+  return !!listed && (changed === undefined || listed.changed === changed);
+}
+
 /** The stale line of an open page, `changed` its read's change time: its
- *  History day comes from the list, and a page the list lacks, or the host
- *  has not indexed yet, has none (5f). */
+ *  History day comes from the list, and a page the list lacks, has not
+ *  indexed yet (5f), or listed at another change, has none. */
 export function readerStaleSince(changed: number, listed: WikiPage | undefined, now: number): string | null {
-  return staleSince({ changed, history: listed?.history, pending: !listed || listed.pending }, now);
+  const same = listedForRead(changed, listed);
+  return staleSince({ changed, history: listed?.history, pending: !same || listed.pending, permanent: same && listed.permanent }, now);
+}
+
+/** The line an open permanent page shows where a stale one shows Stale
+ *  (5g): its words, and how a screen reader says them; null for any other
+ *  page, as the list has it, and while the list is of another change. */
+export function permanentLine(changed: number | undefined, listed: WikiPage | undefined): { text: string; label: string } | null {
+  return listedForRead(changed, listed) && listed.permanent ? { text: "Permanent · doesn't go stale", label: "Permanent, doesn't go stale" } : null;
 }
 
 type AgeUnit = "h" | "d" | "wk" | "mo" | "yr";
@@ -297,13 +311,21 @@ export interface ListAgain {
   since: number;
 }
 
+/** The page open in the reader: its path and its read's change time. */
+export interface OpenRead {
+  path: string;
+  changed: number;
+}
+
 /** When to ask for the list again: while the host has not indexed a page
- *  yet, 2 s, then twice as long each time up to 30 s, and no more once the
- *  same pages have waited 2 minutes (a page may never be read; opening the
- *  wiki again starts again). Other pages pending start again at 2 s; none pending, null. */
-export function listAgain(l: Pick<WikiList, "pages">, last: ListAgain | null, now: number): ListAgain | null {
+ *  yet, or the open page was read at a change newer than the list has (its
+ *  line waits for the list), 2 s, then twice as long each time up to 30 s,
+ *  and no more once the same pages have waited 2 minutes (a page may never
+ *  be read; opening the wiki again starts again). Other pages pending start
+ *  again at 2 s; none pending, null. */
+export function listAgain(l: Pick<WikiList, "pages">, last: ListAgain | null, now: number, open?: OpenRead | null): ListAgain | null {
   const pending = l.pages
-    .filter((p) => p.pending)
+    .filter((p) => p.pending || (open && p.path === open.path && p.changed < open.changed))
     .map((p) => p.path)
     .join("\n");
   if (!pending) return null;

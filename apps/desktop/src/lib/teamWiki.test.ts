@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { markParts } from "./artifacts";
 import { firstPage, groupLabel, headLine, pageCount, shownRows, historyGo, historyStep, searchLine, searchNote, unavailableLine, hitGroups, wikiLink, isStale, staleSince, longDate, pageTitle, readFailHint, rowLabel, shortAge, wikiGroups } from "./teamWiki";
-import { ageWords, hitText, listAgain, listAgainAfterFailure, readerStaleSince, NO_READS, readFinished, readStarted } from "./teamWiki";
+import { ageWords, hitText, listAgain, permanentLine, readerStaleSince, listAgainAfterFailure, NO_READS, readFinished, readStarted } from "./teamWiki";
 
 const page = (path: string, title: string, changed = 0, group?: "index" | "team" | "project", project?: string) => ({
   path,
@@ -410,6 +410,32 @@ describe("listAgain", () => {
     expect(listAgain({ pages: [] }, null, 0)).toBeNull();
   });
 
+  it("asks again while the open page's read is newer than the list, and once the list has it the page's line shows", () => {
+    const old = Date.UTC(2025, 0, 2);
+    const now = Date.UTC(2026, 0, 2);
+    const listed = { pages: [{ ...page("team/rules.md"), changed: old, permanent: true }] };
+    const open = { path: "team/rules.md", changed: old + 1 };
+    // Edited since the list was read: no line yet, and the list is asked for again, on the same waits.
+    expect(permanentLine(open.changed, listed.pages[0])).toBeNull();
+    const out: number[] = [];
+    let t = 0;
+    let last = listAgain(listed, null, t, open);
+    while (last && out.length < 20) {
+      out.push(last.delay);
+      t += last.delay;
+      last = listAgain(listed, last, t, open);
+    }
+    expect(out).toEqual([2000, 4000, 8000, 16000, 30000, 30000, 30000]);
+    // The list now has that change: no more asks, and the line is back.
+    const caught = { pages: [{ ...listed.pages[0], changed: old + 1 }] };
+    expect(listAgain(caught, last, t, open)).toBeNull();
+    expect(permanentLine(open.changed, caught.pages[0])?.text).toBe("Permanent · doesn't go stale");
+    // A read the list is already newer than, or the same, asks nothing.
+    expect(listAgain(listed, null, 0, { path: "team/rules.md", changed: old })).toBeNull();
+    expect(listAgain(listed, null, 0, { path: "team/rules.md", changed: old - 1 })).toBeNull();
+    expect(readerStaleSince(old + 1, caught.pages[0], now)).toBeNull();
+  });
+
   it("keeps asking after an ask that failed, on the same waits and within the same 2 minutes", () => {
     const out: number[] = [];
     let now = 0;
@@ -431,5 +457,28 @@ describe("readerStaleSince", () => {
     expect(readerStaleSince(old, listed, now)).toBe("no History entry since 2 Jan 2026");
     expect(readerStaleSince(old, undefined, now)).toBeNull();
     expect(readerStaleSince(old, { ...listed, history: undefined, pending: true }, now)).toBeNull();
+  });
+});
+
+describe("permanent pages (5g)", () => {
+  const now = new Date(2026, 11, 6).getTime();
+  const old = new Date(2025, 0, 2).getTime();
+  const page = { path: "team/naming.md", group: "team" as const, title: "Naming", changed: old, history: "2025-01-02", permanent: true };
+  it("never marks a permanent page stale, however old its History day or file, and keeps the 90-day rule for every other page", () => {
+    expect(isStale(page, now)).toBe(false);
+    expect(isStale({ ...page, history: undefined }, now)).toBe(false);
+    expect(readerStaleSince(old, page, now)).toBeNull();
+    expect(isStale({ ...page, permanent: false }, now)).toBe(true);
+    expect(readerStaleSince(old, { ...page, permanent: undefined }, now)).toBe("no History entry since 2 Jan 2025");
+    // The page changed since the list was read: its listed state is not this text's.
+    expect(readerStaleSince(old + 1, page, now)).toBeNull();
+  });
+
+  it("gives an open permanent page its Permanent line and spoken label, and no other page any", () => {
+    expect(permanentLine(old, page)).toEqual({ text: "Permanent · doesn't go stale", label: "Permanent, doesn't go stale" });
+    expect(permanentLine(old, { ...page, permanent: false })).toBeNull();
+    expect(permanentLine(old, undefined)).toBeNull();
+    // Opened after it changed: the list's Permanent may be gone from this text.
+    expect(permanentLine(old + 1, page)).toBeNull();
   });
 });

@@ -56,6 +56,8 @@ export interface DemoWikiPage {
   path: string;
   text: string;
   changed: number;
+  /** Its Current part says `Permanent: yes` (5g). */
+  permanent?: boolean;
 }
 
 export interface DemoMemory {
@@ -116,8 +118,9 @@ function demoWiki(now: number): DemoWikiPage[] {
   const on = (daysAgo: number) => longDate(now - daysAgo * DAY);
   const page = (path: string, daysAgo: number, lines: string[]): DemoWikiPage => ({ path, changed: now - daysAgo * DAY, text: `${lines.join("\n")}\n` });
   return [
-    page("index.md", 0.1, ["# Index", "", "## Team-wide", "", "- [Code review](team/code-review.md)", "- [Onboarding a teammate](team/onboarding.md)", "- [Release process](team/release-process.md)", "", "## storefront", "", "- [Checkout](projects/storefront/checkout.md)", "- [React upgrades](projects/storefront/react-upgrades.md)"]),
+    page("index.md", 0.1, ["# Index", "", "## Team-wide", "", "- [Code review](team/code-review.md)", "- [Naming](team/naming.md)", "- [Onboarding a teammate](team/onboarding.md)", "- [Release process](team/release-process.md)", "", "## storefront", "", "- [Checkout](projects/storefront/checkout.md)", "- [React upgrades](projects/storefront/react-upgrades.md)"]),
     page("team/code-review.md", 6, ["# Code review", "", "## Current", "", "- Two approvals before a merge to `main`; one for docs.", "- Quinn tests every upgrade before it merges.", "", "## History", "", `- ${on(6)} · Docs need one approval.`, "", "## Sources", "", "- [Release process](release-process.md)"]),
+    { ...page("team/naming.md", 400, ["# Naming", "", "## Current", "", "Permanent: yes", "", "- Files and folders are named in kebab case: `release-checklist.md`.", "", "## History", "", `- ${on(400)} · Confirmed by the user as permanent.`]), permanent: true },
     page("team/onboarding.md", 150, ["# Onboarding a teammate", "", "## Current", "", "- A new teammate reads `TEAM.md` and this wiki's index first.", "", "## History", "", `- ${on(150)} · Page started.`]),
     page("team/release-process.md", 2, ["# Release process", "", "## Current", "", "- The phone app goes to TestFlight from Demo Mac every weekday at 18:00.", "- A release needs two approvals; see [Code review](code-review.md).", "", "![The release checklist](https://example.com/checklist.png)", "", "## History", "", `- ${on(2)} · Builds moved to Demo Mac.`, "", "## Sources", "", "- [Storefront pull request #128](https://github.com/acme/storefront/pull/128)"]),
     page("projects/storefront/checkout.md", 1, ["# Checkout", "", "## Current", "", "- Totals round half up, to the cent, after tax.", "", "| Case | Before | After | Note |", "| --- | --- | --- | --- |", "| 0.125 | 0.12 | 0.13 | half up after tax, as the partner's invoices |", "", "```ts", "export const total = (cents: number, tax: number) => Math.round(cents * (1 + tax));", "```", "", "## History", "", `- ${on(1)} · Rounding after tax, SHOP-201.`]),

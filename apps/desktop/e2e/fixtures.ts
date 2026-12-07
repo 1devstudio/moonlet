@@ -475,3 +475,20 @@ export async function run(command: string) {
     el?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   }, commandInput);
 }
+
+/** The names a screen reader is given by `aria-label` inside the element at
+ *  XPath `root`. ARIA 1.2 does not allow naming some roles, so a label on
+ *  them is dropped: a `<p>` (paragraph), a `<span>` or `<div>` with no role
+ *  (generic) and the like give no name. */
+export async function labelNamesIn(root: string): Promise<string[]> {
+  return browser.execute((xp: string) => {
+    const NOT_NAMED = ["caption", "code", "deletion", "emphasis", "generic", "insertion", "mark", "none", "paragraph", "presentation", "strong", "subscript", "superscript", "suggestion", "term", "time"];
+    const IMPLICIT: Record<string, string> = { p: "paragraph", span: "generic", div: "generic", b: "generic", i: "generic", code: "code", em: "emphasis", strong: "strong", del: "deletion", ins: "insertion", sub: "subscript", sup: "superscript", time: "time", mark: "mark" };
+    const top = document.evaluate(xp, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue as Element | null;
+    if (!top) return [];
+    return [...top.querySelectorAll("[aria-label]")]
+      .filter((el) => el.getAttribute("aria-hidden") !== "true" && !el.closest('[aria-hidden="true"]'))
+      .filter((el) => !NOT_NAMED.includes(el.getAttribute("role")?.trim().split(/\s+/)[0] ?? IMPLICIT[el.localName] ?? ""))
+      .map((el) => el.getAttribute("aria-label") ?? "");
+  }, root);
+}

@@ -1124,6 +1124,8 @@ export interface WikiPage {
   history?: string;
   /** Not read into the host's wiki index yet (5f): titled by its file name, with no History day, and never shown stale until it is read. */
   pending?: boolean;
+  /** Its Current part says `Permanent: yes` (5g): never shown stale. */
+  permanent?: boolean;
 }
 
 /** A wiki page, at most 1 MiB of it: `team.wiki_read`. */

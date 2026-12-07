@@ -2,7 +2,7 @@
 // A list column (index, Team-wide, each project, or search hits) and a
 // reader. Titles and search lines are teammate-written: text only, in <bdi>.
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { AlertTriangle, ChevronLeft, ChevronRight, Search, Users } from "lucide-react";
+import { AlertTriangle, BookmarkCheck, ChevronLeft, ChevronRight, Search, Users } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { markParts } from "../lib/artifacts";
 import { cx } from "../lib/cx";
@@ -23,12 +23,14 @@ import {
   hitGroups,
   isStale,
   type ListAgain,
+  type OpenRead,
   listAgain,
   listAgainAfterFailure,
   listWiki,
   longDate,
   pageTitle,
   readFailHint,
+  permanentLine,
   readFinished,
   readStarted,
   readerStaleSince,
@@ -166,7 +168,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
   // New results (or the list again) show from the top.
   useEffect(() => scroller.current?.scrollTo({ top: 0 }), [hits]);
 
-  const again = useRef<{ for: WikiList; next: ListAgain | null } | null>(null);
+  const again = useRef<{ for: WikiList; open: string; next: ListAgain | null } | null>(null);
   const load = useCallback(() => {
     again.current = null;
     setListError(null);
@@ -181,13 +183,18 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
     );
   }, [call, workspace]);
   useEffect(load, [load]);
-  // A page the host has not indexed yet shows its file name: ask again,
-  // less often, until it is read or 2 minutes pass (5f), a failed ask
-  // included; opening the wiki again starts again.
+  // A page the host has not indexed yet shows its file name, and an open
+  // page read at a newer change than the list waits for its line: ask
+  // again, less often, until the list has it or 2 minutes pass (5f), a
+  // failed ask included; opening the wiki again starts again.
   const [failedAsks, setFailedAsks] = useState(0);
+  const openRead: OpenRead | null = page?.read ? { path: page.path, changed: page.read.changed } : null;
+  const openKey = openRead ? `${openRead.path}\n${openRead.changed}` : "";
   useEffect(() => {
     if (!list) return;
-    if (again.current?.for !== list) again.current = { for: list, next: listAgain(list, again.current?.next ?? null, Date.now()) };
+    if (again.current?.for !== list || again.current.open !== openKey) {
+      again.current = { for: list, open: openKey, next: listAgain(list, again.current?.next ?? null, Date.now(), openRead) };
+    }
     const next = again.current.next;
     if (!next) return;
     let live = true;
@@ -201,7 +208,8 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
       live = false;
       clearTimeout(t);
     };
-  }, [list, call, workspace, failedAsks]);
+    // `openRead` is read through `openKey`.
+  }, [list, call, workspace, failedAsks, openKey]);
 
   const readPage = useCallback(
     (path: string) => {
@@ -371,16 +379,26 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
     }
     if (!page.read) return <Skeleton rows={7} />;
     const changed = page.read.changed;
-    // The read's change time is newer than the list's; History comes from the list.
+    // History and Permanent come from the list, and count only while it lists this change.
     const since = readerStaleSince(changed, current, now);
+    const permanent = permanentLine(changed, current);
     return (
       <>
         {meta(changed)}
         {since && (
-          <p className="m-0 flex items-center gap-2 pt-2 ui-text-12.5 text-muted" aria-label={`Stale, ${since}`}>
-            <StaleBadge />
-            <span aria-hidden="true">{`· ${since}`}</span>
-          </p>
+          // One element, named by the whole line: a <p> may not be named.
+          <div role="group" className="flex items-center gap-2 pt-2 ui-text-12.5 text-muted" aria-label={`Stale, ${since}`}>
+            <span aria-hidden="true" className="contents">
+              <StaleBadge />
+              <span>{`· ${since}`}</span>
+            </span>
+          </div>
+        )}
+        {permanent && (
+          <div role="group" className="flex items-center gap-2 pt-2 ui-text-12.5 text-muted" aria-label={permanent.label}>
+            <BookmarkCheck size={14} className="shrink-0" aria-hidden="true" />
+            <span aria-hidden="true">{permanent.text}</span>
+          </div>
         )}
         {page.read.cut && <p className="m-0 pt-2 ui-text-12.5 text-muted">Only the page's first MiB is shown.</p>}
         <article
