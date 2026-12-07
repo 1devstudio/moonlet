@@ -565,13 +565,13 @@ cmd_status() {
 }
 
 cmd_down() {
-  local id ok st p busy="" v f
+  local id ok st p busy="" v f incomplete=""
   load_root
   # 1. Phones: revoke each, then phone access off.
   if daemon_up; then
     for id in $(rpc mobile.status | json 'v.devices.map(d => d.id).join(" ")'); do
       ok=$(rpc mobile.revoke "{\"id\":\"$id\"}" | json 'v')
-      [ "$ok" = true ] && say "phone $id: revoked" || say "phone $id: revoke answered $ok"
+      [ "$ok" = true ] && say "phone $id: revoked" || { say "phone $id: revoke answered $ok"; incomplete=1; }
     done
     st=$(rpc mobile.set_enabled '{"enabled":false}' | json '({enabled: v.enabled, devices: v.devices})')
     say "phone access: $st"
@@ -596,9 +596,9 @@ cmd_down() {
   for p in $(cat "$ROOT/ports.txt" 2>/dev/null); do
     port_busy "$p" && busy="$busy $p"
   done
-  [ -z "$busy" ] && say "ports free" || say "ports still busy:$busy (not this run's processes)"
+  [ -z "$busy" ] && say "ports free" || { say "ports still busy:$busy (not this run's processes)"; incomplete=1; }
   v=$(leftovers)
-  [ -z "$v" ] && say "no process left with HOME=$UH" || say "still running with HOME=$UH: $v"
+  [ -z "$v" ] && say "no process left with HOME=$UH" || { say "still running with HOME=$UH: $v"; incomplete=1; }
   v=$(git -C "$WT" status --porcelain)
   say "worktree $WT: ${v:+NOT }clean"
   if [ $PURGE = 1 ]; then
@@ -607,6 +607,7 @@ cmd_down() {
   else
     say "kept $ROOT for review (--purge removes it)"
   fi
+  [ -z "$incomplete" ] || die "down: incomplete, see above"
 }
 
 cmd_restart_daemon() {

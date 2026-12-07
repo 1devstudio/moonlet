@@ -54,7 +54,7 @@ async function answers(port) {
 // Even a run a broken guard lets through stays off the default ports.
 const anyPort = (port) => ["--listener-port", String(port)];
 
-const up = (home, root, port) => ["up", "--root", root, "--no-build", "--no-daemon", "--listener-port", String(port), "--node", process.execPath];
+const up = (root, port) => ["up", "--root", root, "--no-build", "--no-daemon", "--listener-port", String(port), "--node", process.execPath];
 
 test("up refuses a run folder inside ~/.moonlet and creates nothing", async (t) => {
   const { home } = scratch(t);
@@ -97,7 +97,7 @@ test("up refuses to start when a port it needs is busy", async (t) => {
   const port = busy.address().port;
   try {
     const root = path.join(dir, "run");
-    const r = qa(home, up(home, root, port));
+    const r = qa(home, up(root, port));
     assert.equal(r.code, 1);
     assert.match(r.out, new RegExp(`refusing to start: port\\(s\\) ${port} busy`));
     assert.equal(fs.existsSync(root), false);
@@ -110,7 +110,7 @@ test("down stops what up started, twice without harm, and keeps the run folder u
   const { dir, home } = scratch(t);
   const root = path.join(dir, "run");
   const port = await freePort();
-  const started = qa(home, up(home, root, port));
+  const started = qa(home, up(root, port));
   assert.equal(started.code, 0, started.out);
   assert.equal(await answers(port), 204);
 
@@ -137,7 +137,7 @@ test("down stops what up started, twice without harm, and keeps the run folder u
 test("down leaves alone a recorded pid that is not this run's", async (t) => {
   const { dir, home } = scratch(t);
   const root = path.join(dir, "run");
-  const started = qa(home, up(home, root, await freePort()));
+  const started = qa(home, up(root, await freePort()));
   assert.equal(started.code, 0, started.out);
   // Another process, as if the pid had been reused, recorded under a name up uses.
   const other = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { env: { HOME: home }, stdio: "ignore" });
@@ -156,7 +156,7 @@ test("down leaves alone a recorded pid that is not this run's", async (t) => {
 test("the daemon is not started unless the bin folder's claude is the stub", async (t) => {
   const { dir, home } = scratch(t);
   const root = path.join(dir, "run");
-  const started = qa(home, up(home, root, await freePort()));
+  const started = qa(home, up(root, await freePort()));
   assert.equal(started.code, 0, started.out);
   try {
     const ok = qa(home, ["check-claude", "--root", root]);
@@ -178,7 +178,7 @@ test("the daemon is not started unless the bin folder's claude is the stub", asy
 test("the daemon is not started when its login shell finds another claude first", async (t) => {
   const { dir, home } = scratch(t);
   const root = path.join(dir, "run");
-  const started = qa(home, up(home, root, await freePort()));
+  const started = qa(home, up(root, await freePort()));
   assert.equal(started.code, 0, started.out);
   try {
     const other = path.join(dir, "other-bin");
@@ -337,4 +337,21 @@ test("status does not take another process on up's old pid for a running up", as
   fs.writeFileSync(path.join(root, "up.status"), `up: running, pid ${process.pid}, since 2026-12-07 01:00:00\n`);
   const status = qa(home, ["status", "--root", root]);
   assert.match(status.out, new RegExp(`up: stopped part way, with no result \\(pid ${process.pid} is gone\\)`));
+});
+
+test("down fails, and says why, when a port of the run is still busy after it", async (t) => {
+  const { dir, home } = scratch(t);
+  const root = path.join(dir, "run");
+  const port = await freePort();
+  assert.equal(qa(home, up(root, port)).code, 0);
+  // The listener goes, and another process takes its port before down runs.
+  process.kill(Number(fs.readFileSync(path.join(root, "pids", "listener.pid"), "utf8")));
+  for (let i = 0; i < 50 && (await answers(port)) !== null; i++) await new Promise((r) => setTimeout(r, 100));
+  const other = net.createServer().listen(port, "127.0.0.1");
+  await new Promise((r) => other.once("listening", r));
+  t.after(() => other.close());
+  const r = qa(home, ["down", "--root", root]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, new RegExp(`ports still busy: ${port} \\(not this run's processes\\)`));
+  assert.match(r.out, /down: incomplete, see above/);
 });

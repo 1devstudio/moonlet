@@ -32,7 +32,7 @@ Node 24, pnpm and cargo must be on `PATH` (or give `--node`). The phones need Pl
 
 ## What `down` does
 
-In this order: revokes each paired device (each must answer `true`), turns phone access off and shows the status; stops the phone server with its bridges and WebKit, then Vite; ends the WebDriver session, stops the app, then the watcher; stops the daemon only if `ps eww` shows this run's `MOONLET_HOME`; stops the listener. Each process is stopped by the pid `up` saved, and only after `ps eww` shows it belongs to this run (its `HOME`, or for `/bin/bash`, which hides its environment, the run folder on its command line). A pid that is not this run's is left alone. Nothing is matched by name. Then it checks that the run's ports are free, that no process still has the run's `HOME`, and whether the checkout is clean.
+In this order: revokes each paired device (each must answer `true`), turns phone access off and shows the status; stops the phone server with its bridges and WebKit, then Vite; ends the WebDriver session, stops the app, then the watcher; stops the daemon only if `ps eww` shows this run's `MOONLET_HOME`; stops the listener. Each process is stopped by the pid `up` saved, and only after `ps eww` shows it belongs to this run (its `HOME`, or for `/bin/bash`, which hides its environment, the run folder on its command line). A pid that is not this run's is left alone. Nothing is matched by name. Then it checks that the run's ports are free, that no process still has the run's `HOME`, and whether the checkout is clean. It exits 1 (`down: incomplete`) when a revoke did not answer `true`, a port is still busy or a process still has the run's `HOME`.
 
 ## The run folder
 
