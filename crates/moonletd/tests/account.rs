@@ -1340,6 +1340,87 @@ async fn copies_whose_notes_are_emptied_or_gone_stay_the_owners_and_are_never_pu
     }
 }
 
+/// Every call that changes a design, with its params for design `slug` of
+/// workspace `ws`: those that start an agent last, `remove` at the end.
+fn design_changes(ws: &str, slug: &str) -> Vec<(&'static str, Value)> {
+    let d = |extra: Value| {
+        let mut v = json!({ "workspace": ws, "slug": slug });
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        v
+    };
+    vec![
+        ("design.viewport", d(json!({ "viewport": "390x844" }))),
+        ("design.comment.put", d(json!({ "page": "index", "mid": "m1", "tag": "main", "comment": "Bigger" }))),
+        ("design.comment.resolve", d(json!({ "n": 1 }))),
+        ("design.write_page", d(json!({ "page": "index", "html": "<main data-mid=\"m1\">Changed</main>\n", "base_version": "0" }))),
+        ("design.snapshot.restore", d(json!({ "n": 1 }))),
+        ("design.check", json!({ "design": { "workspace": ws, "slug": slug }, "fix": true })),
+        ("design.share", d(json!({}))),
+        ("design.unshare", d(json!({ "into": ws }))),
+        ("design.agent.start", d(json!({ "fresh": false }))),
+        ("design.remove", d(json!({}))),
+    ]
+}
+
+/// [`design_changes`] for design system `slug`.
+fn system_changes(ws: &str, slug: &str) -> Vec<(&'static str, Value)> {
+    let s = |extra: Value| {
+        let mut v = json!({ "workspace": ws, "slug": slug });
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        v
+    };
+    vec![
+        ("design.system.progress", s(json!({ "step": "tokens", "summary": "Colors" }))),
+        ("design.system.synced", s(json!({}))),
+        ("design.check", s(json!({}))),
+        ("design.settle", s(json!({ "card": "button", "choice": "mine" }))),
+        ("design.system.sync", s(json!({}))),
+        ("design.system.remove", s(json!({}))),
+    ]
+}
+
+// SAN-17 G3: every call that changes a design system or a design is
+// refused on a copy, and none of them is refused as a copy on this Mac's
+// own (those that would start an agent are left out there).
+#[tokio::test]
+async fn every_call_that_changes_a_design_is_refused_on_a_copy_and_not_on_this_macs_own() {
+    let (mini, addr) = central().await;
+    let book = mac(BOOK, "Alex's MacBook Pro").await;
+    link(&book, &mini, &addr, "Alex's MacBook Pro").await;
+    let minis = mini.workspaces().await[0].id.clone();
+    within(Duration::from_secs(10), "both Personal on the MacBook", || async { book.names().await.len() == 2 }).await;
+    for (d, name) in [(&mini, "Acme web"), (&book, "Billing web")] {
+        let _: Value = d
+            .call(
+                "design.system.create",
+                json!({ "workspace": minis, "name": name, "sources": [], "cover": "none", "agent": false }),
+            )
+            .await;
+    }
+    design_folder(&mini, &minis, "checkout", "Pay");
+    design_folder(&book, &minis, "billing", "Invoices");
+    within(Duration::from_secs(15), "each member's items on the other", || async {
+        let (on_book, on_mini) = (designs_listed(&book, &minis).await, designs_listed(&mini, &minis).await);
+        on_book.iter().any(|(s, o, _)| s == "checkout" && o.is_string())
+            && on_mini.iter().any(|(s, o, _)| s == "billing" && *o == json!(BOOK))
+            && owner_of(&mini, &minis, "billing-web").await == json!({ "worker": BOOK, "name": "Alex's MacBook Pro" })
+            && owner_of(&book, &minis, "acme-web").await.is_object()
+    })
+    .await;
+    let copies = design_changes(&minis, "checkout").into_iter().chain(system_changes(&minis, "acme-web"));
+    for (method, params) in copies {
+        let refused = try_call(&book, method, params).await.unwrap_err();
+        assert!(refused.contains("not_owner"), "{method} on a copy: {refused}");
+    }
+    let starts_an_agent = ["design.agent.start", "design.settle", "design.system.sync", "design.share", "design.unshare"];
+    let own = design_changes(&minis, "billing").into_iter().chain(system_changes(&minis, "billing-web"));
+    for (method, params) in own.filter(|(m, _)| !starts_an_agent.contains(m)) {
+        if let Err(e) = try_call(&book, method, params).await {
+            assert!(!e.contains("not_owner"), "{method} on the MacBook's own: {e}");
+        }
+    }
+}
+
 /// `method` on `d`, with its error's code when it fails.
 async fn try_call(d: &Daemon, method: &str, params: Value) -> Result<Value, String> {
     d.app()

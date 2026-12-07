@@ -853,6 +853,7 @@ const ON_COPIES: &[&str] = &[
     m::DESIGN_LIST,
     m::DESIGN_CARDS,
     m::DESIGN_FILE,
+    m::DESIGN_STANDALONE,
     m::DESIGN_COMMENTS,
     m::DESIGN_HISTORY,
     m::DESIGN_PAGE,
@@ -869,26 +870,41 @@ const ON_COPIES: &[&str] = &[
     m::DESIGN_RENDER_DONE,
 ];
 
-/// The design system or workspace design a design call names, when the
-/// call is one a copy refuses (X71).
-fn changed_item(method: &str, p: &Value) -> Option<moonlet_core::design::replica::Item> {
+/// The design system or workspace design a design call changes, when the
+/// call is one a copy refuses (X71): none for a call that only reads, or
+/// one that names a session design (its own gate, [`changed_session`]). A
+/// call that changes a design it does not place is refused (SAN-17).
+fn changed_item(method: &str, p: &Value) -> Result<Option<moonlet_core::design::replica::Item>, RpcError> {
     use moonlet_core::design::replica::Item;
     if ON_COPIES.contains(&method) {
-        return None;
+        return Ok(None);
     }
-    let text = |v: &Value, f: &str| v.get(f).and_then(Value::as_str).map(String::from);
+    let text = |v: &Value, f: &str| {
+        v.get(f)
+            .and_then(Value::as_str)
+            .map(String::from)
+            .ok_or_else(|| RpcError::new("invalid_params", format!("{method}: which design it changes is not named")))
+    };
+    let session = |v: &Value| v.get("session").is_some_and(|s| !s.is_null()) && v.get("workspace").is_none_or(Value::is_null);
     // A design's check names it in `design`, and reads it unless it fixes
     // its ids; a design system's check rewrites its generated files.
     if method == m::DESIGN_CHECK {
         if let Some(design) = p.get("design").filter(|d| !d.is_null()) {
             let fix = p.get("fix").and_then(Value::as_bool).unwrap_or(false);
-            return fix.then(|| Some(Item::design(&text(design, "workspace")?, &text(design, "slug")?))).flatten();
+            if !fix || session(design) {
+                return Ok(None);
+            }
+            return Ok(Some(Item::design(&text(design, "workspace")?, &text(design, "slug")?)));
         }
-        return Some(Item::system(&text(p, "workspace")?, &text(p, "slug")?));
+        return Ok(Some(Item::system("", &text(p, "slug")?)));
+    }
+    if session(p) {
+        return Ok(None);
     }
     let (workspace, slug) = (text(p, "workspace")?, text(p, "slug")?);
-    let system = method.starts_with("design.system.") || method == m::DESIGN_SETTLE;
-    Some(if system { Item::system(&workspace, &slug) } else { Item::design(&workspace, &slug) })
+    // `design.system.update` updates a session design's copy of its system.
+    let system = (method.starts_with("design.system.") && method != m::DESIGN_SYSTEM_UPDATE) || method == m::DESIGN_SETTLE;
+    Ok(Some(if system { Item::system(&workspace, &slug) } else { Item::design(&workspace, &slug) }))
 }
 
 /// The session whose design a design call names, when the call is one a
@@ -3839,7 +3855,7 @@ impl Daemon {
         }
         // Another member's design system or design is read only here (X71),
         // and so is one whose owner cannot be told.
-        if let Some(item) = changed_item(method, &p) {
+        if let Some(item) = changed_item(method, &p)? {
             match self.copies.owner_of(&item) {
                 Ok(None) => {}
                 Ok(Some((_, owner, _))) => {
