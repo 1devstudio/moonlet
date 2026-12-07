@@ -1505,14 +1505,16 @@ impl Runs {
             going
                 .iter_mut()
                 .find(|(_, g)| g.job == job)
-                .map(|(run, g)| {
-                    g.stopped = true;
-                    *run
-                })
+                .map(|(run, g)| (*run, !std::mem::replace(&mut g.stopped, true)))
         };
-        let Some(run) = found else {
+        let Some((run, first)) = found else {
             return false;
         };
+        // Kept with the job at once, so it shows even if the daemon stops
+        // before the run ends.
+        if first {
+            self.jobs.update(job, |j| event(j, "Asked to stop from the Jobs panel".into(), None));
+        }
         // The run says it was stopped when it ends, so the line comes after
         // anything it says until then.
         self.stop(run, 143).await

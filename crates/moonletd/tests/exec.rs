@@ -2925,6 +2925,35 @@ async fn a_command_that_ignores_sigterm_says_it_was_stopped_after_its_output_and
     );
 }
 
+#[tokio::test]
+async fn a_job_stopped_before_the_daemon_stops_still_shows_the_stop_after_a_restart() {
+    let mut c = central_with(RUN_CONFIG, &[]).await;
+    c.approve_runs().await;
+    let (mut client, _run) = c
+        .start(
+            &["sh", "-c", "trap '' TERM; echo started; sleep 30"],
+            &c.worktree.clone(),
+            json!({}),
+        )
+        .await;
+    output_starting(&mut client, b"started").await;
+    let id = jobs(&c).await[0]["id"].as_str().unwrap().to_string();
+    let stopped: bool = c.daemon.call("job.stop", json!({ "job": id })).await;
+    assert!(stopped);
+    // The daemon stops within the command's grace period, before the run
+    // ends.
+    c.daemon.restart().await;
+    let job = jobs(&c).await[0].clone();
+    assert_eq!(job["state"], json!({ "kind": "lost" }));
+    let texts: Vec<&str> = job["timeline"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, ["Started on studio-mini", "Asked to stop from the Jobs panel"]);
+}
+
 
 
 #[tokio::test]
