@@ -5534,8 +5534,15 @@ impl Daemon {
                 if !d.folders_busy.swap(true, std::sync::atomic::Ordering::SeqCst) {
                     let d = d.clone();
                     tokio::spawn(async move {
+                        // Free again however the work ends, a panic too.
+                        struct Free(Arc<std::sync::atomic::AtomicBool>);
+                        impl Drop for Free {
+                            fn drop(&mut self) {
+                                self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+                            }
+                        }
+                        let _free = Free(d.folders_busy.clone());
                         d.keep_team_folders().await;
-                        d.folders_busy.store(false, std::sync::atomic::Ordering::SeqCst);
                     });
                 }
                 // What waits in a teammate's queue starts once it has room (X138).
