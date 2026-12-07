@@ -1210,6 +1210,11 @@ pub(crate) fn write_private(path: &std::path::Path, bytes: &[u8]) -> Result<()> 
 /// leads to; a folder is left, and logged. Only those older than a few
 /// seconds, so another save's temp file in progress is never taken.
 fn clear_left_temps(path: &std::path::Path) {
+    // Temp names are made for `.json` files: another file's would be
+    // the names of its `.json` namesake's saves.
+    if path.extension().is_none_or(|e| e != "json") {
+        return;
+    }
     let (Some(dir), Some(fixed)) = (path.parent(), path.with_extension("json.tmp").file_name().map(|n| n.to_string_lossy().into_owned())) else {
         return;
     };
@@ -1219,7 +1224,7 @@ fn clear_left_temps(path: &std::path::Path) {
             || name
                 .strip_prefix(&prefix)
                 .and_then(|r| r.strip_suffix(".tmp"))
-                .is_some_and(|hex| hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+                .is_some_and(|hex| hex.len() == 32 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
     };
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.flatten() {
@@ -1612,7 +1617,13 @@ mod tests {
         let path = dir.path().join("copies.json");
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
         let at = |name: &str| dir.path().join(name);
-        for name in ["copies.json.0f3a9c2e7b1d4e8f9a6b5c4d3e2f1a0b.tmp", "copies.json.tmp", "links.json.00000000000000000000000000000000.tmp"] {
+        for name in [
+            "copies.json.0f3a9c2e7b1d4e8f9a6b5c4d3e2f1a0b.tmp",
+            "copies.json.tmp",
+            "links.json.00000000000000000000000000000000.tmp",
+            // Not a name a save gives: its hex is lower case.
+            "copies.json.ABCDEF0123456789ABCDEF0123456789.tmp",
+        ] {
             std::fs::write(at(name), "cut off").unwrap();
             std::fs::File::options().write(true).open(at(name)).unwrap().set_modified(old).unwrap();
         }
@@ -1630,10 +1641,17 @@ mod tests {
                 "copies.json",
                 "copies.json.2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a.tmp",
                 "copies.json.9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b.tmp",
+                "copies.json.ABCDEF0123456789ABCDEF0123456789.tmp",
                 "links.json.00000000000000000000000000000000.tmp",
             ]
         );
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+
+        // A folder at the old fixed name is left, and the save goes on.
+        let other = tempfile::tempdir().unwrap();
+        std::fs::create_dir(other.path().join("copies.json.tmp")).unwrap();
+        write_private(&other.path().join("copies.json"), b"{}").unwrap();
+        assert!(other.path().join("copies.json.tmp").is_dir());
     }
 
     /// Sets the times of the link `path` itself `secs` seconds back.
