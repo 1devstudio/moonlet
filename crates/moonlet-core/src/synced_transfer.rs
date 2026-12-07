@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use crate::account::Log;
-use crate::synced_folder::{Blob, Checked, Disk, Head, Manifest, Merged, Purge, Refused, Taken};
+use crate::synced_folder::{Blob, Checked, Disk, Head, Manifest, Merged, Purges, Refused, Taken};
 use crate::synced_store::Store;
 
 /// The most a bundle's manifest takes: [`crate::synced_folder::MAX_FILES`]
@@ -96,7 +96,7 @@ pub struct Folder<'a> {
     /// The account's members, the central host included.
     pub members: &'a BTreeSet<String>,
     /// The purges recorded for the account.
-    pub purges: &'a [Purge],
+    pub purges: &'a Purges,
     /// The caps an offer is held to: [`crate::synced_store::LIVE_CAP`]
     /// and [`crate::synced_store::STORE_CAP`].
     pub live_cap: u64,
@@ -256,10 +256,10 @@ impl DropLog {
 /// on either side: what it drops is never set aside.
 pub fn unpurged(mut m: Manifest, folder: &Folder) -> (Manifest, Vec<[u8; 32]>) {
     let mut purged = Vec::new();
-    m.retain(|path, v| match folder.purges.iter().find(|p| p.covers(folder.kind, folder.workspace, path, v)) {
-        Some(p) => {
-            if !purged.contains(&p.hash) {
-                purged.push(p.hash);
+    m.retain(|path, v| match folder.purges.covering(folder.kind, folder.workspace, path, v) {
+        Some(hash) => {
+            if !purged.contains(&hash) {
+                purged.push(hash);
             }
             false
         }
@@ -271,7 +271,7 @@ pub fn unpurged(mut m: Manifest, folder: &Folder) -> (Manifest, Vec<[u8; 32]>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::synced_folder::{Version, check};
+    use crate::synced_folder::{Purge, Version, check};
     /// 1 MiB, the spec's cap on a page.
     const MIB: u64 = 1_048_576;
     use moonlet_proto::types::Stamp;
@@ -298,7 +298,7 @@ mod tests {
         head: Head,
         clock: Log,
         members: BTreeSet<String>,
-        purges: Vec<Purge>,
+        purges: Purges,
         live_cap: u64,
         store_cap: u64,
     }
@@ -308,7 +308,7 @@ mod tests {
             let team = tempfile::tempdir().unwrap();
             let store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
             let members = BTreeSet::from(["central".to_string(), "lap".to_string()]);
-            Central { _team: team, store, head: Head::default(), clock: Log::new("central"), members, purges: Vec::new(), live_cap: crate::synced_store::LIVE_CAP, store_cap: crate::synced_store::STORE_CAP }
+            Central { _team: team, store, head: Head::default(), clock: Log::new("central"), members, purges: Purges::default(), live_cap: crate::synced_store::LIVE_CAP, store_cap: crate::synced_store::STORE_CAP }
         }
 
         fn receive(&mut self, from: &str, m: Manifest, blobs: &[&[u8]]) -> Result<Received, Refused> {
@@ -432,7 +432,7 @@ mod tests {
         std::fs::create_dir_all(&left).unwrap();
         std::fs::write(left.join(ABC), b"abc").unwrap();
         assert_eq!(c.files().len(), 1);
-        c.store.load(&mut Log::new("central"), T0, &[]).unwrap();
+        c.store.load(&mut Log::new("central"), T0, &Purges::default()).unwrap();
         assert_eq!(c.files(), Vec::<String>::new());
         assert!(!c.store.dir().join("quarantine").exists());
     }
@@ -463,7 +463,7 @@ mod tests {
     fn an_offer_from_a_host_that_missed_a_purge_brings_nothing_of_the_page_back() {
         let mut c = Central::new();
         let old = stamp(T0 - 10, 0, "lap");
-        c.purges.push(Purge::new("wiki", "ws-1", "team/x.md", old.clone()));
+        c.purges = Purges::new([Purge::new("wiki", "ws-1", "team/x.md", old.clone())]);
         let edited = Version { stamp: stamp(T0, 0, "lap"), blob: Some(sha(b"edit")), base: Some(old.clone()) };
         for v in [page(old, Some(sha(b"x"))), edited] {
             let blob = v.blob.unwrap();
@@ -643,7 +643,7 @@ mod tests {
         // mini goes offline and edits the page; the purge is made meanwhile.
         mini.write("team/x.md", "# Secret plan, v2\n");
         let through = c.head.files["team/x.md"].stamp.clone();
-        c.purges.push(Purge::new("wiki", "ws-1", "team/x.md", through));
+        c.purges = Purges::new([Purge::new("wiki", "ws-1", "team/x.md", through)]);
         c.head.files.remove("team/x.md");
 
         let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 
 use crate::account::Log;
-use crate::synced_folder::{Blob, Head, Purge};
+use crate::synced_folder::{Blob, Head, Purges};
 
 /// The kinds of synced folder.
 pub const KINDS: &[&str] = &["wiki"];
@@ -250,7 +250,7 @@ impl Store {
     /// it never starts again from nothing. A store never saved starts empty.
     /// The versions `purges` remove are dropped from whichever copy is read
     /// (Kevin a127, P1).
-    pub fn load(&self, clock: &mut Log, now_ms: u64, purges: &[Purge]) -> Result<Head> {
+    pub fn load(&self, clock: &mut Log, now_ms: u64, purges: &Purges) -> Result<Head> {
         let lock = self.lock()?;
         self.remove_tmp();
         drop(lock);
@@ -282,7 +282,7 @@ impl Store {
     /// versions they remove from `head`, writes it, and writes every night
     /// again without them, then sweeps, so their blobs leave the store at
     /// once (`in_flight` as for [`Self::sweep`]).
-    pub fn purge(&mut self, head: &mut Head, purges: &[Purge], in_flight: &std::collections::BTreeSet<Blob>) -> Result<()> {
+    pub fn purge(&mut self, head: &mut Head, purges: &Purges, in_flight: &std::collections::BTreeSet<Blob>) -> Result<()> {
         {
             let _lock = self.lock()?;
             self.unpurged(head, purges);
@@ -301,9 +301,9 @@ impl Store {
     }
 
     /// Drops from `head` the versions `purges` remove; whether any was.
-    fn unpurged(&self, head: &mut Head, purges: &[Purge]) -> bool {
+    fn unpurged(&self, head: &mut Head, purges: &Purges) -> bool {
         let before = head.files.len();
-        head.files.retain(|path, v| !purges.iter().any(|p| p.covers(&self.kind, &self.workspace, path, v)));
+        head.files.retain(|path, v| purges.covering(&self.kind, &self.workspace, path, v).is_none());
         head.files.len() != before
     }
 }
@@ -514,7 +514,7 @@ mod tests {
         assert_eq!(store.get(&id), None);
     }
 
-    use crate::synced_folder::Version;
+    use crate::synced_folder::{Purge, Version};
     use moonlet_proto::types::Stamp;
 
     const T0: u64 = 1_794_823_200_000;
@@ -546,7 +546,7 @@ mod tests {
         store.save_head(&head, T0).unwrap();
         assert_eq!(mode(&store.dir().join("head.json")), 0o600);
         let mut clock = Log::new("mini.bbbbbb");
-        assert_eq!(open(team.path()).load(&mut clock, T0, &[]).unwrap(), head);
+        assert_eq!(open(team.path()).load(&mut clock, T0, &Purges::default()).unwrap(), head);
         assert_eq!(clock.stamp_now(T0), stamp(T0 + 60_000, 1, "mini.bbbbbb"));
     }
 
@@ -555,7 +555,7 @@ mod tests {
         let team = tempfile::tempdir().unwrap();
         let mut store = open(team.path());
         let (first, second) = (a_head(&store, b"v1", T0), a_head(&store, b"v2", T0));
-        let load = || open(team.path()).load(&mut Log::new("mini.bbbbbb"), T0, &[]).unwrap();
+        let load = || open(team.path()).load(&mut Log::new("mini.bbbbbb"), T0, &Purges::default()).unwrap();
         store.save_head(&first, T0).unwrap();
         store.save_head(&second, T0 + 999).unwrap();
         assert_eq!(load(), first);
@@ -580,7 +580,7 @@ mod tests {
         std::fs::write(store.dir().join("head.tmp"), b"{\"files\": [[\"team/a").unwrap();
         std::fs::create_dir_all(store.dir().join("objects/ba")).unwrap();
         std::fs::write(store.dir().join("objects/ba/cut.tmp"), b"ab").unwrap();
-        assert_eq!(open(team.path()).load(&mut Log::new("mini.bbbbbb"), T0, &[]).unwrap(), head);
+        assert_eq!(open(team.path()).load(&mut Log::new("mini.bbbbbb"), T0, &Purges::default()).unwrap(), head);
         assert!(!store.dir().join("head.tmp").exists());
         assert!(!store.dir().join("objects/ba/cut.tmp").exists());
     }
@@ -594,14 +594,14 @@ mod tests {
         store.save_night(&newer, "2026-12-06").unwrap();
         store.save_head(&a_head(&store, b"v3", T0 + 2), T0).unwrap();
         std::fs::write(store.dir().join("head.json"), b"not json").unwrap();
-        let load = || open(team.path()).load(&mut Log::new("mini.bbbbbb"), T0, &[]);
+        let load = || open(team.path()).load(&mut Log::new("mini.bbbbbb"), T0, &Purges::default());
         assert_eq!(load().unwrap(), newer);
         for night in ["2026-12-05", "2026-12-06"] {
             std::fs::write(store.dir().join("nights").join(format!("{night}.json")), b"").unwrap();
         }
         assert!(load().is_err(), "needs a resync");
         let fresh = tempfile::tempdir().unwrap();
-        assert_eq!(open(fresh.path()).load(&mut Log::new("mini.bbbbbb"), T0, &[]).unwrap(), Head::default());
+        assert_eq!(open(fresh.path()).load(&mut Log::new("mini.bbbbbb"), T0, &Purges::default()).unwrap(), Head::default());
     }
 
     #[test]
@@ -675,10 +675,10 @@ mod tests {
         store.save_night(&head, "2026-12-05").unwrap();
         store.save_night(&head, "2026-12-06").unwrap();
         let purge = Purge::new("wiki", "ws-1", "team/a.md", stamp(T0, 0, "lap.aaaaaa"));
-        store.purge(&mut head, std::slice::from_ref(&purge), &Default::default()).unwrap();
+        store.purge(&mut head, &Purges::new([purge.clone()]), &Default::default()).unwrap();
         assert!(head.files.is_empty());
         std::fs::write(store.dir().join("head.json"), b"{").unwrap();
-        let loaded = open(team.path()).load(&mut Log::new("mini.bbbbbb"), T0, std::slice::from_ref(&purge)).unwrap();
+        let loaded = open(team.path()).load(&mut Log::new("mini.bbbbbb"), T0, &Purges::new([purge.clone()])).unwrap();
         assert!(loaded.files.is_empty(), "{loaded:?}");
         for night in ["2026-12-05", "2026-12-06"] {
             let text = std::fs::read_to_string(store.dir().join(format!("nights/{night}.json"))).unwrap();
@@ -698,7 +698,7 @@ mod tests {
         store.save_night(&head, "2026-12-05").unwrap();
         std::fs::write(store.dir().join("head.json"), b"{").unwrap();
         let purge = Purge::new("wiki", "ws-1", "team/a.md", stamp(T0, 0, "lap.aaaaaa"));
-        let loaded = open(team.path()).load(&mut Log::new("mini.bbbbbb"), T0, &[purge]).unwrap();
+        let loaded = open(team.path()).load(&mut Log::new("mini.bbbbbb"), T0, &Purges::new([purge])).unwrap();
         assert!(loaded.files.is_empty(), "{loaded:?}");
     }
 
@@ -713,7 +713,7 @@ mod tests {
         let mut q = store.quarantine().unwrap();
         q.hold(&blob, b"abc").unwrap();
         std::thread::scope(|s| {
-            let loading = s.spawn(|| open(team.path()).load(&mut Log::new("mini.bbbbbb"), T0, &[]).unwrap());
+            let loading = s.spawn(|| open(team.path()).load(&mut Log::new("mini.bbbbbb"), T0, &Purges::default()).unwrap());
             std::thread::sleep(std::time::Duration::from_millis(300));
             q.take_in().unwrap();
             loading.join().unwrap();

@@ -421,6 +421,45 @@ impl Purge {
     }
 }
 
+impl Purge {
+    /// A purge of every page of the folder of `kind` in `workspace`, the
+    /// bulk one: its hash is the folder's with an empty path.
+    pub fn folder(kind: &str, workspace: &str, through: Stamp) -> Purge {
+        Purge::new(kind, workspace, "", through)
+    }
+}
+
+/// The account's purges by hash, the latest stamp of each: built once, then
+/// each file looked up in it, never the purges scanned (Edgar a9).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Purges(BTreeMap<[u8; 32], Stamp>);
+
+impl Purges {
+    pub fn new(purges: impl IntoIterator<Item = Purge>) -> Purges {
+        let mut out = BTreeMap::new();
+        for p in purges {
+            let through = out.entry(p.hash).or_insert_with(|| p.through.clone());
+            if p.through > *through {
+                *through = p.through;
+            }
+        }
+        Purges(out)
+    }
+
+    /// The hash of the purge that removes `v`, a version of `path` in the
+    /// folder of `kind` in `workspace`: the path's own, else the folder's.
+    pub fn covering(&self, kind: &str, workspace: &str, path: &str, v: &Version) -> Option<[u8; 32]> {
+        let removed = |s: &Stamp| v.stamp <= *s || v.base.as_ref().is_some_and(|b| b <= s);
+        [purge_hash(kind, workspace, path), purge_hash(kind, workspace, "")]
+            .into_iter()
+            .find(|h| self.0.get(h).is_some_and(removed))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 fn purge_hash(kind: &str, workspace: &str, path: &str) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     Sha256::digest(format!("{kind}\0{workspace}\0{path}")).into()
@@ -853,6 +892,28 @@ mod tests {
         assert!(!purge.covers("wiki", "ws-1", "team/a.md", &at(T0, 3)));
         assert!(!purge.covers("wiki", "ws-1", "team/b.md", &at(T0, 1)));
         assert!(!purge.covers("wiki", "ws-2", "team/a.md", &at(T0, 1)));
+    }
+
+    /// Edgar a9: purges are one map by hash, each file looked up in it,
+    /// never scanned; a whole folder's purge, the bulk one, is one record
+    /// that covers each of its pages.
+    #[test]
+    fn purges_are_looked_up_by_hash_and_a_folders_purge_covers_each_page() {
+        let page = Purge::new("wiki", "ws-1", "team/a.md", stamp(T0, 2, "mini"));
+        let folder = Purge::folder("wiki", "ws-1", stamp(T0, 5, "mini"));
+        // `printf 'wiki\0ws-1\0' | shasum -a 256`
+        assert_eq!(folder.hash.to_vec(), hex("d80d45756ddf8978732e22ccd3e8af35bfd85aea927781bbc66d405a2ac23fb9"));
+        let at = |ms, n| Version { stamp: stamp(ms, n, "lap"), blob: Some(Blob([1; 32])), base: None };
+        let purges = Purges::new([page.clone(), folder.clone()]);
+        assert_eq!(purges.covering("wiki", "ws-1", "team/a.md", &at(T0, 1)), Some(page.hash));
+        assert_eq!(purges.covering("wiki", "ws-1", "team/a.md", &at(T0, 3)), Some(folder.hash));
+        assert_eq!(purges.covering("wiki", "ws-1", "team/b.md", &at(T0, 4)), Some(folder.hash));
+        assert_eq!(purges.covering("wiki", "ws-1", "team/b.md", &at(T0, 6)), None);
+        assert_eq!(purges.covering("wiki", "ws-2", "team/b.md", &at(T0, 4)), None);
+        // Two purges of one path: the later one counts.
+        let purges = Purges::new([page.clone(), Purge::new("wiki", "ws-1", "team/a.md", stamp(T0, 1, "mini"))]);
+        assert_eq!(purges.covering("wiki", "ws-1", "team/a.md", &at(T0, 2)), Some(page.hash));
+        assert_eq!(Purges::default().covering("wiki", "ws-1", "team/a.md", &at(T0, 1)), None);
     }
 
     /// Only the central host clamps: a member whose clock is 10 minutes
