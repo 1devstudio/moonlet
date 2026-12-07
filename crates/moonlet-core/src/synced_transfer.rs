@@ -300,6 +300,8 @@ pub fn offer_round(m: &mut Member, mine: &mut Manifest, folder: &Folder, clock: 
     use anyhow::Context;
     let purged = apply_purges(mine, folder, m.shared, m.projects, m.index_dir, m.index_name)?;
     if !purged.is_empty() {
+        // Before the round sends or takes anything: no blob of it is in
+        // flight, and a folder's rounds and sweeps take turns.
         let mut head = Head { files: mine.clone(), ..Head::default() };
         m.store.purge(&mut head, folder.purges, &BTreeSet::new())?;
     }
