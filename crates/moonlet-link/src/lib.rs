@@ -376,11 +376,23 @@ impl Host {
     /// transfer id, for the request that uses it to name (X60). Frames go
     /// out in order, so the pack is whole before that request arrives.
     pub fn send_pack(&self, pack: &[u8]) -> Result<u32, RpcError> {
+        let transfer = self.reserve_transfer();
+        self.send_pack_as(transfer, pack)?;
+        Ok(transfer)
+    }
+
+    /// A transfer id for a pack a request declares before it is sent, as
+    /// a synced folder's offer does (X142 6c): [`Self::send_pack_as`] sends it.
+    pub fn reserve_transfer(&self) -> u32 {
+        self.next_transfer.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Sends `pack` as transfer `transfer`, from [`Self::reserve_transfer`].
+    pub fn send_pack_as(&self, transfer: u32, pack: &[u8]) -> Result<(), RpcError> {
         let link = self.link.lock().unwrap();
         let link = link
             .as_ref()
             .ok_or_else(|| RpcError::new("disconnected", "not connected"))?;
-        let transfer = self.next_transfer.fetch_add(1, Ordering::Relaxed);
         // Chunk by chunk, so a ping's reply can go out between two.
         for f in moonlet_proto::pack_frames(transfer, pack) {
             let bytes = encode_frame(&f).map_err(|e| RpcError::new("too_large", e.to_string()))?;
@@ -388,7 +400,7 @@ impl Host {
                 .send(bytes)
                 .map_err(|_| RpcError::new("disconnected", "connection closed"))?;
         }
-        Ok(transfer)
+        Ok(())
     }
 
     /// Sends output of routed command `run` to the central host (X62):
