@@ -790,8 +790,10 @@ pub fn wiki_list(shared: &Path, projects: &[String]) -> WikiList {
                     let got = (&mut f).take(HISTORY_READ_MOST - head.len() as u64).read_to_end(&mut rest).ok();
                     read += rest.len() as u64;
                     got?;
-                    // A line cut at 64 KiB is not read: its day may go on.
-                    if rest.len() as u64 == HISTORY_READ_MOST {
+                    // A line cut at 64 KiB is not read: its day may go on. A
+                    // file that ends there has its last line whole.
+                    let cut = rest.len() as u64 == HISTORY_READ_MOST && (&mut f).take(1).read(&mut [0u8]).is_ok_and(|n| n == 1);
+                    if cut {
                         rest.truncate(rest.iter().rposition(|&b| b == b'\n').map_or(0, |n| n + 1));
                     }
                     newest_history_day(&String::from_utf8_lossy(&rest), &latest)
@@ -2457,9 +2459,17 @@ mod tests {
         page(&w, "team/b-past.md", &format!("## History\n{}\n- 2026-08-02\n", "a".repeat(65_512)));
         // 64 KiB ends right after "- 2026-08-02" of "- 2026-08-021".
         page(&w, "team/c-cut.md", &format!("## History\n{}\n- 2026-08-021\n", "a".repeat(65_512)));
+        // The file ends at 64 KiB with "- 2026-08-02": its last line is whole.
+        page(&w, "team/d-ends.md", &format!("## History\n{}\n- 2026-08-02", "a".repeat(65_512)));
         assert_eq!(
             histories(&shared),
-            [("index.md".into(), None), ("team/a-within.md".into(), Some("2026-08-02".into())), ("team/b-past.md".into(), None), ("team/c-cut.md".into(), None)]
+            [
+                ("index.md".into(), None),
+                ("team/a-within.md".into(), Some("2026-08-02".into())),
+                ("team/b-past.md".into(), None),
+                ("team/c-cut.md".into(), None),
+                ("team/d-ends.md".into(), Some("2026-08-02".into())),
+            ]
         );
     }
 
