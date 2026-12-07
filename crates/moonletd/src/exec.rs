@@ -2203,10 +2203,9 @@ fn tilde(path: &str) -> String {
 }
 
 /// Runs `cmd` to its end and returns its exit status, and whether it was
-/// signalled to stop before it exited: not when it then exited 0, which a
-/// signal landing as it exited by itself cannot be told from. It stops the
-/// command when `cancel` is notified or `gone` says the run's listener went
-/// away, and holds it back while `full` says its listener is not reading.
+/// signalled to stop while it still ran. It stops the command when `cancel`
+/// is notified or `gone` says the run's listener went away, and holds it
+/// back while `full` says its listener is not reading.
 async fn execute(
     cmd: &Command,
     gone: &(impl Fn() -> bool + Sync),
@@ -2294,8 +2293,7 @@ async fn execute(
             125
         }
     };
-    // A signal that came as it exited 0 by itself, too late to end it.
-    (status, stopped && status != 0)
+    (status, stopped)
 }
 
 fn signal(group: Option<Pid>, sig: Signal) {
