@@ -2246,7 +2246,7 @@ async fn execute(
         let reap_from = tokio::time::Instant::now() + reap_late();
         loop {
             tokio::select! {
-                // A command that exits as a Stop comes in ended by itself.
+                // A command that has exited is seen before a Stop is.
                 biased;
                 status = child.wait(), if tokio::time::Instant::now() >= reap_from => {
                     break (status, stopping.is_some())

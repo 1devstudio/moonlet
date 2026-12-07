@@ -2992,7 +2992,7 @@ async fn a_stop_after_the_command_ended_by_itself_leaves_it_done_without_the_lin
 }
 
 #[tokio::test]
-async fn a_stop_as_the_command_exits_by_itself_leaves_it_done_without_the_line() {
+async fn a_stop_after_the_command_exited_before_it_was_reaped_leaves_it_done() {
     // The run leaves the exited command unreaped a while: the Stop comes
     // in after the exit and before the run sees it.
     let c = central_with(RUN_CONFIG, &[("MOONLET_TEST_REAP_LATE_MS", "10000")]).await;
