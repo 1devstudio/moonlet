@@ -333,7 +333,7 @@ EOF
       local s=$?; echo "$name $s" >> "$ROOT/build-status.txt"
       [ $s = 0 ] || fail "build $name exited $s (logs/build-$name.log)"
     }
-    build pnpm-install pnpm install
+    build pnpm-install pnpm install --frozen-lockfile
     build e2e pnpm e2e:build
     build cargo cargo build -p moonletd -p moonlet-cli
     if [ "$PHONES" -gt 0 ]; then
