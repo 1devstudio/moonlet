@@ -6282,9 +6282,8 @@ async fn a_session_that_cannot_be_saved_leaves_the_design_it_was_to_build_with_n
         .unwrap();
     let design = d.home.path().join(".moonlet/design").join(&ws).join("designs/settings-page");
     std::fs::write(design.join("pages/index.html"), "<body data-mid=\"m1\">rows</body>\n").unwrap();
-    // The sessions' state cannot be written: its temporary file is a folder.
-    let blocker = d.home.path().join(".moonlet/state.json.tmp");
-    std::fs::create_dir(&blocker).unwrap();
+    // The sessions' state cannot be written.
+    let blocker = common::Unsaveable::new(d.home.path().join(".moonlet/state.json"));
     let refused = c
         .request::<_, Session>(
             methods::SESSION_CREATE,
@@ -6294,7 +6293,7 @@ async fn a_session_that_cannot_be_saved_leaves_the_design_it_was_to_build_with_n
             }),
         )
         .await;
-    std::fs::remove_dir(&blocker).unwrap();
+    drop(blocker);
     assert!(refused.is_err(), "{refused:?}");
     let toml = std::fs::read_to_string(design.join("design.toml")).unwrap();
     assert!(!toml.contains("session"), "{toml}");

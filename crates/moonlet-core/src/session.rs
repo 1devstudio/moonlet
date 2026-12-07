@@ -770,8 +770,7 @@ impl SessionManager {
         }
         // Whole or not at all, even after a power cut: the account's log
         // is made again from it when it cannot be read.
-        let tmp = self.file.with_extension("json.tmp");
-        crate::paths::write_whole(&self.file, &tmp, &serde_json::to_vec_pretty(state)?, 0o600)?;
+        crate::paths::write_whole(&self.file, &serde_json::to_vec_pretty(state)?, 0o600)?;
         Ok(())
     }
 

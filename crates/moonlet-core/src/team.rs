@@ -609,8 +609,7 @@ impl Team {
         if let Some(dir) = self.file.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let tmp = self.file.with_extension("json.tmp");
-        crate::paths::write_whole(&self.file, &tmp, &serde_json::to_vec_pretty(saved)?, 0o600)?;
+        crate::paths::write_whole(&self.file, &serde_json::to_vec_pretty(saved)?, 0o600)?;
         Ok(())
     }
 }

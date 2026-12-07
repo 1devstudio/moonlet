@@ -101,11 +101,11 @@ impl Moves {
     }
 }
 
-/// Writes `bytes` to `path` whole or not at all, through `<path>.json.tmp`
-/// ([`moonlet_core::paths::write_whole`]).
+/// Writes `bytes` to `path` whole or not at all, through a temp file of
+/// its own ([`moonlet_core::paths::write_whole`]).
 pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     // This user's alone to read: it names sessions handed between hosts.
-    moonlet_core::paths::write_whole(path, &path.with_extension("json.tmp"), bytes, 0o600)
+    moonlet_core::paths::write_whole(path, bytes, 0o600)
 }
 
 #[cfg(test)]

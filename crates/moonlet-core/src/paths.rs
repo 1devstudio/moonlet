@@ -164,42 +164,106 @@ pub fn ensure_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Writes `bytes` to `path` whole or not at all: into `tmp` (created at
-/// `mode`, less the umask), flushed to the disk, renamed over `path`, and
-/// the folder flushed too, so the rename itself is on the disk. A crash or
-/// a power cut leaves the old file or the new one, never half of one.
-pub fn write_whole(path: &Path, tmp: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
-    write_flushed(path, tmp, bytes, mode)?;
+/// Writes `bytes` to `path` whole or not at all: into a temp file of its
+/// own (created at `mode`, less the umask), flushed to the disk, renamed
+/// over `path`, and the folder flushed too, so the rename itself is on the
+/// disk. A crash or a power cut leaves the old file or the new one, never
+/// half of one.
+pub fn write_whole(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
+    write_flushed(path, bytes, mode)?;
     sync_dir(path)
 }
 
 /// [`write_whole`] but for the folder: for a file that is moved again
 /// before anything relies on it, whose last move flushes the folder.
-pub fn write_flushed(path: &Path, tmp: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
+///
+/// Each write has a temp file of its own, `<file>.<pid>-<32 hex>.tmp`,
+/// made new and never through a link. So two writers of one file at once,
+/// as an old and a new daemon at an upgrade, each rename only their own
+/// whole file: the last one wins, and the file is never torn (SAN-17 L1).
+/// A link or a file put at its name is never written through, nor keeps
+/// its mode (N-3).
+pub fn write_flushed(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    // What a save cut off left at `tmp`, or a link there, goes first (a
-    // link itself, never what it leads to); the file is then made new and
-    // never through a link, so neither keeps its mode nor takes the write
-    // elsewhere (SAN-17 N-3). A folder there stays, and the write fails.
-    // Callers save one file at a time; one gone meanwhile is no error.
-    match std::fs::symlink_metadata(tmp) {
-        Ok(m) if !m.is_dir() => match std::fs::remove_file(tmp) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-            _ => {}
-        },
-        _ => {}
-    }
+    let name = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} names no file", path.display())))?
+        .to_string_lossy()
+        .into_owned();
+    clear_left_temps_once(path, &name);
+    let tmp = path.with_file_name(format!("{name}.{}-{}.tmp", std::process::id(), uuid::Uuid::new_v4().simple()));
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .custom_flags(libc::O_NOFOLLOW)
         .mode(mode)
-        .open(tmp)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    drop(f);
-    std::fs::rename(tmp, path)
+        .open(&tmp)?;
+    let written = (|| {
+        #[cfg(test)]
+        tests::PAUSE.with(|p| p.borrow_mut().as_mut().map(|p| p()));
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
+/// How old a temp file of a save is before it counts as one a save cut
+/// off left, rather than another writer's in progress.
+const LEFT_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Once per file and process: removes the temp files that saves of `path`
+/// (named `name`) cut off left beside it, as a kill -9 or a power cut
+/// does: `<name>.<pid>-<32 hex>.tmp`, and the fixed names of before,
+/// `<name>.tmp` and `<stem>.tmp`. Only those older than [`LEFT_AFTER`],
+/// and only files and links, a link itself and never what it leads to; a
+/// folder is left, and logged.
+fn clear_left_temps_once(path: &Path, name: &str) {
+    static CLEARED: std::sync::Mutex<Option<std::collections::HashSet<PathBuf>>> = std::sync::Mutex::new(None);
+    let first = CLEARED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(Default::default)
+        .insert(path.to_path_buf());
+    if !first {
+        return;
+    }
+    let Some(dir) = path.parent() else { return };
+    let fixed = [Some(format!("{name}.tmp")), path.extension().and(path.file_stem()).map(|s| format!("{}.tmp", s.to_string_lossy()))];
+    let ours = |n: &str| {
+        n.strip_prefix(name)
+            .and_then(|r| r.strip_prefix('.'))
+            .and_then(|r| r.strip_suffix(".tmp"))
+            .and_then(|r| r.split_once('-'))
+            .is_some_and(|(pid, hex)| {
+                !pid.is_empty()
+                    && pid.bytes().all(|b| b.is_ascii_digit())
+                    && hex.len() == 32
+                    && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            })
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if !ours(&n) && !fixed.iter().flatten().any(|f| *f == n) {
+            continue;
+        }
+        // Of the entry itself: a link is never followed.
+        let Ok(meta) = e.metadata() else { continue };
+        if meta.is_dir() {
+            tracing::warn!("{} is a folder where a save's temp file goes: left as it is", e.path().display());
+            continue;
+        }
+        let old = meta.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age >= LEFT_AFTER);
+        if old {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 /// Flushes the folder `path` is in, so a rename into it is on the disk.
@@ -258,43 +322,127 @@ pub fn find_program(program: &str, env: &BTreeMap<String, String>) -> Option<Pat
 
 #[cfg(test)]
 mod tests {
+    std::thread_local! {
+        /// For tests: run by a write on this thread once its temp file is
+        /// made, before anything is written into it.
+        pub(super) static PAUSE: std::cell::RefCell<Option<Box<dyn FnMut()>>> = std::cell::RefCell::new(None);
+    }
+
+    // SAN-17 L1: two writers of one file at once, as an old and a new
+    // daemon at an upgrade: A's temp file is made, then B's, then A goes
+    // on. A rename only ever moves its own writer's whole file, so the
+    // file holds A's write once A is done, then B's; never an empty or
+    // half-written one.
+    #[test]
+    fn two_writers_of_one_file_at_once_never_leave_it_torn() {
+        use std::sync::mpsc::channel;
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("state.json");
+        std::fs::write(&file, "{\"by\":\"old\"}").unwrap();
+        let writer = |bytes: &'static [u8], made: std::sync::mpsc::Sender<()>, go: std::sync::mpsc::Receiver<()>| {
+            let file = file.clone();
+            std::thread::spawn(move || {
+                PAUSE.with(|p| {
+                    *p.borrow_mut() = Some(Box::new(move || {
+                        made.send(()).unwrap();
+                        go.recv().unwrap();
+                    }))
+                });
+                super::write_whole(&file, bytes, 0o600)
+            })
+        };
+        let (a_made, a_is_made) = channel();
+        let (go_a, a_goes) = channel();
+        let a = writer(b"{\"by\":\"a\"}", a_made, a_goes);
+        a_is_made.recv().unwrap();
+        let (b_made, b_is_made) = channel();
+        let (go_b, b_goes) = channel();
+        let b = writer(b"{\"by\":\"b\"}", b_made, b_goes);
+        b_is_made.recv().unwrap();
+        go_a.send(()).unwrap();
+        a.join().unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"by\":\"a\"}");
+        go_b.send(()).unwrap();
+        b.join().unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"by\":\"b\"}");
+    }
+
     #[test]
     fn a_file_written_whole_replaces_the_old_one_and_one_that_cannot_be_written_leaves_it() {
         use std::os::unix::fs::PermissionsExt;
         let t = tempfile::tempdir().unwrap();
         let file = t.path().join("account.json");
-        let tmp = t.path().join("account.tmp");
         std::fs::write(&file, "old").unwrap();
-        super::write_whole(&file, &tmp, b"{\"member\":\"book.k3x9q2\"}", 0o600).unwrap();
+        super::write_whole(&file, b"{\"member\":\"book.k3x9q2\"}", 0o600).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"member\":\"book.k3x9q2\"}");
         assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
-        assert!(!tmp.exists());
-        // A folder in the way of the temporary file: the old file stays whole.
-        std::fs::create_dir(&tmp).unwrap();
-        assert!(super::write_whole(&file, &tmp, b"new", 0o600).is_err());
+        assert_eq!(names(t.path()), ["account.json"]);
+        // A folder no temp file can be made in: the old file stays whole.
+        std::fs::set_permissions(t.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        assert!(super::write_whole(&file, b"new", 0o600).is_err());
+        std::fs::set_permissions(t.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"member\":\"book.k3x9q2\"}");
+        // One that cannot be renamed into place leaves no temp file.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("in-the-way")).unwrap();
+        assert!(super::write_whole(&file, b"new", 0o600).is_err());
+        assert_eq!(names(t.path()), ["account.json"]);
     }
 
-    // SAN-17 N-3: what a save cut off left at the temporary name, or a link
-    // put there, never decides the file's mode or takes the write elsewhere.
+    fn names(dir: &std::path::Path) -> Vec<String> {
+        let mut n: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        n.sort();
+        n
+    }
+
+    /// Sets when `path` itself, a link or not, was last changed to
+    /// `secs_ago` seconds ago.
+    fn changed_ago(path: &std::path::Path, secs_ago: i64) {
+        use std::os::unix::ffi::OsStrExt;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        let at = libc::timeval { tv_sec: now - secs_ago, tv_usec: 0 };
+        let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `c` is a valid C string, `at` two valid timevals' worth.
+        assert_eq!(unsafe { libc::lutimes(c.as_ptr(), [at, at].as_ptr()) }, 0);
+    }
+
+    // SAN-17 N-3 and L1: what saves cut off left beside the file, at the
+    // fixed names of before or at a temp name of today's, goes at the first
+    // write: a link itself, never what it leads to. A temp file younger
+    // than a few seconds is another writer's in progress and stays, and so
+    // does a folder, and a file of another name.
     #[test]
-    fn a_left_over_temp_file_or_a_link_at_its_name_never_leaks_the_write() {
+    fn temp_files_saves_cut_off_left_go_and_never_take_the_write_elsewhere() {
         use std::os::unix::fs::PermissionsExt;
         let t = tempfile::tempdir().unwrap();
         let elsewhere = tempfile::tempdir().unwrap();
         let file = t.path().join("account.json");
-        let tmp = t.path().join("account.tmp");
-        std::fs::write(&tmp, "cut off").unwrap();
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
-        super::write_whole(&file, &tmp, b"{}", 0o600).unwrap();
-        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
         let victim = elsewhere.path().join("victim.txt");
         std::fs::write(&victim, "keep me").unwrap();
-        std::os::unix::fs::symlink(&victim, &tmp).unwrap();
-        super::write_whole(&file, &tmp, b"{\"n\":2}", 0o600).unwrap();
+        let at = |n: &str| t.path().join(n);
+        std::fs::write(at("account.json.tmp"), "cut off").unwrap();
+        std::fs::set_permissions(at("account.json.tmp"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::os::unix::fs::symlink(&victim, at("account.tmp")).unwrap();
+        std::fs::write(at("account.json.4120-0f9a1c2b3d4e5f60718293a4b5c6d7e8.tmp"), "cut off").unwrap();
+        std::fs::write(at("account.json.4121-11112222333344445555666677778888.tmp"), "in progress").unwrap();
+        std::fs::create_dir(at("account.json.4122-aaaabbbbccccddddeeeeffff00001111.tmp")).unwrap();
+        std::fs::write(at("team.json.tmp"), "another file's").unwrap();
+        for n in ["account.json.tmp", "account.tmp", "account.json.4120-0f9a1c2b3d4e5f60718293a4b5c6d7e8.tmp", "account.json.4122-aaaabbbbccccddddeeeeffff00001111.tmp", "team.json.tmp"] {
+            changed_ago(&at(n), 60);
+        }
+        super::write_whole(&file, b"{}", 0o600).unwrap();
+        assert_eq!(
+            names(t.path()),
+            [
+                "account.json",
+                "account.json.4121-11112222333344445555666677778888.tmp",
+                "account.json.4122-aaaabbbbccccddddeeeeffff00001111.tmp",
+                "team.json.tmp",
+            ]
+        );
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"n\":2}");
-        assert!(std::fs::symlink_metadata(&file).unwrap().is_file());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
     }
 
     #[test]

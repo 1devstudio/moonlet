@@ -255,3 +255,26 @@ pub async fn write_into_own_log(d: &mut Daemon, kind: &str, id: &str, field: &st
     std::fs::write(&path, serde_json::to_vec(&log).unwrap()).unwrap();
     d.restart().await;
 }
+
+/// A file the daemon cannot save while this is held: made immutable
+/// (`chflags uchg`), so a rename over it fails whatever temp file the save
+/// went through. Made, as `{}`, if it is not there yet. Dropping it lets
+/// the daemon save again, even when the test fails.
+pub struct Unsaveable(PathBuf);
+
+impl Unsaveable {
+    pub fn new(file: PathBuf) -> Unsaveable {
+        if !file.exists() {
+            std::fs::write(&file, "{}").unwrap();
+        }
+        let set = Command::new("chflags").arg("uchg").arg(&file).status().unwrap();
+        assert!(set.success(), "chflags uchg {}", file.display());
+        Unsaveable(file)
+    }
+}
+
+impl Drop for Unsaveable {
+    fn drop(&mut self) {
+        let _ = Command::new("chflags").arg("nouchg").arg(&self.0).status();
+    }
+}

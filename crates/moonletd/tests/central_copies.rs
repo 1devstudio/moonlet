@@ -4062,10 +4062,8 @@ async fn the_message_that_brings_a_session_back_goes_to_the_chat_it_was_typed_in
 async fn a_session_whose_new_owner_cannot_be_recorded_stays_on_the_central_host() {
     let origin = Origin::new();
     let (mini, book, made) = continued_and_back(&origin).await;
-    // studio-mini cannot save its account log: a folder is where it writes
-    // the log first.
-    let blocked = mini.home.path().join("account.tmp");
-    std::fs::create_dir_all(blocked.join("in-the-way")).unwrap();
+    // studio-mini cannot save its account log.
+    let blocked = Unsaveable::new(mini.home.path().join("account.json"));
 
     let refused = book
         .try_call("session.bring", json!({ "session": made["id"] }))
@@ -4081,7 +4079,7 @@ async fn a_session_whose_new_owner_cannot_be_recorded_stays_on_the_central_host(
         .output()
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&on.stdout).trim(), made["branch"].as_str().unwrap());
-    std::fs::remove_dir_all(&blocked).unwrap();
+    drop(blocked);
 }
 
 #[tokio::test]
@@ -4184,10 +4182,8 @@ async fn a_bring_that_cannot_take_the_session_in_keeps_its_copy() {
     let (_mini, book, made) = continued_and_back(&origin).await;
     let copies: Vec<Value> = book.call("sync.list", json!({})).await;
     let copy = copies.iter().find(|c| c["session"] == made["id"]).unwrap().clone();
-    // The MacBook cannot save its sessions: a folder is where it writes
-    // them first.
-    let blocked = book.home.path().join("state.json.tmp");
-    std::fs::create_dir_all(blocked.join("in-the-way")).unwrap();
+    // The MacBook cannot save its sessions.
+    let blocked = Unsaveable::new(book.home.path().join("state.json"));
 
     let refused = book
         .try_call("session.bring", json!({ "session": made["id"] }))
@@ -4198,7 +4194,7 @@ async fn a_bring_that_cannot_take_the_session_in_keeps_its_copy() {
     let copies: Vec<Value> = book.call("sync.list", json!({})).await;
     let kept = copies.iter().find(|c| c["id"] == copy["id"]).expect("the copy is kept");
     assert_eq!(kept["path"], copy["path"]);
-    std::fs::remove_dir_all(&blocked).unwrap();
+    drop(blocked);
 }
 
 #[tokio::test]
@@ -4207,15 +4203,14 @@ async fn a_bring_whose_mac_fails_after_the_hand_over_leaves_the_session_running_
     let (mini, book, made) = continued_and_back(&origin).await;
     // The MacBook cannot save its sessions, so it fails to take the
     // session in once studio-mini has already given it up.
-    let blocked = book.home.path().join("state.json.tmp");
-    std::fs::create_dir_all(blocked.join("in-the-way")).unwrap();
+    let blocked = Unsaveable::new(book.home.path().join("state.json"));
 
     let refused = book
         .try_call("session.bring", json!({ "session": made["id"] }))
         .await
         .unwrap_err();
     assert!(refused.starts_with("failed"), "{refused}");
-    std::fs::remove_dir_all(&blocked).unwrap();
+    drop(blocked);
 
     // studio-mini runs it again, on its own branch.
     let own: Vec<Value> = mini.call("session.list", json!({})).await;
@@ -4340,10 +4335,8 @@ async fn a_bring_whose_answer_is_lost_ends_with_one_host_running_the_session() {
 async fn a_bring_that_cannot_note_its_take_never_sends_it() {
     let origin = Origin::new();
     let (mini, book, made) = continued_and_back(&origin).await;
-    // The MacBook cannot write down the take: a folder is where it writes
-    // it first.
-    let blocked = book.home.path().join("takes.json.tmp");
-    std::fs::create_dir_all(blocked.join("in-the-way")).unwrap();
+    // The MacBook cannot write down the take.
+    let blocked = Unsaveable::new(book.home.path().join("takes.json"));
     let refused = book
         .try_call("session.bring", json!({ "session": made["id"] }))
         .await
@@ -4352,7 +4345,7 @@ async fn a_bring_that_cannot_note_its_take_never_sends_it() {
     // studio-mini never heard of it: it runs the session as before.
     assert!(!session_on(&mini, &made).await.is_null());
     assert_eq!(owner_on(&book, &made).await, json!(MINI));
-    std::fs::remove_dir_all(&blocked).unwrap();
+    drop(blocked);
 }
 
 #[tokio::test]
@@ -4403,15 +4396,14 @@ async fn a_hand_back_not_delivered_at_first_is_sent_again_and_the_central_host_r
     // The MacBook cannot save its sessions, so it fails to take the
     // session in once studio-mini has given it up; and the link fails as
     // it hands the session back.
-    let blocked = book.home.path().join("state.json.tmp");
-    std::fs::create_dir_all(blocked.join("in-the-way")).unwrap();
+    let blocked = Unsaveable::new(book.home.path().join("state.json"));
     network.lose("session.give_back");
     let refused = book
         .try_call("session.bring", json!({ "session": made["id"] }))
         .await
         .unwrap_err();
     assert!(refused.starts_with("failed"), "{refused}");
-    std::fs::remove_dir_all(&blocked).unwrap();
+    drop(blocked);
 
     // The MacBook links again and hands it back: studio-mini runs it.
     assert_eq!(one_runs_it(&mini, &book, &made).await, MINI);
@@ -5635,10 +5627,8 @@ async fn a_takeover_that_cannot_take_the_session_in_keeps_its_copy_and_is_never_
     })
     .await;
     tokio::time::sleep(Duration::from_millis(1200)).await;
-    // The MacBook cannot save its sessions: a folder is where it writes
-    // them first.
-    let blocked = book.home.path().join("state.json.tmp");
-    std::fs::create_dir_all(blocked.join("in-the-way")).unwrap();
+    // The MacBook cannot save its sessions.
+    let blocked = Unsaveable::new(book.home.path().join("state.json"));
 
     let refused = book
         .try_call("session.take_anyway", json!({ "session": made["id"] }))
@@ -5649,7 +5639,7 @@ async fn a_takeover_that_cannot_take_the_session_in_keeps_its_copy_and_is_never_
     let copies: Vec<Value> = book.call("sync.list", json!({})).await;
     let kept = copies.iter().find(|c| c["id"] == copy["id"]).expect("the copy is kept");
     assert_eq!(kept["path"], copy["path"]);
-    std::fs::remove_dir_all(&blocked).unwrap();
+    drop(blocked);
 
     // Back, studio-mini still runs it: no takeover was sent.
     mini.restart().await;
