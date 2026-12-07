@@ -55,11 +55,13 @@ impl Rec {
                 slug: text("slug")?,
             },
             name: text("name").unwrap_or_default(),
-            owner: text("owner")?,
+            // An owner that cannot be read is nobody's: the record still
+            // names its place, which is then never this member's own.
+            owner: text("owner").unwrap_or_default(),
             tree: text("tree"),
             // Only the owner's own field: each member writes its own.
-            agent: fields
-                .get(&agent_field(&text("owner")?))
+            agent: text("owner")
+                .and_then(|o| fields.get(&agent_field(&o)))
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
         })
@@ -404,7 +406,14 @@ pub fn owners_of(
     records: &BTreeMap<String, Rec>,
     names: &BTreeMap<String, String>,
 ) -> BTreeMap<Item, Owner> {
-    let owner = |r: &Rec| (r.owner.clone(), names.get(&r.owner).cloned().unwrap_or_else(|| r.owner.clone()), r.agent);
+    let owner = |r: &Rec| {
+        let name = match names.get(&r.owner) {
+            Some(n) => n.clone(),
+            None if r.owner.is_empty() => "another member".to_string(),
+            None => r.owner.clone(),
+        };
+        (r.owner.clone(), name, r.agent)
+    };
     let mine: BTreeSet<&Item> = records.values().filter(|r| r.owner == me).map(|r| &r.item).collect();
     // Lowest id first, as the plan keeps a place for it.
     let mut owners: BTreeMap<Item, Owner> = BTreeMap::new();
@@ -672,7 +681,14 @@ impl DesignCopies {
             })
             .collect();
         for (id, item, had, tree) in copies {
-            if self.replicas.snapshot(&item).await.is_ok_and(|now| now != had) {
+            let now = match self.replicas.snapshot(&item).await {
+                Ok(now) => now,
+                Err(e) => {
+                    tracing::warn!(?item, "design copies: cannot read a copy: {e:#}");
+                    continue;
+                }
+            };
+            if now != had {
                 let step = Step::Adopt { id, item, tree };
                 if let Err(e) = self.step(round, &step, kept).await {
                     tracing::warn!(?step, "design copies: {e:#}");
@@ -983,14 +999,21 @@ impl DesignCopies {
     /// own, one naming another member a copy, and an item no record names
     /// cannot be told from a copy, so it is an error.
     pub fn owner_of(&self, item: &Item) -> Result<Option<Owner>> {
-        if let Some(owner) = self.owners().remove(item) {
+        // Read once, so the answer comes from one state of both.
+        let me = self.link.info().worker.id;
+        let records = self.records();
+        let kept = self.load();
+        let empty = BTreeMap::new();
+        let mut owners = owners_of(&me, kept.as_ref().unwrap_or(&empty), &records, &self.sessions.member_names());
+        if let Some(owner) = owners.remove(item) {
             return Ok(Some(owner));
         }
-        if let Err(e) = self.load() {
-            let me = self.link.info().worker.id;
-            if !self.records().values().any(|r| r.item == *item && r.owner == me) {
-                return Err(e.context(format!("cannot tell who owns {}", item.slug)));
-            }
+        if let Err(e) = kept
+            && !records.values().any(|r| r.item == *item && r.owner == me)
+        {
+            // The file's path and the parse error stay in this Mac's log.
+            tracing::warn!("design copies: {e:#}");
+            bail!("cannot tell who owns {}: this Mac's notes of its copies cannot be read", item.slug);
         }
         Ok(None)
     }
@@ -1466,6 +1489,21 @@ mod tests {
         );
     }
 
+    // A record whose owner cannot be read still names its place: the item
+    // is never this member's own, even with nothing kept.
+    #[test]
+    fn an_item_a_record_names_without_a_readable_owner_is_another_members() {
+        let fields: BTreeMap<String, Value> = serde_json::from_str(
+            r#"{"kind":"design","workspace":"w-1","slug":"checkout","tree":"t1","owner":7}"#,
+        )
+        .unwrap();
+        let records = BTreeMap::from([("d-1".to_string(), Rec::parse(&fields).unwrap())]);
+        assert_eq!(
+            owners_of("me", &BTreeMap::new(), &records, &named()),
+            BTreeMap::from([(checkout(), (String::new(), "another member".to_string(), false))])
+        );
+    }
+
     // A folder nothing kept names, at the place of another member's record:
     // a copy written before its record was kept (SAN-13 P9), or one this
     // member kept in a file it cannot read now.
@@ -1500,7 +1538,7 @@ mod tests {
     }
 
     #[test]
-    fn a_record_reads_its_fields_and_one_missing_its_owner_is_none() {
+    fn a_record_reads_its_fields_and_one_missing_its_owner_is_nobodys() {
         let fields: BTreeMap<String, Value> = serde_json::from_value(serde_json::json!({
             "workspace": "w-1", "kind": "design", "slug": "checkout", "name": "Checkout",
             "owner": MINI, "tree": "06441c7ba8234cb1db38b4de7e2351bbced1745d", "agent:studio-mini": true
@@ -1518,7 +1556,16 @@ mod tests {
         );
         let mut no_owner = fields.clone();
         no_owner.remove("owner");
-        assert_eq!(Rec::parse(&no_owner), None);
+        assert_eq!(
+            Rec::parse(&no_owner),
+            Some(Rec {
+                item: Item::design("w-1", "checkout"),
+                name: "Checkout".into(),
+                owner: String::new(),
+                tree: Some("06441c7ba8234cb1db38b4de7e2351bbced1745d".into()),
+                agent: false,
+            })
+        );
     }
 
     // Each member says only whether its own agent works: a former owner's
