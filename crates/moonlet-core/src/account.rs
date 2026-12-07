@@ -64,6 +64,11 @@ pub enum RecordKind {
     /// account's Macs, by workspace id: `enabled`. Only the central host
     /// writes it, and turns it off with `enabled: false`, never a delete.
     TeamFiles,
+    /// A synced folder's file removed from every host for good (X142,
+    /// Edgar a9), by the hex hash of `kind \0 workspace \0 path` (an
+    /// empty path for the whole folder): `through`, the latest stamp it
+    /// removes. Only the central host writes it, and never deletes it.
+    FolderPurge,
 }
 
 impl RecordKind {
@@ -78,6 +83,7 @@ impl RecordKind {
             RecordKind::ProjectFiles => "project_files",
             RecordKind::SignIn => "signin",
             RecordKind::TeamFiles => "team_files",
+            RecordKind::FolderPurge => "folder_purge",
             RecordKind::Worker => "worker",
             RecordKind::HeavyApproval => "heavy_approval",
             RecordKind::Referee => "referee",
