@@ -251,6 +251,78 @@ pub fn apply_purges(mine: &mut Manifest, folder: &Folder, shared: &std::path::Pa
     Ok(purged)
 }
 
+/// A synced folder on a member host (X142 6c): its store, the folder it
+/// mirrors (`shared`, holding `wiki/`), the projects naming its pages, and
+/// where this host keeps its wiki index.
+pub struct Member<'a> {
+    pub store: &'a mut Store,
+    pub shared: &'a std::path::Path,
+    pub projects: &'a [String],
+    pub index_dir: &'a std::path::Path,
+    pub index_name: &'a str,
+}
+
+/// A round's first half, what the member sends: the disk as it read it,
+/// the manifest it offers, that manifest as a bundle with the blobs of
+/// the pages changed since its last round, and every blob it holds for
+/// the head, for the fetch to leave out.
+#[derive(Debug, Clone)]
+pub struct Offer {
+    pub disk: Disk,
+    pub sent: Manifest,
+    pub bundle: Vec<u8>,
+    pub have: BTreeSet<Blob>,
+    /// The purges this host missed and applied first, by hash (Kevin B1).
+    pub purged: Vec<[u8; 32]>,
+}
+
+/// A member's round, first half (X142 6c): the purges it missed applied
+/// first, so nothing of them is offered; then its pages read and what
+/// changed since `mine`, its manifest after the last round, detected. Only
+/// the blobs of versions `mine` lacks travel: the central host took the
+/// others already.
+pub fn offer_round(m: &mut Member, mine: &mut Manifest, folder: &Folder, clock: &mut Log, now_ms: u64) -> anyhow::Result<Offer> {
+    use anyhow::Context;
+    let purged = apply_purges(mine, folder, m.shared, m.projects, m.index_dir, m.index_name)?;
+    if !purged.is_empty() {
+        let mut head = Head { files: mine.clone(), ..Head::default() };
+        m.store.purge(&mut head, folder.purges, &BTreeSet::new())?;
+    }
+    let disk = snapshot(m.store, m.shared, m.projects)?;
+    let sent = crate::synced_folder::detect(clock, now_ms, mine, &disk);
+    let checked = crate::synced_folder::check(sent.clone(), folder.is_file).map_err(|e| anyhow::anyhow!("the wiki cannot be offered: {e:?}"))?;
+    let mut blobs = BTreeMap::new();
+    for v in sent.iter().filter(|(path, v)| mine.get(*path) != Some(*v)).map(|(_, v)| v) {
+        if let Some(b) = v.blob {
+            blobs.insert(b, m.store.get(&b).context("a page's blob is not kept")?);
+        }
+    }
+    let have = sent.values().filter_map(|v| v.blob).collect();
+    Ok(Offer { bundle: encode_bundle(&checked, &blobs), disk, sent, have, purged })
+}
+
+/// A member's round, second half (X142 6c): the head the central host
+/// sent (`fetched`, a bundle), checked by the folder's rule and each blob
+/// against its id, its blobs kept, then taken over what `offer` sent and
+/// written out. Gives the member's manifest now, kept as its head, and how
+/// many pages could not be written.
+pub fn take_round(m: &mut Member, offer: &Offer, fetched: &[u8], is_file: &dyn Fn(&str) -> bool, clock: &mut Log, now_ms: u64) -> anyhow::Result<(Manifest, usize)> {
+    let refused = |e: Refused| anyhow::anyhow!("the central host's head was refused: {e:?}");
+    let bundle = decode_bundle(fetched).map_err(refused)?;
+    let head = crate::synced_folder::check(bundle.manifest, is_file).map_err(refused)?;
+    crate::synced_folder::check_bundle(&head, &bundle.blobs).map_err(refused)?;
+    for bytes in bundle.blobs.values() {
+        m.store.put(bytes)?;
+    }
+    if head.files().values().filter_map(|v| v.blob).any(|b| m.store.len(&b).is_none()) {
+        anyhow::bail!("the central host's head names a page this host does not hold");
+    }
+    let taken = crate::synced_folder::take(clock, now_ms, &offer.sent, &offer.sent, head.files());
+    let skipped = write_taken(m.store, m.shared, m.projects, &offer.disk, &taken)?;
+    m.store.save_head(&Head { files: taken.files.clone(), ..Head::default() }, now_ms)?;
+    Ok((taken.files, skipped))
+}
+
 /// What was dropped from offers and already logged, by host: each path
 /// and purge once while the daemon runs (Kevin a112, C1), not on every
 /// round a host offers it again.
@@ -602,24 +674,43 @@ mod tests {
             std::fs::write(self.shared().join("wiki").join(path), text).unwrap();
         }
 
-        /// Detects, offers all it has to `c`, takes the head back and
-        /// writes it out: one round.
-        fn round(&mut self, c: &mut Central, now: u64) -> Result<Received, Refused> {
-            let disk = snapshot(&self.store, &self.shared(), &[]).unwrap();
-            let sent = crate::synced_folder::detect(&mut self.clock, now, &self.mine, &disk);
-            let checked = check(sent.clone(), |_| true).unwrap();
-            let blobs = checked.files().values().filter_map(|v| v.blob).map(|b| (b, self.store.get(&b).unwrap())).collect();
+        /// One round with `c`, as a member's daemon runs it over its link:
+        /// offer, put, fetch, take. Gives what the central host did, and
+        /// the bundle the round sent.
+        fn round_sent(&mut self, c: &mut Central, now: u64) -> Result<(Received, Bundle), Refused> {
+            let shared = self.shared();
+            let mut member = Member { store: &mut self.store, shared: &shared, projects: &[], index_dir: &shared, index_name: "index.json" };
             let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
+            let offer = offer_round(&mut member, &mut self.mine, &folder, &mut self.clock, now).unwrap();
             let me = self.clock.member().to_string();
-            let got = receive(&c.store, &mut c.head, &folder, &me, &encode_bundle(&checked, &blobs), &mut c.clock, now)?;
-            for b in c.head.files.values().filter_map(|v| v.blob) {
-                self.store.put(&c.store.get(&b).unwrap()).unwrap();
-            }
-            let taken = crate::synced_folder::take(&mut self.clock, now, &sent, &sent, &c.head.files);
-            write_taken(&self.store, &self.shared(), &[], &disk, &taken).unwrap();
-            self.mine = taken.files;
-            Ok(got)
+            let got = receive(&c.store, &mut c.head, &folder, &me, &offer.bundle, &mut c.clock, now)?;
+            let fetched = bundle_head(&c.store, &c.head, &offer.have, &|_| true).unwrap();
+            let (mine, _) = take_round(&mut member, &offer, &fetched, &|_| true, &mut self.clock, now).unwrap();
+            self.mine = mine;
+            Ok((got, decode_bundle(&offer.bundle).unwrap()))
         }
+
+        fn round(&mut self, c: &mut Central, now: u64) -> Result<Received, Refused> {
+            self.round_sent(c, now).map(|(got, _)| got)
+        }
+    }
+
+    /// A round bundles only the blobs of the pages changed since the
+    /// round before: what the central host took already is not sent again.
+    #[test]
+    fn a_round_sends_only_the_blobs_of_pages_changed_since_the_last() {
+        let mut c = Central::new();
+        let mut lap = Host::new("lap");
+        lap.write("team/a.md", "abc");
+        lap.write("team/b.md", "xyz");
+        let (_, sent) = lap.round_sent(&mut c, T0).unwrap();
+        assert_eq!(sent.blobs.len(), 2);
+        let (_, sent) = lap.round_sent(&mut c, T0 + 1).unwrap();
+        assert_eq!(sent.blobs, BTreeMap::new());
+        lap.write("team/b.md", "xyz, again");
+        let (_, sent) = lap.round_sent(&mut c, T0 + 2).unwrap();
+        assert_eq!(sent.blobs.into_values().collect::<Vec<_>>(), [b"xyz, again".to_vec()]);
+        assert_eq!(sent.manifest.len(), 2, "the manifest is whole");
     }
 
     #[test]
