@@ -712,6 +712,9 @@ impl From<StateArg> for AgentState {
 }
 
 fn main() {
+    // A release build ignores the test seams, whoever starts it with them.
+    // SAFETY: no other thread exists yet.
+    unsafe { moonlet_core::seams::drop_in_release() };
     let cli = Cli::parse();
     if let Cmd::Team { action: TeamAction::WikiCheck { wiki, projects, bash } } = &cli.cmd {
         wiki_check(wiki, projects, *bash);
@@ -752,6 +755,15 @@ fn main() {
 /// waits for it (X142).
 const WIKI_CHECK_MOST: Duration = Duration::from_secs(8);
 
+/// [`WIKI_CHECK_MOST`], or the test seam `MOONLET_TEST_WIKI_CHECK_MOST_MS`:
+/// tests of a check's decision set it long, so a test machine slow enough
+/// to keep the check waiting 8 s does not turn the decision into "took too
+/// long". A release build has dropped it ([`moonlet_core::seams`]).
+fn wiki_check_most() -> Duration {
+    let seam = std::env::var("MOONLET_TEST_WIKI_CHECK_MOST_MS").ok();
+    seam.and_then(|ms| ms.parse().ok()).map_or(WIKI_CHECK_MOST, Duration::from_millis)
+}
+
 /// Claude's decision on the file tool call on stdin, for the team's wiki
 /// `wiki`: allow for a page by its exact path, deny for another file in
 /// the wiki, nothing for a path outside it. A path that reaches the wiki
@@ -763,8 +775,9 @@ fn wiki_check(wiki: &std::path::Path, projects: &[String], bash: bool) -> ! {
     use moonlet_core::team_memory::WikiWrite;
     // Past Claude's 10 s hook timeout the call would go on as with no
     // hook: a check that hangs refuses it first.
-    std::thread::spawn(|| {
-        std::thread::sleep(WIKI_CHECK_MOST);
+    let most = wiki_check_most();
+    std::thread::spawn(move || {
+        std::thread::sleep(most);
         eprintln!("moonlet: the team's wiki check took too long");
         std::process::exit(2)
     });

@@ -8,8 +8,18 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-fn check(wiki: &str, projects: &[&str], payload: &str) -> (i32, String, String) {
+/// The check, for a test of its decision. Its 8 s limit is set to two
+/// minutes: on a loaded test machine a check can wait past 8 s for its
+/// turn and answer "took too long" instead (seen on CI). The limit itself
+/// is the hung check's test, which keeps it.
+fn moonlet() -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_moonlet"));
+    cmd.env("MOONLET_TEST_WIKI_CHECK_MOST_MS", "120000");
+    cmd
+}
+
+fn check(wiki: &str, projects: &[&str], payload: &str) -> (i32, String, String) {
+    let mut cmd = moonlet();
     cmd.args(["team", "wiki-check", "--wiki", wiki]);
     for p in projects {
         cmd.args(["--project", p]);
@@ -61,7 +71,7 @@ fn check_bash(wiki: &str, command: &str) -> (i32, String, String) {
 }
 
 fn check_bash_in(wiki: &str, cwd: &str, command: &str) -> (i32, String, String) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_moonlet"))
+    let mut child = moonlet()
         .args(["team", "wiki-check", "--bash", "--wiki", wiki])
         .env("MOONLET_SOCK", "/nonexistent/moonlet.sock")
         .env_remove("MOONLET_TERMINAL")
@@ -111,7 +121,7 @@ fn the_bash_check_refuses_every_command_that_names_the_wiki() {
     assert_eq!(check_bash(&given, "cargo test -p moonlet-core"), (0, String::new(), String::new()));
     assert_eq!(check_bash(&given, &format!("ls {}/home", real.display())), (0, String::new(), String::new()));
     // What it cannot read, it refuses.
-    let mut child = Command::new(env!("CARGO_BIN_EXE_moonlet"))
+    let mut child = moonlet()
         .args(["team", "wiki-check", "--bash", "--wiki", &given])
         .stdin(Stdio::piped())
         .stderr(Stdio::piped())
@@ -181,7 +191,7 @@ fn a_hung_wiki_check_refuses_the_call_before_claudes_timeout() {
 /// that does not say where is refused (fail closed).
 #[test]
 fn the_bash_check_refuses_a_call_with_no_cwd() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_moonlet"))
+    let mut child = moonlet()
         .args(["team", "wiki-check", "--bash", "--wiki", "/tmp/w/wiki"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
