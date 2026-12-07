@@ -2954,6 +2954,33 @@ async fn a_job_stopped_before_the_daemon_stops_still_shows_the_stop_after_a_rest
     assert_eq!(texts, ["Started on studio-mini", "Asked to stop from the Jobs panel"]);
 }
 
+#[tokio::test]
+async fn a_stop_after_the_command_ended_by_itself_leaves_it_done_without_the_line() {
+    let c = central_with(RUN_CONFIG, &[]).await;
+    c.approve_runs().await;
+    // Its shell exits at once; what it left in the background still holds
+    // the output open a while.
+    let (mut client, run) = c
+        .start(&["sh", "-c", "echo $$; sleep 3 & exit 0"], &c.worktree.clone(), json!({}))
+        .await;
+    let line = output_starting(&mut client, b"").await;
+    let shell: i32 = String::from_utf8_lossy(&line).trim().parse().unwrap();
+    let shell = nix::unistd::Pid::from_raw(shell);
+    while nix::sys::signal::kill(shell, None).is_ok() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let id = jobs(&c).await[0]["id"].as_str().unwrap().to_string();
+    // The run is still going while its output drains: the Stop is taken.
+    let stopped: bool = c.daemon.call("job.stop", json!({ "job": id })).await;
+    assert!(stopped);
+    let ran = collect(client, run).await;
+    assert_eq!(ran.status, 0);
+    assert!(!ran.stderr.contains(STOPPED_LINE), "{}", ran.stderr);
+    let job = jobs(&c).await[0].clone();
+    assert_eq!(job["state"], json!({ "kind": "done", "exit": 0 }));
+    assert!(!stored_as_read(&c, &id).await.contains(STOPPED_LINE));
+}
+
 
 
 #[tokio::test]

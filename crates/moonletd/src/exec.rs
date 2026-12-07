@@ -65,6 +65,14 @@ const ENDED_KEPT: Duration = Duration::from_secs(300);
 /// The exit status of a run moonlet lost: its runner went away mid-run and
 /// it was not run again, as when the central host's daemon stops (X62).
 const LOST: i32 = 125;
+
+/// Whether a run that was asked to stop ended because of it: with 143,
+/// from SIGTERM or before its command started, or 137, killed after
+/// [`GRACE`]. Any other status is its command's own: it had ended by itself
+/// while its output still drained.
+fn ended_by_a_stop(status: i32) -> bool {
+    matches!(status, 143 | 137)
+}
 /// How long a machine that refused a command for want of a slot is left
 /// out of that command's picks.
 const REFUSED_HOLD: Duration = Duration::from_secs(10);
@@ -404,7 +412,8 @@ impl Runs {
                 .lock()
                 .unwrap()
                 .remove(&run)
-                .is_some_and(|g| g.stopped);
+                .is_some_and(|g| g.stopped)
+                && ended_by_a_stop(status);
             if stopped {
                 let line = b"moonlet: stopped from the Jobs panel\n".to_vec();
                 runs.emit(run, &job, &client, 2, line);
