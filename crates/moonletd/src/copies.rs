@@ -473,6 +473,8 @@ pub(crate) fn write_leftovers(root: &Path, name: &str, files: &BTreeMap<String, 
     let written = (|| -> Result<()> {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
         for (path, bytes) in files {
+            // `check` let only plain paths into the tree; a design
+            // system's record goes beside its files.
             let rel = path.strip_prefix("files/").unwrap_or(path);
             let to = dir.join(rel);
             std::fs::DirBuilder::new().recursive(true).mode(0o700).create(to.parent().context("no folder")?)?;
@@ -991,8 +993,6 @@ impl DesignCopies {
         let root = self.home.join("sync-leftovers");
         let name = format!("design-{}-{}", item.workspace, item.slug);
         tokio::task::spawn_blocking(move || -> Result<()> {
-            // `check` let only plain paths into the tree; a design
-            // system's record goes beside its files.
             write_leftovers(&root, &name, &files)
         })
         .await??;
