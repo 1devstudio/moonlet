@@ -559,8 +559,36 @@ fn step_session(step: &Step, records: &BTreeMap<String, Rec>) -> Option<String> 
     }
 }
 
+/// Why a session design cannot be changed here, and the way out: its
+/// session runs on member `worker`, named `name`; or, with `worker` empty,
+/// the session is not here and which member runs it cannot be told, as
+/// while this member's notes of its copies cannot be read, or for a
+/// session of this Mac's that was deleted, until the next copy round
+/// removes its designs.
+pub fn session_copy_refusal(worker: &str, name: &str) -> String {
+    if worker.is_empty() {
+        "this design's session is not on this Mac and which member runs it cannot be told here: to change it, move the session here from the member that runs it; if the session was deleted here, its designs go at the next copy round".into()
+    } else {
+        format!("this design is a copy from {name}: its session runs there; to change it here, move the session here")
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    // SAN-17: a refusal names who runs the session, when it can be told,
+    // and how to change the design.
+    #[test]
+    fn a_session_design_refused_here_says_the_way_out() {
+        assert_eq!(
+            super::session_copy_refusal("3c9a5e71", "studio-mini"),
+            "this design is a copy from studio-mini: its session runs there; to change it here, move the session here"
+        );
+        assert_eq!(
+            super::session_copy_refusal("", "another member"),
+            "this design's session is not on this Mac and which member runs it cannot be told here: to change it, move the session here from the member that runs it; if the session was deleted here, its designs go at the next copy round"
+        );
+    }
+
     use super::*;
 
     fn rec(session: &str, slug: &str, tree: Option<&str>) -> Rec {

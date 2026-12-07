@@ -3058,6 +3058,8 @@ async fn a_session_design_copy_stays_read_only_while_its_notes_cannot_be_read() 
     ] {
         let refused = mini.try_call(method, params).await.unwrap_err();
         assert!(refused.starts_with("not_owner"), "{method}: {refused}");
+        // The account's record still names who runs the session.
+        assert!(refused.contains("a copy from MacBook: its session runs there; to change it here, move the session here"), "{method}: {refused}");
     }
     assert_eq!(std::fs::read_to_string(&copy).unwrap(), held);
 }

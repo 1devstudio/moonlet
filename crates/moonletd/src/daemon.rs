@@ -3856,12 +3856,9 @@ impl Daemon {
         }
         // Another member's session's design is read only here (X128).
         if let Some(session) = changed_session(method, &p)
-            && let Some((_, owner, _)) = self.session_copy_owner(&session)
+            && let Some((worker, owner, _)) = self.session_copy_owner(&session)
         {
-            return Err(RpcError::new(
-                "not_owner",
-                format!("this design is a copy from {owner}: its session runs there"),
-            ));
+            return Err(RpcError::new("not_owner", crate::copies::sessions::session_copy_refusal(&worker, &owner)));
         }
         // Another member's design system or design is read only here (X71),
         // and so is one whose owner cannot be told.
@@ -5137,8 +5134,25 @@ impl Daemon {
         if let Some((_, worker, name)) = self.copies.session_copy_owners().remove(session) {
             return Some((worker, name, false));
         }
-        let recorded = self.copies.session_records().values().any(|r| r.session == session);
-        recorded.then(|| (String::new(), "another member".into(), false))
+        if !self.copies.session_records().values().any(|r| r.session == session) {
+            return None;
+        }
+        // What this member notes of its copies cannot tell: the account's
+        // record of the session can, unless it names this Mac, whose own
+        // session is then gone from here.
+        let me = self.link.info().worker.id;
+        let owner = self
+            .sessions
+            .session_record(session)
+            .and_then(|r| r.get("owner").and_then(Value::as_str).map(String::from))
+            .filter(|o| *o != me);
+        Some(match owner {
+            Some(o) => {
+                let name = self.sessions.member_names().remove(&o).unwrap_or_else(|| o.clone());
+                (o, name, false)
+            }
+            None => (String::new(), "another member".into(), false),
+        })
     }
 
     /// The projects in a workspace's sections, each once.
