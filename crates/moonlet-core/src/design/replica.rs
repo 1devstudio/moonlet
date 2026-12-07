@@ -414,7 +414,11 @@ impl Replicas {
         let name = uuid::Uuid::new_v4().to_string();
         let staged = incoming.join(&name);
         let base = incoming.strip_prefix(&root)?;
+        // A copy is this user's alone, whatever the umask: made private
+        // before it is filled, so no one else can add to it meanwhile.
+        super::fsx::create_private_dir_in(&root, base, &name)?;
         super::fsx::write_tree(&root, base, Path::new(&name), files, true)?;
+        super::fsx::make_private(&root, &base.join(&name))?;
         let there = std::fs::symlink_metadata(&target).is_ok();
         if there && let Some(entries) = super::fsx::read_dir_if_there(&target)? {
             for e in entries.flatten() {
@@ -742,7 +746,10 @@ fn put_folder(root: &Path, rel: &Path, files: &BTreeMap<String, Vec<u8>>) -> Res
     fsx::make_dirs_inside(root, parent)?;
     let name = format!(".incoming-{}", uuid::Uuid::new_v4());
     let staged = parent.join(&name);
+    // This user's alone, whatever the umask, as in `Replicas::put`.
+    fsx::create_private_dir_in(root, parent, &name)?;
     fsx::write_tree(root, parent, Path::new(&name), files, true)?;
+    fsx::make_private(root, &staged)?;
     let target = root.join(rel);
     if std::fs::symlink_metadata(&target).is_err() {
         fsx::rename_inside(root, &root.join(&staged), &target)?;
@@ -1101,6 +1108,52 @@ mod tests {
         assert_eq!(copy.snapshot(&item).await.unwrap(), tree);
     }
 
+    /// Each folder and file in `dir`, hidden ones included, with its mode.
+    fn modes(dir: &Path) -> Vec<(String, u32)> {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o777;
+        let mut out = vec![(String::new(), mode(dir))];
+        let mut todo = vec![dir.to_path_buf()];
+        while let Some(at) = todo.pop() {
+            for e in std::fs::read_dir(&at).unwrap() {
+                let path = e.unwrap().path();
+                let rel = path.strip_prefix(dir).unwrap().to_string_lossy().into_owned();
+                out.push((rel, mode(&path)));
+                if path.is_dir() {
+                    todo.push(path);
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[tokio::test]
+    async fn a_copys_folders_and_files_are_this_users_alone() {
+        let (mini, book) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        acme(mini.path());
+        let item = Item::system("w-acme", "acme-web");
+        let owner = Replicas::new(mini.path());
+        let tree = owner.snapshot(&item).await.unwrap();
+        let copy = Replicas::new(book.path());
+        copy.accept(&owner.pack(&tree, &[]).await.unwrap(), &tree)
+            .await
+            .unwrap();
+        copy.apply(&item, &tree, &|_: &ProjectIdentity| None)
+            .await
+            .unwrap();
+        assert_eq!(
+            modes(&book.path().join("design/library/systems/acme-web")),
+            [
+                ("".to_string(), 0o700),
+                ("config.toml".to_string(), 0o600),
+                ("styles.css".to_string(), 0o600),
+                ("tokens".to_string(), 0o700),
+                ("tokens/colors.css".to_string(), 0o600),
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn a_folder_set_aside_by_a_replacement_that_stopped_comes_back() {
         let home = tempfile::tempdir().unwrap();
@@ -1373,6 +1426,24 @@ mod tests {
                 ("comments.json".to_string(), b"[]\n".to_vec()),
                 ("history/1.html".to_string(), b"<main>Old</main>\n".to_vec()),
             ])
+        );
+        // Both this user's alone, whatever the umask.
+        assert_eq!(
+            [modes(&copies.path().join("designs/team")), modes(&copies.path().join(".moonlet/design/team"))],
+            [
+                vec![
+                    ("".to_string(), 0o700),
+                    ("design.toml".to_string(), 0o600),
+                    ("pages".to_string(), 0o700),
+                    ("pages/index.html".to_string(), 0o600),
+                ],
+                vec![
+                    ("".to_string(), 0o700),
+                    ("comments.json".to_string(), 0o600),
+                    ("history".to_string(), 0o700),
+                    ("history/1.html".to_string(), 0o600),
+                ],
+            ]
         );
         // What it held is gone, with nothing hidden left beside it.
         let names: Vec<String> = std::fs::read_dir(copies.path().join("designs")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
