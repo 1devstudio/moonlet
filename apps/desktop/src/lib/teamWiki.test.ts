@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { markParts } from "./artifacts";
-import { firstPage, groupLabel, headLine, pageCount, shownRows, searchLine, searchNote, unavailableLine, hitGroups, wikiLink, isStale, longDate, pageTitle, rowLabel, shortAge, wikiGroups } from "./teamWiki";
-import { hitText } from "./teamWiki";
+import { firstPage, groupLabel, headLine, pageCount, shownRows, historyGo, historyStep, searchLine, searchNote, unavailableLine, hitGroups, wikiLink, isStale, longDate, pageTitle, readFailHint, rowLabel, shortAge, wikiGroups } from "./teamWiki";
+import { NO_READS, hitText, readFinished, readStarted } from "./teamWiki";
 
 const page = (path: string, title: string, changed = 0, group?: "index" | "team" | "project", project?: string) => ({
   path,
@@ -251,6 +251,11 @@ describe("lines", () => {
     expect(searchNote(false)).toBeNull();
   });
 
+  it("advises trying again on a page that failed to read, but not on one that is gone", () => {
+    expect(readFailHint("no such page")).toBeNull();
+    expect(readFailHint("the page is not UTF-8 text")).toBe("The other pages read fine. The file may be half written; try again in a moment.");
+  });
+
   it("says why the wiki is unavailable, by the daemon's reason", () => {
     expect(unavailableLine("folders")).toBe(
       "The team's wiki is unavailable on this Mac: a wiki folder is missing or is a link to another folder",
@@ -285,5 +290,56 @@ describe("the page's choices", () => {
     expect(shownRows(team, false)).toEqual({ rows: many.slice(0, 8), showAll: 10 });
     expect(shownRows(team, true)).toEqual({ rows: many, showAll: 0 });
     expect(shownRows(wikiGroups(many.slice(0, 8))[0], false)).toEqual({ rows: many.slice(0, 8), showAll: 0 });
+  });
+
+  it("goes back and forward through the pages read, a new page dropping the ones ahead", () => {
+    let h = historyGo({ at: -1, paths: [] }, "index.md");
+    h = historyGo(h, "team/naming.md");
+    h = historyGo(h, "team/naming.md");
+    expect(h).toEqual({ at: 1, paths: ["index.md", "team/naming.md"] });
+    h = historyStep(h, -1);
+    expect(h.paths[h.at]).toBe("index.md");
+    expect(historyStep(h, -1)).toEqual(h);
+    h = historyGo(h, "team/release-process.md");
+    expect(h).toEqual({ at: 1, paths: ["index.md", "team/release-process.md"] });
+    expect(historyStep(h, 1)).toEqual(h);
+  });
+
+  it("stays at no page when Back or Forward comes before any page", () => {
+    const none = { at: -1, paths: [] };
+    expect(historyStep(none, -1)).toEqual({ at: -1, paths: [] });
+    expect(historyStep(none, 1)).toEqual({ at: -1, paths: [] });
+  });
+});
+
+describe("reads", () => {
+  const text = (t: string) => ({ text: t, changed: 0, cut: false });
+
+  it("keeps a page's latest read whatever order its reads finish in", () => {
+    // A, then B, then A again: the first read of A fails after the second came back.
+    let r = readStarted(NO_READS, "team/a.md", 1);
+    r = readStarted(r, "team/b.md", 2);
+    r = readStarted(r, "team/a.md", 3);
+    r = readFinished(r, "team/a.md", 3, { read: text("second") });
+    r = readFinished(r, "team/a.md", 1, { error: "gone" });
+    expect(r.page).toEqual({ path: "team/a.md", read: text("second") });
+    expect([...r.failed]).toEqual([]);
+  });
+
+  it("marks a row that could not be read, and clears it once a read of it works", () => {
+    let r = readStarted(NO_READS, "team/b.md", 1);
+    r = readStarted(r, "team/a.md", 2);
+    r = readFinished(r, "team/b.md", 1, { error: "gone" });
+    expect(r.page).toEqual({ path: "team/a.md" });
+    expect([...r.failed]).toEqual(["team/b.md"]);
+    r = readStarted(r, "team/b.md", 3);
+    r = readFinished(r, "team/b.md", 3, { read: text("back") });
+    expect(r.page).toEqual({ path: "team/b.md", read: text("back") });
+    expect([...r.failed]).toEqual([]);
+  });
+
+  it("shows a failed read of the page shown as its error", () => {
+    const r = readFinished(readStarted(NO_READS, "team/a.md", 1), "team/a.md", 1, { error: "no such page" });
+    expect(r.page).toEqual({ path: "team/a.md", error: "no such page" });
   });
 });

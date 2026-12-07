@@ -1,5 +1,5 @@
 // The team wiki (X142 phase 4): open it from the sidebar's Team section, the
-// index first, search it, and the unavailable state.
+// index first, search it, open a page, and the unavailable state.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -10,6 +10,7 @@ const w = world();
 const wikiDir = () => path.join(w.home, "team", ".shared", rpc<{ id: string }[]>(w, "workspace.list", {})[0].id, "wiki");
 
 const list = '//nav[@aria-label="Wiki pages"]';
+const reader = '//section[@aria-label="Wiki page"]';
 
 /** The list's scroll offset, or sets it when `to` is given. */
 const listScroll = (to?: number) =>
@@ -35,7 +36,7 @@ describe("team wiki", () => {
     fs.rmSync(wiki, { recursive: true, force: true });
   });
 
-  it("opens from the Team section on the index and finds a page", async () => {
+  it("opens from the Team section on the index, finds a page and follows a link", async () => {
     const row = $('//section[@aria-label="Team"]//div[@role="button"][@data-team-wiki]');
     await expect(row).toBeDisplayed({ wait: 30_000 });
     await row.click();
@@ -46,18 +47,56 @@ describe("team wiki", () => {
     await expect($(`${list}//button[@data-page]`)).toHaveAttribute("data-page", "index.md");
     expect(await $$(`${list}//button[@data-page]`).map((b) => b.getAttribute("data-page"))).toEqual(["index.md", "team/code-review.md", "team/release-process.md"]);
     await expect($(`${list}//button[@aria-current="page"]`)).toHaveAttribute("data-page", "index.md");
+    await expect($(`${reader}//article`)).toHaveText(expect.stringContaining("Start at Release process."));
+
+    // A wiki link opens the page in the reader; its image shows as alt text.
+    await $(`${reader}//article//a[normalize-space()="Release process"]`).click();
+    await expect($(`${reader}//article`)).toHaveText(expect.stringContaining("We release the phone app with fastlane."));
+    await expect($(`${reader}//article//em[@class="wiki-alt"]`)).toHaveText("Release flow");
+    await expect($(`${reader}//article//img`)).not.toExist();
+    await expect($(`${list}//button[@aria-current="page"]`)).toHaveAttribute("data-page", "team/release-process.md");
+    // ⌘[ and ⌘] go back and forward, and show the focus rings as Tab does.
+    await browser.execute(() => document.body.classList.remove("kbd-nav"));
+    await browser.keys(["Meta", "["]);
+    await expect($(`${list}//button[@aria-current="page"]`)).toHaveAttribute("data-page", "index.md");
+    expect(await browser.execute(() => document.body.classList.contains("kbd-nav"))).toBe(true);
+    await browser.keys(["Meta", "]"]);
+    await expect($(`${list}//button[@aria-current="page"]`)).toHaveAttribute("data-page", "team/release-process.md");
+
     // Search lists the pages that mention the words, with the line.
     await fill(`${list}//input[@type="search"]`, "approvals");
     await expect($(`${list}//*[@role="status"]`)).toHaveText('1 page mentions "approvals"');
     const hit = $(`${list}//button[@data-hit="team/code-review.md"]`);
     await expect(hit).toHaveText(expect.stringContaining("Two approvals before a merge."));
+    await hit.click();
+    await expect($(`${reader}//article`)).toHaveText(expect.stringContaining("Two approvals before a merge."));
 
     await fill(`${list}//input[@type="search"]`, "kubernetes");
     await expect($(`${list}//*[@role="status"]`)).toHaveText('No page mentions "kubernetes"');
     await fill(`${list}//input[@type="search"]`, "");
   });
 
-  it("says the wiki is unavailable on this Mac, and still lists its pages", async () => {
+  it("shows a title with a bidi override in its order, in the row, the breadcrumb and the page", async () => {
+    const page = path.join(wiki, "team", "safe-name.md");
+    fs.writeFileSync(page, "# safe \u202etxt.exe\n\nOpen safe \u202etxt.exe or safe &#x202E;txt.exe.\n");
+    try {
+      await $(sel.sessionRow(SESSION)).click();
+      await expect($('//header[@aria-label="Wiki"]')).not.toExist();
+      await $('//section[@aria-label="Team"]//div[@role="button"][@data-team-wiki]').click();
+      const row = $(`${list}//button[@data-page="team/safe-name.md"]`);
+      await expect(row).toHaveText(expect.stringContaining("safe txt.exe"));
+      await fill(`${list}//input[@type="search"]`, "Open safe");
+      await expect($(`${list}//button[@data-hit="team/safe-name.md"]`)).toHaveText(expect.stringContaining("Open safe txt.exe or safe"));
+      await fill(`${list}//input[@type="search"]`, "");
+      await row.click();
+      await expect($(`${reader}//nav[@aria-label="Wiki page path"]//bdi[@aria-current="page"]`)).toHaveText("safe txt.exe");
+      await expect($(`${reader}//article`)).toHaveText(expect.stringContaining("Open safe txt.exe or safe txt.exe."));
+    } finally {
+      fs.unlinkSync(page);
+    }
+  });
+
+  it("says the wiki is unavailable on this Mac, and still opens its pages", async () => {
     // `team/` swapped for a link: no chat gets the wiki (reason "folders").
     const outside = path.join(w.root, "wiki-team-outside");
     fs.renameSync(path.join(wiki, "team"), outside);
@@ -69,14 +108,14 @@ describe("team wiki", () => {
       await $('//section[@aria-label="Team"]//div[@role="button"][@data-team-wiki]').click();
       await expect($('//*[@role="alert"]')).toHaveText(expect.stringContaining("The team's wiki is unavailable on this Mac: a wiki folder is missing or is a link to another folder"));
       await expect($('//*[@role="alert"]')).toHaveText(expect.stringContaining("Teammates can't read or write it until this is fixed."));
-      await expect($(`${list}//button[@data-page="index.md"]`)).toBeDisplayed();
+      await expect($(`${reader}//article`)).toHaveText(expect.stringContaining("Start at Release process."));
     } finally {
       fs.rmSync(path.join(wiki, "team"));
       fs.renameSync(outside, path.join(wiki, "team"));
     }
   });
 
-  it("says when there is no wiki, opens a group whole, and opens from a teammate's Memory tab", async () => {
+  it("says when there is no wiki, marks a page it cannot read, and opens from a teammate's Memory tab", async () => {
     const wikiRow = $('//section[@aria-label="Team"]//div[@role="button"][@data-team-wiki]');
     const reopen = async () => {
       await $(sel.sessionRow(SESSION)).click();
@@ -93,7 +132,7 @@ describe("team wiki", () => {
       fs.renameSync(`${wiki}-was`, wiki);
     }
 
-    // A page that is not UTF-8 text is listed too.
+    // A page that is not UTF-8 text is listed, and cannot be read.
     const extra = ["broken.md", ...Array.from({ length: 30 }, (_, i) => `topic-${i}.md`)].map((f) => path.join(wiki, "team", f));
     fs.writeFileSync(extra[0], Buffer.from([0x23, 0x20, 0xff, 0xfe, 0x0a]));
     extra.slice(1).forEach((f, i) => fs.writeFileSync(f, `# Topic ${i}\n`));
@@ -102,7 +141,7 @@ describe("team wiki", () => {
       // The wiki's keys show the focus rings, as Tab does, also after a mouse click.
       const kbdNav = () => browser.execute(() => document.body.classList.contains("kbd-nav"));
       await $(`${list}//button[@data-page="index.md"]`).click();
-      expect(await kbdNav()).toBe(false);
+      await browser.execute(() => document.body.classList.remove("kbd-nav"));
       await browser.keys("ArrowDown");
       expect(await kbdNav()).toBe(true);
       // "/" goes to the search field. (A mouse press takes kbd-nav off in main.tsx; the driver's click sends none, so it is taken off here.)
@@ -141,6 +180,14 @@ describe("team wiki", () => {
       await expect($(`${list}//*[@role="status"]`)).toHaveText('30 pages mention "opic"');
       expect(await listScroll()).toBe(0);
       await fill(`${list}//input[@type="search"]`, "");
+
+      const broken = $(`${list}//button[@data-page="team/broken.md"]`);
+      await broken.click();
+      await expect($(`${reader}//*[@role="alert"]`)).toHaveText(expect.stringContaining("Couldn't read this page"));
+      await expect($(`${reader}//*[@role="alert"]`)).toHaveText(expect.stringContaining("the page is not UTF-8 text"));
+      await expect($(reader)).toHaveText(expect.stringContaining("team/broken.md"));
+      await expect(broken).toHaveAttribute("aria-label", expect.stringContaining(", can't read"));
+      await expect($(`${reader}//button[normalize-space()="Try again"]`)).toBeDisplayed();
     } finally {
       for (const f of extra) fs.unlinkSync(f);
     }

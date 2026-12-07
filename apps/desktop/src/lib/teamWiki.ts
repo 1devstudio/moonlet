@@ -213,6 +213,11 @@ const REASONS: Record<NonNullable<WikiList["reason"]>, string> = {
   size: "it is too big to hand to teammates (over 5,000 entries, or folders too deep)",
 };
 
+/** Advice under a page that would not read; none when the daemon says the page is gone, as trying again cannot bring it back. */
+export function readFailHint(error: string): string | null {
+  return error === "no such page" ? null : "The other pages read fine. The file may be half written; try again in a moment.";
+}
+
 /** The Alert's first line when `available` is false; `where` is "this Mac", or the phone's name of the Mac. */
 export function unavailableLine(reason: WikiList["reason"], where = "this Mac"): string {
   const why = reason ? REASONS[reason] : undefined;
@@ -239,4 +244,53 @@ export const GROUP_ROWS = 8;
 /** A group's rows as shown, and the N of its "Show all N" (0 when none is hidden). */
 export function shownRows(g: WikiGroup, whole: boolean): { rows: WikiPage[]; showAll: number } {
   return whole || g.pages.length <= GROUP_ROWS ? { rows: g.pages, showAll: 0 } : { rows: g.pages.slice(0, GROUP_ROWS), showAll: g.pages.length };
+}
+
+/** The pages read, for Back and Forward; `at` is the one shown, -1 before any. */
+export interface WikiHistory {
+  at: number;
+  paths: string[];
+}
+
+/** Opens a page: the pages ahead of the shown one are dropped; the shown page again changes nothing. */
+export function historyGo(h: WikiHistory, path: string): WikiHistory {
+  return h.paths[h.at] === path ? h : { at: h.at + 1, paths: [...h.paths.slice(0, h.at + 1), path] };
+}
+
+/** Back (-1) or Forward (1), staying put at either end and before any page. */
+export function historyStep(h: WikiHistory, by: -1 | 1): WikiHistory {
+  if (!h.paths.length) return h;
+  const at = Math.max(0, Math.min(h.paths.length - 1, h.at + by));
+  return at === h.at ? h : { ...h, at };
+}
+
+/** The page the reader shows: read, failed, or still being read. */
+export interface PageState {
+  path: string;
+  read?: WikiText;
+  error?: string;
+}
+
+/** The reader's page, the rows whose last read failed, and the number of each page's latest read. */
+export interface WikiReads {
+  page: PageState | null;
+  failed: ReadonlySet<string>;
+  latest: Readonly<Record<string, number>>;
+}
+
+export const NO_READS: WikiReads = { page: null, failed: new Set(), latest: {} };
+
+/** Read `n` of `path` starts: the reader shows `path` while it is read. */
+export function readStarted(r: WikiReads, path: string, n: number): WikiReads {
+  return { ...r, page: { path }, latest: { ...r.latest, [path]: n } };
+}
+
+/** Read `n` of `path` ended: only a page's latest read changes the reader or its row's mark, whatever order reads end in. */
+export function readFinished(r: WikiReads, path: string, n: number, outcome: { read: WikiText } | { error: string }): WikiReads {
+  if (r.latest[path] !== n) return r;
+  const failed = new Set(r.failed);
+  if ("error" in outcome) failed.add(path);
+  else failed.delete(path);
+  const page = r.page?.path === path ? { path, ...outcome } : r.page;
+  return { ...r, page, failed };
 }
