@@ -5,6 +5,9 @@
 import fs from 'node:fs';
 import * as wd from './wd.mjs'; import { hook, qa } from './hook.mjs';
 const url = `http://127.0.0.1:${process.env.QA_LISTENER_PORT}/STUB-TEST`;
+// WebDriver says ready before the page has loaded: wait for its Tauri internals.
+const ready = await wd.waitFor(() => wd.ex("return typeof (window.__TAURI_INTERNALS__ || {}).invoke === 'function'"), 30_000, 250).catch(() => false);
+if (ready !== true) { console.log('desktop opener stub: FAIL (no window.__TAURI_INTERNALS__ after 30 s)'); process.exit(1); }
 console.log('hook:', await hook());
 const r = await wd.exa(`const done=arguments[arguments.length-1]; window.__TAURI_INTERNALS__.invoke('plugin:opener|open_url',{url:${JSON.stringify(url)}}).then(r=>done('resolved '+JSON.stringify(r)), e=>done('rejected '+e))`);
 const opened = (await qa()).opened;

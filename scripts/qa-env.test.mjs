@@ -4,12 +4,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SCRIPT = fileURLToPath(new URL("./qa-env/qa-env.sh", import.meta.url));
+const STUBTEST = fileURLToPath(new URL("./qa-env/desktop/stubtest.mjs", import.meta.url));
 
 // A test's own folder, with a fake HOME holding a .moonlet. After the test,
 // passed or failed, every run folder made under it is taken down and the
@@ -189,4 +191,60 @@ test("the daemon is not started when its login shell finds another claude first"
   } finally {
     qa(home, ["down", "--root", root, "--purge"]);
   }
+});
+
+// A WebDriver server whose page gets its Tauri internals only 1 s after the
+// session starts, as the app's page does after WebDriver already says ready.
+// Scripts run against the fake page; invoke goes through window.fetch, as
+// Tauri's IPC does, so the opener stub (hook.mjs) can catch it.
+async function lateTauriApp(t) {
+  let win;
+  const page = () => {
+    win = { addEventListener() {} };
+    win.fetch = async () => new Response('"opened for real"', { status: 200 });
+    setTimeout(() => {
+      win.__TAURI_INTERNALS__ = {
+        invoke: (cmd, args) => win.fetch(`ipc://localhost/${encodeURIComponent(cmd)}`, { method: "POST", body: JSON.stringify(args) }).then((r) => r.json()),
+      };
+    }, 1000);
+  };
+  const run = (script, args, done) => {
+    const quiet = { error() {}, warn() {} };
+    const f = new Function("window", "document", "console", `return function () { ${script} }`)(win, { hasFocus: () => false }, quiet);
+    return f(...args, ...(done ? [done] : []));
+  };
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", async () => {
+      const reply = (status, value) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify({ value })); };
+      try {
+        if (req.url === "/session") { page(); return reply(200, { sessionId: "s1" }); }
+        const { script, args } = JSON.parse(body || "{}");
+        if (req.url.endsWith("/execute/sync")) return reply(200, (await run(script, args)) ?? null);
+        if (req.url.endsWith("/execute/async")) return reply(200, await new Promise((done) => run(script, args, done)));
+        reply(404, { error: "unknown command" });
+      } catch (e) {
+        reply(500, { error: "javascript error", message: String(e.message) });
+      }
+    });
+  }).listen(0, "127.0.0.1");
+  await new Promise((r) => server.once("listening", r));
+  t.after(() => server.close());
+  return server.address().port;
+}
+
+test("the desktop stub test waits for the app's Tauri internals before it runs", async (t) => {
+  const { dir } = scratch(t);
+  fs.mkdirSync(path.join(dir, "logs"));
+  fs.writeFileSync(path.join(dir, "logs", "listener.log"), "");
+  const wd = await lateTauriApp(t);
+  // Not spawnSync: the fake WebDriver server answers from this process.
+  const child = spawn(process.execPath, [STUBTEST], { env: { QA_ROOT: dir, WD_PORT: String(wd), QA_LISTENER_PORT: "9" } });
+  const r = { stdout: "", stderr: "" };
+  child.stdout.on("data", (d) => (r.stdout += d));
+  child.stderr.on("data", (d) => (r.stderr += d));
+  r.status = await new Promise((res) => child.on("close", res));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /desktop opener stub: PASS/);
 });
