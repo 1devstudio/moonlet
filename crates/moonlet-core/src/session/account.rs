@@ -831,6 +831,37 @@ impl SessionManager {
         Ok(())
     }
 
+    /// A synced folder's members, every log the account holds, this
+    /// member's own included; and of them, the one `worker` (a linked
+    /// worker's id) made its latest change under: the name its offers are
+    /// taken as (X142 6c). `None` for a worker the account never heard.
+    pub fn folder_members(&self, worker: &str) -> Option<(BTreeSet<String>, String)> {
+        self.with_log(|log| {
+            let version = log.version();
+            let from = version
+                .iter()
+                .filter(|(name, _)| log_owner(name) == Some(worker))
+                .filter_map(|(name, seq)| Some((log.get(name, *seq)?.stamp.clone(), name.clone())))
+                .max()
+                .map(|(_, name)| name)?;
+            let members = version.into_keys().chain([log.member().to_string()]).collect();
+            Some((members, from))
+        })
+    }
+
+    /// A fork of the account's clock, for stamps made off its lock (a
+    /// synced folder's offer, X142); [`Self::clock_join`] takes it back.
+    pub fn clock_fork(&self) -> Option<crate::account::Log> {
+        self.with_log(|log| Some(log.clock_fork()))
+    }
+
+    /// Takes back what a [`Self::clock_fork`] stamped or saw.
+    pub fn clock_join(&self, fork: &crate::account::Log) {
+        if let Some(a) = self.account.lock().unwrap().as_mut() {
+            a.log.clock_join(fork);
+        }
+    }
+
     /// The account's purges as one map by hash, built once per log.
     pub fn folder_purges(&self) -> Arc<Purges> {
         self.with_account(|a| {
@@ -2803,6 +2834,24 @@ mod tests {
         let purges = book.folder_purges();
         assert_eq!(purges.covering("wiki", "ws-1", "team/b.md", &version(8)).map(|h| h.to_vec()), Some(folder));
         assert_eq!(purges.covering("wiki", "ws-2", "team/b.md", &version(8)), None);
+    }
+
+    /// A synced folder's offer is the linked worker's, under the name of
+    /// its log the account last heard from (X142 6c): never a name the
+    /// offer gives. Every log the account holds is a member of a folder.
+    #[tokio::test]
+    async fn a_workers_folder_name_is_its_latest_log_and_every_log_is_a_member() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        book.name_member("Sam's MacBook");
+        air.name_member("Air");
+        sync(&book, &mini);
+        sync(&air, &mini);
+        let names = |m: &SessionManager| m.own_log().unwrap().0;
+        let (members, from) = mini.folder_members("book").unwrap();
+        assert_eq!(from, names(&book));
+        assert_eq!(members, BTreeSet::from([names(&mini), names(&book), names(&air)]));
+        assert_eq!(mini.folder_members("air").unwrap().1, names(&air));
+        assert_eq!(mini.folder_members("phone"), None);
     }
 
     /// A member's own `folder_purge` change counts nowhere: it would
