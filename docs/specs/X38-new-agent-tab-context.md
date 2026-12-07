@@ -83,7 +83,7 @@ The `+` button's tooltip is "New agent (⌘T)". Its menu lists the agents, then 
 - `crates/moonlet-core/src/fs.rs`: `write` creates missing folders. `write_inside` refuses a folder symlinked outside the root or inside it, and a symlinked file, leaving their targets untouched; a leftover temporary file never blocks or redirects a write; 8 threads writing one file at once all succeed.
 - `apps/desktop/src/lib/plusMenu.test.ts`: a mention the input already has isn't added again.
 - `apps/desktop/e2e/specs/run-action.e2e.ts`: the label ⌘T now shows.
-- `apps/desktop/e2e/specs/new-agent-tab.e2e.ts`: with a fake `claude`, ⌘T and the `+` button open an agent, the new chat shows its folder and offers the first chat and its plan, each chip writes its file and mentions it, a symlinked context folder is refused with a toast, and ⇧⌘T and the `+` menu's **Terminal ⇧⌘T** open a shell. The empty session's button calls the same action as `+` and is not clicked.
+- `apps/desktop/e2e/specs/new-agent-tab.e2e.ts`: with a fake `claude`, ⌘T and the `+` button open an agent, the new chat shows its folder and offers the first chat and its two plans, the chat's chip and the plan without a plan file each write their file and mention it, the plan with a plan file goes as a live reference instead (X114), a symlinked context folder is refused with a toast, and ⇧⌘T and the `+` menu's **Terminal ⇧⌘T** open a shell. The empty session's button calls the same action as `+` and is not clicked.
 
 ## Open questions
 

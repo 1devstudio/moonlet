@@ -1,15 +1,20 @@
 // Pull the base branch (X13): the sidebar shows what origin has that the
-// local main lacks on hover, and a click fast-forwards main.
+// local main lacks on hover, and a click fast-forwards main. Each project is
+// added once its origin is ahead, as a user adds a clone made a while ago:
+// the app fetches a project new to its list, not one it already had (#740).
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { $, $$, browser, expect } from "@wdio/globals";
-import { CONFIG, hover, resetConfig, rpc, sel, world } from "../fixtures";
+import { hover, rpc, sel, world } from "../fixtures";
 
 const w = world();
-const origin = join(w.root, "origin.git");
-const other = join(w.root, "other");
+// A project two merges behind its origin.
+const first = join(w.root, "e2e-pull");
+const origin = join(w.root, "e2e-pull-origin.git");
+const other = join(w.root, "e2e-pull-other");
+let firstId = "";
 // A second project, one commit behind its own origin.
 const second = join(w.root, "e2e-second");
 const secondOrigin = join(w.root, "e2e-second-origin.git");
@@ -25,13 +30,19 @@ const popover = () => $('[role="dialog"][aria-label="Pull main"]');
 describe("Pull base branch", () => {
   before(() => {
     // GitHub stand-in: a bare origin that gets two merges the project lacks.
+    mkdirSync(first);
+    writeFileSync(join(first, "README.md"), "pull\n");
+    git(first, "init", "-q", "-b", "main");
+    git(first, "add", "-A");
+    git(first, "commit", "-qm", "init");
     git(w.root, "init", "-q", "--bare", "-b", "main", origin);
-    git(w.repo, "remote", "add", "origin", origin);
-    git(w.repo, "push", "-q", "origin", "main");
+    git(first, "remote", "add", "origin", origin);
+    git(first, "push", "-q", "origin", "main");
     git(w.root, "clone", "-q", origin, other);
     git(other, "commit", "-q", "--allow-empty", "-m", "Open sessions from GitHub PRs");
     git(other, "commit", "-q", "--allow-empty", "-m", "Merge pull request #128 from 1devstudio/github-pr-sessions");
     git(other, "push", "-q", "origin", "main");
+    firstId = rpc<{ id: string }>(w, "project.add", { path: first }).id;
 
     mkdirSync(second);
     writeFileSync(join(second, "README.md"), "second\n");
@@ -48,13 +59,11 @@ describe("Pull base branch", () => {
   });
 
   after(() => {
-    git(w.repo, "remote", "remove", "origin");
+    rpc(w, "project.remove", { id: firstId });
     rpc(w, "project.remove", { id: secondId });
   });
 
   it("shows how far main is behind origin and lists the incoming commits", async () => {
-    // A projects.changed event makes the app fetch.
-    resetConfig(w, CONFIG);
     await expect(chip()).toBeDisplayed({ wait: 30_000 });
     await expect(chip()).toHaveText("2");
     await hover(chip());
@@ -87,6 +96,6 @@ describe("Pull base branch", () => {
     await chip().click();
     await expect($(sel.text(`Pulled 2 commits into main. New sessions start from ${tip.slice(0, 7)}.`))).toBeDisplayed();
     await expect(chip()).not.toBeExisting();
-    expect(git(w.repo, "rev-parse", "main")).toBe(tip);
+    expect(git(first, "rev-parse", "main")).toBe(tip);
   });
 });
