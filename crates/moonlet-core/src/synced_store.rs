@@ -223,6 +223,12 @@ impl Store {
 
     /// Removes the files a crash left half written: `*.tmp` in the store,
     /// and the quarantines of offers never taken in.
+    ///
+    /// Every `*.tmp` goes, however new, and a write's own temporary file is
+    /// named `*.tmp` too ([`crate::paths::write_whole`]). That is safe only
+    /// because every write to the store holds the folder lock ([`Self::put`],
+    /// `write_head`, [`Self::save_night`], [`Self::purge`] and a quarantine's
+    /// [`Quarantine::hold`]) and this runs under it: keep both so.
     fn remove_tmp(&self) {
         let _ = std::fs::remove_dir_all(self.dir.join("quarantine"));
         let mut folders = vec![self.dir.clone(), self.dir.join("nights")];
@@ -321,7 +327,9 @@ impl Store {
     }
 
     /// Removes every blob that neither `head`, a night's copy, nor a
-    /// transfer under way (`in_flight`) names; gives how many.
+    /// transfer under way (`in_flight`) names; gives how many. It holds the
+    /// folder lock, as every write does: a put's temporary file in its fan
+    /// folder (`objects/ab/`) is never there while a sweep looks.
     pub fn sweep(&self, head: &Head, in_flight: &std::collections::BTreeSet<Blob>) -> Result<usize> {
         let _lock = self.lock()?;
         let nights = self.nights().iter().filter_map(|n| read_capped(n, HEAD_CAP).and_then(|b| parse_head(&b))).collect::<Vec<_>>();
@@ -378,7 +386,7 @@ impl Quarantine<'_> {
             bail!("not the blob it is held as");
         }
         let file = self.dir.join(hex(blob));
-        crate::paths::write_whole(&file, &file.with_extension("tmp"), bytes, 0o600)?;
+        crate::paths::write_whole(&file, bytes, 0o600)?;
         self.held.push(*blob);
         Ok(())
     }
