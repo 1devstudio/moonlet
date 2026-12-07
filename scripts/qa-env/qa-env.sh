@@ -249,6 +249,7 @@ cmd_up() {
   case $("$NODE" --version) in v24.*) ;; *) say "warning: $NODE is $("$NODE" --version); .nvmrc says 24" ;; esac
   case $PHONES in '' | *[!0-9]*) die "--phones needs a number" ;; esac
   [ "$DAEMON" = 1 ] || { APP=0; PHONES=0; SEED=""; }
+  [ -z "$COMPARE" ] || [ "$BUILD" = 1 ] || die "--compare builds a daemon: it cannot go with --no-build"
   if [ -n "$REAL_CLAUDE" ]; then
     REAL_CLAUDE=$(resolve "$REAL_CLAUDE")
     [ -f "$REAL_CLAUDE" ] && [ -x "$REAL_CLAUDE" ] || die "--real-claude $REAL_CLAUDE is not an executable"

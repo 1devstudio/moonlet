@@ -355,3 +355,12 @@ test("down fails, and says why, when a port of the run is still busy after it", 
   assert.match(r.out, new RegExp(`ports still busy: ${port} \\(not this run's processes\\)`));
   assert.match(r.out, /down: incomplete, see above/);
 });
+
+test("up refuses --compare with --no-build, which would build nothing to compare", async (t) => {
+  const { dir, home } = scratch(t);
+  const root = path.join(dir, "run");
+  const r = qa(home, [...up(root, await freePort()), "--compare", "HEAD"]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /--compare builds a daemon: it cannot go with --no-build/);
+  assert.equal(fs.existsSync(root), false);
+});
