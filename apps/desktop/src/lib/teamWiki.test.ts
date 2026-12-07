@@ -64,6 +64,8 @@ describe("pageTitle", () => {
 
 // 2026-12-06 12:00 UTC; the times below are at noon UTC, the same day in any zone from -11 to +11.
 const NOW = 1_796_558_400_000;
+// Noon of a day in this machine's time zone, for what is said as a day there.
+const noon = (y: number, month: number, d: number) => new Date(y, month - 1, d, 12).getTime();
 
 describe("dates", () => {
   it("says how long ago a page changed, short", () => {
@@ -79,8 +81,8 @@ describe("dates", () => {
   });
 
   it("says a page's day in words", () => {
-    expect(longDate(1_785_672_000_000)).toBe("2 Aug 2026");
-    expect(longDate(1_796_385_600_000)).toBe("4 Dec 2026");
+    expect(longDate(noon(2026, 8, 2))).toBe("2 Aug 2026");
+    expect(longDate(noon(2026, 12, 4))).toBe("4 Dec 2026");
   });
 
   it("calls a page stale from 90 days without a change", () => {
@@ -90,10 +92,10 @@ describe("dates", () => {
   });
 
   it("names a row for a screen reader with its state and day", () => {
-    expect(rowLabel(page("team/release-process.md", "Release process", 1_785_672_000_000), NOW)).toBe(
+    expect(rowLabel(page("team/release-process.md", "Release process", noon(2026, 8, 2)), NOW)).toBe(
       "Release process, stale, no change since 2 Aug 2026",
     );
-    expect(rowLabel(page("index.md", "Index", 1_796_385_600_000), NOW)).toBe("Index, changed 4 Dec 2026");
+    expect(rowLabel(page("index.md", "Index", noon(2026, 12, 4)), NOW)).toBe("Index, changed 4 Dec 2026");
   });
 });
 
