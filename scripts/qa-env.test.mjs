@@ -248,3 +248,27 @@ test("the desktop stub test waits for the app's Tauri internals before it runs",
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /desktop opener stub: PASS/);
 });
+
+test("after an up that stopped part way, status says so and check runs the checks on what runs", async (t) => {
+  const { dir, home } = scratch(t);
+  // A checkout with nothing built: up starts the listener, then fails at the daemon.
+  const wt = path.join(dir, "checkout");
+  fs.mkdirSync(wt);
+  const git = (...a) => spawnSync("git", ["-c", "user.name=QA", "-c", "user.email=qa@example.invalid", ...a], { cwd: wt, env: { HOME: home, PATH: "/usr/bin:/bin" } });
+  git("init", "-q");
+  git("commit", "-q", "--allow-empty", "-m", "init");
+  const root = path.join(dir, "run");
+  const r = qa(home, ["up", "--root", root, "--worktree", wt, "--no-build", "--no-app", "--no-phones", ...anyPort(await freePort()), "--node", process.execPath]);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /FAILED: no .*\/target\/e2e\/debug\/moonletd/);
+
+  const status = qa(home, ["status", "--root", root]);
+  assert.equal(status.code, 0, status.out);
+  assert.match(status.out, /up: FAILED .*: no .*\/target\/e2e\/debug\/moonletd/);
+  assert.match(status.out, /listener +\d+ running/);
+
+  const check = qa(home, ["check", "--root", root]);
+  assert.equal(check.code, 0, check.out);
+  assert.match(check.out, /--- ps eww[^]*\n  listener \d+: HOME=.*\/run\/uh /);
+  assert.match(check.out, /--- claude\n  the daemon's login shell finds: .*\/run\/bin-stub\/claude\n  stub: exit 1, "QA stub: no Claude in this run"/);
+});

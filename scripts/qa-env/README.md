@@ -4,7 +4,8 @@ One command brings up a test environment for a manual QA round, and one takes it
 
 ```sh
 scripts/qa-env/qa-env.sh up --seed scripts/qa-env/seed.example.json
-scripts/qa-env/qa-env.sh status --root <run folder>
+scripts/qa-env/qa-env.sh status --root <run folder>         # what runs, and whether up finished, failed (why) or stopped
+scripts/qa-env/qa-env.sh check --root <run folder>          # up's checks again, on what runs now
 scripts/qa-env/qa-env.sh down --root <run folder>            # keeps the folder for review
 scripts/qa-env/qa-env.sh down --root <run folder> --purge    # and removes it
 ```
@@ -38,6 +39,7 @@ In this order: revokes each paired device (each must answer `true`), turns phone
 | `env.sh` | `QA_ROOT`, `QA_H`, `QA_UH`, `QA_SOCK`, `QA_E`, `QA_NODE`, the ports. Source it before the helpers. |
 | `r` | `r call <method> [json]`, `r chat <id> <text>`: `rpc.mjs` on this daemon |
 | `pids/*.pid`, `ports.txt` | what `up` started and the ports it listened on; `down` reads them |
+| `up.status` | `up`'s result: running (its pid), done, or FAILED and why; `status` shows it |
 | `logs/` | builds, daemon, app, listener, Vite, phone server and bridges, `front.log`, `focus.log` |
 | `ids.sh`, `ids.json`, `phones.txt` | seeded ids, paired phones (`p1 <device id>`) |
 | `shots/` | screenshots (`wd.shot`, pairing) |

@@ -17,6 +17,7 @@ usage:
                                    removes the run folder (kept by default, for review)
   qa-env.sh restart-daemon [--root DIR] [--daemon BIN]
                                    restart the scratch daemon, e.g. with the --compare build
+  qa-env.sh check [--root DIR]     run up's checks again on what runs (ps eww, listeners, claude, worktree)
   qa-env.sh check-claude [--root DIR]
                                    check that the run's claude is the stub (as before any start)
 
@@ -35,13 +36,21 @@ up options:
   --vite-port N --wd-port N --phone-port N --listener-port N --mobile-port N
                       ports (default 1441, 4564, 4590, 8799; mobile 0 = any free one)
 Every MOONLET_TEST_* variable set when up runs is passed to the daemon.
---root defaults to \$QA_ROOT (set by sourcing <root>/env.sh) for status, down, restart-daemon and check-claude.
+--root defaults to \$QA_ROOT (set by sourcing <root>/env.sh) for status, check, down, restart-daemon and check-claude.
 EOF
 }
 
 say() { echo "qa-env: $*"; }
 die() { echo "qa-env: $*" >&2; exit 1; }
-fail() { echo "qa-env: FAILED: $*" >&2; [ -n "${ROOT:-}" ] && [ -f "$ROOT/env.sh" ] && echo "qa-env: take it down with: $0 down --root $ROOT" >&2; exit 1; }
+# Fails up (or another command) here; up's result goes to <run>/up.status for status.
+fail() {
+  echo "qa-env: FAILED: $*" >&2
+  if [ -n "${ROOT:-}" ] && [ -f "$ROOT/env.sh" ]; then
+    [ "$CMD" = up ] && echo "up: FAILED at $(date '+%F %T'): $*" > "$ROOT/up.status"
+    echo "qa-env: what runs: $0 status --root $ROOT; take it down with: $0 down --root $ROOT" >&2
+  fi
+  exit 1
+}
 
 # An absolute path with the links of every part that exists resolved.
 resolve() {
@@ -263,6 +272,7 @@ cmd_up() {
   [ -n "$REAL_CLAUDE" ] && BIN=$ROOT/bin-real QA_REAL_CLAUDE=1
   mkdir -p "$H" "$UH" "$BIN" "$ROOT/logs" "$ROOT/pids" "$ROOT/trash" "$ROOT/downloads" "$ROOT/shots" "$ROOT/tmp" "$ROOT/proj"
   touch "$ROOT/.qa-env"
+  echo "up: running, pid $$, since $(date '+%F %T')" > "$ROOT/up.status"
   echo "{ \"enabled\": false, \"port\": $MOBILE_PORT }" > "$H/mobile.json"
   {
     echo "$PASS"
@@ -458,6 +468,7 @@ EOF
   fi
 
   checks || fail "checks"
+  echo "up: done at $(date '+%F %T')" > "$ROOT/up.status"
   summary
 }
 
@@ -523,9 +534,16 @@ summary() {
 }
 
 cmd_status() {
-  local f name pid
+  local f name pid p
   load_root
   echo "run folder $ROOT ($WT at $(git -C "$WT" rev-parse --short HEAD))"
+  # up's result: done, FAILED (and why), or a pid that is gone with no result.
+  local st; st=$(cat "$ROOT/up.status" 2>/dev/null || echo "up: no result recorded")
+  case $st in "up: running, pid "*)
+    p=${st#up: running, pid }; p=${p%%,*}
+    kill -0 "$p" 2>/dev/null || st="up: stopped part way, with no result (pid $p is gone)" ;;
+  esac
+  echo "  $st"
   for f in "$ROOT"/pids/*.pid; do
     [ -f "$f" ] || continue
     name=$(basename "$f" .pid); pid=$(cat "$f")
@@ -602,6 +620,7 @@ case $CMD in
   down) cmd_down ;;
   restart-daemon) cmd_restart_daemon ;;
   check-claude) load_root; claude_gate "a manual launch" ;;
+  check) load_root; QA_REAL_CLAUDE=${QA_REAL_CLAUDE:-0}; checks ;;
   -h | --help | help) usage ;;
   *) usage >&2; exit 2 ;;
 esac
