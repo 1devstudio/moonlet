@@ -892,7 +892,10 @@ fn changed_item(method: &str, p: &Value) -> Result<Option<moonlet_core::design::
             .map(String::from)
             .ok_or_else(|| RpcError::new("invalid_params", format!("{method}: which design it changes is not named")))
     };
-    let session = |v: &Value| v.get("session").is_some_and(|s| !s.is_null()) && v.get("workspace").is_none_or(Value::is_null);
+    // A session's design is left to the session gate only when that gate
+    // names its session: one predicate for both, so no call passes neither.
+    let sessions = changed_session(method, p).is_some();
+    let session = |v: &Value| sessions && v.get("workspace").is_none_or(Value::is_null);
     // A design's check names it in `design`, and reads it unless it fixes
     // its ids; a design system's check rewrites its generated files.
     if method == m::DESIGN_CHECK {
