@@ -139,6 +139,19 @@ pub type SessionEnv = Box<dyn Fn(&str) -> SessionLaunch + Send + Sync>;
 /// chat once nobody can tell whose it is (the daemon stopping).
 pub type ChatPolicy = Box<dyn Fn(TerminalId) -> Option<Result<crate::design::agent::Launch>> + Send + Sync>;
 
+/// A [`ChatPolicy`]'s error when nobody can tell whose chat it is any more,
+/// the daemon stopping: no chat starts, a teammate's or not.
+#[derive(Debug)]
+pub struct NoLongerKnown;
+
+impl std::fmt::Display for NoLongerKnown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the daemon is stopping")
+    }
+}
+
+impl std::error::Error for NoLongerKnown {}
+
 /// How a chat with no session asks [`SessionEnv`] for its workspace's launch:
 /// `workspace:<id>` instead of a session id.
 pub const WORKSPACE_KEY: &str = "workspace:";
@@ -1727,6 +1740,7 @@ impl ChatManager {
                 check_mode(Some(&launch.mode))?;
                 take_launch(inner, launch);
             }
+            Some(Err(e)) if e.is::<NoLongerKnown>() => bail!("{e}"),
             Some(Err(e)) => {
                 tracing::warn!(chat = %chat.id, "a teammate's chat cannot get its rules: {e:#}");
                 bail!("this teammate's chat needs restarting");
