@@ -107,8 +107,10 @@ struct Going {
     session: String,
     /// Stopped from the Jobs panel: the run says so when it ends.
     stopped: bool,
-    /// Its output so far ends without a newline.
+    /// Its output so far, on any stream, ends without a newline.
     mid_line: bool,
+    /// Its stderr, where the stopped line goes, ends without a newline.
+    stderr_mid_line: bool,
     /// Its command here had exited by itself before it was signalled: a
     /// Stop that came after, while its output drained, did not end it.
     ended_by_itself: bool,
@@ -413,6 +415,7 @@ impl Runs {
                 session: plan.session.clone(),
                 stopped: false,
                 mid_line: false,
+                stderr_mid_line: false,
                 ended_by_itself: false,
             },
         );
@@ -429,7 +432,7 @@ impl Runs {
             let stopped = going.as_ref().is_some_and(|g| g.stopped && !g.ended_by_itself);
             if stopped {
                 // On its own line, after output that did not end one.
-                let start = if going.is_some_and(|g| g.mid_line) { "\n" } else { "" };
+                let start = if going.is_some_and(|g| g.mid_line || g.stderr_mid_line) { "\n" } else { "" };
                 let line = format!("{start}moonlet: stopped from the Jobs panel\n");
                 runs.emit(run, &job, &client, 2, line.into_bytes());
             }
@@ -464,6 +467,9 @@ impl Runs {
             && let Some(g) = self.going.lock().unwrap().get_mut(&run)
         {
             g.mid_line = *last != b'\n';
+            if stream == 2 {
+                g.stderr_mid_line = g.mid_line;
+            }
         }
         self.jobs.output(job, stream, &data);
         client.tx.send(Frame::RunOutput { run, stream, data })
