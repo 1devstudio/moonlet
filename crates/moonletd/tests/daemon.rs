@@ -3530,7 +3530,13 @@ async fn a_new_design_system_starts_its_sync_agent() {
     let args = args();
     assert!(args.contains("--permission-mode acceptEdits"), "{args}");
     assert!(args.contains(&format!("--add-dir {real_repo}")), "{args}");
-    assert!(args.contains(&format!("\"deny\":[\"Edit(/{real_repo}/**)\"]")), "{args}");
+    // Nor moonlet's own state, whose copies and account decide who owns
+    // each design (SAN-17).
+    let home = d.home.path().join(".moonlet").canonicalize().unwrap().display().to_string();
+    assert!(
+        args.contains(&format!("\"deny\":[\"Edit(/{real_repo}/**)\",\"Edit(/{home}/design/.store/**)\",\"Edit(/{home}/account.json)\"]")),
+        "{args}"
+    );
     assert!(args.contains("design system progress:*)"), "{args}");
     assert!(user().contains("Build the design system \\\"moonlet desktop\\\""), "{}", user());
 
@@ -3762,7 +3768,13 @@ async fn a_new_design_starts_its_agent_in_its_folder_on_its_design_system() {
     let args = file("claude-args")();
     assert!(args.contains("--permission-mode acceptEdits"), "{args}");
     assert!(args.contains(&format!("--add-dir {real_system}")), "{args}");
-    assert!(args.contains(&format!("\"deny\":[\"Edit(/{real_system}/**)\"]")), "{args}");
+    // Nor moonlet's own state, whose copies and account decide who owns
+    // each design (SAN-17).
+    let home = d.home.path().join(".moonlet").canonicalize().unwrap().display().to_string();
+    assert!(
+        args.contains(&format!("\"deny\":[\"Edit(/{real_system}/**)\",\"Edit(/{home}/design/.store/**)\",\"Edit(/{home}/account.json)\"]")),
+        "{args}"
+    );
     assert!(args.contains("design check)"), "{args}");
     // The brief went with the design system's README and the design rules.
     assert!(user.contains("Link styles.css; buttons are .btn."), "{user}");

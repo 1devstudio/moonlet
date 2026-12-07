@@ -101,6 +101,22 @@ fn settings(allow: &[String], read_only: &[String]) -> String {
     serde_json::json!({ "permissions": { "allow": allow, "deny": deny } }).to_string()
 }
 
+/// `settings` (a launch's, from [`settings`]) with every tool that edits
+/// files also denied on moonlet's own state under `home` (a real path):
+/// `design/.store/`, whose copies.json says which designs are copies, and
+/// `account.json`, whose records say who owns each (SAN-17). A design
+/// agent's mode may be the user's default, which edits outside its folder
+/// without asking.
+pub fn deny_state(settings: &str, home: &Path) -> String {
+    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(settings) else { return settings.to_string() };
+    let home = home.display();
+    let guarded = [format!("Edit(/{home}/design/.store/**)"), format!("Edit(/{home}/account.json)")];
+    if let Some(deny) = v.pointer_mut("/permissions/deny").and_then(serde_json::Value::as_array_mut) {
+        deny.extend(guarded.map(serde_json::Value::from));
+    }
+    v.to_string()
+}
+
 /// The design rules (X65), as the `moonlet-design` skill installs them in
 /// `designs.md`: one text, which a design's first message also carries.
 pub const DESIGN_RULES: &str = include_str!("../skill/moonlet-design/designs.md");

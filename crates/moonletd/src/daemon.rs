@@ -397,10 +397,17 @@ fn agent_chat_create(launch: &moonlet_core::design::agent::Launch, mode: Option<
         session_id: None,
         env: Default::default(),
         add_dirs: launch.add_dirs.clone(),
-        settings: Some(launch.settings.clone()),
+        // Never moonlet's own state, whatever the agent's mode (SAN-17).
+        settings: Some(moonlet_core::design::agent::deny_state(&launch.settings, &real_home())),
         workspace: profile,
         design: Some(tag),
     }
+}
+
+/// moonlet's home as a real path, as Claude's rules match paths.
+fn real_home() -> PathBuf {
+    let home = moonlet_core::paths::home();
+    home.canonicalize().unwrap_or(home)
 }
 
 /// A design system's or a workspace design's key in the daemon's maps.
