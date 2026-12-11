@@ -1603,15 +1603,25 @@ done
 "#;
 
 /// X143: the app reports a finished sign-in with `profile.status
-/// {after_sign_in}`; the profile's running Claude agents then reconnect
-/// their claude.ai connectors. A plain status check reconnects nothing.
+/// {id, after_sign_in}`; the Claude agents running in that profile's folder
+/// then reconnect their claude.ai connectors. A plain status check
+/// reconnects nothing.
 #[tokio::test]
 async fn a_finished_sign_in_reconnects_the_running_agents_connectors() {
+    use moonlet_proto::types::{ClaudeProfile, Workspace};
     let d = fake_claude_daemon(CONNECTORS_CLAUDE).await;
     let mut c = d.client().await;
+    let work: ClaudeProfile = c
+        .request(methods::PROFILE_CREATE, serde_json::json!({"name": "Work", "path": d.home.path().join("claude-work")}))
+        .await
+        .unwrap();
+    let ws: Vec<Workspace> = c.request(methods::WORKSPACE_LIST, ()).await.unwrap();
+    let _: Workspace = c.request(methods::WORKSPACE_UPDATE, serde_json::json!({"id": ws[0].id, "claude_profile": work.id})).await.unwrap();
     let p = home_project(&d, &mut c).await;
-    let s: moonlet_proto::types::Session =
-        c.request(methods::SESSION_CREATE, serde_json::json!({"project_id": p.id, "name": "Gift cards", "agent": "claude"})).await.unwrap();
+    let s: moonlet_proto::types::Session = c
+        .request(methods::SESSION_CREATE, serde_json::json!({"project_id": p.id, "name": "Gift cards", "agent": "claude", "workspace_id": ws[0].id}))
+        .await
+        .unwrap();
     let chat = s.terminals[0];
     let linear = async |c: &mut Client, answer: &str| -> String {
         let _: bool = c.request(methods::CHAT_MCP, serde_json::json!({"id": chat, "action": "refresh"})).await.unwrap();
@@ -1626,12 +1636,15 @@ async fn a_finished_sign_in_reconnects_the_running_agents_connectors() {
     };
     assert_eq!(linear(&mut c, "answer-1").await, "needs-auth");
 
-    let _: serde_json::Value = c.request(methods::PROFILE_STATUS, serde_json::json!({})).await.unwrap();
+    let _: serde_json::Value = c.request(methods::PROFILE_STATUS, serde_json::json!({"id": work.id})).await.unwrap();
     assert_eq!(linear(&mut c, "answer-2").await, "needs-auth", "a status check alone reconnects nothing");
-
+    // The default profile's sign-in is another folder's.
     let _: serde_json::Value = c.request(methods::PROFILE_STATUS, serde_json::json!({"after_sign_in": true})).await.unwrap();
+    assert_eq!(linear(&mut c, "answer-3").await, "needs-auth", "another profile's sign-in reconnects nothing");
+
+    let _: serde_json::Value = c.request(methods::PROFILE_STATUS, serde_json::json!({"id": work.id, "after_sign_in": true})).await.unwrap();
     // The reload's own status answer, then the one asked for here.
-    assert_eq!(linear(&mut c, "answer-4").await, "connected");
+    assert_eq!(linear(&mut c, "answer-5").await, "connected");
 }
 
 /// X33: starting refreshes the moonlet skill in every profile's folder too.

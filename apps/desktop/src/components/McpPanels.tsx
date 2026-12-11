@@ -88,6 +88,7 @@ export function McpPanels({ servers, error, agent, onReload, ...actions }: McpAc
 
 function McpCard({ server: s, agent, onReconnect, onToggle, onAuth, onCancel, onCopy }: { server: McpServer } & Omit<McpActions, "servers" | "error" | "onReload">) {
   const card = mcpCard(s);
+  const buttons = mcpButtons(s, agent);
   // Reads Copied until another server is selected (the card remounts).
   const [copied, setCopied] = useState(false);
   return (
@@ -154,9 +155,9 @@ function McpCard({ server: s, agent, onReconnect, onToggle, onAuth, onCancel, on
           </Button>
         </div>
       )}
-      {mcpButtons(s, agent).length > 0 && (
+      {buttons.length > 0 && (
         <div className="flex items-center gap-1.5">
-          {mcpButtons(s, agent).map((b) =>
+          {buttons.map((b) =>
             b === "reconnect" ? (
               <Button key={b} variant="subtle" size="sm" onClick={() => onReconnect(s.name)}>
                 Reconnect

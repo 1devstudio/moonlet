@@ -27,6 +27,7 @@ A running Claude agent reads its claude.ai connectors once, for the account it s
 - [x] Codex's `mcpServerStatus/list` gives the servers a page at a time (`nextCursor`). moonlet asks for each following page with `cursor`, and shows the list once the last page is in. For Codex, `reload` lists the servers again. Codex has no switch for a single server, so `disconnect` and `connect` do nothing there. (`codex.rs`: `every_page_of_mcp_servers_is_listed`)
 - [x] What a server's card offers: a connected Claude server, **Reconnect** and **Disconnect**; a disabled one, **Connect**; a server that is starting, has failed or needs sign-in, **Disconnect** (a failed server keeps **Retry**, and one that needs sign-in keeps **Authenticate**); a server that is signing in, nothing more. Codex servers get none of these buttons. (`plusMenu.test.ts`: `mcpButtons`)
 - [x] The list's header has **Reconnect all**, for Claude and Codex chats. (`plus-menu.e2e.ts`)
+- [x] The menu shows every server the agent reports. Claude's `mcp_status` lists every server, including disabled ones and ones that need sign-in; moonlet drops only a row without a name, and the menu neither caps nor filters the list (it scrolls). Codex was the gap, fixed above. (checked 2026-12-11 against a real profile with 13 claude.ai connectors; `claude.rs` `refreshing_mcp_servers_asks_for_their_status`)
 
 ## UI
 
@@ -53,7 +54,7 @@ Nothing is saved: Disconnect lives in the running agent only.
 
 ## Security considerations
 
-- `reload_connectors` is documented by Claude Code as "only for the program that started this process, after something a person did". moonlet sends it only on a click (**Reconnect all**) or after the user signed in through the app's Sign in… window.
+- `reload_connectors` is documented by Claude Code as "only for the program that started this process, after something a person did". The app sends it only on a click (**Reconnect all**) or after the user signed in through its Sign in… window. The daemon does not check where an `after_sign_in` comes from: like the rest of `profile.status` and `chat.mcp`, it relies on the socket being private to the user (S1). The flag only reloads connectors of agents already running in a signed-in profile; it changes no configuration and signs nothing in.
 - `chat.mcp` and `profile.status` keep the callers they had (X29, X33); the new actions change only the running agent's own servers.
 
 ## Out of scope
