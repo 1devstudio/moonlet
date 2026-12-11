@@ -65,6 +65,11 @@ pub struct Codex {
     /// `mcpServer/oauth/login` requests: request id → server (X29).
     logins: HashMap<u64, String>,
     sign_ins: SignIns,
+    /// The servers of the pages read so far, until the last one (X143).
+    mcp_pages: Vec<McpServer>,
+    /// The request for the newest list's next page: replies to an older
+    /// list, asked before it, are dropped (X143).
+    mcp_page: u64,
 }
 
 impl Codex {
@@ -94,9 +99,20 @@ impl Codex {
         }
     }
 
+    /// Asks for the first page of servers, or the one at `cursor` (X143).
+    fn mcp_list_from(&mut self, cursor: Option<&str>) -> Out {
+        let mut params = json!({"threadId": self.thread, "detail": "toolsAndAuthOnly"});
+        if let Some(c) = cursor {
+            params["cursor"] = json!(c);
+        }
+        let out = self.request(Pending::McpList, "mcpServerStatus/list", params);
+        self.mcp_page = self.next;
+        out
+    }
+
     fn mcp_list(&mut self) -> Out {
-        let params = json!({"threadId": self.thread, "detail": "toolsAndAuthOnly"});
-        self.request(Pending::McpList, "mcpServerStatus/list", params)
+        self.mcp_pages.clear();
+        self.mcp_list_from(None)
     }
 
     /// A message as Codex `UserInput`s: the text, then each image as a
@@ -241,7 +257,17 @@ impl Adapter for Codex {
             (None, Some(id)) => {
                 let kind = id.as_u64().and_then(|n| self.calls.remove(&n)).unwrap_or(Pending::Other);
                 if kind == Pending::McpList {
-                    let mut rows: Vec<McpServer> = v["result"]["data"].as_array().into_iter().flatten().filter_map(mcp_server).collect();
+                    // A list asked again meanwhile replaces this one.
+                    if id.as_u64() != Some(self.mcp_page) {
+                        return out;
+                    }
+                    self.mcp_pages.extend(v["result"]["data"].as_array().into_iter().flatten().filter_map(mcp_server));
+                    // More pages to come: shown once they are all read (X143).
+                    if let Some(next) = v["result"]["nextCursor"].as_str() {
+                        out.push(self.mcp_list_from(Some(next)));
+                        return out;
+                    }
+                    let mut rows = std::mem::take(&mut self.mcp_pages);
                     self.sign_ins.merge(&mut rows);
                     st.mcp_servers = Some(rows);
                     out.push(Out::State);
@@ -444,8 +470,9 @@ impl Adapter for Codex {
                 self.sign_ins.cancel(name, st);
                 return vec![Out::State];
             }
-            // Codex has no per-server reconnect: retrying lists the servers again.
-            ("refresh" | "reconnect", _) => {}
+            // Codex has no per-server reconnect: retrying lists the servers
+            // again. Nor a switch per server: Disconnect is Claude's (X143).
+            ("refresh" | "reconnect" | "reload", _) => {}
             _ => return vec![],
         }
         if self.thread.is_none() {
@@ -608,6 +635,53 @@ mod tests {
             ]
         );
         assert_eq!(st.status, "idle", "listing servers is not a turn");
+    }
+
+    /// X143: Codex gives the servers a page at a time (`nextCursor`, as
+    /// `ListMcpServerStatusResponse` in codex's app-server schema): every
+    /// page is read before the list shows, so it is never cut short.
+    /// Reconnect all lists them again.
+    #[test]
+    fn every_page_of_mcp_servers_is_listed() {
+        let mut a = Codex::default();
+        let mut st = ChatState::default();
+        a.start(&ChatConfig::default(), &mut st);
+        feed(&mut a, &mut st, json!({"id": 1, "result": {}}));
+        feed(&mut a, &mut st, json!({"id": 2, "result": {"thread": {"id": "th"}}}));
+        let w = writes(&a.mcp("reload", None, &mut st));
+        assert_eq!(w[0]["method"], "mcpServerStatus/list");
+        let mut first = status_reply(w[0]["id"].as_u64().unwrap());
+        first["result"]["nextCursor"] = json!("page-2");
+        let w = writes(&feed(&mut a, &mut st, first));
+        assert_eq!(st.mcp_servers, None, "not shown before the last page");
+        assert_eq!(w[0]["params"], json!({"threadId": "th", "detail": "toolsAndAuthOnly", "cursor": "page-2"}));
+        let second = json!({"id": w[0]["id"], "result": {"data": [
+            {"name": "figma", "runtimeStatus": "connected", "httpOrigin": "https://mcp.figma.com", "tools": {"get_screenshot": {"name": "get_screenshot"}}, "authStatus": "oAuth"}
+        ], "nextCursor": null}});
+        feed(&mut a, &mut st, second);
+        let names: Vec<String> = st.mcp_servers.unwrap().into_iter().map(|s| s.name).collect();
+        assert_eq!(names, ["broken", "everything", "linear", "figma"]);
+    }
+
+    /// X143: a list asked again (a click while the sign-in refresh runs)
+    /// replaces the one asked before: the older one's pages, arriving late,
+    /// neither add servers twice nor empty the list.
+    #[test]
+    fn a_list_asked_again_replaces_the_older_one() {
+        let mut a = Codex::default();
+        let mut st = ChatState::default();
+        a.start(&ChatConfig::default(), &mut st);
+        feed(&mut a, &mut st, json!({"id": 1, "result": {}}));
+        feed(&mut a, &mut st, json!({"id": 2, "result": {"thread": {"id": "th"}}}));
+        let older = writes(&a.mcp("refresh", None, &mut st))[0]["id"].as_u64().unwrap();
+        let newer = writes(&a.mcp("reload", None, &mut st))[0]["id"].as_u64().unwrap();
+        feed(&mut a, &mut st, status_reply(newer));
+        let mut late = status_reply(older);
+        late["result"]["data"] = json!([]);
+        late["result"]["nextCursor"] = json!("page-2");
+        assert!(writes(&feed(&mut a, &mut st, late)).is_empty(), "no page asked for the older list");
+        let names: Vec<String> = st.mcp_servers.unwrap().into_iter().map(|s| s.name).collect();
+        assert_eq!(names, ["broken", "everything", "linear"]);
     }
 
     #[test]

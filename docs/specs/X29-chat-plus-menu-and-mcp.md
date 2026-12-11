@@ -101,7 +101,7 @@ The menu closes on Escape, on a click outside, or after an item is chosen. Hover
 ## Out of scope
 
 - Adding, removing or editing MCP server configuration (use `claude mcp` or Codex's config).
-- Enabling or disabling servers from the menu.
+- Enabling or disabling servers from the menu. ([X143](X143-reconnect-and-disconnect-mcp-servers.md) since added Disconnect and Connect for the running agent, and Reconnect all.)
 - Pasting a redirect URL by hand when the browser cannot reach the callback (`mcp_oauth_callback_url`).
 - Clearing a server's saved sign-in.
 - Picking files on the remote host: the attach and directory dialogs browse the Mac, as the composer's attach button already does.

@@ -1,18 +1,25 @@
 import { useState } from "react";
-import { ArrowRight, ChevronRight, Copy, Lock } from "lucide-react";
+import { ArrowRight, ChevronRight, Copy, Lock, RotateCw } from "lucide-react";
 import type { McpServer } from "../lib/protocol";
-import { mcpCard, mcpErrorText, mcpSummary } from "../lib/plusMenu";
+import { mcpButtons, mcpCard, mcpErrorText, mcpSummary } from "../lib/plusMenu";
 import { errorToast } from "../lib/store";
-import { Button, StateGlyph, cx } from "./ui";
+import { Button, IconButton, StateGlyph, cx } from "./ui";
 
 export interface McpActions {
   servers: McpServer[] | null;
+  /** The chat's agent, `claude` or `codex`: what each card offers (X143). */
+  agent: string;
   /** Why the servers could not be listed, such as an agent that cannot start. */
   error: string | null;
   onReconnect: (name: string) => void;
   /** Sign in: the agent's sign-in page opens in the browser. */
   onAuth: (name: string) => void;
   onCancel: (name: string) => void;
+  /** Reconnect all: the account's claude.ai connectors read again, as after
+   *  signing in to another account, and failed servers retried (X143). */
+  onReload: () => void;
+  /** Disconnect (`false`) or Connect (`true`) in the running agent (X143). */
+  onToggle: (name: string, on: boolean) => void;
   /** Copies the sign-in page's address; resolves once it is copied. */
   onCopy: (name: string) => Promise<void>;
 }
@@ -20,7 +27,7 @@ export interface McpActions {
 const panel = "rounded-xl border border-border-strong bg-panel-2 shadow-[0_12px_32px_rgba(0,0,0,.5)]";
 
 /** The MCP server list and the selected server's card (X29). */
-export function McpPanels({ servers, error, ...actions }: McpActions) {
+export function McpPanels({ servers, error, agent, onReload, ...actions }: McpActions) {
   const [picked, setPicked] = useState<string | null>(null);
   if (!servers) {
     return (
@@ -42,7 +49,12 @@ export function McpPanels({ servers, error, ...actions }: McpActions) {
   return (
     <>
       <div className={cx(panel, "flex max-h-[360px] w-[220px] flex-col gap-px overflow-y-auto p-1.5")}>
-        <div className="px-2 py-1.5 ui-text-11 text-faint">{mcpSummary(servers).header}</div>
+        <div className="flex items-center pl-2">
+          <span className="flex-1 py-1.5 ui-text-11 text-faint">{mcpSummary(servers).header}</span>
+          <IconButton title="Reconnect all" onClick={onReload}>
+            <RotateCw size={12} />
+          </IconButton>
+        </div>
         {servers.length === 0 && <div className="px-2 pb-1.5 ui-text-12 text-muted">No MCP servers configured.</div>}
         {servers.map((s) => (
           <button
@@ -62,7 +74,9 @@ export function McpPanels({ servers, error, ...actions }: McpActions) {
         <McpCard
           key={selected.name}
           server={selected}
+          agent={agent}
           onReconnect={keep(actions.onReconnect)}
+          onToggle={keep(actions.onToggle)}
           onAuth={keep(actions.onAuth)}
           onCancel={keep(actions.onCancel)}
           onCopy={keep(actions.onCopy)}
@@ -72,8 +86,9 @@ export function McpPanels({ servers, error, ...actions }: McpActions) {
   );
 }
 
-function McpCard({ server: s, onReconnect, onAuth, onCancel, onCopy }: { server: McpServer } & Omit<McpActions, "servers" | "error">) {
+function McpCard({ server: s, agent, onReconnect, onToggle, onAuth, onCancel, onCopy }: { server: McpServer } & Omit<McpActions, "servers" | "error" | "onReload">) {
   const card = mcpCard(s);
+  const buttons = mcpButtons(s, agent);
   // Reads Copied until another server is selected (the card remounts).
   const [copied, setCopied] = useState(false);
   return (
@@ -138,6 +153,25 @@ function McpCard({ server: s, onReconnect, onAuth, onCancel, onCopy }: { server:
           <Button variant="subtle" size="sm" onClick={() => onReconnect(s.name)}>
             Retry
           </Button>
+        </div>
+      )}
+      {buttons.length > 0 && (
+        <div className="flex items-center gap-1.5">
+          {buttons.map((b) =>
+            b === "reconnect" ? (
+              <Button key={b} variant="subtle" size="sm" onClick={() => onReconnect(s.name)}>
+                Reconnect
+              </Button>
+            ) : b === "connect" ? (
+              <Button key={b} variant="subtle" size="sm" onClick={() => onToggle(s.name, true)}>
+                Connect
+              </Button>
+            ) : (
+              <Button key={b} variant="ghost" size="sm" onClick={() => onToggle(s.name, false)}>
+                Disconnect
+              </Button>
+            ),
+          )}
         </div>
       )}
       {card.tools && (

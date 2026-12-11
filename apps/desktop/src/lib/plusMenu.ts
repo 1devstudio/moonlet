@@ -81,6 +81,19 @@ export function mcpCard(s: McpServer): { label: string; glyph: AgentState; tools
   return { label, glyph, tools: { summary: `${n} tool${n === 1 ? "" : "s"}`, chips } };
 }
 
+export type McpButton = "reconnect" | "disconnect" | "connect";
+
+/** The buttons a server's card offers (X143). Disconnect and Connect turn
+ *  the server off and on in Claude's running agent; Codex has no such
+ *  switch, and its failed servers keep Retry. A failed server's Retry, and
+ *  a server's sign-in, are its reconnect. */
+export function mcpButtons(s: McpServer, agent: string): McpButton[] {
+  if (agent !== "claude" || s.status === "authing") return [];
+  if (s.status === "disabled") return ["connect"];
+  if (s.status === "connected") return ["reconnect", "disconnect"];
+  return ["disconnect"];
+}
+
 /** Why the MCP submenu has no servers to show, from the `chat.mcp` error. */
 export function mcpErrorText(message: string): string {
   // A daemon from before X29 runs on until it is restarted or upgraded.

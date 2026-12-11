@@ -1579,6 +1579,74 @@ fi
     assert!(!default.logged_in);
 }
 
+/// X143: a fake `claude`, signed in, whose claude.ai connector needs
+/// sign-in until it reads its connectors again. Its one tool counts the
+/// status answers.
+const CONNECTORS_CLAUDE: &str = r#"#!/bin/sh
+if [ "$1 $2" = "auth status" ]; then
+  echo '{"loggedIn": true, "authMethod": "claude.ai", "email": "jane@acme.example"}'
+  exit 0
+fi
+state=needs-auth
+n=0
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"subtype":"reload_connectors"'*)
+      state=connected
+      printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s"}}\n' "$id" ;;
+    *'"subtype":"mcp_status"'*)
+      n=$((n + 1))
+      printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"mcpServers":[{"name":"claude.ai Linear","status":"%s","config":{"type":"claudeai-proxy","url":"https://mcp.linear.app/mcp"},"scope":"claudeai","tools":[{"name":"answer-%s"}]}]}}}\n' "$id" "$state" "$n" ;;
+  esac
+done
+"#;
+
+/// X143: the app reports a finished sign-in with `profile.status
+/// {id, after_sign_in}`; the Claude agents running in that profile's folder
+/// then reconnect their claude.ai connectors. A plain status check
+/// reconnects nothing.
+#[tokio::test]
+async fn a_finished_sign_in_reconnects_the_running_agents_connectors() {
+    use moonlet_proto::types::{ClaudeProfile, Workspace};
+    let d = fake_claude_daemon(CONNECTORS_CLAUDE).await;
+    let mut c = d.client().await;
+    let work: ClaudeProfile = c
+        .request(methods::PROFILE_CREATE, serde_json::json!({"name": "Work", "path": d.home.path().join("claude-work")}))
+        .await
+        .unwrap();
+    let ws: Vec<Workspace> = c.request(methods::WORKSPACE_LIST, ()).await.unwrap();
+    let _: Workspace = c.request(methods::WORKSPACE_UPDATE, serde_json::json!({"id": ws[0].id, "claude_profile": work.id})).await.unwrap();
+    let p = home_project(&d, &mut c).await;
+    let s: moonlet_proto::types::Session = c
+        .request(methods::SESSION_CREATE, serde_json::json!({"project_id": p.id, "name": "Gift cards", "agent": "claude", "workspace_id": ws[0].id}))
+        .await
+        .unwrap();
+    let chat = s.terminals[0];
+    let linear = async |c: &mut Client, answer: &str| -> String {
+        let _: bool = c.request(methods::CHAT_MCP, serde_json::json!({"id": chat, "action": "refresh"})).await.unwrap();
+        for _ in 0..100 {
+            let st: moonlet_proto::types::ChatState = c.request(methods::CHAT_STATE, serde_json::json!({"id": chat})).await.unwrap();
+            if let Some(s) = st.mcp_servers.unwrap_or_default().into_iter().find(|s| s.tools == [answer]) {
+                return s.status;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("no status answer {answer}");
+    };
+    assert_eq!(linear(&mut c, "answer-1").await, "needs-auth");
+
+    let _: serde_json::Value = c.request(methods::PROFILE_STATUS, serde_json::json!({"id": work.id})).await.unwrap();
+    assert_eq!(linear(&mut c, "answer-2").await, "needs-auth", "a status check alone reconnects nothing");
+    // The default profile's sign-in is another folder's.
+    let _: serde_json::Value = c.request(methods::PROFILE_STATUS, serde_json::json!({"after_sign_in": true})).await.unwrap();
+    assert_eq!(linear(&mut c, "answer-3").await, "needs-auth", "another profile's sign-in reconnects nothing");
+
+    let _: serde_json::Value = c.request(methods::PROFILE_STATUS, serde_json::json!({"id": work.id, "after_sign_in": true})).await.unwrap();
+    // The reload's own status answer, then the one asked for here.
+    assert_eq!(linear(&mut c, "answer-5").await, "connected");
+}
+
 /// X33: starting refreshes the moonlet skill in every profile's folder too.
 #[tokio::test]
 async fn starting_refreshes_the_skill_of_every_profile() {

@@ -1730,7 +1730,10 @@ export function AgentView({
   const mcpActions = {
     servers,
     error: mcpError,
+    agent: info?.agent ?? "claude",
     onReconnect: (name: string) => void mcpCall("reconnect", name),
+    onReload: () => void mcpCall("reload"),
+    onToggle: (name: string, on: boolean) => void mcpCall(on ? "connect" : "disconnect", name),
     onAuth: (name: string) => {
       copyOnly.current.delete(name);
       // Signing in already (after Copy link): open its page.

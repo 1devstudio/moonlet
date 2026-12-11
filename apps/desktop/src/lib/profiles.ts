@@ -35,6 +35,12 @@ export function authTerminal(profile: ClaudeProfile | null, action: AuthAction):
   };
 }
 
+/** Whether the auth window's command signed the profile in: then its running
+ *  Claude agents reconnect their claude.ai connectors (X143). */
+export function signedIn(action: AuthAction | null, exit: { code?: number | null } | undefined): boolean {
+  return (action === "login" || action === "login-console") && exit?.code === 0;
+}
+
 export interface ProfileOption {
   /** A profile id, `""` for the default, `new` for New profile…. */
   value: string;

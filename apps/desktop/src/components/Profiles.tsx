@@ -7,7 +7,7 @@ import { rpc } from "../lib/daemon";
 import { M, type ClaudeProfile, type ProfileAccount, type TerminalInfo } from "../lib/protocol";
 import { errorToast, refreshProfile, shownWorkspace, useStore } from "../lib/store";
 import { goSettings } from "../lib/settingsNavigation";
-import { DEFAULT_PROFILE, NEW_PROFILE, accountLabel, authTerminal, type AuthAction, accountState, defaultFolder, footerLabel, profileOptions } from "../lib/profiles";
+import { DEFAULT_PROFILE, NEW_PROFILE, accountLabel, authTerminal, type AuthAction, accountState, defaultFolder, footerLabel, profileOptions, signedIn } from "../lib/profiles";
 import { TerminalPane } from "./TerminalPane";
 import { Button, Dialog, Field, cx, inputCls } from "./ui";
 
@@ -20,6 +20,9 @@ export function ClaudeAuthDialog({ host, profile, logout, onClose }: { host: str
   // One run per chosen action, whatever the parent re-renders.
   const done = useRef(onClose);
   done.current = onClose;
+  // A finished sign-in reconnects the profile's agents' connectors (X143).
+  const finished = useRef(false);
+  finished.current = signedIn(action, exit);
   useEffect(() => {
     if (!action) return;
     let cancelled = false;
@@ -45,7 +48,7 @@ export function ClaudeAuthDialog({ host, profile, logout, onClose }: { host: str
     return () => {
       cancelled = true;
       if (id !== null) void rpc(host, M.terminalKill, { id, remove: true }).catch(() => {});
-      void refreshProfile(host, profile?.id ?? null);
+      void refreshProfile(host, profile?.id ?? null, finished.current);
     };
   }, [host, profile?.id, profile?.path, action]);
   // A success closes the window; a failure stays, so its output can be read.

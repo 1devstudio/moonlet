@@ -5118,6 +5118,62 @@ mod tests {
         assert!(notes.contains(&"Started a new conversation: this workspace now uses Private".to_string()), "{notes:?}");
     }
 
+    /// X143: a fake `claude` whose claude.ai connector needs sign-in until
+    /// it is asked to read its connectors again. Its one tool counts the
+    /// status answers, so a test knows which answer it sees.
+    const CONNECTORS_CLAUDE: &str = r#"#!/bin/sh
+state=needs-auth
+n=0
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"subtype":"reload_connectors"'*)
+      state=connected
+      printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s"}}\n' "$id" ;;
+    *'"subtype":"mcp_status"'*)
+      n=$((n + 1))
+      printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"mcpServers":[{"name":"claude.ai Linear","status":"%s","config":{"type":"claudeai-proxy","url":"https://mcp.linear.app/mcp"},"scope":"claudeai","tools":[{"name":"answer-%s"}]}]}}}\n' "$id" "$state" "$n" ;;
+  esac
+done
+"#;
+
+    /// X143: signing a profile in again reconnects the claude.ai connectors
+    /// of every Claude agent running in that profile's folder, and leaves
+    /// agents of other profiles alone.
+    #[tokio::test]
+    async fn signing_a_profile_in_reconnects_its_running_agents_connectors() {
+        let (repo, home, mgr, chats) = structured().await;
+        std::fs::write(home.path().join("bin/claude"), CONNECTORS_CLAUDE).unwrap();
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let work = mgr.create_profile("Work", Some(&folder(&home, "claude-work"))).unwrap();
+        let private = mgr.create_profile("Private", Some(&folder(&home, "claude-private"))).unwrap();
+        let ws = mgr.list_workspaces()[0].clone();
+        let start = |mgr: &Arc<SessionManager>| {
+            let mut req = new_session(&r.id, None);
+            req.agent = Some("claude".into());
+            req.prompt = Some("hi".into());
+            let mgr = mgr.clone();
+            async move { mgr.create_session(req).await.unwrap().terminals[0] }
+        };
+        set_profile(&mgr, &ws.id, Some(&work.id));
+        let at_work = start(&mgr).await;
+        set_profile(&mgr, &ws.id, Some(&private.id));
+        let in_private = start(&mgr).await;
+        let linear = |id| chats.state(id).ok().and_then(|st| st.mcp_servers).and_then(|s| s.first().map(|s| s.status.clone()));
+        for id in [at_work, in_private] {
+            chats.mcp(id, "refresh", None).unwrap();
+            wait_until("the servers were never listed", || linear(id).as_deref() == Some("needs-auth")).await;
+        }
+
+        chats.reload_connectors(Path::new(&folder(&home, "claude-work")));
+        wait_until("the work agent's connector never connected", || linear(at_work).as_deref() == Some("connected")).await;
+        // Asked after the reload, its second answer would show one sent to it.
+        chats.mcp(in_private, "refresh", None).unwrap();
+        let tools = |id| chats.state(id).ok().and_then(|st| st.mcp_servers).map(|s| s[0].tools.clone()).unwrap_or_default();
+        wait_until("the private agent never answered again", || tools(in_private) == ["answer-2"]).await;
+        assert_eq!(linear(in_private).as_deref(), Some("needs-auth"));
+    }
+
     /// X73: another member's chat goes on here in the profile of this
     /// host's workspace, where its conversation was put: it is resumed.
     #[tokio::test]
