@@ -353,6 +353,81 @@ async fn moonlet_ps_lists_a_sessions_processes_and_moonlet_kill_stops_one() {
     assert_eq!(String::from_utf8_lossy(&refused.stderr), "moonlet: not processes of this session: 1\n");
 }
 
+/// X22: an agent archives a session it no longer needs with `moonlet
+/// session archive`. Its folder goes, its branch stays for Restore.
+#[tokio::test]
+async fn an_agent_archives_a_finished_session_and_its_branch_stays() {
+    let d = Daemon::start().await;
+    let web = d.home.path().join("code/web");
+    git_repo(&web);
+    let mut c = Client::connect_app(&d.socket, d.home.path()).await.unwrap();
+    let p: Project = c.request(methods::PROJECT_ADD, serde_json::json!({"path": web})).await.unwrap();
+    let out = d.moonlet(None, &["session", "new", "web", "--agent", "none", "Add a download button"]);
+    let s: Session = serde_json::from_str(&stdout(&out)).unwrap();
+
+    assert_eq!(stdout(&d.moonlet(None, &["session", "archive", &s.id])), format!("archived {}\n", s.id));
+
+    let list: Vec<Session> = c.request(methods::SESSION_LIST, ()).await.unwrap();
+    assert!(list.iter().find(|x| x.id == s.id).unwrap().archived);
+    assert!(!Path::new(&s.path).exists(), "the worktree is still there");
+    let branches = Command::new("git").args(["branch", "--list", "moonlet/add-a-download-button"]).current_dir(&p.path).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&branches.stdout).trim(), "moonlet/add-a-download-button");
+    assert_eq!(stdout(&d.moonlet(None, &["session", "ls"])), "ID            PROJECT      STATUS    FROM          NAME\n");
+    let again = d.moonlet(None, &["session", "archive", &s.id]);
+    assert!(!again.status.success());
+    assert_eq!(String::from_utf8_lossy(&again.stderr), "moonlet: invalid_params: Add a download button is already archived\n");
+}
+
+/// X22: an agent never archives work that lives only in the session's
+/// folder, a session whose agent still works, nor its own session.
+#[tokio::test]
+async fn an_agent_does_not_archive_unsaved_work_a_working_agent_or_its_own_session() {
+    use moonlet_proto::types::TerminalInfo;
+    let d = Daemon::with_fake_claude().await;
+    let web = d.home.path().join("code/web");
+    git_repo(&web);
+    let mut c = Client::connect_app(&d.socket, d.home.path()).await.unwrap();
+    let _: Project = c.request(methods::PROJECT_ADD, serde_json::json!({"path": web})).await.unwrap();
+    let new = |args: &[&str]| -> Session { serde_json::from_str(&stdout(&d.moonlet(None, args))).unwrap() };
+    let failed = |out: Output| {
+        assert!(!out.status.success());
+        String::from_utf8(out.stderr).unwrap()
+    };
+
+    // Uncommitted files would go with the folder.
+    let dirty = new(&["session", "new", "web", "--agent", "none", "Half done"]);
+    std::fs::write(Path::new(&dirty.path).join("notes.md"), "draft\n").unwrap();
+    assert_eq!(
+        failed(d.moonlet(None, &["session", "archive", &dirty.id])),
+        "moonlet: forbidden: archiving Half done would lose 1 uncommitted file; commit and push it first, or ask the user to archive it in moonlet\n"
+    );
+    assert!(Path::new(&dirty.path).join("notes.md").exists());
+
+    // An agent still at work.
+    let busy = new(&["session", "new", "web", "--agent", "claude", "slow", "work"]);
+    assert_eq!(
+        failed(d.moonlet(None, &["session", "archive", &busy.id])),
+        format!("moonlet: forbidden: slow work is still working; wait with `moonlet session wait {}`, then archive it\n", busy.id)
+    );
+
+    // Its own session, asked from one of its terminals.
+    let own = new(&["session", "new", "web", "--agent", "none", "Mine"]);
+    let file = d.home.path().join("own.txt");
+    let moonlet = Path::new(env!("CARGO_BIN_EXE_moonlet")).canonicalize().unwrap();
+    let line = format!("'{}' session archive {} > '{f}' 2>&1; echo exit=$? >> '{f}'", moonlet.display(), own.id, f = file.display());
+    let _: TerminalInfo = c
+        .request(methods::TERMINAL_CREATE, serde_json::json!({"cwd": "", "session_id": own.id, "command": ["/bin/sh", "-c", line]}))
+        .await
+        .unwrap();
+    assert_eq!(
+        finished(&file).await,
+        "moonlet: forbidden: an agent does not archive its own session; tell the user it is done\nexit=1\n"
+    );
+
+    let live: Vec<Session> = c.request(methods::SESSION_LIST, ()).await.unwrap();
+    assert!(live.iter().all(|s| !s.archived), "a refused session was archived");
+}
+
 /// X127: `moonlet task ls` prints the boards the app shared for the
 /// caller's workspace, and only a teammate's chat changes a task.
 #[tokio::test]
@@ -825,6 +900,7 @@ done
         ("terminal.create", json!({"session_id": theirs.id})),
         ("session.processes", json!({"id": theirs.id})),
         ("session.kill_processes", json!({"id": theirs.id, "pids": []})),
+        ("session.archive", json!({"id": theirs.id})),
     ] {
         assert_eq!(run!(rpc(method, params.clone())), refused, "{method}");
     }

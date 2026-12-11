@@ -40,6 +40,14 @@ An agent working in one project sometimes needs a change in another project. Unt
 - [x] `moonlet session send <session> <text…>` sends a message to the session's agent (as `chat.send`).
 - [x] The session's agent is its first structured agent terminal. A session without one fails with `moonlet: session "x" has no structured agent`.
 
+### Archiving it (`moonlet session archive`, 2026-12-11)
+
+- [x] `moonlet session archive <session>` archives the session and prints `archived <id>`. Its folder is removed or kept as Settings › Git's "On archive" says, and its branch is always kept, so Restore brings it back. The request's own branch flags are ignored for the CLI. (`session_e2e.rs` › `an_agent_archives_a_finished_session_and_its_branch_stays`)
+- [x] It is refused (`forbidden`, nothing archived) for the caller's own session, found by its processes (`an agent does not archive its own session; tell the user it is done`); for a session whose agent works, waits on a question or has queued messages or a running heavy command (`… is still working; wait with \`moonlet session wait <id>\`, then archive it`); and, when the folder would go, for uncommitted files or commits not on origin (`archiving <name> would lose 1 uncommitted file; commit and push it first, or ask the user to archive it in moonlet`), as archive-on-merge counts them (X116). (`session_e2e.rs` › `an_agent_does_not_archive_unsaved_work_a_working_agent_or_its_own_session`)
+- [x] An archived session is refused (`… is already archived`, `an_agent_archives_a_finished_session_and_its_branch_stays`). A teammate's processes archive only sessions of its projects (X127, `a_teammate_reaches_only_its_workspace_and_the_sessions_of_its_projects`).
+- [ ] A session another Mac runs (a copy, X72) is refused: `… runs on another Mac; archive it there`. Implemented, no test yet (needs two linked hosts).
+- [x] The app and phones archive as before: the checks apply only to unproven local callers (A6).
+
 ### Environment and skill
 
 - [x] Every terminal and structured agent moonlet starts gets `MOONLET_SOCK` and `MOONLET_BIN` (the `moonlet` CLI next to `moonletd`) in its environment. Structured agents get `MOONLET_TERMINAL_ID` and `MOONLET_SESSION` as before.
@@ -60,7 +68,7 @@ An agent working in one project sometimes needs a change in another project. Unt
 
 - `session.create` takes an optional `spawned_by: TerminalId`.
 - `Session` gets an optional `spawned_by: String` (the parent session id). Old state files load with `None`.
-- No new methods: `moonlet session ls/wait/read/send` use `session.list`, `terminal.list`, `chat.state` and `chat.send`.
+- No new methods: `moonlet session ls/wait/read/send` use `session.list`, `terminal.list`, `chat.state` and `chat.send`. `moonlet session archive` uses `session.archive`, which unproven local callers reach since 2026-12-11.
 
 ## Data and config
 

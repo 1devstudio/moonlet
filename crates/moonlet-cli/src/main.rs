@@ -647,6 +647,11 @@ enum SessionAction {
     Read { id: String },
     /// Send a message to the session's agent.
     Send { id: String, text: Vec<String> },
+    /// Archive another session that is done, as the user's Git settings
+    /// archive one; its branch is kept for Restore. Refused for your own
+    /// session, one whose agent is working, and one with work that is only
+    /// in its folder.
+    Archive { id: String },
 }
 
 #[derive(Subcommand)]
@@ -1411,6 +1416,13 @@ async fn run(cmd: Cmd, socket: PathBuf) -> Result<()> {
             let mut c = connect(&socket).await?;
             let agent = session_agent(&mut c, &id).await?;
             print!("{}", session::reply(&chat_state(&mut c, agent).await?));
+        }
+        Cmd::Session {
+            action: SessionAction::Archive { id },
+        } => {
+            let mut c = connect(&socket).await?;
+            let _: serde_json::Value = c.request(methods::SESSION_ARCHIVE, serde_json::json!({ "id": id })).await?;
+            println!("archived {id}");
         }
         Cmd::Session {
             action: SessionAction::Send { id, text },
