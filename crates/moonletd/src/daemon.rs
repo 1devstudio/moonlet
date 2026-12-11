@@ -559,6 +559,9 @@ const LOCAL_METHODS: &[&str] = &[
     // `moonlet ps` and `kill` (X83).
     m::SESSION_PROCESSES,
     m::SESSION_KILL_PROCESSES,
+    // `moonlet session archive` (X22): another session of this host, its
+    // branch kept, never work only in its folder.
+    m::SESSION_ARCHIVE,
     // `moonlet exec` and the hook that routes heavy commands (X62).
     m::EXEC_RUN,
     m::EXEC_ROUTE,
@@ -625,6 +628,7 @@ const TEAMMATE_SCOPED: &[&str] = &[
     m::TERMINAL_READ,
     m::SESSION_PROCESSES,
     m::SESSION_KILL_PROCESSES,
+    m::SESSION_ARCHIVE,
     // Heavy commands and cloud machines, by the session or project they run for.
     m::EXEC_RUN,
     m::EXEC_ROUTE,
@@ -5316,6 +5320,48 @@ impl Daemon {
         pending.quiet = Some(quiet.abort_handle());
     }
 
+    /// What `moonlet session archive` may archive (X22): another live
+    /// session of this host whose agent is not at work, as the host's Git
+    /// settings keep or remove its folder, its branch always kept so
+    /// Restore brings it back, and never when that would lose work found
+    /// only in its folder. Returns the archive it may do, whatever the
+    /// request asked of the folder and branch; refused otherwise, for the
+    /// user to archive it in moonlet.
+    async fn agent_archive(&self, conn: &Conn, id: String) -> Result<m::SessionArchive, RpcError> {
+        use moonlet_core::auto_archive::{Plan, lost_work};
+        let forbidden = |why: String| Err(RpcError::new("forbidden", why));
+        let s = self.sessions.session(&id).map_err(|e| RpcError::new("not_found", format!("{e:#}")))?;
+        if s.archived {
+            return Err(RpcError::new("invalid_params", format!("{} is already archived", s.name)));
+        }
+        if s.owner.is_some() {
+            return forbidden(format!("{} runs on another Mac; archive it there", s.name));
+        }
+        let own = match self.calling_terminal(conn).await {
+            Some(t) => self.terminals.list().into_iter().find(|i| i.id == t).and_then(|i| i.session_id),
+            None => None,
+        };
+        if own.as_deref() == Some(s.id.as_str()) {
+            return forbidden("an agent does not archive its own session; tell the user it is done".into());
+        }
+        if self.busy_reason(&s.id).is_some() {
+            return forbidden(format!("{} is still working; wait with `moonlet session wait {}`, then archive it", s.name, s.id));
+        }
+        let settings = git_settings::load(&git_settings::path());
+        let remove_worktree = settings.archive_worktree == moonlet_proto::types::WorktreeOnArchive::Remove;
+        if remove_worktree && Path::new(&s.path).exists() {
+            let work = git::unpushed(Path::new(&s.path), Some(&s.branch), None).await.map_err(internal)?;
+            let plan = Plan { pr: 0, merged: false, remove_worktree: true, delete_branch: false, delete_remote: false };
+            if let Some(lost) = lost_work(&plan, &work) {
+                return forbidden(format!(
+                    "archiving {} would lose {lost}; commit and push it first, or ask the user to archive it in moonlet",
+                    s.name
+                ));
+            }
+        }
+        Ok(m::SessionArchive { id, remove_worktree, delete_branch: false, delete_remote: false })
+    }
+
     /// Archives a session as `session.archive` does: its copies, routed
     /// commands, reads and designs follow.
     async fn archive_session(&self, r: m::SessionArchive) -> anyhow::Result<moonlet_proto::types::SessionArchived> {
@@ -8136,7 +8182,7 @@ impl Daemon {
         };
         match method {
             m::TERMINAL_CREATE => session(text("session_id")),
-            m::SESSION_PROCESSES | m::SESSION_KILL_PROCESSES => session(text("id")),
+            m::SESSION_PROCESSES | m::SESSION_KILL_PROCESSES | m::SESSION_ARCHIVE => session(text("id")),
             m::EXEC_RUN | m::EXEC_ROUTE | m::SESSION_PR_CREATED => session(text("session")),
             // A machine is named, not its project: the user's to stop.
             m::CLOUD_DOWN => Err(RpcError::new("forbidden", format!("{} does not stop cloud machines", t.name))),
@@ -9345,7 +9391,13 @@ impl Daemon {
                 }
                 ok(list)
             }
-            m::SESSION_ARCHIVE => ok(self.archive_session(params(p)?).await.map_err(internal)?),
+            m::SESSION_ARCHIVE => {
+                let mut r: m::SessionArchive = params(p)?;
+                if unproven_local(conn) {
+                    r = self.agent_archive(conn, r.id).await?;
+                }
+                ok(self.archive_session(r).await.map_err(internal)?)
+            }
             m::SESSION_UNARCHIVE => {
                 let r: m::IdRef = params(p)?;
                 ok(w.unarchive(&r.id).await.map_err(internal)?)

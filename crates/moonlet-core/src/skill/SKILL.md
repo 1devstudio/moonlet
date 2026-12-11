@@ -1,6 +1,6 @@
 ---
 name: moonlet
-description: "Read the output of the user's terminal tabs in this moonlet session (a failed command, a test run, a server log), hand off work in another project to a new moonlet session, save a plan you write as an artifact, use a plan or design made in another session, and change or hire the workspace's teammates. Use when the user mentions a terminal, a command that failed, or output you cannot see; when the task needs changes in a repository other than the current one; to follow a session you opened; when the user asks for a plan or an implementation plan, in Plan mode or not; when the user points you at a plan or design from another session; or when the user asks to change a teammate's settings or profile, or to hire a teammate. Requires MOONLET_SOCK."
+description: "Read the output of the user's terminal tabs in this moonlet session (a failed command, a test run, a server log), hand off work in another project to a new moonlet session, save a plan you write as an artifact, use a plan or design made in another session, and change or hire the workspace's teammates. Use when the user mentions a terminal, a command that failed, or output you cannot see; when the task needs changes in a repository other than the current one; to follow or archive a session you opened; when the user asks for a plan or an implementation plan, in Plan mode or not; when the user points you at a plan or design from another session; or when the user asks to change a teammate's settings or profile, or to hire a teammate. Requires MOONLET_SOCK."
 ---
 
 <!-- Installed by moonlet (`moonlet hooks install`); reinstalling overwrites this file. -->
@@ -70,9 +70,12 @@ Keep your edits inside your own worktree. When the task needs a change in anothe
 "$MOONLET_BIN" session read <id>                 # its last reply, and approvals it waits for
 "$MOONLET_BIN" session send <id> "<message>"     # a follow-up message
 "$MOONLET_BIN" session ls                        # every live session, with its parent
+"$MOONLET_BIN" session archive <id>              # archive a session that is done
 ```
 
 `blocked` means the agent waits for the user to approve something: tell the user, and leave the decision to them. A timeout does not mean the message was lost; read the session before sending anything again.
+
+Archive a session once its work is merged or no longer needed, or when the user asks you to. Its folder goes as the user's Git settings say, and its branch stays, so the user can restore it. moonlet refuses your own session, a session whose agent is still working, and one whose work is only in its folder (uncommitted files, commits not on origin). On a refusal, tell the user what it said and leave that session to them.
 
 ## Save the plans you write
 
