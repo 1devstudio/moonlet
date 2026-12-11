@@ -934,10 +934,12 @@ function onAccount(host: string, info: AccountInfo) {
 }
 
 /** Asks `claude auth status` who a profile (`null`: the default) is signed
- * in as (X33). The daemon answers named profiles with `profiles.changed`. */
-export async function refreshProfile(host: string, id: string | null) {
+ * in as (X33). The daemon answers named profiles with `profiles.changed`.
+ * After a sign-in, the profile's running Claude agents also reconnect their
+ * claude.ai connectors (X143). */
+export async function refreshProfile(host: string, id: string | null, afterSignIn = false) {
   try {
-    const account = await rpc<ProfileAccount>(host, M.profileStatus, id ? { id } : {});
+    const account = await rpc<ProfileAccount>(host, M.profileStatus, { ...(id ? { id } : {}), ...(afterSignIn ? { after_sign_in: true } : {}) });
     if (!id) set((s) => ({ defaultAccounts: { ...s.defaultAccounts, [host]: account } }));
   } catch (e) {
     console.warn(`profile status for ${id ?? "the default profile"} failed`, e);

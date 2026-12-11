@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { accountLabel, authTerminal, switchConfirm, accountState, defaultFolder, footerLabel, movingSessions, profileChangeConfirm, profileName, profileOptions, removeProfileConfirm, runningClaudeAgents, signInFor, tildePath } from "./profiles";
+import { accountLabel, authTerminal, signedIn, switchConfirm, accountState, defaultFolder, footerLabel, movingSessions, profileChangeConfirm, profileName, profileOptions, removeProfileConfirm, runningClaudeAgents, signInFor, tildePath } from "./profiles";
 import type { ChatItem, Section, Session, TerminalInfo } from "./protocol";
 import type { ProfileInfo, Workspace } from "./protocol";
 
@@ -144,5 +144,19 @@ describe("signInFor", () => {
   it("offers nothing for other errors", () => {
     expect(signInFor({ id: "error-2", kind: "error", text: "The turn failed.", ts: 0 }, ws("pw"), [work])).toBeNull();
     expect(signInFor({ id: "m1:0", kind: "assistant", text: "Not logged in · Please run /login", ts: 0 }, ws("pw"), [work])).toBeNull();
+  });
+});
+
+describe("signedIn (X143)", () => {
+  it("is a sign-in whose claude auth login exited 0, with either billing", () => {
+    expect(signedIn("login", { code: 0 })).toBe(true);
+    expect(signedIn("login-console", { code: 0 })).toBe(true);
+  });
+
+  it("is not a failed or unfinished sign-in, nor a sign-out", () => {
+    expect(signedIn("login", { code: 1 })).toBe(false);
+    expect(signedIn("login", undefined)).toBe(false);
+    expect(signedIn(null, undefined)).toBe(false);
+    expect(signedIn("logout", { code: 0 })).toBe(false);
   });
 });

@@ -8957,6 +8957,9 @@ impl Daemon {
                     None => None,
                 };
                 let account = moonlet_core::profiles::account(self.terminals.base_env(), dir.as_deref()).await.map_err(internal)?;
+                if r.after_sign_in && account.logged_in {
+                    self.chats.reload_connectors(&moonlet_core::profiles::claude_folder(dir.as_deref(), self.terminals.base_env()));
+                }
                 self.accounts.lock().unwrap().insert(r.id, account.clone());
                 self.emit_profiles();
                 ok(account)

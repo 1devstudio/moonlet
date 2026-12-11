@@ -1001,10 +1001,11 @@ impl ChatManager {
     }
 
     /// MCP servers (X29): `refresh` lists them, `reconnect` retries
-    /// `server`, `auth` signs in to it, `cancel` gives that up. A stopped
-    /// agent is started to answer.
+    /// `server`, `auth` signs in to it, `cancel` gives that up. `reload`
+    /// reconnects them all, `disconnect` and `connect` turn `server` off and
+    /// on in the running agent (X143). A stopped agent is started to answer.
     pub fn mcp(&self, id: TerminalId, action: &str, server: Option<&str>) -> Result<()> {
-        if !matches!(action, "refresh" | "reconnect" | "auth" | "cancel") {
+        if !matches!(action, "refresh" | "reconnect" | "auth" | "cancel" | "reload" | "disconnect" | "connect") {
             bail!("unknown MCP action: {action}");
         }
         let chat = self.get(id)?;
@@ -1020,6 +1021,23 @@ impl ChatManager {
         let outs = adapter.as_mut().context("agent not running")?.mcp(action, server, state);
         self.apply(&chat, &mut inner, outs);
         Ok(())
+    }
+
+    /// After a sign-in to the Claude profile kept in `folder`: every Claude
+    /// agent running in it reads its account's claude.ai connectors again
+    /// (X143). Agents not running load them when they start.
+    pub fn reload_connectors(&self, folder: &Path) {
+        let chats: Vec<Arc<Chat>> = self.chats.lock().unwrap().values().cloned().collect();
+        for chat in chats {
+            let mut inner = chat.inner.lock().unwrap();
+            let running = inner.stdin.is_some() && inner.cfg.agent == "claude";
+            if !running || crate::profiles::claude_folder(inner.profile.as_deref(), self.terms.base_env()) != folder {
+                continue;
+            }
+            let Inner { adapter, state, .. } = &mut *inner;
+            let Some(outs) = adapter.as_mut().map(|a| a.mcp("reload", None, state)) else { continue };
+            self.apply(&chat, &mut inner, outs);
+        }
     }
 
     /// Freezes (`true`) or thaws the agent process of chat `id`, its whole

@@ -717,8 +717,8 @@ impl Adapter for Claude {
                         st.queued.iter_mut().for_each(|q| q.sending = false);
                         out.push(Out::State);
                     }
-                } else if rid.starts_with("mcp-reconnect-") {
-                    // Connected or not, the status shows how it went.
+                } else if rid.starts_with("mcp-reconnect-") || rid.starts_with("mcp-toggle-") || rid.starts_with("mcp-reload-") {
+                    // Done or refused, the status shows how it went (X143).
                     out.push(self.control("mcp-status", json!({"subtype": "mcp_status"})));
                 } else if rid.starts_with("init-") && resp["subtype"] == "success" {
                     let r = &resp["response"];
@@ -882,6 +882,16 @@ impl Adapter for Claude {
                 out
             }
             ("reconnect", Some(name)) => vec![self.control("mcp-reconnect", json!({"subtype": "mcp_reconnect", "serverName": name}))],
+            // Turned off or on in this agent only; its config stays (X143).
+            ("disconnect" | "connect", Some(name)) => vec![self.control("mcp-toggle", json!({"subtype": "mcp_toggle", "serverName": name, "enabled": action == "connect"}))],
+            // The account's claude.ai connectors read again, as after signing
+            // in to another account, and every failed server tried again (X143).
+            ("reload", _) => {
+                let failed: Vec<String> = st.mcp_servers.iter().flatten().filter(|s| s.status == "failed" && s.transport != "claude.ai").map(|s| s.name.clone()).collect();
+                let mut out = vec![self.control("mcp-reload", json!({"subtype": "reload_connectors"}))];
+                out.extend(failed.into_iter().map(|name| self.control("mcp-reconnect", json!({"subtype": "mcp_reconnect", "serverName": name}))));
+                out
+            }
             ("auth", Some(name)) => {
                 let id = self.next_id("mcp-auth");
                 self.auth_ids.insert(id.clone(), name.to_string());
@@ -1082,6 +1092,53 @@ mod tests {
         let outs = a.on_line(failed, &mut st);
         let w: Vec<Value> = outs.iter().filter_map(|o| if let Out::Write(l) = o { serde_json::from_str(l).ok() } else { None }).collect();
         assert_eq!(w, [json!({"type": "control_request", "request_id": "mcp-status-2", "request": {"subtype": "mcp_status"}})]);
+    }
+
+    /// X143: Disconnect turns the server off in the running agent, and the
+    /// status read after the reply shows it disabled; Connect turns it on.
+    /// Replies captured from Claude Code 2.1.345.
+    #[test]
+    fn disconnecting_turns_a_server_off_and_connecting_turns_it_on() {
+        let mut a = Claude::default();
+        let mut st = ChatState::default();
+        let w = writes(&a.mcp("disconnect", Some("broken"), &mut st));
+        assert_eq!(w, [json!({"type": "control_request", "request_id": "mcp-toggle-1", "request": {"subtype": "mcp_toggle", "serverName": "broken", "enabled": false}})]);
+        let w = writes(&a.on_line(r#"{"type":"control_response","response":{"subtype":"success","request_id":"mcp-toggle-1"}}"#, &mut st));
+        assert_eq!(w, [json!({"type": "control_request", "request_id": "mcp-status-2", "request": {"subtype": "mcp_status"}})]);
+        let disabled = r#"{"type":"control_response","response":{"subtype":"success","request_id":"mcp-status-2","response":{"mcpServers":[{"name":"broken","status":"disabled","config":{"type":"stdio","command":"/nonexistent/x","args":[]},"transport":"stdio","scope":"dynamic","source":"dynamic"}]}}}"#;
+        a.on_line(disabled, &mut st);
+        assert_eq!(status_of(&st, "broken").status, "disabled");
+
+        let w = writes(&a.mcp("connect", Some("broken"), &mut st));
+        assert_eq!(w, [json!({"type": "control_request", "request_id": "mcp-toggle-3", "request": {"subtype": "mcp_toggle", "serverName": "broken", "enabled": true}})]);
+        // A server that still cannot start refuses; the status says why.
+        let refused = r#"{"type":"control_response","response":{"subtype":"error","request_id":"mcp-toggle-3","error":"ENOENT: no such file or directory, posix_spawn 'stdio'"}}"#;
+        let w = writes(&a.on_line(refused, &mut st));
+        assert_eq!(w, [json!({"type": "control_request", "request_id": "mcp-status-4", "request": {"subtype": "mcp_status"}})]);
+    }
+
+    /// X143: Reconnect all reads the account's claude.ai connectors again
+    /// (after signing in to another account) and reconnects each failed
+    /// server; then the status. A session without claude.ai connectors
+    /// refuses the reload (captured from Claude Code 2.1.345) and still
+    /// reads the status.
+    #[test]
+    fn reconnecting_all_reloads_the_connectors_and_retries_failed_servers() {
+        let mut a = Claude::default();
+        let mut st = ChatState::default();
+        a.mcp("refresh", None, &mut st);
+        a.on_line(MCP_STATUS_REPLY, &mut st);
+        let w = writes(&a.mcp("reload", None, &mut st));
+        assert_eq!(
+            w,
+            [
+                json!({"type": "control_request", "request_id": "mcp-reload-2", "request": {"subtype": "reload_connectors"}}),
+                json!({"type": "control_request", "request_id": "mcp-reconnect-3", "request": {"subtype": "mcp_reconnect", "serverName": "broken"}}),
+            ]
+        );
+        let refused = r#"{"type":"control_response","response":{"subtype":"error","request_id":"mcp-reload-2","error":"This session does not load claude.ai connectors."}}"#;
+        let w = writes(&a.on_line(refused, &mut st));
+        assert_eq!(w, [json!({"type": "control_request", "request_id": "mcp-status-4", "request": {"subtype": "mcp_status"}})]);
     }
 
     fn writes(outs: &[Out]) -> Vec<Value> {

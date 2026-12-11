@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canMentionFiles, fileMention, isAttachShortcut, mcpCard, mcpErrorText, mcpSummary, plusEntries, withMention, withSlashCommand } from "./plusMenu";
+import { canMentionFiles, fileMention, isAttachShortcut, mcpButtons, mcpCard, mcpErrorText, mcpSummary, plusEntries, withMention, withSlashCommand } from "./plusMenu";
 import type { McpServer } from "./protocol";
 
 describe("+ menu: slash commands (X29)", () => {
@@ -145,5 +145,27 @@ describe("+ menu: when the servers cannot be listed (X29)", () => {
 
   it("passes on why the agent could not start", () => {
     expect(mcpErrorText("claude not found on PATH")).toBe("The agent could not start: claude not found on PATH");
+  });
+});
+
+describe("+ menu: reconnecting and disconnecting a server (X143)", () => {
+  it("offers Reconnect and Disconnect on a Claude server that works, and Connect once it is off", () => {
+    expect(mcpButtons(mcp("claude.ai Linear", "connected"), "claude")).toEqual(["reconnect", "disconnect"]);
+    expect(mcpButtons(mcp("claude.ai Linear", "disabled"), "claude")).toEqual(["connect"]);
+  });
+
+  it("offers Disconnect on a Claude server that is starting, failed or waits for sign-in, which have their own retry", () => {
+    expect(mcpButtons(mcp("figma", "pending"), "claude")).toEqual(["disconnect"]);
+    expect(mcpButtons(mcp("broken", "failed"), "claude")).toEqual(["disconnect"]);
+    expect(mcpButtons(mcp("claude.ai Gmail", "needs-auth"), "claude")).toEqual(["disconnect"]);
+  });
+
+  it("offers nothing while a server signs in", () => {
+    expect(mcpButtons(mcp("claude.ai Gmail", "authing"), "claude")).toEqual([]);
+  });
+
+  it("offers nothing on Codex, which cannot turn one server off or reconnect it", () => {
+    expect(mcpButtons(mcp("linear", "connected"), "codex")).toEqual([]);
+    expect(mcpButtons(mcp("linear", "disabled"), "codex")).toEqual([]);
   });
 });

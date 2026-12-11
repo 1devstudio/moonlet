@@ -2507,6 +2507,10 @@ pub struct ProfileUpdate {
 pub struct ProfileStatus {
     #[serde(default)]
     pub id: Option<String>,
+    /// Sent once the app's sign-in finished: the profile's running Claude
+    /// agents then read their claude.ai connectors again (X143).
+    #[serde(default)]
+    pub after_sign_in: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3504,7 +3508,8 @@ pub struct ChatSend {
 }
 
 /// Acts on a chat's MCP servers (X29): `refresh`, `reconnect`, `auth` or
-/// `cancel`.
+/// `cancel`; `reload` reconnects them all, `disconnect` and `connect` turn
+/// one off and on in the running agent (X143).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMcp {
     pub id: TerminalId,
