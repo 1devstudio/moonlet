@@ -1050,7 +1050,9 @@ pub fn parse_short_status(out: &str) -> Vec<UnpushedFile> {
 /// the branch's merged PR: GitHub keeps it and what it contains, even after
 /// a squash merge and once the branch is deleted.
 pub async fn unpushed(dir: &Path, branch: Option<&str>, merged_head: Option<&str>) -> Result<UnpushedWork> {
-    let status = git_text(dir, &["status", "--porcelain=v1", "-z", "--untracked-files=all"]).await?;
+    // Submodules too, whatever git config says to ignore: their folders go
+    // with the worktree.
+    let status = git_text(dir, &["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"]).await?;
     let own = match branch {
         Some(b) => known_branch(dir, b).await,
         // The full name: `--short` reads `heads/<b>` when a tag shares it.
@@ -2089,6 +2091,24 @@ pub(crate) mod tests {
 
         push(p, None, None).await.unwrap();
         assert_eq!(unpushed(p, None, None).await.unwrap().commits, 0);
+    }
+
+    /// Archiving removes the folder with its submodules: a submodule's
+    /// changes count as uncommitted even when git config says to ignore it.
+    #[tokio::test]
+    async fn a_changed_submodule_is_unpushed_work_even_when_ignored() {
+        let sub = repo().await;
+        let dir = repo().await;
+        let p = dir.path();
+        let from = sub.path().to_str().unwrap();
+        git(p, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", from, "sub"]).await.unwrap();
+        git(p, &["commit", "-q", "-m", "sub"]).await.unwrap();
+        git(p, &["config", "submodule.sub.ignore", "all"]).await.unwrap();
+        std::fs::write(p.join("sub/a.txt"), "changed\n").unwrap();
+
+        let w = unpushed(p, None, None).await.unwrap();
+        let files: Vec<_> = w.files.iter().map(|f| (f.status.as_str(), f.path.as_str())).collect();
+        assert_eq!(files, [("M", "sub")]);
     }
 
     #[tokio::test]

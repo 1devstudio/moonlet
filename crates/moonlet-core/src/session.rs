@@ -3624,7 +3624,9 @@ impl SessionManager {
                 git::worktree_remove(Path::new(&repo.path), Path::new(&ws.path)).await?;
             }
             // The project's base branch is never deleted (X55), whoever asks.
-            if req.delete_branch && ws.branch != repo.base_branch {
+            // Nor the branch of a session already archived: what archived it
+            // decided, and a later plan (archive-on-merge's, X116) may be stale (X22).
+            if req.delete_branch && !ws.archived && ws.branch != repo.base_branch {
                 git::delete_branch(Path::new(&repo.path), &ws.branch).await?;
                 if req.delete_remote
                     && let Err(e) = git::delete_remote_branch(Path::new(&repo.path), &ws.branch).await
@@ -3649,7 +3651,8 @@ impl SessionManager {
             return Err(e);
         }
         self.mutate(|st| {
-            if let Some(w) = st.sessions.iter_mut().find(|w| w.id == ws.id) {
+            // Archived again: it keeps when it was archived and what Restore brings back.
+            if let Some(w) = st.sessions.iter_mut().find(|w| w.id == ws.id && !ws.archived) {
                 w.archived = true;
                 w.archived_at = Some(crate::paths::now_ms());
                 // Its tabs as they were before they ended, which also
@@ -5316,6 +5319,31 @@ mod tests {
             back.auto_archive,
             Some(AutoArchive { pr: 12, state: AutoArchiveState::Restored, reason: String::new(), merged: true })
         );
+    }
+
+    /// X22: a second archive of an archived session (a stale archive-on-merge
+    /// plan, a task's Clean up) removes its folder but never its branch nor
+    /// the tabs Restore brings back.
+    #[tokio::test]
+    async fn archiving_an_archived_session_again_keeps_its_branch_and_its_tabs() {
+        let repo = crate::git::tests::repo().await;
+        let home = tempfile::tempdir().unwrap();
+        let mgr = fake_agents(&home)("s1.sock");
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let mut req = new_session(&r.id, None);
+        req.agent = Some("claude".into());
+        req.prompt = None;
+        req.tui = true;
+        let s = mgr.create_session(req).await.unwrap();
+        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: false, delete_branch: false, delete_remote: false }).await.unwrap();
+
+        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: true, delete_branch: true, delete_remote: false }).await.unwrap();
+
+        assert!(!Path::new(&s.path).exists());
+        let branches = crate::git::git_text(repo.path(), &["branch", "--list", &s.branch]).await.unwrap();
+        assert_eq!(branches.trim(), s.branch);
+        let back = mgr.unarchive(&s.id).await.unwrap();
+        assert_eq!(back.terminals.len(), 1);
     }
 
     /// X86: Restore brings back an archived session's tabs, and its Claude
