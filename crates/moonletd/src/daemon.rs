@@ -5324,11 +5324,13 @@ impl Daemon {
     /// session of this host whose agent is not at work, as the host's Git
     /// settings keep or remove its folder, its branch always kept so
     /// Restore brings it back, and never when that would lose work found
-    /// only in its folder. Refused otherwise; the user archives it in moonlet.
-    async fn agent_archive(&self, conn: &Conn, r: &mut m::SessionArchive) -> Result<(), RpcError> {
+    /// only in its folder. Returns the archive it may do, whatever the
+    /// request asked of the folder and branch; refused otherwise, for the
+    /// user to archive it in moonlet.
+    async fn agent_archive(&self, conn: &Conn, id: String) -> Result<m::SessionArchive, RpcError> {
         use moonlet_core::auto_archive::{Plan, lost_work};
         let forbidden = |why: String| Err(RpcError::new("forbidden", why));
-        let s = self.sessions.session(&r.id).map_err(|e| RpcError::new("not_found", format!("{e:#}")))?;
+        let s = self.sessions.session(&id).map_err(|e| RpcError::new("not_found", format!("{e:#}")))?;
         if s.archived {
             return Err(RpcError::new("invalid_params", format!("{} is already archived", s.name)));
         }
@@ -5346,10 +5348,8 @@ impl Daemon {
             return forbidden(format!("{} is still working; wait with `moonlet session wait {}`, then archive it", s.name, s.id));
         }
         let settings = git_settings::load(&git_settings::path());
-        r.remove_worktree = settings.archive_worktree == moonlet_proto::types::WorktreeOnArchive::Remove;
-        r.delete_branch = false;
-        r.delete_remote = false;
-        if r.remove_worktree && Path::new(&s.path).exists() {
+        let remove_worktree = settings.archive_worktree == moonlet_proto::types::WorktreeOnArchive::Remove;
+        if remove_worktree && Path::new(&s.path).exists() {
             let work = git::unpushed(Path::new(&s.path), Some(&s.branch), None).await.map_err(internal)?;
             let plan = Plan { pr: 0, merged: false, remove_worktree: true, delete_branch: false, delete_remote: false };
             if let Some(lost) = lost_work(&plan, &work) {
@@ -5359,7 +5359,7 @@ impl Daemon {
                 ));
             }
         }
-        Ok(())
+        Ok(m::SessionArchive { id, remove_worktree, delete_branch: false, delete_remote: false })
     }
 
     /// Archives a session as `session.archive` does: its copies, routed
@@ -9391,7 +9391,7 @@ impl Daemon {
             m::SESSION_ARCHIVE => {
                 let mut r: m::SessionArchive = params(p)?;
                 if unproven_local(conn) {
-                    self.agent_archive(conn, &mut r).await?;
+                    r = self.agent_archive(conn, r.id).await?;
                 }
                 ok(self.archive_session(r).await.map_err(internal)?)
             }

@@ -378,6 +378,36 @@ async fn an_agent_archives_a_finished_session_and_its_branch_stays() {
     assert_eq!(String::from_utf8_lossy(&again.stderr), "moonlet: invalid_params: Add a download button is already archived\n");
 }
 
+/// X22: an agent's archive keeps the branch whatever the request asks, and
+/// keeps the folder, with what is in it, when Settings › Git says so.
+#[tokio::test]
+async fn an_agents_archive_keeps_the_branch_whatever_it_asks_and_follows_the_folder_setting() {
+    use serde_json::{Value, json};
+    let d = Daemon::start().await;
+    let web = d.home.path().join("code/web");
+    git_repo(&web);
+    let mut c = Client::connect_app(&d.socket, d.home.path()).await.unwrap();
+    let p: Project = c.request(methods::PROJECT_ADD, json!({"path": web})).await.unwrap();
+    let new = |name: &str| -> Session { serde_json::from_str(&stdout(&d.moonlet(None, &["session", "new", "web", "--agent", "none", name]))).unwrap() };
+    let branch = |name: &str| {
+        let out = Command::new("git").args(["branch", "--list", name]).current_dir(&p.path).output().unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+
+    let s = new("Drop the branch");
+    let asked = json!({"id": s.id, "delete_branch": true, "delete_remote": true}).to_string();
+    stdout(&d.moonlet(None, &["rpc", "session.archive", &asked]));
+    assert_eq!(branch("moonlet/drop-the-branch"), "moonlet/drop-the-branch");
+
+    let _: Value = c.request(methods::GIT_SET_SETTINGS, json!({"archive_worktree": "keep"})).await.unwrap();
+    let kept = new("Keep my notes");
+    std::fs::write(Path::new(&kept.path).join("notes.md"), "draft\n").unwrap();
+    assert_eq!(stdout(&d.moonlet(None, &["session", "archive", &kept.id])), format!("archived {}\n", kept.id));
+    assert_eq!(std::fs::read_to_string(Path::new(&kept.path).join("notes.md")).unwrap(), "draft\n");
+    let list: Vec<Session> = c.request(methods::SESSION_LIST, ()).await.unwrap();
+    assert!(list.iter().filter(|x| x.id == s.id || x.id == kept.id).all(|x| x.archived));
+}
+
 /// X22: an agent never archives work that lives only in the session's
 /// folder, a session whose agent still works, nor its own session.
 #[tokio::test]

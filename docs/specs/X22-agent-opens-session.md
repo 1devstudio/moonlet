@@ -42,11 +42,11 @@ An agent working in one project sometimes needs a change in another project. Unt
 
 ### Archiving it (`moonlet session archive`, 2026-12-11)
 
-- [x] `moonlet session archive <session>` archives the session and prints `archived <id>`. Its folder is removed or kept as Settings › Git's "On archive" says, and its branch is always kept, so Restore brings it back. The request's own branch flags are ignored for the CLI. (`session_e2e.rs` › `an_agent_archives_a_finished_session_and_its_branch_stays`)
-- [x] It is refused (`forbidden`, nothing archived) for the caller's own session, found by its processes (`an agent does not archive its own session; tell the user it is done`); for a session whose agent works, waits on a question or has queued messages or a running heavy command (`… is still working; wait with \`moonlet session wait <id>\`, then archive it`); and, when the folder would go, for uncommitted files or commits not on origin (`archiving <name> would lose 1 uncommitted file; commit and push it first, or ask the user to archive it in moonlet`), as archive-on-merge counts them (X116). (`session_e2e.rs` › `an_agent_does_not_archive_unsaved_work_a_working_agent_or_its_own_session`)
+- [x] `moonlet session archive <session>` archives the session and prints `archived <id>`. Its folder is removed or kept as Settings › Git's "On archive" says, and its branch is always kept, so Restore brings it back. What the request asks of the folder and branch (`moonlet rpc session.archive` with `delete_branch`…) is ignored. (`session_e2e.rs` › `an_agent_archives_a_finished_session_and_its_branch_stays`, `an_agents_archive_keeps_the_branch_whatever_it_asks_and_follows_the_folder_setting`)
+- [x] It is refused (`forbidden`, nothing archived) for the caller's own session, found by its processes (`an agent does not archive its own session; tell the user it is done`); for a session that is still busy as archive-on-merge counts it (X116: its agent works or waits on a question, its chat has queued messages, or a heavy command runs; the test covers a working agent) (`… is still working; wait with \`moonlet session wait <id>\`, then archive it`); and, when the folder would go, for uncommitted files or commits on no remote (`archiving <name> would lose 1 uncommitted file; commit and push it first, or ask the user to archive it in moonlet`). With Settings › Git keeping folders nothing is lost, and it archives. (`session_e2e.rs` › `an_agent_does_not_archive_unsaved_work_a_working_agent_or_its_own_session`)
 - [x] An archived session is refused (`… is already archived`, `an_agent_archives_a_finished_session_and_its_branch_stays`). A teammate's processes archive only sessions of its projects (X127, `a_teammate_reaches_only_its_workspace_and_the_sessions_of_its_projects`).
 - [ ] A session another Mac runs (a copy, X72) is refused: `… runs on another Mac; archive it there`. Implemented, no test yet (needs two linked hosts).
-- [x] The app and phones archive as before: the checks apply only to unproven local callers (A6).
+- [x] The app and phones archive as before: the checks apply only to unproven local callers (A6), and the app's branch flags are still followed (`daemon.rs` › `archiving_can_delete_the_branch_on_origin_too`).
 
 ### Environment and skill
 
@@ -81,6 +81,7 @@ An agent working in one project sometimes needs a change in another project. Unt
 - The mode cap stops an agent from starting a more permissive agent by accident or because a prompt asked it to. It is not a hard boundary: an agent with shell access can still call `moonlet rpc session.create` without `spawned_by`. It does not need one to get around a cap either, since it can already run `claude` itself.
 - The parent cannot answer the new session's permission prompts through the CLI; they reach the user through the approval inbox (A5).
 - The prompt is passed to `session.create` as JSON and to the agent through `chat.send`, never through a shell.
+- `moonlet session archive` guards against mistakes, not against a hostile process: any process of the user can already remove a worktree with git. Its own session is found from the caller's processes, so a caller started outside moonlet's terminals (another terminal app, `setsid`) is not refused its own session; it is still refused a busy session and one with work only in its folder. The check and the archive are not one step: a file written in the moment between them goes with the folder, as with archive-on-merge (X116). The branch is never deleted, so committed work stays.
 
 ## Out of scope
 
