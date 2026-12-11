@@ -3697,6 +3697,52 @@ async fn a_new_design_starts_its_agent_in_the_mode_the_app_gives() {
     assert!(args.contains("--permission-mode auto "), "{args}");
 }
 
+/// A design an agent starts with its own `design new` gets that agent's
+/// permission mode, not Accept edits. Only the calling process's own chat
+/// counts: a caller that names another chat in `spawned_by` borrows nothing.
+#[tokio::test]
+async fn a_design_an_agent_starts_runs_in_that_agents_mode() {
+    // A Claude that runs `moonlet design new` from its design's folder when
+    // its first message asks for the onboarding design.
+    let cli = std::path::Path::new(env!("CARGO_BIN_EXE_moonletd")).with_file_name("moonlet");
+    let script = FAKE_CLAUDE.replace(
+        r#"*'"type":"user"'*) echo "$line" >> claude-user"#,
+        &format!(
+            r#"*'"type":"user"'*) echo "$line" >> claude-user
+      case "$line" in *'Make onboarding'*) "{}" design new --system moonlet-desktop --name Onboarding b >> cli-out 2>&1 ;; esac"#,
+            cli.display()
+        ),
+    );
+    let d = fake_claude_daemon(&script).await;
+    let mut c = d.client().await;
+    let ws = workspace_with_system(&d, &mut c).await;
+    let parent: serde_json::Value = c
+        .request(
+            methods::DESIGN_CREATE,
+            serde_json::json!({"workspace": ws, "name": "Settings page", "system": "moonlet-desktop", "brief": "Make onboarding", "mode": "manual"}),
+        )
+        .await
+        .unwrap();
+    let designs = d.home.path().join(".moonlet/design").join(&ws).join("designs");
+    let args = designs.join("onboarding/claude-args");
+    let args = until_contains(move || std::fs::read_to_string(&args).unwrap_or_default(), "--permission-mode").await;
+    let out = std::fs::read_to_string(designs.join("settings-page/cli-out")).unwrap_or_default();
+    let user = std::fs::read_to_string(designs.join("settings-page/claude-user")).unwrap_or_default();
+    assert!(args.contains("--permission-mode manual "), "{args}|{out}|{user}");
+    // A process outside that chat naming it gets the default.
+    let mut other = Client::connect(&d.socket, "moonlet-cli").await.unwrap();
+    let _: serde_json::Value = other
+        .request(
+            methods::DESIGN_CREATE,
+            serde_json::json!({"workspace": ws, "name": "Forged", "system": "moonlet-desktop", "brief": "b", "spawned_by": parent["agent"]}),
+        )
+        .await
+        .unwrap();
+    let args = designs.join("forged/claude-args");
+    let args = until_contains(move || std::fs::read_to_string(&args).unwrap_or_default(), "--permission-mode").await;
+    assert!(args.contains("--permission-mode acceptEdits "), "{args}");
+}
+
 /// A design system's sync agent starts in the mode the app gives too; its
 /// chat, still open at the next sync, switches to the mode that sync gives.
 #[tokio::test]

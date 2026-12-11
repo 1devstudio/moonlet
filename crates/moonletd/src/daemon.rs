@@ -4215,6 +4215,16 @@ impl Daemon {
                     },
                     None => None,
                 };
+                // An agent's own `design new` runs in that agent's mode. The
+                // agent is the calling process's own chat, never the one the
+                // request names, so no caller borrows a wider chat's mode.
+                let mode = match mode {
+                    Some(m) => Some(m),
+                    None => match self.calling_terminal(conn).await {
+                        Some(t) => self.chats.state(t).ok().and_then(|s| s.mode),
+                        None => None,
+                    },
+                };
                 let slug = {
                     let (store, r) = (store.clone(), r.clone());
                     blocking(move || store.create_design(&r.workspace, &r.name, &r.system, &r.brief, now_ms())).await?
