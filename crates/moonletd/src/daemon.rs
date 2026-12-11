@@ -4215,6 +4215,9 @@ impl Daemon {
                     },
                     None => None,
                 };
+                // An agent's own `design new` runs in that agent's mode: never
+                // wider than the agent that asked, and not Accept edits when it is Manual.
+                let mode = mode.or_else(|| spawner.as_ref().and_then(|(t, _)| self.chats.state(*t).ok()?.mode));
                 let slug = {
                     let (store, r) = (store.clone(), r.clone());
                     blocking(move || store.create_design(&r.workspace, &r.name, &r.system, &r.brief, now_ms())).await?

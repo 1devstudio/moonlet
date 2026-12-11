@@ -3697,6 +3697,35 @@ async fn a_new_design_starts_its_agent_in_the_mode_the_app_gives() {
     assert!(args.contains("--permission-mode auto "), "{args}");
 }
 
+/// A design an agent starts with its own `design new` gets that agent's
+/// permission mode, not Accept edits.
+#[tokio::test]
+async fn a_design_an_agent_starts_runs_in_that_agents_mode() {
+    let d = fake_claude_daemon(FAKE_CLAUDE).await;
+    let mut c = d.client().await;
+    let ws = workspace_with_system(&d, &mut c).await;
+    let parent: serde_json::Value = c
+        .request(
+            methods::DESIGN_CREATE,
+            serde_json::json!({"workspace": ws, "name": "Settings page", "system": "moonlet-desktop", "brief": "b", "mode": "manual"}),
+        )
+        .await
+        .unwrap();
+    // The parent design's agent stands in for an agent in a session here.
+    let mut agent = Client::connect(&d.socket, "moonlet-cli").await.unwrap();
+    let created: serde_json::Value = agent
+        .request(
+            methods::DESIGN_CREATE,
+            serde_json::json!({"workspace": ws, "name": "Onboarding", "system": "moonlet-desktop", "brief": "b", "spawned_by": parent["agent"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(created["agent_error"], serde_json::Value::Null);
+    let args = d.home.path().join(".moonlet/design").join(&ws).join("designs/onboarding/claude-args");
+    let args = until_contains(move || std::fs::read_to_string(&args).unwrap_or_default(), "--permission-mode").await;
+    assert!(args.contains("--permission-mode manual "), "{args}");
+}
+
 /// A design system's sync agent starts in the mode the app gives too; its
 /// chat, still open at the next sync, switches to the mode that sync gives.
 #[tokio::test]
