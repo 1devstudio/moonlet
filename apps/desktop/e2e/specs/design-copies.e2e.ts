@@ -4,7 +4,7 @@
 // the central host makes shows here as a read-only copy "from" it, and Move
 // here makes this Mac its owner, with Sync back.
 
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { $, browser, expect } from "@wdio/globals";
@@ -14,6 +14,7 @@ import {
   closeSettings,
   fill,
   openSettings,
+  pairingLink,
   rpc,
   restoreAccount,
   sel,
@@ -42,29 +43,7 @@ const row =
 const centralRpc = <T>(method: string, params: object = {}) =>
   socketRpc<T>(sock, env, method, params);
 
-/** Runs `moonletd pair` on the central host; resolves with the link it prints. */
-function startPairing(): { proc: ChildProcess; link: Promise<string> } {
-  const proc = spawn(join(BIN_DIR, "moonletd"), ["pair"], { env });
-  const link = new Promise<string>((resolve, reject) => {
-    let out = "";
-    proc.stdout!.on("data", (d) => {
-      out += d.toString();
-      const m = out.match(/^(moonlet:\/\/pair\?\S+)$/m);
-      if (m) resolve(m[1]);
-    });
-    proc.on("exit", (code) =>
-      reject(
-        new Error(
-          `moonletd pair exited ${code} before printing a link: ${out}`,
-        ),
-      ),
-    );
-  });
-  return { proc, link };
-}
-
 describe("Design copies", () => {
-  let pairing: ChildProcess | undefined;
   let name = "";
   let shared = { workspaces: [] as string[], sections: [] as string[] };
 
@@ -79,7 +58,6 @@ describe("Design copies", () => {
   });
 
   after(async () => {
-    pairing?.kill();
     try {
       rpc(w, "design.system.remove", {
         workspace: workspaceId(),
@@ -108,9 +86,7 @@ describe("Design copies", () => {
   });
 
   it("shows a design system made on the central host as a read-only copy from it", async () => {
-    const started = startPairing();
-    pairing = started.proc;
-    const link = await started.link;
+    const link = await pairingLink(sock, env);
     name = new URL(link).searchParams.get("host")!;
     await openSettings("Hosts");
     await $(sel.settingsButton("Add host")).click();
