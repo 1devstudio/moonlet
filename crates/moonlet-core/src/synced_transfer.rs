@@ -335,7 +335,7 @@ pub fn offer_round(m: &mut Member, mine: &mut Manifest, folder: &Folder, clock: 
 pub fn take_round(m: &mut Member, offer: &Offer, fetched: &[u8], is_file: &dyn Fn(&str) -> bool, clock: &mut Log, now_ms: u64) -> anyhow::Result<(Manifest, usize)> {
     let head = checked_head(m, fetched, is_file)?;
     let taken = crate::synced_folder::take(clock, now_ms, &offer.sent, &offer.sent, &head);
-    Ok(write_round(m, &offer.disk, taken, now_ms)?)
+    write_round(m, &offer.disk, taken, now_ms)
 }
 
 /// A member whose head cannot be read (it needs a resync) takes the
@@ -374,7 +374,11 @@ fn checked_head(m: &mut Member, fetched: &[u8], is_file: &dyn Fn(&str) -> bool) 
 /// waits to be saved: a save that fails is logged and tried again, never
 /// leaves the pages to be detected as this host's edits.
 fn write_round(m: &mut Member, disk: &Disk, taken: crate::synced_folder::Taken, now_ms: u64) -> anyhow::Result<(Manifest, usize)> {
-    let skipped = write_taken(m.store, m.shared, m.projects, disk, &taken)?;
+    // A blob that does not read stops the round before any page is
+    // written. The next round reads every page again, not only those
+    // whose stat moved, so a damaged blob of a page this host holds is
+    // put whole again.
+    let skipped = write_taken(m.store, m.shared, m.projects, disk, &taken).inspect_err(|_| m.seen.clear())?;
     if let Err(e) = m.store.save_head(&Head { files: taken.files.clone(), ..Head::default() }, now_ms) {
         tracing::warn!("a synced folder's head cannot be saved yet: {e:#}");
     }
@@ -861,6 +865,31 @@ mod tests {
         assert_eq!(got.merged.aside, vec![]);
         assert_eq!((c.head.files["team/a.md"].stamp.member.as_str(), c.head.files["team/b.md"].stamp.member.as_str()), ("mini", "mini"));
         assert_eq!((lap.page("team/a.md").as_deref(), lap.page("team/b.md").as_deref()), (Some("two"), Some("one")));
+    }
+
+    /// A blob of this host's own page damaged in its store, which a page
+    /// from another host shares, stops one round only: the next reads its
+    /// pages again, so the store holds the blob whole and the page is
+    /// written (#832).
+    #[test]
+    fn a_damaged_blob_of_a_page_this_host_holds_is_read_again_after_the_round_it_stopped() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("team/a.md", "one");
+        lap.round(&mut c, T0).unwrap();
+        let name: String = sha(b"one").0.iter().map(|b| format!("{b:02x}")).collect();
+        std::fs::write(lap.store.dir().join("objects").join(&name[..2]).join(&name), b"oNe").unwrap();
+        mini.write("team/b.md", "one");
+        mini.round(&mut c, T0 + 1).unwrap();
+        let shared = lap.shared();
+        let mut member = Member { store: &mut lap.store, shared: &shared, projects: &[], index_dir: &shared, index_name: "index.json", seen: &mut lap.seen };
+        let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
+        let offer = offer_round(&mut member, &mut lap.mine, &folder, &mut lap.clock, T0 + 2).unwrap();
+        let fetched = bundle_head(&c.store, &c.head, &offer.have, &|_| true).unwrap();
+        assert!(take_round(&mut member, &offer, &fetched, &|_| true, &mut lap.clock, T0 + 2).is_err());
+        lap.round(&mut c, T0 + 3).unwrap();
+        assert_eq!(lap.page("team/b.md").as_deref(), Some("one"));
     }
 
     #[test]
