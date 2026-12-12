@@ -296,6 +296,12 @@ pub fn missing_in_offer(head: &Head, offered: &Checked, from: &str, members: &BT
 /// central host included.
 pub fn offer(head: &mut Head, offered: &Checked, from: &str, members: &BTreeSet<String>, clock: &mut Log, now_ms: u64) -> Result<Merged, Refused> {
     let dropped = screen(head, offered, from, members, now_ms)?;
+    // Each limit holds for the head an offer makes, not only for the two
+    // apart: a full head takes no new path, so it can still be written.
+    let added = offered.0.iter().filter(|(path, v)| !dropped.contains(*path) && !head.files.contains_key(*path) && !head.seen.contains(&v.stamp)).count();
+    if head.files.len() + added > MAX_FILES {
+        return Err(Refused::TooMany);
+    }
     let mut merged = Merged::default();
     for (path, o) in &offered.0 {
         if dropped.contains(path) {
@@ -847,6 +853,24 @@ mod tests {
         assert_eq!(mini.mine["team/a.md"].stamp, stamp(T0 + 10 * MIN, 0, "laptop.aaaaaa"));
         mini.edit(T0, "team/a.md", "v1");
         assert_eq!(mini.mine["team/a.md"].stamp, stamp(T0 + 10 * MIN, 1, "mini.bbbbbb"));
+    }
+
+    /// A full head takes no new path: the offer is refused whole and the
+    /// head stays as it was, so it can still be written and fetched; a
+    /// change to a path it holds is taken (#828).
+    #[test]
+    fn an_offer_that_would_take_the_head_past_its_file_limit_is_refused_whole() {
+        let mut c = central();
+        let laptop = |i: usize| Version { stamp: stamp(T0, i as u32, "laptop.aaaaaa"), blob: Some(b(&format!("p{i}"))), base: None };
+        c.head.files = (0..5_000).map(|i| (format!("team/p{i}.md"), laptop(i))).collect();
+        let full = c.head.clone();
+        let new = Manifest::from([("team/new.md".into(), Version { stamp: stamp(T0 + 1, 0, "mini.bbbbbb"), blob: Some(b("new")), base: None })]);
+        assert_eq!(offer(&mut c.head, &check(new, wiki).unwrap(), "mini.bbbbbb", &members(), &mut c.clock, T0 + 1), Err(Refused::TooMany));
+        assert_eq!(c.head, full);
+        let edit = Manifest::from([("team/p7.md".into(), Version { stamp: stamp(T0 + 1, 0, "mini.bbbbbb"), blob: Some(b("edit")), base: Some(laptop(7).stamp) })]);
+        assert!(offer(&mut c.head, &check(edit, wiki).unwrap(), "mini.bbbbbb", &members(), &mut c.clock, T0 + 1).is_ok());
+        assert_eq!(c.head.files["team/p7.md"].blob, Some(b("edit")));
+        assert_eq!(c.head.files.len(), 5_000);
     }
 
     /// A manifest made here is held to the limits a peer's is: what
