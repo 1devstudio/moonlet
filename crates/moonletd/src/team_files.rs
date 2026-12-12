@@ -57,6 +57,8 @@ impl TeamFolders {
             if !got.purged.is_empty() || !got.merged.dropped.is_empty() {
                 tracing::info!(kind = folder.kind, "an offer held versions purged or too old, left out");
             }
+            // A delete and a seen stamp past the 30 days kept leave the head.
+            moonlet_core::synced_folder::prune(&mut held.head, now);
             held.store.save_head(&held.head, now).map_err(internal)?;
             Ok(())
         })
@@ -372,6 +374,31 @@ mod tests {
         let stamp = Stamp { ms, n: 0, member: member.into() };
         let manifest = Manifest::from([(path.to_string(), Version { stamp, blob: Some(blob), base: None })]);
         encode_bundle(&check(manifest, |_| true).unwrap(), &BTreeMap::from([(blob, text.as_bytes().to_vec())]))
+    }
+
+    /// The central host keeps a delete only for the 30 days the folder
+    /// keeps: an older one leaves its head at the next offer taken, so
+    /// deletes never fill the folder's 5,000 files (#832).
+    #[tokio::test]
+    async fn the_central_host_drops_a_delete_older_than_30_days_at_the_next_offer() {
+        let team = tempfile::tempdir().unwrap();
+        let now = moonlet_core::account::now_ms();
+        let day = 86_400_000;
+        let old = |path: &str, days: u64| {
+            let stamp = Stamp { ms: now - days * day, n: 0, member: "lap".into() };
+            (path.to_string(), Version { stamp, blob: None, base: None })
+        };
+        let files = Manifest::from([old("team/gone.md", 31), old("team/recent.md", 29)]);
+        let mut store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
+        store.save_head(&Head { files, ..Head::default() }, now).unwrap();
+        let account = || {
+            Ok(Account { team: team.path().to_path_buf(), workspaces: vec!["ws-1".into()], projects: vec![], purges: Arc::new(Purges::default()), clock: Log::new("central") })
+        };
+        let members = BTreeSet::from(["lap".to_string()]);
+        let folders = TeamFolders::default();
+        folders.put("wiki", "ws-1", account, |_| {}, "lap".into(), members, page("team/a.md", "from lap", now, "lap")).await.unwrap();
+        let head = decode_bundle(&folders.fetch("wiki", "ws-1", account, |_| {}, BTreeSet::new()).await.unwrap()).unwrap().manifest;
+        assert_eq!(head.keys().map(String::as_str).collect::<Vec<_>>(), ["team/a.md", "team/recent.md"]);
     }
 
     /// A member whose head and nights are lost keeps no night's copy
