@@ -11,7 +11,7 @@ use std::sync::Arc;
 use moonlet_core::account::Log;
 use moonlet_core::synced_folder::{Blob, Head, Manifest, Purges};
 use moonlet_core::synced_store::{LIVE_CAP, STORE_CAP, Store};
-use moonlet_core::synced_transfer::{Folder, Member, Offer, Seen, adopt_round, bundle_head, offer_round, receive, take_round};
+use moonlet_core::synced_transfer::{Folder, Member, Offer, Seen, adopt_round, bundle_head, load_mine, offer_round, receive, take_round};
 use moonlet_proto::RpcError;
 
 /// One folder as this host holds it: its store, its head, and the purges
@@ -223,8 +223,8 @@ impl MemberFolders {
             let mut m = match taken {
                 Some(m) => m,
                 None => match Store::open(&p.team, "wiki", &ws_owned, &p.workspaces) {
-                    Ok(store) => match store.load(&mut p.clock, now, &p.purges) {
-                        Ok(head) => Mine { store, mine: head.files, night: None, seen: Seen::new(), adopt: false },
+                    Ok(store) => match load_mine(&store, &mut p.clock, now) {
+                        Ok(mine) => Mine { store, mine, night: None, seen: Seen::new(), adopt: false },
                         Err(e) => {
                             tracing::warn!("a synced folder takes its central host's tree: {e:#}");
                             Mine { store, mine: Manifest::new(), night: None, seen: Seen::new(), adopt: true }

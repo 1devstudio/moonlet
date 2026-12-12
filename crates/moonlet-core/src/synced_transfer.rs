@@ -302,6 +302,15 @@ pub struct Offer {
     pub purged: Vec<[u8; 32]>,
 }
 
+/// A member's manifest as its store kept it, loaded when its daemon
+/// starts. Purged versions are kept in it: its next round's
+/// [`offer_round`] finds them there and removes their pages from its disk,
+/// wiki index and store. Dropped here, their pages would stay on disk and
+/// be offered as new.
+pub fn load_mine(store: &Store, clock: &mut Log, now_ms: u64) -> anyhow::Result<Manifest> {
+    Ok(store.load(clock, now_ms, &Purges::default())?.files)
+}
+
 /// A member's round, first half (X142 6c): the purges it missed applied
 /// first, so nothing of them is offered; then its pages read and what
 /// changed since `mine`, its manifest after the last round, detected. Only
@@ -1060,6 +1069,31 @@ mod tests {
         c.head.files.remove("team/x.md");
         mini.round(&mut c, T0 + 2).unwrap();
         assert_eq!((mini.page("team/x.md"), mini.store.get(&sha(b"# Secret plan\n"))), (None, None));
+    }
+
+    /// A member that restarts after it heard of a purge, before its next
+    /// round, still removes the page from its disk at that round and
+    /// offers nothing of it (#832).
+    #[test]
+    fn a_member_that_restarts_after_a_purge_removes_the_page_at_its_next_round() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("team/x.md", "# Secret plan\n");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        mini.store.flush(T0 + 5_000).unwrap();
+        let through = c.head.files["team/x.md"].stamp.clone();
+        c.purges = Purges::new([Purge::new("wiki", "ws-1", "team/x.md", through)]);
+        c.head.files.remove("team/x.md");
+        // mini's daemon starts again.
+        mini.store = Store::open(mini.team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
+        mini.mine = load_mine(&mini.store, &mut mini.clock, T0 + 2).unwrap();
+        mini.seen = Seen::new();
+        let got = mini.round(&mut c, T0 + 3).unwrap();
+        assert_eq!(got, Received::default());
+        assert_eq!(mini.page("team/x.md"), None);
+        assert!(!c.head.files.contains_key("team/x.md"));
     }
 
     /// A purge whose store cleanup fails is applied again at the next
