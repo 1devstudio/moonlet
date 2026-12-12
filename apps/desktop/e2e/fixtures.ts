@@ -239,6 +239,8 @@ interface Baseline {
   workspaces: string[];
   sections: string[];
   projects: string[];
+  /** Each session's saved tabs (`session.update`'s layout), by id. */
+  layouts: Record<string, unknown>;
   defaults: Record<string, string>;
   linked: boolean;
 }
@@ -250,6 +252,7 @@ function takeBaseline(w: World) {
   const baseline: Baseline = {
     ...accountSnapshot(w),
     projects: rpc<{ id: string }[]>(w, "project.list", {}).map((p) => p.id),
+    layouts: Object.fromEntries(rpc<{ id: string; layout?: unknown }[]>(w, "session.list", {}).map((s) => [s.id, s.layout ?? null])),
     defaults: rpc<Record<string, string>>(w, "claude.defaults", {}),
     linked: rpc<{ central: unknown }>(w, "link.get", {}).central != null,
   };
@@ -259,7 +262,7 @@ function takeBaseline(w: World) {
 /** Puts the app's daemon back as `setUp` left it, before each spec file
  *  (wdio.conf.ts), so a spec that failed midway leaves nothing for the next:
  *  no link to another daemon, no workspace, section or project added since,
- *  and the defaults of a new session as they were. Removing a project
+ *  the first sessions' tabs and the defaults of a new session as they were. Removing a project
  *  deletes none of its files, and no file under the world's home is
  *  touched: the team wiki (team-wiki.e2e.ts) lives there, in the first
  *  workspace, which the baseline keeps. A default set since the start
@@ -278,6 +281,14 @@ export function resetToBaseline(w: World) {
     if (!baseline.projects.includes(p.id)) attempt(`project.remove ${p.id}`, () => rpc(w, "project.remove", { id: p.id }));
   }
   restoreAccount(w, baseline);
+  // A tab a spec left open (a job's output, say) is saved with its session
+  // and opens again in the next spec's window. Back to the tabs the session
+  // had, or to none: the app adds the session's live terminals itself.
+  for (const s of rpc<{ id: string; layout?: unknown }[]>(w, "session.list", {})) {
+    if (!(s.id in baseline.layouts)) continue;
+    const layout = baseline.layouts[s.id] ?? { tabs: [], active: null, focused: null };
+    if (JSON.stringify(s.layout ?? null) !== JSON.stringify(baseline.layouts[s.id])) attempt(`session.update ${s.id}`, () => rpc(w, "session.update", { id: s.id, layout }));
+  }
   const now = rpc<Record<string, string>>(w, "claude.defaults", {});
   const back = Object.fromEntries(Object.entries(baseline.defaults).filter(([k, v]) => now[k] !== v));
   if (Object.keys(back).length) attempt("claude.set_defaults", () => rpc(w, "claude.set_defaults", back));
