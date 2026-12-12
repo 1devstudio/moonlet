@@ -3901,8 +3901,8 @@ impl Daemon {
                     .sessions
                     .folder_members(&worker)
                     .ok_or_else(|| RpcError::new("forbidden", "the account has not heard from this Mac yet"))?;
-                let (out, clock) = self.team_folders.put(&folder.kind, &folder.workspace, account(), from, members, pack).await;
-                self.sessions.clock_join(&clock);
+                let join = |clock: &moonlet_core::account::Log| self.sessions.clock_join(clock);
+                let out = self.team_folders.put(&folder.kind, &folder.workspace, account, join, from, members, pack).await;
                 let folders = self.team_folders.clone();
                 tokio::spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
@@ -3921,8 +3921,8 @@ impl Daemon {
                     .iter()
                     .map(|h| blob_of(h).ok_or_else(|| RpcError::new("invalid_params", "a blob is named by its SHA-256 in hex")))
                     .collect::<Result<_, _>>()?;
-                let (out, clock) = self.team_folders.fetch(&folder.kind, &folder.workspace, account(), have).await;
-                self.sessions.clock_join(&clock);
+                let join = |clock: &moonlet_core::account::Log| self.sessions.clock_join(clock);
+                let out = self.team_folders.fetch(&folder.kind, &folder.workspace, account, join, have).await;
                 ok(m::FolderFetched { pack: conn.send_pack(&out?)? })
             }
         }

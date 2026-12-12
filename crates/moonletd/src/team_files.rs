@@ -44,9 +44,10 @@ pub struct TeamFolders {
 impl TeamFolders {
     /// Takes `pack`, a bundle `from` offered, into folder `kind` of
     /// `workspace`; `members` are the account's logs. Refused whole, or
-    /// taken. Gives back the clock it stamped with.
-    pub async fn put(&self, kind: &str, workspace: &str, a: Account, from: String, members: BTreeSet<String>, pack: Vec<u8>) -> (Result<(), RpcError>, Log) {
-        self.with_folder(kind, workspace, a, move |held, a, now| {
+    /// taken. The clock it stamps with is forked by `account` and given
+    /// back to `join`, both while it holds the folders.
+    pub async fn put(&self, kind: &str, workspace: &str, account: impl FnOnce() -> Account, join: impl FnOnce(&Log), from: String, members: BTreeSet<String>, pack: Vec<u8>) -> Result<(), RpcError> {
+        self.with_folder(kind, workspace, account, join, move |held, a, now| {
             let is_file = |p: &str| moonlet_core::team_memory::is_wiki_page(p, &a.projects);
             let folder = Folder { kind: &held.kind, workspace: &held.workspace, is_file: &is_file, members: &members, purges: &a.purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
             let got = receive(&held.store, &mut held.head, &folder, &from, &pack, &mut a.clock, now)
@@ -62,8 +63,8 @@ impl TeamFolders {
 
     /// The head of folder `kind` of `workspace` as a bundle, with the
     /// blobs of `have` left out.
-    pub async fn fetch(&self, kind: &str, workspace: &str, a: Account, have: BTreeSet<Blob>) -> (Result<Vec<u8>, RpcError>, Log) {
-        self.with_folder(kind, workspace, a, move |held, a, _| {
+    pub async fn fetch(&self, kind: &str, workspace: &str, account: impl FnOnce() -> Account, join: impl FnOnce(&Log), have: BTreeSet<Blob>) -> Result<Vec<u8>, RpcError> {
+        self.with_folder(kind, workspace, account, join, move |held, a, _| {
             let is_file = |p: &str| moonlet_core::team_memory::is_wiki_page(p, &a.projects);
             bundle_head(&held.store, &held.head, &have, &is_file).map_err(internal)
         })
@@ -78,10 +79,14 @@ impl TeamFolders {
         &self,
         kind: &str,
         workspace: &str,
-        mut a: Account,
+        account: impl FnOnce() -> Account,
+        join: impl FnOnce(&Log),
         f: impl FnOnce(&mut Held, &mut Account, u64) -> Result<T, RpcError> + Send + 'static,
-    ) -> (Result<T, RpcError>, Log) {
+    ) -> Result<T, RpcError> {
         let mut held = self.held.lock().await;
+        // The clock is forked only now, and taken back before the next
+        // request may fork it: two requests never stamp from one fork.
+        let mut a = account();
         let key = (kind.to_string(), workspace.to_string());
         let taken = held.remove(&key);
         let (kind, workspace) = key.clone();
@@ -108,14 +113,15 @@ impl TeamFolders {
         .await;
         let (out, clock) = match run {
             Ok(r) => r,
-            Err(e) => return (Err(internal(e)), Log::new("")),
+            Err(e) => return Err(internal(e)),
         };
+        join(&clock);
         match out {
             Ok((h, out)) => {
                 held.insert(key, h);
-                (out, clock)
+                out
             }
-            Err(e) => (Err(e), clock),
+            Err(e) => Err(e),
         }
     }
 
@@ -133,4 +139,59 @@ impl TeamFolders {
 
 fn internal(e: impl std::fmt::Display) -> RpcError {
     RpcError::new("internal", e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use moonlet_core::synced_folder::{Manifest, Version, check};
+    use moonlet_core::synced_transfer::{decode_bundle, encode_bundle};
+    use moonlet_proto::types::Stamp;
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    /// A page `path` made by `member` at `ms`, as a bundle.
+    fn page(path: &str, text: &str, ms: u64, member: &str) -> Vec<u8> {
+        use sha2::{Digest, Sha256};
+        let blob = Blob(Sha256::digest(text.as_bytes()).into());
+        let stamp = Stamp { ms, n: 0, member: member.into() };
+        let manifest = Manifest::from([(path.to_string(), Version { stamp, blob: Some(blob), base: None })]);
+        encode_bundle(&check(manifest, |_| true).unwrap(), &BTreeMap::from([(blob, text.as_bytes().to_vec())]))
+    }
+
+    /// Two Macs' offers taken at once are stamped one after the other by
+    /// the account's clock, never alike: each forks the clock only once
+    /// it holds the folders, and gives it back before the next does
+    /// (#831 review).
+    #[tokio::test]
+    async fn two_offers_put_at_once_are_never_stamped_alike() {
+        let team = tempfile::tempdir().unwrap();
+        let now = moonlet_core::account::now_ms();
+        let hour = 3_600_000;
+        // The account's clock is an hour ahead of the wall, as a change
+        // from a Mac whose clock is fast leaves it: each stamp it makes
+        // counts on from there.
+        let clock = Mutex::new(Log::new("central"));
+        clock.lock().unwrap().witness(now, &Stamp { ms: now + hour, n: 5, member: "mini".into() });
+        let account = || Account {
+            team: team.path().to_path_buf(),
+            workspaces: vec!["ws-1".into()],
+            projects: vec![],
+            purges: Arc::new(Purges::default()),
+            clock: clock.lock().unwrap().clock_fork(),
+        };
+        let join = |fork: &Log| clock.lock().unwrap().clock_join(fork);
+        let members = BTreeSet::from(["lap".to_string(), "mini".to_string()]);
+        // Both stamped two hours ahead: each is taken as a stamp of the
+        // central host's own.
+        let folders = TeamFolders::default();
+        let (a, b) = tokio::join!(
+            folders.put("wiki", "ws-1", account, join, "lap".into(), members.clone(), page("team/a.md", "from lap", now + 2 * hour, "lap")),
+            folders.put("wiki", "ws-1", account, join, "mini".into(), members.clone(), page("team/b.md", "from mini", now + 2 * hour, "mini")),
+        );
+        (a.unwrap(), b.unwrap());
+        let head = decode_bundle(&folders.fetch("wiki", "ws-1", account, join, BTreeSet::new()).await.unwrap()).unwrap().manifest;
+        let stamps: Vec<(u64, u32, &str)> = head.values().map(|v| (v.stamp.ms, v.stamp.n, v.stamp.member.as_str())).collect();
+        assert_eq!(stamps, [(now + hour, 6, "central"), (now + hour, 7, "central")]);
+    }
 }
