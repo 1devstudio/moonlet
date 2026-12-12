@@ -305,13 +305,15 @@ pub struct Offer {
 /// others already.
 pub fn offer_round(m: &mut Member, mine: &mut Manifest, folder: &Folder, clock: &mut Log, now_ms: u64) -> anyhow::Result<Offer> {
     use anyhow::Context;
-    let purged = apply_purges(mine, folder, m.shared, m.projects, m.index_dir, m.index_name)?;
-    if !purged.is_empty() {
-        // Before the round sends or takes anything: no blob of it is in
-        // flight, and a folder's rounds and sweeps take turns.
+    // The store first, then the pages and `mine`: a cleanup that fails
+    // leaves `mine` naming what is to purge, so the next round does it
+    // again. Before the round sends or takes anything: no blob of it is
+    // in flight, and a folder's rounds and sweeps take turns.
+    if unpurged(mine.clone(), folder).0.len() != mine.len() {
         let mut head = Head { files: mine.clone(), ..Head::default() };
         m.store.purge(&mut head, folder.purges, &BTreeSet::new())?;
     }
+    let purged = apply_purges(mine, folder, m.shared, m.projects, m.index_dir, m.index_name)?;
     let disk = snapshot(m.store, m.shared, m.projects, m.seen)?;
     let sent = crate::synced_folder::detect(clock, now_ms, mine, &disk);
     let checked = crate::synced_folder::check(sent.clone(), folder.is_file).map_err(|e| anyhow::anyhow!("the wiki cannot be offered: {e:?}"))?;
@@ -989,6 +991,32 @@ mod tests {
         c.purges = Purges::new([Purge::new("wiki", "ws-1", "team/x.md", through)]);
         c.head.files.remove("team/x.md");
         mini.round(&mut c, T0 + 2).unwrap();
+        assert_eq!((mini.page("team/x.md"), mini.store.get(&sha(b"# Secret plan\n"))), (None, None));
+    }
+
+    /// A purge whose store cleanup fails is applied again at the next
+    /// round, until the page's content has left the store too (#832).
+    #[test]
+    fn a_purge_whose_store_cleanup_failed_is_applied_again_next_round() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("team/x.md", "# Secret plan\n");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        let through = c.head.files["team/x.md"].stamp.clone();
+        c.purges = Purges::new([Purge::new("wiki", "ws-1", "team/x.md", through)]);
+        c.head.files.remove("team/x.md");
+        // A folder where the store's lock goes: its cleanup fails.
+        let lock = mini.store.dir().join("lock");
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir_all(lock.join("x")).unwrap();
+        let shared = mini.shared();
+        let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
+        let mut member = Member { store: &mut mini.store, shared: &shared, projects: &[], index_dir: &shared, index_name: "index.json", seen: &mut mini.seen };
+        assert!(offer_round(&mut member, &mut mini.mine, &folder, &mut mini.clock, T0 + 2).is_err());
+        std::fs::remove_dir_all(&lock).unwrap();
+        mini.round(&mut c, T0 + 3).unwrap();
         assert_eq!((mini.page("team/x.md"), mini.store.get(&sha(b"# Secret plan\n"))), (None, None));
     }
 
