@@ -189,12 +189,16 @@ impl Store {
         }
     }
 
+    /// A head that cannot be written waits as the pending one, for the
+    /// next flush to try again.
     fn write_head(&mut self, head: &Head) -> Result<()> {
-        let _lock = self.lock()?;
-        self.pending = None;
-        let bytes = head_bytes(head)?;
-        crate::paths::write_whole(&self.dir.join("head.json"), &bytes, 0o600)?;
-        Ok(())
+        let written = (|| -> Result<()> {
+            let _lock = self.lock()?;
+            crate::paths::write_whole(&self.dir.join("head.json"), &head_bytes(head)?, 0o600)?;
+            Ok(())
+        })();
+        self.pending = written.is_err().then(|| head.clone());
+        written
     }
 
     /// Keeps `head` as the copy of night `day` (`2026-12-06`), and only the
@@ -565,6 +569,22 @@ mod tests {
         assert_eq!(load(), second, "half a second after the flush wrote");
         store.save_head(&first, T0 + 2_500).unwrap();
         assert_eq!(load(), first, "a second after the last write");
+    }
+
+    /// A head whose write fails waits for the next flush, as one saved
+    /// within its second does: the failure is not the last word (#832).
+    #[test]
+    fn a_head_that_cannot_be_written_is_written_by_the_next_flush() {
+        let team = tempfile::tempdir().unwrap();
+        let mut store = open(team.path());
+        let head = a_head(&store, b"v1", T0);
+        let load = || open(team.path()).load(&mut Log::new("mini.bbbbbb"), T0, &Purges::default()).unwrap();
+        // A folder where the head's file goes: its write fails.
+        std::fs::create_dir_all(store.dir().join("head.json/x")).unwrap();
+        assert!(store.save_head(&head, T0).is_err());
+        std::fs::remove_dir_all(store.dir().join("head.json")).unwrap();
+        store.flush(T0 + 1).unwrap();
+        assert_eq!(load(), head);
     }
 
     /// A crash after a blob is in place but before the head names it: the
