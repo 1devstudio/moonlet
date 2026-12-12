@@ -206,9 +206,14 @@ pub type Disk = BTreeMap<String, Blob>;
 /// account's clock.
 pub const FUTURE_MS: u64 = 5 * 60 * 1000;
 
-/// The member side: `mine` (what this host last had, its own unsent
-/// changes included) brought up to `disk`. Each path that differs gets a
-/// version stamped now by the account's clock, never by the file's time.
+/// The member side: `mine` brought up to `disk`. Each path that differs
+/// gets a version stamped now by the account's clock, never by the file's
+/// time. `mine` is what this host took from the central host's head at its
+/// last round, never a change of its own that was not taken: a round that
+/// fails keeps the manifest it had. So each base is a stamp the head has
+/// seen, and a change made twice between rounds is one version on top of
+/// what the head has (#828: a page made and edited before its first offer,
+/// a purge's page edited twice while away).
 pub fn detect(clock: &mut Log, now_ms: u64, mine: &Manifest, disk: &Disk) -> Manifest {
     let mut out = mine.clone();
     let paths: BTreeSet<&String> = mine.keys().chain(disk.keys()).collect();
