@@ -7,13 +7,20 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use crate::account::Log;
-use crate::synced_folder::{Blob, Checked, Disk, Head, Manifest, Merged, Purge, Refused, Taken};
+use crate::synced_folder::{Blob, Checked, Disk, Head, Manifest, Merged, Purges, Refused, Taken};
 use crate::synced_store::Store;
 
 /// The most a bundle's manifest takes: [`crate::synced_folder::MAX_FILES`]
 /// files of at most 1,214 bytes each (path, two stamps, a blob id), with
 /// room to spare.
 pub const MANIFEST_CAP: u64 = 8 * 1024 * 1024;
+
+/// The most a bundle's bytes take: [`crate::synced_store::WIKI_CAP`] of
+/// blobs, a [`MANIFEST_CAP`] manifest, an id and a length (36 bytes) for
+/// each of [`crate::synced_folder::MAX_FILES`] blobs, and the magic and the
+/// two counts (12 bytes). A member's offer is held to it before any byte
+/// of it is read.
+pub const FOLDER_BUNDLE_CAP: u64 = crate::synced_store::WIKI_CAP + MANIFEST_CAP + crate::synced_folder::MAX_FILES as u64 * 36 + 12;
 
 const MAGIC: &[u8; 4] = b"MSB1";
 
@@ -96,7 +103,7 @@ pub struct Folder<'a> {
     /// The account's members, the central host included.
     pub members: &'a BTreeSet<String>,
     /// The purges recorded for the account.
-    pub purges: &'a [Purge],
+    pub purges: &'a Purges,
     /// The caps an offer is held to: [`crate::synced_store::LIVE_CAP`]
     /// and [`crate::synced_store::STORE_CAP`].
     pub live_cap: u64,
@@ -152,6 +159,26 @@ pub fn receive(store: &Store, head: &mut Head, folder: &Folder, from: &str, byte
     quarantine.take_in().map_err(|_| Refused::NotKept)?;
     *head = taken;
     Ok(Received { merged, purged })
+}
+
+/// The central side of a fetch: the head's files whole, and the blobs
+/// of its live files that `have` lacks. A blob the store lost fails the
+/// fetch, never goes as nothing, and so do blobs past
+/// [`crate::synced_store::WIKI_CAP`] together, which the member would refuse.
+pub fn bundle_head(store: &Store, head: &Head, have: &BTreeSet<Blob>, is_file: &dyn Fn(&str) -> bool) -> anyhow::Result<Vec<u8>> {
+    use anyhow::Context;
+    let checked = crate::synced_folder::check(head.files.clone(), is_file).map_err(|e| anyhow::anyhow!("the head is not a folder's: {e:?}"))?;
+    let wanted: BTreeSet<Blob> = head.files.values().filter_map(|v| v.blob).filter(|b| !have.contains(b)).collect();
+    // The member refuses a bundle past the wiki's cap: said here, before
+    // any of it is read.
+    if wanted.iter().map(|b| store.len(b).unwrap_or(0)).sum::<u64>() > crate::synced_store::WIKI_CAP {
+        anyhow::bail!("the wiki's pages pass the 64 MiB a fetch carries");
+    }
+    let mut blobs = BTreeMap::new();
+    for b in wanted {
+        blobs.insert(b, store.get(&b).context("the store lacks a blob the head names")?);
+    }
+    Ok(encode_bundle(&checked, &blobs))
 }
 
 /// The member side before it [detects](crate::synced_folder::detect):
@@ -256,10 +283,10 @@ impl DropLog {
 /// on either side: what it drops is never set aside.
 pub fn unpurged(mut m: Manifest, folder: &Folder) -> (Manifest, Vec<[u8; 32]>) {
     let mut purged = Vec::new();
-    m.retain(|path, v| match folder.purges.iter().find(|p| p.covers(folder.kind, folder.workspace, path, v)) {
-        Some(p) => {
-            if !purged.contains(&p.hash) {
-                purged.push(p.hash);
+    m.retain(|path, v| match folder.purges.covering(folder.kind, folder.workspace, path, v) {
+        Some(hash) => {
+            if !purged.contains(&hash) {
+                purged.push(hash);
             }
             false
         }
@@ -271,7 +298,7 @@ pub fn unpurged(mut m: Manifest, folder: &Folder) -> (Manifest, Vec<[u8; 32]>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::synced_folder::{Version, check};
+    use crate::synced_folder::{Purge, Version, check};
     /// 1 MiB, the spec's cap on a page.
     const MIB: u64 = 1_048_576;
     use moonlet_proto::types::Stamp;
@@ -298,7 +325,7 @@ mod tests {
         head: Head,
         clock: Log,
         members: BTreeSet<String>,
-        purges: Vec<Purge>,
+        purges: Purges,
         live_cap: u64,
         store_cap: u64,
     }
@@ -308,7 +335,7 @@ mod tests {
             let team = tempfile::tempdir().unwrap();
             let store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
             let members = BTreeSet::from(["central".to_string(), "lap".to_string()]);
-            Central { _team: team, store, head: Head::default(), clock: Log::new("central"), members, purges: Vec::new(), live_cap: crate::synced_store::LIVE_CAP, store_cap: crate::synced_store::STORE_CAP }
+            Central { _team: team, store, head: Head::default(), clock: Log::new("central"), members, purges: Purges::default(), live_cap: crate::synced_store::LIVE_CAP, store_cap: crate::synced_store::STORE_CAP }
         }
 
         fn receive(&mut self, from: &str, m: Manifest, blobs: &[&[u8]]) -> Result<Received, Refused> {
@@ -348,6 +375,55 @@ mod tests {
         let v = Version { stamp: Stamp { ms: T0, n: 1, member: "mini".into() }, blob: Some(Blob(hex(ABC).try_into().unwrap())), base: None };
         check(Manifest::from([("index.md".to_string(), v)]), |_| true).unwrap()
     }
+
+    /// The spec's cap on a bundle's bytes: 64 MiB of blobs, an 8 MiB
+    /// manifest, 5,000 blob ids and lengths, the magic and two counts.
+    #[test]
+    fn a_folder_bundle_is_capped_at_its_parts_together() {
+        assert_eq!(FOLDER_BUNDLE_CAP, 75_677_484);
+    }
+
+    /// A fetch hands the head's files whole, and only the blobs of live
+    /// files the member lacks: it holds "abc" already, so only "xyz" goes.
+    #[test]
+    fn a_fetch_bundles_the_head_and_only_the_blobs_the_member_lacks() {
+        let mut c = Central::new();
+        let mut m = Manifest::new();
+        m.insert("team/a.md".into(), page(stamp(T0, 0, "lap"), Some(sha(b"abc"))));
+        m.insert("team/b.md".into(), page(stamp(T0, 1, "lap"), Some(sha(b"xyz"))));
+        m.insert("team/c.md".into(), page(stamp(T0, 2, "lap"), None));
+        c.receive("lap", m.clone(), &[b"abc", b"xyz"]).unwrap();
+        let bytes = bundle_head(&c.store, &c.head, &BTreeSet::from([sha(b"abc")]), &|_| true).unwrap();
+        let got = decode_bundle(&bytes).unwrap();
+        assert_eq!(got.manifest, m);
+        assert_eq!(got.blobs, BTreeMap::from([(sha(b"xyz"), b"xyz".to_vec())]));
+        // A blob the store lost is not sent as nothing: the fetch fails.
+        std::fs::remove_file(c.store.dir().join("objects").join(&BLOB_XYZ[..2]).join(BLOB_XYZ)).unwrap();
+        assert!(bundle_head(&c.store, &c.head, &BTreeSet::new(), &|_| true).is_err());
+    }
+
+    /// A head whose live pages pass the 64 MiB a bundle carries (two
+    /// members each added pages) is not fetched whole: the member would
+    /// refuse it. What the member holds already is not counted.
+    #[test]
+    fn a_fetch_past_the_wikis_cap_is_refused_before_it_is_bundled() {
+        let c = Central::new();
+        let mut head = Head::default();
+        let mut blobs = BTreeSet::new();
+        for n in 0..65u8 {
+            let b = c.store.put(&vec![n; MIB as usize]).unwrap();
+            head.files.insert(format!("team/p{n}.md"), page(stamp(T0, n.into(), "lap"), Some(b)));
+            blobs.insert(b);
+        }
+        let err = bundle_head(&c.store, &head, &BTreeSet::new(), &|_| true).err().map(|e| format!("{e:#}"));
+        assert!(err.as_deref().is_some_and(|e| e.contains("64 MiB")), "{err:?}");
+        let one = BTreeSet::from([*blobs.first().unwrap()]);
+        let bytes = bundle_head(&c.store, &head, &one, &|_| true).unwrap();
+        assert_eq!(decode_bundle(&bytes).unwrap().blobs.len(), 64);
+    }
+
+    /// `printf xyz | shasum -a 256`
+    const BLOB_XYZ: &str = "3608bca1e44ea6c4d268eb6db02260269892c0b42b86bbf1e77a6fa16c3c9282";
 
     /// One page and its blob, as bytes worked out by hand.
     #[test]
@@ -432,7 +508,7 @@ mod tests {
         std::fs::create_dir_all(&left).unwrap();
         std::fs::write(left.join(ABC), b"abc").unwrap();
         assert_eq!(c.files().len(), 1);
-        c.store.load(&mut Log::new("central"), T0, &[]).unwrap();
+        c.store.load(&mut Log::new("central"), T0, &Purges::default()).unwrap();
         assert_eq!(c.files(), Vec::<String>::new());
         assert!(!c.store.dir().join("quarantine").exists());
     }
@@ -463,7 +539,7 @@ mod tests {
     fn an_offer_from_a_host_that_missed_a_purge_brings_nothing_of_the_page_back() {
         let mut c = Central::new();
         let old = stamp(T0 - 10, 0, "lap");
-        c.purges.push(Purge::new("wiki", "ws-1", "team/x.md", old.clone()));
+        c.purges = Purges::new([Purge::new("wiki", "ws-1", "team/x.md", old.clone())]);
         let edited = Version { stamp: stamp(T0, 0, "lap"), blob: Some(sha(b"edit")), base: Some(old.clone()) };
         for v in [page(old, Some(sha(b"x"))), edited] {
             let blob = v.blob.unwrap();
@@ -643,7 +719,7 @@ mod tests {
         // mini goes offline and edits the page; the purge is made meanwhile.
         mini.write("team/x.md", "# Secret plan, v2\n");
         let through = c.head.files["team/x.md"].stamp.clone();
-        c.purges.push(Purge::new("wiki", "ws-1", "team/x.md", through));
+        c.purges = Purges::new([Purge::new("wiki", "ws-1", "team/x.md", through)]);
         c.head.files.remove("team/x.md");
 
         let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };

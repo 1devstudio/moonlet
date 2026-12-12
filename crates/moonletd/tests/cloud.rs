@@ -3166,3 +3166,46 @@ async fn a_cloud_machine_gets_a_members_copied_files_when_the_switch_is_on() {
     })
     .await;
 }
+
+/// Sends request `id` on `s` and returns its reply, answering pings.
+async fn worker_ask(s: &mut tokio::net::TcpStream, id: u64, method: &str, params: Value) -> Message {
+    use moonlet_proto::{read_frame, write_frame};
+    write_frame(s, &Frame::Json(Message::Request { id, method: method.into(), params })).await.unwrap();
+    loop {
+        match tokio::time::timeout(Duration::from_secs(20), read_frame(s)).await.expect("no reply") {
+            Ok(Some(Frame::Json(m @ Message::Response { id: rid, .. }))) if rid == id => return m,
+            Ok(Some(Frame::Json(Message::Request { id: ping, method, .. }))) if method == "worker.ping" => {
+                write_frame(s, &Frame::Json(Message::ok(ping, json!({})))).await.unwrap();
+            }
+            Ok(Some(_)) => {}
+            other => panic!("the connection ended: {other:?}"),
+        }
+    }
+}
+
+/// X142 6c: a cloud machine's link is told this host keeps no synced folder
+/// for it, and its offer of one is refused. (In `cloud.rs`: the fake
+/// provider's join code is how a test makes a cloud machine's token.)
+#[tokio::test]
+async fn a_cloud_machines_link_is_told_no_synced_folders_and_is_refused_a_folder_offer() {
+    use moonlet_proto::{read_frame, write_frame};
+    let c = cloud().await;
+    let (_, code, name) = unjoined(&c).await;
+    let mut s = tokio::net::TcpStream::connect(&c.addr).await.unwrap();
+    let auth = Message::Auth { token: None, pair: Some(code), device: Some(name), route: None, kind: None };
+    write_frame(&mut s, &Frame::Json(auth)).await.unwrap();
+    let Ok(Some(Frame::Json(Message::Authed { token: Some(token), .. }))) = read_frame(&mut s).await else {
+        panic!("the join code did not pair")
+    };
+    let mut s = common::raw(&c.addr, &token, "moonletd-worker").await;
+    let reg = common::registration("c0ffee00-0000-4000-8000-0000000000aa", "shop-1");
+    let Message::Response { result: Some(r), .. } = worker_ask(&mut s, 1, "worker.register", reg).await else {
+        panic!("a cloud machine did not register")
+    };
+    assert_eq!(r["synced_folders"], json!(false));
+    let offer = json!({ "kind": "wiki", "workspace": "any", "size": 10, "transfer": 1 });
+    let Message::Response { error: Some(e), .. } = worker_ask(&mut s, 2, "folder.offer", offer).await else {
+        panic!("a cloud machine's folder offer was taken")
+    };
+    assert_eq!(e.code, "forbidden");
+}

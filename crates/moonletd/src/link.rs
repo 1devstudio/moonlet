@@ -1113,6 +1113,8 @@ impl WorkerLink {
             // A member routes and runs other members' commands through its
             // central host (X89); a cloud machine runs its central host's.
             peer: !worker.cloud,
+            // A member keeps synced folders (X142 6c); a cloud machine never.
+            synced_folders: !worker.cloud,
         };
         let params = serde_json::to_value(reg).unwrap();
         match host.request(m::WORKER_REGISTER, params).await {

@@ -60,6 +60,15 @@ pub enum RecordKind {
     /// What a new Claude session starts with (X122), under the one id
     /// `new_session`: its `model`, `effort` and `mode`.
     ClaudeDefaults,
+    /// Whether a workspace's team files (its wiki, X142) go between the
+    /// account's Macs, by workspace id: `enabled`. Only the central host
+    /// writes it, and turns it off with `enabled: false`, never a delete.
+    TeamFiles,
+    /// A synced folder's file removed from every host for good (X142,
+    /// Edgar a9), by the hex hash of `kind \0 workspace \0 path` (an
+    /// empty path for the whole folder): `through`, the latest stamp it
+    /// removes. Only the central host writes it, and never deletes it.
+    FolderPurge,
 }
 
 impl RecordKind {
@@ -73,6 +82,8 @@ impl RecordKind {
             RecordKind::Session => "session",
             RecordKind::ProjectFiles => "project_files",
             RecordKind::SignIn => "signin",
+            RecordKind::TeamFiles => "team_files",
+            RecordKind::FolderPurge => "folder_purge",
             RecordKind::Worker => "worker",
             RecordKind::HeavyApproval => "heavy_approval",
             RecordKind::Referee => "referee",
@@ -414,6 +425,20 @@ impl Log {
     /// or made here, as a change of the log would be.
     pub fn stamp_now(&mut self, now_ms: u64) -> Stamp {
         self.next_stamp(now_ms)
+    }
+
+    /// A log of this member's name holding nothing but this log's clock:
+    /// stamps made on it outside the account's lock (a synced folder's
+    /// offer, X142) come after every stamp seen here.
+    pub fn clock_fork(&self) -> Log {
+        let mut fork = Log::new(&self.member);
+        fork.clock = self.clock;
+        fork
+    }
+
+    /// Takes back the stamps made or seen on `fork` ([`Self::clock_fork`]).
+    pub fn clock_join(&mut self, fork: &Log) {
+        self.clock = self.clock.max(fork.clock);
     }
 
     /// Takes `s`, a stamp from outside this log, into the clock, so the
@@ -833,6 +858,24 @@ fn midpoint(a: &[u8], b: Option<&[u8]>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A synced folder's offer is stamped off the account's lock (X142):
+    /// on a fork of its clock, taken back once done, so the log's next
+    /// change still comes after every stamp the fork made.
+    #[test]
+    fn a_stamp_made_on_a_fork_of_the_clock_comes_before_the_logs_next_change() {
+        const NOW: u64 = 1_794_823_200_000;
+        let mut log = Log::new("mini.bbbbbb");
+        assert_eq!(log.stamp_now(NOW).n, 0);
+        let mut fork = log.clock_fork();
+        assert_eq!(fork.stamp_now(NOW), Stamp { ms: NOW, n: 1, member: "mini.bbbbbb".into() });
+        assert_eq!(fork.stamp_now(NOW), Stamp { ms: NOW, n: 2, member: "mini.bbbbbb".into() });
+        log.clock_join(&fork);
+        assert_eq!(log.stamp_now(NOW), Stamp { ms: NOW, n: 3, member: "mini.bbbbbb".into() });
+        // A fork behind the log takes nothing back.
+        log.clock_join(&Log::new("mini.bbbbbb"));
+        assert_eq!(log.stamp_now(NOW), Stamp { ms: NOW, n: 4, member: "mini.bbbbbb".into() });
+    }
 
     /// A stamp from outside the log (a synced folder's file, X142) moves
     /// the clock; one more than a day ahead of the wall clock is refused

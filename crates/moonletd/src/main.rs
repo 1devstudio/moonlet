@@ -34,6 +34,7 @@ mod session_copies;
 mod signin;
 mod sync;
 mod takes;
+mod team_files;
 mod tailnet_cli;
 mod update;
 mod upgrade;

@@ -9,7 +9,9 @@
 
 use std::collections::{BTreeMap as Map, BTreeSet};
 
-use moonlet_proto::types::{Change, ChangeOp, ChangeRef, ProjectIdentity};
+use moonlet_proto::types::{Change, ChangeOp, ChangeRef, ProjectIdentity, Stamp};
+
+use crate::synced_folder::{Purge, Purges};
 use serde_json::{Value, json};
 
 use super::*;
@@ -54,6 +56,8 @@ const APPROVED: &str = "approved";
 const REFEREE: RecordKind = RecordKind::Referee;
 /// A project's approved setup commands (X60): one field per command.
 const SETUP_APPROVAL: RecordKind = RecordKind::SetupApproval;
+const TEAM_FILES: RecordKind = RecordKind::TeamFiles;
+const FOLDER_PURGE: RecordKind = RecordKind::FolderPurge;
 /// A project's setup on one member, as that member reports it, and the
 /// answers apps on other members give it (X60, X62).
 const SETUP: RecordKind = RecordKind::Setup;
@@ -67,7 +71,16 @@ const SETUP_REPORT: [&str; 6] = ["state", "project", "identity", "command", "exi
 /// The default mode of a new Claude session is one too (X122): it says
 /// how much Claude does without asking on every member. Its record's model
 /// and effort are not, and count from every member.
-const PERMISSIONS: [RecordKind; 5] = [WORKER, HEAVY_APPROVAL, PROJECT_FILES, SETUP_APPROVAL, CLAUDE_DEFAULTS];
+/// Whether a workspace's team files go between the Macs is one too
+/// (X142): the central host's alone, never asked for. So is a synced
+/// folder's purge, which removes a file from every Mac.
+const PERMISSIONS: [RecordKind; 7] =
+    [WORKER, HEAVY_APPROVAL, PROJECT_FILES, SETUP_APPROVAL, CLAUDE_DEFAULTS, TEAM_FILES, FOLDER_PURGE];
+/// The permissions that count from the central host alone, never from
+/// every member, not even before it referees them.
+fn central_only(kind: &str) -> bool {
+    [SETUP_APPROVAL, TEAM_FILES, FOLDER_PURGE].iter().any(|k| k.as_str() == kind)
+}
 /// The permissions a member asks its central host to make its own, once
 /// its app made one: those of a project, for the whole account. A host's
 /// worker settings are its own and the central host's to change.
@@ -94,13 +107,14 @@ fn refereed_by(log: &Log, referee: &str) -> bool {
 ///
 /// A setup approval counts from the central host alone: a setup runs
 /// code on every member, and a member's own word for it would be the word
-/// of any process there that can write its log (X60).
+/// of any process there that can write its log (X60). So do team files
+/// (X142): they put one Mac's pages on every other.
 fn permission_counts(c: &Change, me: Option<&str>, referee: &str) -> bool {
     let Some(author) = log_owner(&c.stamp.member) else { return false };
     if author == referee {
         return true;
     }
-    if c.kind == SETUP_APPROVAL.as_str() {
+    if central_only(&c.kind) {
         return false;
     }
     if c.kind == WORKER.as_str() {
@@ -116,7 +130,7 @@ fn permission_records(log: &Log, kind: RecordKind) -> Map<String, Record> {
     match permission_gate(log) {
         // Setup approvals are newer than the referee: none ever counted
         // from every member.
-        None if kind == SETUP_APPROVAL => Map::new(),
+        None if central_only(kind.as_str()) => Map::new(),
         None => log.records(kind),
         Some((me, referee)) => log.records_where(kind, |c| permission_counts(c, me, referee)),
     }
@@ -269,6 +283,10 @@ pub(super) struct Account {
     /// `session.*` request on a central host reads them, and working them
     /// out goes through the whole log.
     view: std::sync::Mutex<Option<(u64, Arc<SessionView>)>>,
+    /// The account's [`FOLDER_PURGE`] records as one map, and the
+    /// [`Log::rev`] it was built from: built once per log, never the
+    /// records scanned per file (Edgar a9).
+    purges: std::sync::Mutex<Option<(u64, Arc<Purges>)>>,
 }
 
 /// The account's sessions, and those that ended by a delete that counts
@@ -443,6 +461,7 @@ impl SessionManager {
             listener: None,
             applied: Vec::new(),
             view: Default::default(),
+            purges: Default::default(),
         });
         Ok(())
     }
@@ -741,6 +760,123 @@ impl SessionManager {
         Ok(())
     }
 
+    /// Whether workspace `workspace`'s team files go between the account's
+    /// Macs (X142): only as the central host set it.
+    pub fn team_files_enabled(&self, workspace: &str) -> bool {
+        self.with_log(|log| team_files_enabled_in(log, workspace))
+    }
+
+    /// Turns workspace `workspace`'s team files on or off for the whole
+    /// account (X142). Only the central host does: off is `enabled: false`,
+    /// never a delete, so it can be turned on again.
+    pub fn set_team_files(&self, workspace: &str, enabled: bool) -> Result<()> {
+        let changes = {
+            let mut account = self.account.lock().unwrap();
+            let a = account.as_mut().context("team files are kept in the account")?;
+            let me = log_owner(a.log.member()).context("this Mac is in no account")?;
+            if a.log.account().is_some_and(|central| central != me) {
+                bail!("only the central host turns team files on or off");
+            }
+            if team_files_enabled_in(&a.log, workspace) == enabled {
+                return Ok(());
+            }
+            let mut log = a.log.clone();
+            let changes = vec![log.set(now_ms(), TEAM_FILES, workspace, "enabled", json!(enabled))];
+            write_private(&a.path, &log)?;
+            a.log = log;
+            changes
+        };
+        self.account_changed(changes);
+        Ok(())
+    }
+
+    /// Removes a synced folder's file from every Mac for good (X142, Edgar
+    /// a9): `path` in the folder of `kind` in `workspace`, or the whole
+    /// folder with no path, every version up to `through`. Only the central
+    /// host does, and only of a path the folder may hold, exactly as it
+    /// holds it. The record is never deleted; a later purge of the same
+    /// path replaces it only when it reaches further.
+    pub fn purge_folder(&self, kind: &str, workspace: &str, path: Option<&str>, through: Stamp, projects: &[String]) -> Result<()> {
+        if !crate::synced_store::KINDS.contains(&kind) || workspace.is_empty() {
+            bail!("no synced folder {kind} in workspace {workspace:?}");
+        }
+        if let Some(path) = path
+            && !crate::team_memory::is_wiki_page(path, projects)
+        {
+            bail!("{path:?} is no page of the wiki");
+        }
+        let purge = match path {
+            Some(path) => Purge::new(kind, workspace, path, through),
+            None => Purge::folder(kind, workspace, through),
+        };
+        let changes = {
+            let mut account = self.account.lock().unwrap();
+            let a = account.as_mut().context("purges are kept in the account")?;
+            let me = log_owner(a.log.member()).context("this Mac is in no account")?;
+            if a.log.account().is_some_and(|central| central != me) {
+                bail!("only the central host purges a synced folder");
+            }
+            let id = crate::hash::hex(&purge.hash);
+            let reached = folder_purges_in(&a.log).into_iter().any(|p| p.hash == purge.hash && p.through >= purge.through);
+            if reached {
+                return Ok(());
+            }
+            let mut log = a.log.clone();
+            let changes = vec![log.set(now_ms(), FOLDER_PURGE, &id, "through", json!(purge.through))];
+            write_private(&a.path, &log)?;
+            a.log = log;
+            changes
+        };
+        self.account_changed(changes);
+        Ok(())
+    }
+
+    /// A synced folder's members, every log the account holds, this
+    /// member's own included; and of them, the one `worker` (a linked
+    /// worker's id) made its latest change under: the name its offers are
+    /// taken as (X142 6c). `None` for a worker the account never heard.
+    pub fn folder_members(&self, worker: &str) -> Option<(BTreeSet<String>, String)> {
+        self.with_log(|log| {
+            let version = log.version();
+            let from = version
+                .iter()
+                .filter(|(name, _)| log_owner(name) == Some(worker))
+                .filter_map(|(name, seq)| Some((log.get(name, *seq)?.stamp.clone(), name.clone())))
+                .max()
+                .map(|(_, name)| name)?;
+            let members = version.into_keys().chain([log.member().to_string()]).collect();
+            Some((members, from))
+        })
+    }
+
+    /// A fork of the account's clock, for stamps made off its lock (a
+    /// synced folder's offer, X142); [`Self::clock_join`] takes it back.
+    pub fn clock_fork(&self) -> Option<crate::account::Log> {
+        self.with_log(|log| Some(log.clock_fork()))
+    }
+
+    /// Takes back what a [`Self::clock_fork`] stamped or saw.
+    pub fn clock_join(&self, fork: &crate::account::Log) {
+        if let Some(a) = self.account.lock().unwrap().as_mut() {
+            a.log.clock_join(fork);
+        }
+    }
+
+    /// The account's purges as one map by hash, built once per log.
+    pub fn folder_purges(&self) -> Arc<Purges> {
+        self.with_account(|a| {
+            let mut cached = a.purges.lock().unwrap();
+            match &*cached {
+                Some((rev, purges)) if *rev == a.log.rev() => purges.clone(),
+                _ => {
+                    let purges = Arc::new(Purges::new(folder_purges_in(&a.log)));
+                    *cached = Some((a.log.rev(), purges.clone()));
+                    purges
+                }
+            }
+        })
+    }
+
     /// Whether `command` is approved as project `identity`'s setup on every
     /// member (X60): only once the central host made the approval its own.
     pub fn setup_approved(&self, identity: &ProjectIdentity, command: &str) -> bool {
@@ -1024,7 +1160,7 @@ impl SessionManager {
                 // Setup approvals never counted from every member: only
                 // those the central host before made its own carry over.
                 let counted = |c: &Change| match before {
-                    None => kind != SETUP_APPROVAL,
+                    None => !central_only(kind.as_str()),
                     Some(p) => permission_counts(c, Some(&me), p),
                 };
                 let (old, old_deleted) = latest_where(&a.log, kind, counted);
@@ -1480,6 +1616,33 @@ impl SessionManager {
 
 /// Whether `command` is approved, in `log`, as the setup of the project
 /// whose identity key is `key` ([`permission_records`]).
+/// The [`FOLDER_PURGE`] records that count in `log`, each as a [`Purge`];
+/// one with no hash for its id or no stamp is none.
+fn folder_purges_in(log: &Log) -> Vec<Purge> {
+    let hash = |id: &str| -> Option<[u8; 32]> {
+        let digits = id.as_bytes();
+        if digits.len() != 64 || !digits.iter().all(|d| d.is_ascii_digit() || (b'a'..=b'f').contains(d)) {
+            return None;
+        }
+        let mut out = [0; 32];
+        for (i, b) in out.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&id[2 * i..2 * i + 2], 16).ok()?;
+        }
+        Some(out)
+    };
+    permission_records(log, FOLDER_PURGE)
+        .into_iter()
+        .filter_map(|(id, r)| {
+            let through = serde_json::from_value::<Stamp>(r.get("through")?.clone()).ok()?;
+            Some(Purge { hash: hash(&id)?, through })
+        })
+        .collect()
+}
+
+fn team_files_enabled_in(log: &Log, workspace: &str) -> bool {
+    permission_records(log, TEAM_FILES).get(workspace).and_then(|r| r.get("enabled")) == Some(&Value::Bool(true))
+}
+
 fn setup_approved_in(log: &Log, key: &str, command: &str) -> bool {
     permission_records(log, SETUP_APPROVAL).get(key).and_then(|r| r.get(command)) == Some(&Value::Bool(true))
 }
@@ -2590,6 +2753,148 @@ mod tests {
             assert!(!m.setup_approved(&shop(), "pnpm install --ignore-scripts"));
         }
         assert_eq!(book.permission_asks(), vec![]);
+    }
+
+    /// A `team_files` change of a member's own, as its log would carry it.
+    fn team_files_by_itself(m: &SessionManager, enabled: bool) -> Change {
+        let (name, count) = m.own_log().unwrap();
+        Change {
+            stamp: moonlet_proto::types::Stamp { ms: now_ms() + 5, n: 0, member: name },
+            seq: count + 1,
+            kind: "team_files".into(),
+            id: "ws-1".into(),
+            op: moonlet_proto::types::ChangeOp::Set { field: "enabled".into(), value: serde_json::json!(enabled) },
+        }
+    }
+
+    /// Edgar a9: team files are the central host's to turn on and off; a
+    /// member's word, through its app or its log, counts nowhere, and off
+    /// is a change, never a delete.
+    #[tokio::test]
+    async fn team_files_are_turned_on_and_off_by_the_central_host_alone() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        assert!(book.set_team_files("ws-1", true).is_err());
+        book.apply_account(vec![team_files_by_itself(&book, true)]);
+        sync(&book, &mini);
+        sync(&mini, &air);
+        for m in [&mini, &book, &air] {
+            assert!(!m.team_files_enabled("ws-1"));
+        }
+        mini.set_team_files("ws-1", true).unwrap();
+        sync(&mini, &book);
+        sync(&mini, &air);
+        for m in [&mini, &book, &air] {
+            assert!(m.team_files_enabled("ws-1"));
+        }
+        mini.set_team_files("ws-1", false).unwrap();
+        sync(&mini, &book);
+        for m in [&mini, &book] {
+            assert!(!m.team_files_enabled("ws-1"));
+        }
+        mini.set_team_files("ws-1", true).unwrap();
+        sync(&mini, &book);
+        assert!(book.team_files_enabled("ws-1"), "turned on again: never deleted");
+    }
+
+    /// Edgar a9: a purge is the central host's alone, keyed by the hash of
+    /// its folder and page, never deleted; a later one of the same page
+    /// replaces an earlier one only when it reaches further.
+    #[tokio::test]
+    async fn folder_purges_are_written_by_the_central_host_alone_and_read_by_hash() {
+        use crate::synced_folder::{Blob, Version};
+        let (_homes, mini, book, air) = refereed_account().await;
+        let projects = vec!["shop".to_string()];
+        let at = |n| moonlet_proto::types::Stamp { ms: 1_000, n, member: "lap.aaaaaa".into() };
+        let version = |n| Version { stamp: at(n), blob: Some(Blob([1; 32])), base: None };
+        // `printf 'wiki\0ws-1\0team/a.md' | shasum -a 256`
+        let page = hex("a0e912a89b3f8e0f748d129fbc82a355a229b9aea36836bd5701dd1f65931c73");
+        // `printf 'wiki\0ws-1\0' | shasum -a 256`
+        let folder = hex("d80d45756ddf8978732e22ccd3e8af35bfd85aea927781bbc66d405a2ac23fb9");
+
+        assert!(book.purge_folder("wiki", "ws-1", Some("team/a.md"), at(5), &projects).is_err());
+        for bad in ["team/A.md", "team/../a.md", "team/.store/x", "notes.txt", "projects/other/a.md"] {
+            assert!(mini.purge_folder("wiki", "ws-1", Some(bad), at(5), &projects).is_err(), "{bad}");
+        }
+        assert!(mini.purge_folder("design", "ws-1", None, at(5), &projects).is_err());
+        assert!(mini.folder_purges().is_empty());
+
+        mini.purge_folder("wiki", "ws-1", Some("team/a.md"), at(5), &projects).unwrap();
+        mini.purge_folder("wiki", "ws-1", Some("team/a.md"), at(3), &projects).unwrap();
+        sync(&mini, &book);
+        sync(&mini, &air);
+        for m in [&mini, &book, &air] {
+            let purges = m.folder_purges();
+            assert_eq!(purges.covering("wiki", "ws-1", "team/a.md", &version(5)).map(|h| h.to_vec()), Some(page.clone()));
+            assert_eq!(purges.covering("wiki", "ws-1", "team/a.md", &version(6)), None);
+            assert_eq!(purges.covering("wiki", "ws-1", "team/b.md", &version(1)), None);
+        }
+
+        mini.purge_folder("wiki", "ws-1", None, at(9), &projects).unwrap();
+        sync(&mini, &book);
+        let purges = book.folder_purges();
+        assert_eq!(purges.covering("wiki", "ws-1", "team/b.md", &version(8)).map(|h| h.to_vec()), Some(folder));
+        assert_eq!(purges.covering("wiki", "ws-2", "team/b.md", &version(8)), None);
+    }
+
+    /// A synced folder's offer is the linked worker's, under the name of
+    /// its log the account last heard from (X142 6c): never a name the
+    /// offer gives. Every log the account holds is a member of a folder.
+    #[tokio::test]
+    async fn a_workers_folder_name_is_its_latest_log_and_every_log_is_a_member() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        book.name_member("Sam's MacBook");
+        air.name_member("Air");
+        sync(&book, &mini);
+        sync(&air, &mini);
+        let names = |m: &SessionManager| m.own_log().unwrap().0;
+        let (members, from) = mini.folder_members("book").unwrap();
+        assert_eq!(from, names(&book));
+        assert_eq!(members, BTreeSet::from([names(&mini), names(&book), names(&air)]));
+        assert_eq!(mini.folder_members("air").unwrap().1, names(&air));
+        assert_eq!(mini.folder_members("phone"), None);
+    }
+
+    /// A member's own `folder_purge` change counts nowhere: it would
+    /// remove pages from every Mac.
+    #[tokio::test]
+    async fn a_folder_purge_a_member_writes_itself_counts_nowhere() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        let (name, count) = book.own_log().unwrap();
+        book.apply_account(vec![Change {
+            stamp: moonlet_proto::types::Stamp { ms: now_ms() + 5, n: 0, member: name.clone() },
+            seq: count + 1,
+            kind: "folder_purge".into(),
+            id: "d80d45756ddf8978732e22ccd3e8af35bfd85aea927781bbc66d405a2ac23fb9".into(),
+            op: moonlet_proto::types::ChangeOp::Set {
+                field: "through".into(),
+                value: serde_json::json!({"ms": now_ms() + 5, "n": 0, "member": name}),
+            },
+        }]);
+        sync(&book, &mini);
+        sync(&mini, &air);
+        for m in [&mini, &book, &air] {
+            assert!(m.folder_purges().is_empty());
+        }
+    }
+
+    fn hex(s: &str) -> Vec<u8> {
+        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    }
+
+    /// Changes a member made before the central host took over refereeing
+    /// do not count, then or after.
+    #[tokio::test]
+    async fn team_files_a_member_set_before_the_central_host_referees_never_count() {
+        let (_a, mini) = member("mini").await;
+        let (_b, book) = member("book").await;
+        book.set_central_account(Some("mini".into()));
+        book.apply_account(vec![team_files_by_itself(&book, true)]);
+        sync(&book, &mini);
+        assert!(!mini.team_files_enabled("ws-1"));
+        mini.referee_permissions(None);
+        sync(&mini, &book);
+        assert!(!mini.team_files_enabled("ws-1"));
+        assert!(!book.team_files_enabled("ws-1"));
     }
 
     #[tokio::test]

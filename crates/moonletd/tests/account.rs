@@ -780,6 +780,14 @@ async fn a_host_says_which_account_it_shares() {
     assert_eq!(book.names().await.len(), 2);
 }
 
+/// The code and message of a refused `reply`.
+fn refusal(reply: &Message) -> Option<(&str, &str)> {
+    match reply {
+        Message::Response { error: Some(e), .. } => Some((e.code.as_str(), e.message.as_str())),
+        _ => None,
+    }
+}
+
 fn refused(reply: &Message) -> Option<&str> {
     match reply {
         Message::Response { error: Some(e), .. } => Some(e.code.as_str()),
@@ -2047,4 +2055,183 @@ async fn a_log_too_large_for_a_central_host_from_before_pages_is_said_and_asked_
     lost.store(true, std::sync::atomic::Ordering::SeqCst);
     central.drop_links();
     within(Duration::from_secs(20), "the line gone", || async { account(&book).await.get("not_syncing").is_none() }).await;
+}
+
+/// A synced folder's bundle of one page, stamped by `member`.
+fn wiki_bundle(member: &str, text: &[u8]) -> Vec<u8> {
+    use moonlet_core::synced_folder::{Blob, Version, check};
+    use sha2::{Digest, Sha256};
+    let blob = Blob(Sha256::digest(text).into());
+    let stamp = moonlet_proto::types::Stamp { ms: now_ms(), n: 0, member: member.into() };
+    let mut files = std::collections::BTreeMap::new();
+    files.insert("team/naming.md".to_string(), Version { stamp, blob: Some(blob), base: None });
+    let checked = check(files, |_| true).unwrap();
+    moonlet_core::synced_transfer::encode_bundle(&checked, &std::collections::BTreeMap::from([(blob, text.to_vec())]))
+}
+
+/// Sends `pack` as transfer `transfer` over `s`, as a member's daemon does.
+async fn send_pack(s: &mut tokio::net::TcpStream, transfer: u32, pack: &[u8]) {
+    for f in moonlet_proto::pack_frames(transfer, pack) {
+        moonlet_proto::write_frame(s, &f).await.unwrap();
+    }
+}
+
+/// [`ask`], with the pack its reply names in `pack`.
+async fn ask_pack(s: &mut tokio::net::TcpStream, id: u64, method: &str, params: Value) -> (Message, Vec<u8>) {
+    use moonlet_proto::{read_frame, write_frame};
+    write_frame(s, &Frame::Json(Message::Request { id, method: method.into(), params })).await.unwrap();
+    let mut packs: std::collections::HashMap<u32, Vec<u8>> = Default::default();
+    loop {
+        match tokio::time::timeout(Duration::from_secs(20), read_frame(s)).await.expect("no reply") {
+            Ok(Some(Frame::Pack { transfer, data })) => packs.entry(transfer).or_default().extend(data),
+            Ok(Some(Frame::Json(m @ Message::Response { id: rid, .. }))) if rid == id => {
+                let pack = match &m {
+                    Message::Response { result: Some(r), .. } => r["pack"].as_u64().and_then(|t| packs.remove(&(t as u32))).unwrap_or_default(),
+                    _ => Vec::new(),
+                };
+                return (m, pack);
+            }
+            Ok(Some(Frame::Json(Message::Request { id: ping, method, .. }))) if method == "worker.ping" => {
+                write_frame(s, &Frame::Json(Message::ok(ping, json!({})))).await.unwrap();
+            }
+            Ok(Some(_)) => {}
+            other => panic!("the connection ended: {other:?}"),
+        }
+    }
+}
+
+/// X142 6c: a member's synced folder reaches its central host only over
+/// its worker link, for a workspace whose team files are on, declared
+/// whole before any byte of it arrives and held to that size. The page is
+/// taken as the linked worker's, never as another member's it names.
+#[tokio::test]
+async fn a_folder_offer_is_held_to_its_gate_its_switch_and_its_size_before_any_byte() {
+    let (mut mini, addr) = central().await;
+    let ws = mini.workspaces().await[0].id.clone();
+    write_into_own_log(&mut mini, "team_files", &ws, "enabled", json!(true)).await;
+    listening_again(&mini, &addr).await;
+    let wiki = |transfer: u32, size: usize| json!({ "kind": "wiki", "workspace": ws, "size": size, "transfer": transfer });
+    let book_log = format!("{BOOK}.k3x9q2");
+    let air_log = format!("{AIR}.p7m2c4");
+    let pack = wiki_bundle(&book_log, b"# Naming\n");
+
+    // A Mac that paired but never linked as a worker.
+    let token = pair(&mini, &addr, "Unlinked Mac", DeviceKind::Desktop).await;
+    let mut unlinked = raw(&addr, &token, "moonletd-worker").await;
+    assert_eq!(refused(&ask(&mut unlinked, 1, "folder.offer", wiki(1, pack.len())).await), Some("forbidden"));
+
+    let mut book = member(&mini, &addr, BOOK, "Alex's MacBook Pro").await;
+    let mut air = member(&mini, &addr, AIR, "Alex's MacBook Air").await;
+    ask(&mut book, 2, "account.sync", json!({ "version": {}, "changes": [renamed(&book_log, 1, &ws, "Home")] })).await;
+    ask(&mut air, 2, "account.sync", json!({ "version": {}, "changes": [renamed(&air_log, 1, &ws, "Home")] })).await;
+
+    // Past the bundle's cap, or a workspace whose team files are off: no
+    // byte of it is waited for.
+    let cap = moonlet_core::synced_transfer::FOLDER_BUNDLE_CAP as usize;
+    assert_eq!(refused(&ask(&mut book, 3, "folder.offer", wiki(1, cap + 1)).await), Some("too_large"));
+    let off = json!({ "kind": "wiki", "workspace": "another-workspace", "size": pack.len(), "transfer": 2 });
+    assert_eq!(refused(&ask(&mut book, 4, "folder.offer", off).await), Some("forbidden"));
+    let design = json!({ "kind": "design", "workspace": ws, "size": pack.len(), "transfer": 3 });
+    assert_eq!(refused(&ask(&mut book, 5, "folder.offer", design).await), Some("invalid_params"));
+    // A pack sent with no offer, or after a refused one, is not taken.
+    send_pack(&mut book, 1, &pack).await;
+    let put = |transfer: u32| json!({ "kind": "wiki", "workspace": ws, "transfer": transfer });
+    let unoffered = ask(&mut book, 6, "folder.put", put(1)).await;
+    assert_eq!(refusal(&unoffered), Some(("invalid_params", "no offer declared that pack, or it did not arrive")));
+
+    // The Air offers a page stamped as the MacBook's, and says it is the
+    // MacBook: refused, it is not the Air's to make.
+    assert_eq!(refused(&ask(&mut air, 3, "folder.offer", wiki(4, pack.len())).await), None);
+    send_pack(&mut air, 4, &pack).await;
+    let spoofed = json!({ "kind": "wiki", "workspace": ws, "transfer": 4, "from": book_log });
+    assert_eq!(refused(&ask(&mut air, 4, "folder.put", spoofed).await), Some("invalid_params"));
+
+    // The MacBook's own page, offered at its size, is taken as the
+    // MacBook's, and every member fetches it.
+    assert_eq!(refused(&ask(&mut book, 7, "folder.offer", wiki(5, pack.len())).await), None);
+    send_pack(&mut book, 5, &pack).await;
+    assert_eq!(refused(&ask(&mut book, 8, "folder.put", put(5)).await), None);
+    let (reply, fetched) = ask_pack(&mut air, 5, "folder.fetch", json!({ "kind": "wiki", "workspace": ws })).await;
+    assert_eq!(refused(&reply), None);
+    let got = moonlet_core::synced_transfer::decode_bundle(&fetched).unwrap();
+    assert_eq!(got.manifest["team/naming.md"].stamp.member, book_log);
+    assert_eq!(got.blobs.values().collect::<Vec<_>>(), [&b"# Naming\n".to_vec()]);
+
+    // A pack past the size its offer declared ends the link at the first
+    // chunk past it, and nothing of it is taken.
+    let bigger = wiki_bundle(&book_log, b"# Naming, a longer page\n");
+    assert_eq!(refused(&ask(&mut book, 9, "folder.offer", wiki(6, pack.len())).await), None);
+    send_pack(&mut book, 6, &bigger).await;
+    let ended = loop {
+        match tokio::time::timeout(Duration::from_secs(10), moonlet_proto::read_frame(&mut book)).await.expect("the link stays") {
+            Ok(Some(Frame::Json(Message::Response { id: 0, error: Some(e), .. }))) => break Some(e.code),
+            Ok(Some(_)) => {}
+            _ => break None,
+        }
+    };
+    assert_eq!(ended.as_deref(), Some("too_large"));
+    // The link is closed, not only answered.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        // Answering its pings, so only a close of its own ends the link.
+        while let Ok(Some(frame)) = moonlet_proto::read_frame(&mut book).await {
+            if let Frame::Json(Message::Request { id, method, .. }) = frame
+                && method == "worker.ping"
+            {
+                let _ = moonlet_proto::write_frame(&mut book, &Frame::Json(Message::ok(id, json!({})))).await;
+            }
+        }
+    })
+    .await
+    .expect("the link stays open after a pack past its size");
+    let (_, fetched) = ask_pack(&mut air, 6, "folder.fetch", json!({ "kind": "wiki", "workspace": ws })).await;
+    let got = moonlet_core::synced_transfer::decode_bundle(&fetched).unwrap();
+    assert_eq!(got.blobs.values().collect::<Vec<_>>(), [&b"# Naming\n".to_vec()]);
+}
+
+/// X142 6c: a fetch names at most as many blobs as a folder holds files.
+#[tokio::test]
+async fn a_folder_fetch_naming_more_blobs_than_a_folder_holds_is_refused() {
+    let (mut mini, addr) = central().await;
+    let ws = mini.workspaces().await[0].id.clone();
+    write_into_own_log(&mut mini, "team_files", &ws, "enabled", json!(true)).await;
+    listening_again(&mini, &addr).await;
+    let mut book = member(&mini, &addr, BOOK, "Alex's MacBook Pro").await;
+    let have: Vec<String> = (0..5_001u32).map(|n| format!("{n:064x}")).collect();
+    let reply = ask(&mut book, 2, "folder.fetch", json!({ "kind": "wiki", "workspace": ws, "have": have })).await;
+    assert_eq!(refusal(&reply), Some(("invalid_params", "too many blobs named")));
+}
+
+/// X142 6c: a member Mac's link says this host keeps its synced folders.
+#[tokio::test]
+async fn a_member_macs_link_is_told_this_host_keeps_synced_folders() {
+    let (mini, addr) = central().await;
+    let token = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
+    let mut s = raw(&addr, &token, "moonletd-worker").await;
+    let reply = ask(&mut s, 1, "worker.register", registration(BOOK, "Alex's MacBook Pro")).await;
+    let Message::Response { result: Some(r), .. } = reply else { panic!("{reply:?}") };
+    assert_eq!(r["synced_folders"], json!(true));
+}
+
+/// X142 6c: a phone keeps no synced folder, whatever client it says it is.
+#[tokio::test]
+async fn a_phone_is_refused_a_folder_offer() {
+    let (mut mini, addr) = central().await;
+    let ws = mini.workspaces().await[0].id.clone();
+    write_into_own_log(&mut mini, "team_files", &ws, "enabled", json!(true)).await;
+    listening_again(&mini, &addr).await;
+    let phone = pair(&mini, &addr, "iPhone", DeviceKind::Phone).await;
+    let offer = json!({ "kind": "wiki", "workspace": ws, "size": 10, "transfer": 1 });
+    for client in ["moonlet-mobile", "moonletd-worker"] {
+        let mut s = raw(&addr, &phone, client).await;
+        assert_eq!(refused(&ask(&mut s, 1, "folder.offer", offer.clone()).await), Some("forbidden"), "{client}");
+    }
+}
+
+/// X142 6c: a central host that shares no account keeps no folder.
+#[tokio::test]
+async fn a_central_host_with_no_account_refuses_a_folder_offer() {
+    let (mini, addr) = central_with(|home| std::fs::create_dir(home.join("account.json")).unwrap()).await;
+    let mut book = member(&mini, &addr, BOOK, "Alex's MacBook Pro").await;
+    let offer = json!({ "kind": "wiki", "workspace": "any", "size": 10, "transfer": 1 });
+    assert_eq!(refused(&ask(&mut book, 2, "folder.offer", offer).await), Some("no_account"));
 }

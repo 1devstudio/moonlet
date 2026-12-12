@@ -1110,6 +1110,12 @@ impl SessionManager {
         Ok(crate::team_memory::search(&self.teammate_dirs(&t)?.0, query, 50))
     }
 
+    /// The team folder, `~/.moonlet/team`, beside the state file: the
+    /// teammates' folders, the wiki and synced folders' stores (X142).
+    pub fn team_root(&self) -> PathBuf {
+        self.file.with_file_name("team")
+    }
+
     /// The folder workspace `ws`'s teammates share, for the app's wiki
     /// methods (X142): `ws` is an exact id the daemon knows; errors name no
     /// path.
@@ -1283,7 +1289,7 @@ impl SessionManager {
     }
 
     /// The names of the projects workspace `ws` holds.
-    fn workspace_project_names(&self, ws: &str) -> Vec<String> {
+    pub fn workspace_project_names(&self, ws: &str) -> Vec<String> {
         let all = self.list_projects();
         let st = self.state.lock().unwrap();
         all.into_iter().filter(|p| st.holds_project(ws, &p.id, None)).map(|p| p.name).collect()
@@ -7511,6 +7517,25 @@ done
         // A queued message would run as the next turn; the agent confirms
         // dropping it a moment after the turn stops.
         wait_until("the queue empties", || chats.state(chat).unwrap().queued.is_empty()).await;
+    }
+
+    /// X142 6c: a synced folder's store lies in moonlet's own folder, so no
+    /// teammate is given it, nor the team folder that holds it, to write in.
+    #[tokio::test]
+    async fn a_teammate_is_never_given_the_team_folder_or_a_synced_folders_store() {
+        let (_repo, home, mgr, _chats) = structured().await;
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let t = mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: "Mira".into(), role: "CTO".into(), ..Default::default() }).unwrap();
+        let own = home.path().canonicalize().unwrap().display().to_string();
+        for dir in ["team".to_string(), "team/.store".to_string(), format!("team/.store/wiki/{ws}")] {
+            std::fs::create_dir_all(home.path().join(&dir)).unwrap();
+            let given = format!("{own}/{dir}");
+            let change = TeamUpdate { id: t.id.clone(), write_dirs: Some(vec![given.clone()]), ..Default::default() };
+            assert_eq!(
+                mgr.update_teammate(change, Path::new("/opt/moonlet")).unwrap_err().to_string(),
+                format!("{given} is moonlet's own folder")
+            );
+        }
     }
 
     /// X127: the user picks the mode of a teammate's chat and the folders
