@@ -2,7 +2,7 @@
 // that can never start a real agent, and helpers the specs share.
 
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { $, browser, expect } from "@wdio/globals";
@@ -146,6 +146,7 @@ function seed(w: World) {
   execFileSync(join(BIN_DIR, "moonletd"), ["start"], { env: w.env, stdio: "pipe" });
   const project = rpc<{ id: string }>(w, "project.add", { path: w.repo });
   rpc(w, "session.create", { project_id: project.id, name: SESSION, agent: "none" });
+  takeBaseline(w);
 }
 
 export function tearDown(w: World) {
@@ -231,6 +232,99 @@ export function restoreAccount(w: World, before: { workspaces: string[]; section
   };
   for (const s of rpc<{ id: string }[]>(w, "section.list", {})) if (!before.sections.includes(s.id)) tryRpc("section.delete", s.id);
   for (const ws of rpc<{ id: string }[]>(w, "workspace.list", {})) if (!before.workspaces.includes(ws.id)) tryRpc("workspace.delete", ws.id);
+}
+
+/** The app's daemon as `setUp` left it: what every spec file starts from. */
+interface Baseline {
+  workspaces: string[];
+  sections: string[];
+  projects: string[];
+  /** Each session's saved tabs (`session.update`'s layout), by id. */
+  layouts: Record<string, unknown>;
+  defaults: Record<string, string>;
+  linked: boolean;
+}
+
+const baselineFile = (w: World) => join(w.root, "baseline.json");
+const readBaseline = (w: World) => JSON.parse(readFileSync(baselineFile(w), "utf8")) as Baseline;
+
+function takeBaseline(w: World) {
+  const baseline: Baseline = {
+    ...accountSnapshot(w),
+    projects: rpc<{ id: string }[]>(w, "project.list", {}).map((p) => p.id),
+    layouts: Object.fromEntries(rpc<{ id: string; layout?: unknown }[]>(w, "session.list", {}).map((s) => [s.id, s.layout ?? null])),
+    defaults: rpc<Record<string, string>>(w, "claude.defaults", {}),
+    linked: rpc<{ central: unknown }>(w, "link.get", {}).central != null,
+  };
+  writeFileSync(baselineFile(w), JSON.stringify(baseline));
+}
+
+/** Puts the app's daemon back as `setUp` left it, before each spec file
+ *  (wdio.conf.ts), so a spec that failed midway leaves nothing for the next:
+ *  no link to another daemon, no workspace, section or project added since,
+ *  the first sessions' tabs and the defaults of a new session as they were. Removing a project
+ *  deletes none of its files, and no file under the world's home is
+ *  touched: the team wiki (team-wiki.e2e.ts) lives there, in the first
+ *  workspace, which the baseline keeps. A default set since the start
+ *  cannot be unset over the socket, so it is only reported. */
+export function resetToBaseline(w: World) {
+  const baseline = readBaseline(w);
+  const attempt = (what: string, call: () => unknown) => {
+    try {
+      call();
+    } catch (e) {
+      console.warn(`resetToBaseline: ${what}: ${e}`);
+    }
+  };
+  if (!baseline.linked && rpc<{ central: unknown }>(w, "link.get", {}).central != null) attempt("link.set", () => rpc(w, "link.set", { central: null }));
+  for (const p of rpc<{ id: string }[]>(w, "project.list", {})) {
+    if (!baseline.projects.includes(p.id)) attempt(`project.remove ${p.id}`, () => rpc(w, "project.remove", { id: p.id }));
+  }
+  restoreAccount(w, baseline);
+  // A tab a spec left open (a job's output, say) is saved with its session
+  // and opens again in the next spec's window. Back to the tabs the session
+  // had, or to none: the app adds the session's live terminals itself.
+  for (const s of rpc<{ id: string; layout?: unknown }[]>(w, "session.list", {})) {
+    if (!(s.id in baseline.layouts)) continue;
+    const layout = baseline.layouts[s.id] ?? { tabs: [], active: null, focused: null };
+    if (JSON.stringify(s.layout ?? null) !== JSON.stringify(baseline.layouts[s.id])) attempt(`session.update ${s.id}`, () => rpc(w, "session.update", { id: s.id, layout }));
+  }
+  const now = rpc<Record<string, string>>(w, "claude.defaults", {});
+  const back = Object.fromEntries(Object.entries(baseline.defaults).filter(([k, v]) => now[k] !== v));
+  if (Object.keys(back).length) attempt("claude.set_defaults", () => rpc(w, "claude.set_defaults", back));
+  const stuck = Object.keys(now).filter((k) => !(k in baseline.defaults));
+  if (stuck.length) console.warn(`resetToBaseline: the default ${stuck.join(", ")} of a new session was set since the start and stays`);
+}
+
+/** Puts the window's saved state (the `moonlet.*` keys in localStorage) back
+ *  as the run's first spec file found it, and reloads, before each spec
+ *  file. A saved workspace that was not on the daemon at the start is
+ *  dropped, so the window opens on this Mac's own. */
+export async function resetWindow(w: World) {
+  // The app saves its state as it changes, and it changes as the daemon's
+  // reset reaches it: the keys are written once it has settled again.
+  const loaded = () => $('button[aria-label^="Switch workspace, current: "]').waitForExist({ timeout: 30_000 });
+  await browser.refresh();
+  await loaded();
+  const file = join(w.root, "storage-baseline.json");
+  const saved = () => Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith("moonlet.")).map((k) => [k, localStorage.getItem(k) ?? ""]));
+  if (!existsSync(file)) writeFileSync(file, JSON.stringify(await browser.execute(saved)));
+  const kept = JSON.parse(readFileSync(file, "utf8")) as Record<string, string>;
+  await browser.execute(
+    (keys: Record<string, string>, workspaces: string[]) => {
+      for (const k of Object.keys(localStorage)) if (k.startsWith("moonlet.") && !(k in keys)) localStorage.removeItem(k);
+      for (const [k, v] of Object.entries(keys)) localStorage.setItem(k, v);
+      const ui = JSON.parse(localStorage.getItem("moonlet.ui") ?? "null") as { workspace?: { host: string; id: string } | null } | null;
+      if (ui?.workspace && (ui.workspace.host !== "local" || !workspaces.includes(ui.workspace.id))) {
+        ui.workspace = null;
+        localStorage.setItem("moonlet.ui", JSON.stringify(ui));
+      }
+    },
+    kept,
+    readBaseline(w).workspaces,
+  );
+  await browser.refresh();
+  await loaded();
 }
 
 /** One JSON frame of the daemon's protocol: `[u32 len][u8 kind 1][json]`. */

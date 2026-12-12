@@ -4,7 +4,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { browser } from "@wdio/globals";
-import { APP, setUp, tearDown, world } from "./fixtures";
+import { APP, resetToBaseline, resetWindow, setUp, tearDown, world } from "./fixtures";
 
 if (!existsSync(APP)) throw new Error(`${APP} is missing; run \`pnpm e2e:build\` first`);
 
@@ -37,6 +37,10 @@ export const config: WebdriverIO.Config = {
     // design cards (X64), once it exists, sorts before "main".
     const handles = await browser.getWindowHandles();
     await browser.switchToWindow(handles.includes("main") ? "main" : handles[0]);
+    // Every spec file starts from the world as setUp left it, whatever the
+    // one before it did or failed to undo: the daemon first, then the window.
+    resetToBaseline(w);
+    await resetWindow(w);
   },
   async afterTest(test, _context, { passed }) {
     if (passed) return;
