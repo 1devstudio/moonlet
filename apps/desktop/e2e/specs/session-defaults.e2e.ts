@@ -60,7 +60,8 @@ describe("new-session defaults", () => {
     await browser.execute((id: string) => localStorage.setItem(`moonlet.composer.${id}`, JSON.stringify({ agent: "claude", model: "haiku", effort: "low" })), projectId);
     await $('button[title="New session"]').click();
     await expect($(PROMPT)).toBeDisplayed();
-    await expect($('//*[@role="dialog"]//button[span[normalize-space()="Opus"]][span[normalize-space()="Max"]]')).toBeDisplayed();
+    // "Opus", or "Opus 5.5" once Claude Code has listed its models in this run.
+    await expect($('//*[@role="dialog"]//button[span[starts-with(normalize-space(), "Opus")]][span[normalize-space()="Max"]]')).toBeDisplayed();
     await expect($('//*[@role="dialog"]//button[@aria-label="Permission mode: Plan"]')).toBeDisplayed();
     await browser.keys("Escape");
     await expect($(PROMPT)).not.toBeExisting();
