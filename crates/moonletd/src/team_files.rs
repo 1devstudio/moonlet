@@ -314,7 +314,9 @@ impl MemberFolders {
             if let Err(e) = m.store.flush(now) {
                 tracing::warn!("a synced folder's head cannot be written: {e:#}");
             }
-            if let Some(day) = night {
+            // One waiting to take the central host's tree has none of its
+            // own to keep yet.
+            if let Some(day) = night.filter(|_| !m.adopt) {
                 let head = Head { files: m.mine.clone(), ..Head::default() };
                 nightly(&m.store, &head, &mut m.night, day);
             }
@@ -370,6 +372,23 @@ mod tests {
         let stamp = Stamp { ms, n: 0, member: member.into() };
         let manifest = Manifest::from([(path.to_string(), Version { stamp, blob: Some(blob), base: None })]);
         encode_bundle(&check(manifest, |_| true).unwrap(), &BTreeMap::from([(blob, text.as_bytes().to_vec())]))
+    }
+
+    /// A member whose head and nights are lost keeps no night's copy
+    /// until it has taken the central host's tree: an empty one would be
+    /// loaded at its next start as its tree (#832).
+    #[tokio::test]
+    async fn a_member_waiting_to_take_the_central_hosts_tree_keeps_no_night() {
+        let team = tempfile::tempdir().unwrap();
+        let store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
+        std::fs::write(store.dir().join("head.json"), b"{").unwrap();
+        let load = || Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap().load(&mut Log::new("mini"), 0, &Purges::default());
+        assert!(load().is_err_and(|e| moonlet_core::synced_store::needs_resync(&e)));
+        let folders = MemberFolders::default();
+        let mine = Mine { store, mine: Manifest::new(), night: None, seen: Seen::new(), adopt: true };
+        folders.held.lock().await.insert("ws-1".into(), mine);
+        folders.tick(Some("2026-12-12")).await;
+        assert!(load().is_err_and(|e| moonlet_core::synced_store::needs_resync(&e)), "still lost");
     }
 
     /// Two Macs' offers taken at once are stamped one after the other by
