@@ -14,12 +14,12 @@ use moonlet_proto::types::Stamp;
 use crate::account::Log;
 
 /// A file's content id: the SHA-256 of its bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Blob(pub [u8; 32]);
 
 /// One version of one file: its blob (`None` for a delete), when its
 /// change was seen, and the version it replaced.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Version {
     pub stamp: Stamp,
     pub blob: Option<Blob>,
