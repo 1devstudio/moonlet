@@ -974,6 +974,60 @@ mod tests {
         assert_eq!(c.store.get(&sha(b"# Secret plan, v2\n")), None);
     }
 
+    /// A purge this host missed takes the page's content out of its own
+    /// store too, not only off its disk, at its next round.
+    #[test]
+    fn a_purge_a_host_missed_leaves_nothing_of_the_page_in_its_store() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("team/x.md", "# Secret plan\n");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        assert!(mini.store.get(&sha(b"# Secret plan\n")).is_some());
+        let through = c.head.files["team/x.md"].stamp.clone();
+        c.purges = Purges::new([Purge::new("wiki", "ws-1", "team/x.md", through)]);
+        c.head.files.remove("team/x.md");
+        mini.round(&mut c, T0 + 2).unwrap();
+        assert_eq!((mini.page("team/x.md"), mini.store.get(&sha(b"# Secret plan\n"))), (None, None));
+    }
+
+    /// A page whose blob left this host's store (a sweep) is read again at
+    /// the next round, though its file did not change: the round still
+    /// holds every blob it names.
+    #[test]
+    fn a_page_whose_blob_left_the_store_is_read_again_and_the_round_goes_on() {
+        let mut c = Central::new();
+        let mut lap = Host::new("lap");
+        lap.write("team/a.md", "abc");
+        lap.round(&mut c, T0).unwrap();
+        let name: String = sha(b"abc").0.iter().map(|b| format!("{b:02x}")).collect();
+        std::fs::remove_file(lap.store.dir().join("objects").join(&name[..2]).join(&name)).unwrap();
+        let (_, sent) = lap.round_sent(&mut c, T0 + 1).unwrap();
+        assert_eq!(sent.blobs, BTreeMap::new(), "nothing changed to send");
+        assert_eq!(lap.store.get(&sha(b"abc")), Some(b"abc".to_vec()));
+    }
+
+    /// A head that cannot be saved does not undo the round: the pages it
+    /// wrote are the member's, and the next round offers none of them as
+    /// its own edit.
+    #[test]
+    fn a_round_that_cannot_save_its_head_keeps_its_new_manifest() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        mini.write("team/b.md", "from mini");
+        mini.round(&mut c, T0).unwrap();
+        // A folder where the head's file goes: no save of it can succeed.
+        std::fs::create_dir_all(lap.store.dir().join("head.json/x")).unwrap();
+        lap.write("team/a.md", "from lap");
+        lap.round(&mut c, T0 + 1).unwrap();
+        assert_eq!(lap.page("team/b.md").as_deref(), Some("from mini"));
+        let (_, sent) = lap.round_sent(&mut c, T0 + 2).unwrap();
+        assert_eq!(sent.blobs, BTreeMap::new());
+        assert_eq!((c.head.files["team/a.md"].stamp.member.as_str(), c.head.files["team/b.md"].stamp.member.as_str()), ("lap", "mini"));
+    }
+
     /// The host's stores together are held to their cap: another
     /// workspace's store counts too.
     #[test]
