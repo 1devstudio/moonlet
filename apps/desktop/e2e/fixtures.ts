@@ -300,9 +300,9 @@ export async function resetWindow(w: World) {
   if (!existsSync(file)) writeFileSync(file, JSON.stringify(await browser.execute(saved)));
   const kept = JSON.parse(readFileSync(file, "utf8")) as Record<string, string>;
   await browser.execute(
-    (kept: Record<string, string>, workspaces: string[]) => {
-      for (const k of Object.keys(localStorage)) if (k.startsWith("moonlet.") && !(k in kept)) localStorage.removeItem(k);
-      for (const [k, v] of Object.entries(kept)) localStorage.setItem(k, v);
+    (keys: Record<string, string>, workspaces: string[]) => {
+      for (const k of Object.keys(localStorage)) if (k.startsWith("moonlet.") && !(k in keys)) localStorage.removeItem(k);
+      for (const [k, v] of Object.entries(keys)) localStorage.setItem(k, v);
       const ui = JSON.parse(localStorage.getItem("moonlet.ui") ?? "null") as { workspace?: { host: string; id: string } | null } | null;
       if (ui?.workspace && (ui.workspace.host !== "local" || !workspaces.includes(ui.workspace.id))) {
         ui.workspace = null;
