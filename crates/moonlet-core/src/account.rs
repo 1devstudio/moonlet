@@ -133,6 +133,11 @@ pub struct Log {
     /// made here comes after it only while it is within [`AHEAD_MS`] of the
     /// wall clock ([`Self::stamped`]).
     clock: (u64, u32),
+    /// The latest stamp made or witnessed here that was within the limit
+    /// then: what [`Self::clock_at`] falls back to beside the changes, so
+    /// stamps outside the log (X142) keep their order while [`Self::clock`]
+    /// holds one too far ahead. Not saved, as the clock is not.
+    within: (u64, u32),
     /// How many of its own changes this log's central host counts, by
     /// their last exchange: those are never stamped again, as other
     /// members may hold them ([`Self::restamp_ahead`]).
@@ -173,6 +178,7 @@ impl Log {
         Log {
             member: member.into(),
             clock: (0, 0),
+            within: (0, 0),
             shared: 0,
             restamped: BTreeSet::new(),
             seq: 0,
@@ -375,6 +381,7 @@ impl Log {
         self.changes
             .values()
             .map(|c| (c.stamp.ms, c.stamp.n))
+            .chain(std::iter::once(self.within))
             .filter(|&(ms, _)| ms <= limit)
             .max()
             .unwrap_or((0, 0))
@@ -402,6 +409,25 @@ impl Log {
         c
     }
 
+    /// A stamp for a change seen here at wall time `now_ms` outside this
+    /// log, such as a synced folder's file (X142): after every stamp seen
+    /// or made here, as a change of the log would be.
+    pub fn stamp_now(&mut self, now_ms: u64) -> Stamp {
+        self.next_stamp(now_ms)
+    }
+
+    /// Takes `s`, a stamp from outside this log, into the clock, so the
+    /// next stamp made here comes after it. One past [`Self::limit`] is
+    /// refused and leaves the clock as it was.
+    pub fn witness(&mut self, now_ms: u64, s: &Stamp) -> bool {
+        if s.ms > self.limit(now_ms) {
+            return false;
+        }
+        self.clock = self.clock.max((s.ms, s.n));
+        self.within = self.within.max((s.ms, s.n));
+        true
+    }
+
     /// The next stamp of a change made here at wall time `now_ms`. The
     /// clock stays the latest stamp seen or made, so a stamp left out now
     /// counts again once the wall clock is within a day of it.
@@ -417,6 +443,7 @@ impl Log {
             (ms, n + 1)
         };
         self.clock = self.clock.max(next);
+        self.within = self.within.max(next);
         Stamp {
             ms: next.0,
             n: next.1,
@@ -806,6 +833,39 @@ fn midpoint(a: &[u8], b: Option<&[u8]>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stamp from outside the log (a synced folder's file, X142) moves
+    /// the clock; one more than a day ahead of the wall clock is refused
+    /// and leaves it where it was.
+    #[test]
+    fn a_stamp_witnessed_moves_the_clock_unless_it_is_more_than_a_day_ahead() {
+        const NOW: u64 = 1_794_823_200_000;
+        const DAY: u64 = 24 * 60 * 60 * 1000;
+        let mut log = Log::new("mini.bbbbbb");
+        let far = Stamp { ms: NOW + DAY + 1, n: 0, member: "lap.aaaaaa".into() };
+        assert!(!log.witness(NOW, &far));
+        assert_eq!(log.stamp_now(NOW), Stamp { ms: NOW, n: 0, member: "mini.bbbbbb".into() });
+        let day = Stamp { ms: NOW + DAY, n: 4, member: "lap.aaaaaa".into() };
+        assert!(log.witness(NOW, &day));
+        assert_eq!(log.stamp_now(NOW), Stamp { ms: NOW + DAY, n: 5, member: "mini.bbbbbb".into() });
+    }
+    /// While the clock holds a change more than a day ahead (a clock that
+    /// was wrong), stamps made or witnessed outside the log still order:
+    /// two stamps at one wall time differ, and one comes after a stamp
+    /// witnessed before it (#828).
+    #[test]
+    fn stamps_outside_the_log_keep_their_order_while_the_clock_holds_a_change_too_far_ahead() {
+        const NOW: u64 = 1_794_823_200_000;
+        const HOUR: u64 = 60 * 60 * 1000;
+        let mut log = Log::new("mini.bbbbbb");
+        log.apply(vec![set(NOW + 36 * HOUR, "lap.aaaaaa", 1, "w1", "name", json!("Studio"))]);
+        assert_eq!(log.stamp_now(NOW), Stamp { ms: NOW, n: 0, member: "mini.bbbbbb".into() });
+        assert_eq!(log.stamp_now(NOW), Stamp { ms: NOW, n: 1, member: "mini.bbbbbb".into() });
+        let seen = Stamp { ms: NOW + HOUR, n: 3, member: "lap.aaaaaa".into() };
+        assert!(log.witness(NOW, &seen));
+        assert_eq!(log.stamp_now(NOW), Stamp { ms: NOW + HOUR, n: 4, member: "mini.bbbbbb".into() });
+    }
+
     use serde_json::json;
 
     fn set(

@@ -50,6 +50,7 @@ pub mod tasks;
 pub mod ssh;
 pub mod seams;
 pub mod sync;
+pub mod synced_folder;
 pub mod tailnet;
 pub mod term;
 pub mod terminal;

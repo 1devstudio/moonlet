@@ -1,0 +1,1077 @@
+//! A folder every host of an account writes (X142 stack B), the pure core:
+//! no disk, no store, no network. Each file's version carries the account's
+//! hybrid-clock stamp from when this daemon saw the change, never the
+//! file's mtime, and the stamp of the version it replaced (`base`). The
+//! central host is the one place versions meet: a version on top of the
+//! head is a plain update; any other is concurrent, the later stamp wins
+//! (ties by member name, the stamp's own order) and the other is handed
+//! back to be set aside.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use moonlet_proto::types::Stamp;
+
+use crate::account::Log;
+
+/// A file's content id: the SHA-256 of its bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Blob(pub [u8; 32]);
+
+/// One version of one file: its blob (`None` for a delete), when its
+/// change was seen, and the version it replaced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Version {
+    pub stamp: Stamp,
+    pub blob: Option<Blob>,
+    pub base: Option<Stamp>,
+}
+
+/// A folder's files by path, deletes kept as versions with no blob.
+pub type Manifest = BTreeMap<String, Version>;
+
+/// The most files a folder holds, deletes included.
+pub const MAX_FILES: usize = 5_000;
+/// The longest path, in bytes.
+pub const MAX_PATH: usize = 1_024;
+/// The most parts a path has, as the wiki's `projects/<project>/<page>`.
+pub const MAX_DEPTH: usize = 3;
+/// The longest member name a stamp may carry, in bytes.
+pub const MAX_MEMBER: usize = 64;
+
+const MAGIC: &[u8; 4] = b"MSF1";
+
+/// Why a manifest or a bundle is refused, whole. It names no path and no
+/// blob: a refused offer is not looked into further.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// Not a manifest: cut short, another format, bytes after its end.
+    Malformed,
+    /// More than [`MAX_FILES`] files.
+    TooMany,
+    /// A path or member name past its limit, or empty.
+    TooLong,
+    /// A path of more than [`MAX_DEPTH`] parts.
+    TooDeep,
+    /// A path twice, or out of order.
+    NotCanonical,
+    /// A path the folder's check refuses, a delete's included.
+    NotAFile,
+    /// A blob whose bytes are not what its id says.
+    HashMismatch,
+    /// A blob the manifest does not name.
+    StrayBlob,
+    /// A stamp or base naming no member of the account.
+    UnknownMember,
+    /// A version new to the central host stamped by another member than
+    /// the one offering it.
+    NotYours,
+}
+
+/// The one byte form of a manifest: the same files give the same bytes on
+/// every host. Only a checked manifest is written, so every length fits
+/// its field and [`decode`] reads back what was written.
+pub fn encode(m: &Checked) -> Vec<u8> {
+    let m = &m.0;
+    fn stamp(out: &mut Vec<u8>, s: &Stamp) {
+        out.extend_from_slice(&s.ms.to_be_bytes());
+        out.extend_from_slice(&s.n.to_be_bytes());
+        out.push(s.member.len() as u8);
+        out.extend_from_slice(s.member.as_bytes());
+    }
+    let mut out = MAGIC.to_vec();
+    out.extend_from_slice(&(m.len() as u32).to_be_bytes());
+    for (path, v) in m {
+        out.extend_from_slice(&(path.len() as u16).to_be_bytes());
+        out.extend_from_slice(path.as_bytes());
+        stamp(&mut out, &v.stamp);
+        match &v.blob {
+            Some(b) => {
+                out.push(1);
+                out.extend_from_slice(&b.0);
+            }
+            None => out.push(0),
+        }
+        match &v.base {
+            Some(s) => {
+                out.push(1);
+                stamp(&mut out, s);
+            }
+            None => out.push(0),
+        }
+    }
+    out
+}
+
+/// A manifest from its byte form, refused unless the bytes are exactly
+/// what [`encode`] makes of it. Every length is checked against its limit
+/// before anything is read or allocated for it.
+pub fn decode(bytes: &[u8]) -> Result<Manifest, Refused> {
+    let mut r = Reader(bytes);
+    if r.take(4)? != MAGIC {
+        return Err(Refused::Malformed);
+    }
+    let count = u32::from_be_bytes(r.array()?) as usize;
+    if count > MAX_FILES {
+        return Err(Refused::TooMany);
+    }
+    let mut m = Manifest::new();
+    for _ in 0..count {
+        let len = u16::from_be_bytes(r.array()?) as usize;
+        if len == 0 || len > MAX_PATH {
+            return Err(Refused::TooLong);
+        }
+        let path = r.text(len)?;
+        let stamp = r.stamp()?;
+        let blob = if r.flag()? { Some(Blob(r.array()?)) } else { None };
+        let base = if r.flag()? { Some(r.stamp()?) } else { None };
+        if m.last_key_value().is_some_and(|(last, _)| *last >= path) {
+            return Err(Refused::NotCanonical);
+        }
+        m.insert(path, Version { stamp, blob, base });
+    }
+    if !r.0.is_empty() {
+        return Err(Refused::Malformed);
+    }
+    Ok(m)
+}
+
+/// A manifest whose every path, a delete's too, the folder takes as a
+/// file. Only a checked manifest is looked into further: a refused one
+/// names no blob to fetch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checked(Manifest);
+
+impl Checked {
+    pub fn files(&self) -> &Manifest {
+        &self.0
+    }
+}
+
+/// Checks the whole tree of `m` with the folder's own rule, `is_file`.
+pub fn check(m: Manifest, is_file: impl Fn(&str) -> bool) -> Result<Checked, Refused> {
+    if m.len() > MAX_FILES {
+        return Err(Refused::TooMany);
+    }
+    let named = |s: &Stamp| !s.member.is_empty() && s.member.len() <= MAX_MEMBER;
+    if !m.values().all(|v| named(&v.stamp) && v.base.as_ref().is_none_or(named)) {
+        return Err(Refused::TooLong);
+    }
+    for path in m.keys() {
+        if path.is_empty() || path.len() > MAX_PATH {
+            return Err(Refused::TooLong);
+        }
+        if path.split('/').count() > MAX_DEPTH {
+            return Err(Refused::TooDeep);
+        }
+        if !is_file(path) {
+            return Err(Refused::NotAFile);
+        }
+    }
+    Ok(Checked(m))
+}
+
+/// The blobs `m` names that `have` says this host lacks, each once.
+///
+/// ```compile_fail
+/// use moonlet_core::synced_folder::{missing, Manifest};
+/// missing(&Manifest::new(), |_| false); // only a checked manifest
+/// ```
+pub fn missing(m: &Checked, have: impl Fn(&Blob) -> bool) -> Vec<Blob> {
+    let named: BTreeSet<Blob> = m.0.values().filter_map(|v| v.blob).collect();
+    named.into_iter().filter(|b| !have(b)).collect()
+}
+
+/// Checks the blobs sent with `m`: each is what its id says and named by
+/// `m`.
+pub fn check_bundle(m: &Checked, blobs: &BTreeMap<Blob, Vec<u8>>) -> Result<(), Refused> {
+    use sha2::{Digest, Sha256};
+    for (id, bytes) in blobs {
+        if !m.0.values().any(|v| v.blob == Some(*id)) {
+            return Err(Refused::StrayBlob);
+        }
+        if Sha256::digest(bytes).as_slice() != id.0 {
+            return Err(Refused::HashMismatch);
+        }
+    }
+    Ok(())
+}
+
+/// What is on disk now: blob by path.
+pub type Disk = BTreeMap<String, Blob>;
+
+/// How far past the central host's wall clock an offered stamp may be. One
+/// further ahead is taken as made now, so a host whose clock is fast does
+/// not win every page from then on. Apart from the account's own one-day
+/// limit ([`crate::account::AHEAD_MS`]): a clamped stamp never moves the
+/// account's clock.
+pub const FUTURE_MS: u64 = 5 * 60 * 1000;
+
+/// The member side: `mine` brought up to `disk`. Each path that differs
+/// gets a version stamped now by the account's clock, never by the file's
+/// time. `mine` is what this host took from the central host's head at its
+/// last round, never a change of its own that was not taken: a round that
+/// fails keeps the manifest it had. So each base is a stamp the head has
+/// seen, and a change made twice between rounds is one version on top of
+/// what the head has (#828: a page made and edited before its first offer,
+/// a purge's page edited twice while away).
+pub fn detect(clock: &mut Log, now_ms: u64, mine: &Manifest, disk: &Disk) -> Manifest {
+    let mut out = mine.clone();
+    let paths: BTreeSet<&String> = mine.keys().chain(disk.keys()).collect();
+    for path in paths {
+        let had = mine.get(path);
+        let now = disk.get(path).copied();
+        if had.and_then(|v| v.blob) == now {
+            continue;
+        }
+        let version = Version { stamp: clock.stamp_now(now_ms), blob: now, base: had.map(|v| v.stamp.clone()) };
+        out.insert(path.clone(), version);
+    }
+    out
+}
+
+/// What the central host keeps for a folder. The account's clock is not
+/// saved with it: a daemon that loads a head witnesses its stamps first,
+/// so its next stamp comes after them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Head {
+    pub files: Manifest,
+    /// Every stamp offered and taken in, as offered, whether it won or
+    /// lost: an offer naming one again (a reply it never got) is old news.
+    pub seen: BTreeSet<Stamp>,
+    /// Each stamp clamped, by the stamp it was taken as: a change made on
+    /// top of it before its author heard back names the first as its base.
+    pub taken_as: BTreeMap<Stamp, Stamp>,
+}
+
+/// What an offer did besides changing the head.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Merged {
+    /// The versions that lost to a later change of their path, to be set
+    /// aside by the caller. A delete that loses leaves nothing to set
+    /// aside.
+    pub aside: Vec<(String, Version)>,
+    /// The paths whose offered stamp was too far ahead, with that stamp:
+    /// for the log only. The head keeps the stamp it was taken as.
+    pub clamped: Vec<(String, Stamp)>,
+    /// The versions dropped, with their stamps, for the log only (by the
+    /// path's hash): another member's, new to the head and older than
+    /// [`KEEP_MS`], so the head cannot tell them from versions whose delete
+    /// it forgot. Not taken, not set aside, not seen.
+    pub dropped: Vec<(String, Stamp)>,
+}
+
+/// What a central host makes of `offered` from `from` before it takes
+/// anything: refused whole when a stamp names no member, or when a version
+/// new to the head and from inside [`KEEP_MS`] is another member's (a
+/// spoof). Another member's version older than that is one the head can
+/// no longer tell from a version whose delete it forgot: its path is
+/// returned, to be dropped.
+fn screen(head: &Head, offered: &Checked, from: &str, members: &BTreeSet<String>, now_ms: u64) -> Result<BTreeSet<String>, Refused> {
+    let known = |s: &Stamp| members.contains(&s.member);
+    if !offered.0.values().all(|v| known(&v.stamp) && v.base.as_ref().is_none_or(known)) {
+        return Err(Refused::UnknownMember);
+    }
+    // What the member got from the head passes as it is; what is new to
+    // the head is the member's own change.
+    let new = |path: &String, v: &Version| head.files.get(path) != Some(v) && !head.seen.contains(&v.stamp);
+    let mut dropped = BTreeSet::new();
+    for (path, v) in offered.0.iter().filter(|(path, v)| new(path, v) && v.stamp.member != from) {
+        if v.stamp.ms >= now_ms.saturating_sub(KEEP_MS) {
+            return Err(Refused::NotYours);
+        }
+        dropped.insert(path.clone());
+    }
+    Ok(dropped)
+}
+
+/// The blobs of `offered` the central host lacks: [`missing`] after the
+/// same screen as [`offer`], so a refused offer names no blob and a
+/// dropped version's blob is never fetched (Kevin a112, C2).
+pub fn missing_in_offer(head: &Head, offered: &Checked, from: &str, members: &BTreeSet<String>, now_ms: u64, have: impl Fn(&Blob) -> bool) -> Result<Vec<Blob>, Refused> {
+    let dropped = screen(head, offered, from, members, now_ms)?;
+    let named: BTreeSet<Blob> = offered.0.iter().filter(|(path, _)| !dropped.contains(*path)).filter_map(|(_, v)| v.blob).collect();
+    Ok(named.into_iter().filter(|b| !have(b)).collect())
+}
+
+/// The central side of an offer: takes `offered` into `head`. A version on
+/// top of the head replaces it; any other meets it, and the later stamp
+/// wins (ties by member name). A stamp more than [`FUTURE_MS`] ahead of
+/// `now_ms` is taken as made now before the central host's clock sees it.
+/// `from` is the member offering, `members` the account's members, the
+/// central host included.
+pub fn offer(head: &mut Head, offered: &Checked, from: &str, members: &BTreeSet<String>, clock: &mut Log, now_ms: u64) -> Result<Merged, Refused> {
+    let dropped = screen(head, offered, from, members, now_ms)?;
+    // Each limit holds for the head an offer makes, not only for the two
+    // apart: a full head takes no new path, so it can still be written.
+    let added = offered.0.iter().filter(|(path, v)| !dropped.contains(*path) && !head.files.contains_key(*path) && !head.seen.contains(&v.stamp)).count();
+    if head.files.len() + added > MAX_FILES {
+        return Err(Refused::TooMany);
+    }
+    let mut merged = Merged::default();
+    for (path, o) in &offered.0 {
+        if dropped.contains(path) {
+            merged.dropped.push((path.clone(), o.stamp.clone()));
+            continue;
+        }
+        let current = head.files.get(path);
+        if current == Some(o) || head.seen.contains(&o.stamp) {
+            continue;
+        }
+        let mut o = o.clone();
+        if o.stamp.ms > now_ms.saturating_add(FUTURE_MS) {
+            // The central host's own stamp: one the author makes later can
+            // never be the same.
+            let original = std::mem::replace(&mut o.stamp, clock.stamp_now(now_ms));
+            head.seen.insert(original.clone());
+            head.taken_as.insert(original.clone(), o.stamp.clone());
+            merged.clamped.push((path.clone(), original));
+        } else {
+            clock.witness(now_ms, &o.stamp);
+        }
+        head.seen.insert(o.stamp.clone());
+        let (winner, loser) = match current {
+            // On top of nothing: a new file, unless it replaced a version,
+            // or is older than the deletes kept, so its delete may be
+            // forgotten. That one is handed back, never brought back.
+            None if o.base.is_some() || o.stamp.ms < now_ms.saturating_sub(KEEP_MS) => (None, Some(o)),
+            None => (Some(o), None),
+            Some(h) if o.base.as_ref().is_some_and(|b| *b == h.stamp || head.taken_as.get(b) == Some(&h.stamp)) => (Some(o), None),
+            Some(h) if o.stamp > h.stamp => (Some(o), Some(h.clone())),
+            Some(_) => (None, Some(o)),
+        };
+        if let Some(l) = loser.filter(|l| l.blob.is_some()) {
+            merged.aside.push((path.clone(), l));
+        }
+        if let Some(w) = winner {
+            head.files.insert(path.clone(), w);
+        }
+    }
+    Ok(merged)
+}
+
+/// What a member holds after a fetch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Taken {
+    /// This host's manifest now.
+    pub files: Manifest,
+    /// The files this host still has on disk that the manifest no longer
+    /// lists, as the head dropped them: to be cleared from the disk before
+    /// the next [`detect`], or they come back as new (Kevin a112, B6).
+    pub left_out: Vec<String>,
+}
+
+/// The member side of a fetch: the head becomes this host's, its stamps
+/// move the clock, and what this host changed since `offered` stays a
+/// change on top. A member never clamps: the central host did.
+pub fn take(clock: &mut Log, now_ms: u64, mine: &Manifest, offered: &Manifest, head: &Manifest) -> Taken {
+    let mut out = head.clone();
+    for v in head.values() {
+        clock.witness(now_ms, &v.stamp);
+    }
+    for (path, v) in mine {
+        if offered.get(path) != Some(v) {
+            out.insert(path.clone(), v.clone());
+        }
+    }
+    let left_out = mine.iter().filter(|(path, v)| v.blob.is_some() && !out.contains_key(*path)).map(|(path, _)| path.clone()).collect();
+    Taken { files: out, left_out }
+}
+
+/// How long deletes and seen stamps are kept: a host away longer replaces
+/// its tree rather than offer it.
+pub const KEEP_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+
+/// Forgets the deletes and seen stamps older than [`KEEP_MS`].
+pub fn prune(head: &mut Head, now_ms: u64) {
+    let cut = now_ms.saturating_sub(KEEP_MS);
+    head.files.retain(|_, v| v.blob.is_some() || v.stamp.ms >= cut);
+    head.seen.retain(|s| s.ms >= cut);
+    head.taken_as.retain(|_, s| s.ms >= cut);
+}
+
+/// A file removed from every host for good: the hash of its folder kind,
+/// workspace and path, so the record names no path, and the latest stamp it
+/// removes. A later version of the path is a new file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Purge {
+    pub hash: [u8; 32],
+    pub through: Stamp,
+}
+
+impl Purge {
+    pub fn new(kind: &str, workspace: &str, path: &str, through: Stamp) -> Purge {
+        Purge { hash: purge_hash(kind, workspace, path), through }
+    }
+
+    /// Whether this purge removes `v`, a version of `path` in the folder
+    /// of `kind` in `workspace`: one up to its stamp, or one made on top of
+    /// such a version by a host that did not hear of the purge yet.
+    pub fn covers(&self, kind: &str, workspace: &str, path: &str, v: &Version) -> bool {
+        let removed = |s: &Stamp| *s <= self.through;
+        (removed(&v.stamp) || v.base.as_ref().is_some_and(removed)) && purge_hash(kind, workspace, path) == self.hash
+    }
+}
+
+fn purge_hash(kind: &str, workspace: &str, path: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(format!("{kind}\0{workspace}\0{path}")).into()
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], Refused> {
+        if self.0.len() < n {
+            return Err(Refused::Malformed);
+        }
+        let (head, rest) = self.0.split_at(n);
+        self.0 = rest;
+        Ok(head)
+    }
+
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], Refused> {
+        Ok(self.take(N)?.try_into().expect("took N bytes"))
+    }
+
+    fn text(&mut self, n: usize) -> Result<String, Refused> {
+        std::str::from_utf8(self.take(n)?).map(str::to_owned).map_err(|_| Refused::Malformed)
+    }
+
+    fn flag(&mut self) -> Result<bool, Refused> {
+        match self.array::<1>()?[0] {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(Refused::Malformed),
+        }
+    }
+
+    fn stamp(&mut self) -> Result<Stamp, Refused> {
+        let ms = u64::from_be_bytes(self.array()?);
+        let n = u32::from_be_bytes(self.array()?);
+        let len = self.array::<1>()?[0] as usize;
+        if len == 0 || len > MAX_MEMBER {
+            return Err(Refused::TooLong);
+        }
+        Ok(Stamp { ms, n, member: self.text(len)? })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const T0: u64 = 1_794_823_200_000;
+
+    fn stamp(ms: u64, n: u32, member: &str) -> Stamp {
+        Stamp { ms, n, member: member.into() }
+    }
+
+    fn hex(s: &str) -> Vec<u8> {
+        let s: String = s.split_whitespace().collect();
+        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    }
+
+    /// One page and one delete, as bytes worked out by hand: magic, count,
+    /// then per file its path, stamp, blob and base.
+    #[test]
+    fn a_manifest_has_one_byte_form() {
+        let m = Manifest::from([
+            ("index.md".into(), Version { stamp: stamp(T0, 1, "mini"), blob: Some(Blob([0xab; 32])), base: None }),
+            ("team/a.md".into(), Version { stamp: stamp(T0 + 1, 0, "lap"), blob: None, base: Some(stamp(T0, 1, "mini")) }),
+        ]);
+        let want = hex(
+            "4d534631 00000002
+             0008 696e6465782e6d64 000001a1e3cc9d00 00000001 04 6d696e69
+               01 abababababababababababababababababababababababababababababababab 00
+             0009 7465616d2f612e6d64 000001a1e3cc9d01 00000000 03 6c6170
+               00 01 000001a1e3cc9d00 00000001 04 6d696e69",
+        );
+        assert_eq!(encode(&check(m.clone(), wiki).unwrap()), want);
+        assert_eq!(decode(&want), Ok(m));
+    }
+
+    /// A length is checked against its limit before anything is read or
+    /// allocated for it.
+    #[test]
+    fn a_length_past_its_limit_is_refused_before_it_is_read() {
+        // A path said to be 1,025 bytes long, with none of them sent.
+        assert_eq!(decode(&hex("4d534631 00000001 0401")), Err(Refused::TooLong));
+        // A member name said to be 65 bytes.
+        assert_eq!(decode(&hex("4d534631 00000001 0001 61 000001a1e3cc9d00 00000000 41")), Err(Refused::TooLong));
+        // 5,001 files, with none sent.
+        assert_eq!(decode(&hex("4d534631 00001389")), Err(Refused::TooMany));
+    }
+
+    #[test]
+    fn a_manifest_holding_a_path_twice_or_out_of_order_is_refused() {
+        let page = "0008 696e6465782e6d64 000001a1e3cc9d00 00000000 01 61 00 00";
+        let other = "0009 7465616d2f612e6d64 000001a1e3cc9d00 00000000 01 61 00 00";
+        assert_eq!(decode(&hex(&format!("4d534631 00000002 {page} {page}"))), Err(Refused::NotCanonical));
+        assert_eq!(decode(&hex(&format!("4d534631 00000002 {other} {page}"))), Err(Refused::NotCanonical));
+        assert!(decode(&hex(&format!("4d534631 00000002 {page} {other}"))).is_ok());
+    }
+
+    #[test]
+    fn bytes_that_are_not_exactly_a_manifest_are_refused() {
+        let page = "0008 696e6465782e6d64 000001a1e3cc9d00 00000000 01 61 00 00";
+        for bad in [
+            String::new(),
+            "4d534632 00000000".into(),                        // another format
+            format!("4d534631 00000001 {page} 00"),             // a byte after its end
+            "4d534631 00000001 0008 696e6465".into(),           // cut short
+            format!("4d534631 00000001 {}", page.replace("01 61 00 00", "01 61 02 00")), // a flag that is not 0 or 1
+            "4d534631 00000001 0002 c328 000001a1e3cc9d00 00000000 01 61 00 00".into(), // not UTF-8
+        ] {
+            assert_eq!(decode(&hex(&bad)), Err(Refused::Malformed), "{bad}");
+        }
+    }
+
+    fn page(path: &str, stamp_ms: u64, blob: Option<Blob>) -> (String, Version) {
+        (path.into(), Version { stamp: stamp(stamp_ms, 0, "mini"), blob, base: None })
+    }
+
+    fn wiki(p: &str) -> bool {
+        crate::team_memory::is_wiki_page(p, &["shop".into()])
+    }
+
+    #[test]
+    fn a_manifest_is_checked_whole_with_the_folders_own_rule_deletes_included() {
+        let fine = Manifest::from([page("index.md", T0, Some(Blob([1; 32]))), page("projects/shop/naming.md", T0, None)]);
+        assert_eq!(check(fine.clone(), wiki).map(|c| c.files().clone()), Ok(fine));
+        // A write and a delete of a file the wiki holds no page as.
+        for bad in ["team/AGENTS.md", "team/Naming.md", "projects/other/naming.md", "notes.txt"] {
+            for blob in [Some(Blob([1; 32])), None] {
+                let m = Manifest::from([page("index.md", T0, None), page(bad, T0, blob)]);
+                assert_eq!(check(m, wiki), Err(Refused::NotAFile), "{bad} {blob:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_path_of_more_than_three_parts_is_refused_whatever_the_folder_takes() {
+        let m = Manifest::from([page("a/b/c/d.md", T0, None)]);
+        assert_eq!(check(m, |_| true), Err(Refused::TooDeep));
+        assert!(check(Manifest::from([page("a/b/c.md", T0, None)]), |_| true).is_ok());
+    }
+
+    #[test]
+    fn only_the_blobs_this_host_lacks_are_missing_each_once() {
+        let m = Manifest::from([
+            page("index.md", T0, Some(Blob([1; 32]))),
+            page("team/a.md", T0, Some(Blob([2; 32]))),
+            page("team/b.md", T0, Some(Blob([2; 32]))),
+            page("team/c.md", T0, None),
+        ]);
+        let m = check(m, wiki).unwrap();
+        assert_eq!(missing(&m, |b| *b == Blob([1; 32])), vec![Blob([2; 32])]);
+    }
+
+    /// SHA-256 of `abc`, from FIPS 180-2's worked example.
+    const ABC: [u8; 32] = [
+        0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17,
+        0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad,
+    ];
+
+    #[test]
+    fn a_bundle_is_refused_for_a_blob_that_is_not_what_its_id_says_or_that_no_file_names() {
+        let m = check(Manifest::from([page("index.md", T0, Some(Blob(ABC)))]), wiki).unwrap();
+        assert_eq!(check_bundle(&m, &BTreeMap::from([(Blob(ABC), b"abc".to_vec())])), Ok(()));
+        assert_eq!(check_bundle(&m, &BTreeMap::from([(Blob(ABC), b"abd".to_vec())])), Err(Refused::HashMismatch));
+        let stray = BTreeMap::from([(Blob(ABC), b"abc".to_vec()), (Blob([9; 32]), Vec::new())]);
+        assert_eq!(check_bundle(&m, &stray), Err(Refused::StrayBlob));
+    }
+
+    const MIN: u64 = 60_000;
+
+    struct Host {
+        clock: Log,
+        mine: Manifest,
+    }
+
+    struct Central {
+        head: Head,
+        clock: Log,
+    }
+
+    fn central() -> Central {
+        Central { head: Head::default(), clock: Log::new("central.zzzzzz") }
+    }
+
+    fn members() -> BTreeSet<String> {
+        ["central.zzzzzz", "laptop.aaaaaa", "mini.bbbbbb"].map(String::from).into()
+    }
+
+    fn b(text: &str) -> Blob {
+        use sha2::Digest;
+        Blob(sha2::Sha256::digest(text).into())
+    }
+
+    impl Host {
+        fn new(name: &str) -> Host {
+            Host { clock: Log::new(name), mine: Manifest::new() }
+        }
+        fn disk(&self) -> Disk {
+            self.mine.iter().filter_map(|(p, v)| v.blob.map(|o| (p.clone(), o))).collect()
+        }
+        fn edit(&mut self, at: u64, path: &str, text: &str) {
+            let mut disk = self.disk();
+            disk.insert(path.into(), b(text));
+            self.mine = detect(&mut self.clock, at, &self.mine, &disk);
+        }
+        fn delete(&mut self, at: u64, path: &str) {
+            let mut disk = self.disk();
+            disk.remove(path);
+            self.mine = detect(&mut self.clock, at, &self.mine, &disk);
+        }
+        /// One round: offer, then take the head.
+        fn sync(&mut self, at: u64, c: &mut Central) -> Merged {
+            let offered = self.mine.clone();
+            let merged = offer(&mut c.head, &check(offered.clone(), wiki).unwrap(), self.clock.member(), &members(), &mut c.clock, at).unwrap();
+            self.mine = take(&mut self.clock, at, &self.mine, &offered, &c.head.files).files;
+            merged
+        }
+    }
+
+    fn live(m: &Manifest) -> BTreeMap<String, Blob> {
+        m.iter().filter_map(|(p, v)| v.blob.map(|o| (p.clone(), o))).collect()
+    }
+
+    fn blobs_aside(aside: &[(String, Version)]) -> Vec<(String, Option<Blob>)> {
+        aside.iter().map(|(p, v)| (p.clone(), v.blob)).collect()
+    }
+
+    #[test]
+    fn a_change_is_stamped_by_the_accounts_clock_on_top_of_what_it_replaced() {
+        let mut laptop = Host::new("laptop.aaaaaa");
+        laptop.edit(T0, "index.md", "v1");
+        laptop.edit(T0 + MIN, "index.md", "v2");
+        assert_eq!(laptop.mine["index.md"], Version { stamp: stamp(T0 + MIN, 0, "laptop.aaaaaa"), blob: Some(b("v2")), base: Some(stamp(T0, 0, "laptop.aaaaaa")) });
+        laptop.delete(T0 + 2 * MIN, "index.md");
+        assert_eq!(laptop.mine["index.md"], Version { stamp: stamp(T0 + 2 * MIN, 0, "laptop.aaaaaa"), blob: None, base: Some(stamp(T0 + MIN, 0, "laptop.aaaaaa")) });
+    }
+
+    /// The laptop edits `team/a.md` offline at 10:10; the mini edits it at
+    /// 10:15 and syncs; the laptop is back at 11:00. The mini's text wins
+    /// and the laptop's is handed back to be set aside, whichever offer the
+    /// central host takes first, and every host holds the same files.
+    #[test]
+    fn an_offline_edit_made_earlier_loses_to_a_later_one_on_every_host() {
+        for laptop_first in [false, true] {
+            let mut c = central();
+            let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+            laptop.edit(T0, "team/a.md", "v0");
+            laptop.sync(T0, &mut c);
+            mini.sync(T0 + 1, &mut c);
+            laptop.edit(T0 + 10 * MIN, "team/a.md", "laptop-offline");
+            mini.edit(T0 + 15 * MIN, "team/a.md", "mini-later");
+            let aside = if laptop_first {
+                let a = laptop.sync(T0 + 60 * MIN, &mut c).aside;
+                [a, mini.sync(T0 + 61 * MIN, &mut c).aside].concat()
+            } else {
+                let a = mini.sync(T0 + 16 * MIN, &mut c).aside;
+                [a, laptop.sync(T0 + 60 * MIN, &mut c).aside].concat()
+            };
+            assert_eq!(blobs_aside(&aside), vec![("team/a.md".to_string(), Some(b("laptop-offline")))], "laptop first: {laptop_first}");
+            laptop.sync(T0 + 62 * MIN, &mut c);
+            let want = BTreeMap::from([("team/a.md".to_string(), b("mini-later"))]);
+            assert_eq!((live(&laptop.mine), live(&mini.mine)), (want.clone(), want), "laptop first: {laptop_first}");
+        }
+    }
+
+    #[test]
+    fn an_edit_on_top_of_the_latest_replaces_it_whenever_it_is_offered() {
+        let mut c = central();
+        let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+        mini.edit(T0, "index.md", "v1");
+        mini.sync(T0, &mut c);
+        laptop.sync(T0 + MIN, &mut c);
+        laptop.edit(T0 + 2 * MIN, "index.md", "v2");
+        assert_eq!(laptop.sync(T0 + 30 * MIN, &mut c), Merged::default());
+        mini.sync(T0 + 31 * MIN, &mut c);
+        assert_eq!(live(&mini.mine), BTreeMap::from([("index.md".to_string(), b("v2"))]));
+    }
+
+    /// The mini's clock is 3 minutes behind the laptop's: its edit of what
+    /// it took still comes after it.
+    #[test]
+    fn a_host_whose_clock_is_behind_still_stamps_after_what_it_took() {
+        let mut c = central();
+        let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+        laptop.edit(T0 + 10 * MIN, "team/a.md", "laptop");
+        laptop.sync(T0 + 10 * MIN, &mut c);
+        mini.sync(T0 + 7 * MIN, &mut c);
+        mini.edit(T0 + 8 * MIN, "team/a.md", "mini");
+        assert_eq!(mini.mine["team/a.md"].stamp, stamp(T0 + 10 * MIN, 1, "mini.bbbbbb"));
+    }
+
+    #[test]
+    fn an_offer_sent_again_after_a_lost_reply_is_old_news() {
+        let mut c = central();
+        let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+        laptop.edit(T0, "team/a.md", "v1");
+        let lost = check(laptop.mine.clone(), wiki).unwrap();
+        offer(&mut c.head, &lost, "laptop.aaaaaa", &members(), &mut c.clock, T0).unwrap();
+        mini.sync(T0 + MIN, &mut c);
+        mini.edit(T0 + 2 * MIN, "team/a.md", "v2");
+        mini.sync(T0 + 2 * MIN, &mut c);
+        assert_eq!(offer(&mut c.head, &lost, "laptop.aaaaaa", &members(), &mut c.clock, T0 + 3 * MIN), Ok(Merged::default()));
+        assert_eq!(live(&c.head.files), BTreeMap::from([("team/a.md".to_string(), b("v2"))]));
+    }
+
+    /// Deleted on the laptop, changed on the mini at 10:15 without seeing
+    /// the delete: the later of the two wins. A delete that loses leaves
+    /// nothing to set aside; a change that loses to a delete is set aside.
+    #[test]
+    fn a_delete_and_a_change_follow_the_latest_rule() {
+        for (delete_at, page_kept) in [(10, true), (20, false)] {
+            let mut c = central();
+            let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+            laptop.edit(T0, "team/a.md", "v0");
+            laptop.sync(T0, &mut c);
+            mini.sync(T0, &mut c);
+            laptop.delete(T0 + delete_at * MIN, "team/a.md");
+            mini.edit(T0 + 15 * MIN, "team/a.md", "mini");
+            let a = laptop.sync(T0 + 30 * MIN, &mut c).aside;
+            let aside = [a, mini.sync(T0 + 31 * MIN, &mut c).aside].concat();
+            laptop.sync(T0 + 32 * MIN, &mut c);
+            let want = if page_kept { BTreeMap::from([("team/a.md".to_string(), b("mini"))]) } else { BTreeMap::new() };
+            assert_eq!((live(&laptop.mine), live(&mini.mine)), (want.clone(), want), "delete at {delete_at}");
+            let want_aside = if page_kept { vec![] } else { vec![("team/a.md".to_string(), Some(b("mini")))] };
+            assert_eq!(blobs_aside(&aside), want_aside, "delete at {delete_at}");
+        }
+    }
+
+    /// The laptop's clock is an hour fast. Its edit, stamped 11:00, reaches
+    /// the central host at 10:00 and is kept as made then: the head holds
+    /// the central host's stamp, the original goes to the log only, and the
+    /// central host's next stamp is still 10:00, so the mini's 10:30 edit,
+    /// made without seeing it, wins.
+    #[test]
+    fn a_stamp_too_far_ahead_is_taken_as_made_now_before_the_clock_sees_it() {
+        let mut c = central();
+        let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+        laptop.edit(T0, "team/a.md", "v0");
+        laptop.sync(T0, &mut c);
+        mini.sync(T0, &mut c);
+        laptop.edit(T0 + 120 * MIN, "team/a.md", "laptop-fast");
+        let merged = laptop.sync(T0 + 60 * MIN, &mut c);
+        assert_eq!(merged.clamped, vec![("team/a.md".to_string(), stamp(T0 + 120 * MIN, 0, "laptop.aaaaaa"))]);
+        assert_eq!(c.head.files["team/a.md"].stamp, stamp(T0 + 60 * MIN, 0, "central.zzzzzz"));
+        assert_eq!(c.clock.stamp_now(T0 + 60 * MIN), stamp(T0 + 60 * MIN, 1, "central.zzzzzz"));
+        mini.edit(T0 + 90 * MIN, "team/a.md", "mini");
+        mini.sync(T0 + 90 * MIN, &mut c);
+        laptop.sync(T0 + 91 * MIN, &mut c);
+        assert_eq!(live(&laptop.mine), BTreeMap::from([("team/a.md".to_string(), b("mini"))]));
+    }
+
+    #[test]
+    fn a_stamp_up_to_five_minutes_ahead_is_kept_and_moves_the_central_clock() {
+        let mut c = central();
+        let mut laptop = Host::new("laptop.aaaaaa");
+        laptop.edit(T0 + 5 * MIN, "team/a.md", "v0");
+        assert_eq!(laptop.sync(T0, &mut c).clamped, vec![]);
+        assert_eq!(c.head.files["team/a.md"].stamp, stamp(T0 + 5 * MIN, 0, "laptop.aaaaaa"));
+        assert_eq!(c.clock.stamp_now(T0), stamp(T0 + 5 * MIN, 1, "central.zzzzzz"));
+    }
+
+    /// Two hosts stamp one page in the same ms with the same counter: the
+    /// member name picks the same winner, whichever offer comes first.
+    #[test]
+    fn an_equal_stamp_tie_goes_to_the_later_member_name_everywhere() {
+        for mini_first in [false, true] {
+            let mut c = central();
+            let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+            laptop.edit(T0, "team/a.md", "v0");
+            laptop.sync(T0, &mut c);
+            mini.sync(T0, &mut c);
+            laptop.edit(T0 + MIN, "team/a.md", "laptop");
+            mini.edit(T0 + MIN, "team/a.md", "mini");
+            let mut aside = vec![];
+            for h in if mini_first { [&mut mini, &mut laptop] } else { [&mut laptop, &mut mini] } {
+                aside.extend(h.sync(T0 + 2 * MIN, &mut c).aside);
+            }
+            laptop.sync(T0 + 3 * MIN, &mut c);
+            mini.sync(T0 + 3 * MIN, &mut c);
+            assert_eq!(live(&c.head.files), BTreeMap::from([("team/a.md".to_string(), b("mini"))]), "mini first: {mini_first}");
+            assert_eq!(blobs_aside(&aside), vec![("team/a.md".to_string(), Some(b("laptop")))], "mini first: {mini_first}");
+            assert_eq!(live(&laptop.mine), live(&mini.mine));
+        }
+    }
+
+    const DAY: u64 = 24 * 60 * MIN;
+
+    #[test]
+    fn a_delete_is_forgotten_after_thirty_days_and_a_live_file_never_is() {
+        let mut c = central();
+        let mut laptop = Host::new("laptop.aaaaaa");
+        laptop.edit(T0, "team/a.md", "a");
+        laptop.edit(T0, "team/b.md", "b");
+        laptop.sync(T0, &mut c);
+        laptop.delete(T0 + MIN, "team/b.md");
+        laptop.sync(T0 + MIN, &mut c);
+        prune(&mut c.head, T0 + MIN + 30 * DAY);
+        assert!(c.head.files.contains_key("team/b.md"), "30 days to the ms: kept");
+        prune(&mut c.head, T0 + MIN + 30 * DAY + 1);
+        assert_eq!(c.head.files.keys().collect::<Vec<_>>(), ["team/a.md"]);
+    }
+
+    /// A page deleted, its delete forgotten, and a host away all that time
+    /// offers its old edit: handed back to be set aside, not brought back.
+    #[test]
+    fn a_host_away_past_the_kept_days_does_not_bring_back_a_deleted_page() {
+        let mut c = central();
+        let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+        laptop.edit(T0, "team/a.md", "v0");
+        laptop.sync(T0, &mut c);
+        mini.sync(T0, &mut c);
+        laptop.edit(T0 + MIN, "team/a.md", "laptop-away");
+        mini.delete(T0 + 2 * MIN, "team/a.md");
+        mini.sync(T0 + 2 * MIN, &mut c);
+        prune(&mut c.head, T0 + 31 * DAY);
+        let merged = laptop.sync(T0 + 40 * DAY, &mut c);
+        assert_eq!(blobs_aside(&merged.aside), vec![("team/a.md".to_string(), Some(b("laptop-away")))]);
+        assert_eq!(live(&laptop.mine), BTreeMap::new());
+    }
+
+    #[test]
+    fn a_purge_names_no_path_and_removes_the_versions_up_to_its_stamp() {
+        // `printf 'wiki\0ws-1\0team/a.md' | shasum -a 256`
+        let purge = Purge::new("wiki", "ws-1", "team/a.md", stamp(T0, 2, "mini"));
+        assert_eq!(purge.hash.to_vec(), hex("a0e912a89b3f8e0f748d129fbc82a355a229b9aea36836bd5701dd1f65931c73"));
+        let at = |ms, n| Version { stamp: stamp(ms, n, "lap"), blob: Some(Blob([1; 32])), base: None };
+        assert!(purge.covers("wiki", "ws-1", "team/a.md", &at(T0, 1)));
+        assert!(purge.covers("wiki", "ws-1", "team/a.md", &at(T0, 2)), "lap's stamp sorts before mini's at the same ms and counter");
+        assert!(!purge.covers("wiki", "ws-1", "team/a.md", &at(T0, 3)));
+        assert!(!purge.covers("wiki", "ws-1", "team/b.md", &at(T0, 1)));
+        assert!(!purge.covers("wiki", "ws-2", "team/a.md", &at(T0, 1)));
+    }
+
+    /// Only the central host clamps: a member whose clock is 10 minutes
+    /// behind takes the head's stamps as they are, and stamps after them.
+    #[test]
+    fn a_member_takes_the_heads_stamps_as_they_are() {
+        let mut c = central();
+        let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+        laptop.edit(T0 + 10 * MIN, "team/a.md", "v0");
+        laptop.sync(T0 + 10 * MIN, &mut c);
+        mini.sync(T0, &mut c);
+        assert_eq!(mini.mine["team/a.md"].stamp, stamp(T0 + 10 * MIN, 0, "laptop.aaaaaa"));
+        mini.edit(T0, "team/a.md", "v1");
+        assert_eq!(mini.mine["team/a.md"].stamp, stamp(T0 + 10 * MIN, 1, "mini.bbbbbb"));
+    }
+
+    /// A full head takes no new path: the offer is refused whole and the
+    /// head stays as it was, so it can still be written and fetched; a
+    /// change to a path it holds is taken (#828).
+    #[test]
+    fn an_offer_that_would_take_the_head_past_its_file_limit_is_refused_whole() {
+        let mut c = central();
+        let laptop = |i: usize| Version { stamp: stamp(T0, i as u32, "laptop.aaaaaa"), blob: Some(b(&format!("p{i}"))), base: None };
+        c.head.files = (0..5_000).map(|i| (format!("team/p{i}.md"), laptop(i))).collect();
+        let full = c.head.clone();
+        let new = Manifest::from([("team/new.md".into(), Version { stamp: stamp(T0 + 1, 0, "mini.bbbbbb"), blob: Some(b("new")), base: None })]);
+        assert_eq!(offer(&mut c.head, &check(new, wiki).unwrap(), "mini.bbbbbb", &members(), &mut c.clock, T0 + 1), Err(Refused::TooMany));
+        assert_eq!(c.head, full);
+        let edit = Manifest::from([("team/p7.md".into(), Version { stamp: stamp(T0 + 1, 0, "mini.bbbbbb"), blob: Some(b("edit")), base: Some(laptop(7).stamp) })]);
+        assert!(offer(&mut c.head, &check(edit, wiki).unwrap(), "mini.bbbbbb", &members(), &mut c.clock, T0 + 1).is_ok());
+        assert_eq!(c.head.files["team/p7.md"].blob, Some(b("edit")));
+        assert_eq!(c.head.files.len(), 5_000);
+    }
+
+    /// A manifest made here is held to the limits a peer's is: what
+    /// [`encode`] writes, [`decode`] reads back.
+    #[test]
+    fn a_manifest_past_the_byte_forms_limits_is_refused_before_it_is_written() {
+        let many: Manifest = (0..5_001).map(|i| page(&format!("team/p{i}.md"), T0, None)).collect();
+        assert_eq!(check(many, |_| true), Err(Refused::TooMany));
+        let long = "m".repeat(65);
+        let named = Manifest::from([("index.md".into(), Version { stamp: stamp(T0, 0, &long), blob: None, base: None })]);
+        assert_eq!(check(named, wiki), Err(Refused::TooLong));
+        let based = Manifest::from([("index.md".into(), Version { stamp: stamp(T0, 0, "mini"), blob: None, base: Some(stamp(T0, 0, "")) })]);
+        assert_eq!(check(based, wiki), Err(Refused::TooLong));
+    }
+
+    /// A clamped stamp is the central host's own, so it never stands for a
+    /// stamp the author makes later: the laptop's daemon, started again,
+    /// stamps another page just as the central host clamped its first.
+    #[test]
+    fn a_clamped_stamp_never_hides_a_later_change_of_its_author() {
+        let mut c = central();
+        let mut laptop = Host::new("laptop.aaaaaa");
+        laptop.edit(T0 + 120 * MIN, "team/a.md", "fast");
+        laptop.sync(T0 + 60 * MIN, &mut c);
+        let mut again = Host::new("laptop.aaaaaa");
+        again.edit(T0 + 60 * MIN, "team/b.md", "b");
+        again.sync(T0 + 60 * MIN, &mut c);
+        assert_eq!(live(&c.head.files), BTreeMap::from([("team/a.md".to_string(), b("fast")), ("team/b.md".to_string(), b("b"))]));
+    }
+
+    /// The reply to a clamped offer is lost: the laptop's next edit names
+    /// its own first stamp as its base, and still replaces it plainly.
+    #[test]
+    fn an_edit_on_top_of_a_clamped_version_whose_reply_was_lost_is_no_conflict() {
+        let mut c = central();
+        let mut laptop = Host::new("laptop.aaaaaa");
+        laptop.edit(T0 + 120 * MIN, "team/a.md", "v1");
+        offer(&mut c.head, &check(laptop.mine.clone(), wiki).unwrap(), "laptop.aaaaaa", &members(), &mut c.clock, T0 + 60 * MIN).unwrap();
+        laptop.edit(T0 + 121 * MIN, "team/a.md", "v2");
+        let merged = laptop.sync(T0 + 61 * MIN, &mut c);
+        assert_eq!(blobs_aside(&merged.aside), vec![]);
+        assert_eq!(live(&c.head.files), BTreeMap::from([("team/a.md".to_string(), b("v2"))]));
+    }
+
+    /// A page deleted, its delete forgotten, and a host away all that time
+    /// still holds the page as first made, with no base: not brought back.
+    /// Made by the host itself, it is handed back to be set aside; made by
+    /// another member, the head no longer knows it, so the whole offer is
+    /// refused and the host replaces its tree.
+    #[test]
+    fn a_host_away_past_the_kept_days_does_not_bring_back_a_page_it_never_changed() {
+        let mut c = central();
+        let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+        mini.edit(T0, "team/a.md", "v0");
+        mini.sync(T0, &mut c);
+        laptop.sync(T0, &mut c);
+        mini.delete(T0 + MIN, "team/a.md");
+        mini.sync(T0 + MIN, &mut c);
+        prune(&mut c.head, T0 + 31 * DAY);
+        laptop.edit(T0 + 40 * DAY, "team/b.md", "new");
+        let offered = check(laptop.mine.clone(), wiki).unwrap();
+        let merged = offer(&mut c.head, &offered, "laptop.aaaaaa", &members(), &mut c.clock, T0 + 40 * DAY).unwrap();
+        assert_eq!(merged.dropped, vec![("team/a.md".to_string(), stamp(T0, 0, "mini.bbbbbb"))]);
+        assert_eq!(blobs_aside(&merged.aside), vec![]);
+        assert_eq!(live(&c.head.files), BTreeMap::from([("team/b.md".to_string(), b("new"))]));
+        // Not taken as seen either: offered again, it is dropped again.
+        let again = offer(&mut c.head, &offered, "laptop.aaaaaa", &members(), &mut c.clock, T0 + 40 * DAY + 1).unwrap();
+        assert_eq!(again.dropped, vec![("team/a.md".to_string(), stamp(T0, 0, "mini.bbbbbb"))]);
+    }
+
+    /// Bob: another member's version new to the head but stamped inside the
+    /// kept days is a spoof, not a forgotten page: the whole offer is
+    /// refused.
+    #[test]
+    fn another_members_version_new_to_the_head_from_inside_the_kept_days_is_refused_whole() {
+        let mut c = central();
+        let mut laptop = Host::new("laptop.aaaaaa");
+        laptop.edit(T0 + 40 * DAY, "team/b.md", "new");
+        let mut offered = laptop.mine.clone();
+        offered.insert("team/a.md".into(), Version { stamp: stamp(T0 + 10 * DAY + 1, 0, "mini.bbbbbb"), blob: Some(b("x")), base: None });
+        let refused = offer(&mut c.head, &check(offered, wiki).unwrap(), "laptop.aaaaaa", &members(), &mut c.clock, T0 + 40 * DAY);
+        assert_eq!(refused, Err(Refused::NotYours));
+        assert_eq!(c.head, Head::default());
+    }
+
+    #[test]
+    fn a_host_away_past_the_kept_days_does_not_bring_back_its_own_page_it_never_changed() {
+        let mut c = central();
+        let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+        laptop.edit(T0, "team/a.md", "v0");
+        laptop.sync(T0, &mut c);
+        mini.sync(T0, &mut c);
+        mini.delete(T0 + MIN, "team/a.md");
+        mini.sync(T0 + MIN, &mut c);
+        prune(&mut c.head, T0 + 31 * DAY);
+        let merged = laptop.sync(T0 + 40 * DAY, &mut c);
+        assert_eq!(blobs_aside(&merged.aside), vec![("team/a.md".to_string(), Some(b("v0")))]);
+        assert_eq!((live(&c.head.files), live(&laptop.mine)), (BTreeMap::new(), BTreeMap::new()));
+    }
+
+    /// Kevin a109 M1: a member offers a new version only under its own
+    /// name, so it cannot win a tie, take another's credit, or make another
+    /// member's real change old news. The whole offer is refused.
+    #[test]
+    fn a_new_version_under_another_members_name_is_refused_whole() {
+        for name in ["mini.bbbbbb", "central.zzzzzz"] {
+            let mut c = central();
+            let mut laptop = Host::new("laptop.aaaaaa");
+            laptop.edit(T0, "index.md", "mine");
+            let mut offered = laptop.mine.clone();
+            offered.insert("team/a.md".into(), Version { stamp: stamp(T0, 0, name), blob: Some(b("spoofed")), base: None });
+            let refused = offer(&mut c.head, &check(offered, wiki).unwrap(), "laptop.aaaaaa", &members(), &mut c.clock, T0);
+            assert_eq!(refused, Err(Refused::NotYours), "{name}");
+            assert_eq!(c.head, Head::default(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_stamp_or_base_naming_no_member_is_refused_whole() {
+        let mut c = central();
+        let own = |base| Version { stamp: stamp(T0, 0, "laptop.aaaaaa"), blob: Some(b("x")), base };
+        for v in [Version { stamp: stamp(T0, 0, "stranger.cccccc"), blob: None, base: None }, own(Some(stamp(T0 - 1, 0, "stranger.cccccc")))] {
+            let offered = Manifest::from([("index.md".to_string(), own(None)), ("team/a.md".to_string(), v.clone())]);
+            let refused = offer(&mut c.head, &check(offered, wiki).unwrap(), "laptop.aaaaaa", &members(), &mut c.clock, T0);
+            assert_eq!(refused, Err(Refused::UnknownMember), "{v:?}");
+            assert_eq!(c.head, Head::default());
+        }
+    }
+
+    /// What a member took from the head, it offers back under its author's
+    /// name, the central host's clamped stamps included.
+    #[test]
+    fn a_head_version_offered_back_under_its_author_passes() {
+        let mut c = central();
+        let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+        mini.edit(T0, "index.md", "by mini");
+        mini.edit(T0 + 120 * MIN, "team/a.md", "fast");
+        mini.sync(T0, &mut c);
+        laptop.sync(T0 + MIN, &mut c);
+        laptop.edit(T0 + 2 * MIN, "team/b.md", "by laptop");
+        let offered = check(laptop.mine.clone(), wiki).unwrap();
+        assert_eq!(offer(&mut c.head, &offered, "laptop.aaaaaa", &members(), &mut c.clock, T0 + 3 * MIN), Ok(Merged::default()));
+        assert_eq!(live(&c.head.files).len(), 3);
+    }
+
+    /// Kevin a109 M2: a host offline during the purge edits the purged page
+    /// later. Its edit is stamped after the purge, but stands on the purged
+    /// version, so it is covered too. A new page made after the purge,
+    /// with no base or on the purge's own delete, is not.
+    #[test]
+    fn an_edit_on_top_of_a_purged_version_is_purged_too() {
+        let purged = stamp(T0, 2, "mini");
+        let purge = Purge::new("wiki", "ws-1", "team/a.md", purged.clone());
+        let later = |base| Version { stamp: stamp(T0 + DAY, 0, "lap"), blob: Some(Blob([1; 32])), base };
+        assert!(purge.covers("wiki", "ws-1", "team/a.md", &later(Some(purged.clone()))));
+        assert!(purge.covers("wiki", "ws-1", "team/a.md", &later(Some(stamp(T0, 1, "mini")))));
+        assert!(!purge.covers("wiki", "ws-1", "team/a.md", &later(None)));
+        assert!(!purge.covers("wiki", "ws-1", "team/a.md", &later(Some(stamp(T0, 3, "mini")))), "on the purge's delete");
+    }
+
+    /// Kevin a112 C2: the blob of a version the central host drops is
+    /// never asked for, and a refused offer asks for none.
+    #[test]
+    fn an_offer_asks_only_for_the_blobs_of_versions_it_takes() {
+        let mut c = central();
+        let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+        mini.edit(T0, "team/a.md", "old");
+        mini.sync(T0, &mut c);
+        laptop.sync(T0, &mut c);
+        mini.delete(T0 + MIN, "team/a.md");
+        mini.sync(T0 + MIN, &mut c);
+        prune(&mut c.head, T0 + 31 * DAY);
+        laptop.edit(T0 + 40 * DAY, "team/b.md", "new");
+        let offered = check(laptop.mine.clone(), wiki).unwrap();
+        assert_eq!(missing_in_offer(&c.head, &offered, "laptop.aaaaaa", &members(), T0 + 40 * DAY, |_| false), Ok(vec![b("new")]));
+        assert_eq!(missing_in_offer(&c.head, &offered, "mini.bbbbbb", &members(), T0 + 40 * DAY, |_| false), Err(Refused::NotYours));
+    }
+
+    /// Kevin a112 B6: the page the head dropped is no longer in the away
+    /// host's manifest, but still on its disk: `take` names it, so it is
+    /// cleared before the next round makes it a new version.
+    #[test]
+    fn a_fetch_names_the_files_the_head_dropped_that_this_host_still_holds() {
+        let mut c = central();
+        let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+        mini.edit(T0, "team/a.md", "old");
+        mini.sync(T0, &mut c);
+        laptop.sync(T0, &mut c);
+        mini.delete(T0 + MIN, "team/a.md");
+        mini.sync(T0 + MIN, &mut c);
+        prune(&mut c.head, T0 + 31 * DAY);
+        laptop.edit(T0 + 40 * DAY, "team/b.md", "new");
+        let offered = laptop.mine.clone();
+        offer(&mut c.head, &check(offered.clone(), wiki).unwrap(), "laptop.aaaaaa", &members(), &mut c.clock, T0 + 40 * DAY).unwrap();
+        let taken = take(&mut laptop.clock, T0 + 40 * DAY, &laptop.mine, &offered, &c.head.files);
+        assert_eq!(taken.left_out, vec!["team/a.md".to_string()]);
+        assert_eq!(live(&taken.files), BTreeMap::from([("team/b.md".to_string(), b("new"))]));
+    }
+}
