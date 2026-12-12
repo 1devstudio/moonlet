@@ -65,6 +65,14 @@ pub enum Refused {
     /// A version new to the central host stamped by another member than
     /// the one offering it.
     NotYours,
+    /// A blob past its 1 MiB cap, or a bundle past the wiki's.
+    TooBig,
+    /// A blob the offer needs that is in neither the bundle nor the store.
+    MissingBlob,
+    /// Taken in, the folder's store would hold more than its cap.
+    Full,
+    /// The store could not keep it: a disk error, not the offer's fault.
+    NotKept,
 }
 
 /// The one byte form of a manifest: the same files give the same bytes on
@@ -253,8 +261,9 @@ pub struct Merged {
     /// The paths whose offered stamp was too far ahead, with that stamp:
     /// for the log only. The head keeps the stamp it was taken as.
     pub clamped: Vec<(String, Stamp)>,
-    /// The versions dropped, with their stamps, for the log only (by the
-    /// path's hash): another member's, new to the head and older than
+    /// The versions dropped, with their stamps, for the log only (by path
+    /// and stamp, once per host: [`crate::synced_transfer::DropLog`]):
+    /// another member's, new to the head and older than
     /// [`KEEP_MS`], so the head cannot tell them from versions whose delete
     /// it forgot. Not taken, not set aside, not seen.
     pub dropped: Vec<(String, Stamp)>,

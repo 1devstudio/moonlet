@@ -127,6 +127,11 @@ fn write(root: &Path, rel: &str, text: &str) -> Result<()> {
 /// [`write`], the file made with `mode`, set when it is made, before it
 /// is moved into place.
 fn write_mode(root: &Path, rel: &str, text: &str, mode: u32) -> Result<()> {
+    write_bytes(root, rel, text.as_bytes(), mode)
+}
+
+/// [`write_mode`] of any bytes.
+fn write_bytes(root: &Path, rel: &str, bytes: &[u8], mode: u32) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let file = confined(root, rel)?;
@@ -138,7 +143,7 @@ fn write_mode(root: &Path, rel: &str, text: &str, mode: u32) -> Result<()> {
     confined(root, rel)?;
     let tmp = parent.join(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
     let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).custom_flags(libc::O_NOFOLLOW).open(&tmp)?;
-    let done = f.write_all(text.as_bytes()).and_then(|_| f.sync_all()).and_then(|_| std::fs::rename(&tmp, &file));
+    let done = f.write_all(bytes).and_then(|_| f.sync_all()).and_then(|_| std::fs::rename(&tmp, &file));
     if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -900,6 +905,12 @@ impl WikiIndex {
         self.unsaved
     }
 
+    /// Forgets page `path`, as when it is purged: its title is kept no
+    /// longer. Returns whether the index knew it.
+    pub fn forget(&mut self, path: &str) -> bool {
+        self.pages.remove(path).is_some()
+    }
+
     /// Brings the index up to the wiki's pages in `shared`: a page gone is
     /// dropped, and a page new or changed (size or change time) is read,
     /// at most [`HISTORY_READ_MOST`] of it, while `budget` lasts; what it
@@ -1092,6 +1103,78 @@ fn wiki_paths(shared: &Path, projects: &[String]) -> (PathBuf, String, Vec<Strin
     let (mut pages, more) = wiki_pages(&w, projects);
     pages.sort_by_key(|p| (p != "index.md", p.starts_with("projects/"), p.clone()));
     (home, rel, pages, more)
+}
+
+/// Every page of the team's wiki in `shared` and its bytes, for the copy
+/// each host syncs (X142 6b): read only as files, through no link. Refused
+/// whole, naming no page, when a page is past 1 MiB, the pages together
+/// pass [`crate::synced_store::WIKI_CAP`], or the wiki holds more entries
+/// than are listed.
+pub fn wiki_files(shared: &Path, projects: &[String]) -> Result<std::collections::BTreeMap<String, Vec<u8>>> {
+    use crate::synced_store::{BLOB_CAP, WIKI_CAP};
+    use std::io::Read;
+    let (home, rel, pages, more) = wiki_paths(shared, projects);
+    if more {
+        bail!("the wiki holds more than {WIKI_MOST_ENTRIES} entries");
+    }
+    let (mut out, mut total) = (std::collections::BTreeMap::new(), 0u64);
+    for path in pages {
+        let f = match open_file(&home, &format!("{rel}/{path}")) {
+            Ok((f, _)) => f,
+            Err(Unread::Missing) => continue,
+            Err(_) => bail!("a page of the wiki cannot be read"),
+        };
+        let mut bytes = Vec::new();
+        f.take(BLOB_CAP + 1).read_to_end(&mut bytes)?;
+        total += bytes.len() as u64;
+        if bytes.len() as u64 > BLOB_CAP {
+            bail!("a page of the wiki is past 1 MiB");
+        }
+        if total > WIKI_CAP {
+            bail!("the wiki is past 64 MiB");
+        }
+        out.insert(path, bytes);
+    }
+    Ok(out)
+}
+
+/// Writes page `path` of the wiki in `shared` as `bytes`, readable by the
+/// user only, through no link; the page's folders are made as needed.
+pub fn wiki_put(shared: &Path, path: &str, bytes: &[u8], projects: &[String]) -> Result<()> {
+    if !is_wiki_page(path, projects) {
+        bail!("not a page of the team's wiki");
+    }
+    let (home, rel) = in_team(shared, &format!("wiki/{path}"))?;
+    write_bytes(&home, &rel, bytes, 0o600).map_err(|_| anyhow::anyhow!("a page of the wiki cannot be written"))
+}
+
+/// The bytes of page `path` of the wiki in `shared`, at most 1 MiB, read
+/// through no link; none when it is missing, no file or longer.
+pub fn wiki_bytes(shared: &Path, path: &str, projects: &[String]) -> Option<Vec<u8>> {
+    use std::io::Read;
+    if !is_wiki_page(path, projects) {
+        return None;
+    }
+    let (home, rel) = in_team(shared, &format!("wiki/{path}")).ok()?;
+    let (f, _) = open_file(&home, &rel).ok()?;
+    let mut bytes = Vec::new();
+    f.take(crate::synced_store::BLOB_CAP + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= crate::synced_store::BLOB_CAP).then_some(bytes)
+}
+
+/// Removes page `path` of the wiki in `shared` when it is a file; a link
+/// put in its place is left, and nothing is removed through one.
+pub fn wiki_remove(shared: &Path, path: &str, projects: &[String]) -> Result<()> {
+    if !is_wiki_page(path, projects) {
+        bail!("not a page of the team's wiki");
+    }
+    let refused = || anyhow::anyhow!("a page of the wiki cannot be removed");
+    let (home, rel) = in_team(shared, &format!("wiki/{path}")).map_err(|_| refused())?;
+    let file = confined(&home, &rel).map_err(|_| refused())?;
+    match std::fs::symlink_metadata(&file) {
+        Ok(m) if m.is_file() => std::fs::remove_file(&file).map_err(|_| refused()),
+        _ => Ok(()),
+    }
 }
 
 /// Page `path` of the team's wiki in `shared` (X142), at most 1 MiB of it.

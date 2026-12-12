@@ -1,0 +1,730 @@
+//! How a synced folder's versions travel between hosts (X142 stack B): a
+//! bundle carries a manifest and the blobs the other side lacks, each
+//! length capped before it is read.
+
+use std::collections::BTreeMap;
+
+use std::collections::BTreeSet;
+
+use crate::account::Log;
+use crate::synced_folder::{Blob, Checked, Disk, Head, Manifest, Merged, Purge, Refused, Taken};
+use crate::synced_store::Store;
+
+/// The most a bundle's manifest takes: [`crate::synced_folder::MAX_FILES`]
+/// files of at most 1,214 bytes each (path, two stamps, a blob id), with
+/// room to spare.
+pub const MANIFEST_CAP: u64 = 8 * 1024 * 1024;
+
+const MAGIC: &[u8; 4] = b"MSB1";
+
+/// A bundle as it came: a manifest not yet checked, and its blobs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bundle {
+    pub manifest: Manifest,
+    pub blobs: BTreeMap<Blob, Vec<u8>>,
+}
+
+/// The byte form of a bundle: magic, the manifest's length and bytes, the
+/// blob count, then each blob's id, length and bytes.
+pub fn encode_bundle(m: &Checked, blobs: &BTreeMap<Blob, Vec<u8>>) -> Vec<u8> {
+    let manifest = crate::synced_folder::encode(m);
+    let mut out = MAGIC.to_vec();
+    out.extend_from_slice(&(manifest.len() as u32).to_be_bytes());
+    out.extend_from_slice(&manifest);
+    out.extend_from_slice(&(blobs.len() as u32).to_be_bytes());
+    for (id, bytes) in blobs {
+        out.extend_from_slice(&id.0);
+        out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+        out.extend_from_slice(bytes);
+    }
+    out
+}
+
+/// A bundle from its byte form. Each length is checked before what it
+/// counts is read: the manifest against [`MANIFEST_CAP`], a blob against
+/// [`crate::synced_store::BLOB_CAP`], and the blobs together against
+/// [`crate::synced_store::WIKI_CAP`].
+pub fn decode_bundle(bytes: &[u8]) -> Result<Bundle, Refused> {
+    use crate::synced_store::{BLOB_CAP, WIKI_CAP};
+    let mut r = bytes;
+    let mut take = |n: u64| -> Result<&[u8], Refused> {
+        if (r.len() as u64) < n {
+            return Err(Refused::Malformed);
+        }
+        let (head, rest) = r.split_at(n as usize);
+        r = rest;
+        Ok(head)
+    };
+    let len = |b: &[u8]| u64::from(u32::from_be_bytes(b.try_into().expect("four bytes")));
+    if take(4)? != MAGIC {
+        return Err(Refused::Malformed);
+    }
+    let manifest_len = len(take(4)?);
+    if manifest_len > MANIFEST_CAP {
+        return Err(Refused::TooBig);
+    }
+    let manifest = crate::synced_folder::decode(take(manifest_len)?)?;
+    let count = len(take(4)?);
+    if count > crate::synced_folder::MAX_FILES as u64 {
+        return Err(Refused::TooMany);
+    }
+    let (mut blobs, mut total) = (BTreeMap::new(), 0u64);
+    for _ in 0..count {
+        let id = Blob(take(32)?.try_into().expect("32 bytes"));
+        let n = len(take(4)?);
+        total += n;
+        if n > BLOB_CAP || total > WIKI_CAP {
+            return Err(Refused::TooBig);
+        }
+        if blobs.last_key_value().is_some_and(|(last, _)| *last >= id) {
+            return Err(Refused::NotCanonical);
+        }
+        blobs.insert(id, take(n)?.to_vec());
+    }
+    if !r.is_empty() {
+        return Err(Refused::Malformed);
+    }
+    Ok(Bundle { manifest, blobs })
+}
+
+/// One synced folder as the central host sees it.
+pub struct Folder<'a> {
+    pub kind: &'a str,
+    pub workspace: &'a str,
+    /// The folder's own rule for a file's path.
+    pub is_file: &'a dyn Fn(&str) -> bool,
+    /// The account's members, the central host included.
+    pub members: &'a BTreeSet<String>,
+    /// The purges recorded for the account.
+    pub purges: &'a [Purge],
+    /// The caps an offer is held to: [`crate::synced_store::LIVE_CAP`]
+    /// and [`crate::synced_store::STORE_CAP`].
+    pub live_cap: u64,
+    pub store_cap: u64,
+}
+
+/// What taking an offer in did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Received {
+    pub merged: Merged,
+    /// The purge hashes of the versions dropped as purged: the offering
+    /// host had not heard of the purge yet.
+    pub purged: Vec<[u8; 32]>,
+}
+
+/// The central side of a bundle from `from`: refused whole, leaving
+/// nothing behind, or taken into `head` with the blobs it needs kept in
+/// `store`. Its blobs wait in a quarantine beside the store and are moved
+/// in only once the whole offer is taken.
+pub fn receive(store: &Store, head: &mut Head, folder: &Folder, from: &str, bytes: &[u8], clock: &mut Log, now_ms: u64) -> Result<Received, Refused> {
+    use crate::synced_folder::{check, check_bundle, missing_in_offer, offer};
+    let bundle = decode_bundle(bytes)?;
+    check_bundle(&check(bundle.manifest.clone(), folder.is_file)?, &bundle.blobs)?;
+    // Checked whole first: a purged version's blob is the offer's, not a
+    // stray, but it is never kept.
+    let (kept, purged) = unpurged(bundle.manifest, folder);
+    let sent = check(kept, folder.is_file)?;
+    // The folder's lock from here on: no sweep removes a blob counted as
+    // kept before the head that names it is taken.
+    let mut quarantine = store.quarantine().map_err(|_| Refused::NotKept)?;
+    let needed = missing_in_offer(head, &sent, from, folder.members, now_ms, |b| store.len(b).is_some())?;
+    if needed.iter().any(|b| !bundle.blobs.contains_key(b)) {
+        return Err(Refused::MissingBlob);
+    }
+    let mut taken = head.clone();
+    let merged = offer(&mut taken, &sent, from, folder.members, clock, now_ms)?;
+    // The live files and the copies set aside, each blob once.
+    let live: BTreeSet<Blob> = taken.files.values().chain(merged.aside.iter().map(|(_, v)| v)).filter_map(|v| v.blob).collect();
+    let size = |b: &Blob| bundle.blobs.get(b).map(|bytes| bytes.len() as u64).or_else(|| store.len(b)).unwrap_or(0);
+    if live.iter().map(size).sum::<u64>() > folder.live_cap {
+        return Err(Refused::Full);
+    }
+    // Every folder's store on this host together, with the blobs this
+    // offer adds: measured before any is written, and taken in under the
+    // same host-wide lock (after the folder's, always in that order).
+    let _host = store.host_lock().map_err(|_| Refused::NotKept)?;
+    if store.host_bytes() + needed.iter().map(size).sum::<u64>() > folder.store_cap {
+        return Err(Refused::Full);
+    }
+    for b in &needed {
+        quarantine.hold(b, &bundle.blobs[b]).map_err(|_| Refused::NotKept)?;
+    }
+    quarantine.take_in().map_err(|_| Refused::NotKept)?;
+    *head = taken;
+    Ok(Received { merged, purged })
+}
+
+/// The member side before it [detects](crate::synced_folder::detect):
+/// the wiki's pages in `shared` as they are on disk, each read through no
+/// link and kept in `store`. Refused whole when a page is past 1 MiB or
+/// the pages pass [`crate::synced_store::WIKI_CAP`]: the wiki is over size.
+pub fn snapshot(store: &Store, shared: &std::path::Path, projects: &[String]) -> anyhow::Result<Disk> {
+    let mut disk = Disk::new();
+    for (path, bytes) in crate::team_memory::wiki_files(shared, projects)? {
+        disk.insert(path, store.put(&bytes)?);
+    }
+    Ok(disk)
+}
+
+/// The member side after it [took](crate::synced_folder::take) the head:
+/// each page `taken` holds that `disk` (what [`snapshot`] read) lacks is
+/// written from `store`, through no link; each page it deletes, and each
+/// it [left out](crate::synced_folder::Taken::left_out), is removed, so the
+/// next detect does not offer it again as new (Kevin a112, B6). A page
+/// changed on disk since `disk` was read is left as it is; a page that
+/// cannot be written is skipped. Gives how many were skipped, for the log
+/// (a count, never a path).
+pub fn write_taken(store: &Store, shared: &std::path::Path, projects: &[String], disk: &Disk, taken: &Taken) -> anyhow::Result<usize> {
+    use crate::team_memory::{wiki_bytes, wiki_put, wiki_remove};
+    use sha2::{Digest, Sha256};
+    // A page changed since the round read it keeps the change: it is the
+    // next round's to offer.
+    let as_read = |path: &str| {
+        let now = wiki_bytes(shared, path, projects).map(|b| Blob(Sha256::digest(&b).into()));
+        now.as_ref() == disk.get(path)
+    };
+    // A page that cannot be written (a link planted at its path) is
+    // skipped, counted for the log, and the round goes on.
+    let mut skipped = 0;
+    for (path, v) in &taken.files {
+        let done = match v.blob {
+            Some(b) if disk.get(path) != Some(&b) && as_read(path) => {
+                let bytes = store.get(&b).ok_or_else(|| anyhow::anyhow!("a page's blob is not kept"))?;
+                wiki_put(shared, path, &bytes, projects)
+            }
+            None if disk.contains_key(path) && as_read(path) => wiki_remove(shared, path, projects),
+            _ => Ok(()),
+        };
+        skipped += usize::from(done.is_err());
+    }
+    for path in taken.left_out.iter().filter(|p| as_read(p)) {
+        skipped += usize::from(wiki_remove(shared, path, projects).is_err());
+    }
+    Ok(skipped)
+}
+
+/// The member side of the purges this host missed while away (Kevin B1),
+/// applied before it detects: each version of `mine` a purge removes is
+/// dropped, never set aside, its page removed from the wiki in `shared` and
+/// from this host's wiki index kept as `index_dir/index_name`. Gives the
+/// purges' hashes, all the log may say of them.
+pub fn apply_purges(mine: &mut Manifest, folder: &Folder, shared: &std::path::Path, projects: &[String], index_dir: &std::path::Path, index_name: &str) -> anyhow::Result<Vec<[u8; 32]>> {
+    let (kept, purged) = unpurged(mine.clone(), folder);
+    let gone: Vec<String> = mine.keys().filter(|p| !kept.contains_key(*p)).cloned().collect();
+    let mut index = crate::team_memory::WikiIndex::load(index_dir, index_name);
+    let mut forgot = false;
+    for path in &gone {
+        crate::team_memory::wiki_remove(shared, path, projects)?;
+        forgot |= index.forget(path);
+    }
+    if forgot {
+        index.save(index_dir, index_name)?;
+    }
+    *mine = kept;
+    Ok(purged)
+}
+
+/// What was dropped from offers and already logged, by host: each path
+/// and purge once while the daemon runs (Kevin a112, C1), not on every
+/// round a host offers it again.
+#[derive(Debug, Default)]
+pub struct DropLog(BTreeSet<(String, String)>);
+
+impl DropLog {
+    /// The lines to log for `got`, an offer from `from`, not logged yet.
+    pub fn lines(&mut self, kind: &str, workspace: &str, from: &str, got: &Received) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut once = |what: String, line: String| {
+            if self.0.insert((from.to_string(), format!("{kind}\0{workspace}\0{what}"))) {
+                out.push(line);
+            }
+        };
+        for (path, s) in &got.merged.dropped {
+            let line = format!("{kind} of {workspace}: dropped {path} from {from}, stamped {}.{} by {}, older than the 30 days kept", s.ms, s.n, s.member);
+            once(format!("path {path}"), line);
+        }
+        for hash in &got.purged {
+            let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+            once(format!("purge {hex}"), format!("{kind} of {workspace}: dropped a purged file ({hex}) from {from}"));
+        }
+        out
+    }
+}
+
+/// `m` without the versions a purge in `folder` removes, and the hash of
+/// each purge that removed one, once. Applied before anything is taken,
+/// on either side: what it drops is never set aside.
+pub fn unpurged(mut m: Manifest, folder: &Folder) -> (Manifest, Vec<[u8; 32]>) {
+    let mut purged = Vec::new();
+    m.retain(|path, v| match folder.purges.iter().find(|p| p.covers(folder.kind, folder.workspace, path, v)) {
+        Some(p) => {
+            if !purged.contains(&p.hash) {
+                purged.push(p.hash);
+            }
+            false
+        }
+        None => true,
+    });
+    (m, purged)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::synced_folder::{Version, check};
+    /// 1 MiB, the spec's cap on a page.
+    const MIB: u64 = 1_048_576;
+    use moonlet_proto::types::Stamp;
+
+    const T0: u64 = 1_794_823_200_000;
+
+    fn stamp(ms: u64, n: u32, member: &str) -> Stamp {
+        Stamp { ms, n, member: member.into() }
+    }
+
+    fn page(stamp: Stamp, blob: Option<Blob>) -> Version {
+        Version { stamp, blob, base: None }
+    }
+
+    fn sha(bytes: &[u8]) -> Blob {
+        use sha2::{Digest, Sha256};
+        Blob(Sha256::digest(bytes).into())
+    }
+
+    /// A central host `central` of an account with member `lap`.
+    struct Central {
+        _team: tempfile::TempDir,
+        store: Store,
+        head: Head,
+        clock: Log,
+        members: BTreeSet<String>,
+        purges: Vec<Purge>,
+        live_cap: u64,
+        store_cap: u64,
+    }
+
+    impl Central {
+        fn new() -> Central {
+            let team = tempfile::tempdir().unwrap();
+            let store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
+            let members = BTreeSet::from(["central".to_string(), "lap".to_string()]);
+            Central { _team: team, store, head: Head::default(), clock: Log::new("central"), members, purges: Vec::new(), live_cap: crate::synced_store::LIVE_CAP, store_cap: crate::synced_store::STORE_CAP }
+        }
+
+        fn receive(&mut self, from: &str, m: Manifest, blobs: &[&[u8]]) -> Result<Received, Refused> {
+            let bytes = encode_bundle(&check(m, |_| true).unwrap(), &blobs.iter().map(|b| (sha(b), b.to_vec())).collect());
+            let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &self.members, purges: &self.purges, live_cap: self.live_cap, store_cap: self.store_cap };
+            receive(&self.store, &mut self.head, &folder, from, &bytes, &mut self.clock, T0)
+        }
+
+        /// Every file under the store's folder but its lock.
+        fn files(&self) -> Vec<String> {
+            fn walk(at: &std::path::Path, root: &std::path::Path, out: &mut Vec<String>) {
+                for e in std::fs::read_dir(at).unwrap().flatten() {
+                    if e.file_type().unwrap().is_dir() {
+                        walk(&e.path(), root, out);
+                    } else {
+                        out.push(e.path().strip_prefix(root).unwrap().display().to_string());
+                    }
+                }
+            }
+            let mut out = Vec::new();
+            walk(self.store.dir(), self.store.dir(), &mut out);
+            out.retain(|f| f != "lock");
+            out.sort();
+            out
+        }
+    }
+
+    fn hex(s: &str) -> Vec<u8> {
+        let s: String = s.split_whitespace().collect();
+        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    }
+
+    /// SHA-256 of `abc`, from FIPS 180-2's worked example.
+    const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    fn one_page() -> Checked {
+        let v = Version { stamp: Stamp { ms: T0, n: 1, member: "mini".into() }, blob: Some(Blob(hex(ABC).try_into().unwrap())), base: None };
+        check(Manifest::from([("index.md".to_string(), v)]), |_| true).unwrap()
+    }
+
+    /// One page and its blob, as bytes worked out by hand.
+    #[test]
+    fn a_bundle_has_one_byte_form() {
+        let id = Blob(hex(ABC).try_into().unwrap());
+        let bytes = encode_bundle(&one_page(), &BTreeMap::from([(id, b"abc".to_vec())]));
+        let manifest = format!(
+            "4d534631 00000001 0008 696e6465782e6d64 {:016x} 00000001 04 6d696e69 01 {ABC} 00",
+            T0
+        );
+        let want = hex(&format!("4d534231 {:08x} {manifest} 00000001 {ABC} 00000003 616263", hex(&manifest).len()));
+        assert_eq!(bytes, want);
+        let back = decode_bundle(&bytes).unwrap();
+        assert_eq!(back.manifest, one_page().files().clone());
+        assert_eq!(back.blobs, BTreeMap::from([(id, b"abc".to_vec())]));
+    }
+
+    /// Lengths past their caps are refused from the length alone: none of
+    /// these bundles holds the bytes it claims.
+    #[test]
+    fn a_bundle_is_refused_by_its_lengths_before_their_bytes_are_read() {
+        let head = |manifest_len: u64| [b"MSB1".as_slice(), &(manifest_len as u32).to_be_bytes()].concat();
+        assert_eq!(decode_bundle(&head(8_388_609)), Err(Refused::TooBig));
+        let m = encode_bundle(&one_page(), &BTreeMap::new());
+        let blob = |len: u64| [&m[..m.len() - 4], &1u32.to_be_bytes(), &[7u8; 32], &(len as u32).to_be_bytes()].concat();
+        assert_eq!(decode_bundle(&blob(MIB + 1)), Err(Refused::TooBig));
+        assert_eq!(decode_bundle(&blob(MIB)), Err(Refused::Malformed), "at the cap, only cut short");
+        // 65 blobs of 1 MiB pass 64 MiB, refused at the 65th's length.
+        let mut many = [&m[..m.len() - 4], &65u32.to_be_bytes()].concat();
+        for n in 0..64u8 {
+            many.extend_from_slice(&[n; 32]);
+            many.extend_from_slice(&(MIB as u32).to_be_bytes());
+            many.extend(std::iter::repeat_n(n, MIB as usize));
+        }
+        many.extend_from_slice(&[64u8; 32]);
+        many.extend_from_slice(&1u32.to_be_bytes());
+        assert_eq!(decode_bundle(&many), Err(Refused::TooBig));
+        assert_eq!(decode_bundle(&[&m[..], b"x"].concat()), Err(Refused::Malformed), "bytes after its end");
+        let mut twice = [&m[..m.len() - 4], &2u32.to_be_bytes()].concat();
+        for _ in 0..2 {
+            twice.extend_from_slice(&[1u8; 32]);
+            twice.extend_from_slice(&1u32.to_be_bytes());
+            twice.push(b'x');
+        }
+        assert_eq!(decode_bundle(&twice), Err(Refused::NotCanonical), "a blob twice");
+    }
+
+    #[test]
+    fn an_offer_taken_in_keeps_its_blobs_in_the_store_and_leaves_no_quarantine() {
+        let mut c = Central::new();
+        let v = page(stamp(T0, 0, "lap"), Some(sha(b"abc")));
+        let got = c.receive("lap", Manifest::from([("index.md".to_string(), v.clone())]), &[b"abc"]).unwrap();
+        assert_eq!(got, Received::default());
+        assert_eq!(c.head.files, Manifest::from([("index.md".to_string(), v)]));
+        assert_eq!(c.store.get(&sha(b"abc")), Some(b"abc".to_vec()));
+        assert_eq!(c.files(), [format!("objects/ba/{ABC}")]);
+    }
+
+    #[test]
+    fn a_refused_offer_leaves_nothing_in_the_store_or_the_head() {
+        let mut c = Central::new();
+        let m = |blob: Blob| Manifest::from([("index.md".to_string(), page(stamp(T0, 0, "lap"), Some(blob)))]);
+        // Its blob neither sent nor kept.
+        assert_eq!(c.receive("lap", m(sha(b"abc")), &[]), Err(Refused::MissingBlob));
+        // Sent with a blob the manifest does not name.
+        assert_eq!(c.receive("lap", m(sha(b"abc")), &[b"abc", b"other"]), Err(Refused::StrayBlob));
+        // Another member's change, inside the 30 days.
+        let theirs = Manifest::from([("index.md".to_string(), page(stamp(T0, 0, "central"), Some(sha(b"abc"))))]);
+        assert_eq!(c.receive("lap", theirs, &[b"abc"]), Err(Refused::NotYours));
+        assert_eq!(c.head, Head::default());
+        assert_eq!(c.files(), Vec::<String>::new());
+    }
+
+    /// A crash while an offer is held leaves its quarantine: the next load
+    /// removes it.
+    #[test]
+    fn a_quarantine_left_by_a_crash_is_removed_on_load() {
+        let c = Central::new();
+        // What a daemon killed while it held an offer leaves: its lock goes
+        // with the process, its quarantine stays.
+        let left = c.store.dir().join("quarantine/0123456789abcdef0123456789abcdef");
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::write(left.join(ABC), b"abc").unwrap();
+        assert_eq!(c.files().len(), 1);
+        c.store.load(&mut Log::new("central"), T0, &[]).unwrap();
+        assert_eq!(c.files(), Vec::<String>::new());
+        assert!(!c.store.dir().join("quarantine").exists());
+    }
+
+    /// Two pages fill a folder held to 8 bytes; a byte more is refused,
+    /// and the head keeps what it had.
+    #[test]
+    fn an_offer_that_would_pass_the_folders_cap_is_refused_whole() {
+        let mut c = Central::new();
+        c.live_cap = 8;
+        let m = |name: &str, n: u32, blob: &[u8]| Manifest::from([(name.to_string(), page(stamp(T0, n, "lap"), Some(sha(blob))))]);
+        c.receive("lap", m("team/a.md", 0, b"abcd"), &[b"abcd"]).unwrap();
+        c.receive("lap", m("team/b.md", 1, b"efgh"), &[b"efgh"]).unwrap();
+        let full = c.head.clone();
+        assert_eq!(full.files.len(), 2);
+        assert_eq!(c.receive("lap", m("team/one.md", 2, b"x"), &[b"x"]), Err(Refused::Full));
+        assert_eq!(c.head, full);
+        assert_eq!(c.store.get(&sha(b"x")), None);
+    }
+
+    /// `sha256("wiki\0ws-1\0team/x.md")`, worked out with `shasum`.
+    const X_HASH: &str = "db91162cc93bf67cdf1f910c1a2743a179d76687bb9116852b7b20c2e8d1b04e";
+
+    /// A host that missed a purge offers the page again, and an edit made
+    /// on top of it: both are dropped, never set aside, their blobs never
+    /// kept, and only the purge's hash is said.
+    #[test]
+    fn an_offer_from_a_host_that_missed_a_purge_brings_nothing_of_the_page_back() {
+        let mut c = Central::new();
+        let old = stamp(T0 - 10, 0, "lap");
+        c.purges.push(Purge::new("wiki", "ws-1", "team/x.md", old.clone()));
+        let edited = Version { stamp: stamp(T0, 0, "lap"), blob: Some(sha(b"edit")), base: Some(old.clone()) };
+        for v in [page(old, Some(sha(b"x"))), edited] {
+            let blob = v.blob.unwrap();
+            let bytes: &[u8] = if blob == sha(b"x") { b"x" } else { b"edit" };
+            let got = c.receive("lap", Manifest::from([("team/x.md".to_string(), v)]), &[bytes]).unwrap();
+            assert_eq!(got, Received { merged: Merged::default(), purged: vec![hex(X_HASH).try_into().unwrap()] });
+            assert_eq!(c.store.get(&blob), None);
+        }
+        assert_eq!(c.head, Head::default());
+        assert_eq!(c.files(), Vec::<String>::new());
+    }
+
+    /// The same dropped version offered on every round is logged once per
+    /// host and path; a purged one names only the purge's hash.
+    #[test]
+    fn a_dropped_version_is_logged_once_per_path_and_host() {
+        let old = stamp(T0 - 31 * 86_400_000, 2, "central");
+        let got = Received {
+            merged: Merged { dropped: vec![("team/a.md".into(), old.clone())], ..Merged::default() },
+            purged: vec![hex(X_HASH).try_into().unwrap()],
+        };
+        let mut log = DropLog::default();
+        assert_eq!(
+            log.lines("wiki", "ws-1", "lap", &got),
+            [
+                "wiki of ws-1: dropped team/a.md from lap, stamped 1792144800000.2 by central, older than the 30 days kept".to_string(),
+                format!("wiki of ws-1: dropped a purged file ({X_HASH}) from lap"),
+            ]
+        );
+        assert_eq!(log.lines("wiki", "ws-1", "lap", &got), Vec::<String>::new());
+        assert_eq!(log.lines("wiki", "ws-1", "mini", &got).len(), 2, "another host");
+    }
+
+    /// A member host with its own team folder and wiki.
+    struct Host {
+        team: tempfile::TempDir,
+        store: Store,
+        clock: Log,
+        mine: Manifest,
+    }
+
+    impl Host {
+        fn new(name: &str) -> Host {
+            let team = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(team.path().join(".shared/ws-1/wiki/team")).unwrap();
+            std::fs::create_dir_all(team.path().join(".shared/ws-1/wiki/projects")).unwrap();
+            let store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
+            Host { team, store, clock: Log::new(name), mine: Manifest::new() }
+        }
+
+        fn shared(&self) -> std::path::PathBuf {
+            self.team.path().join(".shared/ws-1")
+        }
+
+        fn page(&self, path: &str) -> Option<String> {
+            std::fs::read_to_string(self.shared().join("wiki").join(path)).ok()
+        }
+
+        fn write(&self, path: &str, text: &str) {
+            std::fs::write(self.shared().join("wiki").join(path), text).unwrap();
+        }
+
+        /// Detects, offers all it has to `c`, takes the head back and
+        /// writes it out: one round.
+        fn round(&mut self, c: &mut Central, now: u64) -> Result<Received, Refused> {
+            let disk = snapshot(&self.store, &self.shared(), &[]).unwrap();
+            let sent = crate::synced_folder::detect(&mut self.clock, now, &self.mine, &disk);
+            let checked = check(sent.clone(), |_| true).unwrap();
+            let blobs = checked.files().values().filter_map(|v| v.blob).map(|b| (b, self.store.get(&b).unwrap())).collect();
+            let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
+            let me = self.clock.member().to_string();
+            let got = receive(&c.store, &mut c.head, &folder, &me, &encode_bundle(&checked, &blobs), &mut c.clock, now)?;
+            for b in c.head.files.values().filter_map(|v| v.blob) {
+                self.store.put(&c.store.get(&b).unwrap()).unwrap();
+            }
+            let taken = crate::synced_folder::take(&mut self.clock, now, &sent, &sent, &c.head.files);
+            write_taken(&self.store, &self.shared(), &[], &disk, &taken).unwrap();
+            self.mine = taken.files;
+            Ok(got)
+        }
+    }
+
+    #[test]
+    fn a_page_written_on_one_host_reaches_the_others_disk_through_the_central_host() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("team/naming.md", "# Naming\nkebab-case\n");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        assert_eq!(mini.page("team/naming.md").as_deref(), Some("# Naming\nkebab-case\n"));
+        let mode = std::fs::metadata(mini.shared().join("wiki/team/naming.md")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        // Deleted on mini, gone from lap after its next round.
+        std::fs::remove_file(mini.shared().join("wiki/team/naming.md")).unwrap();
+        mini.round(&mut c, T0 + 2).unwrap();
+        lap.round(&mut c, T0 + 3).unwrap();
+        assert_eq!(lap.page("team/naming.md"), None);
+    }
+
+    /// A link in the wiki is never read or written through: a page made a
+    /// link is not sent, and a folder made a link refuses the write.
+    #[test]
+    fn a_round_reads_and_writes_no_page_through_a_link() {
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret"), "token").unwrap();
+        let lap = Host::new("lap");
+        std::os::unix::fs::symlink(outside.path().join("secret"), lap.shared().join("wiki/team/leak.md")).unwrap();
+        assert_eq!(snapshot(&lap.store, &lap.shared(), &[]).unwrap(), Disk::new());
+
+        let mini = Host::new("mini");
+        std::fs::remove_dir(mini.shared().join("wiki/team")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), mini.shared().join("wiki/team")).unwrap();
+        let b = mini.store.put(b"planted").unwrap();
+        let taken = Taken { files: Manifest::from([("team/x.md".to_string(), page(stamp(T0, 0, "lap"), Some(b)))]), left_out: Vec::new() };
+        assert_eq!(write_taken(&mini.store, &mini.shared(), &[], &Disk::new(), &taken).unwrap(), 1);
+        assert!(!outside.path().join("x.md").exists());
+    }
+
+    #[test]
+    fn a_wiki_with_a_page_past_1_mib_or_past_64_mib_in_all_is_not_read_for_a_round() {
+        let lap = Host::new("lap");
+        lap.write("team/big.md", &"x".repeat(MIB as usize + 1));
+        assert!(snapshot(&lap.store, &lap.shared(), &[]).is_err());
+        std::fs::remove_file(lap.shared().join("wiki/team/big.md")).unwrap();
+        for n in 0..65 {
+            lap.write(&format!("team/p{n}.md"), &"x".repeat(MIB as usize));
+        }
+        assert!(snapshot(&lap.store, &lap.shared(), &[]).is_err());
+        std::fs::remove_file(lap.shared().join("wiki/team/p64.md")).unwrap();
+        assert_eq!(snapshot(&lap.store, &lap.shared(), &[]).unwrap().len(), 64);
+    }
+
+    /// Kevin a112, B6: the head forgot the delete while mini was away, so
+    /// mini's copy is left out of what it takes, and removed from its disk
+    /// before its next detect: it never comes back as a new page.
+    #[test]
+    fn a_page_deleted_while_a_host_was_away_31_days_exists_on_no_host_after_its_next_round() {
+        const DAY: u64 = 86_400_000;
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("team/x.md", "x\n");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        assert_eq!(mini.page("team/x.md").as_deref(), Some("x\n"));
+        std::fs::remove_file(lap.shared().join("wiki/team/x.md")).unwrap();
+        lap.round(&mut c, T0 + 2).unwrap();
+        let back = T0 + 31 * DAY;
+        crate::synced_folder::prune(&mut c.head, back);
+        mini.round(&mut c, back).unwrap();
+        assert_eq!(mini.page("team/x.md"), None);
+        mini.round(&mut c, back + 1).unwrap();
+        lap.round(&mut c, back + 2).unwrap();
+        assert_eq!((lap.page("team/x.md"), mini.page("team/x.md")), (None, None));
+        assert!(!c.head.files.contains_key("team/x.md"));
+    }
+
+    /// Kevin B1: a page is purged while mini is offline, and mini edited it
+    /// meanwhile. Back, mini drops both before its round: the page is gone
+    /// from its disk and its wiki index, nothing of it reaches the central
+    /// host, and only the purge's hash is said.
+    #[test]
+    fn a_purge_made_while_a_host_was_offline_removes_its_page_there_before_its_next_round() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("team/x.md", "# Secret plan\n");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        let state = mini.team.path().join("state");
+        let mut index = crate::team_memory::WikiIndex::default();
+        index.refresh(&mini.shared(), &[], &mut u64::MAX.clone());
+        index.save(&state, "wiki-index/ws-1.json").unwrap();
+        assert!(std::fs::read_to_string(state.join("wiki-index/ws-1.json")).unwrap().contains("Secret plan"));
+        // mini goes offline and edits the page; the purge is made meanwhile.
+        mini.write("team/x.md", "# Secret plan, v2\n");
+        let through = c.head.files["team/x.md"].stamp.clone();
+        c.purges.push(Purge::new("wiki", "ws-1", "team/x.md", through));
+        c.head.files.remove("team/x.md");
+
+        let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
+        let shared = mini.shared();
+        let said = apply_purges(&mut mini.mine, &folder, &shared, &[], &state, "wiki-index/ws-1.json").unwrap();
+        assert_eq!(said, [<[u8; 32]>::try_from(hex(X_HASH)).unwrap()]);
+        assert_eq!(mini.page("team/x.md"), None);
+        let kept = std::fs::read_to_string(state.join("wiki-index/ws-1.json")).unwrap();
+        assert!(!kept.contains("team/x.md") && !kept.contains("Secret plan"), "{kept}");
+        let got = mini.round(&mut c, T0 + 2).unwrap();
+        assert_eq!(got, Received::default());
+        assert!(!c.head.files.contains_key("team/x.md"));
+        assert_eq!(c.store.get(&sha(b"# Secret plan, v2\n")), None);
+    }
+
+    /// The host's stores together are held to their cap: another
+    /// workspace's store counts too.
+    #[test]
+    fn an_offer_that_would_take_the_hosts_stores_past_their_cap_is_refused_whole() {
+        let mut c = Central::new();
+        c.store_cap = 10;
+        let other = Store::open(c._team.path(), "wiki", "ws-2", &["ws-2".to_string()]).unwrap();
+        other.put(b"1234567").unwrap();
+        let m = |name: &str, n: u32, blob: &[u8]| Manifest::from([(name.to_string(), page(stamp(T0, n, "lap"), Some(sha(blob))))]);
+        c.receive("lap", m("team/a.md", 0, b"abc"), &[b"abc"]).unwrap();
+        let before = c.head.clone();
+        assert_eq!(c.receive("lap", m("team/b.md", 1, b"d"), &[b"d"]), Err(Refused::Full));
+        assert_eq!((c.head == before, c.store.get(&sha(b"d"))), (true, None));
+    }
+
+    /// A page edited after the round read the wiki is not written over or
+    /// removed: the edit is the next round's change.
+    #[test]
+    fn a_page_edited_during_a_round_keeps_its_edit() {
+        let lap = Host::new("lap");
+        lap.write("team/a.md", "read\n");
+        lap.write("team/b.md", "read\n");
+        let disk = snapshot(&lap.store, &lap.shared(), &[]).unwrap();
+        lap.write("team/a.md", "edited meanwhile\n");
+        lap.write("team/b.md", "edited meanwhile\n");
+        let theirs = lap.store.put(b"theirs\n").unwrap();
+        let taken = Taken {
+            files: Manifest::from([("team/a.md".to_string(), page(stamp(T0, 0, "mini"), Some(theirs)))]),
+            left_out: vec!["team/b.md".to_string()],
+        };
+        write_taken(&lap.store, &lap.shared(), &[], &disk, &taken).unwrap();
+        assert_eq!(lap.page("team/a.md").as_deref(), Some("edited meanwhile\n"));
+        assert_eq!(lap.page("team/b.md").as_deref(), Some("edited meanwhile\n"));
+    }
+
+    /// The errors of writing or removing a page name no page: they reach
+    /// the app.
+    #[test]
+    fn a_rounds_errors_name_no_page() {
+        use crate::team_memory::{wiki_put, wiki_remove};
+        let outside = tempfile::tempdir().unwrap();
+        let mini = Host::new("mini");
+        std::fs::remove_dir(mini.shared().join("wiki/team")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), mini.shared().join("wiki/team")).unwrap();
+        let err = wiki_put(&mini.shared(), "team/secret-plan.md", b"x", &[]).unwrap_err().to_string();
+        assert!(!err.contains("secret-plan"), "{err}");
+        let err = wiki_remove(&mini.shared(), "team/secret-plan.md", &[]).unwrap_err().to_string();
+        assert!(!err.contains("secret-plan"), "{err}");
+    }
+
+    #[test]
+    fn a_link_at_one_pages_path_skips_that_page_and_the_round_goes_on() {
+        let outside = tempfile::tempdir().unwrap();
+        let mini = Host::new("mini");
+        std::os::unix::fs::symlink(outside.path().join("x"), mini.shared().join("wiki/team/a.md")).unwrap();
+        let (a, b) = (mini.store.put(b"a\n").unwrap(), mini.store.put(b"b\n").unwrap());
+        let taken = Taken {
+            files: Manifest::from([
+                ("team/a.md".to_string(), page(stamp(T0, 0, "lap"), Some(a))),
+                ("team/b.md".to_string(), page(stamp(T0, 1, "lap"), Some(b))),
+            ]),
+            left_out: Vec::new(),
+        };
+        let skipped = write_taken(&mini.store, &mini.shared(), &[], &Disk::new(), &taken).unwrap();
+        assert_eq!(skipped, 1);
+        assert_eq!(mini.page("team/b.md").as_deref(), Some("b\n"));
+        assert!(!outside.path().join("x").exists());
+    }
+}

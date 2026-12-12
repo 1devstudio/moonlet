@@ -52,6 +52,7 @@ pub mod seams;
 pub mod sync;
 pub mod synced_folder;
 pub mod synced_store;
+pub mod synced_transfer;
 pub mod tailnet;
 pub mod term;
 pub mod terminal;
