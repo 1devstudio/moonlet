@@ -72,7 +72,9 @@ describe("keep in sync", () => {
       // Already gone.
     }
     restoreAccount(w, shared);
-    // Its project goes too, and the window leaves the host's workspace.
+    // Its project goes too, and the window leaves the host's workspace. The
+    // page goes first, so no tabs it still means to save land after the reset.
+    await browser.refresh();
     resetToBaseline(w);
     await resetWindow(w);
   });
