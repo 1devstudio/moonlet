@@ -163,6 +163,25 @@ impl Store {
     }
 }
 
+/// Whether `e`, an error of [`Store::load`], says the folder's head and
+/// every night are lost, so it needs a resync; any other error (its lock
+/// not taken) passes and is tried again.
+pub fn needs_resync(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<NeedsResync>().is_some()
+}
+
+/// The error of a folder whose head and every night are lost.
+#[derive(Debug)]
+struct NeedsResync;
+
+impl std::fmt::Display for NeedsResync {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("this synced folder's head cannot be read: it needs a resync")
+    }
+}
+
+impl std::error::Error for NeedsResync {}
+
 impl Store {
     /// Saves `head` as `head.json`, at most once a second: a save sooner
     /// waits for the next one or for [`Self::flush`].
@@ -265,7 +284,7 @@ impl Store {
             None => match nights.iter().find_map(|n| read_capped(n, HEAD_CAP).and_then(|b| parse_head(&b))) {
                 Some(head) => head,
                 None if std::fs::symlink_metadata(&file).is_err() && nights.is_empty() => Head::default(),
-                None => bail!("this synced folder's head cannot be read: it needs a resync"),
+                None => return Err(NeedsResync.into()),
             },
         };
         // Whichever copy it is, a purge recorded since it was written
@@ -619,7 +638,13 @@ mod tests {
         for night in ["2026-12-05", "2026-12-06"] {
             std::fs::write(store.dir().join("nights").join(format!("{night}.json")), b"").unwrap();
         }
-        assert!(load().is_err(), "needs a resync");
+        assert!(load().is_err_and(|e| needs_resync(&e)), "needs a resync");
+        // A store whose lock cannot be taken is not lost: it is tried
+        // again, never taken over by the central host's tree (#832).
+        std::fs::write(store.dir().join("head.json"), head_bytes(&newer).unwrap()).unwrap();
+        let _ = std::fs::remove_file(store.dir().join("lock"));
+        std::fs::create_dir_all(store.dir().join("lock/x")).unwrap();
+        assert!(load().is_err_and(|e| !needs_resync(&e)));
         let fresh = tempfile::tempdir().unwrap();
         assert_eq!(open(fresh.path()).load(&mut Log::new("mini.bbbbbb"), T0, &Purges::default()).unwrap(), Head::default());
     }

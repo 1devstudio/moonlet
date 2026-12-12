@@ -225,6 +225,9 @@ impl MemberFolders {
                 None => match Store::open(&p.team, "wiki", &ws_owned, &p.workspaces) {
                     Ok(store) => match load_mine(&store, &mut p.clock, now) {
                         Ok(mine) => Mine { store, mine, night: None, seen: Seen::new(), adopt: false },
+                        // Only a head and nights that are lost: any other
+                        // error is tried again at the next tick.
+                        Err(e) if !moonlet_core::synced_store::needs_resync(&e) => return (None, Err(e), p),
                         Err(e) => {
                             tracing::warn!("a synced folder takes its central host's tree: {e:#}");
                             Mine { store, mine: Manifest::new(), night: None, seen: Seen::new(), adopt: true }
