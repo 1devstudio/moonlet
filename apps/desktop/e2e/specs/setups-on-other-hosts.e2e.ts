@@ -27,6 +27,9 @@ const dialog = '//div[@role="dialog"][@aria-label="Add host"]';
 
 const centralApp = <T>(method: string, params: object = {}) => socketRpc<T>(sock, env, method, params, readFileSync(join(home, "run", "app-token"), "utf8").trim());
 
+/** The account's id of studio-mini's setup of `command`. */
+const setupId = (command: string) => `${MINI}|${identity.origin}|${identity.root}|${command}`;
+
 /** studio-mini's setup records, as its daemon writes them into the account. */
 function studioMiniReports() {
   const log = `${MINI}.bbbbbb`;
@@ -34,7 +37,7 @@ function studioMiniReports() {
   const at = Date.now();
   const set = (kind: string, id: string, field: string, value: unknown) => ({ stamp: { ms: at, n: seq, member: log }, seq: ++seq, kind, id, op: { set: { field, value } } });
   const setup = (command: string, fields: Record<string, unknown>) =>
-    Object.entries({ project: "shop", identity, command, ...fields }).map(([f, v]) => set("setup", `${MINI}|${identity.origin}|${identity.root}|${command}`, f, v));
+    Object.entries({ project: "shop", identity, command, ...fields }).map(([f, v]) => set("setup", setupId(command), f, v));
   return [
     set("member", log, "name", "studio-mini"),
     ...setup(WAITING, { state: "waiting" }),
@@ -74,20 +77,20 @@ async function endStudioMiniSetups() {
   };
   await browser.waitUntil(stopped, { timeout: 10_000, timeoutMsg: "the central host did not stop" });
   const file = join(home, "account.json");
-  const account = JSON.parse(readFileSync(file, "utf8")) as { changes: { seq: number; stamp: { member: string } }[] };
+  const account = JSON.parse(readFileSync(file, "utf8")) as { changes: object[] };
   const log = `${MINI}.bbbbbb`;
-  let seq = Math.max(0, ...account.changes.filter((c) => c.stamp.member === log).map((c) => c.seq));
+  let seq = Math.max(0, ...(account.changes as { seq: number; stamp: { member: string } }[]).filter((c) => c.stamp.member === log).map((c) => c.seq));
   const at = Date.now();
   for (const command of [WAITING, FAILED]) {
     seq += 1;
-    const id = `${MINI}|${identity.origin}|${identity.root}|${command}`;
-    account.changes.push({ stamp: { ms: at, n: seq, member: log }, seq, kind: "setup", id, op: { set: { field: "state", value: "ready" } } } as (typeof account.changes)[number]);
+    account.changes.push({ stamp: { ms: at, n: seq, member: log }, seq, kind: "setup", id: setupId(command), op: { set: { field: "state", value: "ready" } } });
   }
   writeFileSync(file, JSON.stringify(account));
   execFileSync(join(BIN_DIR, "moonletd"), ["start"], { env, stdio: "pipe" });
-  await browser
-    .waitUntil(() => !rpc<{ project: string }[]>(w, "exec.setups", { all: true }).some((s) => s.project === "shop"), { timeout: 60_000, timeoutMsg: "studio-mini's setups are still listed on this Mac" })
-    .catch((e) => console.warn(String(e)));
+  await browser.waitUntil(() => !rpc<{ project: string }[]>(w, "exec.setups", { all: true }).some((s) => s.project === "shop"), {
+    timeout: 60_000,
+    timeoutMsg: "studio-mini's setups are still listed on this Mac, so later spec files will be asked about them",
+  });
 }
 
 interface Listed {
@@ -111,7 +114,8 @@ describe("setups waiting on another member (X60)", () => {
   });
 
   after(async () => {
-    await endStudioMiniSetups();
+    // Its failure is the spec's, once the rest is cleaned up.
+    const ended = await endStudioMiniSetups().then(() => null, (e: unknown) => e);
     // The app's daemon keeps link.json across specs: leave none.
     await openSettings("Hosts");
     if (name && (await $(`button[title="Remove ${name}"]`).isExisting())) await $(`button[title="Remove ${name}"]`).click();
@@ -122,6 +126,7 @@ describe("setups waiting on another member (X60)", () => {
       // Already gone.
     }
     restoreAccount(w, shared);
+    if (ended) throw ended;
   });
 
   it("asks on this Mac about the setups of a host with no app, and approves one for the account", async () => {
