@@ -212,9 +212,9 @@ pub fn snapshot(store: &Store, shared: &std::path::Path, projects: &[String], se
 /// it [left out](crate::synced_folder::Taken::left_out), is removed, so the
 /// next detect does not offer it again as new (Kevin a112, B6). A page
 /// changed on disk since `disk` was read is left as it is; a page that
-/// cannot be written is skipped. Gives how many were skipped, for the log
-/// (a count, never a path).
-pub fn write_taken(store: &Store, shared: &std::path::Path, projects: &[String], disk: &Disk, taken: &Taken) -> anyhow::Result<usize> {
+/// cannot be written is skipped. Gives the paths skipped, for the round to
+/// keep at the version on disk (the log says only how many).
+pub fn write_taken(store: &Store, shared: &std::path::Path, projects: &[String], disk: &Disk, taken: &Taken) -> anyhow::Result<BTreeSet<String>> {
     use crate::team_memory::{wiki_bytes, wiki_put, wiki_remove};
     use sha2::{Digest, Sha256};
     // A page changed since the round read it keeps the change: it is the
@@ -234,18 +234,22 @@ pub fn write_taken(store: &Store, shared: &std::path::Path, projects: &[String],
         }
     }
     // A page that cannot be written (a link planted at its path) is
-    // skipped, counted for the log, and the round goes on.
-    let mut skipped = 0;
+    // skipped, and the round goes on.
+    let mut skipped = BTreeSet::new();
     for (path, v) in &taken.files {
         let done = match v.blob {
             Some(b) if disk.get(path) != Some(&b) && as_read(path) => blob(&b).and_then(|bytes| wiki_put(shared, path, &bytes, projects)),
             None if disk.contains_key(path) && as_read(path) => wiki_remove(shared, path, projects),
             _ => Ok(()),
         };
-        skipped += usize::from(done.is_err());
+        if done.is_err() {
+            skipped.insert(path.clone());
+        }
     }
     for path in taken.left_out.iter().filter(|p| as_read(p)) {
-        skipped += usize::from(wiki_remove(shared, path, projects).is_err());
+        if wiki_remove(shared, path, projects).is_err() {
+            skipped.insert(path.clone());
+        }
     }
     Ok(skipped)
 }
@@ -335,7 +339,7 @@ pub fn offer_round(m: &mut Member, mine: &mut Manifest, folder: &Folder, clock: 
 pub fn take_round(m: &mut Member, offer: &Offer, fetched: &[u8], is_file: &dyn Fn(&str) -> bool, clock: &mut Log, now_ms: u64) -> anyhow::Result<(Manifest, usize)> {
     let head = checked_head(m, fetched, is_file)?;
     let taken = crate::synced_folder::take(clock, now_ms, &offer.sent, &offer.sent, &head);
-    write_round(m, &offer.disk, taken, now_ms)
+    write_round(m, &offer.disk, &offer.sent, taken, now_ms)
 }
 
 /// A member whose head cannot be read (it needs a resync) takes the
@@ -350,7 +354,7 @@ pub fn adopt_round(m: &mut Member, fetched: &[u8], is_file: &dyn Fn(&str) -> boo
     }
     let disk = snapshot(m.store, m.shared, m.projects, m.seen)?;
     let left_out = disk.keys().filter(|p| !head.contains_key(*p)).cloned().collect();
-    Ok(write_round(m, &disk, crate::synced_folder::Taken { files: head, left_out }, now_ms)?)
+    Ok(write_round(m, &disk, &Manifest::new(), crate::synced_folder::Taken { files: head, left_out }, now_ms)?)
 }
 
 /// The central host's head as `fetched` brought it: checked by the
@@ -373,16 +377,25 @@ fn checked_head(m: &mut Member, fetched: &[u8], is_file: &dyn Fn(&str) -> bool) 
 /// the pages are written the manifest is the member's, though its head
 /// waits to be saved: a save that fails is logged and tried again, never
 /// leaves the pages to be detected as this host's edits.
-fn write_round(m: &mut Member, disk: &Disk, taken: crate::synced_folder::Taken, now_ms: u64) -> anyhow::Result<(Manifest, usize)> {
+fn write_round(m: &mut Member, disk: &Disk, base: &Manifest, mut taken: crate::synced_folder::Taken, now_ms: u64) -> anyhow::Result<(Manifest, usize)> {
     // A blob that does not read stops the round before any page is
     // written. The next round reads every page again, not only those
     // whose stat moved, so a damaged blob of a page this host holds is
     // put whole again.
     let skipped = write_taken(m.store, m.shared, m.projects, disk, &taken).inspect_err(|_| m.seen.clear())?;
+    // A page not written stays at the version its disk holds (`base`, what
+    // the round offered), so the next round writes the head's version
+    // again rather than offer the old text as this host's edit.
+    for path in &skipped {
+        match base.get(path) {
+            Some(v) => taken.files.insert(path.clone(), v.clone()),
+            None => taken.files.remove(path),
+        };
+    }
     if let Err(e) = m.store.save_head(&Head { files: taken.files.clone(), ..Head::default() }, now_ms) {
         tracing::warn!("a synced folder's head cannot be saved yet: {e:#}");
     }
-    Ok((taken.files, skipped))
+    Ok((taken.files, skipped.len()))
 }
 
 /// What was dropped from offers and already logged, by host: each path
@@ -892,6 +905,32 @@ mod tests {
         assert_eq!(lap.page("team/b.md").as_deref(), Some("one"));
     }
 
+    /// A page the round could not write stays at the version its disk
+    /// holds: once it can be written, the next round writes the head's
+    /// version, and never offers the old text back as this host's edit
+    /// (#832).
+    #[test]
+    fn a_page_a_round_could_not_write_is_written_later_and_never_offered_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("team/a.md", "A");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        mini.write("team/a.md", "B");
+        mini.round(&mut c, T0 + 2).unwrap();
+        let team = lap.shared().join("wiki/team");
+        std::fs::set_permissions(&team, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let skipped = lap.round(&mut c, T0 + 3);
+        std::fs::set_permissions(&team, std::fs::Permissions::from_mode(0o700)).unwrap();
+        skipped.unwrap();
+        assert_eq!(lap.page("team/a.md").as_deref(), Some("A"), "not written yet");
+        lap.round(&mut c, T0 + 4).unwrap();
+        assert_eq!(lap.page("team/a.md").as_deref(), Some("B"));
+        assert_eq!((c.head.files["team/a.md"].blob, c.head.files["team/a.md"].stamp.member.as_str()), (Some(sha(b"B")), "mini"));
+    }
+
     #[test]
     fn a_page_written_on_one_host_reaches_the_others_disk_through_the_central_host() {
         use std::os::unix::fs::PermissionsExt;
@@ -926,7 +965,7 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), mini.shared().join("wiki/team")).unwrap();
         let b = mini.store.put(b"planted").unwrap();
         let taken = Taken { files: Manifest::from([("team/x.md".to_string(), page(stamp(T0, 0, "lap"), Some(b)))]), left_out: Vec::new() };
-        assert_eq!(write_taken(&mini.store, &mini.shared(), &[], &Disk::new(), &taken).unwrap(), 1);
+        assert_eq!(write_taken(&mini.store, &mini.shared(), &[], &Disk::new(), &taken).unwrap(), BTreeSet::from(["team/x.md".to_string()]));
         assert!(!outside.path().join("x.md").exists());
     }
 
@@ -1149,7 +1188,7 @@ mod tests {
             left_out: Vec::new(),
         };
         let skipped = write_taken(&mini.store, &mini.shared(), &[], &Disk::new(), &taken).unwrap();
-        assert_eq!(skipped, 1);
+        assert_eq!(skipped.len(), 1);
         assert_eq!(mini.page("team/b.md").as_deref(), Some("b\n"));
         assert!(!outside.path().join("x").exists());
     }
