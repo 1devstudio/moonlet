@@ -10,7 +10,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { $, browser, expect } from "@wdio/globals";
-import { accountSnapshot, BIN_DIR, closeSettings, fill, openSettings, pairingLink, restoreAccount, rightClick, rpc, sel, socketRpc, world } from "../fixtures";
+import { accountSnapshot, BIN_DIR, closeSettings, fill, openSettings, pairingLink, resetToBaseline, resetWindow, restoreAccount, rightClick, rpc, sel, socketRpc, world } from "../fixtures";
 
 const w = world();
 const home = join(w.root, "sync-central-home");
@@ -72,6 +72,9 @@ describe("keep in sync", () => {
       // Already gone.
     }
     restoreAccount(w, shared);
+    // Its project goes too, and the window leaves the host's workspace.
+    resetToBaseline(w);
+    await resetWindow(w);
   });
 
   it("pairs with the host and shows its session", async () => {
