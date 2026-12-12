@@ -433,6 +433,9 @@ pub struct WorkerLink {
     synced: AtomicUsize,
     /// Set while `link.set` applies a change, which says `link.changed` once.
     quiet: AtomicBool,
+    /// The central host said, registering this link, that it keeps synced
+    /// folders (X142 6c): a central host from before says nothing.
+    central_folders: AtomicBool,
     /// Set while the link trades its paired token for a worker link: a
     /// registration asked for meanwhile is the move's to make.
     moving: AtomicBool,
@@ -487,6 +490,7 @@ impl WorkerLink {
             told_asleep: Mutex::new(None),
             synced: AtomicUsize::new(0),
             quiet: AtomicBool::new(false),
+            central_folders: AtomicBool::new(false),
             moving: AtomicBool::new(false),
             account_loop: AtomicU64::new(0),
             clocks: Mutex::new(Clocks::default()),
@@ -887,6 +891,12 @@ impl WorkerLink {
         self.store.lock().unwrap().central().map(|c| c.name.clone())
     }
 
+    /// The link's connection, while it is open and its central host keeps
+    /// synced folders (X142 6c).
+    pub fn folders_host(&self) -> Option<Arc<Host>> {
+        self.host().filter(|_| self.central_folders.load(Ordering::SeqCst))
+    }
+
     /// The link's connection while it is open (X60).
     pub fn host(&self) -> Option<Arc<Host>> {
         self.host.lock().unwrap().clone()
@@ -965,6 +975,7 @@ impl WorkerLink {
     /// Closes the link, if it is open.
     pub fn close(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
+        self.central_folders.store(false, Ordering::SeqCst);
         if let Some(h) = self.host.lock().unwrap().take() {
             h.stop();
         }
@@ -1119,7 +1130,10 @@ impl WorkerLink {
         let params = serde_json::to_value(reg).unwrap();
         match host.request(m::WORKER_REGISTER, params).await {
             // The central host serves copies to registered workers only.
-            Ok(_) => {
+            Ok(reply) => {
+                // One from before 6c answers `true`: no synced folders.
+                let folders = reply.get("synced_folders").and_then(|v| v.as_bool()) == Some(true);
+                self.central_folders.store(folders, Ordering::SeqCst);
                 tracing::debug!(host = %host.id, "registered with the central host");
                 if let Some(sync) = self.sync() {
                     sync.link_up();

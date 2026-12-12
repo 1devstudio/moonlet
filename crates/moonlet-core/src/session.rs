@@ -1119,7 +1119,7 @@ impl SessionManager {
     /// The folder workspace `ws`'s teammates share, for the app's wiki
     /// methods (X142): `ws` is an exact id the daemon knows; errors name no
     /// path.
-    fn wiki_shared(&self, ws: &str) -> Result<(PathBuf, Vec<String>)> {
+    pub fn wiki_shared(&self, ws: &str) -> Result<(PathBuf, Vec<String>)> {
         if !self.list_workspaces().iter().any(|w| w.id == ws) {
             bail!("no such workspace");
         }
@@ -1140,6 +1140,19 @@ impl SessionManager {
     /// teammate reaches it and it is never synced.
     fn wiki_index_file(ws: &str) -> String {
         format!("wiki-index/{ws}.json")
+    }
+
+    /// Where this host keeps workspace `ws`'s wiki index: the folder, and
+    /// the file's name below it (5f).
+    pub fn wiki_index_place(&self, ws: &str) -> (PathBuf, String) {
+        (self.file.parent().unwrap_or(Path::new("/")).to_path_buf(), Self::wiki_index_file(ws))
+    }
+
+    /// Lets go of workspace `ws`'s wiki index held in memory, so the next
+    /// use reads its file again: after a synced folder's purge wrote it
+    /// (X142 6c).
+    pub fn reload_wiki_index(&self, ws: &str) {
+        self.wiki_index.lock().unwrap().remove(ws);
     }
 
     /// Runs `f` on workspace `ws`'s wiki index, loaded from its file the

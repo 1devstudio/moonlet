@@ -2184,3 +2184,40 @@ async fn an_approved_setup_a_restart_of_its_hosts_daemon_ended_runs_again_when_i
     let ran = run_on_air(&book, &session, &["sh", "-c", "test -e node_modules/.set-up && echo set"]).await;
     assert_eq!((ran.stdout.as_str(), ran.status), ("set\n", 0), "{ran:?}");
 }
+
+/// The wiki folder of workspace `ws` in `d`'s team folder, made.
+fn wiki_of(d: &Daemon, ws: &str) -> std::path::PathBuf {
+    let wiki = d.home.path().join("team/.shared").join(ws).join("wiki");
+    std::fs::create_dir_all(wiki.join("team")).unwrap();
+    std::fs::create_dir_all(wiki.join("projects")).unwrap();
+    wiki
+}
+
+/// X142 6c: once the central host turns a workspace's team files on, a
+/// page a teammate writes on one Mac reaches the others' disks through
+/// the central host, and a page deleted on one goes from the others.
+/// With team files off, nothing goes.
+#[tokio::test]
+async fn a_wiki_page_written_on_one_mac_reaches_the_others_once_team_files_are_on() {
+    let fast = [("MOONLET_TEST_TEAM_WATCH_MS", "200")];
+    let (mut mini, addr, book, air) = account_with(&fast, &fast).await;
+    let ws: Vec<Value> = mini.call("workspace.list", json!({})).await;
+    let ws = ws[0]["id"].as_str().unwrap().to_string();
+    let (on_book, on_air) = (wiki_of(&book, &ws), wiki_of(&air, &ws));
+    std::fs::write(on_book.join("team/naming.md"), "# Naming\nkebab-case\n").unwrap();
+    // Off: the page stays on the MacBook.
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert!(!on_air.join("team/naming.md").exists());
+
+    write_into_own_log(&mut mini, "team_files", &ws, "enabled", json!(true)).await;
+    let _ = addr;
+    within(Duration::from_secs(30), "the page on the Air", || async {
+        std::fs::read_to_string(on_air.join("team/naming.md")).ok().as_deref() == Some("# Naming\nkebab-case\n")
+    })
+    .await;
+    std::fs::remove_file(on_air.join("team/naming.md")).unwrap();
+    within(Duration::from_secs(30), "the page gone from the MacBook", || async {
+        !on_book.join("team/naming.md").exists()
+    })
+    .await;
+}

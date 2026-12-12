@@ -1614,27 +1614,14 @@ impl SessionManager {
     }
 }
 
-/// Whether `command` is approved, in `log`, as the setup of the project
-/// whose identity key is `key` ([`permission_records`]).
 /// The [`FOLDER_PURGE`] records that count in `log`, each as a [`Purge`];
 /// one with no hash for its id or no stamp is none.
 fn folder_purges_in(log: &Log) -> Vec<Purge> {
-    let hash = |id: &str| -> Option<[u8; 32]> {
-        let digits = id.as_bytes();
-        if digits.len() != 64 || !digits.iter().all(|d| d.is_ascii_digit() || (b'a'..=b'f').contains(d)) {
-            return None;
-        }
-        let mut out = [0; 32];
-        for (i, b) in out.iter_mut().enumerate() {
-            *b = u8::from_str_radix(&id[2 * i..2 * i + 2], 16).ok()?;
-        }
-        Some(out)
-    };
     permission_records(log, FOLDER_PURGE)
         .into_iter()
         .filter_map(|(id, r)| {
             let through = serde_json::from_value::<Stamp>(r.get("through")?.clone()).ok()?;
-            Some(Purge { hash: hash(&id)?, through })
+            Some(Purge { hash: crate::hash::sha256_from_hex(&id)?, through })
         })
         .collect()
 }
@@ -1643,6 +1630,8 @@ fn team_files_enabled_in(log: &Log, workspace: &str) -> bool {
     permission_records(log, TEAM_FILES).get(workspace).and_then(|r| r.get("enabled")) == Some(&Value::Bool(true))
 }
 
+/// Whether `command` is approved, in `log`, as the setup of the project
+/// whose identity key is `key` ([`permission_records`]).
 fn setup_approved_in(log: &Log, key: &str, command: &str) -> bool {
     permission_records(log, SETUP_APPROVAL).get(key).and_then(|r| r.get(command)) == Some(&Value::Bool(true))
 }
