@@ -875,9 +875,11 @@ fn request_timeout(method: &str) -> Duration {
         || method == moonlet_proto::methods::SESSION_OFFER
         || method == moonlet_proto::methods::SESSION_TRANSCRIPT
         || method == moonlet_proto::methods::SESSION_TRANSCRIPT_FETCH
+        || method == moonlet_proto::methods::FOLDER_PUT
     {
         // A copy's first pack can be a whole repository's history (X60,
-        // X72), and opening one may clone the project first.
+        // X72), and opening one may clone the project first. A wiki
+        // round's pack, sent just before its put, is up to 75 MB (X142).
         600
     } else {
         60
@@ -922,6 +924,13 @@ mod tests {
         assert_eq!(request_timeout("session.archive"), Duration::from_secs(1200));
         // Clean up removes a worktree the same way.
         assert_eq!(request_timeout("project.worktree_remove"), Duration::from_secs(1200));
+    }
+
+    /// X142 6c: a wiki round's put waits for its pack, up to the bundle's
+    /// 75 MB cap, sent just before it: ten minutes, about 1 Mbit/s.
+    #[test]
+    fn waits_for_a_wiki_pack_as_long_as_a_copys() {
+        assert_eq!(request_timeout("folder.put"), Duration::from_secs(600));
     }
 
     #[test]
