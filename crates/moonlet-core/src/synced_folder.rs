@@ -906,6 +906,9 @@ mod tests {
         let at = |ms, n| Version { stamp: stamp(ms, n, "lap"), blob: Some(Blob([1; 32])), base: None };
         let purges = Purges::new([page.clone(), folder.clone()]);
         assert_eq!(purges.covering("wiki", "ws-1", "team/a.md", &at(T0, 1)), Some(page.hash));
+        // The version stamped at the purge's own stamp is purged too.
+        let own = Version { stamp: stamp(T0, 2, "mini"), ..at(T0, 2) };
+        assert_eq!(purges.covering("wiki", "ws-1", "team/a.md", &own), Some(page.hash));
         assert_eq!(purges.covering("wiki", "ws-1", "team/a.md", &at(T0, 3)), Some(folder.hash));
         assert_eq!(purges.covering("wiki", "ws-1", "team/b.md", &at(T0, 4)), Some(folder.hash));
         assert_eq!(purges.covering("wiki", "ws-1", "team/b.md", &at(T0, 6)), None);
