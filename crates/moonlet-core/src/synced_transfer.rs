@@ -223,15 +223,22 @@ pub fn write_taken(store: &Store, shared: &std::path::Path, projects: &[String],
         let now = wiki_bytes(shared, path, projects).map(|b| Blob(Sha256::digest(&b).into()));
         now.as_ref() == disk.get(path)
     };
+    // Each blob to write is checked before any page is written: a round
+    // that cannot read one writes nothing, so its pages and its manifest
+    // stay as they were and none is offered as this host's own edit next
+    // round. Read again to write, so the whole wiki is never held at once.
+    let blob = |b: &Blob| store.get(b).ok_or_else(|| anyhow::anyhow!("a page's blob is not kept"));
+    for (path, v) in &taken.files {
+        if let Some(b) = v.blob.filter(|b| disk.get(path) != Some(b)) {
+            blob(&b)?;
+        }
+    }
     // A page that cannot be written (a link planted at its path) is
     // skipped, counted for the log, and the round goes on.
     let mut skipped = 0;
     for (path, v) in &taken.files {
         let done = match v.blob {
-            Some(b) if disk.get(path) != Some(&b) && as_read(path) => {
-                let bytes = store.get(&b).ok_or_else(|| anyhow::anyhow!("a page's blob is not kept"))?;
-                wiki_put(shared, path, &bytes, projects)
-            }
+            Some(b) if disk.get(path) != Some(&b) && as_read(path) => blob(&b).and_then(|bytes| wiki_put(shared, path, &bytes, projects)),
             None if disk.contains_key(path) && as_read(path) => wiki_remove(shared, path, projects),
             _ => Ok(()),
         };
@@ -821,6 +828,37 @@ mod tests {
         std::fs::File::options().write(true).open(&a).unwrap().set_modified(modified).unwrap();
         let (_, sent) = lap.round_sent(&mut c, T0 + 1).unwrap();
         assert_eq!(sent.blobs.into_values().collect::<Vec<_>>(), [b"abd".to_vec()]);
+    }
+
+    /// A round that cannot read one of the head's blobs writes no page:
+    /// a page written before it would stay on disk while the manifest
+    /// stays old, and the next round would offer it as this host's own
+    /// edit (#832 review).
+    #[test]
+    fn a_round_with_a_damaged_blob_writes_no_page_and_offers_none_as_its_own() {
+        use sha2::{Digest, Sha256};
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        mini.write("team/a.md", "two");
+        mini.write("team/b.md", "one");
+        mini.round(&mut c, T0).unwrap();
+        // lap holds b's blob already, damaged, so the head comes without it.
+        let one = Blob(Sha256::digest(b"one").into());
+        lap.store.put(b"one").unwrap();
+        let name: String = one.0.iter().map(|b| format!("{b:02x}")).collect();
+        std::fs::write(lap.store.dir().join("objects").join(&name[..2]).join(&name), b"oNe").unwrap();
+        let shared = lap.shared();
+        let mut member = Member { store: &mut lap.store, shared: &shared, projects: &[], index_dir: &shared, index_name: "index.json", seen: &mut lap.seen };
+        let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
+        let offer = offer_round(&mut member, &mut lap.mine, &folder, &mut lap.clock, T0 + 1).unwrap();
+        let fetched = bundle_head(&c.store, &c.head, &BTreeSet::from([one]), &|_| true).unwrap();
+        assert!(take_round(&mut member, &offer, &fetched, &|_| true, &mut lap.clock, T0 + 1).is_err());
+        assert_eq!((lap.page("team/a.md"), lap.page("team/b.md")), (None, None), "no page written");
+        let got = lap.round(&mut c, T0 + 2).unwrap();
+        assert_eq!(got.merged.aside, vec![]);
+        assert_eq!((c.head.files["team/a.md"].stamp.member.as_str(), c.head.files["team/b.md"].stamp.member.as_str()), ("mini", "mini"));
+        assert_eq!((lap.page("team/a.md").as_deref(), lap.page("team/b.md").as_deref()), (Some("two"), Some("one")));
     }
 
     #[test]
