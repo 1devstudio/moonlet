@@ -1105,14 +1105,16 @@ fn wiki_paths(shared: &Path, projects: &[String]) -> (PathBuf, String, Vec<Strin
     (home, rel, pages, more)
 }
 
-/// A page's size, change time (ns since the epoch, before it negative)
-/// and inode, as `lstat` gives them.
+/// A page's size, status change time (`ctime`, ns since the epoch) and
+/// inode, as `lstat` gives them. The change time, not the modification
+/// time: a tool can set the modification time back (`cp -p`, `touch -r`),
+/// never the change time.
 pub type PageStat = (u64, i64, u64);
 
 fn page_stat(meta: &std::fs::Metadata) -> PageStat {
     use std::os::unix::fs::MetadataExt;
-    let (size, mtime_ns) = size_and_time(meta);
-    (size, mtime_ns, meta.ino())
+    let ctime_ns = meta.ctime().saturating_mul(1_000_000_000).saturating_add(meta.ctime_nsec());
+    (meta.len(), ctime_ns, meta.ino())
 }
 
 /// Every page of the team's wiki in `shared`, its stat and its bytes, for

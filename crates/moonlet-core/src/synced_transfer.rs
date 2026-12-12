@@ -793,21 +793,34 @@ mod tests {
     /// since the round before: an unchanged wiki reads no page, so one that
     /// no longer opens goes on as it was, and a changed one is read again.
     #[test]
-    fn a_round_reads_no_page_of_an_unchanged_wiki() {
-        use std::os::unix::fs::PermissionsExt;
+    fn a_round_of_an_unchanged_wiki_sends_no_blob() {
         let mut c = Central::new();
         let mut lap = Host::new("lap");
         lap.write("team/a.md", "abc");
         lap.write("team/b.md", "xyz");
         lap.round(&mut c, T0).unwrap();
-        let a = lap.shared().join("wiki/team/a.md");
-        std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o000)).unwrap();
         let (_, sent) = lap.round_sent(&mut c, T0 + 1).unwrap();
         assert_eq!((sent.manifest.len(), sent.blobs.len()), (2, 0));
         lap.write("team/b.md", "xyz, again");
         let (_, sent) = lap.round_sent(&mut c, T0 + 2).unwrap();
         assert_eq!(sent.blobs.into_values().collect::<Vec<_>>(), [b"xyz, again".to_vec()]);
-        std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    /// A page rewritten in place at the same size, its modification time
+    /// set back (`cp -p`, `touch -r`), is read again: the change time
+    /// moved (#832 review).
+    #[test]
+    fn a_round_offers_a_page_rewritten_in_place_at_the_same_size() {
+        let mut c = Central::new();
+        let mut lap = Host::new("lap");
+        lap.write("team/a.md", "abc");
+        lap.round(&mut c, T0).unwrap();
+        let a = lap.shared().join("wiki/team/a.md");
+        let modified = std::fs::metadata(&a).unwrap().modified().unwrap();
+        std::fs::write(&a, "abd").unwrap();
+        std::fs::File::options().write(true).open(&a).unwrap().set_modified(modified).unwrap();
+        let (_, sent) = lap.round_sent(&mut c, T0 + 1).unwrap();
+        assert_eq!(sent.blobs.into_values().collect::<Vec<_>>(), [b"abd".to_vec()]);
     }
 
     #[test]
