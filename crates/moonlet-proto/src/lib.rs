@@ -196,8 +196,13 @@ impl PackAssembler {
     }
 
     /// The pack of transfer `transfer`, whole, once: only one [expected](Self::expect).
+    /// One not whole yet stays expected, for the next ask.
     pub fn take_expected(&mut self, transfer: u32) -> Option<Vec<u8>> {
-        self.expected.remove(&transfer)?;
+        self.drop_stale();
+        if !self.expected.contains_key(&transfer) || !self.done.contains_key(&transfer) {
+            return None;
+        }
+        self.expected.remove(&transfer);
         self.take(transfer)
     }
 

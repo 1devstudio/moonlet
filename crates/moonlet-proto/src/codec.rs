@@ -469,6 +469,21 @@ mod tests {
         assert_eq!(packs.take_expected(3), None);
     }
 
+    /// A request that takes an expected pack before its last chunk came
+    /// gets none, and the pack stays expected: once whole it is taken
+    /// (#831 review).
+    #[test]
+    fn an_expected_pack_asked_for_before_it_is_whole_is_kept_for_the_next_ask() {
+        let mut packs = crate::PackAssembler::new(small());
+        assert!(packs.expect(1, 4));
+        packs.push(1, vec![1; 2]).unwrap();
+        assert_eq!(packs.take_expected(1), None);
+        packs.push(1, vec![2; 2]).unwrap();
+        assert_eq!(packs.push(1, vec![0; 1]), Err(crate::PackError::TooLarge(1, 4)), "still held to its size");
+        packs.push(1, vec![]).unwrap();
+        assert_eq!(packs.take_expected(1), Some(vec![1, 1, 2, 2]));
+    }
+
     #[tokio::test]
     async fn eof_inside_a_header_is_an_error() {
         let mut clean: &[u8] = &[];
