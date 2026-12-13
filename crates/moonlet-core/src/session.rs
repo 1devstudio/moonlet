@@ -3963,11 +3963,13 @@ impl SessionManager {
     }
 
     /// [`Self::pr_status`] once no other lookup of session `id` runs: what a
-    /// lookup that ended after `asked` found, or a new lookup. Read again
-    /// here, as the lookup before may have changed both.
+    /// lookup that ended in a later millisecond than `asked` found, or a new
+    /// lookup. One that ended in the same millisecond is not taken, as it may
+    /// have ended before the request came (at worst `gh` runs once more).
+    /// Read again here, as the lookup before may have changed both.
     async fn pr_status_alone(&self, path: &Path, id: &str, asked: u64) -> Result<Option<PullRequest>> {
         let known = self.prs.session(id);
-        if let Some(k) = known.as_ref().filter(|k| k.checked_at >= asked) {
+        if let Some(k) = known.as_ref().filter(|k| k.checked_at > asked) {
             return Ok(k.pr.clone());
         }
         let Some(s) = self.session_at(path).filter(|s| s.id == id) else {
