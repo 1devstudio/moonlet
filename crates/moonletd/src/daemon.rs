@@ -1385,7 +1385,7 @@ impl Daemon {
             claude_dir,
             terminals.clone(),
         );
-        Arc::new(Self {
+        let daemon = Arc::new(Self {
             copies,
             team_folders: Default::default(),
             member_folders: Default::default(),
@@ -1476,7 +1476,10 @@ impl Daemon {
             task_snapshots: Arc::new(TaskSnapshots::load(tasks::dir())),
             task_relay: TaskRelay::new(tasks_timeout),
             apps: Mutex::new(BTreeMap::new()),
-        })
+        });
+        let own = Arc::downgrade(&daemon);
+        daemon.workers.set_own(move |id| own.upgrade().is_some_and(|d| d.claims_this_host(id)));
+        daemon
     }
 
     /// Lets go of the worker ids saved as a Mac's that are this host's own,
@@ -3700,7 +3703,10 @@ impl Daemon {
                 // A worker id of this host's own, now or before, is never
                 // another Mac's: every gate that takes a linked worker
                 // would take it for this host.
-                if self.claims_this_host(&r.id) {
+                // Tests only: links a worker under this host's own id, so the
+                // gates behind it can be shown to refuse one.
+                let skip = std::env::var_os("MOONLET_TEST_REGISTER_OWN_ID").is_some();
+                if !skip && self.claims_this_host(&r.id) {
                     return Err(RpcError::new("forbidden", "that worker id is this host's own"));
                 }
                 // Only a member of the account runs other members' commands:

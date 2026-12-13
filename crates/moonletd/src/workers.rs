@@ -99,6 +99,9 @@ pub struct Workers {
     emit: Box<dyn Fn(Message) + Send + Sync>,
     /// Called with each worker id that goes away (X89).
     on_gone: Mutex<Vec<Arc<dyn Fn(&str) + Send + Sync>>>,
+    /// Whether a worker id is this host's own (X142 6c-register): no
+    /// connection speaks for one, whatever it registered.
+    own: Mutex<Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>>,
 }
 
 impl Workers {
@@ -124,7 +127,14 @@ impl Workers {
             ping_every,
             emit: Box::new(emit),
             on_gone: Mutex::default(),
+            own: Mutex::default(),
         }
+    }
+
+    /// Sets how this host knows its own worker ids: [`Self::worker_on`]
+    /// never names one.
+    pub fn set_own(&self, own: impl Fn(&str) -> bool + Send + Sync + 'static) {
+        *self.own.lock().unwrap() = Some(Arc::new(own));
     }
 
     /// Calls `f` with each worker id that goes away from now on (X89).
@@ -437,13 +447,16 @@ impl Workers {
     }
 
     /// The id of the worker linked on connection `conn` (X60).
+    /// None for one of this host's own ids, so every gate that takes a
+    /// linked worker refuses it.
     pub fn worker_on(&self, conn: u64) -> Option<String> {
-        self.list
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|(_, e)| e.conn.id == conn)
-            .map(|(id, _)| id.clone())
+        let id = self.list.lock().unwrap().iter().find(|(_, e)| e.conn.id == conn).map(|(id, _)| id.clone())?;
+        // Asked with no lock of the list held.
+        let own = self.own.lock().unwrap().clone();
+        if own.is_some_and(|own| own(&id)) {
+            return None;
+        }
+        Some(id)
     }
 
     /// Whether `id` is still listed on `conn`.
