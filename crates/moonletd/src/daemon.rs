@@ -3687,6 +3687,12 @@ impl Daemon {
                     Some(_) => {}
                 }
                 let mut r: m::WorkerRegister = params(p)?;
+                // A worker id of this host's own, now or before, is never
+                // another Mac's: every gate that takes a linked worker
+                // would take it for this host.
+                if self.claims_this_host(&r.id) {
+                    return Err(RpcError::new("forbidden", "that worker id is this host's own"));
+                }
                 // Only a member of the account runs other members' commands:
                 // never a cloud machine, whatever it says (X89).
                 let cloud = conn.cloud.load(std::sync::atomic::Ordering::Relaxed)

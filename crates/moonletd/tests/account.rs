@@ -697,10 +697,12 @@ async fn a_central_host_whose_worker_id_changed_goes_on_under_the_new_one_and_ke
     let id = info["worker"]["id"].as_str().unwrap().to_string();
     let w = mini.workspaces().await[0].clone();
     rename(&mini, &w.id, "Studio mini").await;
+    // A Mac cannot link under the old id: it is this host's own.
     let token = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
-    let mut s = raw(&addr, &token, "moonletd-worker").await;
-    let reg = registration(&old, "studio-mini");
-    ask(&mut s, 1, "worker.register", reg).await;
+    let mut own = raw(&addr, &token, "moonletd-worker").await;
+    let reg = ask(&mut own, 1, "worker.register", registration(old, "studio-mini")).await;
+    assert_eq!(refusal(&reg), Some(("forbidden", "that worker id is this host's own")));
+    let mut s = member(&mini, &addr, BOOK, "Alex's MacBook Pro").await;
     let got = ask(
         &mut s,
         2,
@@ -2192,7 +2194,18 @@ async fn a_folder_offer_is_held_to_its_gate_its_switch_and_its_size_before_any_b
 /// workspace `ws`'s wiki stamped as `stamped`, this host's log: refused
 /// at each folder call, and the head is as it was.
 async fn refused_as_this_host(mini: &Daemon, addr: &str, ws: &str, claimed: &str, stamped: &str) {
-    let mut s = member(mini, addr, claimed, "studio-mini").await;
+    let token = pair(mini, addr, "studio-mini", DeviceKind::Desktop).await;
+    let mut s = raw(addr, &token, "moonletd-worker").await;
+    let reg = ask(&mut s, 1, "worker.register", registration(claimed, "studio-mini")).await;
+    assert_eq!(refusal(&reg), Some(("forbidden", "that worker id is this host's own")));
+    // Every gate that takes a linked worker refuses this connection, and
+    // lets an ordinary member's through (its empty params are refused
+    // after the gate, never as forbidden).
+    let mut control = member(mini, addr, AIR, "Alex's MacBook Air").await;
+    for (id, method) in [(20, "session.open"), (21, "files.checkout"), (22, "account.sync"), (23, "browser.route"), (24, "presence.active"), (25, "design.offer"), (26, "tunnel.open"), (27, "signins.here"), (28, "folder.offer")] {
+        assert_eq!(refused(&ask(&mut s, id, method, json!({})).await), Some("forbidden"), "{method}");
+        assert_ne!(refused(&ask(&mut control, id, method, json!({})).await), Some("forbidden"), "{method} for a member");
+    }
     let pack = wiki_bundle(stamped, b"# Forged\n");
     let offer = json!({ "kind": "wiki", "workspace": ws, "size": pack.len(), "transfer": 1 });
     assert_eq!(refused(&ask(&mut s, 2, "folder.offer", offer).await), Some("forbidden"));
