@@ -475,10 +475,12 @@ pub fn take(clock: &mut Log, now_ms: u64, mine: &Manifest, offered: &Manifest, h
 /// its tree rather than offer it.
 pub const KEEP_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
-/// Forgets the deletes and seen stamps older than [`KEEP_MS`].
+/// Forgets the deletes and seen stamps older than [`KEEP_MS`], and the
+/// copies set aside whose mark was cleared longer ago (X142 7a).
 pub fn prune(head: &mut Head, now_ms: u64) {
     let cut = now_ms.saturating_sub(KEEP_MS);
-    head.files.retain(|_, v| v.blob.is_some() || v.stamp.ms >= cut);
+    let cleared = |v: &Version| v.of.as_ref().is_some_and(|a| a.cleared);
+    head.files.retain(|_, v| (v.blob.is_some() && !cleared(v)) || v.stamp.ms >= cut);
     head.seen.retain(|s| s.ms >= cut);
     head.taken_as.retain(|_, s| s.ms >= cut);
 }
@@ -858,6 +860,31 @@ mod tests {
         assert_eq!(set_asides(&c.head.files), want);
         assert_eq!(set_asides(&laptop.mine), want);
         assert_eq!(set_asides(&mini.mine), want);
+    }
+
+    /// X142 7a: a copy set aside is kept while its page is marked, and for
+    /// 30 days after its mark is cleared, so a page cleared by mistake can
+    /// be found again; then it leaves the head, and every host with it.
+    #[test]
+    fn a_cleared_copy_is_kept_thirty_days_and_a_marked_one_until_cleared() {
+        let mut c = central();
+        let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+        laptop.edit(T0, "team/a.md", "laptop");
+        mini.edit(T0 + MIN, "team/a.md", "mini");
+        laptop.sync(T0 + 2 * MIN, &mut c);
+        mini.sync(T0 + 3 * MIN, &mut c);
+        laptop.sync(T0 + 4 * MIN, &mut c);
+        let path = set_asides(&c.head.files)[0].0.clone();
+        prune(&mut c.head, T0 + 40 * DAY);
+        assert!(c.head.files.contains_key(&path), "a marked copy stays");
+        laptop.clear(T0 + 40 * DAY, &path);
+        laptop.sync(T0 + 40 * DAY + 1, &mut c);
+        prune(&mut c.head, T0 + 70 * DAY);
+        assert!(c.head.files.contains_key(&path), "30 days after its clear");
+        prune(&mut c.head, T0 + 70 * DAY + 1);
+        assert!(!c.head.files.contains_key(&path));
+        laptop.sync(T0 + 70 * DAY + 2, &mut c);
+        assert!(!laptop.mine.contains_key(&path));
     }
 
     /// A member makes no copy set aside of its own, nor changes one's text
