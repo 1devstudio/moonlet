@@ -2251,6 +2251,25 @@ async fn no_member_offers_a_folder_as_the_central_hosts_former_self() {
     refused_as_this_host(&mini, &addr, "w1", old, &old_log).await;
 }
 
+/// X142 6c-register: a central host that saved one of its own worker ids
+/// as a Mac's, under an earlier build, lets it go at start; its log says
+/// how many, naming none.
+#[tokio::test]
+async fn a_central_host_lets_go_of_its_own_ids_saved_as_a_macs_at_start() {
+    let old = "5e0c2b7d-91a4-4f3e-b6d8-2a7f0c9e1d35";
+    let other = "7d3f1c2a-5b8e-4e61-9a0f-2c4d6e8b1f37";
+    let history = vec![json!({ "stamp": { "ms": 1_793_000_000_001u64, "n": 0, "member": format!("{old}.k3x9q2") }, "seq": 1, "kind": "workspace", "id": "w1", "op": { "set": { "field": "name", "value": "Studio" } } })];
+    let (mini, _addr) = central_with(|home| {
+        std::fs::write(home.join("account.json"), json!({ "member": format!("{old}.k3x9q2"), "changes": history }).to_string()).unwrap();
+        std::fs::write(home.join("workers.json"), json!({ old: "0a1b2c3d4e5f6a7b", other: "0a1b2c3d4e5f6a7b" }).to_string()).unwrap();
+    })
+    .await;
+    let log = std::fs::read_to_string(mini.home.path().join("logs/moonletd.log")).unwrap();
+    let said: Vec<&str> = log.lines().filter(|l| l.contains("saved worker ids that are this host's own")).collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].ends_with("let go of 1 saved worker ids that are this host's own"), "{}", said[0]);
+}
+
 /// X142 6c: a fetch names at most as many blobs as a folder holds files.
 #[tokio::test]
 async fn a_folder_fetch_naming_more_blobs_than_a_folder_holds_is_refused() {

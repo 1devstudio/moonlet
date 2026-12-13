@@ -1479,6 +1479,16 @@ impl Daemon {
         })
     }
 
+    /// Lets go of the worker ids saved as a Mac's that are this host's own,
+    /// once its account's log is read: a build that took any id first come
+    /// may have saved one. Only a count is logged.
+    pub(crate) fn let_go_own_worker_ids(&self) {
+        let gone = self.workers.let_go(|id| self.claims_this_host(id));
+        if gone > 0 {
+            tracing::info!("let go of {gone} saved worker ids that are this host's own");
+        }
+    }
+
     /// Refuses to message the agent of a design system or design another
     /// member owns now (X71): until this member's round stops it, its
     /// turns would change a copy.

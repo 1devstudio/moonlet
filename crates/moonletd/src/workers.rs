@@ -177,6 +177,19 @@ impl Workers {
         self.save_owners(&owners);
     }
 
+    /// Lets go of the saved worker ids `picked` picks, so no Mac holds them;
+    /// returns how many. At start, this host's own ids go (X142 6c).
+    pub fn let_go(&self, picked: impl Fn(&str) -> bool) -> usize {
+        let mut owners = self.owners.lock().unwrap();
+        let before = owners.len();
+        owners.retain(|id, _| !picked(id));
+        let gone = before - owners.len();
+        if gone > 0 {
+            self.save_owners(&owners);
+        }
+        gone
+    }
+
     fn save_owners(&self, owners: &HashMap<String, String>) {
         let saved = serde_json::to_vec_pretty(owners).map_err(anyhow::Error::from).and_then(|b| crate::mobile::write_private(&self.owners_file, &b));
         if let Err(e) = saved {
@@ -563,5 +576,31 @@ mod tests {
         let refused = workers.register(closed, "d1", worker, |_| true).unwrap_err();
         assert_eq!(refused.code, "disconnected");
         assert!(workers.list().is_empty(), "{:?}", workers.list());
+    }
+
+    /// At start, the worker ids saved as a paired Mac's that are this
+    /// host's own are let go: none of them is a Mac's to hold, and the count
+    /// is what the log says.
+    #[tokio::test]
+    async fn this_hosts_own_ids_saved_as_a_macs_are_let_go_at_start() {
+        let home = tempfile::tempdir().unwrap();
+        let owners = home.path().join("worker-owners.json");
+        let own = "5e0c2b7d-91a4-4f3e-b6d8-2a7f0c9e1d35";
+        let macs = "7d3f1c2a-5b8e-4e61-9a0f-2c4d6e8b1f37";
+        std::fs::write(&owners, serde_json::json!({ own: "d-old", macs: "d-old" }).to_string()).unwrap();
+        let workers = Arc::new(Workers::new(owners.clone(), |_| {}));
+        assert_eq!(workers.let_go(|id| id == own), 1);
+        // Kept so: a new start reads it the same.
+        assert_eq!(Workers::new(owners.clone(), |_| {}).let_go(|id| id == own), 0);
+        let register = |id: &str, conn: u64| {
+            let worker: WorkerRegister = serde_json::from_value(serde_json::json!({
+                "id": id, "name": "Alex's MacBook Air", "os": "macos", "arch": "arm64", "cores": 8, "version": "0.2.8", "projects": [],
+            }))
+            .unwrap();
+            workers.register(crate::server::Conn::open_for_test(conn, "moonletd-worker"), "d-new", worker, |_| true)
+        };
+        // The id let go is held by no Mac now; the other stays d-old's.
+        assert!(register(own, 8).is_ok());
+        assert_eq!(register(macs, 9).unwrap_err().message, "another Mac links with this worker id");
     }
 }

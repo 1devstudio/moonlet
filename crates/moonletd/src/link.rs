@@ -1894,6 +1894,7 @@ pub fn attach_account(daemon: &Arc<crate::daemon::Daemon>) {
         return;
     }
     daemon.sessions.name_member(&worker.name);
+    daemon.let_go_own_worker_ids();
     // Worker settings kept in link.json before X89 become the account's,
     // giving way to any change another member made meanwhile; then this
     // host follows the account's (X89).
