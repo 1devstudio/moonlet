@@ -5793,7 +5793,7 @@ impl HandLink {
             .await
             .unwrap()
             .token;
-        let (mut rd, mut wr) = raw(&addr, &token, "moonletd-worker").await.into_split();
+        let (mut rd, mut wr) = raw_linked(&addr, &token, id, "moonletd-worker").await.into_split();
         let (out, mut outgoing) = tokio::sync::mpsc::unbounded_channel::<Frame>();
         tokio::spawn(async move {
             while let Some(f) = outgoing.recv().await {

@@ -527,7 +527,7 @@ async fn another_member_s_sign_in_on_a_forwarded_port_waits_for_retry_and_never_
     // Another member opens a sign-in that comes back to the same port while
     // studio-mini's command still waits on it.
     let token = pair(&mini, &addr, "Another Mac", DeviceKind::Desktop).await;
-    let mut s = raw(&addr, &token, "moonletd-worker").await;
+    let mut s = raw_linked(&addr, &token, "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d", "moonletd-worker").await;
     use moonlet_proto::{read_frame, write_frame};
     let mut call = async |id: u64, method: &str, params: Value| {
         let req = Message::Request {
@@ -607,7 +607,7 @@ async fn a_tunnel_without_a_matching_callback_is_forbidden() {
     let _book = linked_book(&mini, &addr).await;
     // A member's request for a port nothing of the central host's waits on.
     let token = pair(&mini, &addr, "Another Mac", DeviceKind::Desktop).await;
-    let mut s = raw(&addr, &token, "moonletd-worker").await;
+    let mut s = raw_linked(&addr, &token, "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d", "moonletd-worker").await;
     use moonlet_proto::{read_frame, write_frame};
     let reg = Message::Request {
         id: 1,
@@ -698,7 +698,7 @@ async fn a_tunnel_without_the_key_shown_to_the_mac_never_reaches_the_callback() 
     // Another member asks for the port studio-mini's command waits on,
     // with no key and then with one it made up.
     let token = pair(&mini, &addr, "Another Mac", DeviceKind::Desktop).await;
-    let mut s = raw(&addr, &token, "moonletd-worker").await;
+    let mut s = raw_linked(&addr, &token, "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d", "moonletd-worker").await;
     let registered = raw_call(
         &mut s,
         1,

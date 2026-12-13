@@ -504,7 +504,7 @@ async fn ask(s: &mut tokio::net::TcpStream, id: u64, method: &str, params: Value
 async fn a_member_sends_only_its_own_changes() {
     let (mini, addr) = central().await;
     let token = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
-    let mut s = raw(&addr, &token, "moonletd-worker").await;
+    let mut s = raw_linked(&addr, &token, BOOK, "moonletd-worker").await;
     let reg = registration(BOOK, "Alex's MacBook Pro");
     assert!(matches!(
         ask(&mut s, 1, "worker.register", reg).await,
@@ -556,7 +556,7 @@ async fn a_member_sends_only_its_own_changes() {
 /// worker `id`, as a member's daemon does.
 async fn member(central: &Daemon, addr: &str, id: &str, name: &str) -> tokio::net::TcpStream {
     let token = pair(central, addr, name, DeviceKind::Desktop).await;
-    let mut s = raw(addr, &token, "moonletd-worker").await;
+    let mut s = raw_linked(addr, &token, id, "moonletd-worker").await;
     let reg = registration(id, name);
     assert!(matches!(
         ask(&mut s, 1, "worker.register", reg).await,
@@ -657,7 +657,7 @@ async fn no_member_sends_changes_as_the_central_host() {
     let info: Value = mini.call("link.get", json!({})).await;
     let central_id = info["worker"]["id"].as_str().unwrap().to_string();
     let token = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
-    let mut s = raw(&addr, &token, "moonletd-worker").await;
+    let mut s = raw_linked(&addr, &token, &central_id, "moonletd-worker").await;
     let reg = registration(&central_id, "studio-mini");
     ask(&mut s, 1, "worker.register", reg).await;
     let w = mini.workspaces().await[0].clone();
@@ -699,7 +699,7 @@ async fn a_central_host_whose_worker_id_changed_goes_on_under_the_new_one_and_ke
     rename(&mini, &w.id, "Studio mini").await;
     // A Mac cannot link under the old id: it is this host's own.
     let token = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
-    let mut own = raw(&addr, &token, "moonletd-worker").await;
+    let mut own = raw_linked(&addr, &token, old, "moonletd-worker").await;
     let reg = ask(&mut own, 1, "worker.register", registration(old, "studio-mini")).await;
     assert_eq!(refusal(&reg), Some(("forbidden", "that worker id is this host's own")));
     let mut s = member(&mini, &addr, BOOK, "Alex's MacBook Pro").await;
@@ -800,7 +800,8 @@ fn refused(reply: &Message) -> Option<&str> {
 #[tokio::test]
 async fn a_worker_id_stays_with_its_mac_across_a_restart_of_the_central_host() {
     let (mut mini, addr) = central().await;
-    let book = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
+    let paired = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
+    let book = link_token(&addr, &paired, BOOK).await;
     let mut s = raw(&addr, &book, "moonletd-worker").await;
     assert_eq!(
         refused(
@@ -820,7 +821,7 @@ async fn a_worker_id_stays_with_its_mac_across_a_restart_of_the_central_host() {
     // Another paired Mac that knows the MacBook's worker id cannot take it,
     // and with it the MacBook's account changes.
     let other = pair(&mini, &addr, "Another Mac", DeviceKind::Desktop).await;
-    let mut t = raw(&addr, &other, "moonletd-worker").await;
+    let mut t = raw_linked(&addr, &other, BOOK, "moonletd-worker").await;
     assert_eq!(
         refused(
             &ask(
@@ -2195,7 +2196,7 @@ async fn a_folder_offer_is_held_to_its_gate_its_switch_and_its_size_before_any_b
 /// at each folder call, and the head is as it was.
 async fn refused_as_this_host(mini: &Daemon, addr: &str, ws: &str, claimed: &str, stamped: &str) {
     let token = pair(mini, addr, "studio-mini", DeviceKind::Desktop).await;
-    let mut s = raw(addr, &token, "moonletd-worker").await;
+    let mut s = raw_linked(addr, &token, claimed, "moonletd-worker").await;
     let reg = ask(&mut s, 1, "worker.register", registration(claimed, "studio-mini")).await;
     assert_eq!(refusal(&reg), Some(("forbidden", "that worker id is this host's own")));
     // Every gate that takes a linked worker refuses this connection, and
@@ -2272,8 +2273,8 @@ async fn a_central_host_lets_go_of_its_own_ids_saved_as_a_macs_at_start() {
     assert!(said[0].ends_with("let go of 2 saved worker ids that are this host's own"), "{}", said[0]);
     // The Mac that held them registers neither.
     let token = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
-    let mut s = raw(&addr, &token, "moonletd-worker").await;
     for (n, id) in [(1, current), (2, old)] {
+        let mut s = raw_linked(&addr, &token, id, "moonletd-worker").await;
         let reg = ask(&mut s, n, "worker.register", registration(id, "Alex's MacBook Pro")).await;
         assert_eq!(refusal(&reg), Some(("forbidden", "that worker id is this host's own")), "{id}");
     }
@@ -2292,7 +2293,7 @@ async fn a_worker_under_this_hosts_own_id_is_refused_at_every_gate() {
     )
     .await;
     let token = pair(&mini, &addr, "studio-mini", DeviceKind::Desktop).await;
-    let mut own = raw(&addr, &token, "moonletd-worker").await;
+    let mut own = raw_linked(&addr, &token, current, "moonletd-worker").await;
     assert_eq!(refusal(&ask(&mut own, 1, "worker.register", registration(current, "studio-mini")).await), None);
     let mut control = member(&mini, &addr, AIR, "Alex's MacBook Air").await;
     let gates = [
@@ -2304,6 +2305,18 @@ async fn a_worker_under_this_hosts_own_id_is_refused_at_every_gate() {
         assert_eq!(refused(&ask(&mut own, id, method, json!({})).await), Some("forbidden"), "{method}");
         assert_ne!(refused(&ask(&mut control, id, method, json!({})).await), Some("forbidden"), "{method} for a member");
     }
+}
+
+/// X142 6c-register: a worker link made for one worker id registers that
+/// id only, never another Mac's.
+#[tokio::test]
+async fn a_worker_link_registers_only_the_id_it_was_made_for() {
+    let (mini, addr) = central().await;
+    let token = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
+    let mut s = common::raw_linked(&addr, &token, BOOK, "moonletd-worker").await;
+    let other = ask(&mut s, 1, "worker.register", registration(AIR, "Alex's MacBook Pro")).await;
+    assert_eq!(refusal(&other), Some(("forbidden", "this link was made for another worker id")));
+    assert_eq!(refusal(&ask(&mut s, 2, "worker.register", registration(BOOK, "Alex's MacBook Pro")).await), None);
 }
 
 /// X142 6c: a fetch names at most as many blobs as a folder holds files.
@@ -2345,7 +2358,7 @@ async fn a_folder_fetch_comes_under_the_transfer_its_member_named() {
 async fn a_member_macs_link_is_told_this_host_keeps_synced_folders() {
     let (mini, addr) = central().await;
     let token = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
-    let mut s = raw(&addr, &token, "moonletd-worker").await;
+    let mut s = raw_linked(&addr, &token, BOOK, "moonletd-worker").await;
     let reply = ask(&mut s, 1, "worker.register", registration(BOOK, "Alex's MacBook Pro")).await;
     let Message::Response { result: Some(r), .. } = reply else { panic!("{reply:?}") };
     assert_eq!(r["synced_folders"], json!(true));

@@ -1048,7 +1048,8 @@ impl WorkerLink {
             }
         };
         let apps = hosts.holds_token(&was);
-        let ask = serde_json::to_value(m::WorkerCredential { replace: !apps }).unwrap();
+        let id = self.store.lock().unwrap().worker().id.clone();
+        let ask = serde_json::to_value(m::WorkerCredential { replace: !apps, worker: Some(id) }).unwrap();
         let given = match host.request(m::WORKER_CREDENTIAL, ask).await {
             Ok(v) => match serde_json::from_value::<m::WorkerCredentialGiven>(v) {
                 Ok(g) => g,

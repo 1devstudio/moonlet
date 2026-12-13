@@ -3546,7 +3546,7 @@ impl Daemon {
                     return Err(refused());
                 }
                 let r: m::WorkerCredential = params(p)?;
-                let token = self.mobile.worker_credential(device, r.replace)?;
+                let token = self.mobile.worker_credential(device, r.replace, r.worker)?;
                 ok(m::WorkerCredentialGiven { token })
             }
             m::WORKER_LIST => ok(self.workers.list()),
@@ -3723,8 +3723,18 @@ impl Daemon {
                 // A Mac's worker link takes over the worker ids its paired
                 // token registered: they are the same Mac's.
                 let mac = self.mobile.minted_by(device);
+                // A Mac registers only the id its link was made for, or one
+                // it holds already; a cloud machine as its record says.
+                // Tests only: a central host from before this rule, which
+                // took any id first come.
+                let first_come = std::env::var_os("MOONLET_TEST_FIRST_COME").is_some() || std::env::var_os("MOONLET_TEST_BEFORE_WORKER_LINKS").is_some();
+                let bind = if first_come || self.machines.machine_of(device).is_some() || self.mobile.kind_of(device) != Some(m::DeviceKind::Desktop) {
+                    crate::workers::Bind::Any
+                } else {
+                    self.mobile.link_made_for(device).map_or(crate::workers::Bind::Held, crate::workers::Bind::To)
+                };
                 self.workers
-                    .register(conn.clone(), device, r, |owner| mobile.holds_ids_of(owner) && mac.as_deref() != Some(owner))?;
+                    .register(conn.clone(), device, r, bind, |owner| mobile.holds_ids_of(owner) && mac.as_deref() != Some(owner))?;
                 self.sync.worker_linked(&id);
                 if let Some(machine) = self.machines.machine_of(device) {
                     self.machines.registered(&machine, &id);

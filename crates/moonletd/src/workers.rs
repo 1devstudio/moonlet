@@ -104,6 +104,17 @@ pub struct Workers {
     own: Mutex<Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>>,
 }
 
+/// Which worker ids a device may register (X142 6c-register).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Bind {
+    /// A Mac's worker link made for this id: only it.
+    To(String),
+    /// A Mac's link or paired token that says no id: only the id it holds.
+    Held,
+    /// A cloud machine, whose ids its machine record keeps (X63).
+    Any,
+}
+
 impl Workers {
     pub fn new(owners_file: std::path::PathBuf, emit: impl Fn(Message) + Send + Sync + 'static) -> Workers {
         // Tests only: a shorter ping interval, so a missed ping shows quickly.
@@ -207,7 +218,8 @@ impl Workers {
         }
     }
 
-    /// Lists the worker on `conn`, the connection of paired device `device`.
+    /// Lists the worker on `conn`, the connection of paired device `device`,
+    /// as `bind` allows.
     /// A worker that links again with the same id replaces its older
     /// connection, which is closed; a worker id belongs to the device that
     /// first registered it.
@@ -216,9 +228,15 @@ impl Workers {
         conn: Arc<Conn>,
         device: &str,
         worker: WorkerRegister,
+        bind: Bind,
         paired: impl Fn(&str) -> bool,
     ) -> Result<(), RpcError> {
         let id = worker.id.clone();
+        if let Bind::To(made_for) = &bind {
+            if *made_for != id {
+                return Err(RpcError::new("forbidden", "this link was made for another worker id"));
+            }
+        }
         if conn.is_gone() {
             return Err(RpcError::new("disconnected", "the connection closed"));
         }
@@ -238,6 +256,11 @@ impl Workers {
         }
         {
             let mut owners = self.owners.lock().unwrap();
+            // A Mac's link from before says no id: it keeps only the one it
+            // holds, or its own Mac's, never one first come.
+            if matches!(bind, Bind::Held) && !owners.get(&id).is_some_and(|owner| owner == device || !paired(owner)) {
+                return Err(RpcError::new("forbidden", "this Mac links only with the worker id it linked with before"));
+            }
             match owners.get(&id) {
                 Some(owner) if owner == device => {}
                 // A device removed meanwhile owns nothing any more.
@@ -586,9 +609,39 @@ mod tests {
             "projects": [],
         }))
         .unwrap();
-        let refused = workers.register(closed, "d1", worker, |_| true).unwrap_err();
+        let refused = workers.register(closed, "d1", worker, Bind::Any, |_| true).unwrap_err();
         assert_eq!(refused.code, "disconnected");
         assert!(workers.list().is_empty(), "{:?}", workers.list());
+    }
+
+    /// A worker on `device`, registered as `id` under `bind`.
+    fn register_as(workers: &Arc<Workers>, conn: u64, device: &str, id: &str, bind: Bind) -> Result<(), RpcError> {
+        let worker: WorkerRegister = serde_json::from_value(serde_json::json!({
+            "id": id, "name": "Alex's MacBook Pro", "os": "macos", "arch": "arm64", "cores": 10, "version": "0.2.8", "projects": [],
+        }))
+        .unwrap();
+        workers.register(crate::server::Conn::open_for_test(conn, "moonletd-worker"), device, worker, bind, |_| true)
+    }
+
+    /// X142 6c-register: a link made for one worker id registers only that
+    /// id; a link or paired token from before, which says none, only the id
+    /// it already holds. No Mac takes an id first come.
+    #[tokio::test]
+    async fn a_mac_registers_only_the_worker_id_its_link_was_made_for_or_already_holds() {
+        let home = tempfile::tempdir().unwrap();
+        let owners = home.path().join("worker-owners.json");
+        let book = "7d3f1c2a-5b8e-4e61-9a0f-2c4d6e8b1f37";
+        let air = "9b2e4f60-1c3d-4a8e-b7f5-0d6c2e9a4b18";
+        std::fs::write(&owners, serde_json::json!({ book: "d-book-old" }).to_string()).unwrap();
+        let workers = Arc::new(Workers::new(owners, |_| {}));
+        // A new link, made for the Air's id.
+        let other = register_as(&workers, 1, "d-air-link", book, Bind::To(air.into())).unwrap_err();
+        assert_eq!((other.code.as_str(), other.message.as_str()), ("forbidden", "this link was made for another worker id"));
+        assert!(register_as(&workers, 2, "d-air-link", air, Bind::To(air.into())).is_ok());
+        // An older link keeps the id it holds, and takes no other.
+        assert!(register_as(&workers, 3, "d-book-old", book, Bind::Held).is_ok());
+        let first_come = register_as(&workers, 4, "d-book-old", "3c8a1e5f-7d2b-4f90-a6e4-1b9d0c7f2e53", Bind::Held).unwrap_err();
+        assert_eq!((first_come.code.as_str(), first_come.message.as_str()), ("forbidden", "this Mac links only with the worker id it linked with before"));
     }
 
     /// At start, the worker ids saved as a paired Mac's that are this
@@ -610,7 +663,7 @@ mod tests {
                 "id": id, "name": "Alex's MacBook Air", "os": "macos", "arch": "arm64", "cores": 8, "version": "0.2.8", "projects": [],
             }))
             .unwrap();
-            workers.register(crate::server::Conn::open_for_test(conn, "moonletd-worker"), "d-new", worker, |_| true)
+            workers.register(crate::server::Conn::open_for_test(conn, "moonletd-worker"), "d-new", worker, Bind::Any, |_| true)
         };
         // The id let go is held by no Mac now; the other stays d-old's.
         assert!(register(own, 8).is_ok());
