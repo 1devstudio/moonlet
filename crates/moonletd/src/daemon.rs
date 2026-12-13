@@ -3926,6 +3926,9 @@ impl Daemon {
             }
             _ => {
                 let r: m::FolderFetch = params(p)?;
+                if r.transfer & moonlet_proto::RECEIVER_NAMED == 0 {
+                    return Err(RpcError::new("invalid_params", "a fetch names a transfer its member receives"));
+                }
                 if r.have.len() > moonlet_core::synced_folder::MAX_FILES {
                     return Err(RpcError::new("invalid_params", "too many blobs named"));
                 }
@@ -3935,8 +3938,12 @@ impl Daemon {
                     .map(|h| moonlet_core::hash::sha256_from_hex(h).map(moonlet_core::synced_folder::Blob).ok_or_else(|| RpcError::new("invalid_params", "a blob is named by its SHA-256 in hex")))
                     .collect::<Result<_, _>>()?;
                 let join = |clock: &moonlet_core::account::Log| self.sessions.clock_join(clock);
-                let out = self.team_folders.fetch(&folder.kind, &folder.workspace, account, join, have).await;
-                ok(m::FolderFetched { pack: conn.send_pack(&out?)? })
+                let bundle = self.team_folders.fetch(&folder.kind, &folder.workspace, account, join, have).await?;
+                if bundle.len() as u64 > FOLDER_BUNDLE_CAP {
+                    return Err(RpcError::new("too_large", format!("a synced folder's bundle is at most {FOLDER_BUNDLE_CAP} bytes")));
+                }
+                conn.send_pack_as(r.transfer, &bundle)?;
+                ok(m::FolderFetched { pack: r.transfer })
             }
         }
     }

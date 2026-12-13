@@ -87,6 +87,10 @@ pub struct PackLimits {
     pub keep_done: std::time::Duration,
 }
 
+/// The bit of a transfer id the side that receives the pack named, as a
+/// synced folder's fetch does (X142 6c): the sender's own ids never have it.
+pub const RECEIVER_NAMED: u32 = 1 << 31;
+
 /// The largest pack a connection accepts.
 pub const MAX_PACK_LEN: usize = 1024 * 1024 * 1024;
 

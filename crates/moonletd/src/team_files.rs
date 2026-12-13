@@ -387,9 +387,15 @@ async fn fetch(ws: &str, have: BTreeSet<Blob>, host: &moonlet_link::Host) -> any
     use moonlet_proto::methods as m;
     let folder = m::FolderRef { kind: "wiki".into(), workspace: ws.into() };
     let have = have.iter().map(|b| moonlet_core::hash::hex(&b.0)).collect();
-    let reply = host.request(m::FOLDER_FETCH, serde_json::to_value(m::FolderFetch { folder, have })?).await.map_err(rpc)?;
+    // Named here and held to the cap from its first byte.
+    let cap = moonlet_core::synced_transfer::FOLDER_BUNDLE_CAP as usize;
+    let transfer = host.expect_pack(cap).ok_or_else(|| anyhow::anyhow!("too many packs wait on the link"))?;
+    let reply = host.request(m::FOLDER_FETCH, serde_json::to_value(m::FolderFetch { folder, have, transfer })?).await.map_err(rpc)?;
     let fetched: m::FolderFetched = serde_json::from_value(reply)?;
-    host.take_pack(fetched.pack).ok_or_else(|| anyhow::anyhow!("the central host's head did not arrive"))
+    if fetched.pack != transfer {
+        anyhow::bail!("the central host sent its head under another transfer");
+    }
+    host.take_expected_pack(transfer).ok_or_else(|| anyhow::anyhow!("the central host's head did not arrive"))
 }
 
 fn rpc(e: RpcError) -> anyhow::Error {

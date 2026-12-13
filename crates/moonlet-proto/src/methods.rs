@@ -4238,6 +4238,10 @@ pub struct FolderFetch {
     pub folder: FolderRef,
     #[serde(default)]
     pub have: Vec<String>,
+    /// The transfer the head comes under, one the member named from the
+    /// ids a receiver names ([`crate::RECEIVER_NAMED`]), so it holds that
+    /// pack to the size it expects from its first byte.
+    pub transfer: u32,
 }
 
 /// The head a `folder.fetch` asked for, as a bundle in `pack` (a transfer
