@@ -430,6 +430,9 @@ fn take_offer(head: &mut Head, offered: &Checked, dropped: &BTreeSet<String>, cl
         if let Some(l) = loser.filter(|l| l.blob.is_some()) {
             let of = Aside { page: path.clone(), lost: l.stamp.clone(), cleared: false };
             let copy = Version { stamp: clock.stamp_now(now_ms), blob: l.blob, base: None, of: Some(of) };
+            // Seen, as every version the head takes: a member offering it
+            // back after the head moved on offers old news.
+            head.seen.insert(copy.stamp.clone());
             head.files.insert(set_aside_path(path, &l.stamp), copy);
             merged.aside.push((path.clone(), l));
         }

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use crate::account::Log;
-use crate::synced_folder::{Blob, Checked, Disk, Head, Manifest, Merged, Purges, Refused, Taken};
+use crate::synced_folder::{Aside, Blob, Checked, Disk, Head, Manifest, Merged, Purges, Refused, Taken, Version};
 use crate::synced_store::Store;
 
 /// The most a bundle's manifest takes: [`crate::synced_folder::MAX_FILES`]
@@ -181,29 +181,148 @@ pub fn bundle_head(store: &Store, head: &Head, have: &BTreeSet<Blob>, is_file: &
     Ok(encode_bundle(&checked, &blobs))
 }
 
-/// What a member's last round read of each page: its stat and its blob.
-pub type Seen = BTreeMap<String, (crate::team_memory::PageStat, Blob)>;
+/// What a member's last rounds read of its pages and wrote of their
+/// marks, kept between rounds while its daemon runs.
+#[derive(Debug, Clone, Default)]
+pub struct Seen {
+    /// Each page's stat, its blob without its marker lines, and the marks
+    /// whose line it starts with.
+    pages: BTreeMap<String, (crate::team_memory::PageStat, Blob, BTreeSet<String>)>,
+    /// The marks whose line this host wrote or found on its disk, by page:
+    /// only a line shown here can be deleted here.
+    shown: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl Seen {
+    pub fn new() -> Seen {
+        Seen::default()
+    }
+
+    /// Forgets what was read, so every page is read again.
+    pub fn clear(&mut self) {
+        self.pages.clear();
+    }
+}
+
+/// The marked pages of a manifest (X142 7a): by page, the ids of the
+/// copies of it kept and not cleared.
+pub type Marks = BTreeMap<String, BTreeSet<String>>;
+
+/// The marks `m` holds.
+pub fn marks(m: &Manifest) -> Marks {
+    let mut out = Marks::new();
+    for (path, v) in m {
+        let id = path.strip_prefix("conflicts/").and_then(|p| p.strip_suffix(".md"));
+        if let (Some(a), Some(_), Some(id)) = (&v.of, v.blob, id)
+            && !a.cleared
+        {
+            out.entry(a.page.clone()).or_default().insert(id.to_string());
+        }
+    }
+    out
+}
+
+/// The line a page marked by copy `id` starts with on each host's disk,
+/// written by that host only (X142 7a, option a′): the page the head
+/// holds never has it.
+pub fn marker(id: &str) -> String {
+    format!("> **Changed on two hosts.** The other version is in `conflicts/{id}.md` in this wiki. Keep what you want from it here, then delete this line.")
+}
+
+/// The id of the marker line `line` is, trailing spaces, tabs and a
+/// carriage return aside.
+fn marker_id(line: &[u8]) -> Option<String> {
+    let line = std::str::from_utf8(line).ok()?.trim_end_matches([' ', '\t', '\r']);
+    let id = line.strip_prefix("> **Changed on two hosts.** The other version is in `conflicts/")?.get(..16)?;
+    (crate::synced_folder::is_set_aside(&format!("conflicts/{id}.md")) && line == marker(id)).then(|| id.to_string())
+}
+
+/// The leading marker lines of `bytes`: each one's id and where it ends.
+fn leading_marks(bytes: &[u8]) -> Vec<(String, usize)> {
+    let mut out = vec![];
+    let mut at = 0;
+    while at < bytes.len() {
+        let end = bytes[at..].iter().position(|b| *b == b'\n').map_or(bytes.len(), |i| at + i + 1);
+        let line = bytes[at..end].strip_suffix(b"\n").unwrap_or(&bytes[at..end]);
+        let Some(id) = marker_id(line) else { break };
+        out.push((id, end));
+        at = end;
+    }
+    out
+}
+
+/// A page's bytes as the head holds it: the leading marker lines of the
+/// marks in `strip` taken off. Gives too the marks whose line it starts
+/// with.
+fn unmark<'b>(bytes: &'b [u8], strip: Option<&BTreeSet<String>>) -> (BTreeSet<String>, &'b [u8]) {
+    let lines = leading_marks(bytes);
+    let on_disk = lines.iter().map(|(id, _)| id.clone()).collect();
+    let cut = lines.iter().take_while(|(id, _)| strip.is_some_and(|s| s.contains(id))).last().map_or(0, |(_, end)| *end);
+    (on_disk, &bytes[cut..])
+}
+
+/// `text` with the marker lines of `marks` before it.
+fn with_marks(marks: Option<&BTreeSet<String>>, text: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for id in marks.into_iter().flatten() {
+        out.extend_from_slice(marker(id).as_bytes());
+        out.push(b'\n');
+    }
+    out.extend_from_slice(text);
+    out
+}
 
 /// The member side before it [detects](crate::synced_folder::detect):
 /// the wiki's pages in `shared` as they are on disk, each read through no
-/// link and kept in `store`. A page whose size, change time and inode are
-/// as `seen` holds them, its blob still kept, is not read again; `seen`
-/// is then what this read saw. Refused whole when a page is past 1 MiB or
-/// the pages pass [`crate::synced_store::WIKI_CAP`]: the wiki is over size.
-pub fn snapshot(store: &Store, shared: &std::path::Path, projects: &[String], seen: &mut Seen) -> anyhow::Result<Disk> {
-    let same = |path: &str, stat| seen.get(path).is_some_and(|(s, b)| *s == stat && store.len(b).is_some());
+/// link and kept in `store` without the marker lines of `marks`. A page
+/// whose size, change time and inode are as `seen` holds them, its blob
+/// still kept, is not read again; `seen` is then what this read saw.
+/// Refused whole when a page is past 1 MiB or the pages pass
+/// [`crate::synced_store::WIKI_CAP`]: the wiki is over size.
+pub fn snapshot(store: &Store, shared: &std::path::Path, projects: &[String], seen: &mut Seen, marks: &Marks) -> anyhow::Result<Disk> {
+    let same = |path: &str, stat| seen.pages.get(path).is_some_and(|(s, b, _)| *s == stat && store.len(b).is_some());
     let files = crate::team_memory::wiki_files(shared, projects, &same)?;
-    let (mut disk, mut now) = (Disk::new(), Seen::new());
+    let (mut disk, mut now) = (Disk::new(), BTreeMap::new());
     for (path, (stat, bytes)) in files {
-        let blob = match bytes {
-            Some(bytes) => store.put(&bytes)?,
-            None => seen[&path].1,
+        let (blob, on_disk) = match bytes {
+            Some(bytes) => {
+                let (on_disk, clean) = unmark(&bytes, marks.get(&path));
+                (store.put(clean)?, on_disk)
+            }
+            None => {
+                let (_, blob, on_disk) = &seen.pages[&path];
+                (*blob, on_disk.clone())
+            }
         };
+        // A mark's line on the disk is shown here, whoever wrote it (a
+        // daemon that restarted wrote it before).
+        if let Some(m) = marks.get(&path) {
+            seen.shown.entry(path.clone()).or_default().extend(on_disk.intersection(m).cloned());
+        }
         disk.insert(path.clone(), blob);
-        now.insert(path, (stat, blob));
+        now.insert(path, (stat, blob, on_disk));
     }
-    *seen = now;
+    seen.pages = now;
     Ok(disk)
+}
+
+/// The marks whose line this host showed and its disk lacks now: the
+/// teammate deleted it, so each is cleared on top of what `mine` holds.
+fn clears(seen: &mut Seen, mine: &Manifest, marks: &Marks, clock: &mut Log, now_ms: u64) -> Vec<(String, Version)> {
+    let mut out = vec![];
+    for (page, ids) in marks {
+        let on_disk = seen.pages.get(page).map(|(_, _, d)| d.clone()).unwrap_or_default();
+        let shown = seen.shown.entry(page.clone()).or_default();
+        for id in ids.iter().filter(|id| shown.contains(*id) && !on_disk.contains(*id)) {
+            let path = format!("conflicts/{id}.md");
+            if let Some(had) = mine.get(&path) {
+                let of = had.of.clone().map(|a| Aside { cleared: true, ..a });
+                out.push((path, Version { stamp: clock.stamp_now(now_ms), blob: had.blob, base: Some(had.stamp.clone()), of }));
+            }
+        }
+        shown.retain(|id| on_disk.contains(id));
+    }
+    out
 }
 
 /// The member side after it [took](crate::synced_folder::take) the head:
@@ -214,15 +333,18 @@ pub fn snapshot(store: &Store, shared: &std::path::Path, projects: &[String], se
 /// changed on disk since `disk` was read is left as it is; a page that
 /// cannot be written is skipped. Gives the paths skipped, for the round to
 /// keep at the version on disk (the log says only how many).
-pub fn write_taken(store: &Store, shared: &std::path::Path, projects: &[String], disk: &Disk, taken: &Taken) -> anyhow::Result<BTreeSet<String>> {
+pub fn write_taken(store: &Store, shared: &std::path::Path, projects: &[String], disk: &Disk, taken: &Taken, read: &Marks, seen: &mut Seen) -> anyhow::Result<BTreeSet<String>> {
     use crate::team_memory::{wiki_bytes, wiki_put, wiki_remove};
     use sha2::{Digest, Sha256};
     // A page changed since the round read it keeps the change: it is the
     // next round's to offer.
     let as_read = |path: &str| {
-        let now = wiki_bytes(shared, path, projects).map(|b| Blob(Sha256::digest(&b).into()));
+        let now = wiki_bytes(shared, path, projects).map(|b| Blob(Sha256::digest(unmark(&b, read.get(path)).1).into()));
         now.as_ref() == disk.get(path)
     };
+    // Each host writes the marks the head holds on its own disk (X142 7a).
+    let want = crate::synced_transfer::marks(&taken.files);
+    let lines_on_disk = |path: &str| seen.pages.get(path).map(|(_, _, d)| d.clone()).unwrap_or_default();
     // Each blob to write is checked before any page is written: a round
     // that cannot read one writes nothing, so its pages and its manifest
     // stay as they were and none is offered as this host's own edit next
@@ -236,16 +358,32 @@ pub fn write_taken(store: &Store, shared: &std::path::Path, projects: &[String],
     // A page that cannot be written (a link planted at its path) is
     // skipped, and the round goes on.
     let mut skipped = BTreeSet::new();
+    let mut shown = vec![];
     for (path, v) in &taken.files {
+        let lines = want.get(path);
         let done = match v.blob {
-            Some(b) if disk.get(path) != Some(&b) && as_read(path) => blob(&b).and_then(|bytes| wiki_put(shared, path, &bytes, projects)),
-            None if disk.contains_key(path) && as_read(path) => wiki_remove(shared, path, projects),
-            _ => Ok(()),
+            Some(b) if disk.get(path) != Some(&b) && as_read(path) => blob(&b).and_then(|bytes| wiki_put(shared, path, &with_marks(lines, &bytes), projects)).map(|()| true),
+            // The page as it was, its marks changed: its lines only.
+            Some(_) if disk.contains_key(path) && lines_on_disk(path) != lines.cloned().unwrap_or_default() && as_read(path) => {
+                let now = wiki_bytes(shared, path, projects).ok_or_else(|| anyhow::anyhow!("a page of the wiki cannot be read"));
+                now.and_then(|now| {
+                    let text = &now[leading_marks(&now).last().map_or(0, |(_, end)| *end)..];
+                    wiki_put(shared, path, &with_marks(lines, text), projects)
+                })
+                .map(|()| true)
+            }
+            None if disk.contains_key(path) && as_read(path) => wiki_remove(shared, path, projects).map(|()| false),
+            _ => Ok(false),
         };
-        if done.is_err() {
-            skipped.insert(path.clone());
+        match done {
+            Ok(true) => shown.push((path.clone(), lines.cloned().unwrap_or_default())),
+            Ok(false) => {}
+            Err(_) => {
+                skipped.insert(path.clone());
+            }
         }
     }
+    seen.shown.extend(shown);
     for path in taken.left_out.iter().filter(|p| as_read(p)) {
         if wiki_remove(shared, path, projects).is_err() {
             skipped.insert(path.clone());
@@ -300,6 +438,8 @@ pub struct Offer {
     pub have: BTreeSet<Blob>,
     /// The purges this host missed and applied first, by hash (Kevin B1).
     pub purged: Vec<[u8; 32]>,
+    /// The marks whose lines the read took off its pages.
+    pub marks: Marks,
 }
 
 /// A member's manifest as its store kept it, loaded when its daemon
@@ -328,15 +468,17 @@ pub fn offer_round(m: &mut Member, mine: &mut Manifest, folder: &Folder, clock: 
     let purged = apply_purges(mine, folder, m.shared, m.projects, m.index_dir, m.index_name)?;
     let (disk, sent, bundle) = offered(m, mine, folder, clock, now_ms)?;
     let have = sent.values().filter_map(|v| v.blob).collect();
-    Ok(Offer { bundle, disk, sent, have, purged })
+    Ok(Offer { bundle, disk, sent, have, purged, marks: marks(mine) })
 }
 
 /// The pages read, what changed since `mine` detected, and the bundle of
 /// that manifest with the blobs of the changed versions only.
 fn offered(m: &mut Member, mine: &Manifest, folder: &Folder, clock: &mut Log, now_ms: u64) -> anyhow::Result<(Disk, Manifest, Vec<u8>)> {
     use anyhow::Context;
-    let disk = snapshot(m.store, m.shared, m.projects, m.seen)?;
-    let sent = crate::synced_folder::detect(clock, now_ms, mine, &disk);
+    let read = marks(mine);
+    let disk = snapshot(m.store, m.shared, m.projects, m.seen, &read)?;
+    let mut sent = crate::synced_folder::detect(clock, now_ms, mine, &disk);
+    sent.extend(clears(m.seen, mine, &read, clock, now_ms));
     let checked = crate::synced_folder::check(sent.clone(), folder.is_file).map_err(|e| anyhow::anyhow!("the wiki cannot be offered: {e:?}"))?;
     let mut blobs = BTreeMap::new();
     for v in sent.iter().filter(|(path, v)| mine.get(*path) != Some(*v)).map(|(_, v)| v) {
@@ -355,7 +497,7 @@ fn offered(m: &mut Member, mine: &Manifest, folder: &Folder, clock: &mut Log, no
 pub fn take_round(m: &mut Member, offer: &Offer, fetched: &[u8], is_file: &dyn Fn(&str) -> bool, clock: &mut Log, now_ms: u64) -> anyhow::Result<(Manifest, usize)> {
     let head = checked_head(m, fetched, is_file)?;
     let taken = crate::synced_folder::take(clock, now_ms, &offer.sent, &offer.sent, &head);
-    write_round(m, &offer.disk, &offer.sent, taken, now_ms)
+    write_round(m, &offer.disk, &offer.sent, taken, &offer.marks, now_ms)
 }
 
 /// A member whose head cannot be read (it needs a resync) takes the
@@ -368,7 +510,7 @@ pub fn adopt_round(m: &mut Member, fetched: &[u8], is_file: &dyn Fn(&str) -> boo
     for v in head.values() {
         clock.witness(now_ms, &v.stamp);
     }
-    let disk = snapshot(m.store, m.shared, m.projects, m.seen)?;
+    let disk = snapshot(m.store, m.shared, m.projects, m.seen, &Marks::new())?;
     let left_out: Vec<String> = disk.keys().filter(|p| !head.contains_key(*p)).cloned().collect();
     // Each page the head lacks is copied to the folder `leftovers` makes
     // before it leaves the wiki, as a copy's leftovers are (X60): a lost
@@ -387,7 +529,7 @@ pub fn adopt_round(m: &mut Member, fetched: &[u8], is_file: &dyn Fn(&str) -> boo
             crate::paths::write_whole(&to, &bytes, 0o600)?;
         }
     }
-    Ok(write_round(m, &disk, &Manifest::new(), crate::synced_folder::Taken { files: head, left_out }, now_ms)?)
+    Ok(write_round(m, &disk, &Manifest::new(), crate::synced_folder::Taken { files: head, left_out }, &Marks::new(), now_ms)?)
 }
 
 /// The central host's head as `fetched` brought it: checked by the
@@ -410,8 +552,8 @@ fn checked_head(m: &mut Member, fetched: &[u8], is_file: &dyn Fn(&str) -> bool) 
 /// the pages are written the manifest is the member's, though its head
 /// waits to be saved: a save that fails is logged and tried again, never
 /// leaves the pages to be detected as this host's edits.
-fn write_round(m: &mut Member, disk: &Disk, base: &Manifest, taken: crate::synced_folder::Taken, now_ms: u64) -> anyhow::Result<(Manifest, usize)> {
-    let (files, skipped) = write_out(m, disk, base, taken)?;
+fn write_round(m: &mut Member, disk: &Disk, base: &Manifest, taken: crate::synced_folder::Taken, read: &Marks, now_ms: u64) -> anyhow::Result<(Manifest, usize)> {
+    let (files, skipped) = write_out(m, disk, base, taken, read)?;
     if let Err(e) = m.store.save_head(&Head { files: files.clone(), ..Head::default() }, now_ms) {
         tracing::warn!("a synced folder's head cannot be saved yet: {e:#}");
     }
@@ -420,12 +562,12 @@ fn write_round(m: &mut Member, disk: &Disk, base: &Manifest, taken: crate::synce
 
 /// Writes `taken` out over `disk`: gives the manifest of what the disk
 /// holds now and how many pages could not be written.
-fn write_out(m: &mut Member, disk: &Disk, base: &Manifest, mut taken: crate::synced_folder::Taken) -> anyhow::Result<(Manifest, usize)> {
+fn write_out(m: &mut Member, disk: &Disk, base: &Manifest, mut taken: crate::synced_folder::Taken, read: &Marks) -> anyhow::Result<(Manifest, usize)> {
     // A blob that does not read stops the round before any page is
     // written. The next round reads every page again, not only those
     // whose stat moved, so a damaged blob of a page this host holds is
     // put whole again.
-    let skipped = write_taken(m.store, m.shared, m.projects, disk, &taken).inspect_err(|_| m.seen.clear())?;
+    let skipped = write_taken(m.store, m.shared, m.projects, disk, &taken, read, m.seen).inspect_err(|_| m.seen.clear())?;
     // A page not written stays at the version its disk holds (`base`, what
     // the round offered), so the next round writes the head's version
     // again rather than offer the old text as this host's edit.
@@ -460,10 +602,11 @@ pub struct OwnRound {
 /// store's own record.
 pub fn own_round(m: &mut Member, own: &mut Manifest, head: &mut Head, folder: &Folder, me: &str, clock: &mut Log, now_ms: u64) -> anyhow::Result<OwnRound> {
     let purged = apply_purges(own, folder, m.shared, m.projects, m.index_dir, m.index_name)?;
+    let read = marks(own);
     let (disk, sent, bundle) = offered(m, own, folder, clock, now_ms)?;
     let received = receive(m.store, head, folder, me, &bundle, clock, now_ms).map_err(|e| anyhow::anyhow!("the central host's own wiki was refused: {e:?}"))?;
     let taken = crate::synced_folder::take(clock, now_ms, &sent, &sent, &head.files);
-    let (files, skipped) = write_out(m, &disk, &sent, taken)?;
+    let (files, skipped) = write_out(m, &disk, &sent, taken, &read)?;
     *own = files;
     if let Err(e) = m.store.save_own(own) {
         tracing::warn!("the central host's record of its own wiki cannot be saved yet: {e:#}");
@@ -1108,7 +1251,8 @@ mod tests {
         let aside: Vec<Option<Blob>> = got.received.merged.aside.iter().map(|(_, v)| v.blob).collect();
         assert_eq!(aside, [Some(sha(b"from lap"))]);
         assert_eq!(c.head.files["team/a.md"].blob, Some(sha(b"central's edit")));
-        assert_eq!(c.page("team/a.md").as_deref(), Some("central's edit"));
+        let copy = c.head.files.keys().find(|p| p.starts_with("conflicts/")).unwrap().clone();
+        assert_eq!(c.page("team/a.md"), Some(marked(&copy, "central's edit")));
     }
 
     /// X142 6c-central: the central host's teammate and a member edit one
@@ -1127,7 +1271,8 @@ mod tests {
         let aside: Vec<Option<Blob>> = got.received.merged.aside.iter().map(|(_, v)| v.blob).collect();
         assert_eq!(aside, [Some(sha(b"lap's edit"))]);
         assert_eq!(c.head.files["team/a.md"].blob, Some(sha(b"central's edit")));
-        assert_eq!(c.page("team/a.md").as_deref(), Some("central's edit"));
+        let copy = c.head.files.keys().find(|p| p.starts_with("conflicts/")).unwrap().clone();
+        assert_eq!(c.page("team/a.md"), Some(marked(&copy, "central's edit")));
     }
 
     /// Two members edit one page at once and both go round; the central
@@ -1161,6 +1306,54 @@ mod tests {
         }
     }
 
+    /// The line a marked page starts with on each host's disk, as a
+    /// teammate reads it.
+    fn marked(path: &str, text: &str) -> String {
+        format!("> **Changed on two hosts.** The other version is in `{path}` in this wiki. Keep what you want from it here, then delete this line.\n{text}")
+    }
+
+    /// X142 7a, option a′: each host writes the marker line on its own
+    /// disk only; the page the head holds stays clean, and the line is
+    /// never offered as an edit.
+    #[test]
+    fn a_marked_page_starts_with_the_marker_line_on_every_host_and_the_line_never_syncs() {
+        let mut c = Central::new();
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        let path = two_edits_at_once(&mut c, &mut lap, &mut mini);
+        mini.round(&mut c, T0 + 6).unwrap();
+        let want = marked(&path, "mini's edit");
+        for (who, text) in [("lap", lap.page("team/a.md")), ("mini", mini.page("team/a.md")), ("central", c.page("team/a.md"))] {
+            assert_eq!(text.as_deref(), Some(want.as_str()), "{who}");
+        }
+        let head = c.head.files["team/a.md"].clone();
+        assert_eq!(head.blob, Some(sha(b"mini's edit")));
+        lap.round(&mut c, T0 + 7).unwrap();
+        mini.round(&mut c, T0 + 8).unwrap();
+        c.own_round(T0 + 9);
+        assert_eq!(c.head.files["team/a.md"], head, "the line was offered as an edit");
+    }
+
+    /// X142 7a: the teammate on one host deletes the marker line, keeping
+    /// the page; every host's mark clears, the line leaves every disk, and
+    /// the copy stays where it was, its mark cleared.
+    #[test]
+    fn deleting_the_marker_line_on_one_host_clears_the_mark_on_every_host() {
+        let mut c = Central::new();
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        let path = two_edits_at_once(&mut c, &mut lap, &mut mini);
+        mini.round(&mut c, T0 + 6).unwrap();
+        lap.write("team/a.md", "mini's edit");
+        lap.round(&mut c, T0 + 7).unwrap();
+        mini.round(&mut c, T0 + 8).unwrap();
+        c.own_round(T0 + 9);
+        lap.round(&mut c, T0 + 10).unwrap();
+        assert!(c.head.files[&path].of.as_ref().is_some_and(|a| a.cleared), "{:?}", c.head.files[&path]);
+        for (who, text) in [("lap", lap.page("team/a.md")), ("mini", mini.page("team/a.md")), ("central", c.page("team/a.md"))] {
+            assert_eq!(text.as_deref(), Some("mini's edit"), "{who}");
+        }
+        assert_eq!(mini.page(&path).as_deref(), Some("lap's edit"));
+    }
+
     #[test]
     fn a_page_written_on_one_host_reaches_the_others_disk_through_the_central_host() {
         use std::os::unix::fs::PermissionsExt;
@@ -1188,14 +1381,14 @@ mod tests {
         std::fs::write(outside.path().join("secret"), "token").unwrap();
         let lap = Host::new("lap");
         std::os::unix::fs::symlink(outside.path().join("secret"), lap.shared().join("wiki/team/leak.md")).unwrap();
-        assert_eq!(snapshot(&lap.store, &lap.shared(), &[], &mut Seen::new()).unwrap(), Disk::new());
+        assert_eq!(snapshot(&lap.store, &lap.shared(), &[], &mut Seen::new(), &Marks::new()).unwrap(), Disk::new());
 
         let mini = Host::new("mini");
         std::fs::remove_dir(mini.shared().join("wiki/team")).unwrap();
         std::os::unix::fs::symlink(outside.path(), mini.shared().join("wiki/team")).unwrap();
         let b = mini.store.put(b"planted").unwrap();
         let taken = Taken { files: Manifest::from([("team/x.md".to_string(), page(stamp(T0, 0, "lap"), Some(b)))]), left_out: Vec::new() };
-        assert_eq!(write_taken(&mini.store, &mini.shared(), &[], &Disk::new(), &taken).unwrap(), BTreeSet::from(["team/x.md".to_string()]));
+        assert_eq!(write_taken(&mini.store, &mini.shared(), &[], &Disk::new(), &taken, &Marks::new(), &mut Seen::new()).unwrap(), BTreeSet::from(["team/x.md".to_string()]));
         assert!(!outside.path().join("x.md").exists());
     }
 
@@ -1203,14 +1396,14 @@ mod tests {
     fn a_wiki_with_a_page_past_1_mib_or_past_64_mib_in_all_is_not_read_for_a_round() {
         let lap = Host::new("lap");
         lap.write("team/big.md", &"x".repeat(MIB as usize + 1));
-        assert!(snapshot(&lap.store, &lap.shared(), &[], &mut Seen::new()).is_err());
+        assert!(snapshot(&lap.store, &lap.shared(), &[], &mut Seen::new(), &Marks::new()).is_err());
         std::fs::remove_file(lap.shared().join("wiki/team/big.md")).unwrap();
         for n in 0..65 {
             lap.write(&format!("team/p{n}.md"), &"x".repeat(MIB as usize));
         }
-        assert!(snapshot(&lap.store, &lap.shared(), &[], &mut Seen::new()).is_err());
+        assert!(snapshot(&lap.store, &lap.shared(), &[], &mut Seen::new(), &Marks::new()).is_err());
         std::fs::remove_file(lap.shared().join("wiki/team/p64.md")).unwrap();
-        assert_eq!(snapshot(&lap.store, &lap.shared(), &[], &mut Seen::new()).unwrap().len(), 64);
+        assert_eq!(snapshot(&lap.store, &lap.shared(), &[], &mut Seen::new(), &Marks::new()).unwrap().len(), 64);
     }
 
     /// Kevin a112, B6: the head forgot the delete while mini was away, so
@@ -1401,7 +1594,7 @@ mod tests {
         let lap = Host::new("lap");
         lap.write("team/a.md", "read\n");
         lap.write("team/b.md", "read\n");
-        let disk = snapshot(&lap.store, &lap.shared(), &[], &mut Seen::new()).unwrap();
+        let disk = snapshot(&lap.store, &lap.shared(), &[], &mut Seen::new(), &Marks::new()).unwrap();
         lap.write("team/a.md", "edited meanwhile\n");
         lap.write("team/b.md", "edited meanwhile\n");
         let theirs = lap.store.put(b"theirs\n").unwrap();
@@ -1409,7 +1602,7 @@ mod tests {
             files: Manifest::from([("team/a.md".to_string(), page(stamp(T0, 0, "mini"), Some(theirs)))]),
             left_out: vec!["team/b.md".to_string()],
         };
-        write_taken(&lap.store, &lap.shared(), &[], &disk, &taken).unwrap();
+        write_taken(&lap.store, &lap.shared(), &[], &disk, &taken, &Marks::new(), &mut Seen::new()).unwrap();
         assert_eq!(lap.page("team/a.md").as_deref(), Some("edited meanwhile\n"));
         assert_eq!(lap.page("team/b.md").as_deref(), Some("edited meanwhile\n"));
     }
@@ -1442,7 +1635,7 @@ mod tests {
             ]),
             left_out: Vec::new(),
         };
-        let skipped = write_taken(&mini.store, &mini.shared(), &[], &Disk::new(), &taken).unwrap();
+        let skipped = write_taken(&mini.store, &mini.shared(), &[], &Disk::new(), &taken, &Marks::new(), &mut Seen::new()).unwrap();
         assert_eq!(skipped.len(), 1);
         assert_eq!(mini.page("team/b.md").as_deref(), Some("b\n"));
         assert!(!outside.path().join("x").exists());
