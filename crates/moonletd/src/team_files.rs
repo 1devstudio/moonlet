@@ -136,7 +136,8 @@ impl TeamFolders {
                 Some(h) => h,
                 None => {
                     let loaded = Store::open(&a.team, &kind, &workspace, &a.workspaces)
-                        .map_err(|e| RpcError::new("invalid_params", format!("{e:#}")))
+                        // Fixed words: the error may name this host's paths.
+                        .map_err(|_| RpcError::new("invalid_params", "this synced folder cannot be opened"))
                         .and_then(|store| store.load(&mut a.clock, now, &a.purges).map(|head| (store, head)).map_err(internal));
                     match loaded {
                         Ok((store, head)) => Held { night: None, kind: kind.clone(), workspace: workspace.clone(), store, head, purged: Purges::default(), own: None, own_seen: Seen::new() },
@@ -408,6 +409,26 @@ mod tests {
         let stamp = Stamp { ms, n: 0, member: member.into() };
         let manifest = Manifest::from([(path.to_string(), Version { stamp, blob: Some(blob), base: None })]);
         encode_bundle(&check(manifest, |_| true).unwrap(), &BTreeMap::from([(blob, text.as_bytes().to_vec())]))
+    }
+
+    /// A folder that cannot be opened is refused in fixed words: no path
+    /// of this host's goes back to the caller (Kevin a500).
+    #[tokio::test]
+    async fn a_folder_that_cannot_be_opened_is_refused_with_no_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let team = tempfile::tempdir().unwrap();
+        let account = |workspaces: Vec<String>| {
+            let team = team.path().to_path_buf();
+            move || Ok(Account { team, workspaces, projects: vec![], purges: Arc::new(Purges::default()), clock: Log::new("central") })
+        };
+        let folders = TeamFolders::default();
+        let unknown = folders.fetch("wiki", "ws-1", account(vec![]), |_| {}, BTreeSet::new()).await.unwrap_err();
+        assert_eq!((unknown.code.as_str(), unknown.message.as_str()), ("invalid_params", "this synced folder cannot be opened"));
+        std::fs::set_permissions(team.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let unwritable = folders.fetch("wiki", "ws-1", account(vec!["ws-1".into()]), |_| {}, BTreeSet::new()).await;
+        std::fs::set_permissions(team.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let e = unwritable.unwrap_err();
+        assert_eq!((e.code.as_str(), e.message.as_str()), ("invalid_params", "this synced folder cannot be opened"));
     }
 
     /// The central host keeps a delete only for the 30 days the folder
