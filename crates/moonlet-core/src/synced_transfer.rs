@@ -1068,6 +1068,49 @@ mod tests {
         assert_eq!(c.head.files["team/a.md"].stamp.member, "lap");
     }
 
+    /// X142 6c-central: the central host's round applies a purge to its own
+    /// wiki first: the page leaves its disk and is not offered back.
+    #[test]
+    fn the_central_hosts_own_round_removes_a_purged_page() {
+        let mut c = Central::new();
+        let mut lap = Host::new("lap");
+        lap.write("team/x.md", "# Secret plan\n");
+        lap.round(&mut c, T0).unwrap();
+        c.own_round(T0 + 1);
+        assert_eq!(c.page("team/x.md").as_deref(), Some("# Secret plan\n"));
+        let through = c.head.files["team/x.md"].stamp.clone();
+        c.purges = Purges::new([Purge::new("wiki", "ws-1", "team/x.md", through)]);
+        c.head.files.remove("team/x.md");
+        let got = c.own_round(T0 + 2);
+        assert!(got.purged);
+        assert_eq!(c.page("team/x.md"), None);
+        assert!(!c.head.files.contains_key("team/x.md"));
+    }
+
+    /// X142 6c-central: with its record of its own wiki lost (`own.json`
+    /// gone or unreadable), the central host's edit of a member's page is
+    /// taken whole and the member's version set aside: nothing is lost.
+    #[test]
+    fn a_central_host_that_lost_its_own_record_sets_aside_and_loses_no_page() {
+        let mut c = Central::new();
+        let mut lap = Host::new("lap");
+        lap.write("team/a.md", "from lap");
+        lap.round(&mut c, T0).unwrap();
+        c.own_round(T0 + 1);
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(c.store.dir().join("own.json")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        std::fs::write(c.store.dir().join("own.json"), b"not json").unwrap();
+        c.own = c.store.load_own();
+        assert!(c.own.is_empty(), "an unreadable record counts as empty");
+        c.write("team/a.md", "central's edit");
+        let got = c.own_round(T0 + 2);
+        let aside: Vec<Option<Blob>> = got.received.merged.aside.iter().map(|(_, v)| v.blob).collect();
+        assert_eq!(aside, [Some(sha(b"from lap"))]);
+        assert_eq!(c.head.files["team/a.md"].blob, Some(sha(b"central's edit")));
+        assert_eq!(c.page("team/a.md").as_deref(), Some("central's edit"));
+    }
+
     /// X142 6c-central: the central host's teammate and a member edit one
     /// page at once: one edit wins, the other is set aside, nothing lost.
     #[test]
