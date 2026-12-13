@@ -707,3 +707,15 @@ export async function labelNamesIn(root: string): Promise<string[]> {
 export async function pairingLink(sock: string, env: NodeJS.ProcessEnv): Promise<string> {
   return (await socketRpc<{ url: string }>(sock, env, "mobile.pair_start", { kind: "desktop" })).url;
 }
+
+/** The steps a design system's running sync has reported, as the daemon lists them (X64). */
+export function systemSteps(w: World, slug: string): { step: string; summary: string | null }[] {
+  const workspace = rpc<{ id: string }[]>(w, "workspace.list", {})[0].id;
+  const list = rpc<{ slug: string; steps: { step: string; summary: string | null }[] }[]>(w, "design.systems", { workspace });
+  return list.find((s) => s.slug === slug)?.steps ?? [];
+}
+
+/** What terminal `id`'s agent is doing, as the daemon lists it: "idle", "working", "blocked", "done" or "error"; null when there is no such terminal. */
+export function agentState(w: World, id: number): string | null {
+  return rpc<{ id: number; agent_state: string }[]>(w, "terminal.list", {}).find((t) => t.id === id)?.agent_state ?? null;
+}
