@@ -1547,16 +1547,18 @@ async fn a_member_keeps_its_paired_token_with_a_central_host_from_before_worker_
 }
 
 /// A host list of the app's that is there but cannot be read may hold the
-/// token: the link keeps it, rather than end the app's way in.
+/// token: the link gets a token of its own beside it, made for its worker
+/// id, and the app's keeps working (X142 6c-register).
 #[tokio::test]
-async fn a_link_keeps_its_token_while_the_apps_host_list_cannot_be_read() {
+async fn a_link_gets_its_own_token_beside_the_apps_while_its_host_list_cannot_be_read() {
     let (central, addr) = central().await;
     let worker = worker(WORKER_ID, "Alex's MacBook Pro").await;
     let token = pair(&central, &addr, "Alex's MacBook Pro").await;
     std::fs::write(worker.home.path().join("app-hosts.json"), "{ not json").unwrap();
     link(&worker, &addr, &token).await;
     eventually("the worker is listed", || async { workers(&central).await.len() == 1 }).await;
-    assert_eq!(link_token(&worker), token);
+    assert_eq!(workers(&central).await[0].worker.id, "7d3f1c2a-5b8e-4e61-9a0f-2c4d6e8b1f37");
+    assert_ne!(link_token(&worker), token);
     assert!(authenticates(&addr, &token).await, "the app's token stopped working");
 }
 
