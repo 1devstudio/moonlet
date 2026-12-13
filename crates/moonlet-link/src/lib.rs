@@ -160,6 +160,8 @@ pub struct Host {
     /// Packs the daemon sent, by transfer id, for its requests (X60).
     packs: Mutex<PackAssembler>,
     next_transfer: AtomicU32,
+    /// Ids for packs this Mac names before the daemon sends them.
+    next_named: AtomicU32,
     /// How many times the link connected: a run that started on one
     /// connection is lost when another one replaced it (X89).
     connections: AtomicU64,
@@ -232,6 +234,7 @@ impl Host {
             requests: Mutex::new(None),
             packs: Mutex::new(PackAssembler::default()),
             next_transfer: AtomicU32::new(1),
+            next_named: AtomicU32::new(1),
             connections: AtomicU64::new(0),
             heard: Mutex::new(std::time::Instant::now()),
             batch: Mutex::new(Vec::new()),
@@ -420,6 +423,21 @@ impl Host {
     /// The pack the daemon sent as `transfer`, once it is whole; once.
     pub fn take_pack(&self, transfer: u32) -> Option<Vec<u8>> {
         self.packs.lock().unwrap().take(transfer)
+    }
+
+    /// A transfer id this Mac names for a pack the daemon is to send, as a
+    /// synced folder's fetch does (X142 6c), held to `size` bytes from its
+    /// first chunk: a chunk past it ends the link. None while as many
+    /// transfers wait as may.
+    pub fn expect_pack(&self, size: usize) -> Option<u32> {
+        let transfer = self.next_named.fetch_add(1, Ordering::Relaxed) | moonlet_proto::RECEIVER_NAMED;
+        self.packs.lock().unwrap().expect(transfer, size).then_some(transfer)
+    }
+
+    /// The pack of transfer `transfer`, from [`Self::expect_pack`], once it
+    /// is whole; once.
+    pub fn take_expected_pack(&self, transfer: u32) -> Option<Vec<u8>> {
+        self.packs.lock().unwrap().take_expected(transfer)
     }
 
     pub fn input(&self, session: TerminalId, data: Vec<u8>) -> Result<(), RpcError> {

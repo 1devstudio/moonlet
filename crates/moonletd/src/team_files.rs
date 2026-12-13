@@ -11,7 +11,7 @@ use std::sync::Arc;
 use moonlet_core::account::Log;
 use moonlet_core::synced_folder::{Blob, Head, Manifest, Purges};
 use moonlet_core::synced_store::{LIVE_CAP, STORE_CAP, Store};
-use moonlet_core::synced_transfer::{Folder, Member, Offer, Seen, adopt_round, bundle_head, load_mine, offer_round, receive, take_round};
+use moonlet_core::synced_transfer::{Folder, Member, Offer, OwnRound, Seen, adopt_round, bundle_head, load_mine, offer_round, own_round, receive, take_round};
 use moonlet_proto::RpcError;
 
 /// One folder as this host holds it: its store, its head, and the purges
@@ -23,6 +23,19 @@ struct Held {
     store: Store,
     head: Head,
     purged: Purges,
+    /// What this host's own wiki holds, as its last own round left it:
+    /// read from the store's record at its first own round.
+    own: Option<Manifest>,
+    /// What its last own round read of each of its own pages.
+    own_seen: Seen,
+}
+
+/// Where this host's own wiki of a workspace is.
+pub struct OwnPlace {
+    pub shared: PathBuf,
+    pub projects: Vec<String>,
+    pub index_dir: PathBuf,
+    pub index_name: String,
 }
 
 /// What the central host needs of the account for one request.
@@ -75,6 +88,27 @@ impl TeamFolders {
         .await
     }
 
+    /// This host's round of its own wiki of `workspace` (X142 6c-central):
+    /// its teammates' pages in `place.shared` taken into the head it holds
+    /// for every member as the offer of `me`, its own log, with `members`
+    /// the account's logs; then the head written out there. One request
+    /// at a time with the members' puts and fetches.
+    pub async fn own_round(&self, workspace: &str, account: impl FnOnce() -> Result<Account, RpcError>, join: impl FnOnce(&Log), place: OwnPlace, members: BTreeSet<String>, me: String) -> Result<OwnRound, RpcError> {
+        self.with_folder("wiki", workspace, account, join, move |held, a, now| {
+            let Held { kind, workspace, store, head, own, own_seen, .. } = held;
+            let own = own.get_or_insert_with(|| store.load_own());
+            let OwnPlace { shared, projects, index_dir, index_name } = &place;
+            let is_file = |p: &str| moonlet_core::team_memory::is_wiki_page(p, projects);
+            let folder = Folder { kind, workspace, is_file: &is_file, members: &members, purges: &a.purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
+            let mut member = Member { store, shared, projects, index_dir, index_name, seen: own_seen };
+            let round = own_round(&mut member, own, head, &folder, &me, &mut a.clock, now).map_err(|e| RpcError::new("internal", format!("{e:#}")))?;
+            moonlet_core::synced_folder::prune(head, now);
+            store.save_head(head, now).map_err(internal)?;
+            Ok(round)
+        })
+        .await
+    }
+
     /// Runs `f` on the folder, loaded first when this host holds it in no
     /// memory yet, and with the account's purges applied, off the async
     /// threads: one request at a time. A head waiting for its second is
@@ -102,10 +136,11 @@ impl TeamFolders {
                 Some(h) => h,
                 None => {
                     let loaded = Store::open(&a.team, &kind, &workspace, &a.workspaces)
-                        .map_err(|e| RpcError::new("invalid_params", format!("{e:#}")))
+                        // Fixed words: the error may name this host's paths.
+                        .map_err(|_| RpcError::new("invalid_params", "this synced folder cannot be opened"))
                         .and_then(|store| store.load(&mut a.clock, now, &a.purges).map(|head| (store, head)).map_err(internal));
                     match loaded {
-                        Ok((store, head)) => Held { night: None, kind: kind.clone(), workspace: workspace.clone(), store, head, purged: Purges::default() },
+                        Ok((store, head)) => Held { night: None, kind: kind.clone(), workspace: workspace.clone(), store, head, purged: Purges::default(), own: None, own_seen: Seen::new() },
                         Err(e) => return (None, Err(e), a.clock),
                     }
                 }
@@ -197,6 +232,9 @@ pub struct Place {
     pub purges: Arc<Purges>,
     /// A fork of the account's clock, taken back once the round is done.
     pub clock: Log,
+    /// Where pages a lost head's round takes out of the wiki are kept,
+    /// `<home>/sync-leftovers`.
+    pub leftovers: PathBuf,
 }
 
 /// What a member's round did.
@@ -277,15 +315,19 @@ impl MemberFolders {
             }
         };
         // Second half.
+        let ws_owned = ws.to_string();
         let second = tokio::task::spawn_blocking(move || {
             let now = moonlet_core::account::now_ms();
             let out = {
-                let Place { shared, projects, index_dir, index_name, clock, .. } = &mut p;
+                let Place { shared, projects, index_dir, index_name, clock, leftovers, .. } = &mut p;
                 let mut member = Member { store: &mut m.store, shared, projects, index_dir, index_name, seen: &mut m.seen };
                 let is_file = |path: &str| moonlet_core::team_memory::is_wiki_page(path, projects);
                 match &offer {
                     Some(o) => take_round(&mut member, o, &fetched, &is_file, clock, now),
-                    None => adopt_round(&mut member, &fetched, &is_file, clock, now),
+                    None => {
+                        let folder = || crate::sync::make_leftovers_folder(leftovers, &format!("wiki-{ws_owned}"));
+                        adopt_round(&mut member, &fetched, &is_file, clock, now, &folder)
+                    }
                 }
             };
             let round = out.map(|(mine, skipped)| {
@@ -345,9 +387,15 @@ async fn fetch(ws: &str, have: BTreeSet<Blob>, host: &moonlet_link::Host) -> any
     use moonlet_proto::methods as m;
     let folder = m::FolderRef { kind: "wiki".into(), workspace: ws.into() };
     let have = have.iter().map(|b| moonlet_core::hash::hex(&b.0)).collect();
-    let reply = host.request(m::FOLDER_FETCH, serde_json::to_value(m::FolderFetch { folder, have })?).await.map_err(rpc)?;
+    // Named here and held to the cap from its first byte.
+    let cap = moonlet_core::synced_transfer::FOLDER_BUNDLE_CAP as usize;
+    let transfer = host.expect_pack(cap).ok_or_else(|| anyhow::anyhow!("too many packs wait on the link"))?;
+    let reply = host.request(m::FOLDER_FETCH, serde_json::to_value(m::FolderFetch { folder, have, transfer })?).await.map_err(rpc)?;
     let fetched: m::FolderFetched = serde_json::from_value(reply)?;
-    host.take_pack(fetched.pack).ok_or_else(|| anyhow::anyhow!("the central host's head did not arrive"))
+    if fetched.pack != transfer {
+        anyhow::bail!("the central host sent its head under another transfer");
+    }
+    host.take_expected_pack(transfer).ok_or_else(|| anyhow::anyhow!("the central host's head did not arrive"))
 }
 
 fn rpc(e: RpcError) -> anyhow::Error {
@@ -374,6 +422,76 @@ mod tests {
         let stamp = Stamp { ms, n: 0, member: member.into() };
         let manifest = Manifest::from([(path.to_string(), Version { stamp, blob: Some(blob), base: None })]);
         encode_bundle(&check(manifest, |_| true).unwrap(), &BTreeMap::from([(blob, text.as_bytes().to_vec())]))
+    }
+
+    /// A request that fails keeps the folder the host holds: a head an
+    /// earlier put took, still waiting for its second, is written by the
+    /// next flush, not lost with the failed request (Kevin a500).
+    #[tokio::test]
+    async fn a_failed_request_keeps_the_head_an_earlier_put_left_waiting() {
+        let team = tempfile::tempdir().unwrap();
+        let now = moonlet_core::account::now_ms();
+        let account = || Ok(Account { team: team.path().to_path_buf(), workspaces: vec!["ws-1".into()], projects: vec![], purges: Arc::new(Purges::default()), clock: Log::new("central") });
+        let members = BTreeSet::from(["lap".to_string()]);
+        let folders = TeamFolders::default();
+        folders.put("wiki", "ws-1", account, |_| {}, "lap".into(), members.clone(), page("team/a.md", "first", now, "lap")).await.unwrap();
+        // Within the second: this head waits for the next flush.
+        folders.put("wiki", "ws-1", account, |_| {}, "lap".into(), members.clone(), page("team/b.md", "second", now + 1, "lap")).await.unwrap();
+        assert!(folders.put("wiki", "ws-1", account, |_| {}, "lap".into(), members, b"not a bundle".to_vec()).await.is_err());
+        folders.flush().await;
+        let store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
+        let head = store.load(&mut Log::new("mini"), now, &Purges::default()).unwrap();
+        assert_eq!(head.files.keys().map(String::as_str).collect::<Vec<_>>(), ["team/a.md", "team/b.md"]);
+    }
+
+    /// A purge that cannot be applied fails its request, and the folder
+    /// stays held: a head an earlier put left waiting is written by the
+    /// next flush (Kevin a500).
+    #[tokio::test]
+    async fn a_purge_that_cannot_be_applied_keeps_the_head_an_earlier_put_left_waiting() {
+        use moonlet_core::synced_folder::Purge;
+        use moonlet_proto::types::Stamp;
+        let team = tempfile::tempdir().unwrap();
+        let now = moonlet_core::account::now_ms();
+        let account = |purges: Purges| {
+            let team = team.path().to_path_buf();
+            move || Ok(Account { team, workspaces: vec!["ws-1".into()], projects: vec![], purges: Arc::new(purges), clock: Log::new("central") })
+        };
+        let members = BTreeSet::from(["lap".to_string()]);
+        let folders = TeamFolders::default();
+        folders.put("wiki", "ws-1", account(Purges::default()), |_| {}, "lap".into(), members.clone(), page("team/a.md", "first", now, "lap")).await.unwrap();
+        // Within the second: this head waits for the next flush.
+        folders.put("wiki", "ws-1", account(Purges::default()), |_| {}, "lap".into(), members, page("team/b.md", "second", now + 1, "lap")).await.unwrap();
+        let store_dir = team.path().join(".store/wiki/ws-1");
+        let _ = std::fs::remove_file(store_dir.join("lock"));
+        std::fs::create_dir_all(store_dir.join("lock/x")).unwrap();
+        let purge = Purges::new([Purge::new("wiki", "ws-1", "team/gone.md", Stamp { ms: now, n: 0, member: "central".into() })]);
+        assert!(folders.fetch("wiki", "ws-1", account(purge), |_| {}, BTreeSet::new()).await.is_err());
+        std::fs::remove_dir_all(store_dir.join("lock")).unwrap();
+        folders.flush().await;
+        let store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
+        let head = store.load(&mut Log::new("mini"), now, &Purges::default()).unwrap();
+        assert_eq!(head.files.keys().map(String::as_str).collect::<Vec<_>>(), ["team/a.md", "team/b.md"]);
+    }
+
+    /// A folder that cannot be opened is refused in fixed words: no path
+    /// of this host's goes back to the caller (Kevin a500).
+    #[tokio::test]
+    async fn a_folder_that_cannot_be_opened_is_refused_with_no_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let team = tempfile::tempdir().unwrap();
+        let account = |workspaces: Vec<String>| {
+            let team = team.path().to_path_buf();
+            move || Ok(Account { team, workspaces, projects: vec![], purges: Arc::new(Purges::default()), clock: Log::new("central") })
+        };
+        let folders = TeamFolders::default();
+        let unknown = folders.fetch("wiki", "ws-1", account(vec![]), |_| {}, BTreeSet::new()).await.unwrap_err();
+        assert_eq!((unknown.code.as_str(), unknown.message.as_str()), ("invalid_params", "this synced folder cannot be opened"));
+        std::fs::set_permissions(team.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let unwritable = folders.fetch("wiki", "ws-1", account(vec!["ws-1".into()]), |_| {}, BTreeSet::new()).await;
+        std::fs::set_permissions(team.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let e = unwritable.unwrap_err();
+        assert_eq!((e.code.as_str(), e.message.as_str()), ("invalid_params", "this synced folder cannot be opened"));
     }
 
     /// The central host keeps a delete only for the 30 days the folder

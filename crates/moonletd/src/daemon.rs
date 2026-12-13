@@ -3618,8 +3618,7 @@ impl Daemon {
                 // member may claim: they are no secret, as every version
                 // names them.
                 let sent = r.changes.len();
-                let own: Vec<String> = self.sessions.account_names().iter().filter_map(|n| log_owner(n).map(String::from)).collect();
-                let claims_this_host = worker == self.link.info().worker.id || own.contains(&worker);
+                let claims_this_host = self.claims_this_host(&worker);
                 r.changes.retain(|c| !claims_this_host && log_owner(&c.stamp.member) == Some(worker.as_str()));
                 if r.changes.len() < sent {
                     tracing::warn!(worker = %worker, "dropped {} account changes stamped as another member", sent - r.changes.len());
@@ -3842,6 +3841,26 @@ impl Daemon {
         }
     }
 
+    /// What a synced folder's request of `workspace` needs of the account,
+    /// with a fork of its clock: an account gone meanwhile stamps nothing.
+    fn folder_account(&self, workspace: &str) -> Result<crate::team_files::Account, RpcError> {
+        Ok(crate::team_files::Account {
+            team: self.sessions.team_root(),
+            workspaces: self.sessions.list_workspaces().into_iter().map(|w| w.id).collect(),
+            projects: self.sessions.workspace_project_names(workspace),
+            purges: self.sessions.folder_purges(),
+            clock: self.sessions.clock_fork().ok_or_else(|| RpcError::new("no_account", "this host shares no account"))?,
+        })
+    }
+
+    /// Whether `worker`, a linked worker's id, is one of this host's own:
+    /// its current id, or one its account's logs were named after. Those
+    /// ids are no secret, as every version names them, so no member may
+    /// claim one.
+    fn claims_this_host(&self, worker: &str) -> bool {
+        worker == self.link.info().worker.id || self.sessions.account_names().iter().any(|n| log_owner(n) == Some(worker))
+    }
+
     /// A member's synced folder on its central host (X142 6c): `folder.*`
     /// from a linked Mac's daemon only, as design copies (X71), for a
     /// workspace this host knows with team files on. An offer is checked
@@ -3856,6 +3875,11 @@ impl Daemon {
         let mac = self.mobile.kind_of(device) == Some(m::DeviceKind::Desktop);
         let cloud = conn.cloud.load(std::sync::atomic::Ordering::Relaxed);
         let worker = self.workers.worker_on(conn.id).filter(|_| mac && !cloud).ok_or_else(refused)?;
+        // A worker id of this host's own is never a member's: what it
+        // offered would count as this host's.
+        if self.claims_this_host(&worker) {
+            return Err(refused());
+        }
         if !self.sessions.has_account() {
             return Err(RpcError::new("no_account", "this host shares no account"));
         }
@@ -3869,15 +3893,7 @@ impl Daemon {
         }
         // Stamped on a fork of the account's clock: an account gone since
         // the check above stamps nothing.
-        let account = || -> Result<crate::team_files::Account, RpcError> {
-            Ok(crate::team_files::Account {
-                team: self.sessions.team_root(),
-                workspaces: self.sessions.list_workspaces().into_iter().map(|w| w.id).collect(),
-                projects: self.sessions.workspace_project_names(&folder.workspace),
-                purges: self.sessions.folder_purges(),
-                clock: self.sessions.clock_fork().ok_or_else(|| RpcError::new("no_account", "this host shares no account"))?,
-            })
-        };
+        let account = || self.folder_account(&folder.workspace);
         match method {
             m::FOLDER_OFFER => {
                 let r: m::FolderOffer = params(p)?;
@@ -3910,6 +3926,9 @@ impl Daemon {
             }
             _ => {
                 let r: m::FolderFetch = params(p)?;
+                if r.transfer & moonlet_proto::RECEIVER_NAMED == 0 {
+                    return Err(RpcError::new("invalid_params", "a fetch names a transfer its member receives"));
+                }
                 if r.have.len() > moonlet_core::synced_folder::MAX_FILES {
                     return Err(RpcError::new("invalid_params", "too many blobs named"));
                 }
@@ -3919,8 +3938,12 @@ impl Daemon {
                     .map(|h| moonlet_core::hash::sha256_from_hex(h).map(moonlet_core::synced_folder::Blob).ok_or_else(|| RpcError::new("invalid_params", "a blob is named by its SHA-256 in hex")))
                     .collect::<Result<_, _>>()?;
                 let join = |clock: &moonlet_core::account::Log| self.sessions.clock_join(clock);
-                let out = self.team_folders.fetch(&folder.kind, &folder.workspace, account, join, have).await;
-                ok(m::FolderFetched { pack: conn.send_pack(&out?)? })
+                let bundle = self.team_folders.fetch(&folder.kind, &folder.workspace, account, join, have).await?;
+                if bundle.len() as u64 > FOLDER_BUNDLE_CAP {
+                    return Err(RpcError::new("too_large", format!("a synced folder's bundle is at most {FOLDER_BUNDLE_CAP} bytes")));
+                }
+                conn.send_pack_as(r.transfer, &bundle)?;
+                ok(m::FolderFetched { pack: r.transfer })
             }
         }
     }
@@ -5570,7 +5593,9 @@ impl Daemon {
                 let Ok((shared, projects)) = self.sessions.wiki_shared(ws) else { continue };
                 let Some(clock) = self.sessions.clock_fork() else { continue };
                 let (index_dir, index_name) = self.sessions.wiki_index_place(ws);
+                let leftovers = index_dir.join("sync-leftovers");
                 let place = crate::team_files::Place {
+                    leftovers,
                     team: self.sessions.team_root(),
                     workspaces: workspaces.clone(),
                     shared,
@@ -5593,6 +5618,29 @@ impl Daemon {
                     }
                     // A workspace name says no page; the error names none.
                     Err(e) => tracing::info!("a wiki round did not complete: {e:#}"),
+                }
+            }
+        }
+        // The central host's own wiki, its teammates' pages, in the head
+        // it holds for the members (X142 6c-central).
+        if self.link.info().central.is_none() && !cloud && self.sessions.has_account() {
+            for ws in self.sessions.list_workspaces().into_iter().map(|w| w.id).filter(|ws| self.sessions.team_files_enabled(ws)) {
+                let Ok((shared, projects)) = self.sessions.wiki_shared(&ws) else { continue };
+                let Some((members, me)) = self.sessions.folder_logs() else { continue };
+                let (index_dir, index_name) = self.sessions.wiki_index_place(&ws);
+                let place = crate::team_files::OwnPlace { shared, projects, index_dir, index_name };
+                let join = |clock: &moonlet_core::account::Log| self.sessions.clock_join(clock);
+                match self.team_folders.own_round(&ws, || self.folder_account(&ws), join, place, members, me).await {
+                    Ok(round) => {
+                        if round.purged {
+                            self.sessions.reload_wiki_index(&ws);
+                        }
+                        if round.skipped > 0 {
+                            tracing::warn!(skipped = round.skipped, "a wiki round could not write some pages");
+                        }
+                    }
+                    // A workspace name says no page; the error names none.
+                    Err(e) => tracing::info!("the central host's own wiki round did not complete: {}", e.message),
                 }
             }
         }

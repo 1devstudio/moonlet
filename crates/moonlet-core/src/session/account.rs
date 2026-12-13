@@ -838,14 +838,25 @@ impl SessionManager {
     pub fn folder_members(&self, worker: &str) -> Option<(BTreeSet<String>, String)> {
         self.with_log(|log| {
             let version = log.version();
+            // Never one of this host's own logs.
+            let own: Vec<&str> = log.former().iter().map(String::as_str).chain([log.member()]).collect();
             let from = version
                 .iter()
-                .filter(|(name, _)| log_owner(name) == Some(worker))
+                .filter(|(name, _)| log_owner(name) == Some(worker) && !own.contains(&name.as_str()))
                 .filter_map(|(name, seq)| Some((log.get(name, *seq)?.stamp.clone(), name.clone())))
                 .max()
                 .map(|(_, name)| name)?;
             let members = version.into_keys().chain([log.member().to_string()]).collect();
             Some((members, from))
+        })
+    }
+
+    /// The account's logs, each a member of a synced folder, and this
+    /// host's own, under which its own wiki is offered (X142 6c-central).
+    pub fn folder_logs(&self) -> Option<(BTreeSet<String>, String)> {
+        self.with_log(|log| {
+            let me = log.member().to_string();
+            Some((log.version().into_keys().chain([me.clone()]).collect(), me))
         })
     }
 
@@ -2841,6 +2852,9 @@ mod tests {
         assert_eq!(members, BTreeSet::from([names(&mini), names(&book), names(&air)]));
         assert_eq!(mini.folder_members("air").unwrap().1, names(&air));
         assert_eq!(mini.folder_members("phone"), None);
+        // This host's own log is never a member's to offer under.
+        let own = names(&mini);
+        assert_eq!(mini.folder_members(log_owner(&own).unwrap()), None);
     }
 
     /// A member's own `folder_purge` change counts nowhere: it would

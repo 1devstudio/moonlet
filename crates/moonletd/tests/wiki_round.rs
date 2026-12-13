@@ -32,11 +32,11 @@ async fn central() -> (Daemon, String) {
             json!({ "central": null, "worker": { "id": MINI, "name": "studio-mini", "enabled": false } }).to_string(),
         )
         .unwrap();
-        let d = Daemon::start(
-            home,
-            &[("MOONLET_MOBILE_ADDRS", "127.0.0.1"), ("MOONLET_WORKER_PING_MS", "200"), ("MOONLET_TEST_LOAD", "0.5")],
-        )
-        .await;
+        let env: Vec<(&str, &str)> = [("MOONLET_MOBILE_ADDRS", "127.0.0.1"), ("MOONLET_WORKER_PING_MS", "200"), ("MOONLET_TEST_LOAD", "0.5")]
+            .into_iter()
+            .chain(FAST)
+            .collect();
+        let d = Daemon::start(home, &env).await;
         let addr = format!("127.0.0.1:{port}");
         for _ in 0..40 {
             let st: Value = d.call("mobile.status", json!({})).await;
@@ -148,6 +148,41 @@ async fn a_page_written_on_one_members_wiki_reaches_the_other_members_wiki() {
         text(&on_air, "naming.md").as_deref() == Some("# Naming\nkebab-case\n")
     })
     .await;
+}
+
+/// A page a teammate writes in the central host's own wiki folder reaches a
+/// member's wiki: the central host runs a round of its own wiki on the
+/// team's tick, into the head it keeps for the members.
+#[tokio::test]
+async fn a_page_a_teammate_writes_on_the_central_host_reaches_a_member() {
+    let (mut mini, book, _air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book) = (wiki_of(&mini, &ws), wiki_of(&book, &ws));
+    on(&mut mini, &ws).await;
+    std::fs::write(on_mini.join("team/central.md"), "# Central\nwritten on the mini\n").unwrap();
+    within(Duration::from_secs(30), "the page on the MacBook", || async {
+        text(&on_book, "central.md").as_deref() == Some("# Central\nwritten on the mini\n")
+    })
+    .await;
+}
+
+/// A page a member writes reaches the central host's own wiki folder, and
+/// stays as written: the central host does not offer it back or change it
+/// over the next team checks.
+#[tokio::test]
+async fn a_members_page_reaches_the_central_hosts_own_wiki() {
+    let (mut mini, book, _air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book) = (wiki_of(&mini, &ws), wiki_of(&book, &ws));
+    on(&mut mini, &ws).await;
+    std::fs::write(on_book.join("team/naming.md"), "# Naming\nkebab-case\n").unwrap();
+    within(Duration::from_secs(30), "the page on the central host", || async {
+        text(&on_mini, "naming.md").as_deref() == Some("# Naming\nkebab-case\n")
+    })
+    .await;
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    assert_eq!(text(&on_mini, "naming.md").as_deref(), Some("# Naming\nkebab-case\n"));
+    assert_eq!(pages(&on_mini), vec!["naming.md".to_string()]);
 }
 
 /// A Mac made a cloud machine (its `link.json` says so) links again to a

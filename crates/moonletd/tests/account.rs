@@ -2151,7 +2151,7 @@ async fn a_folder_offer_is_held_to_its_gate_its_switch_and_its_size_before_any_b
     assert_eq!(refused(&ask(&mut book, 7, "folder.offer", wiki(5, pack.len())).await), None);
     send_pack(&mut book, 5, &pack).await;
     assert_eq!(refused(&ask(&mut book, 8, "folder.put", put(5)).await), None);
-    let (reply, fetched) = ask_pack(&mut air, 5, "folder.fetch", json!({ "kind": "wiki", "workspace": ws })).await;
+    let (reply, fetched) = ask_pack(&mut air, 5, "folder.fetch", json!({ "kind": "wiki", "workspace": ws, "transfer": 0x8000_0001u32 })).await;
     assert_eq!(refused(&reply), None);
     let got = moonlet_core::synced_transfer::decode_bundle(&fetched).unwrap();
     assert_eq!(got.manifest["team/naming.md"].stamp.member, book_log);
@@ -2183,9 +2183,59 @@ async fn a_folder_offer_is_held_to_its_gate_its_switch_and_its_size_before_any_b
     })
     .await
     .expect("the link stays open after a pack past its size");
-    let (_, fetched) = ask_pack(&mut air, 6, "folder.fetch", json!({ "kind": "wiki", "workspace": ws })).await;
+    let (_, fetched) = ask_pack(&mut air, 6, "folder.fetch", json!({ "kind": "wiki", "workspace": ws, "transfer": 0x8000_0001u32 })).await;
     let got = moonlet_core::synced_transfer::decode_bundle(&fetched).unwrap();
     assert_eq!(got.blobs.values().collect::<Vec<_>>(), [&b"# Naming\n".to_vec()]);
+}
+
+/// A Mac linked under `claimed`, a worker id of this host's own, offering
+/// workspace `ws`'s wiki stamped as `stamped`, this host's log: refused
+/// at each folder call, and the head is as it was.
+async fn refused_as_this_host(mini: &Daemon, addr: &str, ws: &str, claimed: &str, stamped: &str) {
+    let mut s = member(mini, addr, claimed, "studio-mini").await;
+    let pack = wiki_bundle(stamped, b"# Forged\n");
+    let offer = json!({ "kind": "wiki", "workspace": ws, "size": pack.len(), "transfer": 1 });
+    assert_eq!(refused(&ask(&mut s, 2, "folder.offer", offer).await), Some("forbidden"));
+    send_pack(&mut s, 1, &pack).await;
+    let put = json!({ "kind": "wiki", "workspace": ws, "transfer": 1 });
+    assert_eq!(refused(&ask(&mut s, 3, "folder.put", put).await), Some("forbidden"));
+    assert_eq!(refused(&ask(&mut s, 4, "folder.fetch", json!({ "kind": "wiki", "workspace": ws, "transfer": 0x8000_0001u32 })).await), Some("forbidden"));
+    let mut book = member(mini, addr, BOOK, "Alex's MacBook Pro").await;
+    let (reply, fetched) = ask_pack(&mut book, 2, "folder.fetch", json!({ "kind": "wiki", "workspace": ws, "transfer": 0x8000_0001u32 })).await;
+    assert_eq!(refused(&reply), None);
+    assert!(moonlet_core::synced_transfer::decode_bundle(&fetched).unwrap().manifest.is_empty(), "the head is as it was");
+}
+
+/// X142 6c: a Mac linked under this host's own worker id is refused every
+/// folder call: what it offers would be taken as this host's own.
+#[tokio::test]
+async fn no_member_offers_a_folder_as_the_central_host() {
+    let (mut mini, addr) = central().await;
+    let ws = mini.workspaces().await[0].id.clone();
+    write_into_own_log(&mut mini, "team_files", &ws, "enabled", json!(true)).await;
+    listening_again(&mini, &addr).await;
+    let info: Value = mini.call("link.get", json!({})).await;
+    let central_id = info["worker"]["id"].as_str().unwrap().to_string();
+    let log: Value = serde_json::from_slice(&std::fs::read(mini.home.path().join("account.json")).unwrap()).unwrap();
+    let central_log = log["member"].as_str().unwrap().to_string();
+    assert!(central_log.starts_with(&format!("{central_id}.")), "{central_log}");
+    refused_as_this_host(&mini, &addr, &ws, &central_id, &central_log).await;
+}
+
+/// X142 6c: the same under a worker id this host had before, whose log
+/// its account still holds.
+#[tokio::test]
+async fn no_member_offers_a_folder_as_the_central_hosts_former_self() {
+    let old = "5e0c2b7d-91a4-4f3e-b6d8-2a7f0c9e1d35";
+    let old_log = format!("{old}.k3x9q2");
+    let history = vec![json!({ "stamp": { "ms": 1_793_000_000_001u64, "n": 0, "member": old_log }, "seq": 1, "kind": "workspace", "id": "w1", "op": { "set": { "field": "name", "value": "Studio" } } })];
+    let (mut mini, addr) = central_with(|home| {
+        std::fs::write(home.join("account.json"), json!({ "member": old_log, "changes": history }).to_string()).unwrap();
+    })
+    .await;
+    write_into_own_log(&mut mini, "team_files", "w1", "enabled", json!(true)).await;
+    listening_again(&mini, &addr).await;
+    refused_as_this_host(&mini, &addr, "w1", old, &old_log).await;
 }
 
 /// X142 6c: a fetch names at most as many blobs as a folder holds files.
@@ -2197,8 +2247,29 @@ async fn a_folder_fetch_naming_more_blobs_than_a_folder_holds_is_refused() {
     listening_again(&mini, &addr).await;
     let mut book = member(&mini, &addr, BOOK, "Alex's MacBook Pro").await;
     let have: Vec<String> = (0..5_001u32).map(|n| format!("{n:064x}")).collect();
-    let reply = ask(&mut book, 2, "folder.fetch", json!({ "kind": "wiki", "workspace": ws, "have": have })).await;
+    let reply = ask(&mut book, 2, "folder.fetch", json!({ "kind": "wiki", "workspace": ws, "have": have, "transfer": 0x8000_0001u32 })).await;
     assert_eq!(refusal(&reply), Some(("invalid_params", "too many blobs named")));
+}
+
+/// X142 6c: a member names the transfer its fetched head comes under, from
+/// the ids the side that receives a pack names, so it holds that pack to the
+/// size it expects from its first byte. An id from the sender's own range is
+/// refused.
+#[tokio::test]
+async fn a_folder_fetch_comes_under_the_transfer_its_member_named() {
+    let (mut mini, addr) = central().await;
+    let ws = mini.workspaces().await[0].id.clone();
+    write_into_own_log(&mut mini, "team_files", &ws, "enabled", json!(true)).await;
+    listening_again(&mini, &addr).await;
+    let mut book = member(&mini, &addr, BOOK, "Alex's MacBook Pro").await;
+    let named = 0x8000_0007u32;
+    let fetch = |transfer: u32| json!({ "kind": "wiki", "workspace": ws, "transfer": transfer });
+    let (reply, fetched) = ask_pack(&mut book, 2, "folder.fetch", fetch(named)).await;
+    let Message::Response { result: Some(r), .. } = &reply else { panic!("{reply:?}") };
+    assert_eq!(r["pack"], json!(2_147_483_655u32));
+    assert!(moonlet_core::synced_transfer::decode_bundle(&fetched).unwrap().manifest.is_empty());
+    let own_range = ask(&mut book, 3, "folder.fetch", fetch(7)).await;
+    assert_eq!(refusal(&own_range), Some(("invalid_params", "a fetch names a transfer its member receives")));
 }
 
 /// X142 6c: a member Mac's link says this host keeps its synced folders.
