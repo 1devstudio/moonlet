@@ -1492,6 +1492,10 @@ impl Daemon {
             tracing::info!("let go of {gone} saved worker ids that are this host's own");
         }
         // A Mac paired no more holds no id: paired again, it links anew.
+        // A devices file that could not be read says nothing of that.
+        if !self.mobile.devices_read() {
+            return;
+        }
         let gone = self.workers.let_go(|_, owner| !self.mobile.holds_ids_of(owner));
         if gone > 0 {
             tracing::info!("let go of {gone} saved worker ids whose Mac is no longer paired");
@@ -3552,7 +3556,10 @@ impl Daemon {
                     return Err(refused());
                 }
                 let r: m::WorkerCredential = params(p)?;
-                let token = self.mobile.worker_credential(device, r.replace, r.worker)?;
+                let (token, gone) = self.mobile.worker_credential(device, r.replace, r.worker)?;
+                // The ids the Mac's earlier links held stay the Mac's, for
+                // its new link to take over.
+                self.workers.hand_over(&gone, device);
                 ok(m::WorkerCredentialGiven { token })
             }
             m::WORKER_LIST => ok(self.workers.list()),

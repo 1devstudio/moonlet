@@ -213,6 +213,19 @@ impl Workers {
         gone
     }
 
+    /// Gives the ids held by `links`, a Mac's links that went, to `mac`.
+    pub fn hand_over(&self, links: &[String], mac: &str) {
+        let mut owners = self.owners.lock().unwrap();
+        let mut moved = false;
+        for owner in owners.values_mut().filter(|o| links.contains(o)) {
+            *owner = mac.to_string();
+            moved = true;
+        }
+        if moved {
+            self.save_owners(&owners);
+        }
+    }
+
     fn save_owners(&self, owners: &HashMap<String, String>) {
         let saved = serde_json::to_vec_pretty(owners).map_err(anyhow::Error::from).and_then(|b| crate::mobile::write_private(&self.owners_file, &b));
         if let Err(e) = saved {

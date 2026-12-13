@@ -2324,6 +2324,37 @@ async fn a_worker_link_registers_only_the_id_it_was_made_for() {
     assert_eq!(refusal(&ask(&mut s, 2, "worker.register", registration(BOOK, "Alex's MacBook Pro")).await), None);
 }
 
+/// X142 6c-register: a Mac whose daemon asks for its worker link again
+/// without naming an id, as an older build does, keeps the id its earlier
+/// link held: the new link takes it over.
+#[tokio::test]
+async fn a_macs_new_worker_link_takes_over_the_id_its_earlier_link_held() {
+    let (mini, addr) = central().await;
+    let token = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
+    let mut first = common::raw_linked(&addr, &token, BOOK, "moonletd-worker").await;
+    assert_eq!(refusal(&ask(&mut first, 1, "worker.register", registration(BOOK, "Alex's MacBook Pro")).await), None);
+    let mut mac = common::raw(&addr, &token, "moonletd-worker").await;
+    let again = match ask(&mut mac, 1, "worker.credential", json!({ "replace": false })).await {
+        Message::Response { result: Some(r), .. } => r["token"].as_str().expect("a token").to_string(),
+        other => panic!("worker.credential refused: {other:?}"),
+    };
+    let mut second = common::raw(&addr, &again, "moonletd-worker").await;
+    assert_eq!(refusal(&ask(&mut second, 2, "worker.register", registration(BOOK, "Alex's MacBook Pro")).await), None);
+}
+
+/// X142 6c-register: a paired devices file that cannot be read says nothing
+/// of which Macs are paired, so no saved worker id is let go for it.
+#[tokio::test]
+async fn an_unreadable_devices_file_lets_go_of_no_saved_worker_id() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("mobile.json"), "{ not json").unwrap();
+    std::fs::write(home.path().join("workers.json"), json!({ BOOK: "0a1b2c3d4e5f6a7b" }).to_string()).unwrap();
+    let mini = Daemon::start(home, &[]).await;
+    let _: Value = mini.call("workspace.list", json!({})).await;
+    let log = std::fs::read_to_string(mini.home.path().join("logs/moonletd.log")).unwrap();
+    assert!(!log.contains("whose Mac is no longer paired"), "{log}");
+}
+
 /// X142 6c: a fetch names at most as many blobs as a folder holds files.
 #[tokio::test]
 async fn a_folder_fetch_naming_more_blobs_than_a_folder_holds_is_refused() {
