@@ -1134,7 +1134,7 @@ fn page_stat(meta: &std::fs::Metadata) -> PageStat {
 /// are listed.
 #[allow(clippy::type_complexity)]
 pub fn wiki_files(shared: &Path, projects: &[String], same: &dyn Fn(&str, PageStat) -> bool) -> Result<std::collections::BTreeMap<String, (PageStat, Option<Vec<u8>>)>> {
-    use crate::synced_store::{BLOB_CAP, WIKI_CAP};
+    use crate::synced_store::{BLOB_CAP, MARK_ROOM, WIKI_CAP};
     use std::io::Read;
     let (home, rel, mut pages, more) = wiki_paths(shared, projects);
     if more {
@@ -1165,9 +1165,10 @@ pub fn wiki_files(shared: &Path, projects: &[String], same: &dyn Fn(&str, PageSt
                 // Taken before the read: a change made while it is read
                 // moves it, and the next round reads the page again.
                 let stat = page_stat(&f.metadata()?);
+                // A page's marker lines aside, which the head never holds.
                 let mut bytes = Vec::new();
-                f.take(BLOB_CAP + 1).read_to_end(&mut bytes)?;
-                if bytes.len() as u64 > BLOB_CAP {
+                f.take(BLOB_CAP + MARK_ROOM + 1).read_to_end(&mut bytes)?;
+                if bytes.len() as u64 > BLOB_CAP + MARK_ROOM {
                     bail!("a page of the wiki is past 1 MiB");
                 }
                 (stat, Some(bytes))
@@ -1201,9 +1202,10 @@ pub fn wiki_bytes(shared: &Path, path: &str, projects: &[String]) -> Option<Vec<
     }
     let (home, rel) = in_team(shared, &format!("wiki/{path}")).ok()?;
     let (f, _) = open_file(&home, &rel).ok()?;
+    let most = crate::synced_store::BLOB_CAP + crate::synced_store::MARK_ROOM;
     let mut bytes = Vec::new();
-    f.take(crate::synced_store::BLOB_CAP + 1).read_to_end(&mut bytes).ok()?;
-    (bytes.len() as u64 <= crate::synced_store::BLOB_CAP).then_some(bytes)
+    f.take(most + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= most).then_some(bytes)
 }
 
 /// Removes page `path` of the wiki in `shared` when it is a file; a link

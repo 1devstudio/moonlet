@@ -261,15 +261,21 @@ fn unmark<'b>(bytes: &'b [u8], strip: Option<&BTreeSet<String>>) -> (BTreeSet<St
     (on_disk, &bytes[cut..])
 }
 
-/// `text` with the marker lines of `marks` before it.
-fn with_marks(marks: Option<&BTreeSet<String>>, text: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
+/// `text` with the marker lines of `marks` before it, as many as fit in
+/// [`crate::synced_store::MARK_ROOM`]; and the marks whose line it holds.
+/// A mark left out is written once one before it is cleared.
+fn with_marks(marks: Option<&BTreeSet<String>>, text: &[u8]) -> (Vec<u8>, BTreeSet<String>) {
+    let (mut out, mut written) = (Vec::new(), BTreeSet::new());
     for id in marks.into_iter().flatten() {
-        out.extend_from_slice(marker(id).as_bytes());
-        out.push(b'\n');
+        let line = format!("{}\n", marker(id));
+        if (out.len() + line.len()) as u64 > crate::synced_store::MARK_ROOM {
+            break;
+        }
+        out.extend_from_slice(line.as_bytes());
+        written.insert(id.clone());
     }
     out.extend_from_slice(text);
-    out
+    (out, written)
 }
 
 /// The member side before it [detects](crate::synced_folder::detect):
@@ -287,6 +293,9 @@ pub fn snapshot(store: &Store, shared: &std::path::Path, projects: &[String], se
         let (blob, on_disk) = match bytes {
             Some(bytes) => {
                 let (on_disk, clean) = unmark(&bytes, marks.get(&path));
+                if clean.len() as u64 > crate::synced_store::BLOB_CAP {
+                    anyhow::bail!("a page of the wiki is past 1 MiB");
+                }
                 (store.put(clean)?, on_disk)
             }
             None => {
@@ -362,22 +371,25 @@ pub fn write_taken(store: &Store, shared: &std::path::Path, projects: &[String],
     for (path, v) in &taken.files {
         let lines = want.get(path);
         let done = match v.blob {
-            Some(b) if disk.get(path) != Some(&b) && as_read(path) => blob(&b).and_then(|bytes| wiki_put(shared, path, &with_marks(lines, &bytes), projects)).map(|()| true),
+            Some(b) if disk.get(path) != Some(&b) && as_read(path) => blob(&b).and_then(|bytes| {
+                let (page, written) = with_marks(lines, &bytes);
+                wiki_put(shared, path, &page, projects).map(|()| Some(written))
+            }),
             // The page as it was, its marks changed: its lines only.
-            Some(_) if disk.contains_key(path) && lines_on_disk(path) != lines.cloned().unwrap_or_default() && as_read(path) => {
+            Some(_) if disk.contains_key(path) && lines_on_disk(path) != with_marks(lines, b"").1 && as_read(path) => {
                 let now = wiki_bytes(shared, path, projects).ok_or_else(|| anyhow::anyhow!("a page of the wiki cannot be read"));
                 now.and_then(|now| {
                     let text = &now[leading_marks(&now).last().map_or(0, |(_, end)| *end)..];
-                    wiki_put(shared, path, &with_marks(lines, text), projects)
+                    let (page, written) = with_marks(lines, text);
+                    wiki_put(shared, path, &page, projects).map(|()| Some(written))
                 })
-                .map(|()| true)
             }
-            None if disk.contains_key(path) && as_read(path) => wiki_remove(shared, path, projects).map(|()| false),
-            _ => Ok(false),
+            None if disk.contains_key(path) && as_read(path) => wiki_remove(shared, path, projects).map(|()| None),
+            _ => Ok(None),
         };
         match done {
-            Ok(true) => shown.push((path.clone(), lines.cloned().unwrap_or_default())),
-            Ok(false) => {}
+            Ok(Some(written)) => shown.push((path.clone(), written)),
+            Ok(None) => {}
             Err(_) => {
                 skipped.insert(path.clone());
             }
@@ -1331,6 +1343,29 @@ mod tests {
         mini.round(&mut c, T0 + 8).unwrap();
         c.own_round(T0 + 9);
         assert_eq!(c.head.files["team/a.md"], head, "the line was offered as an edit");
+    }
+
+    /// X142 7a: a page of the full 1 MiB that is marked still goes round
+    /// on every host: its marker line is room the cap leaves for it.
+    #[test]
+    fn a_marked_page_of_a_full_mib_still_goes_round() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        let full = "m".repeat(crate::synced_store::BLOB_CAP as usize);
+        lap.write("team/a.md", "v0");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        lap.write("team/a.md", "lap's edit");
+        mini.write("team/a.md", &full);
+        lap.round(&mut c, T0 + 2).unwrap();
+        mini.round(&mut c, T0 + 3).unwrap();
+        lap.round(&mut c, T0 + 4).unwrap();
+        let path = c.head.files.keys().find(|p| p.starts_with("conflicts/")).unwrap().clone();
+        assert_eq!(lap.page("team/a.md"), Some(marked(&path, &full)));
+        let head = c.head.files["team/a.md"].clone();
+        lap.round(&mut c, T0 + 5).unwrap();
+        assert_eq!(c.head.files["team/a.md"], head);
     }
 
     /// X142 7a: the teammate on one host deletes the marker line, keeping

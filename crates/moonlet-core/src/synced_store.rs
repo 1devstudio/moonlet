@@ -17,6 +17,9 @@ pub const KINDS: &[&str] = &["wiki"];
 
 /// The largest blob kept: a wiki page's cap.
 pub const BLOB_CAP: u64 = 1024 * 1024;
+/// The room past [`BLOB_CAP`] a page on disk may take for its marker lines
+/// (X142 7a): what the head holds of it is still at most `BLOB_CAP`.
+pub const MARK_ROOM: u64 = 64 * 1024;
 
 /// The most a wiki's pages may hold together, and so the most one bundle
 /// carries (Kevin a44 A3): above it the wiki is shown as over size.
