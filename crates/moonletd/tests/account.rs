@@ -2271,6 +2271,11 @@ async fn a_central_host_lets_go_of_its_own_ids_saved_as_a_macs_at_start() {
     let said: Vec<&str> = log.lines().filter(|l| l.contains("saved worker ids that are this host's own")).collect();
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].ends_with("let go of 2 saved worker ids that are this host's own"), "{}", said[0]);
+    // The other's Mac is paired no more: its id is let go too, by count.
+    let unpaired: Vec<&str> = log.lines().filter(|l| l.contains("saved worker ids whose Mac is no longer paired")).collect();
+    assert_eq!(unpaired.len(), 1, "{unpaired:?}");
+    assert!(unpaired[0].ends_with("let go of 1 saved worker ids whose Mac is no longer paired"), "{}", unpaired[0]);
+    assert!(!log.contains(other) && !log.contains(old), "the log names no id");
     // The Mac that held them registers neither.
     let token = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
     for (n, id) in [(1, current), (2, old)] {

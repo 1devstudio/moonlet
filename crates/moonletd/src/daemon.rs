@@ -1483,12 +1483,18 @@ impl Daemon {
     }
 
     /// Lets go of the worker ids saved as a Mac's that are this host's own,
-    /// once its account's log is read: a build that took any id first come
-    /// may have saved one. Only a count is logged.
+    /// once its account's log is read (a build that took any id first come
+    /// may have saved one), and those of Macs paired no more. Only counts
+    /// are logged.
     pub(crate) fn let_go_own_worker_ids(&self) {
-        let gone = self.workers.let_go(|id| self.claims_this_host(id));
+        let gone = self.workers.let_go(|id, _| self.claims_this_host(id));
         if gone > 0 {
             tracing::info!("let go of {gone} saved worker ids that are this host's own");
+        }
+        // A Mac paired no more holds no id: paired again, it links anew.
+        let gone = self.workers.let_go(|_, owner| !self.mobile.holds_ids_of(owner));
+        if gone > 0 {
+            tracing::info!("let go of {gone} saved worker ids whose Mac is no longer paired");
         }
     }
 

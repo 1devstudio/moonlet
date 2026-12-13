@@ -198,12 +198,13 @@ impl Workers {
         self.save_owners(&owners);
     }
 
-    /// Lets go of the saved worker ids `picked` picks, so no Mac holds them;
-    /// returns how many. At start, this host's own ids go (X142 6c).
-    pub fn let_go(&self, picked: impl Fn(&str) -> bool) -> usize {
+    /// Lets go of the saved worker ids `picked` picks by id and holder, so
+    /// no Mac holds them; returns how many. At start, this host's own ids
+    /// go, and those of Macs paired no more (X142 6c-register).
+    pub fn let_go(&self, picked: impl Fn(&str, &str) -> bool) -> usize {
         let mut owners = self.owners.lock().unwrap();
         let before = owners.len();
-        owners.retain(|id, _| !picked(id));
+        owners.retain(|id, owner| !picked(id, owner));
         let gone = before - owners.len();
         if gone > 0 {
             self.save_owners(&owners);
@@ -655,9 +656,9 @@ mod tests {
         let macs = "7d3f1c2a-5b8e-4e61-9a0f-2c4d6e8b1f37";
         std::fs::write(&owners, serde_json::json!({ own: "d-old", macs: "d-old" }).to_string()).unwrap();
         let workers = Arc::new(Workers::new(owners.clone(), |_| {}));
-        assert_eq!(workers.let_go(|id| id == own), 1);
+        assert_eq!(workers.let_go(|id, _| id == own), 1);
         // Kept so: a new start reads it the same.
-        assert_eq!(Workers::new(owners.clone(), |_| {}).let_go(|id| id == own), 0);
+        assert_eq!(Workers::new(owners.clone(), |_| {}).let_go(|id, _| id == own), 0);
         let register = |id: &str, conn: u64| {
             let worker: WorkerRegister = serde_json::from_value(serde_json::json!({
                 "id": id, "name": "Alex's MacBook Air", "os": "macos", "arch": "arm64", "cores": 8, "version": "0.2.8", "projects": [],
