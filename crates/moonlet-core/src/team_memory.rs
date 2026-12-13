@@ -1105,12 +1105,27 @@ fn wiki_paths(shared: &Path, projects: &[String]) -> (PathBuf, String, Vec<Strin
     (home, rel, pages, more)
 }
 
-/// Every page of the team's wiki in `shared` and its bytes, for the copy
-/// each host syncs (X142 6b): read only as files, through no link. Refused
-/// whole, naming no page, when a page is past 1 MiB, the pages together
-/// pass [`crate::synced_store::WIKI_CAP`], or the wiki holds more entries
-/// than are listed.
-pub fn wiki_files(shared: &Path, projects: &[String]) -> Result<std::collections::BTreeMap<String, Vec<u8>>> {
+/// A page's size, status change time (`ctime`, ns since the epoch) and
+/// inode, as `lstat` gives them. The change time, not the modification
+/// time: a tool can set the modification time back (`cp -p`, `touch -r`),
+/// never the change time.
+pub type PageStat = (u64, i64, u64);
+
+fn page_stat(meta: &std::fs::Metadata) -> PageStat {
+    use std::os::unix::fs::MetadataExt;
+    let ctime_ns = meta.ctime().saturating_mul(1_000_000_000).saturating_add(meta.ctime_nsec());
+    (meta.len(), ctime_ns, meta.ino())
+}
+
+/// Every page of the team's wiki in `shared`, its stat and its bytes, for
+/// the copy each host syncs (X142 6b): read only as files, through no link.
+/// A page `same` says is unchanged since its stat is not read (its bytes
+/// are none), the way the wiki index skips one (5f). Refused whole, naming
+/// no page, when a page is past 1 MiB, the pages together pass
+/// [`crate::synced_store::WIKI_CAP`], or the wiki holds more entries than
+/// are listed.
+#[allow(clippy::type_complexity)]
+pub fn wiki_files(shared: &Path, projects: &[String], same: &dyn Fn(&str, PageStat) -> bool) -> Result<std::collections::BTreeMap<String, (PageStat, Option<Vec<u8>>)>> {
     use crate::synced_store::{BLOB_CAP, WIKI_CAP};
     use std::io::Read;
     let (home, rel, pages, more) = wiki_paths(shared, projects);
@@ -1119,21 +1134,32 @@ pub fn wiki_files(shared: &Path, projects: &[String]) -> Result<std::collections
     }
     let (mut out, mut total) = (std::collections::BTreeMap::new(), 0u64);
     for path in pages {
-        let f = match open_file(&home, &format!("{rel}/{path}")) {
-            Ok((f, _)) => f,
-            Err(Unread::Missing) => continue,
-            Err(_) => bail!("a page of the wiki cannot be read"),
+        let at = format!("{rel}/{path}");
+        let stat = confined(&home, &at).ok().and_then(|f| std::fs::symlink_metadata(f).ok()).filter(|m| m.is_file()).map(|m| page_stat(&m));
+        let (stat, bytes) = match stat.filter(|s| same(&path, *s)) {
+            Some(stat) => (stat, None),
+            None => {
+                let f = match open_file(&home, &at) {
+                    Ok((f, _)) => f,
+                    Err(Unread::Missing) => continue,
+                    Err(_) => bail!("a page of the wiki cannot be read"),
+                };
+                // Taken before the read: a change made while it is read
+                // moves it, and the next round reads the page again.
+                let stat = page_stat(&f.metadata()?);
+                let mut bytes = Vec::new();
+                f.take(BLOB_CAP + 1).read_to_end(&mut bytes)?;
+                if bytes.len() as u64 > BLOB_CAP {
+                    bail!("a page of the wiki is past 1 MiB");
+                }
+                (stat, Some(bytes))
+            }
         };
-        let mut bytes = Vec::new();
-        f.take(BLOB_CAP + 1).read_to_end(&mut bytes)?;
-        total += bytes.len() as u64;
-        if bytes.len() as u64 > BLOB_CAP {
-            bail!("a page of the wiki is past 1 MiB");
-        }
+        total += bytes.as_ref().map_or(stat.0, |b| b.len() as u64);
         if total > WIKI_CAP {
             bail!("the wiki is past 64 MiB");
         }
-        out.insert(path, bytes);
+        out.insert(path, (stat, bytes));
     }
     Ok(out)
 }

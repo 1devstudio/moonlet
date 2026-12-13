@@ -90,6 +90,10 @@ pub struct Daemon {
     pub copies: Arc<crate::copies::DesignCopies>,
     /// Synced folders this host keeps as the central host (X142 6c).
     team_folders: Arc<crate::team_files::TeamFolders>,
+    /// This host's own copy of each synced folder, as a member (X142 6c).
+    member_folders: Arc<crate::team_files::MemberFolders>,
+    /// A tick's synced folder work is under way: the next tick skips it.
+    folders_busy: Arc<std::sync::atomic::AtomicBool>,
     /// Copies of every member's sessions on the central host (X72).
     pub session_copies: Arc<crate::session_copies::SessionCopies>,
     /// One look at a time for sessions another member now owns (X73).
@@ -853,19 +857,6 @@ pub const APP_CLIENT: &str = "moonlet-app";
 /// The name the phone app gives in its hello (X40).
 pub const MOBILE_CLIENT: &str = "moonlet-mobile";
 
-/// A blob's id from its SHA-256 in lowercase hex.
-fn blob_of(hex: &str) -> Option<moonlet_core::synced_folder::Blob> {
-    let digits = hex.as_bytes();
-    if digits.len() != 64 || !digits.iter().all(|d| d.is_ascii_digit() || (b'a'..=b'f').contains(d)) {
-        return None;
-    }
-    let mut out = [0u8; 32];
-    for (i, b) in out.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
-    }
-    Some(moonlet_core::synced_folder::Blob(out))
-}
-
 fn params<T: DeserializeOwned>(v: Value) -> Result<T, RpcError> {
     serde_json::from_value(v).map_err(|e| RpcError::new("invalid_params", e.to_string()))
 }
@@ -1397,6 +1388,8 @@ impl Daemon {
         Arc::new(Self {
             copies,
             team_folders: Default::default(),
+            member_folders: Default::default(),
+            folders_busy: Default::default(),
             session_copies,
             letting_go: Default::default(),
             bringing_back: Default::default(),
@@ -3874,12 +3867,16 @@ impl Daemon {
         if !self.sessions.team_files_enabled(&folder.workspace) {
             return Err(RpcError::new("forbidden", "team files are off for that workspace"));
         }
-        let account = || crate::team_files::Account {
-            team: self.sessions.team_root(),
-            workspaces: self.sessions.list_workspaces().into_iter().map(|w| w.id).collect(),
-            projects: self.sessions.workspace_project_names(&folder.workspace),
-            purges: self.sessions.folder_purges(),
-            clock: self.sessions.clock_fork().unwrap_or_else(|| moonlet_core::account::Log::new("")),
+        // Stamped on a fork of the account's clock: an account gone since
+        // the check above stamps nothing.
+        let account = || -> Result<crate::team_files::Account, RpcError> {
+            Ok(crate::team_files::Account {
+                team: self.sessions.team_root(),
+                workspaces: self.sessions.list_workspaces().into_iter().map(|w| w.id).collect(),
+                projects: self.sessions.workspace_project_names(&folder.workspace),
+                purges: self.sessions.folder_purges(),
+                clock: self.sessions.clock_fork().ok_or_else(|| RpcError::new("no_account", "this host shares no account"))?,
+            })
         };
         match method {
             m::FOLDER_OFFER => {
@@ -3919,7 +3916,7 @@ impl Daemon {
                 let have = r
                     .have
                     .iter()
-                    .map(|h| blob_of(h).ok_or_else(|| RpcError::new("invalid_params", "a blob is named by its SHA-256 in hex")))
+                    .map(|h| moonlet_core::hash::sha256_from_hex(h).map(moonlet_core::synced_folder::Blob).ok_or_else(|| RpcError::new("invalid_params", "a blob is named by its SHA-256 in hex")))
                     .collect::<Result<_, _>>()?;
                 let join = |clock: &moonlet_core::account::Log| self.sessions.clock_join(clock);
                 let out = self.team_folders.fetch(&folder.kind, &folder.workspace, account, join, have).await;
@@ -5532,6 +5529,22 @@ impl Daemon {
                     }
                 })
                 .await;
+                // Each workspace's wiki goes between the Macs (X142 6c), on a
+                // task of its own: a round waits for the central host.
+                if !d.folders_busy.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    let d = d.clone();
+                    tokio::spawn(async move {
+                        // Free again however the work ends, a panic too.
+                        struct Free(Arc<std::sync::atomic::AtomicBool>);
+                        impl Drop for Free {
+                            fn drop(&mut self) {
+                                self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+                            }
+                        }
+                        let _free = Free(d.folders_busy.clone());
+                        d.keep_team_folders().await;
+                    });
+                }
                 // What waits in a teammate's queue starts once it has room (X138).
                 // On a task of its own: making a session takes a while, and
                 // the tick's other work does not wait for it.
@@ -5543,6 +5556,53 @@ impl Daemon {
                 }
             }
         });
+    }
+
+    /// One round of each workspace's wiki whose team files are on, with
+    /// the central host, when this Mac is a member whose central host keeps
+    /// synced folders; then every head waiting for its second is written
+    /// and, after the night hour, each kept as the night's copy (X142 6c).
+    async fn keep_team_folders(self: &Arc<Self>) {
+        let cloud = self.link.info().worker.cloud;
+        if let Some(host) = self.link.folders_host().filter(|_| !cloud && self.sessions.has_account()) {
+            let workspaces: Vec<String> = self.sessions.list_workspaces().into_iter().map(|w| w.id).collect();
+            for ws in workspaces.iter().filter(|ws| self.sessions.team_files_enabled(ws)) {
+                let Ok((shared, projects)) = self.sessions.wiki_shared(ws) else { continue };
+                let Some(clock) = self.sessions.clock_fork() else { continue };
+                let (index_dir, index_name) = self.sessions.wiki_index_place(ws);
+                let place = crate::team_files::Place {
+                    team: self.sessions.team_root(),
+                    workspaces: workspaces.clone(),
+                    shared,
+                    projects,
+                    index_dir,
+                    index_name,
+                    purges: self.sessions.folder_purges(),
+                    clock,
+                };
+                let (out, clock) = self.member_folders.round(ws, place, host.clone()).await;
+                self.sessions.clock_join(&clock);
+                match out {
+                    Ok(round) => {
+                        if round.purged {
+                            self.sessions.reload_wiki_index(ws);
+                        }
+                        if round.skipped > 0 {
+                            tracing::warn!(skipped = round.skipped, "a wiki round could not write some pages");
+                        }
+                    }
+                    // A workspace name says no page; the error names none.
+                    Err(e) => tracing::info!("a wiki round did not complete: {e:#}"),
+                }
+            }
+        }
+        let now = now_ms();
+        let night = moonlet_core::team_memory::wiki_copy_due(now, moonlet_core::team::local_offset_s(now));
+        self.member_folders.tick(night.as_deref()).await;
+        self.team_folders.flush().await;
+        if let Some(day) = night {
+            self.team_folders.night(&day).await;
+        }
     }
 
     /// Follows this host's sessions' PRs: archives a session once its PR

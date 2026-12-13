@@ -1,0 +1,319 @@
+//! X142 6c end to end: a member Mac's wiki round with its central host,
+//! the gates in front of it, and a member whose own head is lost. The
+//! central host `studio-mini` and two Macs share an account, as in
+//! mesh.rs; the Macs check their team folders every 200 ms
+//! (`MOONLET_TEST_TEAM_WATCH_MS`), so a round takes well under a second.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use common::*;
+use moonlet_proto::methods::{DeviceKind, MobilePairing};
+use serde_json::{Value, json};
+
+const BOOK: &str = "7d3f1c2a-5b8e-4e61-9a0f-2c4d6e8b1f37";
+const AIR: &str = "0b9e4f61-2a7c-4d3e-8f15-6c2a9d0e7b48";
+const MINI: &str = "0f6c2a9e-9d2b-4f5e-8f1a-2b3c4d5e6f70";
+const FAST: [(&str, &str); 1] = [("MOONLET_TEST_TEAM_WATCH_MS", "200")];
+
+/// Longer than two team checks several times over.
+const PAST_TWO_CHECKS: Duration = Duration::from_millis(3_000);
+
+/// The central host, listening on 127.0.0.1.
+async fn central() -> (Daemon, String) {
+    for _ in 0..5 {
+        let home = tempfile::tempdir().unwrap();
+        let port = free_port();
+        std::fs::write(home.path().join("mobile.json"), format!(r#"{{ "enabled": true, "port": {port} }}"#)).unwrap();
+        std::fs::write(
+            home.path().join("link.json"),
+            json!({ "central": null, "worker": { "id": MINI, "name": "studio-mini", "enabled": false } }).to_string(),
+        )
+        .unwrap();
+        let d = Daemon::start(
+            home,
+            &[("MOONLET_MOBILE_ADDRS", "127.0.0.1"), ("MOONLET_WORKER_PING_MS", "200"), ("MOONLET_TEST_LOAD", "0.5")],
+        )
+        .await;
+        let addr = format!("127.0.0.1:{port}");
+        for _ in 0..40 {
+            let st: Value = d.call("mobile.status", json!({})).await;
+            if st["listening"].as_array().is_some_and(|l| l.contains(&json!(addr))) {
+                return (d, addr);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    panic!("the central host never listened");
+}
+
+/// Where the central host `d` listens.
+fn mini_addr(d: &Daemon) -> String {
+    let mobile: Value = serde_json::from_slice(&std::fs::read(d.home.path().join("mobile.json")).unwrap()).unwrap();
+    format!("127.0.0.1:{}", mobile["port"])
+}
+
+/// A Mac with `worker` settings added to its `link.json`, not linked yet.
+async fn mac(id: &str, name: &str, worker: Value) -> Daemon {
+    let home = tempfile::tempdir().unwrap();
+    let mut w = json!({ "id": id, "name": name, "enabled": false });
+    for (k, v) in worker.as_object().unwrap() {
+        w[k] = v.clone();
+    }
+    std::fs::write(home.path().join("link.json"), json!({ "central": null, "worker": w }).to_string()).unwrap();
+    let env: Vec<(&str, &str)> = [("MOONLET_MOBILE_ADDRS", "127.0.0.2"), ("MOONLET_TEST_LOAD", "0.5")].into_iter().chain(FAST).collect();
+    Daemon::start(home, &env).await
+}
+
+/// Makes the central host at `addr` the Mac's, as **Make central host** does.
+async fn link(mac: &Daemon, central: &Daemon, addr: &str, name: &str) {
+    let p: MobilePairing = central.call("mobile.pair_start", json!({ "kind": "desktop" })).await;
+    let token = moonlet_link::tailnet::pair(&[addr.to_string()], &p.code, name, DeviceKind::Desktop).await.unwrap().token;
+    let _: Value = mac
+        .call("link.set", json!({ "central": { "name": "studio-mini", "addrs": [addr], "token": token } }))
+        .await;
+}
+
+/// How many members `d` knows.
+async fn known(d: &Daemon) -> usize {
+    let rows: Vec<Value> = d.call("worker.settings", json!({})).await;
+    rows.len()
+}
+
+/// The central host and two Macs in one account.
+async fn account_of() -> (Daemon, Daemon, Daemon) {
+    let (mini, addr) = central().await;
+    let book = mac(BOOK, "Alex's MacBook Pro", json!({})).await;
+    let air = mac(AIR, "Alex's MacBook Air", json!({})).await;
+    link(&book, &mini, &addr, "Alex's MacBook Pro").await;
+    link(&air, &mini, &addr, "Alex's MacBook Air").await;
+    for d in [&mini, &book, &air] {
+        within(Duration::from_secs(10), "every member known", || async { known(d).await == 3 }).await;
+    }
+    (mini, book, air)
+}
+
+/// The account's workspace ids.
+async fn workspaces(d: &Daemon) -> Vec<String> {
+    let ws: Vec<Value> = d.call("workspace.list", json!({})).await;
+    ws.iter().map(|w| w["id"].as_str().unwrap().to_string()).collect()
+}
+
+/// Turns workspace `ws`'s team files on, as the central host's owner does.
+async fn on(mini: &mut Daemon, ws: &str) {
+    write_into_own_log(mini, "team_files", ws, "enabled", json!(true)).await;
+}
+
+/// The wiki folder of workspace `ws` in `d`'s team folder, made.
+fn wiki_of(d: &Daemon, ws: &str) -> PathBuf {
+    let wiki = d.home.path().join("team/.shared").join(ws).join("wiki");
+    std::fs::create_dir_all(wiki.join("team")).unwrap();
+    std::fs::create_dir_all(wiki.join("projects")).unwrap();
+    wiki
+}
+
+/// The pages under a wiki's `team/` folder, by name.
+fn pages(wiki: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(wiki.join("team"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn text(wiki: &Path, page: &str) -> Option<String> {
+    std::fs::read_to_string(wiki.join("team").join(page)).ok()
+}
+
+/// A member's own store of workspace `ws`'s wiki heads, which a round makes.
+fn store_of(d: &Daemon, ws: &str) -> PathBuf {
+    d.home.path().join("team/.store/wiki").join(ws)
+}
+
+/// A page written on the MacBook's wiki reaches the Air's wiki through the
+/// central host.
+#[tokio::test]
+async fn a_page_written_on_one_members_wiki_reaches_the_other_members_wiki() {
+    let (mut mini, book, air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_book, on_air) = (wiki_of(&book, &ws), wiki_of(&air, &ws));
+    on(&mut mini, &ws).await;
+    std::fs::write(on_book.join("team/naming.md"), "# Naming\nkebab-case\n").unwrap();
+    within(Duration::from_secs(30), "the page on the Air", || async {
+        text(&on_air, "naming.md").as_deref() == Some("# Naming\nkebab-case\n")
+    })
+    .await;
+}
+
+/// A Mac made a cloud machine (its `link.json` says so) links again to a
+/// central host that says it keeps synced folders, and runs no round: the
+/// page it has never reaches the other member, however long they wait, and
+/// no round is even started. Before, its page went. (A cloud machine has no
+/// account at start, which already keeps it out; the check in
+/// `keep_team_folders` is a second one that only a machine that joins while
+/// it runs reaches, and that needs a cloud provider's join code.)
+#[tokio::test]
+async fn a_cloud_machine_never_sends_its_wiki_pages() {
+    let (mut mini, mut book, air) = account_of().await;
+    let says_so = host_saying(mini_addr(&mini), Some(true)).await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_book, on_air) = (wiki_of(&book, &ws), wiki_of(&air, &ws));
+    on(&mut mini, &ws).await;
+    std::fs::write(on_book.join("team/before.md"), "# Before\n").unwrap();
+    within(Duration::from_secs(30), "the page on the Air", || async { text(&on_air, "before.md").is_some() }).await;
+
+    book.stop();
+    let link_json = book.home.path().join("link.json");
+    let mut link: Value = serde_json::from_slice(&std::fs::read(&link_json).unwrap()).unwrap();
+    link["worker"]["cloud"] = json!(true);
+    link["worker"]["enabled"] = json!(true);
+    link["central"]["addrs"] = json!([says_so]);
+    std::fs::write(&link_json, link.to_string()).unwrap();
+    std::fs::remove_dir_all(store_of(&book, &ws)).unwrap();
+    std::fs::write(on_book.join("team/after.md"), "# After\n").unwrap();
+    book.restart().await;
+    within(Duration::from_secs(10), "the cloud machine linked", || async {
+        let info: Value = book.call("link.get", json!({})).await;
+        info["worker"]["cloud"] == json!(true) && info["state"]["kind"] == json!("connected")
+    })
+    .await;
+
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    assert_eq!(pages(&on_air), ["before.md"]);
+    assert!(!store_of(&book, &ws).exists(), "a cloud machine started a round");
+}
+
+/// A workspace whose team files are off has no round: its page stays on
+/// the Mac that wrote it, while another workspace whose team files are on
+/// goes between the Macs in the same checks.
+#[tokio::test]
+async fn a_workspace_with_team_files_off_has_no_round() {
+    let (mut mini, book, air) = account_of().await;
+    let first = workspaces(&mini).await.remove(0);
+    let other: moonlet_proto::types::Workspace = mini.call("workspace.create", json!({ "name": "Acme", "color": "clay" })).await;
+    let off = other.id;
+    for d in [&book, &air] {
+        within(Duration::from_secs(10), "the second workspace on every Mac", || async {
+            workspaces(d).await.contains(&off)
+        })
+        .await;
+    }
+    let (on_book, on_air) = (wiki_of(&book, &first), wiki_of(&air, &first));
+    let (off_book, off_air) = (wiki_of(&book, &off), wiki_of(&air, &off));
+    on(&mut mini, &first).await;
+    std::fs::write(on_book.join("team/on.md"), "# On\n").unwrap();
+    std::fs::write(off_book.join("team/off.md"), "# Off\n").unwrap();
+    within(Duration::from_secs(30), "the page of the workspace that is on", || async {
+        text(&on_air, "on.md").is_some()
+    })
+    .await;
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    assert_eq!(pages(&off_air), Vec::<String>::new());
+    assert!(!store_of(&book, &off).exists(), "a round was made for a workspace that is off");
+    assert!(store_of(&book, &first).exists());
+}
+
+/// A stand-in for the central host at `to`: forwards each connection,
+/// frame by frame, and sets what the host answers about `synced_folders`
+/// to `says`, or takes it out (a host from before 6c). Gives its address.
+async fn host_saying(to: String, says: Option<bool>) -> String {
+    use moonlet_proto::{Frame, Message, read_frame, write_frame};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move {
+        loop {
+            let Ok((client, _)) = listener.accept().await else { return };
+            let Ok(host) = tokio::net::TcpStream::connect(&to).await else { continue };
+            let (mut from_client, mut to_client) = client.into_split();
+            let (mut from_host, mut to_host) = host.into_split();
+            tokio::spawn(async move {
+                while let Ok(Some(frame)) = read_frame(&mut from_client).await {
+                    if write_frame(&mut to_host, &frame).await.is_err() {
+                        return;
+                    }
+                }
+            });
+            tokio::spawn(async move {
+                while let Ok(Some(mut frame)) = read_frame(&mut from_host).await {
+                    if let Frame::Json(Message::Response { result: Some(Value::Object(r)), .. }) = &mut frame {
+                        match says {
+                            Some(v) => r.get_mut("synced_folders").map(|f| *f = json!(v)).unwrap_or(()),
+                            None => drop(r.remove("synced_folders")),
+                        }
+                    }
+                    if write_frame(&mut to_client, &frame).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    addr
+}
+
+/// A central host whose `worker.register` reply says nothing of synced
+/// folders (one from before 6c) gets no round: the page the MacBook has
+/// never reaches the Air, while a central host that answers does.
+#[tokio::test]
+async fn a_central_host_from_before_synced_folders_gets_no_round() {
+    let (mini, addr) = central().await;
+    let old = host_saying(addr.clone(), None).await;
+    let book = mac(BOOK, "Alex's MacBook Pro", json!({})).await;
+    let air = mac(AIR, "Alex's MacBook Air", json!({})).await;
+    link(&book, &mini, &old, "Alex's MacBook Pro").await;
+    link(&air, &mini, &addr, "Alex's MacBook Air").await;
+    for d in [&mini, &book, &air] {
+        within(Duration::from_secs(10), "every member known", || async { known(d).await == 3 }).await;
+    }
+    let mut mini = mini;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_book, on_air) = (wiki_of(&book, &ws), wiki_of(&air, &ws));
+    on(&mut mini, &ws).await;
+    std::fs::write(on_book.join("team/naming.md"), "# Naming\nkebab-case\n").unwrap();
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    assert_eq!(pages(&on_air), Vec::<String>::new());
+    assert!(!store_of(&book, &ws).exists(), "a round was made with a central host that keeps no folders");
+    // The Air, whose central host answers, does make rounds.
+    assert!(store_of(&air, &ws).exists());
+}
+
+/// A member whose own head cannot be read (nor any night's copy) takes
+/// the central host's tree at its next round: its wiki then holds the
+/// central host's pages, and the page only it had is gone, not offered to
+/// the others.
+#[tokio::test]
+async fn a_member_whose_head_is_lost_takes_the_central_hosts_pages() {
+    let (mut mini, mut book, air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_book, on_air) = (wiki_of(&book, &ws), wiki_of(&air, &ws));
+    on(&mut mini, &ws).await;
+    std::fs::write(on_book.join("team/shared.md"), "# Shared\n").unwrap();
+    within(Duration::from_secs(30), "the shared page on the Air", || async { text(&on_air, "shared.md").is_some() }).await;
+    let head = store_of(&book, &ws).join("head.json");
+    within(Duration::from_secs(10), "the MacBook's head on disk", || async { head.exists() }).await;
+
+    // The MacBook is off; its head is lost, and the Air writes a page.
+    book.stop();
+    std::fs::write(&head, "{").unwrap();
+    for night in std::fs::read_dir(store_of(&book, &ws).join("nights")).into_iter().flatten().flatten() {
+        std::fs::write(night.path(), "{").unwrap();
+    }
+    std::fs::write(on_book.join("team/only-book.md"), "# Only here\n").unwrap();
+    std::fs::write(on_air.join("team/from-air.md"), "# From the Air\n").unwrap();
+    book.restart().await;
+
+    within(Duration::from_secs(30), "the MacBook's wiki as the central host's", || async {
+        pages(&on_book) == ["from-air.md", "shared.md"]
+    })
+    .await;
+    assert_eq!(text(&on_book, "from-air.md").as_deref(), Some("# From the Air\n"));
+    // Not offered to the others.
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    assert_eq!(pages(&on_air), ["from-air.md", "shared.md"]);
+    assert_eq!(pages(&on_book), ["from-air.md", "shared.md"]);
+}
