@@ -57,20 +57,27 @@ describe("Design system sync", () => {
     await expect(steps).toBeDisplayed();
     // One step at a time, each seen before the next is reported. A step the
     // app never shows fails here with what the daemon holds.
-    const seen = async (what: string, check: () => Promise<void>) => {
+    const explain = async (what: string, check: () => Promise<void>) => {
       try {
         await check();
       } catch (e) {
-        throw new Error(`${what}; the daemon lists the steps ${JSON.stringify(systemSteps(w, SLUG))}: ${e instanceof Error ? e.message : e}`);
+        const message = e instanceof Error ? e.message : String(e);
+        let listed = "unreadable";
+        try {
+          listed = JSON.stringify(systemSteps(w, SLUG));
+        } catch {
+          // The daemon's answer is only extra; the failure stays the check's own.
+        }
+        throw new Error(`${what}; the daemon lists the steps ${listed}: ${message}`, { cause: e });
       }
     };
     progress("inventory", "3 changed, 1 new, 1 gone");
-    await seen("Inventory's result did not show", () => expect(steps.$('.//li[contains(., "Inventory")]')).toHaveText(expect.stringContaining("3 changed, 1 new, 1 gone")));
+    await explain("Inventory's result did not show", () => expect(steps.$('.//li[contains(., "Inventory")]')).toHaveText(expect.stringContaining("3 changed, 1 new, 1 gone")));
     progress("tokens", "no change");
-    await seen("Tokens did not become the current step", () => expect(steps.$('.//span[@aria-current="step"]')).toHaveText(expect.stringContaining("Tokens")));
+    await explain("Tokens did not become the current step", () => expect(steps.$('.//span[@aria-current="step"]')).toHaveText(expect.stringContaining("Tokens")));
     progress("cards", "1 of 3");
-    await seen("Cards did not become the current step", () => expect(steps.$('.//span[@aria-current="step"]')).toHaveText(expect.stringContaining("Cards")));
-    await seen("Cards' result did not show", () => expect(steps.$('.//span[@aria-current="step"]')).toHaveText(expect.stringContaining("1 of 3")));
+    await explain("Cards did not become the current step", () => expect(steps.$('.//span[@aria-current="step"]')).toHaveText(expect.stringContaining("Cards")));
+    await explain("Cards' result did not show", () => expect(steps.$('.//span[@aria-current="step"]')).toHaveText(expect.stringContaining("1 of 3")));
   });
 
   it("stops the sync, then shows what it left: a card edited by hand beside the sync's version", async () => {

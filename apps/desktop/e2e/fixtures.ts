@@ -708,10 +708,16 @@ export async function pairingLink(sock: string, env: NodeJS.ProcessEnv): Promise
   return (await socketRpc<{ url: string }>(sock, env, "mobile.pair_start", { kind: "desktop" })).url;
 }
 
+/** One step a running sync reported (X64). */
+export interface SyncStep {
+  step: string;
+  summary: string | null;
+}
+
 /** The steps a design system's running sync has reported, as the daemon lists them (X64). */
-export function systemSteps(w: World, slug: string): { step: string; summary: string | null }[] {
+export function systemSteps(w: World, slug: string): SyncStep[] {
   const workspace = rpc<{ id: string }[]>(w, "workspace.list", {})[0].id;
-  const list = rpc<{ slug: string; steps: { step: string; summary: string | null }[] }[]>(w, "design.systems", { workspace });
+  const list = rpc<{ slug: string; steps: SyncStep[] }[]>(w, "design.systems", { workspace });
   return list.find((s) => s.slug === slug)?.steps ?? [];
 }
 

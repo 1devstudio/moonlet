@@ -46,7 +46,7 @@ const stopWorking = async () => {
   expect(id).not.toBeNull();
   await browser.waitUntil(() => agentState(w, id!) === "working", { timeoutMsg: "the design's agent did not start working" });
   await bar().$(sel.button("Stop")).click();
-  await browser.waitUntil(() => agentState(w, id!) !== "working", { timeoutMsg: "the design's agent still works after Stop" });
+  await browser.waitUntil(() => agentState(w, id!) === "idle", { timeoutMsg: "the design's agent did not go idle after Stop" });
   await expect(bar()).not.toBeExisting();
 };
 

@@ -3,7 +3,7 @@
 // hidden render window, measure it there and snap it with WKWebView's
 // takeSnapshot. The window is never shown.
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { browser, expect } from "@wdio/globals";
 import { projectId, rpc, world } from "../fixtures";
@@ -95,17 +95,24 @@ describe("Design card render check and snapshots", () => {
   it("snaps a card, and one of its variants, to a PNG at the card's viewport", () => {
     const ws = workspaceId();
     const card = "components/buttons/button/button.html";
-    // On a failure the sizes say whether a blank PNG came back empty or small.
-    const sizes = (png: Buffer) => `${png.length} bytes, ${pngSize(png).join("x")}`;
-    const whole = rpc<{ path: string; blank: boolean }>(w, "design.snap", { workspace: ws, slug: SLUG, path: card });
-    const wholePng = readFileSync(whole.path);
-    expect({ ...whole, sizes: whole.blank ? sizes(wholePng) : "" }).toEqual({ path: join(dir(), ".cache", "screenshots", "components", "buttons", "button", "button-720x200.png"), blank: false, sizes: "" });
-    expect(wholePng.subarray(0, 8)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
-    expect(pngSize(wholePng)).toEqual([720, 200]);
-    const ghost = rpc<{ path: string; blank: boolean }>(w, "design.snap", { workspace: ws, slug: SLUG, path: card, variant: "ghost", viewport: [400, 160] });
-    const ghostPng = readFileSync(ghost.path);
-    expect({ ...ghost, sizes: ghost.blank ? sizes(ghostPng) : "" }).toEqual({ path: join(dir(), ".cache", "screenshots", "components", "buttons", "button", "button--ghost-400x160.png"), blank: false, sizes: "" });
-    expect(pngSize(ghostPng)).toEqual([400, 160]);
+    const snap = (args: object, expected: { path: string; blank: boolean }) => {
+      const got = rpc<{ path: string; blank: boolean }>(w, "design.snap", { workspace: ws, slug: SLUG, path: card, ...args });
+      try {
+        expect(got).toEqual(expected);
+      } catch (e) {
+        // A blank PNG: how big it came back says whether it was empty or small.
+        const png = existsSync(got.path) ? readFileSync(got.path) : null;
+        const size = !png ? "no file" : png.length < 24 ? `${png.length} bytes` : `${png.length} bytes, ${pngSize(png).join("x")}`;
+        throw new Error(`the snapshot came back as ${size}: ${e instanceof Error ? e.message : e}`, { cause: e });
+      }
+      return got;
+    };
+    const whole = snap({}, { path: join(dir(), ".cache", "screenshots", "components", "buttons", "button", "button-720x200.png"), blank: false });
+    const png = readFileSync(whole.path);
+    expect(png.subarray(0, 8)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    expect(pngSize(png)).toEqual([720, 200]);
+    const ghost = snap({ variant: "ghost", viewport: [400, 160] }, { path: join(dir(), ".cache", "screenshots", "components", "buttons", "button", "button--ghost-400x160.png"), blank: false });
+    expect(pngSize(readFileSync(ghost.path))).toEqual([400, 160]);
   });
 
   it("renders in a window that is never shown", async () => {
