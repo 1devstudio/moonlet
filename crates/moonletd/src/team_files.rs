@@ -444,6 +444,36 @@ mod tests {
         assert_eq!(head.files.keys().map(String::as_str).collect::<Vec<_>>(), ["team/a.md", "team/b.md"]);
     }
 
+    /// A purge that cannot be applied fails its request, and the folder
+    /// stays held: a head an earlier put left waiting is written by the
+    /// next flush (Kevin a500).
+    #[tokio::test]
+    async fn a_purge_that_cannot_be_applied_keeps_the_head_an_earlier_put_left_waiting() {
+        use moonlet_core::synced_folder::Purge;
+        use moonlet_proto::types::Stamp;
+        let team = tempfile::tempdir().unwrap();
+        let now = moonlet_core::account::now_ms();
+        let account = |purges: Purges| {
+            let team = team.path().to_path_buf();
+            move || Ok(Account { team, workspaces: vec!["ws-1".into()], projects: vec![], purges: Arc::new(purges), clock: Log::new("central") })
+        };
+        let members = BTreeSet::from(["lap".to_string()]);
+        let folders = TeamFolders::default();
+        folders.put("wiki", "ws-1", account(Purges::default()), |_| {}, "lap".into(), members.clone(), page("team/a.md", "first", now, "lap")).await.unwrap();
+        // Within the second: this head waits for the next flush.
+        folders.put("wiki", "ws-1", account(Purges::default()), |_| {}, "lap".into(), members, page("team/b.md", "second", now + 1, "lap")).await.unwrap();
+        let store_dir = team.path().join(".store/wiki/ws-1");
+        let _ = std::fs::remove_file(store_dir.join("lock"));
+        std::fs::create_dir_all(store_dir.join("lock/x")).unwrap();
+        let purge = Purges::new([Purge::new("wiki", "ws-1", "team/gone.md", Stamp { ms: now, n: 0, member: "central".into() })]);
+        assert!(folders.fetch("wiki", "ws-1", account(purge), |_| {}, BTreeSet::new()).await.is_err());
+        std::fs::remove_dir_all(store_dir.join("lock")).unwrap();
+        folders.flush().await;
+        let store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
+        let head = store.load(&mut Log::new("mini"), now, &Purges::default()).unwrap();
+        assert_eq!(head.files.keys().map(String::as_str).collect::<Vec<_>>(), ["team/a.md", "team/b.md"]);
+    }
+
     /// A folder that cannot be opened is refused in fixed words: no path
     /// of this host's goes back to the caller (Kevin a500).
     #[tokio::test]
