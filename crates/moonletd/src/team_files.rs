@@ -11,7 +11,7 @@ use std::sync::Arc;
 use moonlet_core::account::Log;
 use moonlet_core::synced_folder::{Blob, Head, Manifest, Purges};
 use moonlet_core::synced_store::{LIVE_CAP, STORE_CAP, Store};
-use moonlet_core::synced_transfer::{Folder, Member, Offer, Seen, adopt_round, bundle_head, load_mine, offer_round, receive, take_round};
+use moonlet_core::synced_transfer::{Folder, Member, Offer, OwnRound, Seen, adopt_round, bundle_head, load_mine, offer_round, own_round, receive, take_round};
 use moonlet_proto::RpcError;
 
 /// One folder as this host holds it: its store, its head, and the purges
@@ -23,6 +23,19 @@ struct Held {
     store: Store,
     head: Head,
     purged: Purges,
+    /// What this host's own wiki holds, as its last own round left it:
+    /// read from the store's record at its first own round.
+    own: Option<Manifest>,
+    /// What its last own round read of each of its own pages.
+    own_seen: Seen,
+}
+
+/// Where this host's own wiki of a workspace is.
+pub struct OwnPlace {
+    pub shared: PathBuf,
+    pub projects: Vec<String>,
+    pub index_dir: PathBuf,
+    pub index_name: String,
 }
 
 /// What the central host needs of the account for one request.
@@ -75,6 +88,27 @@ impl TeamFolders {
         .await
     }
 
+    /// This host's round of its own wiki of `workspace` (X142 6c-central):
+    /// its teammates' pages in `place.shared` taken into the head it holds
+    /// for every member as the offer of `me`, its own log, with `members`
+    /// the account's logs; then the head written out there. One request
+    /// at a time with the members' puts and fetches.
+    pub async fn own_round(&self, workspace: &str, account: impl FnOnce() -> Result<Account, RpcError>, join: impl FnOnce(&Log), place: OwnPlace, members: BTreeSet<String>, me: String) -> Result<OwnRound, RpcError> {
+        self.with_folder("wiki", workspace, account, join, move |held, a, now| {
+            let Held { kind, workspace, store, head, own, own_seen, .. } = held;
+            let own = own.get_or_insert_with(|| store.load_own());
+            let OwnPlace { shared, projects, index_dir, index_name } = &place;
+            let is_file = |p: &str| moonlet_core::team_memory::is_wiki_page(p, projects);
+            let folder = Folder { kind, workspace, is_file: &is_file, members: &members, purges: &a.purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
+            let mut member = Member { store, shared, projects, index_dir, index_name, seen: own_seen };
+            let round = own_round(&mut member, own, head, &folder, &me, &mut a.clock, now).map_err(|e| RpcError::new("internal", format!("{e:#}")))?;
+            moonlet_core::synced_folder::prune(head, now);
+            store.save_head(head, now).map_err(internal)?;
+            Ok(round)
+        })
+        .await
+    }
+
     /// Runs `f` on the folder, loaded first when this host holds it in no
     /// memory yet, and with the account's purges applied, off the async
     /// threads: one request at a time. A head waiting for its second is
@@ -105,7 +139,7 @@ impl TeamFolders {
                         .map_err(|e| RpcError::new("invalid_params", format!("{e:#}")))
                         .and_then(|store| store.load(&mut a.clock, now, &a.purges).map(|head| (store, head)).map_err(internal));
                     match loaded {
-                        Ok((store, head)) => Held { night: None, kind: kind.clone(), workspace: workspace.clone(), store, head, purged: Purges::default() },
+                        Ok((store, head)) => Held { night: None, kind: kind.clone(), workspace: workspace.clone(), store, head, purged: Purges::default(), own: None, own_seen: Seen::new() },
                         Err(e) => return (None, Err(e), a.clock),
                     }
                 }

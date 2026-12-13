@@ -851,6 +851,15 @@ impl SessionManager {
         })
     }
 
+    /// The account's logs, each a member of a synced folder, and this
+    /// host's own, under which its own wiki is offered (X142 6c-central).
+    pub fn folder_logs(&self) -> Option<(BTreeSet<String>, String)> {
+        self.with_log(|log| {
+            let me = log.member().to_string();
+            Some((log.version().into_keys().chain([me.clone()]).collect(), me))
+        })
+    }
+
     /// A fork of the account's clock, for stamps made off its lock (a
     /// synced folder's offer, X142); [`Self::clock_join`] takes it back.
     pub fn clock_fork(&self) -> Option<crate::account::Log> {
