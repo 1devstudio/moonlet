@@ -157,6 +157,46 @@ pub async fn raw(addr: &str, token: &str, client: &str) -> tokio::net::TcpStream
     s
 }
 
+/// A worker link made for worker id `id`, asked over a connection of the
+/// Mac's plain paired token `token` (`replace: false`: the paired token
+/// keeps working). A Mac registers `id` with this token on a new
+/// connection, as a member's daemon does.
+pub async fn link_token(addr: &str, token: &str, id: &str) -> String {
+    use moonlet_proto::{read_frame, write_frame};
+    let mut s = raw(addr, token, "moonletd-worker").await;
+    let req = Message::Request {
+        id: 1,
+        method: "worker.credential".into(),
+        params: json!({ "replace": false, "worker": id }),
+    };
+    write_frame(&mut s, &Frame::Json(req)).await.unwrap();
+    loop {
+        match tokio::time::timeout(Duration::from_secs(20), read_frame(&mut s))
+            .await
+            .expect("no reply")
+        {
+            Ok(Some(Frame::Json(Message::Response { id: 1, result: Some(r), .. }))) => {
+                return r["token"].as_str().expect("a token").to_string();
+            }
+            Ok(Some(Frame::Json(Message::Response { id: 1, error, .. }))) => {
+                panic!("worker.credential refused: {error:?}")
+            }
+            Ok(Some(Frame::Json(Message::Request { id: ping, method, .. }))) if method == "worker.ping" => {
+                write_frame(&mut s, &Frame::Json(Message::ok(ping, json!({})))).await.unwrap();
+            }
+            Ok(Some(_)) => {}
+            other => panic!("the connection ended: {other:?}"),
+        }
+    }
+}
+
+/// [`raw`] with the worker link made for `id` from the paired `token`: the
+/// connection a Mac registers `id` on.
+pub async fn raw_linked(addr: &str, token: &str, id: &str, client: &str) -> tokio::net::TcpStream {
+    let link = link_token(addr, token, id).await;
+    raw(addr, &link, client).await
+}
+
 /// Puts `token` for studio-mini at `addr` in the host list of the app
 /// whose home is `home` (X57), as the app keeps the token it paired with
 /// before it hands it to its daemon's link (X41).

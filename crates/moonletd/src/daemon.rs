@@ -1385,7 +1385,7 @@ impl Daemon {
             claude_dir,
             terminals.clone(),
         );
-        Arc::new(Self {
+        let daemon = Arc::new(Self {
             copies,
             team_folders: Default::default(),
             member_folders: Default::default(),
@@ -1476,7 +1476,30 @@ impl Daemon {
             task_snapshots: Arc::new(TaskSnapshots::load(tasks::dir())),
             task_relay: TaskRelay::new(tasks_timeout),
             apps: Mutex::new(BTreeMap::new()),
-        })
+        });
+        let own = Arc::downgrade(&daemon);
+        daemon.workers.set_own(move |id| own.upgrade().is_some_and(|d| d.claims_this_host(id)));
+        daemon
+    }
+
+    /// Lets go of the worker ids saved as a Mac's that are this host's own,
+    /// once its account's log is read (a build that took any id first come
+    /// may have saved one), and those of Macs paired no more. Only counts
+    /// are logged.
+    pub(crate) fn let_go_own_worker_ids(&self) {
+        let gone = self.workers.let_go(|id, _| self.claims_this_host(id));
+        if gone > 0 {
+            tracing::info!("let go of {gone} saved worker ids that are this host's own");
+        }
+        // A Mac paired no more holds no id: paired again, it links anew.
+        // A devices file that could not be read says nothing of that.
+        if !self.mobile.devices_read() {
+            return;
+        }
+        let gone = self.workers.let_go(|_, owner| !self.mobile.holds_ids_of(owner));
+        if gone > 0 {
+            tracing::info!("let go of {gone} saved worker ids whose Mac is no longer paired");
+        }
     }
 
     /// Refuses to message the agent of a design system or design another
@@ -3533,7 +3556,10 @@ impl Daemon {
                     return Err(refused());
                 }
                 let r: m::WorkerCredential = params(p)?;
-                let token = self.mobile.worker_credential(device, r.replace)?;
+                let (token, gone) = self.mobile.worker_credential(device, r.replace, r.worker)?;
+                // The ids the Mac's earlier links held stay the Mac's, for
+                // its new link to take over.
+                self.workers.hand_over(&gone, device);
                 ok(m::WorkerCredentialGiven { token })
             }
             m::WORKER_LIST => ok(self.workers.list()),
@@ -3687,6 +3713,15 @@ impl Daemon {
                     Some(_) => {}
                 }
                 let mut r: m::WorkerRegister = params(p)?;
+                // A worker id of this host's own, now or before, is never
+                // another Mac's: every gate that takes a linked worker
+                // would take it for this host.
+                // Tests only: links a worker under this host's own id, so the
+                // gates behind it can be shown to refuse one.
+                let skip = std::env::var_os("MOONLET_TEST_REGISTER_OWN_ID").is_some();
+                if !skip && self.claims_this_host(&r.id) {
+                    return Err(RpcError::new("forbidden", "that worker id is this host's own"));
+                }
                 // Only a member of the account runs other members' commands:
                 // never a cloud machine, whatever it says (X89).
                 let cloud = conn.cloud.load(std::sync::atomic::Ordering::Relaxed)
@@ -3701,8 +3736,18 @@ impl Daemon {
                 // A Mac's worker link takes over the worker ids its paired
                 // token registered: they are the same Mac's.
                 let mac = self.mobile.minted_by(device);
+                // A Mac registers only the id its link was made for, or one
+                // it holds already; a cloud machine as its record says.
+                // Tests only: a central host from before this rule, which
+                // took any id first come.
+                let first_come = std::env::var_os("MOONLET_TEST_FIRST_COME").is_some() || std::env::var_os("MOONLET_TEST_BEFORE_WORKER_LINKS").is_some();
+                let bind = if first_come || self.machines.machine_of(device).is_some() || self.mobile.kind_of(device) != Some(m::DeviceKind::Desktop) {
+                    crate::workers::Bind::Any
+                } else {
+                    self.mobile.link_made_for(device).map_or_else(|| crate::workers::Bind::Held(mac.clone()), crate::workers::Bind::To)
+                };
                 self.workers
-                    .register(conn.clone(), device, r, |owner| mobile.holds_ids_of(owner) && mac.as_deref() != Some(owner))?;
+                    .register(conn.clone(), device, r, bind, |owner| mobile.holds_ids_of(owner) && mac.as_deref() != Some(owner))?;
                 self.sync.worker_linked(&id);
                 if let Some(machine) = self.machines.machine_of(device) {
                     self.machines.registered(&machine, &id);

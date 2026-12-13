@@ -1033,22 +1033,26 @@ impl WorkerLink {
         // A host list that is there but cannot be read may hold it: the
         // link keeps the paired token rather than end the app's.
         let file = moonlet_core::ssh::saved_hosts_file();
-        let hosts = match std::fs::read(&file) {
+        // A list that cannot be read may hold the token: the link gets one
+        // of its own beside it, so the app keeps its way in (X142
+        // 6c-register: a central host links a Mac only by a token made
+        // for its worker id).
+        let apps = match std::fs::read(&file) {
             Ok(b) => match serde_json::from_slice::<moonlet_core::ssh::SavedHosts>(&b) {
-                Ok(h) => h,
+                Ok(h) => h.holds_token(&was),
                 Err(e) => {
-                    tracing::warn!("the link keeps this Mac's paired token: cannot read {}: {e}", file.display());
-                    return false;
+                    tracing::warn!("the app may hold this Mac's paired token: cannot read {}: {e}", file.display());
+                    true
                 }
             },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => moonlet_core::ssh::SavedHosts::default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
             Err(e) => {
-                tracing::warn!("the link keeps this Mac's paired token: cannot read {}: {e}", file.display());
-                return false;
+                tracing::warn!("the app may hold this Mac's paired token: cannot read {}: {e}", file.display());
+                true
             }
         };
-        let apps = hosts.holds_token(&was);
-        let ask = serde_json::to_value(m::WorkerCredential { replace: !apps }).unwrap();
+        let id = self.store.lock().unwrap().worker().id.clone();
+        let ask = serde_json::to_value(m::WorkerCredential { replace: !apps, worker: Some(id) }).unwrap();
         let given = match host.request(m::WORKER_CREDENTIAL, ask).await {
             Ok(v) => match serde_json::from_value::<m::WorkerCredentialGiven>(v) {
                 Ok(g) => g,
@@ -1894,6 +1898,7 @@ pub fn attach_account(daemon: &Arc<crate::daemon::Daemon>) {
         return;
     }
     daemon.sessions.name_member(&worker.name);
+    daemon.let_go_own_worker_ids();
     // Worker settings kept in link.json before X89 become the account's,
     // giving way to any change another member made meanwhile; then this
     // host follows the account's (X89).

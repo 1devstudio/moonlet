@@ -266,6 +266,10 @@ struct StoredDevice {
     /// The paired Mac whose connection asked for this worker link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     minted_by: Option<String>,
+    /// The worker id this worker link was made for, the only one it
+    /// registers (X142 6c-register); none on one made before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    worker: Option<String>,
     /// Until this worker link is first used: that use removes `minted_by`,
     /// whose token was the link's alone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -473,6 +477,9 @@ pub struct Mobile {
     asking: tokio::sync::Mutex<()>,
     /// Connections waiting for their `auth`, at most [`UNAUTHED_MAX`].
     pub(crate) unauthed: Arc<tokio::sync::Semaphore>,
+    /// Whether the devices file was read (or is not there yet): one that
+    /// cannot be read says nothing of which devices are paired.
+    read: bool,
 }
 
 /// How many connections may wait for their `auth` at once.
@@ -480,10 +487,10 @@ pub const UNAUTHED_MAX: usize = 32;
 
 impl Mobile {
     pub fn load(file: PathBuf, emit: impl Fn(Message) + Send + Sync + 'static) -> Mobile {
-        let data = std::fs::read_to_string(&file)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+        let (data, read) = match std::fs::read_to_string(&file) {
+            Ok(s) => serde_json::from_str(&s).map_or((MobileFile::default(), false), |d| (d, true)),
+            Err(e) => (MobileFile::default(), e.kind() == std::io::ErrorKind::NotFound),
+        };
         let joins = std::fs::read(file.with_file_name("join-codes.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
@@ -502,6 +509,7 @@ impl Mobile {
             seen: Mutex::new(Seen::default()),
             asking: tokio::sync::Mutex::new(()),
             unauthed: Arc::new(tokio::sync::Semaphore::new(UNAUTHED_MAX)),
+            read,
         }
     }
 
@@ -855,8 +863,8 @@ impl Mobile {
     /// the Mac's name, in place of `device` with `replace`: the first time
     /// it is used, `device` is removed, so its token stops working. The
     /// worker links `device` asked for before, used or not, go now: the
-    /// member keeps only the newest.
-    pub fn worker_credential(&self, device: &str, replace: bool) -> Result<String, RpcError> {
+    /// member keeps only the newest. Also gives the links that went.
+    pub fn worker_credential(&self, device: &str, replace: bool, worker: Option<String>) -> Result<(String, Vec<String>), RpcError> {
         let token = random_hex(32);
         let gone: Vec<String> = {
             let mut data = self.data.lock().unwrap();
@@ -884,6 +892,7 @@ impl Mobile {
                 machine: None,
                 worker_link: true,
                 minted_by: Some(device.to_string()),
+                worker,
                 replaces: replace,
             });
             // Given only once kept: a token the central host would not know
@@ -893,11 +902,17 @@ impl Mobile {
             *data = next;
             gone
         };
-        for id in gone {
-            self.close_device(&id);
+        for id in &gone {
+            self.close_device(id);
         }
         self.changed();
-        Ok(token)
+        Ok((token, gone))
+    }
+
+    /// Whether the devices file was read at start, so that which devices
+    /// are paired is known.
+    pub fn devices_read(&self) -> bool {
+        self.read
     }
 
     /// Whether device `id` is still paired. A device that removed itself
@@ -916,6 +931,11 @@ impl Mobile {
             .iter()
             .find(|d| d.id == id && d.worker_link)
             .and_then(|d| d.minted_by.clone())
+    }
+
+    /// The worker id worker link `id` was made for, if it says one.
+    pub fn link_made_for(&self, id: &str) -> Option<String> {
+        self.data.lock().unwrap().devices.iter().find(|d| d.id == id && d.worker_link).and_then(|d| d.worker.clone())
     }
 
     /// Whether device `id`, or a worker link it asked for, is paired: the
@@ -1050,6 +1070,7 @@ impl Mobile {
                     machine: Some(machine.clone()),
                     worker_link: false,
                     minted_by: None,
+                    worker: None,
                     replaces: false,
                 };
                 let device_id = dev.id.clone();
@@ -1097,6 +1118,7 @@ impl Mobile {
                             machine: None,
                             worker_link: false,
                             minted_by: None,
+                            worker: None,
                             replaces: false,
                         };
                         let device_id = dev.id.clone();
@@ -1453,7 +1475,7 @@ mod tests {
     #[test]
     fn a_worker_link_replaces_the_macs_token_the_first_time_it_is_used() {
         let (_dir, mobile) = with_mac();
-        let link = mobile.worker_credential("d1", true).unwrap();
+        let link = mobile.worker_credential("d1", true, None).unwrap().0;
         // The member may not have saved the new token yet: the old one works
         // until the new one is used.
         let old = by_token(&mobile, "tok").expect("the old token before the new one is used");
@@ -1471,7 +1493,7 @@ mod tests {
     #[test]
     fn a_worker_link_beside_the_apps_token_leaves_that_token_working() {
         let (_dir, mobile) = with_mac();
-        let link = mobile.worker_credential("d1", false).unwrap();
+        let link = mobile.worker_credential("d1", false, None).unwrap().0;
         assert!(by_token(&mobile, &link).unwrap().worker_link);
         let app = by_token(&mobile, "tok").expect("the app's token");
         assert!(!app.worker_link);
@@ -1480,11 +1502,11 @@ mod tests {
     #[test]
     fn only_a_paired_macs_own_token_gets_a_worker_link() {
         let (_dir, mobile) = with_mac();
-        assert_eq!(mobile.worker_credential("p1", true).unwrap_err().code, "forbidden");
-        assert_eq!(mobile.worker_credential("nope", true).unwrap_err().code, "forbidden");
-        let link = mobile.worker_credential("d1", false).unwrap();
+        assert_eq!(mobile.worker_credential("p1", true, None).unwrap_err().code, "forbidden");
+        assert_eq!(mobile.worker_credential("nope", true, None).unwrap_err().code, "forbidden");
+        let link = mobile.worker_credential("d1", false, None).unwrap().0;
         let id = by_token(&mobile, &link).unwrap().device_id;
-        assert_eq!(mobile.worker_credential(&id, false).unwrap_err().code, "forbidden");
+        assert_eq!(mobile.worker_credential(&id, false, None).unwrap_err().code, "forbidden");
     }
 
     #[test]
@@ -1492,7 +1514,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let (dir, mobile) = with_mac();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
-        let asked = mobile.worker_credential("d1", true);
+        let asked = mobile.worker_credential("d1", true, None);
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(asked.unwrap_err().code, "internal");
         assert_eq!(names(&mobile), ["Alex's MacBook Pro", "iPhone"]);
@@ -1502,7 +1524,7 @@ mod tests {
     #[test]
     fn removing_a_mac_removes_the_worker_link_it_asked_for() {
         let (_dir, mobile) = with_mac();
-        let link = mobile.worker_credential("d1", false).unwrap();
+        let link = mobile.worker_credential("d1", false, None).unwrap().0;
         mobile.revoke("d1").unwrap();
         assert!(by_token(&mobile, &link).is_none(), "the Mac's link still works");
         assert_eq!(names(&mobile), ["iPhone"]);
@@ -1511,8 +1533,8 @@ mod tests {
     #[test]
     fn asking_again_drops_the_worker_link_asked_for_before() {
         let (_dir, mobile) = with_mac();
-        let first = mobile.worker_credential("d1", true).unwrap();
-        let second = mobile.worker_credential("d1", true).unwrap();
+        let first = mobile.worker_credential("d1", true, None).unwrap().0;
+        let second = mobile.worker_credential("d1", true, None).unwrap().0;
         assert!(by_token(&mobile, &first).is_none(), "the first worker link still works");
         assert!(by_token(&mobile, &second).unwrap().worker_link);
         assert_eq!(names(&mobile), ["iPhone", "Alex's MacBook Pro"]);

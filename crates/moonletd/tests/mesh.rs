@@ -1367,7 +1367,7 @@ async fn the_central_host_passes_on_only_the_routing_methods() {
             .await
             .unwrap()
             .token;
-    let mut s = raw(&addr, &token, "moonletd-worker").await;
+    let mut s = raw_linked(&addr, &token, "2c4d6e8b-1f37-4e61-9a0f-7d3f1c2a5b8e", "moonletd-worker").await;
     let mut reg = registration("2c4d6e8b-1f37-4e61-9a0f-7d3f1c2a5b8e", "Maya's Mac");
     reg["peer"] = json!(true);
     assert_eq!(refusal(&ask(&mut s, 1, "worker.register", reg).await), None);
@@ -1407,7 +1407,7 @@ async fn the_central_host_passes_on_only_the_routing_methods() {
             .await
             .unwrap()
             .token;
-    let mut old = raw(&addr, &old_token, "moonletd-worker").await;
+    let mut old = raw_linked(&addr, &old_token, "5b8e2c4d-6e8b-4f37-9a0f-1c2a7d3f4e61", "moonletd-worker").await;
     let mut reg = registration("5b8e2c4d-6e8b-4f37-9a0f-1c2a7d3f4e61", "Old Mac");
     reg["heavy"] = json!(true);
     assert_eq!(

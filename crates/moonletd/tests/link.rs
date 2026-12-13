@@ -28,6 +28,19 @@ async fn central() -> (Daemon, String) {
 /// A daemon with tailnet access on, listening on `ip` as its own
 /// "Tailscale address"; `prepare` fills its home first.
 async fn listening(ip: &str, prepare: impl Fn(&Path)) -> (Daemon, String) {
+    listening_with(ip, prepare, &[]).await
+}
+
+/// The central host `studio-mini` taking worker ids first come, as one
+/// from before a worker link was made for the id it registers (X142
+/// 6c-register): where a member that registered with its paired token
+/// stands for a build from before worker links.
+async fn central_first_come() -> (Daemon, String) {
+    listening_with("127.0.0.1", |_| {}, &[("MOONLET_TEST_FIRST_COME", "1")]).await
+}
+
+/// [`listening`] with `env` more in the daemon's environment.
+async fn listening_with(ip: &str, prepare: impl Fn(&Path), env: &[(&str, &str)]) -> (Daemon, String) {
     for _ in 0..5 {
         let home = tempfile::tempdir().unwrap();
         let port = free_port();
@@ -37,14 +50,9 @@ async fn listening(ip: &str, prepare: impl Fn(&Path)) -> (Daemon, String) {
         )
         .unwrap();
         prepare(home.path());
-        let d = Daemon::start(
-            home,
-            &[
-                ("MOONLET_MOBILE_ADDRS", ip),
-                ("MOONLET_WORKER_PING_MS", "200"),
-            ],
-        )
-        .await;
+        let mut vars = vec![("MOONLET_MOBILE_ADDRS", ip), ("MOONLET_WORKER_PING_MS", "200")];
+        vars.extend_from_slice(env);
+        let d = Daemon::start(home, &vars).await;
         let addr = if ip.contains(':') {
             format!("[{ip}]:{port}")
         } else {
@@ -469,7 +477,7 @@ async fn the_central_hosts_requests_start_at_id_1_and_a_worker_manages_no_device
     use moonlet_proto::{read_frame, write_frame};
     let (central, addr) = central().await;
     let token = pair(&central, &addr, "Alex's MacBook Pro").await;
-    let mut w = raw(&addr, &token, "moonletd-worker").await;
+    let mut w = raw_linked(&addr, &token, WORKER_ID, "moonletd-worker").await;
     let register = Message::Request {
         id: 1,
         method: "worker.register".into(),
@@ -511,7 +519,7 @@ async fn the_central_hosts_requests_start_at_id_1_and_a_worker_manages_no_device
 async fn one_connection_links_one_worker() {
     let (central, addr) = central().await;
     let token = pair(&central, &addr, "Alex's MacBook Pro").await;
-    let mut w = raw(&addr, &token, "moonletd-worker").await;
+    let mut w = raw_linked(&addr, &token, WORKER_ID, "moonletd-worker").await;
     assert_eq!(
         refused(
             &ask(
@@ -537,7 +545,8 @@ async fn one_connection_links_one_worker() {
 async fn a_worker_id_links_once_and_names_may_repeat() {
     let (central, addr) = central().await;
     let token = pair(&central, &addr, "Alex's MacBook Pro").await;
-    let mut first = raw(&addr, &token, "moonletd-worker").await;
+    let link = common::link_token(&addr, &token, WORKER_ID).await;
+    let mut first = raw(&addr, &link, "moonletd-worker").await;
     ask(
         &mut first,
         1,
@@ -546,7 +555,7 @@ async fn a_worker_id_links_once_and_names_may_repeat() {
     )
     .await
     .unwrap();
-    let mut second = raw(&addr, &token, "moonletd-worker").await;
+    let mut second = raw(&addr, &link, "moonletd-worker").await;
     ask(
         &mut second,
         1,
@@ -558,7 +567,9 @@ async fn a_worker_id_links_once_and_names_may_repeat() {
     // The older connection is closed.
     assert!(ask(&mut first, 2, "worker.list", json!({})).await.is_none());
     let other = "5b0c7a3e-0d7e-4a51-8f1e-6c2b9a4d3e10";
-    let mut third = raw(&addr, &token, "moonletd-worker").await;
+    // Another Mac's link, for another worker id, with the same name.
+    let token = pair(&central, &addr, "Alex's MacBook Pro Two").await;
+    let mut third = raw_linked(&addr, &token, other, "moonletd-worker").await;
     ask(
         &mut third,
         1,
@@ -765,12 +776,12 @@ async fn another_paired_device_cannot_take_a_workers_id() {
     let (central, addr) = central().await;
     let mac = pair(&central, &addr, "Alex's MacBook Pro").await;
     let phone = pair(&central, &addr, "Alex's iPhone").await;
-    let mut real = raw(&addr, &mac, "moonletd-worker").await;
+    let mut real = raw_linked(&addr, &mac, WORKER_ID, "moonletd-worker").await;
     assert_eq!(
         refused(&ask(&mut real, 1, "worker.register", registration(WORKER_ID, "MacBook Pro")).await),
         None
     );
-    let mut impostor = raw(&addr, &phone, "moonletd-worker").await;
+    let mut impostor = raw_linked(&addr, &phone, WORKER_ID, "moonletd-worker").await;
     assert_eq!(
         refused(&ask(&mut impostor, 1, "worker.register", registration(WORKER_ID, "MacBook Pro")).await)
             .as_deref(),
@@ -784,7 +795,7 @@ async fn another_paired_device_cannot_take_a_workers_id() {
 async fn a_mac_removed_and_paired_again_links_with_its_worker_id() {
     let (central, addr) = central().await;
     let first = pair(&central, &addr, "Alex's MacBook Pro").await;
-    let mut old = raw(&addr, &first, "moonletd-worker").await;
+    let mut old = raw_linked(&addr, &first, WORKER_ID, "moonletd-worker").await;
     assert_eq!(
         refused(&ask(&mut old, 1, "worker.register", registration(WORKER_ID, "MacBook Pro")).await),
         None
@@ -802,7 +813,7 @@ async fn a_mac_removed_and_paired_again_links_with_its_worker_id() {
 
     // The same Mac pairs again: a new device, the same worker id.
     let again = pair(&central, &addr, "Alex's MacBook Pro").await;
-    let mut new = raw(&addr, &again, "moonletd-worker").await;
+    let mut new = raw_linked(&addr, &again, WORKER_ID, "moonletd-worker").await;
     assert_eq!(
         refused(&ask(&mut new, 1, "worker.register", registration(WORKER_ID, "MacBook Pro")).await),
         None
@@ -918,7 +929,7 @@ async fn only_a_worker_sends_packs() {
     }
 
     // A worker may.
-    let mut w = raw(&addr, &token, "moonletd-worker").await;
+    let mut w = raw_linked(&addr, &token, WORKER_ID, "moonletd-worker").await;
     write_frame(&mut w, &pack).await.unwrap();
     assert_eq!(
         refused(
@@ -1346,6 +1357,8 @@ async fn app_methods(addr: &str, token: &str, client: &str) -> Vec<(String, Stri
 
 /// The member registered with `token` as a build from before worker links
 /// did, and went away: the central host keeps its worker id for that token.
+/// The central host must take worker ids first come
+/// ([`central_first_come`]), as one from before this change does.
 async fn registered_before(central: &Daemon, addr: &str, token: &str) {
     let mut s = raw(addr, token, "moonletd-worker").await;
     let reply = ask(&mut s, 1, "worker.register", registration(WORKER_ID, "Alex's MacBook Pro")).await;
@@ -1408,7 +1421,7 @@ async fn a_members_link_credential_is_refused_the_apps_methods_whatever_it_says_
 /// and the user pairs nothing again.
 #[tokio::test]
 async fn a_link_made_with_a_paired_macs_token_moves_to_a_worker_credential_by_itself() {
-    let (central, addr) = central().await;
+    let (central, addr) = central_first_come().await;
     let worker = worker(WORKER_ID, "Alex's MacBook Pro").await;
     let paired = pair(&central, &addr, "Alex's MacBook Pro").await;
     registered_before(&central, &addr, &paired).await;
@@ -1442,7 +1455,7 @@ async fn a_link_made_with_a_paired_macs_token_moves_to_a_worker_credential_by_it
 /// it may do with it.
 #[tokio::test]
 async fn a_link_set_with_the_apps_own_token_leaves_the_app_its_token() {
-    let (central, addr) = central().await;
+    let (central, addr) = central_first_come().await;
     let worker = worker(WORKER_ID, "Alex's MacBook Pro").await;
     let apps = pair(&central, &addr, "Alex's MacBook Pro").await;
     keep_in_app_hosts(worker.home.path(), &addr, &apps);
@@ -1534,16 +1547,18 @@ async fn a_member_keeps_its_paired_token_with_a_central_host_from_before_worker_
 }
 
 /// A host list of the app's that is there but cannot be read may hold the
-/// token: the link keeps it, rather than end the app's way in.
+/// token: the link gets a token of its own beside it, made for its worker
+/// id, and the app's keeps working (X142 6c-register).
 #[tokio::test]
-async fn a_link_keeps_its_token_while_the_apps_host_list_cannot_be_read() {
+async fn a_link_gets_its_own_token_beside_the_apps_while_its_host_list_cannot_be_read() {
     let (central, addr) = central().await;
     let worker = worker(WORKER_ID, "Alex's MacBook Pro").await;
     let token = pair(&central, &addr, "Alex's MacBook Pro").await;
     std::fs::write(worker.home.path().join("app-hosts.json"), "{ not json").unwrap();
     link(&worker, &addr, &token).await;
     eventually("the worker is listed", || async { workers(&central).await.len() == 1 }).await;
-    assert_eq!(link_token(&worker), token);
+    assert_eq!(workers(&central).await[0].worker.id, "7d3f1c2a-5b8e-4e61-9a0f-2c4d6e8b1f37");
+    assert_ne!(link_token(&worker), token);
     assert!(authenticates(&addr, &token).await, "the app's token stopped working");
 }
 
@@ -1552,7 +1567,7 @@ async fn a_link_keeps_its_token_while_the_apps_host_list_cannot_be_read() {
 /// removal and the new link's registration.
 #[tokio::test]
 async fn a_worker_id_stays_the_members_while_its_link_moves() {
-    let (central, addr) = central().await;
+    let (central, addr) = central_first_come().await;
     let paired = pair(&central, &addr, "Alex's MacBook Pro").await;
     registered_before(&central, &addr, &paired).await;
     let home = tempfile::tempdir().unwrap();

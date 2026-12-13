@@ -173,6 +173,14 @@ impl Conn {
         })
     }
 
+    /// [`Conn::detached`] still open, for tests that register a worker on it.
+    #[cfg(test)]
+    pub fn open_for_test(id: ClientId, client: &str) -> Arc<Conn> {
+        let conn = Conn::detached(id, client, None);
+        conn.gone.store(false, Ordering::Relaxed);
+        conn
+    }
+
     /// [`Conn::detached`] for a request a central host passed on from one
     /// of its phones (X72): it gets a phone's rules here too.
     pub fn detached_phone(id: ClientId, client: &str, phone: Option<String>) -> Arc<Conn> {

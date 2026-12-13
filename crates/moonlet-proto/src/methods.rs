@@ -3980,6 +3980,10 @@ pub struct WorkerCredential {
     /// was the link's alone. False when this Mac's app holds it too.
     #[serde(default)]
     pub replace: bool,
+    /// The asking Mac's worker id: the only one the link registers
+    /// (X142 6c-register). None from a build before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<String>,
 }
 
 /// `worker.credential` result: a token that only links a member.
