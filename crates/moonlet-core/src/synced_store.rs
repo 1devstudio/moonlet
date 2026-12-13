@@ -564,7 +564,7 @@ mod tests {
     fn a_head(store: &Store, text: &[u8], ms: u64) -> Head {
         let blob = store.put(text).unwrap();
         let mut head = Head::default();
-        head.files.insert("team/a.md".into(), Version { stamp: stamp(ms, 0, "lap.aaaaaa"), blob: Some(blob), base: None });
+        head.files.insert("team/a.md".into(), Version { stamp: stamp(ms, 0, "lap.aaaaaa"), blob: Some(blob), base: None, of: None });
         head.seen.insert(stamp(ms, 0, "lap.aaaaaa"));
         head.taken_as.insert(stamp(ms + 600_000, 0, "lap.aaaaaa"), stamp(ms, 0, "lap.aaaaaa"));
         head

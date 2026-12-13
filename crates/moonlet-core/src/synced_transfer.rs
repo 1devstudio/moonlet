@@ -530,7 +530,7 @@ mod tests {
     }
 
     fn page(stamp: Stamp, blob: Option<Blob>) -> Version {
-        Version { stamp, blob, base: None }
+        Version { stamp, blob, base: None, of: None }
     }
 
     fn sha(bytes: &[u8]) -> Blob {
@@ -617,7 +617,7 @@ mod tests {
     const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
     fn one_page() -> Checked {
-        let v = Version { stamp: Stamp { ms: T0, n: 1, member: "mini".into() }, blob: Some(Blob(hex(ABC).try_into().unwrap())), base: None };
+        let v = Version { stamp: Stamp { ms: T0, n: 1, member: "mini".into() }, blob: Some(Blob(hex(ABC).try_into().unwrap())), base: None, of: None };
         check(Manifest::from([("index.md".to_string(), v)]), |_| true).unwrap()
     }
 
@@ -676,7 +676,7 @@ mod tests {
         let id = Blob(hex(ABC).try_into().unwrap());
         let bytes = encode_bundle(&one_page(), &BTreeMap::from([(id, b"abc".to_vec())]));
         let manifest = format!(
-            "4d534631 00000001 0008 696e6465782e6d64 {:016x} 00000001 04 6d696e69 01 {ABC} 00",
+            "4d534632 00000001 0008 696e6465782e6d64 {:016x} 00000001 04 6d696e69 01 {ABC} 00 00",
             T0
         );
         let want = hex(&format!("4d534231 {:08x} {manifest} 00000001 {ABC} 00000003 616263", hex(&manifest).len()));
@@ -785,7 +785,7 @@ mod tests {
         let mut c = Central::new();
         let old = stamp(T0 - 10, 0, "lap");
         c.purges = Purges::new([Purge::new("wiki", "ws-1", "team/x.md", old.clone())]);
-        let edited = Version { stamp: stamp(T0, 0, "lap"), blob: Some(sha(b"edit")), base: Some(old.clone()) };
+        let edited = Version { stamp: stamp(T0, 0, "lap"), blob: Some(sha(b"edit")), base: Some(old.clone()), of: None };
         for v in [page(old, Some(sha(b"x"))), edited] {
             let blob = v.blob.unwrap();
             let bytes: &[u8] = if blob == sha(b"x") { b"x" } else { b"edit" };

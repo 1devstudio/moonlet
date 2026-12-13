@@ -420,7 +420,7 @@ mod tests {
         use sha2::{Digest, Sha256};
         let blob = Blob(Sha256::digest(text.as_bytes()).into());
         let stamp = Stamp { ms, n: 0, member: member.into() };
-        let manifest = Manifest::from([(path.to_string(), Version { stamp, blob: Some(blob), base: None })]);
+        let manifest = Manifest::from([(path.to_string(), Version { stamp, blob: Some(blob), base: None, of: None })]);
         encode_bundle(&check(manifest, |_| true).unwrap(), &BTreeMap::from([(blob, text.as_bytes().to_vec())]))
     }
 
@@ -504,7 +504,7 @@ mod tests {
         let day = 86_400_000;
         let old = |path: &str, days: u64| {
             let stamp = Stamp { ms: now - days * day, n: 0, member: "lap".into() };
-            (path.to_string(), Version { stamp, blob: None, base: None })
+            (path.to_string(), Version { stamp, blob: None, base: None, of: None })
         };
         let files = Manifest::from([old("team/gone.md", 31), old("team/recent.md", 29)]);
         let mut store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();

@@ -2072,7 +2072,7 @@ fn wiki_bundle(member: &str, text: &[u8]) -> Vec<u8> {
     let blob = Blob(Sha256::digest(text).into());
     let stamp = moonlet_proto::types::Stamp { ms: now_ms(), n: 0, member: member.into() };
     let mut files = std::collections::BTreeMap::new();
-    files.insert("team/naming.md".to_string(), Version { stamp, blob: Some(blob), base: None });
+    files.insert("team/naming.md".to_string(), Version { stamp, blob: Some(blob), base: None, of: None });
     let checked = check(files, |_| true).unwrap();
     moonlet_core::synced_transfer::encode_bundle(&checked, &std::collections::BTreeMap::from([(blob, text.to_vec())]))
 }
