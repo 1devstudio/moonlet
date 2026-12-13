@@ -3618,8 +3618,7 @@ impl Daemon {
                 // member may claim: they are no secret, as every version
                 // names them.
                 let sent = r.changes.len();
-                let own: Vec<String> = self.sessions.account_names().iter().filter_map(|n| log_owner(n).map(String::from)).collect();
-                let claims_this_host = worker == self.link.info().worker.id || own.contains(&worker);
+                let claims_this_host = self.claims_this_host(&worker);
                 r.changes.retain(|c| !claims_this_host && log_owner(&c.stamp.member) == Some(worker.as_str()));
                 if r.changes.len() < sent {
                     tracing::warn!(worker = %worker, "dropped {} account changes stamped as another member", sent - r.changes.len());
@@ -3842,6 +3841,14 @@ impl Daemon {
         }
     }
 
+    /// Whether `worker`, a linked worker's id, is one of this host's own:
+    /// its current id, or one its account's logs were named after. Those
+    /// ids are no secret, as every version names them, so no member may
+    /// claim one.
+    fn claims_this_host(&self, worker: &str) -> bool {
+        worker == self.link.info().worker.id || self.sessions.account_names().iter().any(|n| log_owner(n) == Some(worker))
+    }
+
     /// A member's synced folder on its central host (X142 6c): `folder.*`
     /// from a linked Mac's daemon only, as design copies (X71), for a
     /// workspace this host knows with team files on. An offer is checked
@@ -3856,6 +3863,11 @@ impl Daemon {
         let mac = self.mobile.kind_of(device) == Some(m::DeviceKind::Desktop);
         let cloud = conn.cloud.load(std::sync::atomic::Ordering::Relaxed);
         let worker = self.workers.worker_on(conn.id).filter(|_| mac && !cloud).ok_or_else(refused)?;
+        // A worker id of this host's own is never a member's: what it
+        // offered would count as this host's.
+        if self.claims_this_host(&worker) {
+            return Err(refused());
+        }
         if !self.sessions.has_account() {
             return Err(RpcError::new("no_account", "this host shares no account"));
         }
