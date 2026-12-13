@@ -284,6 +284,14 @@ pub fn is_wiki_page(path: &str, projects: &[String]) -> bool {
     }
 }
 
+/// Whether `path` is a file the wiki syncs between hosts (X142 7a): a
+/// [page](is_wiki_page), or a copy the central host set aside
+/// (`conflicts/<16 hex>.md`). Only sync reads and writes the copies: no
+/// chat is let write one, and none is listed, quoted or copied as a page.
+pub fn is_synced_wiki_file(path: &str, projects: &[String]) -> bool {
+    is_wiki_page(path, projects) || crate::synced_folder::is_set_aside(path)
+}
+
 /// What the hook of a teammate's chat says of a file tool call in the
 /// team's wiki (X142), from the `PreToolUse` payload Claude hands its hooks.
 #[derive(Debug, PartialEq, Eq)]
@@ -1128,8 +1136,18 @@ fn page_stat(meta: &std::fs::Metadata) -> PageStat {
 pub fn wiki_files(shared: &Path, projects: &[String], same: &dyn Fn(&str, PageStat) -> bool) -> Result<std::collections::BTreeMap<String, (PageStat, Option<Vec<u8>>)>> {
     use crate::synced_store::{BLOB_CAP, WIKI_CAP};
     use std::io::Read;
-    let (home, rel, pages, more) = wiki_paths(shared, projects);
+    let (home, rel, mut pages, more) = wiki_paths(shared, projects);
     if more {
+        bail!("the wiki holds more than {WIKI_MOST_ENTRIES} entries");
+    }
+    // The copies set aside, from `conflicts/` when it is a real folder.
+    let conflicts = confined(&home, &format!("{rel}/conflicts")).ok().filter(|d| std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir()));
+    for e in conflicts.and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten().take(WIKI_MOST_ENTRIES + 1) {
+        if let Some(path) = e.file_name().to_str().map(|n| format!("conflicts/{n}")).filter(|p| crate::synced_folder::is_set_aside(p)) {
+            pages.push(path);
+        }
+    }
+    if pages.len() > WIKI_MOST_ENTRIES {
         bail!("the wiki holds more than {WIKI_MOST_ENTRIES} entries");
     }
     let (mut out, mut total) = (std::collections::BTreeMap::new(), 0u64);
@@ -1167,7 +1185,7 @@ pub fn wiki_files(shared: &Path, projects: &[String], same: &dyn Fn(&str, PageSt
 /// Writes page `path` of the wiki in `shared` as `bytes`, readable by the
 /// user only, through no link; the page's folders are made as needed.
 pub fn wiki_put(shared: &Path, path: &str, bytes: &[u8], projects: &[String]) -> Result<()> {
-    if !is_wiki_page(path, projects) {
+    if !is_synced_wiki_file(path, projects) {
         bail!("not a page of the team's wiki");
     }
     let (home, rel) = in_team(shared, &format!("wiki/{path}"))?;
@@ -1178,7 +1196,7 @@ pub fn wiki_put(shared: &Path, path: &str, bytes: &[u8], projects: &[String]) ->
 /// through no link; none when it is missing, no file or longer.
 pub fn wiki_bytes(shared: &Path, path: &str, projects: &[String]) -> Option<Vec<u8>> {
     use std::io::Read;
-    if !is_wiki_page(path, projects) {
+    if !is_synced_wiki_file(path, projects) {
         return None;
     }
     let (home, rel) = in_team(shared, &format!("wiki/{path}")).ok()?;
@@ -1191,7 +1209,7 @@ pub fn wiki_bytes(shared: &Path, path: &str, projects: &[String]) -> Option<Vec<
 /// Removes page `path` of the wiki in `shared` when it is a file; a link
 /// put in its place is left, and nothing is removed through one.
 pub fn wiki_remove(shared: &Path, path: &str, projects: &[String]) -> Result<()> {
-    if !is_wiki_page(path, projects) {
+    if !is_synced_wiki_file(path, projects) {
         bail!("not a page of the team's wiki");
     }
     let refused = || anyhow::anyhow!("a page of the wiki cannot be removed");

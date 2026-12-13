@@ -1130,6 +1130,37 @@ mod tests {
         assert_eq!(c.page("team/a.md").as_deref(), Some("central's edit"));
     }
 
+    /// Two members edit one page at once and both go round; the central
+    /// host goes round too. Gives the path of the copy set aside.
+    fn two_edits_at_once(c: &mut Central, lap: &mut Host, mini: &mut Host) -> String {
+        c.members.insert("mini".into());
+        lap.write("team/a.md", "v0");
+        lap.round(c, T0).unwrap();
+        mini.round(c, T0 + 1).unwrap();
+        lap.write("team/a.md", "lap's edit");
+        mini.write("team/a.md", "mini's edit");
+        lap.round(c, T0 + 2).unwrap();
+        mini.round(c, T0 + 3).unwrap();
+        lap.round(c, T0 + 4).unwrap();
+        c.own_round(T0 + 5);
+        c.head.files.keys().find(|p| p.starts_with("conflicts/")).expect("a copy set aside").clone()
+    }
+
+    /// X142 7a: the copy set aside reaches every host's wiki as a file at
+    /// the path the central host named, holding the losing text.
+    #[test]
+    fn the_copy_set_aside_is_written_in_every_hosts_wiki() {
+        let mut c = Central::new();
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        let path = two_edits_at_once(&mut c, &mut lap, &mut mini);
+        for (who, text) in [("lap", lap.page(&path)), ("mini", mini.page(&path)), ("central", c.page(&path))] {
+            assert_eq!(text.as_deref(), Some("lap's edit"), "{who}");
+        }
+        for (who, text) in [("lap", lap.page("team/a.md")), ("mini", mini.page("team/a.md")), ("central", c.page("team/a.md"))] {
+            assert!(text.as_deref().is_some_and(|t| t.ends_with("mini's edit")), "{who}: {text:?}");
+        }
+    }
+
     #[test]
     fn a_page_written_on_one_host_reaches_the_others_disk_through_the_central_host() {
         use std::os::unix::fs::PermissionsExt;
