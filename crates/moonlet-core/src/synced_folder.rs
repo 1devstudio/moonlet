@@ -360,6 +360,18 @@ pub fn offer(head: &mut Head, offered: &Checked, from: &str, members: &BTreeSet<
     if head.files.len() + added > MAX_FILES {
         return Err(Refused::TooMany);
     }
+    // The copies set aside count too: an offer whose copies would take the
+    // head past the limit leaves it as it was.
+    let before = head.clone();
+    let merged = take_offer(head, offered, &dropped, clock, now_ms);
+    if head.files.len() > MAX_FILES {
+        *head = before;
+        return Err(Refused::TooMany);
+    }
+    Ok(merged)
+}
+
+fn take_offer(head: &mut Head, offered: &Checked, dropped: &BTreeSet<String>, clock: &mut Log, now_ms: u64) -> Merged {
     let mut merged = Merged::default();
     for (path, o) in &offered.0 {
         if dropped.contains(path) {
@@ -411,7 +423,7 @@ pub fn offer(head: &mut Head, offered: &Checked, from: &str, members: &BTreeSet<
             head.files.insert(path.clone(), w);
         }
     }
-    Ok(merged)
+    merged
 }
 
 /// What a member holds after a fetch.
@@ -1124,6 +1136,12 @@ mod tests {
         assert!(offer(&mut c.head, &check(edit, wiki).unwrap(), "mini.bbbbbb", &members(), &mut c.clock, T0 + 1).is_ok());
         assert_eq!(c.head.files["team/p7.md"].blob, Some(b("edit")));
         assert_eq!(c.head.files.len(), 5_000);
+        // An edit at once with another's, whose copy set aside would be
+        // the 5,001st file (X142 7a).
+        let after = c.head.clone();
+        let at_once = Manifest::from([("team/p8.md".into(), Version { stamp: stamp(T0 + 2, 0, "mini.bbbbbb"), blob: Some(b("at once")), base: None, of: None })]);
+        assert_eq!(offer(&mut c.head, &check(at_once, wiki).unwrap(), "mini.bbbbbb", &members(), &mut c.clock, T0 + 2), Err(Refused::TooMany));
+        assert_eq!(c.head, after);
     }
 
     /// A manifest made here is held to the limits a peer's is: what
