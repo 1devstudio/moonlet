@@ -1057,6 +1057,32 @@ mod tests {
         assert_eq!(c.head.files["team/b.md"].stamp.member, "mini");
     }
 
+    /// Kevin a531: a page the head lacks that cannot be read (mode 0000)
+    /// is never removed by a member taking the central host's tree: the
+    /// round stops before any page is written or removed, and the page
+    /// stays as it is.
+    #[test]
+    fn a_member_taking_the_central_hosts_tree_never_removes_a_page_it_cannot_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("team/a.md", "from lap");
+        lap.round(&mut c, T0).unwrap();
+        mini.write("team/locked.md", "only here");
+        let locked = mini.shared().join("wiki/team/locked.md");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let shared = mini.shared();
+        let mut member = Member { store: &mut mini.store, shared: &shared, projects: &[], index_dir: &shared, index_name: "index.json", seen: &mut Seen::new() };
+        let fetched = bundle_head(&c.store, &c.head, &BTreeSet::new(), &|_| true).unwrap();
+        let leftovers = tempfile::tempdir().unwrap();
+        let aside = leftovers.path().join("wiki-ws-1");
+        assert!(adopt_round(&mut member, &fetched, &|_| true, &mut mini.clock, T0 + 1, &|| Ok(aside.clone())).is_err());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(mini.page("team/locked.md").as_deref(), Some("only here"));
+        assert_eq!(mini.page("team/a.md"), None, "nothing written");
+    }
+
     /// A round bundles only the blobs of the pages changed since the
     /// round before: what the central host took already is not sent again.
     #[test]
