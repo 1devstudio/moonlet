@@ -317,7 +317,6 @@ pub fn load_mine(store: &Store, clock: &mut Log, now_ms: u64) -> anyhow::Result<
 /// the blobs of versions `mine` lacks travel: the central host took the
 /// others already.
 pub fn offer_round(m: &mut Member, mine: &mut Manifest, folder: &Folder, clock: &mut Log, now_ms: u64) -> anyhow::Result<Offer> {
-    use anyhow::Context;
     // The store first, then the pages and `mine`: a cleanup that fails
     // leaves `mine` naming what is to purge, so the next round does it
     // again. Before the round sends or takes anything: no blob of it is
@@ -327,6 +326,15 @@ pub fn offer_round(m: &mut Member, mine: &mut Manifest, folder: &Folder, clock: 
         m.store.purge(&mut head, folder.purges, &BTreeSet::new())?;
     }
     let purged = apply_purges(mine, folder, m.shared, m.projects, m.index_dir, m.index_name)?;
+    let (disk, sent, bundle) = offered(m, mine, folder, clock, now_ms)?;
+    let have = sent.values().filter_map(|v| v.blob).collect();
+    Ok(Offer { bundle, disk, sent, have, purged })
+}
+
+/// The pages read, what changed since `mine` detected, and the bundle of
+/// that manifest with the blobs of the changed versions only.
+fn offered(m: &mut Member, mine: &Manifest, folder: &Folder, clock: &mut Log, now_ms: u64) -> anyhow::Result<(Disk, Manifest, Vec<u8>)> {
+    use anyhow::Context;
     let disk = snapshot(m.store, m.shared, m.projects, m.seen)?;
     let sent = crate::synced_folder::detect(clock, now_ms, mine, &disk);
     let checked = crate::synced_folder::check(sent.clone(), folder.is_file).map_err(|e| anyhow::anyhow!("the wiki cannot be offered: {e:?}"))?;
@@ -336,8 +344,7 @@ pub fn offer_round(m: &mut Member, mine: &mut Manifest, folder: &Folder, clock: 
             blobs.insert(b, m.store.get(&b).context("a page's blob is not kept")?);
         }
     }
-    let have = sent.values().filter_map(|v| v.blob).collect();
-    Ok(Offer { bundle: encode_bundle(&checked, &blobs), disk, sent, have, purged })
+    Ok((disk, sent, encode_bundle(&checked, &blobs)))
 }
 
 /// A member's round, second half (X142 6c): the head the central host
@@ -386,7 +393,17 @@ fn checked_head(m: &mut Member, fetched: &[u8], is_file: &dyn Fn(&str) -> bool) 
 /// the pages are written the manifest is the member's, though its head
 /// waits to be saved: a save that fails is logged and tried again, never
 /// leaves the pages to be detected as this host's edits.
-fn write_round(m: &mut Member, disk: &Disk, base: &Manifest, mut taken: crate::synced_folder::Taken, now_ms: u64) -> anyhow::Result<(Manifest, usize)> {
+fn write_round(m: &mut Member, disk: &Disk, base: &Manifest, taken: crate::synced_folder::Taken, now_ms: u64) -> anyhow::Result<(Manifest, usize)> {
+    let (files, skipped) = write_out(m, disk, base, taken)?;
+    if let Err(e) = m.store.save_head(&Head { files: files.clone(), ..Head::default() }, now_ms) {
+        tracing::warn!("a synced folder's head cannot be saved yet: {e:#}");
+    }
+    Ok((files, skipped))
+}
+
+/// Writes `taken` out over `disk`: gives the manifest of what the disk
+/// holds now and how many pages could not be written.
+fn write_out(m: &mut Member, disk: &Disk, base: &Manifest, mut taken: crate::synced_folder::Taken) -> anyhow::Result<(Manifest, usize)> {
     // A blob that does not read stops the round before any page is
     // written. The next round reads every page again, not only those
     // whose stat moved, so a damaged blob of a page this host holds is
@@ -401,10 +418,40 @@ fn write_round(m: &mut Member, disk: &Disk, base: &Manifest, mut taken: crate::s
             None => taken.files.remove(path),
         };
     }
-    if let Err(e) = m.store.save_head(&Head { files: taken.files.clone(), ..Head::default() }, now_ms) {
-        tracing::warn!("a synced folder's head cannot be saved yet: {e:#}");
-    }
     Ok((taken.files, skipped.len()))
+}
+
+/// What the central host's round of its own wiki did.
+#[derive(Debug, Default, PartialEq)]
+pub struct OwnRound {
+    /// What taking its own changes into the head did.
+    pub received: Received,
+    /// Pages it could not write (a count, never a path).
+    pub skipped: usize,
+    /// Whether purges were applied to its own pages, so the index changed.
+    pub purged: bool,
+}
+
+/// The central host's round of its own wiki (X142 6c-central), its
+/// teammates' pages in `m.shared`: a member's round with no link. `own` is
+/// what it last wrote to or read from its own disk, kept apart from the
+/// `head` it holds for every member, so a member's page it wrote out is
+/// not detected as its edit. What changed is taken into `head` as `me`'s
+/// offer, by the same rule as a member's, then the head is written out.
+/// The caller applied the account's purges to `head` and the store
+/// already; they are applied to its own pages here. `own` is kept in the
+/// store's own record.
+pub fn own_round(m: &mut Member, own: &mut Manifest, head: &mut Head, folder: &Folder, me: &str, clock: &mut Log, now_ms: u64) -> anyhow::Result<OwnRound> {
+    let purged = apply_purges(own, folder, m.shared, m.projects, m.index_dir, m.index_name)?;
+    let (disk, sent, bundle) = offered(m, own, folder, clock, now_ms)?;
+    let received = receive(m.store, head, folder, me, &bundle, clock, now_ms).map_err(|e| anyhow::anyhow!("the central host's own wiki was refused: {e:?}"))?;
+    let taken = crate::synced_folder::take(clock, now_ms, &sent, &sent, &head.files);
+    let (files, skipped) = write_out(m, &disk, &sent, taken)?;
+    *own = files;
+    if let Err(e) = m.store.save_own(own) {
+        tracing::warn!("the central host's record of its own wiki cannot be saved yet: {e:#}");
+    }
+    Ok(OwnRound { received, skipped, purged: !purged.is_empty() })
 }
 
 /// What was dropped from offers and already logged, by host: each path
@@ -484,6 +531,8 @@ mod tests {
         purges: Purges,
         live_cap: u64,
         store_cap: u64,
+        own: Manifest,
+        own_seen: Seen,
     }
 
     impl Central {
@@ -491,7 +540,30 @@ mod tests {
             let team = tempfile::tempdir().unwrap();
             let store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
             let members = BTreeSet::from(["central".to_string(), "lap".to_string()]);
-            Central { _team: team, store, head: Head::default(), clock: Log::new("central"), members, purges: Purges::default(), live_cap: crate::synced_store::LIVE_CAP, store_cap: crate::synced_store::STORE_CAP }
+            Central { _team: team, store, head: Head::default(), clock: Log::new("central"), members, purges: Purges::default(), live_cap: crate::synced_store::LIVE_CAP, store_cap: crate::synced_store::STORE_CAP, own: Manifest::new(), own_seen: Seen::new() }
+        }
+
+        /// The wiki of the central host's own teammates.
+        fn shared(&self) -> std::path::PathBuf {
+            let shared = self._team.path().join(".shared/ws-1");
+            std::fs::create_dir_all(shared.join("wiki/team")).unwrap();
+            shared
+        }
+
+        fn page(&self, path: &str) -> Option<String> {
+            std::fs::read_to_string(self.shared().join("wiki").join(path)).ok()
+        }
+
+        fn write(&self, path: &str, text: &str) {
+            std::fs::write(self.shared().join("wiki").join(path), text).unwrap();
+        }
+
+        /// The central host's round of its own wiki.
+        fn own_round(&mut self, now: u64) -> OwnRound {
+            let shared = self.shared();
+            let mut member = Member { store: &mut self.store, shared: &shared, projects: &[], index_dir: &shared, index_name: "index.json", seen: &mut self.own_seen };
+            let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &self.members, purges: &self.purges, live_cap: self.live_cap, store_cap: self.store_cap };
+            own_round(&mut member, &mut self.own, &mut self.head, &folder, "central", &mut self.clock, now).unwrap()
         }
 
         fn receive(&mut self, from: &str, m: Manifest, blobs: &[&[u8]]) -> Result<Received, Refused> {
@@ -938,6 +1010,57 @@ mod tests {
         lap.round(&mut c, T0 + 4).unwrap();
         assert_eq!(lap.page("team/a.md").as_deref(), Some("B"));
         assert_eq!((c.head.files["team/a.md"].blob, c.head.files["team/a.md"].stamp.member.as_str()), (Some(sha(b"B")), "mini"));
+    }
+
+    /// X142 6c-central: a page a teammate writes on the central host
+    /// reaches a member, and a member's page reaches the central host's
+    /// own wiki.
+    #[test]
+    fn a_page_written_on_the_central_host_reaches_a_member_and_back() {
+        let mut c = Central::new();
+        let mut lap = Host::new("lap");
+        c.write("team/central.md", "from the central host");
+        c.own_round(T0);
+        lap.write("team/lap.md", "from lap");
+        lap.round(&mut c, T0 + 1).unwrap();
+        assert_eq!(lap.page("team/central.md").as_deref(), Some("from the central host"));
+        c.own_round(T0 + 2);
+        assert_eq!(c.page("team/lap.md").as_deref(), Some("from lap"));
+        assert_eq!(c.head.files["team/central.md"].stamp.member, "central");
+    }
+
+    /// X142 6c-central: a member's page the central host wrote to its own
+    /// wiki is not taken back as the central host's edit.
+    #[test]
+    fn a_members_page_the_central_host_wrote_out_is_not_its_own_edit() {
+        let mut c = Central::new();
+        let mut lap = Host::new("lap");
+        lap.write("team/a.md", "from lap");
+        lap.round(&mut c, T0).unwrap();
+        c.own_round(T0 + 1);
+        assert_eq!(c.page("team/a.md").as_deref(), Some("from lap"));
+        let got = c.own_round(T0 + 2);
+        assert_eq!(got, OwnRound::default());
+        assert_eq!(c.head.files["team/a.md"].stamp.member, "lap");
+    }
+
+    /// X142 6c-central: the central host's teammate and a member edit one
+    /// page at once: one edit wins, the other is set aside, nothing lost.
+    #[test]
+    fn a_central_edit_and_a_member_edit_at_once_end_as_one_winner_and_one_set_aside() {
+        let mut c = Central::new();
+        let mut lap = Host::new("lap");
+        lap.write("team/a.md", "v0");
+        lap.round(&mut c, T0).unwrap();
+        c.own_round(T0 + 1);
+        lap.write("team/a.md", "lap's edit");
+        c.write("team/a.md", "central's edit");
+        lap.round(&mut c, T0 + 2).unwrap();
+        let got = c.own_round(T0 + 3);
+        let aside: Vec<Option<Blob>> = got.received.merged.aside.iter().map(|(_, v)| v.blob).collect();
+        assert_eq!(aside, [Some(sha(b"lap's edit"))]);
+        assert_eq!(c.head.files["team/a.md"].blob, Some(sha(b"central's edit")));
+        assert_eq!(c.page("team/a.md").as_deref(), Some("central's edit"));
     }
 
     #[test]

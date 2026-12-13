@@ -183,6 +183,21 @@ impl std::fmt::Display for NeedsResync {
 impl std::error::Error for NeedsResync {}
 
 impl Store {
+    /// The central host's record of what its own wiki holds (X142
+    /// 6c-central), `own.json`: none, or one that does not read, is empty.
+    pub fn load_own(&self) -> crate::synced_folder::Manifest {
+        read_capped(&self.dir.join("own.json"), HEAD_CAP).and_then(|b| parse_head(&b)).map(|h| h.files).unwrap_or_default()
+    }
+
+    /// Keeps `own` as the central host's record of its own wiki.
+    pub fn save_own(&self, own: &crate::synced_folder::Manifest) -> Result<()> {
+        let _lock = self.lock()?;
+        crate::paths::write_whole(&self.dir.join("own.json"), &head_bytes(&Head { files: own.clone(), ..Head::default() })?, 0o600)?;
+        Ok(())
+    }
+}
+
+impl Store {
     /// Saves `head` as `head.json`, at most once a second: a save sooner
     /// waits for the next one or for [`Self::flush`].
     pub fn save_head(&mut self, head: &Head, now_ms: u64) -> Result<()> {
