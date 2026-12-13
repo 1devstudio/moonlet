@@ -2568,6 +2568,37 @@ mod tests {
     }
 
     /// The wiki's list once the index has read every page.
+    /// X142 7a: a copy set aside in `conflicts/` reaches no chat: no prompt,
+    /// no list or search of the wiki, no day's copy, and no chat may write
+    /// it; a wiki holding one is still given to chats.
+    #[test]
+    fn a_copy_set_aside_reaches_no_prompt_list_search_or_days_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(root.path()).unwrap();
+        let (dir, shared) = (root.join("t1"), root.join(".shared/w1"));
+        ensure(&dir, &shared).unwrap();
+        let w = wiki(&shared);
+        std::fs::write(w.join("index.md"), "- [Naming](team/naming.md)\n").unwrap();
+        std::fs::write(w.join("team/naming.md"), "# Naming\nkebab case\n").unwrap();
+        std::fs::create_dir_all(w.join("conflicts")).unwrap();
+        std::fs::write(w.join("conflicts/0123456789abcdef.md"), "# Set aside\nzebracopy kept\n").unwrap();
+
+        let w = wiki_ready(&shared).expect("a wiki with conflicts/ is still given to chats");
+        let told = prompt_section(&dir, Some(&w), "2026-12-04", "2026-12-03");
+        assert!(!told.contains("zebracopy") && !told.contains("0123456789abcdef"), "{told}");
+        let paths: Vec<String> = listed(&shared, &[]).into_iter().map(|r| r.0).collect();
+        assert_eq!(paths, ["index.md", "team/naming.md"]);
+        assert_eq!(wiki_search(&shared, &[], "zebracopy").unwrap(), WikiHits { hits: vec![], more: false });
+        assert!(copy_wiki(&shared, "2026-12-05", &[]).unwrap().is_some());
+        let copy = shared.join("history/2026-12-05/wiki");
+        assert!(copy.join("team/naming.md").exists());
+        assert!(!copy.join("conflicts").exists(), "the day's copy holds pages only");
+
+        let p = serde_json::json!({ "hook_event_name": "PreToolUse", "tool_name": "Write", "cwd": root.display().to_string(),
+            "tool_input": { "file_path": format!("{}/conflicts/0123456789abcdef.md", w.display()) } });
+        assert!(matches!(wiki_write(&p, &w, &[]), WikiWrite::NoPage(_)));
+    }
+
     fn indexed_list(shared: &Path, projects: &[String]) -> WikiList {
         let mut index = WikiIndex::default();
         index.refresh(shared, projects, &mut { u64::MAX });
