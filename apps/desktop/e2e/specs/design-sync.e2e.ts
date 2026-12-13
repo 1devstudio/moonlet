@@ -5,7 +5,7 @@
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { $, expect } from "@wdio/globals";
-import { projectId, rpc, sel, world } from "../fixtures";
+import { projectId, rpc, sel, systemSteps, world } from "../fixtures";
 
 const w = world();
 const FAKE = join(w.root, "bin", "claude");
@@ -52,13 +52,25 @@ describe("Design system sync", () => {
   it("shows each step's result while its agent works", async () => {
     await mode("Design").click();
     await $('//nav[@aria-label="Design systems"]//button[.//span[normalize-space()="Checkout kit"]]').click();
-    progress("inventory", "3 changed, 1 new, 1 gone");
-    progress("tokens", "no change");
-    progress("cards", "1 of 3");
+    // The bar shows while the agent works: it is up once the app listed the system.
     const steps = $('//ol[@aria-label="Sync steps"]');
-    await expect(steps.$('.//li[contains(., "Inventory")]')).toHaveText(expect.stringContaining("3 changed, 1 new, 1 gone"));
-    await expect(steps.$('.//span[@aria-current="step"]')).toHaveText(expect.stringContaining("Cards"));
-    await expect(steps.$('.//span[@aria-current="step"]')).toHaveText(expect.stringContaining("1 of 3"));
+    await expect(steps).toBeDisplayed();
+    // One step at a time, each seen before the next is reported. A step the
+    // app never shows fails here with what the daemon holds.
+    const seen = async (what: string, check: () => Promise<void>) => {
+      try {
+        await check();
+      } catch (e) {
+        throw new Error(`${what}; the daemon lists the steps ${JSON.stringify(systemSteps(w, SLUG))}: ${e instanceof Error ? e.message : e}`);
+      }
+    };
+    progress("inventory", "3 changed, 1 new, 1 gone");
+    await seen("Inventory's result did not show", () => expect(steps.$('.//li[contains(., "Inventory")]')).toHaveText(expect.stringContaining("3 changed, 1 new, 1 gone")));
+    progress("tokens", "no change");
+    await seen("Tokens did not become the current step", () => expect(steps.$('.//span[@aria-current="step"]')).toHaveText(expect.stringContaining("Tokens")));
+    progress("cards", "1 of 3");
+    await seen("Cards did not become the current step", () => expect(steps.$('.//span[@aria-current="step"]')).toHaveText(expect.stringContaining("Cards")));
+    await seen("Cards' result did not show", () => expect(steps.$('.//span[@aria-current="step"]')).toHaveText(expect.stringContaining("1 of 3")));
   });
 
   it("stops the sync, then shows what it left: a card edited by hand beside the sync's version", async () => {
