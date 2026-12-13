@@ -3737,7 +3737,7 @@ impl Daemon {
                 let bind = if first_come || self.machines.machine_of(device).is_some() || self.mobile.kind_of(device) != Some(m::DeviceKind::Desktop) {
                     crate::workers::Bind::Any
                 } else {
-                    self.mobile.link_made_for(device).map_or(crate::workers::Bind::Held, crate::workers::Bind::To)
+                    self.mobile.link_made_for(device).map_or_else(|| crate::workers::Bind::Held(mac.clone()), crate::workers::Bind::To)
                 };
                 self.workers
                     .register(conn.clone(), device, r, bind, |owner| mobile.holds_ids_of(owner) && mac.as_deref() != Some(owner))?;

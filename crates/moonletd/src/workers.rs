@@ -109,8 +109,9 @@ pub struct Workers {
 pub enum Bind {
     /// A Mac's worker link made for this id: only it.
     To(String),
-    /// A Mac's link or paired token that says no id: only the id it holds.
-    Held,
+    /// A Mac's link or paired token that says no id: only the id it holds,
+    /// or the one held by the Mac it was made from.
+    Held(Option<String>),
     /// A cloud machine, whose ids its machine record keeps (X63).
     Any,
 }
@@ -258,9 +259,12 @@ impl Workers {
         {
             let mut owners = self.owners.lock().unwrap();
             // A Mac's link from before says no id: it keeps only the one it
-            // holds, or its own Mac's, never one first come.
-            if matches!(bind, Bind::Held) && !owners.get(&id).is_some_and(|owner| owner == device || !paired(owner)) {
-                return Err(RpcError::new("forbidden", "this Mac links only with the worker id it linked with before"));
+            // holds, or its own Mac's, never one first come nor a removed
+            // Mac's.
+            if let Bind::Held(from) = &bind {
+                if !owners.get(&id).is_some_and(|owner| owner == device || from.as_deref() == Some(owner.as_str())) {
+                    return Err(RpcError::new("forbidden", "this Mac links only with the worker id it linked with before"));
+                }
             }
             match owners.get(&id) {
                 Some(owner) if owner == device => {}
@@ -640,9 +644,35 @@ mod tests {
         assert_eq!((other.code.as_str(), other.message.as_str()), ("forbidden", "this link was made for another worker id"));
         assert!(register_as(&workers, 2, "d-air-link", air, Bind::To(air.into())).is_ok());
         // An older link keeps the id it holds, and takes no other.
-        assert!(register_as(&workers, 3, "d-book-old", book, Bind::Held).is_ok());
-        let first_come = register_as(&workers, 4, "d-book-old", "3c8a1e5f-7d2b-4f90-a6e4-1b9d0c7f2e53", Bind::Held).unwrap_err();
+        assert!(register_as(&workers, 3, "d-book-old", book, Bind::Held(None)).is_ok());
+        let first_come = register_as(&workers, 4, "d-book-old", "3c8a1e5f-7d2b-4f90-a6e4-1b9d0c7f2e53", Bind::Held(None)).unwrap_err();
         assert_eq!((first_come.code.as_str(), first_come.message.as_str()), ("forbidden", "this Mac links only with the worker id it linked with before"));
+    }
+
+    /// An older link takes over only its own Mac's id: an id whose Mac was
+    /// removed is no other link's to take.
+    #[tokio::test]
+    async fn an_older_link_takes_over_only_its_own_macs_id() {
+        let home = tempfile::tempdir().unwrap();
+        let owners = home.path().join("worker-owners.json");
+        let book = "7d3f1c2a-5b8e-4e61-9a0f-2c4d6e8b1f37";
+        let gone = "3c8a1e5f-7d2b-4f90-a6e4-1b9d0c7f2e53";
+        std::fs::write(&owners, serde_json::json!({ book: "d-book-old", gone: "d-removed" }).to_string()).unwrap();
+        let workers = Arc::new(Workers::new(owners, |_| {}));
+        let register = |conn: u64, device: &str, id: &str, from: Option<&str>| {
+            let worker: WorkerRegister = serde_json::from_value(serde_json::json!({
+                "id": id, "name": "Alex's MacBook Pro", "os": "macos", "arch": "arm64", "cores": 10, "version": "0.2.8", "projects": [],
+            }))
+            .unwrap();
+            let bind = Bind::Held(from.map(str::to_string));
+            // Neither the Book's old token nor the removed Mac is paired now.
+            workers.register(crate::server::Conn::open_for_test(conn, "moonletd-worker"), device, worker, bind, |owner| owner != "d-book-old" && owner != "d-removed")
+        };
+        let taken = register(1, "d-air", gone, None).unwrap_err();
+        assert_eq!((taken.code.as_str(), taken.message.as_str()), ("forbidden", "this Mac links only with the worker id it linked with before"));
+        let other_macs = register(2, "d-book-link", gone, Some("d-book-old")).unwrap_err();
+        assert_eq!(other_macs.message, "this Mac links only with the worker id it linked with before");
+        assert!(register(3, "d-book-link", book, Some("d-book-old")).is_ok());
     }
 
     /// At start, the worker ids saved as a paired Mac's that are this
