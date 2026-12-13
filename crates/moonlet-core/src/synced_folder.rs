@@ -413,7 +413,11 @@ fn take_offer(head: &mut Head, offered: &Checked, dropped: &BTreeSet<String>, cl
             let cleared = |v: &Version| v.of.as_ref().map(|a| Aside { cleared: true, ..a.clone() });
             let clears = current.is_some_and(|h| h.of.as_ref().is_some_and(|a| !a.cleared) && o.of == cleared(h) && o.blob == h.blob && o.base.as_ref() == Some(&h.stamp));
             if clears {
-                head.files.insert(path.clone(), o);
+                // Stamped by the central host: the 30 days it is kept count
+                // from now, whatever stamp its member gave it.
+                let taken = Version { stamp: clock.stamp_now(now_ms), ..o };
+                head.seen.insert(taken.stamp.clone());
+                head.files.insert(path.clone(), taken);
             }
             continue;
         }
@@ -879,12 +883,34 @@ mod tests {
         assert!(c.head.files.contains_key(&path), "a marked copy stays");
         laptop.clear(T0 + 40 * DAY, &path);
         laptop.sync(T0 + 40 * DAY + 1, &mut c);
-        prune(&mut c.head, T0 + 70 * DAY);
-        assert!(c.head.files.contains_key(&path), "30 days after its clear");
+        // Taken at 40 days and 1 ms: kept to 70 days and 1 ms.
         prune(&mut c.head, T0 + 70 * DAY + 1);
+        assert!(c.head.files.contains_key(&path), "30 days after its clear");
+        prune(&mut c.head, T0 + 70 * DAY + 2);
         assert!(!c.head.files.contains_key(&path));
-        laptop.sync(T0 + 70 * DAY + 2, &mut c);
+        laptop.sync(T0 + 70 * DAY + 3, &mut c);
         assert!(!laptop.mine.contains_key(&path));
+    }
+
+    /// A clear is kept 30 days from when the central host took it, never
+    /// from a stamp its member chose: a clear stamped long ago keeps its
+    /// copy all the same.
+    #[test]
+    fn a_clear_stamped_long_ago_keeps_its_copy_thirty_days_from_when_it_was_taken() {
+        let mut c = central();
+        let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+        laptop.edit(T0, "team/a.md", "laptop");
+        mini.edit(T0 + MIN, "team/a.md", "mini");
+        laptop.sync(T0 + 2 * MIN, &mut c);
+        mini.sync(T0 + 3 * MIN, &mut c);
+        laptop.sync(T0 + 4 * MIN, &mut c);
+        let path = set_asides(&c.head.files)[0].0.clone();
+        // Cleared, stamped at once; taken 40 days on.
+        laptop.clear(T0 + 5 * MIN, &path);
+        laptop.sync(T0 + 40 * DAY, &mut c);
+        assert!(c.head.files[&path].of.as_ref().is_some_and(|a| a.cleared));
+        prune(&mut c.head, T0 + 41 * DAY);
+        assert!(c.head.files.contains_key(&path), "pruned at once");
     }
 
     /// A member makes no copy set aside of its own, nor changes one's text
