@@ -5586,7 +5586,9 @@ impl Daemon {
                 let Ok((shared, projects)) = self.sessions.wiki_shared(ws) else { continue };
                 let Some(clock) = self.sessions.clock_fork() else { continue };
                 let (index_dir, index_name) = self.sessions.wiki_index_place(ws);
+                let leftovers = index_dir.join("sync-leftovers");
                 let place = crate::team_files::Place {
+                    leftovers,
                     team: self.sessions.team_root(),
                     workspaces: workspaces.clone(),
                     shared,

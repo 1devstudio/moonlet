@@ -232,6 +232,9 @@ pub struct Place {
     pub purges: Arc<Purges>,
     /// A fork of the account's clock, taken back once the round is done.
     pub clock: Log,
+    /// Where pages a lost head's round takes out of the wiki are kept,
+    /// `<home>/sync-leftovers`.
+    pub leftovers: PathBuf,
 }
 
 /// What a member's round did.
@@ -312,15 +315,19 @@ impl MemberFolders {
             }
         };
         // Second half.
+        let ws_owned = ws.to_string();
         let second = tokio::task::spawn_blocking(move || {
             let now = moonlet_core::account::now_ms();
             let out = {
-                let Place { shared, projects, index_dir, index_name, clock, .. } = &mut p;
+                let Place { shared, projects, index_dir, index_name, clock, leftovers, .. } = &mut p;
                 let mut member = Member { store: &mut m.store, shared, projects, index_dir, index_name, seen: &mut m.seen };
                 let is_file = |path: &str| moonlet_core::team_memory::is_wiki_page(path, projects);
                 match &offer {
                     Some(o) => take_round(&mut member, o, &fetched, &is_file, clock, now),
-                    None => adopt_round(&mut member, &fetched, &is_file, clock, now),
+                    None => {
+                        let folder = || crate::sync::make_leftovers_folder(leftovers, &format!("wiki-{ws_owned}"));
+                        adopt_round(&mut member, &fetched, &is_file, clock, now, &folder)
+                    }
                 }
             };
             let round = out.map(|(mine, skipped)| {

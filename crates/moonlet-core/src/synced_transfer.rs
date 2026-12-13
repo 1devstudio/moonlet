@@ -363,13 +363,30 @@ pub fn take_round(m: &mut Member, offer: &Offer, fetched: &[u8], is_file: &dyn F
 /// the head holds is written, and each page on its disk the head lacks is
 /// removed. Gives its manifest now and how many pages could not be
 /// written.
-pub fn adopt_round(m: &mut Member, fetched: &[u8], is_file: &dyn Fn(&str) -> bool, clock: &mut Log, now_ms: u64) -> anyhow::Result<(Manifest, usize)> {
+pub fn adopt_round(m: &mut Member, fetched: &[u8], is_file: &dyn Fn(&str) -> bool, clock: &mut Log, now_ms: u64, leftovers: &dyn Fn() -> std::io::Result<std::path::PathBuf>) -> anyhow::Result<(Manifest, usize)> {
     let head = checked_head(m, fetched, is_file)?;
     for v in head.values() {
         clock.witness(now_ms, &v.stamp);
     }
     let disk = snapshot(m.store, m.shared, m.projects, m.seen)?;
-    let left_out = disk.keys().filter(|p| !head.contains_key(*p)).cloned().collect();
+    let left_out: Vec<String> = disk.keys().filter(|p| !head.contains_key(*p)).cloned().collect();
+    // Each page the head lacks is copied to the folder `leftovers` makes
+    // before it leaves the wiki, as a copy's leftovers are (X60): a lost
+    // head never costs a page. None is removed unless all were copied.
+    if !left_out.is_empty() {
+        let folder = leftovers()?;
+        crate::paths::ensure_private_dir(&folder)?;
+        for path in &left_out {
+            let Some(bytes) = crate::team_memory::wiki_bytes(m.shared, path, m.projects) else { continue };
+            let to = folder.join(path);
+            let mut dir = folder.clone();
+            for part in std::path::Path::new(path).parent().into_iter().flat_map(|p| p.components()) {
+                dir.push(part);
+                crate::paths::ensure_private_dir(&dir)?;
+            }
+            crate::paths::write_whole(&to, &bytes, 0o600)?;
+        }
+    }
     Ok(write_round(m, &disk, &Manifest::new(), crate::synced_folder::Taken { files: head, left_out }, now_ms)?)
 }
 
@@ -868,9 +885,16 @@ mod tests {
         let shared = mini.shared();
         let mut member = Member { store: &mut mini.store, shared: &shared, projects: &[], index_dir: &shared, index_name: "index.json", seen: &mut Seen::new() };
         let fetched = bundle_head(&c.store, &c.head, &BTreeSet::new(), &|_| true).unwrap();
-        let (mine, skipped) = adopt_round(&mut member, &fetched, &|_| true, &mut mini.clock, T0 + 1).unwrap();
+        // Its pages the head lacks are set aside, never deleted (Kevin a500).
+        let leftovers = tempfile::tempdir().unwrap();
+        let aside = leftovers.path().join("wiki-ws-1");
+        let (mine, skipped) = adopt_round(&mut member, &fetched, &|_| true, &mut mini.clock, T0 + 1, &|| Ok(aside.clone())).unwrap();
         assert_eq!((skipped, mine.keys().map(String::as_str).collect::<Vec<_>>()), (0, vec!["team/a.md"]));
         assert_eq!((mini.page("team/a.md").as_deref(), mini.page("team/stale.md")), (Some("from lap"), None));
+        let kept = aside.join("team/stale.md");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "only here");
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o600);
         assert!(!c.head.files.contains_key("team/stale.md"));
         mini.mine = mine;
         mini.write("team/b.md", "from mini");
