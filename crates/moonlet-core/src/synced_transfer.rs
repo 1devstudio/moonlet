@@ -145,8 +145,10 @@ pub fn receive(store: &Store, head: &mut Head, folder: &Folder, from: &str, byte
     let mut joined: BTreeMap<Blob, Vec<u8>> = BTreeMap::new();
     let bytes_of = |b: &Blob| bundle.blobs.get(b).cloned().or_else(|| store.get(b));
     let mut merge = |path: &str, kept: &Version, lost: &Version| {
-        let (k, l) = (bytes_of(&kept.blob?)?, bytes_of(&lost.blob?)?);
-        let text = (path == "index.md").then(|| merge_lines(&k, &l))?;
+        if path != "index.md" {
+            return None;
+        }
+        let text = merge_lines(&bytes_of(&kept.blob?)?, &bytes_of(&lost.blob?)?);
         if text.len() as u64 > crate::synced_store::BLOB_CAP {
             return None;
         }
@@ -155,7 +157,8 @@ pub fn receive(store: &Store, head: &mut Head, folder: &Folder, from: &str, byte
         Some(blob)
     };
     let merged = offer_merging(&mut taken, &sent, from, folder.members, clock, now_ms, &mut merge)?;
-    let needed: Vec<Blob> = needed.into_iter().chain(joined.keys().copied().filter(|b| store.len(b).is_none())).collect();
+    // Each blob once: a merge can come out as a text the offer carries.
+    let needed: BTreeSet<Blob> = needed.into_iter().chain(joined.keys().copied().filter(|b| store.len(b).is_none())).collect();
     // The live files and the copies set aside, each blob once.
     let live: BTreeSet<Blob> = taken.files.values().chain(merged.aside.iter().map(|(_, v)| v)).filter_map(|v| v.blob).collect();
     let size = |b: &Blob| bundle.blobs.get(b).or_else(|| joined.get(b)).map(|bytes| bytes.len() as u64).or_else(|| store.len(b)).unwrap_or(0);
@@ -1370,6 +1373,28 @@ mod tests {
             assert_eq!(text.as_deref(), Some(both), "{who}");
         }
         assert!(!c.head.files.keys().any(|p| p.starts_with("conflicts/")), "{:?}", c.head.files.keys());
+    }
+
+    /// X142 7b: a merge that comes out as the offered text itself (the
+    /// other side only removed a line) is taken like any other: the blob
+    /// is kept once, the offer is not refused.
+    #[test]
+    fn an_index_merge_equal_to_the_offered_text_is_taken() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("index.md", "a\nb\n");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        lap.write("index.md", "a\n");
+        mini.write("index.md", "a\nb\nc\n");
+        lap.round(&mut c, T0 + 2).unwrap();
+        mini.round(&mut c, T0 + 3).unwrap();
+        c.own_round(T0 + 4);
+        lap.round(&mut c, T0 + 5).unwrap();
+        for (who, text) in [("lap", lap.page("index.md")), ("mini", mini.page("index.md")), ("central", c.page("index.md"))] {
+            assert_eq!(text.as_deref(), Some("a\nb\nc\n"), "{who}");
+        }
     }
 
     /// X142 7b: an `index.md` whose merge would pass a page's 1 MiB is not
