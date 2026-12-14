@@ -1372,6 +1372,28 @@ mod tests {
         assert!(!c.head.files.keys().any(|p| p.starts_with("conflicts/")), "{:?}", c.head.files.keys());
     }
 
+    /// X142 7b: an `index.md` whose merge would pass a page's 1 MiB is not
+    /// merged: the later change is kept and the other set aside, as any
+    /// page's.
+    #[test]
+    fn an_index_whose_merge_would_pass_a_mib_is_set_aside_instead() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        let many = |who: &str| -> String { (0..20_000).map(|i| format!("- [{who} {i:05}](team/{who}-{i:05}.md)\n")).collect() };
+        lap.write("index.md", "# Team wiki\n");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        lap.write("index.md", &format!("# Team wiki\n{}", many("lap")));
+        mini.write("index.md", &format!("# Team wiki\n{}", many("mini")));
+        lap.round(&mut c, T0 + 2).unwrap();
+        mini.round(&mut c, T0 + 3).unwrap();
+        c.own_round(T0 + 4);
+        let asides: Vec<&String> = c.head.files.iter().filter(|(_, v)| v.of.as_ref().is_some_and(|a| a.page == "index.md")).map(|(p, _)| p).collect();
+        assert_eq!(asides.len(), 1, "{:?}", c.head.files.keys().collect::<Vec<_>>());
+        assert_eq!(c.page(asides[0]), Some(format!("# Team wiki\n{}", many("lap"))));
+    }
+
     /// X142 7a: the copy set aside reaches every host's wiki as a file at
     /// the path the central host named, holding the losing text.
     #[test]
