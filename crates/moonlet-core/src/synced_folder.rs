@@ -58,10 +58,13 @@ pub fn is_set_aside(path: &str) -> bool {
 }
 
 /// Two texts of one file merged by line (X142 7b, U1): `kept` as it is,
-/// and each line only `lost` has put after the line it followed in
-/// `lost`, or at the top when it followed none `kept` has. No line is
-/// removed, so what either side added stays; a line one side removed
-/// and the other kept comes back.
+/// each line ending in a newline, and each line only `lost` has put after
+/// the line it followed in `lost`, or at the top when it followed none
+/// `kept` has. Lines are matched in order, never above the last one
+/// matched: a line `kept` has only further up was moved there and is not
+/// doubled, while a blank line, which parts sections, is added again. No
+/// line is removed, so what either side added stays; a line one side
+/// removed and the other kept comes back.
 pub fn merge_lines(kept: &[u8], lost: &[u8]) -> Vec<u8> {
     fn lines(t: &[u8]) -> Vec<&[u8]> {
         let t = t.strip_suffix(b"\n").unwrap_or(t);
@@ -70,12 +73,11 @@ pub fn merge_lines(kept: &[u8], lost: &[u8]) -> Vec<u8> {
     let mut out = lines(kept);
     let mut at = 0;
     for line in lines(lost) {
-        match out.iter().position(|l| *l == line) {
-            Some(i) => at = i + 1,
-            None => {
-                out.insert(at, line);
-                at += 1;
-            }
+        if let Some(i) = out[at..].iter().position(|l| *l == line) {
+            at += i + 1;
+        } else if line.is_empty() || !out.contains(&line) {
+            out.insert(at, line);
+            at += 1;
         }
     }
     let mut text = out.join(&b'\n');
@@ -1006,13 +1008,16 @@ mod tests {
     /// none; a removed line the other side kept comes back.
     #[test]
     fn two_texts_merged_by_line_keep_every_line_either_added() {
-        let cases: [(&str, &str, &str, &str); 6] = [
+        let cases: [(&str, &str, &str, &str); 9] = [
             ("each adds one at the end", "a\nb\nc\n", "a\nb\nd\n", "a\nb\nd\nc\n"),
             ("added at the top", "a\nb\n", "z\na\nb\n", "z\na\nb\n"),
             ("added in the middle", "h\n- x\n- y\n", "h\n- x\n- new\n- y\n", "h\n- x\n- new\n- y\n"),
             ("no last newline", "a\nb", "a\nc", "a\nc\nb\n"),
             ("one empty", "", "a\n", "a\n"),
             ("a removed line comes back", "a\nc\n", "a\nb\nc\n", "a\nb\nc\n"),
+            ("a section added after a blank line", "# T\n\n## A\n- a\n", "# T\n\n## A\n- a\n\n## B\n- b\n", "# T\n\n## A\n- a\n\n## B\n- b\n"),
+            ("never placed above what it followed", "a\n\nb\n", "a\n\nx\n\nc\n", "a\n\nx\n\nc\nb\n"),
+            ("a line moved is not doubled", "b\na\n", "a\nb\n", "b\na\n"),
         ];
         for (what, kept, lost, want) in cases {
             assert_eq!(String::from_utf8(merge_lines(kept.as_bytes(), lost.as_bytes())).unwrap(), want, "{what}");
