@@ -429,6 +429,55 @@ describe("a Design mode agent's permission mode", () => {
     expect(calls.filter((c) => c.method === "design.agent.start")).toHaveLength(2);
   });
 
+  /** Opens the design `slug` as its screen does, the agent it shows being `agent`. */
+  const openAs = (slug: string, agent: number | null) => openDesignAgent("local", "w-1devstudio", design({ slug, agent }), agent);
+  const startsOf = (slug: string) => calls.filter((c) => c.method === "design.agent.start" && (c.params as { slug: string }).slug === slug).length;
+
+  it("starts a new agent for an open design once its agent is gone", async () => {
+    answers["design.list"] = () => [design({ slug: "onboarding", agent: 12 })];
+    answers["design.agent.start"] = () => design({ slug: "onboarding", agent: 12 });
+    await openAs("onboarding", null);
+    // Its chat shows the agent, then the agent is killed: no terminal, no agent.
+    await openAs("onboarding", 12);
+    await openAs("onboarding", null);
+    expect(startsOf("onboarding")).toBe(2);
+  });
+
+  it("starts none for a screen that shows no agent again before one came", async () => {
+    answers["design.list"] = () => [design({ slug: "billing", agent: 12 })];
+    answers["design.agent.start"] = () => design({ slug: "billing", agent: 12 });
+    await openAs("billing", null);
+    await openAs("billing", null);
+    expect(startsOf("billing")).toBe(1);
+  });
+
+  it("starts no second agent while a start is still on its way, though an agent was seen and is gone", async () => {
+    answers["design.list"] = () => [design({ slug: "invoices", agent: 12 })];
+    answers["design.agent.start"] = () => new Promise(() => {});
+    void openAs("invoices", null);
+    await openAs("invoices", 12);
+    await openAs("invoices", null);
+    expect(startsOf("invoices")).toBe(1);
+  });
+
+  it("starts no agent by itself after a removal that failed, though one was seen, until Start agent starts one", async () => {
+    answers["design.list"] = () => [design({ slug: "half-removed", agent: 12 })];
+    answers["design.agent.start"] = () => design({ slug: "half-removed", agent: 13 });
+    answers["design.remove"] = () => {
+      throw new Error("busy");
+    };
+    await expect(removeDesign("local", "w-1devstudio", "half-removed")).rejects.toThrow("busy");
+    // Its agent still shows, then ends.
+    await openAs("half-removed", 12);
+    await openAs("half-removed", null);
+    expect(startsOf("half-removed")).toBe(0);
+    await startDesignAgent("local", "w-1devstudio", "half-removed");
+    // That one ends too: opening the design starts the next, as for any other.
+    await openAs("half-removed", 13);
+    await openAs("half-removed", null);
+    expect(startsOf("half-removed")).toBe(2);
+  });
+
   it("says a design's agent is starting until the last of two starts at once is over", async () => {
     const answered: ((v: unknown) => void)[] = [];
     answers["design.agent.start"] = () => new Promise((r) => answered.push(r));

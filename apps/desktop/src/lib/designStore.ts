@@ -754,9 +754,13 @@ export async function createDesign(host: string, workspace: string, n: { name: s
  *  its chat shows. */
 export async function startDesignAgent(host: string, workspace: string, slug: string, fresh = false): Promise<DesignAgentStarted> {
   const key = itemKey(host, workspace, slug);
+  // Only a start the user asks for comes here after a removal that failed. One sent before it does not count.
+  const afterFailedRemoval = removalFailed.has(key);
   useDesign.setState((s) => ({ agentStarts: [...s.agentStarts, key] }));
+  unanswered.push(key);
   try {
-    const design = await rpc<DesignAgentStarted>(host, M.designAgentStart, { ...designRef(workspace, slug), mode: agentMode(), ...(fresh ? { fresh: true } : {}) });
+    const design = await rpc<DesignAgentStarted>(host, M.designAgentStart, { ...designRef(workspace, slug), mode: agentMode(), ...(fresh ? { fresh: true } : {}) }).finally(() => unanswered.splice(unanswered.indexOf(key), 1));
+    if (afterFailedRemoval) removalFailed.delete(key);
     // It was running already, only not listed yet, as while its design is
     // being made: nothing started, so opening the design starts one once it
     // is gone, which may be before the designs are listed again.
@@ -783,9 +787,21 @@ export function agentStarting(s: DesignState, host: string, workspace: string, s
   return s.agentStarts.includes(itemKey(host, workspace, slug));
 }
 
-/** The designs whose agent opening them started, once each per app run:
- *  a start that failed is not tried again on its own (Start agent is). */
+/** The designs whose agent opening them started, while no agent has shown
+ *  on them since: a start that failed is not tried again on its own (Start
+ *  agent is). An agent seen on a design clears it, so the next time that
+ *  agent is gone (killed, exited, its terminal no longer listed), opening the
+ *  design starts a new one. */
 const opened = new Set<string>();
+
+/** The designs with a start the daemon has not answered, one entry each.
+ *  Shorter than `agentStarts`, which lasts until the designs are listed again:
+ *  an agent may end during that listing, and opening its design starts one. */
+const unanswered: string[] = [];
+
+/** The designs whose removal failed: some of their files may be gone, and an
+ *  agent would write them again, so only the user starts one, seen or not. */
+const removalFailed = new Set<string>();
 
 /** The designs being removed, shared or unshared: the daemon stops their
  *  agent first, while their screen still shows, and none starts meanwhile. */
@@ -798,6 +814,7 @@ async function whileLeaving(key: string, leave: () => Promise<void>): Promise<vo
   try {
     await leave();
     opened.delete(key);
+    removalFailed.delete(key);
   } finally {
     leaving.delete(key);
   }
@@ -808,7 +825,12 @@ async function whileLeaving(key: string, leave: () => Promise<void>): Promise<vo
  *  member's copy, or opening it started one already. */
 export async function openDesignAgent(host: string, workspace: string, design: Design, agent: number | null): Promise<void> {
   const key = itemKey(host, workspace, design.slug);
-  if (agent !== null || design.owner || leaving.has(key) || opened.has(key)) return;
+  if (agent !== null) {
+    opened.delete(key);
+    return;
+  }
+  // A start the daemon has not answered counts as one: an agent seen and gone meanwhile is no reason for a second.
+  if (design.owner || leaving.has(key) || removalFailed.has(key) || opened.has(key) || unanswered.includes(key)) return;
   opened.add(key);
   try {
     await startDesignAgent(host, workspace, design.slug);
@@ -841,9 +863,7 @@ export async function removeDesign(host: string, workspace: string, slug: string
     try {
       await rpc(host, M.designRemove, designRef(workspace, slug));
     } catch (e) {
-      // Some of its files may be gone, and an agent would write them again:
-      // only Start agent starts one now.
-      opened.add(item);
+      removalFailed.add(item);
       throw e;
     }
     const key = wsKey(host, workspace);
