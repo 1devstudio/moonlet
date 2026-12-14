@@ -2567,7 +2567,6 @@ mod tests {
         std::fs::File::options().write(true).open(w.join(rel)).unwrap().set_modified(at).unwrap();
     }
 
-    /// The wiki's list once the index has read every page.
     /// X142 7a: a copy set aside in `conflicts/` reaches no chat: no prompt,
     /// no list or search of the wiki, no day's copy, and no chat may write
     /// it; a wiki holding one is still given to chats.
@@ -2599,6 +2598,7 @@ mod tests {
         assert!(matches!(wiki_write(&p, &w, &[]), WikiWrite::NoPage(_)));
     }
 
+    /// The wiki's list once the index has read every page.
     fn indexed_list(shared: &Path, projects: &[String]) -> WikiList {
         let mut index = WikiIndex::default();
         index.refresh(shared, projects, &mut { u64::MAX });
