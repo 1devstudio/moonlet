@@ -75,8 +75,11 @@ const MAGIC: &[u8; 4] = b"MSF2";
 /// blob: a refused offer is not looked into further.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused {
-    /// Not a manifest: cut short, another format, bytes after its end.
+    /// Not a manifest: cut short, bytes after its end.
     Malformed,
+    /// A manifest of another format than this one's: a host on another
+    /// version of moonlet.
+    AnotherFormat,
     /// More than [`MAX_FILES`] files.
     TooMany,
     /// A path or member name past its limit, or empty.
@@ -156,8 +159,11 @@ pub fn encode(m: &Checked) -> Vec<u8> {
 /// before anything is read or allocated for it.
 pub fn decode(bytes: &[u8]) -> Result<Manifest, Refused> {
     let mut r = Reader(bytes);
-    if r.take(4)? != MAGIC {
-        return Err(Refused::Malformed);
+    let magic = r.take(4)?;
+    if magic != MAGIC {
+        // Another version's manifest is told apart from bytes that are
+        // none: its host needs moonlet updated, not its files mended.
+        return Err(if magic.starts_with(&MAGIC[..3]) { Refused::AnotherFormat } else { Refused::Malformed });
     }
     let count = u32::from_be_bytes(r.array()?) as usize;
     if count > MAX_FILES {
@@ -662,12 +668,24 @@ mod tests {
         assert!(decode(&hex(&format!("4d534632 00000002 {page} {other}"))).is_ok());
     }
 
+    /// A manifest from a host on another version of moonlet (`MSF1`, from
+    /// before 7a) is refused as another format, never read as this one's
+    /// and never as damaged bytes; so is a bundle carrying it (Kevin a551).
+    #[test]
+    fn a_manifest_of_another_format_is_refused_as_such() {
+        let old = "4d534631 00000001 0008 696e6465782e6d64 000001a1e3cc9d00 00000000 01 61 00 00";
+        assert_eq!(decode(&hex(old)), Err(Refused::AnotherFormat));
+        assert_eq!(decode(&hex("4d534639 00000000")), Err(Refused::AnotherFormat));
+        let bundle = format!("4d534231 {:08x} {old} 00000000", hex(old).len());
+        assert_eq!(crate::synced_transfer::decode_bundle(&hex(&bundle)).err(), Some(Refused::AnotherFormat));
+    }
+
     #[test]
     fn bytes_that_are_not_exactly_a_manifest_are_refused() {
         let page = "0008 696e6465782e6d64 000001a1e3cc9d00 00000000 01 61 00 00 00";
         for bad in [
             String::new(),
-            "4d534631 00000000".into(),                        // another format
+            "4e4f5045 00000000".into(),                        // not a manifest at all
             format!("4d534632 00000001 {page} 00"),             // a byte after its end
             "4d534632 00000001 0008 696e6465".into(),           // cut short
             format!("4d534632 00000001 {}", page.replace("01 61 00 00 00", "01 61 02 00")), // a flag that is not 0 or 1
