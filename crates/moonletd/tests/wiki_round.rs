@@ -449,3 +449,29 @@ async fn two_members_changing_one_page_apart_end_with_the_page_a_copy_and_the_ma
         assert_eq!(set_asides(w), vec![copy.clone()], "the copy stays, kept 30 days");
     }
 }
+
+/// X142 7b with three daemons: the MacBook and the Air each add a line to
+/// `index.md` while apart. Every host ends with both lines, nothing set
+/// aside and no marker line.
+#[tokio::test]
+async fn two_members_adding_to_the_index_apart_end_with_both_lines_everywhere() {
+    let (mut mini, book, air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book, on_air) = (wiki_of(&mini, &ws), wiki_of(&book, &ws), wiki_of(&air, &ws));
+    std::fs::write(on_book.join("index.md"), "# Team wiki\n- [Naming](team/naming.md)\n").unwrap();
+    std::fs::write(on_air.join("index.md"), "# Team wiki\n- [Deploys](team/deploys.md)\n").unwrap();
+    on(&mut mini, &ws).await;
+    let index = |w: &Path| std::fs::read_to_string(w.join("index.md")).ok();
+    let hosts = [&on_mini, &on_book, &on_air];
+    within(Duration::from_secs(30), "both lines on every host", || async {
+        hosts.iter().all(|w| index(w).is_some_and(|t| t.contains("- [Naming](team/naming.md)\n") && t.contains("- [Deploys](team/deploys.md)\n")))
+    })
+    .await;
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    let first = index(&on_mini).unwrap();
+    assert!(first == "# Team wiki\n- [Naming](team/naming.md)\n- [Deploys](team/deploys.md)\n" || first == "# Team wiki\n- [Deploys](team/deploys.md)\n- [Naming](team/naming.md)\n", "{first}");
+    for w in hosts {
+        assert_eq!(index(w).as_deref(), Some(first.as_str()));
+        assert_eq!(set_asides(w), Vec::<String>::new());
+    }
+}
