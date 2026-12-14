@@ -487,7 +487,7 @@ async fn terminals_do_not_inherit_the_daemon_starters_environment() {
         )
         .await
         .unwrap();
-    let _: AttachResult = c
+    let first: AttachResult = c
         .request(
             methods::TERMINAL_ATTACH,
             TerminalAttach {
@@ -498,7 +498,11 @@ async fn terminals_do_not_inherit_the_daemon_starters_environment() {
         )
         .await
         .unwrap();
-    output_until(&mut c, "home=[").await;
+    // The shell may have printed before the attach: then the line is in the
+    // attach's snapshot, and no output follows it.
+    if !first.snapshot.contains("home=[") {
+        output_until(&mut c, "home=[").await;
+    }
     let screen: AttachResult = c
         .request(
             methods::TERMINAL_ATTACH,
