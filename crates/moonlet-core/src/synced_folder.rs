@@ -64,19 +64,29 @@ pub fn is_set_aside(path: &str) -> bool {
 /// matched: a line `kept` has only further up was moved there and is not
 /// doubled, while a blank line, which parts sections, is added again. No
 /// line is removed, so what either side added stays; a line one side
-/// removed and the other kept comes back.
-pub fn merge_lines(kept: &[u8], lost: &[u8]) -> Vec<u8> {
-    fn lines(t: &[u8]) -> Vec<&[u8]> {
+/// removed and the other kept comes back. `None` when either text has more
+/// than [`MAX_MERGED_LINES`] lines: not merged, the lost text is set aside
+/// as any page's would be.
+pub fn merge_lines(kept: &[u8], lost: &[u8]) -> Option<Vec<u8>> {
+    fn lines(t: &[u8]) -> Option<Vec<&[u8]>> {
+        // Counted before any is split: the merge runs while the central
+        // host holds its folders.
+        if t.iter().filter(|b| **b == b'\n').count() > MAX_MERGED_LINES {
+            return None;
+        }
         let t = t.strip_suffix(b"\n").unwrap_or(t);
-        if t.is_empty() { vec![] } else { t.split(|b| *b == b'\n').collect() }
+        let all: Vec<&[u8]> = if t.is_empty() { vec![] } else { t.split(|b| *b == b'\n').collect() };
+        (all.len() <= MAX_MERGED_LINES).then_some(all)
     }
-    let mut out = lines(kept);
+    let (mut out, lost) = (lines(kept)?, lines(lost)?);
+    let mut has: std::collections::HashSet<&[u8]> = out.iter().copied().collect();
     let mut at = 0;
-    for line in lines(lost) {
+    for line in lost {
         if let Some(i) = out[at..].iter().position(|l| *l == line) {
             at += i + 1;
-        } else if line.is_empty() || !out.contains(&line) {
+        } else if line.is_empty() || !has.contains(line) {
             out.insert(at, line);
+            has.insert(line);
             at += 1;
         }
     }
@@ -84,8 +94,13 @@ pub fn merge_lines(kept: &[u8], lost: &[u8]) -> Vec<u8> {
     if !text.is_empty() {
         text.push(b'\n');
     }
-    text
+    Some(text)
 }
+
+/// The most lines either text of a merge by line may have (Kevin a554,
+/// M1): a merge of more is not made, so no offer holds the folders for
+/// long.
+pub const MAX_MERGED_LINES: usize = 5_000;
 
 /// A folder's files by path, deletes kept as versions with no blob.
 pub type Manifest = BTreeMap<String, Version>;
@@ -1020,8 +1035,19 @@ mod tests {
             ("a line moved is not doubled", "b\na\n", "a\nb\n", "b\na\n"),
         ];
         for (what, kept, lost, want) in cases {
-            assert_eq!(String::from_utf8(merge_lines(kept.as_bytes(), lost.as_bytes())).unwrap(), want, "{what}");
+            assert_eq!(String::from_utf8(merge_lines(kept.as_bytes(), lost.as_bytes()).unwrap()).unwrap(), want, "{what}");
         }
+    }
+
+    /// Kevin a554, M1: a text of 5,000 lines is merged; one of 5,001,
+    /// on either side, is not.
+    #[test]
+    fn texts_past_five_thousand_lines_are_not_merged() {
+        let lines = |n: usize, who: &str| -> String { (0..n).map(|i| format!("{who}{i}\n")).collect() };
+        assert_eq!(merge_lines(lines(5_000, "k").as_bytes(), b"new\n").map(|t| t.len()), Some(lines(5_000, "k").len() + 4));
+        assert_eq!(merge_lines(lines(5_001, "k").as_bytes(), b"new\n"), None);
+        assert_eq!(merge_lines(b"new\n", lines(5_001, "l").as_bytes()), None);
+        assert_eq!(merge_lines(lines(5_001, "k").trim_end().as_bytes(), b"new\n"), None, "no last newline");
     }
 
     #[test]

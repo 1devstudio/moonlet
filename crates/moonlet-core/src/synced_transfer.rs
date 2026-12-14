@@ -148,7 +148,7 @@ pub fn receive(store: &Store, head: &mut Head, folder: &Folder, from: &str, byte
         if path != "index.md" {
             return None;
         }
-        let text = merge_lines(&bytes_of(&kept.blob?)?, &bytes_of(&lost.blob?)?);
+        let text = merge_lines(&bytes_of(&kept.blob?)?, &bytes_of(&lost.blob?)?)?;
         if text.len() as u64 > crate::synced_store::BLOB_CAP {
             return None;
         }
@@ -1395,6 +1395,33 @@ mod tests {
         for (who, text) in [("lap", lap.page("index.md")), ("mini", mini.page("index.md")), ("central", c.page("index.md"))] {
             assert_eq!(text.as_deref(), Some("a\nb\nc\n"), "{who}");
         }
+    }
+
+    /// X142 7b (Kevin a554, M1): two indexes of many short lines meeting at
+    /// once are not merged line by line, which would hold every folder
+    /// request while it ran: past 5,000 lines the later text is kept and
+    /// the other set aside, at once.
+    #[test]
+    fn two_indexes_of_many_lines_meeting_at_once_are_set_aside_at_once() {
+        let (done, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut c = Central::new();
+            c.members.insert("mini".into());
+            let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+            // Just under 1 MiB each, every line its own.
+            let many = |who: char| -> String { (0..150_000).map(|i| format!("{who}{i:x}\n")).collect() };
+            lap.write("index.md", "a\n");
+            lap.round(&mut c, T0).unwrap();
+            mini.round(&mut c, T0 + 1).unwrap();
+            lap.write("index.md", &many('l'));
+            mini.write("index.md", &many('m'));
+            lap.round(&mut c, T0 + 2).unwrap();
+            mini.round(&mut c, T0 + 3).unwrap();
+            let asides = c.head.files.values().filter(|v| v.of.as_ref().is_some_and(|a| a.page == "index.md")).count();
+            let _ = done.send(asides);
+        });
+        let asides = got.recv_timeout(std::time::Duration::from_secs(10)).expect("the offer took past 10 s");
+        assert_eq!(asides, 1);
     }
 
     /// X142 7b: an `index.md` whose merge would pass a page's 1 MiB is not
