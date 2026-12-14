@@ -775,17 +775,25 @@ export function agentStarting(s: DesignState, host: string, workspace: string, s
   return s.agentStarts.includes(itemKey(host, workspace, slug));
 }
 
-/** The designs whose agent opening them started, once each per app run:
- *  a start that failed is not tried again on its own (Start agent is). */
-const opened = new Set<string>();
+/** The designs whose agent opening them started, while no agent has shown
+ *  on them since: a start that failed is not tried again on its own (Start
+ *  agent is). An agent seen on a design clears it, so the next time that
+ *  agent is gone (killed, exited, its terminal no longer listed), opening the
+ *  design starts a new one. */
+const startedOnOpen = new Set<string>();
 
 /** Opens a design's chat as its screen opens (X65): starts its agent when
  *  none runs (`agent`, the one its chat shows), unless it is another
  *  member's copy, or opening it started one already. */
 export async function openDesignAgent(host: string, workspace: string, design: Design, agent: number | null): Promise<void> {
   const key = itemKey(host, workspace, design.slug);
-  if (agent !== null || design.owner || opened.has(key)) return;
-  opened.add(key);
+  if (agent !== null) {
+    startedOnOpen.delete(key);
+    return;
+  }
+  // A start still on its way counts as one: an agent seen and gone meanwhile is no reason for a second.
+  if (design.owner || startedOnOpen.has(key) || agentStarting(useDesign.getState(), host, workspace, design.slug)) return;
+  startedOnOpen.add(key);
   await startDesignAgent(host, workspace, design.slug).catch((e: unknown) => toast(`${design.name}'s agent did not start: ${errorMessage(e)}`, "error"));
 }
 
