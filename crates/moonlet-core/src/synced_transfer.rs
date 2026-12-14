@@ -1417,11 +1417,16 @@ mod tests {
             mini.write("index.md", &many('m'));
             lap.round(&mut c, T0 + 2).unwrap();
             mini.round(&mut c, T0 + 3).unwrap();
-            let asides = c.head.files.values().filter(|v| v.of.as_ref().is_some_and(|a| a.page == "index.md")).count();
-            let _ = done.send(asides);
+            let lost: Vec<String> = c.head.files.values().filter_map(|v| v.of.as_ref()).filter(|a| a.page == "index.md").map(|a| a.lost.member.clone()).collect();
+            let _ = done.send(lost);
         });
-        let asides = got.recv_timeout(std::time::Duration::from_secs(10)).expect("the offer took past 10 s");
-        assert_eq!(asides, 1);
+        let lost = match got.recv_timeout(std::time::Duration::from_secs(10)) {
+            Ok(lost) => lost,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("the offer took past 10 s"),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => panic!("a round failed"),
+        };
+        // The earlier change, lap's, set aside; mini's later one kept.
+        assert_eq!(lost, ["lap"]);
     }
 
     /// X142 7b: an `index.md` whose merge would pass a page's 1 MiB is not

@@ -1044,10 +1044,14 @@ mod tests {
     #[test]
     fn texts_past_five_thousand_lines_are_not_merged() {
         let lines = |n: usize, who: &str| -> String { (0..n).map(|i| format!("{who}{i}\n")).collect() };
-        assert_eq!(merge_lines(lines(5_000, "k").as_bytes(), b"new\n").map(|t| t.len()), Some(lines(5_000, "k").len() + 4));
+        let merged = String::from_utf8(merge_lines(lines(5_000, "k").as_bytes(), b"new\n").unwrap()).unwrap();
+        assert!(merged.starts_with("new\nk0\nk1\n") && merged.ends_with("k4998\nk4999\n") && merged.lines().count() == 5_001, "{}", &merged[..40]);
+        assert!(merge_lines(b"new\n", lines(5_000, "l").as_bytes()).is_some());
+        assert!(merge_lines(b"new\n", lines(5_000, "l").trim_end().as_bytes()).is_some(), "no last newline");
         assert_eq!(merge_lines(lines(5_001, "k").as_bytes(), b"new\n"), None);
         assert_eq!(merge_lines(b"new\n", lines(5_001, "l").as_bytes()), None);
         assert_eq!(merge_lines(lines(5_001, "k").trim_end().as_bytes(), b"new\n"), None, "no last newline");
+        assert_eq!(merge_lines(b"new\n", lines(5_001, "l").trim_end().as_bytes()), None, "no last newline");
     }
 
     #[test]
