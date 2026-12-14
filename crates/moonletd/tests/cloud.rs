@@ -992,6 +992,12 @@ const INTRUDER_ID: &str = "8d0f6b1e-0000-4000-8000-00000000c10d";
 
 /// A connection with `token`, registered as a worker, as a machine's link is.
 async fn worker_link(addr: &str, token: &str) -> tokio::net::TcpStream {
+    member_link(addr, token, false).await
+}
+
+/// [`worker_link`], registered as a member that takes other members' calls
+/// (`peer`, X89) when `peer` is set.
+async fn member_link(addr: &str, token: &str, peer: bool) -> tokio::net::TcpStream {
     use moonlet_proto::{read_frame, write_frame};
     let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
     let auth = Message::Auth {
@@ -1014,7 +1020,7 @@ async fn worker_link(addr: &str, token: &str) -> tokio::net::TcpStream {
         &mut s,
         1,
         "worker.register",
-        json!({ "id": INTRUDER_ID, "name": "intruder", "os": "linux", "arch": "x86_64", "cores": 2, "version": "0.1.29", "projects": [], "heavy": true }),
+        json!({ "id": INTRUDER_ID, "name": "intruder", "os": "linux", "arch": "x86_64", "cores": 2, "version": "0.1.29", "projects": [], "heavy": true, "peer": peer }),
     )
     .await;
     assert_eq!(registered, None);
@@ -2967,10 +2973,11 @@ async fn a_members_command_counts_on_its_machine_while_its_copy_is_prepared() {
     let worker = machine["worker"].as_str().unwrap().to_string();
     // A member's daemon, by hand, that never answers the machine's calls
     // back for the session's files: the prepare goes on. It registers as
-    // the worker "intruder".
+    // the worker "intruder", one that takes calls, or the central host
+    // would refuse the machine's call back and the prepare end at once.
     let token = pair(&c.d, &c.addr, "Maya's Mac", DeviceKind::Desktop).await;
     let token = common::link_token(&c.addr, &token, INTRUDER_ID).await;
-    let mut s = worker_link(&c.addr, &token).await;
+    let mut s = member_link(&c.addr, &token, true).await;
     let identity = json!({ "origin": null, "root": c.key.trim() });
     let call = json!({ "to": worker, "method": "exec.prepare", "params": {
         "session": "s1", "identity": identity, "session_name": "big-refactor"
