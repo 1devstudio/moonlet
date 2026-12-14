@@ -352,3 +352,100 @@ async fn a_member_whose_head_is_lost_takes_the_central_hosts_pages() {
     assert_eq!(pages(&on_air), ["from-air.md", "shared.md"]);
     assert_eq!(pages(&on_book), ["from-air.md", "shared.md"]);
 }
+
+/// The files in a wiki's `conflicts/` folder, by name.
+fn set_asides(wiki: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(wiki.join("conflicts"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The marker line each host writes at the top of a page with a copy set
+/// aside, as X142 7a words it.
+fn marker(copy: &str) -> String {
+    format!("> **Changed on two hosts.** The other version is in `conflicts/{copy}` in this wiki. Keep what you want from it here, then delete this line.\n")
+}
+
+/// X142 6d: only the wiki's pages go round. A text file, a dot name, a
+/// `CLAUDE.md`, a name with capitals, a link, and a copy a member names in
+/// `conflicts/` itself stay on the Mac that has them, however long the
+/// other member waits.
+#[tokio::test]
+async fn only_the_wikis_pages_go_round() {
+    let (mut mini, book, air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_book, on_air) = (wiki_of(&book, &ws), wiki_of(&air, &ws));
+    on(&mut mini, &ws).await;
+    std::fs::write(on_book.join("team/notes.txt"), "a note\n").unwrap();
+    std::fs::write(on_book.join("team/.hidden.md"), "hidden\n").unwrap();
+    std::fs::write(on_book.join("CLAUDE.md"), "rules\n").unwrap();
+    std::fs::write(on_book.join("team/Bad.md"), "capitals\n").unwrap();
+    std::fs::write(on_book.join("team/real.md"), "# Real\n").unwrap();
+    std::os::unix::fs::symlink(on_book.join("team/real.md"), on_book.join("team/link.md")).unwrap();
+    std::fs::create_dir_all(on_book.join("conflicts")).unwrap();
+    std::fs::write(on_book.join("conflicts/0123456789abcdef.md"), "named by a member\n").unwrap();
+    std::fs::write(on_book.join("team/naming.md"), "# Naming\n").unwrap();
+    within(Duration::from_secs(30), "the page on the Air", || async {
+        text(&on_air, "naming.md").as_deref() == Some("# Naming\n")
+    })
+    .await;
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    assert_eq!(pages(&on_air), vec!["naming.md".to_string(), "real.md".to_string()]);
+    assert!(!on_air.join("CLAUDE.md").exists());
+    assert_eq!(set_asides(&on_air), Vec::<String>::new());
+}
+
+/// X142 7a with three daemons: the MacBook and the Air change one page
+/// while apart. Every host ends with the same winning text, the losing one
+/// set aside as `conflicts/<16 hex>.md`, and the marker line at the top of
+/// the page on its own disk. Deleting the line on the MacBook clears the
+/// mark on every host; the copy itself stays, kept 30 days.
+#[tokio::test]
+async fn two_members_changing_one_page_apart_end_with_the_page_a_copy_and_the_mark_everywhere() {
+    let (mut mini, book, air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book, on_air) = (wiki_of(&mini, &ws), wiki_of(&book, &ws), wiki_of(&air, &ws));
+    let (from_book, from_air) = ("# Naming\nkebab-case\n", "# Naming\nsnake_case\n");
+    std::fs::write(on_book.join("team/naming.md"), from_book).unwrap();
+    std::fs::write(on_air.join("team/naming.md"), from_air).unwrap();
+    on(&mut mini, &ws).await;
+
+    let hosts = [&on_mini, &on_book, &on_air];
+    let settled = || {
+        let copies: Vec<Vec<String>> = hosts.iter().map(|w| set_asides(w)).collect();
+        let pages: Vec<Option<String>> = hosts.iter().map(|w| text(w, "naming.md")).collect();
+        (copies, pages)
+    };
+    within(Duration::from_secs(30), "one copy and one marked page on every host", || async {
+        let (copies, pages) = settled();
+        copies.iter().all(|c| c.len() == 1 && *c == copies[0])
+            && pages.iter().all(|p| p.is_some() && *p == pages[0] && p.as_deref().unwrap().starts_with(&marker(&copies[0][0])))
+    })
+    .await;
+    let (copies, pages) = settled();
+    let copy = &copies[0][0];
+    assert_eq!(copy.len(), 19, "{copy}");
+    assert!(copy.strip_suffix(".md").unwrap().bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')), "{copy}");
+    let won = pages[0].as_deref().unwrap().strip_prefix(&marker(copy)).unwrap().to_string();
+    let lost = if won == from_book { from_air } else { from_book };
+    assert!(won == from_book || won == from_air, "{won}");
+    for w in hosts {
+        assert_eq!(std::fs::read_to_string(w.join("conflicts").join(copy)).unwrap(), lost);
+    }
+
+    std::fs::write(on_book.join("team/naming.md"), &won).unwrap();
+    within(Duration::from_secs(30), "the mark cleared on every host", || async {
+        hosts.iter().all(|w| text(w, "naming.md").as_deref() == Some(won.as_str()))
+    })
+    .await;
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    for w in hosts {
+        assert_eq!(text(w, "naming.md").as_deref(), Some(won.as_str()));
+        assert_eq!(set_asides(w), vec![copy.clone()], "the copy stays, kept 30 days");
+    }
+}
