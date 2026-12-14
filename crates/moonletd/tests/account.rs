@@ -1845,12 +1845,17 @@ const PAST_TWO_FRAMES: u64 = 220_000;
 
 #[tokio::test]
 async fn a_member_catching_up_on_a_log_larger_than_one_frame_gets_all_of_it() {
-    let (mini, addr) = central_pinging(|home| write_central_log(home, PAST_TWO_FRAMES), "5000").await;
+    // Pings wait behind each part, which a debug build under load takes tens
+    // of seconds to write: three missed would drop the MacBook mid-way.
+    let (mini, addr) = central_pinging(|home| write_central_log(home, PAST_TWO_FRAMES), "30000").await;
     assert_eq!(mini.names().await, ["Studio"]);
-    let book = mac(BOOK, "Alex's MacBook Pro").await;
+    // Its catch-up each minute waits an hour here: unless the parts follow
+    // at once, in the sync the link starts, "Studio", the last change, does
+    // not come within the limit.
+    let book = mac_with(BOOK, "Alex's MacBook Pro", &[("MOONLET_ACCOUNT_RESYNC_MS", "3600000")]).await;
     link(&book, &mini, &addr, "Alex's MacBook Pro").await;
-    // At once, not a part each minute: "Studio" is the last change.
-    within(Duration::from_secs(40), "Studio on the MacBook", || async {
+    // Only against a hang: a debug build under load takes minutes.
+    within(Duration::from_secs(300), "Studio on the MacBook", || async {
         book.names().await.contains(&"Studio".to_string())
     })
     .await;
