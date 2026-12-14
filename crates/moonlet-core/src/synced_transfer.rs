@@ -1415,6 +1415,27 @@ mod tests {
         assert_eq!(mini.page(&path).as_deref(), Some("lap's edit"));
     }
 
+    /// Deleting a marked page on one host deletes it everywhere and clears
+    /// its mark: the copy stays, cleared, and a page made again at that
+    /// path later starts with no marker line.
+    #[test]
+    fn deleting_a_marked_page_clears_its_mark_and_keeps_the_copy() {
+        let mut c = Central::new();
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        let path = two_edits_at_once(&mut c, &mut lap, &mut mini);
+        mini.round(&mut c, T0 + 6).unwrap();
+        std::fs::remove_file(lap.shared().join("wiki/team/a.md")).unwrap();
+        lap.round(&mut c, T0 + 7).unwrap();
+        mini.round(&mut c, T0 + 8).unwrap();
+        assert_eq!(mini.page("team/a.md"), None);
+        assert!(c.head.files[&path].of.as_ref().is_some_and(|a| a.cleared), "{:?}", c.head.files[&path]);
+        assert_eq!(mini.page(&path).as_deref(), Some("lap's edit"));
+        mini.write("team/a.md", "new page");
+        mini.round(&mut c, T0 + 9).unwrap();
+        lap.round(&mut c, T0 + 10).unwrap();
+        assert_eq!(lap.page("team/a.md").as_deref(), Some("new page"));
+    }
+
     #[test]
     fn a_page_written_on_one_host_reaches_the_others_disk_through_the_central_host() {
         use std::os::unix::fs::PermissionsExt;
