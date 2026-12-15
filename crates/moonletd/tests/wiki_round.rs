@@ -531,3 +531,25 @@ async fn a_mac_waking_catches_up_with_the_wiki() {
     })
     .await;
 }
+
+/// X142 8: a member whose link to the central host dropped catches up as
+/// it comes back: the central host restarts while the Air holds nothing of
+/// a page the MacBook wrote, and once the Air is linked again the page is
+/// there, with every timer ten minutes away.
+#[tokio::test]
+async fn a_member_catches_up_with_the_wiki_when_its_link_comes_back() {
+    let (mut mini, book, air) = account_with(SLOW).await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book, on_air) = (wiki_of(&mini, &ws), wiki_of(&book, &ws), wiki_of(&air, &ws));
+    on(&mut mini, &ws).await;
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    std::fs::write(on_book.join("team/naming.md"), "# Naming\nkebab-case\n").unwrap();
+    within(Duration::from_secs(10), "the page on the central host", || async { text(&on_mini, "naming.md").is_some() }).await;
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    assert_eq!(text(&on_air, "naming.md"), None, "nothing reached the Air yet");
+    mini.restart().await;
+    within(Duration::from_secs(30), "the page on the Air once linked again", || async {
+        text(&on_air, "naming.md").as_deref() == Some("# Naming\nkebab-case\n")
+    })
+    .await;
+}

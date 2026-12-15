@@ -5662,7 +5662,8 @@ impl Daemon {
                 }
             }
         }));
-        self.link.on_account_in_step({
+        // Back on the link: what changed meanwhile, at once.
+        self.link.on_link_up({
             let kick = kick.clone();
             move || kick.notify_one()
         });
