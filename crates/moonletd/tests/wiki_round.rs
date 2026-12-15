@@ -18,8 +18,9 @@ const AIR: &str = "0b9e4f61-2a7c-4d3e-8f15-6c2a9d0e7b48";
 const MINI: &str = "0f6c2a9e-9d2b-4f5e-8f1a-2b3c4d5e6f70";
 const FAST: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "200"), ("MOONLET_TEST_WIKI_EVERY_MS", "200"), ("MOONLET_TEST_WIKI_GAP_MS", "0")];
 /// Every timer ten minutes away: a round comes only from what triggers one
-/// (X142 8). Power simulation on, for the wake.
-const SLOW: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "600000"), ("MOONLET_TEST_WIKI_EVERY_MS", "600000"), ("MOONLET_TEST_POWER", "1")];
+/// (X142 8), and no gap: a link-up round at start ends before a page is
+/// written. Power simulation on, for the wake.
+const SLOW: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "600000"), ("MOONLET_TEST_WIKI_EVERY_MS", "600000"), ("MOONLET_TEST_WIKI_GAP_MS", "0"), ("MOONLET_TEST_POWER", "1")];
 
 /// Longer than two team checks several times over.
 const PAST_TWO_CHECKS: Duration = Duration::from_millis(3_000);
