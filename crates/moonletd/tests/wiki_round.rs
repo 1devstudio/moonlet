@@ -508,3 +508,26 @@ async fn a_page_change_starts_a_round_with_no_timer() {
     })
     .await;
 }
+
+/// X142 8: a Mac asleep while another member changed the wiki catches up
+/// as it wakes, with no step of the user's and every timer ten minutes
+/// away. (Its sleep here is `power.simulate`; how long it slept does not
+/// matter, two days or a minute.)
+#[tokio::test]
+async fn a_mac_waking_catches_up_with_the_wiki() {
+    let (mut mini, book, air) = account_with(SLOW).await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book, on_air) = (wiki_of(&mini, &ws), wiki_of(&book, &ws), wiki_of(&air, &ws));
+    on(&mut mini, &ws).await;
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    let _: Value = air.call("power.simulate", json!({ "event": "sleep" })).await;
+    std::fs::write(on_book.join("team/naming.md"), "# Naming\nkebab-case\n").unwrap();
+    within(Duration::from_secs(10), "the page on the central host", || async { text(&on_mini, "naming.md").is_some() }).await;
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    assert_eq!(text(&on_air, "naming.md"), None, "nothing reached the Air while it slept");
+    let _: Value = air.call("power.simulate", json!({ "event": "wake" })).await;
+    within(Duration::from_secs(10), "the page on the Air after its wake", || async {
+        text(&on_air, "naming.md").as_deref() == Some("# Naming\nkebab-case\n")
+    })
+    .await;
+}
