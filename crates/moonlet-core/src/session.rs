@@ -3492,12 +3492,14 @@ impl SessionManager {
         // Only a Claude chat's conversation can go on as a new one; a chat of
         // another agent starts afresh as that agent's.
         let claude = |t: &&TerminalInfo| t.agent.as_deref() == Some("claude");
-        let chats: Vec<moonlet_proto::types::ChatState> = infos
+        // With the folder each conversation is in: the profile its chat last
+        // ran in, until a message carries it to the workspace's new one (X33).
+        let (chats, folders): (Vec<moonlet_proto::types::ChatState>, Vec<PathBuf>) = infos
             .iter()
             .filter(|t| t.chat)
             .filter(claude)
-            .filter_map(|t| self.chats.get().and_then(|c| c.state(t.id).ok()))
-            .collect();
+            .filter_map(|t| self.chats.get().and_then(|c| Some((c.state(t.id).ok()?, c.claude_folder(t.id).ok()?))))
+            .unzip();
         let fresh_chats: Vec<String> = infos.iter().filter(|t| t.chat && !claude(t)).filter_map(|t| t.agent.clone()).collect();
         let agents: Vec<String> = infos.iter().filter(|t| !t.chat && t.kind == TerminalKind::Agent).filter_map(|t| t.agent.clone()).collect();
         let req = SessionCreate {
@@ -3517,7 +3519,7 @@ impl SessionManager {
         let (patterns, _, _) = self.copied_files(&repo.identity);
         let from = PathBuf::from(&src.path);
         let projects = self.claude_dir(&src.id).join("projects");
-        let conversations: Vec<String> = chats.iter().filter_map(|c| c.agent_session.clone()).collect();
+        let conversations: Vec<(String, PathBuf)> = chats.iter().zip(folders).filter_map(|(c, f)| Some((c.agent_session.clone()?, f))).collect();
         let prepare = move |ws: Session| async move {
             let to = PathBuf::from(&ws.path);
             let theirs = crate::sync::snapshot(&from, u64::MAX, &patterns).await?;
@@ -3525,8 +3527,9 @@ impl SessionManager {
             if theirs.tree != ours.tree {
                 crate::sync::apply(&to, &ours.tree, &theirs.tree).await?;
             }
-            let (here, there) = (projects.join(crate::transcript::project_folder(&from)), projects.join(crate::transcript::project_folder(&to)));
-            for id in &conversations {
+            let there = projects.join(crate::transcript::project_folder(&to));
+            for (id, folder) in &conversations {
+                let here = folder.join("projects").join(crate::transcript::project_folder(&from));
                 crate::transcript::copy_transcript(&here, &there, id)?;
             }
             Ok(())
@@ -5140,6 +5143,118 @@ mod tests {
         assert!(!args.last().unwrap().contains("--resume"), "{args:?}");
         let notes: Vec<String> = chats.state(chat).unwrap().items.into_iter().filter(|i| i.kind == "system").map(|i| i.text).collect();
         assert!(notes.contains(&"Started a new conversation: this workspace now uses Private".to_string()), "{notes:?}");
+    }
+
+    const CONVERSATION: &str = "0d6e2a4c-1b3f-4a5e-9c7d-8e1f2a3b4c5d";
+
+    /// A session of a workspace in profile Work, its first turn over and its
+    /// agent still running, whose conversation Claude saved in Work's folder.
+    /// Returns the session and the workspace's id, with Private to switch to.
+    async fn session_in_work(repo: &tempfile::TempDir, home: &tempfile::TempDir, mgr: &Arc<SessionManager>, chats: &crate::chat::runtime::ChatManager) -> (Session, String, String) {
+        let claude = home.path().join("bin/claude");
+        let script = std::fs::read_to_string(&claude).unwrap().replace("sess-1", CONVERSATION);
+        std::fs::write(&claude, script).unwrap();
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let work = mgr.create_profile("Work", Some(&folder(home, "claude-work"))).unwrap();
+        let private = mgr.create_profile("Private", Some(&folder(home, "claude-private"))).unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        set_profile(mgr, &ws, Some(&work.id));
+        let mut req = new_session(&r.id, None);
+        req.agent = Some("claude".into());
+        req.prompt = Some("hi".into());
+        let s = mgr.create_session(req).await.unwrap();
+        wait_until("the first turn never ended", || chats.state(s.terminals[0]).is_ok_and(|st| st.status == "done")).await;
+        let saved = transcript_in(home, "claude-work", &s);
+        std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        std::fs::write(saved, "{\"type\":\"user\"}\n").unwrap();
+        (s, ws, private.id)
+    }
+
+    fn transcript_in(home: &tempfile::TempDir, profile: &str, s: &Session) -> PathBuf {
+        let project = crate::transcript::project_folder(Path::new(&s.path));
+        home.path().join(profile).join("projects").join(project).join(format!("{CONVERSATION}.jsonl"))
+    }
+
+    /// X33: an agent already running takes the workspace's new profile with
+    /// its next message, and its conversation goes on there.
+    #[tokio::test]
+    async fn a_running_agent_switches_profile_with_its_next_message_and_keeps_its_conversation() {
+        let (repo, home, mgr, chats) = structured().await;
+        let (s, ws, private) = session_in_work(&repo, &home, &mgr, &chats).await;
+        let chat = s.terminals[0];
+        let env = Path::new(&s.path).join("claude-env");
+
+        set_profile(&mgr, &ws, Some(&private));
+        chats.send(chat, "again", &[]).unwrap();
+
+        assert_eq!(nth_line(&env, 2).await, folder(&home, "claude-private"));
+        let args = nth_line(&Path::new(&s.path).join("claude-args"), 2).await;
+        assert!(args.contains("--resume 0d6e2a4c-1b3f-4a5e-9c7d-8e1f2a3b4c5d"), "{args}");
+        assert_eq!(std::fs::read_to_string(transcript_in(&home, "claude-private", &s)).unwrap(), "{\"type\":\"user\"}\n");
+        let notes: Vec<String> = chats.state(chat).unwrap().items.into_iter().filter(|i| i.kind == "system").map(|i| i.text).collect();
+        assert_eq!(notes, ["This workspace now uses Private: the conversation goes on there"]);
+
+        // The next message finds the agent in the right profile.
+        wait_until("the second turn never ended", || chats.state(chat).is_ok_and(|st| st.status == "done")).await;
+        chats.send(chat, "once more", &[]).unwrap();
+        wait_until("the third message never arrived", || lines_of(&Path::new(&s.path).join("claude-user")).len() == 3).await;
+        assert_eq!(lines_of(&env).len(), 2);
+    }
+
+    /// X33: a profile switch never cuts a running turn off: a message sent
+    /// during it goes to the same agent, and the first one after it switches.
+    #[tokio::test]
+    async fn a_running_turn_ends_in_the_profile_it_started_in() {
+        let (repo, home, mgr, chats) = structured().await;
+        let (s, ws, private) = session_in_work(&repo, &home, &mgr, &chats).await;
+        let chat = s.terminals[0];
+        let env = Path::new(&s.path).join("claude-env");
+        chats.send(chat, "run a long command", &[]).unwrap();
+
+        set_profile(&mgr, &ws, Some(&private));
+        chats.send(chat, "end the turn", &[]).unwrap();
+        wait_until("the message never reached the running agent", || lines_of(&Path::new(&s.path).join("claude-user")).len() == 3).await;
+        assert_eq!(lines_of(&env), [folder(&home, "claude-work")]);
+
+        wait_until("the turn never ended", || chats.state(chat).is_ok_and(|st| st.status == "done")).await;
+        // The fake never says it read the queued message: take it back.
+        for q in chats.state(chat).unwrap().queued {
+            chats.unqueue(chat, &q.id).unwrap();
+        }
+        wait_until("the queue never emptied", || chats.state(chat).is_ok_and(|st| st.queued.is_empty())).await;
+        chats.send(chat, "again", &[]).unwrap();
+        assert_eq!(nth_line(&env, 2).await, folder(&home, "claude-private"));
+    }
+
+    /// X33: a conversation Claude no longer has in the old profile starts
+    /// anew, whatever an earlier switch left of it in the new one.
+    #[tokio::test]
+    async fn a_conversation_gone_from_the_old_profile_is_not_resumed_from_an_older_copy() {
+        let (repo, home, mgr, chats) = structured().await;
+        let (s, ws, private) = session_in_work(&repo, &home, &mgr, &chats).await;
+        std::fs::remove_file(transcript_in(&home, "claude-work", &s)).unwrap();
+        let older = transcript_in(&home, "claude-private", &s);
+        std::fs::create_dir_all(older.parent().unwrap()).unwrap();
+        std::fs::write(older, "{\"type\":\"user\"}\n").unwrap();
+
+        set_profile(&mgr, &ws, Some(&private));
+        chats.send(s.terminals[0], "again", &[]).unwrap();
+
+        let args = nth_line(&Path::new(&s.path).join("claude-args"), 2).await;
+        assert!(!args.contains("--resume"), "{args}");
+    }
+
+    /// X33, X112: a fork made after a profile switch, before the next
+    /// message, has the conversation the old profile still holds.
+    #[tokio::test]
+    async fn a_fork_made_right_after_a_profile_switch_has_the_conversation() {
+        let (repo, home, mgr, chats) = structured().await;
+        let (s, ws, private) = session_in_work(&repo, &home, &mgr, &chats).await;
+        set_profile(&mgr, &ws, Some(&private));
+
+        let fork = mgr.fork_session(&s.id).await.unwrap();
+
+        assert_eq!(std::fs::read_to_string(transcript_in(&home, "claude-private", &fork)).unwrap(), "{\"type\":\"user\"}\n");
     }
 
     /// X143: a fake `claude` whose claude.ai connector needs sign-in until

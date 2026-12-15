@@ -23,8 +23,10 @@ pub fn project_folder(path: &Path) -> String {
 
 /// Copies conversation `id`'s transcript, `<id>.jsonl` and its `<id>/`
 /// folder, from project folder `from` to `to`, where Claude Code looks
-/// for a fork's conversations (X112) or a moved design's (X65). A conversation not saved yet has
-/// nothing to copy.
+/// for a fork's conversations (X112), a moved design's (X65) or those of a
+/// session whose profile changed (X33). A conversation not saved yet has
+/// nothing to copy, nor has one whose two folders are the same through a
+/// link: copying a file onto itself would empty it.
 pub fn copy_transcript(from: &Path, to: &Path, id: &str) -> Result<()> {
     if !is_uuid(id) {
         return Ok(());
@@ -34,6 +36,9 @@ pub fn copy_transcript(from: &Path, to: &Path, id: &str) -> Result<()> {
         return Ok(());
     }
     std::fs::create_dir_all(to)?;
+    if from.canonicalize()? == to.canonicalize()? {
+        return Ok(());
+    }
     std::fs::copy(&file, to.join(format!("{id}.jsonl")))?;
     let dir = from.join(id);
     if dir.is_dir() {
@@ -152,6 +157,24 @@ mod tests {
             project_folder(Path::new("/private/tmp/claude-501/scratch")),
             "-private-tmp-claude-501-scratch"
         );
+    }
+
+    /// Two Claude profiles may share one `projects` folder through a link:
+    /// copying a file onto itself would empty it.
+    #[test]
+    fn copying_to_the_same_folder_through_a_link_keeps_the_transcript() {
+        let home = tempfile::tempdir().unwrap();
+        let (from, to) = (home.path().join("work"), home.path().join("private"));
+        let id = "215b6667-af95-41f9-868a-7f5bec7956f5";
+        std::fs::create_dir_all(from.join(id)).unwrap();
+        std::fs::write(from.join(format!("{id}.jsonl")), PROMPT).unwrap();
+        std::fs::write(from.join(id).join("r1.txt"), "44 passed").unwrap();
+        std::os::unix::fs::symlink(&from, &to).unwrap();
+
+        copy_transcript(&from, &to, id).unwrap();
+
+        assert_eq!(std::fs::read_to_string(from.join(format!("{id}.jsonl"))).unwrap(), PROMPT);
+        assert_eq!(std::fs::read_to_string(from.join(id).join("r1.txt")).unwrap(), "44 passed");
     }
 
     #[test]

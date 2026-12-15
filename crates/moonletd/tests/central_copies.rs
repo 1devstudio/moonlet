@@ -4437,6 +4437,55 @@ async fn a_transcript_that_cannot_be_fetched_leaves_the_members_as_it_is() {
     );
 }
 
+/// Gives the workspace of session `made` on `d` a new Claude profile.
+async fn switch_profile(d: &Daemon, made: &Value) {
+    let own: Vec<Value> = d.call("session.list", json!({})).await;
+    let ws = own.iter().find(|s| s["id"] == made["id"]).unwrap()["workspace_id"].clone();
+    let folder = claude_home(d).with_file_name("claude-work");
+    let profile: Value = d.call("profile.create", json!({ "name": "Work", "path": folder })).await;
+    let _: Value = d
+        .call("workspace.update", json!({ "id": ws, "claude_profile": profile["id"] }))
+        .await;
+}
+
+/// X33: a session whose host switched profiles moves with the conversation
+/// its chat had, though no message carried it to the new profile yet.
+#[tokio::test]
+async fn a_session_brought_right_after_a_profile_switch_keeps_its_conversation() {
+    let origin = Origin::new();
+    let (mini, book, made) = continued_and_back(&origin).await;
+    let own: Vec<Value> = mini.call("session.list", json!({})).await;
+    let there = own.iter().find(|s| s["id"] == made["id"]).unwrap()["path"].clone();
+    let theirs = project_folder(&mini, Path::new(there.as_str().unwrap())).join(format!("{CONVERSATION}.jsonl"));
+    std::fs::write(&theirs, "{\"type\":\"user\",\"uuid\":\"last\"}\n").unwrap();
+    switch_profile(&mini, &made).await;
+
+    let _: Value = book.call("session.bring", json!({ "session": made["id"] })).await;
+
+    let own: Vec<Value> = book.call("session.list", json!({})).await;
+    let here = project_folder(&book, &path_of(own.iter().find(|s| s["id"] == made["id"]).unwrap()));
+    assert_eq!(std::fs::read_to_string(here.join(format!("{CONVERSATION}.jsonl"))).unwrap(), "{\"type\":\"user\",\"uuid\":\"last\"}\n");
+}
+
+/// X33: the central host gets a conversation from the profile it is still
+/// in, after a switch no message followed yet.
+#[tokio::test]
+async fn a_transcript_reaches_the_central_host_right_after_a_profile_switch() {
+    let origin = Origin::new();
+    let (mini, addr, book) = agents_not_linked(&origin, true).await;
+    origin.add_to(&mini).await;
+    let project = origin.add_to(&book).await;
+    let made = session_with_a_turn(&book, &project).await;
+    let theirs = project_folder(&book, &path_of(&made)).join(format!("{CONVERSATION}.jsonl"));
+    std::fs::write(theirs, "{\"type\":\"user\",\"uuid\":\"last\"}\n").unwrap();
+    switch_profile(&book, &made).await;
+
+    link(&book, &mini, &addr).await;
+
+    let copy = copy_of(&mini, &made).await;
+    reads(&project_folder(&mini, &copy).join(format!("{CONVERSATION}.jsonl")), "{\"type\":\"user\",\"uuid\":\"last\"}\n").await;
+}
+
 #[tokio::test]
 async fn a_brought_back_transcript_is_never_written_through_a_link_on_the_member() {
     let origin = Origin::new();
