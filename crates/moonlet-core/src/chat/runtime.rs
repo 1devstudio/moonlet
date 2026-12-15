@@ -1102,10 +1102,9 @@ impl ChatManager {
         self.chats.lock().unwrap().remove(&id);
         let _ = std::fs::remove_file(self.file(id));
         if let Some(stopping) = stopping {
-            self.dying.lock().unwrap().processes.extend(stopping.agent.into_iter().chain(stopping.family.members()));
-            // Spawned, so a caller that goes away mid-wait (its connection
-            // closed) does not cut the end short after SIGTERM.
-            let _ = tokio::spawn(stopping.end()).await;
+            // Ended as every stop is, so a shutdown waits for it too and a
+            // caller that goes away mid-wait does not cut it short.
+            let _ = self.end_later(stopping).await;
         }
     }
 
@@ -1355,12 +1354,18 @@ impl ChatManager {
         }
     }
 
-    /// Ends `stopping` in the background; `shutdown` waits for it.
-    fn end_later(&self, stopping: crate::process::Stopping) {
+    /// Ends `stopping` in the background; `shutdown` waits for it. The
+    /// receiver resolves once it has ended, for a caller that waits too.
+    fn end_later(&self, stopping: crate::process::Stopping) -> tokio::sync::oneshot::Receiver<()> {
         self.dying.lock().unwrap().processes.extend(stopping.agent.into_iter().chain(stopping.family.members()));
+        let (gone, when_gone) = tokio::sync::oneshot::channel();
         let mut ending = self.ending.lock().unwrap();
         ending.retain(|e| !e.is_finished());
-        ending.push(tokio::spawn(stopping.end()));
+        ending.push(tokio::spawn(async move {
+            stopping.end().await;
+            let _ = gone.send(());
+        }));
+        when_gone
     }
 
     /// Detaches the agent process from `inner`, with everything it started,
