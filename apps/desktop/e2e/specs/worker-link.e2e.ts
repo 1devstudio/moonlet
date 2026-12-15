@@ -82,6 +82,10 @@ describe("worker link", () => {
     expect(await enabled()).toBe(false);
     await $(sel.navEntry("Workers")).click();
     await expect($(sel.navEntry("Workers", true))).toBeExisting();
+    // The page first reads this Mac's own workers, where this Mac is the one
+    // marked Central host. It lists this Mac as another host's worker once it
+    // shows the central host's.
+    await $('//*[starts-with(@data-setting, "worker-")][.//span[normalize-space()="This Mac"]]').waitForExist({ timeout: 10000 });
     // The central host's row, set from this Mac's app.
     const central = '//*[starts-with(@data-setting, "worker-")][.//span[normalize-space()="Central host"]]';
     const toggle = `${central}//*[starts-with(@data-setting, "worker-settings-")]//button[@role="switch"]`;
