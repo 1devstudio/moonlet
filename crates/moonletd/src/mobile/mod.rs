@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -482,6 +482,9 @@ pub struct Mobile {
     /// Whether the devices file was read (or is not there yet): one that
     /// cannot be read says nothing of which devices are paired.
     read: bool,
+    /// Whether the file may be written: at once when it was read; else
+    /// once the unreadable one is kept beside (X142 10c).
+    writable: AtomicBool,
 }
 
 /// How many connections may wait for their `auth` at once.
@@ -511,6 +514,7 @@ impl Mobile {
             seen: Mutex::new(Seen::default()),
             asking: tokio::sync::Mutex::new(()),
             unauthed: Arc::new(tokio::sync::Semaphore::new(UNAUTHED_MAX)),
+            writable: AtomicBool::new(read),
             read,
         }
     }
@@ -655,9 +659,26 @@ impl Mobile {
     }
 
     fn save(&self, data: &MobileFile) {
-        if let Err(e) = write_private(&self.file, &serde_json::to_vec_pretty(data).unwrap()) {
+        if let Err(e) = self.write(data) {
             tracing::warn!("cannot write {}: {e:#}", self.file.display());
         }
+    }
+
+    /// Writes the devices file. One that could not be read is never
+    /// written over: it is kept beside first, as `<file>.unreadable`, so
+    /// its pairings can be had back (X142 10c).
+    fn write(&self, data: &MobileFile) -> anyhow::Result<()> {
+        if !self.writable.load(Ordering::SeqCst) {
+            let aside = self.file.with_extension("json.unreadable");
+            let aside = if aside.exists() { self.file.with_extension(format!("json.unreadable-{}", now_ms())) } else { aside };
+            match std::fs::rename(&self.file, &aside) {
+                Ok(()) => tracing::warn!("the paired devices file could not be read; it is kept beside as {}", aside.display()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => anyhow::bail!("the unreadable devices file cannot be kept beside: {e}"),
+            }
+            self.writable.store(true, Ordering::SeqCst);
+        }
+        write_private(&self.file, &serde_json::to_vec_pretty(data).unwrap())
     }
 
     fn changed(&self) {
@@ -907,8 +928,7 @@ impl Mobile {
             });
             // Given only once kept: a token the central host would not know
             // after a restart would strand the member.
-            write_private(&self.file, &serde_json::to_vec_pretty(&next).unwrap())
-                .map_err(|e| RpcError::new("internal", format!("cannot write {}: {e:#}", self.file.display())))?;
+            self.write(&next).map_err(|e| RpcError::new("internal", format!("cannot write {}: {e:#}", self.file.display())))?;
             *data = next;
             gone
         };
@@ -1297,6 +1317,23 @@ fn write_through(tmp: &std::path::Path, path: &std::path::Path, bytes: &[u8]) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// X142 10c: a devices file that cannot be read is never written over:
+    /// the first save keeps it beside, as `mobile.json.unreadable`, so its
+    /// pairings can still be had back.
+    #[test]
+    fn an_unreadable_devices_file_is_kept_beside_before_the_first_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("mobile.json");
+        std::fs::write(&file, "{ not json").unwrap();
+        let mobile = Mobile::load(file.clone(), |_| {});
+        mobile.set_enabled(true);
+        assert_eq!(std::fs::read_to_string(dir.path().join("mobile.json.unreadable")).unwrap(), "{ not json");
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved["enabled"], serde_json::json!(true));
+        mobile.set_enabled(false);
+        assert_eq!(std::fs::read_to_string(dir.path().join("mobile.json.unreadable")).unwrap(), "{ not json", "kept once, never written over");
+    }
 
     /// Files written from several tasks at once, as the copies file is
     /// saved: every write goes through, and the file always holds one
