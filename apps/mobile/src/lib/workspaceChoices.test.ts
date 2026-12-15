@@ -142,7 +142,7 @@ describe("mergeChoices and mergeAsk (X68)", () => {
     };
     const profiles = [{ id: "work", name: "Work", path: "/p/work", created_at: 0, account: null, hooks_installed: true }];
     expect(mergeAsk(choice(list, "mini", "p2"), choice(list, "mac", "p1"), d, profiles).prompt.message).toBe(
-      "Move the 1 section of this Personal, with its sessions, into the other Personal, and delete this one? Every Mac sharing them gets the change. 1 session in this workspace has an agent. Each switches to Work with its next message once its turn is over, and its conversation is copied there. Claude in a terminal tab keeps its account until you restart it.",
+      "Move the 1 section of this Personal, with its sessions, into the other Personal, and delete this one? Every Mac sharing them gets the change. 1 session in this workspace has an agent. Each switches to Work with its next message once nothing in it runs or waits. Its conversation is copied there, or starts anew if it cannot be. Claude in a terminal tab keeps its account until you restart it.",
     );
   });
 });

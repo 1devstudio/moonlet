@@ -4457,15 +4457,14 @@ async fn a_session_brought_right_after_a_profile_switch_keeps_its_conversation()
     let own: Vec<Value> = mini.call("session.list", json!({})).await;
     let there = own.iter().find(|s| s["id"] == made["id"]).unwrap()["path"].clone();
     let theirs = project_folder(&mini, Path::new(there.as_str().unwrap())).join(format!("{CONVERSATION}.jsonl"));
-    let conversation = std::fs::read_to_string(&theirs).unwrap() + "{\"type\":\"user\",\"uuid\":\"last\"}\n";
-    std::fs::write(&theirs, &conversation).unwrap();
+    std::fs::write(&theirs, "{\"type\":\"user\",\"uuid\":\"last\"}\n").unwrap();
     switch_profile(&mini, &made).await;
 
     let _: Value = book.call("session.bring", json!({ "session": made["id"] })).await;
 
     let own: Vec<Value> = book.call("session.list", json!({})).await;
     let here = project_folder(&book, &path_of(own.iter().find(|s| s["id"] == made["id"]).unwrap()));
-    assert_eq!(std::fs::read_to_string(here.join(format!("{CONVERSATION}.jsonl"))).unwrap(), conversation);
+    assert_eq!(std::fs::read_to_string(here.join(format!("{CONVERSATION}.jsonl"))).unwrap(), "{\"type\":\"user\",\"uuid\":\"last\"}\n");
 }
 
 /// X33: the central host gets a conversation from the profile it is still
@@ -4478,13 +4477,13 @@ async fn a_transcript_reaches_the_central_host_right_after_a_profile_switch() {
     let project = origin.add_to(&book).await;
     let made = session_with_a_turn(&book, &project).await;
     let theirs = project_folder(&book, &path_of(&made)).join(format!("{CONVERSATION}.jsonl"));
-    let original = std::fs::read_to_string(theirs).unwrap();
+    std::fs::write(theirs, "{\"type\":\"user\",\"uuid\":\"last\"}\n").unwrap();
     switch_profile(&book, &made).await;
 
     link(&book, &mini, &addr).await;
 
     let copy = copy_of(&mini, &made).await;
-    reads(&project_folder(&mini, &copy).join(format!("{CONVERSATION}.jsonl")), &original).await;
+    reads(&project_folder(&mini, &copy).join(format!("{CONVERSATION}.jsonl")), "{\"type\":\"user\",\"uuid\":\"last\"}\n").await;
 }
 
 #[tokio::test]

@@ -44,10 +44,10 @@ describe("profileChangeConfirm", () => {
   it("asks only when sessions run agents, and says what happens to them", () => {
     expect(profileChangeConfirm(0, "Work profile")).toBeNull();
     expect(profileChangeConfirm(1, "Work profile")).toBe(
-      "1 session in this workspace has an agent. Each switches to Work profile with its next message once its turn is over, and its conversation is copied there. Claude in a terminal tab keeps its account until you restart it.",
+      "1 session in this workspace has an agent. Each switches to Work profile with its next message once nothing in it runs or waits. Its conversation is copied there, or starts anew if it cannot be. Claude in a terminal tab keeps its account until you restart it.",
     );
     expect(profileChangeConfirm(3, "Default")).toBe(
-      "3 sessions in this workspace have agents. Each switches to Default with its next message once its turn is over, and its conversation is copied there. Claude in a terminal tab keeps its account until you restart it.",
+      "3 sessions in this workspace have agents. Each switches to Default with its next message once nothing in it runs or waits. Its conversation is copied there, or starts anew if it cannot be. Claude in a terminal tab keeps its account until you restart it.",
     );
   });
 });
