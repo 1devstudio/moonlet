@@ -18,12 +18,43 @@ use crate::account::Log;
 pub struct Blob(pub [u8; 32]);
 
 /// One version of one file: its blob (`None` for a delete), when its
-/// change was seen, and the version it replaced.
+/// change was seen, and the version it replaced. A copy the central host
+/// set aside (X142 7a) says in `of` which page it is a version of.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Version {
     pub stamp: Stamp,
     pub blob: Option<Blob>,
     pub base: Option<Stamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<Aside>,
+}
+
+/// What a copy set aside is of (X142 7a): its page, the stamp of the
+/// version of that page it keeps (the one that lost), and whether the
+/// page's mark was cleared. The page is marked while a copy of it is
+/// kept and not cleared.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Aside {
+    pub page: String,
+    pub lost: Stamp,
+    pub cleared: bool,
+}
+
+/// Where the version of `page` stamped `stamp` is set aside: named by its
+/// page and stamp, so the same lost version gets the same name.
+fn set_aside_path(page: &str, stamp: &Stamp) -> String {
+    use sha2::{Digest, Sha256};
+    let id = Sha256::digest(format!("{page}\0{}\0{}\0{}", stamp.ms, stamp.n, stamp.member));
+    let hex: String = id[..8].iter().map(|b| format!("{b:02x}")).collect();
+    format!("conflicts/{hex}.md")
+}
+
+/// Whether `path` is where a copy set aside is kept (X142 7a): exactly
+/// `conflicts/<16 hex>.md`, a name only the central host gives.
+pub fn is_set_aside(path: &str) -> bool {
+    path.strip_prefix("conflicts/")
+        .and_then(|p| p.strip_suffix(".md"))
+        .is_some_and(|id| id.len() == 16 && id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)))
 }
 
 /// A folder's files by path, deletes kept as versions with no blob.
@@ -38,14 +69,17 @@ pub const MAX_DEPTH: usize = 3;
 /// The longest member name a stamp may carry, in bytes.
 pub const MAX_MEMBER: usize = 64;
 
-const MAGIC: &[u8; 4] = b"MSF1";
+const MAGIC: &[u8; 4] = b"MSF2";
 
 /// Why a manifest or a bundle is refused, whole. It names no path and no
 /// blob: a refused offer is not looked into further.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused {
-    /// Not a manifest: cut short, another format, bytes after its end.
+    /// Not a manifest: cut short, bytes after its end.
     Malformed,
+    /// A manifest of another format than this one's: a host on another
+    /// version of moonlet.
+    AnotherFormat,
     /// More than [`MAX_FILES`] files.
     TooMany,
     /// A path or member name past its limit, or empty.
@@ -106,6 +140,16 @@ pub fn encode(m: &Checked) -> Vec<u8> {
             }
             None => out.push(0),
         }
+        match &v.of {
+            Some(a) => {
+                out.push(1);
+                out.extend_from_slice(&(a.page.len() as u16).to_be_bytes());
+                out.extend_from_slice(a.page.as_bytes());
+                stamp(&mut out, &a.lost);
+                out.push(a.cleared.into());
+            }
+            None => out.push(0),
+        }
     }
     out
 }
@@ -115,8 +159,11 @@ pub fn encode(m: &Checked) -> Vec<u8> {
 /// before anything is read or allocated for it.
 pub fn decode(bytes: &[u8]) -> Result<Manifest, Refused> {
     let mut r = Reader(bytes);
-    if r.take(4)? != MAGIC {
-        return Err(Refused::Malformed);
+    let magic = r.take(4)?;
+    if magic != MAGIC {
+        // Another version's manifest is told apart from bytes that are
+        // none: its host needs moonlet updated, not its files mended.
+        return Err(if magic.starts_with(&MAGIC[..3]) { Refused::AnotherFormat } else { Refused::Malformed });
     }
     let count = u32::from_be_bytes(r.array()?) as usize;
     if count > MAX_FILES {
@@ -132,10 +179,19 @@ pub fn decode(bytes: &[u8]) -> Result<Manifest, Refused> {
         let stamp = r.stamp()?;
         let blob = if r.flag()? { Some(Blob(r.array()?)) } else { None };
         let base = if r.flag()? { Some(r.stamp()?) } else { None };
+        let of = if r.flag()? {
+            let len = u16::from_be_bytes(r.array()?) as usize;
+            if len == 0 || len > MAX_PATH {
+                return Err(Refused::TooLong);
+            }
+            Some(Aside { page: r.text(len)?, lost: r.stamp()?, cleared: r.flag()? })
+        } else {
+            None
+        };
         if m.last_key_value().is_some_and(|(last, _)| *last >= path) {
             return Err(Refused::NotCanonical);
         }
-        m.insert(path, Version { stamp, blob, base });
+        m.insert(path, Version { stamp, blob, base, of });
     }
     if !r.0.is_empty() {
         return Err(Refused::Malformed);
@@ -161,7 +217,7 @@ pub fn check(m: Manifest, is_file: impl Fn(&str) -> bool) -> Result<Checked, Ref
         return Err(Refused::TooMany);
     }
     let named = |s: &Stamp| !s.member.is_empty() && s.member.len() <= MAX_MEMBER;
-    if !m.values().all(|v| named(&v.stamp) && v.base.as_ref().is_none_or(named)) {
+    if !m.values().all(|v| named(&v.stamp) && v.base.as_ref().is_none_or(named) && v.of.as_ref().is_none_or(|a| named(&a.lost))) {
         return Err(Refused::TooLong);
     }
     for path in m.keys() {
@@ -174,6 +230,12 @@ pub fn check(m: Manifest, is_file: impl Fn(&str) -> bool) -> Result<Checked, Ref
         if !is_file(path) {
             return Err(Refused::NotAFile);
         }
+    }
+    // A copy set aside is of a page the folder holds, never of another
+    // copy; nothing else names a page.
+    let of_a_page = |path: &str, of: &str| is_set_aside(path) && !is_set_aside(of) && of.len() <= MAX_PATH && is_file(of);
+    if !m.iter().all(|(path, v)| v.of.as_ref().is_none_or(|a| of_a_page(path, &a.page))) {
+        return Err(Refused::NotAFile);
     }
     Ok(Checked(m))
 }
@@ -231,7 +293,7 @@ pub fn detect(clock: &mut Log, now_ms: u64, mine: &Manifest, disk: &Disk) -> Man
         if had.and_then(|v| v.blob) == now {
             continue;
         }
-        let version = Version { stamp: clock.stamp_now(now_ms), blob: now, base: had.map(|v| v.stamp.clone()) };
+        let version = Version { stamp: clock.stamp_now(now_ms), blob: now, base: had.map(|v| v.stamp.clone()), of: None };
         out.insert(path.clone(), version);
     }
     out
@@ -316,6 +378,18 @@ pub fn offer(head: &mut Head, offered: &Checked, from: &str, members: &BTreeSet<
     if head.files.len() + added > MAX_FILES {
         return Err(Refused::TooMany);
     }
+    // The copies set aside count too: an offer whose copies would take the
+    // head past the limit leaves it as it was.
+    let before = head.clone();
+    let merged = take_offer(head, offered, &dropped, clock, now_ms);
+    if head.files.len() > MAX_FILES {
+        *head = before;
+        return Err(Refused::TooMany);
+    }
+    Ok(merged)
+}
+
+fn take_offer(head: &mut Head, offered: &Checked, dropped: &BTreeSet<String>, clock: &mut Log, now_ms: u64) -> Merged {
     let mut merged = Merged::default();
     for (path, o) in &offered.0 {
         if dropped.contains(path) {
@@ -338,6 +412,21 @@ pub fn offer(head: &mut Head, offered: &Checked, from: &str, members: &BTreeSet<
             clock.witness(now_ms, &o.stamp);
         }
         head.seen.insert(o.stamp.clone());
+        // A copy set aside is the central host's to make: a member only
+        // clears its mark, on top of what the head holds, keeping its
+        // text. Anything else there is not taken, nor set aside.
+        if is_set_aside(path) {
+            let cleared = |v: &Version| v.of.as_ref().map(|a| Aside { cleared: true, ..a.clone() });
+            let clears = current.is_some_and(|h| h.of.as_ref().is_some_and(|a| !a.cleared) && o.of == cleared(h) && o.blob == h.blob && o.base.as_ref() == Some(&h.stamp));
+            if clears {
+                // Stamped by the central host: the 30 days it is kept count
+                // from now, whatever stamp its member gave it.
+                let taken = Version { stamp: clock.stamp_now(now_ms), ..o };
+                head.seen.insert(taken.stamp.clone());
+                head.files.insert(path.clone(), taken);
+            }
+            continue;
+        }
         let (winner, loser) = match current {
             // On top of nothing: a new file, unless it replaced a version,
             // or is older than the deletes kept, so its delete may be
@@ -349,13 +438,19 @@ pub fn offer(head: &mut Head, offered: &Checked, from: &str, members: &BTreeSet<
             Some(_) => (None, Some(o)),
         };
         if let Some(l) = loser.filter(|l| l.blob.is_some()) {
+            let of = Aside { page: path.clone(), lost: l.stamp.clone(), cleared: false };
+            let copy = Version { stamp: clock.stamp_now(now_ms), blob: l.blob, base: None, of: Some(of) };
+            // Seen, as every version the head takes: a member offering it
+            // back after the head moved on offers old news.
+            head.seen.insert(copy.stamp.clone());
+            head.files.insert(set_aside_path(path, &l.stamp), copy);
             merged.aside.push((path.clone(), l));
         }
         if let Some(w) = winner {
             head.files.insert(path.clone(), w);
         }
     }
-    Ok(merged)
+    merged
 }
 
 /// What a member holds after a fetch.
@@ -390,10 +485,12 @@ pub fn take(clock: &mut Log, now_ms: u64, mine: &Manifest, offered: &Manifest, h
 /// its tree rather than offer it.
 pub const KEEP_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
-/// Forgets the deletes and seen stamps older than [`KEEP_MS`].
+/// Forgets the deletes and seen stamps older than [`KEEP_MS`], and the
+/// copies set aside whose mark was cleared longer ago (X142 7a).
 pub fn prune(head: &mut Head, now_ms: u64) {
     let cut = now_ms.saturating_sub(KEEP_MS);
-    head.files.retain(|_, v| v.blob.is_some() || v.stamp.ms >= cut);
+    let cleared = |v: &Version| v.of.as_ref().is_some_and(|a| a.cleared);
+    head.files.retain(|_, v| (v.blob.is_some() && !cleared(v)) || v.stamp.ms >= cut);
     head.seen.retain(|s| s.ms >= cut);
     head.taken_as.retain(|_, s| s.ms >= cut);
 }
@@ -448,7 +545,14 @@ impl Purges {
 
     /// The hash of the purge that removes `v`, a version of `path` in the
     /// folder of `kind` in `workspace`: the path's own, else the folder's.
+    /// A copy set aside (X142 7a) goes with its page, by the stamp of the
+    /// version it keeps.
     pub fn covering(&self, kind: &str, workspace: &str, path: &str, v: &Version) -> Option<[u8; 32]> {
+        if let Some(a) = &v.of {
+            return [purge_hash(kind, workspace, &a.page), purge_hash(kind, workspace, "")]
+                .into_iter()
+                .find(|h| self.0.get(h).is_some_and(|s| a.lost <= *s));
+        }
         let removed = |s: &Stamp| v.stamp <= *s || v.base.as_ref().is_some_and(|b| b <= s);
         [purge_hash(kind, workspace, path), purge_hash(kind, workspace, "")]
             .into_iter()
@@ -519,20 +623,25 @@ mod tests {
         (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
     }
 
-    /// One page and one delete, as bytes worked out by hand: magic, count,
-    /// then per file its path, stamp, blob and base.
+    /// One page, one delete and one copy set aside, as bytes worked out by
+    /// hand: magic, count, then per file its path, stamp, blob, base and the
+    /// page a set-aside copy is of.
     #[test]
     fn a_manifest_has_one_byte_form() {
         let m = Manifest::from([
-            ("index.md".into(), Version { stamp: stamp(T0, 1, "mini"), blob: Some(Blob([0xab; 32])), base: None }),
-            ("team/a.md".into(), Version { stamp: stamp(T0 + 1, 0, "lap"), blob: None, base: Some(stamp(T0, 1, "mini")) }),
+            ("conflicts/0123456789abcdef.md".into(), Version { stamp: stamp(T0, 2, "mini"), blob: Some(Blob([0xcd; 32])), base: None, of: Some(Aside { page: "index.md".into(), lost: stamp(T0, 0, "lap"), cleared: false }) }),
+            ("index.md".into(), Version { stamp: stamp(T0, 1, "mini"), blob: Some(Blob([0xab; 32])), base: None, of: None }),
+            ("team/a.md".into(), Version { stamp: stamp(T0 + 1, 0, "lap"), blob: None, base: Some(stamp(T0, 1, "mini")), of: None }),
         ]);
         let want = hex(
-            "4d534631 00000002
+            "4d534632 00000003
+             001d 636f6e666c696374732f303132333435363738396162636465662e6d64 000001a1e3cc9d00 00000002 04 6d696e69
+               01 cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd 00
+               01 0008 696e6465782e6d64 000001a1e3cc9d00 00000000 03 6c6170 00
              0008 696e6465782e6d64 000001a1e3cc9d00 00000001 04 6d696e69
-               01 abababababababababababababababababababababababababababababababab 00
+               01 abababababababababababababababababababababababababababababababab 00 00
              0009 7465616d2f612e6d64 000001a1e3cc9d01 00000000 03 6c6170
-               00 01 000001a1e3cc9d00 00000001 04 6d696e69",
+               00 01 000001a1e3cc9d00 00000001 04 6d696e69 00",
         );
         assert_eq!(encode(&check(m.clone(), wiki).unwrap()), want);
         assert_eq!(decode(&want), Ok(m));
@@ -543,43 +652,55 @@ mod tests {
     #[test]
     fn a_length_past_its_limit_is_refused_before_it_is_read() {
         // A path said to be 1,025 bytes long, with none of them sent.
-        assert_eq!(decode(&hex("4d534631 00000001 0401")), Err(Refused::TooLong));
+        assert_eq!(decode(&hex("4d534632 00000001 0401")), Err(Refused::TooLong));
         // A member name said to be 65 bytes.
-        assert_eq!(decode(&hex("4d534631 00000001 0001 61 000001a1e3cc9d00 00000000 41")), Err(Refused::TooLong));
+        assert_eq!(decode(&hex("4d534632 00000001 0001 61 000001a1e3cc9d00 00000000 41")), Err(Refused::TooLong));
         // 5,001 files, with none sent.
-        assert_eq!(decode(&hex("4d534631 00001389")), Err(Refused::TooMany));
+        assert_eq!(decode(&hex("4d534632 00001389")), Err(Refused::TooMany));
     }
 
     #[test]
     fn a_manifest_holding_a_path_twice_or_out_of_order_is_refused() {
-        let page = "0008 696e6465782e6d64 000001a1e3cc9d00 00000000 01 61 00 00";
-        let other = "0009 7465616d2f612e6d64 000001a1e3cc9d00 00000000 01 61 00 00";
-        assert_eq!(decode(&hex(&format!("4d534631 00000002 {page} {page}"))), Err(Refused::NotCanonical));
-        assert_eq!(decode(&hex(&format!("4d534631 00000002 {other} {page}"))), Err(Refused::NotCanonical));
-        assert!(decode(&hex(&format!("4d534631 00000002 {page} {other}"))).is_ok());
+        let page = "0008 696e6465782e6d64 000001a1e3cc9d00 00000000 01 61 00 00 00";
+        let other = "0009 7465616d2f612e6d64 000001a1e3cc9d00 00000000 01 61 00 00 00";
+        assert_eq!(decode(&hex(&format!("4d534632 00000002 {page} {page}"))), Err(Refused::NotCanonical));
+        assert_eq!(decode(&hex(&format!("4d534632 00000002 {other} {page}"))), Err(Refused::NotCanonical));
+        assert!(decode(&hex(&format!("4d534632 00000002 {page} {other}"))).is_ok());
+    }
+
+    /// A manifest from a host on another version of moonlet (`MSF1`, from
+    /// before 7a) is refused as another format, never read as this one's
+    /// and never as damaged bytes; so is a bundle carrying it (Kevin a551).
+    #[test]
+    fn a_manifest_of_another_format_is_refused_as_such() {
+        let old = "4d534631 00000001 0008 696e6465782e6d64 000001a1e3cc9d00 00000000 01 61 00 00";
+        assert_eq!(decode(&hex(old)), Err(Refused::AnotherFormat));
+        assert_eq!(decode(&hex("4d534639 00000000")), Err(Refused::AnotherFormat));
+        let bundle = format!("4d534231 {:08x} {old} 00000000", hex(old).len());
+        assert_eq!(crate::synced_transfer::decode_bundle(&hex(&bundle)).err(), Some(Refused::AnotherFormat));
     }
 
     #[test]
     fn bytes_that_are_not_exactly_a_manifest_are_refused() {
-        let page = "0008 696e6465782e6d64 000001a1e3cc9d00 00000000 01 61 00 00";
+        let page = "0008 696e6465782e6d64 000001a1e3cc9d00 00000000 01 61 00 00 00";
         for bad in [
             String::new(),
-            "4d534632 00000000".into(),                        // another format
-            format!("4d534631 00000001 {page} 00"),             // a byte after its end
-            "4d534631 00000001 0008 696e6465".into(),           // cut short
-            format!("4d534631 00000001 {}", page.replace("01 61 00 00", "01 61 02 00")), // a flag that is not 0 or 1
-            "4d534631 00000001 0002 c328 000001a1e3cc9d00 00000000 01 61 00 00".into(), // not UTF-8
+            "4e4f5045 00000000".into(),                        // not a manifest at all
+            format!("4d534632 00000001 {page} 00"),             // a byte after its end
+            "4d534632 00000001 0008 696e6465".into(),           // cut short
+            format!("4d534632 00000001 {}", page.replace("01 61 00 00 00", "01 61 02 00")), // a flag that is not 0 or 1
+            "4d534632 00000001 0002 c328 000001a1e3cc9d00 00000000 01 61 00 00 00".into(), // not UTF-8
         ] {
             assert_eq!(decode(&hex(&bad)), Err(Refused::Malformed), "{bad}");
         }
     }
 
     fn page(path: &str, stamp_ms: u64, blob: Option<Blob>) -> (String, Version) {
-        (path.into(), Version { stamp: stamp(stamp_ms, 0, "mini"), blob, base: None })
+        (path.into(), Version { stamp: stamp(stamp_ms, 0, "mini"), blob, base: None, of: None })
     }
 
     fn wiki(p: &str) -> bool {
-        crate::team_memory::is_wiki_page(p, &["shop".into()])
+        crate::team_memory::is_wiki_page(p, &["shop".into()]) || is_set_aside(p)
     }
 
     #[test]
@@ -680,12 +801,175 @@ mod tests {
         }
     }
 
+    /// The pages `m` holds, its copies set aside left out.
     fn live(m: &Manifest) -> BTreeMap<String, Blob> {
-        m.iter().filter_map(|(p, v)| v.blob.map(|o| (p.clone(), o))).collect()
+        m.iter().filter(|(p, _)| !is_set_aside(p)).filter_map(|(p, v)| v.blob.map(|o| (p.clone(), o))).collect()
     }
 
     fn blobs_aside(aside: &[(String, Version)]) -> Vec<(String, Option<Blob>)> {
         aside.iter().map(|(p, v)| (p.clone(), v.blob)).collect()
+    }
+
+    /// The copies set aside in `m`: path, text, page, and whether its mark
+    /// was cleared.
+    fn set_asides(m: &Manifest) -> Vec<(String, Option<Blob>, Option<(String, bool)>)> {
+        m.iter().filter(|(p, _)| p.starts_with("conflicts/")).map(|(p, v)| (p.clone(), v.blob, v.of.as_ref().map(|a| (a.page.clone(), a.cleared)))).collect()
+    }
+
+    /// X142 7a: two edits of one page while apart. The later stays the
+    /// page; the other is kept in the head as `conflicts/<16 hex>.md`, of
+    /// that page, named by the central host the same whichever offer came
+    /// first, and reaches every member.
+    #[test]
+    fn the_losing_edit_is_kept_as_a_copy_set_aside_of_its_page_in_the_head() {
+        let mut names = vec![];
+        for laptop_first in [true, false] {
+            let mut c = central();
+            let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+            laptop.edit(T0, "team/a.md", "laptop");
+            mini.edit(T0 + MIN, "team/a.md", "mini");
+            if laptop_first {
+                laptop.sync(T0 + 2 * MIN, &mut c);
+                mini.sync(T0 + 3 * MIN, &mut c);
+            } else {
+                mini.sync(T0 + 2 * MIN, &mut c);
+                laptop.sync(T0 + 3 * MIN, &mut c);
+            }
+            laptop.sync(T0 + 4 * MIN, &mut c);
+            mini.sync(T0 + 5 * MIN, &mut c);
+            assert_eq!(c.head.files["team/a.md"].blob, Some(b("mini")));
+            let aside = set_asides(&c.head.files);
+            assert_eq!(aside.len(), 1, "{aside:?}");
+            let (path, blob, of) = aside[0].clone();
+            assert!(is_set_aside(&path), "{path}");
+            assert_eq!((blob, of), (Some(b("laptop")), Some(("team/a.md".to_string(), false))));
+            assert_eq!(set_asides(&laptop.mine), aside);
+            assert_eq!(set_asides(&mini.mine), aside);
+            names.push(path);
+        }
+        assert_eq!(names[0], names[1]);
+    }
+
+    impl Host {
+        /// Clears the mark of the copy set aside at `path`: its text kept,
+        /// its page named no more, on top of what this host holds.
+        fn clear(&mut self, at: u64, path: &str) {
+            let had = self.mine[path].clone();
+            let of = had.of.map(|a| Aside { cleared: true, ..a });
+            let v = Version { stamp: self.clock.stamp_now(at), blob: had.blob, base: Some(had.stamp), of };
+            self.mine.insert(path.into(), v);
+        }
+    }
+
+    /// One host clears a page's mark, another clears it at once: the copy
+    /// stays, marking no page, on every host, and nothing more is set aside.
+    #[test]
+    fn a_mark_cleared_on_two_hosts_at_once_is_cleared_everywhere_and_sets_nothing_aside() {
+        let mut c = central();
+        let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+        laptop.edit(T0, "team/a.md", "laptop");
+        mini.edit(T0 + MIN, "team/a.md", "mini");
+        laptop.sync(T0 + 2 * MIN, &mut c);
+        mini.sync(T0 + 3 * MIN, &mut c);
+        laptop.sync(T0 + 4 * MIN, &mut c);
+        let path = set_asides(&c.head.files)[0].0.clone();
+        laptop.clear(T0 + 5 * MIN, &path);
+        mini.clear(T0 + 5 * MIN, &path);
+        laptop.sync(T0 + 6 * MIN, &mut c);
+        mini.sync(T0 + 7 * MIN, &mut c);
+        laptop.sync(T0 + 8 * MIN, &mut c);
+        let want = vec![(path, Some(b("laptop")), Some(("team/a.md".to_string(), true)))];
+        assert_eq!(set_asides(&c.head.files), want);
+        assert_eq!(set_asides(&laptop.mine), want);
+        assert_eq!(set_asides(&mini.mine), want);
+    }
+
+    /// X142 7a: a copy set aside is kept while its page is marked, and for
+    /// 30 days after its mark is cleared, so a page cleared by mistake can
+    /// be found again; then it leaves the head, and every host with it.
+    #[test]
+    fn a_cleared_copy_is_kept_thirty_days_and_a_marked_one_until_cleared() {
+        let mut c = central();
+        let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+        laptop.edit(T0, "team/a.md", "laptop");
+        mini.edit(T0 + MIN, "team/a.md", "mini");
+        laptop.sync(T0 + 2 * MIN, &mut c);
+        mini.sync(T0 + 3 * MIN, &mut c);
+        laptop.sync(T0 + 4 * MIN, &mut c);
+        let path = set_asides(&c.head.files)[0].0.clone();
+        prune(&mut c.head, T0 + 40 * DAY);
+        assert!(c.head.files.contains_key(&path), "a marked copy stays");
+        laptop.clear(T0 + 40 * DAY, &path);
+        laptop.sync(T0 + 40 * DAY + 1, &mut c);
+        // Taken at 40 days and 1 ms: kept to 70 days and 1 ms.
+        prune(&mut c.head, T0 + 70 * DAY + 1);
+        assert!(c.head.files.contains_key(&path), "30 days after its clear");
+        prune(&mut c.head, T0 + 70 * DAY + 2);
+        assert!(!c.head.files.contains_key(&path));
+        laptop.sync(T0 + 70 * DAY + 3, &mut c);
+        assert!(!laptop.mine.contains_key(&path));
+    }
+
+    /// A clear is kept 30 days from when the central host took it, never
+    /// from a stamp its member chose: a clear stamped long ago keeps its
+    /// copy all the same.
+    #[test]
+    fn a_clear_stamped_long_ago_keeps_its_copy_thirty_days_from_when_it_was_taken() {
+        let mut c = central();
+        let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+        laptop.edit(T0, "team/a.md", "laptop");
+        mini.edit(T0 + MIN, "team/a.md", "mini");
+        laptop.sync(T0 + 2 * MIN, &mut c);
+        mini.sync(T0 + 3 * MIN, &mut c);
+        laptop.sync(T0 + 4 * MIN, &mut c);
+        let path = set_asides(&c.head.files)[0].0.clone();
+        // Cleared, stamped at once; taken 40 days on.
+        laptop.clear(T0 + 5 * MIN, &path);
+        laptop.sync(T0 + 40 * DAY, &mut c);
+        assert!(c.head.files[&path].of.as_ref().is_some_and(|a| a.cleared));
+        prune(&mut c.head, T0 + 41 * DAY);
+        assert!(c.head.files.contains_key(&path), "pruned at once");
+    }
+
+    /// A member makes no copy set aside of its own, nor changes one's text
+    /// or page: only the central host sets a copy aside.
+    #[test]
+    fn a_member_makes_no_copy_set_aside_and_changes_none() {
+        let mut c = central();
+        let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+        laptop.edit(T0, "team/a.md", "laptop");
+        mini.edit(T0 + MIN, "team/a.md", "mini");
+        laptop.sync(T0 + 2 * MIN, &mut c);
+        mini.sync(T0 + 3 * MIN, &mut c);
+        laptop.sync(T0 + 4 * MIN, &mut c);
+        let path = set_asides(&c.head.files)[0].0.clone();
+        let before = c.head.files[&path].clone();
+        // Its text changed, and another page marked.
+        laptop.edit(T0 + 5 * MIN, &path, "forged");
+        laptop.mine.insert("conflicts/0123456789abcdef.md".into(), Version { stamp: laptop.clock.stamp_now(T0 + 5 * MIN), blob: Some(b("x")), base: None, of: Some(Aside { page: "team/b.md".into(), lost: stamp(T0, 0, "laptop.aaaaaa"), cleared: false }) });
+        laptop.sync(T0 + 6 * MIN, &mut c);
+        assert_eq!(c.head.files[&path], before);
+        assert!(!c.head.files.contains_key("conflicts/0123456789abcdef.md"));
+    }
+
+    #[test]
+    fn only_conflicts_and_sixteen_lowercase_hex_name_a_copy_set_aside() {
+        assert!(is_set_aside("conflicts/0123456789abcdef.md"));
+        for no in ["conflicts/0123456789ABCDEF.md", "conflicts/0123456789abcde.md", "conflicts/0123456789abcdef0.md", "conflicts/0123456789abcdeg.md", "team/0123456789abcdef.md", "conflicts/0123456789abcdef.txt", "conflicts/x/0123456789abcdef.md"] {
+            assert!(!is_set_aside(no), "{no}");
+        }
+    }
+
+    /// A copy set aside names a page the folder holds, never another copy;
+    /// no other file names a page.
+    #[test]
+    fn only_a_copy_set_aside_names_a_page_and_only_a_page() {
+        let v = |of: &str| Version { stamp: stamp(T0, 0, "mini"), blob: Some(Blob([1; 32])), base: None, of: Some(Aside { page: of.into(), lost: stamp(T0, 0, "lap"), cleared: false }) };
+        let fine = Manifest::from([("conflicts/0123456789abcdef.md".into(), v("team/a.md"))]);
+        assert!(check(fine, wiki).is_ok());
+        for (path, of) in [("team/b.md", "team/a.md"), ("conflicts/0123456789abcdef.md", "conflicts/fedcba9876543210.md"), ("conflicts/0123456789abcdef.md", "team/A.md")] {
+            assert_eq!(check(Manifest::from([(path.to_string(), v(of))]), wiki), Err(Refused::NotAFile), "{path} of {of}");
+        }
     }
 
     #[test]
@@ -693,9 +977,9 @@ mod tests {
         let mut laptop = Host::new("laptop.aaaaaa");
         laptop.edit(T0, "index.md", "v1");
         laptop.edit(T0 + MIN, "index.md", "v2");
-        assert_eq!(laptop.mine["index.md"], Version { stamp: stamp(T0 + MIN, 0, "laptop.aaaaaa"), blob: Some(b("v2")), base: Some(stamp(T0, 0, "laptop.aaaaaa")) });
+        assert_eq!(laptop.mine["index.md"], Version { stamp: stamp(T0 + MIN, 0, "laptop.aaaaaa"), blob: Some(b("v2")), base: Some(stamp(T0, 0, "laptop.aaaaaa")), of: None });
         laptop.delete(T0 + 2 * MIN, "index.md");
-        assert_eq!(laptop.mine["index.md"], Version { stamp: stamp(T0 + 2 * MIN, 0, "laptop.aaaaaa"), blob: None, base: Some(stamp(T0 + MIN, 0, "laptop.aaaaaa")) });
+        assert_eq!(laptop.mine["index.md"], Version { stamp: stamp(T0 + 2 * MIN, 0, "laptop.aaaaaa"), blob: None, base: Some(stamp(T0 + MIN, 0, "laptop.aaaaaa")), of: None });
     }
 
     /// The laptop edits `team/a.md` offline at 10:10; the mini edits it at
@@ -886,7 +1170,7 @@ mod tests {
         // `printf 'wiki\0ws-1\0team/a.md' | shasum -a 256`
         let purge = Purge::new("wiki", "ws-1", "team/a.md", stamp(T0, 2, "mini"));
         assert_eq!(purge.hash.to_vec(), hex("a0e912a89b3f8e0f748d129fbc82a355a229b9aea36836bd5701dd1f65931c73"));
-        let at = |ms, n| Version { stamp: stamp(ms, n, "lap"), blob: Some(Blob([1; 32])), base: None };
+        let at = |ms, n| Version { stamp: stamp(ms, n, "lap"), blob: Some(Blob([1; 32])), base: None, of: None };
         assert!(purge.covers("wiki", "ws-1", "team/a.md", &at(T0, 1)));
         assert!(purge.covers("wiki", "ws-1", "team/a.md", &at(T0, 2)), "lap's stamp sorts before mini's at the same ms and counter");
         assert!(!purge.covers("wiki", "ws-1", "team/a.md", &at(T0, 3)));
@@ -903,7 +1187,7 @@ mod tests {
         let folder = Purge::folder("wiki", "ws-1", stamp(T0, 5, "mini"));
         // `printf 'wiki\0ws-1\0' | shasum -a 256`
         assert_eq!(folder.hash.to_vec(), hex("d80d45756ddf8978732e22ccd3e8af35bfd85aea927781bbc66d405a2ac23fb9"));
-        let at = |ms, n| Version { stamp: stamp(ms, n, "lap"), blob: Some(Blob([1; 32])), base: None };
+        let at = |ms, n| Version { stamp: stamp(ms, n, "lap"), blob: Some(Blob([1; 32])), base: None, of: None };
         let purges = Purges::new([page.clone(), folder.clone()]);
         assert_eq!(purges.covering("wiki", "ws-1", "team/a.md", &at(T0, 1)), Some(page.hash));
         // The version stamped at the purge's own stamp is purged too.
@@ -917,6 +1201,21 @@ mod tests {
         let purges = Purges::new([page.clone(), Purge::new("wiki", "ws-1", "team/a.md", stamp(T0, 1, "mini"))]);
         assert_eq!(purges.covering("wiki", "ws-1", "team/a.md", &at(T0, 2)), Some(page.hash));
         assert_eq!(Purges::default().covering("wiki", "ws-1", "team/a.md", &at(T0, 1)), None);
+    }
+
+    /// X142 7a: a purge of a page removes its copies set aside, marked or
+    /// cleared, by the stamp of the version each keeps, whenever it was set
+    /// aside; a copy of a version made after the purge stays.
+    #[test]
+    fn a_purge_of_a_page_covers_its_copies_set_aside_by_the_version_they_keep() {
+        let purge = Purge::new("wiki", "ws-1", "team/a.md", stamp(T0, 2, "mini"));
+        let purges = Purges::new([purge.clone()]);
+        let copy = |lost: u32, cleared| Version { stamp: stamp(T0 + DAY, 0, "central"), blob: Some(Blob([1; 32])), base: None, of: Some(Aside { page: "team/a.md".into(), lost: stamp(T0, lost, "lap"), cleared }) };
+        let at = "conflicts/0123456789abcdef.md";
+        let page = purge.hash;
+        assert_eq!(purges.covering("wiki", "ws-1", at, &copy(1, false)), Some(page));
+        assert_eq!(purges.covering("wiki", "ws-1", at, &copy(1, true)), Some(page));
+        assert_eq!(purges.covering("wiki", "ws-1", at, &copy(3, false)), None);
     }
 
     /// Only the central host clamps: a member whose clock is 10 minutes
@@ -939,16 +1238,22 @@ mod tests {
     #[test]
     fn an_offer_that_would_take_the_head_past_its_file_limit_is_refused_whole() {
         let mut c = central();
-        let laptop = |i: usize| Version { stamp: stamp(T0, i as u32, "laptop.aaaaaa"), blob: Some(b(&format!("p{i}"))), base: None };
+        let laptop = |i: usize| Version { stamp: stamp(T0, i as u32, "laptop.aaaaaa"), blob: Some(b(&format!("p{i}"))), base: None, of: None };
         c.head.files = (0..5_000).map(|i| (format!("team/p{i}.md"), laptop(i))).collect();
         let full = c.head.clone();
-        let new = Manifest::from([("team/new.md".into(), Version { stamp: stamp(T0 + 1, 0, "mini.bbbbbb"), blob: Some(b("new")), base: None })]);
+        let new = Manifest::from([("team/new.md".into(), Version { stamp: stamp(T0 + 1, 0, "mini.bbbbbb"), blob: Some(b("new")), base: None, of: None })]);
         assert_eq!(offer(&mut c.head, &check(new, wiki).unwrap(), "mini.bbbbbb", &members(), &mut c.clock, T0 + 1), Err(Refused::TooMany));
         assert_eq!(c.head, full);
-        let edit = Manifest::from([("team/p7.md".into(), Version { stamp: stamp(T0 + 1, 0, "mini.bbbbbb"), blob: Some(b("edit")), base: Some(laptop(7).stamp) })]);
+        let edit = Manifest::from([("team/p7.md".into(), Version { stamp: stamp(T0 + 1, 0, "mini.bbbbbb"), blob: Some(b("edit")), base: Some(laptop(7).stamp), of: None })]);
         assert!(offer(&mut c.head, &check(edit, wiki).unwrap(), "mini.bbbbbb", &members(), &mut c.clock, T0 + 1).is_ok());
         assert_eq!(c.head.files["team/p7.md"].blob, Some(b("edit")));
         assert_eq!(c.head.files.len(), 5_000);
+        // An edit at once with another's, whose copy set aside would be
+        // the 5,001st file (X142 7a).
+        let after = c.head.clone();
+        let at_once = Manifest::from([("team/p8.md".into(), Version { stamp: stamp(T0 + 2, 0, "mini.bbbbbb"), blob: Some(b("at once")), base: None, of: None })]);
+        assert_eq!(offer(&mut c.head, &check(at_once, wiki).unwrap(), "mini.bbbbbb", &members(), &mut c.clock, T0 + 2), Err(Refused::TooMany));
+        assert_eq!(c.head, after);
     }
 
     /// A manifest made here is held to the limits a peer's is: what
@@ -958,9 +1263,9 @@ mod tests {
         let many: Manifest = (0..5_001).map(|i| page(&format!("team/p{i}.md"), T0, None)).collect();
         assert_eq!(check(many, |_| true), Err(Refused::TooMany));
         let long = "m".repeat(65);
-        let named = Manifest::from([("index.md".into(), Version { stamp: stamp(T0, 0, &long), blob: None, base: None })]);
+        let named = Manifest::from([("index.md".into(), Version { stamp: stamp(T0, 0, &long), blob: None, base: None, of: None })]);
         assert_eq!(check(named, wiki), Err(Refused::TooLong));
-        let based = Manifest::from([("index.md".into(), Version { stamp: stamp(T0, 0, "mini"), blob: None, base: Some(stamp(T0, 0, "")) })]);
+        let based = Manifest::from([("index.md".into(), Version { stamp: stamp(T0, 0, "mini"), blob: None, base: Some(stamp(T0, 0, "")), of: None })]);
         assert_eq!(check(based, wiki), Err(Refused::TooLong));
     }
 
@@ -1028,7 +1333,7 @@ mod tests {
         let mut laptop = Host::new("laptop.aaaaaa");
         laptop.edit(T0 + 40 * DAY, "team/b.md", "new");
         let mut offered = laptop.mine.clone();
-        offered.insert("team/a.md".into(), Version { stamp: stamp(T0 + 10 * DAY + 1, 0, "mini.bbbbbb"), blob: Some(b("x")), base: None });
+        offered.insert("team/a.md".into(), Version { stamp: stamp(T0 + 10 * DAY + 1, 0, "mini.bbbbbb"), blob: Some(b("x")), base: None, of: None });
         let refused = offer(&mut c.head, &check(offered, wiki).unwrap(), "laptop.aaaaaa", &members(), &mut c.clock, T0 + 40 * DAY);
         assert_eq!(refused, Err(Refused::NotYours));
         assert_eq!(c.head, Head::default());
@@ -1059,7 +1364,7 @@ mod tests {
             let mut laptop = Host::new("laptop.aaaaaa");
             laptop.edit(T0, "index.md", "mine");
             let mut offered = laptop.mine.clone();
-            offered.insert("team/a.md".into(), Version { stamp: stamp(T0, 0, name), blob: Some(b("spoofed")), base: None });
+            offered.insert("team/a.md".into(), Version { stamp: stamp(T0, 0, name), blob: Some(b("spoofed")), base: None, of: None });
             let refused = offer(&mut c.head, &check(offered, wiki).unwrap(), "laptop.aaaaaa", &members(), &mut c.clock, T0);
             assert_eq!(refused, Err(Refused::NotYours), "{name}");
             assert_eq!(c.head, Head::default(), "{name}");
@@ -1069,8 +1374,8 @@ mod tests {
     #[test]
     fn a_stamp_or_base_naming_no_member_is_refused_whole() {
         let mut c = central();
-        let own = |base| Version { stamp: stamp(T0, 0, "laptop.aaaaaa"), blob: Some(b("x")), base };
-        for v in [Version { stamp: stamp(T0, 0, "stranger.cccccc"), blob: None, base: None }, own(Some(stamp(T0 - 1, 0, "stranger.cccccc")))] {
+        let own = |base| Version { stamp: stamp(T0, 0, "laptop.aaaaaa"), blob: Some(b("x")), base, of: None };
+        for v in [Version { stamp: stamp(T0, 0, "stranger.cccccc"), blob: None, base: None, of: None }, own(Some(stamp(T0 - 1, 0, "stranger.cccccc")))] {
             let offered = Manifest::from([("index.md".to_string(), own(None)), ("team/a.md".to_string(), v.clone())]);
             let refused = offer(&mut c.head, &check(offered, wiki).unwrap(), "laptop.aaaaaa", &members(), &mut c.clock, T0);
             assert_eq!(refused, Err(Refused::UnknownMember), "{v:?}");
@@ -1102,7 +1407,7 @@ mod tests {
     fn an_edit_on_top_of_a_purged_version_is_purged_too() {
         let purged = stamp(T0, 2, "mini");
         let purge = Purge::new("wiki", "ws-1", "team/a.md", purged.clone());
-        let later = |base| Version { stamp: stamp(T0 + DAY, 0, "lap"), blob: Some(Blob([1; 32])), base };
+        let later = |base| Version { stamp: stamp(T0 + DAY, 0, "lap"), blob: Some(Blob([1; 32])), base, of: None };
         assert!(purge.covers("wiki", "ws-1", "team/a.md", &later(Some(purged.clone()))));
         assert!(purge.covers("wiki", "ws-1", "team/a.md", &later(Some(stamp(T0, 1, "mini")))));
         assert!(!purge.covers("wiki", "ws-1", "team/a.md", &later(None)));

@@ -284,6 +284,14 @@ pub fn is_wiki_page(path: &str, projects: &[String]) -> bool {
     }
 }
 
+/// Whether `path` is a file the wiki syncs between hosts (X142 7a): a
+/// [page](is_wiki_page), or a copy the central host set aside
+/// (`conflicts/<16 hex>.md`). Only sync reads and writes the copies: no
+/// chat is let write one, and none is listed, quoted or copied as a page.
+pub fn is_synced_wiki_file(path: &str, projects: &[String]) -> bool {
+    is_wiki_page(path, projects) || crate::synced_folder::is_set_aside(path)
+}
+
 /// What the hook of a teammate's chat says of a file tool call in the
 /// team's wiki (X142), from the `PreToolUse` payload Claude hands its hooks.
 #[derive(Debug, PartialEq, Eq)]
@@ -1126,10 +1134,20 @@ fn page_stat(meta: &std::fs::Metadata) -> PageStat {
 /// are listed.
 #[allow(clippy::type_complexity)]
 pub fn wiki_files(shared: &Path, projects: &[String], same: &dyn Fn(&str, PageStat) -> bool) -> Result<std::collections::BTreeMap<String, (PageStat, Option<Vec<u8>>)>> {
-    use crate::synced_store::{BLOB_CAP, WIKI_CAP};
+    use crate::synced_store::{BLOB_CAP, MARK_ROOM, WIKI_CAP};
     use std::io::Read;
-    let (home, rel, pages, more) = wiki_paths(shared, projects);
+    let (home, rel, mut pages, more) = wiki_paths(shared, projects);
     if more {
+        bail!("the wiki holds more than {WIKI_MOST_ENTRIES} entries");
+    }
+    // The copies set aside, from `conflicts/` when it is a real folder.
+    let conflicts = confined(&home, &format!("{rel}/conflicts")).ok().filter(|d| std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir()));
+    for e in conflicts.and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten().take(WIKI_MOST_ENTRIES + 1) {
+        if let Some(path) = e.file_name().to_str().map(|n| format!("conflicts/{n}")).filter(|p| crate::synced_folder::is_set_aside(p)) {
+            pages.push(path);
+        }
+    }
+    if pages.len() > WIKI_MOST_ENTRIES {
         bail!("the wiki holds more than {WIKI_MOST_ENTRIES} entries");
     }
     let (mut out, mut total) = (std::collections::BTreeMap::new(), 0u64);
@@ -1147,9 +1165,10 @@ pub fn wiki_files(shared: &Path, projects: &[String], same: &dyn Fn(&str, PageSt
                 // Taken before the read: a change made while it is read
                 // moves it, and the next round reads the page again.
                 let stat = page_stat(&f.metadata()?);
+                // A page's marker lines aside, which the head never holds.
                 let mut bytes = Vec::new();
-                f.take(BLOB_CAP + 1).read_to_end(&mut bytes)?;
-                if bytes.len() as u64 > BLOB_CAP {
+                f.take(BLOB_CAP + MARK_ROOM + 1).read_to_end(&mut bytes)?;
+                if bytes.len() as u64 > BLOB_CAP + MARK_ROOM {
                     bail!("a page of the wiki is past 1 MiB");
                 }
                 (stat, Some(bytes))
@@ -1167,7 +1186,7 @@ pub fn wiki_files(shared: &Path, projects: &[String], same: &dyn Fn(&str, PageSt
 /// Writes page `path` of the wiki in `shared` as `bytes`, readable by the
 /// user only, through no link; the page's folders are made as needed.
 pub fn wiki_put(shared: &Path, path: &str, bytes: &[u8], projects: &[String]) -> Result<()> {
-    if !is_wiki_page(path, projects) {
+    if !is_synced_wiki_file(path, projects) {
         bail!("not a page of the team's wiki");
     }
     let (home, rel) = in_team(shared, &format!("wiki/{path}"))?;
@@ -1178,20 +1197,21 @@ pub fn wiki_put(shared: &Path, path: &str, bytes: &[u8], projects: &[String]) ->
 /// through no link; none when it is missing, no file or longer.
 pub fn wiki_bytes(shared: &Path, path: &str, projects: &[String]) -> Option<Vec<u8>> {
     use std::io::Read;
-    if !is_wiki_page(path, projects) {
+    if !is_synced_wiki_file(path, projects) {
         return None;
     }
     let (home, rel) = in_team(shared, &format!("wiki/{path}")).ok()?;
     let (f, _) = open_file(&home, &rel).ok()?;
+    let most = crate::synced_store::BLOB_CAP + crate::synced_store::MARK_ROOM;
     let mut bytes = Vec::new();
-    f.take(crate::synced_store::BLOB_CAP + 1).read_to_end(&mut bytes).ok()?;
-    (bytes.len() as u64 <= crate::synced_store::BLOB_CAP).then_some(bytes)
+    f.take(most + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= most).then_some(bytes)
 }
 
 /// Removes page `path` of the wiki in `shared` when it is a file; a link
 /// put in its place is left, and nothing is removed through one.
 pub fn wiki_remove(shared: &Path, path: &str, projects: &[String]) -> Result<()> {
-    if !is_wiki_page(path, projects) {
+    if !is_synced_wiki_file(path, projects) {
         bail!("not a page of the team's wiki");
     }
     let refused = || anyhow::anyhow!("a page of the wiki cannot be removed");
@@ -2545,6 +2565,37 @@ mod tests {
         std::fs::write(w.join(rel), text).unwrap();
         let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_796_439_600);
         std::fs::File::options().write(true).open(w.join(rel)).unwrap().set_modified(at).unwrap();
+    }
+
+    /// X142 7a: a copy set aside in `conflicts/` reaches no chat: no prompt,
+    /// no list or search of the wiki, no day's copy, and no chat may write
+    /// it; a wiki holding one is still given to chats.
+    #[test]
+    fn a_copy_set_aside_reaches_no_prompt_list_search_or_days_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(root.path()).unwrap();
+        let (dir, shared) = (root.join("t1"), root.join(".shared/w1"));
+        ensure(&dir, &shared).unwrap();
+        let w = wiki(&shared);
+        std::fs::write(w.join("index.md"), "- [Naming](team/naming.md)\n").unwrap();
+        std::fs::write(w.join("team/naming.md"), "# Naming\nkebab case\n").unwrap();
+        std::fs::create_dir_all(w.join("conflicts")).unwrap();
+        std::fs::write(w.join("conflicts/0123456789abcdef.md"), "# Set aside\nzebracopy kept\n").unwrap();
+
+        let w = wiki_ready(&shared).expect("a wiki with conflicts/ is still given to chats");
+        let told = prompt_section(&dir, Some(&w), "2026-12-04", "2026-12-03");
+        assert!(!told.contains("zebracopy") && !told.contains("0123456789abcdef"), "{told}");
+        let paths: Vec<String> = listed(&shared, &[]).into_iter().map(|r| r.0).collect();
+        assert_eq!(paths, ["index.md", "team/naming.md"]);
+        assert_eq!(wiki_search(&shared, &[], "zebracopy").unwrap(), WikiHits { hits: vec![], more: false });
+        assert!(copy_wiki(&shared, "2026-12-05", &[]).unwrap().is_some());
+        let copy = shared.join("history/2026-12-05/wiki");
+        assert!(copy.join("team/naming.md").exists());
+        assert!(!copy.join("conflicts").exists(), "the day's copy holds pages only");
+
+        let p = serde_json::json!({ "hook_event_name": "PreToolUse", "tool_name": "Write", "cwd": root.display().to_string(),
+            "tool_input": { "file_path": format!("{}/conflicts/0123456789abcdef.md", w.display()) } });
+        assert!(matches!(wiki_write(&p, &w, &[]), WikiWrite::NoPage(_)));
     }
 
     /// The wiki's list once the index has read every page.

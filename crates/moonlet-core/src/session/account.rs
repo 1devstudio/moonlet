@@ -2805,7 +2805,7 @@ mod tests {
         let (_homes, mini, book, air) = refereed_account().await;
         let projects = vec!["shop".to_string()];
         let at = |n| moonlet_proto::types::Stamp { ms: 1_000, n, member: "lap.aaaaaa".into() };
-        let version = |n| Version { stamp: at(n), blob: Some(Blob([1; 32])), base: None };
+        let version = |n| Version { stamp: at(n), blob: Some(Blob([1; 32])), base: None, of: None };
         // `printf 'wiki\0ws-1\0team/a.md' | shasum -a 256`
         let page = hex("a0e912a89b3f8e0f748d129fbc82a355a229b9aea36836bd5701dd1f65931c73");
         // `printf 'wiki\0ws-1\0' | shasum -a 256`

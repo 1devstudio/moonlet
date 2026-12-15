@@ -63,7 +63,7 @@ impl TeamFolders {
     /// back to `join`, both while it holds the folders.
     pub async fn put(&self, kind: &str, workspace: &str, account: impl FnOnce() -> Result<Account, RpcError>, join: impl FnOnce(&Log), from: String, members: BTreeSet<String>, pack: Vec<u8>) -> Result<(), RpcError> {
         self.with_folder(kind, workspace, account, join, move |held, a, now| {
-            let is_file = |p: &str| moonlet_core::team_memory::is_wiki_page(p, &a.projects);
+            let is_file = |p: &str| moonlet_core::team_memory::is_synced_wiki_file(p, &a.projects);
             let folder = Folder { kind: &held.kind, workspace: &held.workspace, is_file: &is_file, members: &members, purges: &a.purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
             let got = receive(&held.store, &mut held.head, &folder, &from, &pack, &mut a.clock, now)
                 .map_err(|e| RpcError::new("invalid_params", format!("the offer was refused: {e:?}")))?;
@@ -82,7 +82,7 @@ impl TeamFolders {
     /// blobs of `have` left out.
     pub async fn fetch(&self, kind: &str, workspace: &str, account: impl FnOnce() -> Result<Account, RpcError>, join: impl FnOnce(&Log), have: BTreeSet<Blob>) -> Result<Vec<u8>, RpcError> {
         self.with_folder(kind, workspace, account, join, move |held, a, _| {
-            let is_file = |p: &str| moonlet_core::team_memory::is_wiki_page(p, &a.projects);
+            let is_file = |p: &str| moonlet_core::team_memory::is_synced_wiki_file(p, &a.projects);
             bundle_head(&held.store, &held.head, &have, &is_file).map_err(internal)
         })
         .await
@@ -98,7 +98,7 @@ impl TeamFolders {
             let Held { kind, workspace, store, head, own, own_seen, .. } = held;
             let own = own.get_or_insert_with(|| store.load_own());
             let OwnPlace { shared, projects, index_dir, index_name } = &place;
-            let is_file = |p: &str| moonlet_core::team_memory::is_wiki_page(p, projects);
+            let is_file = |p: &str| moonlet_core::team_memory::is_synced_wiki_file(p, projects);
             let folder = Folder { kind, workspace, is_file: &is_file, members: &members, purges: &a.purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
             let mut member = Member { store, shared, projects, index_dir, index_name, seen: own_seen };
             let round = own_round(&mut member, own, head, &folder, &me, &mut a.clock, now).map_err(|e| RpcError::new("internal", format!("{e:#}")))?;
@@ -282,7 +282,7 @@ impl MemberFolders {
             let offer = {
                 let Place { shared, projects, index_dir, index_name, purges, clock, .. } = &mut p;
                 let mut member = Member { store: &mut m.store, shared, projects, index_dir, index_name, seen: &mut m.seen };
-                let is_file = |path: &str| moonlet_core::team_memory::is_wiki_page(path, projects);
+                let is_file = |path: &str| moonlet_core::team_memory::is_synced_wiki_file(path, projects);
                 let no_members = BTreeSet::new();
                 // The caps and members are the central host's to hold an offer to.
                 let folder = Folder { kind: "wiki", workspace: &ws_owned, is_file: &is_file, members: &no_members, purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
@@ -321,7 +321,7 @@ impl MemberFolders {
             let out = {
                 let Place { shared, projects, index_dir, index_name, clock, leftovers, .. } = &mut p;
                 let mut member = Member { store: &mut m.store, shared, projects, index_dir, index_name, seen: &mut m.seen };
-                let is_file = |path: &str| moonlet_core::team_memory::is_wiki_page(path, projects);
+                let is_file = |path: &str| moonlet_core::team_memory::is_synced_wiki_file(path, projects);
                 match &offer {
                     Some(o) => take_round(&mut member, o, &fetched, &is_file, clock, now),
                     None => {
@@ -420,7 +420,7 @@ mod tests {
         use sha2::{Digest, Sha256};
         let blob = Blob(Sha256::digest(text.as_bytes()).into());
         let stamp = Stamp { ms, n: 0, member: member.into() };
-        let manifest = Manifest::from([(path.to_string(), Version { stamp, blob: Some(blob), base: None })]);
+        let manifest = Manifest::from([(path.to_string(), Version { stamp, blob: Some(blob), base: None, of: None })]);
         encode_bundle(&check(manifest, |_| true).unwrap(), &BTreeMap::from([(blob, text.as_bytes().to_vec())]))
     }
 
@@ -504,7 +504,7 @@ mod tests {
         let day = 86_400_000;
         let old = |path: &str, days: u64| {
             let stamp = Stamp { ms: now - days * day, n: 0, member: "lap".into() };
-            (path.to_string(), Version { stamp, blob: None, base: None })
+            (path.to_string(), Version { stamp, blob: None, base: None, of: None })
         };
         let files = Manifest::from([old("team/gone.md", 31), old("team/recent.md", 29)]);
         let mut store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
