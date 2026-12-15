@@ -488,7 +488,10 @@ pub fn load_mine(store: &Store, clock: &mut Log, now_ms: u64) -> anyhow::Result<
 /// changed since `mine`, its manifest after the last round, detected. Only
 /// the blobs of versions `mine` lacks travel: the central host took the
 /// others already.
-pub fn offer_round(m: &mut Member, mine: &mut Manifest, folder: &Folder, clock: &mut Log, now_ms: u64) -> anyhow::Result<Offer> {
+/// `every_blob` bundles the blob of every page offered, not only of those
+/// changed since the last round: for a central host that lost what it
+/// took (refused the last offer as missing a blob).
+pub fn offer_round(m: &mut Member, mine: &mut Manifest, folder: &Folder, clock: &mut Log, now_ms: u64, every_blob: bool) -> anyhow::Result<Offer> {
     // The store first, then the pages and `mine`: a cleanup that fails
     // leaves `mine` naming what is to purge, so the next round does it
     // again. Before the round sends or takes anything: no blob of it is
@@ -498,14 +501,14 @@ pub fn offer_round(m: &mut Member, mine: &mut Manifest, folder: &Folder, clock: 
         m.store.purge(&mut head, folder.purges, &BTreeSet::new())?;
     }
     let purged = apply_purges(mine, folder, m.shared, m.projects, m.index_dir, m.index_name)?;
-    let (disk, sent, bundle) = offered(m, mine, folder, clock, now_ms)?;
+    let (disk, sent, bundle) = offered(m, mine, folder, clock, now_ms, every_blob)?;
     let have = sent.values().filter_map(|v| v.blob).collect();
     Ok(Offer { bundle, disk, sent, have, purged, marks: marks(mine) })
 }
 
 /// The pages read, what changed since `mine` detected, and the bundle of
 /// that manifest with the blobs of the changed versions only.
-fn offered(m: &mut Member, mine: &Manifest, folder: &Folder, clock: &mut Log, now_ms: u64) -> anyhow::Result<(Disk, Manifest, Vec<u8>)> {
+fn offered(m: &mut Member, mine: &Manifest, folder: &Folder, clock: &mut Log, now_ms: u64, every_blob: bool) -> anyhow::Result<(Disk, Manifest, Vec<u8>)> {
     use anyhow::Context;
     let read = marks(mine);
     let disk = snapshot(m.store, m.shared, m.projects, m.seen, &read)?;
@@ -513,7 +516,7 @@ fn offered(m: &mut Member, mine: &Manifest, folder: &Folder, clock: &mut Log, no
     sent.extend(clears(m.seen, mine, &read, clock, now_ms));
     let checked = crate::synced_folder::check(sent.clone(), folder.is_file).map_err(|e| anyhow::anyhow!("the wiki cannot be offered: {e:?}"))?;
     let mut blobs = BTreeMap::new();
-    for v in sent.iter().filter(|(path, v)| mine.get(*path) != Some(*v)).map(|(_, v)| v) {
+    for v in sent.iter().filter(|(path, v)| every_blob || mine.get(*path) != Some(*v)).map(|(_, v)| v) {
         if let Some(b) = v.blob {
             blobs.insert(b, m.store.get(&b).context("a page's blob is not kept")?);
         }
@@ -635,7 +638,7 @@ pub struct OwnRound {
 pub fn own_round(m: &mut Member, own: &mut Manifest, head: &mut Head, folder: &Folder, me: &str, clock: &mut Log, now_ms: u64) -> anyhow::Result<OwnRound> {
     let purged = apply_purges(own, folder, m.shared, m.projects, m.index_dir, m.index_name)?;
     let read = marks(own);
-    let (disk, sent, bundle) = offered(m, own, folder, clock, now_ms)?;
+    let (disk, sent, bundle) = offered(m, own, folder, clock, now_ms, false)?;
     let received = receive(m.store, head, folder, me, &bundle, clock, now_ms).map_err(|e| anyhow::anyhow!("the central host's own wiki was refused: {e:?}"))?;
     let taken = crate::synced_folder::take(clock, now_ms, &sent, &sent, &head.files);
     let (files, skipped) = write_out(m, &disk, &sent, taken, &read)?;
@@ -1000,6 +1003,7 @@ mod tests {
         clock: Log,
         mine: Manifest,
         seen: Seen,
+        every_blob: bool,
     }
 
     impl Host {
@@ -1008,7 +1012,7 @@ mod tests {
             std::fs::create_dir_all(team.path().join(".shared/ws-1/wiki/team")).unwrap();
             std::fs::create_dir_all(team.path().join(".shared/ws-1/wiki/projects")).unwrap();
             let store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
-            Host { team, store, clock: Log::new(name), mine: Manifest::new(), seen: Seen::new() }
+            Host { team, store, clock: Log::new(name), mine: Manifest::new(), seen: Seen::new(), every_blob: false }
         }
 
         fn shared(&self) -> std::path::PathBuf {
@@ -1030,7 +1034,7 @@ mod tests {
             let shared = self.shared();
             let mut member = Member { store: &mut self.store, shared: &shared, projects: &[], index_dir: &shared, index_name: "index.json", seen: &mut self.seen };
             let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
-            let offer = offer_round(&mut member, &mut self.mine, &folder, &mut self.clock, now).unwrap();
+            let offer = offer_round(&mut member, &mut self.mine, &folder, &mut self.clock, now, self.every_blob).unwrap();
             let me = self.clock.member().to_string();
             let got = receive(&c.store, &mut c.head, &folder, &me, &offer.bundle, &mut c.clock, now)?;
             let fetched = bundle_head(&c.store, &c.head, &offer.have, &|_| true).unwrap();
@@ -1042,6 +1046,26 @@ mod tests {
         fn round(&mut self, c: &mut Central, now: u64) -> Result<Received, Refused> {
             self.round_sent(c, now).map(|(got, _)| got)
         }
+    }
+
+    /// A central host that lost what it took (stopped before its head was
+    /// written) refuses the member's next offer as missing a blob; the
+    /// offer after that carries every page's blob, and the page reaches
+    /// the other hosts again.
+    #[test]
+    fn a_member_whose_central_host_lost_what_it_took_sends_every_page_again() {
+        let mut c = Central::new();
+        let mut lap = Host::new("lap");
+        lap.write("team/a.md", "from lap");
+        lap.round(&mut c, T0).unwrap();
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        assert_eq!(lap.round(&mut c, T0 + 1).err(), Some(Refused::MissingBlob));
+        lap.every_blob = true;
+        lap.round(&mut c, T0 + 2).unwrap();
+        let mut mini = Host::new("mini");
+        mini.round(&mut c, T0 + 3).unwrap();
+        assert_eq!(mini.page("team/a.md").as_deref(), Some("from lap"));
     }
 
     /// A member whose head and nights cannot be read takes the central
@@ -1176,7 +1200,7 @@ mod tests {
         let shared = lap.shared();
         let mut member = Member { store: &mut lap.store, shared: &shared, projects: &[], index_dir: &shared, index_name: "index.json", seen: &mut lap.seen };
         let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
-        let offer = offer_round(&mut member, &mut lap.mine, &folder, &mut lap.clock, T0 + 1).unwrap();
+        let offer = offer_round(&mut member, &mut lap.mine, &folder, &mut lap.clock, T0 + 1, false).unwrap();
         let fetched = bundle_head(&c.store, &c.head, &BTreeSet::from([one]), &|_| true).unwrap();
         assert!(take_round(&mut member, &offer, &fetched, &|_| true, &mut lap.clock, T0 + 1).is_err());
         assert_eq!((lap.page("team/a.md"), lap.page("team/b.md")), (None, None), "no page written");
@@ -1204,7 +1228,7 @@ mod tests {
         let shared = lap.shared();
         let mut member = Member { store: &mut lap.store, shared: &shared, projects: &[], index_dir: &shared, index_name: "index.json", seen: &mut lap.seen };
         let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
-        let offer = offer_round(&mut member, &mut lap.mine, &folder, &mut lap.clock, T0 + 2).unwrap();
+        let offer = offer_round(&mut member, &mut lap.mine, &folder, &mut lap.clock, T0 + 2, false).unwrap();
         let fetched = bundle_head(&c.store, &c.head, &offer.have, &|_| true).unwrap();
         assert!(take_round(&mut member, &offer, &fetched, &|_| true, &mut lap.clock, T0 + 2).is_err());
         lap.round(&mut c, T0 + 3).unwrap();
@@ -1311,6 +1335,22 @@ mod tests {
         assert_eq!(c.head.files["team/a.md"].blob, Some(sha(b"central's edit")));
         let copy = c.head.files.keys().find(|p| p.starts_with("conflicts/")).unwrap().clone();
         assert_eq!(c.page("team/a.md"), Some(marked(&copy, "central's edit")));
+    }
+
+    /// The central host stopped before its head was written: its own record
+    /// still names a page the head and the store lost. Its next round takes
+    /// the page in again, and a member gets it.
+    #[test]
+    fn a_central_host_that_lost_its_head_takes_its_own_pages_in_again() {
+        let mut c = Central::new();
+        c.write("team/a.md", "central's page");
+        c.own_round(T0);
+        c.head = Head::default();
+        c.store.sweep(&c.head, &BTreeSet::new()).unwrap();
+        c.own_round(T0 + 1);
+        let mut lap = Host::new("lap");
+        lap.round(&mut c, T0 + 2).unwrap();
+        assert_eq!(lap.page("team/a.md").as_deref(), Some("central's page"));
     }
 
     /// X142 6c-central: the central host's teammate and a member edit one
@@ -1734,7 +1774,7 @@ mod tests {
         let shared = mini.shared();
         let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
         let mut member = Member { store: &mut mini.store, shared: &shared, projects: &[], index_dir: &shared, index_name: "index.json", seen: &mut mini.seen };
-        assert!(offer_round(&mut member, &mut mini.mine, &folder, &mut mini.clock, T0 + 2).is_err());
+        assert!(offer_round(&mut member, &mut mini.mine, &folder, &mut mini.clock, T0 + 2, false).is_err());
         std::fs::remove_dir_all(&lock).unwrap();
         mini.round(&mut c, T0 + 3).unwrap();
         assert_eq!((mini.page("team/x.md"), mini.store.get(&sha(b"# Secret plan\n"))), (None, None));

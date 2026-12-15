@@ -225,6 +225,9 @@ struct Mine {
     /// Its head and nights could not be read: its next round takes the
     /// central host's head as its tree and offers nothing.
     adopt: bool,
+    /// The central host refused its last offer as missing a blob (it lost
+    /// what it took): the next offer carries every page's blob.
+    every_blob: bool,
 }
 
 /// Where a member's wiki of one workspace lives on this host.
@@ -271,13 +274,13 @@ impl MemberFolders {
                 Some(m) => m,
                 None => match Store::open(&p.team, "wiki", &ws_owned, &p.workspaces) {
                     Ok(store) => match load_mine(&store, &mut p.clock, now) {
-                        Ok(mine) => Mine { store, mine, night: None, seen: Seen::new(), adopt: false },
+                        Ok(mine) => Mine { store, mine, night: None, seen: Seen::new(), adopt: false, every_blob: false },
                         // Only a head and nights that are lost: any other
                         // error is tried again at the next tick.
                         Err(e) if !moonlet_core::synced_store::needs_resync(&e) => return (None, Err(e), p),
                         Err(e) => {
                             tracing::warn!("a synced folder takes its central host's tree: {e:#}");
-                            Mine { store, mine: Manifest::new(), night: None, seen: Seen::new(), adopt: true }
+                            Mine { store, mine: Manifest::new(), night: None, seen: Seen::new(), adopt: true, every_blob: false }
                         }
                     },
                     Err(e) => return (None, Err(e), p),
@@ -293,7 +296,7 @@ impl MemberFolders {
                 let no_members = BTreeSet::new();
                 // The caps and members are the central host's to hold an offer to.
                 let folder = Folder { kind: "wiki", workspace: &ws_owned, is_file: &is_file, members: &no_members, purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
-                offer_round(&mut member, &mut m.mine, &folder, clock, now)
+                offer_round(&mut member, &mut m.mine, &folder, clock, now, m.every_blob)
             };
             (Some(m), offer.map(Some), p)
         })
@@ -317,6 +320,9 @@ impl MemberFolders {
         let fetched = match fetched {
             Ok(f) => f,
             Err(e) => {
+                // Kept until a round goes through: a link lost on the way
+                // to the next offer leaves it set.
+                m.every_blob |= format!("{e:#}").contains("MissingBlob");
                 held.insert(ws.to_string(), m);
                 return (Err(e), p.clock);
             }
@@ -340,6 +346,7 @@ impl MemberFolders {
             let round = out.map(|(mine, skipped)| {
                 m.mine = mine;
                 m.adopt = false;
+                m.every_blob = false;
                 Round { skipped, purged: offer.as_ref().is_some_and(|o| !o.purged.is_empty()) }
             });
             (m, round, p.clock)
@@ -758,7 +765,7 @@ mod tests {
         let load = || Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap().load(&mut Log::new("mini"), 0, &Purges::default());
         assert!(load().is_err_and(|e| moonlet_core::synced_store::needs_resync(&e)));
         let folders = MemberFolders::default();
-        let mine = Mine { store, mine: Manifest::new(), night: None, seen: Seen::new(), adopt: true };
+        let mine = Mine { store, mine: Manifest::new(), night: None, seen: Seen::new(), adopt: true, every_blob: false };
         folders.held.lock().await.insert("ws-1".into(), mine);
         folders.tick(Some("2026-12-12")).await;
         assert!(load().is_err_and(|e| moonlet_core::synced_store::needs_resync(&e)), "still lost");
