@@ -241,6 +241,8 @@ export function restoreAccount(w: World, before: { workspaces: string[]; section
 interface Baseline {
   workspaces: string[];
   sections: string[];
+  /** The sections of each workspace, by its id. */
+  sectionsOf: Record<string, string[]>;
   projects: string[];
   /** Each session's saved tabs (`session.update`'s layout), by id. */
   layouts: Record<string, unknown>;
@@ -251,9 +253,12 @@ interface Baseline {
 const baselineFile = (w: World) => join(w.root, "baseline.json");
 const readBaseline = (w: World) => JSON.parse(readFileSync(baselineFile(w), "utf8")) as Baseline;
 
+const sectionsOf = (w: World) => Object.fromEntries(rpc<{ id: string; section_ids: string[] }[]>(w, "workspace.list", {}).map((x) => [x.id, x.section_ids]));
+
 function takeBaseline(w: World) {
   const baseline: Baseline = {
     ...accountSnapshot(w),
+    sectionsOf: sectionsOf(w),
     projects: rpc<{ id: string }[]>(w, "project.list", {}).map((p) => p.id),
     layouts: Object.fromEntries(rpc<{ id: string; layout?: unknown }[]>(w, "session.list", {}).map((s) => [s.id, s.layout ?? null])),
     defaults: rpc<Record<string, string>>(w, "claude.defaults", {}),
@@ -309,21 +314,20 @@ const WINDOW_STATE: Record<string, string> = {
 };
 
 /** Navigates the window and waits until the page at `url` is the one there.
- *  The driver does not wait for the load, so the old page may still answer:
- *  the wait asks the page itself which one it is. */
+ *  The driver does not wait for the load, so the old page may still answer.
+ *  `getUrl` asks in one call; `execute` takes two, and waits 30 s for its
+ *  answer when the page changes between them. */
 async function goTo(url: string) {
   await browser.url(url);
-  await browser.waitUntil(() => browser.execute((u: string) => location.href === u && document.readyState === "complete", url), {
-    timeout: 30_000,
-    timeoutMsg: `the window did not load ${url}`,
-  });
+  await browser.waitUntil(async () => (await browser.getUrl()) === url, { timeout: 30_000, timeoutMsg: `the window did not load ${url}` });
 }
 
 /** Leaves the app for a page of its origin that runs no script, its style
- *  sheet: localStorage is the app's there, and no app is left to write. */
+ *  sheet: localStorage is the app's there, and no app is left to write. A
+ *  reset that failed has left the window there already. */
 async function leaveApp() {
-  const sheet = $('link[rel="stylesheet"]');
-  await sheet.waitForExist({ timeout: 30_000 });
+  if (new URL(await browser.getUrl()).pathname.endsWith(".css")) return;
+  await $('link[rel="stylesheet"]').waitForExist({ timeout: 30_000 });
   await goTo(await browser.execute(() => document.querySelector<HTMLLinkElement>('link[rel="stylesheet"]')!.href));
 }
 
@@ -360,6 +364,12 @@ function resetToBaseline(w: World) {
   // section and workspace.
   for (const s of addedSessions()) attempt("session.archive", { id: s.id, remove_worktree: false });
   for (const p of addedProjects()) attempt("project.remove", { id: p.id });
+  // A first section a spec moved into a workspace it made goes home, as a
+  // workspace with a section in it cannot be deleted.
+  const held = sectionsOf(w);
+  for (const [home, ids] of Object.entries(baseline.sectionsOf)) {
+    for (const id of ids) if (!held[home]?.includes(id) && Object.values(held).some((x) => x.includes(id))) rpc(w, "section.move", { id, workspace_id: home });
+  }
   refused.push(...restoreAccount(w, baseline));
   const account = accountSnapshot(w);
   const left = [
