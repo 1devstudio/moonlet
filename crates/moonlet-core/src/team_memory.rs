@@ -687,12 +687,17 @@ pub fn put_day(shared: &Path, day: &str, pages: &std::collections::BTreeMap<Stri
 /// copied. Only files are removed, none through a link; returns how many.
 pub fn purge_days(shared: &Path, gone: impl Fn(&str, &str) -> bool) -> usize {
     let Ok((home, base)) = in_team(shared, "") else { return 0 };
+    let history = format!("{base}/history");
+    // No copy is made or replaced meanwhile.
+    let Ok(Some(_lock)) = confined(&home, &history).and_then(|h| CopyLock::take(&h.join(COPY_LOCK), &format!("{history}/{COPY_LOCK}"))) else { return 0 };
     let mut removed = 0;
     for day in wiki_days(shared) {
-        let Ok(dir) = confined(&home, &format!("{base}/history/{day}/wiki")) else { continue };
-        let mut stack = vec![(dir.clone(), String::new())];
+        let top = format!("{history}/{day}/wiki");
+        let mut stack = vec![String::new()];
         let mut seen = 0;
-        while let Some((at, rel)) = stack.pop() {
+        while let Some(rel) = stack.pop() {
+            // Looked at again, no link on the way, just before it is read.
+            let Ok(at) = confined(&home, &if rel.is_empty() { top.clone() } else { format!("{top}/{rel}") }) else { continue };
             for e in std::fs::read_dir(&at).into_iter().flatten().flatten() {
                 seen += 1;
                 if seen > 2 * crate::synced_folder::MAX_FILES {
@@ -701,9 +706,9 @@ pub fn purge_days(shared: &Path, gone: impl Fn(&str, &str) -> bool) -> usize {
                 let name = e.file_name().to_string_lossy().into_owned();
                 let path = if rel.is_empty() { name } else { format!("{rel}/{name}") };
                 match std::fs::symlink_metadata(e.path()) {
-                    Ok(m) if m.is_dir() => stack.push((e.path(), path)),
+                    Ok(m) if m.is_dir() => stack.push(path),
                     Ok(m) if m.is_file() && gone(&day, &path) => {
-                        if std::fs::remove_file(e.path()).is_ok() {
+                        if confined(&home, &format!("{top}/{path}")).is_ok_and(|f| std::fs::remove_file(f).is_ok()) {
                             removed += 1;
                         }
                     }
@@ -2045,6 +2050,12 @@ mod tests {
         assert!(!shared.join("history/2026-12-10/wiki/team/secret.md").exists());
         assert!(shared.join("history/2026-12-10/wiki/projects/shop/x.md").is_file());
         assert!(shared.join("history/2026-12-12/wiki/team/secret.md").is_file());
+        // A link in a day leads the purge nowhere: the file it reaches stays.
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.md"), "elsewhere\n").unwrap();
+        std::os::unix::fs::symlink(outside.path(), shared.join("history/2026-12-12/wiki/linked")).unwrap();
+        assert_eq!(purge_days(&shared, |_, path| path == "linked/secret.md"), 0);
+        assert!(outside.path().join("secret.md").is_file());
     }
 
     /// X142 phase 2: thirty days of copies are kept; the 31st day drops the
