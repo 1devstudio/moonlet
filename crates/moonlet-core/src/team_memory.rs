@@ -477,6 +477,7 @@ pub fn copy_wiki(shared: &Path, day: &str, projects: &[String]) -> Result<Option
             // Read only: a redirect cannot change a copy (X142).
             write_mode(&home, &format!("{tmp}/{rel}"), &text, 0o400)?;
         }
+        write_mode(&home, &format!("{tmp}/{WRITTEN}"), &crate::account::now_ms().to_string(), 0o400)?;
         // Still the folder this copy made, or some pages went with another.
         if std::fs::symlink_metadata(confined(&home, &tmp)?).map(|m| m.ino()).ok() != Some(made_as) {
             bail!("the copy of {day} was changed by someone else while it was made, and is dropped");
@@ -596,17 +597,21 @@ pub fn wiki_days(shared: &Path) -> Vec<String> {
     days_in(&home, &history, |d| is_day(d) && confined(&home, &format!("{history}/{d}/wiki")).is_ok_and(|c| std::fs::symlink_metadata(c).is_ok_and(|m| m.is_dir())))
 }
 
-/// When day `day`'s copy of the wiki of `shared` was written, by its
-/// folder's change time, in ms; none for a day with no copy or a link.
+/// The file in a day's copy of the wiki that says when the copy was
+/// written, in ms (X142 10c): set once as it is made, never moved by what
+/// is removed from it after. No page, so never sent nor purged.
+const WRITTEN: &str = ".written";
+
+/// When day `day`'s copy of the wiki of `shared` was written, in ms, as
+/// its [`WRITTEN`] file says; none for a copy without one.
 pub fn day_written_ms(shared: &Path, day: &str) -> Option<u64> {
     let (home, base) = in_team(shared, "").ok()?;
     if !is_day(day) {
         return None;
     }
-    let copy = confined(&home, &format!("{base}/history/{day}/wiki")).ok()?;
-    let m = std::fs::symlink_metadata(copy).ok().filter(|m| m.is_dir())?;
-    let at = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
-    u64::try_from(at.as_millis()).ok()
+    let file = confined(&home, &format!("{base}/history/{day}/wiki/{WRITTEN}")).ok()?;
+    std::fs::symlink_metadata(&file).ok().filter(|m| m.is_file() && m.len() <= 20)?;
+    std::fs::read_to_string(file).ok()?.trim().parse().ok()
 }
 
 /// The pages of day `day`'s copy of the wiki of `shared`, path to text,
@@ -664,6 +669,7 @@ pub fn put_day(shared: &Path, day: &str, pages: &std::collections::BTreeMap<Stri
         for (rel, text) in pages {
             write_mode(&home, &format!("{tmp}/{rel}"), text, 0o400)?;
         }
+        write_mode(&home, &format!("{tmp}/{WRITTEN}"), &crate::account::now_ms().to_string(), 0o400)?;
         make_folders(&home, &format!("{history}/{day}"))?;
         let to = confined(&home, &format!("{history}/{day}/wiki"))?;
         // The copy there moves aside first, then goes: the day is never
@@ -732,6 +738,10 @@ pub fn purge_days(shared: &Path, gone: impl Fn(&str, &str) -> bool) -> Result<us
                     break 'days;
                 }
                 let name = e.file_name().to_string_lossy().into_owned();
+                // No dot file is a page: the copy's write time stays.
+                if name.starts_with('.') {
+                    continue;
+                }
                 let path = if rel.is_empty() { name } else { format!("{rel}/{name}") };
                 match std::fs::symlink_metadata(e.path()) {
                     Ok(m) if m.is_dir() => stack.push(path),
@@ -1964,7 +1974,8 @@ mod tests {
         files.sort();
         folders.sort();
         // Read only, so a redirect cannot change a copy without a chmod.
-        assert_eq!(files, ["index.md 400", "projects/storefront/checkout.md 400", "team/naming.md 400"]);
+        // With the record of when it was written (X142 10c).
+        assert_eq!(files, [".written 400", "index.md 400", "projects/storefront/checkout.md 400", "team/naming.md 400"]);
         assert_eq!(folders, [("projects".to_string(), 0o700), ("projects/storefront".to_string(), 0o700), ("team".to_string(), 0o700)]);
         assert_eq!(std::fs::metadata(&copy).unwrap().permissions().mode() & 0o777, 0o700);
         assert_eq!(std::fs::read_to_string(copy.join("team/naming.md")).unwrap(), "real\n");
@@ -2031,7 +2042,7 @@ mod tests {
         let mut names: Vec<String> = std::fs::read_dir(copy.join("team")).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
         names.sort();
         assert_eq!(names, ["naming.md"]);
-        assert_eq!(std::fs::read_dir(&copy).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).filter(|n| n.starts_with('.')).count(), 0);
+        assert_eq!(std::fs::read_dir(&copy).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).filter(|n| n.starts_with('.') && n != ".written").count(), 0, "no planted dot file");
         assert_eq!(std::fs::read_to_string(copy.join("index.md")).unwrap(), "- [Naming](team/naming.md)\n");
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1, "nothing written outside");
     }
@@ -2146,6 +2157,30 @@ mod tests {
         assert_eq!(purge_days(&shared, |_, path| path == "team/secret.md"), Err(0));
         std::fs::set_permissions(&team, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(purge_days(&shared, |_, path| path == "team/secret.md"), Ok(1));
+        assert!(!team.join("secret.md").exists());
+    }
+
+    /// X142 10c: a day named by a date after a purge, whose copy was
+    /// written before it, is reached by the copy's write time; a try that
+    /// removed some of its pages but not all keeps reaching the rest.
+    #[test]
+    fn a_purge_retried_on_a_day_written_before_it_reaches_the_pages_left() {
+        use crate::synced_folder::{Purge, Purges};
+        use std::os::unix::fs::PermissionsExt;
+        let (_root, _dir, shared) = folders();
+        std::fs::write(wiki(&shared).join("index.md"), "- secret\n").unwrap();
+        std::fs::write(wiki(&shared).join("team/secret.md"), "secret\n").unwrap();
+        assert!(copy_wiki(&shared, "2027-03-01", &[]).unwrap().is_some());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let now = crate::account::now_ms();
+        let purges = Purges::new([Purge::folder("wiki", "ws-1", moonlet_proto::types::Stamp { ms: now, n: 0, member: "mini".into() })]);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let gone = |day: &str, path: &str| purges.reaches_day("wiki", "ws-1", path, day, day_written_ms(&shared, day));
+        let team = shared.join("history/2027-03-01/wiki/team");
+        std::fs::set_permissions(&team, std::fs::Permissions::from_mode(0o500)).unwrap();
+        assert_eq!(purge_days(&shared, gone), Err(1), "the index went, the page stayed");
+        std::fs::set_permissions(&team, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(purge_days(&shared, gone), Ok(1));
         assert!(!team.join("secret.md").exists());
     }
 
