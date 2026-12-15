@@ -267,7 +267,9 @@ struct StoredDevice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     minted_by: Option<String>,
     /// The worker id this worker link was made for, the only one it
-    /// registers (X142 6c-register); none on one made before.
+    /// registers (X142 6c-register); none on one made before. On a paired
+    /// Mac, the one id its worker links are made for, the first it named
+    /// (X142 10c).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     worker: Option<String>,
     /// Until this worker link is first used: that use removes `minted_by`,
@@ -871,9 +873,17 @@ impl Mobile {
             let mut next = data.clone();
             let asker = next
                 .devices
-                .iter()
+                .iter_mut()
                 .find(|d| d.id == device && d.kind == DeviceKind::Desktop && !d.worker_link)
                 .ok_or_else(|| RpcError::new("forbidden", "only a paired Mac's daemon asks for a worker link"))?;
+            // One worker id per paired Mac: never another Mac's, held or
+            // not yet.
+            if let Some(id) = &worker {
+                match &asker.worker {
+                    Some(own) if own != id => return Err(RpcError::new("forbidden", "this Mac's links are made for another worker id")),
+                    _ => asker.worker = Some(id.clone()),
+                }
+            }
             let name = asker.name.clone();
             let gone: Vec<String> = next
                 .devices
