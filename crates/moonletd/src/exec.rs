@@ -2228,9 +2228,21 @@ async fn execute(
     {
         Ok(c) => c,
         Err(e) => {
+            // A program not found says where it was looked for: the PATH
+            // is the daemon's, not the agent's shell's. Any other reason
+            // has nothing to do with it.
+            // (A program that is on the PATH but cannot start, as a script
+            // whose interpreter is missing, is not a PATH's fault either.)
+            let path = cmd.env.get("PATH").map(String::as_str);
+            let looked = match e.kind() {
+                std::io::ErrorKind::NotFound if !found(&cmd.argv[0], &cmd.cwd, path) => {
+                    format!("; PATH searched: {}", path.unwrap_or("(none)"))
+                }
+                _ => String::new(),
+            };
             send(
                 2,
-                format!("moonlet: cannot run {}: {e}\n", cmd.argv[0]).into_bytes(),
+                format!("moonlet: cannot run {}: {e}{looked}\n", cmd.argv[0]).into_bytes(),
             );
             return (127, false);
         }
