@@ -97,6 +97,8 @@ pub struct Daemon {
     wiki_kick: Arc<tokio::sync::Notify>,
     /// The digests of the wiki's days this host has read (X142 9a).
     wiki_days: Arc<crate::team_files::DayDigests>,
+    /// Each member's folder requests this minute (X142 10c).
+    folder_rate: crate::team_files::FolderRate,
     /// Copies of every member's sessions on the central host (X72).
     pub session_copies: Arc<crate::session_copies::SessionCopies>,
     /// One look at a time for sessions another member now owns (X73).
@@ -1425,6 +1427,7 @@ impl Daemon {
             member_folders: Default::default(),
             wiki_kick: Default::default(),
             wiki_days: Default::default(),
+            folder_rate: Default::default(),
             session_copies,
             letting_go: Default::default(),
             bringing_back: Default::default(),
@@ -3987,6 +3990,9 @@ impl Daemon {
         // offered would count as this host's.
         if self.claims_this_host(&worker) {
             return Err(refused());
+        }
+        if !self.folder_rate.allow(&worker, method == m::FOLDER_DAY, moonlet_core::account::now_ms()) {
+            return Err(RpcError::new("busy", "too many synced folder requests from this Mac; it tries again shortly"));
         }
         if !self.sessions.has_account() {
             return Err(RpcError::new("no_account", "this host shares no account"));

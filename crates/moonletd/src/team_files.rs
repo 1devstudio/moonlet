@@ -451,6 +451,35 @@ impl MemberFolders {
     }
 }
 
+/// How many folder requests a member may make a minute (X142 10c): a
+/// day's copy is bundled whole at each `folder.day`, so few of those.
+pub const FOLDER_DAYS_A_MINUTE: u32 = 30;
+pub const FOLDER_REQUESTS_A_MINUTE: u32 = 600;
+
+/// Each member's folder requests in the current minute, by its log name.
+#[derive(Default)]
+pub struct FolderRate {
+    counts: std::sync::Mutex<HashMap<(String, bool), (u64, u32)>>,
+}
+
+impl FolderRate {
+    /// Whether `member` may make a request now, `day` for a `folder.day`;
+    /// counted when it may.
+    pub fn allow(&self, member: &str, day: bool, now_ms: u64) -> bool {
+        let minute = now_ms / 60_000;
+        let most = if day { FOLDER_DAYS_A_MINUTE } else { FOLDER_REQUESTS_A_MINUTE };
+        let mut counts = self.counts.lock().unwrap();
+        // Only this minute's counts are kept.
+        counts.retain(|_, (at, _)| *at == minute);
+        let (_, n) = counts.entry((member.to_string(), day)).or_insert((minute, 0));
+        if *n >= most {
+            return false;
+        }
+        *n += 1;
+        true
+    }
+}
+
 /// The digest of each day's copy of a workspace's wiki this host has read
 /// (X142 9a): a day's copy is not read again until the wiki's re-read
 /// clears them, so a copy edited by hand is found then. A digest a day was
@@ -724,6 +753,22 @@ mod tests {
     use moonlet_proto::types::Stamp;
     use std::collections::BTreeMap;
     use std::sync::Mutex;
+
+    /// X142 10c: a member makes at most 30 `folder.day` and 600 other
+    /// folder requests a minute; the next minute it may again, and another
+    /// member is counted apart.
+    #[test]
+    fn a_member_is_held_to_its_folder_requests_a_minute() {
+        let rate = FolderRate::default();
+        let t0 = 1_800_000_000_000;
+        assert!((0..30).all(|i| rate.allow("lap", true, t0 + i)));
+        assert!(!rate.allow("lap", true, t0 + 30));
+        assert!(rate.allow("air", true, t0 + 31));
+        assert!((0..600).all(|i| rate.allow("lap", false, t0 + i)));
+        assert!(!rate.allow("lap", false, t0 + 700));
+        assert!(rate.allow("lap", true, t0 + 60_000));
+        assert!(rate.allow("lap", false, t0 + 60_000));
+    }
 
     /// A page `path` made by `member` at `ms`, as a bundle.
     fn page(path: &str, text: &str, ms: u64, member: &str) -> Vec<u8> {
