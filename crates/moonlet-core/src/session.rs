@@ -3492,12 +3492,14 @@ impl SessionManager {
         // Only a Claude chat's conversation can go on as a new one; a chat of
         // another agent starts afresh as that agent's.
         let claude = |t: &&TerminalInfo| t.agent.as_deref() == Some("claude");
-        let chats: Vec<moonlet_proto::types::ChatState> = infos
+        // With the folder each conversation is in: the profile its chat last
+        // ran in, until a message carries it to the workspace's new one (X33).
+        let (chats, folders): (Vec<moonlet_proto::types::ChatState>, Vec<PathBuf>) = infos
             .iter()
             .filter(|t| t.chat)
             .filter(claude)
-            .filter_map(|t| self.chats.get().and_then(|c| c.state(t.id).ok()))
-            .collect();
+            .filter_map(|t| self.chats.get().and_then(|c| Some((c.state(t.id).ok()?, c.claude_folder(t.id).ok()?))))
+            .unzip();
         let fresh_chats: Vec<String> = infos.iter().filter(|t| t.chat && !claude(t)).filter_map(|t| t.agent.clone()).collect();
         let agents: Vec<String> = infos.iter().filter(|t| !t.chat && t.kind == TerminalKind::Agent).filter_map(|t| t.agent.clone()).collect();
         let req = SessionCreate {
@@ -3517,7 +3519,7 @@ impl SessionManager {
         let (patterns, _, _) = self.copied_files(&repo.identity);
         let from = PathBuf::from(&src.path);
         let projects = self.claude_dir(&src.id).join("projects");
-        let conversations: Vec<String> = chats.iter().filter_map(|c| c.agent_session.clone()).collect();
+        let conversations: Vec<(String, PathBuf)> = chats.iter().zip(folders).filter_map(|(c, f)| Some((c.agent_session.clone()?, f))).collect();
         let prepare = move |ws: Session| async move {
             let to = PathBuf::from(&ws.path);
             let theirs = crate::sync::snapshot(&from, u64::MAX, &patterns).await?;
@@ -3525,8 +3527,9 @@ impl SessionManager {
             if theirs.tree != ours.tree {
                 crate::sync::apply(&to, &ours.tree, &theirs.tree).await?;
             }
-            let (here, there) = (projects.join(crate::transcript::project_folder(&from)), projects.join(crate::transcript::project_folder(&to)));
-            for id in &conversations {
+            let there = projects.join(crate::transcript::project_folder(&to));
+            for (id, folder) in &conversations {
+                let here = folder.join("projects").join(crate::transcript::project_folder(&from));
                 crate::transcript::copy_transcript(&here, &there, id)?;
             }
             Ok(())
@@ -5221,6 +5224,37 @@ mod tests {
         wait_until("the queue never emptied", || chats.state(chat).is_ok_and(|st| st.queued.is_empty())).await;
         chats.send(chat, "again", &[]).unwrap();
         assert_eq!(nth_line(&env, 2).await, folder(&home, "claude-private"));
+    }
+
+    /// X33: a conversation Claude no longer has in the old profile starts
+    /// anew, whatever an earlier switch left of it in the new one.
+    #[tokio::test]
+    async fn a_conversation_gone_from_the_old_profile_is_not_resumed_from_an_older_copy() {
+        let (repo, home, mgr, chats) = structured().await;
+        let (s, ws, private) = session_in_work(&repo, &home, &mgr, &chats).await;
+        std::fs::remove_file(transcript_in(&home, "claude-work", &s)).unwrap();
+        let older = transcript_in(&home, "claude-private", &s);
+        std::fs::create_dir_all(older.parent().unwrap()).unwrap();
+        std::fs::write(older, "{\"type\":\"user\"}\n").unwrap();
+
+        set_profile(&mgr, &ws, Some(&private));
+        chats.send(s.terminals[0], "again", &[]).unwrap();
+
+        let args = nth_line(&Path::new(&s.path).join("claude-args"), 2).await;
+        assert!(!args.contains("--resume"), "{args}");
+    }
+
+    /// X33, X112: a fork made after a profile switch, before the next
+    /// message, has the conversation the old profile still holds.
+    #[tokio::test]
+    async fn a_fork_made_right_after_a_profile_switch_has_the_conversation() {
+        let (repo, home, mgr, chats) = structured().await;
+        let (s, ws, private) = session_in_work(&repo, &home, &mgr, &chats).await;
+        set_profile(&mgr, &ws, Some(&private));
+
+        let fork = mgr.fork_session(&s.id).await.unwrap();
+
+        assert_eq!(std::fs::read_to_string(transcript_in(&home, "claude-private", &fork)).unwrap(), "{\"type\":\"user\"}\n");
     }
 
     /// X143: a fake `claude` whose claude.ai connector needs sign-in until

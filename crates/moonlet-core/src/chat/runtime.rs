@@ -1757,12 +1757,17 @@ impl ChatManager {
             let session = inner.state.agent_session.clone().context("Claude has no conversation to ask about yet")?;
             let running = inner.state.items.iter().rev().filter_map(|i| i.tool.as_ref()).find(|t| t.status == "running").map(|t| t.summary.clone());
             // A conversation kept in another profile's folder cannot be resumed
-            // until the next message carries it over (X33).
-            let launch = self.launch(&inner);
-            if launch.env.get(crate::profiles::CONFIG_DIR_VAR) != inner.cfg.config_dir.as_ref() {
+            // until the next message carries it over (X33). A chat at work
+            // stays in its profile, and so does an aside about it.
+            let mut launch = self.launch(&inner);
+            if self.profile_changed(&inner) {
                 let now = launch.profile.unwrap_or_else(|| "the default Claude profile".into());
                 bail!("This conversation is in another Claude profile: send Claude a message to switch to {now}.");
             }
+            match &inner.cfg.config_dir {
+                Some(dir) => launch.env.insert(crate::profiles::CONFIG_DIR_VAR.into(), dir.clone()),
+                None => launch.env.remove(crate::profiles::CONFIG_DIR_VAR),
+            };
             let args = super::claude::aside_args(&inner.cfg, &session, question, running.as_deref());
             let env = self.agent_env(id, &inner, launch.env);
             ("claude".to_string(), args, inner.cfg.cwd.clone(), env)
@@ -1774,18 +1779,36 @@ impl ChatManager {
         super::claude::aside_answer(&String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr))
     }
 
+    /// Puts chat `id`'s conversation in the profile its session uses now,
+    /// when a switch left it in another one (X33): for a session that moves
+    /// before its next message would carry it over (X73).
+    pub fn carry_to_current_profile(&self, id: TerminalId) {
+        let Ok(chat) = self.get(id) else { return };
+        let inner = chat.inner.lock().unwrap();
+        let Some(conversation) = inner.state.agent_session.clone().filter(|_| inner.cfg.agent == "claude") else { return };
+        let config_dir = self.launch(&inner).env.get(crate::profiles::CONFIG_DIR_VAR).cloned();
+        if config_dir != inner.cfg.config_dir {
+            self.carry_conversation(&inner, config_dir.as_deref(), &conversation);
+        }
+    }
+
     /// Copies conversation `id` from the profile folder the chat last ran in
-    /// to `config_dir`, the one it starts in now (X33). Whether Claude can
-    /// resume it there.
+    /// to `config_dir`, the one it starts in now (X33). False when there was
+    /// none to copy: what an earlier switch left there is out of date. A
+    /// link is not followed, as elsewhere transcripts are moved.
     fn carry_conversation(&self, inner: &Inner, config_dir: Option<&str>, id: &str) -> bool {
         let project = crate::transcript::project_folder(Path::new(&inner.cfg.cwd));
         let folder = |dir: Option<&str>| crate::profiles::claude_folder(dir, self.terms.base_env()).join("projects").join(&project);
-        let there = folder(config_dir);
-        if let Err(e) = crate::transcript::copy_transcript(&folder(inner.cfg.config_dir.as_deref()), &there, id) {
+        let (here, there) = (folder(inner.cfg.config_dir.as_deref()), folder(config_dir));
+        let file = format!("{id}.jsonl");
+        if !std::fs::symlink_metadata(here.join(&file)).is_ok_and(|m| m.is_file()) {
+            return false;
+        }
+        if let Err(e) = crate::transcript::copy_transcript(&here, &there, id) {
             tracing::warn!("cannot copy a conversation to its new Claude profile: {e:#}");
             return false;
         }
-        there.join(format!("{id}.jsonl")).is_file()
+        there.join(file).is_file()
     }
 
     fn spawn(&self, chat: &Arc<Chat>, inner: &mut Inner) -> Result<()> {
@@ -2712,6 +2735,28 @@ done
         *profile.lock().unwrap() = "/profiles/work".into();
         let err = chats.aside(id, "which port?").await.unwrap_err();
         assert_eq!(err.to_string(), "This conversation is in another Claude profile: send Claude a message to switch to Work.");
+    }
+
+    /// X33: a running turn keeps its profile, so an aside during it is
+    /// answered there, from the conversation it is about.
+    #[tokio::test]
+    async fn an_aside_during_a_turn_is_answered_in_the_profile_the_turn_runs_in() {
+        let (dir, _terms, chats) = setup().await;
+        let profile = Arc::new(Mutex::new("/profiles/personal".to_string()));
+        let current = profile.clone();
+        chats.set_session_env(Box::new(move |_| SessionLaunch {
+            env: BTreeMap::from([(crate::profiles::CONFIG_DIR_VAR.to_string(), current.lock().unwrap().clone())]),
+            profile: Some("Work".into()),
+        }));
+        let id = chats.create(ChatCreate { cwd: dir.path().display().to_string(), agent: "claude".into(), session_id: Some("s1".into()), ..Default::default() }).unwrap().id;
+        wait_for(&chats, id, |s| s.agent_session.is_some()).await;
+        chats.send(id, "run a long command", &[]).unwrap();
+        wait_for(&chats, id, |s| s.items.iter().any(|i| i.tool.is_some())).await;
+        *profile.lock().unwrap() = "/profiles/work".into();
+
+        assert_eq!(chats.aside(id, "which port?").await.unwrap().text, "Port 4000.");
+        let env = std::fs::read_to_string(dir.path().join("claude-env")).unwrap();
+        assert_eq!(env.lines().collect::<Vec<_>>(), ["/profiles/personal", "/profiles/personal"]);
     }
 
     #[tokio::test]

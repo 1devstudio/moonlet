@@ -6583,6 +6583,11 @@ impl Daemon {
             back().await;
             return Err(RpcError::new("busy", "a message came in as it moved; it moves when the turn ends"));
         }
+        // The member fetches the conversations from the profile the workspace
+        // uses now (X33).
+        for t in &chats {
+            self.chats.carry_to_current_profile(*t);
+        }
         // Given up only once the account names its new owner: otherwise it
         // stays this host's, as it was.
         if !self.sessions.set_session_owner(&r.session, worker, epoch + 1, pin.then_some(worker)) {

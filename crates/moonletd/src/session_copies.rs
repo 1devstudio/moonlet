@@ -1643,9 +1643,7 @@ impl SessionCopies {
             let Some(id) = state.agent_session.clone() else {
                 continue;
             };
-            let folder = config_dir(self.sessions.config_dir(&s.id), &self.claude)
-                .join("projects")
-                .join(transcript::project_folder(Path::new(&s.path)));
+            let folder = self.conversation_folder(s, terminal);
             let main = format!("{id}.jsonl");
             for file in transcript_files(&folder, &id) {
                 self.send_file(host, s, &id, &folder, &file).await?;
@@ -2514,9 +2512,7 @@ impl SessionCopies {
             let Some(id) = state.agent_session else {
                 continue;
             };
-            let projects = config_dir(self.sessions.config_dir(&s.id), &self.claude)
-                .join("projects")
-                .join(transcript::project_folder(dir));
+            let projects = self.conversation_folder(s, *t);
             // Every file of the conversation, as it is sent, against what
             // the central host holds of each: any of them past that, or
             // made again here, forks them all.
@@ -2623,6 +2619,17 @@ impl SessionCopies {
         self.talk.lock().unwrap().remove(id);
     }
 
+    /// The project folder chat `terminal` of session `s` has its
+    /// conversation in: in the profile it last ran in, which a switch of the
+    /// workspace's leaves until the chat's next message (X33).
+    fn conversation_folder(&self, s: &moonlet_proto::types::Session, terminal: TerminalId) -> PathBuf {
+        self.chats
+            .claude_folder(terminal)
+            .unwrap_or_else(|_| config_dir(self.sessions.config_dir(&s.id), &self.claude))
+            .join("projects")
+            .join(transcript::project_folder(Path::new(&s.path)))
+    }
+
     /// The transcript files of session `s`'s chats on this host, relative
     /// to Claude Code's project folder for its worktree (X73).
     pub fn transcripts_of(
@@ -2630,14 +2637,11 @@ impl SessionCopies {
         s: &moonlet_proto::types::Session,
         chats: &[m::SessionCopyChat],
     ) -> Vec<String> {
-        let folder = config_dir(self.sessions.config_dir(&s.id), &self.claude)
-            .join("projects")
-            .join(transcript::project_folder(Path::new(&s.path)));
         chats
             .iter()
-            .filter_map(|c| c.state.agent_session.clone())
-            .filter(|id| transcript::is_uuid(id))
-            .flat_map(|id| transcript_files(&folder, &id))
+            .filter_map(|c| Some((c.terminal, c.state.agent_session.clone()?)))
+            .filter(|(_, id)| transcript::is_uuid(id))
+            .flat_map(|(t, id)| transcript_files(&self.conversation_folder(s, t), &id))
             .collect()
     }
 
