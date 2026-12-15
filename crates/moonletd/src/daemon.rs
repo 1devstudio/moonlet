@@ -4108,9 +4108,14 @@ impl Daemon {
         let member = self.link.info().central.is_some();
         let files = if member {
             let view = self.member_folders.view(ws).unwrap_or_default();
-            let linked = self.link.folders_host().is_some() && self.link.connected();
-            if !linked || !view.in_step {
-                let state = if linked { "catching_up" } else { "offline" };
+            // Linked to a central host that keeps no folders (before 6c):
+            // no sync to speak of, not offline.
+            let state = match (self.link.connected(), self.link.folders_host().is_some()) {
+                (false, _) => Some("offline"),
+                (true, true) if !view.in_step => Some("catching_up"),
+                _ => None,
+            };
+            if let Some(state) = state {
                 list.sync = Some(WikiSync { state: state.into(), since: view.in_step_at });
             }
             view.files

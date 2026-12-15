@@ -330,6 +330,9 @@ async fn a_central_host_from_before_synced_folders_gets_no_round() {
     assert!(!store_of(&book, &ws).exists(), "a round was made with a central host that keeps no folders");
     // The Air, whose central host answers, does make rounds.
     assert!(store_of(&air, &ws).exists());
+    // The MacBook is linked, only to a central host that keeps no folders:
+    // its list says nothing of a sync, never that it is offline.
+    assert_eq!(listed(&book, &ws).await.get("sync"), None);
 }
 
 /// A member whose own head cannot be read (nor any night's copy) takes
