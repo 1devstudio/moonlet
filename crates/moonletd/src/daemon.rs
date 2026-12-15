@@ -4142,6 +4142,7 @@ impl Daemon {
                 // still write there.
                 if let Some(id) = self.agent_of(&r.workspace, &r.slug) {
                     self.chats.stop_until_gone(id).await;
+                    // Drops the terminal record; its chat is already gone.
                     let _ = self.terminals.kill(id, true);
                 }
                 blocking(move || store.remove_system(&r.workspace, &r.slug)).await?;

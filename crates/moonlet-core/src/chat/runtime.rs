@@ -1103,7 +1103,9 @@ impl ChatManager {
         let _ = std::fs::remove_file(self.file(id));
         if let Some(stopping) = stopping {
             self.dying.lock().unwrap().processes.extend(stopping.agent.into_iter().chain(stopping.family.members()));
-            stopping.end().await;
+            // Spawned, so a caller that goes away mid-wait (its connection
+            // closed) does not cut the end short after SIGTERM.
+            let _ = tokio::spawn(stopping.end()).await;
         }
     }
 
