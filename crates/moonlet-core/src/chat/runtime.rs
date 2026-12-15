@@ -1091,6 +1091,22 @@ impl ChatManager {
         }
     }
 
+    /// [`Self::stop`] of chat `id`, removed, returning once its agent and
+    /// what it started are gone (SIGTERM, then SIGKILL after
+    /// [`crate::process::TERM_GRACE`]): for a caller that deletes the folder
+    /// the agent ran in next.
+    pub async fn stop_until_gone(&self, id: TerminalId) {
+        let Ok(chat) = self.get(id) else { return };
+        let table = crate::process::table();
+        let stopping = Self::detach_agent(&mut chat.inner.lock().unwrap(), &table);
+        self.chats.lock().unwrap().remove(&id);
+        let _ = std::fs::remove_file(self.file(id));
+        if let Some(stopping) = stopping {
+            self.dying.lock().unwrap().processes.extend(stopping.agent.into_iter().chain(stopping.family.members()));
+            stopping.end().await;
+        }
+    }
+
     /// Persists every chat (before a restart or upgrade).
     pub fn save_all(&self) {
         let chats: Vec<_> = self.chats.lock().unwrap().values().cloned().collect();
