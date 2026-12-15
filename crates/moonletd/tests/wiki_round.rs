@@ -536,6 +536,27 @@ async fn a_page_change_starts_a_round_with_no_timer() {
     .await;
 }
 
+/// X142 10c: a member's round that panics ends only that round: the next
+/// ones take its page to the central host, and the log says a round ended
+/// early without the panic's words, which may name a page.
+#[tokio::test]
+async fn a_round_that_panics_leaves_the_next_rounds_and_its_words_out_of_the_log() {
+    let (mut mini, addr) = central().await;
+    let book = mac_with(BOOK, "Alex's MacBook Pro", json!({}), &[("MOONLET_TEST_TEAM_WATCH_MS", "200"), ("MOONLET_TEST_WIKI_EVERY_MS", "200"), ("MOONLET_TEST_WIKI_GAP_MS", "0"), ("MOONLET_TEST_WIKI_PANIC_ONCE", "stopped at team/secret-plans.md")]).await;
+    link(&book, &mini, &addr, "Alex's MacBook Pro").await;
+    for d in [&mini, &book] {
+        within(Duration::from_secs(10), "both known", || async { known(d).await == 2 }).await;
+    }
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book) = (wiki_of(&mini, &ws), wiki_of(&book, &ws));
+    std::fs::write(on_book.join("team/naming.md"), "# Naming\n").unwrap();
+    on(&mut mini, &ws).await;
+    within(Duration::from_secs(30), "the page on the central host", || async { text(&on_mini, "naming.md").is_some() }).await;
+    let log = std::fs::read_to_string(book.home.path().join("logs/moonletd.log")).unwrap();
+    assert!(log.contains("a wiki round ended early"), "the panic happened");
+    assert!(!log.contains("secret-plans"), "the panic's words are not logged");
+}
+
 /// The member's puts `d`, the central host, has answered.
 fn puts_answered(d: &Daemon) -> usize {
     std::fs::read_to_string(d.home.path().join("logs/moonletd.log")).unwrap_or_default().matches("method=\"folder.put\"").count()

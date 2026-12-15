@@ -5836,8 +5836,10 @@ impl Daemon {
                 // On a task of its own: a panic ends that round, never the
                 // wiki's loop.
                 let round = d.clone();
+                // Never the panic's words: they may name a page.
                 if let Err(e) = tokio::spawn(async move { round.keep_team_folders().await }).await {
-                    tracing::warn!("a wiki round ended early: {e}");
+                    let how = if e.is_panic() { "it panicked" } else { "it was cancelled" };
+                    tracing::warn!("a wiki round ended early: {how}");
                 }
                 let next = tokio::time::Instant::now() + wiki_every();
                 loop {
@@ -5867,6 +5869,15 @@ impl Daemon {
             let workspaces: Vec<String> = self.sessions.list_workspaces().into_iter().map(|w| w.id).collect();
             for ws in workspaces.iter().filter(|ws| self.sessions.team_files_enabled(ws)) {
                 let Ok((shared, projects)) = self.sessions.wiki_shared(ws) else { continue };
+                // Test builds only: the first member round panics once, with
+                // the message given (X142 10c).
+                #[cfg(debug_assertions)]
+                if let Ok(message) = std::env::var("MOONLET_TEST_WIKI_PANIC_ONCE") {
+                    static PANICKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                    if !PANICKED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                        panic!("{message}");
+                    }
+                }
                 let Some(clock) = self.sessions.clock_fork() else { continue };
                 let (index_dir, index_name) = self.sessions.wiki_index_place(ws);
                 let leftovers = index_dir.join("sync-leftovers");

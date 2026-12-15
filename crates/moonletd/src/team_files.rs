@@ -185,8 +185,9 @@ impl TeamFolders {
                 }
                 out
             }
-            // Only a panic: the folder is loaded again from its files.
-            Err(e) => Err(internal(e)),
+            // Only a panic: the folder is loaded again from its files. Its
+            // words never go out: they may name a page.
+            Err(_) => Err(RpcError::new("internal", "the synced folder's request stopped early")),
         }
     }
 
@@ -355,7 +356,7 @@ impl MemberFolders {
         .await;
         let (m, offer, mut p) = match first {
             Ok(r) => r,
-            Err(e) => return (Err(e.into()), Log::new("")),
+            Err(_) => return (Err(stopped_early()), Log::new("")),
         };
         let Some(mut m) = m else {
             self.note(ws, None);
@@ -416,9 +417,9 @@ impl MemberFolders {
                 (round, clock)
             }
             // Only a panic: the folder is loaded again from its files.
-            Err(e) => {
+            Err(_) => {
                 self.note(ws, None);
-                (Err(e.into()), Log::new(""))
+                (Err(stopped_early()), Log::new(""))
             }
         }
     }
@@ -703,6 +704,12 @@ impl std::error::Error for LostText {}
 
 fn rpc(e: RpcError) -> anyhow::Error {
     anyhow::anyhow!("{}: {}", e.code, e.message)
+}
+
+/// A round's task that panicked, without the panic's words: they may name
+/// a page.
+fn stopped_early() -> anyhow::Error {
+    anyhow::anyhow!("the wiki round stopped early")
 }
 
 fn internal(e: impl std::fmt::Display) -> RpcError {
