@@ -78,8 +78,11 @@ impl TeamFolders {
         self.with_folder(kind, workspace, account, join, move |held, a, now| {
             let is_file = |p: &str| moonlet_core::team_memory::is_synced_wiki_file(p, &a.projects);
             let folder = Folder { kind: &held.kind, workspace: &held.workspace, is_file: &is_file, members: &members, purges: &a.purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
-            let got = receive(&held.store, &mut held.head, &folder, &from, &pack, &mut a.clock, now)
-                .map_err(|e| RpcError::new("invalid_params", format!("the offer was refused: {e:?}")))?;
+            let got = receive(&held.store, &mut held.head, &folder, &from, &pack, &mut a.clock, now).map_err(|e| match e {
+                // A code of its own: the member then sends every page's text.
+                moonlet_core::synced_folder::Refused::MissingBlob => RpcError::new(LOST_TEXT, "the offer names a page's text this host does not hold"),
+                e => RpcError::new("invalid_params", format!("the offer was refused: {e:?}")),
+            })?;
             if !got.purged.is_empty() || !got.merged.dropped.is_empty() {
                 tracing::info!(kind = folder.kind, "an offer held versions purged or too old, left out");
             }
@@ -369,7 +372,7 @@ impl MemberFolders {
             Err(e) => {
                 // Kept until a round goes through: a link lost on the way
                 // to the next offer leaves it set.
-                m.every_blob |= format!("{e:#}").contains("MissingBlob");
+                m.every_blob |= e.is::<LostText>();
                 held.insert(ws.to_string(), m);
                 self.note(ws, None);
                 return (Err(e), p.clock);
@@ -642,7 +645,9 @@ async fn exchange(ws: &str, offer: &Offer, host: &moonlet_link::Host) -> anyhow:
     let size = offer.bundle.len() as u64;
     host.request(m::FOLDER_OFFER, serde_json::to_value(m::FolderOffer { folder: folder.clone(), size, transfer })?).await.map_err(rpc)?;
     host.send_pack_as(transfer, &offer.bundle).map_err(rpc)?;
-    host.request(m::FOLDER_PUT, serde_json::to_value(m::FolderPut { folder, transfer })?).await.map_err(rpc)?;
+    host.request(m::FOLDER_PUT, serde_json::to_value(m::FolderPut { folder, transfer })?)
+        .await
+        .map_err(|e| if e.code == LOST_TEXT { anyhow::Error::new(LostText) } else { rpc(e) })?;
     fetch(ws, offer.have.clone(), host).await
 }
 
@@ -662,6 +667,22 @@ async fn fetch(ws: &str, have: BTreeSet<Blob>, host: &moonlet_link::Host) -> any
     }
     host.take_expected_pack(transfer).ok_or_else(|| anyhow::anyhow!("the central host's head did not arrive"))
 }
+
+/// The error code of an offer refused as naming a page's text the central
+/// host does not hold: it lost what it took.
+const LOST_TEXT: &str = "missing_blob";
+
+/// A round's put refused with [`LOST_TEXT`].
+#[derive(Debug)]
+struct LostText;
+
+impl std::fmt::Display for LostText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the central host does not hold a page's text this host offered as kept")
+    }
+}
+
+impl std::error::Error for LostText {}
 
 fn rpc(e: RpcError) -> anyhow::Error {
     anyhow::anyhow!("{}: {}", e.code, e.message)

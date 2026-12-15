@@ -165,6 +165,30 @@ async fn a_page_written_on_one_members_wiki_reaches_the_other_members_wiki() {
     .await;
 }
 
+/// A central host that comes back without what it took (its head and the
+/// pages' text gone, as when it stops before its head is written) gets
+/// the pages again from its members: their next offer, refused as naming
+/// text the host does not hold, is followed by one carrying every page.
+#[tokio::test]
+async fn a_central_host_that_lost_what_it_took_gets_the_pages_again_from_its_members() {
+    let (mut mini, book, air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book, on_air) = (wiki_of(&mini, &ws), wiki_of(&book, &ws), wiki_of(&air, &ws));
+    on(&mut mini, &ws).await;
+    std::fs::write(on_book.join("team/naming.md"), "# Naming\nkebab-case\n").unwrap();
+    for (wiki, name) in [(&on_air, "the Air"), (&on_mini, "the mini")] {
+        within(Duration::from_secs(30), &format!("the page on {name}"), || async { text(wiki, "naming.md").is_some() }).await;
+    }
+    mini.stop();
+    std::fs::remove_dir_all(store_of(&mini, &ws)).unwrap();
+    std::fs::remove_file(on_mini.join("team/naming.md")).unwrap();
+    mini.restart().await;
+    within(Duration::from_secs(60), "the page back on the mini", || async {
+        text(&on_mini, "naming.md").as_deref() == Some("# Naming\nkebab-case\n")
+    })
+    .await;
+}
+
 /// A page a teammate writes in the central host's own wiki folder reaches a
 /// member's wiki: the central host runs a round of its own wiki on the
 /// team's tick, into the head it keeps for the members.
