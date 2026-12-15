@@ -632,3 +632,28 @@ async fn a_page_purged_after_a_day_was_copied_is_in_no_hosts_days() {
         assert_eq!(day_text(w, "2026-12-10", "rules.md").as_deref(), Some("# Rules\n"));
     }
 }
+
+/// X142 9b: the central host's app turns a workspace's team files on, and
+/// a page goes round; it purges the page, and it leaves every host. A
+/// member's app is told only the central host does either.
+#[tokio::test]
+async fn the_apps_switch_and_purge_reach_every_host() {
+    let (mini, book, air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book, on_air) = (wiki_of(&mini, &ws), wiki_of(&book, &ws), wiki_of(&air, &ws));
+    let on_err = book.try_call("team.set_files", json!({ "workspace": ws, "enabled": true })).await.unwrap_err();
+    assert!(on_err.contains("only the central host"), "{on_err}");
+    let _: Value = mini.call("team.set_files", json!({ "workspace": ws, "enabled": true })).await;
+    std::fs::write(on_book.join("team/naming.md"), "# Naming\nkebab-case\n").unwrap();
+    within(Duration::from_secs(30), "the page on every host", || async {
+        [&on_mini, &on_air].iter().all(|w| text(w, "naming.md").is_some())
+    })
+    .await;
+    let _: Value = mini.call("team.purge_folder", json!({ "workspace": ws, "path": "team/naming.md" })).await;
+    within(Duration::from_secs(30), "the page purged from every host", || async {
+        [&on_mini, &on_book, &on_air].iter().all(|w| text(w, "naming.md").is_none())
+    })
+    .await;
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    assert!([&on_mini, &on_book, &on_air].iter().all(|w| text(w, "naming.md").is_none()), "never back");
+}
