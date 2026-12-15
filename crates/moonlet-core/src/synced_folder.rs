@@ -57,6 +57,51 @@ pub fn is_set_aside(path: &str) -> bool {
         .is_some_and(|id| id.len() == 16 && id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)))
 }
 
+/// Two texts of one file merged by line (X142 7b, U1): `kept` as it is,
+/// each line ending in a newline, and each line only `lost` has put after
+/// the line it followed in `lost`, or at the top when it followed none
+/// `kept` has. Lines are matched in order, never above the last one
+/// matched: a line `kept` has only further up was moved there and is not
+/// doubled, while a blank line, which parts sections, is added again. No
+/// line is removed, so what either side added stays; a line one side
+/// removed and the other kept comes back. `None` when either text has more
+/// than [`MAX_MERGED_LINES`] lines: not merged, the lost text is set aside
+/// as any page's would be.
+pub fn merge_lines(kept: &[u8], lost: &[u8]) -> Option<Vec<u8>> {
+    fn lines(t: &[u8]) -> Option<Vec<&[u8]>> {
+        // Counted before any is split: the merge runs while the central
+        // host holds its folders.
+        if t.iter().filter(|b| **b == b'\n').count() > MAX_MERGED_LINES {
+            return None;
+        }
+        let t = t.strip_suffix(b"\n").unwrap_or(t);
+        let all: Vec<&[u8]> = if t.is_empty() { vec![] } else { t.split(|b| *b == b'\n').collect() };
+        (all.len() <= MAX_MERGED_LINES).then_some(all)
+    }
+    let (mut out, lost) = (lines(kept)?, lines(lost)?);
+    let mut has: std::collections::HashSet<&[u8]> = out.iter().copied().collect();
+    let mut at = 0;
+    for line in lost {
+        if let Some(i) = out[at..].iter().position(|l| *l == line) {
+            at += i + 1;
+        } else if line.is_empty() || !has.contains(line) {
+            out.insert(at, line);
+            has.insert(line);
+            at += 1;
+        }
+    }
+    let mut text = out.join(&b'\n');
+    if !text.is_empty() {
+        text.push(b'\n');
+    }
+    Some(text)
+}
+
+/// The most lines either text of a merge by line may have (Kevin a554,
+/// M1): a merge of more is not made, so no offer holds the folders for
+/// long.
+pub const MAX_MERGED_LINES: usize = 5_000;
+
 /// A folder's files by path, deletes kept as versions with no blob.
 pub type Manifest = BTreeMap<String, Version>;
 
@@ -371,6 +416,14 @@ pub fn missing_in_offer(head: &Head, offered: &Checked, from: &str, members: &BT
 /// `from` is the member offering, `members` the account's members, the
 /// central host included.
 pub fn offer(head: &mut Head, offered: &Checked, from: &str, members: &BTreeSet<String>, clock: &mut Log, now_ms: u64) -> Result<Merged, Refused> {
+    offer_merging(head, offered, from, members, clock, now_ms, &mut |_, _, _| None)
+}
+
+/// [`offer`], where two changes of a path met at once may be merged
+/// instead: `merge(path, kept, lost)` gives the blob of the two merged, or
+/// `None` to set the lost one aside as usual. A merged version is the
+/// central host's, stamped by its clock on top of the one kept.
+pub fn offer_merging(head: &mut Head, offered: &Checked, from: &str, members: &BTreeSet<String>, clock: &mut Log, now_ms: u64, merge: &mut dyn FnMut(&str, &Version, &Version) -> Option<Blob>) -> Result<Merged, Refused> {
     let dropped = screen(head, offered, from, members, now_ms)?;
     // Each limit holds for the head an offer makes, not only for the two
     // apart: a full head takes no new path, so it can still be written.
@@ -381,7 +434,7 @@ pub fn offer(head: &mut Head, offered: &Checked, from: &str, members: &BTreeSet<
     // The copies set aside count too: an offer whose copies would take the
     // head past the limit leaves it as it was.
     let before = head.clone();
-    let merged = take_offer(head, offered, &dropped, clock, now_ms);
+    let merged = take_offer(head, offered, &dropped, clock, now_ms, merge);
     if head.files.len() > MAX_FILES {
         *head = before;
         return Err(Refused::TooMany);
@@ -389,7 +442,7 @@ pub fn offer(head: &mut Head, offered: &Checked, from: &str, members: &BTreeSet<
     Ok(merged)
 }
 
-fn take_offer(head: &mut Head, offered: &Checked, dropped: &BTreeSet<String>, clock: &mut Log, now_ms: u64) -> Merged {
+fn take_offer(head: &mut Head, offered: &Checked, dropped: &BTreeSet<String>, clock: &mut Log, now_ms: u64, merge: &mut dyn FnMut(&str, &Version, &Version) -> Option<Blob>) -> Merged {
     let mut merged = Merged::default();
     for (path, o) in &offered.0 {
         if dropped.contains(path) {
@@ -437,6 +490,19 @@ fn take_offer(head: &mut Head, offered: &Checked, dropped: &BTreeSet<String>, cl
             Some(h) if o.stamp > h.stamp => (Some(o), Some(h.clone())),
             Some(_) => (None, Some(o)),
         };
+        // Two texts met at once: merged when the folder merges this path,
+        // the merge then the central host's own version.
+        let kept = winner.as_ref().or(current.filter(|_| winner.is_none()));
+        let joined = match (kept, &loser) {
+            (Some(k), Some(l)) if k.blob.is_some() && l.blob.is_some() => merge(path, k, l).map(|b| (k.stamp.clone(), b)),
+            _ => None,
+        };
+        if let Some((on, blob)) = joined {
+            let v = Version { stamp: clock.stamp_now(now_ms), blob: Some(blob), base: Some(on), of: None };
+            head.seen.insert(v.stamp.clone());
+            head.files.insert(path.clone(), v);
+            continue;
+        }
         if let Some(l) = loser.filter(|l| l.blob.is_some()) {
             let of = Aside { page: path.clone(), lost: l.stamp.clone(), cleared: false };
             let copy = Version { stamp: clock.stamp_now(now_ms), blob: l.blob, base: None, of: Some(of) };
@@ -950,6 +1016,42 @@ mod tests {
         laptop.sync(T0 + 6 * MIN, &mut c);
         assert_eq!(c.head.files[&path], before);
         assert!(!c.head.files.contains_key("conflicts/0123456789abcdef.md"));
+    }
+
+    /// X142 7b (U1): the kept text as it is, each line only the lost one
+    /// has after the line it followed there, at the top when it followed
+    /// none; a removed line the other side kept comes back.
+    #[test]
+    fn two_texts_merged_by_line_keep_every_line_either_added() {
+        let cases: [(&str, &str, &str, &str); 9] = [
+            ("each adds one at the end", "a\nb\nc\n", "a\nb\nd\n", "a\nb\nd\nc\n"),
+            ("added at the top", "a\nb\n", "z\na\nb\n", "z\na\nb\n"),
+            ("added in the middle", "h\n- x\n- y\n", "h\n- x\n- new\n- y\n", "h\n- x\n- new\n- y\n"),
+            ("no last newline", "a\nb", "a\nc", "a\nc\nb\n"),
+            ("one empty", "", "a\n", "a\n"),
+            ("a removed line comes back", "a\nc\n", "a\nb\nc\n", "a\nb\nc\n"),
+            ("a section added after a blank line", "# T\n\n## A\n- a\n", "# T\n\n## A\n- a\n\n## B\n- b\n", "# T\n\n## A\n- a\n\n## B\n- b\n"),
+            ("never placed above what it followed", "a\n\nb\n", "a\n\nx\n\nc\n", "a\n\nx\n\nc\nb\n"),
+            ("a line moved is not doubled", "b\na\n", "a\nb\n", "b\na\n"),
+        ];
+        for (what, kept, lost, want) in cases {
+            assert_eq!(String::from_utf8(merge_lines(kept.as_bytes(), lost.as_bytes()).unwrap()).unwrap(), want, "{what}");
+        }
+    }
+
+    /// Kevin a554, M1: a text of 5,000 lines is merged; one of 5,001,
+    /// on either side, is not.
+    #[test]
+    fn texts_past_five_thousand_lines_are_not_merged() {
+        let lines = |n: usize, who: &str| -> String { (0..n).map(|i| format!("{who}{i}\n")).collect() };
+        let merged = String::from_utf8(merge_lines(lines(5_000, "k").as_bytes(), b"new\n").unwrap()).unwrap();
+        assert!(merged.starts_with("new\nk0\nk1\n") && merged.ends_with("k4998\nk4999\n") && merged.lines().count() == 5_001, "{}", &merged[..40]);
+        assert!(merge_lines(b"new\n", lines(5_000, "l").as_bytes()).is_some());
+        assert!(merge_lines(b"new\n", lines(5_000, "l").trim_end().as_bytes()).is_some(), "no last newline");
+        assert_eq!(merge_lines(lines(5_001, "k").as_bytes(), b"new\n"), None);
+        assert_eq!(merge_lines(b"new\n", lines(5_001, "l").as_bytes()), None);
+        assert_eq!(merge_lines(lines(5_001, "k").trim_end().as_bytes(), b"new\n"), None, "no last newline");
+        assert_eq!(merge_lines(b"new\n", lines(5_001, "l").trim_end().as_bytes()), None, "no last newline");
     }
 
     #[test]

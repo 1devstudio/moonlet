@@ -124,7 +124,8 @@ pub struct Received {
 /// `store`. Its blobs wait in a quarantine beside the store and are moved
 /// in only once the whole offer is taken.
 pub fn receive(store: &Store, head: &mut Head, folder: &Folder, from: &str, bytes: &[u8], clock: &mut Log, now_ms: u64) -> Result<Received, Refused> {
-    use crate::synced_folder::{check, check_bundle, missing_in_offer, offer};
+    use crate::synced_folder::{check, check_bundle, merge_lines, missing_in_offer, offer_merging};
+    use sha2::Digest;
     let bundle = decode_bundle(bytes)?;
     check_bundle(&check(bundle.manifest.clone(), folder.is_file)?, &bundle.blobs)?;
     // Checked whole first: a purged version's blob is the offer's, not a
@@ -139,10 +140,28 @@ pub fn receive(store: &Store, head: &mut Head, folder: &Folder, from: &str, byte
         return Err(Refused::MissingBlob);
     }
     let mut taken = head.clone();
-    let merged = offer(&mut taken, &sent, from, folder.members, clock, now_ms)?;
+    // `index.md` met at once keeps the lines both sides added (X142 7b,
+    // U1); a merge past a page's 1 MiB sets the lost text aside instead.
+    let mut joined: BTreeMap<Blob, Vec<u8>> = BTreeMap::new();
+    let bytes_of = |b: &Blob| bundle.blobs.get(b).cloned().or_else(|| store.get(b));
+    let mut merge = |path: &str, kept: &Version, lost: &Version| {
+        if path != "index.md" {
+            return None;
+        }
+        let text = merge_lines(&bytes_of(&kept.blob?)?, &bytes_of(&lost.blob?)?)?;
+        if text.len() as u64 > crate::synced_store::BLOB_CAP {
+            return None;
+        }
+        let blob = Blob(sha2::Sha256::digest(&text).into());
+        joined.insert(blob, text);
+        Some(blob)
+    };
+    let merged = offer_merging(&mut taken, &sent, from, folder.members, clock, now_ms, &mut merge)?;
+    // Each blob once: a merge can come out as a text the offer carries.
+    let needed: BTreeSet<Blob> = needed.into_iter().chain(joined.keys().copied().filter(|b| store.len(b).is_none())).collect();
     // The live files and the copies set aside, each blob once.
     let live: BTreeSet<Blob> = taken.files.values().chain(merged.aside.iter().map(|(_, v)| v)).filter_map(|v| v.blob).collect();
-    let size = |b: &Blob| bundle.blobs.get(b).map(|bytes| bytes.len() as u64).or_else(|| store.len(b)).unwrap_or(0);
+    let size = |b: &Blob| bundle.blobs.get(b).or_else(|| joined.get(b)).map(|bytes| bytes.len() as u64).or_else(|| store.len(b)).unwrap_or(0);
     if live.iter().map(size).sum::<u64>() > folder.live_cap {
         return Err(Refused::Full);
     }
@@ -154,7 +173,8 @@ pub fn receive(store: &Store, head: &mut Head, folder: &Folder, from: &str, byte
         return Err(Refused::Full);
     }
     for b in &needed {
-        quarantine.hold(b, &bundle.blobs[b]).map_err(|_| Refused::NotKept)?;
+        let bytes = bundle.blobs.get(b).or_else(|| joined.get(b)).ok_or(Refused::MissingBlob)?;
+        quarantine.hold(b, bytes).map_err(|_| Refused::NotKept)?;
     }
     quarantine.take_in().map_err(|_| Refused::NotKept)?;
     *head = taken;
@@ -1327,6 +1347,108 @@ mod tests {
         lap.round(c, T0 + 4).unwrap();
         c.own_round(T0 + 5);
         c.head.files.keys().find(|p| p.starts_with("conflicts/")).expect("a copy set aside").clone()
+    }
+
+    /// X142 7b (U1): `index.md` changed on two hosts at once keeps the lines
+    /// both added: the later change's text, each line only the other has
+    /// after the line it followed there. Nothing is set aside and no page
+    /// is marked.
+    #[test]
+    fn an_index_changed_on_two_hosts_at_once_keeps_both_hosts_added_lines() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("index.md", "# Team wiki\n- [A](team/a.md)\n");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        lap.write("index.md", "# Team wiki\n- [A](team/a.md)\n- [B](team/b.md)\n");
+        mini.write("index.md", "# Team wiki\n- [A](team/a.md)\n- [C](team/c.md)\n");
+        lap.round(&mut c, T0 + 2).unwrap();
+        mini.round(&mut c, T0 + 3).unwrap();
+        lap.round(&mut c, T0 + 4).unwrap();
+        c.own_round(T0 + 5);
+        mini.round(&mut c, T0 + 6).unwrap();
+        let both = "# Team wiki\n- [A](team/a.md)\n- [B](team/b.md)\n- [C](team/c.md)\n";
+        for (who, text) in [("lap", lap.page("index.md")), ("mini", mini.page("index.md")), ("central", c.page("index.md"))] {
+            assert_eq!(text.as_deref(), Some(both), "{who}");
+        }
+        assert!(!c.head.files.keys().any(|p| p.starts_with("conflicts/")), "{:?}", c.head.files.keys());
+    }
+
+    /// X142 7b: a merge that comes out as the offered text itself (the
+    /// other side only removed a line) is taken like any other: the blob
+    /// is kept once, the offer is not refused.
+    #[test]
+    fn an_index_merge_equal_to_the_offered_text_is_taken() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("index.md", "a\nb\n");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        lap.write("index.md", "a\n");
+        mini.write("index.md", "a\nb\nc\n");
+        lap.round(&mut c, T0 + 2).unwrap();
+        mini.round(&mut c, T0 + 3).unwrap();
+        c.own_round(T0 + 4);
+        lap.round(&mut c, T0 + 5).unwrap();
+        for (who, text) in [("lap", lap.page("index.md")), ("mini", mini.page("index.md")), ("central", c.page("index.md"))] {
+            assert_eq!(text.as_deref(), Some("a\nb\nc\n"), "{who}");
+        }
+    }
+
+    /// X142 7b (Kevin a554, M1): two indexes of many short lines meeting at
+    /// once are not merged line by line, which would hold every folder
+    /// request while it ran: past 5,000 lines the later text is kept and
+    /// the other set aside, at once.
+    #[test]
+    fn two_indexes_of_many_lines_meeting_at_once_are_set_aside_at_once() {
+        let (done, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut c = Central::new();
+            c.members.insert("mini".into());
+            let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+            // Just under 1 MiB each, every line its own.
+            let many = |who: char| -> String { (0..150_000).map(|i| format!("{who}{i:x}\n")).collect() };
+            lap.write("index.md", "a\n");
+            lap.round(&mut c, T0).unwrap();
+            mini.round(&mut c, T0 + 1).unwrap();
+            lap.write("index.md", &many('l'));
+            mini.write("index.md", &many('m'));
+            lap.round(&mut c, T0 + 2).unwrap();
+            mini.round(&mut c, T0 + 3).unwrap();
+            let lost: Vec<String> = c.head.files.values().filter_map(|v| v.of.as_ref()).filter(|a| a.page == "index.md").map(|a| a.lost.member.clone()).collect();
+            let _ = done.send(lost);
+        });
+        let lost = match got.recv_timeout(std::time::Duration::from_secs(10)) {
+            Ok(lost) => lost,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("the offer took past 10 s"),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => panic!("a round failed"),
+        };
+        // The earlier change, lap's, set aside; mini's later one kept.
+        assert_eq!(lost, ["lap"]);
+    }
+
+    /// X142 7b: an `index.md` whose merge would pass a page's 1 MiB is not
+    /// merged: the later change is kept and the other set aside, as any
+    /// page's.
+    #[test]
+    fn an_index_whose_merge_would_pass_a_mib_is_set_aside_instead() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        let many = |who: &str| -> String { (0..20_000).map(|i| format!("- [{who} {i:05}](team/{who}-{i:05}.md)\n")).collect() };
+        lap.write("index.md", "# Team wiki\n");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        lap.write("index.md", &format!("# Team wiki\n{}", many("lap")));
+        mini.write("index.md", &format!("# Team wiki\n{}", many("mini")));
+        lap.round(&mut c, T0 + 2).unwrap();
+        mini.round(&mut c, T0 + 3).unwrap();
+        c.own_round(T0 + 4);
+        let asides: Vec<&String> = c.head.files.iter().filter(|(_, v)| v.of.as_ref().is_some_and(|a| a.page == "index.md")).map(|(p, _)| p).collect();
+        assert_eq!(asides.len(), 1, "{:?}", c.head.files.keys().collect::<Vec<_>>());
+        assert_eq!(c.page(asides[0]), Some(format!("# Team wiki\n{}", many("lap"))));
     }
 
     /// X142 7a: the copy set aside reaches every host's wiki as a file at
