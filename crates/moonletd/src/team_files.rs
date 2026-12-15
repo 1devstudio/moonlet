@@ -498,6 +498,9 @@ pub struct DayDigests {
     by: std::sync::Mutex<Option<Purges>>,
     /// The purges last applied to each workspace's days on disk.
     applied: std::sync::Mutex<HashMap<String, Purges>>,
+    /// The purges a warning was logged for, once each, that did not reach
+    /// every day's copy.
+    warned: std::sync::Mutex<HashMap<String, Purges>>,
 }
 
 impl DayDigests {
@@ -561,6 +564,8 @@ impl DayDigests {
         }
         if out.is_ok() {
             self.applied.lock().unwrap().insert(ws.to_string(), purges.clone());
+        } else if self.warned.lock().unwrap().insert(ws.to_string(), purges.clone()).as_ref() != Some(purges) {
+            tracing::warn!("purged pages did not yet leave every day's copy of the wiki; tried again at each round");
         }
     }
 }
