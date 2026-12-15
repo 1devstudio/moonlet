@@ -684,12 +684,13 @@ pub fn put_day(shared: &Path, day: &str, pages: &std::collections::BTreeMap<Stri
 
 /// Removes from every day's copy of the wiki of `shared` each file
 /// `gone(day, path)` takes (X142 9a): a purge reaches the days already
-/// copied. Only files are removed, none through a link; returns how many.
-pub fn purge_days(shared: &Path, gone: impl Fn(&str, &str) -> bool) -> usize {
-    let Ok((home, base)) = in_team(shared, "") else { return 0 };
+/// copied. Only files are removed, none through a link; returns how many,
+/// or none when another copy holds the lock, to be tried again.
+pub fn purge_days(shared: &Path, gone: impl Fn(&str, &str) -> bool) -> Option<usize> {
+    let Ok((home, base)) = in_team(shared, "") else { return None };
     let history = format!("{base}/history");
     // No copy is made or replaced meanwhile.
-    let Ok(Some(_lock)) = confined(&home, &history).and_then(|h| CopyLock::take(&h.join(COPY_LOCK), &format!("{history}/{COPY_LOCK}"))) else { return 0 };
+    let Ok(Some(_lock)) = confined(&home, &history).and_then(|h| CopyLock::take(&h.join(COPY_LOCK), &format!("{history}/{COPY_LOCK}"))) else { return None };
     let mut removed = 0;
     for day in wiki_days(shared) {
         let top = format!("{history}/{day}/wiki");
@@ -717,7 +718,7 @@ pub fn purge_days(shared: &Path, gone: impl Fn(&str, &str) -> bool) -> usize {
             }
         }
     }
-    removed
+    Some(removed)
 }
 
 /// Removes the wiki's copies of every day not in `keep`, and a day's
@@ -2046,7 +2047,7 @@ mod tests {
         assert!(copy_wiki(&shared, "2026-12-10", &projects).unwrap().is_some());
         assert!(copy_wiki(&shared, "2026-12-12", &projects).unwrap().is_some());
         let removed = purge_days(&shared, |day, path| path == "team/secret.md" && day == "2026-12-10");
-        assert_eq!(removed, 1);
+        assert_eq!(removed, Some(1));
         assert!(!shared.join("history/2026-12-10/wiki/team/secret.md").exists());
         assert!(shared.join("history/2026-12-10/wiki/projects/shop/x.md").is_file());
         assert!(shared.join("history/2026-12-12/wiki/team/secret.md").is_file());
@@ -2054,7 +2055,13 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("secret.md"), "elsewhere\n").unwrap();
         std::os::unix::fs::symlink(outside.path(), shared.join("history/2026-12-12/wiki/linked")).unwrap();
-        assert_eq!(purge_days(&shared, |_, path| path == "linked/secret.md"), 0);
+        assert_eq!(purge_days(&shared, |_, path| path == "linked/secret.md"), Some(0));
+        assert!(outside.path().join("secret.md").is_file());
+        // Another copy holds the lock: nothing is done, to be tried again.
+        let lock = CopyLock::take(&shared.join("history/.copy.lock"), "lock").unwrap().unwrap();
+        assert_eq!(purge_days(&shared, |_, _| true), None);
+        drop(lock);
+        assert!(shared.join("history/2026-12-12/wiki/team/secret.md").is_file());
         assert!(outside.path().join("secret.md").is_file());
     }
 

@@ -441,7 +441,8 @@ impl DayDigests {
         if purges.is_empty() || self.applied.lock().unwrap().get(ws) == Some(purges) {
             return;
         }
-        let removed = moonlet_core::team_memory::purge_days(shared, |day, path| purges.reaches_day("wiki", ws, path, day));
+        // Another copy held the lock: tried again at the next round.
+        let Some(removed) = moonlet_core::team_memory::purge_days(shared, |day, path| purges.reaches_day("wiki", ws, path, day)) else { return };
         if removed > 0 {
             tracing::info!(removed, "purged pages left the wiki's days");
             self.clear();
