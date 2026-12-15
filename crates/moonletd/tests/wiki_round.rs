@@ -643,6 +643,8 @@ async fn the_apps_switch_and_purge_reach_every_host() {
     let (on_mini, on_book, on_air) = (wiki_of(&mini, &ws), wiki_of(&book, &ws), wiki_of(&air, &ws));
     let on_err = book.try_call("team.set_files", json!({ "workspace": ws, "enabled": true })).await.unwrap_err();
     assert!(on_err.contains("only the central host"), "{on_err}");
+    let purge_err = book.try_call("team.purge_folder", json!({ "workspace": ws, "path": "team/naming.md" })).await.unwrap_err();
+    assert!(purge_err.contains("only the central host"), "{purge_err}");
     let _: Value = mini.call("team.set_files", json!({ "workspace": ws, "enabled": true })).await;
     std::fs::write(on_book.join("team/naming.md"), "# Naming\nkebab-case\n").unwrap();
     within(Duration::from_secs(30), "the page on every host", || async {

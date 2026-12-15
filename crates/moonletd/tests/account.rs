@@ -2453,4 +2453,8 @@ async fn team_files_and_purges_are_the_moonlet_apps_alone() {
         assert_eq!(refused(&ask(&mut mac_app, id, method, params.clone()).await), None, "{method} from a paired Mac's app");
         assert_eq!(mini.try_call(method, params.clone()).await.err(), None, "{method} from the app");
     }
+    // A path that is no page is refused in words that name no path: the
+    // daemon logs what it refuses.
+    let e = mini.try_call("team.purge_folder", json!({ "workspace": ws, "path": "team/Private-Name.md" })).await.unwrap_err();
+    assert!(!e.contains("Private-Name"), "{e}");
 }
