@@ -639,6 +639,12 @@ pub fn put_day(shared: &Path, day: &str, pages: &std::collections::BTreeMap<Stri
     make_folders(&home, &history)?;
     let lock_rel = format!("{history}/{COPY_LOCK}");
     let Some(_lock) = CopyLock::take(&confined(&home, &history)?.join(COPY_LOCK), &lock_rel)? else { bail!("another copy of the wiki is under way") };
+    // What a copy cut off left behind: with the lock held, none is under way.
+    for e in confined(&home, &history).and_then(|h| Ok(std::fs::read_dir(h)?)).into_iter().flatten().flatten() {
+        if e.file_name().to_string_lossy().starts_with(".wiki-") && std::fs::symlink_metadata(e.path()).is_ok_and(|m| m.is_dir()) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
     let tmp = format!("{history}/.wiki-{}", uuid::Uuid::new_v4().simple());
     let made = (|| -> Result<()> {
         make_folders(&home, &tmp)?;
@@ -656,7 +662,15 @@ pub fn put_day(shared: &Path, day: &str, pages: &std::collections::BTreeMap<Stri
         }
         let moved = std::fs::rename(confined(&home, &tmp)?, &to);
         if had {
-            let _ = std::fs::remove_dir_all(&old).or_else(|_| std::fs::remove_file(&old));
+            match &moved {
+                // Gone only once the new copy is in its place.
+                Ok(()) => {
+                    let _ = std::fs::remove_dir_all(&old).or_else(|_| std::fs::remove_file(&old));
+                }
+                Err(_) => {
+                    let _ = std::fs::rename(&old, &to);
+                }
+            }
         }
         moved?;
         let _ = std::fs::File::open(confined(&home, &format!("{history}/{day}"))?).and_then(|d| d.sync_all());
@@ -1972,6 +1986,9 @@ mod tests {
         std::fs::set_permissions(&page, std::fs::Permissions::from_mode(0o600)).unwrap();
         std::fs::write(&page, "edited\n").unwrap();
         assert_ne!(day_digest(&day_pages(&shared, "2026-12-02", &[]).unwrap()), day_digest(&central));
+        std::fs::create_dir_all(shared.join("history/.wiki-left/team")).unwrap();
+        put_day(&shared, "2026-12-03", &central).unwrap();
+        assert!(!shared.join("history/.wiki-left").exists(), "what a cut-off copy left is swept");
         std::fs::create_dir_all(shared.join("history/backup/wiki")).unwrap();
         keep_days(&shared, &["2026-12-03".to_string(), "2026-12-02".to_string()]);
         assert_eq!(wiki_days(&shared), ["2026-12-03", "2026-12-02"]);
