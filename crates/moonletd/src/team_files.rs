@@ -509,13 +509,17 @@ impl DayDigests {
         if purges.is_empty() || self.applied.lock().unwrap().get(ws) == Some(purges) {
             return;
         }
-        // Another copy held the lock: tried again at the next round.
-        let Some(removed) = moonlet_core::team_memory::purge_days(shared, |day, path| purges.reaches_day("wiki", ws, path, day)) else { return };
+        // Not done (another copy held the lock, or a page stayed): tried
+        // again at the next round.
+        let out = moonlet_core::team_memory::purge_days(shared, |day, path| purges.reaches_day("wiki", ws, path, day));
+        let (Ok(removed) | Err(removed)) = out;
         if removed > 0 {
             tracing::info!(removed, "purged pages left the wiki's days");
             self.clear();
         }
-        self.applied.lock().unwrap().insert(ws.to_string(), purges.clone());
+        if out.is_ok() {
+            self.applied.lock().unwrap().insert(ws.to_string(), purges.clone());
+        }
     }
 }
 

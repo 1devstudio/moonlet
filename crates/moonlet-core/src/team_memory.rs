@@ -684,25 +684,39 @@ pub fn put_day(shared: &Path, day: &str, pages: &std::collections::BTreeMap<Stri
 
 /// Removes from every day's copy of the wiki of `shared` each file
 /// `gone(day, path)` takes (X142 9a): a purge reaches the days already
-/// copied. Only files are removed, none through a link; returns how many,
-/// or none when another copy holds the lock, to be tried again.
-pub fn purge_days(shared: &Path, gone: impl Fn(&str, &str) -> bool) -> Option<usize> {
-    let Ok((home, base)) = in_team(shared, "") else { return None };
+/// copied. Only files are removed, none through a link. Gives how many,
+/// as `Ok` when every file it reaches is gone; as `Err` when it is not
+/// done, to be tried again: another copy holds the lock, or a file or a
+/// folder could not be removed or read, or the walk reached its cap.
+pub fn purge_days(shared: &Path, gone: impl Fn(&str, &str) -> bool) -> Result<usize, usize> {
+    let Ok((home, base)) = in_team(shared, "") else { return Err(0) };
     let history = format!("{base}/history");
     // No copy is made or replaced meanwhile.
-    let Ok(Some(_lock)) = confined(&home, &history).and_then(|h| CopyLock::take(&h.join(COPY_LOCK), &format!("{history}/{COPY_LOCK}"))) else { return None };
-    let mut removed = 0;
-    for day in wiki_days(shared) {
+    let Ok(Some(_lock)) = confined(&home, &history).and_then(|h| CopyLock::take(&h.join(COPY_LOCK), &format!("{history}/{COPY_LOCK}"))) else { return Err(0) };
+    let (mut removed, mut done) = (0, true);
+    'days: for day in wiki_days(shared) {
         let top = format!("{history}/{day}/wiki");
         let mut stack = vec![String::new()];
         let mut seen = 0;
         while let Some(rel) = stack.pop() {
             // Looked at again, no link on the way, just before it is read.
-            let Ok(at) = confined(&home, &if rel.is_empty() { top.clone() } else { format!("{top}/{rel}") }) else { continue };
-            for e in std::fs::read_dir(&at).into_iter().flatten().flatten() {
+            let Ok(at) = confined(&home, &if rel.is_empty() { top.clone() } else { format!("{top}/{rel}") }) else {
+                done = false;
+                continue;
+            };
+            let Ok(entries) = std::fs::read_dir(&at) else {
+                done = false;
+                continue;
+            };
+            for e in entries {
+                let Ok(e) = e else {
+                    done = false;
+                    continue;
+                };
                 seen += 1;
                 if seen > 2 * crate::synced_folder::MAX_FILES {
-                    break;
+                    done = false;
+                    break 'days;
                 }
                 let name = e.file_name().to_string_lossy().into_owned();
                 let path = if rel.is_empty() { name } else { format!("{rel}/{name}") };
@@ -711,6 +725,8 @@ pub fn purge_days(shared: &Path, gone: impl Fn(&str, &str) -> bool) -> Option<us
                     Ok(m) if m.is_file() && gone(&day, &path) => {
                         if confined(&home, &format!("{top}/{path}")).is_ok_and(|f| std::fs::remove_file(f).is_ok()) {
                             removed += 1;
+                        } else {
+                            done = false;
                         }
                     }
                     _ => {}
@@ -718,7 +734,7 @@ pub fn purge_days(shared: &Path, gone: impl Fn(&str, &str) -> bool) -> Option<us
             }
         }
     }
-    Some(removed)
+    if done { Ok(removed) } else { Err(removed) }
 }
 
 /// Removes the wiki's copies of every day not in `keep`, and a day's
@@ -2086,7 +2102,7 @@ mod tests {
         assert!(copy_wiki(&shared, "2026-12-10", &projects).unwrap().is_some());
         assert!(copy_wiki(&shared, "2026-12-12", &projects).unwrap().is_some());
         let removed = purge_days(&shared, |day, path| path == "team/secret.md" && day == "2026-12-10");
-        assert_eq!(removed, Some(1));
+        assert_eq!(removed, Ok(1));
         assert!(!shared.join("history/2026-12-10/wiki/team/secret.md").exists());
         assert!(shared.join("history/2026-12-10/wiki/projects/shop/x.md").is_file());
         assert!(shared.join("history/2026-12-12/wiki/team/secret.md").is_file());
@@ -2094,14 +2110,30 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("secret.md"), "elsewhere\n").unwrap();
         std::os::unix::fs::symlink(outside.path(), shared.join("history/2026-12-12/wiki/linked")).unwrap();
-        assert_eq!(purge_days(&shared, |_, path| path == "linked/secret.md"), Some(0));
+        assert_eq!(purge_days(&shared, |_, path| path == "linked/secret.md"), Ok(0));
         assert!(outside.path().join("secret.md").is_file());
         // Another copy holds the lock: nothing is done, to be tried again.
         let lock = CopyLock::take(&shared.join("history/.copy.lock"), "lock").unwrap().unwrap();
-        assert_eq!(purge_days(&shared, |_, _| true), None);
+        assert_eq!(purge_days(&shared, |_, _| true), Err(0));
         drop(lock);
         assert!(shared.join("history/2026-12-12/wiki/team/secret.md").is_file());
         assert!(outside.path().join("secret.md").is_file());
+    }
+
+    /// A purge of the days that could not remove a page it reaches is not
+    /// done: it says so, and the next try removes the page.
+    #[test]
+    fn a_purge_of_the_days_that_cannot_remove_a_page_is_not_done() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_root, _dir, shared) = folders();
+        std::fs::write(wiki(&shared).join("team/secret.md"), "secret\n").unwrap();
+        assert!(copy_wiki(&shared, "2026-12-10", &[]).unwrap().is_some());
+        let team = shared.join("history/2026-12-10/wiki/team");
+        std::fs::set_permissions(&team, std::fs::Permissions::from_mode(0o500)).unwrap();
+        assert_eq!(purge_days(&shared, |_, path| path == "team/secret.md"), Err(0));
+        std::fs::set_permissions(&team, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(purge_days(&shared, |_, path| path == "team/secret.md"), Ok(1));
+        assert!(!team.join("secret.md").exists());
     }
 
     /// X142 10a: the names in the wiki no host sends are flagged: a name
