@@ -2240,6 +2240,14 @@ pub enum ChangeOp {
 mod tests {
     use super::*;
 
+    /// X142 10a: a wiki list with nothing to say of the sync reads as an
+    /// app from before 10a knows it.
+    #[test]
+    fn a_wiki_list_with_nothing_of_the_sync_has_only_the_older_fields() {
+        let list = WikiList { available: true, ..WikiList::default() };
+        assert_eq!(serde_json::to_string(&list).unwrap(), r#"{"available":true,"pages":[],"more":false}"#);
+    }
+
     /// A chat terminal as the daemon saves it, with `design` as given.
     fn chat_info(design: &str) -> String {
         format!(
