@@ -3996,7 +3996,7 @@ impl Daemon {
         if self.claims_this_host(&worker) {
             return Err(refused());
         }
-        if !self.folder_rate.allow(&worker, method == m::FOLDER_DAY, moonlet_core::account::now_ms()) {
+        if !self.folder_rate.allow(&worker, method, moonlet_core::account::now_ms()) {
             return Err(RpcError::new("busy", "too many synced folder requests from this Mac; it tries again shortly"));
         }
         if !self.sessions.has_account() {

@@ -452,7 +452,8 @@ impl MemberFolders {
 }
 
 /// How many folder requests a member may make a minute (X142 10c): a
-/// day's copy is bundled whole at each `folder.day`, so few of those.
+/// day's copy is bundled whole at each `folder.day`, so few of those; a
+/// `folder.put` is not counted.
 pub const FOLDER_DAYS_A_MINUTE: u32 = 30;
 pub const FOLDER_REQUESTS_A_MINUTE: u32 = 600;
 
@@ -463,9 +464,14 @@ pub struct FolderRate {
 }
 
 impl FolderRate {
-    /// Whether `member` may make a request now, `day` for a `folder.day`;
-    /// counted when it may.
-    pub fn allow(&self, member: &str, day: bool, now_ms: u64) -> bool {
+    /// Whether `member` may make a `method` request now; counted when it
+    /// may. A `folder.put` always may: it takes the pack its offer already
+    /// sent, which would otherwise be left waiting.
+    pub fn allow(&self, member: &str, method: &str, now_ms: u64) -> bool {
+        if method == moonlet_proto::methods::FOLDER_PUT {
+            return true;
+        }
+        let day = method == moonlet_proto::methods::FOLDER_DAY;
         let minute = now_ms / 60_000;
         let most = if day { FOLDER_DAYS_A_MINUTE } else { FOLDER_REQUESTS_A_MINUTE };
         let mut counts = self.counts.lock().unwrap();
@@ -750,6 +756,7 @@ mod tests {
     use super::*;
     use moonlet_core::synced_folder::{Manifest, Version, check};
     use moonlet_core::synced_transfer::{decode_bundle, encode_bundle};
+    use moonlet_proto::methods as m;
     use moonlet_proto::types::Stamp;
     use std::collections::BTreeMap;
     use std::sync::Mutex;
@@ -761,13 +768,25 @@ mod tests {
     fn a_member_is_held_to_its_folder_requests_a_minute() {
         let rate = FolderRate::default();
         let t0 = 1_800_000_000_000;
-        assert!((0..30).all(|i| rate.allow("lap", true, t0 + i)));
-        assert!(!rate.allow("lap", true, t0 + 30));
-        assert!(rate.allow("air", true, t0 + 31));
-        assert!((0..600).all(|i| rate.allow("lap", false, t0 + i)));
-        assert!(!rate.allow("lap", false, t0 + 700));
-        assert!(rate.allow("lap", true, t0 + 60_000));
-        assert!(rate.allow("lap", false, t0 + 60_000));
+        assert!((0..30).all(|i| rate.allow("lap", m::FOLDER_DAY, t0 + i)));
+        assert!(!rate.allow("lap", m::FOLDER_DAY, t0 + 30));
+        assert!(rate.allow("air", m::FOLDER_DAY, t0 + 31));
+        assert!((0..600).all(|i| rate.allow("lap", m::FOLDER_OFFER, t0 + i)));
+        assert!(!rate.allow("lap", m::FOLDER_OFFER, t0 + 700));
+        assert!(rate.allow("lap", m::FOLDER_DAY, t0 + 60_000));
+        assert!(rate.allow("lap", m::FOLDER_OFFER, t0 + 60_000));
+    }
+
+    /// X142 10c: a `folder.put` is never held back, past the limit too:
+    /// its pack was sent with the `folder.offer` before it, which would
+    /// be left waiting with no put to take it.
+    #[test]
+    fn a_members_put_is_taken_past_its_limit() {
+        let rate = FolderRate::default();
+        let t0 = 1_800_000_000_000;
+        assert!((0..600).all(|i| rate.allow("lap", m::FOLDER_OFFER, t0 + i)));
+        assert!(!rate.allow("lap", m::FOLDER_OFFER, t0 + 600));
+        assert!(rate.allow("lap", m::FOLDER_PUT, t0 + 601));
     }
 
     /// A page `path` made by `member` at `ms`, as a bundle.
