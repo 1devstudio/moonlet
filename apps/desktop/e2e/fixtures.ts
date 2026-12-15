@@ -108,7 +108,14 @@ export function setUp(): World {
     seed(w);
   } catch (e) {
     // A half-built world (a daemon running, a temp dir) is not left behind.
-    tearDown(w);
+    // The seed error stays the one thrown; a teardown error is added to its message.
+    try {
+      tearDown(w);
+    } catch (t) {
+      const also = `and the teardown failed too: ${t instanceof Error ? t.message : String(t)}`;
+      if (e instanceof Error) e.message += `; ${also}`;
+      else throw new Error(`${String(e)}; ${also}`, { cause: e });
+    }
     throw e;
   }
   return w;
