@@ -1026,6 +1026,12 @@ fn wiki_quiet() -> std::time::Duration {
     test_ms("MOONLET_TEST_WIKI_QUIET_MS", 800)
 }
 
+/// The least time between the starts of two wiki rounds, however often a
+/// page changes (X142 10c).
+fn wiki_gap() -> std::time::Duration {
+    test_ms("MOONLET_TEST_WIKI_GAP_MS", 2_000)
+}
+
 /// How often every page is read again, its size and times aside.
 fn wiki_reread() -> std::time::Duration {
     test_ms("MOONLET_TEST_WIKI_REREAD_MS", 600_000)
@@ -5826,6 +5832,7 @@ impl Daemon {
                     d.wiki_days.clear();
                     read_all_at = tokio::time::Instant::now();
                 }
+                let started = tokio::time::Instant::now();
                 // On a task of its own: a panic ends that round, never the
                 // wiki's loop.
                 let round = d.clone();
@@ -5842,8 +5849,10 @@ impl Daemon {
                         break;
                     }
                 }
-                // Whatever else changes meanwhile joins this round.
+                // Whatever else changes meanwhile joins this round, and
+                // rounds stay the gap apart.
                 tokio::time::sleep(wiki_quiet()).await;
+                tokio::time::sleep_until(started + wiki_gap()).await;
             }
         });
     }

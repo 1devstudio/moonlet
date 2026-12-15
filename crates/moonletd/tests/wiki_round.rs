@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 const BOOK: &str = "7d3f1c2a-5b8e-4e61-9a0f-2c4d6e8b1f37";
 const AIR: &str = "0b9e4f61-2a7c-4d3e-8f15-6c2a9d0e7b48";
 const MINI: &str = "0f6c2a9e-9d2b-4f5e-8f1a-2b3c4d5e6f70";
-const FAST: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "200"), ("MOONLET_TEST_WIKI_EVERY_MS", "200")];
+const FAST: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "200"), ("MOONLET_TEST_WIKI_EVERY_MS", "200"), ("MOONLET_TEST_WIKI_GAP_MS", "0")];
 /// Every timer ten minutes away: a round comes only from what triggers one
 /// (X142 8). Power simulation on, for the wake.
 const SLOW: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "600000"), ("MOONLET_TEST_WIKI_EVERY_MS", "600000"), ("MOONLET_TEST_POWER", "1")];
@@ -536,6 +536,31 @@ async fn a_page_change_starts_a_round_with_no_timer() {
     .await;
 }
 
+/// The member's puts `d`, the central host, has answered.
+fn puts_answered(d: &Daemon) -> usize {
+    std::fs::read_to_string(d.home.path().join("logs/moonletd.log")).unwrap_or_default().matches("method=\"folder.put\"").count()
+}
+
+/// X142 10c: a page changed every tenth of a second for three seconds
+/// starts rounds at least the gap apart, never one per change.
+#[tokio::test]
+async fn rounds_on_a_page_changing_all_the_time_run_at_least_the_gap_apart() {
+    const GAP: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "600000"), ("MOONLET_TEST_WIKI_EVERY_MS", "600000"), ("MOONLET_TEST_WIKI_QUIET_MS", "50"), ("MOONLET_TEST_WIKI_GAP_MS", "1500")];
+    let (mut mini, book, _air) = account_with(GAP).await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book) = (wiki_of(&mini, &ws), wiki_of(&book, &ws));
+    on(&mut mini, &ws).await;
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    let before = puts_answered(&mini);
+    for n in 0..30 {
+        std::fs::write(on_book.join("team/naming.md"), format!("# Naming\n{n}\n")).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    within(Duration::from_secs(10), "the last change on the central host", || async { text(&on_mini, "naming.md").as_deref() == Some("# Naming\n29\n") }).await;
+    let puts = puts_answered(&mini) - before;
+    assert!((1..=4).contains(&puts), "{puts} rounds in about three seconds");
+}
+
 /// X142 8: a Mac asleep while another member changed the wiki catches up
 /// as it wakes, with no step of the user's and every timer ten minutes
 /// away. (Its sleep here is `power.simulate`; how long it slept does not
@@ -583,7 +608,7 @@ async fn a_member_catches_up_with_the_wiki_when_its_link_comes_back() {
 
 /// Every timer short, and the wiki read again every second, so a day's
 /// copy edited by hand is found soon.
-const DAYS: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "200"), ("MOONLET_TEST_WIKI_EVERY_MS", "200"), ("MOONLET_TEST_WIKI_REREAD_MS", "1000")];
+const DAYS: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "200"), ("MOONLET_TEST_WIKI_EVERY_MS", "200"), ("MOONLET_TEST_WIKI_GAP_MS", "0"), ("MOONLET_TEST_WIKI_REREAD_MS", "1000")];
 
 /// Writes `text` as page `team/<page>` of day `day`'s copy of the wiki
 /// beside `wiki`.
