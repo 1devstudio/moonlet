@@ -1028,10 +1028,12 @@ async fn only_approved_env_names_reach_the_worker() {
     assert!(!ran.stdout.contains("HOME_GROWN"), "{lines:?}");
 }
 
-/// A folder with one tool, `shop-tool`, which prints `tool`.
-fn tool_folder() -> tempfile::TempDir {
-    let tools = tempfile::tempdir().unwrap();
-    write(&tools.path().join("bin/shop-tool"), "#!/bin/sh\necho tool\n");
+/// A folder, outside the temporary ones (a saved PATH leaves those out),
+/// with one tool, `shop-tool`, which prints `word`.
+fn tool_folder(word: &str) -> tempfile::TempDir {
+    std::fs::create_dir_all(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let tools = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    write(&tools.path().join("bin/shop-tool"), &format!("#!/bin/sh\necho {word}\n"));
     std::fs::set_permissions(
         tools.path().join("bin/shop-tool"),
         std::os::unix::fs::PermissionsExt::from_mode(0o755),
@@ -1040,15 +1042,25 @@ fn tool_folder() -> tempfile::TempDir {
     tools
 }
 
+/// A daemon whose login shell prints nothing (it is `false`), as when it
+/// takes too long, and that inherited the bare PATH launchd gives.
+const NO_LOGIN_SHELL: [(&str, &str); 2] = [("SHELL", "/usr/bin/false"), ("PATH", "/usr/bin:/bin")];
+
+/// A data folder whose saved login PATH is `path`.
+fn home_saving(path: &str) -> tempfile::TempDir {
+    let home = tempfile::tempdir().unwrap();
+    let saved = home.path().join("login-path");
+    write(&saved, path);
+    std::fs::set_permissions(&saved, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    home
+}
+
 #[tokio::test]
 async fn a_program_only_the_saved_login_path_reaches_is_found() {
-    // The login shell prints nothing (it is `false`), as when it takes too
-    // long: the daemon starts with the PATH the last good start saved.
-    let (home, tools) = (tempfile::tempdir().unwrap(), tool_folder());
-    let saved = home.path().join("login-path");
-    write(&saved, &format!("{}/bin:/usr/bin:/bin", tools.path().display()));
-    std::fs::set_permissions(&saved, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
-    let c = central_in(home, RUN_CONFIG, &[("SHELL", "/usr/bin/false")]).await;
+    // The daemon starts with the PATH the last good start saved.
+    let tools = tool_folder("tool");
+    let home = home_saving(&format!("{}/bin:/usr/bin:/bin", tools.path().display()));
+    let c = central_in(home, RUN_CONFIG, &NO_LOGIN_SHELL).await;
     c.approve_runs().await;
     assert_eq!(
         c.run(&["shop-tool"]).await,
@@ -1061,18 +1073,38 @@ async fn a_program_only_the_saved_login_path_reaches_is_found() {
 }
 
 #[tokio::test]
+async fn a_rich_inherited_path_runs_before_the_saved_one() {
+    let (saved, inherited) = (tool_folder("saved"), tool_folder("inherited"));
+    let home = home_saving(&format!("{}/bin:/usr/bin:/bin", saved.path().display()));
+    let path = format!("{}/bin:/usr/bin:/bin", inherited.path().display());
+    let c = central_in(home, RUN_CONFIG, &[("SHELL", "/usr/bin/false"), ("PATH", &path)]).await;
+    c.approve_runs().await;
+    assert_eq!(c.run(&["shop-tool"]).await.stdout, "inherited\n");
+}
+
+#[tokio::test]
+async fn a_saved_folder_others_can_write_is_not_searched() {
+    let tools = tool_folder("tool");
+    std::fs::set_permissions(tools.path().join("bin"), std::os::unix::fs::PermissionsExt::from_mode(0o775)).unwrap();
+    let home = home_saving(&format!("{}/bin:/usr/bin:/bin", tools.path().display()));
+    let c = central_in(home, RUN_CONFIG, &NO_LOGIN_SHELL).await;
+    c.approve_runs().await;
+    let ran = c.run(&["shop-tool"]).await;
+    assert_eq!(ran.status, 127);
+    assert!(ran.stderr.contains("cannot run shop-tool: No such file or directory (os error 2); PATH searched: "), "{}", ran.stderr);
+    assert!(!ran.stderr.contains(&tools.path().display().to_string()), "{}", ran.stderr);
+}
+
+#[tokio::test]
 async fn a_program_that_is_not_executable_does_not_blame_the_path() {
-    let tools = tool_folder();
+    let tools = tool_folder("tool");
     std::fs::set_permissions(
         tools.path().join("bin/shop-tool"),
         std::os::unix::fs::PermissionsExt::from_mode(0o644),
     )
     .unwrap();
-    let home = tempfile::tempdir().unwrap();
-    let saved = home.path().join("login-path");
-    write(&saved, &format!("{}/bin:/usr/bin:/bin", tools.path().display()));
-    std::fs::set_permissions(&saved, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
-    let c = central_in(home, RUN_CONFIG, &[("SHELL", "/usr/bin/false")]).await;
+    let home = home_saving(&format!("{}/bin:/usr/bin:/bin", tools.path().display()));
+    let c = central_in(home, RUN_CONFIG, &NO_LOGIN_SHELL).await;
     c.approve_runs().await;
     let ran = c.run(&["shop-tool"]).await;
     assert_eq!(ran.status, 127);
@@ -1084,13 +1116,10 @@ async fn a_program_that_is_not_executable_does_not_blame_the_path() {
 
 #[tokio::test]
 async fn a_program_whose_interpreter_is_missing_does_not_blame_the_path() {
-    let tools = tool_folder();
+    let tools = tool_folder("tool");
     write(&tools.path().join("bin/shop-tool"), "#!/nonexistent/interpreter\n");
-    let home = tempfile::tempdir().unwrap();
-    let saved = home.path().join("login-path");
-    write(&saved, &format!("{}/bin:/usr/bin:/bin", tools.path().display()));
-    std::fs::set_permissions(&saved, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
-    let c = central_in(home, RUN_CONFIG, &[("SHELL", "/usr/bin/false")]).await;
+    let home = home_saving(&format!("{}/bin:/usr/bin:/bin", tools.path().display()));
+    let c = central_in(home, RUN_CONFIG, &NO_LOGIN_SHELL).await;
     c.approve_runs().await;
     let ran = c.run(&["shop-tool"]).await;
     assert_eq!(ran.status, 127);
@@ -1102,7 +1131,7 @@ async fn a_program_whose_interpreter_is_missing_does_not_blame_the_path() {
 
 #[tokio::test]
 async fn a_program_not_found_says_which_path_was_searched() {
-    let c = central_in(tempfile::tempdir().unwrap(), RUN_CONFIG, &[("SHELL", "/usr/bin/false")]).await;
+    let c = central_in(tempfile::tempdir().unwrap(), RUN_CONFIG, &NO_LOGIN_SHELL).await;
     c.approve_runs().await;
     let ran = c.run(&["shop-tool"]).await;
     assert_eq!(ran.status, 127);

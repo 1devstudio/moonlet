@@ -138,10 +138,22 @@ fn fallback_path(inherited: Option<&str>, home: Option<&str>) -> String {
     dirs.join(":")
 }
 
-/// Runs the login shell once, from a clean environment, to read what the
-/// user's terminals should get (PATH from `.zprofile`, nvm, Homebrew…).
+/// What one run of the login shell gave.
+struct Capture {
+    env: BTreeMap<String, String>,
+    /// It printed nothing within `CAPTURE_WAIT`. Any other failure (the
+    /// shell would not start, exited or errored) came at once.
+    timed_out: bool,
+}
+
+/// Runs the login shell from a clean environment to read what the user's
+/// terminals should get (PATH from `.zprofile`, nvm, Homebrew…). Only the
+/// daemon calls this, at start and at an upgrade, and so only it writes the
+/// saved PATH.
 pub fn login_environment() -> BTreeMap<String, String> {
-    login_environment_with(&saved_path_file(), capture_login_environment)
+    let barred = barred_folders();
+    let inherited = std::env::var("PATH").ok();
+    login_environment_with(&saved_path_file(), inherited.as_deref(), &barred, capture_login_environment)
 }
 
 /// Where the last good login PATH is kept.
@@ -149,15 +161,25 @@ fn saved_path_file() -> std::path::PathBuf {
     moonlet_core::paths::home().join("login-path")
 }
 
+/// The login environment, from `capture`. A capture that fails at once is
+/// tried once more; one that timed out is not, so a shell that hangs costs
+/// `CAPTURE_WAIT` and no more. A good capture is the answer, and its PATH is
+/// saved. Only when both fail, the PATH is, in this order: the daemon's
+/// `inherited` one when it has anything beyond the bare system folders,
+/// else the one saved from a good capture (`saved`, minus the folders
+/// `barred` or others can write), else the fallback PATH.
 fn login_environment_with(
     saved: &Path,
-    mut capture: impl FnMut() -> BTreeMap<String, String>,
+    inherited: Option<&str>,
+    barred: &[std::path::PathBuf],
+    mut capture: impl FnMut() -> Capture,
 ) -> BTreeMap<String, String> {
-    let mut env = capture();
-    if !learned_path(&env) {
+    let mut got = capture();
+    if !learned_path(&got.env) && !got.timed_out {
         tracing::warn!("no PATH from the login shell; trying once more");
-        env = capture();
+        got = capture();
     }
+    let mut env = got.env;
     if learned_path(&env) {
         // The next start whose login shell cannot answer in time uses it.
         if let Err(e) = save_path(saved, &env["PATH"]) {
@@ -165,16 +187,47 @@ fn login_environment_with(
         }
         return env;
     }
-    let (path, from) = match saved_path(saved) {
-        Some(path) => (path, "the PATH saved from the last good capture"),
-        None => (
-            fallback_path(std::env::var("PATH").ok().as_deref(), env.get("HOME").map(String::as_str)),
-            "the fallback PATH",
-        ),
+    let home = env.get("HOME").map(String::as_str);
+    let (path, source) = match inherited.filter(|p| !bare(p, home)) {
+        Some(p) => (p.to_string(), Source::Inherited),
+        None => match saved_path(saved, barred) {
+            Some(p) => (p, Source::Saved),
+            None => (fallback_path(inherited, home), Source::Fallback),
+        },
     };
-    tracing::warn!(%path, "no PATH from the login shell; terminals and agents use {from}");
+    tracing::warn!("{}", warning(source, saved, &path));
     env.insert("PATH".into(), path);
     env
+}
+
+/// Where a PATH came from when the login shell could not give one.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Source {
+    Inherited,
+    Saved,
+    Fallback,
+}
+
+/// What the log says of the PATH used. The saved one is named by its file
+/// and never printed: the file is read back, not trusted blind.
+fn warning(source: Source, saved: &Path, path: &str) -> String {
+    let head = "no PATH from the login shell; terminals and agents use";
+    match source {
+        Source::Saved => format!("{head} the PATH saved in {}", saved.display()),
+        Source::Inherited => format!("{head} the PATH the daemon inherited: {path}"),
+        Source::Fallback => format!("{head} the fallback PATH: {path}"),
+    }
+}
+
+/// Whether `path` has no folder beyond the bare ones: the system folders
+/// and the usual install folders `fallback_path` adds. A daemon started by
+/// launchd inherits such a PATH, and so does one a daemon that fell back
+/// started.
+fn bare(path: &str, home: Option<&str>) -> bool {
+    let local = home.map(|h| format!("{}/.local/bin", h.trim_end_matches('/')));
+    path.split(':')
+        .filter(|d| !d.is_empty())
+        .all(|d| SYSTEM_PATH.split(':').chain(local.as_deref()).chain(["/opt/homebrew/bin"]).any(|b| b == d))
 }
 
 /// Whether `env` has a PATH the login shell built: the one it was started
@@ -196,10 +249,12 @@ fn save_path(file: &Path, path: &str) -> std::io::Result<()> {
 const SAVED_PATH_MAX: u64 = 64 * 1024;
 
 /// The PATH `file` keeps, when it is a regular file of this user's that
-/// nobody else can write: a PATH any other user could change would put
-/// their programs in front of everything the daemon runs. The file is
-/// opened once, never through a link, and what is checked is what is read.
-fn saved_path(file: &Path) -> Option<String> {
+/// nobody else can write, with the folders left out that a process of this
+/// user's other than the daemon could put a program in: a PATH any other
+/// user could change would put their programs in front of everything the
+/// daemon runs. The file is opened once, never through a link, and what is
+/// checked is what is read. `None` when nothing usable is left.
+fn saved_path(file: &Path, barred: &[std::path::PathBuf]) -> Option<String> {
     use std::io::Read;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let reject = |why: &str| {
@@ -234,18 +289,84 @@ fn saved_path(file: &Path) -> Option<String> {
     if text.len() as u64 > SAVED_PATH_MAX {
         return reject("too long for a PATH");
     }
-    let path = text.trim();
-    // An empty entry means the current folder, a relative one a folder
-    // that depends on where a command runs.
-    if path.is_empty() || path.contains(['\n', '\0']) || !path.split(':').all(|d| d.starts_with('/')) {
-        return reject("not a PATH of absolute folders");
+    let text = text.trim();
+    if text.is_empty() || text.contains(['\n', '\0']) {
+        return reject("not a PATH");
     }
-    Some(path.to_string())
+    // The folders that fail are left out, the rest kept in their order.
+    let all: Vec<&str> = text.split(':').collect();
+    let kept: Vec<&str> = all.iter().copied().filter(|d| folder_ok(d, barred)).collect();
+    if kept.len() < all.len() {
+        tracing::warn!("{} of the {} folders in {} are left out", all.len() - kept.len(), all.len(), file.display());
+    }
+    if kept.is_empty() {
+        return reject("no folder of it can be trusted");
+    }
+    Some(kept.join(":"))
+}
+
+/// Whether a program put in `dir` can only have been put by root or this
+/// user: an absolute folder that exists, owned by one of them, that no
+/// group or others can write, that is not inside one of `barred` (a
+/// worktree, a project checkout, a temporary folder: where a chat works)
+/// and not a `node_modules`. Links are followed first, so a link into a
+/// barred folder is barred too. A process of this user's can still write
+/// a folder of this user's, which is why this narrows what the saved PATH
+/// can reach and is not the whole defence: only the daemon's own capture
+/// builds it, and it is read only when the capture failed twice.
+fn folder_ok(dir: &str, barred: &[std::path::PathBuf]) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    if !dir.starts_with('/') {
+        return false;
+    }
+    let Ok(real) = std::fs::canonicalize(dir) else { return false };
+    let Ok(meta) = std::fs::metadata(&real) else { return false };
+    // SAFETY: getuid cannot fail.
+    let owner_ok = meta.uid() == 0 || meta.uid() == unsafe { libc::getuid() };
+    meta.is_dir()
+        && owner_ok
+        && meta.mode() & 0o022 == 0
+        && !real.components().any(|c| c.as_os_str() == "node_modules")
+        && !barred.iter().any(|b| real.starts_with(b))
+}
+
+/// The folders where a chat works or can put files: the worktrees moonlet
+/// makes, every project's checkout and session folder in the state file
+/// (but not a folder that holds the user's home), and the temporary
+/// folders.
+fn barred_folders() -> Vec<std::path::PathBuf> {
+    let user_home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+    barred_in(&moonlet_core::paths::home(), &user_home, &std::env::temp_dir(), &moonlet_core::paths::state_file())
+}
+
+fn barred_in(home: &Path, user_home: &Path, temp: &Path, state: &Path) -> Vec<std::path::PathBuf> {
+    let mut roots = vec![home.join("worktrees"), temp.to_path_buf()];
+    roots.extend(["/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp", "/var/folders", "/private/var/folders"].map(Into::into));
+    // A project registered at the home folder, or above it, would bar every
+    // tool in it: it is a place to work from, not a checkout to keep out.
+    roots.extend(checkouts(state).into_iter().filter(|c| !user_home.starts_with(c)));
+    // Compared with canonical folders, so a link to one cannot get round it.
+    roots.into_iter().map(|r| std::fs::canonicalize(&r).unwrap_or(r)).collect()
+}
+
+/// The folders of the projects and sessions `state` (moonlet's state file)
+/// names.
+fn checkouts(state: &Path) -> Vec<std::path::PathBuf> {
+    let Ok(bytes) = std::fs::read(state) else { return Vec::new() };
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return Vec::new() };
+    ["projects", "sessions"]
+        .iter()
+        .filter_map(|k| json.get(k)?.as_array())
+        .flatten()
+        .filter_map(|e| e.get("path")?.as_str())
+        .filter(|p| p.starts_with('/'))
+        .map(Into::into)
+        .collect()
 }
 
 /// The login shell's environment, without a PATH when the shell did not
-/// print one in `CAPTURE_WAIT`.
-fn capture_login_environment() -> BTreeMap<String, String> {
+/// print one, and whether it was `CAPTURE_WAIT` it did not print in.
+fn capture_login_environment() -> Capture {
     let mut base = passthrough(std::env::vars());
     let shell = moonlet_core::pty::user_shell();
     base.entry("SHELL".into()).or_insert_with(|| shell.clone());
@@ -260,7 +381,7 @@ fn capture_login_environment() -> BTreeMap<String, String> {
         .spawn();
     let Ok(mut child) = child else {
         tracing::warn!("cannot run the login shell {shell}");
-        return base;
+        return Capture { env: base, timed_out: false };
     };
     let (tx, rx) = std::sync::mpsc::channel();
     let stdout = child.stdout.take();
@@ -273,6 +394,7 @@ fn capture_login_environment() -> BTreeMap<String, String> {
         let _ = tx.send(buf);
     });
     let mut env = base.clone();
+    let mut timed_out = false;
     match rx.recv_timeout(CAPTURE_WAIT) {
         Ok(buf) => {
             let _ = child.wait();
@@ -287,6 +409,7 @@ fn capture_login_environment() -> BTreeMap<String, String> {
         }
         Err(_) => {
             tracing::warn!("login shell did not print its environment in time");
+            timed_out = true;
             let _ = child.kill();
             // Reaped, so a start that waits twice leaves no shell behind.
             let _ = child.wait();
@@ -295,7 +418,7 @@ fn capture_login_environment() -> BTreeMap<String, String> {
     for k in SKIP {
         env.remove(*k);
     }
-    env
+    Capture { env, timed_out }
 }
 
 #[cfg(test)]
@@ -319,69 +442,166 @@ mod tests {
         assert_eq!(super::fallback_path(None, None), "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin");
     }
 
-    const NVM: &str = "/Users/me/saved-tools/node/v26.12.1/bin:/opt/homebrew/opt/rustup/bin:/usr/bin:/bin";
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
 
-    fn env_with(path: Option<&str>) -> std::collections::BTreeMap<String, String> {
-        let mut env = std::collections::BTreeMap::from([("HOME".to_string(), "/Users/me".to_string())]);
+    use super::Capture;
+
+    /// The PATH launchd gives a process, and the one a daemon that fell back
+    /// started: nothing beyond the bare folders.
+    const LAUNCHD: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+    const FELL_BACK: &str = "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/Users/me/.local/bin:/opt/homebrew/bin";
+    /// What the login shell was started with.
+    const START: &str = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+
+    fn capture_of(path: Option<&str>, timed_out: bool) -> Capture {
+        let mut env = BTreeMap::from([("HOME".to_string(), "/Users/me".to_string())]);
         if let Some(p) = path {
             env.insert("PATH".into(), p.to_string());
         }
-        env
+        Capture { env, timed_out }
     }
 
-    fn save(file: &std::path::Path, path: &str, mode: u32) {
-        use std::os::unix::fs::PermissionsExt;
+    fn failed() -> Capture {
+        capture_of(None, false)
+    }
+
+    fn make_dir(path: &Path, mode: u32) -> String {
+        std::fs::create_dir_all(path).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        path.display().to_string()
+    }
+
+    fn save(file: &Path, path: &str, mode: u32) {
         std::fs::write(file, path).unwrap();
         std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode)).unwrap();
     }
 
-    #[test]
-    fn a_failed_capture_uses_the_saved_path() {
+    /// A folder with a saved PATH of its own folders: two tools folders and
+    /// the system's.
+    struct Saved {
+        dir: tempfile::TempDir,
+        file: PathBuf,
+        path: String,
+    }
+
+    fn saved() -> Saved {
         let dir = tempfile::tempdir().unwrap();
+        let tools = dir.path().join("saved-tools");
+        let path = format!("{}:{}:/usr/bin:/bin", make_dir(&tools.join("node/bin"), 0o755), make_dir(&tools.join("cargo/bin"), 0o755));
         let file = dir.path().join("login-path");
-        save(&file, NVM, 0o600);
-        let env = super::login_environment_with(&file, || env_with(None));
-        assert_eq!(env["PATH"], NVM);
+        save(&file, &path, 0o600);
+        Saved { dir, file, path }
+    }
+
+    fn run(file: &Path, inherited: Option<&str>, capture: impl FnMut() -> Capture) -> BTreeMap<String, String> {
+        super::login_environment_with(file, inherited, &[], capture)
     }
 
     #[test]
-    fn a_capture_that_fails_once_is_tried_again() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("login-path");
+    fn a_failed_capture_uses_the_saved_path_when_the_inherited_one_is_bare() {
+        let s = saved();
+        assert_eq!(run(&s.file, Some(LAUNCHD), failed)["PATH"], s.path);
+        assert_eq!(run(&s.file, Some(FELL_BACK), failed)["PATH"], s.path);
+        assert_eq!(run(&s.file, None, failed)["PATH"], s.path);
+    }
+
+    #[test]
+    fn a_rich_inherited_path_beats_the_saved_one() {
+        let s = saved();
+        let inherited = "/Users/me/.nvm/versions/node/v26.12.1/bin:/opt/homebrew/opt/rustup/bin:/usr/bin:/bin";
+        assert_eq!(run(&s.file, Some(inherited), failed)["PATH"], inherited);
+    }
+
+    #[test]
+    fn a_bare_inherited_path_and_a_saved_file_that_cannot_be_used_gives_the_fallback_path() {
+        let s = saved();
+        std::fs::set_permissions(&s.file, std::fs::Permissions::from_mode(0o660)).unwrap();
+        assert_eq!(run(&s.file, Some(LAUNCHD), failed)["PATH"], FELL_BACK);
+        // No file at all, as on a first start.
+        let none = s.dir.path().join("none");
+        assert_eq!(run(&none, Some(LAUNCHD), failed)["PATH"], FELL_BACK);
+    }
+
+    #[test]
+    fn a_capture_that_fails_at_once_is_tried_again() {
+        let s = saved();
         let mut calls = 0;
-        let env = super::login_environment_with(&file, || {
+        let env = run(&s.file, Some(LAUNCHD), || {
             calls += 1;
-            env_with((calls == 2).then_some(NVM))
+            if calls == 2 { capture_of(Some("/second/bin:/usr/bin"), false) } else { failed() }
         });
-        assert_eq!((calls, env["PATH"].as_str()), (2, NVM));
+        assert_eq!((calls, env["PATH"].as_str()), (2, "/second/bin:/usr/bin"));
+    }
+
+    #[test]
+    fn a_capture_that_timed_out_is_not_tried_again() {
+        let s = saved();
+        let mut calls = 0;
+        let env = run(&s.file, Some(LAUNCHD), || {
+            calls += 1;
+            capture_of(None, true)
+        });
+        assert_eq!((calls, env["PATH"].as_str()), (1, s.path.as_str()));
+    }
+
+    #[test]
+    fn a_retry_that_times_out_is_the_last() {
+        let s = saved();
+        let mut calls = 0;
+        let env = run(&s.file, Some(LAUNCHD), || {
+            calls += 1;
+            capture_of(None, calls == 2)
+        });
+        assert_eq!((calls, env["PATH"].as_str()), (2, s.path.as_str()));
+    }
+
+    #[test]
+    fn a_capture_that_only_echoes_the_start_path_is_not_a_good_one() {
+        // The shell failed in its rc files before it added anything: what
+        // it prints is the PATH it was started with. It came at once, so it
+        // is tried again.
+        let s = saved();
+        let mut calls = 0;
+        let env = run(&s.file, Some(LAUNCHD), || {
+            calls += 1;
+            capture_of(Some(START), false)
+        });
+        assert_eq!((calls, env["PATH"].as_str()), (2, s.path.as_str()));
+        assert_eq!(std::fs::read_to_string(&s.file).unwrap(), s.path);
     }
 
     #[test]
     fn a_good_capture_replaces_the_saved_path_and_keeps_it_private() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("login-path");
-        save(&file, "/old/bin:/usr/bin", 0o644);
-        let env = super::login_environment_with(&file, || env_with(Some(NVM)));
-        assert_eq!(env["PATH"], NVM);
-        assert_eq!(std::fs::read_to_string(&file).unwrap().trim_end(), NVM);
-        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        let s = saved();
+        std::fs::set_permissions(&s.file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let env = run(&s.file, Some(LAUNCHD), || capture_of(Some("/good/bin:/usr/bin"), false));
+        assert_eq!(env["PATH"], "/good/bin:/usr/bin");
+        assert_eq!(std::fs::read_to_string(&s.file).unwrap().trim_end(), "/good/bin:/usr/bin");
+        assert_eq!(std::fs::metadata(&s.file).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_good_capture_is_never_merged_with_the_saved_path() {
+        let s = saved();
+        let env = run(&s.file, Some("/Users/me/.nvm/bin:/usr/bin"), || capture_of(Some("/good/bin:/usr/bin"), false));
+        assert_eq!(env["PATH"], "/good/bin:/usr/bin");
+        assert!(!env["PATH"].contains("saved-tools"));
     }
 
     #[test]
     fn a_link_at_the_saved_path_is_neither_used_nor_written_through() {
-        let dir = tempfile::tempdir().unwrap();
-        let (target, file) = (dir.path().join("elsewhere"), dir.path().join("login-path"));
-        save(&target, NVM, 0o600);
-        std::os::unix::fs::symlink(&target, &file).unwrap();
-        let env = super::login_environment_with(&file, || env_with(None));
-        assert!(!env["PATH"].contains("saved-tools"), "{}", env["PATH"]);
-        // The fallback's own folder, from the HOME the capture reported.
-        assert!(env["PATH"].split(':').any(|d| d == "/Users/me/.local/bin"), "{}", env["PATH"]);
-        let env = super::login_environment_with(&file, || env_with(Some("/new/bin:/usr/bin")));
+        let s = saved();
+        let (target, link) = (s.dir.path().join("elsewhere"), s.dir.path().join("link"));
+        save(&target, &s.path, 0o600);
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let env = run(&link, Some(LAUNCHD), failed);
+        assert_eq!(env["PATH"], FELL_BACK);
+        let env = run(&link, Some(LAUNCHD), || capture_of(Some("/new/bin:/usr/bin"), false));
         assert_eq!(env["PATH"], "/new/bin:/usr/bin");
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), NVM);
-        assert!(!std::fs::symlink_metadata(&file).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), s.path);
+        assert!(!std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
     }
 
     #[test]
@@ -391,54 +611,139 @@ mod tests {
         let name = std::ffi::CString::new(file.to_str().unwrap()).unwrap();
         // SAFETY: a valid C string and a mode.
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-        let env = super::login_environment_with(&file, || env_with(None));
-        assert!(env["PATH"].split(':').any(|d| d == "/Users/me/.local/bin"), "{}", env["PATH"]);
+        assert_eq!(run(&file, Some(LAUNCHD), failed)["PATH"], FELL_BACK);
     }
 
     #[test]
-    fn a_capture_that_only_echoes_the_start_path_is_not_a_good_one() {
-        // The shell failed in its rc files before it added anything: what
-        // it prints is the PATH it was started with.
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("login-path");
-        save(&file, NVM, 0o600);
-        let mut calls = 0;
-        let env = super::login_environment_with(&file, || {
-            calls += 1;
-            env_with(Some("/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"))
-        });
-        assert_eq!((calls, env["PATH"].as_str()), (2, NVM));
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), NVM);
-    }
-
-    #[test]
-    fn a_saved_path_with_an_empty_or_relative_entry_is_not_used() {
-        let dir = tempfile::tempdir().unwrap();
-        for (i, bad) in ["/usr/bin::/bin", ":/usr/bin", "/usr/bin:", "saved-tools/bin:/usr/bin", "./saved-tools:/usr/bin"].iter().enumerate() {
-            let file = dir.path().join(format!("login-path-{i}"));
-            save(&file, bad, 0o600);
-            let env = super::login_environment_with(&file, || env_with(None));
-            assert!(!env["PATH"].contains("saved-tools") && env["PATH"] != *bad, "{bad}: {}", env["PATH"]);
+    fn a_file_others_can_write_is_not_used() {
+        let s = saved();
+        for mode in [0o660, 0o606, 0o666] {
+            std::fs::set_permissions(&s.file, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(run(&s.file, Some(LAUNCHD), failed)["PATH"], FELL_BACK, "{mode:o}");
         }
     }
 
     #[test]
     fn a_saved_path_over_the_size_limit_is_not_used() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("login-path");
-        save(&file, &format!("/saved-tools/bin:{}", "/usr/bin:".repeat(10_000)), 0o600);
-        let env = super::login_environment_with(&file, || env_with(None));
-        assert!(!env["PATH"].contains("saved-tools"), "{}", &env["PATH"][..80]);
+        let s = saved();
+        save(&s.file, &format!("{}:{}", s.path, "/usr/bin:".repeat(10_000)), 0o600);
+        assert_eq!(run(&s.file, Some(LAUNCHD), failed)["PATH"], FELL_BACK);
     }
 
     #[test]
-    fn a_file_others_can_write_is_not_used() {
+    fn a_saved_path_leaves_out_folders_others_can_write() {
+        let s = saved();
+        let d = s.dir.path();
+        let (group, world) = (make_dir(&d.join("group"), 0o775), make_dir(&d.join("world"), 0o777));
+        let good = make_dir(&d.join("saved-tools/good"), 0o755);
+        save(&s.file, &format!("{group}:{good}:{world}:/usr/bin"), 0o600);
+        assert_eq!(run(&s.file, Some(LAUNCHD), failed)["PATH"], format!("{good}:/usr/bin"));
+    }
+
+    #[test]
+    fn a_saved_path_leaves_out_worktrees_checkouts_temp_folders_and_node_modules() {
+        let s = saved();
+        let d = std::fs::canonicalize(s.dir.path()).unwrap();
+        let (work, temp) = (d.join("work"), d.join("temp"));
+        let in_work = make_dir(&work.join("bin"), 0o755);
+        let nm = make_dir(&work.join("node_modules/.bin"), 0o755);
+        let elsewhere_nm = make_dir(&d.join("other/node_modules/.bin"), 0o755);
+        let in_temp = make_dir(&temp.join("tools"), 0o755);
+        let good = make_dir(&d.join("saved-tools/good"), 0o755);
+        save(&s.file, &format!("{in_work}:{nm}:{elsewhere_nm}:{in_temp}:{good}:/usr/bin"), 0o600);
+        let barred = [work, temp];
+        let env = super::login_environment_with(&s.file, Some(LAUNCHD), &barred, failed);
+        assert_eq!(env["PATH"], format!("{good}:/usr/bin"));
+    }
+
+    #[test]
+    fn a_link_to_a_barred_folder_is_left_out() {
+        let s = saved();
+        let d = std::fs::canonicalize(s.dir.path()).unwrap();
+        let work = d.join("work");
+        let inside = make_dir(&work.join("bin"), 0o755);
+        let link = d.join("link");
+        std::os::unix::fs::symlink(&inside, &link).unwrap();
+        let good = make_dir(&d.join("saved-tools/good"), 0o755);
+        save(&s.file, &format!("{}:{good}", link.display()), 0o600);
+        let env = super::login_environment_with(&s.file, Some(LAUNCHD), &[work], failed);
+        assert_eq!(env["PATH"], good);
+    }
+
+    #[test]
+    fn a_saved_path_leaves_out_empty_relative_and_missing_folders() {
+        let s = saved();
+        let good = make_dir(&s.dir.path().join("saved-tools/good"), 0o755);
+        save(&s.file, &format!(":relative/bin:./bin:{}/missing::{good}:", s.dir.path().display()), 0o600);
+        assert_eq!(run(&s.file, Some(LAUNCHD), failed)["PATH"], good);
+    }
+
+    #[test]
+    fn a_saved_path_with_no_folder_to_trust_is_not_used() {
+        let s = saved();
+        let world = make_dir(&s.dir.path().join("world"), 0o777);
+        save(&s.file, &format!("{world}:relative/bin"), 0o600);
+        assert_eq!(run(&s.file, Some(LAUNCHD), failed)["PATH"], FELL_BACK);
+    }
+
+    #[test]
+    fn the_log_names_the_saved_file_and_never_prints_its_path() {
+        let file = Path::new("/Users/me/.moonlet/login-path");
+        let path = "/Users/me/secret-tools/bin:/usr/bin";
+        let said = super::warning(super::Source::Saved, file, path);
+        assert_eq!(said, "no PATH from the login shell; terminals and agents use the PATH saved in /Users/me/.moonlet/login-path");
+        assert!(!said.contains("secret-tools"));
+        assert_eq!(
+            super::warning(super::Source::Inherited, file, path),
+            "no PATH from the login shell; terminals and agents use the PATH the daemon inherited: /Users/me/secret-tools/bin:/usr/bin"
+        );
+        assert_eq!(
+            super::warning(super::Source::Fallback, file, "/usr/bin"),
+            "no PATH from the login shell; terminals and agents use the fallback PATH: /usr/bin"
+        );
+    }
+
+    #[test]
+    fn barred_folders_are_the_worktrees_the_checkouts_and_the_temp_folders() {
         let dir = tempfile::tempdir().unwrap();
-        for mode in [0o660, 0o606, 0o666] {
-            let file = dir.path().join(format!("login-path-{mode:o}"));
-            save(&file, NVM, mode);
-            let env = super::login_environment_with(&file, || env_with(None));
-            assert!(!env["PATH"].contains("saved-tools"), "{mode:o}: {}", env["PATH"]);
+        let state = dir.path().join("state.json");
+        // The shape of moonlet's state file: projects and sessions with paths.
+        std::fs::write(
+            &state,
+            r#"{"version":9,"projects":[{"id":"p1","name":"shop","path":"/Users/me/src/shop","base_branch":"main"}],"sessions":[{"id":"s1","path":"/Users/me/.moonlet/worktrees/shop/fix-cart"},{"id":"s2","path":"relative"}]}"#,
+        )
+        .unwrap();
+        let barred = super::barred_in(Path::new("/Users/me/.moonlet"), Path::new("/Users/me"), Path::new("/var/folders/ab/T"), &state);
+        for want in ["/Users/me/.moonlet/worktrees", "/Users/me/src/shop", "/Users/me/.moonlet/worktrees/shop/fix-cart"] {
+            assert!(barred.contains(&PathBuf::from(want)), "{want} in {barred:?}");
+        }
+        assert!(barred.iter().any(|b| b.ends_with("tmp")), "{barred:?}");
+        assert!(!barred.iter().any(|b| b.ends_with("relative")), "{barred:?}");
+        // No state file, nothing from it.
+        assert!(super::barred_in(Path::new("/h"), Path::new("/Users/me"), Path::new("/t"), &dir.path().join("none")).len() >= 2);
+    }
+
+    #[test]
+    fn a_project_at_the_users_home_or_above_does_not_bar_the_tools_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state.json");
+        std::fs::write(
+            &state,
+            r#"{"projects":[{"path":"/Users/me"},{"path":"/Users"},{"path":"/Users/me/src/shop"}],"sessions":[]}"#,
+        )
+        .unwrap();
+        let barred = super::barred_in(Path::new("/Users/me/.moonlet"), Path::new("/Users/me"), Path::new("/t"), &state);
+        assert!(barred.contains(&PathBuf::from("/Users/me/src/shop")), "{barred:?}");
+        assert!(!barred.contains(&PathBuf::from("/Users/me")) && !barred.contains(&PathBuf::from("/Users")), "{barred:?}");
+    }
+
+    #[test]
+    fn bare_means_nothing_beyond_the_system_and_install_folders() {
+        for bare in ["", LAUNCHD, FELL_BACK, "/usr/bin::/bin"] {
+            assert!(super::bare(bare, Some("/Users/me")), "{bare}");
+        }
+        for rich in ["/Users/me/.nvm/bin:/usr/bin", "/usr/bin:/Users/other/.local/bin", "/opt/homebrew/opt/rustup/bin"] {
+            assert!(!super::bare(rich, Some("/Users/me")), "{rich}");
         }
     }
 
