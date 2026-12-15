@@ -140,5 +140,5 @@ export function movingSessions(from: Workspace, sections: Section[], sessions: S
 export function profileChangeConfirm(agents: number, to: string): string | null {
   if (!agents) return null;
   const which = agents === 1 ? "1 session in this workspace has an agent" : `${agents} sessions in this workspace have agents`;
-  return `${which}. A running agent keeps its account until it restarts, then signs in with ${to} and starts a new conversation.`;
+  return `${which}. Each switches to ${to} with its next message once its turn is over, and its conversation is copied there. Claude in a terminal tab keeps its account until you restart it.`;
 }

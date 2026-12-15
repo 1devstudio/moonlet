@@ -119,7 +119,7 @@ describe("workspaces of an account (X68)", () => {
       "Move the 2 sections of Acme, with their sessions, into Personal, and delete Acme? Every Mac sharing them gets the change.",
     );
     expect(mergePrompt(w("acme", "Acme", ["x"]), book, { agents: 2, profile: "Work profile" }).message).toBe(
-      "Move the 1 section of Acme, with its sessions, into Personal, and delete Acme? Every Mac sharing them gets the change. 2 sessions in this workspace have agents. A running agent keeps its account until it restarts, then signs in with Work profile and starts a new conversation.",
+      "Move the 1 section of Acme, with its sessions, into Personal, and delete Acme? Every Mac sharing them gets the change. 2 sessions in this workspace have agents. Each switches to Work profile with its next message once its turn is over, and its conversation is copied there. Claude in a terminal tab keeps its account until you restart it.",
     );
   });
 

@@ -639,10 +639,10 @@ impl ChatManager {
         self.send_held(chat, inner)
     }
 
-    /// Starts the agent, or starts it again for new settings, unless it
-    /// runs already.
+    /// Starts the agent, or starts it again for new settings or a new Claude
+    /// profile, unless it runs already.
     fn ready_agent(&self, chat: &Arc<Chat>, inner: &mut Inner) -> Result<()> {
-        if inner.restart || inner.stdin.is_none() {
+        if inner.restart || inner.stdin.is_none() || self.profile_changed(inner) {
             // A restart for new settings keeps what the agent left running (a
             // dev server it started): it ends with the new agent instead (X79).
             // Handed over first, so a failed start keeps them with the chat.
@@ -655,6 +655,12 @@ impl ChatManager {
             }
         }
         Ok(())
+    }
+
+    /// Whether the running Claude should start again in its workspace's new
+    /// profile (X33). Never while it is at work: that ends where it began.
+    fn profile_changed(&self, inner: &Inner) -> bool {
+        inner.cfg.agent == "claude" && !super::at_work(&inner.state) && self.launch(inner).env.get(crate::profiles::CONFIG_DIR_VAR) != inner.cfg.config_dir.as_ref()
     }
 
     /// Writes one message to the agent.
@@ -1750,11 +1756,12 @@ impl ChatManager {
             }
             let session = inner.state.agent_session.clone().context("Claude has no conversation to ask about yet")?;
             let running = inner.state.items.iter().rev().filter_map(|i| i.tool.as_ref()).find(|t| t.status == "running").map(|t| t.summary.clone());
-            // As at a start (X33): a conversation kept in another profile's folder cannot be resumed.
+            // A conversation kept in another profile's folder cannot be resumed
+            // until the next message carries it over (X33).
             let launch = self.launch(&inner);
             if launch.env.get(crate::profiles::CONFIG_DIR_VAR) != inner.cfg.config_dir.as_ref() {
                 let now = launch.profile.unwrap_or_else(|| "the default Claude profile".into());
-                bail!("This conversation is in another Claude profile: send Claude a message to start one in {now}.");
+                bail!("This conversation is in another Claude profile: send Claude a message to switch to {now}.");
             }
             let args = super::claude::aside_args(&inner.cfg, &session, question, running.as_deref());
             let env = self.agent_env(id, &inner, launch.env);
@@ -1765,6 +1772,20 @@ impl ChatManager {
         let run = tokio::process::Command::new(&exe).args(&args).current_dir(&cwd).env_clear().envs(&env).stdin(Stdio::null()).kill_on_drop(true).output();
         let out = tokio::time::timeout(ASIDE_TIMEOUT, run).await.map_err(|_| anyhow::anyhow!("The aside took too long."))?.context("failed to start claude")?;
         super::claude::aside_answer(&String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr))
+    }
+
+    /// Copies conversation `id` from the profile folder the chat last ran in
+    /// to `config_dir`, the one it starts in now (X33). Whether Claude can
+    /// resume it there.
+    fn carry_conversation(&self, inner: &Inner, config_dir: Option<&str>, id: &str) -> bool {
+        let project = crate::transcript::project_folder(Path::new(&inner.cfg.cwd));
+        let folder = |dir: Option<&str>| crate::profiles::claude_folder(dir, self.terms.base_env()).join("projects").join(&project);
+        let there = folder(config_dir);
+        if let Err(e) = crate::transcript::copy_transcript(&folder(inner.cfg.config_dir.as_deref()), &there, id) {
+            tracing::warn!("cannot copy a conversation to its new Claude profile: {e:#}");
+            return false;
+        }
+        there.join(format!("{id}.jsonl")).is_file()
     }
 
     fn spawn(&self, chat: &Arc<Chat>, inner: &mut Inner) -> Result<()> {
@@ -1791,13 +1812,21 @@ impl ChatManager {
         let adapter = adapter_for(&inner.cfg.agent).context("unknown agent")?;
         let launch = self.launch(inner);
         // A Claude conversation lives in its profile's folder (X33): after
-        // the workspace switched profiles, start a new one. Other agents keep
-        // their history elsewhere.
+        // the workspace switched profiles, it is copied to the new one, or a
+        // new one starts when it cannot be. Other agents keep their history
+        // elsewhere.
         let config_dir = launch.env.get(crate::profiles::CONFIG_DIR_VAR).cloned();
-        if inner.cfg.agent == "claude" && inner.state.agent_session.is_some() && inner.cfg.config_dir != config_dir {
-            inner.state.agent_session = None;
+        if inner.cfg.agent == "claude"
+            && inner.cfg.config_dir != config_dir
+            && let Some(id) = inner.state.agent_session.clone()
+        {
             let now = launch.profile.clone().unwrap_or_else(|| "the default Claude profile".into());
-            let note = format!("Started a new conversation: this workspace now uses {now}");
+            let note = if self.carry_conversation(inner, config_dir.as_deref(), &id) {
+                format!("This workspace now uses {now}: the conversation goes on there")
+            } else {
+                inner.state.agent_session = None;
+                format!("Started a new conversation: this workspace now uses {now}")
+            };
             let o = upsert(&mut inner.state, item(super::local_id("system"), "system", note));
             self.apply(chat, inner, vec![o]);
         }
@@ -2682,7 +2711,7 @@ done
         wait_for(&chats, id, |s| s.agent_session.is_some()).await;
         *profile.lock().unwrap() = "/profiles/work".into();
         let err = chats.aside(id, "which port?").await.unwrap_err();
-        assert_eq!(err.to_string(), "This conversation is in another Claude profile: send Claude a message to start one in Work.");
+        assert_eq!(err.to_string(), "This conversation is in another Claude profile: send Claude a message to switch to Work.");
     }
 
     #[tokio::test]

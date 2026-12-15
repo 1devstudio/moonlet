@@ -5142,6 +5142,87 @@ mod tests {
         assert!(notes.contains(&"Started a new conversation: this workspace now uses Private".to_string()), "{notes:?}");
     }
 
+    const CONVERSATION: &str = "0d6e2a4c-1b3f-4a5e-9c7d-8e1f2a3b4c5d";
+
+    /// A session of a workspace in profile Work, its first turn over and its
+    /// agent still running, whose conversation Claude saved in Work's folder.
+    /// Returns the session and the workspace's id, with Private to switch to.
+    async fn session_in_work(repo: &tempfile::TempDir, home: &tempfile::TempDir, mgr: &Arc<SessionManager>, chats: &crate::chat::runtime::ChatManager) -> (Session, String, String) {
+        let claude = home.path().join("bin/claude");
+        let script = std::fs::read_to_string(&claude).unwrap().replace("sess-1", CONVERSATION);
+        std::fs::write(&claude, script).unwrap();
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let work = mgr.create_profile("Work", Some(&folder(home, "claude-work"))).unwrap();
+        let private = mgr.create_profile("Private", Some(&folder(home, "claude-private"))).unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        set_profile(mgr, &ws, Some(&work.id));
+        let mut req = new_session(&r.id, None);
+        req.agent = Some("claude".into());
+        req.prompt = Some("hi".into());
+        let s = mgr.create_session(req).await.unwrap();
+        wait_until("the first turn never ended", || chats.state(s.terminals[0]).is_ok_and(|st| st.status == "done")).await;
+        let saved = transcript_in(home, "claude-work", &s);
+        std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        std::fs::write(saved, "{\"type\":\"user\"}\n").unwrap();
+        (s, ws, private.id)
+    }
+
+    fn transcript_in(home: &tempfile::TempDir, profile: &str, s: &Session) -> PathBuf {
+        let project = crate::transcript::project_folder(Path::new(&s.path));
+        home.path().join(profile).join("projects").join(project).join(format!("{CONVERSATION}.jsonl"))
+    }
+
+    /// X33: an agent already running takes the workspace's new profile with
+    /// its next message, and its conversation goes on there.
+    #[tokio::test]
+    async fn a_running_agent_switches_profile_with_its_next_message_and_keeps_its_conversation() {
+        let (repo, home, mgr, chats) = structured().await;
+        let (s, ws, private) = session_in_work(&repo, &home, &mgr, &chats).await;
+        let chat = s.terminals[0];
+        let env = Path::new(&s.path).join("claude-env");
+
+        set_profile(&mgr, &ws, Some(&private));
+        chats.send(chat, "again", &[]).unwrap();
+
+        assert_eq!(nth_line(&env, 2).await, folder(&home, "claude-private"));
+        let args = nth_line(&Path::new(&s.path).join("claude-args"), 2).await;
+        assert!(args.contains("--resume 0d6e2a4c-1b3f-4a5e-9c7d-8e1f2a3b4c5d"), "{args}");
+        assert_eq!(std::fs::read_to_string(transcript_in(&home, "claude-private", &s)).unwrap(), "{\"type\":\"user\"}\n");
+        let notes: Vec<String> = chats.state(chat).unwrap().items.into_iter().filter(|i| i.kind == "system").map(|i| i.text).collect();
+        assert_eq!(notes, ["This workspace now uses Private: the conversation goes on there"]);
+
+        // The next message finds the agent in the right profile.
+        wait_until("the second turn never ended", || chats.state(chat).is_ok_and(|st| st.status == "done")).await;
+        chats.send(chat, "once more", &[]).unwrap();
+        wait_until("the third message never arrived", || lines_of(&Path::new(&s.path).join("claude-user")).len() == 3).await;
+        assert_eq!(lines_of(&env).len(), 2);
+    }
+
+    /// X33: a profile switch never cuts a running turn off: a message sent
+    /// during it goes to the same agent, and the first one after it switches.
+    #[tokio::test]
+    async fn a_running_turn_ends_in_the_profile_it_started_in() {
+        let (repo, home, mgr, chats) = structured().await;
+        let (s, ws, private) = session_in_work(&repo, &home, &mgr, &chats).await;
+        let chat = s.terminals[0];
+        let env = Path::new(&s.path).join("claude-env");
+        chats.send(chat, "run a long command", &[]).unwrap();
+
+        set_profile(&mgr, &ws, Some(&private));
+        chats.send(chat, "end the turn", &[]).unwrap();
+        wait_until("the message never reached the running agent", || lines_of(&Path::new(&s.path).join("claude-user")).len() == 3).await;
+        assert_eq!(lines_of(&env), [folder(&home, "claude-work")]);
+
+        wait_until("the turn never ended", || chats.state(chat).is_ok_and(|st| st.status == "done")).await;
+        // The fake never says it read the queued message: take it back.
+        for q in chats.state(chat).unwrap().queued {
+            chats.unqueue(chat, &q.id).unwrap();
+        }
+        wait_until("the queue never emptied", || chats.state(chat).is_ok_and(|st| st.queued.is_empty())).await;
+        chats.send(chat, "again", &[]).unwrap();
+        assert_eq!(nth_line(&env, 2).await, folder(&home, "claude-private"));
+    }
+
     /// X143: a fake `claude` whose claude.ai connector needs sign-in until
     /// it is asked to read its connectors again. Its one tool counts the
     /// status answers, so a test knows which answer it sees.
