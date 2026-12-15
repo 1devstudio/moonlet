@@ -5655,8 +5655,16 @@ impl Daemon {
         let watch = moonlet_core::fs::Watchers::new(Arc::new({
             let kick = kick.clone();
             move |msg| {
-                if let Message::Event { name, .. } = msg
+                // Only a change a round can send: not a `.DS_Store`, an
+                // editor's swap file or a file outside a wiki.
+                if let Message::Event { name, data } = msg
                     && name == m::EV_FS_CHANGED
+                    && let Ok(changed) = serde_json::from_value::<m::FsChanged>(data)
+                    && changed.paths.iter().any(|p| {
+                        std::path::Path::new(p)
+                            .strip_prefix(&changed.root)
+                            .is_ok_and(|rel| moonlet_core::team_memory::touches_wiki(&rel.to_string_lossy()))
+                    })
                 {
                     kick.notify_one();
                 }
@@ -5673,15 +5681,21 @@ impl Daemon {
             // is there, looked for every 2 s until then.
             let shared = d.sessions.team_root().join(".shared");
             let mut watching = false;
-            let mut read_all_at = now_ms();
+            // The Mac's steady clock: a wall clock set back never holds
+            // the next full read off.
+            let mut read_all_at = tokio::time::Instant::now();
             loop {
-                let now = now_ms();
-                if now.saturating_sub(read_all_at) >= wiki_reread().as_millis() as u64 {
+                if read_all_at.elapsed() >= wiki_reread() {
                     d.member_folders.read_all_again().await;
                     d.team_folders.read_all_again().await;
-                    read_all_at = now;
+                    read_all_at = tokio::time::Instant::now();
                 }
-                d.keep_team_folders().await;
+                // On a task of its own: a panic ends that round, never the
+                // wiki's loop.
+                let round = d.clone();
+                if let Err(e) = tokio::spawn(async move { round.keep_team_folders().await }).await {
+                    tracing::warn!("a wiki round ended early: {e}");
+                }
                 let next = tokio::time::Instant::now() + wiki_every();
                 loop {
                     if !watching {
