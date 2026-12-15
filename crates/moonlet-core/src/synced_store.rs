@@ -59,6 +59,8 @@ struct HeadFile {
     files: Vec<(String, crate::synced_folder::Version)>,
     seen: Vec<moonlet_proto::types::Stamp>,
     taken_as: Vec<(moonlet_proto::types::Stamp, moonlet_proto::types::Stamp)>,
+    #[serde(default, skip_serializing_if = "crate::synced_folder::Behind::is_empty")]
+    behind: crate::synced_folder::Behind,
 }
 
 /// The bytes of the file at `path`, at most `cap` of them; none when it is
@@ -78,7 +80,7 @@ fn read_capped(path: &Path, cap: u64) -> Option<Vec<u8>> {
 
 fn parse_head(bytes: &[u8]) -> Option<Head> {
     let f: HeadFile = serde_json::from_slice(bytes).ok()?;
-    Some(Head { files: f.files.into_iter().collect(), seen: f.seen.into_iter().collect(), taken_as: f.taken_as.into_iter().collect() })
+    Some(Head { files: f.files.into_iter().collect(), seen: f.seen.into_iter().collect(), taken_as: f.taken_as.into_iter().collect(), behind: f.behind })
 }
 
 impl Store {
@@ -188,14 +190,14 @@ impl std::error::Error for NeedsResync {}
 impl Store {
     /// The central host's record of what its own wiki holds (X142
     /// 6c-central), `own.json`: none, or one that does not read, is empty.
-    pub fn load_own(&self) -> crate::synced_folder::Manifest {
-        read_capped(&self.dir.join("own.json"), HEAD_CAP).and_then(|b| parse_head(&b)).map(|h| h.files).unwrap_or_default()
+    pub fn load_own(&self) -> Head {
+        read_capped(&self.dir.join("own.json"), HEAD_CAP).and_then(|b| parse_head(&b)).unwrap_or_default()
     }
 
     /// Keeps `own` as the central host's record of its own wiki.
-    pub fn save_own(&self, own: &crate::synced_folder::Manifest) -> Result<()> {
+    pub fn save_own(&self, own: &Head) -> Result<()> {
         let _lock = self.lock()?;
-        crate::paths::write_whole(&self.dir.join("own.json"), &head_bytes(&Head { files: own.clone(), ..Head::default() })?, 0o600)?;
+        crate::paths::write_whole(&self.dir.join("own.json"), &head_bytes(own)?, 0o600)?;
         Ok(())
     }
 }
@@ -345,6 +347,13 @@ impl Store {
     fn unpurged(&self, head: &mut Head, purges: &Purges) -> bool {
         let before = head.files.len();
         head.files.retain(|path, v| purges.covering(&self.kind, &self.workspace, path, v).is_none());
+        for (path, held) in head.behind.iter_mut() {
+            if held.as_ref().is_some_and(|v| purges.covering(&self.kind, &self.workspace, path, v).is_some()) {
+                *held = None;
+            }
+        }
+        let files = &head.files;
+        head.behind.retain(|path, held| held.is_some() || files.contains_key(path));
         head.files.len() != before
     }
 }
@@ -354,6 +363,7 @@ fn head_bytes(head: &Head) -> Result<Vec<u8>> {
         files: head.files.clone().into_iter().collect(),
         seen: head.seen.iter().cloned().collect(),
         taken_as: head.taken_as.clone().into_iter().collect(),
+        behind: head.behind.clone(),
     };
     Ok(serde_json::to_vec(&file)?)
 }

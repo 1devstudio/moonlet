@@ -272,6 +272,14 @@ pub fn is_wiki_slug(name: &str) -> bool {
 /// projects the daemon knows) and no page a file an agent reads its rules
 /// from. Whatever lists, reads, quotes, copies or syncs the wiki asks this.
 pub fn is_wiki_page(path: &str, projects: &[String]) -> bool {
+    is_wiki_path(path) && path.strip_prefix("projects/").and_then(|p| p.split('/').next()).is_none_or(|project| projects.iter().any(|k| k == project))
+}
+
+/// Whether `path` has a wiki page's shape, whatever the project it names
+/// (X142 10d): hosts of one account may know different projects, so what
+/// goes between them, and what a purge reaches, is held to this alone. A
+/// host lists, reads, quotes and writes only a [page](is_wiki_page).
+pub fn is_wiki_path(path: &str) -> bool {
     let page = |p: &str| {
         let agent_file = crate::team::AGENT_FILES.iter().chain(&crate::team::OTHER_AGENT_FILES).any(|f| f.eq_ignore_ascii_case(p));
         p.strip_suffix(".md").is_some_and(is_wiki_slug) && !agent_file
@@ -279,7 +287,7 @@ pub fn is_wiki_page(path: &str, projects: &[String]) -> bool {
     match path.split('/').collect::<Vec<_>>().as_slice() {
         ["index.md"] => true,
         ["team", p] => page(p),
-        ["projects", project, p] => is_wiki_slug(project) && projects.iter().any(|k| k == project) && page(p),
+        ["projects", project, p] => is_wiki_slug(project) && page(p),
         _ => false,
     }
 }
@@ -303,6 +311,12 @@ pub fn touches_wiki(rel: &str) -> bool {
 /// chat is let write one, and none is listed, quoted or copied as a page.
 pub fn is_synced_wiki_file(path: &str, projects: &[String]) -> bool {
     is_wiki_page(path, projects) || crate::synced_folder::is_set_aside(path)
+}
+
+/// Whether `path` may go between hosts in a wiki's manifest (X142 10d): a
+/// page of any project by its [shape](is_wiki_path), or a copy set aside.
+pub fn is_synced_wiki_path(path: &str) -> bool {
+    is_wiki_path(path) || crate::synced_folder::is_set_aside(path)
 }
 
 /// What the hook of a teammate's chat says of a file tool call in the
@@ -1472,9 +1486,10 @@ pub fn wiki_bytes(shared: &Path, path: &str, projects: &[String]) -> Option<Vec<
 }
 
 /// Removes page `path` of the wiki in `shared` when it is a file; a link
-/// put in its place is left, and nothing is removed through one.
-pub fn wiki_remove(shared: &Path, path: &str, projects: &[String]) -> Result<()> {
-    if !is_synced_wiki_file(path, projects) {
+/// put in its place is left, and nothing is removed through one. A page of
+/// a project this host does not know is removed too: a purge reaches it.
+pub fn wiki_remove(shared: &Path, path: &str) -> Result<()> {
+    if !is_synced_wiki_path(path) {
         bail!("not a page of the team's wiki");
     }
     let refused = || anyhow::anyhow!("a page of the wiki cannot be removed");

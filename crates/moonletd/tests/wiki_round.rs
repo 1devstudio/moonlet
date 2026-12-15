@@ -768,6 +768,40 @@ async fn the_apps_switch_and_purge_reach_every_host() {
     assert!([&on_mini, &on_book, &on_air].iter().all(|w| text(w, "naming.md").is_none()), "never back");
 }
 
+/// X142 10d: a project only one Mac knows: its page goes to no other
+/// host's disk and is deleted on none, every other page goes round both
+/// ways, and a purge of the whole wiki takes both from every host.
+#[tokio::test]
+async fn a_project_only_one_mac_knows_leaves_the_wiki_going_round() {
+    let (mut mini, book, air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book, on_air) = (wiki_of(&mini, &ws), wiki_of(&book, &ws), wiki_of(&air, &ws));
+    let code = tempfile::tempdir().unwrap();
+    let shop = code.path().join("shop");
+    std::fs::create_dir(&shop).unwrap();
+    for args in [&["init", "-q"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first"]] {
+        assert!(std::process::Command::new("git").args(args).current_dir(&shop).status().unwrap().success());
+    }
+    let _: Value = book.call("project.add", json!({ "path": shop })).await;
+    std::fs::create_dir_all(on_book.join("projects/shop")).unwrap();
+    std::fs::write(on_book.join("projects/shop/till.md"), "# Till\n").unwrap();
+    std::fs::write(on_book.join("team/from-book.md"), "# From book\n").unwrap();
+    std::fs::write(on_air.join("team/from-air.md"), "# From air\n").unwrap();
+    on(&mut mini, &ws).await;
+    within(Duration::from_secs(30), "the team's pages on every host", || async {
+        [&on_mini, &on_book, &on_air].iter().all(|w| text(w, "from-book.md").is_some() && text(w, "from-air.md").is_some())
+    })
+    .await;
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    assert_eq!(std::fs::read_to_string(on_book.join("projects/shop/till.md")).unwrap(), "# Till\n");
+    assert!(!on_mini.join("projects/shop").exists() && !on_air.join("projects/shop").exists());
+    let _: Value = mini.call("team.purge_folder", json!({ "workspace": ws })).await;
+    within(Duration::from_secs(30), "every page purged", || async {
+        !on_book.join("projects/shop/till.md").exists() && [&on_mini, &on_book, &on_air].iter().all(|w| text(w, "from-book.md").is_none() && text(w, "from-air.md").is_none())
+    })
+    .await;
+}
+
 /// The wiki of workspace `ws` as `d`'s app lists it.
 async fn listed(d: &Daemon, ws: &str) -> Value {
     d.call("team.wiki", json!({ "workspace": ws })).await
