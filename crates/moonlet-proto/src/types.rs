@@ -1163,7 +1163,7 @@ pub struct MemoryHit {
 }
 
 /// The team's wiki of a workspace as the app lists it (X142).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WikiList {
     /// False when the wiki is given to no chat; `reason` says why.
     pub available: bool,
@@ -1179,9 +1179,55 @@ pub struct WikiList {
     /// of pages.
     #[serde(default)]
     pub more: bool,
+    /// On a member with team files on, while it is not in step with its
+    /// central host: offline, or catching up (X142 10a). None once in step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync: Option<WikiSync>,
+    /// The copies set aside of pages changed on two hosts, kept for 30
+    /// days once cleared (X142 7a, U3): the app lists them in its history.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub set_aside: Vec<WikiSetAside>,
+    /// Files in the wiki that are no page by its rule (a name with
+    /// capitals, an unknown project's folder…), with team files on: no
+    /// host sends them (X142 10a).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bad_names: Vec<String>,
 }
 
+/// How a member's wiki stands with its central host (X142 10a).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiSync {
+    /// `offline`: no link to the central host; `catching_up`: linked, its
+    /// last round not done yet.
+    pub state: String,
+    /// When it was last in step, in ms; none if never since it started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
+}
+
+/// Who changed a page last, and when (X142 10a).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiChange {
+    /// The host's name as the account knows it.
+    pub host: String,
+    /// In ms.
+    pub at: u64,
+}
+
+/// A copy set aside (X142 7a): `conflicts/<id>.md` in the wiki, of
+/// `page`, the version `host` made at `at` that lost.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiSetAside {
+    pub id: String,
+    pub page: String,
+    pub host: String,
+    pub at: u64,
+    /// Its page's mark was cleared: kept 30 days from then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cleared: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WikiPage {
     /// In the wiki folder: `index.md`, `team/naming.md`, `projects/<p>/x.md`.
     pub path: String,
@@ -1208,6 +1254,13 @@ pub struct WikiPage {
     /// (5g): the app never marks it stale.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub permanent: bool,
+    /// Changed on two hosts (X142 7a): the id of its copy set aside,
+    /// `conflicts/<id>.md`, while its mark is not cleared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub two_hosts: Option<String>,
+    /// Who changed it last and when, with team files on (X142 10a).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest: Option<WikiChange>,
 }
 
 /// A wiki page's text, at most 1 MiB of it (X142).

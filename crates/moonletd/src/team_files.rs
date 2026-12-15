@@ -57,6 +57,12 @@ pub struct TeamFolders {
 }
 
 impl TeamFolders {
+    /// The head this host holds of workspace `ws`'s wiki, for the app's
+    /// list (X142 10a).
+    pub async fn view(&self, ws: &str) -> Option<Manifest> {
+        self.held.lock().await.get(&("wiki".to_string(), ws.to_string())).map(|h| h.head.files.clone())
+    }
+
     /// Reads every page of this host's own wiki again at its next round.
     pub async fn read_all_again(&self) {
         for h in self.held.lock().await.values_mut() {
@@ -212,6 +218,20 @@ fn nightly(store: &Store, head: &Head, last: &mut Option<String>, day: &str) {
 #[derive(Default)]
 pub struct MemberFolders {
     held: tokio::sync::Mutex<HashMap<String, Mine>>,
+    /// What the app is shown of each, kept apart so a list never waits
+    /// for a round (X142 10a).
+    views: std::sync::Mutex<HashMap<String, View>>,
+}
+
+/// What the app is shown of a member's wiki (X142 10a): the manifest its
+/// last round that wrote left, and whether its last round did.
+#[derive(Debug, Clone, Default)]
+pub struct View {
+    pub files: Manifest,
+    /// When a round last left it in step, in ms.
+    pub in_step_at: Option<u64>,
+    /// Its last round did, and its link has not come back since.
+    pub in_step: bool,
 }
 
 /// A member's folder: its store, and its manifest after the last round.
@@ -257,6 +277,29 @@ pub struct Round {
 }
 
 impl MemberFolders {
+    /// What the app is shown of workspace `ws`'s wiki.
+    pub fn view(&self, ws: &str) -> Option<View> {
+        self.views.lock().unwrap().get(ws).cloned()
+    }
+
+    /// The link to the central host came back: each wiki catches up.
+    pub fn link_back(&self) {
+        for v in self.views.lock().unwrap().values_mut() {
+            v.in_step = false;
+        }
+    }
+
+    /// Notes how a round of `ws` ended: in step with `files`, or not.
+    fn note(&self, ws: &str, files: Option<&Manifest>) {
+        let mut views = self.views.lock().unwrap();
+        let v = views.entry(ws.to_string()).or_default();
+        v.in_step = files.is_some();
+        if let Some(f) = files {
+            v.files = f.clone();
+            v.in_step_at = Some(moonlet_core::account::now_ms());
+        }
+    }
+
     /// One round of workspace `ws`'s wiki with the central host over
     /// `host`: the purges missed applied, what changed offered, the head
     /// fetched and written out; or, for a folder whose head could not be
@@ -305,11 +348,15 @@ impl MemberFolders {
             Ok(r) => r,
             Err(e) => return (Err(e.into()), Log::new("")),
         };
-        let Some(mut m) = m else { return (offer.map(|_| Round::default()), p.clock) };
+        let Some(mut m) = m else {
+            self.note(ws, None);
+            return (offer.map(|_| Round::default()), p.clock);
+        };
         let offer = match offer {
             Ok(o) => o,
             Err(e) => {
                 held.insert(ws.to_string(), m);
+                self.note(ws, None);
                 return (Err(e), p.clock);
             }
         };
@@ -324,6 +371,7 @@ impl MemberFolders {
                 // to the next offer leaves it set.
                 m.every_blob |= format!("{e:#}").contains("MissingBlob");
                 held.insert(ws.to_string(), m);
+                self.note(ws, None);
                 return (Err(e), p.clock);
             }
         };
@@ -354,11 +402,15 @@ impl MemberFolders {
         .await;
         match second {
             Ok((m, round, clock)) => {
+                self.note(ws, round.is_ok().then_some(&m.mine));
                 held.insert(ws.to_string(), m);
                 (round, clock)
             }
             // Only a panic: the folder is loaded again from its files.
-            Err(e) => (Err(e.into()), Log::new("")),
+            Err(e) => {
+                self.note(ws, None);
+                (Err(e.into()), Log::new(""))
+            }
         }
     }
 

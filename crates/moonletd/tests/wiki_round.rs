@@ -659,3 +659,71 @@ async fn the_apps_switch_and_purge_reach_every_host() {
     tokio::time::sleep(PAST_TWO_CHECKS).await;
     assert!([&on_mini, &on_book, &on_air].iter().all(|w| text(w, "naming.md").is_none()), "never back");
 }
+
+/// The wiki of workspace `ws` as `d`'s app lists it.
+async fn listed(d: &Daemon, ws: &str) -> Value {
+    d.call("team.wiki", json!({ "workspace": ws })).await
+}
+
+/// The page `path` in a wiki list.
+fn listed_page<'a>(list: &'a Value, path: &str) -> &'a Value {
+    list["pages"].as_array().unwrap().iter().find(|p| p["path"] == path).unwrap_or(&Value::Null)
+}
+
+/// X142 10a: with team files on, a page's entry says which host changed
+/// it last; a page changed on two hosts names its copy set aside, and the
+/// list names that copy, of which page and from which host, for the
+/// app's history (U3); a name no host sends is flagged.
+#[tokio::test]
+async fn the_wiki_list_says_who_changed_a_page_its_copy_set_aside_and_names_no_host_sends() {
+    let (mut mini, book, air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book, on_air) = (wiki_of(&mini, &ws), wiki_of(&book, &ws), wiki_of(&air, &ws));
+    std::fs::write(on_book.join("team/naming.md"), "# Naming\nkebab-case\n").unwrap();
+    std::fs::write(on_air.join("team/naming.md"), "# Naming\nsnake_case\n").unwrap();
+    std::fs::write(on_book.join("team/rules.md"), "# Rules\n").unwrap();
+    std::fs::write(on_book.join("team/Draft.md"), "# Draft\n").unwrap();
+    on(&mut mini, &ws).await;
+    within(Duration::from_secs(30), "the copy set aside on every host", || async {
+        [&on_mini, &on_book, &on_air].iter().all(|w| set_asides(w).len() == 1) && text(&on_air, "rules.md").is_some()
+    })
+    .await;
+    let copy = set_asides(&on_book).remove(0).strip_suffix(".md").unwrap().to_string();
+    let macs = ["Alex's MacBook Pro", "Alex's MacBook Air"];
+    within(Duration::from_secs(10), "the marks in every host's list", || async {
+        let mut all = true;
+        for d in [&mini, &book, &air] {
+            let list = listed(d, &ws).await;
+            let naming = listed_page(&list, "team/naming.md");
+            let aside = &list["set_aside"][0];
+            all &= naming["two_hosts"] == json!(copy)
+                && aside["id"] == json!(copy)
+                && aside["page"] == "team/naming.md"
+                && macs.contains(&aside["host"].as_str().unwrap_or(""))
+                && listed_page(&list, "team/rules.md")["latest"]["host"] == "Alex's MacBook Pro";
+        }
+        all
+    })
+    .await;
+    assert_eq!(listed(&book, &ws).await["bad_names"], json!(["team/Draft.md"]));
+}
+
+/// X142 10a: a member's list says it is offline while its central host is
+/// away, and nothing once it is back in step.
+#[tokio::test]
+async fn a_members_list_says_offline_while_its_central_host_is_away_and_nothing_once_in_step() {
+    let (mut mini, book, _air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let on_book = wiki_of(&book, &ws);
+    std::fs::write(on_book.join("team/naming.md"), "# Naming\n").unwrap();
+    on(&mut mini, &ws).await;
+    within(Duration::from_secs(30), "in step", || async { listed(&book, &ws).await.get("sync").is_none() && listed_page(&listed(&book, &ws).await, "team/naming.md")["latest"].is_object() }).await;
+    mini.stop();
+    within(Duration::from_secs(60), "offline in the MacBook's list", || async {
+        let list = listed(&book, &ws).await;
+        list["sync"]["state"] == "offline" && list["sync"]["since"].as_u64().is_some()
+    })
+    .await;
+    mini.restart().await;
+    within(Duration::from_secs(60), "in step again", || async { listed(&book, &ws).await.get("sync").is_none() }).await;
+}

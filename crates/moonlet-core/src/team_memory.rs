@@ -1197,15 +1197,15 @@ pub fn wiki_list(shared: &Path, projects: &[String], index: &WikiIndex) -> WikiL
             (Some("team"), ..) => ("team", None),
             _ => ("index", None),
         };
-        Some(WikiPage { group: group.into(), project, title, changed, path, history, pending, permanent })
+        Some(WikiPage { group: group.into(), project, title, changed, path, history, pending, permanent, ..Default::default() })
     });
     let (pages, cut) = within_list_cap(pages, LIST_MOST_BYTES);
     let more = more || cut;
     if std::fs::symlink_metadata(wiki(shared)).is_err() {
-        return WikiList { available: true, reason: None, pages, more };
+        return WikiList { available: true, reason: None, pages, more, ..Default::default() };
     }
     let reason = wiki_refused(shared).map(|(code, _)| code.to_string());
-    WikiList { available: reason.is_none(), reason, pages, more }
+    WikiList { available: reason.is_none(), reason, pages, more, ..Default::default() }
 }
 
 /// The most characters of a page's title the list shows.
@@ -1283,6 +1283,44 @@ fn page_stat(meta: &std::fs::Metadata) -> PageStat {
     use std::os::unix::fs::MetadataExt;
     let ctime_ns = meta.ctime().saturating_mul(1_000_000_000).saturating_add(meta.ctime_nsec());
     (meta.len(), ctime_ns, meta.ino())
+}
+
+/// The names in the wiki of `shared` that no host sends (X142 10a): a
+/// file or link that is no page by the wiki's rule for `projects` (a name
+/// with capitals, an unknown project's folder, a text file…), outside
+/// `conflicts/` and never a dot name, in the first 5,000 entries, no link
+/// followed. The app flags them.
+pub fn wiki_bad_names(shared: &Path, projects: &[String]) -> Vec<String> {
+    let Ok(top) = in_team(shared, "wiki").and_then(|(home, rel)| confined(&home, &rel)) else { return Vec::new() };
+    if !std::fs::symlink_metadata(&top).is_ok_and(|m| m.is_dir()) {
+        return Vec::new();
+    }
+    let (mut stack, mut bad, mut seen) = (vec![(top, String::new())], Vec::new(), 0);
+    while let Some((at, rel)) = stack.pop() {
+        for e in std::fs::read_dir(&at).into_iter().flatten().flatten() {
+            seen += 1;
+            if seen > WIKI_MOST_ENTRIES {
+                break;
+            }
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let path = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+            match std::fs::symlink_metadata(e.path()) {
+                Ok(m) if m.is_dir() => {
+                    if path != "conflicts" {
+                        stack.push((e.path(), path));
+                    }
+                }
+                Ok(m) if m.file_type().is_symlink() => bad.push(path),
+                Ok(_) if !is_synced_wiki_file(&path, projects) => bad.push(path),
+                _ => {}
+            }
+        }
+    }
+    bad.sort();
+    bad
 }
 
 /// Every page of the team's wiki in `shared`, its stat and its bytes, for
@@ -2063,6 +2101,23 @@ mod tests {
         drop(lock);
         assert!(shared.join("history/2026-12-12/wiki/team/secret.md").is_file());
         assert!(outside.path().join("secret.md").is_file());
+    }
+
+    /// X142 10a: the names in the wiki no host sends are flagged: a name
+    /// with capitals, an unknown project's page, a text file and a link;
+    /// never a page, a dot name or a copy set aside.
+    #[test]
+    fn the_names_no_host_sends_are_flagged() {
+        let (_root, _dir, shared) = folders();
+        let w = wiki(&shared);
+        std::fs::create_dir_all(w.join("projects/shop")).unwrap();
+        std::fs::create_dir_all(w.join("projects/gone")).unwrap();
+        std::fs::create_dir_all(w.join("conflicts")).unwrap();
+        for (p, text) in [("index.md", "- x\n"), ("team/naming.md", "x\n"), ("team/Rules.md", "x\n"), ("team/notes.txt", "x\n"), ("projects/shop/x.md", "x\n"), ("projects/gone/y.md", "y\n"), ("team/.DS_Store", "x"), ("conflicts/0123456789abcdef.md", "lost\n")] {
+            std::fs::write(w.join(p), text).unwrap();
+        }
+        std::os::unix::fs::symlink("/etc/hosts", w.join("team/hosts.md")).unwrap();
+        assert_eq!(wiki_bad_names(&shared, &["shop".to_string()]), ["projects/gone/y.md", "team/Rules.md", "team/hosts.md", "team/notes.txt"]);
     }
 
     /// X142 phase 2: thirty days of copies are kept; the 31st day drops the
@@ -2943,7 +2998,7 @@ mod tests {
     /// and says there is more.
     #[test]
     fn the_list_stops_at_its_size_cap() {
-        let page = |n: usize| WikiPage { path: format!("team/p-{n}.md"), group: "team".into(), project: None, title: "t".repeat(100), changed: 0, history: None, pending: false, permanent: false };
+        let page = |n: usize| WikiPage { path: format!("team/p-{n}.md"), group: "team".into(), project: None, title: "t".repeat(100), changed: 0, history: None, pending: false, permanent: false, ..Default::default() };
         let size = serde_json::to_vec(&page(0)).unwrap().len();
         let (kept, more) = within_list_cap((0..10).map(page), (size + 1) * 3);
         assert_eq!((kept.len(), more), (3, true));
@@ -3476,7 +3531,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let shared = root.path().join(".shared/w1");
         std::fs::create_dir_all(&shared).unwrap();
-        assert_eq!(indexed_list(&shared, &[]), WikiList { available: true, reason: None, pages: vec![], more: false });
+        assert_eq!(indexed_list(&shared, &[]), WikiList { available: true, reason: None, pages: vec![], more: false, ..Default::default() });
     }
 
     /// X142 phase 3: a page reads back with when it changed; one over 1 MiB
@@ -3564,7 +3619,7 @@ mod tests {
         // The wiki a link: nothing is listed or read.
         std::fs::rename(&w, root.path().join("wiki-was")).unwrap();
         std::os::unix::fs::symlink(&outside, &w).unwrap();
-        assert_eq!(indexed_list(&shared, &[]), WikiList { available: false, reason: Some("folders".into()), pages: vec![], more: false });
+        assert_eq!(indexed_list(&shared, &[]), WikiList { available: false, reason: Some("folders".into()), pages: vec![], more: false, ..Default::default() });
         assert_eq!(wiki_read(&shared, "index.md", &[]).unwrap_err().to_string(), "the page cannot be read");
         assert_eq!(wiki_search(&shared, &[], "secret").unwrap(), WikiHits { hits: vec![], more: false });
     }

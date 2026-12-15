@@ -901,6 +901,12 @@ impl WorkerLink {
         self.host().filter(|_| self.central_folders.load(Ordering::SeqCst))
     }
 
+    /// Whether the link is connected to its central host now: its host
+    /// is kept while it reconnects (X142 10a).
+    pub fn connected(&self) -> bool {
+        matches!(*self.state.lock().unwrap(), LinkState::Connected { .. })
+    }
+
     /// The link's connection while it is open (X60).
     pub fn host(&self) -> Option<Arc<Host>> {
         self.host.lock().unwrap().clone()
