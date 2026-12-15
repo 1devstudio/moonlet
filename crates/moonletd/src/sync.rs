@@ -996,7 +996,9 @@ impl LiveCopies {
             .link
             .central_name()
             .ok_or_else(|| RpcError::new("no_central_host", "this Mac has no central host"))?;
-        let id = {
+        // The copy as started, taken under the lock: `make` may remove it
+        // as soon as it runs, so it is not read again afterwards.
+        let kept = {
             // One lock for the look and the push: two starts at once make
             // one copy.
             let mut data = self.data.lock().unwrap();
@@ -1017,7 +1019,7 @@ impl LiveCopies {
                 k.repo = w.repo;
                 k.made_from = w.made_from;
                 k.paused = None;
-                k.id.clone()
+                k.clone()
             } else {
                 let w = in_place.unwrap_or_default();
                 let kept = Kept {
@@ -1029,14 +1031,14 @@ impl LiveCopies {
                     made_from: w.made_from,
                     ..Kept::default()
                 };
-                let id = kept.id.clone();
                 if !data.auto.contains(&kept.session) {
                     data.auto.push(kept.session.clone());
                 }
-                data.worker.push(kept);
-                id
+                data.worker.push(kept.clone());
+                kept
             }
         };
+        let id = kept.id.clone();
         self.save();
         self.states
             .lock()
@@ -1045,7 +1047,7 @@ impl LiveCopies {
         self.link.set_synced(self.link_holders());
         self.changed(&id);
         tokio::spawn(self.clone().make(id.clone()));
-        Ok(self.copy_of(&self.kept(&id).unwrap()))
+        Ok(self.copy_of(&kept))
     }
 
     /// `sync.retry`: a paused copy tries again.
