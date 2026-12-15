@@ -4015,7 +4015,9 @@ impl Daemon {
                         let days = moonlet_core::team_memory::wiki_days(&shared);
                         days.into_iter()
                             .take(moonlet_core::team_memory::NIGHTS_KEPT)
-                            .filter_map(|day| digests.of(&ws, &shared, &projects, &day).map(|digest| m::FolderDay { day, digest }))
+                            // A day it cannot read is listed with no digest,
+                            // so no member drops its copy of it.
+                            .map(|day| m::FolderDay { digest: digests.of(&ws, &shared, &projects, &day).unwrap_or_default(), day })
                             .collect::<Vec<_>>()
                     })
                     .await

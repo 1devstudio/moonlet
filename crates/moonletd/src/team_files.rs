@@ -395,6 +395,7 @@ pub struct DayDigests {
 impl DayDigests {
     pub fn clear(&self) {
         self.read.lock().unwrap().clear();
+        self.refused.lock().unwrap().clear();
     }
 
     /// The digest of day `day`'s copy in `shared`, none when there is no
@@ -445,7 +446,9 @@ pub async fn follow_days(ws: &str, shared: PathBuf, projects: Vec<String>, host:
     let folder = m::FolderRef { kind: "wiki".into(), workspace: ws.into() };
     let reply = host.request(m::FOLDER_DAYS, serde_json::to_value(&folder)?).await.map_err(rpc)?;
     let listed: m::FolderDays = serde_json::from_value(reply)?;
-    let hex = |d: &str| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit());
+    // No digest: a day the central host keeps but could not read, whose
+    // copy here stays as it is.
+    let hex = |d: &str| d.is_empty() || (d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()));
     if listed.days.len() > NIGHTS_KEPT || !listed.days.iter().all(|d| is_day(&d.day) && hex(&d.digest)) {
         anyhow::bail!("the central host's days are not a list of days");
     }
@@ -453,14 +456,38 @@ pub async fn follow_days(ws: &str, shared: PathBuf, projects: Vec<String>, host:
         let (digests, shared, projects, ws, days) = (digests.clone(), shared.clone(), projects.clone(), ws.to_string(), listed.days.clone());
         tokio::task::spawn_blocking(move || {
             days.into_iter()
+                .filter(|d| !d.digest.is_empty())
                 .filter(|d| digests.of(&ws, &shared, &projects, &d.day).as_deref() != Some(&d.digest))
                 .filter(|d| digests.refused.lock().unwrap().get(&(ws.clone(), d.day.clone())) != Some(&d.digest))
                 .collect::<Vec<_>>()
         })
         .await?
     };
-    let mut written = 0;
+    let (mut written, mut failed) = (0, 0);
     for d in wanted.into_iter().take(DAYS_A_ROUND) {
+        // One day that fails leaves the others, and the days dropped, as they go.
+        match fetch_day(ws, &folder, d, &shared, &projects, host, digests).await {
+            Ok(()) => written += 1,
+            Err(e) => {
+                failed += 1;
+                tracing::info!("a day of the wiki did not catch up: {e:#}");
+            }
+        }
+    }
+    if !listed.days.is_empty() {
+        let keep: Vec<String> = listed.days.into_iter().map(|d| d.day).collect();
+        tokio::task::spawn_blocking(move || moonlet_core::team_memory::keep_days(&shared, &keep)).await?;
+    }
+    if failed > 0 {
+        anyhow::bail!("{failed} of the central host's days did not catch up");
+    }
+    Ok(written)
+}
+
+/// Fetches the central host's copy of day `d` and writes it here.
+async fn fetch_day(ws: &str, folder: &moonlet_proto::methods::FolderRef, d: moonlet_proto::methods::FolderDay, shared: &std::path::Path, projects: &[String], host: &moonlet_link::Host, digests: &Arc<DayDigests>) -> anyhow::Result<()> {
+    use moonlet_proto::methods as m;
+    {
         let cap = moonlet_core::synced_transfer::FOLDER_BUNDLE_CAP as usize;
         let transfer = host.expect_pack(cap).ok_or_else(|| anyhow::anyhow!("too many packs wait on the link"))?;
         let reply = host.request(m::FOLDER_DAY, serde_json::to_value(m::FolderDayFetch { folder: folder.clone(), day: d.day.clone(), transfer })?).await.map_err(rpc)?;
@@ -469,7 +496,7 @@ pub async fn follow_days(ws: &str, shared: PathBuf, projects: Vec<String>, host:
             anyhow::bail!("the central host sent a day under another transfer");
         }
         let pack = host.take_expected_pack(transfer).ok_or_else(|| anyhow::anyhow!("the central host's day did not arrive"))?;
-        let (shared, projects, digests, ws) = (shared.clone(), projects.clone(), digests.clone(), ws.to_string());
+        let (shared, projects, digests, ws) = (shared.to_path_buf(), projects.to_vec(), digests.clone(), ws.to_string());
         let put = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
             let pages = day_of(&pack, &projects);
             match pages {
@@ -485,14 +512,8 @@ pub async fn follow_days(ws: &str, shared: PathBuf, projects: Vec<String>, host:
             }
         })
         .await?;
-        put?;
-        written += 1;
+        put
     }
-    if !listed.days.is_empty() {
-        let keep: Vec<String> = listed.days.into_iter().map(|d| d.day).collect();
-        tokio::task::spawn_blocking(move || moonlet_core::team_memory::keep_days(&shared, &keep)).await?;
-    }
-    Ok(written)
 }
 
 /// The pages of a day's bundle: each a page by the wiki's rule for
@@ -564,6 +585,28 @@ mod tests {
         let stamp = Stamp { ms, n: 0, member: member.into() };
         let manifest = Manifest::from([(path.to_string(), Version { stamp, blob: Some(blob), base: None, of: None })]);
         encode_bundle(&check(manifest, |_| true).unwrap(), &BTreeMap::from([(blob, text.as_bytes().to_vec())]))
+    }
+
+    /// X142 9a: a member takes a day's copy only when every file in it is
+    /// a page of the wiki: a copy set aside, or a name no page has, refuses
+    /// the whole day.
+    #[test]
+    fn a_member_takes_a_day_only_of_the_wikis_pages() {
+        let bundle = |files: &[(&str, &str)]| {
+            use sha2::{Digest, Sha256};
+            let (mut manifest, mut blobs) = (Manifest::new(), BTreeMap::new());
+            for (path, text) in files {
+                let blob = Blob(Sha256::digest(text.as_bytes()).into());
+                manifest.insert(path.to_string(), Version { stamp: Stamp { ms: 0, n: 0, member: "central".into() }, blob: Some(blob), base: None, of: None });
+                blobs.insert(blob, text.as_bytes().to_vec());
+            }
+            encode_bundle(&check(manifest, |_| true).unwrap(), &blobs)
+        };
+        let day = day_of(&bundle(&[("index.md", "- a\n"), ("team/a.md", "a\n")]), &[]).unwrap();
+        assert_eq!(day.into_iter().collect::<Vec<_>>(), [("index.md".to_string(), "- a\n".to_string()), ("team/a.md".to_string(), "a\n".to_string())]);
+        assert_eq!(day_of(&bundle(&[("team/a.md", "a\n"), ("conflicts/0123456789abcdef.md", "lost\n")]), &[]), None);
+        assert_eq!(day_of(&bundle(&[("team/a.md", "a\n"), ("team/Bad.md", "bad\n")]), &[]), None);
+        assert_eq!(day_of(b"not a bundle", &[]), None);
     }
 
     /// A request that fails keeps the folder the host holds: a head an
