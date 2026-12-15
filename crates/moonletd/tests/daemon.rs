@@ -4638,6 +4638,60 @@ async fn a_renamed_design_system_keeps_its_one_agent_and_removing_it_stops_that_
     assert_eq!(running, Vec::<u32>::new(), "the agent of the removed system ({agent}) still runs");
 }
 
+/// A fake `claude` that notes its pid in `$HOME/agent.pid` and, once its
+/// input closes, takes a second to exit, as an agent writing what it keeps
+/// does, in the folder it runs in.
+const FAKE_CLAUDE_SLOW_TO_EXIT: &str = r#"#!/bin/sh
+echo $$ > "$HOME/agent.pid"
+trap '' TERM
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"initialize"'*) echo '{"type":"system","subtype":"init","session_id":"s1","model":"fake"}' ;;
+  esac
+done
+sleep 1
+echo bye > last-words
+"#;
+
+/// X64: removing a design system ends its agent before its folder goes, so
+/// nothing the agent writes on its way out lands in a folder being deleted.
+#[tokio::test]
+async fn removing_a_design_system_ends_its_agent_before_its_folder_goes() {
+    use moonlet_proto::types::{Project, Workspace};
+    let d = fake_claude_daemon(FAKE_CLAUDE_SLOW_TO_EXIT).await;
+    let repo = d.home.path().join("repo");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join("src/ui.tsx"), "export const Button = () => null;\n").unwrap();
+    for args in [vec!["init", "-q", "-b", "main"], vec!["add", "-A"], vec!["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]] {
+        assert!(Command::new("git").args(&args).current_dir(&repo).output().unwrap().status.success());
+    }
+    let mut c = d.client().await;
+    let ws: Workspace = c.request(methods::WORKSPACE_CREATE, serde_json::json!({"name": "1devstudio", "color": "clay"})).await.unwrap();
+    let project: Project = c.request(methods::PROJECT_ADD, serde_json::json!({"path": repo})).await.unwrap();
+    let created: serde_json::Value = c
+        .request(methods::DESIGN_SYSTEM_CREATE, serde_json::json!({"workspace": ws.id, "name": "storefront", "sources": [{"project": project.id}]}))
+        .await
+        .unwrap();
+    assert!(created["agent"].as_u64().is_some(), "{created}");
+    let pid_file = d.home.path().join("agent.pid");
+    let mut pid = None;
+    for _ in 0..200 {
+        pid = std::fs::read_to_string(&pid_file).ok().and_then(|s| s.trim().parse::<i32>().ok());
+        if pid.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let pid = nix::unistd::Pid::from_raw(pid.expect("the agent never started"));
+
+    let _: bool = c.request(methods::DESIGN_SYSTEM_REMOVE, serde_json::json!({"workspace": ws.id, "slug": "storefront"})).await.unwrap();
+
+    let alive = nix::sys::signal::kill(pid, None).is_ok();
+    assert!(!alive, "the agent still runs once its system is removed");
+    let folder = d.home.path().join(".moonlet/design/library/systems/storefront");
+    assert!(!folder.exists(), "{} is still there", folder.display());
+}
+
 /// X64: a sync recorded while Sync starts the system's agent keeps both: the
 /// record names the new agent and the sync's time.
 #[tokio::test]
