@@ -188,6 +188,12 @@ fn login_environment_with(
         return env;
     }
     let home = env.get("HOME").map(String::as_str);
+    // The inherited PATH is used as the daemon got it, less the folders that
+    // belong to a project or to temporary files: they can come first when
+    // the daemon was started from a project's shell. This prevents that
+    // accident; it is not a limit on what a process of the same user can do.
+    let inherited = inherited.map(|p| keep_places(p, barred)).filter(|p| !p.is_empty());
+    let inherited = inherited.as_deref();
     let (path, source) = match inherited.filter(|p| !bare(p, home)) {
         Some(p) => (p.to_string(), Source::Inherited),
         None => match saved_path(saved, barred) {
@@ -249,10 +255,8 @@ fn save_path(file: &Path, path: &str) -> std::io::Result<()> {
 const SAVED_PATH_MAX: u64 = 64 * 1024;
 
 /// The PATH `file` keeps, when it is a regular file of this user's that
-/// nobody else can write, with the folders left out that a process of this
-/// user's other than the daemon could put a program in: a PATH any other
-/// user could change would put their programs in front of everything the
-/// daemon runs. The file is opened once, never through a link, and what is
+/// no one else can write, with the folders left out that [`folder_ok`]
+/// refuses. The file is opened once, never through a link, and what is
 /// checked is what is read. `None` when nothing usable is left.
 fn saved_path(file: &Path, barred: &[std::path::PathBuf]) -> Option<String> {
     use std::io::Read;
@@ -305,34 +309,48 @@ fn saved_path(file: &Path, barred: &[std::path::PathBuf]) -> Option<String> {
     Some(kept.join(":"))
 }
 
-/// Whether a program put in `dir` can only have been put by root or this
-/// user: an absolute folder that exists, owned by one of them, that no
-/// group or others can write, that is not inside one of `barred` (a
-/// worktree, a project checkout, a temporary folder: where a chat works)
-/// and not a `node_modules`. Links are followed first, so a link into a
-/// barred folder is barred too. A process of this user's can still write
-/// a folder of this user's, which is why this narrows what the saved PATH
-/// can reach and is not the whole defence: only the daemon's own capture
-/// builds it, and it is read only when the capture failed twice.
+/// `dir` as a folder of a PATH, less the places it must not be: an absolute
+/// folder that exists, outside every one of `barred` (a worktree, a
+/// project's checkout, a temporary folder) and without a `node_modules` in
+/// it. Links are followed first, so a link into one of them is out too.
+/// `None` when it fails; else the folder with its links followed.
+fn resolved_place(dir: &str, barred: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
+    if !dir.starts_with('/') {
+        return None;
+    }
+    let real = std::fs::canonicalize(dir).ok()?;
+    let out = real.components().any(|c| c.as_os_str() == "node_modules") || barred.iter().any(|b| real.starts_with(b));
+    (!out).then_some(real)
+}
+
+/// `path` without the entries that fail [`resolved_place`].
+fn keep_places(path: &str, barred: &[std::path::PathBuf]) -> String {
+    path.split(':').filter(|d| resolved_place(d, barred).is_some()).collect::<Vec<_>>().join(":")
+}
+
+/// Whether `dir` may be in the saved PATH: [`resolved_place`], and owned by
+/// root or this user, with no write for others, and none for the group
+/// unless [`write_bits_ok`] allows it.
 fn folder_ok(dir: &str, barred: &[std::path::PathBuf]) -> bool {
     use std::os::unix::fs::MetadataExt;
-    if !dir.starts_with('/') {
-        return false;
-    }
-    let Ok(real) = std::fs::canonicalize(dir) else { return false };
+    let Some(real) = resolved_place(dir, barred) else { return false };
     let Ok(meta) = std::fs::metadata(&real) else { return false };
     // SAFETY: getuid cannot fail.
     let owner_ok = meta.uid() == 0 || meta.uid() == unsafe { libc::getuid() };
-    meta.is_dir()
-        && owner_ok
-        && meta.mode() & 0o022 == 0
-        && !real.components().any(|c| c.as_os_str() == "node_modules")
-        && !barred.iter().any(|b| real.starts_with(b))
+    meta.is_dir() && owner_ok && write_bits_ok(meta.mode(), meta.gid())
 }
 
-/// The folders where a chat works or can put files: the worktrees moonlet
-/// makes, every project's checkout and session folder in the state file
-/// (but not a folder that holds the user's home), and the temporary
+/// Whether a folder with these write bits and group may be in a PATH: no
+/// write for others, and none for the group, except on macOS for `admin`
+/// (gid 80), the group of Homebrew's folders there.
+fn write_bits_ok(mode: u32, gid: u32) -> bool {
+    const ADMIN: u32 = 80;
+    mode & 0o002 == 0 && (mode & 0o020 == 0 || (cfg!(target_os = "macos") && gid == ADMIN))
+}
+
+/// The folders that belong to projects or to temporary files: the worktrees
+/// moonlet makes, every project's checkout and session folder in the state
+/// file (but not a folder that holds the user's home), and the temporary
 /// folders.
 fn barred_folders() -> Vec<std::path::PathBuf> {
     let user_home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
@@ -510,8 +528,111 @@ mod tests {
     #[test]
     fn a_rich_inherited_path_beats_the_saved_one() {
         let s = saved();
-        let inherited = "/Users/me/.nvm/versions/node/v26.12.1/bin:/opt/homebrew/opt/rustup/bin:/usr/bin:/bin";
-        assert_eq!(run(&s.file, Some(inherited), failed)["PATH"], inherited);
+        let d = s.dir.path();
+        let inherited = format!(
+            "{}:{}:/usr/bin:/bin",
+            make_dir(&d.join("inherited-tools/node/bin"), 0o755),
+            make_dir(&d.join("inherited-tools/cargo/bin"), 0o755)
+        );
+        assert_eq!(run(&s.file, Some(&inherited), failed)["PATH"], inherited);
+    }
+
+    /// A folder of the user's with `mode`, in a group that is not `admin`
+    /// (a new folder takes its parent's group).
+    fn make_dir_in_my_group(path: &Path, mode: u32) -> String {
+        let made = make_dir(path, mode);
+        // SAFETY: getgid cannot fail.
+        std::os::unix::fs::chown(path, None, Some(unsafe { libc::getgid() })).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        made
+    }
+
+    /// Folders for the inherited PATH tests: a checkout (barred), a
+    /// `node_modules` inside and outside it, and two good folders.
+    struct Places {
+        dir: tempfile::TempDir,
+        work: PathBuf,
+        in_work: String,
+        in_nm: String,
+        elsewhere_nm: String,
+        good: String,
+        other: String,
+    }
+
+    fn places() -> Places {
+        let dir = tempfile::tempdir().unwrap();
+        let d = std::fs::canonicalize(dir.path()).unwrap();
+        let work = d.join("work");
+        Places {
+            in_work: make_dir(&work.join("bin"), 0o755),
+            in_nm: make_dir(&work.join("node_modules/.bin"), 0o755),
+            elsewhere_nm: make_dir(&d.join("other/node_modules/.bin"), 0o755),
+            good: make_dir(&d.join("tools/node/bin"), 0o755),
+            other: make_dir(&d.join("tools/cargo/bin"), 0o755),
+            work,
+            dir,
+        }
+    }
+
+    #[test]
+    fn an_inherited_path_loses_empty_relative_missing_barred_and_node_modules_folders_and_nothing_else() {
+        let (s, p) = (saved(), places());
+        let inherited = format!(
+            "{}::relative/bin:./bin:{}/missing:{}:{}:{}:{}:/usr/bin",
+            p.good, p.dir.path().display(), p.in_work, p.in_nm, p.elsewhere_nm, p.other
+        );
+        let env = super::login_environment_with(&s.file, Some(&inherited), &[p.work.clone()], failed);
+        assert_eq!(env["PATH"], format!("{}:{}:/usr/bin", p.good, p.other));
+    }
+
+    #[test]
+    fn a_link_into_a_barred_folder_is_left_out_of_the_inherited_path() {
+        let (s, p) = (saved(), places());
+        let link = p.dir.path().join("link");
+        std::os::unix::fs::symlink(&p.in_work, &link).unwrap();
+        let inherited = format!("{}:{}:/usr/bin", link.display(), p.good);
+        let env = super::login_environment_with(&s.file, Some(&inherited), &[p.work.clone()], failed);
+        assert_eq!(env["PATH"], format!("{}:/usr/bin", p.good));
+    }
+
+    #[test]
+    fn an_inherited_folder_a_group_can_write_stays() {
+        let (s, p) = (saved(), places());
+        let group = make_dir_in_my_group(&p.dir.path().join("group-writable"), 0o775);
+        let inherited = format!("{group}:{}:/usr/bin", p.good);
+        let env = super::login_environment_with(&s.file, Some(&inherited), &[p.work.clone()], failed);
+        assert_eq!(env["PATH"], inherited);
+    }
+
+    #[test]
+    fn an_inherited_path_that_is_bare_once_filtered_gives_the_saved_one() {
+        let (s, p) = (saved(), places());
+        let inherited = format!("{}:{}:/usr/bin:/bin", p.in_nm, p.in_work);
+        let env = super::login_environment_with(&s.file, Some(&inherited), &[p.work.clone()], failed);
+        assert_eq!(env["PATH"], s.path);
+    }
+
+    #[test]
+    fn the_fallback_path_does_not_bring_a_dropped_folder_back() {
+        let (s, p) = (saved(), places());
+        let none = s.dir.path().join("none");
+        let inherited = format!("{}:{}:/usr/bin", p.in_work, p.in_nm);
+        let env = super::login_environment_with(&none, Some(&inherited), &[p.work.clone()], failed);
+        assert_eq!(env["PATH"], "/usr/bin:/usr/local/bin:/bin:/usr/sbin:/sbin:/Users/me/.local/bin:/opt/homebrew/bin");
+    }
+
+    #[test]
+    fn group_write_is_allowed_only_for_admin_on_macos() {
+        const ADMIN: u32 = 80;
+        const STAFF: u32 = 20;
+        assert!(super::write_bits_ok(0o755, STAFF));
+        assert!(super::write_bits_ok(0o755, ADMIN));
+        assert!(!super::write_bits_ok(0o775, STAFF));
+        assert!(!super::write_bits_ok(0o777, ADMIN));
+        assert!(!super::write_bits_ok(0o757, ADMIN));
+        assert!(!super::write_bits_ok(0o777, STAFF));
+        // Homebrew's folders on a Mac; Linux has no such group.
+        assert_eq!(super::write_bits_ok(0o775, ADMIN), cfg!(target_os = "macos"));
     }
 
     #[test]
@@ -634,7 +755,7 @@ mod tests {
     fn a_saved_path_leaves_out_folders_others_can_write() {
         let s = saved();
         let d = s.dir.path();
-        let (group, world) = (make_dir(&d.join("group"), 0o775), make_dir(&d.join("world"), 0o777));
+        let (group, world) = (make_dir_in_my_group(&d.join("group"), 0o775), make_dir(&d.join("world"), 0o777));
         let good = make_dir(&d.join("saved-tools/good"), 0o755);
         save(&s.file, &format!("{group}:{good}:{world}:/usr/bin"), 0o600);
         assert_eq!(run(&s.file, Some(LAUNCHD), failed)["PATH"], format!("{good}:/usr/bin"));

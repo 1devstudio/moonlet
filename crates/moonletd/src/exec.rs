@@ -2202,6 +2202,13 @@ fn tilde(path: &str) -> String {
     }
 }
 
+/// Whether a program that could not start is to be blamed on the PATH: it
+/// was looked for there (a name without a `/`), the folder it runs in
+/// exists, and no folder of the PATH has it.
+fn blames_path(kind: std::io::ErrorKind, program: &str, cwd_is_dir: bool, found: bool) -> bool {
+    kind == std::io::ErrorKind::NotFound && !program.contains('/') && cwd_is_dir && !found
+}
+
 /// Runs `cmd` to its end and returns its exit status, and whether it was
 /// signalled to stop while it still ran. It stops the command when `cancel`
 /// is notified or `gone` says the run's listener went away, and holds it
@@ -2234,11 +2241,16 @@ async fn execute(
             // (A program that is on the PATH but cannot start, as a script
             // whose interpreter is missing, is not a PATH's fault either.)
             let path = cmd.env.get("PATH").map(String::as_str);
-            let looked = match e.kind() {
-                std::io::ErrorKind::NotFound if !found(&cmd.argv[0], &cmd.cwd, path) => {
-                    format!("; PATH searched: {}", path.unwrap_or("(none)"))
-                }
-                _ => String::new(),
+            let blame = blames_path(
+                e.kind(),
+                &cmd.argv[0],
+                cmd.cwd.is_dir(),
+                found(&cmd.argv[0], &cmd.cwd, path),
+            );
+            let looked = if blame {
+                format!("; PATH searched: {}", path.unwrap_or("(none)"))
+            } else {
+                String::new()
             };
             send(
                 2,
@@ -2361,6 +2373,20 @@ pub fn refused(reason: &str) -> RpcError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_program_that_could_not_start_blames_the_path_only_when_the_path_is_what_failed() {
+        use std::io::ErrorKind::{NotFound, PermissionDenied};
+        assert!(super::blames_path(NotFound, "pnpm", true, false));
+        // Found on the PATH, as a script whose interpreter is missing.
+        assert!(!super::blames_path(NotFound, "pnpm", true, true));
+        // Not a name looked up on the PATH.
+        assert!(!super::blames_path(NotFound, "./pnpm", true, false));
+        assert!(!super::blames_path(NotFound, "/opt/pnpm", true, false));
+        // The folder it runs in is gone.
+        assert!(!super::blames_path(NotFound, "pnpm", false, false));
+        assert!(!super::blames_path(PermissionDenied, "pnpm", true, false));
+    }
+
     use super::*;
 
     #[test]

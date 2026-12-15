@@ -1085,6 +1085,9 @@ async fn a_rich_inherited_path_runs_before_the_saved_one() {
 #[tokio::test]
 async fn a_saved_folder_others_can_write_is_not_searched() {
     let tools = tool_folder("tool");
+    // In a group that is not `admin`, whatever group the parent folder has.
+    // SAFETY: getgid cannot fail.
+    std::os::unix::fs::chown(tools.path().join("bin"), None, Some(unsafe { libc::getgid() })).unwrap();
     std::fs::set_permissions(tools.path().join("bin"), std::os::unix::fs::PermissionsExt::from_mode(0o775)).unwrap();
     let home = home_saving(&format!("{}/bin:/usr/bin:/bin", tools.path().display()));
     let c = central_in(home, RUN_CONFIG, &NO_LOGIN_SHELL).await;
@@ -1126,6 +1129,18 @@ async fn a_program_whose_interpreter_is_missing_does_not_blame_the_path() {
     assert_eq!(
         ran.stderr,
         "moonlet: running on studio-mini\nmoonlet: cannot run shop-tool: No such file or directory (os error 2)\n"
+    );
+}
+
+#[tokio::test]
+async fn a_program_given_with_a_folder_does_not_blame_the_path() {
+    let c = central_with("[heavy]\ncommands = [\"./missing-tool\"]\n", &NO_LOGIN_SHELL).await;
+    c.approve_runs().await;
+    let ran = c.run(&["./missing-tool"]).await;
+    assert_eq!(ran.status, 127);
+    assert_eq!(
+        ran.stderr,
+        "moonlet: running on studio-mini\nmoonlet: cannot run ./missing-tool: No such file or directory (os error 2)\n"
     );
 }
 

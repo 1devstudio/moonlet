@@ -2020,7 +2020,9 @@ async fn fake_gh_daemon(script: &str) -> (TestDaemon, Vec<tempfile::TempDir>) {
 #[tokio::test]
 async fn a_slow_login_shell_leaves_the_inherited_path() {
     let began = std::time::Instant::now();
-    let bin = tempfile::tempdir().unwrap();
+    // Outside the temporary folders, which the inherited PATH leaves out.
+    std::fs::create_dir_all(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let bin = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     write_script(&bin.path().join("gh"), "#!/bin/sh\necho '{\"number\":7,\"title\":\"Gift cards\",\"body\":\"\",\"url\":\"https://github.com/acme/web/issues/7\",\"state\":\"OPEN\",\"stateReason\":\"\",\"assignees\":[],\"labels\":[],\"updatedAt\":\"2026-10-14T09:00:00Z\",\"closedByPullRequestsReferences\":[]}'\n");
     let shell = bin.path().join("slow-shell");
     write_script(&shell, "#!/bin/sh\nexec sleep 30\n");
