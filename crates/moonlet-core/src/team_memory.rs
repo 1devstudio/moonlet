@@ -603,15 +603,28 @@ pub fn wiki_days(shared: &Path) -> Vec<String> {
 const WRITTEN: &str = ".written";
 
 /// When day `day`'s copy of the wiki of `shared` was written, in ms, as
-/// its [`WRITTEN`] file says; none for a copy without one.
+/// its [`WRITTEN`] file says; for a copy made before copies kept one, its
+/// folder's change time. None for a day with no copy or a link.
 pub fn day_written_ms(shared: &Path, day: &str) -> Option<u64> {
     let (home, base) = in_team(shared, "").ok()?;
     if !is_day(day) {
         return None;
     }
-    let file = confined(&home, &format!("{base}/history/{day}/wiki/{WRITTEN}")).ok()?;
-    std::fs::symlink_metadata(&file).ok().filter(|m| m.is_file() && m.len() <= 20)?;
-    std::fs::read_to_string(file).ok()?.trim().parse().ok()
+    written_in(&home, &format!("{base}/history/{day}/wiki"))
+}
+
+/// The write time of the copy at `top` under `home`: see [`day_written_ms`].
+fn written_in(home: &Path, top: &str) -> Option<u64> {
+    let file = confined(home, &format!("{top}/{WRITTEN}")).ok()?;
+    match std::fs::symlink_metadata(&file) {
+        Ok(m) if m.is_file() && m.len() <= 20 => std::fs::read_to_string(file).ok()?.trim().parse().ok(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let copy = confined(home, top).ok()?;
+            let m = std::fs::symlink_metadata(copy).ok().filter(|m| m.is_dir())?;
+            u64::try_from(m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis()).ok()
+        }
+        _ => None,
+    }
 }
 
 /// The pages of day `day`'s copy of the wiki of `shared`, path to text,
@@ -715,6 +728,18 @@ pub fn purge_days(shared: &Path, gone: impl Fn(&str, &str) -> bool) -> Result<us
     let (mut removed, mut done) = (0, true);
     'days: for day in wiki_days(shared) {
         let top = format!("{history}/{day}/wiki");
+        // A copy made before copies kept their write time keeps its
+        // folder's, before anything removed from it moves that.
+        if confined(&home, &format!("{top}/{WRITTEN}")).is_ok_and(|f| std::fs::symlink_metadata(f).is_err()) {
+            let Some(at) = written_in(&home, &top) else {
+                done = false;
+                continue;
+            };
+            if write_mode(&home, &format!("{top}/{WRITTEN}"), &at.to_string(), 0o400).is_err() {
+                done = false;
+                continue;
+            }
+        }
         let mut stack = vec![String::new()];
         let mut seen = 0;
         while let Some(rel) = stack.pop() {
@@ -2177,6 +2202,33 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         let gone = |day: &str, path: &str| purges.reaches_day("wiki", "ws-1", path, day, day_written_ms(&shared, day));
         let team = shared.join("history/2027-03-01/wiki/team");
+        std::fs::set_permissions(&team, std::fs::Permissions::from_mode(0o500)).unwrap();
+        assert_eq!(purge_days(&shared, gone), Err(1), "the index went, the page stayed");
+        std::fs::set_permissions(&team, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(purge_days(&shared, gone), Ok(1));
+        assert!(!team.join("secret.md").exists());
+    }
+
+    /// X142 10c: a copy made before copies recorded their write time is
+    /// reached by its folder's change time, and keeps that time once a
+    /// purge has removed a page of it: a retried purge still reaches the
+    /// pages left.
+    #[test]
+    fn a_purge_retried_on_a_day_copied_before_write_times_were_kept_reaches_the_pages_left() {
+        use crate::synced_folder::{Purge, Purges};
+        use std::os::unix::fs::PermissionsExt;
+        let (_root, _dir, shared) = folders();
+        std::fs::write(wiki(&shared).join("index.md"), "- secret\n").unwrap();
+        std::fs::write(wiki(&shared).join("team/secret.md"), "secret\n").unwrap();
+        assert!(copy_wiki(&shared, "2027-03-01", &[]).unwrap().is_some());
+        let copy = shared.join("history/2027-03-01/wiki");
+        std::fs::remove_file(copy.join(".written")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let now = crate::account::now_ms();
+        let purges = Purges::new([Purge::folder("wiki", "ws-1", moonlet_proto::types::Stamp { ms: now, n: 0, member: "mini".into() })]);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let gone = |day: &str, path: &str| purges.reaches_day("wiki", "ws-1", path, day, day_written_ms(&shared, day));
+        let team = copy.join("team");
         std::fs::set_permissions(&team, std::fs::Permissions::from_mode(0o500)).unwrap();
         assert_eq!(purge_days(&shared, gone), Err(1), "the index went, the page stayed");
         std::fs::set_permissions(&team, std::fs::Permissions::from_mode(0o700)).unwrap();
