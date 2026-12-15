@@ -4138,7 +4138,13 @@ impl Daemon {
                 // After a start running now, so its agent is the one stopped.
                 let lock = self.design_lock(&r.workspace, &r.slug);
                 let _held = lock.lock().await;
-                self.stop_sync_agent(&r.workspace, &r.slug);
+                // Gone before its folder is: an agent on its way out may
+                // still write there.
+                if let Some(id) = self.agent_of(&r.workspace, &r.slug) {
+                    self.chats.stop_until_gone(id).await;
+                    // Drops the terminal record; its chat is already gone.
+                    let _ = self.terminals.kill(id, true);
+                }
                 blocking(move || store.remove_system(&r.workspace, &r.slug)).await?;
                 ok(true)
             }

@@ -1091,6 +1091,23 @@ impl ChatManager {
         }
     }
 
+    /// [`Self::stop`] of chat `id`, removed, returning once its agent and
+    /// what it started are gone (SIGTERM, then SIGKILL after
+    /// [`crate::process::TERM_GRACE`]): for a caller that deletes the folder
+    /// the agent ran in next.
+    pub async fn stop_until_gone(&self, id: TerminalId) {
+        let Ok(chat) = self.get(id) else { return };
+        let table = crate::process::table();
+        let stopping = Self::detach_agent(&mut chat.inner.lock().unwrap(), &table);
+        self.chats.lock().unwrap().remove(&id);
+        let _ = std::fs::remove_file(self.file(id));
+        if let Some(stopping) = stopping {
+            // Ended as every stop is, so a shutdown waits for it too and a
+            // caller that goes away mid-wait does not cut it short.
+            let _ = self.end_later(stopping).await;
+        }
+    }
+
     /// Persists every chat (before a restart or upgrade).
     pub fn save_all(&self) {
         let chats: Vec<_> = self.chats.lock().unwrap().values().cloned().collect();
@@ -1337,12 +1354,18 @@ impl ChatManager {
         }
     }
 
-    /// Ends `stopping` in the background; `shutdown` waits for it.
-    fn end_later(&self, stopping: crate::process::Stopping) {
+    /// Ends `stopping` in the background; `shutdown` waits for it. The
+    /// receiver resolves once it has ended, for a caller that waits too.
+    fn end_later(&self, stopping: crate::process::Stopping) -> tokio::sync::oneshot::Receiver<()> {
         self.dying.lock().unwrap().processes.extend(stopping.agent.into_iter().chain(stopping.family.members()));
+        let (gone, when_gone) = tokio::sync::oneshot::channel();
         let mut ending = self.ending.lock().unwrap();
         ending.retain(|e| !e.is_finished());
-        ending.push(tokio::spawn(stopping.end()));
+        ending.push(tokio::spawn(async move {
+            stopping.end().await;
+            let _ = gone.send(());
+        }));
+        when_gone
     }
 
     /// Detaches the agent process from `inner`, with everything it started,
