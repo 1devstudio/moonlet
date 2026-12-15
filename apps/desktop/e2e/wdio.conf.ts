@@ -4,7 +4,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { browser } from "@wdio/globals";
-import { APP, resetToBaseline, resetWindow, setUp, tearDown, world } from "./fixtures";
+import { APP, resetWorld, setUp, tearDown, world } from "./fixtures";
 
 if (!existsSync(APP)) throw new Error(`${APP} is missing; run \`pnpm e2e:build\` first`);
 
@@ -30,17 +30,21 @@ export const config: WebdriverIO.Config = {
   reporters: ["spec"],
   logLevel: "warn",
   waitforTimeout: 15_000,
-  async before() {
-    // The specs drive the main window. An explicit switch tells the service
-    // so, which stops it from probing window focus (5 s each) before every
-    // command. Handles are window labels; the hidden window that renders
-    // design cards (X64), once it exists, sorts before "main".
-    const handles = await browser.getWindowHandles();
-    await browser.switchToWindow(handles.includes("main") ? "main" : handles[0]);
-    // Every spec file starts from the world as setUp left it, whatever the
-    // one before it did or failed to undo: the daemon first, then the window.
-    resetToBaseline(w);
-    await resetWindow(w);
+  before() {
+    // As mocha's own first hook, not here: wdio logs what this hook throws
+    // and runs the specs anyway, and mocha fails the spec file with it. The
+    // spec files are loaded by now, and each describe's hooks come later.
+    globalThis.before(async () => {
+      // The specs drive the main window. An explicit switch tells the service
+      // so, which stops it from probing window focus (5 s each) before every
+      // command. Handles are window labels; the hidden window that renders
+      // design cards (X64), once it exists, sorts before "main".
+      const handles = await browser.getWindowHandles();
+      await browser.switchToWindow(handles.includes("main") ? "main" : handles[0]);
+      // Every spec file starts from the same state, whatever the one before
+      // it did or failed to undo.
+      await resetWorld(w);
+    });
   },
   async afterTest(test, _context, { passed }) {
     if (passed) return;

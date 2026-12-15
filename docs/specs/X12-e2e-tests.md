@@ -46,7 +46,7 @@ These are quirks of the embedded driver (`tauri-plugin-wdio-webdriver` 1.4), wor
 - An unfocused window is enough for the specs: the driver's clicks and typing reach it without focus. The window's own `focused(false)` does not keep the app back: in 5 of 5 runs the app still came to the front, because the activation at launch does that. Turning the activation off alone kept it back in 5 of 5.
 - `browser.execute` runs in an isolated JavaScript world: it sees the DOM and `localStorage`, but not the app's globals.
 - Before every command the service probes window focus through Tauri, 5 s each when that fails. Switching to the main window once in `before` turns the probe off.
-- The specs never reload the window. They reset the config on disk, then make a no-op `project.set_config` call so the app gets `projects.changed`.
+- The driver does not wait for a reload or a navigation to finish, so `resetWorld()`, which loads the app again before every spec file, waits until the page itself says it is the new one. Typing still reaches the app after a reload. To reset the config, the specs write it on disk, then make a no-op `project.set_config` call so the app gets `projects.changed`.
 
 ## Layout
 

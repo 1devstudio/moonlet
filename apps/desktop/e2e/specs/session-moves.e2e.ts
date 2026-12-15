@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { $, $$, browser, expect } from "@wdio/globals";
-import { accountSnapshot, BIN_DIR, closeSettings, fill, openSettings, resetToBaseline, resetWindow, restoreAccount, rightClick, rpc, sel, socketRpc, world } from "../fixtures";
+import { accountSnapshot, BIN_DIR, closeSettings, fill, openSettings, resetWorld, restoreAccount, rightClick, rpc, sel, socketRpc, world } from "../fixtures";
 
 const w = world();
 const FAKE = join(w.root, "bin", "claude");
@@ -99,11 +99,8 @@ describe("a session follows the Mac you type from (X73)", () => {
     }
     writeFileSync(FAKE, blocked);
     restoreAccount(w, shared);
-    // Its project goes too, and the window leaves the host's workspace. The
-    // page goes first, so no tabs it still means to save land after the reset.
-    await browser.refresh();
-    resetToBaseline(w);
-    await resetWindow(w);
+    // Its project goes too, and the window leaves the host's workspace.
+    await resetWorld(w);
   });
 
   it("lists the central host's session once, running there", async () => {
