@@ -1059,12 +1059,17 @@ impl LiveCopies {
             k.paused = None;
             k.branch_pause = None;
         });
-        if k.base.is_some() && !Path::new(&k.path).exists() {
-            // Its folder was deleted here: made again from the session.
+        // Its folder was deleted here: made again from the session.
+        let again = k.base.is_some() && !Path::new(&k.path).exists();
+        if again {
             self.update_kept(id, Kept::forget_folder);
-            self.set_state(id, CopyState::Copying);
-            tokio::spawn(self.clone().make(id.to_string()));
-        } else if k.base.is_none() {
+        }
+        // The copy as it is now, read before the work spawned below can
+        // remove it.
+        let now = self
+            .kept(id)
+            .ok_or_else(|| RpcError::new("not_found", "no such copy"))?;
+        if again || k.base.is_none() {
             self.set_state(id, CopyState::Copying);
             tokio::spawn(self.clone().make(id.to_string()));
         } else {
@@ -1074,7 +1079,7 @@ impl LiveCopies {
             let id = id.to_string();
             tokio::spawn(async move { me.ask_again(&id).await });
         }
-        Ok(self.copy_of(&self.kept(id).unwrap()))
+        Ok(self.copy_of(&now))
     }
 
     /// Asks the central host for the session's state again. A copy it no
@@ -3187,7 +3192,9 @@ impl LiveCopies {
     /// central host's commit, and this Mac's commits stay on a branch of
     /// their own, `<branch>-this-mac`. The files stay as they are.
     pub async fn use_central_branch(self: &Arc<Self>, id: &str) -> Result<Copy, RpcError> {
-        {
+        // The copy as moved, read under its lock: it may be removed once the
+        // lock is let go.
+        let now = {
             let lock = self.lock(id);
             let _one = lock.lock().await;
             let k = self
@@ -3216,11 +3223,13 @@ impl LiveCopies {
                 kept.head = Some(central.clone());
                 kept.diverged = None;
             });
-        }
+            self.kept(id)
+                .ok_or_else(|| RpcError::new("not_found", "no such copy"))?
+        };
         self.changed(id);
         // The files are as they were; the central host hears of the commit.
         self.offer_later(id);
-        Ok(self.copy_of(&self.kept(id).unwrap()))
+        Ok(self.copy_of(&now))
     }
 
     /// Takes in a pack from the central host; one git refuses pauses the copy.
