@@ -682,6 +682,39 @@ pub fn put_day(shared: &Path, day: &str, pages: &std::collections::BTreeMap<Stri
     made
 }
 
+/// Removes from every day's copy of the wiki of `shared` each file
+/// `gone(day, path)` takes (X142 9a): a purge reaches the days already
+/// copied. Only files are removed, none through a link; returns how many.
+pub fn purge_days(shared: &Path, gone: impl Fn(&str, &str) -> bool) -> usize {
+    let Ok((home, base)) = in_team(shared, "") else { return 0 };
+    let mut removed = 0;
+    for day in wiki_days(shared) {
+        let Ok(dir) = confined(&home, &format!("{base}/history/{day}/wiki")) else { continue };
+        let mut stack = vec![(dir.clone(), String::new())];
+        let mut seen = 0;
+        while let Some((at, rel)) = stack.pop() {
+            for e in std::fs::read_dir(&at).into_iter().flatten().flatten() {
+                seen += 1;
+                if seen > 2 * crate::synced_folder::MAX_FILES {
+                    break;
+                }
+                let name = e.file_name().to_string_lossy().into_owned();
+                let path = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+                match std::fs::symlink_metadata(e.path()) {
+                    Ok(m) if m.is_dir() => stack.push((e.path(), path)),
+                    Ok(m) if m.is_file() && gone(&day, &path) => {
+                        if std::fs::remove_file(e.path()).is_ok() {
+                            removed += 1;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    removed
+}
+
 /// Removes the wiki's copies of every day not in `keep`, and a day's
 /// folder with its copy when the copy was all it held (X142 9a). Only a
 /// real day's copy is touched.
@@ -1994,6 +2027,24 @@ mod tests {
         assert_eq!(wiki_days(&shared), ["2026-12-03", "2026-12-02"]);
         assert!(!shared.join("history/2026-12-01").exists(), "a day whose copy was all it held goes");
         assert!(shared.join("history/backup/wiki").is_dir(), "no day, left alone");
+    }
+
+    /// X142 9a: a purge reaches the days already copied: the page leaves
+    /// each day it reaches, every other page stays.
+    #[test]
+    fn a_purged_page_leaves_the_days_it_reaches() {
+        let (_root, _dir, shared) = folders();
+        std::fs::create_dir_all(wiki(&shared).join("projects/shop")).unwrap();
+        std::fs::write(wiki(&shared).join("team/secret.md"), "secret\n").unwrap();
+        std::fs::write(wiki(&shared).join("projects/shop/x.md"), "x\n").unwrap();
+        let projects = ["shop".to_string()];
+        assert!(copy_wiki(&shared, "2026-12-10", &projects).unwrap().is_some());
+        assert!(copy_wiki(&shared, "2026-12-12", &projects).unwrap().is_some());
+        let removed = purge_days(&shared, |day, path| path == "team/secret.md" && day == "2026-12-10");
+        assert_eq!(removed, 1);
+        assert!(!shared.join("history/2026-12-10/wiki/team/secret.md").exists());
+        assert!(shared.join("history/2026-12-10/wiki/projects/shop/x.md").is_file());
+        assert!(shared.join("history/2026-12-12/wiki/team/secret.md").is_file());
     }
 
     /// X142 phase 2: thirty days of copies are kept; the 31st day drops the

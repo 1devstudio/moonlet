@@ -4010,6 +4010,7 @@ impl Daemon {
                 let (shared, projects) = self.sessions.wiki_shared(&folder.workspace).map_err(|_| RpcError::new("invalid_params", "this synced folder cannot be opened"))?;
                 let digests = self.wiki_days.clone();
                 let ws = folder.workspace.clone();
+                let purges = self.sessions.folder_purges();
                 if method == m::FOLDER_DAYS {
                     let days = tokio::task::spawn_blocking(move || {
                         let days = moonlet_core::team_memory::wiki_days(&shared);
@@ -4017,7 +4018,7 @@ impl Daemon {
                             .take(moonlet_core::team_memory::NIGHTS_KEPT)
                             // A day it cannot read is listed with no digest,
                             // so no member drops its copy of it.
-                            .map(|day| m::FolderDay { digest: digests.of(&ws, &shared, &projects, &day).unwrap_or_default(), day })
+                            .map(|day| m::FolderDay { digest: digests.of(&ws, &shared, &projects, &day, Some(&purges)).unwrap_or_default(), day })
                             .collect::<Vec<_>>()
                     })
                     .await
@@ -4031,7 +4032,7 @@ impl Daemon {
                 if !moonlet_core::team_memory::is_day(&r.day) {
                     return Err(RpcError::new("invalid_params", "no such day"));
                 }
-                let bundle = tokio::task::spawn_blocking(move || crate::team_files::day_bundle(&shared, &projects, &r.day))
+                let bundle = tokio::task::spawn_blocking(move || crate::team_files::day_bundle(&shared, &projects, &r.day, &ws, &purges))
                     .await
                     .map_err(|e| RpcError::new("internal", e.to_string()))?
                     // Fixed words: the error may name this host's paths.
@@ -5806,7 +5807,12 @@ impl Daemon {
                 }
                 // Its copies by day are the central host's (X142 9a).
                 let (shared, projects) = days_place;
-                if let Err(e) = crate::team_files::follow_days(ws, shared, projects, &host, &self.wiki_days).await {
+                let purges = self.sessions.folder_purges();
+                {
+                    let (shared, purges, days, ws) = (shared.clone(), purges.clone(), self.wiki_days.clone(), ws.clone());
+                    let _ = tokio::task::spawn_blocking(move || days.apply_purges(&ws, &shared, &purges)).await;
+                }
+                if let Err(e) = crate::team_files::follow_days(ws, shared, projects, purges, &host, &self.wiki_days).await {
                     tracing::info!("the wiki's days did not catch up: {e:#}");
                 }
             }
@@ -5818,6 +5824,10 @@ impl Daemon {
                 let Ok((shared, projects)) = self.sessions.wiki_shared(&ws) else { continue };
                 let Some((members, me)) = self.sessions.folder_logs() else { continue };
                 let (index_dir, index_name) = self.sessions.wiki_index_place(&ws);
+                {
+                    let (shared, purges, days, ws) = (shared.clone(), self.sessions.folder_purges(), self.wiki_days.clone(), ws.clone());
+                    let _ = tokio::task::spawn_blocking(move || days.apply_purges(&ws, &shared, &purges)).await;
+                }
                 let place = crate::team_files::OwnPlace { shared, projects, index_dir, index_name };
                 let join = |clock: &moonlet_core::account::Log| self.sessions.clock_join(clock);
                 match self.team_folders.own_round(&ws, || self.folder_account(&ws), join, place, members, me).await {
