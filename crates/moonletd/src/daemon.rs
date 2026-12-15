@@ -4120,7 +4120,7 @@ impl Daemon {
             }
             view.files
         } else {
-            self.team_folders.view(ws).await.unwrap_or_default()
+            self.team_folders.view(ws).unwrap_or_default()
         };
         let names = self.sessions.member_names();
         let host = |log: &str| moonlet_core::account::log_owner(log).and_then(|id| names.get(id)).cloned().unwrap_or_else(|| "another host".into());

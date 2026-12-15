@@ -54,13 +54,16 @@ pub struct Account {
 #[derive(Default)]
 pub struct TeamFolders {
     held: tokio::sync::Mutex<HashMap<(String, String), Held>>,
+    /// Each wiki's head as its last request left it, for the app's list:
+    /// a list never waits for a member's put or fetch (X142 10a).
+    views: std::sync::Mutex<HashMap<String, Manifest>>,
 }
 
 impl TeamFolders {
     /// The head this host holds of workspace `ws`'s wiki, for the app's
     /// list (X142 10a).
-    pub async fn view(&self, ws: &str) -> Option<Manifest> {
-        self.held.lock().await.get(&("wiki".to_string(), ws.to_string())).map(|h| h.head.files.clone())
+    pub fn view(&self, ws: &str) -> Option<Manifest> {
+        self.views.lock().unwrap().get(ws).cloned()
     }
 
     /// Reads every page of this host's own wiki again at its next round.
@@ -175,6 +178,9 @@ impl TeamFolders {
             Ok((h, out, clock)) => {
                 join(&clock);
                 if let Some(h) = h {
+                    if h.kind == "wiki" {
+                        self.views.lock().unwrap().insert(h.workspace.clone(), h.head.files.clone());
+                    }
                     held.insert(key, h);
                 }
                 out

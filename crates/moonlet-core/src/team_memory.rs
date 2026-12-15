@@ -1296,11 +1296,12 @@ pub fn wiki_bad_names(shared: &Path, projects: &[String]) -> Vec<String> {
         return Vec::new();
     }
     let (mut stack, mut bad, mut seen) = (vec![(top, String::new())], Vec::new(), 0);
-    while let Some((at, rel)) = stack.pop() {
+    // The cap ends the whole walk, no folder opened past it.
+    'walk: while let Some((at, rel)) = stack.pop() {
         for e in std::fs::read_dir(&at).into_iter().flatten().flatten() {
             seen += 1;
             if seen > WIKI_MOST_ENTRIES {
-                break;
+                break 'walk;
             }
             let name = e.file_name().to_string_lossy().into_owned();
             if name.starts_with('.') {
