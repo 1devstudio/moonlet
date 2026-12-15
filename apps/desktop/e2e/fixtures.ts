@@ -345,7 +345,10 @@ async function openApp() {
  *  No file under the world's home is touched either: the team wiki
  *  (team-wiki.e2e.ts) lives there, in the first workspace, which the
  *  baseline keeps. A default set since the start cannot be unset over the
- *  socket, so it is only reported. */
+ *  socket, so it is only reported. Nor can an approval of a project's heavy
+ *  commands, or a host that was once a member of the account: a spec that
+ *  approves has a project of its own (jobs.e2e.ts), and one that reads the
+ *  hosts finds its row by what it is (routing.e2e.ts). */
 function resetToBaseline(w: World) {
   const baseline = readBaseline(w);
   // One that cannot go does not keep the rest: what is left is checked below.

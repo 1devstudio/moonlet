@@ -65,7 +65,9 @@ describe("routed commands", () => {
 
   it("a host's switch and slots on the Workers page are saved (X89)", async () => {
     const own = () => rpc<{ worker: { enabled: boolean; slots: number } }>(w, "link.get", {}).worker;
-    const line = '//*[starts-with(@data-setting, "worker-settings-")]';
+    // This Mac's own row: the page lists every member this account ever had,
+    // the hosts of earlier specs too, and the daemon forgets none.
+    const line = '//*[starts-with(@data-setting, "worker-")][.//span[normalize-space()="Central host"]]//*[starts-with(@data-setting, "worker-settings-")]';
     await $(`${line}//button[@role="switch"]`).click();
     await browser.waitUntil(() => own().enabled, { timeoutMsg: "the switch never reached link.json" });
     await expect($('//*[contains(normalize-space(), " takes heavy commands from your other hosts")]')).toBeDisplayed();
