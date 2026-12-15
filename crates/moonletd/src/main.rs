@@ -250,7 +250,10 @@ fn run_daemon(
     std::panic::set_hook(Box::new(|info| {
         let thread = std::thread::current();
         let at = info.location().map_or_else(|| "an unknown place".to_string(), |l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
-        eprintln!("thread '{}' panicked at {at}", thread.name().unwrap_or("<unnamed>"));
+        // Not `eprintln!`: it panics itself when stderr cannot be written,
+        // and a panic in here ends the daemon.
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "thread '{}' panicked at {at}", thread.name().unwrap_or("<unnamed>"));
     }));
     // A dead client must never kill the daemon.
     unsafe {

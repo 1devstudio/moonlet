@@ -562,6 +562,36 @@ async fn a_round_that_panics_leaves_the_next_rounds_and_its_words_out_of_the_log
     assert!(!err.contains("secret-plans"), "with no words of it: {err}");
 }
 
+/// X142 10c: a panic whose line cannot be written to stderr still ends
+/// only its round: the daemon goes on, and the next round sends the page.
+#[tokio::test]
+async fn a_round_that_panics_with_stderr_gone_leaves_the_daemon_running() {
+    let (mut mini, addr) = central().await;
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("link.json"), json!({ "central": null, "worker": { "id": BOOK, "name": "Alex's MacBook Pro", "enabled": false } }).to_string()).unwrap();
+    // The daemon's stderr is a pipe whose only reader goes once it runs:
+    // every write to it fails from then on.
+    let stderr = home.path().join("logs/stderr.log");
+    std::fs::create_dir_all(stderr.parent().unwrap()).unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(&stderr).status().unwrap().success());
+    let reader = std::fs::OpenOptions::new().read(true).write(true).open(&stderr).unwrap();
+    let env: Vec<(&str, &str)> = [("MOONLET_MOBILE_ADDRS", "127.0.0.2"), ("MOONLET_TEST_LOAD", "0.5"), ("MOONLET_TEST_WIKI_PANIC_ONCE", "stopped")].into_iter().chain(FAST.iter().copied()).collect();
+    let book = Daemon::start(home, &env).await;
+    std::fs::remove_file(&stderr).unwrap();
+    drop(reader);
+    link(&book, &mini, &addr, "Alex's MacBook Pro").await;
+    for d in [&mini, &book] {
+        within(Duration::from_secs(10), "both known", || async { known(d).await == 2 }).await;
+    }
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book) = (wiki_of(&mini, &ws), wiki_of(&book, &ws));
+    std::fs::write(on_book.join("team/naming.md"), "# Naming\n").unwrap();
+    on(&mut mini, &ws).await;
+    within(Duration::from_secs(30), "the page on the central host", || async { text(&on_mini, "naming.md").is_some() }).await;
+    let log = std::fs::read_to_string(book.home.path().join("logs/moonletd.log")).unwrap();
+    assert!(log.contains("a wiki round ended early"), "the panic happened");
+}
+
 /// The member's puts `d`, the central host, has answered.
 fn puts_answered(d: &Daemon) -> usize {
     std::fs::read_to_string(d.home.path().join("logs/moonletd.log")).unwrap_or_default().matches("method=\"folder.put\"").count()

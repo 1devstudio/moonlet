@@ -370,6 +370,10 @@ fn keep_current() {
 /// The last `max` bytes of the file at `path`, from a line's start.
 fn tail_of(path: &Path, max: u64) -> String {
     use std::io::{Read, Seek, SeekFrom};
+    // A pipe a test put in a log's place: its open would wait for a writer.
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
+        return String::new();
+    }
     let Ok(mut f) = std::fs::File::open(path) else {
         return String::new();
     };
