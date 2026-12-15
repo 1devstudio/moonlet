@@ -2363,6 +2363,32 @@ async fn a_macs_new_worker_link_takes_over_the_id_its_earlier_link_held() {
     assert_eq!(refusal(&ask(&mut second, 2, "worker.register", registration(BOOK, "Alex's MacBook Pro")).await), None);
 }
 
+/// X142 10c: a link a Mac's older build asked for names no id: it takes
+/// over the id its Mac holds and no other, neither another Mac's nor one
+/// no Mac holds yet.
+#[tokio::test]
+async fn an_older_builds_link_registers_its_macs_id_and_no_other() {
+    let (mini, addr) = central().await;
+    let book = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
+    let mut first = common::raw_linked(&addr, &book, BOOK, "moonletd-worker").await;
+    assert_eq!(refusal(&ask(&mut first, 1, "worker.register", registration(BOOK, "Alex's MacBook Pro")).await), None);
+    let air = pair(&mini, &addr, "Alex's MacBook Air", DeviceKind::Desktop).await;
+    let mut on_air = common::raw_linked(&addr, &air, AIR, "moonletd-worker").await;
+    assert_eq!(refusal(&ask(&mut on_air, 1, "worker.register", registration(AIR, "Alex's MacBook Air")).await), None);
+    let mut mac = common::raw(&addr, &book, "moonletd-worker").await;
+    let older = match ask(&mut mac, 1, "worker.credential", json!({ "replace": false })).await {
+        Message::Response { result: Some(r), .. } => r["token"].as_str().expect("a token").to_string(),
+        other => panic!("worker.credential refused: {other:?}"),
+    };
+    for (n, id) in [(1, AIR), (2, "3c8a1e5f-7d2b-4f90-a6e4-1b9d0c7f2e53")] {
+        let mut s = common::raw(&addr, &older, "moonletd-worker").await;
+        let reg = ask(&mut s, n, "worker.register", registration(id, "Alex's MacBook Pro")).await;
+        assert_eq!(refusal(&reg), Some(("forbidden", "this Mac links only with the worker id it linked with before")), "{id}");
+    }
+    let mut s = common::raw(&addr, &older, "moonletd-worker").await;
+    assert_eq!(refusal(&ask(&mut s, 3, "worker.register", registration(BOOK, "Alex's MacBook Pro")).await), None);
+}
+
 /// X142 6c-register: a paired devices file that cannot be read says nothing
 /// of which Macs are paired, so no saved worker id is let go for it.
 #[tokio::test]
