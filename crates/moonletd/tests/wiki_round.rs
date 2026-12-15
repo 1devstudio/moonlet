@@ -16,13 +16,20 @@ use serde_json::{Value, json};
 const BOOK: &str = "7d3f1c2a-5b8e-4e61-9a0f-2c4d6e8b1f37";
 const AIR: &str = "0b9e4f61-2a7c-4d3e-8f15-6c2a9d0e7b48";
 const MINI: &str = "0f6c2a9e-9d2b-4f5e-8f1a-2b3c4d5e6f70";
-const FAST: [(&str, &str); 1] = [("MOONLET_TEST_TEAM_WATCH_MS", "200")];
+const FAST: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "200"), ("MOONLET_TEST_WIKI_EVERY_MS", "200")];
+/// Every timer ten minutes away: a round comes only from what triggers one
+/// (X142 8). Power simulation on, for the wake.
+const SLOW: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "600000"), ("MOONLET_TEST_WIKI_EVERY_MS", "600000"), ("MOONLET_TEST_POWER", "1")];
 
 /// Longer than two team checks several times over.
 const PAST_TWO_CHECKS: Duration = Duration::from_millis(3_000);
 
 /// The central host, listening on 127.0.0.1.
 async fn central() -> (Daemon, String) {
+    central_with(FAST).await
+}
+
+async fn central_with(timers: &[(&'static str, &'static str)]) -> (Daemon, String) {
     for _ in 0..5 {
         let home = tempfile::tempdir().unwrap();
         let port = free_port();
@@ -34,7 +41,7 @@ async fn central() -> (Daemon, String) {
         .unwrap();
         let env: Vec<(&str, &str)> = [("MOONLET_MOBILE_ADDRS", "127.0.0.1"), ("MOONLET_WORKER_PING_MS", "200"), ("MOONLET_TEST_LOAD", "0.5")]
             .into_iter()
-            .chain(FAST)
+            .chain(timers.iter().copied())
             .collect();
         let d = Daemon::start(home, &env).await;
         let addr = format!("127.0.0.1:{port}");
@@ -57,13 +64,17 @@ fn mini_addr(d: &Daemon) -> String {
 
 /// A Mac with `worker` settings added to its `link.json`, not linked yet.
 async fn mac(id: &str, name: &str, worker: Value) -> Daemon {
+    mac_with(id, name, worker, FAST).await
+}
+
+async fn mac_with(id: &str, name: &str, worker: Value, timers: &[(&'static str, &'static str)]) -> Daemon {
     let home = tempfile::tempdir().unwrap();
     let mut w = json!({ "id": id, "name": name, "enabled": false });
     for (k, v) in worker.as_object().unwrap() {
         w[k] = v.clone();
     }
     std::fs::write(home.path().join("link.json"), json!({ "central": null, "worker": w }).to_string()).unwrap();
-    let env: Vec<(&str, &str)> = [("MOONLET_MOBILE_ADDRS", "127.0.0.2"), ("MOONLET_TEST_LOAD", "0.5")].into_iter().chain(FAST).collect();
+    let env: Vec<(&str, &str)> = [("MOONLET_MOBILE_ADDRS", "127.0.0.2"), ("MOONLET_TEST_LOAD", "0.5")].into_iter().chain(timers.iter().copied()).collect();
     Daemon::start(home, &env).await
 }
 
@@ -84,9 +95,13 @@ async fn known(d: &Daemon) -> usize {
 
 /// The central host and two Macs in one account.
 async fn account_of() -> (Daemon, Daemon, Daemon) {
-    let (mini, addr) = central().await;
-    let book = mac(BOOK, "Alex's MacBook Pro", json!({})).await;
-    let air = mac(AIR, "Alex's MacBook Air", json!({})).await;
+    account_with(FAST).await
+}
+
+async fn account_with(timers: &[(&'static str, &'static str)]) -> (Daemon, Daemon, Daemon) {
+    let (mini, addr) = central_with(timers).await;
+    let book = mac_with(BOOK, "Alex's MacBook Pro", json!({}), timers).await;
+    let air = mac_with(AIR, "Alex's MacBook Air", json!({}), timers).await;
     link(&book, &mini, &addr, "Alex's MacBook Pro").await;
     link(&air, &mini, &addr, "Alex's MacBook Air").await;
     for d in [&mini, &book, &air] {
@@ -474,4 +489,22 @@ async fn two_members_adding_to_the_index_apart_end_with_both_lines_everywhere() 
         assert_eq!(index(w).as_deref(), Some(first.as_str()));
         assert_eq!(set_asides(w), Vec::<String>::new());
     }
+}
+
+/// X142 8: a page written on a member reaches the central host's own wiki
+/// within seconds, with every timer ten minutes away: the member's watcher
+/// starts a round once its wiki has been quiet 800 ms, and the central host
+/// writes what it took out at once.
+#[tokio::test]
+async fn a_page_change_starts_a_round_with_no_timer() {
+    let (mut mini, book, _air) = account_with(SLOW).await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book) = (wiki_of(&mini, &ws), wiki_of(&book, &ws));
+    on(&mut mini, &ws).await;
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    std::fs::write(on_book.join("team/naming.md"), "# Naming\nkebab-case\n").unwrap();
+    within(Duration::from_secs(10), "the page on the central host", || async {
+        text(&on_mini, "naming.md").as_deref() == Some("# Naming\nkebab-case\n")
+    })
+    .await;
 }

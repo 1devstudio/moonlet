@@ -92,8 +92,9 @@ pub struct Daemon {
     team_folders: Arc<crate::team_files::TeamFolders>,
     /// This host's own copy of each synced folder, as a member (X142 6c).
     member_folders: Arc<crate::team_files::MemberFolders>,
-    /// A tick's synced folder work is under way: the next tick skips it.
-    folders_busy: Arc<std::sync::atomic::AtomicBool>,
+    /// Rung for a wiki round soon (X142 8): a page changed, the Mac woke,
+    /// the link came up, or the central host took a member's change.
+    wiki_kick: Arc<tokio::sync::Notify>,
     /// Copies of every member's sessions on the central host (X72).
     pub session_copies: Arc<crate::session_copies::SessionCopies>,
     /// One look at a time for sessions another member now owns (X73).
@@ -1006,6 +1007,29 @@ fn team_watch_unit() -> u64 {
     std::env::var("MOONLET_TEST_TEAM_WATCH_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(15_000)
 }
 
+fn test_ms(name: &str, default_ms: u64) -> std::time::Duration {
+    std::time::Duration::from_millis(std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default_ms))
+}
+
+/// How often a wiki round runs with nothing to start one (X142 8); tests
+/// set `MOONLET_TEST_WIKI_EVERY_MS`.
+fn wiki_every() -> std::time::Duration {
+    test_ms("MOONLET_TEST_WIKI_EVERY_MS", 30_000)
+}
+
+/// How long a wiki must be quiet after a change before its round.
+fn wiki_quiet() -> std::time::Duration {
+    test_ms("MOONLET_TEST_WIKI_QUIET_MS", 800)
+}
+
+/// How often every page is read again, its size and times aside.
+fn wiki_reread() -> std::time::Duration {
+    test_ms("MOONLET_TEST_WIKI_REREAD_MS", 600_000)
+}
+
+/// The watchers' client id for the wiki folders.
+const WIKI_WATCH_CLIENT: u64 = u64::MAX - 42;
+
 /// How long a teammate's command waits for the user to allow a change to a
 /// task (X132); tests shorten it with `MOONLET_TEST_BOARD_ASK_MS`.
 fn board_ask_wait() -> std::time::Duration {
@@ -1389,7 +1413,7 @@ impl Daemon {
             copies,
             team_folders: Default::default(),
             member_folders: Default::default(),
-            folders_busy: Default::default(),
+            wiki_kick: Default::default(),
             session_copies,
             letting_go: Default::default(),
             bringing_back: Default::default(),
@@ -3961,6 +3985,10 @@ impl Daemon {
                     .ok_or_else(|| RpcError::new("forbidden", "the account has not heard from this Mac yet"))?;
                 let join = |clock: &moonlet_core::account::Log| self.sessions.clock_join(clock);
                 let out = self.team_folders.put(&folder.kind, &folder.workspace, account, join, from, members, pack).await;
+                // Its own wiki takes the change in at once.
+                if out.is_ok() {
+                    self.wiki_kick.notify_one();
+                }
                 let folders = self.team_folders.clone();
                 tokio::spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
@@ -5603,22 +5631,6 @@ impl Daemon {
                     }
                 })
                 .await;
-                // Each workspace's wiki goes between the Macs (X142 6c), on a
-                // task of its own: a round waits for the central host.
-                if !d.folders_busy.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                    let d = d.clone();
-                    tokio::spawn(async move {
-                        // Free again however the work ends, a panic too.
-                        struct Free(Arc<std::sync::atomic::AtomicBool>);
-                        impl Drop for Free {
-                            fn drop(&mut self) {
-                                self.0.store(false, std::sync::atomic::Ordering::SeqCst);
-                            }
-                        }
-                        let _free = Free(d.folders_busy.clone());
-                        d.keep_team_folders().await;
-                    });
-                }
                 // What waits in a teammate's queue starts once it has room (X138).
                 // On a task of its own: making a session takes a while, and
                 // the tick's other work does not wait for it.
@@ -5628,6 +5640,59 @@ impl Daemon {
                         d.sessions.start_queued(&bin).await;
                     });
                 }
+            }
+        });
+    }
+
+    /// Each workspace's wiki goes between the Macs (X142 8): a round once
+    /// a page change has been quiet [`wiki_quiet`], every [`wiki_every`],
+    /// at once after a wake and when the link comes up, and on the central
+    /// host when it took a member's change. Every [`wiki_reread`] each page
+    /// is read again, not only those whose size or times changed. Runs for
+    /// the daemon's life, one round at a time.
+    pub fn follow_wiki(self: &Arc<Self>) {
+        let kick = self.wiki_kick.clone();
+        let watch = moonlet_core::fs::Watchers::new(Arc::new({
+            let kick = kick.clone();
+            move |msg| {
+                if let Message::Event { name, .. } = msg
+                    && name == m::EV_FS_CHANGED
+                {
+                    kick.notify_one();
+                }
+            }
+        }));
+        self.link.on_account_in_step({
+            let kick = kick.clone();
+            move || kick.notify_one()
+        });
+        let d = self.clone();
+        tokio::spawn(async move {
+            // Every workspace's wiki is under one folder: watched once it
+            // is there, looked for every 2 s until then.
+            let shared = d.sessions.team_root().join(".shared");
+            let mut watching = false;
+            let mut read_all_at = now_ms();
+            loop {
+                let now = now_ms();
+                if now.saturating_sub(read_all_at) >= wiki_reread().as_millis() as u64 {
+                    d.member_folders.read_all_again().await;
+                    d.team_folders.read_all_again().await;
+                    read_all_at = now;
+                }
+                d.keep_team_folders().await;
+                let next = tokio::time::Instant::now() + wiki_every();
+                loop {
+                    if !watching {
+                        watching = shared.is_dir() && watch.watch(&shared.display().to_string(), WIKI_WATCH_CLIENT).is_ok();
+                    }
+                    let until = if watching { next } else { next.min(tokio::time::Instant::now() + std::time::Duration::from_secs(2)) };
+                    if tokio::time::timeout_at(until, kick.notified()).await.is_ok() || until >= next {
+                        break;
+                    }
+                }
+                // Whatever else changes meanwhile joins this round.
+                tokio::time::sleep(wiki_quiet()).await;
             }
         });
     }
@@ -6919,6 +6984,8 @@ impl Daemon {
                 }
             }
             Power::Wake => {
+                // The wiki catches up on what it missed asleep (X142 8).
+                self.wiki_kick.notify_one();
                 let sleeps = self.asleep.lock().unwrap().sleeps;
                 if sleeps == 0 {
                     return;

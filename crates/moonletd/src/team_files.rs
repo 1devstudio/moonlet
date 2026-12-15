@@ -57,6 +57,13 @@ pub struct TeamFolders {
 }
 
 impl TeamFolders {
+    /// Reads every page of this host's own wiki again at its next round.
+    pub async fn read_all_again(&self) {
+        for h in self.held.lock().await.values_mut() {
+            h.own_seen.clear();
+        }
+    }
+
     /// Takes `pack`, a bundle `from` offered, into folder `kind` of
     /// `workspace`; `members` are the account's logs. Refused whole, or
     /// taken. The clock it stamps with is forked by `account` and given
@@ -345,6 +352,13 @@ impl MemberFolders {
             }
             // Only a panic: the folder is loaded again from its files.
             Err(e) => (Err(e.into()), Log::new("")),
+        }
+    }
+
+    /// Reads every page again at the next round, its size and times aside.
+    pub async fn read_all_again(&self) {
+        for m in self.held.lock().await.values_mut() {
+            m.seen.clear();
         }
     }
 
