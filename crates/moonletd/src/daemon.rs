@@ -3803,11 +3803,16 @@ impl Daemon {
                 // token registered: they are the same Mac's.
                 let mac = self.mobile.minted_by(device);
                 // A Mac registers only the id its link was made for, or one
-                // it holds already; a cloud machine as its record says.
+                // it holds already; a cloud machine the one its record keeps.
                 // Tests only: a central host from before this rule, which
                 // took any id first come.
                 let first_come = std::env::var_os("MOONLET_TEST_FIRST_COME").is_some() || std::env::var_os("MOONLET_TEST_BEFORE_WORKER_LINKS").is_some();
-                let bind = if first_come || self.machines.machine_of(device).is_some() || self.mobile.kind_of(device) != Some(m::DeviceKind::Desktop) {
+                let bind = if first_come {
+                    crate::workers::Bind::Any
+                } else if let Some(machine) = self.machines.machine_of(device) {
+                    // A cloud machine: the id its record keeps, once it has one.
+                    self.machines.worker_of(&machine).map_or(crate::workers::Bind::Any, crate::workers::Bind::To)
+                } else if self.mobile.kind_of(device) != Some(m::DeviceKind::Desktop) {
                     crate::workers::Bind::Any
                 } else {
                     self.mobile.link_made_for(device).map_or_else(|| crate::workers::Bind::Held(mac.clone()), crate::workers::Bind::To)
