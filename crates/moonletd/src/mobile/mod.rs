@@ -485,6 +485,9 @@ pub struct Mobile {
     /// Whether the file may be written: at once when it was read; else
     /// once the unreadable one is kept beside (X142 10c).
     writable: AtomicBool,
+    /// Held while the file is written: two saves at once never both move
+    /// a file beside, the second the first one's good file.
+    writing: Mutex<()>,
 }
 
 /// How many connections may wait for their `auth` at once.
@@ -515,6 +518,7 @@ impl Mobile {
             asking: tokio::sync::Mutex::new(()),
             unauthed: Arc::new(tokio::sync::Semaphore::new(UNAUTHED_MAX)),
             writable: AtomicBool::new(read),
+            writing: Mutex::new(()),
             read,
         }
     }
@@ -668,11 +672,17 @@ impl Mobile {
     /// written over: it is kept beside first, as `<file>.unreadable`, so
     /// its pairings can be had back (X142 10c).
     fn write(&self, data: &MobileFile) -> anyhow::Result<()> {
+        let _writing = self.writing.lock().unwrap_or_else(|e| e.into_inner());
         if !self.writable.load(Ordering::SeqCst) {
             let aside = self.file.with_extension("json.unreadable");
             let aside = if aside.exists() { self.file.with_extension(format!("json.unreadable-{}", now_ms())) } else { aside };
             match std::fs::rename(&self.file, &aside) {
-                Ok(()) => tracing::warn!("the paired devices file could not be read; it is kept beside as {}", aside.display()),
+                Ok(()) => {
+                    // It holds tokens: for this user alone, whatever its mode was.
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&aside, std::fs::Permissions::from_mode(0o600));
+                    tracing::warn!("the paired devices file could not be read; it is kept beside as {}", aside.display())
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => anyhow::bail!("the unreadable devices file cannot be kept beside: {e}"),
             }
@@ -1329,6 +1339,9 @@ mod tests {
         let mobile = Mobile::load(file.clone(), |_| {});
         mobile.set_enabled(true);
         assert_eq!(std::fs::read_to_string(dir.path().join("mobile.json.unreadable")).unwrap(), "{ not json");
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir.path().join("mobile.json.unreadable")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "kept for this user alone");
         let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(saved["enabled"], serde_json::json!(true));
         mobile.set_enabled(false);
