@@ -150,6 +150,9 @@ describe("settings page", () => {
     await closeSettings();
 
     await openSettings("General");
+    // Off and disabled until the daemon's answer is read: a click before then
+    // does nothing.
+    await $(awake).waitForEnabled();
     await expect($(awake)).toHaveAttribute("aria-checked", "false");
     await $(awake).click();
     await expect($(awake)).toHaveAttribute("aria-checked", "true");
