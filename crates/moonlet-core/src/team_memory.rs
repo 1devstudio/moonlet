@@ -596,6 +596,19 @@ pub fn wiki_days(shared: &Path) -> Vec<String> {
     days_in(&home, &history, |d| is_day(d) && confined(&home, &format!("{history}/{d}/wiki")).is_ok_and(|c| std::fs::symlink_metadata(c).is_ok_and(|m| m.is_dir())))
 }
 
+/// When day `day`'s copy of the wiki of `shared` was written, by its
+/// folder's change time, in ms; none for a day with no copy or a link.
+pub fn day_written_ms(shared: &Path, day: &str) -> Option<u64> {
+    let (home, base) = in_team(shared, "").ok()?;
+    if !is_day(day) {
+        return None;
+    }
+    let copy = confined(&home, &format!("{base}/history/{day}/wiki")).ok()?;
+    let m = std::fs::symlink_metadata(copy).ok().filter(|m| m.is_dir())?;
+    let at = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    u64::try_from(at.as_millis()).ok()
+}
+
 /// The pages of day `day`'s copy of the wiki of `shared`, path to text,
 /// read as the wiki is: what [`is_wiki_page`] takes for a page of
 /// `projects`, with no link followed, the first 5,000 entries (X142 9a).

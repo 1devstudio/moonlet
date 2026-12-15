@@ -489,7 +489,7 @@ impl DayDigests {
         }
         let d = moonlet_core::team_memory::day_pages(shared, day, projects).ok().map(|p| {
             let p = match purges {
-                Some(purges) => unpurged(p, ws, day, purges),
+                Some(purges) => unpurged(p, shared, ws, day, purges),
                 None => p,
             };
             moonlet_core::team_memory::day_digest(&p)
@@ -511,7 +511,7 @@ impl DayDigests {
         }
         // Not done (another copy held the lock, or a page stayed): tried
         // again at the next round.
-        let out = moonlet_core::team_memory::purge_days(shared, |day, path| purges.reaches_day("wiki", ws, path, day));
+        let out = moonlet_core::team_memory::purge_days(shared, |day, path| purges.reaches_day("wiki", ws, path, day, moonlet_core::team_memory::day_written_ms(shared, day)));
         let (Ok(removed) | Err(removed)) = out;
         if removed > 0 {
             tracing::info!(removed, "purged pages left the wiki's days");
@@ -525,8 +525,9 @@ impl DayDigests {
 
 /// `pages` of day `day` of workspace `ws`'s wiki, without those a purge
 /// reaches.
-fn unpurged(pages: std::collections::BTreeMap<String, String>, ws: &str, day: &str, purges: &Purges) -> std::collections::BTreeMap<String, String> {
-    pages.into_iter().filter(|(path, _)| !purges.reaches_day("wiki", ws, path, day)).collect()
+fn unpurged(pages: std::collections::BTreeMap<String, String>, shared: &std::path::Path, ws: &str, day: &str, purges: &Purges) -> std::collections::BTreeMap<String, String> {
+    let written = moonlet_core::team_memory::day_written_ms(shared, day);
+    pages.into_iter().filter(|(path, _)| !purges.reaches_day("wiki", ws, path, day, written)).collect()
 }
 
 /// Day `day`'s copy of the wiki in `shared` as a bundle, for a member
@@ -535,7 +536,7 @@ pub fn day_bundle(shared: &std::path::Path, projects: &[String], day: &str, ws: 
     use moonlet_core::synced_folder::{Version, check};
     use moonlet_proto::types::Stamp;
     use sha2::{Digest, Sha256};
-    let pages = unpurged(moonlet_core::team_memory::day_pages(shared, day, projects)?, ws, day, purges);
+    let pages = unpurged(moonlet_core::team_memory::day_pages(shared, day, projects)?, shared, ws, day, purges);
     let (mut manifest, mut blobs) = (Manifest::new(), std::collections::BTreeMap::new());
     for (path, text) in pages {
         let blob = Blob(Sha256::digest(text.as_bytes()).into());
@@ -613,7 +614,7 @@ async fn fetch_day(ws: &str, folder: &moonlet_proto::methods::FolderRef, d: moon
         let pack = host.take_expected_pack(transfer).ok_or_else(|| anyhow::anyhow!("the central host's day did not arrive"))?;
         let (shared, projects, digests, ws, purges) = (shared.to_path_buf(), projects.to_vec(), digests.clone(), ws.to_string(), purges.clone());
         let put = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-            let pages = day_of(&pack, &projects).filter(|p| p.keys().all(|path| !purges.reaches_day("wiki", &ws, path, &d.day)));
+            let pages = day_of(&pack, &projects).filter(|p| p.keys().all(|path| !purges.reaches_day("wiki", &ws, path, &d.day, None)));
             match pages {
                 Some(pages) if moonlet_core::team_memory::day_digest(&pages) == d.digest => {
                     moonlet_core::team_memory::put_day(&shared, &d.day, &pages)?;
