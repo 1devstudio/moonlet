@@ -561,6 +561,14 @@ pub const FOLDER_PUT: &str = "folder.put";
 /// synced folder and the blobs the member lacks (X142 6c). Members'
 /// daemons only.
 pub const FOLDER_FETCH: &str = "folder.fetch";
+/// [`FolderRef`] → [`FolderDays`]: the days the central host has a copy
+/// of a synced folder for, each with its digest (X142 9a). Members'
+/// daemons only.
+pub const FOLDER_DAYS: &str = "folder.days";
+/// [`FolderDayFetch`] → [`FolderFetched`]: one day's copy of a synced
+/// folder on the central host, as a bundle (X142 9a). Members' daemons
+/// only.
+pub const FOLDER_DAY: &str = "folder.day";
 /// [`DesignMove`] → `true`: this member becomes the owner of a design
 /// system or workspace design it holds a copy of, so its agent runs here
 /// (X71). Refused with `not_current` while the copy is older than the
@@ -4245,6 +4253,29 @@ pub struct FolderFetch {
     /// The transfer the head comes under, one the member named from the
     /// ids a receiver names ([`crate::RECEIVER_NAMED`]), so it holds that
     /// pack to the size it expects from its first byte.
+    pub transfer: u32,
+}
+
+/// The days the central host keeps copies of a folder for, newest first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderDays {
+    pub days: Vec<FolderDay>,
+}
+
+/// One day's copy: its day (`YYYY-MM-DD`) and the digest of its pages.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderDay {
+    pub day: String,
+    pub digest: String,
+}
+
+/// `folder.day`: the folder, the day, and the transfer the copy comes
+/// under, one the member named ([`crate::RECEIVER_NAMED`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderDayFetch {
+    #[serde(flatten)]
+    pub folder: FolderRef,
+    pub day: String,
     pub transfer: u32,
 }
 

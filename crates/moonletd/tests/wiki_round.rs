@@ -553,3 +553,52 @@ async fn a_member_catches_up_with_the_wiki_when_its_link_comes_back() {
     })
     .await;
 }
+
+/// Every timer short, and the wiki read again every second, so a day's
+/// copy edited by hand is found soon.
+const DAYS: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "200"), ("MOONLET_TEST_WIKI_EVERY_MS", "200"), ("MOONLET_TEST_WIKI_REREAD_MS", "1000")];
+
+/// Writes `text` as page `team/<page>` of day `day`'s copy of the wiki
+/// beside `wiki`.
+fn day_page(wiki: &Path, day: &str, page: &str, text: &str) {
+    let dir = wiki.parent().unwrap().join("history").join(day).join("wiki/team");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(page), text).unwrap();
+}
+
+/// A page of day `day`'s copy beside `wiki`.
+fn day_text(wiki: &Path, day: &str, page: &str) -> Option<String> {
+    std::fs::read_to_string(wiki.parent().unwrap().join("history").join(day).join("wiki/team").join(page)).ok()
+}
+
+/// X142 9a: the days of a member's copies of the wiki are the central
+/// host's: a day it keeps reaches every member whole, read-only, over
+/// what the member had for that day; a day it keeps none of goes from
+/// the member; a member's copy edited by hand is replaced; and a page
+/// put back from a day on one member reaches the others.
+#[tokio::test]
+async fn a_members_days_of_the_wiki_are_the_central_hosts() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mut mini, book, air) = account_with(DAYS).await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book, on_air) = (wiki_of(&mini, &ws), wiki_of(&book, &ws), wiki_of(&air, &ws));
+    day_page(&on_mini, "2026-12-10", "rules.md", "# Rules\nthe central host's\n");
+    day_page(&on_book, "2026-12-10", "rules.md", "# Rules\nthe MacBook's own\n");
+    day_page(&on_book, "2026-12-01", "old.md", "# Old\n");
+    on(&mut mini, &ws).await;
+    let central = Some("# Rules\nthe central host's\n");
+    within(Duration::from_secs(30), "the central host's day on both members", || async {
+        day_text(&on_book, "2026-12-10", "rules.md").as_deref() == central && day_text(&on_air, "2026-12-10", "rules.md").as_deref() == central
+    })
+    .await;
+    within(Duration::from_secs(10), "the MacBook's day the central host lacks gone", || async { !on_book.parent().unwrap().join("history/2026-12-01").exists() }).await;
+    let copy = on_book.parent().unwrap().join("history/2026-12-10/wiki/team/rules.md");
+    assert_eq!(std::fs::metadata(&copy).unwrap().permissions().mode() & 0o777, 0o400);
+    // Edited by hand: the central host's copy again.
+    std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::write(&copy, "edited\n").unwrap();
+    within(Duration::from_secs(15), "the edited copy replaced", || async { day_text(&on_book, "2026-12-10", "rules.md").as_deref() == central }).await;
+    // Put back from that day on the MacBook: on the Air too.
+    std::fs::copy(&copy, on_book.join("team/rules.md")).unwrap();
+    within(Duration::from_secs(15), "the page put back on the Air", || async { text(&on_air, "rules.md").as_deref() == central }).await;
+}
