@@ -511,7 +511,13 @@ impl DayDigests {
         }
         // Not done (another copy held the lock, or a page stayed): tried
         // again at the next round.
-        let out = moonlet_core::team_memory::purge_days(shared, |day, path| purges.reaches_day("wiki", ws, path, day, moonlet_core::team_memory::day_written_ms(shared, day)));
+        // Each day's write time read once, before anything of the day is
+        // removed: a removal moves its folder's change time.
+        let written = std::cell::RefCell::new(HashMap::new());
+        let out = moonlet_core::team_memory::purge_days(shared, |day, path| {
+            let at = *written.borrow_mut().entry(day.to_string()).or_insert_with(|| moonlet_core::team_memory::day_written_ms(shared, day));
+            purges.reaches_day("wiki", ws, path, day, at)
+        });
         let (Ok(removed) | Err(removed)) = out;
         if removed > 0 {
             tracing::info!(removed, "purged pages left the wiki's days");
