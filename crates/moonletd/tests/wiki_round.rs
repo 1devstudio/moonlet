@@ -539,7 +539,8 @@ async fn a_page_change_starts_a_round_with_no_timer() {
 
 /// X142 10c: a member's round that panics ends only that round: the next
 /// ones take its page to the central host, and the log says a round ended
-/// early without the panic's words, which may name a page.
+/// early without the panic's words, which may name a page; nor does its
+/// stderr.
 #[tokio::test]
 async fn a_round_that_panics_leaves_the_next_rounds_and_its_words_out_of_the_log() {
     let (mut mini, addr) = central().await;
@@ -556,6 +557,9 @@ async fn a_round_that_panics_leaves_the_next_rounds_and_its_words_out_of_the_log
     let log = std::fs::read_to_string(book.home.path().join("logs/moonletd.log")).unwrap();
     assert!(log.contains("a wiki round ended early"), "the panic happened");
     assert!(!log.contains("secret-plans"), "the panic's words are not logged");
+    let err = std::fs::read_to_string(book.home.path().join("logs/stderr.log")).unwrap();
+    assert!(err.contains("panicked"), "the panic is told on stderr: {err}");
+    assert!(!err.contains("secret-plans"), "with no words of it: {err}");
 }
 
 /// The member's puts `d`, the central host, has answered.
