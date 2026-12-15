@@ -1255,8 +1255,10 @@ impl SessionManager {
 
     /// Copies the wiki of every workspace that has one, a teammate on this
     /// host or not, once a day from three on (X142): what puts a page back
-    /// after a teammate wrote over it. Returns how many were copied.
-    pub fn copy_wikis(&self, now: u64, offset_s: i64) -> usize {
+    /// after a teammate wrote over it. A workspace `from_central` takes is
+    /// left out: its days are the central host's (X142 9a). Returns how
+    /// many were copied.
+    pub fn copy_wikis(&self, now: u64, offset_s: i64, from_central: &dyn Fn(&str) -> bool) -> usize {
         let Some(day) = crate::team_memory::wiki_copy_due(now, offset_s) else { return 0 };
         let Ok(root) = self.file.with_file_name("team").canonicalize() else { return 0 };
         // Today's failures, each logged once: a wiki refused for a link where
@@ -1265,7 +1267,7 @@ impl SessionManager {
         // tried at every check.
         self.wiki_copy_failed.lock().unwrap().retain(|(_, d), _| *d == day);
         let mut copied = 0;
-        for ws in self.list_workspaces() {
+        for ws in self.list_workspaces().into_iter().filter(|ws| !from_central(&ws.id)) {
             let key = (ws.id.clone(), day.clone());
             if self.wiki_copy_failed.lock().unwrap().get(&key) == Some(&true) {
                 continue;
@@ -7966,23 +7968,43 @@ done
         // 2026-12-05 03:00 UTC.
         let three = 1_796_439_600_000;
 
-        assert_eq!(mgr.copy_wikis(three - 60_000, 0), 0, "not before three");
-        assert_eq!(mgr.copy_wikis(three + 20 * 60_000, 0), 2);
+        assert_eq!(mgr.copy_wikis(three - 60_000, 0, &|_| false), 0, "not before three");
+        assert_eq!(mgr.copy_wikis(three + 20 * 60_000, 0, &|_| false), 2);
         // D put right: still no copy that day; E unblocked: copied now.
         std::fs::remove_file(shared(&d).join("wiki/team")).unwrap();
         std::fs::create_dir(shared(&d).join("wiki/team")).unwrap();
         std::fs::remove_file(shared(&e).join("history/2026-12-05")).unwrap();
-        assert_eq!(mgr.copy_wikis(three + 40 * 60_000, 0), 1, "once a day, E at last");
-        assert_eq!(mgr.copy_wikis(three + 60 * 60_000, 0), 0, "once a day");
+        assert_eq!(mgr.copy_wikis(three + 40 * 60_000, 0, &|_| false), 1, "once a day, E at last");
+        assert_eq!(mgr.copy_wikis(three + 60 * 60_000, 0, &|_| false), 0, "once a day");
         for ws in [&a, &b, &e] {
             assert!(shared(ws).join("history/2026-12-05/wiki/index.md").is_file(), "{ws}");
         }
         assert!(!shared(&c).exists(), "no wiki, no copy");
         assert!(!shared(&d).join("history").exists(), "a refused wiki, no copy that day");
         // Asleep through three the next day: the first check at seven makes it.
-        assert_eq!(mgr.copy_wikis(three + 86_400_000 + 4 * 3_600_000, 0), 4);
+        assert_eq!(mgr.copy_wikis(three + 86_400_000 + 4 * 3_600_000, 0, &|_| false), 4);
         assert!(shared(&b).join("history/2026-12-06/wiki/index.md").is_file());
         assert!(shared(&d).join("history/2026-12-06/wiki/index.md").is_file());
+    }
+
+    /// X142 9a: a workspace whose days are the central host's gets no copy
+    /// of this host's own; the others still do.
+    #[tokio::test]
+    async fn a_workspace_whose_days_are_the_central_hosts_gets_no_copy_here() {
+        let (_repo, home, mgr, _chats) = structured().await;
+        let a = mgr.list_workspaces()[0].id.clone();
+        let b = mgr.create_workspace(WorkspaceCreate { name: "B".into(), color: WorkspaceColor::Blue, move_sections: vec![], claude_profile: None }).unwrap().id;
+        let shared = |ws: &str| home.path().canonicalize().unwrap().join("team/.shared").join(ws);
+        for ws in [&a, &b] {
+            std::fs::create_dir_all(shared(ws).join("wiki/team")).unwrap();
+            std::fs::create_dir_all(shared(ws).join("wiki/projects")).unwrap();
+            std::fs::write(shared(ws).join("wiki/index.md"), "- x\n").unwrap();
+        }
+        // 2026-12-05 03:20 UTC.
+        let after_three = 1_796_439_600_000 + 20 * 60_000;
+        assert_eq!(mgr.copy_wikis(after_three, 0, &|ws| ws == a), 1);
+        assert!(!shared(&a).join("history").exists());
+        assert!(shared(&b).join("history/2026-12-05/wiki/index.md").is_file());
     }
 
     /// X142 5f: the 8 MiB the wiki index reads in one check is shared by
