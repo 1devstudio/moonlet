@@ -2957,6 +2957,35 @@ mod tests {
         }
     }
 
+    /// X142 12: until a purge stopped at a day's copy is done, the host's
+    /// record still names the page, so one made again meanwhile goes too,
+    /// on the central host and on a member alike; one made after it stays.
+    #[test]
+    fn a_page_made_again_while_its_purge_is_stopped_at_a_days_copy_goes_too() {
+        let (mut c, _lap, mut mini, _) = shop_everywhere();
+        c.purge_now(Some(SHOP));
+        let folder = |shared: &std::path::Path| shared.join("history/2126-12-10/wiki/projects/shop");
+        for (shared, projects) in [(c.shared(), &c.projects), (mini.shared(), &mini.projects)] {
+            copy_nights(&shared, projects, &["2126-12-10"]);
+            chmod(&folder(&shared), 0o500);
+        }
+        assert!(c.purge_alone().is_err() && mini.purge_alone(&c).is_err());
+        assert_eq!([c.page(SHOP), mini.page(SHOP)], [None, None]);
+        c.write(SHOP, "made again");
+        mini.write(SHOP, "made again");
+        for shared in [c.shared(), mini.shared()] {
+            chmod(&folder(&shared), 0o700);
+        }
+        c.purge_alone().unwrap();
+        mini.purge_alone(&c).unwrap();
+        assert_eq!([c.page(SHOP), mini.page(SHOP)], [None, None]);
+        c.write(SHOP, "made after it");
+        mini.write(SHOP, "made after it");
+        c.purge_alone().unwrap();
+        mini.purge_alone(&c).unwrap();
+        assert_eq!([c.page(SHOP), mini.page(SHOP)].map(|p| p.as_deref() == Some("made after it")), [true, true]);
+    }
+
     /// X142 12: a purge that removed a page and then stopped at a day's copy
     /// takes the page's title out of the host's index file all the same; a
     /// page that stays keeps its own. So also for files no version is known
