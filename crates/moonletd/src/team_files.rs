@@ -382,6 +382,198 @@ impl MemberFolders {
     }
 }
 
+/// The digest of each day's copy of a workspace's wiki this host has read
+/// (X142 9a): a day's copy is not read again until the wiki's re-read
+/// clears them, so a copy edited by hand is found then. A digest a day was
+/// refused at is kept too, so the same copy is not fetched again.
+#[derive(Default)]
+pub struct DayDigests {
+    read: std::sync::Mutex<HashMap<(String, String), Option<String>>>,
+    refused: std::sync::Mutex<HashMap<(String, String), String>>,
+    /// The purges the digests read were filtered by.
+    by: std::sync::Mutex<Option<Purges>>,
+    /// The purges last applied to each workspace's days on disk.
+    applied: std::sync::Mutex<HashMap<String, Purges>>,
+}
+
+impl DayDigests {
+    pub fn clear(&self) {
+        self.read.lock().unwrap().clear();
+        self.refused.lock().unwrap().clear();
+    }
+
+    /// The digest of day `day`'s copy in `shared`, none when there is no
+    /// copy, read once.
+    /// The central host gives its `purges`, so a day's digest is of its
+    /// pages no purge reaches; a member gives none, so a copy that still
+    /// holds a purged page reads as another.
+    pub fn of(&self, ws: &str, shared: &std::path::Path, projects: &[String], day: &str, purges: Option<&Purges>) -> Option<String> {
+        if let Some(p) = purges {
+            let mut by = self.by.lock().unwrap();
+            if by.as_ref() != Some(p) {
+                self.read.lock().unwrap().clear();
+                *by = Some(p.clone());
+            }
+        }
+        let key = (ws.to_string(), day.to_string());
+        if let Some(d) = self.read.lock().unwrap().get(&key) {
+            return d.clone();
+        }
+        let d = moonlet_core::team_memory::day_pages(shared, day, projects).ok().map(|p| {
+            let p = match purges {
+                Some(purges) => unpurged(p, ws, day, purges),
+                None => p,
+            };
+            moonlet_core::team_memory::day_digest(&p)
+        });
+        self.read.lock().unwrap().insert(key, d.clone());
+        d
+    }
+
+    fn set(&self, ws: &str, day: &str, digest: String) {
+        self.read.lock().unwrap().insert((ws.to_string(), day.to_string()), Some(digest));
+    }
+
+    /// Removes from workspace `ws`'s days on disk in `shared` every page
+    /// `purges` reaches, once for each change of the purges (X142 9a,
+    /// Kevin a596): a purge reaches the days copied before it.
+    pub fn apply_purges(&self, ws: &str, shared: &std::path::Path, purges: &Purges) {
+        if purges.is_empty() || self.applied.lock().unwrap().get(ws) == Some(purges) {
+            return;
+        }
+        // Another copy held the lock: tried again at the next round.
+        let Some(removed) = moonlet_core::team_memory::purge_days(shared, |day, path| purges.reaches_day("wiki", ws, path, day)) else { return };
+        if removed > 0 {
+            tracing::info!(removed, "purged pages left the wiki's days");
+            self.clear();
+        }
+        self.applied.lock().unwrap().insert(ws.to_string(), purges.clone());
+    }
+}
+
+/// `pages` of day `day` of workspace `ws`'s wiki, without those a purge
+/// reaches.
+fn unpurged(pages: std::collections::BTreeMap<String, String>, ws: &str, day: &str, purges: &Purges) -> std::collections::BTreeMap<String, String> {
+    pages.into_iter().filter(|(path, _)| !purges.reaches_day("wiki", ws, path, day)).collect()
+}
+
+/// Day `day`'s copy of the wiki in `shared` as a bundle, for a member
+/// (X142 9a): each page a blob, stamped by no one.
+pub fn day_bundle(shared: &std::path::Path, projects: &[String], day: &str, ws: &str, purges: &Purges) -> anyhow::Result<Vec<u8>> {
+    use moonlet_core::synced_folder::{Version, check};
+    use moonlet_proto::types::Stamp;
+    use sha2::{Digest, Sha256};
+    let pages = unpurged(moonlet_core::team_memory::day_pages(shared, day, projects)?, ws, day, purges);
+    let (mut manifest, mut blobs) = (Manifest::new(), std::collections::BTreeMap::new());
+    for (path, text) in pages {
+        let blob = Blob(Sha256::digest(text.as_bytes()).into());
+        manifest.insert(path, Version { stamp: Stamp { ms: 0, n: 0, member: "central".into() }, blob: Some(blob), base: None, of: None });
+        blobs.insert(blob, text.into_bytes());
+    }
+    let checked = check(manifest, |_| true).map_err(|e| anyhow::anyhow!("the day's copy cannot be sent: {e:?}"))?;
+    Ok(moonlet_core::synced_transfer::encode_bundle(&checked, &blobs))
+}
+
+/// The most days a member fetches in one round.
+const DAYS_A_ROUND: usize = 5;
+
+/// Makes this host's copies of workspace `ws`'s wiki in `shared` the
+/// central host's (X142 9a): each day the central host keeps whose copy
+/// here is missing or another is fetched and written whole, a few a
+/// round, and a day it keeps no copy of goes. With no day there yet,
+/// none goes. Returns how many days were written.
+pub async fn follow_days(ws: &str, shared: PathBuf, projects: Vec<String>, purges: Arc<Purges>, host: &moonlet_link::Host, digests: &Arc<DayDigests>) -> anyhow::Result<usize> {
+    use moonlet_core::team_memory::{NIGHTS_KEPT, is_day};
+    use moonlet_proto::methods as m;
+    let folder = m::FolderRef { kind: "wiki".into(), workspace: ws.into() };
+    let reply = host.request(m::FOLDER_DAYS, serde_json::to_value(&folder)?).await.map_err(rpc)?;
+    let listed: m::FolderDays = serde_json::from_value(reply)?;
+    // No digest: a day the central host keeps but could not read, whose
+    // copy here stays as it is.
+    let hex = |d: &str| d.is_empty() || (d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()));
+    if listed.days.len() > NIGHTS_KEPT || !listed.days.iter().all(|d| is_day(&d.day) && hex(&d.digest)) {
+        anyhow::bail!("the central host's days are not a list of days");
+    }
+    let wanted = {
+        let (digests, shared, projects, ws, days) = (digests.clone(), shared.clone(), projects.clone(), ws.to_string(), listed.days.clone());
+        tokio::task::spawn_blocking(move || {
+            days.into_iter()
+                .filter(|d| !d.digest.is_empty())
+                .filter(|d| digests.of(&ws, &shared, &projects, &d.day, None).as_deref() != Some(&d.digest))
+                .filter(|d| digests.refused.lock().unwrap().get(&(ws.clone(), d.day.clone())) != Some(&d.digest))
+                .collect::<Vec<_>>()
+        })
+        .await?
+    };
+    let (mut written, mut failed) = (0, 0);
+    for d in wanted.into_iter().take(DAYS_A_ROUND) {
+        // One day that fails leaves the others, and the days dropped, as they go.
+        match fetch_day(ws, &folder, d, &shared, &projects, &purges, host, digests).await {
+            Ok(()) => written += 1,
+            Err(e) => {
+                failed += 1;
+                tracing::info!("a day of the wiki did not catch up: {e:#}");
+            }
+        }
+    }
+    if !listed.days.is_empty() {
+        let keep: Vec<String> = listed.days.into_iter().map(|d| d.day).collect();
+        tokio::task::spawn_blocking(move || moonlet_core::team_memory::keep_days(&shared, &keep)).await?;
+    }
+    if failed > 0 {
+        anyhow::bail!("{failed} of the central host's days did not catch up");
+    }
+    Ok(written)
+}
+
+/// Fetches the central host's copy of day `d` and writes it here.
+#[allow(clippy::too_many_arguments)]
+async fn fetch_day(ws: &str, folder: &moonlet_proto::methods::FolderRef, d: moonlet_proto::methods::FolderDay, shared: &std::path::Path, projects: &[String], purges: &Arc<Purges>, host: &moonlet_link::Host, digests: &Arc<DayDigests>) -> anyhow::Result<()> {
+    use moonlet_proto::methods as m;
+    {
+        let cap = moonlet_core::synced_transfer::FOLDER_BUNDLE_CAP as usize;
+        let transfer = host.expect_pack(cap).ok_or_else(|| anyhow::anyhow!("too many packs wait on the link"))?;
+        let reply = host.request(m::FOLDER_DAY, serde_json::to_value(m::FolderDayFetch { folder: folder.clone(), day: d.day.clone(), transfer })?).await.map_err(rpc)?;
+        let fetched: m::FolderFetched = serde_json::from_value(reply)?;
+        if fetched.pack != transfer {
+            anyhow::bail!("the central host sent a day under another transfer");
+        }
+        let pack = host.take_expected_pack(transfer).ok_or_else(|| anyhow::anyhow!("the central host's day did not arrive"))?;
+        let (shared, projects, digests, ws, purges) = (shared.to_path_buf(), projects.to_vec(), digests.clone(), ws.to_string(), purges.clone());
+        let put = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+            let pages = day_of(&pack, &projects).filter(|p| p.keys().all(|path| !purges.reaches_day("wiki", &ws, path, &d.day)));
+            match pages {
+                Some(pages) if moonlet_core::team_memory::day_digest(&pages) == d.digest => {
+                    moonlet_core::team_memory::put_day(&shared, &d.day, &pages)?;
+                    digests.set(&ws, &d.day, d.digest);
+                    Ok(())
+                }
+                _ => {
+                    digests.refused.lock().unwrap().insert((ws, d.day.clone()), d.digest);
+                    anyhow::bail!("the central host's copy of a day is not one this host takes")
+                }
+            }
+        })
+        .await?;
+        put
+    }
+}
+
+/// The pages of a day's bundle: each a page by the wiki's rule for
+/// `projects`, never a copy set aside, its blob there and UTF-8 text.
+fn day_of(pack: &[u8], projects: &[String]) -> Option<std::collections::BTreeMap<String, String>> {
+    let bundle = moonlet_core::synced_transfer::decode_bundle(pack).ok()?;
+    bundle
+        .manifest
+        .into_iter()
+        .map(|(path, v)| {
+            let page = moonlet_core::team_memory::is_synced_wiki_file(&path, projects) && !path.starts_with("conflicts/");
+            let text = String::from_utf8(bundle.blobs.get(&v.blob?)?.clone()).ok()?;
+            page.then_some((path, text))
+        })
+        .collect()
+}
+
 /// The round's talk with the central host: the offer declared, its pack
 /// sent and put, then the head fetched with what this host holds left out.
 async fn exchange(ws: &str, offer: &Offer, host: &moonlet_link::Host) -> anyhow::Result<Vec<u8>> {
@@ -436,6 +628,28 @@ mod tests {
         let stamp = Stamp { ms, n: 0, member: member.into() };
         let manifest = Manifest::from([(path.to_string(), Version { stamp, blob: Some(blob), base: None, of: None })]);
         encode_bundle(&check(manifest, |_| true).unwrap(), &BTreeMap::from([(blob, text.as_bytes().to_vec())]))
+    }
+
+    /// X142 9a: a member takes a day's copy only when every file in it is
+    /// a page of the wiki: a copy set aside, or a name no page has, refuses
+    /// the whole day.
+    #[test]
+    fn a_member_takes_a_day_only_of_the_wikis_pages() {
+        let bundle = |files: &[(&str, &str)]| {
+            use sha2::{Digest, Sha256};
+            let (mut manifest, mut blobs) = (Manifest::new(), BTreeMap::new());
+            for (path, text) in files {
+                let blob = Blob(Sha256::digest(text.as_bytes()).into());
+                manifest.insert(path.to_string(), Version { stamp: Stamp { ms: 0, n: 0, member: "central".into() }, blob: Some(blob), base: None, of: None });
+                blobs.insert(blob, text.as_bytes().to_vec());
+            }
+            encode_bundle(&check(manifest, |_| true).unwrap(), &blobs)
+        };
+        let day = day_of(&bundle(&[("index.md", "- a\n"), ("team/a.md", "a\n")]), &[]).unwrap();
+        assert_eq!(day.into_iter().collect::<Vec<_>>(), [("index.md".to_string(), "- a\n".to_string()), ("team/a.md".to_string(), "a\n".to_string())]);
+        assert_eq!(day_of(&bundle(&[("team/a.md", "a\n"), ("conflicts/0123456789abcdef.md", "lost\n")]), &[]), None);
+        assert_eq!(day_of(&bundle(&[("team/a.md", "a\n"), ("team/Bad.md", "bad\n")]), &[]), None);
+        assert_eq!(day_of(b"not a bundle", &[]), None);
     }
 
     /// A request that fails keeps the folder the host holds: a head an

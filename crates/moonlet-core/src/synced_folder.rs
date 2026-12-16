@@ -628,6 +628,34 @@ impl Purges {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    /// Whether a purge removes `path` from day `day`'s copy of the folder
+    /// of `kind` in `workspace` (X142 9a): a day's pages carry no stamps,
+    /// so any purge of the path, or of the folder, reaching to the start
+    /// of that day anywhere (its midnight in the earliest time zone, UTC+14)
+    /// or later. A page made again after its purge is in the days after.
+    pub fn reaches_day(&self, kind: &str, workspace: &str, path: &str, day: &str) -> bool {
+        let Some(start) = day_start_ms(day) else { return true };
+        [purge_hash(kind, workspace, path), purge_hash(kind, workspace, "")]
+            .iter()
+            .any(|h| self.0.get(h).is_some_and(|s| s.ms >= start))
+    }
+}
+
+/// The start of day `day` (`YYYY-MM-DD`) anywhere: its midnight at UTC+14,
+/// in ms.
+fn day_start_ms(day: &str) -> Option<u64> {
+    let (y, rest) = day.split_once('-')?;
+    let (m, d) = rest.split_once('-')?;
+    let (y, m, d): (i64, i64, i64) = (y.parse().ok()?, m.parse().ok()?, d.parse().ok()?);
+    // Days from 1970-01-01 to the date (Howard Hinnant's days_from_civil).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    u64::try_from(days * 86_400_000 - 14 * 3_600_000).ok()
 }
 
 fn purge_hash(kind: &str, workspace: &str, path: &str) -> [u8; 32] {
@@ -1283,6 +1311,23 @@ mod tests {
     /// Edgar a9: purges are one map by hash, each file looked up in it,
     /// never scanned; a whole folder's purge, the bulk one, is one record
     /// that covers each of its pages.
+    /// X142 9a: a purge reaches a day's copy made on or after the day it
+    /// was made anywhere, never one made before; a folder's purge reaches
+    /// each of its pages.
+    #[test]
+    fn a_purge_reaches_the_days_copies_made_after_it() {
+        // 2026-12-10 12:00 UTC.
+        let through = Stamp { ms: 1_796_904_000_000, n: 0, member: "mini".into() };
+        let purges = Purges::new([Purge::new("wiki", "ws-1", "team/a.md", through.clone())]);
+        assert!(purges.reaches_day("wiki", "ws-1", "team/a.md", "2026-12-10"));
+        assert!(purges.reaches_day("wiki", "ws-1", "team/a.md", "2026-12-11"));
+        assert!(!purges.reaches_day("wiki", "ws-1", "team/a.md", "2026-12-12"), "made again after its purge");
+        assert!(!purges.reaches_day("wiki", "ws-1", "team/b.md", "2026-12-10"));
+        assert!(!purges.reaches_day("wiki", "ws-2", "team/a.md", "2026-12-10"));
+        let folder = Purges::new([Purge::folder("wiki", "ws-1", through)]);
+        assert!(folder.reaches_day("wiki", "ws-1", "projects/shop/x.md", "2026-12-11"));
+    }
+
     #[test]
     fn purges_are_looked_up_by_hash_and_a_folders_purge_covers_each_page() {
         let page = Purge::new("wiki", "ws-1", "team/a.md", stamp(T0, 2, "mini"));

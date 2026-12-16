@@ -2308,7 +2308,7 @@ async fn a_worker_under_this_hosts_own_id_is_refused_at_every_gate() {
     let mut control = member(&mini, &addr, AIR, "Alex's MacBook Air").await;
     let gates = [
         "session.open", "session.files", "files.checkout", "account.sync", "browser.route", "tunnel.open",
-        "signins.here", "presence.active", "design.offer", "folder.offer", "folder.fetch",
+        "signins.here", "presence.active", "design.offer", "folder.offer", "folder.fetch", "folder.days", "folder.day",
     ];
     for (n, method) in gates.into_iter().enumerate() {
         let id = 20 + n as u64;
