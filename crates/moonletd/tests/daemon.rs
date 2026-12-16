@@ -2015,9 +2015,14 @@ async fn fake_gh_daemon(script: &str) -> (TestDaemon, Vec<tempfile::TempDir>) {
 /// A login shell that does not print its environment in time (as during an
 /// upgrade on a busy Mac) leaves terminals and agents the PATH the daemon
 /// inherited, not a bare system one that lacks `~/.local/bin` and the like.
+/// The shell is waited for once, 20 s, and not tried again: a shell that
+/// hangs holds the daemon back by that and no more.
 #[tokio::test]
 async fn a_slow_login_shell_leaves_the_inherited_path() {
-    let bin = tempfile::tempdir().unwrap();
+    let began = std::time::Instant::now();
+    // Outside the temporary folders, which the inherited PATH leaves out.
+    std::fs::create_dir_all(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let bin = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     write_script(&bin.path().join("gh"), "#!/bin/sh\necho '{\"number\":7,\"title\":\"Gift cards\",\"body\":\"\",\"url\":\"https://github.com/acme/web/issues/7\",\"state\":\"OPEN\",\"stateReason\":\"\",\"assignees\":[],\"labels\":[],\"updatedAt\":\"2026-10-14T09:00:00Z\",\"closedByPullRequestsReferences\":[]}'\n");
     let shell = bin.path().join("slow-shell");
     write_script(&shell, "#!/bin/sh\nexec sleep 30\n");
@@ -2033,6 +2038,8 @@ async fn a_slow_login_shell_leaves_the_inherited_path() {
         .await
         .unwrap();
     assert_eq!(task["title"].as_str(), Some("Gift cards"));
+    // One wait of 20 s; a retry after the timeout would make it 40 s.
+    assert!(began.elapsed() < Duration::from_secs(35), "{:?}", began.elapsed());
 }
 
 #[tokio::test]
