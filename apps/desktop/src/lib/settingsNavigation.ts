@@ -43,7 +43,7 @@ export async function goSettings(next: SettingsRoute | null): Promise<void> {
 }
 
 /** Called by a page when its save ended, failed or not: the click waiting for
- * it takes effect as if made now. */
-export async function saveEnded(): Promise<void> {
-  if (waiting) await goSettings(waiting.next);
+ * it takes effect as if made now. Undefined when none waited. */
+export function saveEnded(): Promise<void> | undefined {
+  return waiting ? goSettings(waiting.next) : undefined;
 }

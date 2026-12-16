@@ -10,16 +10,22 @@ vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setBadgeCo
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-/** A settings page using `useUnsaved`, rendered again with each `render`. */
+/** A settings page using `useUnsaved`, its field locked while it saves,
+ * rendered again with each `render`. */
 function page() {
   const Page = (s: { dirty: boolean; saving: boolean }) => {
     useUnsaved({ ...s, message: "Discard unsaved changes to Acme?" }, () => {});
-    return null;
+    return createElement("fieldset", { disabled: s.saving }, createElement("input"));
   };
-  const root = createRoot(document.createElement("div"));
+  const el = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(el);
   return {
+    field: () => el.querySelector("input")!,
     render: (s: { dirty: boolean; saving: boolean }) => act(async () => root.render(createElement(Page, s))),
-    unmount: () => act(async () => root.unmount()),
+    unmount: async () => {
+      await act(async () => root.unmount());
+      el.remove();
+    },
   };
 }
 
@@ -62,5 +68,55 @@ describe("leaving a settings page while it saves (X43)", () => {
     await next.render({ dirty: false, saving: false });
     expect(open()).toEqual({ page: "workspace", host: "local", id: "beta" });
     await next.unmount();
+  });
+});
+
+describe("the focus after a save on a settings page (X43)", () => {
+  beforeEach(() => {
+    useStore.setState({ confirm: null, settingsPage: { page: "workspace", host: "local", id: "acme" } });
+  });
+
+  /** A page whose save started from its focused field. */
+  async function saving() {
+    const p = page();
+    await p.render({ dirty: true, saving: false });
+    p.field().focus();
+    await p.render({ dirty: true, saving: true });
+    // WebKit moves the focus of a field that gets disabled to the body. jsdom
+    // doesn't, and ignores its blur(): removing a focused element does it.
+    const other = document.body.appendChild(document.createElement("input"));
+    other.focus();
+    other.remove();
+    expect(document.activeElement).toBe(document.body);
+    return p;
+  }
+
+  it.each([
+    ["saved", false],
+    ["failed", true],
+  ])("goes back to the field once the save ended (%s)", async (_, dirty) => {
+    const p = await saving();
+    await p.render({ dirty, saving: false });
+    expect(document.activeElement).toBe(p.field());
+    await p.unmount();
+  });
+
+  it("stays where the user moved it during the save", async () => {
+    const p = await saving();
+    const search = document.body.appendChild(document.createElement("input"));
+    search.focus();
+    await p.render({ dirty: false, saving: false });
+    expect(document.activeElement).toBe(search);
+    search.remove();
+    await p.unmount();
+  });
+
+  it("doesn't go back when a click made during the save leaves the page", async () => {
+    const p = await saving();
+    await goSettings({ page: "hosts" });
+    await p.render({ dirty: false, saving: false });
+    expect(open()).toEqual({ page: "hosts" });
+    expect(document.activeElement).toBe(document.body);
+    await p.unmount();
   });
 });
