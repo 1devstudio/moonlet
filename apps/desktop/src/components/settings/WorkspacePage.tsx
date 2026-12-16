@@ -26,7 +26,7 @@ function Swatches({ value, onChange, labelledBy }: { value: WorkspaceColor; onCh
           type="button"
           {...radioProps(i, checked, WORKSPACE_COLORS.length, (k) => onChange(WORKSPACE_COLORS[k].id))}
           aria-label={value === c.id ? `${c.label}, selected` : c.label}
-          className="h-[22px] w-[22px] rounded-md"
+          className="h-[22px] w-[22px] rounded-md disabled:cursor-not-allowed disabled:opacity-40"
           style={{ background: c.hex, boxShadow: value === c.id ? "0 0 0 2px var(--color-panel), 0 0 0 4px #e6e6e6" : undefined }}
         />
       ))}
@@ -106,7 +106,7 @@ function ProfileRows({ host, value, onChange }: { host: string; value: string; o
             </Button>
           )}
           {host === "local" && (
-            <button type="button" className="ui-text-12.5 text-accent-2 hover:text-accent" onClick={() => void goSettings({ page: "profiles" })}>
+            <button type="button" className="ui-text-12.5 text-accent-2 enabled:hover:text-accent disabled:cursor-not-allowed disabled:opacity-40" onClick={() => void goSettings({ page: "profiles" })}>
               Manage profiles
             </button>
           )}
