@@ -10,6 +10,7 @@ import { rpc } from "../lib/daemon";
 import { openableUrl, renderWikiMarkdown } from "../lib/markdown";
 import { fromOtherDialog } from "../lib/modal";
 import type { WikiHits, WikiList, WikiPage, WikiSetAside } from "../lib/protocol";
+import { goSettings } from "../lib/settingsNavigation";
 import { errorMessage, errorToast, useStore } from "../lib/store";
 import {
   type ListAgain,
@@ -206,6 +207,15 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
     // `openRead` is read through `openKey`.
   }, [list, call, workspace, failedAsks, openKey, take]);
 
+  // Back from the settings, where its sync may have been switched (12): asked for again at once.
+  const inSettings = useStore((s) => !!s.settingsPage);
+  const wasInSettings = useRef(inSettings);
+  useEffect(() => {
+    const back = wasInSettings.current && !inSettings;
+    wasInSettings.current = inSettings;
+    if (back) listWiki(call, workspace).then(take, () => {});
+  }, [inSettings, call, workspace, take]);
+
   const readPage = useCallback(
     (path: string, again = false) => {
       const n = ++readCount.current;
@@ -322,7 +332,6 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
 
   // Purge (10b), the desktop app's alone: in the ⋯ of the wiki and of the page or copy open, never on a row.
   const account = useStore((s) => s.accounts[host]);
-  const rule = list && purgeRule(list, account);
   const [asking, setAsking] = useState<{ path: string | null; from: Element | null } | null>(null);
   const wikiHead = useRef<HTMLHeadingElement>(null);
   const closeAsking = () => {
@@ -345,11 +354,16 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
     wikiHead.current?.focus();
     setAsking(null);
   };
-  /** The ⋯ of a purge at `path`, null for the whole wiki; none when there is nothing to purge there. */
-  const purgeMenu = (path: string | null) => {
+  /** The ⋯ of the page at `path`, or with null of the whole wiki: its purge, and for the wiki the way to its sync's switch (12). None when it would be empty. */
+  const moreMenu = (path: string | null) => {
+    const items: MenuItem[] = path === null ? [{ label: "Wiki sync settings…", onSelect: () => void goSettings({ page: "workspace", host, id: workspace, focus: "ws-wiki-sync" }) }] : [];
+    const rule = list && purgeRule(list, account, path);
     const of = list && rule && purgeOf(list, path);
-    if (!rule || !of) return null;
-    const items: MenuItem[] = [{ label: `${purgeAction(of)}…`, danger: true, disabled: rule.disabled, onSelect: () => setAsking({ path, from: document.activeElement }) }];
+    if (rule && of) {
+      if (items.length) items.push({ kind: "divider" });
+      items.push({ label: `${purgeAction(of)}…`, danger: true, disabled: rule.disabled, onSelect: () => setAsking({ path, from: document.activeElement }) });
+    }
+    if (!items.length) return null;
     return (
       <Menu
         align="right"
@@ -549,7 +563,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
           <h1 ref={wikiHead} tabIndex={-1} className="truncate outline-none ui-text-14 font-semibold leading-tight text-fg">Wiki</h1>
           <span className="truncate ui-text-12 leading-tight text-muted">{list ? headLine(name, pages.length, list.more) : name}</span>
         </div>
-        {purgeMenu(null)}
+        {moreMenu(null)}
       </header>
       {list && !list.available && (
         <div className="px-3 pt-1">
@@ -630,7 +644,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
                   </>
                 )}
               </nav>
-              {pagePath && purgeMenu(pagePath)}
+              {pagePath && moreMenu(pagePath)}
             </div>
             <div ref={readerBox} tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto px-5 pb-8 pt-4 outline-none">
               {reader()}
