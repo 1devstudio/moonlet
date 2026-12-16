@@ -1223,27 +1223,33 @@ impl SessionManager {
             let yesterday = crate::routines::day(now.saturating_sub(86_400_000), offset_s);
             let mates: Vec<(&Teammate, PathBuf, PathBuf)> = team.iter().filter(|t| t.workspace == ws).filter_map(|t| self.teammate_dirs(t).ok().map(|(d, s)| (t, d, s))).collect();
             let mut facts = Vec::new();
+            let mut unkept = BTreeSet::new();
             for (t, dir, shared) in &mates {
                 let kept = crate::team_memory::ensure(dir, shared).and_then(|_| crate::team_memory::snapshot(dir, &today));
                 if let Err(e) = kept {
-                    tracing::warn!("memory of {}: {e:#}", t.name);
+                    tracing::warn!("memory of {}: {e:#}; no copy was kept, so it is not asked to update its notes tonight", t.name);
+                    unkept.insert(t.id.clone());
                 }
                 facts.extend(crate::team_memory::team_facts(&crate::team_memory::log_of(dir, &yesterday)).into_iter().map(|f| (t.name.clone(), f)));
             }
             if let Some((_, _, shared)) = mates.first() {
-                let before = crate::team_memory::team_text(shared);
-                let rebuilt = crate::team_memory::rebuild_team(&before, &facts);
-                if rebuilt != before {
-                    if let Err(e) = crate::team_memory::write_team(shared, &rebuilt, &today) {
-                        tracing::warn!("the team's file of {ws}: {e:#}");
+                match crate::team_memory::team_text(shared) {
+                    Ok(before) => {
+                        let rebuilt = crate::team_memory::rebuild_team(&before, &facts);
+                        if rebuilt != before {
+                            if let Err(e) = crate::team_memory::write_team(shared, &rebuilt, &today) {
+                                tracing::warn!("the team's file of {ws}: {e:#}");
+                            }
+                            self.share_team_file(ws);
+                        }
                     }
-                    self.share_team_file(ws);
+                    Err(e) => tracing::warn!("the team's file of {ws} is left out of tonight: {e:#}; the TEAM: lines of {yesterday} are still in the teammates' logs of that day, and are not added later"),
                 }
             }
             let _ = self.team.set_night(ws, &today);
             let (Some(bin), Some(chats)) = (self.cli.get(), self.chats.get()) else { continue };
             for (t, dir, _) in &mates {
-                if t.paused || t.at_limit || !crate::team_memory::logged(dir, &yesterday) {
+                if t.paused || t.at_limit || unkept.contains(&t.id) || !crate::team_memory::logged(dir, &yesterday) {
                     continue;
                 }
                 let sent = self.teammate_chat(&t.id, bin).and_then(|chat| chats.send(chat, &crate::team_memory::night_message(&yesterday), &[]));
@@ -7941,6 +7947,39 @@ done
         mgr.team_memory_write(&mira.id, "MEMORY.md", "After the night.\n").unwrap();
         mgr.team_memory_restore(&mira.id, &today).unwrap();
         assert_eq!(mgr.team_memory_read(&mira.id, "MEMORY.md").unwrap(), "Before the night.\n");
+    }
+
+    /// X133: the night leaves a team file that cannot be read as it is, and
+    /// keeps going for every teammate; a teammate whose `MEMORY.md` cannot be
+    /// read keeps it, and the night's copy of it is not made empty.
+    #[tokio::test]
+    async fn the_night_replaces_no_file_that_cannot_be_read() {
+        let (_repo, home, mgr, _chats) = structured().await;
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let hire = |name: &str| mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: name.into(), role: "CTO".into(), ..Default::default() }).unwrap();
+        mgr.set_cli(Path::new("/opt/moonlet"));
+        let (mira, quinn) = (hire("Mira"), hire("Quinn"));
+        mgr.team_memory_write(&quinn.id, "MEMORY.md", "Quinn's notes.\n").unwrap();
+        mgr.team_memory(&mira.id).unwrap();
+        let bad: &[u8] = b"GOOD-LINE\n\xff\xfe\x00\x01binary\x80\n";
+        let three = (now_ms() / 86_400_000 + 3) * 86_400_000 + 3 * 3_600_000;
+        let (today, yesterday) = (crate::routines::day(three, 0), crate::routines::day(three - 86_400_000, 0));
+        let team_dir = home.path().join("team");
+        let (mira_own, shared_team) = (team_dir.join(&mira.id).join("memory/MEMORY.md"), team_dir.join(".shared").join(&ws).join("TEAM.md"));
+        std::fs::write(&mira_own, bad).unwrap();
+        std::fs::write(&shared_team, bad).unwrap();
+        let log = team_dir.join(&quinn.id).join("memory/log").join(format!("{yesterday}.md"));
+        std::fs::write(&log, "TEAM: Staging is staging.acme.test\n").unwrap();
+
+        let mira_log = team_dir.join(&mira.id).join("memory/log").join(format!("{yesterday}.md"));
+        std::fs::write(&mira_log, "Mira worked.\n").unwrap();
+
+        assert_eq!(mgr.run_nightly(three, 0), 1, "Mira's notes were not kept, so only Quinn is asked");
+        assert_eq!((mgr.team.get(&mira.id).unwrap().chat, mgr.team.get(&quinn.id).unwrap().chat.is_some()), (None, true));
+        assert_eq!(std::fs::read(&shared_team).unwrap(), bad, "the team's file is left out of the night");
+        assert_eq!(std::fs::read(&mira_own).unwrap(), bad);
+        assert!(!team_dir.join(&mira.id).join("memory/history").join(&today).join("MEMORY.md").exists());
+        assert_eq!(std::fs::read_to_string(team_dir.join(&quinn.id).join("memory/history").join(&today).join("MEMORY.md")).unwrap(), "Quinn's notes.\n", "the others' night goes on");
     }
 
     /// X142 phase 2: every workspace with a wiki gets a day's copy at the
