@@ -1540,6 +1540,22 @@ pub fn wiki_read(shared: &Path, path: &str, projects: &[String]) -> Result<WikiT
     if !is_wiki_page(path, projects) {
         bail!("not a page of the team's wiki");
     }
+    wiki_text(shared, path)
+}
+
+/// A copy set aside of a page (X142 11), read as [`wiki_read`] reads a
+/// page. `listed` are the ids of the copies the app's list has: a file
+/// under `conflicts/` it does not have is no page.
+pub fn wiki_read_copy(shared: &Path, path: &str, listed: &[String]) -> Result<WikiText> {
+    let id = path.strip_prefix("conflicts/").and_then(|p| p.strip_suffix(".md"));
+    if !crate::synced_folder::is_set_aside(path) || !id.is_some_and(|id| listed.iter().any(|l| l == id)) {
+        bail!("not a page of the team's wiki");
+    }
+    wiki_text(shared, path)
+}
+
+/// The text of `path`, a file of the wiki in `shared` by one of its rules.
+fn wiki_text(shared: &Path, path: &str) -> Result<WikiText> {
     let (home, rel) = in_team(shared, &format!("wiki/{path}")).map_err(|_| anyhow::anyhow!("the page cannot be read"))?;
     match read_text(&home, &rel) {
         Ok((text, cut, changed)) => Ok(WikiText { text, changed, cut }),

@@ -969,6 +969,41 @@ async fn the_wiki_list_says_who_changed_a_page_its_copy_set_aside_and_names_no_h
     assert_eq!(listed(&book, &ws).await["bad_names"], json!(["team/Draft.md"]));
 }
 
+/// X142 11: `team.wiki_read` opens a copy set aside by the name the list
+/// gives it, on every host; a file there the list does not name is no page,
+/// and a search finds no copy.
+#[tokio::test]
+async fn a_copy_set_aside_is_read_only_while_the_list_has_it() {
+    let (mut mini, book, air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_book, on_air) = (wiki_of(&book, &ws), wiki_of(&air, &ws));
+    let on_mini = wiki_of(&mini, &ws);
+    std::fs::write(on_book.join("team/naming.md"), "kebab-case\n").unwrap();
+    std::fs::write(on_air.join("team/naming.md"), "snake_case\n").unwrap();
+    on(&mut mini, &ws).await;
+    for (d, wiki) in [(&mini, &on_mini), (&book, &on_book), (&air, &on_air)] {
+        within(Duration::from_secs(30), "the copy in the list and on the disk", || async {
+            let marked = text(wiki, "naming.md").is_some_and(|t| t.contains("Changed on two hosts"));
+            marked && set_asides(wiki).len() == 1 && listed(d, &ws).await["set_aside"].as_array().is_some_and(|a| a.len() == 1)
+        })
+        .await;
+        let path = format!("conflicts/{}.md", listed(d, &ws).await["set_aside"][0]["id"].as_str().unwrap());
+        let copy: Value = d.call("team.wiki_read", json!({ "workspace": ws, "path": path })).await;
+        let page: Value = d.call("team.wiki_read", json!({ "workspace": ws, "path": "team/naming.md" })).await;
+        let lost = copy["text"].as_str().unwrap().trim_end().to_string();
+        assert!(["kebab-case", "snake_case"].contains(&lost.as_str()), "{lost}");
+        assert!(!page["text"].as_str().unwrap().contains(&lost), "the page is the other version: {page}");
+        let hits: Value = d.call("team.wiki_search", json!({ "workspace": ws, "query": lost })).await;
+        assert_eq!(hits["hits"], json!([]), "a search finds no copy");
+    }
+    let conflicts = on_book.join("conflicts");
+    std::fs::write(conflicts.join("0123456789abcdef.md"), "by hand\n").unwrap();
+    for path in ["conflicts/0123456789abcdef.md", "conflicts/../team/naming.md", "conflicts/notes.md"] {
+        let refused = book.try_call("team.wiki_read", json!({ "workspace": ws, "path": path })).await.unwrap_err();
+        assert!(refused.contains("not a page of the team's wiki"), "{path}: {refused}");
+    }
+}
+
 /// X142 10a: a member's list says it is offline while its central host is
 /// away, and nothing once it is back in step.
 #[tokio::test]

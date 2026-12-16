@@ -1023,6 +1023,26 @@ fn wiki_every() -> std::time::Duration {
     test_ms("MOONLET_TEST_WIKI_EVERY_MS", 30_000)
 }
 
+/// The name of the host whose log is `log`, of `names` by worker id.
+fn host_of(names: &std::collections::BTreeMap<String, String>, log: &str) -> String {
+    moonlet_core::account::log_owner(log).and_then(|id| names.get(id)).cloned().unwrap_or_else(|| "another host".into())
+}
+
+/// The copies set aside in `files` that the app's list has (X142 10a):
+/// those of a page this host lists, as its project may be one only other
+/// hosts know (10d).
+fn copies_set_aside(files: &moonlet_core::synced_folder::Manifest, projects: &[String], names: &std::collections::BTreeMap<String, String>) -> Vec<moonlet_proto::types::WikiSetAside> {
+    files
+        .iter()
+        .filter(|(_, v)| v.blob.is_some())
+        .filter_map(|(path, v)| {
+            let id = path.strip_prefix("conflicts/")?.strip_suffix(".md")?.to_string();
+            let a = v.of.as_ref().filter(|a| moonlet_core::team_memory::is_wiki_page(&a.page, projects))?;
+            Some(moonlet_proto::types::WikiSetAside { id, page: a.page.clone(), host: host_of(names, &a.lost.member), at: a.lost.ms, cleared: a.cleared })
+        })
+        .collect()
+}
+
 /// How long a wiki must be quiet after a change before its round.
 fn wiki_quiet() -> std::time::Duration {
     test_ms("MOONLET_TEST_WIKI_QUIET_MS", 800)
@@ -4112,18 +4132,42 @@ impl Daemon {
         }
     }
 
+    /// Whether the app is shown the sync of workspace `ws`'s wiki (X142
+    /// 10a): its team files are on, and this is no cloud machine.
+    fn shows_wiki_sync(&self, ws: &str) -> bool {
+        self.sessions.has_account() && self.sessions.team_files_enabled(ws) && !self.link.info().worker.cloud
+    }
+
+    /// The manifest this host holds of workspace `ws`'s wiki: a member's
+    /// after its last round, or the central host's head.
+    fn wiki_manifest(&self, ws: &str) -> moonlet_core::synced_folder::Manifest {
+        match self.link.info().central.is_some() {
+            true => self.member_folders.view(ws).unwrap_or_default().files,
+            false => self.team_folders.view(ws).unwrap_or_default(),
+        }
+    }
+
+    /// The copies set aside the app's list of workspace `ws`'s wiki has, by
+    /// id (X142 11).
+    fn listed_copies(&self, ws: &str, projects: &[String]) -> Vec<String> {
+        if !self.shows_wiki_sync(ws) {
+            return Vec::new();
+        }
+        copies_set_aside(&self.wiki_manifest(ws), projects, &Default::default()).into_iter().map(|a| a.id).collect()
+    }
+
     /// Adds to the app's list of workspace `ws`'s wiki what its sync knows,
     /// with team files on (X142 10a): who changed each page last, a page
     /// changed on two hosts and its copy set aside, the copies set aside,
     /// the names no host sends, and, on a member not in step, the line
     /// saying so.
     async fn wiki_marks(self: &Arc<Self>, ws: &str, list: &mut moonlet_proto::types::WikiList) {
-        use moonlet_proto::types::{WikiChange, WikiSetAside, WikiSync};
-        if !self.sessions.has_account() || !self.sessions.team_files_enabled(ws) || self.link.info().worker.cloud {
+        use moonlet_proto::types::{WikiChange, WikiSync};
+        if !self.shows_wiki_sync(ws) {
             return;
         }
         let member = self.link.info().central.is_some();
-        let files = if member {
+        if member {
             let view = self.member_folders.view(ws).unwrap_or_default();
             // Linked to a central host that keeps no folders (before 6c):
             // no sync to speak of, not offline.
@@ -4135,31 +4179,18 @@ impl Daemon {
             if let Some(state) = state {
                 list.sync = Some(WikiSync { state: state.into(), since: view.in_step_at });
             }
-            view.files
-        } else {
-            self.team_folders.view(ws).unwrap_or_default()
-        };
+        }
+        let files = self.wiki_manifest(ws);
         let names = self.sessions.member_names();
-        let host = |log: &str| moonlet_core::account::log_owner(log).and_then(|id| names.get(id)).cloned().unwrap_or_else(|| "another host".into());
         let marks = moonlet_core::synced_transfer::marks(&files);
         let Ok((shared, projects)) = self.sessions.wiki_shared(ws) else { return };
         for page in &mut list.pages {
             if let Some(v) = files.get(&page.path) {
-                page.latest = Some(WikiChange { host: host(&v.stamp.member), at: v.stamp.ms });
+                page.latest = Some(WikiChange { host: host_of(&names, &v.stamp.member), at: v.stamp.ms });
             }
             page.two_hosts = marks.get(&page.path).and_then(|ids| ids.iter().next().cloned());
         }
-        list.set_aside = files
-            .iter()
-            .filter(|(_, v)| v.blob.is_some())
-            .filter_map(|(path, v)| {
-                let id = path.strip_prefix("conflicts/")?.strip_suffix(".md")?.to_string();
-                // A copy of a page this host lists (X142 10d): its project
-                // may be one only other hosts know.
-                let a = v.of.as_ref().filter(|a| moonlet_core::team_memory::is_wiki_page(&a.page, &projects))?;
-                Some(WikiSetAside { id, page: a.page.clone(), host: host(&a.lost.member), at: a.lost.ms, cleared: a.cleared })
-            })
-            .collect();
+        list.set_aside = copies_set_aside(&files, &projects, &names);
         list.bad_names = tokio::task::spawn_blocking(move || moonlet_core::team_memory::wiki_bad_names(&shared, &projects)).await.unwrap_or_default();
     }
 
@@ -10170,7 +10201,12 @@ impl Daemon {
             }
             m::TEAM_WIKI_READ => {
                 let r: m::TeamWikiPage = params(p)?;
-                ok({ let w = self.sessions.clone(); blocking(move || w.team_wiki_read(&r.workspace, &r.path)).await? })
+                if !r.path.starts_with("conflicts/") {
+                    return ok({ let w = self.sessions.clone(); blocking(move || w.team_wiki_read(&r.workspace, &r.path)).await? });
+                }
+                let (shared, projects) = self.sessions.wiki_shared(&r.workspace).map_err(store_error)?;
+                let listed = self.listed_copies(&r.workspace, &projects);
+                ok(blocking(move || moonlet_core::team_memory::wiki_read_copy(&shared, &r.path, &listed)).await?)
             }
             m::TEAM_WIKI_SEARCH => {
                 let r: m::TeamWikiSearch = params(p)?;
