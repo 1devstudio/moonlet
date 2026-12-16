@@ -2519,8 +2519,9 @@ impl Daemon {
                 }
             }
             m::CHAT_STATE => {
-                let r: m::TerminalRef = params(p)?;
-                ok(self.chats.state(r.id).map_err(internal)?)
+                let r: m::ChatStateAsk = params(p)?;
+                let state = if r.last_reply { self.chats.state_with_last_reply(r.id) } else { self.chats.state(r.id) };
+                ok(state.map_err(internal)?)
             }
             m::CHAT_SUMMARIES => ok(self
                 .chats

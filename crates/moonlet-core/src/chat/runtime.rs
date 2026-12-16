@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use moonlet_proto::methods::{self, ChatItemEvent, ChatStateEvent};
-use moonlet_proto::types::{AgentState, ArchivedChat, AsideAnswer, ChatImage, ChatState, ClaudeModel, ClaudeUsage, PermissionAsk, StateSource, TerminalInfo, TerminalKind, ToolCall};
+use moonlet_proto::types::{AgentState, ArchivedChat, AsideAnswer, ChatImage, ChatItem, ChatState, ClaudeModel, ClaudeUsage, PermissionAsk, StateSource, TerminalInfo, TerminalKind, ToolCall};
 use moonlet_proto::{Message, TerminalId};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -231,6 +231,16 @@ pub struct ChatManager {
     /// those a crashed daemon left), recorded until they are gone, so a crash
     /// meanwhile still leaves them to the next daemon (X79).
     dying: Mutex<crate::leftovers::Leftovers>,
+}
+
+/// A copy of `st` whose items are `pick(items)`. The items are taken out under
+/// the lock and put back, so the rest of the state is cloned and they are not.
+fn state_cloned_with(st: &mut ChatState, pick: impl FnOnce(&[ChatItem]) -> Vec<ChatItem>) -> ChatState {
+    let items = std::mem::take(&mut st.items);
+    let mut copy = st.clone();
+    copy.items = pick(&items);
+    st.items = items;
+    copy
 }
 
 /// An added directory as the agent gets it: absolute and existing, so it
@@ -516,6 +526,16 @@ impl ChatManager {
         Ok(self.get(id)?.inner.lock().unwrap().state.clone())
     }
 
+    /// The chat's state with only the agent's last reply as items: the last
+    /// item of kind `assistant`, if there is one. The other items are not copied.
+    pub fn state_with_last_reply(&self, id: TerminalId) -> Result<ChatState> {
+        let chat = self.get(id)?;
+        let mut inner = chat.inner.lock().unwrap();
+        Ok(state_cloned_with(&mut inner.state, |items| {
+            items.iter().rev().find(|i| i.kind == "assistant").cloned().into_iter().collect()
+        }))
+    }
+
     /// What the chat waits for from the user, without copying its items.
     pub fn pending(&self, id: TerminalId) -> Result<Vec<moonlet_proto::types::PermissionAsk>> {
         Ok(self.get(id)?.inner.lock().unwrap().state.pending.clone())
@@ -528,11 +548,7 @@ impl ChatManager {
             .into_iter()
             .map(|(id, c)| {
                 let mut inner = c.inner.lock().unwrap();
-                // The rest of the state is cloned; the items are not copied.
-                let items = std::mem::take(&mut inner.state.items);
-                let st = inner.state.clone();
-                inner.state.items = items;
-                (id, st)
+                (id, state_cloned_with(&mut inner.state, |_| Vec::new()))
             })
             .collect()
     }

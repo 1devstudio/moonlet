@@ -37,6 +37,7 @@ An agent working in one project sometimes needs a change in another project. Unt
 - [x] `moonlet session ls [--json]` lists live (not archived) sessions: id, project, name, agent status, and the parent when there is one.
 - [x] `moonlet session wait <session> [--timeout <secs>]` returns once the session's agent is no longer `working`, and prints the status (`done`, `idle`, `blocked` or `error`). It exits 1 with `moonlet: timed out …` when the timeout passes first (default 30 minutes).
 - [x] `moonlet session read <session>` prints the agent's last assistant message, and pending approval questions if any.
+- [x] `ls`, `wait` and `read` work however long the chat is (they ask `chat.state` for the last reply only), and one session that cannot answer does not hide the others: `ls` shows `-` (`null` with `--json`) as its status. (`session_e2e.rs` › `a_chat_too_long_for_one_frame_is_still_listed_waited_for_and_read`)
 - [x] `moonlet session send <session> <text…>` sends a message to the session's agent (as `chat.send`).
 - [x] The session's agent is its first structured agent terminal. A session without one fails with `moonlet: session "x" has no structured agent`.
 

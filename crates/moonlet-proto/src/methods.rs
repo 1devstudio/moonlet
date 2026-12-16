@@ -361,6 +361,10 @@ pub const GH_PR_CREATE: &str = "gh.pr_create";
 pub const GH_ISSUES: &str = "gh.issues";
 pub const SHELL_HISTORY: &str = "shell.history";
 pub const SHELL_COMMANDS: &str = "shell.commands";
+/// `{id, last_reply?}` ([`ChatStateAsk`]) → the chat's `ChatState`. With
+/// `last_reply`, the items are only the agent's last reply (the last item of
+/// kind `assistant`), if it has one, so the answer stays small however long
+/// the chat is.
 pub const CHAT_STATE: &str = "chat.state";
 pub const CHAT_SEND: &str = "chat.send";
 /// Every chat's state without its items: `[{ id, state }]` (X40).
@@ -1053,6 +1057,16 @@ fn default_cols() -> u16 {
 }
 fn default_rows() -> u16 {
     24
+}
+
+/// Params of `chat.state`. With `last_reply`, the items are only the agent's
+/// last reply (the last item of kind `assistant`), if it has one, so the
+/// answer stays small however long the chat is.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatStateAsk {
+    pub id: TerminalId,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub last_reply: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

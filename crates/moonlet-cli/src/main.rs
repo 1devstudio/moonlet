@@ -24,7 +24,7 @@ use moonlet_core::client::Client;
 use moonlet_core::hooks::{self, HookPaths};
 use moonlet_proto::TerminalId;
 use moonlet_proto::methods::{
-    self, AgentReport, ChatSend, SessionCreate, TerminalCreate, TerminalRef, TerminalWrite,
+    self, AgentReport, ChatSend, ChatStateAsk, SessionCreate, TerminalCreate, TerminalRef, TerminalWrite,
 };
 use moonlet_proto::types::{
     AgentState, ChatState, Project, Session, StateSource, TerminalInfo, TerminalKind,
@@ -1361,8 +1361,9 @@ async fn run(cmd: Cmd, socket: PathBuf) -> Result<()> {
             let projects: Vec<Project> = c.request(methods::PROJECT_LIST, ()).await?;
             let mut rows = Vec::new();
             for s in sessions.into_iter().filter(|s| !s.archived) {
+                // A session whose state cannot be fetched has no status; the others are still listed.
                 let status = match session_agent(&mut c, &s.id).await {
-                    Ok(t) => Some(chat_state(&mut c, t).await?.status),
+                    Ok(t) => chat_state(&mut c, t).await.ok().map(|st| st.status),
                     Err(_) => None,
                 };
                 rows.push((s, status));
@@ -1464,7 +1465,7 @@ async fn session_agent(c: &mut Client, id: &str) -> Result<TerminalId> {
 }
 
 async fn chat_state(c: &mut Client, id: TerminalId) -> Result<ChatState> {
-    c.request(methods::CHAT_STATE, TerminalRef { id }).await
+    c.request(methods::CHAT_STATE, ChatStateAsk { id, last_reply: true }).await
 }
 
 /// The workspace (and design system) a `moonlet design` command means: the
