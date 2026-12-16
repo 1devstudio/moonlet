@@ -4178,14 +4178,17 @@ impl Daemon {
         copies_set_aside(&self.wiki_manifest(ws), projects, &Default::default()).into_iter().map(|a| a.id).collect()
     }
 
-    /// Adds to the app's list of workspace `ws`'s wiki what its sync knows,
-    /// with team files on (X142 10a): who changed each page last, a page
+    /// Adds to the app's list of workspace `ws`'s wiki whether its team
+    /// files are on (X142 12), and what its sync knows
+    /// with them on (X142 10a): who changed each page last, a page
     /// changed on two hosts and its copy set aside, the copies set aside,
     /// the names no host sends, and, on a member not in step, the line
     /// saying so.
     async fn wiki_marks(self: &Arc<Self>, ws: &str, list: &mut moonlet_proto::types::WikiList) {
         use moonlet_proto::types::{WikiChange, WikiSync};
-        if !self.shows_wiki_sync(ws) {
+        let on = self.shows_wiki_sync(ws);
+        list.team_files = Some(on);
+        if !on {
             return;
         }
         let names = self.sessions.member_names();

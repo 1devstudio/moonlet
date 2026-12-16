@@ -1179,6 +1179,11 @@ pub struct WikiList {
     /// of pages.
     #[serde(default)]
     pub more: bool,
+    /// Whether the workspace's team files are on, so its wiki goes between
+    /// the account's hosts (X142 12): said when off too. None from a daemon
+    /// before it, so not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_files: Option<bool>,
     /// On a member with team files on, while it is not in step with its
     /// central host: offline, or catching up (X142 10a). None once in step.
     #[serde(default, skip_serializing_if = "Option::is_none")]

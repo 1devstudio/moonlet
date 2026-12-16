@@ -1339,6 +1339,20 @@ fn listed_page<'a>(list: &'a Value, path: &str) -> &'a Value {
     list["pages"].as_array().unwrap().iter().find(|p| p["path"] == path).unwrap_or(&Value::Null)
 }
 
+/// X142 12: the wiki's list says whether team files are on, off included,
+/// on the central host and on a member.
+#[tokio::test]
+async fn the_wiki_list_says_whether_team_files_are_on() {
+    let (mini, book, _air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let said = async || [listed(&mini, &ws).await["team_files"].clone(), listed(&book, &ws).await["team_files"].clone()];
+    assert_eq!(said().await, [json!(false), json!(false)]);
+    for on in [true, false] {
+        switch(&mini, &ws, on).await;
+        within(Duration::from_secs(20), "both lists to say so", || async { said().await == [json!(on), json!(on)] }).await;
+    }
+}
+
 /// X142 10a: with team files on, a page's entry says which host changed
 /// it last; a page changed on two hosts names its copy set aside, and the
 /// list names that copy, of which page and from which host, for the
