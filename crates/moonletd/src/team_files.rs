@@ -527,6 +527,21 @@ fn read_records(records: &std::path::Path) -> BTreeMap<String, DayRecord> {
 }
 
 impl DayDigests {
+    /// Lets go of the records kept in `dir` of workspaces not in `live`,
+    /// on disk and in memory: removed here or on another host, the daemon
+    /// off meanwhile or not (X142 11).
+    pub fn keep_workspaces(&self, dir: &std::path::Path, live: &[String]) {
+        self.partial.lock().unwrap().retain(|ws, _| live.contains(ws));
+        for file in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
+            let of = file.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".json"));
+            if of.is_some_and(|ws| !live.iter().any(|l| l == ws))
+                && let Err(e) = std::fs::remove_file(&file)
+            {
+                tracing::warn!("a removed workspace's record of its days stays: {e}");
+            }
+        }
+    }
+
     pub fn clear(&self) {
         self.read.lock().unwrap().clear();
         self.refused.lock().unwrap().clear();

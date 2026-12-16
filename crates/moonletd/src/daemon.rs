@@ -5927,6 +5927,8 @@ impl Daemon {
     /// synced folders; then every head waiting for its second is written
     /// and, after the night hour, each kept as the night's copy (X142 6c).
     async fn keep_team_folders(self: &Arc<Self>) {
+        let live: Vec<String> = self.sessions.list_workspaces().into_iter().map(|w| w.id).collect();
+        self.wiki_days.keep_workspaces(&moonlet_core::paths::home().join("wiki-days"), &live);
         let cloud = self.link.info().worker.cloud;
         if let Some(host) = self.link.folders_host().filter(|_| !cloud && self.sessions.has_account()) {
             let workspaces: Vec<String> = self.sessions.list_workspaces().into_iter().map(|w| w.id).collect();

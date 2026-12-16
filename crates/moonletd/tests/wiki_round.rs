@@ -840,6 +840,27 @@ async fn knows_shop(d: &Daemon, code: &Path) {
     let _: Value = d.call("project.add", json!({ "path": shop })).await;
 }
 
+/// X142 11: what a Mac keeps of a workspace's days of the wiki goes once
+/// the workspace is removed; another workspace's stays.
+#[tokio::test]
+async fn a_removed_workspaces_record_of_its_days_goes() {
+    let home = tempfile::tempdir().unwrap();
+    let d = Daemon::start(home, &[("MOONLET_TEST_WIKI_EVERY_MS", "200"), ("MOONLET_TEST_WIKI_GAP_MS", "0")]).await;
+    let made: Value = d.call("workspace.create", json!({ "name": "Side project", "color": "blue" })).await;
+    let gone = made["id"].as_str().unwrap().to_string();
+    let stays = workspaces(&d).await.into_iter().find(|w| *w != gone).unwrap();
+    let record = |ws: &str| d.home.path().join(format!("wiki-days/{ws}.json"));
+    std::fs::create_dir_all(d.home.path().join("wiki-days")).unwrap();
+    for ws in [&gone, &stays] {
+        std::fs::write(record(ws), "{}").unwrap();
+    }
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    assert!(record(&gone).exists() && record(&stays).exists());
+    let _: Value = d.call("workspace.delete", json!({ "id": gone })).await;
+    within(Duration::from_secs(10), "the removed workspace's record gone", || async { !record(&gone).exists() }).await;
+    assert!(record(&stays).exists());
+}
+
 /// The days `d`, the central host, has sent.
 fn days_sent(d: &Daemon) -> usize {
     std::fs::read_to_string(d.home.path().join("logs/moonletd.log")).unwrap_or_default().matches("method=\"folder.day\"").count()
