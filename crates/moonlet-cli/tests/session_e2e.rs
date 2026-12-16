@@ -260,6 +260,64 @@ async fn an_agent_follows_the_session_it_opened() {
     );
 }
 
+/// A chat past one frame (16 MiB) still lists, waits and reads: the CLI asks
+/// for the agent's last reply only, not the whole chat.
+#[tokio::test]
+async fn a_chat_too_long_for_one_frame_is_still_listed_waited_for_and_read() {
+    // 18 assistant messages of about 1 MB each answer a message with "long".
+    let script = r#"#!/bin/sh
+big=$(head -c 1000000 /dev/zero | tr '\0' x)
+n=0
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"initialize"'*) echo '{"type":"system","subtype":"init","session_id":"sess-1","model":"fake"}' ;;
+    *'"type":"user"'*)
+      n=$((n+1))
+      case "$line" in
+        *long*)
+          i=0
+          while [ $i -lt 18 ]; do
+            i=$((i+1))
+            echo '{"type":"assistant","message":{"id":"big'$i'","content":[{"type":"text","text":"'$big'"}]}}'
+          done ;;
+      esac
+      echo '{"type":"assistant","message":{"id":"m'$n'","content":[{"type":"text","text":"reply '$n'"}]}}'
+      echo '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1}}' ;;
+  esac
+done
+"#;
+    let d = Daemon::with_claude(script).await;
+    let web = d.home.path().join("code/web");
+    git_repo(&web);
+    let mut c = Client::connect_app(&d.socket, d.home.path()).await.unwrap();
+    let _: Project = c.request(methods::PROJECT_ADD, serde_json::json!({"path": web})).await.unwrap();
+
+    let out = d.moonlet(None, &["session", "new", "web", "--agent", "claude", "Say hello"]);
+    let short: Session = serde_json::from_str(&stdout(&out)).unwrap();
+    let out = d.moonlet(None, &["session", "new", "web", "--agent", "claude", "A long answer"]);
+    let long: Session = serde_json::from_str(&stdout(&out)).unwrap();
+
+    assert_eq!(stdout(&d.moonlet(None, &["session", "wait", &long.id, "--timeout", "60"])), "done\n");
+    assert_eq!(stdout(&d.moonlet(None, &["session", "wait", &short.id, "--timeout", "20"])), "done\n");
+
+    // The test is real: the whole chat no longer fits one frame.
+    let chat = long.terminals[0];
+    let err = c
+        .request::<_, serde_json::Value>(methods::CHAT_STATE, serde_json::json!({"id": chat}))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("too_large"), "{err:#}");
+
+    let ls = stdout(&d.moonlet(None, &["session", "ls"]));
+    for (s, name) in [(&short, "Say hello"), (&long, "A long answer")] {
+        assert!(
+            ls.lines().any(|l| l.starts_with(&s.id) && l.contains(" done ") && l.ends_with(name)),
+            "{ls}"
+        );
+    }
+    assert_eq!(stdout(&d.moonlet(None, &["session", "read", &long.id])), "reply 1\n");
+}
+
 /// An agent that leaves out `--agent` gets an agent it can follow, not a shell.
 #[tokio::test]
 async fn a_session_an_agent_opens_without_naming_an_agent_runs_one() {

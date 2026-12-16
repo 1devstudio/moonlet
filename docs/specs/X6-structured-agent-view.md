@@ -38,7 +38,7 @@ A structured agent is a **terminal** with `chat: true` (no PTY). It appears in `
 ## RPCs and events
 
 - `terminal.create {agent, chat: true, model?, effort?}` starts one. `session.create` uses the structured view for Claude Code and Codex unless `tui: true`. The session's first prompt is sent as the first message.
-- `chat.state {id}` returns the `ChatState`.
+- `chat.state {id, last_reply?}` returns the `ChatState`. With `last_reply`, its items are only the agent's last reply (the last item of kind `assistant`), if it has one, so the answer stays small however long the chat is.
 - `chat.send {id, text}` sends a message. During a running turn, Claude Code takes it as queued input. Codex steers the running turn with it (`turn/steer`). Before a Codex thread exists, messages wait in the adapter until it is created. If a saved Codex thread cannot be resumed, a new thread is started and the note says so. A Claude message sent during a turn waits in `ChatState.queued` until Claude reads it, and `chat.send_now` and `chat.unqueue` act on it (X49).
 - `chat.permission {id, ask, decision: allow|always|deny, message?, answers?}` answers a permission request. `answers` (question text → answer) is only used for Claude's `AskUserQuestion`, see "Questions" below.
 - `chat.interrupt {id}` stops the current turn. Stopping the process (`terminal.kill` without remove, or a settings restart) also closes a running turn with a "Stopped" note. Open permission requests are denied first. The turn ends with an "Interrupted" note and status `idle`, not an error.
