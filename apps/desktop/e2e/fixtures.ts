@@ -322,12 +322,30 @@ async function goTo(url: string) {
   await browser.waitUntil(async () => (await browser.getUrl()) === url, { timeout: 30_000, timeoutMsg: `the window did not load ${url}` });
 }
 
+/** Removes the hosts a spec added to the app (Settings > Hosts). The app keeps
+ *  them itself, not its daemon, and one left there keeps the next spec from
+ *  pairing a host of the same name. It throws when one stays. */
+async function removeHosts() {
+  const left = await browser.executeAsync((done: (left: string[]) => void) => {
+    const { invoke } = (window as unknown as { __TAURI__: { core: { invoke<T>(cmd: string, args?: object): Promise<T> } } }).__TAURI__.core;
+    const added = async () => (await invoke<{ id: string }[]>("host_list")).map((h) => h.id).filter((id) => id !== "local");
+    void (async () => {
+      const refused: string[] = [];
+      for (const id of await added()) await invoke("host_remove", { id }).catch((e) => refused.push(`${id}: ${e?.message ?? e}`));
+      const still = await added();
+      done(still.length ? [...still, ...refused] : []);
+    })().catch((e) => done([String(e?.message ?? e)]));
+  });
+  if (left.length) throw new Error(`the reset could not remove the hosts an earlier spec added: ${left.join(", ")}`);
+}
+
 /** Leaves the app for a page of its origin that runs no script, its style
  *  sheet: localStorage is the app's there, and no app is left to write. A
  *  reset that failed has left the window there already. */
 async function leaveApp() {
   if (new URL(await browser.getUrl()).pathname.endsWith(".css")) return;
   await $('link[rel="stylesheet"]').waitForExist({ timeout: 30_000 });
+  await removeHosts();
   await goTo(await browser.execute(() => document.querySelector<HTMLLinkElement>('link[rel="stylesheet"]')!.href));
 }
 
