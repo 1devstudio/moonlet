@@ -724,6 +724,32 @@ async fn a_member_catches_up_with_the_wiki_when_its_link_comes_back() {
     .await;
 }
 
+/// X142 11: the central host turned team files on while a member was off:
+/// back, the member hears of it with its first account exchange, which
+/// starts a round, with every timer ten minutes away. Its rounds wait for
+/// nothing here, so the one its link's return starts is over before that.
+#[tokio::test]
+async fn a_switch_on_made_while_a_member_was_off_is_caught_up_with_no_timer() {
+    let timers: Vec<(&'static str, &'static str)> = SLOW.iter().copied().chain([("MOONLET_TEST_WIKI_QUIET_MS", "0"), ("MOONLET_TEST_WIKI_GAP_MS", "0")]).collect();
+    let (mut mini, mut book, _air) = account_with(&timers).await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book) = (wiki_of(&mini, &ws), wiki_of(&book, &ws));
+    book.stop();
+    on(&mut mini, &ws).await;
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    std::fs::write(on_mini.join("team/naming.md"), "# Naming\nkebab-case\n").unwrap();
+    let head = store_of(&mini, &ws).join("head.json");
+    within(Duration::from_secs(15), "the page in the central host's head", || async {
+        std::fs::read_to_string(&head).is_ok_and(|h| h.contains("team/naming.md"))
+    })
+    .await;
+    book.restart().await;
+    within(Duration::from_secs(20), "the page on the MacBook", || async {
+        text(&on_book, "naming.md").as_deref() == Some("# Naming\nkebab-case\n")
+    })
+    .await;
+}
+
 /// Every timer short, and the wiki read again every second, so a day's
 /// copy edited by hand is found soon.
 const DAYS: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "200"), ("MOONLET_TEST_WIKI_EVERY_MS", "200"), ("MOONLET_TEST_WIKI_GAP_MS", "0"), ("MOONLET_TEST_WIKI_REREAD_MS", "1000")];

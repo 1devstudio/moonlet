@@ -5879,6 +5879,13 @@ impl Daemon {
                 kick.notify_one()
             }
         });
+        // What the account's other hosts changed meanwhile, such as team
+        // files turned on (X142 11): known only after the round the link's
+        // return started.
+        self.link.on_account_in_step({
+            let kick = kick.clone();
+            move || kick.notify_one()
+        });
         let d = self.clone();
         tokio::spawn(async move {
             // Every workspace's wiki is under one folder: watched once it
