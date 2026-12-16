@@ -61,6 +61,8 @@ struct HeadFile {
     taken_as: Vec<(moonlet_proto::types::Stamp, moonlet_proto::types::Stamp)>,
     #[serde(default, skip_serializing_if = "crate::synced_folder::Behind::is_empty")]
     behind: crate::synced_folder::Behind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    projects: Option<std::collections::BTreeSet<String>>,
 }
 
 /// The bytes of the file at `path`, at most `cap` of them; none when it is
@@ -80,7 +82,7 @@ fn read_capped(path: &Path, cap: u64) -> Option<Vec<u8>> {
 
 fn parse_head(bytes: &[u8]) -> Option<Head> {
     let f: HeadFile = serde_json::from_slice(bytes).ok()?;
-    Some(Head { files: f.files.into_iter().collect(), seen: f.seen.into_iter().collect(), taken_as: f.taken_as.into_iter().collect(), behind: f.behind })
+    Some(Head { files: f.files.into_iter().collect(), seen: f.seen.into_iter().collect(), taken_as: f.taken_as.into_iter().collect(), behind: f.behind, projects: f.projects })
 }
 
 impl Store {
@@ -364,6 +366,7 @@ fn head_bytes(head: &Head) -> Result<Vec<u8>> {
         seen: head.seen.iter().cloned().collect(),
         taken_as: head.taken_as.clone().into_iter().collect(),
         behind: head.behind.clone(),
+        projects: head.projects.clone(),
     };
     Ok(serde_json::to_vec(&file)?)
 }

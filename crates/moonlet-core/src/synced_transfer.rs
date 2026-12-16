@@ -214,6 +214,9 @@ pub struct Seen {
     /// The pages its manifest holds but its disk does not (X142 10d), kept
     /// with the manifest in its store.
     behind: Behind,
+    /// The projects this host knew at its last round, kept beside `behind`;
+    /// none when its store says nothing of them.
+    projects: Option<BTreeSet<String>>,
     /// The purges its store was last cleaned by.
     purged: Purges,
 }
@@ -229,14 +232,14 @@ impl Seen {
     }
 
     /// The seen of a host whose daemon starts: nothing read, and the pages
-    /// its store says it does not write.
-    pub fn starting(behind: Behind) -> Seen {
-        Seen { behind, ..Seen::default() }
+    /// its store's record says it does not write.
+    pub fn starting(record: Head) -> Seen {
+        Seen { behind: record.behind, projects: record.projects, ..Seen::default() }
     }
 
     /// `files`, this host's manifest, as its store keeps it.
     pub fn record(&self, files: &Manifest) -> Head {
-        Head { files: files.clone(), behind: self.behind.clone(), ..Head::default() }
+        Head { files: files.clone(), behind: self.behind.clone(), projects: self.projects.clone(), ..Head::default() }
     }
 }
 
@@ -515,7 +518,7 @@ pub struct Offer {
 /// write.
 pub fn load_mine(store: &Store, clock: &mut Log, now_ms: u64) -> anyhow::Result<(Manifest, Seen)> {
     let head = store.load(clock, now_ms, &Purges::default())?;
-    Ok((head.files, Seen::starting(head.behind)))
+    Ok((head.files.clone(), Seen::starting(head)))
 }
 
 /// A member's round, first half (X142 6c): the purges it missed applied
@@ -552,26 +555,43 @@ pub fn offer_round(m: &mut Member, mine: &mut Manifest, folder: &Folder, clock: 
 /// A page of a project this host does not know is offered as `mine` holds
 /// it: the disk was not read for it, so nothing is detected there, neither
 /// a delete of the page nor of its marker line (X142 10d). One whose
-/// project it knows again starts from the version its disk has.
+/// project it did not know at its last round starts from the version its
+/// disk has, and is never read as deleted: a page not there may be one it
+/// never wrote, whatever the record says or lacks.
 fn offered(m: &mut Member, mine: &Manifest, folder: &Folder, clock: &mut Log, now_ms: u64, every_blob: bool) -> anyhow::Result<(Disk, Manifest, Vec<u8>, Marks)> {
     use anyhow::Context;
     let known = |path: &str| crate::team_memory::is_synced_wiki_file(path, m.projects);
     let mut read = marks(mine);
     read.retain(|page, _| known(page));
-    let mut mine = mine.clone();
-    for (path, held) in m.seen.behind.iter().filter(|(path, _)| known(path)) {
-        match held {
-            Some(v) => mine.insert(path.clone(), v.clone()),
-            None => mine.remove(path),
-        };
+    for path in m.seen.behind.keys().filter(|path| known(path)) {
         // The lines of its marks then, cleared since or not.
         let lines = crate::team_memory::wiki_bytes(m.shared, path, m.projects).map(|b| leading_marks(&b)).unwrap_or_default();
         if !lines.is_empty() {
             read.entry(path.clone()).or_default().extend(lines.into_iter().map(|(id, _)| id));
         }
     }
-    let mine = &mine;
     let disk = snapshot(m.store, m.shared, m.projects, m.seen, &read)?;
+    let mut mine = mine.clone();
+    let project = |path: &str| path.strip_prefix("projects/").and_then(|p| p.split('/').next()).map(str::to_string);
+    let new_here = |path: &str| project(path).is_some_and(|p| known(path) && m.seen.projects.as_ref().is_none_or(|had| !had.contains(&p)));
+    let back: BTreeSet<String> = mine.keys().chain(m.seen.behind.keys()).filter(|path| known(path) && (m.seen.behind.contains_key(*path) || new_here(path))).cloned().collect();
+    for path in back {
+        let there = disk.get(&path);
+        // Written before a stop, the record not yet: the manifest's page.
+        if there.is_some() && there == mine.get(&path).and_then(|v| v.blob.as_ref()) {
+            continue;
+        }
+        let held = match m.seen.behind.get(&path) {
+            Some(held) => held.clone(),
+            // No record at all: what the disk has is of no version known.
+            None => mine.get(&path).filter(|_| m.seen.projects.is_some()).cloned(),
+        };
+        match held.filter(|_| there.is_some()) {
+            Some(v) => mine.insert(path, v),
+            None => mine.remove(&path),
+        };
+    }
+    let mine = &mine;
     let mut as_held = disk.clone();
     as_held.extend(mine.iter().filter(|(path, _)| !known(path)).filter_map(|(path, v)| Some((path.clone(), v.blob?))));
     let mut sent = crate::synced_folder::detect(clock, now_ms, mine, &as_held);
@@ -686,6 +706,7 @@ fn write_out(m: &mut Member, disk: &Disk, base: &Manifest, mut taken: crate::syn
         }
     }
     behind.retain(|path, held| !known(path) && (held.is_some() || taken.files.contains_key(path)));
+    m.seen.projects = Some(m.projects.iter().cloned().collect());
     Ok((taken.files, skipped.len()))
 }
 
@@ -1628,6 +1649,86 @@ mod tests {
             }
             assert_eq!([c.page("team/a.md"), lap.page("team/a.md"), mini.page("team/a.md")], [(); 3].map(|()| team.clone()), "whole: {whole}");
         }
+    }
+
+    /// X142 10d: a host whose record of what its disk has is missing (`own`
+    /// and `lap` keep it in the file their manifest is in) and that now
+    /// knows a project whose page it never wrote: the page is not read as
+    /// deleted, and it is written there.
+    #[test]
+    fn a_missing_record_of_the_disk_never_reads_as_a_delete() {
+        let (mut c, mut lap, mut mini) = shop_at_lap_only();
+        mini.store.flush(T0 + 2_000).unwrap();
+        for file in [mini.store.dir().join("head.json"), c.store.dir().join("own.json")] {
+            let mut kept: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            let kept = kept.as_object_mut().unwrap();
+            assert!(kept.remove("behind").is_some() && kept.remove("projects").is_some());
+            std::fs::write(&file, serde_json::to_vec(&kept).unwrap()).unwrap();
+        }
+        shop_learned(&mut c, &mut lap, &mut mini);
+    }
+
+    /// X142 10d: a host stopped after it wrote a page of a project it just
+    /// learned, before its record was: the page, there or not, is neither
+    /// read as deleted nor set aside as a change of its own.
+    #[test]
+    fn a_record_older_than_the_disk_never_reads_as_a_delete() {
+        for written in [true, false] {
+            let (mut c, mut lap, mut mini) = shop_at_lap_only();
+            if written {
+                mini.write(SHOP, "from lap");
+                c.write(SHOP, "from lap");
+            }
+            shop_learned(&mut c, &mut lap, &mut mini);
+            assert!(!c.head.files.keys().any(|p| p.starts_with("conflicts/")), "written: {written}");
+        }
+    }
+
+    /// X142 10d: a page of a project removed from a host's disk while the
+    /// host did not know the project comes back with it.
+    #[test]
+    fn a_page_gone_from_the_disk_while_its_project_was_unknown_comes_back() {
+        let (mut c, mut lap, mut mini, _) = shop_everywhere();
+        mini.projects.clear();
+        mini.round(&mut c, T0 + 20).unwrap();
+        std::fs::remove_dir_all(mini.shared().join("wiki/projects/shop")).unwrap();
+        mini.round(&mut c, T0 + 21).unwrap();
+        mini.projects.push("shop".into());
+        mini.round(&mut c, T0 + 22).unwrap();
+        lap.round(&mut c, T0 + 23).unwrap();
+        assert!(mini.page(SHOP).is_some_and(|p| p.ends_with("mini's edit")));
+        assert!(lap.page(SHOP).is_some_and(|p| p.ends_with("mini's edit")));
+    }
+
+    /// Project `shop` known to `lap` alone, its page in every manifest.
+    fn shop_at_lap_only() -> (Central, Host, Host) {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.projects.push("shop".into());
+        lap.write(SHOP, "from lap");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        c.own_round(T0 + 2);
+        assert_eq!((mini.page(SHOP), c.page(SHOP)), (None, None));
+        (c, lap, mini)
+    }
+
+    /// `mini` and the central host start again, knowing `shop`: its page is
+    /// on every disk after their rounds.
+    fn shop_learned(c: &mut Central, lap: &mut Host, mini: &mut Host) {
+        mini.restart(T0 + 2_000);
+        let own = c.store.load_own();
+        c.own = own.files.clone();
+        c.own_seen = Seen::starting(own);
+        mini.projects.push("shop".into());
+        c.projects.push("shop".into());
+        for at in [3_000, 4_000] {
+            c.own_round(T0 + at);
+            mini.round(c, T0 + at + 1).unwrap();
+            lap.round(c, T0 + at + 2).unwrap();
+        }
+        assert_eq!([mini.page(SHOP), lap.page(SHOP), c.page(SHOP)], [(); 3].map(|()| Some("from lap".to_string())));
     }
 
     /// X142 10d: a mark cleared elsewhere while a host did not know the

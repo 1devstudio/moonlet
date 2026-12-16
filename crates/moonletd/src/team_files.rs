@@ -114,8 +114,9 @@ impl TeamFolders {
             let Held { kind, workspace, store, head, own, own_seen, .. } = held;
             let own = own.get_or_insert_with(|| {
                 let kept = store.load_own();
-                *own_seen = Seen::starting(kept.behind);
-                kept.files
+                let files = kept.files.clone();
+                *own_seen = Seen::starting(kept);
+                files
             });
             let OwnPlace { shared, projects, index_dir, index_name } = &place;
             let folder = Folder { kind, workspace, is_file: &is_synced_wiki_path, members: &members, purges: &a.purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };

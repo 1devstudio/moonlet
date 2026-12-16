@@ -359,6 +359,9 @@ pub struct Head {
     /// Of a host's record of its own wiki only, never of the head the
     /// central host hands out: the pages it does not write.
     pub behind: Behind,
+    /// The projects this host knew as it wrote `files`, written with
+    /// `behind` in one file. None: a file from before either was kept.
+    pub projects: Option<BTreeSet<String>>,
 }
 
 /// The pages a host's manifest holds but its disk does not, as it knows no
