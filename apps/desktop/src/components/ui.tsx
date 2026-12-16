@@ -1,4 +1,4 @@
-import { type ButtonHTMLAttributes, type HTMLAttributes, type ReactNode, forwardRef, useEffect, useRef } from "react";
+import { type ButtonHTMLAttributes, type HTMLAttributes, type ReactNode, forwardRef, useEffect, useId, useRef } from "react";
 import { GitBranch, Loader2, SquareTerminal, X } from "lucide-react";
 import type { AgentState } from "../lib/protocol";
 import { confirmFocus, fromOtherDialog, tabWrap } from "../lib/modal";
@@ -260,6 +260,9 @@ export function ConfirmDialog({
   alt,
   onAlt,
   checking,
+  start,
+  off = false,
+  busy = false,
   children,
 }: {
   title: string;
@@ -284,19 +287,28 @@ export function ConfirmDialog({
    * buttons are disabled and the dialog holds the focus, so Enter does
    * nothing; they take it once it is ready. */
   checking?: string;
+  /** Where the focus starts instead of the action: on Cancel, or on a field
+   * in `children` that takes it itself and carries `data-first`. */
+  start?: "cancel" | "field";
+  /** The action can't be used yet, such as until a name is typed. */
+  off?: boolean;
+  /** The action runs: the buttons and the focus are as while `checking`. */
+  busy?: boolean;
   /** Shown under the message, such as the text an agent would read. */
   children?: ReactNode;
 }) {
-  const first = confirmFocus(alt);
+  const first = confirmFocus(alt, start);
+  const held = !!checking || busy;
   // The button Enter presses, once the dialog is not checking.
-  const focus = (which: typeof first) => ({ autoFocus: !checking && first === which, "data-first": first === which || undefined });
+  const focus = (which: typeof first) => ({ autoFocus: !held && first === which, "data-first": first === which || undefined });
   const dialog = useRef<HTMLDivElement>(null);
+  const messageId = useId();
   useEffect(() => {
     const d = dialog.current;
-    if (checking) d?.focus();
+    if (held) d?.focus();
     // Checked: the button takes the focus, unless the user moved it.
     else if (d && document.activeElement === d) d.querySelector<HTMLElement>("[data-first]")?.focus();
-  }, [checking]);
+  }, [held]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -316,6 +328,7 @@ export function ConfirmDialog({
         role="dialog"
         aria-modal="true"
         aria-label={title}
+        aria-describedby={messageId}
         tabIndex={-1}
         style={width ? { width } : undefined}
         className={cx(!width && (wide ? "w-[560px]" : "w-[440px]"), "overflow-hidden rounded-xl border border-border-strong bg-panel shadow-[0_25px_50px_-12px_rgba(0,0,0,0.5)] outline-none")}
@@ -336,7 +349,9 @@ export function ConfirmDialog({
           </IconButton>
         </div>
         <div className="p-4">
-          <p className="whitespace-pre-line ui-text-12.5 leading-[1.55] text-pretty text-muted">{message}</p>
+          <p id={messageId} className="whitespace-pre-line ui-text-12.5 leading-[1.55] text-pretty text-muted">
+            {message}
+          </p>
           {checking && (
             <p role="status" className="mt-3 flex items-center gap-2 ui-text-12 text-muted">
               <Loader2 size={13} className="animate-spin" />
@@ -356,11 +371,11 @@ export function ConfirmDialog({
             {cancel}
           </Button>
           {alt && (
-            <Button variant="primary" className={ring} {...focus("alt")} disabled={!!checking || !!alt.disabled} title={alt.disabled} onClick={onAlt}>
+            <Button variant="primary" className={ring} {...focus("alt")} disabled={held || !!alt.disabled} title={alt.disabled} onClick={onAlt}>
               {alt.label}
             </Button>
           )}
-          <Button variant={variant} className={ring} {...focus("action")} disabled={!!checking} onClick={onConfirm}>
+          <Button variant={variant} className={ring} {...focus("action")} disabled={held || off} onClick={onConfirm}>
             {action}
           </Button>
         </div>
