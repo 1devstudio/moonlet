@@ -478,12 +478,14 @@ impl Origin {
 }
 
 /// `repo.lookup` of GitHub's `acme/shop` makes the daemon run
-/// `git ls-remote` on its https and ssh addresses. Neither may leave the
-/// machine: https asks the refusing proxy, and the error names it.
+/// `git ls-remote` on its https address and then its ssh address. Neither
+/// may leave the machine. The error has one line per address; the texts
+/// below are git's own words, so a new git may need them changed.
 #[tokio::test]
 async fn a_scratch_daemons_git_never_reaches_the_network() {
-    // No `gh` on its PATH, whose API calls git's settings do not reach.
-    let (d, _) = central_with(&[("PATH", "/usr/bin:/bin")]).await;
+    // `gh` has its own network access, so it is kept off the PATH. The
+    // developer's own git config is not read: it could rewrite the address.
+    let (d, _) = central_with(&[("PATH", "/usr/bin:/bin"), ("GIT_CONFIG_GLOBAL", "/dev/null")]).await;
     let began = std::time::Instant::now();
     let refused = d
         .try_call(
@@ -492,7 +494,20 @@ async fn a_scratch_daemons_git_never_reaches_the_network() {
         )
         .await
         .unwrap_err();
-    assert!(refused.contains("127.0.0.1 port 9"), "{refused}");
+    let line = |address: &str| {
+        refused
+            .lines()
+            .find(|l| l.contains(address))
+            .unwrap_or_else(|| panic!("no line for {address}: {refused}"))
+            .to_string()
+    };
+    // https asks the refusing proxy, and git names it.
+    let https = line("https://github.com/acme/shop.git");
+    assert!(https.contains("Failed to connect to 127.0.0.1 port 9"), "{refused}");
+    // ssh runs `/usr/bin/false`, which says nothing, so git only says that
+    // it could not read; a real ssh would say why (host, key, timeout).
+    let ssh = line("git@github.com:acme/shop.git");
+    assert!(ssh.ends_with("git@github.com:acme/shop.git: Could not read from remote repository."), "{refused}");
     assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
 }
 
