@@ -1416,23 +1416,27 @@ fn names_in(home: &Path, rel: &str) -> impl Iterator<Item = String> {
 }
 
 /// Every file in the wiki of `shared` that has a synced page's
-/// [shape](is_synced_wiki_path), whatever its project, and when it changed
-/// (its change time, ms): what a purge may reach (X142 10d). No link is
-/// followed, and no file is read. Refused when the wiki holds more entries
-/// than are looked at.
-pub fn wiki_files_by_shape(shared: &Path) -> Result<Vec<(String, u64)>> {
+/// [shape](is_synced_wiki_path), whatever its project: what a purge may
+/// reach (X142 10d). No link is followed, and no file is read. Refused
+/// when the wiki holds more entries than are looked at.
+pub fn wiki_files_by_shape(shared: &Path) -> Result<Vec<String>> {
     let Ok((home, rel)) = in_team(shared, "wiki") else { return Ok(Vec::new()) };
     let projects: Vec<String> = names_in(&home, &format!("{rel}/projects")).filter(|n| is_wiki_slug(n)).collect();
-    let (home, rel, mut pages, more) = wiki_paths(shared, &projects);
-    pages.extend(names_in(&home, &format!("{rel}/conflicts")).map(|n| format!("conflicts/{n}")).filter(|p| crate::synced_folder::is_set_aside(p)));
-    if more || pages.len() > WIKI_MOST_ENTRIES {
+    let (_, _, mut pages, more) = wiki_paths(shared, &projects);
+    let copies: Vec<String> = names_in(&home, &format!("{rel}/conflicts")).map(|n| format!("conflicts/{n}")).collect();
+    if more || copies.len() > WIKI_MOST_ENTRIES {
         bail!("the wiki holds more than {WIKI_MOST_ENTRIES} entries");
     }
-    let changed = |path: &str| {
-        let meta = std::fs::symlink_metadata(confined(&home, &format!("{rel}/{path}")).ok()?).ok().filter(|m| m.is_file())?;
-        Some(u64::try_from(page_stat(&meta).1 / 1_000_000).unwrap_or(0))
-    };
-    Ok(pages.into_iter().filter_map(|p| changed(&p).map(|at| (p, at))).collect())
+    pages.extend(copies.into_iter().filter(|p| crate::synced_folder::is_set_aside(p)));
+    Ok(pages)
+}
+
+/// When file `path` of the wiki in `shared` last changed (its change time,
+/// ms); none when it is not there, or is no file.
+pub fn wiki_changed_ms(shared: &Path, path: &str) -> Option<u64> {
+    let (home, rel) = in_team(shared, &format!("wiki/{path}")).ok()?;
+    let meta = std::fs::symlink_metadata(confined(&home, &rel).ok()?).ok().filter(|m| m.is_file())?;
+    Some(u64::try_from(page_stat(&meta).1 / 1_000_000).unwrap_or(0))
 }
 
 /// Every page of the team's wiki in `shared`, its stat and its bytes, for

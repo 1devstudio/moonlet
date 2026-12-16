@@ -536,10 +536,12 @@ fn purge_unnamed(m: &Member, folder: &Folder, named: &dyn Fn(&str) -> bool) -> a
     }
     let (mut purged, mut forgot) = (Vec::new(), false);
     let mut index = crate::team_memory::WikiIndex::load(m.index_dir, m.index_name);
-    for (path, changed_ms) in crate::team_memory::wiki_files_by_shape(m.shared)? {
+    for path in crate::team_memory::wiki_files_by_shape(m.shared)? {
         if named(&path) {
             continue;
         }
+        // Asked just before it is removed: one saved meanwhile stays.
+        let Some(changed_ms) = crate::team_memory::wiki_changed_ms(m.shared, &path) else { continue };
         let Some(hash) = folder.purges.reaches_file(folder.kind, folder.workspace, &path, changed_ms) else { continue };
         crate::team_memory::wiki_remove(m.shared, &path)?;
         forgot |= index.forget(&path);
