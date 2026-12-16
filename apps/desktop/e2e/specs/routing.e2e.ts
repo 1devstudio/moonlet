@@ -7,6 +7,14 @@ import { CONFIG, PROJECT, SESSION, closeSettings, fill, openSettings, projectId,
 const w = world();
 const heavy = '//*[@data-setting="project-heavy"]';
 
+/** Waits until the project's page has loaded and no save of it is running: its
+ *  form is disabled until then, and a click on Close does nothing while a save
+ *  runs (settingsNavigation.ts). */
+const formReady = () =>
+  browser.waitUntil(() => browser.execute(() => !!document.querySelector('[aria-label="Settings"] fieldset:enabled')), {
+    timeoutMsg: "Project settings form never finished loading or saving",
+  });
+
 async function openProject() {
   if (await $(sel.settings).isExisting()) {
     await $('button[title="Close settings (Esc)"]').click();
@@ -17,9 +25,7 @@ async function openProject() {
   await $('button[title="More"]').click();
   await $(sel.button("Project settings…")).click();
   await expect($(sel.navEntry(PROJECT, true))).toBeExisting();
-  await browser.waitUntil(() => browser.execute(() => !!document.querySelector('[aria-label="Settings"] fieldset:enabled')), {
-    timeoutMsg: "Project settings form never finished loading",
-  });
+  await formReady();
 }
 
 describe("routed commands", () => {
@@ -36,6 +42,8 @@ describe("routed commands", () => {
     await browser.waitUntil(() => readConfig(w).includes('[heavy]\ncommands = ["echo heavy"]'), {
       timeoutMsg: `[heavy] never reached the config: ${readConfig(w)}`,
     });
+    // The file is written before the page has the daemon's answer.
+    await formReady();
     // Saved, not approved: the banner asks.
     await expect($(sel.text("echo heavy is not approved yet"))).toBeDisplayed();
     await expect($(`${heavy}//*[normalize-space()="Not approved"]`)).toBeDisplayed();
@@ -52,6 +60,7 @@ describe("routed commands", () => {
     await browser.waitUntil(() => readConfig(w).includes('run = "echo after-heavy"'), {
       timeoutMsg: `the second save never reached the config: ${readConfig(w)}`,
     });
+    await formReady();
     await expect($(sel.text("The file changed on disk. Reload to see the new version."))).not.toBeExisting();
   });
 
