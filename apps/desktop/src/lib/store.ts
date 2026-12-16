@@ -1656,6 +1656,13 @@ function scheduleGit(host: string, id: string) {
 // while the one registered listener stays.
 g.__moonletOnEvent = handleEvent;
 
+/** Adds a host: runs the add or pair call and lists the host it answers with. */
+export async function addHost(add: () => Promise<HostInfo>): Promise<void> {
+  const info = await add();
+  // A status reported while the call was answering is newer than its answer.
+  useStore.setState((s) => ({ hosts: { ...s.hosts, [info.id]: s.hosts[info.id] ?? info } }));
+}
+
 export async function startStore() {
   if (g.__moonletStarted) return;
   g.__moonletStarted = true;
