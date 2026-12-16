@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Screen } from "./app";
-import { backFromCopy, badNameLabel, keptVersion, copyLabel, missingCopyLabel } from "./wiki";
+import { backFromCopy, keptVersion } from "./wiki";
 import { backLabel, hitLabel, hostTrouble, offersWiki, teamWikis, voiceOverLabel, wikiRowText, withoutTitle, shownTitle } from "./wiki";
 
 const NOW = 1_796_558_400_000;
@@ -143,15 +143,5 @@ describe("what VoiceOver reads for the sync's marks (X142 10)", () => {
     const p = { path: "team/naming.md", title: "Naming", group: "team" as const, changed: NOW - 2 * HOUR, two_hosts: "0123456789abcdef" };
     expect(voiceOverLabel(p, NOW)).toBe("Naming, team-wide, changed 2 hours ago, changed on two hosts");
     expect(voiceOverLabel({ ...p, changed: NOW - 150 * DAY }, NOW)).toBe("Naming, team-wide, changed 5 months ago, stale, changed on two hosts");
-  });
-
-  it("reads a name no host sends as text, its hidden characters said", () => {
-    expect(badNameLabel("team/Ru\u202eles.md")).toBe("team/Ru\\u{202e}les.md, not synced, because of its name, type or folder");
-  });
-
-  it("reads a copy set aside in its page's History, and one of a page that is gone or not listed by its old path", () => {
-    expect(copyLabel(copy)).toBe("Set-aside copy, set aside 5 December 2026 from studio-mac");
-    expect(missingCopyLabel({ ...copy, why: "Page deleted" })).toBe("team/naming.md, set-aside copy, page deleted, set aside 5 December 2026 from studio-mac");
-    expect(missingCopyLabel({ ...copy, why: "Page not listed" })).toBe("team/naming.md, set-aside copy, page not listed, set aside 5 December 2026 from studio-mac");
   });
 });

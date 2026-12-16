@@ -3,6 +3,8 @@ import { markParts } from "./artifacts";
 import { firstPage, groupLabel, headLine, pageCount, shownRows, historyGo, historyStep, searchLine, searchNote, unavailableLine, hitGroups, wikiLink, isStale, staleSince, longDate, pageTitle, readFailHint, rowLabel, shortAge, wikiGroups } from "./teamWiki";
 import { BAD_NAME_HINT, askAgainIn, badNames, copiesOf, copyPage, copyRow, copiesOfMissing, middleCut, splitAtHistory, visibleName } from "./teamWiki";
 import { changedLine, latestLine, syncLine, withoutMarker } from "./teamWiki";
+import { badNameLabel, copyLabel, missingCopyLabel } from "./teamWiki";
+import { historyWithout, lessPurged, newerChange, purgeAction, purgeButtons, purgeMessage, readAgainStarted, purgeConfirmed, purgeOf, purgeRule, purgeWords } from "./teamWiki";
 import { ageWords, hitText, listAgain, permanentLine, readerStaleSince, listAgainAfterFailure, NO_READS, readFinished, readStarted } from "./teamWiki";
 
 const page = (path: string, title: string, changed = 0, group?: "index" | "team" | "project", project?: string) => ({
@@ -670,5 +672,254 @@ describe("names no host sends (10)", () => {
     expect(badNames(list, " rules ")).toEqual(["team/Rules.md"]);
     expect(badNames({}, "rules")).toEqual([]);
     expect(badNames({ bad_names: ["team/a\u202eb.md"] }, "u{202e}")).toEqual(["team/a\u202eb.md"]);
+  });
+});
+
+describe("what a screen reader says for the sync's marks (10)", () => {
+  const copy = { copy: { id: "0123456789abcdef", page: "team/naming.md", host: "studio-mac", at: 0 }, day: "5 Dec 2026", longDay: "5 December 2026", host: "studio-mac", opens: true };
+
+  it("reads a name no host sends as text, its hidden characters said", () => {
+    expect(badNameLabel("team/Ru\u202eles.md")).toBe("team/Ru\\u{202e}les.md, not synced, because of its name, type or folder");
+  });
+
+  it("reads a copy set aside in its page's History, and one of a page that is gone or not listed by its old path", () => {
+    expect(copyLabel(copy)).toBe("Set-aside copy, set aside 5 December 2026 from studio-mac");
+    expect(missingCopyLabel({ ...copy, why: "Page deleted" })).toBe("team/naming.md, set-aside copy, page deleted, set aside 5 December 2026 from studio-mac");
+    expect(missingCopyLabel({ ...copy, why: "Page not listed" })).toBe("team/naming.md, set-aside copy, page not listed, set aside 5 December 2026 from studio-mac");
+  });
+});
+
+describe("what a purge is of (10b)", () => {
+  const at = (day: number, h: number, m: number) => new Date(2026, 11, day, h, m).getTime();
+  const copy = (id: string, of: string) => ({ id, page: of, host: "studio-mac", at: at(5, 13, 47) });
+  const latest = { host: "studio-mini", at: at(5, 14, 2) };
+  const list = {
+    pages: [{ ...page("team/naming.md", "Naming"), latest }, { ...page("team/release.md", "Release"), latest }],
+    more: false,
+    set_aside: [copy("aaaaaaaaaaaaaaaa", "team/naming.md"), copy("bbbbbbbbbbbbbbbb", "team/gone.md")],
+  };
+
+  it("is the page at a path while the list has one, else the copies of a page that is gone", () => {
+    expect(purgeOf(list, "team/naming.md")).toEqual({ kind: "page", path: "team/naming.md", title: "Naming" });
+    expect(purgeOf(list, "team/gone.md")).toEqual({ kind: "copies", path: "team/gone.md" });
+  });
+
+  it("becomes the page's once the page of a copy is back", () => {
+    const back = { ...list, pages: [...list.pages, page("team/gone.md", "Gone")] };
+    expect(purgeOf(back, "team/gone.md")).toEqual({ kind: "page", path: "team/gone.md", title: "Gone" });
+  });
+
+  it("is of nothing at a path the list does not give, and of no copies while the list is not whole", () => {
+    expect(purgeOf(list, "team/other.md")).toBeNull();
+    expect(purgeOf(list, "conflicts/aaaaaaaaaaaaaaaa.md")).toBeNull();
+    expect(purgeOf({ ...list, more: true }, "team/gone.md")).toBeNull();
+    expect(purgeOf({ ...list, more: true }, "team/naming.md")).toEqual({ kind: "page", path: "team/naming.md", title: "Naming" });
+  });
+
+  it("is of the whole wiki with no path, by its count of pages, also with none listed", () => {
+    expect(purgeOf(list, null)).toEqual({ kind: "wiki", pages: 2, more: false });
+    expect(purgeOf({ ...list, more: true }, null)).toEqual({ kind: "wiki", pages: 2, more: true });
+    expect(purgeOf({ ...list, pages: [] }, null)).toEqual({ kind: "wiki", pages: 0, more: false });
+  });
+});
+
+describe("who may purge (10b)", () => {
+  const latest = { host: "studio-mini", at: 0 };
+  const synced = { pages: [{ ...page("team/naming.md", "Naming"), latest }] };
+
+  it("is the central host's app alone: a member's shows why not", () => {
+    expect(purgeRule(synced, { central: null })).toEqual({});
+    expect(purgeRule(synced, { central: "studio-mini" })).toEqual({ disabled: "Only the central host, studio-mini, can purge" });
+  });
+
+  it("is not offered with team files off, when the list has nothing of the sync, nor before the account is known", () => {
+    expect(purgeRule({ pages: [page("team/naming.md", "Naming")] }, { central: null })).toBeNull();
+    expect(purgeRule(synced, undefined)).toBeNull();
+  });
+
+  it("is offered with no page listed while the list has anything of the sync", () => {
+    expect(purgeRule({ pages: [], offline_hosts: [{ host: "air", since: 0 }] }, { central: null })).toEqual({});
+    expect(purgeRule({ pages: [], bad_names: ["team/Rules.md"] }, { central: null })).toEqual({});
+    expect(purgeRule({ pages: [], sync: { state: "offline", host: "studio-mini" } }, { central: "studio-mini" })).toEqual({ disabled: "Only the central host, studio-mini, can purge" });
+    expect(purgeRule({ pages: [], set_aside: [], bad_names: [], offline_hosts: [] }, { central: null })).toBeNull();
+  });
+
+  it("is offered for the copies left once every page is gone", () => {
+    expect(purgeRule({ pages: [], set_aside: [{ id: "aaaaaaaaaaaaaaaa", page: "team/gone.md", host: "air", at: 0 }] }, { central: null })).toEqual({});
+  });
+});
+
+describe("the words of a purge (10b)", () => {
+  const away = (...hosts: string[]) => ({ offline_hosts: hosts.map((host) => ({ host, since: 0 })) });
+  const naming = { kind: "page", path: "team/naming.md", title: "Naming" } as const;
+  const gone = { kind: "copies", path: "team/gone.md" } as const;
+  const wiki = { kind: "wiki", pages: 13, more: false } as const;
+
+  it("names the page and the workspace, and says that changes not synced yet go too", () => {
+    expect(purgeWords(naming, "Personal", {})).toEqual({
+      title: 'Purge "Naming"?',
+      path: "team/naming.md",
+      body: "This removes the page from the wiki of Personal on every host, along with its day copies and set-aside copies. Changes to it that other hosts haven't synced yet are removed too, and no copy is kept. It can't be undone.",
+      offline: null,
+      failed: "Couldn't purge the page",
+    });
+  });
+
+  it("names the old path of a page that is gone, its hidden characters said", () => {
+    expect(purgeWords(gone, "Personal", {})).toEqual({
+      title: 'Purge the copies of "team/gone.md"?',
+      path: null,
+      body: "This removes the page at this path from the wiki of Personal, if there is one, along with all its set-aside copies and day copies, on every host. Changes to this page that other hosts haven't synced yet are removed too, and no copy is kept. It can't be undone.",
+      offline: null,
+      failed: "Couldn't purge the copies",
+    });
+    expect(purgeWords({ kind: "copies", path: "team/a‮b.md" }, "Personal", {}).title).toBe('Purge the copies of "team/a\\u{202e}b.md"?');
+  });
+
+  it("counts the whole wiki's pages listed, with a + when the list is not whole, and says that pages this host can't list go too", () => {
+    expect(purgeWords(wiki, "Personal", {})).toEqual({
+      title: "Purge the whole wiki of Personal?",
+      path: null,
+      body: "This removes every page of the wiki on every host: the 13 listed here and any from projects this host doesn't have, along with their day copies and set-aside copies. Changes and new pages that other hosts haven't synced yet are removed too, and no copy is kept. It can't be undone.",
+      offline: null,
+      failed: "Couldn't purge the wiki",
+    });
+    expect(purgeWords({ ...wiki, pages: 1200, more: true }, "Personal", {}).body).toMatch(/^This removes every page of the wiki on every host: the 1,200\+ listed here and any from projects this host doesn't have, along with their day copies/);
+    expect(purgeWords({ ...wiki, pages: 1 }, "Personal", {}).body).toMatch(/^This removes every page of the wiki on every host: the one listed here and any from projects this host doesn't have, along with their day copies and set-aside copies\. Changes and new pages/);
+    expect(purgeWords({ ...wiki, pages: 0 }, "Personal", {}).body).toMatch(/^This removes every page of the wiki on every host, including any from projects this host doesn't have, along with their day copies and set-aside copies\. Changes and new pages/);
+    expect(purgeWords({ ...wiki, pages: 1 }, "Personal", away("air")).offline).toMatch(/Otherwise it removes these pages when it's back\.$/);
+  });
+
+  it("says what a host offline now does, while the sync line reports one", () => {
+    expect(purgeWords(naming, "Personal", away("air")).offline).toBe("air is offline. If its work matters, cancel and let it sync first. Otherwise it removes the page when it's back.");
+    expect(purgeWords(gone, "Personal", away("air")).offline).toBe("air is offline. If its work matters, cancel and let it sync first. Otherwise it removes the copies when it's back.");
+    expect(purgeWords(wiki, "Personal", away("air")).offline).toBe("air is offline. If its work matters, cancel and let it sync first. Otherwise it removes these pages when it's back.");
+  });
+
+  it("says it of several hosts", () => {
+    expect(purgeWords(naming, "Personal", away("air", "studio-mac")).offline).toBe("2 hosts are offline. If their work matters, cancel and let them sync first. Otherwise they remove the page when they're back.");
+    expect(purgeWords(wiki, "Personal", away("air", "studio-mac")).offline).toBe("2 hosts are offline. If their work matters, cancel and let them sync first. Otherwise they remove these pages when they're back.");
+  });
+});
+
+describe("the typed name of a whole-wiki purge (10b)", () => {
+  const wiki = { kind: "wiki", pages: 13, more: false } as const;
+  it("is the workspace's, in its letter case, spaces around it aside", () => {
+    expect(purgeConfirmed(wiki, "Personal", "Personal")).toBe(true);
+    expect(purgeConfirmed(wiki, "Personal", "  Personal ")).toBe(true);
+    expect(purgeConfirmed(wiki, "Personal", "personal")).toBe(false);
+    expect(purgeConfirmed(wiki, "Personal", "Person")).toBe(false);
+    expect(purgeConfirmed(wiki, "Personal", "")).toBe(false);
+    expect(purgeConfirmed(wiki, "", "")).toBe(false);
+  });
+
+  it("is asked for the whole wiki alone", () => {
+    expect(purgeConfirmed({ kind: "page", path: "team/naming.md", title: "Naming" }, "Personal", "")).toBe(true);
+    expect(purgeConfirmed({ kind: "copies", path: "team/gone.md" }, "Personal", "")).toBe(true);
+  });
+});
+
+describe("the list and the history after a purge (10b)", () => {
+  const copy = (id: string, of: string) => ({ id, page: of, host: "studio-mac", at: 0 });
+  const naming = page("team/naming.md", "Naming");
+  const release = page("team/release.md", "Release");
+  const list = { available: true, pages: [naming, release], more: false, set_aside: [copy("aaaaaaaaaaaaaaaa", "team/naming.md"), copy("bbbbbbbbbbbbbbbb", "team/gone.md")] };
+  const paths = (l: { pages: { path: string }[]; set_aside?: { page: string }[] }) => [l.pages.map((p) => p.path), (l.set_aside ?? []).map((c) => c.page)];
+
+  it("leaves a purged page and its copies out while the daemon's round has yet to remove them, and waits", () => {
+    const purged = [{ path: "team/naming.md", at: 1000 }];
+    const after = lessPurged(list, purged, 1500);
+    expect(paths(after.list)).toEqual([["team/release.md"], ["team/gone.md"]]);
+    expect(after.waiting).toEqual(purged);
+  });
+
+  it("leaves out everything of a whole-wiki purge, and the copies alone of a page that is gone", () => {
+    expect(paths(lessPurged(list, [{ path: null, at: 1000 }], 1500).list)).toEqual([[], []]);
+    expect(paths(lessPurged(list, [{ path: "team/gone.md", at: 1000 }], 1500).list)).toEqual([["team/naming.md", "team/release.md"], ["team/naming.md"]]);
+  });
+
+  it("waits no more once a list comes without them, so a page made again there shows", () => {
+    expect(lessPurged({ ...list, pages: [release], set_aside: [] }, [{ path: "team/naming.md", at: 1000 }], 3000).waiting).toEqual([]);
+  });
+
+  it("shows them again when 30 s have not removed them", () => {
+    const after = lessPurged(list, [{ path: "team/naming.md", at: 1000 }], 31_000);
+    expect(paths(after.list)).toEqual([["team/naming.md", "team/release.md"], ["team/naming.md", "team/gone.md"]]);
+    expect(after.waiting).toEqual([]);
+  });
+
+  it("has the list asked for again every 2 s meanwhile", () => {
+    expect(askAgainIn({}, null, [{ path: "team/naming.md", at: 1000 }])).toBe(2000);
+    expect(askAgainIn({}, null, [])).toBe(30_000);
+  });
+
+  it("goes back to the page read before, its own and its copies' entries gone", () => {
+    const gone = new Set(["team/naming.md", "conflicts/aaaaaaaaaaaaaaaa.md"]);
+    expect(historyWithout({ at: 2, paths: ["team/release.md", "team/naming.md", "conflicts/aaaaaaaaaaaaaaaa.md"] }, gone)).toEqual({ at: 0, paths: ["team/release.md"] });
+    expect(historyWithout({ at: 1, paths: ["index.md", "team/naming.md", "index.md", "team/release.md"] }, gone)).toEqual({ at: 0, paths: ["index.md", "team/release.md"] });
+    expect(historyWithout({ at: 0, paths: ["team/naming.md", "team/release.md"] }, gone)).toEqual({ at: 0, paths: ["team/release.md"] });
+    expect(historyWithout({ at: 0, paths: ["team/naming.md"] }, gone)).toEqual({ at: -1, paths: [] });
+  });
+});
+
+describe("a row changed on two hosts (10b)", () => {
+  it("says so to a screen reader, after its age or Stale line", () => {
+    const now = new Date(2026, 11, 5).getTime();
+    const changed = new Date(2026, 11, 4).getTime();
+    const p = { ...page("team/naming.md", "Naming", changed), two_hosts: "0123456789abcdef" };
+    expect(rowLabel(p, now)).toBe("Naming, changed 4 Dec 2026, changed on two hosts");
+    expect(rowLabel({ ...p, changed: new Date(2026, 0, 2).getTime() }, now)).toBe("Naming, stale, no change since 2 Jan 2026, changed on two hosts");
+    expect(rowLabel({ ...p, two_hosts: undefined }, now)).toBe("Naming, changed 4 Dec 2026");
+  });
+});
+
+describe("an open page that changed since it was read (10b)", () => {
+  const listed = page("team/naming.md", "Naming", 2000);
+  const read = (changed: number) => ({ path: "team/naming.md", read: { text: "# Naming\n", changed, cut: false } });
+
+  it("is read again at the change the list gives, when that is newer than the text shown", () => {
+    expect(newerChange(read(1000), listed)).toBe(2000);
+    expect(newerChange(read(2000), listed)).toBeNull();
+    expect(newerChange(read(3000), listed)).toBeNull();
+  });
+
+  it("is not while it is being read, when it could not be read, or when the list lacks it", () => {
+    expect(newerChange({ path: "team/naming.md" }, listed)).toBeNull();
+    expect(newerChange({ path: "team/naming.md", error: "no such page" }, listed)).toBeNull();
+    expect(newerChange(read(1000), undefined)).toBeNull();
+    expect(newerChange(null, listed)).toBeNull();
+    expect(newerChange({ ...read(1000), path: "conflicts/aaaaaaaaaaaaaaaa.md" }, listed)).toBeNull();
+  });
+
+  it("keeps its text on screen until the new one is read", () => {
+    const shown = readFinished(readStarted(NO_READS, "team/naming.md", 1), "team/naming.md", 1, { read: read(1000).read });
+    const again = readAgainStarted(shown, "team/naming.md", 2);
+    expect(again.page?.read?.changed).toBe(1000);
+    expect(readFinished(again, "team/naming.md", 2, { read: read(2000).read }).page?.read?.changed).toBe(2000);
+  });
+});
+
+describe("the purge dialog's text and buttons (10b)", () => {
+  const naming = { kind: "page", path: "team/a\u202eb.md", title: "Naming" } as const;
+  it("starts a page's with its path, hidden characters said, and ends with the hosts offline", () => {
+    const text = purgeMessage(purgeWords(naming, "Personal", { offline_hosts: [{ host: "air", since: 0 }] })).split("\n\n");
+    expect(text[0]).toBe("team/a\\u{202e}b.md");
+    expect(text[1]).toMatch(/^This removes the page from the wiki of Personal on every host/);
+    expect(text[2]).toMatch(/^air is offline\./);
+    expect(text).toHaveLength(3);
+    expect(purgeMessage(purgeWords({ kind: "copies", path: "team/gone.md" }, "Personal", {}))).toMatch(/^This removes the page at this path/);
+  });
+
+  it("offers Cancel until the purge runs, then Close, as it can't be called back", () => {
+    expect(purgeButtons(naming, false)).toEqual({ action: "Purge page", cancel: "Cancel" });
+    expect(purgeButtons(naming, true)).toEqual({ action: "Purging…", cancel: "Close" });
+  });
+});
+
+describe("the menu's words for a purge (10b)", () => {
+  it("are the dialog's action", () => {
+    expect(purgeAction({ kind: "page", path: "team/naming.md", title: "Naming" })).toBe("Purge page");
+    expect(purgeAction({ kind: "copies", path: "team/gone.md" })).toBe("Purge copies");
+    expect(purgeAction({ kind: "wiki", pages: 13, more: false })).toBe("Purge wiki");
   });
 });
