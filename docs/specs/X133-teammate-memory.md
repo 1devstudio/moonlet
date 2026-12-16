@@ -22,6 +22,7 @@ A teammate (X127) remembers nothing between chats but what it writes down. Each 
 The folder
 
 - [ ] A teammate's memory is the folder `memory` in its own folder: `MEMORY.md`, `TEAM.md`, `log/<day>.md`, `notes/<topic>.md` and `history/<day>/MEMORY.md`. It is made when the teammate's chat starts or its memory is first read.
+- [ ] A `MEMORY.md` the daemon cannot read as text (not UTF-8, say) is left as it is, never made empty: it is made only where no file is at all (tests `a_memory_file_that_cannot_be_read_is_left_as_it_is` in `team_memory.rs` and in `moonletd/tests/team.rs`).
 - [ ] `TEAM.md` is one file for all teammates of a workspace, kept by the daemon and copied into each teammate's folder. A teammate's rules deny it editing `TEAM.md` and `history`, in whatever letter case the path is written.
 - [ ] A new chat's first message tells the teammate how its memory works and quotes `MEMORY.md`, `TEAM.md`, the team wiki's `index.md` (X142, in a block marked as teammates' notes) and the logs of yesterday and today, each cut at its limit with "[… the rest is in the file]". An empty file is left out.
 

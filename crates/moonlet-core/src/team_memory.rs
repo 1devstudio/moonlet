@@ -1631,9 +1631,7 @@ pub fn ensure(dir: &Path, shared: &Path) -> Result<()> {
             std::fs::create_dir(&folder)?;
         }
     }
-    if read_in(&m, OWN).is_none() {
-        write(&m, OWN, "")?;
-    }
+    make_if_absent(&m, OWN)?;
     write(&m, TEAM, &read_shared(shared, TEAM).unwrap_or_default())?;
     // Every teammate writes the wiki, so what one put there keeps no
     // other's memory from being made, nor its chat from starting.
@@ -1654,24 +1652,28 @@ fn ensure_wiki(shared: &Path) -> Result<()> {
             std::fs::create_dir(&folder)?;
         }
     }
-    // Made only where no file is at all: one that cannot be read as text is
-    // still the team's, and is left as it is.
     let (home, rel) = in_team(shared, "wiki/index.md")?;
-    let index = confined(&home, &rel)?;
-    match std::fs::symlink_metadata(&index) {
+    make_if_absent(&home, &rel)
+}
+
+/// Makes an empty `root/rel` only where no file is at all: one that cannot
+/// be read as text is still its owner's, and is left as it is, with a warning.
+fn make_if_absent(root: &Path, rel: &str) -> Result<()> {
+    let file = confined(root, rel)?;
+    match std::fs::symlink_metadata(&file) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             use std::os::unix::fs::OpenOptionsExt;
             // Made only while still absent: a file made since, by an editor
-            // or a sync, is the team's and kept as it is.
-            let made = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&index);
+            // or a sync, is kept as it is.
+            let made = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&file);
             match made {
                 Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e.into()),
                 _ => {}
             }
         }
         Err(e) => return Err(e.into()),
-        Ok(_) if read_in(&home, &rel).is_none() => {
-            tracing::warn!("the team's index {} cannot be read as text; left as it is", index.display());
+        Ok(_) if read_in(root, rel).is_none() => {
+            tracing::warn!("{} cannot be read as text; left as it is", file.display());
         }
         Ok(_) => {}
     }
@@ -2823,6 +2825,35 @@ mod tests {
             ensure(&dir, &shared).unwrap();
             assert_eq!(std::fs::read(&index).unwrap(), bytes);
         }
+    }
+
+    /// X133: a `MEMORY.md` that cannot be read as text is still the
+    /// teammate's: it is kept as it is, never made empty. One that is
+    /// missing is made empty and private; a link in its place is neither
+    /// followed nor replaced.
+    #[test]
+    fn a_memory_file_that_cannot_be_read_is_left_as_it_is() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let (root, dir, shared) = folders();
+        let own = memory(&dir).join("MEMORY.md");
+
+        let binary = b"GOOD-LINE\n\xff\xfe\x00\x01binary\x80\n".to_vec();
+        std::fs::write(&own, &binary).unwrap();
+        ensure(&dir, &shared).unwrap();
+        assert_eq!(std::fs::read(&own).unwrap(), binary);
+
+        std::fs::remove_file(&own).unwrap();
+        ensure(&dir, &shared).unwrap();
+        assert_eq!(std::fs::read(&own).unwrap(), b"");
+        assert_eq!(std::fs::metadata(&own).unwrap().permissions().mode() & 0o777, 0o600);
+
+        let target = root.path().join("elsewhere.md");
+        std::fs::write(&target, "the user's own file\n").unwrap();
+        std::fs::remove_file(&own).unwrap();
+        symlink(&target, &own).unwrap();
+        assert!(ensure(&dir, &shared).is_err());
+        assert_eq!(std::fs::read_link(&own).unwrap(), target);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "the user's own file\n");
     }
 
     /// Security review 2026-12-05: a rule reads `*`, `[` and the like in
