@@ -2067,6 +2067,30 @@ mod tests {
         gone_everywhere(&mut c, &mut lap, &mut mini, through + 10, SHOP, "put back");
     }
 
+    /// X142 10d: a page of a project every host knows, written on one before
+    /// a purge of it or of the whole wiki and never sent: the purge takes it
+    /// as any other, and no host keeps its text. Written again after the
+    /// purge it is a new page, which stays and reaches every host.
+    #[test]
+    fn a_page_never_sent_goes_with_a_purge_made_after_it_was_written() {
+        const NEW: &str = "projects/shop/new.md";
+        for whole in [false, true] {
+            let case = format!("whole: {whole}");
+            let (mut c, mut lap, mut mini, _) = shop_everywhere();
+            lap.write(NEW, "never sent");
+            let after = c.purge_now((!whole).then_some(NEW));
+            gone_everywhere(&mut c, &mut lap, &mut mini, after, NEW, &case);
+            assert!([&c.store, &lap.store, &mini.store].iter().all(|s| s.get(&sha(b"never sent")).is_none()), "{case}");
+            lap.write(NEW, "written after the purge");
+            for at in [30, 40] {
+                lap.round(&mut c, after + at).unwrap();
+                mini.round(&mut c, after + at + 1).unwrap();
+                c.own_round(after + at + 2);
+            }
+            assert_eq!([c.page(NEW), lap.page(NEW), mini.page(NEW)], [(); 3].map(|()| Some("written after the purge".to_string())), "{case}");
+        }
+    }
+
     /// X142 10d: the copy set aside of a purged page is kept in no
     /// leftovers: its path does not say which page it is of.
     #[test]
