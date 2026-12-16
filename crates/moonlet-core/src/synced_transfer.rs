@@ -518,7 +518,9 @@ fn purge_pages(m: &mut Member, mine: &mut Manifest, folder: &Folder) -> anyhow::
     let new_project = m.projects.iter().any(|p| m.seen.projects.as_ref().is_none_or(|had| !had.contains(p)));
     if m.seen.purged != *folder.purges || new_project {
         let behind = &m.seen.behind;
-        purged.extend(purge_unnamed(m, folder, &|path| mine.contains_key(path) || behind.contains_key(path))?);
+        // A record of none says no version of what is there, if anything.
+        let named = |path: &str| behind.get(path).map_or_else(|| mine.contains_key(path), Option::is_some);
+        purged.extend(purge_unnamed(m, folder, &named)?);
     }
     Ok(purged)
 }
@@ -1998,6 +2000,69 @@ mod tests {
         }
         assert_eq!([lap.page(SHOP), mini.page(SHOP)], [(); 2].map(|()| Some("made again".to_string())));
         assert!(!c.head.files.iter().any(|(p, v)| p.starts_with("conflicts/") && v.blob.is_some()), "nothing set aside");
+    }
+
+    /// X142 10d: the same when the host hears of the purge only after its
+    /// resync: the head names the page made again, not the old text.
+    #[test]
+    fn a_purge_heard_after_a_resync_reaches_the_old_text_of_a_page_made_again() {
+        let (mut c, mut lap, mut mini, _) = shop_everywhere();
+        mini.projects.clear();
+        let after = c.purge_now(Some(SHOP));
+        lap.round(&mut c, after).unwrap();
+        lap.write(SHOP, "made again");
+        lap.round(&mut c, after + 1).unwrap();
+        let purges = std::mem::take(&mut c.purges);
+        mini.resync(&c, after + 2);
+        c.purges = purges;
+        mini.round(&mut c, after + 3).unwrap();
+        mini.projects.push("shop".into());
+        for at in [10, 20] {
+            mini.round(&mut c, after + at).unwrap();
+            lap.round(&mut c, after + at + 1).unwrap();
+        }
+        assert_eq!([lap.page(SHOP), mini.page(SHOP)], [(); 2].map(|()| Some("made again".to_string())));
+        assert!(!c.head.files.iter().any(|(p, v)| p.starts_with("conflicts/") && v.blob.is_some()), "nothing set aside");
+    }
+
+    /// X142 10d: a page whose version a purge does not reach stays, though
+    /// its file is older than the purge: a known version counts, never the
+    /// file's time.
+    #[test]
+    fn a_page_of_a_known_version_stays_whatever_its_files_time() {
+        let (mut c, mut lap, mut mini, _) = shop_everywhere();
+        let now = crate::account::now_ms();
+        lap.write("team/b.md", "stamped after the purge");
+        for at in [10_000, 10_010] {
+            lap.round(&mut c, now + at).unwrap();
+            mini.round(&mut c, now + at + 1).unwrap();
+        }
+        c.purges = Purges::new([Purge::folder("wiki", "ws-1", stamp(now + 5_000, 0, "central"))]);
+        c.store.purge(&mut c.head, &c.purges, &BTreeSet::new()).unwrap();
+        for at in [20_000, 20_010] {
+            lap.round(&mut c, now + at).unwrap();
+            mini.round(&mut c, now + at + 1).unwrap();
+        }
+        assert_eq!([lap.page("team/a.md"), mini.page("team/a.md")], [None, None]);
+        assert_eq!([lap.page("team/b.md"), mini.page("team/b.md")], [(); 2].map(|()| Some("stamped after the purge".to_string())));
+    }
+
+    /// X142 10d: a file older than its purge put back under a project this
+    /// host does not know, after the purge was applied here (its stamp is
+    /// from a clock ahead): it goes as the project is known again, before
+    /// it is offered.
+    #[test]
+    fn a_purged_file_put_back_goes_before_a_project_known_again_is_offered() {
+        let (mut c, mut lap, mut mini, _) = shop_everywhere();
+        mini.projects.clear();
+        let through = crate::account::now_ms() + 60_000;
+        c.purges = Purges::new([Purge::new("wiki", "ws-1", SHOP, stamp(through, 0, "central"))]);
+        c.store.purge(&mut c.head, &c.purges, &BTreeSet::new()).unwrap();
+        mini.round(&mut c, through + 1).unwrap();
+        mini.round(&mut c, through + 2).unwrap();
+        mini.write(SHOP, "the old text");
+        mini.projects.push("shop".into());
+        gone_everywhere(&mut c, &mut lap, &mut mini, through + 10, SHOP, "put back");
     }
 
     /// X142 10d: the copy set aside of a purged page is kept in no
