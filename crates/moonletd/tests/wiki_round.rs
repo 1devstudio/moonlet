@@ -901,6 +901,61 @@ async fn the_apps_switch_and_purge_reach_every_host() {
     assert!([&on_mini, &on_book, &on_air].iter().all(|w| text(w, "naming.md").is_none()), "never back");
 }
 
+const SECRET: &str = "# Secret\nnever to be kept\n";
+
+/// Three Macs in step with a page `secret.md`, a page `naming.md`, both in
+/// a day's copy too, and the head as it is now kept as a night's copy.
+async fn in_step_with_a_secret() -> (Daemon, Daemon, Daemon, String) {
+    let (mini, book, air) = account_with(DAYS).await;
+    let ws = workspaces(&mini).await.remove(0);
+    let on_mini = wiki_of(&mini, &ws);
+    for (page, words) in [("secret.md", SECRET), ("naming.md", "# Naming\n")] {
+        std::fs::write(on_mini.join("team").join(page), words).unwrap();
+        day_page(&on_mini, "2026-12-10", page, words);
+    }
+    switch(&mini, &ws, true).await;
+    let all = [&mini, &book, &air];
+    within(Duration::from_secs(30), "the pages, their day and their heads on every host", || async {
+        all.iter().all(|d| {
+            let w = wiki_of(d, &ws);
+            let there = |page: &str| text(&w, page).is_some() && day_text(&w, "2026-12-10", page).is_some();
+            there("secret.md") && there("naming.md") && std::fs::read_to_string(store_of(d, &ws).join("head.json")).is_ok_and(|h| h.contains("secret.md"))
+        })
+    })
+    .await;
+    for d in all {
+        let store = store_of(d, &ws);
+        std::fs::create_dir_all(store.join("nights")).unwrap();
+        std::fs::copy(store.join("head.json"), store.join("nights/2026-12-10.json")).unwrap();
+    }
+    (mini, book, air, ws)
+}
+
+/// Turns workspace `ws`'s team files on or off, as the central host's app.
+async fn switch(mini: &Daemon, ws: &str, on: bool) {
+    let _: Value = mini.call("team.set_files", json!({ "workspace": ws, "enabled": on })).await;
+}
+
+/// X142 12: a purge asked for while team files are off is refused, with
+/// the reason, and leaves no record: on again, the page stays everywhere.
+#[tokio::test]
+async fn a_purge_asked_for_while_team_files_are_off_is_refused_and_leaves_no_record() {
+    let (mini, book, air, ws) = in_step_with_a_secret().await;
+    switch(&mini, &ws, false).await;
+    for path in [json!("team/secret.md"), Value::Null] {
+        let refused = mini.try_call("team.purge_folder", json!({ "workspace": ws, "path": path })).await.unwrap_err();
+        assert!(refused.contains("Purge works only while wiki sync is on"), "{refused}");
+    }
+    switch(&mini, &ws, true).await;
+    std::fs::write(wiki_of(&book, &ws).join("team/after.md"), "# After\n").unwrap();
+    let all = [&mini, &book, &air];
+    within(Duration::from_secs(30), "a new page on every host", || async { all.iter().all(|d| text(&wiki_of(d, &ws), "after.md").is_some()) }).await;
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    for d in all {
+        assert_eq!(text(&wiki_of(d, &ws), "secret.md").as_deref(), Some(SECRET));
+    }
+}
+
 /// X142 11: a purge of the whole wiki takes a file no version is known of,
 /// such as a page of a project the Mac does not know; the Mac's log says
 /// how many it took, and names none.
