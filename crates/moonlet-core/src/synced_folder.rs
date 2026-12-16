@@ -646,10 +646,10 @@ impl Purges {
         self.0.is_empty()
     }
 
-    /// Whether a purge reaches the file of `path`, last changed at
-    /// `changed_ms`, of which no version is known.
-    pub fn reaches_file(&self, kind: &str, workspace: &str, path: &str, changed_ms: u64) -> bool {
-        [purge_hash(kind, workspace, path), purge_hash(kind, workspace, "")].iter().any(|h| self.0.get(h).is_some_and(|s| s.ms >= changed_ms))
+    /// The hash of the purge that reaches the file of `path`, last changed
+    /// at `changed_ms`, of which no version is known.
+    pub fn reaches_file(&self, kind: &str, workspace: &str, path: &str, changed_ms: u64) -> Option<[u8; 32]> {
+        [purge_hash(kind, workspace, path), purge_hash(kind, workspace, "")].into_iter().find(|h| self.0.get(h).is_some_and(|s| s.ms >= changed_ms))
     }
 
     /// Whether a purge removes `path` from day `day`'s copy of the folder

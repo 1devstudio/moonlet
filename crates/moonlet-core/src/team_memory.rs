@@ -1407,6 +1407,34 @@ pub fn wiki_bad_names(shared: &Path, projects: &[String]) -> Vec<String> {
     bad
 }
 
+/// The names in folder `rel` under `home`, when it is a real folder: one
+/// past the wiki's most entries at most.
+fn names_in(home: &Path, rel: &str) -> impl Iterator<Item = String> {
+    let folder = confined(home, rel).ok().filter(|d| std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir()));
+    let entries = folder.and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten().take(WIKI_MOST_ENTRIES + 1);
+    entries.filter_map(|e| e.file_name().to_str().map(str::to_string))
+}
+
+/// Every file in the wiki of `shared` that has a synced page's
+/// [shape](is_synced_wiki_path), whatever its project, and when it changed
+/// (its change time, ms): what a purge may reach (X142 10d). No link is
+/// followed, and no file is read. Refused when the wiki holds more entries
+/// than are looked at.
+pub fn wiki_files_by_shape(shared: &Path) -> Result<Vec<(String, u64)>> {
+    let Ok((home, rel)) = in_team(shared, "wiki") else { return Ok(Vec::new()) };
+    let projects: Vec<String> = names_in(&home, &format!("{rel}/projects")).filter(|n| is_wiki_slug(n)).collect();
+    let (home, rel, mut pages, more) = wiki_paths(shared, &projects);
+    pages.extend(names_in(&home, &format!("{rel}/conflicts")).map(|n| format!("conflicts/{n}")).filter(|p| crate::synced_folder::is_set_aside(p)));
+    if more || pages.len() > WIKI_MOST_ENTRIES {
+        bail!("the wiki holds more than {WIKI_MOST_ENTRIES} entries");
+    }
+    let changed = |path: &str| {
+        let meta = std::fs::symlink_metadata(confined(&home, &format!("{rel}/{path}")).ok()?).ok().filter(|m| m.is_file())?;
+        Some(u64::try_from(page_stat(&meta).1 / 1_000_000).unwrap_or(0))
+    };
+    Ok(pages.into_iter().filter_map(|p| changed(&p).map(|at| (p, at))).collect())
+}
+
 /// Every page of the team's wiki in `shared`, its stat and its bytes, for
 /// the copy each host syncs (X142 6b): read only as files, through no link.
 /// A page `same` says is unchanged since its stat is not read (its bytes
@@ -1423,12 +1451,7 @@ pub fn wiki_files(shared: &Path, projects: &[String], same: &dyn Fn(&str, PageSt
         bail!("the wiki holds more than {WIKI_MOST_ENTRIES} entries");
     }
     // The copies set aside, from `conflicts/` when it is a real folder.
-    let conflicts = confined(&home, &format!("{rel}/conflicts")).ok().filter(|d| std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir()));
-    for e in conflicts.and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten().take(WIKI_MOST_ENTRIES + 1) {
-        if let Some(path) = e.file_name().to_str().map(|n| format!("conflicts/{n}")).filter(|p| crate::synced_folder::is_set_aside(p)) {
-            pages.push(path);
-        }
-    }
+    pages.extend(names_in(&home, &format!("{rel}/conflicts")).map(|n| format!("conflicts/{n}")).filter(|p| crate::synced_folder::is_set_aside(p)));
     if pages.len() > WIKI_MOST_ENTRIES {
         bail!("the wiki holds more than {WIKI_MOST_ENTRIES} entries");
     }
