@@ -213,7 +213,10 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
   useEffect(() => {
     const back = wasInSettings.current && !inSettings;
     wasInSettings.current = inSettings;
-    if (back) listWiki(call, workspace).then(take, () => {});
+    if (!back) return;
+    let live = true;
+    listWiki(call, workspace).then((l) => live && take(l), () => {});
+    return () => void (live = false);
   }, [inSettings, call, workspace, take]);
 
   const readPage = useCallback(
