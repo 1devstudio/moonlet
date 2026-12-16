@@ -225,6 +225,9 @@ fn init_logging() {
     if let Some(dir) = log.parent() {
         let _ = moonlet_core::paths::ensure_private_dir(dir);
     }
+    // A line that cannot be written is dropped. Told on stderr, it would
+    // panic where stderr fails too, with the log file locked, and every
+    // later line would then panic as well.
     match std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -233,9 +236,10 @@ fn init_logging() {
         Ok(file) => tracing_subscriber::fmt()
             .with_env_filter(filter)
             .with_ansi(false)
+            .log_internal_errors(false)
             .with_writer(std::sync::Mutex::new(file))
             .init(),
-        Err(_) => tracing_subscriber::fmt().with_env_filter(filter).init(),
+        Err(_) => tracing_subscriber::fmt().with_env_filter(filter).log_internal_errors(false).init(),
     }
 }
 

@@ -14,6 +14,8 @@ export interface ConfirmOptions {
   action: string;
   cancel?: string;
   variant?: ConfirmVariant | ((checked: boolean) => ConfirmVariant);
+  /** Enter cancels: the focus starts on Cancel instead of the action (X142 12). */
+  start?: "cancel";
   /** An option shown at the footer's left, such as "Also delete the branch". */
   checkbox?: { label: string; checked?: boolean };
   /** A second way to confirm, before the action, such as "Push, then

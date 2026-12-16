@@ -1972,10 +1972,6 @@ pub fn attach_account(daemon: &Arc<crate::daemon::Daemon>) {
     if daemon.link.info().central.is_none() {
         daemon.sessions.referee_permissions(None);
     }
-    // Setups that wait here, for the apps on other members, and those
-    // approved while this host was away (X60).
-    daemon.sync.report_setups();
-    daemon.sync.run_approved_setups();
 }
 
 /// A routing call from member `from`, passed on by the central host (X89):

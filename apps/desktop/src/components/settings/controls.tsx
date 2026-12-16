@@ -44,7 +44,7 @@ export function Card({ children, className, danger }: { children: ReactNode; cla
 }
 
 /** A setting: label and hint on the left, its control on the right. */
-export function Row({ label, hint, labelId, htmlFor, children, setting }: { label: ReactNode; hint?: ReactNode; labelId?: string; htmlFor?: string; children?: ReactNode; setting?: string }) {
+export function Row({ label, hint, hintId, labelId, htmlFor, children, setting }: { label: ReactNode; hint?: ReactNode; hintId?: string; labelId?: string; htmlFor?: string; children?: ReactNode; setting?: string }) {
   return (
     <div data-setting={setting} className="flex items-center gap-6 px-4 py-3.5">
       <div className="flex min-w-0 flex-1 flex-col gap-[3px]">
@@ -57,20 +57,25 @@ export function Row({ label, hint, labelId, htmlFor, children, setting }: { labe
             {label}
           </span>
         )}
-        {hint && <span className="ui-text-12 text-muted">{hint}</span>}
+        {hint && (
+          <span id={hintId} className="ui-text-12 text-muted">
+            {hint}
+          </span>
+        )}
       </div>
       {children}
     </div>
   );
 }
 
-export function Switch({ on, onChange, labelledBy, disabled }: { on: boolean; onChange: (on: boolean) => void; labelledBy: string; disabled?: boolean }) {
+export function Switch({ on, onChange, labelledBy, describedBy, disabled }: { on: boolean; onChange: (on: boolean) => void; labelledBy: string; describedBy?: string; disabled?: boolean }) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={on}
       aria-labelledby={labelledBy}
+      aria-describedby={describedBy}
       disabled={disabled}
       onClick={() => onChange(!on)}
       className={cx("relative h-[18px] w-8 shrink-0 rounded-[9px] transition-colors disabled:cursor-not-allowed disabled:opacity-40", on ? "bg-accent" : "bg-[#3a3a3a]")}

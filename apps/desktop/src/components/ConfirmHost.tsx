@@ -38,6 +38,7 @@ function OpenConfirm({ pending }: { pending: PendingConfirm }) {
       alt={o.alt}
       onAlt={() => answerConfirm(true, checked, true)}
       checking={o.checking}
+      start={o.start}
       width={o.sessions ? 560 : o.unpushed ? 520 : undefined}
       onConfirm={() => answerConfirm(true, checked)}
       onCancel={() => answerConfirm(false, checked)}
