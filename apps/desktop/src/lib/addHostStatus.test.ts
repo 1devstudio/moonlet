@@ -51,4 +51,10 @@ describe("adding a host from Settings › Machines (X43, X57)", () => {
     report.status(studio("connected"));
     expect(useStore.getState().hosts["studio-mini"]?.status).toBe("connected");
   });
+
+  it("a host added again does not keep what was listed before its add", async () => {
+    useStore.setState({ hosts: { "studio-mini": { ...studio("error"), daemon_version: "0.1.30" } } });
+    await addHost(() => Promise.resolve(studio("connecting")));
+    expect(useStore.getState().hosts["studio-mini"]).toEqual(studio("connecting"));
+  });
 });

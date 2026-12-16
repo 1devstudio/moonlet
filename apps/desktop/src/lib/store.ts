@@ -1658,9 +1658,14 @@ g.__moonletOnEvent = handleEvent;
 
 /** Adds a host: runs the add or pair call and lists the host it answers with. */
 export async function addHost(add: () => Promise<HostInfo>): Promise<void> {
+  const before = useStore.getState().hosts;
   const info = await add();
-  // A status reported while the call was answering is newer than its answer.
-  useStore.setState((s) => ({ hosts: { ...s.hosts, [info.id]: s.hosts[info.id] ?? info } }));
+  useStore.setState((s) => {
+    // An entry reported while the call ran is newer than its answer; one that was listed before is not.
+    const now = s.hosts[info.id];
+    const reported = now && now !== before[info.id];
+    return { hosts: { ...s.hosts, [info.id]: reported ? now : info } };
+  });
 }
 
 export async function startStore() {
