@@ -2199,7 +2199,7 @@ fn wiki_of(d: &Daemon, ws: &str) -> std::path::PathBuf {
 /// With team files off, nothing goes.
 #[tokio::test]
 async fn a_wiki_page_written_on_one_mac_reaches_the_others_once_team_files_are_on() {
-    let fast = [("MOONLET_TEST_TEAM_WATCH_MS", "200")];
+    let fast = [("MOONLET_TEST_TEAM_WATCH_MS", "200"), ("MOONLET_TEST_WIKI_EVERY_MS", "200")];
     let (mut mini, addr, book, air) = account_with(&fast, &fast).await;
     let ws: Vec<Value> = mini.call("workspace.list", json!({})).await;
     let ws = ws[0]["id"].as_str().unwrap().to_string();

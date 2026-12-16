@@ -413,6 +413,8 @@ fn run_daemon(
         daemon.follow_team();
         // Design systems and designs on every member of the account (X71).
         daemon.keep_design_copies();
+        // Each workspace's wiki between the Macs (X142 8).
+        daemon.follow_wiki();
         daemon.keep_session_copies();
         // The Mac's sleep hands its sessions to the central host (X73).
         power::spawn(daemon.clone());

@@ -284,6 +284,19 @@ pub fn is_wiki_page(path: &str, projects: &[String]) -> bool {
     }
 }
 
+/// Whether a change at `rel`, a path under the team's shared folder
+/// (`<workspace>/wiki/...`), can change what a wiki round sends (X142 8):
+/// a Markdown file in a workspace's wiki, or a folder there, never a dot
+/// file such as `.DS_Store` or an editor's, nor anything outside `wiki/`.
+pub fn touches_wiki(rel: &str) -> bool {
+    let mut parts = rel.split('/');
+    let (Some(ws), Some("wiki")) = (parts.next(), parts.next()) else { return false };
+    let rest: Vec<&str> = parts.collect();
+    let Some(last) = rest.last() else { return false };
+    let named = |p: &&str| !p.is_empty() && !p.starts_with('.');
+    named(&ws) && ws != ".." && rest.iter().all(named) && (!last.contains('.') || last.to_ascii_lowercase().ends_with(".md"))
+}
+
 /// Whether `path` is a file the wiki syncs between hosts (X142 7a): a
 /// [page](is_wiki_page), or a copy the central host set aside
 /// (`conflicts/<16 hex>.md`). Only sync reads and writes the copies: no
@@ -2599,6 +2612,17 @@ mod tests {
     }
 
     /// The wiki's list once the index has read every page.
+    /// X142 8: only a change that can reach a wiki round starts one.
+    #[test]
+    fn only_a_change_in_a_wiki_starts_a_round() {
+        for rel in ["ws1/wiki/index.md", "ws1/wiki/team/naming.md", "ws1/wiki/projects/shop/x.md", "ws1/wiki/conflicts/0123456789abcdef.md", "ws1/wiki/team", "ws1/wiki/Team/Bad.MD"] {
+            assert!(touches_wiki(rel), "{rel}");
+        }
+        for rel in ["ws1/wiki/.DS_Store", "ws1/wiki/team/.naming.md.swp", "ws1/wiki/team/naming.md~", "ws1/wiki/team/notes.txt", "ws1/TEAM.md", "ws1/other/x.md", "ws1", "ws1/wiki", "ws1/wiki/.hidden/x.md", "../ws1/wiki/x.md"] {
+            assert!(!touches_wiki(rel), "{rel}");
+        }
+    }
+
     fn indexed_list(shared: &Path, projects: &[String]) -> WikiList {
         let mut index = WikiIndex::default();
         index.refresh(shared, projects, &mut { u64::MAX });

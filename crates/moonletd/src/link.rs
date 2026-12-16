@@ -453,7 +453,10 @@ pub struct WorkerLink {
     /// exchange says (X71).
     in_step: Mutex<Weak<Host>>,
     /// Told once a link's first account exchange is done.
-    on_in_step: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
+    on_in_step: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
+    /// Told each time this Mac registers with its central host: at every
+    /// link up, the same link back after a drop included.
+    on_up: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
     /// The copies this Mac keeps, which the link serves (X60).
     sync: std::sync::OnceLock<Weak<crate::sync::LiveCopies>>,
     /// Routed commands this machine runs for its central host (X62).
@@ -496,7 +499,8 @@ impl WorkerLink {
             clocks: Mutex::new(Clocks::default()),
             not_syncing: Mutex::new(None),
             in_step: Mutex::new(Weak::new()),
-            on_in_step: std::sync::OnceLock::new(),
+            on_in_step: Mutex::new(Vec::new()),
+            on_up: Mutex::new(Vec::new()),
             sync: std::sync::OnceLock::new(),
             runs: std::sync::OnceLock::new(),
             forwarder: std::sync::OnceLock::new(),
@@ -1142,6 +1146,10 @@ impl WorkerLink {
                 if let Some(sync) = self.sync() {
                     sync.link_up();
                 }
+                let up = self.on_up.lock().unwrap().clone();
+                for f in up {
+                    f();
+                }
                 tokio::spawn(self.clone().keep_account(host.clone()));
                 // A cloud machine reports its machine setup (X63).
                 if self.store.lock().unwrap().worker().cloud {
@@ -1226,9 +1234,16 @@ impl WorkerLink {
         self.in_step.lock().unwrap().upgrade().is_some_and(|h| Arc::ptr_eq(&h, &host))
     }
 
-    /// Calls `f` each time a link's first account exchange is done.
+    /// Calls `f` each time a link's first account exchange is done, after
+    /// whatever was asked before: design copies and the wiki both follow it.
     pub fn on_account_in_step(&self, f: impl Fn() + Send + Sync + 'static) {
-        let _ = self.on_in_step.set(Box::new(f));
+        self.on_in_step.lock().unwrap().push(Arc::new(f));
+    }
+
+    /// Calls `f` each time this Mac registers with its central host: when
+    /// the link comes up, and back up after it dropped.
+    pub fn on_link_up(&self, f: impl Fn() + Send + Sync + 'static) {
+        self.on_up.lock().unwrap().push(Arc::new(f));
     }
 
     /// The first exchange on `host` is done, or there is none to make.
@@ -1237,10 +1252,12 @@ impl WorkerLink {
             return;
         }
         let was = std::mem::replace(&mut *self.in_step.lock().unwrap(), Arc::downgrade(host));
-        if !was.upgrade().is_some_and(|h| Arc::ptr_eq(&h, host))
-            && let Some(f) = self.on_in_step.get()
-        {
-            f();
+        if !was.upgrade().is_some_and(|h| Arc::ptr_eq(&h, host)) {
+            // Called with the list let go of: a callback may ask for more.
+            let all = self.on_in_step.lock().unwrap().clone();
+            for f in all {
+                f();
+            }
         }
     }
 
