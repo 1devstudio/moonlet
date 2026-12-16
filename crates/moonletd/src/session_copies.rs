@@ -94,6 +94,12 @@ const HEAD: usize = 256;
 /// for the rest of the message. A longer one goes as a pack.
 const CHAT_MAX: usize = moonlet_proto::MAX_FRAME_LEN - 64 * 1024;
 
+/// Whether `chats`, with the paths of their `transcripts`, are too long for
+/// one answer.
+pub fn too_long(chats: &[m::SessionCopyChat], transcripts: &[String]) -> bool {
+    serde_json::to_vec(&(chats, transcripts)).map_or(true, |json| json.len() > CHAT_MAX)
+}
+
 /// How many bytes of a transcript file go in one `session.transcript`.
 const CHUNK: usize = 4 * 1024 * 1024;
 
@@ -2811,6 +2817,20 @@ impl SessionCopies {
         held.given.clone()
     }
 
+    /// `session.chat_fetch` from member `worker`, which owns the session
+    /// now: one of its chats as this host gave it, as JSON. They are kept,
+    /// unchanged, until that member opens the session, which it does only
+    /// once it runs it.
+    pub fn given_chat(&self, worker: &str, r: &m::SessionChatFetch) -> Result<Vec<u8>, RpcError> {
+        self.owned_by(&r.session, worker)?;
+        let data = self.data.lock().unwrap();
+        let given = data.held.get(&r.session).filter(|h| h.owner == worker).and_then(|h| h.given.as_ref());
+        let chat = given
+            .and_then(|chats| chats.iter().find(|c| c.terminal == r.terminal))
+            .ok_or_else(|| RpcError::new("not_given", "this host did not give that chat"))?;
+        serde_json::to_vec(&chat.state).map_err(|e| RpcError::new("internal", e.to_string()))
+    }
+
     /// `session.transcript_fetch` from member `worker`, which owns the
     /// session now: the bytes of one of its transcript files, as this host,
     /// the session's former owner, has them.
@@ -3067,6 +3087,21 @@ impl SessionCopies {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chats_are_too_long_for_one_answer_with_the_transcript_paths_counted() {
+        // One answer holds 16,711,680 bytes: 16 MiB less 64 KiB.
+        let chat = serde_json::json!({
+            "terminal": 3,
+            "state": { "status": "done", "items": [{ "id": "m1", "kind": "assistant", "ts": 1, "text": "x".repeat(16_600_000) }] },
+        });
+        let chats: Vec<m::SessionCopyChat> = vec![serde_json::from_value(chat).unwrap()];
+        let paths = |n: usize| vec!["t".repeat(100); n];
+        assert!(!too_long(&chats, &[]));
+        // About 10 KB of paths still fit, 120 KB do not.
+        assert!(!too_long(&chats, &paths(100)));
+        assert!(too_long(&chats, &paths(1_200)));
+    }
 
     #[test]
     fn saves_queued_while_one_is_written_go_to_the_disk_as_the_latest_and_a_failed_one_is_tried_again() {

@@ -894,6 +894,7 @@ fn request_timeout(method: &str) -> Duration {
         || method == moonlet_proto::methods::SESSION_CHAT_PACK
         || method == moonlet_proto::methods::SESSION_TRANSCRIPT
         || method == moonlet_proto::methods::SESSION_TRANSCRIPT_FETCH
+        || method == moonlet_proto::methods::SESSION_CHAT_FETCH
         || method == moonlet_proto::methods::FOLDER_PUT
     {
         // A copy's first pack can be a whole repository's history (X60,

@@ -273,6 +273,8 @@ pub const SESSION_GIVE_BACK: &str = "session.give_back";
 /// A member fetches one of a session's transcript files from the central
 /// host, once it owns the session (X73).
 pub const SESSION_TRANSCRIPT_FETCH: &str = "session.transcript_fetch";
+/// One chat of a session just taken, too long for `session.take`'s reply (X73).
+pub const SESSION_CHAT_FETCH: &str = "session.chat_fetch";
 /// The app brings a session another member runs to this Mac (X73).
 pub const SESSION_BRING: &str = "session.bring";
 /// A member going to sleep hands its sessions to the central host (X73).
@@ -1665,6 +1667,11 @@ pub struct SessionTake {
     /// since; otherwise `busy` or `used`.
     #[serde(default)]
     pub returning: bool,
+    /// The member can fetch the chats one by one (`session.chat_fetch`)
+    /// when together they are too long for the reply. False from a member
+    /// from before.
+    #[serde(default)]
+    pub chats_apart: bool,
 }
 
 /// `session.take`'s reply: the new ownership number, the session's chats
@@ -1674,6 +1681,24 @@ pub struct SessionTaken {
     pub epoch: u64,
     pub chats: Vec<SessionCopyChat>,
     pub transcripts: Vec<String>,
+    /// The session's chats, in their order, when together they are too long
+    /// for this reply: `chats` is then empty, and each is fetched with
+    /// `session.chat_fetch`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apart: Vec<TerminalId>,
+}
+
+/// `session.chat_fetch {session, terminal}` → `{pack}` (X73): one chat of a
+/// session the central host just gave the member, its state as JSON.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionChatFetch {
+    pub session: String,
+    pub terminal: TerminalId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionChatFetched {
+    pub pack: u32,
 }
 
 /// `session.transcript_fetch {session, file}` → `{pack}` (X73).
