@@ -571,19 +571,21 @@ pub fn load_mine(store: &Store, clock: &mut Log, now_ms: u64) -> anyhow::Result<
 /// changed since the last round: for a central host that lost what it
 /// took (refused the last offer as missing a blob).
 pub fn offer_round(m: &mut Member, mine: &mut Manifest, folder: &Folder, clock: &mut Log, now_ms: u64, every_blob: bool) -> anyhow::Result<Offer> {
-    // The store first, then the pages and `mine`: a cleanup that fails
-    // leaves `mine` naming what is to purge, so the next round does it
-    // again. Before the round sends or takes anything: no blob of it is
-    // in flight, and a folder's rounds and sweeps take turns.
-    // Whenever the purges changed too: a night may hold a version the
-    // manifest no longer names.
-    if m.seen.purged != *folder.purges || unpurged(mine.clone(), folder).0.len() != mine.len() {
-        m.store.purge(&mut m.seen.record(mine), folder.purges, &BTreeSet::new())?;
-    }
+    // The pages first, then the store: until the pages are gone the store
+    // still names them, so a round that stops on the way, its daemon
+    // started again or not, does it again. Cleaned before anything is sent
+    // or taken: no blob of the round is in flight, and a folder's rounds
+    // and sweeps take turns. Whenever the purges changed too: a night may
+    // hold a version the manifest no longer names.
+    let due = m.seen.purged != *folder.purges || unpurged(mine.clone(), folder).0.len() != mine.len();
     let purged = purge_pages(m, mine, folder)?;
-    // Only now: a round that failed before the pages left the disk cleans
-    // the store again.
-    m.seen.purged = folder.purges.clone();
+    if due {
+        // Not done until the store is clean too, though `mine` no longer
+        // names what is to purge.
+        m.seen.purged = Purges::default();
+        m.store.purge(&mut m.seen.record(mine), folder.purges, &BTreeSet::new())?;
+        m.seen.purged = folder.purges.clone();
+    }
     let (disk, sent, bundle, marks) = offered(m, mine, folder, clock, now_ms, every_blob)?;
     let have = sent.values().filter_map(|v| v.blob).collect();
     Ok(Offer { bundle, disk, sent, have, purged, marks })
@@ -2375,29 +2377,91 @@ mod tests {
     }
 
     /// A purge whose store cleanup fails is applied again at the next
-    /// round, until the page's content has left the store too (#832).
+    /// round, until the page's content has left the store too (#832), its
+    /// daemon started again meanwhile or not.
     #[test]
     fn a_purge_whose_store_cleanup_failed_is_applied_again_next_round() {
+        for restarted in [false, true] {
+            let mut c = Central::new();
+            c.members.insert("mini".into());
+            let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+            lap.write("team/x.md", "# Secret plan\n");
+            lap.round(&mut c, T0).unwrap();
+            mini.round(&mut c, T0 + 1).unwrap();
+            let through = c.head.files["team/x.md"].stamp.clone();
+            c.purges = Purges::new([Purge::new("wiki", "ws-1", "team/x.md", through)]);
+            c.head.files.remove("team/x.md");
+            // A folder where the store's lock goes: its cleanup fails.
+            let lock = mini.store.dir().join("lock");
+            let _ = std::fs::remove_file(&lock);
+            std::fs::create_dir_all(lock.join("x")).unwrap();
+            let shared = mini.shared();
+            let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
+            let mut member = Member { store: &mut mini.store, shared: &shared, projects: &[], index_dir: &shared, index_name: "index.json", seen: &mut mini.seen };
+            assert!(offer_round(&mut member, &mut mini.mine, &folder, &mut mini.clock, T0 + 2, false).is_err());
+            std::fs::remove_dir_all(&lock).unwrap();
+            if restarted {
+                mini.restart(T0 + 2);
+            }
+            mini.round(&mut c, T0 + 3).unwrap();
+            assert_eq!((mini.page("team/x.md"), mini.store.get(&sha(b"# Secret plan\n"))), (None, None));
+        }
+    }
+
+    /// X142 10d: a purge whose page could not be removed, its host's daemon
+    /// then started again: the store still names the page, so the purge
+    /// removes it once it can, and it is offered to no host as new.
+    #[test]
+    fn a_purge_stopped_before_its_page_was_removed_is_applied_after_a_restart() {
+        use std::os::unix::fs::PermissionsExt;
         let mut c = Central::new();
         c.members.insert("mini".into());
         let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
         lap.write("team/x.md", "# Secret plan\n");
         lap.round(&mut c, T0).unwrap();
         mini.round(&mut c, T0 + 1).unwrap();
+        // Older than the file's own time: only the store says what it is.
         let through = c.head.files["team/x.md"].stamp.clone();
         c.purges = Purges::new([Purge::new("wiki", "ws-1", "team/x.md", through)]);
         c.head.files.remove("team/x.md");
-        // A folder where the store's lock goes: its cleanup fails.
-        let lock = mini.store.dir().join("lock");
-        let _ = std::fs::remove_file(&lock);
-        std::fs::create_dir_all(lock.join("x")).unwrap();
+        lap.round(&mut c, T0 + 2).unwrap();
         let shared = mini.shared();
-        let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
+        let team = shared.join("wiki/team");
+        std::fs::set_permissions(&team, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: WIKI_RULE, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
         let mut member = Member { store: &mut mini.store, shared: &shared, projects: &[], index_dir: &shared, index_name: "index.json", seen: &mut mini.seen };
-        assert!(offer_round(&mut member, &mut mini.mine, &folder, &mut mini.clock, T0 + 2, false).is_err());
-        std::fs::remove_dir_all(&lock).unwrap();
-        mini.round(&mut c, T0 + 3).unwrap();
-        assert_eq!((mini.page("team/x.md"), mini.store.get(&sha(b"# Secret plan\n"))), (None, None));
+        assert!(offer_round(&mut member, &mut mini.mine, &folder, &mut mini.clock, T0 + 3, false).is_err());
+        std::fs::set_permissions(&team, std::fs::Permissions::from_mode(0o700)).unwrap();
+        mini.restart(T0 + 4);
+        for at in [5, 10] {
+            mini.round(&mut c, T0 + at).unwrap();
+            lap.round(&mut c, T0 + at + 1).unwrap();
+        }
+        assert_eq!([mini.page("team/x.md"), lap.page("team/x.md")], [None, None]);
+        assert!(!c.head.files.contains_key("team/x.md"));
+        assert_eq!(mini.store.get(&sha(b"# Secret plan\n")), None);
+    }
+
+    /// X142 10d: a host an earlier build stopped after its store was
+    /// cleaned and before the page was removed: no version of the file is
+    /// known, and its purge is later than the file, so it goes.
+    #[test]
+    fn a_purge_stopped_after_the_store_was_cleaned_still_removes_the_page() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("team/x.md", "# Secret plan\n");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        let after = c.purge_now(Some("team/x.md"));
+        mini.store.purge(&mut mini.seen.record(&mini.mine), &c.purges, &BTreeSet::new()).unwrap();
+        mini.restart(after);
+        for at in [1, 10] {
+            mini.round(&mut c, after + at).unwrap();
+            lap.round(&mut c, after + at + 1).unwrap();
+        }
+        assert_eq!([mini.page("team/x.md"), lap.page("team/x.md")], [None, None]);
+        assert!(!c.head.files.contains_key("team/x.md"));
     }
 
     /// A page whose blob left this host's store (a sweep) is read again at
