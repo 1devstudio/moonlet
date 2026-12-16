@@ -165,10 +165,10 @@ export function longDate(ms: number): string {
   return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
 }
 
-/** A row's name for a screen reader: "Release process, stale, no change since 2 Aug 2026". */
+/** A row's name for a screen reader: "Release process, stale, no change since 2 Aug 2026", with ", changed on two hosts" while it is marked so. */
 export function rowLabel(p: WikiPage, now: number): string {
   const since = staleSince(p, now);
-  return `${pageTitle(p)}, ${since ? `stale, ${since}` : `changed ${longDate(p.changed)}`}`;
+  return `${pageTitle(p)}, ${since ? `stale, ${since}` : `changed ${longDate(p.changed)}`}${p.two_hosts ? ", changed on two hosts" : ""}`;
 }
 
 export type WikiHit = WikiHits["hits"][number];

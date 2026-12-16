@@ -852,3 +852,14 @@ describe("the list and the history after a purge (10b)", () => {
     expect(historyWithout({ at: 0, paths: ["team/naming.md"] }, gone)).toEqual({ at: -1, paths: [] });
   });
 });
+
+describe("a row changed on two hosts (10b)", () => {
+  it("says so to a screen reader, after its age or Stale line", () => {
+    const now = new Date(2026, 11, 5).getTime();
+    const changed = new Date(2026, 11, 4).getTime();
+    const p = { ...page("team/naming.md", "Naming", changed), two_hosts: "0123456789abcdef" };
+    expect(rowLabel(p, now)).toBe("Naming, changed 4 Dec 2026, changed on two hosts");
+    expect(rowLabel({ ...p, changed: new Date(2026, 0, 2).getTime() }, now)).toBe("Naming, stale, no change since 2 Jan 2026, changed on two hosts");
+    expect(rowLabel({ ...p, two_hosts: undefined }, now)).toBe("Naming, changed 4 Dec 2026");
+  });
+});
