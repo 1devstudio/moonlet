@@ -676,10 +676,13 @@ pub fn adopt_round(m: &mut Member, fetched: &[u8], folder: &Folder, clock: &mut 
     // Each page the head lacks is copied to the folder `leftovers` makes
     // before it leaves the wiki, as a copy's leftovers are (X60): a lost
     // head never costs a page. None is removed unless all were copied.
-    if !left_out.is_empty() {
+    // But a copy set aside: nothing says which page it is of, so whether a
+    // purge reaches it.
+    let kept: Vec<&String> = left_out.iter().filter(|p| !crate::synced_folder::is_set_aside(p)).collect();
+    if !kept.is_empty() {
         let folder = leftovers()?;
         crate::paths::ensure_private_dir(&folder)?;
-        for path in &left_out {
+        for path in kept {
             let Some(bytes) = crate::team_memory::wiki_bytes(m.shared, path, m.projects) else { continue };
             let to = folder.join(path);
             let mut dir = folder.clone();
@@ -1993,6 +1996,17 @@ mod tests {
         }
         assert_eq!([lap.page(SHOP), mini.page(SHOP)], [(); 2].map(|()| Some("made again".to_string())));
         assert!(!c.head.files.iter().any(|(p, v)| p.starts_with("conflicts/") && v.blob.is_some()), "nothing set aside");
+    }
+
+    /// X142 10d: the copy set aside of a purged page is kept in no
+    /// leftovers: its path does not say which page it is of.
+    #[test]
+    fn a_resync_keeps_no_leftover_of_a_copy_set_aside() {
+        let (mut c, _lap, mut mini, copy) = shop_everywhere();
+        let after = c.purge_now(Some(SHOP));
+        let leftovers = mini.resync(&c, after);
+        assert_eq!((mini.page(&copy), mini.page(SHOP)), (None, None));
+        assert!(!leftovers.path().join(&copy).exists());
     }
 
     /// X142 7b (U1): `index.md` changed on two hosts at once keeps the lines
