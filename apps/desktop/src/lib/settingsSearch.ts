@@ -190,6 +190,7 @@ function index(c: SearchContext): Entry[] {
         { label: "Workspace name", path, route, setting: "ws-name", value: w.name },
         { label: "Workspace colour", also: "color", path, route, setting: "ws-color", value: labelOf(WORKSPACE_COLORS, w.color) },
         { label: "Claude profile", path, route, setting: "ws-profile", value: w.profile },
+        { label: "Sync the wiki between hosts", also: "team wiki", path, route, setting: "ws-wiki-sync", value: "" },
         { label: "Delete workspace", path, route, setting: "ws-delete", value: "" },
       ];
     }),

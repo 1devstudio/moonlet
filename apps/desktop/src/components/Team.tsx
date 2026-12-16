@@ -9,6 +9,7 @@ import { M, type AgentState, type Session, type SettingsAsk, type Teammate, type
 import { errorMessage, selectSession, shownWorkspace, useStore } from "../lib/store";
 import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, type WorkLine, END_LABEL, teamDay, teamOverview, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, connectorSwitches, noConnectors, toggleConnector, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, limitCard, reportsOptions, sessionMode, teammateNotice, teammateWork, queueHint, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects, profileAsks, askLine } from "../lib/team";
 import { activityOf, answerBoardAsk, answerSettingsAsk, cancelQueued, asksOf, boardAsksOf, settingsAsksOf, hire, letGo, openOverview, openTeammate, openWiki, setPaused, startChat, stopAll, takeOver, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
+import { sameWiki } from "../lib/wikiSync";
 import { AgentView, Markdown } from "./AgentView";
 import { Memory } from "./TeamMemory";
 import { Routines } from "./TeamRoutines";
@@ -63,13 +64,14 @@ export function TeamSection() {
   // The overview has no row: its button is what the sidebar marks while it shows.
   const overviewOpen = useTeam((s) => !!shown && s.overview?.host === shown.host && s.overview.workspace === shown.id);
   const wiki = useTeam((s) => s.wiki);
+  const accounts = useStore((s) => s.accounts);
   const states = useChatStates(shown?.host);
   const boardAsks = useTeam((s) => boardAsksOf(s, shown?.host));
   const settingsAsks = useTeam((s) => settingsAsksOf(s, shown?.host));
   const [collapsed, setCollapsed] = useState(false);
   if (!shown) return null;
   const rows = teamRows(team, shown.id, states, boardAsks, settingsAsks);
-  const wikiOpen = wiki?.host === shown.host && wiki.workspace === shown.id;
+  const wikiOpen = sameWiki(wiki, shown, accounts);
   return (
     <section aria-label="Team" className="mb-3">
       <div className="group mx-2 flex h-ui-38 items-center gap-1 rounded-lg bg-bg pl-2.5 pr-1.5">

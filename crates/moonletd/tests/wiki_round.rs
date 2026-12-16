@@ -495,6 +495,27 @@ async fn two_members_changing_one_page_apart_end_with_the_page_a_copy_and_the_ma
     }
 }
 
+/// X142 12: team files go on where every host already has the same page,
+/// made on each apart. It stays as it is on every host: no copy is set
+/// aside, and no marker line is written.
+#[tokio::test]
+async fn a_page_the_same_on_every_host_before_the_first_sync_gets_no_copy() {
+    let (mut mini, book, air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let hosts = [wiki_of(&mini, &ws), wiki_of(&book, &ws), wiki_of(&air, &ws)];
+    for w in &hosts {
+        std::fs::write(w.join("team/naming.md"), "# Naming\nkebab-case\n").unwrap();
+    }
+    std::fs::write(hosts[1].join("team/after.md"), "# After\n").unwrap();
+    on(&mut mini, &ws).await;
+    within(Duration::from_secs(30), "the MacBook's other page on every host", || async { hosts.iter().all(|w| text(w, "after.md").is_some()) }).await;
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    for w in &hosts {
+        assert_eq!(text(w, "naming.md").as_deref(), Some("# Naming\nkebab-case\n"));
+        assert_eq!(set_asides(w), Vec::<String>::new());
+    }
+}
+
 /// X142 7b with three daemons: the MacBook and the Air each add a line to
 /// `index.md` while apart. Every host ends with both lines, nothing set
 /// aside and no marker line.
@@ -880,6 +901,344 @@ async fn the_apps_switch_and_purge_reach_every_host() {
     assert!([&on_mini, &on_book, &on_air].iter().all(|w| text(w, "naming.md").is_none()), "never back");
 }
 
+/// Every file under `dir`, with its bytes.
+fn files_under(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out = vec![];
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        match e.file_type() {
+            Ok(t) if t.is_dir() => out.extend(files_under(&e.path())),
+            _ => out.extend(std::fs::read(e.path()).ok().map(|b| (e.path(), b))),
+        }
+    }
+    out
+}
+
+/// Where `d` still has `page` of workspace `ws`'s wiki, its text `text`:
+/// its wiki, its day's copy, its store's text or a list of its store.
+fn left_of(d: &Daemon, ws: &str, page: &str, text: &str) -> Vec<String> {
+    let (wiki, store) = (wiki_of(d, ws), store_of(d, ws));
+    let mut out = vec![];
+    if wiki.join("team").join(page).exists() {
+        out.push("wiki".to_string());
+    }
+    if day_text(&wiki, "2026-12-10", page).is_some() {
+        out.push("day".to_string());
+    }
+    for (file, bytes) in files_under(&store) {
+        let says = String::from_utf8_lossy(&bytes);
+        if says.contains(text) || says.contains(page) {
+            out.push(file.strip_prefix(&store).unwrap().display().to_string());
+        }
+    }
+    out
+}
+
+const SECRET: &str = "# Secret\nnever to be kept\n";
+
+/// Three Macs in step with a page `secret.md`, a page `naming.md`, both in
+/// a day's copy too, and the head as it is now kept as a night's copy.
+async fn in_step_with_a_secret() -> (Daemon, Daemon, Daemon, String) {
+    let (mini, book, air) = account_with(DAYS).await;
+    let ws = workspaces(&mini).await.remove(0);
+    let on_mini = wiki_of(&mini, &ws);
+    for (page, words) in [("secret.md", SECRET), ("naming.md", "# Naming\n")] {
+        std::fs::write(on_mini.join("team").join(page), words).unwrap();
+        day_page(&on_mini, "2026-12-10", page, words);
+    }
+    switch(&mini, &ws, true).await;
+    let all = [&mini, &book, &air];
+    within(Duration::from_secs(30), "the pages, their day and their heads on every host", || async {
+        all.iter().all(|d| {
+            let w = wiki_of(d, &ws);
+            let there = |page: &str| text(&w, page).is_some() && day_text(&w, "2026-12-10", page).is_some();
+            there("secret.md") && there("naming.md") && std::fs::read_to_string(store_of(d, &ws).join("head.json")).is_ok_and(|h| h.contains("secret.md"))
+        })
+    })
+    .await;
+    for d in all {
+        let store = store_of(d, &ws);
+        std::fs::create_dir_all(store.join("nights")).unwrap();
+        std::fs::copy(store.join("head.json"), store.join("nights/2026-12-10.json")).unwrap();
+    }
+    (mini, book, air, ws)
+}
+
+/// The warnings in `d`'s log with `words` that name workspace `ws`.
+fn warned(d: &Daemon, ws: &str, words: &str) -> usize {
+    let log = std::fs::read_to_string(d.home.path().join("logs/moonletd.log")).unwrap();
+    log.lines().filter(|l| l.contains("WARN") && l.contains(words) && l.contains(&format!("workspace={ws}"))).count()
+}
+
+/// Damages the head in `store` and each night's copy of it.
+fn lose_head(store: &Path) {
+    std::fs::write(store.join("head.json"), "{").unwrap();
+    for night in std::fs::read_dir(store.join("nights")).into_iter().flatten().flatten() {
+        std::fs::write(night.path(), "{").unwrap();
+    }
+}
+
+/// Turns workspace `ws`'s team files on or off, as the central host's app.
+async fn switch(mini: &Daemon, ws: &str, on: bool) {
+    let _: Value = mini.call("team.set_files", json!({ "workspace": ws, "enabled": on })).await;
+}
+
+async fn purge(mini: &Daemon, ws: &str, path: &str) {
+    let _: Value = mini.call("team.purge_folder", json!({ "workspace": ws, "path": path })).await;
+}
+
+/// X142 12: a page is purged and team files go off at once. Every host
+/// still carries the purge out, on its own: the page leaves its wiki, its
+/// store, the store's nights and its days. The other page stays in each.
+/// On again, the purged page comes back nowhere.
+#[tokio::test]
+async fn a_purge_followed_by_off_is_carried_out_on_every_host() {
+    let (mini, book, air, ws) = in_step_with_a_secret().await;
+    let all = [&mini, &book, &air];
+    purge(&mini, &ws, "team/secret.md").await;
+    switch(&mini, &ws, false).await;
+    within(Duration::from_secs(20), "the page gone from every host", || async { all.iter().all(|d| left_of(d, &ws, "secret.md", "never to be kept").is_empty()) }).await;
+    for d in all {
+        let left = left_of(d, &ws, "naming.md", "# Naming");
+        assert!(["wiki", "day", "head.json", "nights/2026-12-10.json"].iter().all(|at| left.iter().any(|l| l == at)), "{left:?}");
+    }
+    switch(&mini, &ws, true).await;
+    std::fs::write(wiki_of(&book, &ws).join("team/after.md"), "# After\n").unwrap();
+    within(Duration::from_secs(30), "a new page on every host", || async { all.iter().all(|d| text(&wiki_of(d, &ws), "after.md").is_some()) }).await;
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    for d in all {
+        assert_eq!(left_of(d, &ws, "secret.md", "never to be kept"), Vec::<String>::new());
+    }
+}
+
+/// X142 12: a Mac is away for the purge and for off. It carries the purge
+/// out once the account's records reach it, team files still off. The page
+/// was changed there after the purge, before the Mac heard of it: it goes
+/// all the same, as its record names the version purged.
+#[tokio::test]
+async fn a_mac_away_for_a_purge_and_off_carries_the_purge_out_once_it_is_back() {
+    let (mini, mut book, air, ws) = in_step_with_a_secret().await;
+    book.stop();
+    purge(&mini, &ws, "team/secret.md").await;
+    switch(&mini, &ws, false).await;
+    within(Duration::from_secs(20), "the page gone from the hosts that are there", || async { [&mini, &air].iter().all(|d| left_of(d, &ws, "secret.md", "never to be kept").is_empty()) }).await;
+    std::fs::write(wiki_of(&book, &ws).join("team/secret.md"), "# Secret\nnever to be kept, changed\n").unwrap();
+    book.restart().await;
+    within(Duration::from_secs(20), "the page gone from the Mac that is back", || async { left_of(&book, &ws, "secret.md", "never to be kept").is_empty() }).await;
+    assert_eq!(text(&wiki_of(&book, &ws), "naming.md").as_deref(), Some("# Naming\n"));
+}
+
+/// X142 12: a Mac hears of a purge days after it was made, team files off,
+/// and copied the page at night meanwhile: the page leaves that day's copy
+/// too, and the day's other page stays.
+#[tokio::test]
+async fn a_mac_that_hears_of_a_purge_days_later_keeps_the_page_in_no_day() {
+    let (mini, mut book, _air, ws) = in_step_with_a_secret().await;
+    book.stop();
+    purge(&mini, &ws, "team/secret.md").await;
+    switch(&mini, &ws, false).await;
+    let on_book = wiki_of(&book, &ws);
+    // Named by a later day and written after the purge.
+    for (page, words) in [("secret.md", SECRET), ("naming.md", "# Naming\n")] {
+        day_page(&on_book, "2126-12-10", page, words);
+    }
+    book.restart().await;
+    within(Duration::from_secs(20), "the page gone from the Mac and its later day", || async {
+        left_of(&book, &ws, "secret.md", "never to be kept").is_empty() && day_text(&on_book, "2126-12-10", "secret.md").is_none()
+    })
+    .await;
+    assert_eq!(day_text(&on_book, "2126-12-10", "naming.md").as_deref(), Some("# Naming\n"));
+}
+
+/// X142 12: the central host cannot remove a purged page for some days and
+/// copies it at night meanwhile, and its members take that day from it.
+/// Once the page can be removed, it leaves that day on every host, long
+/// before every page is read again.
+#[tokio::test]
+async fn a_page_the_central_host_could_not_remove_for_days_leaves_every_hosts_days() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mini, book, air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let wikis = [&mini, &book, &air].map(|d| wiki_of(d, &ws));
+    std::fs::write(wikis[0].join("team/secret.md"), SECRET).unwrap();
+    switch(&mini, &ws, true).await;
+    within(Duration::from_secs(30), "the page on every host", || async { wikis.iter().all(|w| text(w, "secret.md").is_some()) }).await;
+    let mode = |m: u32| std::fs::set_permissions(wikis[0].join("team"), std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    purge(&mini, &ws, "team/secret.md").await;
+    within(Duration::from_secs(20), "the page gone from the members", || async { wikis[1..].iter().all(|w| text(w, "secret.md").is_none()) }).await;
+    for (page, words) in [("naming.md", "# Naming\n"), ("secret.md", SECRET)] {
+        day_page(&wikis[0], "being-made", page, words);
+    }
+    // Whole at once, as a night's copy is.
+    let history = wikis[0].parent().unwrap().join("history");
+    std::fs::rename(history.join("being-made"), history.join("2126-12-10")).unwrap();
+    within(Duration::from_secs(20), "the day on the members", || async { wikis[1..].iter().all(|w| day_text(w, "2126-12-10", "secret.md").is_some()) }).await;
+    mode(0o700);
+    within(Duration::from_secs(20), "the page in no host's day", || async { wikis.iter().all(|w| day_text(w, "2126-12-10", "secret.md").is_none()) }).await;
+    for w in &wikis {
+        assert_eq!((text(w, "secret.md"), day_text(w, "2126-12-10", "naming.md").as_deref()), (None, Some("# Naming\n")));
+    }
+}
+
+/// X142 12: the central host's round takes a purged page out of its wiki
+/// and one day, then fails at a day it cannot change. What it holds of its
+/// days in memory is read again all the same: the members lose the page
+/// from the day it left, long before every page is read again.
+#[tokio::test]
+async fn a_round_that_removes_a_page_and_then_fails_still_takes_it_from_the_members_days() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mini, book, air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let wikis = [&mini, &book, &air].map(|d| wiki_of(d, &ws));
+    std::fs::write(wikis[0].join("team/secret.md"), SECRET).unwrap();
+    switch(&mini, &ws, true).await;
+    within(Duration::from_secs(30), "the page on every host", || async { wikis.iter().all(|w| text(w, "secret.md").is_some()) }).await;
+    let mode = |dir: PathBuf, m: u32| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(wikis[0].join("team"), 0o500);
+    purge(&mini, &ws, "team/secret.md").await;
+    let history = wikis[0].parent().unwrap().join("history");
+    for day in ["2126-12-10", "2126-12-11"] {
+        for (page, words) in [("naming.md", "# Naming\n"), ("secret.md", SECRET)] {
+            day_page(&wikis[0], "being-made", page, words);
+        }
+        // Whole at once, as a night's copy is.
+        std::fs::rename(history.join("being-made"), history.join(day)).unwrap();
+    }
+    within(Duration::from_secs(20), "both days on the members", || async {
+        wikis[1..].iter().all(|w| ["2126-12-10", "2126-12-11"].iter().all(|d| day_text(w, d, "secret.md").is_some()))
+    })
+    .await;
+    let stays = history.join("2126-12-11/wiki/team");
+    mode(stays.clone(), 0o500);
+    mode(wikis[0].join("team"), 0o700);
+    within(Duration::from_secs(20), "the page gone from the day it left on the central host", || async { wikis.iter().all(|w| day_text(w, "2126-12-10", "secret.md").is_none()) }).await;
+    for w in &wikis {
+        assert_eq!((text(w, "secret.md"), day_text(w, "2126-12-10", "naming.md").as_deref()), (None, Some("# Naming\n")));
+    }
+    // The round did fail: the other day still has it.
+    assert_eq!(day_text(&wikis[0], "2126-12-11", "secret.md").as_deref(), Some(SECRET));
+    mode(stays, 0o700);
+}
+
+/// X142 12: once a purge is carried out while team files are off, a page
+/// made again under that name is a new page on the central host and on a
+/// member alike: it stays, after each daemon started again too.
+#[tokio::test]
+async fn a_page_made_again_after_a_purge_carried_out_while_off_stays() {
+    let (mut mini, mut book, _air, ws) = in_step_with_a_secret().await;
+    purge(&mini, &ws, "team/secret.md").await;
+    switch(&mini, &ws, false).await;
+    within(Duration::from_secs(20), "the page gone", || async { [&mini, &book].iter().all(|d| left_of(d, &ws, "secret.md", "never to be kept").is_empty()) }).await;
+    let wikis = [wiki_of(&mini, &ws), wiki_of(&book, &ws)];
+    for w in &wikis {
+        std::fs::write(w.join("team/secret.md"), "# Made again\n").unwrap();
+    }
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    mini.stop();
+    book.stop();
+    mini.restart().await;
+    book.restart().await;
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    for w in &wikis {
+        assert_eq!(text(w, "secret.md").as_deref(), Some("# Made again\n"));
+    }
+}
+
+/// X142 12: carrying purges out while team files are off sends and takes
+/// nothing: a page changed on one Mac meanwhile changes on no other.
+#[tokio::test]
+async fn nothing_goes_round_while_team_files_are_off_though_purges_are_carried_out() {
+    let (mini, book, air, ws) = in_step_with_a_secret().await;
+    purge(&mini, &ws, "team/secret.md").await;
+    switch(&mini, &ws, false).await;
+    within(Duration::from_secs(20), "the page gone from every host", || async { [&mini, &book, &air].iter().all(|d| left_of(d, &ws, "secret.md", "never to be kept").is_empty()) }).await;
+    std::fs::write(wiki_of(&book, &ws).join("team/naming.md"), "# Naming\nchanged on the MacBook\n").unwrap();
+    std::fs::write(wiki_of(&book, &ws).join("team/new.md"), "# New\n").unwrap();
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    for d in [&mini, &air] {
+        assert_eq!(text(&wiki_of(d, &ws), "naming.md").as_deref(), Some("# Naming\n"));
+        assert_eq!(pages(&wiki_of(d, &ws)), ["naming.md"]);
+    }
+    assert_eq!(text(&wiki_of(&book, &ws), "naming.md").as_deref(), Some("# Naming\nchanged on the MacBook\n"));
+}
+
+/// X142 12: a Mac whose head is lost carries a purge out too while team
+/// files are off, by when each file changed. It still waits for the
+/// central host's tree: on again, it takes that and offers nothing.
+#[tokio::test]
+async fn a_mac_whose_head_is_lost_carries_a_purge_out_and_still_takes_the_central_hosts_tree() {
+    let (mini, mut book, air, ws) = in_step_with_a_secret().await;
+    book.stop();
+    lose_head(&store_of(&book, &ws));
+    purge(&mini, &ws, "team/secret.md").await;
+    switch(&mini, &ws, false).await;
+    book.restart().await;
+    within(Duration::from_secs(20), "the page gone from the Mac", || async { left_of(&book, &ws, "secret.md", "never to be kept").is_empty() }).await;
+    assert_eq!(text(&wiki_of(&book, &ws), "naming.md").as_deref(), Some("# Naming\n"));
+    assert_eq!(warned(&book, &ws, "a copy set aside of a purged page may still be there"), 1);
+    std::fs::write(wiki_of(&book, &ws).join("team/only-book.md"), "# Only here\n").unwrap();
+    switch(&mini, &ws, true).await;
+    within(Duration::from_secs(30), "the MacBook's wiki as the central host's", || async { pages(&wiki_of(&book, &ws)) == ["naming.md"] }).await;
+    assert_eq!(pages(&wiki_of(&air, &ws)), ["naming.md"]);
+}
+
+/// X142 12: so does a central host whose own head is lost: its pages and
+/// days go, and the head stays as it is, still to be seen to.
+#[tokio::test]
+async fn a_central_host_whose_head_is_lost_carries_a_purge_out_on_its_pages() {
+    let (mut mini, _book, _air, ws) = in_step_with_a_secret().await;
+    mini.stop();
+    let store = store_of(&mini, &ws);
+    lose_head(&store);
+    mini.restart().await;
+    purge(&mini, &ws, "team/secret.md").await;
+    switch(&mini, &ws, false).await;
+    let wiki = wiki_of(&mini, &ws);
+    within(Duration::from_secs(20), "the page and its day gone", || async { text(&wiki, "secret.md").is_none() && day_text(&wiki, "2026-12-10", "secret.md").is_none() }).await;
+    assert_eq!(text(&wiki, "naming.md").as_deref(), Some("# Naming\n"));
+    assert_eq!(std::fs::read_to_string(store.join("head.json")).unwrap(), "{");
+    assert_eq!(warned(&mini, &ws, "its store may still hold a purged page's text"), 1);
+}
+
+/// X142 12: a page that cannot be removed keeps the purge open while team
+/// files are off: the log warns of it once, and the page goes once it can.
+#[tokio::test]
+async fn a_purge_stopped_while_team_files_are_off_is_tried_until_it_is_done() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mini, _book, _air, ws) = in_step_with_a_secret().await;
+    let team = wiki_of(&mini, &ws).join("team");
+    std::fs::set_permissions(&team, std::fs::Permissions::from_mode(0o500)).unwrap();
+    purge(&mini, &ws, "team/secret.md").await;
+    switch(&mini, &ws, false).await;
+    let warnings = || warned(&mini, &ws, "a purge cannot remove a page");
+    within(Duration::from_secs(20), "a warning", || async { warnings() > 0 }).await;
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    assert_eq!(warnings(), 1);
+    assert!(team.join("secret.md").exists());
+    std::fs::set_permissions(&team, std::fs::Permissions::from_mode(0o700)).unwrap();
+    within(Duration::from_secs(20), "the page gone", || async { left_of(&mini, &ws, "secret.md", "never to be kept").is_empty() }).await;
+}
+
+/// X142 12: a purge asked for while team files are off is refused, with
+/// the reason, and leaves no record: on again, the page stays everywhere.
+#[tokio::test]
+async fn a_purge_asked_for_while_team_files_are_off_is_refused_and_leaves_no_record() {
+    let (mini, book, air, ws) = in_step_with_a_secret().await;
+    switch(&mini, &ws, false).await;
+    for path in [json!("team/secret.md"), Value::Null] {
+        let refused = mini.try_call("team.purge_folder", json!({ "workspace": ws, "path": path })).await.unwrap_err();
+        assert!(refused.contains("Purge works only while wiki sync is on"), "{refused}");
+    }
+    switch(&mini, &ws, true).await;
+    std::fs::write(wiki_of(&book, &ws).join("team/after.md"), "# After\n").unwrap();
+    let all = [&mini, &book, &air];
+    within(Duration::from_secs(30), "a new page on every host", || async { all.iter().all(|d| text(&wiki_of(d, &ws), "after.md").is_some()) }).await;
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    for d in all {
+        assert_eq!(text(&wiki_of(d, &ws), "secret.md").as_deref(), Some(SECRET));
+    }
+}
+
 /// X142 11: a purge of the whole wiki takes a file no version is known of,
 /// such as a page of a project the Mac does not know; the Mac's log says
 /// how many it took, and names none.
@@ -1076,6 +1435,20 @@ async fn listed(d: &Daemon, ws: &str) -> Value {
 /// The page `path` in a wiki list.
 fn listed_page<'a>(list: &'a Value, path: &str) -> &'a Value {
     list["pages"].as_array().unwrap().iter().find(|p| p["path"] == path).unwrap_or(&Value::Null)
+}
+
+/// X142 12: the wiki's list says whether team files are on, off included,
+/// on the central host and on a member.
+#[tokio::test]
+async fn the_wiki_list_says_whether_team_files_are_on() {
+    let (mini, book, _air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let said = async || [listed(&mini, &ws).await["team_files"].clone(), listed(&book, &ws).await["team_files"].clone()];
+    assert_eq!(said().await, [json!(false), json!(false)]);
+    for on in [true, false] {
+        switch(&mini, &ws, on).await;
+        within(Duration::from_secs(20), "both lists to say so", || async { said().await == [json!(on), json!(on)] }).await;
+    }
 }
 
 /// X142 10a: with team files on, a page's entry says which host changed

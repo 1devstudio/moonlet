@@ -1109,6 +1109,8 @@ export interface WikiList {
   pages: WikiPage[];
   /** The wiki holds more than the 5,000 entries looked at, or than 4 MiB of pages. */
   more: boolean;
+  /** Whether team files are on, so the wiki goes between the account's hosts (12); absent from a daemon from before it: not known. */
+  team_files?: boolean;
   /** On a member with team files on, while not in step with its central host (10a). */
   sync?: WikiSync;
   /** On the central host, its paired Macs not linked now (11). */

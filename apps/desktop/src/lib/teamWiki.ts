@@ -254,10 +254,10 @@ export function pageCount(pages: number, more: boolean): string {
   return `${pages.toLocaleString("en-US")}${more ? "+" : ""} page${pages === 1 && !more ? "" : "s"}`;
 }
 
-/** "Personal · 13 pages · written by the team, read only here". */
-export function headLine(workspace: string, pages: number, more: boolean): string {
+/** "Personal · 13 pages · written by the team, read only here", in two parts: whose wiki it is stands between them when it is another host's. */
+export function headLine(workspace: string, pages: number, more: boolean): [string, string] {
   const count = pages === 0 && !more ? "" : `${pageCount(pages, more)} · `;
-  return `${workspace} · ${count}written by the team, read only here`;
+  return [workspace, ` · ${count}written by the team, read only here`];
 }
 
 /** '6 pages mention "release"' or 'No page mentions "kubernetes"': the exact count of pages found. */
@@ -339,9 +339,9 @@ export function listAgainAfterFailure(last: ListAgain, now: number): ListAgain |
   return { ...last, delay: Math.min(last.delay * 2, LIST_AGAIN_MOST) };
 }
 
-/** The page the wiki opens on: the index, else the first page; null with none. */
-export function firstPage(pages: WikiPage[]): string | null {
-  return (pages.find((p) => p.group === "index") ?? pages[0])?.path ?? null;
+/** The page the wiki opens on: the one asked for, when the list has it, else the index, else the first page; null with none. */
+export function firstPage(pages: WikiPage[], asked?: string): string | null {
+  return (pages.find((p) => p.path === asked) ?? pages.find((p) => p.group === "index") ?? pages[0])?.path ?? null;
 }
 
 /** Rows a group shows before "Show all". */
@@ -603,9 +603,10 @@ export function purgeOf(l: Pick<WikiList, "pages" | "more" | "set_aside">, path:
   return copy ? { kind: "copies", path: copy.page } : null;
 }
 
-/** Whether the app offers a purge, and if it does, why it can't be used here: null when the list has nothing of the sync, as with team files off no host applies a purge. `account` is the host's: only a central host, which has none above it, purges. */
-export function purgeRule(l: Pick<WikiList, "pages" | "sync" | "offline_hosts" | "set_aside" | "bad_names">, account: Pick<AccountInfo, "central"> | undefined): { disabled?: string } | null {
-  const synced = l.sync || l.offline_hosts?.length || l.set_aside?.length || l.bad_names?.length || l.pages.some((p) => p.latest);
+/** Whether the app offers a purge at `path`, with null of the whole wiki, and if it does, why it can't be used here. With team files off the daemon takes none: the wiki's says so, and a page has none (12); it never says to turn them on first, as that would send the page to every host. A host that does not say whether they are on offers one while its list has anything of the sync. `account` is the host's: only a central host, which has none above it, purges. */
+export function purgeRule(l: Pick<WikiList, "pages" | "team_files" | "sync" | "offline_hosts" | "set_aside" | "bad_names">, account: Pick<AccountInfo, "central"> | undefined, path: string | null): { disabled?: string } | null {
+  if (l.team_files === false) return path === null ? { disabled: "Purge works only while wiki sync is on" } : null;
+  const synced = l.team_files || l.sync || l.offline_hosts?.length || l.set_aside?.length || l.bad_names?.length || l.pages.some((p) => p.latest);
   if (!account || !synced) return null;
   return account.central === null ? {} : { disabled: `Only the central host, ${hostName(account.central, "another host")}, can purge` };
 }

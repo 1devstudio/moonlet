@@ -260,10 +260,10 @@ describe("wikiLink", () => {
 
 describe("lines", () => {
   it("heads the page with the workspace and how many pages", () => {
-    expect(headLine("Personal", 13, false)).toBe("Personal · 13 pages · written by the team, read only here");
-    expect(headLine("Personal", 1, false)).toBe("Personal · 1 page · written by the team, read only here");
-    expect(headLine("Personal", 5000, true)).toBe("Personal · 5,000+ pages · written by the team, read only here");
-    expect(headLine("Personal", 0, false)).toBe("Personal · written by the team, read only here");
+    expect(headLine("Personal", 13, false).join("")).toBe("Personal · 13 pages · written by the team, read only here");
+    expect(headLine("Personal", 1, false).join("")).toBe("Personal · 1 page · written by the team, read only here");
+    expect(headLine("Personal", 5000, true).join("")).toBe("Personal · 5,000+ pages · written by the team, read only here");
+    expect(headLine("Personal", 0, false).join("")).toBe("Personal · written by the team, read only here");
   });
 
   it("counts pages for the Memory tab's row", () => {
@@ -318,6 +318,12 @@ describe("the page's choices", () => {
     expect(firstPage(PAGES)).toBe("index.md");
     expect(firstPage(PAGES.slice(1))).toBe("team/naming.md");
     expect(firstPage([])).toBeNull();
+  });
+
+  it("opens on the page asked for, or as ever when the list lacks it", () => {
+    expect(firstPage(PAGES, "team/naming.md")).toBe("team/naming.md");
+    expect(firstPage(PAGES, "team/gone.md")).toBe("index.md");
+    expect(firstPage([], "team/naming.md")).toBeNull();
   });
 
   it("names a page's group for the path line", () => {
@@ -727,25 +733,41 @@ describe("who may purge (10b)", () => {
   const latest = { host: "studio-mini", at: 0 };
   const synced = { pages: [{ ...page("team/naming.md", "Naming"), latest }] };
 
-  it("is the central host's app alone: a member's shows why not", () => {
-    expect(purgeRule(synced, { central: null })).toEqual({});
-    expect(purgeRule(synced, { central: "studio-mini" })).toEqual({ disabled: "Only the central host, studio-mini, can purge" });
+  it("goes by whether team files are on, when the host says so (12)", () => {
+    const on = { pages: [], team_files: true };
+    expect(purgeRule(on, { central: null }, null)).toEqual({});
+    expect(purgeRule(on, { central: null }, "team/naming.md")).toEqual({});
+    expect(purgeRule(on, { central: "studio-mini" }, null)).toEqual({ disabled: "Only the central host, studio-mini, can purge" });
+    expect(purgeRule(on, undefined, null)).toBeNull();
   });
 
-  it("is not offered with team files off, when the list has nothing of the sync, nor before the account is known", () => {
-    expect(purgeRule({ pages: [page("team/naming.md", "Naming")] }, { central: null })).toBeNull();
-    expect(purgeRule(synced, undefined)).toBeNull();
+  it("is not offered for a page while team files are off, and the wiki's says why, on every host (12)", () => {
+    const off = { ...synced, team_files: false };
+    for (const account of [{ central: null }, { central: "studio-mini" }, undefined]) {
+      expect(purgeRule(off, account, null)).toEqual({ disabled: "Purge works only while wiki sync is on" });
+      expect(purgeRule(off, account, "team/naming.md")).toBeNull();
+    }
+  });
+
+  it("is the central host's app alone: a member's shows why not", () => {
+    expect(purgeRule(synced, { central: null }, null)).toEqual({});
+    expect(purgeRule(synced, { central: "studio-mini" }, null)).toEqual({ disabled: "Only the central host, studio-mini, can purge" });
+  });
+
+  it("is not offered by a host that does not say, when the list has nothing of the sync, nor before the account is known", () => {
+    expect(purgeRule({ pages: [page("team/naming.md", "Naming")] }, { central: null }, null)).toBeNull();
+    expect(purgeRule(synced, undefined, null)).toBeNull();
   });
 
   it("is offered with no page listed while the list has anything of the sync", () => {
-    expect(purgeRule({ pages: [], offline_hosts: [{ host: "air", since: 0 }] }, { central: null })).toEqual({});
-    expect(purgeRule({ pages: [], bad_names: ["team/Rules.md"] }, { central: null })).toEqual({});
-    expect(purgeRule({ pages: [], sync: { state: "offline", host: "studio-mini" } }, { central: "studio-mini" })).toEqual({ disabled: "Only the central host, studio-mini, can purge" });
-    expect(purgeRule({ pages: [], set_aside: [], bad_names: [], offline_hosts: [] }, { central: null })).toBeNull();
+    expect(purgeRule({ pages: [], offline_hosts: [{ host: "air", since: 0 }] }, { central: null }, null)).toEqual({});
+    expect(purgeRule({ pages: [], bad_names: ["team/Rules.md"] }, { central: null }, null)).toEqual({});
+    expect(purgeRule({ pages: [], sync: { state: "offline", host: "studio-mini" } }, { central: "studio-mini" }, null)).toEqual({ disabled: "Only the central host, studio-mini, can purge" });
+    expect(purgeRule({ pages: [], set_aside: [], bad_names: [], offline_hosts: [] }, { central: null }, null)).toBeNull();
   });
 
   it("is offered for the copies left once every page is gone", () => {
-    expect(purgeRule({ pages: [], set_aside: [{ id: "aaaaaaaaaaaaaaaa", page: "team/gone.md", host: "air", at: 0 }] }, { central: null })).toEqual({});
+    expect(purgeRule({ pages: [], set_aside: [{ id: "aaaaaaaaaaaaaaaa", page: "team/gone.md", host: "air", at: 0 }] }, { central: null }, null)).toEqual({});
   });
 });
 

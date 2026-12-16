@@ -737,6 +737,65 @@ pub fn put_day(shared: &Path, day: &str, pages: &std::collections::BTreeMap<Stri
     made
 }
 
+/// Keeps the write time of the copy at `top` before anything is removed
+/// from it. A copy made before copies kept theirs, or whose time does not
+/// read, keeps its folder's, which a removal moves. Where no plain file
+/// stands in the time's place (a link, a folder), none is written, as a try
+/// that fails would move the folder's time too. Gives whether it is kept;
+/// none when there is no time yet and none can be written.
+fn keep_written(home: &Path, top: &str) -> Option<bool> {
+    if recorded_in(home, top).is_some() {
+        return Some(true);
+    }
+    let there = confined(home, top).and_then(|copy| Ok(std::fs::symlink_metadata(copy.join(WRITTEN))?)).ok();
+    let keep = |at: u64| write_mode(home, &format!("{top}/{WRITTEN}"), &at.to_string(), 0o400).is_ok();
+    if there.as_ref().is_none_or(|m| m.is_file()) && written_in(home, top).is_some_and(keep) {
+        return Some(true);
+    }
+    there.map(|_| false)
+}
+
+/// Every day's copy of a wiki, held for a purge (X142 12): no copy is made
+/// or replaced until it is dropped.
+pub struct HeldDays {
+    home: PathBuf,
+    history: String,
+    days: Vec<String>,
+    _lock: CopyLock,
+}
+
+/// Holds the days' copies of the wiki of `shared`; none while a copy is
+/// under way, which may have read any page already.
+pub fn hold_days(shared: &Path) -> Result<Option<HeldDays>> {
+    let (home, base) = in_team(shared, "")?;
+    let history = format!("{base}/history");
+    make_folders(&home, &history)?;
+    let lock = CopyLock::take(&confined(&home, &history)?.join(COPY_LOCK), &format!("{history}/{COPY_LOCK}"))?;
+    Ok(lock.map(|_lock| HeldDays { days: wiki_days(shared), home, history, _lock }))
+}
+
+impl HeldDays {
+    /// Removes page `path` from every day's copy, whatever the day's date:
+    /// nothing through a link. An error when a day still has it.
+    pub fn remove(&self, path: &str) -> Result<()> {
+        let mut done = true;
+        for day in &self.days {
+            let top = format!("{}/{day}/wiki", self.history);
+            // A link on the way: no page of the copy.
+            let Ok(file) = confined(&self.home, &format!("{top}/{path}")) else { continue };
+            match std::fs::symlink_metadata(&file) {
+                Ok(m) if m.is_file() => done &= keep_written(&self.home, &top).is_some() && std::fs::remove_file(&file).is_ok(),
+                Err(e) if !matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => done = false,
+                _ => {}
+            }
+        }
+        if !done {
+            bail!("a page of a day's copy of the wiki cannot be removed");
+        }
+        Ok(())
+    }
+}
+
 /// Removes from every day's copy of the wiki of `shared` each file
 /// `gone(day, path)` takes (X142 9a): a purge reaches the days already
 /// copied. Only files are removed, none through a link. Gives how many,
@@ -751,20 +810,13 @@ pub fn purge_days(shared: &Path, gone: impl Fn(&str, &str) -> bool) -> Result<us
     let (mut removed, mut done) = (0, true);
     for day in wiki_days(shared) {
         let top = format!("{history}/{day}/wiki");
-        // A copy made before copies kept their write time, or whose time
-        // does not read, keeps its folder's, before anything removed from
-        // it moves that. Where no plain file stands in the time's place (a
-        // link, a folder), none is written, as a try that fails would move
-        // the folder's time too: the day is not done, and is looked at all
-        // the same, as is one whose file cannot be replaced.
-        if recorded_in(&home, &top).is_none() {
-            let there = confined(&home, &top).and_then(|copy| Ok(std::fs::symlink_metadata(copy.join(WRITTEN))?)).ok();
-            let keep = |at: u64| write_mode(&home, &format!("{top}/{WRITTEN}"), &at.to_string(), 0o400).is_ok();
-            if !there.as_ref().is_none_or(|m| m.is_file()) || !written_in(&home, &top).is_some_and(keep) {
+        // A time that cannot be kept: the day is not done. Looked at all the
+        // same, but where a later try may still keep it.
+        match keep_written(&home, &top) {
+            Some(kept) => done &= kept,
+            None => {
                 done = false;
-                if there.is_none() {
-                    continue;
-                }
+                continue;
             }
         }
         let mut stack = vec![String::new()];
