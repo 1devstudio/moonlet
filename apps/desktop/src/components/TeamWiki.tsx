@@ -12,6 +12,7 @@ import { fromOtherDialog } from "../lib/modal";
 import type { WikiHits, WikiList, WikiPage, WikiSetAside } from "../lib/protocol";
 import { goSettings } from "../lib/settingsNavigation";
 import { errorMessage, errorToast, useStore } from "../lib/store";
+import { openWiki } from "../lib/teamStore";
 import {
   type ListAgain,
   type OpenRead,
@@ -67,6 +68,7 @@ import {
   wikiLink,
   withoutMarker,
 } from "../lib/teamWiki";
+import { centralHere, openOnCentral, otherHostShown, wikiLabel } from "../lib/wikiSync";
 import { Menu, type MenuItem } from "./Menu";
 import { PurgeDialog } from "./PurgeDialog";
 import { Alert, GroupHead, HistoryCopies, Leftovers, Marks, StaleBadge, Strip, SyncLine, rowCls } from "./WikiParts";
@@ -130,9 +132,14 @@ function Skeleton({ rows }: { rows: number }) {
 }
 
 
-export function TeamWiki({ host, workspace }: { host: string; workspace: string }) {
+/** `asked` is the page to open on, when the list has it. */
+export function TeamWiki({ host, workspace, page: asked }: { host: string; workspace: string; page?: string }) {
   const call: WikiCall = useCallback((method, params) => rpc(host, method, params), [host]);
   const name = useStore((s) => s.workspaces[host]?.find((w) => w.id === workspace)?.name ?? "");
+  // Another host's wiki says whose it is (10b); this Mac's says nothing of it.
+  const label = useStore((s) => s.hosts[host]?.label);
+  const on = otherHostShown(host, label);
+  const where = on ?? "this Mac";
   const now = useNow();
   const [list, setList] = useState<WikiList | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -172,7 +179,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
   }, [call, workspace, take]);
   useEffect(load, [load]);
   // With no page open, the first one opens, also when it comes later.
-  const first = list && firstPage(list.pages);
+  const first = list && firstPage(list.pages, asked);
   useEffect(() => {
     if (first) setHistory((h) => (h.at >= 0 ? h : historyGo(h, first)));
   }, [first, history]);
@@ -335,6 +342,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
 
   // Purge (10b), the desktop app's alone: in the ⋯ of the wiki and of the page or copy open, never on a row.
   const account = useStore((s) => s.accounts[host]);
+  const centralHost = useStore((s) => centralHere(host, workspace, s));
   const [asking, setAsking] = useState<{ path: string | null; from: Element | null } | null>(null);
   const wikiHead = useRef<HTMLHeadingElement>(null);
   const closeAsking = () => {
@@ -365,6 +373,8 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
     if (rule && of) {
       if (items.length) items.push({ kind: "divider" });
       items.push({ label: `${purgeAction(of)}…`, danger: true, disabled: rule.disabled, onSelect: () => setAsking({ path, from: document.activeElement }) });
+      const there = openOnCentral(list, account, centralHost);
+      if (there) items.push({ label: there.label, onSelect: () => openWiki(there.host, workspace, { page: path ?? undefined }) });
     }
     if (!items.length) return null;
     return (
@@ -559,18 +569,28 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
 
   const synced = connected && !listError ? list : null;
   const group = current ? groupLabel(current) : null;
+  const head = list ? headLine(name, pages.length, list.more) : [name];
   return (
     <Pane className="flex h-full flex-col">
-      <header data-tauri-drag-region="deep" aria-label="Wiki" className="drag flex h-ui-44 shrink-0 items-center gap-3 pl-4 pr-[10px]">
+      <header data-tauri-drag-region="deep" aria-label={wikiLabel(on)} className="drag flex h-ui-44 shrink-0 items-center gap-3 pl-4 pr-[10px]">
         <div className="flex min-w-0 flex-1 flex-col">
           <h1 ref={wikiHead} tabIndex={-1} className="truncate outline-none ui-text-14 font-semibold leading-tight text-fg">Wiki</h1>
-          <span className="truncate ui-text-12 leading-tight text-muted">{list ? headLine(name, pages.length, list.more) : name}</span>
+          <span className="truncate ui-text-12 leading-tight text-muted">
+            {head[0]}
+            {on !== null && (
+              <>
+                {" · on "}
+                <bdi title={on} className="inline-block max-w-[24ch] truncate align-bottom">{on}</bdi>
+              </>
+            )}
+            {head[1]}
+          </span>
         </div>
         {moreMenu(null)}
       </header>
       {list && !list.available && (
         <div className="px-3 pt-1">
-          <Alert tone="warning" title={unavailableLine(list.reason)}>
+          <Alert tone="warning" title={unavailableLine(list.reason, where)}>
             Teammates can't read or write it until this is fixed.
           </Alert>
         </div>
@@ -579,7 +599,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
       <SyncLine list={synced} now={now} />
       {listError ? (
         <div className="p-5">
-          <Alert tone="error" title="Couldn't read the wiki on this Mac">
+          <Alert tone="error" title={`Couldn't read the wiki on ${where}`}>
             {listError}
           </Alert>
           <Button size="sm" className={cx("mt-3", ringCls)} onClick={load}>

@@ -254,10 +254,10 @@ export function pageCount(pages: number, more: boolean): string {
   return `${pages.toLocaleString("en-US")}${more ? "+" : ""} page${pages === 1 && !more ? "" : "s"}`;
 }
 
-/** "Personal · 13 pages · written by the team, read only here". */
-export function headLine(workspace: string, pages: number, more: boolean): string {
+/** "Personal · 13 pages · written by the team, read only here", in two parts: whose wiki it is stands between them when it is another host's. */
+export function headLine(workspace: string, pages: number, more: boolean): [string, string] {
   const count = pages === 0 && !more ? "" : `${pageCount(pages, more)} · `;
-  return `${workspace} · ${count}written by the team, read only here`;
+  return [workspace, ` · ${count}written by the team, read only here`];
 }
 
 /** '6 pages mention "release"' or 'No page mentions "kubernetes"': the exact count of pages found. */
@@ -339,9 +339,9 @@ export function listAgainAfterFailure(last: ListAgain, now: number): ListAgain |
   return { ...last, delay: Math.min(last.delay * 2, LIST_AGAIN_MOST) };
 }
 
-/** The page the wiki opens on: the index, else the first page; null with none. */
-export function firstPage(pages: WikiPage[]): string | null {
-  return (pages.find((p) => p.group === "index") ?? pages[0])?.path ?? null;
+/** The page the wiki opens on: the one asked for, when the list has it, else the index, else the first page; null with none. */
+export function firstPage(pages: WikiPage[], asked?: string): string | null {
+  return (pages.find((p) => p.path === asked) ?? pages.find((p) => p.group === "index") ?? pages[0])?.path ?? null;
 }
 
 /** Rows a group shows before "Show all". */

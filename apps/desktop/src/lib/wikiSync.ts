@@ -45,6 +45,25 @@ export function centralHere(
   return Object.keys(s.hosts).find(is) ?? null;
 }
 
+/** The item under a purge disabled because this host is a member: it opens the wiki on the central host, which can purge. `there` is that host as this app reaches it (`centralHere`). */
+export function openOnCentral(l: Pick<WikiList, "team_files">, account: Pick<AccountInfo, "central"> | undefined, there: string | null): { label: string; host: string } | null {
+  if (there === null || l.team_files === false || !account || account.central === null) return null;
+  return { label: `Open on ${named(account.central)}`, host: there };
+}
+
+/** Whose wiki the page shows, when it is not this Mac's. */
+export const otherHostShown = (host: string, label: string | undefined): string | null => (host === "local" ? null : withoutBidi(label ?? "").trim() || host);
+
+/** The accessible name of the Wiki page's header. */
+export const wikiLabel = (on: string | null) => (on === null ? "Wiki" : `Wiki on ${on}`);
+
+/** Whether the wiki shown is the sidebar's workspace's, on its host or on another host of the same account. */
+export function sameWiki(wiki: { host: string; workspace: string } | null, row: { host: string; id: string }, accounts: Record<string, Pick<AccountInfo, "account">>): boolean {
+  if (wiki?.workspace !== row.id) return false;
+  const account = accounts[row.host]?.account;
+  return wiki.host === row.host || (account !== undefined && accounts[wiki.host]?.account === account);
+}
+
 /** What is asked before the wiki of `workspace` starts (`on`) or stops syncing; plain text, as names are typed by people. Only a central host asks, so the hosts away are its members. */
 export function switchQuestion(on: boolean, workspace: string, l: Pick<WikiList, "offline_hosts">): ConfirmOptions {
   if (on) {

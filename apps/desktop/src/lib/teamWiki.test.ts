@@ -260,10 +260,10 @@ describe("wikiLink", () => {
 
 describe("lines", () => {
   it("heads the page with the workspace and how many pages", () => {
-    expect(headLine("Personal", 13, false)).toBe("Personal · 13 pages · written by the team, read only here");
-    expect(headLine("Personal", 1, false)).toBe("Personal · 1 page · written by the team, read only here");
-    expect(headLine("Personal", 5000, true)).toBe("Personal · 5,000+ pages · written by the team, read only here");
-    expect(headLine("Personal", 0, false)).toBe("Personal · written by the team, read only here");
+    expect(headLine("Personal", 13, false).join("")).toBe("Personal · 13 pages · written by the team, read only here");
+    expect(headLine("Personal", 1, false).join("")).toBe("Personal · 1 page · written by the team, read only here");
+    expect(headLine("Personal", 5000, true).join("")).toBe("Personal · 5,000+ pages · written by the team, read only here");
+    expect(headLine("Personal", 0, false).join("")).toBe("Personal · written by the team, read only here");
   });
 
   it("counts pages for the Memory tab's row", () => {
@@ -318,6 +318,12 @@ describe("the page's choices", () => {
     expect(firstPage(PAGES)).toBe("index.md");
     expect(firstPage(PAGES.slice(1))).toBe("team/naming.md");
     expect(firstPage([])).toBeNull();
+  });
+
+  it("opens on the page asked for, or as ever when the list lacks it", () => {
+    expect(firstPage(PAGES, "team/naming.md")).toBe("team/naming.md");
+    expect(firstPage(PAGES, "team/gone.md")).toBe("index.md");
+    expect(firstPage([], "team/naming.md")).toBeNull();
   });
 
   it("names a page's group for the path line", () => {

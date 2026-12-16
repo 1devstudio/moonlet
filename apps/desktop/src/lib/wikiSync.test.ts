@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { centralHere, otherHosts, switchFailed, switchQuestion, syncRow } from "./wikiSync";
+import { centralHere, openOnCentral, otherHosts, otherHostShown, sameWiki, switchFailed, switchQuestion, syncRow, wikiLabel } from "./wikiSync";
 
 const central = { central: null };
 const member = { central: "studio-mini" };
@@ -54,6 +54,53 @@ describe("the central host in this app", () => {
     expect(centralHere("local", "w1", { hosts, accounts: { ...accounts, mini: { account: "a2", central: null } }, workspaces })).toBeNull();
     expect(centralHere("local", "w2", { hosts, accounts, workspaces })).toBeNull();
     expect(centralHere("local", "w1", { hosts: { local: { status: "connected" } }, accounts, workspaces })).toBeNull();
+  });
+});
+
+describe("the way to the central host's wiki from a menu whose purge is disabled", () => {
+  it("names the central host, as the disabled purge does, and opens it where this app reaches it", () => {
+    expect(openOnCentral({ team_files: true }, member, "mini")).toEqual({ label: "Open on studio-mini", host: "mini" });
+    expect(openOnCentral({}, member, "mini")).toEqual({ label: "Open on studio-mini", host: "mini" });
+    expect(openOnCentral({ team_files: true }, { central: "studio\u202e-mini" }, "mini")?.label).toBe("Open on studio-mini");
+  });
+
+  it("is not there while this app does not reach that host, while the sync is off, or on the central host", () => {
+    expect(openOnCentral({ team_files: true }, member, null)).toBeNull();
+    expect(openOnCentral({ team_files: false }, member, "mini")).toBeNull();
+    expect(openOnCentral({ team_files: true }, central, "mini")).toBeNull();
+    expect(openOnCentral({ team_files: true }, undefined, "mini")).toBeNull();
+  });
+});
+
+describe("whose wiki the page shows", () => {
+  it("is said only of another host's, by its label", () => {
+    expect(otherHostShown("local", "air")).toBeNull();
+    expect(otherHostShown("mini", "studio-mini")).toBe("studio-mini");
+    expect(otherHostShown("mini", "studio\u202e-mini")).toBe("studio-mini");
+    expect(otherHostShown("mini", undefined)).toBe("mini");
+  });
+
+  it("is in the header's accessible name", () => {
+    expect(wikiLabel(null)).toBe("Wiki");
+    expect(wikiLabel("studio-mini")).toBe("Wiki on studio-mini");
+  });
+});
+
+describe("the sidebar's Wiki row", () => {
+  const accounts = { local: { account: "a1" }, mini: { account: "a1" }, shop: { account: "a2" } };
+  const row = { host: "local", id: "w1" };
+
+  it("is marked while the workspace's wiki shows, also as another host of the account has it", () => {
+    expect(sameWiki({ host: "local", workspace: "w1" }, row, accounts)).toBe(true);
+    expect(sameWiki({ host: "mini", workspace: "w1" }, row, accounts)).toBe(true);
+    expect(sameWiki({ host: "local", workspace: "w1" }, row, {})).toBe(true);
+  });
+
+  it("is not for another workspace, another account or none open", () => {
+    expect(sameWiki({ host: "mini", workspace: "w2" }, row, accounts)).toBe(false);
+    expect(sameWiki({ host: "shop", workspace: "w1" }, row, accounts)).toBe(false);
+    expect(sameWiki({ host: "mini", workspace: "w1" }, row, {})).toBe(false);
+    expect(sameWiki(null, row, accounts)).toBe(false);
   });
 });
 
