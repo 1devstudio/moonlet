@@ -654,11 +654,13 @@ fn puts_answered(d: &Daemon) -> usize {
 #[tokio::test]
 async fn rounds_on_a_page_changing_all_the_time_run_at_least_the_gap_apart() {
     const GAP: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "600000"), ("MOONLET_TEST_WIKI_EVERY_MS", "600000"), ("MOONLET_TEST_WIKI_QUIET_MS", "50"), ("MOONLET_TEST_WIKI_GAP_MS", "1500")];
-    let (mut mini, book, _air) = account_with(GAP).await;
+    let (mut mini, book, mut air) = account_with(GAP).await;
     let ws = workspaces(&mini).await.remove(0);
     let (on_mini, on_book) = (wiki_of(&mini, &ws), wiki_of(&book, &ws));
     on(&mut mini, &ws).await;
     tokio::time::sleep(PAST_TWO_CHECKS).await;
+    // Off: only the MacBook's rounds are counted.
+    air.stop();
     let before = puts_answered(&mini);
     for n in 0..30 {
         std::fs::write(on_book.join("team/naming.md"), format!("# Naming\n{n}\n")).unwrap();
