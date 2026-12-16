@@ -1,6 +1,6 @@
 // The conversation a phone screen shows, or why it could not be loaded (X81).
 
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { chatKey, useChat, useChatOnScreen } from "@desktop/lib/chat";
 import { errorText } from "./busy";
 
@@ -15,8 +15,7 @@ export function useOpenChat(host: string, id: number) {
     setFailed({ key, text: errorText(e) });
   });
   const loaded = !!st;
-  useEffect(() => {
-    if (loaded) setFailed(null);
-  }, [loaded]);
+  // Each try starts without the failure of an earlier one, before it paints.
+  useLayoutEffect(() => setFailed(null), [key, loaded]);
   return { st, error: failed?.key === key ? failed.text : null };
 }

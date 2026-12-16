@@ -114,7 +114,8 @@ the end of a long transcript, and keeps the end of a job's output.
       `says how many earlier messages a chat too long leaves out, once every block it has is shown (X81)`,
       `is a new chat only when nothing was said in it, not when all of it is left out (X81)`,
       `keeps how many messages a chat too long leaves out through its events, until it loads again`,
-      `says why a conversation could not be loaded, until a later load works (X81)`).
+      `says why a conversation could not be loaded, until a later load works (X81)`,
+      `does not show a failure that came once the conversation was loaded, or of an earlier try (X81)`).
 - [x] A job's view keeps at most the last 1 MiB of its output (counted in
       characters, a newline included), dropping whole lines from the start,
       and says "Earlier output trimmed" above what it keeps. Lines keep the
