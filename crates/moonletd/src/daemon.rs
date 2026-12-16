@@ -97,6 +97,8 @@ pub struct Daemon {
     wiki_kick: Arc<tokio::sync::Notify>,
     /// The digests of the wiki's days this host has read (X142 9a).
     wiki_days: Arc<crate::team_files::DayDigests>,
+    /// The purges a warning was logged for that stopped a wiki's rounds.
+    wiki_stopped: crate::team_files::OncePerPurges,
     /// Each member's folder requests this minute (X142 10c).
     folder_rate: crate::team_files::FolderRate,
     /// Copies of every member's sessions on the central host (X72).
@@ -1456,6 +1458,7 @@ impl Daemon {
             member_folders: Default::default(),
             wiki_kick: Default::default(),
             wiki_days: Default::default(),
+            wiki_stopped: Default::default(),
             folder_rate: Default::default(),
             session_copies,
             letting_go: Default::default(),
@@ -5930,6 +5933,14 @@ impl Daemon {
         });
     }
 
+    /// Warns that a purge stopped workspace `ws`'s wiki, once for each
+    /// change of the purges: it stays so round after round (X142 11).
+    fn warn_of_stopped_wiki(&self, ws: &str, why: &str) {
+        if self.wiki_stopped.first(ws, &self.sessions.folder_purges()) {
+            tracing::warn!("a wiki round did not complete: {why}");
+        }
+    }
+
     /// One round of each workspace's wiki whose team files are on, with
     /// the central host, when this Mac is a member whose central host keeps
     /// synced folders; then every head waiting for its second is written
@@ -5981,6 +5992,7 @@ impl Daemon {
                         }
                     }
                     // A workspace name says no page; the error names none.
+                    Err(e) if e.is::<moonlet_core::synced_transfer::PurgeStopped>() => self.warn_of_stopped_wiki(ws, &format!("{e:#}")),
                     Err(e) => tracing::info!("a wiki round did not complete: {e:#}"),
                 }
                 // Its copies by day are the central host's (X142 9a).
@@ -6018,6 +6030,7 @@ impl Daemon {
                         }
                     }
                     // A workspace name says no page; the error names none.
+                    Err(e) if e.code == crate::team_files::PURGE_STOPPED => self.warn_of_stopped_wiki(&ws, &e.message),
                     Err(e) => tracing::info!("the central host's own wiki round did not complete: {}", e.message),
                 }
             }

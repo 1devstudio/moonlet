@@ -911,6 +911,36 @@ async fn knows_shop(d: &Daemon, code: &Path) {
     let _: Value = d.call("project.add", json!({ "path": shop })).await;
 }
 
+/// X142 11: a page a purge cannot remove stops its wiki's rounds, on a
+/// member and on the central host alike: the log warns of it once for the
+/// purge, not at every round, and again for the next purge.
+#[tokio::test]
+async fn the_log_warns_once_of_a_purge_that_stops_a_wiki() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mini, book, _air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let wikis = [wiki_of(&mini, &ws), wiki_of(&book, &ws)];
+    let _: Value = mini.call("team.set_files", json!({ "workspace": ws, "enabled": true })).await;
+    for page in ["naming.md", "release.md"] {
+        std::fs::write(wikis[1].join("team").join(page), "# Page\n").unwrap();
+    }
+    within(Duration::from_secs(30), "the pages on the central host", || async { pages(&wikis[0]).len() == 2 }).await;
+    let mode = |m: u32| wikis.iter().for_each(|w| std::fs::set_permissions(w.join("team"), std::fs::Permissions::from_mode(m)).unwrap());
+    mode(0o500);
+    let warnings = |d: &Daemon| {
+        let log = std::fs::read_to_string(d.home.path().join("logs/moonletd.log")).unwrap();
+        log.lines().filter(|l| l.contains("WARN") && l.contains("this wiki stops syncing until it can")).count()
+    };
+    for (n, page) in ["team/naming.md", "team/release.md"].into_iter().enumerate() {
+        let _: Value = mini.call("team.purge_folder", json!({ "workspace": ws, "path": page })).await;
+        within(Duration::from_secs(20), "a warning on both hosts", || async { [&mini, &book].iter().all(|d| warnings(d) > n) }).await;
+        tokio::time::sleep(PAST_TWO_CHECKS).await;
+        assert_eq!([warnings(&mini), warnings(&book)], [n + 1, n + 1], "once for each purge");
+    }
+    mode(0o700);
+    within(Duration::from_secs(30), "the pages gone", || async { wikis.iter().all(|w| pages(w).is_empty()) }).await;
+}
+
 /// X142 11: what a Mac keeps of a workspace's days of the wiki goes once
 /// the workspace is removed; another workspace's stays.
 #[tokio::test]

@@ -446,12 +446,23 @@ pub fn write_taken(store: &Store, shared: &std::path::Path, projects: &[String],
     Ok(skipped)
 }
 
+/// Why a round stopped: a purge reaches a page that cannot be removed
+/// (X142 11). In the error's chain, so the daemon can tell it from others.
+#[derive(Debug)]
+pub struct PurgeStopped;
+
+impl std::fmt::Display for PurgeStopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a purge cannot remove a page, so this wiki stops syncing until it can")
+    }
+}
+
 /// Removes page `path` of the wiki in `shared` for a purge. One that cannot
 /// be removed stops the round, so nothing of it is offered; the error the
 /// daemon logs says so and names no page (X142 11).
 fn remove_purged(shared: &std::path::Path, path: &str) -> anyhow::Result<()> {
     use anyhow::Context;
-    crate::team_memory::wiki_remove(shared, path).context("a purge cannot remove a page, so this wiki stops syncing until it can")
+    crate::team_memory::wiki_remove(shared, path).context(PurgeStopped)
 }
 
 /// The member side of the purges this host missed while away (Kevin B1),
