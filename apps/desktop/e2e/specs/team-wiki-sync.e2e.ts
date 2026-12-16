@@ -4,7 +4,7 @@
 // are purged. Then a second scratch daemon, paired here as
 // `worker-link.e2e.ts` does, becomes the central host: the sync line while it
 // is away, a page changed on two hosts with its other version, and a purge and a
-// switch that are the central host's alone.
+// switch that are the central host's alone, both reached from here.
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -27,6 +27,7 @@ const reader = '//section[@aria-label="Wiki page"]';
 const heavy = '//*[@data-setting="heavy-commands"]';
 const menuItem = (label: string) => `//*[@data-menu-panel]//button[normalize-space()="${label}"]`;
 const dialog = (title: string) => `//div[@role="dialog"][@aria-label='${title}']`;
+const wikiRow = '//section[@aria-label="Team"]//div[@role="button"][@data-team-wiki]';
 const row = (page: string) => `${list}//button[@data-page="${page}"]`;
 
 const syncRow = '//*[@data-setting="ws-wiki-sync"]';
@@ -51,7 +52,7 @@ const read = (wiki: string, page: string) => (fs.existsSync(path.join(wiki, page
 async function reopen() {
   await $(sel.sessionRow(SESSION)).click();
   await expect($(header)).not.toExist();
-  await $('//section[@aria-label="Team"]//div[@role="button"][@data-team-wiki]').click();
+  await $(wikiRow).click();
   await expect($(header)).toBeDisplayed();
 }
 
@@ -160,7 +161,9 @@ describe("team wiki between hosts", () => {
     await closeSettings();
   });
 
-  it("says its central host is offline, shows a page changed on two hosts with its other version, and leaves the purge to the central host", async () => {
+  it("says its central host is offline, shows a page changed on two hosts with its other version, and makes the purge on the central host from here", async function () {
+    // It waits for several rounds between the hosts, up to 30 s each.
+    this.timeout(240_000);
     fs.mkdirSync(home, { recursive: true });
     // A fixed port, so it is found again after a restart.
     fs.writeFileSync(path.join(home, "mobile.json"), '{ "enabled": true, "port": 47391 }\n');
@@ -183,14 +186,34 @@ describe("team wiki between hosts", () => {
     await centralRpc("team.set_files", { workspace: ws, enabled: true });
     const there = path.join(home, "team", ".shared", ws, "wiki");
     write(wiki, "team/release.md", "# Release\n\nEvery Tuesday.\n");
-    await browser.waitUntil(() => read(there, "team/release.md") !== null, { timeout: 40_000, timeoutMsg: "the page never reached the central host" });
+    // Titled as its file is named, which the app shows as "Old", also before a host's index has read it.
+    write(wiki, "team/old.md", "# old\n\nNo longer true.\n");
+    await browser.waitUntil(() => ["team/release.md", "team/old.md"].every((p) => read(there, p) !== null), { timeout: 40_000, timeoutMsg: "the pages never reached the central host" });
 
     await reopen();
     await $(row("team/release.md")).click();
     await $(`${reader}//button[@title="More for this page"]`).click();
     await expect($(menuItem("Purge page…"))).toBeDisabled();
     await expect($(menuItem("Purge page…"))).toHaveAttribute("title", `Only the central host, ${name}, can purge`);
-    await browser.keys("Escape");
+
+    // The central host's wiki opens on the same page, and takes the purge.
+    await $(menuItem(`Open on ${name}`)).click();
+    const central = `//header[@aria-label="Wiki on ${name}"]`;
+    await expect($(central)).toHaveText(expect.stringContaining(`on ${name}`));
+    await expect($(row("team/release.md"))).toHaveAttribute("aria-current", "page");
+    await expect($(`${reader}//article`)).toHaveText(expect.stringContaining("Every Tuesday."));
+    await $(row("team/old.md")).click();
+    await expect($(`${reader}//article`)).toHaveText(expect.stringContaining("No longer true."));
+    await $(`${reader}//button[@title="More for this page"]`).click();
+    await $(menuItem("Purge page…")).click();
+    const ask = dialog('Purge "Old"?');
+    await expect($(ask)).toHaveText(expect.stringContaining("team/old.md"));
+    await $(`${ask}//button[normalize-space()="Purge page"]`).click();
+    await expect($(ask)).not.toExist();
+    await browser.waitUntil(() => [wiki, there].every((dir) => read(dir, "team/old.md") === null), { timeout: 60_000, timeoutMsg: "the purged page is still on a host's disk" });
+    await $(wikiRow).click();
+    await expect($(header)).toBeDisplayed();
+    await expect($(central)).not.toExist();
 
     // The switch here only says how it stands; the central host's own page has it.
     await $(wikiMenu).click();
