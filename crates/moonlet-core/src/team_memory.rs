@@ -272,7 +272,12 @@ pub fn is_wiki_slug(name: &str) -> bool {
 /// projects the daemon knows) and no page a file an agent reads its rules
 /// from. Whatever lists, reads, quotes, copies or syncs the wiki asks this.
 pub fn is_wiki_page(path: &str, projects: &[String]) -> bool {
-    is_wiki_path(path) && path.strip_prefix("projects/").and_then(|p| p.split('/').next()).is_none_or(|project| projects.iter().any(|k| k == project))
+    is_wiki_path(path) && project_of(path).is_none_or(|project| projects.iter().any(|k| k == project))
+}
+
+/// The project a wiki path is of; none for a path outside `projects/`.
+pub fn project_of(path: &str) -> Option<&str> {
+    path.strip_prefix("projects/").and_then(|p| p.split('/').next())
 }
 
 /// Whether `path` has a wiki page's shape, whatever the project it names

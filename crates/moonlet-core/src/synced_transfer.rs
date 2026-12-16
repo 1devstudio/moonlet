@@ -514,6 +514,7 @@ pub struct Offer {
 /// [`offer_round`] finds them there and removes their pages from its disk,
 /// wiki index and store. Dropped here, their pages would stay on disk and
 /// be offered as new.
+///
 /// Gives it with what the host has seen so far: the pages it does not
 /// write.
 pub fn load_mine(store: &Store, clock: &mut Log, now_ms: u64) -> anyhow::Result<(Manifest, Seen)> {
@@ -572,8 +573,7 @@ fn offered(m: &mut Member, mine: &Manifest, folder: &Folder, clock: &mut Log, no
     }
     let disk = snapshot(m.store, m.shared, m.projects, m.seen, &read)?;
     let mut mine = mine.clone();
-    let project = |path: &str| path.strip_prefix("projects/").and_then(|p| p.split('/').next()).map(str::to_string);
-    let new_here = |path: &str| project(path).is_some_and(|p| known(path) && m.seen.projects.as_ref().is_none_or(|had| !had.contains(&p)));
+    let new_here = |path: &str| crate::team_memory::project_of(path).is_some_and(|p| known(path) && m.seen.projects.as_ref().is_none_or(|had| !had.contains(p)));
     let back: BTreeSet<String> = mine.keys().chain(m.seen.behind.keys()).filter(|path| known(path) && (m.seen.behind.contains_key(*path) || new_here(path))).cloned().collect();
     for path in back {
         let there = disk.get(&path);
@@ -826,12 +826,12 @@ mod tests {
         projects: Vec<String>,
     }
 
-    /// The wiki's rule for a path, as the daemon gives it to a round.
     /// The folder a member takes the central host's tree for.
     fn adopting<'a>(members: &'a BTreeSet<String>, purges: &'a Purges) -> Folder<'a> {
         Folder { kind: "wiki", workspace: "ws-1", is_file: WIKI_RULE, members, purges, live_cap: 0, store_cap: 0 }
     }
 
+    /// The wiki's rule for a path, as the daemon gives it to a round.
     const WIKI_RULE: &dyn Fn(&str) -> bool = &crate::team_memory::is_synced_wiki_path;
 
     impl Central {

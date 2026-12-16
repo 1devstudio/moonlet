@@ -752,7 +752,7 @@ fn day_of(pack: &[u8]) -> Option<std::collections::BTreeMap<String, String>> {
 /// a project it does not know (X142 10d); and what its copy is of.
 fn kept_here(pages: std::collections::BTreeMap<String, String>, listed: String, projects: &[String]) -> (std::collections::BTreeMap<String, String>, DayRecord) {
     let (kept, rest): (std::collections::BTreeMap<_, _>, std::collections::BTreeMap<_, _>) = pages.into_iter().partition(|(path, _)| moonlet_core::team_memory::is_wiki_page(path, projects));
-    let left_out = rest.keys().filter_map(|path| path.split('/').nth(1)).map(str::to_string).collect();
+    let left_out = rest.keys().filter_map(|path| moonlet_core::team_memory::project_of(path)).map(str::to_string).collect();
     let of = DayRecord { listed, kept: moonlet_core::team_memory::day_digest(&kept), left_out };
     (kept, of)
 }
