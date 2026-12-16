@@ -1017,6 +1017,13 @@ fn test_ms(name: &str, default_ms: u64) -> std::time::Duration {
     std::time::Duration::from_millis(std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default_ms))
 }
 
+/// Whether a test asked for `name`, which takes a check of this host's
+/// away: in test builds only, so nothing set in a release build's
+/// environment does (X142 11).
+fn test_skips(name: &str) -> bool {
+    cfg!(debug_assertions) && std::env::var_os(name).is_some()
+}
+
 /// How often a wiki round runs with nothing to start one (X142 8); tests
 /// set `MOONLET_TEST_WIKI_EVERY_MS`.
 fn wiki_every() -> std::time::Duration {
@@ -3634,7 +3641,7 @@ impl Daemon {
             // that is only a worker link.
             m::WORKER_CREDENTIAL => {
                 // Tests only: a central host from before worker links.
-                if std::env::var_os("MOONLET_TEST_BEFORE_WORKER_LINKS").is_some() {
+                if test_skips("MOONLET_TEST_BEFORE_WORKER_LINKS") {
                     return Err(RpcError::new("unknown_method", format!("unknown method {method}")));
                 }
                 let refused = || RpcError::new("forbidden", "only a paired Mac's daemon asks for a worker link");
@@ -3805,7 +3812,7 @@ impl Daemon {
                 // would take it for this host.
                 // Tests only: links a worker under this host's own id, so the
                 // gates behind it can be shown to refuse one.
-                let skip = std::env::var_os("MOONLET_TEST_REGISTER_OWN_ID").is_some();
+                let skip = test_skips("MOONLET_TEST_REGISTER_OWN_ID");
                 if !skip && self.claims_this_host(&r.id) {
                     return Err(RpcError::new("forbidden", "that worker id is this host's own"));
                 }
@@ -3827,7 +3834,7 @@ impl Daemon {
                 // it holds already; a cloud machine the one its record keeps.
                 // Tests only: a central host from before this rule, which
                 // took any id first come.
-                let first_come = std::env::var_os("MOONLET_TEST_FIRST_COME").is_some() || std::env::var_os("MOONLET_TEST_BEFORE_WORKER_LINKS").is_some();
+                let first_come = test_skips("MOONLET_TEST_FIRST_COME") || test_skips("MOONLET_TEST_BEFORE_WORKER_LINKS");
                 let bind = if first_come {
                     crate::workers::Bind::Any
                 } else if let Some(machine) = self.machines.machine_of(device) {
