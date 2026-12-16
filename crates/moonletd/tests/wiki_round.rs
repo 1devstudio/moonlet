@@ -913,7 +913,8 @@ async fn knows_shop(d: &Daemon, code: &Path) {
 
 /// X142 11: a page a purge cannot remove stops its wiki's rounds, on a
 /// member and on the central host alike: the log warns of it once for the
-/// purge, not at every round, and again for the next purge.
+/// purge, not at every round, and again for the next purge. It names the
+/// workspace by its id, and no page.
 #[tokio::test]
 async fn the_log_warns_once_of_a_purge_that_stops_a_wiki() {
     use std::os::unix::fs::PermissionsExt;
@@ -929,7 +930,9 @@ async fn the_log_warns_once_of_a_purge_that_stops_a_wiki() {
     mode(0o500);
     let warnings = |d: &Daemon| {
         let log = std::fs::read_to_string(d.home.path().join("logs/moonletd.log")).unwrap();
-        log.lines().filter(|l| l.contains("WARN") && l.contains("this wiki stops syncing until it can")).count()
+        let said: Vec<&str> = log.lines().filter(|l| l.contains("WARN") && l.contains("this wiki stops syncing until it can")).collect();
+        assert!(said.iter().all(|l| l.contains(&format!("workspace={ws}")) && !l.contains(".md")), "{said:?}");
+        said.len()
     };
     for (n, page) in ["team/naming.md", "team/release.md"].into_iter().enumerate() {
         let _: Value = mini.call("team.purge_folder", json!({ "workspace": ws, "path": page })).await;

@@ -5934,10 +5934,11 @@ impl Daemon {
     }
 
     /// Warns that a purge stopped workspace `ws`'s wiki, once for each
-    /// change of the purges: it stays so round after round (X142 11).
+    /// change of the purges: it stays so round after round (X142 11). Named
+    /// by the workspace's id, which says no page.
     fn warn_of_stopped_wiki(&self, ws: &str, why: &str) {
         if self.wiki_stopped.first(ws, &self.sessions.folder_purges()) {
-            tracing::warn!("a wiki round did not complete: {why}");
+            tracing::warn!(workspace = %ws, "a wiki round did not complete: {why}");
         }
     }
 
