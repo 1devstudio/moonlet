@@ -5262,9 +5262,11 @@ pub fn spawn(daemon: Arc<crate::daemon::Daemon>) {
             .insert(k.id.clone(), CopyState::Waiting);
     }
     sync.link.set_synced(sync.link_holders());
-    // The setups the stop ended, now waiting again: those still approved
-    // run (the account attached before the copies loaded), and the others
-    // are asked for, here and on the other members (X60).
+    // The setups that wait, those the stop ended among them: those approved
+    // by now, also while this host was away, run, and the others are asked
+    // for, here and on the other members (X60). The account is attached
+    // already. Only here, after the loop above: it would take a setup
+    // started before it for one the stop ended.
     sync.report_setups();
     sync.run_approved_setups();
     sync.sweep_run_copies();

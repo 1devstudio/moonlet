@@ -2192,6 +2192,31 @@ async fn an_approved_setup_a_restart_of_its_hosts_daemon_ended_runs_again_when_i
     assert_eq!((ran.stdout.as_str(), ran.status), ("set\n", 0), "{ran:?}");
 }
 
+#[tokio::test]
+async fn a_setup_approved_while_its_hosts_daemon_was_stopped_starts_once_when_the_daemon_starts() {
+    let outside = tempfile::tempdir().unwrap();
+    let (runs, done) = (outside.path().join("runs"), outside.path().join("done"));
+    let setup = format!("echo run >> {}; sleep 2; touch {}", runs.display(), done.display());
+    let (mut mini, _addr, book, _air) = account_kept_linked().await;
+    let repo = tempfile::tempdir().unwrap();
+    let session = book_session_with(&book, repo.path(), &format!("setup = {}\n{RUN_HEAVY}", json!(setup))).await;
+    mini_takes(&mini, true).await;
+    run(&book, &session, &["sh", "-c", "true"]).await;
+    let waiting: Vec<Value> = mini.call("exec.setups", json!({})).await;
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert_eq!(waiting[0]["command"], json!(setup));
+    let projects: Value = book.call("project.list", json!({})).await;
+    let key = account_key(&book, projects[0]["id"].as_str().unwrap()).await;
+    // The session's own setup on the MacBook wrote the same files.
+    within(Duration::from_secs(20), "the session's setup done", || async { done.exists() }).await;
+    std::fs::remove_file(&runs).unwrap();
+    std::fs::remove_file(&done).unwrap();
+    // studio-mini is the central host, so an approval in its own log counts.
+    write_into_own_log(&mut mini, "setup_approval", &key, &setup, json!(true)).await;
+    within(Duration::from_secs(30), "the setup done", || async { done.exists() }).await;
+    assert_eq!(std::fs::read_to_string(&runs).unwrap(), "run\n");
+}
+
 /// The wiki folder of workspace `ws` in `d`'s team folder, made.
 fn wiki_of(d: &Daemon, ws: &str) -> std::path::PathBuf {
     let wiki = d.home.path().join("team/.shared").join(ws).join("wiki");
