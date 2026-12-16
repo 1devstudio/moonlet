@@ -3194,6 +3194,34 @@ impl Daemon {
                 ok(self.heavy.set(&r.project, &r.heavy)?)
             }
             // An agent could otherwise approve the commands it adds (X62).
+            // The team's wiki between the Macs (X142 9b): the moonlet app's
+            // alone, never a cloud machine's.
+            m::TEAM_SET_FILES | m::TEAM_PURGE_FOLDER => {
+                self.app_or_paired_mac(conn, "the team's files")?;
+                if conn.cloud.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err(RpcError::new("forbidden", "only the moonlet app manages the team's files"));
+                }
+                let sessions = self.sessions.clone();
+                if method == m::TEAM_SET_FILES {
+                    let r: m::TeamSetFiles = params(p)?;
+                    blocking(move || sessions.set_team_files(&r.workspace, r.enabled)).await?;
+                } else {
+                    let r: m::TeamPurgeFolder = params(p)?;
+                    let Some(mut clock) = self.sessions.clock_fork() else {
+                        return Err(RpcError::new("no_account", "this host shares no account"));
+                    };
+                    let through = clock.stamp_now(now_ms());
+                    self.sessions.clock_join(&clock);
+                    blocking(move || {
+                        let (_, projects) = sessions.wiki_shared(&r.workspace)?;
+                        sessions.purge_folder("wiki", &r.workspace, r.path.as_deref(), through, &projects)
+                    })
+                    .await?;
+                }
+                // A round takes it in at once.
+                self.wiki_kick.notify_one();
+                ok(true)
+            }
             m::HEAVY_APPROVE => {
                 self.app_or_paired_mac(conn, "heavy commands")?;
                 let r: m::HeavyApprove = params(p)?;

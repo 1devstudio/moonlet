@@ -3223,3 +3223,19 @@ async fn a_cloud_machines_link_is_told_no_synced_folders_and_is_refused_a_folder
     };
     assert_eq!(e.code, "forbidden");
 }
+
+/// X142 9b (Kevin a500 item 1): a cloud machine, as its app or its link,
+/// neither turns team files on nor purges a page.
+#[tokio::test]
+async fn a_cloud_machine_never_sets_team_files_or_purges() {
+    let c = cloud().await;
+    c.ready().await;
+    let token = c.machine_token();
+    let ws: Vec<Value> = c.d.call("workspace.list", json!({})).await;
+    let ws = ws[0]["id"].as_str().unwrap().to_string();
+    for (method, params) in [("team.set_files", json!({ "workspace": ws, "enabled": true })), ("team.purge_folder", json!({ "workspace": ws, "path": "team/a.md" }))] {
+        for client in ["moonlet-app", "moonletd-worker"] {
+            assert_eq!(as_device_client(&c.addr, &token, client, method, params.clone()).await.as_deref(), Some("forbidden"), "{method} as {client}");
+        }
+    }
+}

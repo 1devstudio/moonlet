@@ -803,7 +803,8 @@ impl SessionManager {
         if let Some(path) = path
             && !crate::team_memory::is_wiki_page(path, projects)
         {
-            bail!("{path:?} is no page of the wiki");
+            // No path in the words: a refusal is logged (purge logs carry the hash only).
+            bail!("that is no page of the wiki");
         }
         let purge = match path {
             Some(path) => Purge::new(kind, workspace, path, through),

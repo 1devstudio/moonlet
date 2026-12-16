@@ -129,6 +129,15 @@ pub const TEAM_MEMORY_RESTORE: &str = "team.memory_restore";
 pub const TEAM_MEMORY_SEARCH: &str = "team.memory_search";
 /// [`TeamWiki`] → [`WikiList`](crate::types::WikiList): the team's wiki of a workspace (X142).
 pub const TEAM_WIKI: &str = "team.wiki";
+/// [`TeamSetFiles`] → `true`: turns a workspace's team files, its wiki
+/// going between the account's Macs, on or off (X142 9b). The central
+/// host's alone, from the moonlet app on it or a paired Mac's app.
+pub const TEAM_SET_FILES: &str = "team.set_files";
+/// [`TeamPurgeFolder`] → `true`: removes a page of a workspace's wiki, or
+/// the whole wiki, from moonlet's folders on every host for good (X142
+/// 9b). The central host's alone, from the moonlet app on it or a paired
+/// Mac's app.
+pub const TEAM_PURGE_FOLDER: &str = "team.purge_folder";
 /// [`TeamWikiPage`] → [`WikiText`](crate::types::WikiText): a page of it.
 pub const TEAM_WIKI_READ: &str = "team.wiki_read";
 /// [`TeamWikiSearch`] → [`WikiHits`](crate::types::WikiHits).
@@ -2376,6 +2385,22 @@ pub struct TeamMemorySearch {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TeamWiki {
     pub workspace: String,
+}
+
+/// `team.set_files`: the workspace, and whether its team files go round.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamSetFiles {
+    pub workspace: String,
+    pub enabled: bool,
+}
+
+/// `team.purge_folder`: the workspace, and the page's path in its wiki
+/// (`team/naming.md`); none purges the whole wiki.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamPurgeFolder {
+    pub workspace: String,
+    #[serde(default)]
+    pub path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

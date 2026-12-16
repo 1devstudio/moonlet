@@ -2428,3 +2428,33 @@ async fn a_central_host_with_no_account_refuses_a_folder_offer() {
     let offer = json!({ "kind": "wiki", "workspace": "any", "size": 10, "transfer": 1 });
     assert_eq!(refused(&ask(&mut book, 2, "folder.offer", offer).await), Some("no_account"));
 }
+
+/// X142 9b (Kevin a500 item 1): turning team files on and purging a page
+/// are the moonlet app's alone, on the central host or from a paired
+/// Mac's app: never the CLI or a teammate's chat (both the local CLI),
+/// a phone, or a Mac's daemon over its worker link.
+#[tokio::test]
+async fn team_files_and_purges_are_the_moonlet_apps_alone() {
+    let (mini, addr) = central().await;
+    let ws = mini.workspaces().await[0].id.clone();
+    let calls = [("team.set_files", json!({ "workspace": ws, "enabled": true })), ("team.purge_folder", json!({ "workspace": ws, "path": "team/a.md" }))];
+    let mut cli = Client::connect(&mini.socket, "moonlet-cli").await.unwrap();
+    let phone = pair(&mini, &addr, "iPhone", DeviceKind::Phone).await;
+    let mut phone = raw(&addr, &phone, "moonlet-mobile").await;
+    let mut worker = member(&mini, &addr, AIR, "Alex's MacBook Air").await;
+    let mac = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
+    let mut mac_app = raw(&addr, &mac, "moonlet-app").await;
+    for (n, (method, params)) in calls.iter().enumerate() {
+        let e = cli.request::<_, Value>(method, params.clone()).await.unwrap_err();
+        assert!(e.to_string().contains("forbidden"), "{method} from the CLI: {e}");
+        let id = 40 + n as u64;
+        assert_eq!(refused(&ask(&mut phone, id, method, params.clone()).await), Some("forbidden"), "{method} from a phone");
+        assert_eq!(refused(&ask(&mut worker, id, method, params.clone()).await), Some("forbidden"), "{method} over a worker link");
+        assert_eq!(refused(&ask(&mut mac_app, id, method, params.clone()).await), None, "{method} from a paired Mac's app");
+        assert_eq!(mini.try_call(method, params.clone()).await.err(), None, "{method} from the app");
+    }
+    // A path that is no page is refused in words that name no path: the
+    // daemon logs what it refuses.
+    let e = mini.try_call("team.purge_folder", json!({ "workspace": ws, "path": "team/Private-Name.md" })).await.unwrap_err();
+    assert!(!e.contains("Private-Name"), "{e}");
+}
