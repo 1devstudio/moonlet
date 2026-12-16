@@ -5945,11 +5945,15 @@ impl Daemon {
         }
     }
 
-    /// A purge took pages of workspace `ws`'s wiki: its index is read
-    /// again, and so are its days, which lost them too (X142 12).
-    fn wiki_purged(&self, ws: &str) {
-        self.sessions.reload_wiki_index(ws);
-        self.wiki_days.clear();
+    /// Reads workspace `ws`'s wiki index again, and its days, when a purge
+    /// took pages of its wiki, which left them too (X142 12). `took` says
+    /// whether one did, of a round or a purge alone: none for one that
+    /// failed, which may have removed pages first, so any purge counts.
+    fn wiki_purged(&self, ws: &str, took: Option<bool>) {
+        if took.unwrap_or_else(|| !self.sessions.folder_purges().is_empty()) {
+            self.sessions.reload_wiki_index(ws);
+            self.wiki_days.clear();
+        }
     }
 
     /// The purges this host knows, carried out on each workspace's wiki
@@ -5980,9 +5984,9 @@ impl Daemon {
                 let out = self.team_folders.purge_alone(ws, || self.folder_account(), join, place).await;
                 out.map_err(|e| (e.code == crate::team_files::PURGE_STOPPED, e.message))
             };
+            self.wiki_purged(ws, out.as_ref().ok().copied());
             match out {
-                Ok(true) => self.wiki_purged(ws),
-                Ok(false) => {}
+                Ok(_) => {}
                 // Named by the workspace's id, which says no page.
                 Err((true, _)) if self.wiki_stopped.first(ws, &purges) => {
                     tracing::warn!(workspace = %ws, "a purge cannot remove a page of a wiki that does not sync now; tried again until it can");
@@ -6036,11 +6040,9 @@ impl Daemon {
                 let days_place = (place.shared.clone(), place.projects.clone());
                 let (out, clock) = self.member_folders.round(ws, place, host.clone()).await;
                 self.sessions.clock_join(&clock);
+                self.wiki_purged(ws, out.as_ref().ok().map(|round| round.purged));
                 match out {
                     Ok(round) => {
-                        if round.purged {
-                            self.wiki_purged(ws);
-                        }
                         if round.skipped > 0 {
                             tracing::warn!(skipped = round.skipped, "a wiki round could not write some pages");
                         }
@@ -6074,11 +6076,10 @@ impl Daemon {
                 }
                 let place = crate::team_files::OwnPlace { shared, projects, index_dir, index_name };
                 let join = |clock: &moonlet_core::account::Log| self.sessions.clock_join(clock);
-                match self.team_folders.own_round(&ws, || self.folder_account(), join, place, members, me).await {
+                let out = self.team_folders.own_round(&ws, || self.folder_account(), join, place, members, me).await;
+                self.wiki_purged(&ws, out.as_ref().ok().map(|round| round.purged));
+                match out {
                     Ok(round) => {
-                        if round.purged {
-                            self.wiki_purged(&ws);
-                        }
                         if round.skipped > 0 {
                             tracing::warn!(skipped = round.skipped, "a wiki round could not write some pages");
                         }

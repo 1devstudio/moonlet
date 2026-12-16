@@ -1080,6 +1080,46 @@ async fn a_page_the_central_host_could_not_remove_for_days_leaves_every_hosts_da
     }
 }
 
+/// X142 12: the central host's round takes a purged page out of its wiki
+/// and one day, then fails at a day it cannot change. What it holds of its
+/// days in memory is read again all the same: the members lose the page
+/// from the day it left, long before every page is read again.
+#[tokio::test]
+async fn a_round_that_removes_a_page_and_then_fails_still_takes_it_from_the_members_days() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mini, book, air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let wikis = [&mini, &book, &air].map(|d| wiki_of(d, &ws));
+    std::fs::write(wikis[0].join("team/secret.md"), SECRET).unwrap();
+    switch(&mini, &ws, true).await;
+    within(Duration::from_secs(30), "the page on every host", || async { wikis.iter().all(|w| text(w, "secret.md").is_some()) }).await;
+    let mode = |dir: PathBuf, m: u32| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(wikis[0].join("team"), 0o500);
+    purge(&mini, &ws, "team/secret.md").await;
+    let history = wikis[0].parent().unwrap().join("history");
+    for day in ["2126-12-10", "2126-12-11"] {
+        for (page, words) in [("naming.md", "# Naming\n"), ("secret.md", SECRET)] {
+            day_page(&wikis[0], "being-made", page, words);
+        }
+        // Whole at once, as a night's copy is.
+        std::fs::rename(history.join("being-made"), history.join(day)).unwrap();
+    }
+    within(Duration::from_secs(20), "both days on the members", || async {
+        wikis[1..].iter().all(|w| ["2126-12-10", "2126-12-11"].iter().all(|d| day_text(w, d, "secret.md").is_some()))
+    })
+    .await;
+    let stays = history.join("2126-12-11/wiki/team");
+    mode(stays.clone(), 0o500);
+    mode(wikis[0].join("team"), 0o700);
+    within(Duration::from_secs(20), "the page gone from the day it left on the central host", || async { wikis.iter().all(|w| day_text(w, "2126-12-10", "secret.md").is_none()) }).await;
+    for w in &wikis {
+        assert_eq!((text(w, "secret.md"), day_text(w, "2126-12-10", "naming.md").as_deref()), (None, Some("# Naming\n")));
+    }
+    // The round did fail: the other day still has it.
+    assert_eq!(day_text(&wikis[0], "2126-12-11", "secret.md").as_deref(), Some(SECRET));
+    mode(stays, 0o700);
+}
+
 /// X142 12: once a purge is carried out while team files are off, a page
 /// made again under that name is a new page on the central host and on a
 /// member alike: it stays, after each daemon started again too.

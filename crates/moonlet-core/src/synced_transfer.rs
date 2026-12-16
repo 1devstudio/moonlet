@@ -485,7 +485,8 @@ fn days_held(shared: &std::path::Path) -> anyhow::Result<crate::team_memory::Hel
 /// Each page leaves every day's copy of the wiki here too (X142 12): a host
 /// that hears of a purge late, or could not remove the page for a while,
 /// copied it each night meanwhile. `mine` names the pages until that is
-/// done, so a purge stopped on the way is done again.
+/// done, so a purge stopped on the way is done again. The index is saved
+/// without the pages that went by then all the same.
 pub fn apply_purges(mine: &mut Manifest, behind: &mut Behind, folder: &Folder, shared: &std::path::Path, index_dir: &std::path::Path, index_name: &str) -> anyhow::Result<Vec<[u8; 32]>> {
     use anyhow::Context;
     let (kept, purged) = unpurged(mine.clone(), folder);
@@ -496,7 +497,10 @@ pub fn apply_purges(mine: &mut Manifest, behind: &mut Behind, folder: &Folder, s
     let gone: BTreeSet<String> = mine.keys().filter(|p| !kept.contains_key(*p)).cloned().chain(behind.iter().filter_map(old)).collect();
     let mut index = crate::team_memory::WikiIndex::load(index_dir, index_name);
     let mut forgot = false;
-    if !gone.is_empty() {
+    let mut remove = || -> anyhow::Result<()> {
+        if gone.is_empty() {
+            return Ok(());
+        }
         let days = days_held(shared);
         for path in &gone {
             remove_purged(shared, path)?;
@@ -504,10 +508,11 @@ pub fn apply_purges(mine: &mut Manifest, behind: &mut Behind, folder: &Folder, s
         }
         // The wiki is rid of them whatever the days do.
         let days = days?;
-        for path in &gone {
-            days.remove(path).context(PurgeStopped)?;
-        }
-    }
+        gone.iter().try_for_each(|path| days.remove(path)).context(PurgeStopped)
+    };
+    let removed = remove();
+    let saved = if forgot { index.save(index_dir, index_name) } else { Ok(()) };
+    removed?;
     for path in &gone {
         // The disk has none of it now; the manifest may hold a later one.
         match kept.contains_key(path) {
@@ -515,9 +520,7 @@ pub fn apply_purges(mine: &mut Manifest, behind: &mut Behind, folder: &Folder, s
             false => behind.remove(path),
         };
     }
-    if forgot {
-        index.save(index_dir, index_name)?;
-    }
+    saved?;
     *mine = kept;
     Ok(purged)
 }
@@ -572,7 +575,8 @@ fn purge_pages(m: &mut Member, mine: &mut Manifest, folder: &Folder) -> anyhow::
 /// 10d): such as a page of a project this host does not know, left by a
 /// resync. Offered as new once the project is known, it would come back to
 /// every host. It leaves every day's copy first (X142 12), as only the file
-/// says that the page was here. Gives the purges' hashes.
+/// says that the page was here. Stopped on the way, the index is saved
+/// without the files that went all the same. Gives the purges' hashes.
 fn purge_unnamed(m: &Member, folder: &Folder, named: &dyn Fn(&str) -> bool) -> anyhow::Result<Vec<[u8; 32]>> {
     use anyhow::Context;
     if folder.purges.is_empty() {
@@ -580,27 +584,29 @@ fn purge_unnamed(m: &Member, folder: &Folder, named: &dyn Fn(&str) -> bool) -> a
     }
     let (mut purged, mut forgot, mut days) = (Vec::new(), false, None);
     let mut index = crate::team_memory::WikiIndex::load(m.index_dir, m.index_name);
-    for path in crate::team_memory::wiki_files_by_shape(m.shared)? {
+    let mut remove = |path: String| -> anyhow::Result<()> {
         if named(&path) {
-            continue;
+            return Ok(());
         }
         let reached = || folder.purges.reaches_file(folder.kind, folder.workspace, &path, crate::team_memory::wiki_changed_ms(m.shared, &path)?);
         if reached().is_none() {
-            continue;
+            return Ok(());
         }
         if days.is_none() {
             days = Some(days_held(m.shared)?);
         }
         days.iter().try_for_each(|d| d.remove(&path)).context(PurgeStopped)?;
         // Asked just before it is removed: one saved meanwhile stays.
-        let Some(hash) = reached() else { continue };
+        let Some(hash) = reached() else { return Ok(()) };
         remove_purged(m.shared, &path)?;
         forgot |= index.forget(&path);
         purged.push(hash);
-    }
-    if forgot {
-        index.save(m.index_dir, m.index_name)?;
-    }
+        Ok(())
+    };
+    let removed = crate::team_memory::wiki_files_by_shape(m.shared)?.into_iter().try_for_each(&mut remove);
+    let saved = if forgot { index.save(m.index_dir, m.index_name) } else { Ok(()) };
+    removed?;
+    saved?;
     if !purged.is_empty() {
         tracing::info!(removed = purged.len(), "a purge took files of no known version from the wiki");
     }
@@ -2948,6 +2954,36 @@ mod tests {
         for shared in [c.shared(), mini.shared()] {
             assert_eq!(day_page(&shared, day, SHOP), None);
             assert_eq!(day_page(&shared, day, "team/a.md").as_deref(), Some("v0"));
+        }
+    }
+
+    /// X142 12: a purge that removed a page and then stopped at a day's copy
+    /// takes the page's title out of the host's index file all the same; a
+    /// page that stays keeps its own. So also for files no version is known
+    /// of.
+    #[test]
+    fn a_purge_stopped_at_a_days_copy_leaves_no_title_of_a_page_it_removed() {
+        for known in [true, false] {
+            let (mut c, _lap, mut mini, _) = shop_everywhere();
+            mini.write("team/a.md", "# Secret plan\n");
+            c.purge_now(None);
+            mini.write("team/new.md", "# Made after it\n");
+            let shared = mini.shared();
+            let mut index = crate::team_memory::WikiIndex::default();
+            index.refresh(&shared, &mini.projects, &mut u64::MAX.clone());
+            index.save(&shared, "index.json").unwrap();
+            let titles = || std::fs::read_to_string(shared.join("index.json")).unwrap();
+            assert!(titles().contains("Secret plan") && titles().contains("Made after it"));
+            if !known {
+                (mini.mine, mini.seen) = (Manifest::new(), Seen::new());
+            }
+            copy_nights(&shared, &mini.projects, &["2126-12-10"]);
+            chmod(&shared.join("history/2126-12-10/wiki/projects/shop"), 0o500);
+            assert!(mini.purge_alone(&c).is_err(), "known: {known}");
+            assert_eq!(mini.page("team/a.md"), None, "known: {known}");
+            assert!(!titles().contains("Secret plan"), "known: {known}");
+            assert!(titles().contains("Made after it"), "known: {known}");
+            chmod(&shared.join("history/2126-12-10/wiki/projects/shop"), 0o700);
         }
     }
 
