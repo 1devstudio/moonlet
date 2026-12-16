@@ -95,6 +95,7 @@ describe("team wiki between hosts", () => {
     await $(menuItem("Purge page…")).click();
     const ask = dialog('Purge "Naming"?');
     await expect($(ask)).toHaveText(expect.stringContaining("Changes to it that other hosts haven't synced yet are removed too, and no copy is kept. It can't be undone."));
+    await expect($(ask)).toHaveText(expect.stringContaining("team/naming.md"));
     await expect($(`${ask}//button[normalize-space()="Cancel"]`)).toBeFocused();
     await $(`${ask}//button[normalize-space()="Purge page"]`).click();
     await expect($(ask)).not.toExist();
@@ -106,6 +107,7 @@ describe("team wiki between hosts", () => {
     await $(menuItem("Purge wiki…")).click();
     const all = dialog("Purge the whole wiki of Personal?");
     await expect($(`${all}//input[@type="text"]`)).toBeFocused();
+    await expect($(all)).toHaveText(expect.stringContaining("the one listed here and any from projects this host doesn't have"));
     const go = $(`${all}//button[normalize-space()="Purge wiki"]`);
     await fill(`${all}//input[@type="text"]`, "personal");
     await expect(go).toBeDisabled();

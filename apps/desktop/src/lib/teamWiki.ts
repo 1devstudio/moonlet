@@ -594,9 +594,9 @@ export const missingCopyLabel = (c: MissingCopy) => `${visibleName(c.copy.page)}
 /** What a purge is of. The paths are the list's own, as the daemon sent them. */
 export type Purge = { kind: "page"; path: string; title: string } | { kind: "copies"; path: string } | { kind: "wiki"; pages: number; more: boolean };
 
-/** What a purge at `path` is of, or with null of the whole wiki: the page while the list has one there, else the copies of a page that is gone, which a list that is not whole cannot say; null when there is nothing to purge. */
+/** What a purge at `path` is of, or with null of the whole wiki: the page while the list has one there, else the copies of a page that is gone, which a list that is not whole cannot say; null when there is nothing to purge there. */
 export function purgeOf(l: Pick<WikiList, "pages" | "more" | "set_aside">, path: string | null): Purge | null {
-  if (path === null) return l.pages.length ? { kind: "wiki", pages: l.pages.length, more: l.more } : null;
+  if (path === null) return { kind: "wiki", pages: l.pages.length, more: l.more };
   const page = l.pages.find((p) => p.path === path);
   if (page) return { kind: "page", path: page.path, title: pageTitle(page) };
   const copy = l.more ? undefined : l.set_aside?.find((c) => c.page === path);
@@ -604,8 +604,9 @@ export function purgeOf(l: Pick<WikiList, "pages" | "more" | "set_aside">, path:
 }
 
 /** Whether the app offers a purge, and if it does, why it can't be used here: null when the list has nothing of the sync, as with team files off no host applies a purge. `account` is the host's: only a central host, which has none above it, purges. */
-export function purgeRule(l: Pick<WikiList, "pages" | "set_aside">, account: Pick<AccountInfo, "central"> | undefined): { disabled?: string } | null {
-  if (!account || !(l.set_aside?.length || l.pages.some((p) => p.latest))) return null;
+export function purgeRule(l: Pick<WikiList, "pages" | "sync" | "offline_hosts" | "set_aside" | "bad_names">, account: Pick<AccountInfo, "central"> | undefined): { disabled?: string } | null {
+  const synced = l.sync || l.offline_hosts?.length || l.set_aside?.length || l.bad_names?.length || l.pages.some((p) => p.latest);
+  if (!account || !synced) return null;
   return account.central === null ? {} : { disabled: `Only the central host, ${hostName(account.central, "another host")}, can purge` };
 }
 
@@ -617,42 +618,60 @@ export const purgeAction = (p: Purge) => PURGE_ACTIONS[p.kind];
 /** What the purge dialog says. */
 export interface PurgeWords {
   title: string;
+  /** The page's path, above the body: two pages may share a title. */
+  path: string | null;
   body: string;
-  /** A second paragraph, while a host is offline. */
+  /** A last paragraph, while a host is offline. */
   offline: string | null;
-  action: string;
   /** The alert's first line when it failed. */
   failed: string;
 }
 
-/** The purge dialog's words; plain text, as a page's title and path are teammate-written. */
+/** The purge dialog's words; plain text, as a page's title and path are teammate-written. The whole wiki holds more than this host lists: the pages of projects it does not know go too. */
 export function purgeWords(p: Purge, workspace: string, l: Pick<WikiList, "sync" | "offline_hosts">): PurgeWords {
   const away = hostsAway(l);
-  const one = p.kind === "wiki" && p.pages === 1 && !p.more;
-  const what = p.kind === "wiki" && !one ? "these pages" : p.kind === "copies" ? "the copies" : "the page";
+  const what = { wiki: "these pages", copies: "the copies", page: "the page" }[p.kind];
   const offline =
     away.length > 1
       ? `${away.length} hosts are offline. If their work matters, cancel and let them sync first. Otherwise they remove ${what} when they're back.`
       : away.length === 1
         ? `${hostName(away[0].host, "The central host")} is offline. If its work matters, cancel and let it sync first. Otherwise it removes ${what} when it's back.`
         : null;
-  const action = purgeAction(p);
   const end = "that other hosts haven't synced yet are removed too, and no copy is kept. It can't be undone.";
   if (p.kind === "wiki") {
-    const all = one ? "its one page, along with its" : `all ${pageCount(p.pages, p.more)}, along with their`;
-    return { title: `Purge the whole wiki of ${workspace}?`, body: `This removes ${all} day copies and set-aside copies. Changes and new pages ${end}`, offline, action, failed: "Couldn't purge the wiki" };
+    const listed = p.pages === 1 && !p.more ? "one" : `${p.pages.toLocaleString("en-US")}${p.more ? "+" : ""}`;
+    const all = p.pages ? `: the ${listed} listed here and any from` : ", including any from";
+    return {
+      title: `Purge the whole wiki of ${workspace}?`,
+      path: null,
+      body: `This removes every page of the wiki on every host${all} projects this host doesn't have, along with their day copies and set-aside copies. Changes and new pages ${end}`,
+      offline,
+      failed: "Couldn't purge the wiki",
+    };
   }
   if (p.kind === "copies") {
     return {
       title: `Purge the copies of "${visibleName(p.path)}"?`,
+      path: null,
       body: `This removes the page at this path from the wiki of ${workspace}, if there is one, along with all its set-aside copies and day copies, on every host. Changes to this page ${end}`,
       offline,
-      action,
       failed: "Couldn't purge the copies",
     };
   }
-  return { title: `Purge "${p.title}"?`, body: `This removes the page from the wiki of ${workspace}, along with its day copies and set-aside copies. Changes to it ${end}`, offline, action, failed: "Couldn't purge the page" };
+  return {
+    title: `Purge "${p.title}"?`,
+    path: visibleName(p.path),
+    body: `This removes the page from the wiki of ${workspace} on every host, along with its day copies and set-aside copies. Changes to it ${end}`,
+    offline,
+    failed: "Couldn't purge the page",
+  };
 }
+
+/** The dialog's text, a paragraph each. */
+export const purgeMessage = (w: PurgeWords) => [w.path, w.body, w.offline].filter((p) => p !== null).join("\n\n");
+
+/** The dialog's buttons; while the purge runs it can only be left, not called back. */
+export const purgeButtons = (p: Purge, running: boolean) => (running ? { action: "Purging…", cancel: "Close" } : { action: purgeAction(p), cancel: "Cancel" });
 
 /** Whether a purge may go: the whole wiki's only once the workspace's name is typed. */
 export const purgeConfirmed = (p: Purge, workspace: string, typed: string) => p.kind !== "wiki" || (typed.trim() !== "" && typed.trim() === workspace.trim());

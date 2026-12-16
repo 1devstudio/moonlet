@@ -349,7 +349,7 @@ export function ConfirmDialog({
           </IconButton>
         </div>
         <div className="p-4">
-          <p id={messageId} className="whitespace-pre-line ui-text-12.5 leading-[1.55] text-pretty text-muted">
+          <p id={messageId} className="whitespace-pre-line [overflow-wrap:anywhere] ui-text-12.5 leading-[1.55] text-pretty text-muted">
             {message}
           </p>
           {checking && (

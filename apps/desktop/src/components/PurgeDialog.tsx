@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { WikiList } from "../lib/protocol";
 import { errorMessage, errorToast } from "../lib/store";
-import { type Purge, purgeConfirmed, purgeOf, purgeWords } from "../lib/teamWiki";
+import { type Purge, purgeButtons, purgeConfirmed, purgeMessage, purgeOf, purgeWords } from "../lib/teamWiki";
 import { Alert } from "./WikiParts";
 import { ConfirmDialog, Field, inputCls } from "./ui";
 
@@ -43,8 +43,8 @@ export function PurgeDialog({ list, sync, path, workspace, onPurge, onClose }: {
   return (
     <ConfirmDialog
       title={words.title}
-      message={words.offline ? `${words.body}\n\n${words.offline}` : words.body}
-      action={running ? "Purging…" : words.action}
+      message={purgeMessage(words)}
+      {...purgeButtons(purge, running !== null)}
       variant="danger"
       start={purge.kind === "wiki" ? "field" : "cancel"}
       off={!purgeConfirmed(purge, workspace, typed)}

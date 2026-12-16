@@ -4,7 +4,7 @@ import { firstPage, groupLabel, headLine, pageCount, shownRows, historyGo, histo
 import { BAD_NAME_HINT, askAgainIn, badNames, copiesOf, copyPage, copyRow, copiesOfMissing, middleCut, splitAtHistory, visibleName } from "./teamWiki";
 import { changedLine, latestLine, syncLine, withoutMarker } from "./teamWiki";
 import { badNameLabel, copyLabel, missingCopyLabel } from "./teamWiki";
-import { historyWithout, lessPurged, newerChange, purgeAction, readAgainStarted, purgeConfirmed, purgeOf, purgeRule, purgeWords } from "./teamWiki";
+import { historyWithout, lessPurged, newerChange, purgeAction, purgeButtons, purgeMessage, readAgainStarted, purgeConfirmed, purgeOf, purgeRule, purgeWords } from "./teamWiki";
 import { ageWords, hitText, listAgain, permanentLine, readerStaleSince, listAgainAfterFailure, NO_READS, readFinished, readStarted } from "./teamWiki";
 
 const page = (path: string, title: string, changed = 0, group?: "index" | "team" | "project", project?: string) => ({
@@ -716,10 +716,10 @@ describe("what a purge is of (10b)", () => {
     expect(purgeOf({ ...list, more: true }, "team/naming.md")).toEqual({ kind: "page", path: "team/naming.md", title: "Naming" });
   });
 
-  it("is of the whole wiki with no path, by its count of pages, and of nothing with no page", () => {
+  it("is of the whole wiki with no path, by its count of pages, also with none listed", () => {
     expect(purgeOf(list, null)).toEqual({ kind: "wiki", pages: 2, more: false });
     expect(purgeOf({ ...list, more: true }, null)).toEqual({ kind: "wiki", pages: 2, more: true });
-    expect(purgeOf({ ...list, pages: [] }, null)).toBeNull();
+    expect(purgeOf({ ...list, pages: [] }, null)).toEqual({ kind: "wiki", pages: 0, more: false });
   });
 });
 
@@ -737,6 +737,13 @@ describe("who may purge (10b)", () => {
     expect(purgeRule(synced, undefined)).toBeNull();
   });
 
+  it("is offered with no page listed while the list has anything of the sync", () => {
+    expect(purgeRule({ pages: [], offline_hosts: [{ host: "air", since: 0 }] }, { central: null })).toEqual({});
+    expect(purgeRule({ pages: [], bad_names: ["team/Rules.md"] }, { central: null })).toEqual({});
+    expect(purgeRule({ pages: [], sync: { state: "offline", host: "studio-mini" } }, { central: "studio-mini" })).toEqual({ disabled: "Only the central host, studio-mini, can purge" });
+    expect(purgeRule({ pages: [], set_aside: [], bad_names: [], offline_hosts: [] }, { central: null })).toBeNull();
+  });
+
   it("is offered for the copies left once every page is gone", () => {
     expect(purgeRule({ pages: [], set_aside: [{ id: "aaaaaaaaaaaaaaaa", page: "team/gone.md", host: "air", at: 0 }] }, { central: null })).toEqual({});
   });
@@ -751,9 +758,9 @@ describe("the words of a purge (10b)", () => {
   it("names the page and the workspace, and says that changes not synced yet go too", () => {
     expect(purgeWords(naming, "Personal", {})).toEqual({
       title: 'Purge "Naming"?',
-      body: "This removes the page from the wiki of Personal, along with its day copies and set-aside copies. Changes to it that other hosts haven't synced yet are removed too, and no copy is kept. It can't be undone.",
+      path: "team/naming.md",
+      body: "This removes the page from the wiki of Personal on every host, along with its day copies and set-aside copies. Changes to it that other hosts haven't synced yet are removed too, and no copy is kept. It can't be undone.",
       offline: null,
-      action: "Purge page",
       failed: "Couldn't purge the page",
     });
   });
@@ -761,25 +768,26 @@ describe("the words of a purge (10b)", () => {
   it("names the old path of a page that is gone, its hidden characters said", () => {
     expect(purgeWords(gone, "Personal", {})).toEqual({
       title: 'Purge the copies of "team/gone.md"?',
+      path: null,
       body: "This removes the page at this path from the wiki of Personal, if there is one, along with all its set-aside copies and day copies, on every host. Changes to this page that other hosts haven't synced yet are removed too, and no copy is kept. It can't be undone.",
       offline: null,
-      action: "Purge copies",
       failed: "Couldn't purge the copies",
     });
     expect(purgeWords({ kind: "copies", path: "team/a‮b.md" }, "Personal", {}).title).toBe('Purge the copies of "team/a\\u{202e}b.md"?');
   });
 
-  it("counts the whole wiki's pages, with a + when the list is not whole", () => {
+  it("counts the whole wiki's pages listed, with a + when the list is not whole, and says that pages this host can't list go too", () => {
     expect(purgeWords(wiki, "Personal", {})).toEqual({
       title: "Purge the whole wiki of Personal?",
-      body: "This removes all 13 pages, along with their day copies and set-aside copies. Changes and new pages that other hosts haven't synced yet are removed too, and no copy is kept. It can't be undone.",
+      path: null,
+      body: "This removes every page of the wiki on every host: the 13 listed here and any from projects this host doesn't have, along with their day copies and set-aside copies. Changes and new pages that other hosts haven't synced yet are removed too, and no copy is kept. It can't be undone.",
       offline: null,
-      action: "Purge wiki",
       failed: "Couldn't purge the wiki",
     });
-    expect(purgeWords({ ...wiki, pages: 1200, more: true }, "Personal", {}).body).toMatch(/^This removes all 1,200\+ pages, along with their day copies/);
-    expect(purgeWords({ ...wiki, pages: 1 }, "Personal", {}).body).toMatch(/^This removes its one page, along with its day copies and set-aside copies\. Changes and new pages/);
-    expect(purgeWords({ ...wiki, pages: 1 }, "Personal", away("air")).offline).toMatch(/Otherwise it removes the page when it's back\.$/);
+    expect(purgeWords({ ...wiki, pages: 1200, more: true }, "Personal", {}).body).toMatch(/^This removes every page of the wiki on every host: the 1,200\+ listed here and any from projects this host doesn't have, along with their day copies/);
+    expect(purgeWords({ ...wiki, pages: 1 }, "Personal", {}).body).toMatch(/^This removes every page of the wiki on every host: the one listed here and any from projects this host doesn't have, along with their day copies and set-aside copies\. Changes and new pages/);
+    expect(purgeWords({ ...wiki, pages: 0 }, "Personal", {}).body).toMatch(/^This removes every page of the wiki on every host, including any from projects this host doesn't have, along with their day copies and set-aside copies\. Changes and new pages/);
+    expect(purgeWords({ ...wiki, pages: 1 }, "Personal", away("air")).offline).toMatch(/Otherwise it removes these pages when it's back\.$/);
   });
 
   it("says what a host offline now does, while the sync line reports one", () => {
@@ -888,6 +896,23 @@ describe("an open page that changed since it was read (10b)", () => {
     const again = readAgainStarted(shown, "team/naming.md", 2);
     expect(again.page?.read?.changed).toBe(1000);
     expect(readFinished(again, "team/naming.md", 2, { read: read(2000).read }).page?.read?.changed).toBe(2000);
+  });
+});
+
+describe("the purge dialog's text and buttons (10b)", () => {
+  const naming = { kind: "page", path: "team/a\u202eb.md", title: "Naming" } as const;
+  it("starts a page's with its path, hidden characters said, and ends with the hosts offline", () => {
+    const text = purgeMessage(purgeWords(naming, "Personal", { offline_hosts: [{ host: "air", since: 0 }] })).split("\n\n");
+    expect(text[0]).toBe("team/a\\u{202e}b.md");
+    expect(text[1]).toMatch(/^This removes the page from the wiki of Personal on every host/);
+    expect(text[2]).toMatch(/^air is offline\./);
+    expect(text).toHaveLength(3);
+    expect(purgeMessage(purgeWords({ kind: "copies", path: "team/gone.md" }, "Personal", {}))).toMatch(/^This removes the page at this path/);
+  });
+
+  it("offers Cancel until the purge runs, then Close, as it can't be called back", () => {
+    expect(purgeButtons(naming, false)).toEqual({ action: "Purge page", cancel: "Cancel" });
+    expect(purgeButtons(naming, true)).toEqual({ action: "Purging…", cancel: "Close" });
   });
 });
 
