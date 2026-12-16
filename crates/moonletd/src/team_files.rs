@@ -393,7 +393,7 @@ impl MemberFolders {
                 let Place { shared, projects, index_dir, index_name, purges, clock, leftovers, .. } = &mut p;
                 let mut member = Member { store: &mut m.store, shared, projects, index_dir, index_name, seen: &mut m.seen };
                 match &offer {
-                    Some(o) => take_round(&mut member, o, &fetched, &is_synced_wiki_path, clock, now),
+                    Some(o) => take_round(&mut member, o, &fetched, &is_synced_wiki_path, clock, now).map(|(mine, skipped)| (mine, skipped, !o.purged.is_empty())),
                     None => {
                         let folder = || crate::sync::make_leftovers_folder(leftovers, &format!("wiki-{ws_owned}"));
                         let no_members = BTreeSet::new();
@@ -402,11 +402,11 @@ impl MemberFolders {
                     }
                 }
             };
-            let round = out.map(|(mine, skipped)| {
+            let round = out.map(|(mine, skipped, purged)| {
                 m.mine = mine;
                 m.adopt = false;
                 m.every_blob = false;
-                Round { skipped, purged: offer.as_ref().is_some_and(|o| !o.purged.is_empty()) }
+                Round { skipped, purged }
             });
             (m, round, p.clock)
         })

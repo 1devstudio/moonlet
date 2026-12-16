@@ -668,9 +668,10 @@ pub fn take_round(m: &mut Member, offer: &Offer, fetched: &[u8], is_file: &dyn F
 /// A member whose head cannot be read (it needs a resync) takes the
 /// central host's head `fetched` as its tree, offering nothing: each page
 /// the head holds is written, and each page on its disk the head lacks is
-/// removed. Gives its manifest now and how many pages could not be
-/// written. A page a purge in `folder` reaches is kept nowhere.
-pub fn adopt_round(m: &mut Member, fetched: &[u8], folder: &Folder, clock: &mut Log, now_ms: u64, leftovers: &dyn Fn() -> std::io::Result<std::path::PathBuf>) -> anyhow::Result<(Manifest, usize)> {
+/// removed. Gives its manifest now, how many pages could not be written,
+/// and whether a purge in `folder` took a page, which is then kept nowhere:
+/// the index changed.
+pub fn adopt_round(m: &mut Member, fetched: &[u8], folder: &Folder, clock: &mut Log, now_ms: u64, leftovers: &dyn Fn() -> std::io::Result<std::path::PathBuf>) -> anyhow::Result<(Manifest, usize, bool)> {
     let head = checked_head(m, fetched, folder.is_file)?;
     for v in head.values() {
         clock.witness(now_ms, &v.stamp);
@@ -678,7 +679,7 @@ pub fn adopt_round(m: &mut Member, fetched: &[u8], folder: &Folder, clock: &mut 
     // The version of no file here is known: what a purge reaches goes, but
     // for the pages the head has and this host writes over below.
     let written = |path: &str| head.contains_key(path) && crate::team_memory::is_synced_wiki_file(path, m.projects);
-    purge_unnamed(m, folder, &written)?;
+    let purged = !purge_unnamed(m, folder, &written)?.is_empty();
     let disk = snapshot(m.store, m.shared, m.projects, m.seen, &Marks::new())?;
     let left_out: Vec<String> = disk.keys().filter(|p| !head.contains_key(*p)).cloned().collect();
     // Each page the head lacks is copied to the folder `leftovers` makes
@@ -701,7 +702,8 @@ pub fn adopt_round(m: &mut Member, fetched: &[u8], folder: &Folder, clock: &mut 
             crate::paths::write_whole(&to, &bytes, 0o600)?;
         }
     }
-    Ok(write_round(m, &disk, &Manifest::new(), crate::synced_folder::Taken { files: head, left_out }, &Marks::new(), now_ms)?)
+    let (mine, skipped) = write_round(m, &disk, &Manifest::new(), crate::synced_folder::Taken { files: head, left_out }, &Marks::new(), now_ms)?;
+    Ok((mine, skipped, purged))
 }
 
 /// The central host's head as `fetched` brought it: checked by the
@@ -1236,7 +1238,7 @@ mod tests {
             self.seen = Seen::new();
             let mut member = Member { store: &mut self.store, shared: &shared, projects: &self.projects, index_dir: &shared, index_name: "index.json", seen: &mut self.seen };
             let fetched = bundle_head(&c.store, &c.head, &BTreeSet::new(), WIKI_RULE).unwrap();
-            (self.mine, _) = adopt_round(&mut member, &fetched, &adopting(&c.members, &c.purges), &mut self.clock, now, &|| Ok(leftovers.path().to_path_buf())).unwrap();
+            (self.mine, ..) = adopt_round(&mut member, &fetched, &adopting(&c.members, &c.purges), &mut self.clock, now, &|| Ok(leftovers.path().to_path_buf())).unwrap();
             leftovers
         }
     }
@@ -1280,8 +1282,8 @@ mod tests {
         // Its pages the head lacks are set aside, never deleted (Kevin a500).
         let leftovers = tempfile::tempdir().unwrap();
         let aside = leftovers.path().join("wiki-ws-1");
-        let (mine, skipped) = adopt_round(&mut member, &fetched, &adopting(&c.members, &c.purges), &mut mini.clock, T0 + 1, &|| Ok(aside.clone())).unwrap();
-        assert_eq!((skipped, mine.keys().map(String::as_str).collect::<Vec<_>>()), (0, vec!["team/a.md"]));
+        let (mine, skipped, purged) = adopt_round(&mut member, &fetched, &adopting(&c.members, &c.purges), &mut mini.clock, T0 + 1, &|| Ok(aside.clone())).unwrap();
+        assert_eq!((skipped, purged, mine.keys().map(String::as_str).collect::<Vec<_>>()), (0, false, vec!["team/a.md"]));
         assert_eq!((mini.page("team/a.md").as_deref(), mini.page("team/stale.md")), (Some("from lap"), None));
         let kept = aside.join("team/stale.md");
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), "only here");
@@ -1890,7 +1892,8 @@ mod tests {
         c.purges = Purges::new([Purge::new("wiki", "ws-1", "team/purged.md", later), Purge::new("wiki", "ws-1", "team/again.md", stamp(1, 0, "central"))]);
         let leftovers = tempfile::tempdir().unwrap();
         let aside = leftovers.path().join("wiki-ws-1");
-        adopt_round(&mut member, &fetched, &adopting(&c.members, &c.purges), &mut mini.clock, T0 + 1, &|| Ok(aside.clone())).unwrap();
+        let (_, _, purged) = adopt_round(&mut member, &fetched, &adopting(&c.members, &c.purges), &mut mini.clock, T0 + 1, &|| Ok(aside.clone())).unwrap();
+        assert!(purged, "the index is to be read again");
         assert_eq!((mini.page("team/purged.md"), mini.page("team/again.md")), (None, None));
         assert!(!aside.join("team/purged.md").exists());
         assert_eq!(std::fs::read_to_string(aside.join("team/again.md")).unwrap(), "made again after its purge");
