@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { openOverview, openTeammate, openWiki, startTeam, teamOf, teamPageShown, useTeam } from "./teamStore";
+import { openOverview, readMemory, openTeammate, openWiki, startTeam, teamOf, teamPageShown, useTeam } from "./teamStore";
 
 /** What the daemon answers, by method. */
 const answers = vi.hoisted(() => ({}) as Record<string, () => unknown>);
@@ -73,5 +73,21 @@ describe("teamPageShown", () => {
     openWiki("local", "w1");
     expect(teamPageShown(useTeam.getState())).toBe(true);
     useTeam.setState({ open: null, overview: null, wiki: null });
+  });
+});
+
+describe("readMemory (X133)", () => {
+  it("answers the text of a file that was read, an empty one too", async () => {
+    answers["team.memory_read"] = () => ({ text: "Likes short PRs.\n" });
+    expect(await readMemory("local", "4dd6fbb267eb", "MEMORY.md")).toEqual({ state: "read", text: "Likes short PRs.\n" });
+    answers["team.memory_read"] = () => ({ text: "" });
+    expect(await readMemory("local", "4dd6fbb267eb", "MEMORY.md")).toEqual({ state: "read", text: "" });
+  });
+
+  it("answers failed, with the daemon's error, when the file could not be read", async () => {
+    answers["team.memory_read"] = () => {
+      throw new Error("no memory file MEMORY.md");
+    };
+    expect(await readMemory("local", "4dd6fbb267eb", "MEMORY.md")).toEqual({ state: "failed", error: "no memory file MEMORY.md" });
   });
 });

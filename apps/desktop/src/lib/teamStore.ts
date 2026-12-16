@@ -4,6 +4,7 @@
 import { create } from "zustand";
 import { onDaemonEvent, rpc } from "./daemon";
 import { EV, M, type BoardAsk, type SettingsAsk, type MemoryHit, type MemoryOverview, type Session, type TeamAsk, type TeamEvent, type TeamHire, type Teammate } from "./protocol";
+import type { FileRead } from "./teamMemory";
 import { errorToast, toast, useStore } from "./store";
 import { type TeamPatch, patched, stopTargets } from "./team";
 
@@ -101,11 +102,11 @@ export async function loadMemory(host: string, id: string) {
   }
 }
 
-/** A file of a teammate's memory, or null when it cannot be read. */
-export const readMemory = (host: string, id: string, path: string): Promise<string | null> =>
+/** A file of a teammate's memory: its text, or why it could not be read. */
+export const readMemory = (host: string, id: string, path: string): Promise<FileRead> =>
   rpc<{ text: string }>(host, M.teamMemoryRead, { id, path }).then(
-    (r) => r.text,
-    () => null,
+    (r): FileRead => ({ state: "read", text: r.text }),
+    (e): FileRead => ({ state: "failed", error: e instanceof Error ? e.message : String(e) }),
   );
 
 /** Saves the user's edit of `MEMORY.md` or `TEAM.md`; whether it was kept. */

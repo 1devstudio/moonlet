@@ -7,7 +7,7 @@ import { ChevronLeft, Pause, Play } from "lucide-react";
 import { rpc } from "@desktop/lib/daemon";
 import { M, type MemoryHit, type MemoryOverview, type Routine, type Teammate } from "@desktop/lib/protocol";
 import { type RoutineForm, approvalLine, SESSION_LIMITS, SPEND_LIMITS, chatToStart, dollars, emptyRoutine, limitCard, limitPicks, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, teammateWork, queueHint, withRoutine, withoutRoutine } from "@desktop/lib/team";
-import { MEMORY_LIMIT, charCount, dayOf, editable, fileNote, fits, memoryRows, nightDiff, type MemoryRow } from "@desktop/lib/teamMemory";
+import { MEMORY_LIMIT, charCount, dayOf, fileNote, fits, mayEdit, memoryRows, nightDiff, type FileRead, type MemoryRow } from "@desktop/lib/teamMemory";
 import { colorHex } from "@desktop/lib/workspaces";
 import { showScreen, useApp, useShownWorkspace } from "../lib/app";
 import { phoneBoards } from "../lib/board";
@@ -347,7 +347,7 @@ function Files({ rows, none, onOpen }: { rows: MemoryRow[]; none: string; onOpen
 function MemoryTab({ host, t }: { host: string; t: Teammate }) {
   const [overview, setOverview] = useState<MemoryOverview | null>(null);
   const [current, setCurrent] = useState<string | null>(null);
-  const [file, setFile] = useState<{ path: string; text: string | null } | null>(null);
+  const [file, setFile] = useState<{ path: string; read: FileRead } | null>(null);
   const [draft, setDraft] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<MemoryHit[] | null>(null);
@@ -379,12 +379,13 @@ function MemoryTab({ host, t }: { host: string; t: Teammate }) {
   }, [host, t.id, overview]);
   const open = (path: string) => {
     setDraft(null);
-    setFile({ path, text: null });
+    setFile({ path, read: { state: "reading" } });
     void memoryFile(host, t.id, path).then(
-      (text) => setFile((f) => (f?.path === path ? { path, text } : f)),
-      (e) => setFile((f) => (f?.path === path ? { path, text: errorText(e) } : f)),
+      (text) => setFile((f) => (f?.path === path ? { path, read: { state: "read", text } } : f)),
+      (e) => setFile((f) => (f?.path === path ? { path, read: { state: "failed", error: errorText(e) } } : f)),
     );
   };
+  const fileText = file?.read.state === "read" ? file.read.text : null;
   const now = new Date();
   const rows = overview ? memoryRows(overview, dayOf(now), dayOf(now, 1)) : null;
   const diff = overview?.last_night != null && current != null ? nightDiff(overview.last_night, current) : null;
@@ -445,7 +446,7 @@ function MemoryTab({ host, t }: { host: string; t: Teammate }) {
             <span className="text-[16px] font-semibold">{file.path}</span>
             {fileNote(file.path, t.name) && <span className="text-[12.5px] leading-snug text-muted">{fileNote(file.path, t.name)}</span>}
             {draft === null ? (
-              <pre className="m-0 whitespace-pre-wrap break-words rounded-[10px] border border-border bg-bg p-3 font-mono text-[12.5px] leading-relaxed">{file.text ?? "Reading…"}</pre>
+              <pre className="m-0 whitespace-pre-wrap break-words rounded-[10px] border border-border bg-bg p-3 font-mono text-[12.5px] leading-relaxed">{file.read.state === "reading" ? "Reading…" : file.read.state === "failed" ? file.read.error : file.read.text}</pre>
             ) : (
               <>
                 <textarea aria-label={`Edit ${file.path}`} rows={12} value={draft} onChange={(e) => setDraft(e.target.value)} className="rounded-[10px] border border-border-strong bg-bg p-3 font-mono text-[12.5px] leading-relaxed outline-none" />
@@ -453,15 +454,15 @@ function MemoryTab({ host, t }: { host: string; t: Teammate }) {
               </>
             )}
             {error && <span className="text-[12.5px] text-error">{error}</span>}
-            {editable(file.path) && file.text !== null && draft === null && <Btn onClick={() => setDraft(file.text)}>Edit</Btn>}
+            {mayEdit(file.path, file.read) && draft === null && <Btn onClick={() => setDraft(fileText)}>Edit</Btn>}
             {draft !== null && (
               <Btn
                 tone="primary"
-                disabled={busy || !fits(draft) || draft === file.text}
+                disabled={busy || !fits(draft) || draft === fileText}
                 onClick={() =>
                   void run(async () => {
                     setOverview(await saveMemory(host, t.id, file.path, draft));
-                    setFile({ path: file.path, text: draft });
+                    setFile({ path: file.path, read: { state: "read", text: draft } });
                     setDraft(null);
                   })
                 }

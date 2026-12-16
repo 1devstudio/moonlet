@@ -54,6 +54,12 @@ export function nightDiff(before: string, after: string): { added: string[]; rem
 /** Whether the user edits this file here. */
 export const editable = (path: string): boolean => path === "MEMORY.md" || path === "TEAM.md";
 
+/** How far the read of a memory file is. */
+export type FileRead = { state: "reading" } | { state: "read"; text: string } | { state: "failed"; error: string };
+
+/** Whether the user may edit and save this file now: it is one of the two, and was read (an empty file too). */
+export const mayEdit = (path: string, read: FileRead): boolean => editable(path) && read.state === "read";
+
 /** The line under the file a dialog shows. */
 export function fileNote(path: string, name: string): string {
   if (path === "MEMORY.md") return `${name} updates this file every night at 3:00, from the day's log. Your edits are kept.`;
