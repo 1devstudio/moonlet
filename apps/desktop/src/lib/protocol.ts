@@ -202,6 +202,8 @@ export interface ChatState {
   has_plan?: boolean;
   /** The models the agent offers, from Claude Code's answer to `initialize`; empty until then (X105). */
   models?: ClaudeModel[];
+  /** How many of the oldest items `chat.state` left out of its answer, the chat being too long for one; never in an event (X81). */
+  left_out?: number;
 }
 
 /** A model Claude Code offers (X105). */

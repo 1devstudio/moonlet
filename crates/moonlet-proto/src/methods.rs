@@ -366,6 +366,9 @@ pub const SHELL_COMMANDS: &str = "shell.commands";
 /// kind `assistant`), if it has one, so the answer stays small however long
 /// the chat is.
 pub const CHAT_STATE: &str = "chat.state";
+/// How many bytes of JSON an answer to `chat.state` holds at most (X81): a
+/// frame's limit less room for the rest of the message.
+pub const CHAT_STATE_BYTES: usize = crate::MAX_FRAME_LEN - 64 * 1024;
 pub const CHAT_SEND: &str = "chat.send";
 /// Every chat's state without its items: `[{ id, state }]` (X40).
 pub const CHAT_SUMMARIES: &str = "chat.summaries";

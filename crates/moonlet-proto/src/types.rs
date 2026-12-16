@@ -2090,6 +2090,51 @@ pub struct ChatState {
     /// shows the Plan tab by it while the items are not in memory (X24).
     #[serde(default)]
     pub has_plan: bool,
+    /// How many of the oldest items this answer leaves out, because the chat
+    /// is too long for one frame (X81). Set only in an answer to
+    /// `chat.state`, never in the stored state.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub left_out: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+impl ChatState {
+    /// The chat with its newest items that fit in `limit` bytes of JSON
+    /// together with everything else in it, which is never cut; `left_out`
+    /// counts the older ones. A chat that fits is unchanged.
+    pub fn newest_within(mut self, limit: usize) -> ChatState {
+        let mut items = std::mem::take(&mut self.items);
+        self.left_out = items.len() as u64;
+        let mut size = json_len(&self);
+        let fit = items.iter().rev().take_while(|i| {
+            size += json_len(i) + 1;
+            size <= limit
+        });
+        let cut = items.len() - fit.count();
+        self.items = items.split_off(cut);
+        self.left_out = cut as u64;
+        self
+    }
+}
+
+/// How many bytes `v` takes as JSON, counted without keeping them.
+fn json_len(v: &impl Serialize) -> usize {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut n = Count(0);
+    let _ = serde_json::to_writer(&mut n, v);
+    n.0
 }
 
 /// A message waiting in the agent's queue (X49).
@@ -2322,6 +2367,67 @@ mod tests {
         assert!(serde_json::to_string(&info).unwrap().contains(tagged), "{}", serde_json::to_string(&info).unwrap());
         let none: TerminalInfo = serde_json::from_str(&chat_info("")).unwrap();
         assert!(!serde_json::to_string(&none).unwrap().contains("design"));
+    }
+
+    /// A chat of `texts`, each an assistant message `m1`, `m2`…, with a
+    /// request that waits for the user.
+    fn chat(texts: &[String]) -> ChatState {
+        let items: Vec<_> = texts.iter().enumerate().map(|(i, t)| serde_json::json!({ "id": format!("m{}", i + 1), "kind": "assistant", "text": t, "ts": 1 })).collect();
+        serde_json::from_value(serde_json::json!({
+            "items": items,
+            "status": "blocked",
+            "pending": [{ "id": "p1", "tool": "Bash", "summary": "rm -rf build" }],
+        }))
+        .unwrap()
+    }
+
+    fn ids(st: &ChatState) -> Vec<&str> {
+        st.items.iter().map(|i| i.id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_chat_that_fits_is_answered_whole_and_unchanged() {
+        let whole = chat(&["a".repeat(100), "b".repeat(100)]);
+        let answer = whole.clone().newest_within(10_000);
+        assert_eq!(answer, whole);
+        assert!(!serde_json::to_string(&answer).unwrap().contains("left_out"));
+    }
+
+    #[test]
+    fn a_chat_too_long_keeps_its_newest_items_in_order_and_says_how_many_it_leaves_out() {
+        // Five messages of about 1,000 bytes: three fit in 4,000 with the rest.
+        let answer = chat(&["a", "b", "c", "d", "e"].map(|t| t.repeat(1000))).newest_within(4_000);
+        assert_eq!(ids(&answer), ["m3", "m4", "m5"]);
+        assert_eq!(answer.left_out, 2);
+        assert_eq!(answer.pending[0].id, "p1");
+        assert!(serde_json::to_vec(&answer).unwrap().len() <= 4_000);
+    }
+
+    #[test]
+    fn items_are_measured_as_they_are_sent_not_by_their_characters() {
+        // A control character takes six bytes in JSON: 1,000 of them 6,000.
+        let answer = chat(&["\u{1}".repeat(1000), "b".repeat(1000)]).newest_within(4_000);
+        assert_eq!(ids(&answer), ["m2"]);
+        assert_eq!(answer.left_out, 1);
+    }
+
+    #[test]
+    fn a_newest_item_too_large_alone_leaves_no_items_and_counts_them_all() {
+        let answer = chat(&["a".repeat(10), "b".repeat(10), "c".repeat(5000)]).newest_within(4_000);
+        assert!(answer.items.is_empty());
+        assert_eq!(answer.left_out, 3);
+        assert_eq!(answer.pending[0].id, "p1");
+    }
+
+    #[test]
+    fn what_is_not_an_item_is_measured_too_and_never_cut() {
+        let mut long = chat(&["a".repeat(10)]);
+        long.queued = vec![QueuedMessage { id: "q1".into(), text: "q".repeat(5000), sending: false }];
+        let answer = long.newest_within(4_000);
+        assert!(answer.items.is_empty());
+        assert_eq!(answer.left_out, 1);
+        assert_eq!(answer.queued[0].text.len(), 5000);
+        assert_eq!(answer.pending[0].id, "p1");
     }
 }
 

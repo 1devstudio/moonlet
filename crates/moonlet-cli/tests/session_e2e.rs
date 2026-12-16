@@ -302,11 +302,8 @@ done
 
     // The test is real: the whole chat no longer fits one frame.
     let chat = long.terminals[0];
-    let err = c
-        .request::<_, serde_json::Value>(methods::CHAT_STATE, serde_json::json!({"id": chat}))
-        .await
-        .unwrap_err();
-    assert!(err.to_string().contains("too_large"), "{err:#}");
+    let st: serde_json::Value = c.request(methods::CHAT_STATE, serde_json::json!({"id": chat})).await.unwrap();
+    assert!(st["left_out"].as_u64() > Some(0), "{}", st["left_out"]);
 
     let ls = stdout(&d.moonlet(None, &["session", "ls"]));
     for (s, name) in [(&short, "Say hello"), (&long, "A long answer")] {
