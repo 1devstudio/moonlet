@@ -283,16 +283,17 @@ describe("the workspace settings page (X43)", () => {
   });
 
   it("has nothing left to save once the reply to a save is in, before the daemon's event", () => {
-    const saved = { ...acme, name: "Acme Inc" };
-    const other = w("w9", "Other", []);
-    const list = withSavedWorkspace([other, acme], acme, saved);
+    const list = withSavedWorkspace([w("w9", "Other", []), acme], { ...acme, name: "Acme Inc" });
     expect(list.map((x) => x.name)).toEqual(["Other", "Acme Inc"]);
     expect(workspaceDirty(list[1], { name: "Acme Inc", color: "blue", profile: "work" })).toBe(false);
   });
 
-  it("keeps what the daemon's event said when it came before the reply to a save", () => {
-    const newer = { ...acme, name: "Acme Ltd" };
-    expect(withSavedWorkspace([newer], acme, { ...acme, name: "Acme Inc" }).map((x) => x.name)).toEqual(["Acme Ltd"]);
+  it("takes the saved name, colour and profile from the reply, and keeps a section added while it saved", () => {
+    // The event of the added section came first, still with the old name.
+    const withSection = { ...acme, section_ids: [...acme.section_ids, "s-new"] };
+    const list = withSavedWorkspace([withSection], { ...acme, name: "Acme Inc", color: "violet", claude_profile: null });
+    expect(list[0]).toMatchObject({ name: "Acme Inc", color: "violet", claude_profile: null });
+    expect(list[0].section_ids).toContain("s-new");
   });
 
   it("can save changes, but not a blank name, nothing changed, or during a save", () => {

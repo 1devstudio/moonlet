@@ -169,9 +169,8 @@ export function WorkspacePage({ host, id }: { host: string; id: string }) {
     try {
       const saved = await rpc<Workspace>(host, M.workspaceUpdate, { id: ws.id, name: name.trim(), color, claude_profile: profile || null });
       // Nothing is unsaved once `saving` ends, even before the daemon's event.
-      useStore.setState((s) => ({ workspaces: { ...s.workspaces, [host]: withSavedWorkspace(s.workspaces[host] ?? [], ws, saved) } }));
-      // What was typed while it saved stays.
-      setName((n) => (n === name ? name.trim() : n));
+      useStore.setState((s) => ({ workspaces: { ...s.workspaces, [host]: withSavedWorkspace(s.workspaces[host] ?? [], saved) } }));
+      setName(name.trim());
       toast(`Saved ${name.trim()}`);
     } catch (e) {
       errorToast(e);
@@ -206,7 +205,7 @@ export function WorkspacePage({ host, id }: { host: string; id: string }) {
     <PageBody
       bar={
         dirty && (
-          <SaveBar dirty={dirty} canSave={canSave} onDiscard={discard} onSave={() => void save()}>
+          <SaveBar dirty={dirty} canSave={canSave} saving={saving} onDiscard={discard} onSave={() => void save()}>
             <span className="flex items-center gap-2 ui-text-12.5 text-muted">
               <span className="h-1.5 w-1.5 rounded-full bg-accent" />
               Unsaved changes to {shown}
@@ -218,66 +217,68 @@ export function WorkspacePage({ host, id }: { host: string; id: string }) {
       <PageHeading title={shown} icon={<WorkspaceMark name={shown} color={color} size={44} />}>
         {workspaceSummary(ws, remote, runtime.sessions)}
       </PageHeading>
-      <Section title="Name and colour">
-        <Card>
-          <Row
-            setting="ws-name"
-            label="Name"
-            htmlFor="settings-ws-name"
-            hint={
-              !name.trim() && (
-                <span id={nameHint} className="text-error">
-                  Enter a name.
-                </span>
-              )
-            }
-          >
-            <input
-              id="settings-ws-name"
-              className={cx(fieldCls, "w-[260px]")}
-              value={name}
-              placeholder="Acme"
-              aria-invalid={!name.trim()}
-              aria-describedby={!name.trim() ? nameHint : undefined}
-              onChange={(e) => setName(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && void save()}
-            />
-          </Row>
-          <Row setting="ws-color" label="Colour" labelId={colorId}>
-            <Swatches value={color} onChange={setColor} labelledBy={colorId} />
-          </Row>
-        </Card>
-      </Section>
-      <Section title="Claude profile">
-        <Card>
-          <ProfileRows host={host} value={profile} onChange={setProfile} />
-        </Card>
-      </Section>
-      <Section title="Sections" hint="Rename, reorder and add sections in the sidebar.">
-        <Card>
-          {rows.length ? (
-            rows.map((r) => (
-              <div key={r.id} className="flex items-center px-4 py-3 ui-text-13">
-                <span className="flex-1 truncate">{r.name}</span>
-                <span className="ui-text-12 text-faint">{r.projects}</span>
-              </div>
-            ))
-          ) : (
-            <div className="px-4 py-3 ui-text-12.5 text-muted">No sections.</div>
-          )}
-        </Card>
-      </Section>
-      <Section title="Delete">
-        <Card danger>
-          <Row setting="ws-delete" label="Delete workspace" hint={blocked ?? "Its archived sessions move to another workspace."}>
-            <span title={blocked ?? undefined}>
-              <Button size="sm" variant="danger" disabled={!!blocked} onClick={() => void remove()}>
-                Delete workspace
-              </Button>
-            </span>
-          </Row>
-        </Card>
-      </Section>
+      <fieldset disabled={saving} className="m-0 flex min-w-0 flex-col gap-8 border-0 p-0">
+        <Section title="Name and colour">
+          <Card>
+            <Row
+              setting="ws-name"
+              label="Name"
+              htmlFor="settings-ws-name"
+              hint={
+                !name.trim() && (
+                  <span id={nameHint} className="text-error">
+                    Enter a name.
+                  </span>
+                )
+              }
+            >
+              <input
+                id="settings-ws-name"
+                className={cx(fieldCls, "w-[260px]")}
+                value={name}
+                placeholder="Acme"
+                aria-invalid={!name.trim()}
+                aria-describedby={!name.trim() ? nameHint : undefined}
+                onChange={(e) => setName(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && void save()}
+              />
+            </Row>
+            <Row setting="ws-color" label="Colour" labelId={colorId}>
+              <Swatches value={color} onChange={setColor} labelledBy={colorId} />
+            </Row>
+          </Card>
+        </Section>
+        <Section title="Claude profile">
+          <Card>
+            <ProfileRows host={host} value={profile} onChange={setProfile} />
+          </Card>
+        </Section>
+        <Section title="Sections" hint="Rename, reorder and add sections in the sidebar.">
+          <Card>
+            {rows.length ? (
+              rows.map((r) => (
+                <div key={r.id} className="flex items-center px-4 py-3 ui-text-13">
+                  <span className="flex-1 truncate">{r.name}</span>
+                  <span className="ui-text-12 text-faint">{r.projects}</span>
+                </div>
+              ))
+            ) : (
+              <div className="px-4 py-3 ui-text-12.5 text-muted">No sections.</div>
+            )}
+          </Card>
+        </Section>
+        <Section title="Delete">
+          <Card danger>
+            <Row setting="ws-delete" label="Delete workspace" hint={blocked ?? "Its archived sessions move to another workspace."}>
+              <span title={blocked ?? undefined}>
+                <Button size="sm" variant="danger" disabled={!!blocked} onClick={() => void remove()}>
+                  Delete workspace
+                </Button>
+              </span>
+            </Row>
+          </Card>
+        </Section>
+      </fieldset>
     </PageBody>
   );
 }

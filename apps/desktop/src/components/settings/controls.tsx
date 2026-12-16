@@ -202,13 +202,13 @@ export function PageBody({ children, bar }: { children: ReactNode; bar?: ReactNo
 
 /** The bar under a workspace or project page: what is unsaved, Discard and
  * Save (⌘↵). */
-export function SaveBar({ children, onDiscard, onSave, canSave, dirty }: { children: ReactNode; onDiscard: () => void; onSave: () => void; canSave: boolean; dirty: boolean }) {
+export function SaveBar({ children, onDiscard, onSave, canSave, dirty, saving }: { children: ReactNode; onDiscard: () => void; onSave: () => void; canSave: boolean; dirty: boolean; saving?: boolean }) {
   return (
     <div role="region" aria-label="Unsaved changes" className="shrink-0 border-t border-border bg-panel px-12 py-2.5">
       <div className="mx-auto flex max-w-[680px] items-center gap-3">
         <div className="flex min-w-0 flex-1 flex-col">{children}</div>
         {dirty && (
-          <button type="button" onClick={onDiscard} className="h-7 rounded-md px-2.5 ui-text-12.5 text-muted hover:bg-hover hover:text-fg">
+          <button type="button" disabled={saving} onClick={onDiscard} className="h-7 rounded-md px-2.5 ui-text-12.5 text-muted hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40">
             Discard
           </button>
         )}
