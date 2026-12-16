@@ -666,6 +666,31 @@ describe("a design's viewport picked in a row (X65)", () => {
     expect(designsOf(useDesign.getState(), "mac-2", "w-both")?.[0].viewport).toBe("1440x900");
   });
 
+  it("stays shown when a listing asked before the save answers after the save's answer", async () => {
+    answers["design.list"] = () => [design()];
+    await loadDesigns("local", "w-early");
+    let release = (_list: Design[]) => {};
+    answers["design.list"] = () => new Promise<Design[]>((r) => (release = r));
+    const early = loadDesigns("local", "w-early", true);
+    await settle();
+    answers["design.viewport"] = () => true;
+    await saveViewport("local", "w-early", "settings-page", "390x844");
+    release([design()]);
+    await early;
+    expect(designsOf(useDesign.getState(), "local", "w-early")?.[0].viewport).toBe("390x844");
+  });
+
+  it("is not laid over a listing asked after the save, so a size changed elsewhere shows", async () => {
+    answers["design.list"] = () => [design()];
+    await loadDesigns("local", "w-late");
+    answers["design.viewport"] = () => true;
+    await saveViewport("local", "w-late", "settings-page", "390x844");
+    await settle();
+    answers["design.list"] = () => [design({ viewport: "1280x800" })];
+    await loadDesigns("local", "w-late", true);
+    expect(designsOf(useDesign.getState(), "local", "w-late")?.[0].viewport).toBe("1280x800");
+  });
+
   it("stays the latest pick when its save fails", async () => {
     answers["design.list"] = () => [design()];
     await loadDesigns("local", "w-fails");
