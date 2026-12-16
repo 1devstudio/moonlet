@@ -1,6 +1,6 @@
 // The team wiki's page (X142 phase 4): grouping, titles, dates and search
 // hits. No desktop-only imports, so the phone can use it through @desktop.
-import type { WikiHits, WikiList, WikiPage, WikiSetAside, WikiText } from "./protocol";
+import type { AccountInfo, WikiHits, WikiList, WikiPage, WikiSetAside, WikiText } from "./protocol";
 
 export interface WikiGroup {
   /** "index", "team" or `project:<name>`. */
@@ -415,9 +415,12 @@ const sameDay = (a: number, b: number) => longDate(a) === longDate(b);
 /** A host's name as shown: without bidi controls; `none` when the daemon gave no name. */
 const hostName = (host: string | undefined, none: string) => withoutBidi(host ?? "").trim() || none;
 
+/** The hosts offline now: a member's central host, or the central host's members. */
+const hostsAway = (l: Pick<WikiList, "sync" | "offline_hosts">): { host?: string; since?: number }[] => (l.sync?.state === "offline" ? [l.sync] : (l.offline_hosts ?? []));
+
 /** The one quiet line above the list: a host offline, or the central host being caught up with; null in step, and for the first second of catching up (`late` once that has passed), which most rounds take less than. Offline wins. */
 export function syncLine(l: Pick<WikiList, "sync" | "offline_hosts">, now: number, late = true): string | null {
-  const away = l.sync?.state === "offline" ? [l.sync] : (l.offline_hosts ?? []);
+  const away = hostsAway(l);
   if (away.length > 1) return `${away.length} hosts are offline`;
   if (away.length === 1) {
     const { host, since } = away[0];
@@ -426,9 +429,9 @@ export function syncLine(l: Pick<WikiList, "sync" | "offline_hosts">, now: numbe
   return late && l.sync?.state === "catching_up" ? `Catching up with ${hostName(l.sync.host, "the central host")}…` : null;
 }
 
-/** How soon an open wiki asks for its list again, so the sync line and the marks come and go: 2 s while catching up, else 30 s, or sooner when `pages` wait to be indexed. */
-export function askAgainIn(l: Pick<WikiList, "sync">, pages: ListAgain | null): number {
-  return Math.min(l.sync?.state === "catching_up" ? 2000 : 30_000, pages?.delay ?? Infinity);
+/** How soon an open wiki asks for its list again, so the sync line and the marks come and go: 2 s while catching up or while a purge has yet to go through, else 30 s, or sooner when `pages` wait to be indexed. */
+export function askAgainIn(l: Pick<WikiList, "sync">, pages: ListAgain | null, purges: readonly Purged[] = []): number {
+  return Math.min(l.sync?.state === "catching_up" || purges.length ? 2000 : 30_000, pages?.delay ?? Infinity);
 }
 
 /** The line under an open page's title, `changed` its read's change time:
@@ -564,4 +567,97 @@ export function middleCut(path: string): [string, string] {
   const name = path.slice(slash + 1).match(/\\u\{[0-9a-f]+\}|./gsu) ?? [];
   const at = name.length <= NAME_WHOLE ? Math.max(slash, 0) : path.length - name.slice(-NAME_END).join("").length;
   return [path.slice(0, at), path.slice(at)];
+}
+
+// Purge (X142 10b), in the desktop app alone: a page, the copies of one that
+// is gone, or the whole wiki leaves every host, with no copy kept.
+
+/** What a purge is of. The paths are the list's own, as the daemon sent them. */
+export type Purge = { kind: "page"; path: string; title: string } | { kind: "copies"; path: string } | { kind: "wiki"; pages: number; more: boolean };
+
+/** What a purge at `path` is of, or with null of the whole wiki: the page while the list has one there, else the copies of a page that is gone, which a list that is not whole cannot say; null when there is nothing to purge. */
+export function purgeOf(l: Pick<WikiList, "pages" | "more" | "set_aside">, path: string | null): Purge | null {
+  if (path === null) return l.pages.length ? { kind: "wiki", pages: l.pages.length, more: l.more } : null;
+  const page = l.pages.find((p) => p.path === path);
+  if (page) return { kind: "page", path: page.path, title: pageTitle(page) };
+  const copy = l.more ? undefined : l.set_aside?.find((c) => c.page === path);
+  return copy ? { kind: "copies", path: copy.page } : null;
+}
+
+/** Whether the app offers a purge, and if it does, why it can't be used here: null when the list has nothing of the sync, as with team files off no host applies a purge. `account` is the host's: only a central host, which has none above it, purges. */
+export function purgeRule(l: Pick<WikiList, "pages" | "set_aside">, account: Pick<AccountInfo, "central"> | undefined): { disabled?: string } | null {
+  if (!account || !(l.set_aside?.length || l.pages.some((p) => p.latest))) return null;
+  return account.central === null ? {} : { disabled: `Only the central host, ${hostName(account.central, "another host")}, can purge` };
+}
+
+/** What the purge dialog says. */
+export interface PurgeWords {
+  title: string;
+  body: string;
+  /** A second paragraph, while a host is offline. */
+  offline: string | null;
+  action: string;
+  /** The alert's first line when it failed. */
+  failed: string;
+}
+
+/** The purge dialog's words; plain text, as a page's title and path are teammate-written. */
+export function purgeWords(p: Purge, workspace: string, l: Pick<WikiList, "sync" | "offline_hosts">): PurgeWords {
+  const away = hostsAway(l);
+  const what = p.kind === "wiki" ? "these pages" : p.kind === "copies" ? "the copies" : "the page";
+  const offline =
+    away.length > 1
+      ? `${away.length} hosts are offline. If their work matters, cancel and let them sync first. Otherwise they remove ${what} when they're back.`
+      : away.length === 1
+        ? `${hostName(away[0].host, "The central host")} is offline. If its work matters, cancel and let it sync first. Otherwise it removes ${what} when it's back.`
+        : null;
+  const end = "that other hosts haven't synced yet are removed too, and no copy is kept. It can't be undone.";
+  if (p.kind === "wiki") {
+    const all = p.pages === 1 && !p.more ? "its one page, along with its" : `all ${pageCount(p.pages, p.more)}, along with their`;
+    return { title: `Purge the whole wiki of ${workspace}?`, body: `This removes ${all} day copies and set-aside copies. Changes and new pages ${end}`, offline, action: "Purge wiki", failed: "Couldn't purge the wiki" };
+  }
+  if (p.kind === "copies") {
+    return {
+      title: `Purge the copies of "${visibleName(p.path)}"?`,
+      body: `This removes the page at this path from the wiki of ${workspace}, if there is one, along with all its set-aside copies and day copies, on every host. Changes to this page ${end}`,
+      offline,
+      action: "Purge copies",
+      failed: "Couldn't purge the copies",
+    };
+  }
+  return { title: `Purge "${p.title}"?`, body: `This removes the page from the wiki of ${workspace}, along with its day copies and set-aside copies. Changes to it ${end}`, offline, action: "Purge page", failed: "Couldn't purge the page" };
+}
+
+/** Whether a purge may go: the whole wiki's only once the workspace's name is typed. */
+export const purgeConfirmed = (p: Purge, workspace: string, typed: string) => p.kind !== "wiki" || (typed.trim() !== "" && typed.trim() === workspace.trim());
+
+export const purgeWiki = (call: WikiCall, workspace: string, p: Purge) => call<true>("team.purge_folder", p.kind === "wiki" ? { workspace } : { workspace, path: p.path });
+
+/** A purge the daemon took, at `at`: of a path, or with null of the whole wiki. */
+export interface Purged {
+  path: string | null;
+  at: number;
+}
+
+/** How long a purged page may still be listed, as the daemon removes it in its next round. */
+const PURGE_FOR = 30_000;
+
+/** The list less what was purged, and the purges it still showed: gone from the list for good, or not within 30 s, a purge is waited for no more. */
+export function lessPurged(l: WikiList, purges: readonly Purged[], now: number): { list: WikiList; waiting: Purged[] } {
+  const reaches = (p: Purged, path: string) => p.path === null || p.path === path;
+  const waiting = purges.filter((p) => now - p.at < PURGE_FOR && (l.pages.some((x) => reaches(p, x.path)) || !!l.set_aside?.some((c) => reaches(p, c.page))));
+  if (!waiting.length) return { list: l, waiting };
+  const left = (path: string) => !waiting.some((p) => reaches(p, path));
+  return { list: { ...l, pages: l.pages.filter((p) => left(p.path)), set_aside: l.set_aside?.filter((c) => left(c.page)) }, waiting };
+}
+
+/** The history without the entries in `gone`, at the one read before them, else the one after. */
+export function historyWithout(h: WikiHistory, gone: ReadonlySet<string>): WikiHistory {
+  const paths: string[] = [];
+  let at = -1;
+  h.paths.forEach((path, i) => {
+    if (!gone.has(path) && path !== paths.at(-1)) paths.push(path);
+    if (i <= h.at) at = paths.length - 1;
+  });
+  return { at: at < 0 && paths.length ? 0 : at, paths };
 }
