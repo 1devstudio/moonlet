@@ -163,6 +163,13 @@ async fn account() -> (Daemon, String, Daemon, Daemon) {
     account_env(&[]).await
 }
 
+/// [`account`], whose central host pings its Macs every 5 s instead of every
+/// 200 ms: for tests of what a linked Mac does, where three pings missed on a
+/// busy machine would drop it. A link that is lost still fails them.
+async fn account_kept_linked() -> (Daemon, String, Daemon, Daemon) {
+    account_env(&[("MOONLET_WORKER_PING_MS", "5000")]).await
+}
+
 /// [`account`], with more of the central host's environment.
 async fn account_env(extra: &[(&str, &str)]) -> (Daemon, String, Daemon, Daemon) {
     account_with(extra, &[]).await
@@ -733,7 +740,7 @@ async fn run_in(d: &Daemon, session: &Value, sub: &str, argv: &[&str]) -> Ran {
 
 #[tokio::test]
 async fn a_line_that_starts_with_cd_runs_its_command_in_that_folder_on_another_host() {
-    let (mini, _addr, book, _air) = account().await;
+    let (mini, _addr, book, _air) = account_kept_linked().await;
     let repo = tempfile::tempdir().unwrap();
     let session = book_session(&book, repo.path()).await;
     mini_takes(&mini, true).await;
@@ -1724,7 +1731,7 @@ const SETUP: &str = "mkdir -p node_modules && touch node_modules/.set-up";
 /// Air, which has no app, makes its routing copy at the first run, which
 /// stays on the MacBook while the Air's setup waits for the user.
 async fn air_waits_for_setup(setup: &str) -> (Daemon, Daemon, Daemon, Value, tempfile::TempDir) {
-    let (mini, _addr, book, air) = account().await;
+    let (mini, _addr, book, air) = account_kept_linked().await;
     let repo = tempfile::tempdir().unwrap();
     let session = book_session_with(
         &book,
