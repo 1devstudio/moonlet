@@ -396,13 +396,15 @@ async fn a_member_whose_head_is_lost_takes_the_central_hosts_pages() {
     assert_eq!(pages(&on_book), ["from-air.md", "shared.md"]);
 }
 
-/// The files in a wiki's `conflicts/` folder, by name.
+/// The copies in a wiki's `conflicts/` folder, by name: not one still
+/// being written, under a name of its own until it is whole.
 fn set_asides(wiki: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(wiki.join("conflicts"))
         .into_iter()
         .flatten()
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".md"))
         .collect();
     names.sort();
     names
