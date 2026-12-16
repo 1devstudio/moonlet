@@ -766,6 +766,12 @@ impl SessionManager {
         self.with_log(|log| team_files_enabled_in(log, workspace))
     }
 
+    /// Whether the central host turned workspace `workspace`'s team files
+    /// off after they were on (X142 12): one never turned on has no record.
+    pub fn team_files_turned_off(&self, workspace: &str) -> bool {
+        self.with_log(|log| permission_records(log, TEAM_FILES).get(workspace).and_then(|r| r.get("enabled")) == Some(&Value::Bool(false)))
+    }
+
     /// Turns workspace `workspace`'s team files on or off for the whole
     /// account (X142). Only the central host does: off is `enabled: false`,
     /// never a delete, so it can be turned on again.
@@ -795,7 +801,9 @@ impl SessionManager {
     /// folder with no path, every version up to `through`. Only the central
     /// host does, and only of a path the folder may hold, exactly as it
     /// holds it. The record is never deleted; a later purge of the same
-    /// path replaces it only when it reaches further.
+    /// path replaces it only when it reaches further. Refused while the
+    /// workspace's team files are off (X142 12): a purge is of what went to
+    /// other hosts.
     pub fn purge_folder(&self, kind: &str, workspace: &str, path: Option<&str>, through: Stamp) -> Result<()> {
         if !crate::synced_store::KINDS.contains(&kind) || workspace.is_empty() {
             bail!("no synced folder {kind} in workspace {workspace:?}");
@@ -816,6 +824,11 @@ impl SessionManager {
             let me = log_owner(a.log.member()).context("this Mac is in no account")?;
             if a.log.account().is_some_and(|central| central != me) {
                 bail!("only the central host purges a synced folder");
+            }
+            // The app's words for it too. Never "turn it on first": that
+            // would send the page to every host before it is purged.
+            if !team_files_enabled_in(&a.log, workspace) {
+                bail!("Purge works only while wiki sync is on");
             }
             let id = crate::hash::hex(&purge.hash);
             let reached = folder_purges_in(&a.log).into_iter().any(|p| p.hash == purge.hash && p.through >= purge.through);
@@ -2816,7 +2829,11 @@ mod tests {
             assert!(mini.purge_folder("wiki", "ws-1", Some(bad), at(5)).is_err(), "{bad}");
         }
         assert!(mini.purge_folder("design", "ws-1", None, at(5)).is_err());
+        // Team files are off, as they are until turned on (X142 12).
+        let off = mini.purge_folder("wiki", "ws-1", Some("team/a.md"), at(5)).unwrap_err();
+        assert_eq!(off.to_string(), "Purge works only while wiki sync is on");
         assert!(mini.folder_purges().is_empty());
+        mini.set_team_files("ws-1", true).unwrap();
 
         mini.purge_folder("wiki", "ws-1", Some("team/a.md"), at(5)).unwrap();
         mini.purge_folder("wiki", "ws-1", Some("team/a.md"), at(3)).unwrap();

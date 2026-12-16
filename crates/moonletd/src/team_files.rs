@@ -12,7 +12,7 @@ use moonlet_core::account::Log;
 use moonlet_core::synced_folder::{Blob, Head, Manifest, Purges};
 use moonlet_core::team_memory::is_synced_wiki_path;
 use moonlet_core::synced_store::{LIVE_CAP, STORE_CAP, Store};
-use moonlet_core::synced_transfer::{Folder, Member, Offer, OwnRound, Seen, adopt_round, bundle_head, load_mine, offer_round, own_round, receive, take_round};
+use moonlet_core::synced_transfer::{Alone, Folder, Member, Offer, OwnRound, PurgeStopped, Seen, adopt_round, bundle_head, load_mine, offer_round, own_round, purge_alone, receive, take_round};
 use moonlet_proto::RpcError;
 
 /// One folder as this host holds it: its store, its head, and the purges
@@ -56,6 +56,10 @@ pub struct TeamFolders {
     /// Each wiki's head as its last request left it, for the app's list:
     /// a list never waits for a member's put or fetch (X142 10a).
     views: std::sync::Mutex<HashMap<String, Manifest>>,
+    /// What each wiki whose head cannot be read had purged on its own
+    /// ([`TeamFolders::purge_alone`]).
+    unread: tokio::sync::Mutex<HashMap<String, Seen>>,
+    unread_warned: OncePerPurges,
 }
 
 impl TeamFolders {
@@ -112,21 +116,58 @@ impl TeamFolders {
     pub async fn own_round(&self, workspace: &str, account: impl FnOnce() -> Result<Account, RpcError>, join: impl FnOnce(&Log), place: OwnPlace, members: BTreeSet<String>, me: String) -> Result<OwnRound, RpcError> {
         self.with_folder("wiki", workspace, account, join, move |held, a, now| {
             let Held { kind, workspace, store, head, own, own_seen, .. } = held;
-            let own = own.get_or_insert_with(|| {
-                let kept = store.load_own();
-                let files = kept.files.clone();
-                *own_seen = Seen::starting(kept);
-                files
-            });
+            let own = own.get_or_insert_with(|| own_files(store, own_seen));
             let OwnPlace { shared, projects, index_dir, index_name } = &place;
             let folder = Folder { kind, workspace, is_file: &is_synced_wiki_path, members: &members, purges: &a.purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
             let mut member = Member { store, shared, projects, index_dir, index_name, seen: own_seen };
-            let round = own_round(&mut member, own, head, &folder, &me, &mut a.clock, now).map_err(|e| RpcError::new("internal", format!("{e:#}")))?;
+            let round = own_round(&mut member, own, head, &folder, &me, &mut a.clock, now).map_err(own_error)?;
             moonlet_core::synced_folder::prune(head, now);
             store.save_head(head, now).map_err(internal)?;
             Ok(round)
         })
         .await
+    }
+
+    /// Carries the purges out on this host's wiki of `workspace`, with no
+    /// round (X142 12): its team files are off. A head that cannot be read
+    /// stays as it is; its pages then go by this host's own record. Gives
+    /// whether a page went, so the wiki index changed.
+    pub async fn purge_alone(&self, workspace: &str, account: impl Fn() -> Result<Account, RpcError>, join: impl FnOnce(&Log), place: OwnPlace) -> Result<bool, RpcError> {
+        let place = Arc::new(place);
+        let carry_out = |store: &mut Store, own: &mut Manifest, seen: &mut Seen, workspace: &str, purges: &Purges, place: &OwnPlace| {
+            let no_members = BTreeSet::new();
+            let folder = Folder { kind: "wiki", workspace, is_file: &is_synced_wiki_path, members: &no_members, purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
+            let mut member = Member { store, shared: &place.shared, projects: &place.projects, index_dir: &place.index_dir, index_name: &place.index_name, seen };
+            purge_alone(&mut member, Alone::Central(own), &folder).map_err(own_error)
+        };
+        let at = place.clone();
+        let out = self
+            .with_folder("wiki", workspace, &account, join, move |held, a, _| {
+                let Held { workspace, store, own, own_seen, .. } = held;
+                let own = own.get_or_insert_with(|| own_files(store, own_seen));
+                carry_out(store, own, own_seen, workspace, &a.purges, &at)
+            })
+            .await;
+        if !out.as_ref().is_err_and(|e| e.code == UNREAD) {
+            return out;
+        }
+        let mut unread = self.unread.lock().await;
+        let seen = unread.remove(workspace);
+        let (a, ws) = (account()?, workspace.to_string());
+        if self.unread_warned.first(workspace, &a.purges) {
+            tracing::warn!(workspace = %workspace, "a purge goes by this host's own record of a wiki whose head cannot be read: its store may still hold a purged page's text");
+        }
+        let run = tokio::task::spawn_blocking(move || {
+            let mut store = Store::open(&a.team, "wiki", &ws, &a.workspaces).map_err(internal)?;
+            let mut read = Seen::new();
+            let mut own = own_files(&store, &mut read);
+            let mut seen = seen.unwrap_or(read);
+            let out = carry_out(&mut store, &mut own, &mut seen, &ws, &a.purges, &place);
+            Ok::<_, RpcError>((seen, out))
+        });
+        let (seen, out) = run.await.map_err(|_| internal(stopped_early()))??;
+        unread.insert(workspace.to_string(), seen);
+        out
     }
 
     /// Runs `f` on the folder, loaded first when this host holds it in no
@@ -158,7 +199,13 @@ impl TeamFolders {
                     let loaded = Store::open(&a.team, &kind, &workspace, &a.workspaces)
                         // Fixed words: the error may name this host's paths.
                         .map_err(|_| RpcError::new("invalid_params", "this synced folder cannot be opened"))
-                        .and_then(|store| store.load(&mut a.clock, now, &a.purges).map(|head| (store, head)).map_err(internal));
+                        .and_then(|store| {
+                            let unread = |e: anyhow::Error| match moonlet_core::synced_store::needs_resync(&e) {
+                                true => RpcError::new(UNREAD, format!("{e:#}")),
+                                false => internal(e),
+                            };
+                            store.load(&mut a.clock, now, &a.purges).map(|head| (store, head)).map_err(unread)
+                        });
                     match loaded {
                         Ok((store, head)) => Held { night: None, kind: kind.clone(), workspace: workspace.clone(), store, head, purged: Purges::default(), own: None, own_seen: Seen::new() },
                         Err(e) => return (None, Err(e), a.clock),
@@ -261,6 +308,23 @@ struct Mine {
     every_blob: bool,
 }
 
+impl Mine {
+    /// Workspace `ws`'s folder as its files have it.
+    fn load(ws: &str, p: &mut Place, now: u64) -> anyhow::Result<Mine> {
+        let store = Store::open(&p.team, "wiki", ws, &p.workspaces)?;
+        match load_mine(&store, &mut p.clock, now) {
+            Ok((mine, seen)) => Ok(Mine { store, mine, night: None, seen, adopt: false, every_blob: false }),
+            // Only a head and nights that are lost: any other error is
+            // tried again at the next tick.
+            Err(e) if !moonlet_core::synced_store::needs_resync(&e) => Err(e),
+            Err(e) => {
+                tracing::warn!("a synced folder takes its central host's tree: {e:#}");
+                Ok(Mine { store, mine: Manifest::new(), night: None, seen: Seen::new(), adopt: true, every_blob: false })
+            }
+        }
+    }
+}
+
 /// Where a member's wiki of one workspace lives on this host.
 pub struct Place {
     pub team: PathBuf,
@@ -324,21 +388,9 @@ impl MemberFolders {
         let first = tokio::task::spawn_blocking(move || {
             let mut p = p;
             let now = moonlet_core::account::now_ms();
-            let mut m = match taken {
-                Some(m) => m,
-                None => match Store::open(&p.team, "wiki", &ws_owned, &p.workspaces) {
-                    Ok(store) => match load_mine(&store, &mut p.clock, now) {
-                        Ok((mine, seen)) => Mine { store, mine, night: None, seen, adopt: false, every_blob: false },
-                        // Only a head and nights that are lost: any other
-                        // error is tried again at the next tick.
-                        Err(e) if !moonlet_core::synced_store::needs_resync(&e) => return (None, Err(e), p),
-                        Err(e) => {
-                            tracing::warn!("a synced folder takes its central host's tree: {e:#}");
-                            Mine { store, mine: Manifest::new(), night: None, seen: Seen::new(), adopt: true, every_blob: false }
-                        }
-                    },
-                    Err(e) => return (None, Err(e), p),
-                },
+            let mut m = match taken.map_or_else(|| Mine::load(&ws_owned, &mut p, now), Ok) {
+                Ok(m) => m,
+                Err(e) => return (None, Err(e), p),
             };
             if m.adopt {
                 return (Some(m), Ok(None), p);
@@ -425,6 +477,38 @@ impl MemberFolders {
         }
     }
 
+    /// Carries the purges out on workspace `ws`'s wiki here, with no round
+    /// (X142 12): its team files are off. Gives whether a page went, so
+    /// the wiki index changed, and the clock back.
+    pub async fn purge_alone(&self, ws: &str, p: Place) -> (anyhow::Result<bool>, Log) {
+        let mut held = self.held.lock().await;
+        let taken = held.remove(ws);
+        let ws_owned = ws.to_string();
+        let run = tokio::task::spawn_blocking(move || {
+            let mut p = p;
+            let mut m = match taken.map_or_else(|| Mine::load(&ws_owned, &mut p, moonlet_core::account::now_ms()), Ok) {
+                Ok(m) => m,
+                Err(e) => return (None, Err(e), p.clock),
+            };
+            let no_members = BTreeSet::new();
+            let folder = Folder { kind: "wiki", workspace: &ws_owned, is_file: &is_synced_wiki_path, members: &no_members, purges: &p.purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
+            let mut member = Member { store: &mut m.store, shared: &p.shared, projects: &p.projects, index_dir: &p.index_dir, index_name: &p.index_name, seen: &mut m.seen };
+            let of = if m.adopt { Alone::Unread } else { Alone::Member(&mut m.mine) };
+            let out = purge_alone(&mut member, of, &folder);
+            (Some(m), out, p.clock)
+        })
+        .await;
+        let Ok((m, out, clock)) = run else { return (Err(stopped_early()), Log::new("")) };
+        if let Some(m) = m {
+            // What the app lists once they are on again names no page gone.
+            if let Some(v) = self.views.lock().unwrap().get_mut(ws) {
+                v.files = m.mine.clone();
+            }
+            held.insert(ws.to_string(), m);
+        }
+        (out, clock)
+    }
+
     /// Reads every page again at the next round, its size and times aside.
     pub async fn read_all_again(&self) {
         for m in self.held.lock().await.values_mut() {
@@ -504,7 +588,41 @@ pub struct DayDigests {
     applied: std::sync::Mutex<HashMap<String, Purges>>,
     /// The purges a warning was logged for, once each, that did not reach
     /// every day's copy.
-    warned: std::sync::Mutex<HashMap<String, Purges>>,
+    warned: OncePerPurges,
+}
+
+/// By workspace, the purges something was last logged for: logged once for
+/// each change of the purges, not at every round.
+#[derive(Default)]
+pub struct OncePerPurges(std::sync::Mutex<HashMap<String, Purges>>);
+
+impl OncePerPurges {
+    /// Whether this is the first time for `ws` with these purges.
+    pub fn first(&self, ws: &str, purges: &Purges) -> bool {
+        self.0.lock().unwrap().insert(ws.to_string(), purges.clone()).as_ref() != Some(purges)
+    }
+}
+
+/// The code of the error of a central host's own round that a purge
+/// stopped ([`PurgeStopped`]): it goes to no client.
+pub const PURGE_STOPPED: &str = "purge_stopped";
+
+/// The code of the error of a folder whose head and nights cannot be read.
+const UNREAD: &str = "unread";
+
+/// The error of what a central host did with its own wiki.
+fn own_error(e: anyhow::Error) -> RpcError {
+    let code = if e.is::<PurgeStopped>() { PURGE_STOPPED } else { "internal" };
+    RpcError::new(code, format!("{e:#}"))
+}
+
+/// What this host's own wiki holds by the record in `store`, the rest of
+/// the record in `seen`.
+fn own_files(store: &Store, seen: &mut Seen) -> Manifest {
+    let kept = store.load_own();
+    let files = kept.files.clone();
+    *seen = Seen::starting(kept);
+    files
 }
 
 /// What a member's copy of a day is of when pages were left out of it
@@ -526,7 +644,28 @@ fn read_records(records: &std::path::Path) -> BTreeMap<String, DayRecord> {
     std::fs::read(records).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
+/// Removes the daemon's own files in `dir`, each `<workspace>.json`, of
+/// workspaces not in `live` (X142 11).
+pub fn keep_records(dir: &std::path::Path, live: &[String]) {
+    for file in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
+        let of = file.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".json"));
+        if of.is_some_and(|ws| !live.iter().any(|l| l == ws))
+            && let Err(e) = std::fs::remove_file(&file)
+        {
+            tracing::warn!("a removed workspace's own file of its wiki stays: {e}");
+        }
+    }
+}
+
 impl DayDigests {
+    /// Lets go of the records kept in `dir` of workspaces not in `live`,
+    /// on disk and in memory: removed here or on another host, the daemon
+    /// off meanwhile or not (X142 11).
+    pub fn keep_workspaces(&self, dir: &std::path::Path, live: &[String]) {
+        self.partial.lock().unwrap().retain(|ws, _| live.contains(ws));
+        keep_records(dir, live);
+    }
+
     pub fn clear(&self) {
         self.read.lock().unwrap().clear();
         self.refused.lock().unwrap().clear();
@@ -620,7 +759,7 @@ impl DayDigests {
         }
         if out.is_ok() {
             self.applied.lock().unwrap().insert(ws.to_string(), purges.clone());
-        } else if self.warned.lock().unwrap().insert(ws.to_string(), purges.clone()).as_ref() != Some(purges) {
+        } else if self.warned.first(ws, purges) {
             tracing::warn!("purged pages did not yet leave every day's copy of the wiki; tried again at each round");
         }
     }

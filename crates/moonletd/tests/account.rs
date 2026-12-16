@@ -2402,6 +2402,30 @@ async fn an_unreadable_devices_file_lets_go_of_no_saved_worker_id() {
     assert!(!log.contains("whose Mac is no longer paired"), "{log}");
 }
 
+/// X142 11: the same after a restart that reads the devices file written
+/// since: it lacks the devices of the one kept beside, so the Macs' saved
+/// worker ids stay for as long as that file is there, and go once it is not.
+#[tokio::test]
+async fn a_devices_file_kept_beside_lets_go_of_no_saved_worker_id_after_a_restart() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("mobile.json"), "{ not json").unwrap();
+    std::fs::write(home.path().join("workers.json"), json!({ BOOK: "0a1b2c3d4e5f6a7b" }).to_string()).unwrap();
+    let mut mini = Daemon::start(home, &[]).await;
+    // Saves the devices file, the unreadable one kept beside first.
+    let _: Value = mini.call("mobile.set_enabled", json!({ "enabled": false })).await;
+    let beside = mini.home.path().join("mobile.json.unreadable");
+    assert_eq!(std::fs::read_to_string(&beside).unwrap(), "{ not json");
+    let saved = mini.home.path().join("workers.json");
+    let owners = || std::fs::read_to_string(&saved).unwrap().contains(BOOK);
+    mini.restart().await;
+    let _: Value = mini.call("workspace.list", json!({})).await;
+    assert!(owners(), "let go after the restart");
+    std::fs::remove_file(&beside).unwrap();
+    mini.restart().await;
+    let _: Value = mini.call("workspace.list", json!({})).await;
+    assert!(!owners(), "kept though the devices are known");
+}
+
 /// X142 6c: a fetch names at most as many blobs as a folder holds files.
 #[tokio::test]
 async fn a_folder_fetch_naming_more_blobs_than_a_folder_holds_is_refused() {

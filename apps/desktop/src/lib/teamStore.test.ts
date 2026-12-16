@@ -75,3 +75,13 @@ describe("teamPageShown", () => {
     useTeam.setState({ open: null, overview: null, wiki: null });
   });
 });
+
+describe("openWiki", () => {
+  it("opens a host's wiki on a page when asked to, and the next time without one", () => {
+    openWiki("mini", "w1", { page: "team/naming.md" });
+    expect(useTeam.getState().wiki).toEqual({ host: "mini", workspace: "w1", page: "team/naming.md" });
+    openWiki("local", "w1");
+    expect(useTeam.getState().wiki).toEqual({ host: "local", workspace: "w1" });
+    useTeam.setState({ wiki: null });
+  });
+});

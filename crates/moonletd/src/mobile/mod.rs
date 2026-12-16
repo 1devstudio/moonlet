@@ -678,7 +678,9 @@ impl Mobile {
             let aside = if aside.exists() { self.file.with_extension(format!("json.unreadable-{}", now_ms())) } else { aside };
             match std::fs::rename(&self.file, &aside) {
                 Ok(()) => {
-                    // It holds tokens: for this user alone, whatever its mode was.
+                    // It holds the tokens' hashes: for this user alone, whatever
+                    // its mode was. Put back, it also pairs again the devices
+                    // unpaired since (X142 11).
                     use std::os::unix::fs::PermissionsExt;
                     let _ = std::fs::set_permissions(&aside, std::fs::Permissions::from_mode(0o600));
                     tracing::warn!("the paired devices file could not be read; it is kept beside as {}", aside.display())
@@ -949,10 +951,23 @@ impl Mobile {
         Ok((token, gone))
     }
 
-    /// Whether the devices file was read at start, so that which devices
-    /// are paired is known.
+    /// Whether which devices are paired is known: the devices file was read
+    /// at start, and none that could not be is kept beside it (X142 11).
+    /// The file written after such a one lacks its devices, also once the
+    /// daemon started again.
     pub fn devices_read(&self) -> bool {
-        self.read
+        self.read && !self.kept_beside()
+    }
+
+    /// Whether a devices file that could not be read is kept beside, or
+    /// the folder does not say.
+    fn kept_beside(&self) -> bool {
+        let Some((dir, name)) = self.file.parent().zip(self.file.file_name()) else { return true };
+        let beside = format!("{}.unreadable", name.to_string_lossy());
+        match std::fs::read_dir(dir) {
+            Ok(mut entries) => entries.any(|e| e.map_or(true, |e| e.file_name().to_string_lossy().starts_with(&beside))),
+            Err(_) => true,
+        }
     }
 
     /// Whether device `id` is still paired. A device that removed itself

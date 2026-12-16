@@ -371,6 +371,13 @@ impl Workers {
         self.owners.lock().unwrap().get(id).cloned()
     }
 
+    /// Each worker id a device holds that is not linked now, with that
+    /// device and since when (ms, X142 11).
+    pub fn away(&self) -> Vec<(String, String, u64)> {
+        let owners = self.owners.lock().unwrap().clone();
+        owners.into_iter().filter_map(|(id, device)| Some((id.clone(), device, self.unreachable_since(&id)?))).collect()
+    }
+
     /// The connection of the linked worker `id` (X60).
     pub fn conn(&self, id: &str) -> Option<Arc<Conn>> {
         self.list.lock().unwrap().get(id).map(|e| e.conn.clone())

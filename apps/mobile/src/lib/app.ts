@@ -27,6 +27,7 @@ import {
   type Session,
   type TerminalInfo,
   type Workspace,
+  type WikiSetAside,
 } from "@desktop/lib/protocol";
 import { readStored, writeStored } from "@desktop/lib/storage";
 import type { WorkspaceRef } from "@desktop/lib/workspaces";
@@ -96,8 +97,8 @@ export type Screen =
   | { kind: "agent"; host: string; terminal: number }
   | { kind: "diff"; host: string; id: string; path: string; against: "base" | "head" }
   | { kind: "plan"; host: string; terminal: number; ask: string; from?: Screen }
-  /** The team wiki of a workspace (X142): its list, or a page by `path`; `query` is the list's search, `from` where Back goes. */
-  | { kind: "wiki"; host: string; workspace: string; path: string | null; query?: string; from?: Screen }
+  /** The team wiki of a workspace (X142): its list, or a page by `path`, or with `copy` a copy set aside of that page; `query` is the list's search, `from` where Back goes. */
+  | { kind: "wiki"; host: string; workspace: string; path: string | null; copy?: WikiSetAside; query?: string; from?: Screen }
   /** A task on a board (X76): the board's key (`PhoneBoard.key`) and the task's `connection key`. */
   | { kind: "task"; board: string; task: string; created?: boolean };
 
