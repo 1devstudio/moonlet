@@ -969,6 +969,37 @@ async fn the_wiki_list_says_who_changed_a_page_its_copy_set_aside_and_names_no_h
     assert_eq!(listed(&book, &ws).await["bad_names"], json!(["team/Draft.md"]));
 }
 
+/// X142 11: the central host's list names each paired Mac that is offline
+/// and since when, and nothing while all are linked; a Mac paired no more
+/// is not waited for.
+#[tokio::test]
+async fn the_central_hosts_list_names_its_offline_macs() {
+    let (mut mini, mut book, _air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    wiki_of(&mini, &ws);
+    on(&mut mini, &ws).await;
+    let linked = || async { mini.call::<Vec<Value>>("worker.list", json!({})).await.len() };
+    within(Duration::from_secs(30), "both Macs linked", || async { linked().await == 2 }).await;
+    assert_eq!(listed(&mini, &ws).await.get("offline_hosts"), None);
+    let before = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    book.stop();
+    within(Duration::from_secs(30), "the MacBook named", || async { listed(&mini, &ws).await.get("offline_hosts").is_some() }).await;
+    let list = listed(&mini, &ws).await;
+    assert_eq!(list["offline_hosts"].as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list["offline_hosts"][0]["host"], "Alex's MacBook Pro");
+    assert!(list["offline_hosts"][0]["since"].as_u64().is_some_and(|t| t + 1_000 >= before), "{list}");
+    assert_eq!(list.get("sync"), None, "the central host is in step with itself");
+    book.restart().await;
+    within(Duration::from_secs(60), "nobody named", || async { listed(&mini, &ws).await.get("offline_hosts").is_none() }).await;
+
+    book.stop();
+    within(Duration::from_secs(30), "the MacBook named again", || async { listed(&mini, &ws).await.get("offline_hosts").is_some() }).await;
+    let status: Value = mini.call("mobile.status", json!({})).await;
+    let device = status["devices"].as_array().unwrap().iter().find(|d| d["name"] == "Alex's MacBook Pro").unwrap()["id"].clone();
+    let _: Value = mini.call("mobile.revoke", json!({ "id": device })).await;
+    assert_eq!(listed(&mini, &ws).await.get("offline_hosts"), None);
+}
+
 /// X142 11: `team.wiki_read` opens a copy set aside by the name the list
 /// gives it, on every host; a file there the list does not name is no page,
 /// and a search finds no copy.
@@ -1017,7 +1048,7 @@ async fn a_members_list_says_offline_while_its_central_host_is_away_and_nothing_
     mini.stop();
     within(Duration::from_secs(60), "offline in the MacBook's list", || async {
         let list = listed(&book, &ws).await;
-        list["sync"]["state"] == "offline" && list["sync"]["since"].as_u64().is_some()
+        list["sync"]["state"] == "offline" && list["sync"]["since"].as_u64().is_some() && list["sync"]["host"] == "studio-mini"
     })
     .await;
     mini.restart().await;

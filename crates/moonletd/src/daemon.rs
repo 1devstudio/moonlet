@@ -4147,6 +4147,16 @@ impl Daemon {
         }
     }
 
+    /// This central host's paired Macs that are not linked now, by name
+    /// (X142 11): never a cloud machine, nor a Mac paired no more, whose
+    /// record the account keeps.
+    fn offline_macs(&self, names: &std::collections::BTreeMap<String, String>) -> Vec<moonlet_proto::types::WikiOffline> {
+        let away = self.workers.away().into_iter().filter(|(id, device, _)| self.mobile.kind_of(device) == Some(m::DeviceKind::Desktop) && !self.claims_this_host(id));
+        let mut out: Vec<_> = away.filter_map(|(id, _, since)| Some(moonlet_proto::types::WikiOffline { host: names.get(&id)?.clone(), since })).collect();
+        out.sort_by(|a, b| a.host.cmp(&b.host));
+        out
+    }
+
     /// The copies set aside the app's list of workspace `ws`'s wiki has, by
     /// id (X142 11).
     fn listed_copies(&self, ws: &str, projects: &[String]) -> Vec<String> {
@@ -4166,8 +4176,8 @@ impl Daemon {
         if !self.shows_wiki_sync(ws) {
             return;
         }
-        let member = self.link.info().central.is_some();
-        if member {
+        let names = self.sessions.member_names();
+        if let Some(central) = self.link.info().central {
             let view = self.member_folders.view(ws).unwrap_or_default();
             // Linked to a central host that keeps no folders (before 6c):
             // no sync to speak of, not offline.
@@ -4177,11 +4187,12 @@ impl Daemon {
                 _ => None,
             };
             if let Some(state) = state {
-                list.sync = Some(WikiSync { state: state.into(), since: view.in_step_at });
+                list.sync = Some(WikiSync { state: state.into(), since: view.in_step_at, host: central.name });
             }
+        } else {
+            list.offline_hosts = self.offline_macs(&names);
         }
         let files = self.wiki_manifest(ws);
-        let names = self.sessions.member_names();
         let marks = moonlet_core::synced_transfer::marks(&files);
         let Ok((shared, projects)) = self.sessions.wiki_shared(ws) else { return };
         for page in &mut list.pages {

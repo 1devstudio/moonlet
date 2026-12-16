@@ -1183,6 +1183,10 @@ pub struct WikiList {
     /// central host: offline, or catching up (X142 10a). None once in step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync: Option<WikiSync>,
+    /// On the central host with team files on, its paired Macs that are
+    /// not linked now, by name (X142 11): what they change comes later.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub offline_hosts: Vec<WikiOffline>,
     /// The copies set aside of pages changed on two hosts, kept for 30
     /// days once cleared (X142 7a, U3): the app lists them in its history.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1203,6 +1207,19 @@ pub struct WikiSync {
     /// When it was last in step, in ms; none if never since it started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<u64>,
+    /// The central host's name (X142 11); empty from a build before.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub host: String,
+}
+
+/// A Mac that is not linked to its central host now (X142 11).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiOffline {
+    /// Its name as the account knows it.
+    pub host: String,
+    /// Since when, in ms; when the central host's daemon started, if it
+    /// was away already.
+    pub since: u64,
 }
 
 /// Who changed a page last, and when (X142 10a).
