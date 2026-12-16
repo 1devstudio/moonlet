@@ -8,12 +8,13 @@ import { DaemonError, rpc } from "@desktop/lib/daemon";
 import { markParts } from "@desktop/lib/artifacts";
 import { openableUrl, renderWikiMarkdown } from "@desktop/lib/markdown";
 import type { WikiHits, WikiList, WikiPage, WikiSetAside, WikiText } from "@desktop/lib/protocol";
-import { BAD_NAME_HINT, type MissingCopy, type WikiCall, askAgainIn, badNames, changedLine, copiesOf, copiesOfMissing, copyPage, copyPath, copyRow, hitGroups, isStale, type ListAgain, listAgain, type OpenRead, latestLine, listAgainAfterFailure, listWiki, longDate, middleCut, permanentLine, readerStaleSince, pageTitle, readWikiPage, searchLine, searchNote, searchWiki, shortAge, splitAtHistory, syncLine, unavailableLine, visibleName, wikiGroups, wikiLink, withoutMarker } from "@desktop/lib/teamWiki";
+import { BAD_NAME_HINT, type MissingCopy, type WikiCall, askAgainIn, badNameLabel, badNames, changedLine, copiesOf, copiesOfMissing, copyLabel, copyPage, copyPath, copyRow, hitGroups, isStale, type ListAgain, listAgain, type OpenRead, latestLine, listAgainAfterFailure, listWiki, longDate, middleCut, missingCopyLabel, permanentLine, readerStaleSince, pageTitle, readWikiPage, searchLine, searchNote, searchWiki, shortAge, splitAtHistory, unavailableLine, visibleName, wikiGroups, wikiLink, withoutMarker } from "@desktop/lib/teamWiki";
+import { useSyncLine } from "@desktop/lib/useSyncLine";
 import { ProjectMarkView } from "@desktop/components/SessionRowView";
 import { type Screen, showScreen, useApp } from "../lib/app";
 import { errorText } from "../lib/busy";
 import { useNow } from "../lib/now";
-import { backFromCopy, backLabel, badNameLabel, copyLabel, missingCopyLabel, hitLabel, hostTrouble, keptVersion, offersWiki, voiceOverLabel, shownTitle, wikiRowText, withoutTitle } from "../lib/wiki";
+import { backFromCopy, backLabel, hitLabel, hostTrouble, keptVersion, offersWiki, voiceOverLabel, shownTitle, wikiRowText, withoutTitle } from "../lib/wiki";
 import { Btn, cx } from "../components/ui";
 
 type WikiScreenRef = Extract<Screen, { kind: "wiki" }>;
@@ -203,16 +204,7 @@ function Leftovers({ bad, copies, onCopy }: { bad: string[]; copies: MissingCopy
 
 /** The quiet line above the title: a host offline, or catching up once that has taken a second. */
 function SyncLine({ list }: { list: WikiList | null }) {
-  const now = useNow();
-  const catching = list?.sync?.state === "catching_up";
-  const [late, setLate] = useState(false);
-  useEffect(() => {
-    setLate(false);
-    if (!catching) return;
-    const t = setTimeout(() => setLate(true), 1000);
-    return () => clearTimeout(t);
-  }, [catching]);
-  const text = list && syncLine(list, now, late);
+  const { text, catching } = useSyncLine(list, useNow());
   // Always there, so VoiceOver says the line when it comes.
   return (
     <div role="status">

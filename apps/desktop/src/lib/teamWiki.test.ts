@@ -3,6 +3,7 @@ import { markParts } from "./artifacts";
 import { firstPage, groupLabel, headLine, pageCount, shownRows, historyGo, historyStep, searchLine, searchNote, unavailableLine, hitGroups, wikiLink, isStale, staleSince, longDate, pageTitle, readFailHint, rowLabel, shortAge, wikiGroups } from "./teamWiki";
 import { BAD_NAME_HINT, askAgainIn, badNames, copiesOf, copyPage, copyRow, copiesOfMissing, middleCut, splitAtHistory, visibleName } from "./teamWiki";
 import { changedLine, latestLine, syncLine, withoutMarker } from "./teamWiki";
+import { badNameLabel, copyLabel, missingCopyLabel } from "./teamWiki";
 import { historyWithout, lessPurged, purgeConfirmed, purgeOf, purgeRule, purgeWords } from "./teamWiki";
 import { ageWords, hitText, listAgain, permanentLine, readerStaleSince, listAgainAfterFailure, NO_READS, readFinished, readStarted } from "./teamWiki";
 
@@ -671,6 +672,20 @@ describe("names no host sends (10)", () => {
     expect(badNames(list, " rules ")).toEqual(["team/Rules.md"]);
     expect(badNames({}, "rules")).toEqual([]);
     expect(badNames({ bad_names: ["team/a\u202eb.md"] }, "u{202e}")).toEqual(["team/a\u202eb.md"]);
+  });
+});
+
+describe("what a screen reader says for the sync's marks (10)", () => {
+  const copy = { copy: { id: "0123456789abcdef", page: "team/naming.md", host: "studio-mac", at: 0 }, day: "5 Dec 2026", longDay: "5 December 2026", host: "studio-mac", opens: true };
+
+  it("reads a name no host sends as text, its hidden characters said", () => {
+    expect(badNameLabel("team/Ru\u202eles.md")).toBe("team/Ru\\u{202e}les.md, not synced, because of its name, type or folder");
+  });
+
+  it("reads a copy set aside in its page's History, and one of a page that is gone or not listed by its old path", () => {
+    expect(copyLabel(copy)).toBe("Set-aside copy, set aside 5 December 2026 from studio-mac");
+    expect(missingCopyLabel({ ...copy, why: "Page deleted" })).toBe("team/naming.md, set-aside copy, page deleted, set aside 5 December 2026 from studio-mac");
+    expect(missingCopyLabel({ ...copy, why: "Page not listed" })).toBe("team/naming.md, set-aside copy, page not listed, set aside 5 December 2026 from studio-mac");
   });
 });
 

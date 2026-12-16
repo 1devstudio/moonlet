@@ -569,6 +569,15 @@ export function middleCut(path: string): [string, string] {
   return [path.slice(0, at), path.slice(at)];
 }
 
+/** What a screen reader says for a name no host sends: text, never a button. */
+export const badNameLabel = (name: string) => `${visibleName(name)}, not synced, because of its name, type or folder`;
+
+/** The same for a copy set aside in its page's History. */
+export const copyLabel = (c: CopyRow) => `Set-aside copy, set aside ${c.longDay} from ${c.host}`;
+
+/** The same for one of a page that is gone or not listed, by its old path. */
+export const missingCopyLabel = (c: MissingCopy) => `${visibleName(c.copy.page)}, set-aside copy, ${c.why.toLowerCase()}, set aside ${c.longDay} from ${c.host}`;
+
 // Purge (X142 10b), in the desktop app alone: a page, the copies of one that
 // is gone, or the whole wiki leaves every host, with no copy kept.
 

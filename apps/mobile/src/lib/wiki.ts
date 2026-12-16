@@ -2,7 +2,7 @@
 // Grouping, titles, ages and search lines are the desktop's `teamWiki.ts`.
 import type { Screen } from "./app";
 import type { HostStatus, WikiPage } from "@desktop/lib/protocol";
-import { type CopyRow, type MissingCopy, ageWords, groupLabel, isStale, pageCount, pageTitle, visibleName } from "@desktop/lib/teamWiki";
+import { ageWords, groupLabel, isStale, pageCount, pageTitle } from "@desktop/lib/teamWiki";
 
 /** What VoiceOver reads for a row: "Mobile release, storefront, changed 3 days ago", with ", stale" past 90 days and ", changed on two hosts" while it is marked so; the index names no group. */
 export function voiceOverLabel(p: WikiPage, now: number): string {
@@ -10,15 +10,6 @@ export function voiceOverLabel(p: WikiPage, now: number): string {
   const where = group === null ? "" : `, ${p.group === "team" ? "team-wide" : group}`;
   return `${pageTitle(p)}${where}, changed ${ageWords(p.changed, now)}${isStale(p, now) ? ", stale" : ""}${p.two_hosts ? ", changed on two hosts" : ""}`;
 }
-
-/** What VoiceOver reads for a name no host sends: text, never a button. */
-export const badNameLabel = (name: string) => `${visibleName(name)}, not synced, because of its name, type or folder`;
-
-/** A copy set aside in its page's History. */
-export const copyLabel = (c: CopyRow) => `Set-aside copy, set aside ${c.longDay} from ${c.host}`;
-
-/** A copy set aside of a page that is gone or not listed, by its old path. */
-export const missingCopyLabel = (c: MissingCopy) => `${visibleName(c.copy.page)}, set-aside copy, ${c.why.toLowerCase()}, set aside ${c.longDay} from ${c.host}`;
 
 /** A search hit's row: its label, then the lines found, if any (a hit in the title alone has none). */
 export function hitLabel(p: WikiPage, lines: string[], now: number): string {
