@@ -925,7 +925,8 @@ async fn the_log_warns_once_of_a_purge_that_stops_a_wiki() {
     for page in ["naming.md", "release.md"] {
         std::fs::write(wikis[1].join("team").join(page), "# Page\n").unwrap();
     }
-    within(Duration::from_secs(30), "the pages on the central host", || async { pages(&wikis[0]).len() == 2 }).await;
+    // By name: one still being written has a name of its own until whole.
+    within(Duration::from_secs(30), "the pages on the central host", || async { pages(&wikis[0]) == ["naming.md", "release.md"] }).await;
     let mode = |m: u32| wikis.iter().for_each(|w| std::fs::set_permissions(w.join("team"), std::fs::Permissions::from_mode(m)).unwrap());
     mode(0o500);
     let warnings = |d: &Daemon| {
