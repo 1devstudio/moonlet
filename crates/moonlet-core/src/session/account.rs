@@ -766,6 +766,12 @@ impl SessionManager {
         self.with_log(|log| team_files_enabled_in(log, workspace))
     }
 
+    /// Whether the central host turned workspace `workspace`'s team files
+    /// off after they were on (X142 12): one never turned on has no record.
+    pub fn team_files_turned_off(&self, workspace: &str) -> bool {
+        self.with_log(|log| permission_records(log, TEAM_FILES).get(workspace).and_then(|r| r.get("enabled")) == Some(&Value::Bool(false)))
+    }
+
     /// Turns workspace `workspace`'s team files on or off for the whole
     /// account (X142). Only the central host does: off is `enabled: false`,
     /// never a delete, so it can be turned on again.

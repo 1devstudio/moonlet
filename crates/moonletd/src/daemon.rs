@@ -5942,6 +5942,49 @@ impl Daemon {
         }
     }
 
+    /// The purges this host knows, carried out on each workspace's wiki
+    /// whose team files were turned off (X142 12): on its pages, store and
+    /// days, with no round, its central host linked or not. In the wiki's
+    /// loop, so never beside a round.
+    async fn purge_wikis_off(self: &Arc<Self>) {
+        let purges = self.sessions.folder_purges();
+        if purges.is_empty() {
+            return;
+        }
+        let workspaces: Vec<String> = self.sessions.list_workspaces().into_iter().map(|w| w.id).collect();
+        for ws in workspaces.iter().filter(|ws| self.sessions.team_files_turned_off(ws)) {
+            let Ok((shared, projects)) = self.sessions.wiki_shared(ws) else { continue };
+            let (index_dir, index_name) = self.sessions.wiki_index_place(ws);
+            let days_of = shared.clone();
+            // Whether a page went, or whether a page that stays stopped it.
+            let out = if self.link.info().central.is_some() {
+                let Some(clock) = self.sessions.clock_fork() else { continue };
+                let leftovers = index_dir.join("sync-leftovers");
+                let place = crate::team_files::Place { leftovers, team: self.sessions.team_root(), workspaces: workspaces.clone(), shared, projects, index_dir, index_name, purges: purges.clone(), clock };
+                let (out, clock) = self.member_folders.purge_alone(ws, place).await;
+                self.sessions.clock_join(&clock);
+                out.map_err(|e| (e.is::<moonlet_core::synced_transfer::PurgeStopped>(), format!("{e:#}")))
+            } else {
+                let place = crate::team_files::OwnPlace { shared, projects, index_dir, index_name };
+                let join = |clock: &moonlet_core::account::Log| self.sessions.clock_join(clock);
+                let out = self.team_folders.purge_alone(ws, || self.folder_account(), join, place).await;
+                out.map_err(|e| (e.code == crate::team_files::PURGE_STOPPED, e.message))
+            };
+            match out {
+                Ok(true) => self.sessions.reload_wiki_index(ws),
+                Ok(false) => {}
+                // Named by the workspace's id, which says no page.
+                Err((true, _)) if self.wiki_stopped.first(ws, &purges) => {
+                    tracing::warn!(workspace = %ws, "a purge cannot remove a page of a wiki that does not sync now; tried again until it can");
+                }
+                Err((true, _)) => {}
+                Err((false, why)) => tracing::info!("the purges of a wiki that does not sync now were not carried out: {why}"),
+            }
+            let (purges, days, ws) = (purges.clone(), self.wiki_days.clone(), ws.clone());
+            let _ = tokio::task::spawn_blocking(move || days.apply_purges(&ws, &days_of, &purges)).await;
+        }
+    }
+
     /// One round of each workspace's wiki whose team files are on, with
     /// the central host, when this Mac is a member whose central host keeps
     /// synced folders; then every head waiting for its second is written
@@ -6035,6 +6078,9 @@ impl Daemon {
                     Err(e) => tracing::info!("the central host's own wiki round did not complete: {}", e.message),
                 }
             }
+        }
+        if !cloud && self.sessions.has_account() {
+            self.purge_wikis_off().await;
         }
         let now = now_ms();
         let night = moonlet_core::team_memory::wiki_copy_due(now, moonlet_core::team::local_offset_s(now));

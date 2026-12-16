@@ -597,6 +597,15 @@ pub fn load_mine(store: &Store, clock: &mut Log, now_ms: u64) -> anyhow::Result<
 /// changed since the last round: for a central host that lost what it
 /// took (refused the last offer as missing a blob).
 pub fn offer_round(m: &mut Member, mine: &mut Manifest, folder: &Folder, clock: &mut Log, now_ms: u64, every_blob: bool) -> anyhow::Result<Offer> {
+    let purged = purge_member(m, mine, folder)?;
+    let (disk, sent, bundle, marks) = offered(m, mine, folder, clock, now_ms, every_blob)?;
+    let have = sent.values().filter_map(|v| v.blob).collect();
+    Ok(Offer { bundle, disk, sent, have, purged, marks })
+}
+
+/// The purges in `folder` applied to a member's pages, then to its store,
+/// its record and nights with it. Gives the purges' hashes.
+fn purge_member(m: &mut Member, mine: &mut Manifest, folder: &Folder) -> anyhow::Result<Vec<[u8; 32]>> {
     // The pages first, then the store: until the pages are gone the store
     // still names them, so a round that stops on the way, its daemon
     // started again or not, does it again. Cleaned before anything is sent
@@ -614,9 +623,49 @@ pub fn offer_round(m: &mut Member, mine: &mut Manifest, folder: &Folder, clock: 
         m.store.purge(&mut m.seen.record(mine), folder.purges, &BTreeSet::new())?;
         m.seen.purged = folder.purges.clone();
     }
-    let (disk, sent, bundle, marks) = offered(m, mine, folder, clock, now_ms, every_blob)?;
-    let have = sent.values().filter_map(|v| v.blob).collect();
-    Ok(Offer { bundle, disk, sent, have, purged, marks })
+    Ok(purged)
+}
+
+/// Whose record [`purge_alone`] goes by.
+pub enum Alone<'a> {
+    /// A member's manifest.
+    Member(&'a mut Manifest),
+    /// What the central host last wrote to or read from its own disk. The
+    /// caller applied the purges to its head and store.
+    Central(&'a mut Manifest),
+    /// A member whose head cannot be read: no version is known, so each
+    /// file goes by when it changed. Its head is left as it is, so it
+    /// still takes the central host's tree later.
+    Unread,
+}
+
+/// The purges in `folder` carried out by a host on its own, while the
+/// folder is not synced (X142 12): its pages, then its store, in a round's
+/// order, and what is left recorded, so a page made again later stays.
+/// Nothing is read to be sent, sent or taken. Once for each change of the
+/// purges and at the daemon's start; one that stops is done again. Gives
+/// whether it took a page.
+pub fn purge_alone(m: &mut Member, of: Alone, folder: &Folder) -> anyhow::Result<bool> {
+    if m.seen.purged == *folder.purges {
+        return Ok(false);
+    }
+    let purged = match of {
+        Alone::Member(mine) => purge_member(m, mine, folder)?,
+        Alone::Central(own) => {
+            let purged = purge_pages(m, own, folder)?;
+            m.store.save_own(&m.seen.record(own))?;
+            purged
+        }
+        Alone::Unread => {
+            let purged = purge_unnamed(m, folder, &|_| false)?;
+            // No head or night says which text is of which page; the
+            // central host sends each again with its tree.
+            m.store.sweep(&Head::default(), &BTreeSet::new())?;
+            purged
+        }
+    };
+    m.seen.purged = folder.purges.clone();
+    Ok(!purged.is_empty())
 }
 
 /// The pages read, what changed since `mine` detected, and the bundle of
@@ -2508,6 +2557,27 @@ mod tests {
         assert_eq!(got, Received::default());
         assert!(!c.head.files.contains_key("team/x.md"));
         assert_eq!(c.store.get(&sha(b"# Secret plan, v2\n")), None);
+    }
+
+    /// X142 12: a page a host had when it was purged goes there by the
+    /// version its record names, not by the disk: changed after the purge,
+    /// or deleted and made again, before the host heard of it, it goes too.
+    #[test]
+    fn a_page_changed_after_a_purge_its_host_had_not_heard_of_goes_too() {
+        for made_again in [false, true] {
+            let mut c = Central::new();
+            let mut lap = Host::new("lap");
+            lap.write("team/a.md", "first\n");
+            lap.round(&mut c, crate::account::now_ms()).unwrap();
+            let at = c.purge_now(Some("team/a.md"));
+            if made_again {
+                std::fs::remove_file(lap.shared().join("wiki/team/a.md")).unwrap();
+            }
+            lap.write("team/a.md", "after the purge\n");
+            lap.round(&mut c, at).unwrap();
+            assert_eq!(lap.page("team/a.md"), None, "made again: {made_again}");
+            assert!(c.head.files.is_empty(), "{:?}", c.head.files.keys());
+        }
     }
 
     /// A purge this host missed takes the page's content out of its own
