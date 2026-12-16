@@ -97,6 +97,8 @@ pub struct Daemon {
     wiki_kick: Arc<tokio::sync::Notify>,
     /// The digests of the wiki's days this host has read (X142 9a).
     wiki_days: Arc<crate::team_files::DayDigests>,
+    /// Each member's folder requests this minute (X142 10c).
+    folder_rate: crate::team_files::FolderRate,
     /// Copies of every member's sessions on the central host (X72).
     pub session_copies: Arc<crate::session_copies::SessionCopies>,
     /// One look at a time for sessions another member now owns (X73).
@@ -1026,6 +1028,12 @@ fn wiki_quiet() -> std::time::Duration {
     test_ms("MOONLET_TEST_WIKI_QUIET_MS", 800)
 }
 
+/// The least time between the starts of two wiki rounds, however often a
+/// page changes (X142 10c).
+fn wiki_gap() -> std::time::Duration {
+    test_ms("MOONLET_TEST_WIKI_GAP_MS", 2_000)
+}
+
 /// How often every page is read again, its size and times aside.
 fn wiki_reread() -> std::time::Duration {
     test_ms("MOONLET_TEST_WIKI_REREAD_MS", 600_000)
@@ -1419,6 +1427,7 @@ impl Daemon {
             member_folders: Default::default(),
             wiki_kick: Default::default(),
             wiki_days: Default::default(),
+            folder_rate: Default::default(),
             session_copies,
             letting_go: Default::default(),
             bringing_back: Default::default(),
@@ -3195,6 +3204,35 @@ impl Daemon {
                 ok(self.heavy.set(&r.project, &r.heavy)?)
             }
             // An agent could otherwise approve the commands it adds (X62).
+            // The team's wiki between the Macs (X142 9b): the moonlet app's
+            // alone, never a cloud machine's.
+            m::TEAM_SET_FILES | m::TEAM_PURGE_FOLDER => {
+                self.app_or_paired_mac(conn, "the team's files")?;
+                if conn.cloud.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err(RpcError::new("forbidden", "only the moonlet app manages the team's files"));
+                }
+                let sessions = self.sessions.clone();
+                if method == m::TEAM_SET_FILES {
+                    let r: m::TeamSetFiles = params(p)?;
+                    blocking(move || sessions.set_team_files(&r.workspace, r.enabled)).await?;
+                } else {
+                    let r: m::TeamPurgeFolder = params(p)?;
+                    let Some(mut clock) = self.sessions.clock_fork() else {
+                        return Err(RpcError::new("no_account", "this host shares no account"));
+                    };
+                    let through = clock.stamp_now(now_ms());
+                    self.sessions.clock_join(&clock);
+                    blocking(move || {
+                        // Refuses a workspace this host does not have.
+                        sessions.wiki_shared(&r.workspace)?;
+                        sessions.purge_folder("wiki", &r.workspace, r.path.as_deref(), through)
+                    })
+                    .await?;
+                }
+                // A round takes it in at once.
+                self.wiki_kick.notify_one();
+                ok(true)
+            }
             m::HEAVY_APPROVE => {
                 self.app_or_paired_mac(conn, "heavy commands")?;
                 let r: m::HeavyApprove = params(p)?;
@@ -3767,11 +3805,16 @@ impl Daemon {
                 // token registered: they are the same Mac's.
                 let mac = self.mobile.minted_by(device);
                 // A Mac registers only the id its link was made for, or one
-                // it holds already; a cloud machine as its record says.
+                // it holds already; a cloud machine the one its record keeps.
                 // Tests only: a central host from before this rule, which
                 // took any id first come.
                 let first_come = std::env::var_os("MOONLET_TEST_FIRST_COME").is_some() || std::env::var_os("MOONLET_TEST_BEFORE_WORKER_LINKS").is_some();
-                let bind = if first_come || self.machines.machine_of(device).is_some() || self.mobile.kind_of(device) != Some(m::DeviceKind::Desktop) {
+                let bind = if first_come {
+                    crate::workers::Bind::Any
+                } else if let Some(machine) = self.machines.machine_of(device) {
+                    // A cloud machine: the id its record keeps, once it has one.
+                    self.machines.worker_of(&machine).map_or(crate::workers::Bind::Any, crate::workers::Bind::To)
+                } else if self.mobile.kind_of(device) != Some(m::DeviceKind::Desktop) {
                     crate::workers::Bind::Any
                 } else {
                     self.mobile.link_made_for(device).map_or_else(|| crate::workers::Bind::Held(mac.clone()), crate::workers::Bind::To)
@@ -3918,11 +3961,10 @@ impl Daemon {
 
     /// What a synced folder's request of `workspace` needs of the account,
     /// with a fork of its clock: an account gone meanwhile stamps nothing.
-    fn folder_account(&self, workspace: &str) -> Result<crate::team_files::Account, RpcError> {
+    fn folder_account(&self) -> Result<crate::team_files::Account, RpcError> {
         Ok(crate::team_files::Account {
             team: self.sessions.team_root(),
             workspaces: self.sessions.list_workspaces().into_iter().map(|w| w.id).collect(),
-            projects: self.sessions.workspace_project_names(workspace),
             purges: self.sessions.folder_purges(),
             clock: self.sessions.clock_fork().ok_or_else(|| RpcError::new("no_account", "this host shares no account"))?,
         })
@@ -3955,6 +3997,9 @@ impl Daemon {
         if self.claims_this_host(&worker) {
             return Err(refused());
         }
+        if !self.folder_rate.allow(&worker, method, moonlet_core::account::now_ms()) {
+            return Err(RpcError::new("busy", "too many synced folder requests from this Mac; it tries again shortly"));
+        }
         if !self.sessions.has_account() {
             return Err(RpcError::new("no_account", "this host shares no account"));
         }
@@ -3968,7 +4013,7 @@ impl Daemon {
         }
         // Stamped on a fork of the account's clock: an account gone since
         // the check above stamps nothing.
-        let account = || self.folder_account(&folder.workspace);
+        let account = || self.folder_account();
         match method {
             m::FOLDER_OFFER => {
                 let r: m::FolderOffer = params(p)?;
@@ -4066,6 +4111,57 @@ impl Daemon {
                 ok(m::FolderFetched { pack: r.transfer })
             }
         }
+    }
+
+    /// Adds to the app's list of workspace `ws`'s wiki what its sync knows,
+    /// with team files on (X142 10a): who changed each page last, a page
+    /// changed on two hosts and its copy set aside, the copies set aside,
+    /// the names no host sends, and, on a member not in step, the line
+    /// saying so.
+    async fn wiki_marks(self: &Arc<Self>, ws: &str, list: &mut moonlet_proto::types::WikiList) {
+        use moonlet_proto::types::{WikiChange, WikiSetAside, WikiSync};
+        if !self.sessions.has_account() || !self.sessions.team_files_enabled(ws) || self.link.info().worker.cloud {
+            return;
+        }
+        let member = self.link.info().central.is_some();
+        let files = if member {
+            let view = self.member_folders.view(ws).unwrap_or_default();
+            // Linked to a central host that keeps no folders (before 6c):
+            // no sync to speak of, not offline.
+            let state = match (self.link.connected(), self.link.folders_host().is_some()) {
+                (false, _) => Some("offline"),
+                (true, true) if !view.in_step => Some("catching_up"),
+                _ => None,
+            };
+            if let Some(state) = state {
+                list.sync = Some(WikiSync { state: state.into(), since: view.in_step_at });
+            }
+            view.files
+        } else {
+            self.team_folders.view(ws).unwrap_or_default()
+        };
+        let names = self.sessions.member_names();
+        let host = |log: &str| moonlet_core::account::log_owner(log).and_then(|id| names.get(id)).cloned().unwrap_or_else(|| "another host".into());
+        let marks = moonlet_core::synced_transfer::marks(&files);
+        let Ok((shared, projects)) = self.sessions.wiki_shared(ws) else { return };
+        for page in &mut list.pages {
+            if let Some(v) = files.get(&page.path) {
+                page.latest = Some(WikiChange { host: host(&v.stamp.member), at: v.stamp.ms });
+            }
+            page.two_hosts = marks.get(&page.path).and_then(|ids| ids.iter().next().cloned());
+        }
+        list.set_aside = files
+            .iter()
+            .filter(|(_, v)| v.blob.is_some())
+            .filter_map(|(path, v)| {
+                let id = path.strip_prefix("conflicts/")?.strip_suffix(".md")?.to_string();
+                // A copy of a page this host lists (X142 10d): its project
+                // may be one only other hosts know.
+                let a = v.of.as_ref().filter(|a| moonlet_core::team_memory::is_wiki_page(&a.page, &projects))?;
+                Some(WikiSetAside { id, page: a.page.clone(), host: host(&a.lost.member), at: a.lost.ms, cleared: a.cleared })
+            })
+            .collect();
+        list.bad_names = tokio::task::spawn_blocking(move || moonlet_core::team_memory::wiki_bad_names(&shared, &projects)).await.unwrap_or_default();
     }
 
     /// Design systems (X64).
@@ -5726,8 +5822,12 @@ impl Daemon {
         }));
         // Back on the link: what changed meanwhile, at once.
         self.link.on_link_up({
-            let kick = kick.clone();
-            move || kick.notify_one()
+            let (kick, folders) = (kick.clone(), self.member_folders.clone());
+            move || {
+                // Catching up until its next round is done (X142 10a).
+                folders.link_back();
+                kick.notify_one()
+            }
         });
         let d = self.clone();
         tokio::spawn(async move {
@@ -5745,11 +5845,14 @@ impl Daemon {
                     d.wiki_days.clear();
                     read_all_at = tokio::time::Instant::now();
                 }
+                let started = tokio::time::Instant::now();
                 // On a task of its own: a panic ends that round, never the
                 // wiki's loop.
                 let round = d.clone();
+                // Never the panic's words: they may name a page.
                 if let Err(e) = tokio::spawn(async move { round.keep_team_folders().await }).await {
-                    tracing::warn!("a wiki round ended early: {e}");
+                    let how = if e.is_panic() { "it panicked" } else { "it was cancelled" };
+                    tracing::warn!("a wiki round ended early: {how}");
                 }
                 let next = tokio::time::Instant::now() + wiki_every();
                 loop {
@@ -5761,8 +5864,10 @@ impl Daemon {
                         break;
                     }
                 }
-                // Whatever else changes meanwhile joins this round.
+                // Whatever else changes meanwhile joins this round, and
+                // rounds stay the gap apart.
                 tokio::time::sleep(wiki_quiet()).await;
+                tokio::time::sleep_until(started + wiki_gap()).await;
             }
         });
     }
@@ -5777,9 +5882,19 @@ impl Daemon {
             let workspaces: Vec<String> = self.sessions.list_workspaces().into_iter().map(|w| w.id).collect();
             for ws in workspaces.iter().filter(|ws| self.sessions.team_files_enabled(ws)) {
                 let Ok((shared, projects)) = self.sessions.wiki_shared(ws) else { continue };
+                // Test builds only: the first member round panics once, with
+                // the message given (X142 10c).
+                #[cfg(debug_assertions)]
+                if let Ok(message) = std::env::var("MOONLET_TEST_WIKI_PANIC_ONCE") {
+                    static PANICKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                    if !PANICKED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                        panic!("{message}");
+                    }
+                }
                 let Some(clock) = self.sessions.clock_fork() else { continue };
                 let (index_dir, index_name) = self.sessions.wiki_index_place(ws);
                 let leftovers = index_dir.join("sync-leftovers");
+                let day_records = index_dir.join(format!("wiki-days/{ws}.json"));
                 let place = crate::team_files::Place {
                     leftovers,
                     team: self.sessions.team_root(),
@@ -5813,7 +5928,7 @@ impl Daemon {
                     let (shared, purges, days, ws) = (shared.clone(), purges.clone(), self.wiki_days.clone(), ws.clone());
                     let _ = tokio::task::spawn_blocking(move || days.apply_purges(&ws, &shared, &purges)).await;
                 }
-                if let Err(e) = crate::team_files::follow_days(ws, shared, projects, purges, &host, &self.wiki_days).await {
+                if let Err(e) = crate::team_files::follow_days(ws, day_records, shared, projects, purges, &host, &self.wiki_days).await {
                     tracing::info!("the wiki's days did not catch up: {e:#}");
                 }
             }
@@ -5831,7 +5946,7 @@ impl Daemon {
                 }
                 let place = crate::team_files::OwnPlace { shared, projects, index_dir, index_name };
                 let join = |clock: &moonlet_core::account::Log| self.sessions.clock_join(clock);
-                match self.team_folders.own_round(&ws, || self.folder_account(&ws), join, place, members, me).await {
+                match self.team_folders.own_round(&ws, || self.folder_account(), join, place, members, me).await {
                     Ok(round) => {
                         if round.purged {
                             self.sessions.reload_wiki_index(&ws);
@@ -10049,7 +10164,10 @@ impl Daemon {
             }
             m::TEAM_WIKI => {
                 let r: m::TeamWiki = params(p)?;
-                ok({ let w = self.sessions.clone(); blocking(move || w.team_wiki(&r.workspace)).await? })
+                let ws = r.workspace.clone();
+                let mut list = { let w = self.sessions.clone(); blocking(move || w.team_wiki(&r.workspace)).await? };
+                self.wiki_marks(&ws, &mut list).await;
+                ok(list)
             }
             m::TEAM_WIKI_READ => {
                 let r: m::TeamWikiPage = params(p)?;

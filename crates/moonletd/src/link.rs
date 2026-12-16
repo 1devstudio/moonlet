@@ -901,6 +901,12 @@ impl WorkerLink {
         self.host().filter(|_| self.central_folders.load(Ordering::SeqCst))
     }
 
+    /// Whether the link is connected to its central host now: its host
+    /// is kept while it reconnects (X142 10a).
+    pub fn connected(&self) -> bool {
+        matches!(*self.state.lock().unwrap(), LinkState::Connected { .. })
+    }
+
     /// The link's connection while it is open (X60).
     pub fn host(&self) -> Option<Arc<Host>> {
         self.host.lock().unwrap().clone()
@@ -1966,10 +1972,6 @@ pub fn attach_account(daemon: &Arc<crate::daemon::Daemon>) {
     if daemon.link.info().central.is_none() {
         daemon.sessions.referee_permissions(None);
     }
-    // Setups that wait here, for the apps on other members, and those
-    // approved while this host was away (X60).
-    daemon.sync.report_setups();
-    daemon.sync.run_approved_setups();
 }
 
 /// A routing call from member `from`, passed on by the central host (X89):

@@ -961,6 +961,12 @@ impl Machines {
         }
     }
 
+    /// The worker id machine `machine` registered first, which its record
+    /// keeps: the only one it links with after (X142 10c).
+    pub fn worker_of(&self, machine: &str) -> Option<String> {
+        self.get(machine).and_then(|r| r.worker)
+    }
+
     /// Its worker registered.
     pub fn registered(&self, machine: &str, worker: &str) {
         self.update(machine, |r| {

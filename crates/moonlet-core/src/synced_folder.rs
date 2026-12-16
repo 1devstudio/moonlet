@@ -356,7 +356,20 @@ pub struct Head {
     /// Each stamp clamped, by the stamp it was taken as: a change made on
     /// top of it before its author heard back names the first as its base.
     pub taken_as: BTreeMap<Stamp, Stamp>,
+    /// Of a host's record of its own wiki only, never of the head the
+    /// central host hands out: the pages it does not write.
+    pub behind: Behind,
+    /// The projects this host knew as it wrote `files`, written with
+    /// `behind` in one file. None: a file from before either was kept.
+    pub projects: Option<BTreeSet<String>>,
 }
+
+/// The pages a host's manifest holds but its disk does not, as it knows no
+/// such project (X142 10d): the version the disk still has of each, none
+/// when it has none. Once the host knows the project its round starts from
+/// these, so a page it never wrote is not read as deleted there, nor an
+/// old text it kept as its edit.
+pub type Behind = BTreeMap<String, Option<Version>>;
 
 /// What an offer did besides changing the head.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -552,11 +565,15 @@ pub fn take(clock: &mut Log, now_ms: u64, mine: &Manifest, offered: &Manifest, h
 pub const KEEP_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
 /// Forgets the deletes and seen stamps older than [`KEEP_MS`], and the
-/// copies set aside whose mark was cleared longer ago (X142 7a).
+/// copies set aside whose mark was cleared longer ago (X142 7a), or whose
+/// page was deleted longer ago and not made again: no host has a page to
+/// clear that mark on (X142 10d).
 pub fn prune(head: &mut Head, now_ms: u64) {
     let cut = now_ms.saturating_sub(KEEP_MS);
     let cleared = |v: &Version| v.of.as_ref().is_some_and(|a| a.cleared);
-    head.files.retain(|_, v| (v.blob.is_some() && !cleared(v)) || v.stamp.ms >= cut);
+    let live: BTreeSet<String> = head.files.iter().filter(|(_, v)| v.blob.is_some() || v.stamp.ms >= cut).map(|(path, _)| path.clone()).collect();
+    let marks_a_page = |v: &Version| v.of.as_ref().is_none_or(|a| live.contains(&a.page));
+    head.files.retain(|_, v| (v.blob.is_some() && !cleared(v) && marks_a_page(v)) || v.stamp.ms >= cut);
     head.seen.retain(|s| s.ms >= cut);
     head.taken_as.retain(|_, s| s.ms >= cut);
 }
@@ -629,16 +646,25 @@ impl Purges {
         self.0.is_empty()
     }
 
+    /// The hash of the purge that reaches the file of `path`, last changed
+    /// at `changed_ms`, of which no version is known.
+    pub fn reaches_file(&self, kind: &str, workspace: &str, path: &str, changed_ms: u64) -> Option<[u8; 32]> {
+        [purge_hash(kind, workspace, path), purge_hash(kind, workspace, "")].into_iter().find(|h| self.0.get(h).is_some_and(|s| s.ms >= changed_ms))
+    }
+
     /// Whether a purge removes `path` from day `day`'s copy of the folder
     /// of `kind` in `workspace` (X142 9a): a day's pages carry no stamps,
     /// so any purge of the path, or of the folder, reaching to the start
     /// of that day anywhere (its midnight in the earliest time zone, UTC+14)
     /// or later. A page made again after its purge is in the days after.
-    pub fn reaches_day(&self, kind: &str, workspace: &str, path: &str, day: &str) -> bool {
+    /// `written` is when the day's copy was written, when known: a copy
+    /// written before the purge is reached too, whatever date it is named
+    /// by (a host's clock set far ahead names its days late).
+    pub fn reaches_day(&self, kind: &str, workspace: &str, path: &str, day: &str, written: Option<u64>) -> bool {
         let Some(start) = day_start_ms(day) else { return true };
         [purge_hash(kind, workspace, path), purge_hash(kind, workspace, "")]
             .iter()
-            .any(|h| self.0.get(h).is_some_and(|s| s.ms >= start))
+            .any(|h| self.0.get(h).is_some_and(|s| s.ms >= start || written.is_some_and(|w| s.ms >= w)))
     }
 }
 
@@ -976,6 +1002,31 @@ mod tests {
         assert_eq!(set_asides(&c.head.files), want);
         assert_eq!(set_asides(&laptop.mine), want);
         assert_eq!(set_asides(&mini.mine), want);
+    }
+
+    /// X142 10d: a copy whose page is deleted has no page to clear its mark
+    /// on: it goes 30 days after the later of the copy and the delete. One
+    /// whose page was made again before that stays, and marks it.
+    #[test]
+    fn a_copy_of_a_deleted_page_goes_thirty_days_after_the_later_of_the_two() {
+        let copy = |ms| Version { stamp: stamp(ms, 0, "central"), blob: Some(Blob([1; 32])), base: None, of: Some(Aside { page: "team/a.md".into(), lost: stamp(T0, 0, "lap"), cleared: false }) };
+        let path = "conflicts/0123456789abcdef.md";
+        let kept = |copy_at: u64, page: Option<(u64, Option<Blob>)>, now: u64| {
+            let mut head = Head { files: Manifest::from([(path.to_string(), copy(copy_at))]), ..Head::default() };
+            if let Some((at, blob)) = page {
+                head.files.insert("team/a.md".into(), Version { stamp: stamp(at, 0, "lap"), blob, base: None, of: None });
+            }
+            prune(&mut head, now);
+            head.files.contains_key(path)
+        };
+        // The delete the later of the two, then the copy.
+        assert!(kept(T0, Some((T0 + 5 * DAY, None)), T0 + 35 * DAY));
+        assert!(!kept(T0, Some((T0 + 5 * DAY, None)), T0 + 35 * DAY + 1));
+        assert!(kept(T0 + 5 * DAY, Some((T0, None)), T0 + 35 * DAY));
+        assert!(!kept(T0 + 5 * DAY, Some((T0, None)), T0 + 35 * DAY + 1));
+        // The delete forgotten already, and the page made again.
+        assert!(!kept(T0, None, T0 + 30 * DAY + 1));
+        assert!(kept(T0, Some((T0 + 5 * DAY, Some(Blob([2; 32])))), T0 + 90 * DAY));
     }
 
     /// X142 7a: a copy set aside is kept while its page is marked, and for
@@ -1319,13 +1370,26 @@ mod tests {
         // 2026-12-10 12:00 UTC.
         let through = Stamp { ms: 1_796_904_000_000, n: 0, member: "mini".into() };
         let purges = Purges::new([Purge::new("wiki", "ws-1", "team/a.md", through.clone())]);
-        assert!(purges.reaches_day("wiki", "ws-1", "team/a.md", "2026-12-10"));
-        assert!(purges.reaches_day("wiki", "ws-1", "team/a.md", "2026-12-11"));
-        assert!(!purges.reaches_day("wiki", "ws-1", "team/a.md", "2026-12-12"), "made again after its purge");
-        assert!(!purges.reaches_day("wiki", "ws-1", "team/b.md", "2026-12-10"));
-        assert!(!purges.reaches_day("wiki", "ws-2", "team/a.md", "2026-12-10"));
+        assert!(purges.reaches_day("wiki", "ws-1", "team/a.md", "2026-12-10", None));
+        assert!(purges.reaches_day("wiki", "ws-1", "team/a.md", "2026-12-11", None));
+        assert!(!purges.reaches_day("wiki", "ws-1", "team/a.md", "2026-12-12", None), "made again after its purge");
+        assert!(!purges.reaches_day("wiki", "ws-1", "team/b.md", "2026-12-10", None));
+        assert!(!purges.reaches_day("wiki", "ws-2", "team/a.md", "2026-12-10", None));
         let folder = Purges::new([Purge::folder("wiki", "ws-1", through)]);
-        assert!(folder.reaches_day("wiki", "ws-1", "projects/shop/x.md", "2026-12-11"));
+        assert!(folder.reaches_day("wiki", "ws-1", "projects/shop/x.md", "2026-12-11", None));
+    }
+
+    /// A day named by a date after the purge, but whose copy was written
+    /// before it (its host's clock set far ahead), is reached; one written
+    /// after the purge is not.
+    #[test]
+    fn a_purge_reaches_a_day_copy_written_before_it_whatever_its_date() {
+        // 2026-12-10 12:00 UTC.
+        let purges = Purges::new([Purge::new("wiki", "ws-1", "team/a.md", Stamp { ms: 1_796_904_000_000, n: 0, member: "mini".into() })]);
+        // 2026-12-09 12:00 UTC and 2026-12-11 12:00 UTC.
+        assert!(purges.reaches_day("wiki", "ws-1", "team/a.md", "2027-03-01", Some(1_796_817_600_000)));
+        assert!(!purges.reaches_day("wiki", "ws-1", "team/a.md", "2027-03-01", Some(1_796_990_400_000)));
+        assert!(!purges.reaches_day("wiki", "ws-1", "team/a.md", "2027-03-01", None));
     }
 
     #[test]
