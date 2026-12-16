@@ -5937,6 +5937,8 @@ impl Daemon {
     async fn keep_team_folders(self: &Arc<Self>) {
         let live: Vec<String> = self.sessions.list_workspaces().into_iter().map(|w| w.id).collect();
         self.wiki_days.keep_workspaces(&moonlet_core::paths::home().join("wiki-days"), &live);
+        self.sessions.keep_wiki_indexes(&live);
+        crate::team_files::keep_records(&moonlet_core::paths::home().join("wiki-index"), &live);
         let cloud = self.link.info().worker.cloud;
         if let Some(host) = self.link.folders_host().filter(|_| !cloud && self.sessions.has_account()) {
             let workspaces: Vec<String> = self.sessions.list_workspaces().into_iter().map(|w| w.id).collect();

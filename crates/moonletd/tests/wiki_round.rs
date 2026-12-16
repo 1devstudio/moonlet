@@ -932,6 +932,27 @@ async fn a_removed_workspaces_record_of_its_days_goes() {
     assert!(record(&stays).exists());
 }
 
+/// X142 11: the index a Mac keeps of a workspace's wiki goes once the
+/// workspace is removed; another workspace's stays.
+#[tokio::test]
+async fn a_removed_workspaces_wiki_index_goes() {
+    let home = tempfile::tempdir().unwrap();
+    let d = Daemon::start(home, &[("MOONLET_TEST_WIKI_EVERY_MS", "200"), ("MOONLET_TEST_WIKI_GAP_MS", "0")]).await;
+    let made: Value = d.call("workspace.create", json!({ "name": "Side project", "color": "blue" })).await;
+    let gone = made["id"].as_str().unwrap().to_string();
+    let stays = workspaces(&d).await.into_iter().find(|w| *w != gone).unwrap();
+    let index = |ws: &str| d.home.path().join(format!("wiki-index/{ws}.json"));
+    std::fs::create_dir_all(d.home.path().join("wiki-index")).unwrap();
+    for ws in [&gone, &stays] {
+        std::fs::write(index(ws), "{}").unwrap();
+    }
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    assert!(index(&gone).exists() && index(&stays).exists());
+    let _: Value = d.call("workspace.delete", json!({ "id": gone })).await;
+    within(Duration::from_secs(10), "the removed workspace's index gone", || async { !index(&gone).exists() }).await;
+    assert!(index(&stays).exists());
+}
+
 /// The days `d`, the central host, has sent.
 fn days_sent(d: &Daemon) -> usize {
     std::fs::read_to_string(d.home.path().join("logs/moonletd.log")).unwrap_or_default().matches("method=\"folder.day\"").count()
