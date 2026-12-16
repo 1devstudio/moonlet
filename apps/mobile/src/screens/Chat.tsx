@@ -15,8 +15,8 @@ import { STATE_COLOR } from "../lib/palette";
 import { ageText, askHeadline } from "../lib/cards";
 import { reviewScreen } from "../lib/agentsStrip";
 import { asideStep, blockKey, chatFooter, queuedActions, sessionChat } from "../lib/chatView";
-import { errorText, useBusy } from "../lib/busy";
-import { type What, cancelHeld, dismissFailed, heldKey, sendFor, useHeld, useHeldLine } from "../lib/held";
+import { errorText } from "../lib/busy";
+import { type What, cancelHeld, dismissFailed, heldKey, sendFor, useAnswering, useHeld, useHeldLine } from "../lib/held";
 import { AgentDetail, AgentsList, AgentsStrip, AskerLine, ChatBlockView } from "../components/chat";
 import { Markdown } from "../components/Markdown";
 import { ModelChoices } from "../components/ModelChoices";
@@ -28,8 +28,7 @@ import { useNow } from "../lib/now";
 
 function DockedAsk({ host, terminal, ask, asker }: { host: string; terminal: number; ask: PermissionAsk; asker: string | null }) {
   const now = useNow();
-  const { busy: answering, error, run } = useBusy();
-  const busy = answering || !!useHeld((s) => s.held[heldKey(host, terminal, "answer")]);
+  const { busy, error, run } = useAnswering(host, terminal);
   const [telling, setTelling] = useState(false);
   const [message, setMessage] = useState("");
   const answer = (d: "allow" | "always" | "deny", msg?: string) => run(() => answerAsk(host, terminal, ask.id, d, msg));
@@ -86,8 +85,7 @@ function DockedQuestion({ host, terminal, ask }: { host: string; terminal: numbe
   const qs = askQuestions(ask.input);
   const [picks, setPicks] = useState(() => qs.map(() => ({ labels: [] as string[], other: "" })));
   const answers = questionAnswers(qs, picks);
-  const { busy: answering, error, run } = useBusy();
-  const busy = answering || !!useHeld((s) => s.held[heldKey(host, terminal, "answer")]);
+  const { busy, error, run } = useAnswering(host, terminal);
   const toggle = (qi: number, label: string, multi: boolean) =>
     setPicks((p) => p.map((x, i) => (i !== qi ? x : { ...x, labels: multi ? (x.labels.includes(label) ? x.labels.filter((l) => l !== label) : [...x.labels, label]) : [label] })));
   return (

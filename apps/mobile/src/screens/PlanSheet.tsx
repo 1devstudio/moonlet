@@ -7,8 +7,7 @@ import { planOf } from "@desktop/lib/chat";
 import { type Screen, showScreen, useApp } from "../lib/app";
 import { answerPlan } from "../lib/answers";
 import { ageText } from "../lib/cards";
-import { useBusy } from "../lib/busy";
-import { heldKey, useHeld } from "../lib/held";
+import { useAnswering } from "../lib/held";
 import { Markdown } from "../components/Markdown";
 import { AgentIcon, Btn, cx } from "../components/ui";
 import { useNow } from "../lib/now";
@@ -21,9 +20,8 @@ export function PlanSheet({ host, terminal, ask: askId, from }: { host: string; 
   const now = useNow();
   const [revising, setRevising] = useState(false);
   const [feedback, setFeedback] = useState("");
-  const { busy: answering, error, run } = useBusy();
-  // An answer held for a session whose member is away waits to go (X73).
-  const busy = answering || !!useHeld((s) => s.held[heldKey(host, terminal, "answer")]);
+  // Busy also while an answer is held for a session whose member is away (X73).
+  const { busy, error, run } = useAnswering(host, terminal);
   const ask = d?.chats[terminal]?.pending.find((a) => a.id === askId);
   const plan = ask && planOf(ask);
   const session = d?.sessions.find((s) => s.id === d.terminals[terminal]?.session_id) ?? null;
