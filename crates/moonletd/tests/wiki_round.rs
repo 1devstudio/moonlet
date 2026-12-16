@@ -754,6 +754,28 @@ async fn a_switch_on_made_while_a_member_was_off_is_caught_up_with_no_timer() {
 /// copy edited by hand is found soon.
 const DAYS: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "200"), ("MOONLET_TEST_WIKI_EVERY_MS", "200"), ("MOONLET_TEST_WIKI_GAP_MS", "0"), ("MOONLET_TEST_WIKI_REREAD_MS", "1000")];
 
+/// X142 8: every page is read again once the re-read time is over, though
+/// nothing of it changed: the text a Mac keeps of a page for the rounds,
+/// damaged on its disk, is whole again.
+#[tokio::test]
+async fn every_page_is_read_again_in_time_though_none_changed() {
+    let (mut mini, book, _air) = account_with(DAYS).await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book) = (wiki_of(&mini, &ws), wiki_of(&book, &ws));
+    on(&mut mini, &ws).await;
+    let page = "# Naming\nkebab-case\n";
+    std::fs::write(on_book.join("team/naming.md"), page).unwrap();
+    within(Duration::from_secs(30), "the page on the central host", || async { text(&on_mini, "naming.md").as_deref() == Some(page) }).await;
+    let folders = std::fs::read_dir(store_of(&book, &ws).join("objects")).unwrap();
+    let kept = folders
+        .flat_map(|f| std::fs::read_dir(f.unwrap().path()).unwrap())
+        .map(|f| f.unwrap().path())
+        .find(|f| std::fs::read_to_string(f).is_ok_and(|t| t == page))
+        .expect("the page's text in the MacBook's store");
+    std::fs::write(&kept, "# Naming\nkebab-cas_\n").unwrap();
+    within(Duration::from_secs(15), "the text whole again", || async { std::fs::read_to_string(&kept).is_ok_and(|t| t == page) }).await;
+}
+
 /// Writes `text` as page `team/<page>` of day `day`'s copy of the wiki
 /// beside `wiki`.
 fn day_page(wiki: &Path, day: &str, page: &str, text: &str) {
