@@ -37,6 +37,14 @@ fn spawn(exe: &Path, home: &Path, socket: &Path, env: &[(String, String)]) -> Ch
         .env("MOONLET_EXIT_WITH", std::process::id().to_string())
         // Never the real `tailscale` (X39); a test may name a stub.
         .env("MOONLET_TAILSCALE", "/nonexistent/tailscale")
+        // Never the real network for git: an https origin asks a proxy that
+        // refuses at once (the origin keeps its name, and a `url.insteadOf`
+        // rule to a local folder never uses http), and ssh never connects.
+        // A test may set its own.
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "http.proxy")
+        .env("GIT_CONFIG_VALUE_0", "http://127.0.0.1:9")
+        .env("GIT_SSH_COMMAND", "/usr/bin/false")
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
