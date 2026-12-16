@@ -860,8 +860,15 @@ pub struct OwnRound {
 /// already; they are applied to its own pages here. `own` is kept in the
 /// store's own record.
 pub fn own_round(m: &mut Member, own: &mut Manifest, head: &mut Head, folder: &Folder, me: &str, clock: &mut Log, now_ms: u64) -> anyhow::Result<OwnRound> {
+    let due = m.seen.purged != *folder.purges;
     let purged = purge_pages(m, own, folder)?;
-    m.seen.purged = folder.purges.clone();
+    if due {
+        // Kept before the purges count as done: what follows may fail, and
+        // a record that still names a purged page would take one made again
+        // later for it.
+        m.store.save_own(&m.seen.record(own))?;
+        m.seen.purged = folder.purges.clone();
+    }
     let (disk, sent, bundle, read) = offered(m, own, folder, clock, now_ms, false)?;
     let received = receive(m.store, head, folder, me, &bundle, clock, now_ms).map_err(|e| anyhow::anyhow!("the central host's own wiki was refused: {e:?}"))?;
     let taken = crate::synced_folder::take(clock, now_ms, &sent, &sent, &head.files);
@@ -991,10 +998,31 @@ mod tests {
 
         /// The central host's round of its own wiki.
         fn own_round(&mut self, now: u64) -> OwnRound {
+            self.try_own_round(now).unwrap()
+        }
+
+        fn try_own_round(&mut self, now: u64) -> anyhow::Result<OwnRound> {
             let shared = self.shared();
             let mut member = Member { store: &mut self.store, shared: &shared, projects: &self.projects, index_dir: &shared, index_name: "index.json", seen: &mut self.own_seen };
             let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: WIKI_RULE, members: &self.members, purges: &self.purges, live_cap: self.live_cap, store_cap: self.store_cap };
-            own_round(&mut member, &mut self.own, &mut self.head, &folder, "central", &mut self.clock, now).unwrap()
+            own_round(&mut member, &mut self.own, &mut self.head, &folder, "central", &mut self.clock, now)
+        }
+
+        /// The purges carried out on its own wiki while the folder is not
+        /// synced.
+        fn purge_alone(&mut self) -> anyhow::Result<bool> {
+            let shared = self.shared();
+            let mut member = Member { store: &mut self.store, shared: &shared, projects: &self.projects, index_dir: &shared, index_name: "index.json", seen: &mut self.own_seen };
+            let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: WIKI_RULE, members: &self.members, purges: &self.purges, live_cap: self.live_cap, store_cap: self.store_cap };
+            purge_alone(&mut member, Alone::Central(&mut self.own), &folder)
+        }
+
+        /// Its daemon starts again: of its own wiki it knows what its
+        /// store's record says.
+        fn restart_own(&mut self) {
+            let kept = self.store.load_own();
+            self.own = kept.files.clone();
+            self.own_seen = Seen::starting(kept);
         }
 
         /// A purge of `path`, or of the whole wiki, made now by the clock
@@ -2748,6 +2776,26 @@ mod tests {
             std::fs::set_permissions(&shop, std::fs::Permissions::from_mode(0o700)).unwrap();
             assert_eq!(format!("{err:#}"), "a purge cannot remove a page, so this wiki stops syncing until it can: a page of the wiki cannot be removed", "known: {known}");
         }
+    }
+
+    /// X142 12: the central host's round carried a purge out and then
+    /// failed, and team files went off before one went through. A page made
+    /// again under that name is a new one, and stays through a restart.
+    #[test]
+    fn a_page_made_again_after_a_round_that_failed_past_its_purge_stays_through_a_restart() {
+        let mut c = Central::new();
+        c.write("team/secret.md", "to be purged");
+        c.own_round(T0);
+        let after = c.purge_now(Some("team/secret.md"));
+        c.write("team/large.md", "more than the folder takes");
+        c.live_cap = 1;
+        assert!(c.try_own_round(after).is_err(), "the folder is full");
+        assert_eq!(c.page("team/secret.md"), None);
+        c.purge_alone().unwrap();
+        c.write("team/secret.md", "made again");
+        c.restart_own();
+        c.purge_alone().unwrap();
+        assert_eq!(c.page("team/secret.md").as_deref(), Some("made again"));
     }
 
     /// X142 10d: a host an earlier build stopped after its store was
