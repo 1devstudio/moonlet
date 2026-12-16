@@ -1,9 +1,10 @@
-// The team wiki between two hosts in the app (X142 10b). This Mac alone, with
-// team files on: a name no host sends opens nothing, and a page and the whole
-// wiki are purged. Then a second scratch daemon, paired here as
+// The team wiki between two hosts in the app (X142 10b, 12). This Mac alone:
+// its sync is switched on by way of the Wiki page's menu, and off at the end;
+// meanwhile a name no host sends opens nothing, and a page and the whole wiki
+// are purged. Then a second scratch daemon, paired here as
 // `worker-link.e2e.ts` does, becomes the central host: the sync line while it
-// is away, a page changed on two hosts with its other version, and a purge that
-// is the central host's alone.
+// is away, a page changed on two hosts with its other version, and a purge and a
+// switch that are the central host's alone.
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -27,6 +28,10 @@ const heavy = '//*[@data-setting="heavy-commands"]';
 const menuItem = (label: string) => `//*[@data-menu-panel]//button[normalize-space()="${label}"]`;
 const dialog = (title: string) => `//div[@role="dialog"][@aria-label='${title}']`;
 const row = (page: string) => `${list}//button[@data-page="${page}"]`;
+
+const syncRow = '//*[@data-setting="ws-wiki-sync"]';
+const syncSwitch = `${syncRow}//button[@role="switch"]`;
+const wikiMenu = `${header}//button[@title="More for the wiki"]`;
 
 const start = () => execFileSync(path.join(BIN_DIR, "moonletd"), ["start"], { env, stdio: "pipe" });
 const stop = () => {
@@ -77,11 +82,35 @@ describe("team wiki between hosts", () => {
     fs.rmSync(wiki, { recursive: true, force: true });
   });
 
-  it("shows a name no host sends as text alone, and purges a page, then the whole wiki once its name is typed", async () => {
-    await appRpc("team.set_files", { workspace: ws, enabled: true });
+  it("turns the sync on from the Wiki page's menu, which offers no purge before", async () => {
     write(wiki, "index.md", "# Index\n\nStart here.\n");
     write(wiki, "team/naming.md", "# Naming\n\nKebab case.\n");
     write(wiki, "team/Bad Name.md", "# Bad\n");
+    await reopen();
+    await $(row("team/naming.md")).click();
+    await expect($(`${reader}//article`)).toHaveText(expect.stringContaining("Kebab case."));
+    await expect($(`${reader}//button[@title="More for this page"]`)).not.toExist();
+    await $(wikiMenu).click();
+    await expect($(menuItem("Purge wiki…"))).toBeDisabled();
+    await expect($(menuItem("Purge wiki…"))).toHaveAttribute("title", "Purge works only while wiki sync is on");
+    await $(menuItem("Wiki sync settings…")).click();
+
+    await expect($(syncRow)).toHaveText(expect.stringContaining("Off. Each host keeps its own wiki."));
+    await expect($(syncSwitch)).toHaveAttribute("aria-checked", "false");
+    await $(syncSwitch).click();
+    const ask = dialog("Sync the wiki of Personal?");
+    await expect($(`${ask}//button[normalize-space()="Cancel"]`)).toBeFocused();
+    await expect($(ask)).toHaveText(expect.stringContaining("If a page differs between hosts, one version is kept and the other is set aside."));
+    await $(`${ask}//button[normalize-space()="Cancel"]`).click();
+    await expect($(syncSwitch)).toHaveAttribute("aria-checked", "false");
+    await $(syncSwitch).click();
+    await $(`${ask}//button[normalize-space()="Turn on sync"]`).click();
+    await expect($(syncSwitch)).toHaveAttribute("aria-checked", "true");
+    await expect($(syncRow)).toHaveText(expect.stringContaining("On. No other host is linked yet."));
+    await closeSettings();
+  });
+
+  it("shows a name no host sends as text alone, and purges a page, then the whole wiki once its name is typed", async () => {
     await browser.waitUntil(async () => (await appRpc<{ pages: { latest?: object }[] }>("team.wiki", { workspace: ws })).pages.filter((p) => p.latest).length === 2, { timeout: 40_000, timeoutMsg: "the pages never joined the sync" });
     await reopen();
 
@@ -103,7 +132,7 @@ describe("team wiki between hosts", () => {
     await expect($(`${reader}//article`)).toHaveText(expect.stringContaining("Start here."));
     await browser.waitUntil(() => read(wiki, "team/naming.md") === null, { timeout: 30_000, timeoutMsg: "the purged page is still on disk" });
 
-    await $(`${header}//button[@title="More for the wiki"]`).click();
+    await $(wikiMenu).click();
     await $(menuItem("Purge wiki…")).click();
     const all = dialog("Purge the whole wiki of Personal?");
     await expect($(`${all}//input[@type="text"]`)).toBeFocused();
@@ -117,6 +146,18 @@ describe("team wiki between hosts", () => {
     await expect($(all)).not.toExist();
     await expect($(sel.text("No wiki yet"))).toBeDisplayed();
     await browser.waitUntil(() => read(wiki, "index.md") === null, { timeout: 30_000, timeoutMsg: "the purged wiki is still on disk" });
+  });
+
+  it("turns the sync off again, saying what stays", async () => {
+    await $(wikiMenu).click();
+    await $(menuItem("Wiki sync settings…")).click();
+    await $(syncSwitch).click();
+    const ask = dialog("Stop syncing the wiki of Personal?");
+    await expect($(ask)).toHaveText(expect.stringContaining("Purges you already made are still carried out on every host."));
+    await $(`${ask}//button[normalize-space()="Turn off sync"]`).click();
+    await expect($(syncSwitch)).toHaveAttribute("aria-checked", "false");
+    await expect($(syncRow)).toHaveText(expect.stringContaining("Off. Each host keeps its own wiki."));
+    await closeSettings();
   });
 
   it("says its central host is offline, shows a page changed on two hosts with its other version, and leaves the purge to the central host", async () => {
@@ -150,6 +191,16 @@ describe("team wiki between hosts", () => {
     await expect($(menuItem("Purge page…"))).toBeDisabled();
     await expect($(menuItem("Purge page…"))).toHaveAttribute("title", `Only the central host, ${name}, can purge`);
     await browser.keys("Escape");
+
+    // The switch here only says how it stands; the central host's own page has it.
+    await $(wikiMenu).click();
+    await $(menuItem("Wiki sync settings…")).click();
+    await expect($(syncRow)).toHaveText(expect.stringContaining(`On. Only the central host, ${name}, can change this.`));
+    await expect($(syncSwitch)).toBeDisabled();
+    await $(`${syncRow}//button[normalize-space()="Open on ${name}"]`).click();
+    await expect($(syncRow)).toHaveText(expect.stringContaining("On. Pages go to every linked host of this account."));
+    await expect($(syncSwitch)).toBeEnabled();
+    await closeSettings();
 
     stop();
     await reopen();
