@@ -828,6 +828,68 @@ async fn the_apps_switch_and_purge_reach_every_host() {
     assert!([&on_mini, &on_book, &on_air].iter().all(|w| text(w, "naming.md").is_none()), "never back");
 }
 
+/// Adds project `shop`, a repository made in `code`, to `d`.
+async fn knows_shop(d: &Daemon, code: &Path) {
+    let shop = code.join("shop");
+    std::fs::create_dir(&shop).unwrap();
+    for args in [&["init", "-q"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first"]] {
+        assert!(std::process::Command::new("git").args(args).current_dir(&shop).status().unwrap().success());
+    }
+    let _: Value = d.call("project.add", json!({ "path": shop })).await;
+}
+
+/// The days `d`, the central host, has sent.
+fn days_sent(d: &Daemon) -> usize {
+    std::fs::read_to_string(d.home.path().join("logs/moonletd.log")).unwrap_or_default().matches("method=\"folder.day\"").count()
+}
+
+/// X142 10d: a member that does not know a project takes a day without
+/// that project's pages, once: neither the re-read (each second here) nor a
+/// restart fetches it again. A hand edit is still replaced and a purge
+/// still reaches the day; the project added later brings its pages.
+#[tokio::test]
+async fn a_member_takes_a_day_without_the_pages_of_a_project_it_does_not_know() {
+    let (mut mini, addr) = central_with(DAYS).await;
+    let mut book = mac_with(BOOK, "Alex's MacBook Pro", json!({}), DAYS).await;
+    link(&book, &mini, &addr, "Alex's MacBook Pro").await;
+    for d in [&mini, &book] {
+        within(Duration::from_secs(10), "both known", || async { known(d).await == 2 }).await;
+    }
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book) = (wiki_of(&mini, &ws), wiki_of(&book, &ws));
+    let (code, code_too) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    knows_shop(&mini, code.path()).await;
+    let day = "2026-12-10";
+    day_page(&on_mini, day, "rules.md", "# Rules\n");
+    day_page(&on_mini, day, "secret.md", "# Secret\n");
+    let till = |wiki: &Path| wiki.parent().unwrap().join("history").join(day).join("wiki/projects/shop/till.md");
+    std::fs::create_dir_all(till(&on_mini).parent().unwrap()).unwrap();
+    std::fs::write(till(&on_mini), "# Till\n").unwrap();
+    on(&mut mini, &ws).await;
+    within(Duration::from_secs(30), "the day without the project's page", || async { day_text(&on_book, day, "rules.md").is_some() }).await;
+    assert_eq!(day_text(&on_book, day, "secret.md").as_deref(), Some("# Secret\n"));
+    assert!(!till(&on_book).exists());
+    let sent = days_sent(&mini);
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    book.restart().await;
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    assert_eq!(days_sent(&mini), sent, "not fetched again");
+
+    let rules = on_book.parent().unwrap().join("history").join(day).join("wiki/team/rules.md");
+    std::fs::remove_file(&rules).unwrap();
+    std::fs::write(&rules, "edited\n").unwrap();
+    within(Duration::from_secs(15), "the edited copy replaced", || async { day_text(&on_book, day, "rules.md").as_deref() == Some("# Rules\n") }).await;
+
+    let _: Value = mini.call("team.purge_folder", json!({ "workspace": ws, "path": "team/secret.md" })).await;
+    within(Duration::from_secs(15), "the purged page gone from the day", || async { day_text(&on_book, day, "secret.md").is_none() }).await;
+    assert!(!till(&on_book).exists());
+
+    knows_shop(&book, code_too.path()).await;
+    within(Duration::from_secs(15), "the project's page once it is known", || async { till(&on_book).exists() }).await;
+    assert_eq!(std::fs::read_to_string(till(&on_book)).unwrap(), "# Till\n");
+    assert_eq!((day_text(&on_book, day, "rules.md").as_deref(), day_text(&on_book, day, "secret.md")), (Some("# Rules\n"), None));
+}
+
 /// X142 10d: a project only one Mac knows: its page goes to no other
 /// host's disk and is deleted on none, every other page goes round both
 /// ways, and a purge of the whole wiki takes both from every host.
@@ -837,12 +899,7 @@ async fn a_project_only_one_mac_knows_leaves_the_wiki_going_round() {
     let ws = workspaces(&mini).await.remove(0);
     let (on_mini, on_book, on_air) = (wiki_of(&mini, &ws), wiki_of(&book, &ws), wiki_of(&air, &ws));
     let code = tempfile::tempdir().unwrap();
-    let shop = code.path().join("shop");
-    std::fs::create_dir(&shop).unwrap();
-    for args in [&["init", "-q"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first"]] {
-        assert!(std::process::Command::new("git").args(args).current_dir(&shop).status().unwrap().success());
-    }
-    let _: Value = book.call("project.add", json!({ "path": shop })).await;
+    knows_shop(&book, code.path()).await;
     std::fs::create_dir_all(on_book.join("projects/shop")).unwrap();
     std::fs::write(on_book.join("projects/shop/till.md"), "# Till\n").unwrap();
     std::fs::write(on_book.join("team/from-book.md"), "# From book\n").unwrap();

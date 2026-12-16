@@ -5893,6 +5893,7 @@ impl Daemon {
                 let Some(clock) = self.sessions.clock_fork() else { continue };
                 let (index_dir, index_name) = self.sessions.wiki_index_place(ws);
                 let leftovers = index_dir.join("sync-leftovers");
+                let day_records = index_dir.join(format!("wiki-days/{ws}.json"));
                 let place = crate::team_files::Place {
                     leftovers,
                     team: self.sessions.team_root(),
@@ -5926,7 +5927,7 @@ impl Daemon {
                     let (shared, purges, days, ws) = (shared.clone(), purges.clone(), self.wiki_days.clone(), ws.clone());
                     let _ = tokio::task::spawn_blocking(move || days.apply_purges(&ws, &shared, &purges)).await;
                 }
-                if let Err(e) = crate::team_files::follow_days(ws, shared, projects, purges, &host, &self.wiki_days).await {
+                if let Err(e) = crate::team_files::follow_days(ws, day_records, shared, projects, purges, &host, &self.wiki_days).await {
                     tracing::info!("the wiki's days did not catch up: {e:#}");
                 }
             }

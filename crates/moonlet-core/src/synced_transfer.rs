@@ -1591,7 +1591,7 @@ mod tests {
             for projects in [&mut c.projects, &mut lap.projects, &mut mini.projects] {
                 projects.push("shop".into());
             }
-            let mut all = |c: &mut Central, lap: &mut Host, mini: &mut Host, at: u64| {
+            let all = |c: &mut Central, lap: &mut Host, mini: &mut Host, at: u64| {
                 lap.round(c, T0 + at).unwrap();
                 mini.round(c, T0 + at + 1).unwrap();
                 c.own_round(T0 + at + 2);
@@ -1666,6 +1666,31 @@ mod tests {
             std::fs::write(&file, serde_json::to_vec(&kept).unwrap()).unwrap();
         }
         shop_learned(&mut c, &mut lap, &mut mini);
+    }
+
+    /// X142 10d: a host with no record of what its disk has, whose text of
+    /// a page of a project it knows again is an older one: that text is not
+    /// taken for an edit of the newer one, and neither is lost.
+    #[test]
+    fn a_text_of_no_recorded_version_meets_the_heads_and_neither_is_lost() {
+        let (mut c, mut lap, mut mini) = shop_at_lap_only();
+        mini.store.flush(T0 + 2_000).unwrap();
+        let file = mini.store.dir().join("head.json");
+        let mut kept: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        kept.as_object_mut().unwrap().retain(|k, _| k != "behind" && k != "projects");
+        std::fs::write(&file, serde_json::to_vec(&kept).unwrap()).unwrap();
+        mini.restart(T0 + 2_000);
+        mini.write(SHOP, "from before");
+        mini.projects.push("shop".into());
+        for at in [3_000, 4_000] {
+            mini.round(&mut c, T0 + at).unwrap();
+            lap.round(&mut c, T0 + at + 1).unwrap();
+        }
+        let copy = c.head.files.keys().find(|p| p.starts_with("conflicts/")).expect("a copy set aside").clone();
+        for (who, host) in [("lap", &lap), ("mini", &mini)] {
+            let both = host.page(SHOP).unwrap() + &host.page(&copy).unwrap();
+            assert!(both.contains("from lap") && both.contains("from before"), "{who}: {both}");
+        }
     }
 
     /// X142 10d: a host stopped after it wrote a page of a project it just

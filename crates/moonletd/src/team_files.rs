@@ -4,7 +4,7 @@
 //! daemon's to check first (`Daemon::handle_folder`). A member's side
 //! runs rounds over its link: offer what changed, take the head.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -494,6 +494,9 @@ impl FolderRate {
 #[derive(Default)]
 pub struct DayDigests {
     read: std::sync::Mutex<HashMap<(String, String), Option<String>>>,
+    /// By workspace and day, the copies on a member that some pages were
+    /// left out of (X142 10d).
+    partial: std::sync::Mutex<HashMap<String, BTreeMap<String, DayRecord>>>,
     refused: std::sync::Mutex<HashMap<(String, String), String>>,
     /// The purges the digests read were filtered by.
     by: std::sync::Mutex<Option<Purges>>,
@@ -504,10 +507,44 @@ pub struct DayDigests {
     warned: std::sync::Mutex<HashMap<String, Purges>>,
 }
 
+/// What a member's copy of a day is of when pages were left out of it
+/// (X142 10d): the digest the central host listed for the day, over every
+/// page; the digest of the pages kept; and the projects whose pages were
+/// left out, as this host did not know them. Kept with the daemon's own
+/// files, never beside the pages: whoever can edit a page there could edit
+/// this too, and the edit would stay.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct DayRecord {
+    listed: String,
+    kept: String,
+    left_out: std::collections::BTreeSet<String>,
+}
+
+/// The records in file `records`; none where it is missing or unreadable,
+/// so those days are fetched again.
+fn read_records(records: &std::path::Path) -> BTreeMap<String, DayRecord> {
+    std::fs::read(records).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
 impl DayDigests {
     pub fn clear(&self) {
         self.read.lock().unwrap().clear();
         self.refused.lock().unwrap().clear();
+    }
+
+    /// Whether a member's copy of day `day` is the central host's whose
+    /// digest is `listed`: its pages have that digest or, where some were
+    /// left out, it was made from that one, its pages are as they were
+    /// kept, and no project left out is known now (X142 10d). `records` is
+    /// the file [`DayRecord`]s of this workspace are kept in.
+    fn up_to_date(&self, ws: &str, records: &std::path::Path, shared: &std::path::Path, projects: &[String], day: &str, listed: &str) -> bool {
+        let on_disk = self.of(ws, shared, projects, day, None);
+        if on_disk.as_deref() == Some(listed) {
+            return true;
+        }
+        let mut all = self.partial.lock().unwrap();
+        let of = all.entry(ws.to_string()).or_insert_with(|| read_records(records)).get(day);
+        of.is_some_and(|of| of.listed == listed && on_disk.as_deref() == Some(&of.kept) && !projects.iter().any(|p| of.left_out.contains(p)))
     }
 
     /// The digest of day `day`'s copy in `shared`, none when there is no
@@ -538,8 +575,26 @@ impl DayDigests {
         d
     }
 
-    fn set(&self, ws: &str, day: &str, digest: String) {
-        self.read.lock().unwrap().insert((ws.to_string(), day.to_string()), Some(digest));
+    /// Notes the copy of day `day` just written, and keeps what it is of
+    /// when pages were left out of it.
+    fn set(&self, ws: &str, records: &std::path::Path, day: &str, of: DayRecord) -> std::io::Result<()> {
+        self.read.lock().unwrap().insert((ws.to_string(), day.to_string()), Some(of.kept.clone()));
+        let mut all = self.partial.lock().unwrap();
+        let days = all.entry(ws.to_string()).or_insert_with(|| read_records(records));
+        let had = days.remove(day);
+        if of.left_out.is_empty() && had.is_none() {
+            return Ok(());
+        }
+        if !of.left_out.is_empty() {
+            days.insert(day.to_string(), of);
+        }
+        while days.len() > moonlet_core::team_memory::NIGHTS_KEPT {
+            days.pop_first();
+        }
+        if let Some(dir) = records.parent() {
+            moonlet_core::paths::ensure_private_dir(dir)?;
+        }
+        moonlet_core::paths::write_whole(records, &serde_json::to_vec(days)?, 0o600)
     }
 
     /// Removes from workspace `ws`'s days on disk in `shared` every page
@@ -603,7 +658,7 @@ const DAYS_A_ROUND: usize = 5;
 /// here is missing or another is fetched and written whole, a few a
 /// round, and a day it keeps no copy of goes. With no day there yet,
 /// none goes. Returns how many days were written.
-pub async fn follow_days(ws: &str, shared: PathBuf, projects: Vec<String>, purges: Arc<Purges>, host: &moonlet_link::Host, digests: &Arc<DayDigests>) -> anyhow::Result<usize> {
+pub async fn follow_days(ws: &str, records: PathBuf, shared: PathBuf, projects: Vec<String>, purges: Arc<Purges>, host: &moonlet_link::Host, digests: &Arc<DayDigests>) -> anyhow::Result<usize> {
     use moonlet_core::team_memory::{NIGHTS_KEPT, is_day};
     use moonlet_proto::methods as m;
     let folder = m::FolderRef { kind: "wiki".into(), workspace: ws.into() };
@@ -616,11 +671,11 @@ pub async fn follow_days(ws: &str, shared: PathBuf, projects: Vec<String>, purge
         anyhow::bail!("the central host's days are not a list of days");
     }
     let wanted = {
-        let (digests, shared, projects, ws, days) = (digests.clone(), shared.clone(), projects.clone(), ws.to_string(), listed.days.clone());
+        let (digests, records, shared, projects, ws, days) = (digests.clone(), records.clone(), shared.clone(), projects.clone(), ws.to_string(), listed.days.clone());
         tokio::task::spawn_blocking(move || {
             days.into_iter()
                 .filter(|d| !d.digest.is_empty())
-                .filter(|d| digests.of(&ws, &shared, &projects, &d.day, None).as_deref() != Some(&d.digest))
+                .filter(|d| !digests.up_to_date(&ws, &records, &shared, &projects, &d.day, &d.digest))
                 .filter(|d| digests.refused.lock().unwrap().get(&(ws.clone(), d.day.clone())) != Some(&d.digest))
                 .collect::<Vec<_>>()
         })
@@ -629,7 +684,7 @@ pub async fn follow_days(ws: &str, shared: PathBuf, projects: Vec<String>, purge
     let (mut written, mut failed) = (0, 0);
     for d in wanted.into_iter().take(DAYS_A_ROUND) {
         // One day that fails leaves the others, and the days dropped, as they go.
-        match fetch_day(ws, &folder, d, &shared, &projects, &purges, host, digests).await {
+        match fetch_day(ws, &folder, d, &records, &shared, &projects, &purges, host, digests).await {
             Ok(()) => written += 1,
             Err(e) => {
                 failed += 1;
@@ -649,7 +704,7 @@ pub async fn follow_days(ws: &str, shared: PathBuf, projects: Vec<String>, purge
 
 /// Fetches the central host's copy of day `d` and writes it here.
 #[allow(clippy::too_many_arguments)]
-async fn fetch_day(ws: &str, folder: &moonlet_proto::methods::FolderRef, d: moonlet_proto::methods::FolderDay, shared: &std::path::Path, projects: &[String], purges: &Arc<Purges>, host: &moonlet_link::Host, digests: &Arc<DayDigests>) -> anyhow::Result<()> {
+async fn fetch_day(ws: &str, folder: &moonlet_proto::methods::FolderRef, d: moonlet_proto::methods::FolderDay, records: &std::path::Path, shared: &std::path::Path, projects: &[String], purges: &Arc<Purges>, host: &moonlet_link::Host, digests: &Arc<DayDigests>) -> anyhow::Result<()> {
     use moonlet_proto::methods as m;
     {
         let cap = moonlet_core::synced_transfer::FOLDER_BUNDLE_CAP as usize;
@@ -660,13 +715,15 @@ async fn fetch_day(ws: &str, folder: &moonlet_proto::methods::FolderRef, d: moon
             anyhow::bail!("the central host sent a day under another transfer");
         }
         let pack = host.take_expected_pack(transfer).ok_or_else(|| anyhow::anyhow!("the central host's day did not arrive"))?;
-        let (shared, projects, digests, ws, purges) = (shared.to_path_buf(), projects.to_vec(), digests.clone(), ws.to_string(), purges.clone());
+        let (records, shared, projects, digests, ws, purges) = (records.to_path_buf(), shared.to_path_buf(), projects.to_vec(), digests.clone(), ws.to_string(), purges.clone());
         let put = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-            let pages = day_of(&pack, &projects).filter(|p| p.keys().all(|path| !purges.reaches_day("wiki", &ws, path, &d.day, None)));
+            let pages = day_of(&pack).filter(|p| p.keys().all(|path| !purges.reaches_day("wiki", &ws, path, &d.day, None)));
             match pages {
                 Some(pages) if moonlet_core::team_memory::day_digest(&pages) == d.digest => {
+                    // Only a day checked whole loses pages here.
+                    let (pages, of) = kept_here(pages, d.digest, &projects);
                     moonlet_core::team_memory::put_day(&shared, &d.day, &pages)?;
-                    digests.set(&ws, &d.day, d.digest);
+                    digests.set(&ws, &records, &d.day, of)?;
                     Ok(())
                 }
                 _ => {
@@ -680,19 +737,24 @@ async fn fetch_day(ws: &str, folder: &moonlet_proto::methods::FolderRef, d: moon
     }
 }
 
-/// The pages of a day's bundle: each a page by the wiki's rule for
-/// `projects`, never a copy set aside, its blob there and UTF-8 text.
-fn day_of(pack: &[u8], projects: &[String]) -> Option<std::collections::BTreeMap<String, String>> {
+/// The pages of a day's bundle, checked whole: each has a wiki page's
+/// shape, whatever its project, and is never a copy set aside; its blob is
+/// there, is what its id says and is UTF-8 text.
+fn day_of(pack: &[u8]) -> Option<std::collections::BTreeMap<String, String>> {
+    use moonlet_core::synced_folder::{check, check_bundle};
     let bundle = moonlet_core::synced_transfer::decode_bundle(pack).ok()?;
-    bundle
-        .manifest
-        .into_iter()
-        .map(|(path, v)| {
-            let page = moonlet_core::team_memory::is_synced_wiki_file(&path, projects) && !path.starts_with("conflicts/");
-            let text = String::from_utf8(bundle.blobs.get(&v.blob?)?.clone()).ok()?;
-            page.then_some((path, text))
-        })
-        .collect()
+    let checked = check(bundle.manifest, moonlet_core::team_memory::is_wiki_path).ok()?;
+    check_bundle(&checked, &bundle.blobs).ok()?;
+    checked.files().iter().map(|(path, v)| Some((path.clone(), String::from_utf8(bundle.blobs.get(&v.blob?)?.clone()).ok()?))).collect()
+}
+
+/// Of a day's `pages`, listed as `listed`, those this host keeps: none of
+/// a project it does not know (X142 10d); and what its copy is of.
+fn kept_here(pages: std::collections::BTreeMap<String, String>, listed: String, projects: &[String]) -> (std::collections::BTreeMap<String, String>, DayRecord) {
+    let (kept, rest): (std::collections::BTreeMap<_, _>, std::collections::BTreeMap<_, _>) = pages.into_iter().partition(|(path, _)| moonlet_core::team_memory::is_wiki_page(path, projects));
+    let left_out = rest.keys().filter_map(|path| path.split('/').nth(1)).map(str::to_string).collect();
+    let of = DayRecord { listed, kept: moonlet_core::team_memory::day_digest(&kept), left_out };
+    (kept, of)
 }
 
 /// The round's talk with the central host: the offer declared, its pack
@@ -819,11 +881,11 @@ mod tests {
             }
             encode_bundle(&check(manifest, |_| true).unwrap(), &blobs)
         };
-        let day = day_of(&bundle(&[("index.md", "- a\n"), ("team/a.md", "a\n")]), &[]).unwrap();
+        let day = day_of(&bundle(&[("index.md", "- a\n"), ("team/a.md", "a\n")])).unwrap();
         assert_eq!(day.into_iter().collect::<Vec<_>>(), [("index.md".to_string(), "- a\n".to_string()), ("team/a.md".to_string(), "a\n".to_string())]);
-        assert_eq!(day_of(&bundle(&[("team/a.md", "a\n"), ("conflicts/0123456789abcdef.md", "lost\n")]), &[]), None);
-        assert_eq!(day_of(&bundle(&[("team/a.md", "a\n"), ("team/Bad.md", "bad\n")]), &[]), None);
-        assert_eq!(day_of(b"not a bundle", &[]), None);
+        assert_eq!(day_of(&bundle(&[("team/a.md", "a\n"), ("conflicts/0123456789abcdef.md", "lost\n")])), None);
+        assert_eq!(day_of(&bundle(&[("team/a.md", "a\n"), ("team/Bad.md", "bad\n")])), None);
+        assert_eq!(day_of(b"not a bundle"), None);
     }
 
     /// A request that fails keeps the folder the host holds: a head an
