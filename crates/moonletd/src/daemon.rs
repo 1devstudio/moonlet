@@ -1018,7 +1018,7 @@ fn test_ms(name: &str, default_ms: u64) -> std::time::Duration {
 }
 
 /// Whether a test asked for `name`, which takes a check of this host's
-/// away: in test builds only, so nothing set in a release build's
+/// away: in debug builds only, so nothing set in a release build's
 /// environment does (X142 11).
 fn test_skips(name: &str) -> bool {
     cfg!(debug_assertions) && std::env::var_os(name).is_some()
@@ -5844,10 +5844,11 @@ impl Daemon {
         });
     }
 
-    /// Each workspace's wiki goes between the Macs (X142 8): a round once
-    /// a page change has been quiet [`wiki_quiet`], every [`wiki_every`],
-    /// at once after a wake and when the link comes up, and on the central
-    /// host when it took a member's change. Every [`wiki_reread`] each page
+    /// Each workspace's wiki goes between the Macs (X142 8): a round
+    /// [`wiki_quiet`] after a page change, every [`wiki_every`], at once
+    /// after a wake, when the link comes up and when its first account
+    /// exchange is done, and on the central host when it took a member's
+    /// change. Every [`wiki_reread`] each page
     /// is read again, not only those whose size or times changed. Runs for
     /// the daemon's life, one round at a time.
     pub fn follow_wiki(self: &Arc<Self>) {
