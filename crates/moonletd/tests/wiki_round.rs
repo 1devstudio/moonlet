@@ -592,6 +592,56 @@ async fn a_round_that_panics_with_stderr_gone_leaves_the_daemon_running() {
     assert!(log.contains("a wiki round ended early"), "the panic happened");
 }
 
+/// A process reading a pipe until this is dropped.
+struct ReadBy(std::process::Child);
+impl Drop for ReadBy {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// X142 10d: log lines that can be written neither to the log file nor to
+/// stderr, as on a full disk, end nothing: the wiki's rounds go on, and
+/// lines are kept again once the log file takes them.
+#[tokio::test]
+async fn lines_that_cannot_be_logged_leave_the_wiki_going_round() {
+    let (mut mini, addr) = central().await;
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("link.json"), json!({ "central": null, "worker": { "id": BOOK, "name": "Alex's MacBook Pro", "enabled": false } }).to_string()).unwrap();
+    // Both are pipes read by a `cat` until the daemon runs: every write to
+    // them fails from then on.
+    let (log, stderr) = (home.path().join("logs/moonletd.log"), home.path().join("logs/stderr.log"));
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    // Opened to write as well, so a `cat` ends only when it is killed.
+    let read = |pipe: &Path, to: std::process::Stdio| {
+        let pipe = std::fs::OpenOptions::new().read(true).write(true).open(pipe).unwrap();
+        ReadBy(std::process::Command::new("cat").stdin(pipe).stdout(to).spawn().unwrap())
+    };
+    let readers = [&log, &stderr].map(|pipe| {
+        assert!(std::process::Command::new("mkfifo").arg(pipe).status().unwrap().success());
+        read(pipe, std::process::Stdio::null())
+    });
+    let env: Vec<(&str, &str)> = [("MOONLET_MOBILE_ADDRS", "127.0.0.2"), ("MOONLET_TEST_LOAD", "0.5"), ("MOONLET_TEST_WIKI_PANIC_ONCE", "stopped")].into_iter().chain(FAST.iter().copied()).collect();
+    let book = Daemon::start(home, &env).await;
+    drop(readers);
+    link(&book, &mini, &addr, "Alex's MacBook Pro").await;
+    for d in [&mini, &book] {
+        within(Duration::from_secs(10), "both known", || async { known(d).await == 2 }).await;
+    }
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book) = (wiki_of(&mini, &ws), wiki_of(&book, &ws));
+    std::fs::write(on_book.join("team/naming.md"), "# Naming\n").unwrap();
+    // The first round panics, so the loop itself logs a line.
+    on(&mut mini, &ws).await;
+    within(Duration::from_secs(30), "the page on the central host", || async { text(&on_mini, "naming.md").is_some() }).await;
+
+    let kept = tempfile::NamedTempFile::new().unwrap();
+    let _reader = read(&log, kept.reopen().unwrap().into());
+    mini.restart().await;
+    within(Duration::from_secs(30), "a line logged again", || async { std::fs::metadata(kept.path()).unwrap().len() > 0 }).await;
+}
+
 /// The member's puts `d`, the central host, has answered.
 fn puts_answered(d: &Daemon) -> usize {
     std::fs::read_to_string(d.home.path().join("logs/moonletd.log")).unwrap_or_default().matches("method=\"folder.put\"").count()
