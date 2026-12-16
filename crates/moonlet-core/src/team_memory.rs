@@ -745,7 +745,7 @@ pub fn purge_days(shared: &Path, gone: impl Fn(&str, &str) -> bool) -> Result<us
     // No copy is made or replaced meanwhile.
     let Ok(Some(_lock)) = confined(&home, &history).and_then(|h| CopyLock::take(&h.join(COPY_LOCK), &format!("{history}/{COPY_LOCK}"))) else { return Err(0) };
     let (mut removed, mut done) = (0, true);
-    'days: for day in wiki_days(shared) {
+    for day in wiki_days(shared) {
         let top = format!("{history}/{day}/wiki");
         // A copy made before copies kept their write time keeps its
         // folder's, before anything removed from it moves that.
@@ -761,7 +761,8 @@ pub fn purge_days(shared: &Path, gone: impl Fn(&str, &str) -> bool) -> Result<us
         }
         let mut stack = vec![String::new()];
         let mut seen = 0;
-        while let Some(rel) = stack.pop() {
+        // Past the cap this day is not done; the days after it are looked at.
+        'day: while let Some(rel) = stack.pop() {
             // Looked at again, no link on the way, just before it is read.
             let Ok(at) = confined(&home, &if rel.is_empty() { top.clone() } else { format!("{top}/{rel}") }) else {
                 done = false;
@@ -779,7 +780,7 @@ pub fn purge_days(shared: &Path, gone: impl Fn(&str, &str) -> bool) -> Result<us
                 seen += 1;
                 if seen > 2 * crate::synced_folder::MAX_FILES {
                     done = false;
-                    break 'days;
+                    break 'day;
                 }
                 let name = e.file_name().to_string_lossy().into_owned();
                 // No dot file is a page: the copy's write time stays.
@@ -2297,6 +2298,25 @@ mod tests {
         std::fs::set_permissions(&team, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(purge_days(&shared, gone), Ok(1));
         assert!(!team.join("secret.md").exists());
+    }
+
+    /// X142 11: a day whose folder holds more entries than a purge looks at
+    /// is not done, and keeps the purge from no other day.
+    #[test]
+    fn a_day_too_large_to_purge_keeps_the_purge_from_no_other_day() {
+        let (_root, _dir, shared) = folders();
+        std::fs::write(wiki(&shared).join("team/secret.md"), "secret\n").unwrap();
+        for day in ["2026-12-09", "2026-12-10", "2026-12-11"] {
+            assert!(copy_wiki(&shared, day, &[]).unwrap().is_some());
+        }
+        let secret = |day: &str| shared.join("history").join(day).join("wiki/team/secret.md");
+        let huge = shared.join("history/2026-12-10/wiki/a");
+        std::fs::create_dir(&huge).unwrap();
+        for n in 0..10_001 {
+            std::fs::write(huge.join(format!("n{n}")), "").unwrap();
+        }
+        assert!(purge_days(&shared, |_, path| path == "team/secret.md").is_err(), "the large day is not done");
+        assert!(!secret("2026-12-09").exists() && !secret("2026-12-11").exists());
     }
 
     /// X142 10a: the names in the wiki no host sends are flagged: a name
