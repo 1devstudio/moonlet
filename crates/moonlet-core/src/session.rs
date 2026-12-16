@@ -1155,6 +1155,12 @@ impl SessionManager {
         self.wiki_index.lock().unwrap().remove(ws);
     }
 
+    /// Lets go of the wiki indexes held in memory of workspaces not in
+    /// `live` (X142 11).
+    pub fn keep_wiki_indexes(&self, live: &[String]) {
+        self.wiki_index.lock().unwrap().retain(|ws, _| live.contains(ws));
+    }
+
     /// Runs `f` on workspace `ws`'s wiki index, loaded from its file the
     /// first time.
     fn with_wiki_index<T>(&self, ws: &str, f: impl FnOnce(&mut crate::team_memory::WikiIndex) -> T) -> T {

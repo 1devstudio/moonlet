@@ -12,7 +12,7 @@ use moonlet_core::account::Log;
 use moonlet_core::synced_folder::{Blob, Head, Manifest, Purges};
 use moonlet_core::team_memory::is_synced_wiki_path;
 use moonlet_core::synced_store::{LIVE_CAP, STORE_CAP, Store};
-use moonlet_core::synced_transfer::{Folder, Member, Offer, OwnRound, Seen, adopt_round, bundle_head, load_mine, offer_round, own_round, receive, take_round};
+use moonlet_core::synced_transfer::{Folder, Member, Offer, OwnRound, PurgeStopped, Seen, adopt_round, bundle_head, load_mine, offer_round, own_round, receive, take_round};
 use moonlet_proto::RpcError;
 
 /// One folder as this host holds it: its store, its head, and the purges
@@ -121,7 +121,10 @@ impl TeamFolders {
             let OwnPlace { shared, projects, index_dir, index_name } = &place;
             let folder = Folder { kind, workspace, is_file: &is_synced_wiki_path, members: &members, purges: &a.purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
             let mut member = Member { store, shared, projects, index_dir, index_name, seen: own_seen };
-            let round = own_round(&mut member, own, head, &folder, &me, &mut a.clock, now).map_err(|e| RpcError::new("internal", format!("{e:#}")))?;
+            let round = own_round(&mut member, own, head, &folder, &me, &mut a.clock, now).map_err(|e| {
+                let code = if e.is::<PurgeStopped>() { PURGE_STOPPED } else { "internal" };
+                RpcError::new(code, format!("{e:#}"))
+            })?;
             moonlet_core::synced_folder::prune(head, now);
             store.save_head(head, now).map_err(internal)?;
             Ok(round)
@@ -504,8 +507,24 @@ pub struct DayDigests {
     applied: std::sync::Mutex<HashMap<String, Purges>>,
     /// The purges a warning was logged for, once each, that did not reach
     /// every day's copy.
-    warned: std::sync::Mutex<HashMap<String, Purges>>,
+    warned: OncePerPurges,
 }
+
+/// By workspace, the purges something was last logged for: logged once for
+/// each change of the purges, not at every round.
+#[derive(Default)]
+pub struct OncePerPurges(std::sync::Mutex<HashMap<String, Purges>>);
+
+impl OncePerPurges {
+    /// Whether this is the first time for `ws` with these purges.
+    pub fn first(&self, ws: &str, purges: &Purges) -> bool {
+        self.0.lock().unwrap().insert(ws.to_string(), purges.clone()).as_ref() != Some(purges)
+    }
+}
+
+/// The code of the error of a central host's own round that a purge
+/// stopped ([`PurgeStopped`]): it goes to no client.
+pub const PURGE_STOPPED: &str = "purge_stopped";
 
 /// What a member's copy of a day is of when pages were left out of it
 /// (X142 10d): the digest the central host listed for the day, over every
@@ -526,7 +545,28 @@ fn read_records(records: &std::path::Path) -> BTreeMap<String, DayRecord> {
     std::fs::read(records).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
+/// Removes the daemon's own files in `dir`, each `<workspace>.json`, of
+/// workspaces not in `live` (X142 11).
+pub fn keep_records(dir: &std::path::Path, live: &[String]) {
+    for file in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
+        let of = file.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".json"));
+        if of.is_some_and(|ws| !live.iter().any(|l| l == ws))
+            && let Err(e) = std::fs::remove_file(&file)
+        {
+            tracing::warn!("a removed workspace's own file of its wiki stays: {e}");
+        }
+    }
+}
+
 impl DayDigests {
+    /// Lets go of the records kept in `dir` of workspaces not in `live`,
+    /// on disk and in memory: removed here or on another host, the daemon
+    /// off meanwhile or not (X142 11).
+    pub fn keep_workspaces(&self, dir: &std::path::Path, live: &[String]) {
+        self.partial.lock().unwrap().retain(|ws, _| live.contains(ws));
+        keep_records(dir, live);
+    }
+
     pub fn clear(&self) {
         self.read.lock().unwrap().clear();
         self.refused.lock().unwrap().clear();
@@ -620,7 +660,7 @@ impl DayDigests {
         }
         if out.is_ok() {
             self.applied.lock().unwrap().insert(ws.to_string(), purges.clone());
-        } else if self.warned.lock().unwrap().insert(ws.to_string(), purges.clone()).as_ref() != Some(purges) {
+        } else if self.warned.first(ws, purges) {
             tracing::warn!("purged pages did not yet leave every day's copy of the wiki; tried again at each round");
         }
     }

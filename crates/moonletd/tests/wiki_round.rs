@@ -654,11 +654,13 @@ fn puts_answered(d: &Daemon) -> usize {
 #[tokio::test]
 async fn rounds_on_a_page_changing_all_the_time_run_at_least_the_gap_apart() {
     const GAP: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "600000"), ("MOONLET_TEST_WIKI_EVERY_MS", "600000"), ("MOONLET_TEST_WIKI_QUIET_MS", "50"), ("MOONLET_TEST_WIKI_GAP_MS", "1500")];
-    let (mut mini, book, _air) = account_with(GAP).await;
+    let (mut mini, book, mut air) = account_with(GAP).await;
     let ws = workspaces(&mini).await.remove(0);
     let (on_mini, on_book) = (wiki_of(&mini, &ws), wiki_of(&book, &ws));
     on(&mut mini, &ws).await;
     tokio::time::sleep(PAST_TWO_CHECKS).await;
+    // Off: only the MacBook's rounds are counted.
+    air.stop();
     let before = puts_answered(&mini);
     for n in 0..30 {
         std::fs::write(on_book.join("team/naming.md"), format!("# Naming\n{n}\n")).unwrap();
@@ -724,9 +726,57 @@ async fn a_member_catches_up_with_the_wiki_when_its_link_comes_back() {
     .await;
 }
 
+/// X142 11: the central host turned team files on while a member was off:
+/// back, the member hears of it with its first account exchange, which
+/// starts a round, with every timer ten minutes away. Its rounds wait for
+/// nothing here, so the one its link's return starts is over before that.
+#[tokio::test]
+async fn a_switch_on_made_while_a_member_was_off_is_caught_up_with_no_timer() {
+    let timers: Vec<(&'static str, &'static str)> = SLOW.iter().copied().chain([("MOONLET_TEST_WIKI_QUIET_MS", "0"), ("MOONLET_TEST_WIKI_GAP_MS", "0")]).collect();
+    let (mut mini, mut book, _air) = account_with(&timers).await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book) = (wiki_of(&mini, &ws), wiki_of(&book, &ws));
+    book.stop();
+    on(&mut mini, &ws).await;
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    std::fs::write(on_mini.join("team/naming.md"), "# Naming\nkebab-case\n").unwrap();
+    let head = store_of(&mini, &ws).join("head.json");
+    within(Duration::from_secs(15), "the page in the central host's head", || async {
+        std::fs::read_to_string(&head).is_ok_and(|h| h.contains("team/naming.md"))
+    })
+    .await;
+    book.restart().await;
+    within(Duration::from_secs(20), "the page on the MacBook", || async {
+        text(&on_book, "naming.md").as_deref() == Some("# Naming\nkebab-case\n")
+    })
+    .await;
+}
+
 /// Every timer short, and the wiki read again every second, so a day's
 /// copy edited by hand is found soon.
 const DAYS: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "200"), ("MOONLET_TEST_WIKI_EVERY_MS", "200"), ("MOONLET_TEST_WIKI_GAP_MS", "0"), ("MOONLET_TEST_WIKI_REREAD_MS", "1000")];
+
+/// X142 8: every page is read again once the re-read time is over, though
+/// nothing of it changed: the text a Mac keeps of a page for the rounds,
+/// damaged on its disk, is whole again.
+#[tokio::test]
+async fn every_page_is_read_again_in_time_though_none_changed() {
+    let (mut mini, book, _air) = account_with(DAYS).await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book) = (wiki_of(&mini, &ws), wiki_of(&book, &ws));
+    on(&mut mini, &ws).await;
+    let page = "# Naming\nkebab-case\n";
+    std::fs::write(on_book.join("team/naming.md"), page).unwrap();
+    within(Duration::from_secs(30), "the page on the central host", || async { text(&on_mini, "naming.md").as_deref() == Some(page) }).await;
+    let folders = std::fs::read_dir(store_of(&book, &ws).join("objects")).unwrap();
+    let kept = folders
+        .flat_map(|f| std::fs::read_dir(f.unwrap().path()).unwrap())
+        .map(|f| f.unwrap().path())
+        .find(|f| std::fs::read_to_string(f).is_ok_and(|t| t == page))
+        .expect("the page's text in the MacBook's store");
+    std::fs::write(&kept, "# Naming\nkebab-cas_\n").unwrap();
+    within(Duration::from_secs(15), "the text whole again", || async { std::fs::read_to_string(&kept).is_ok_and(|t| t == page) }).await;
+}
 
 /// Writes `text` as page `team/<page>` of day `day`'s copy of the wiki
 /// beside `wiki`.
@@ -830,6 +880,27 @@ async fn the_apps_switch_and_purge_reach_every_host() {
     assert!([&on_mini, &on_book, &on_air].iter().all(|w| text(w, "naming.md").is_none()), "never back");
 }
 
+/// X142 11: a purge of the whole wiki takes a file no version is known of,
+/// such as a page of a project the Mac does not know; the Mac's log says
+/// how many it took, and names none.
+#[tokio::test]
+async fn the_log_counts_the_files_of_no_known_version_a_purge_took() {
+    let (mini, book, _air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let on_book = wiki_of(&book, &ws);
+    let _: Value = mini.call("team.set_files", json!({ "workspace": ws, "enabled": true })).await;
+    let old = on_book.join("projects/ghost/old.md");
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::write(&old, "# Old\n").unwrap();
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    assert!(old.exists());
+    let _: Value = mini.call("team.purge_folder", json!({ "workspace": ws })).await;
+    within(Duration::from_secs(30), "the file gone", || async { !old.exists() }).await;
+    let log = || std::fs::read_to_string(book.home.path().join("logs/moonletd.log")).unwrap();
+    within(Duration::from_secs(10), "the count in the log", || async { log().contains("a purge took files of no known version from the wiki removed=1") }).await;
+    assert!(!log().contains("ghost"), "{}", log());
+}
+
 /// Adds project `shop`, a repository made in `code`, to `d`.
 async fn knows_shop(d: &Daemon, code: &Path) {
     let shop = code.join("shop");
@@ -838,6 +909,82 @@ async fn knows_shop(d: &Daemon, code: &Path) {
         assert!(std::process::Command::new("git").args(args).current_dir(&shop).status().unwrap().success());
     }
     let _: Value = d.call("project.add", json!({ "path": shop })).await;
+}
+
+/// X142 11: a page a purge cannot remove stops its wiki's rounds, on a
+/// member and on the central host alike: the log warns of it once for the
+/// purge, not at every round, and again for the next purge. It names the
+/// workspace by its id, and no page.
+#[tokio::test]
+async fn the_log_warns_once_of_a_purge_that_stops_a_wiki() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mini, book, _air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let wikis = [wiki_of(&mini, &ws), wiki_of(&book, &ws)];
+    let _: Value = mini.call("team.set_files", json!({ "workspace": ws, "enabled": true })).await;
+    for page in ["naming.md", "release.md"] {
+        std::fs::write(wikis[1].join("team").join(page), "# Page\n").unwrap();
+    }
+    // By name: one still being written has a name of its own until whole.
+    within(Duration::from_secs(30), "the pages on the central host", || async { pages(&wikis[0]) == ["naming.md", "release.md"] }).await;
+    let mode = |m: u32| wikis.iter().for_each(|w| std::fs::set_permissions(w.join("team"), std::fs::Permissions::from_mode(m)).unwrap());
+    mode(0o500);
+    let warnings = |d: &Daemon| {
+        let log = std::fs::read_to_string(d.home.path().join("logs/moonletd.log")).unwrap();
+        let said: Vec<&str> = log.lines().filter(|l| l.contains("WARN") && l.contains("this wiki stops syncing until it can")).collect();
+        assert!(said.iter().all(|l| l.contains(&format!("workspace={ws}")) && !l.contains(".md")), "{said:?}");
+        said.len()
+    };
+    for (n, page) in ["team/naming.md", "team/release.md"].into_iter().enumerate() {
+        let _: Value = mini.call("team.purge_folder", json!({ "workspace": ws, "path": page })).await;
+        within(Duration::from_secs(20), "a warning on both hosts", || async { [&mini, &book].iter().all(|d| warnings(d) > n) }).await;
+        tokio::time::sleep(PAST_TWO_CHECKS).await;
+        assert_eq!([warnings(&mini), warnings(&book)], [n + 1, n + 1], "once for each purge");
+    }
+    mode(0o700);
+    within(Duration::from_secs(30), "the pages gone", || async { wikis.iter().all(|w| pages(w).is_empty()) }).await;
+}
+
+/// X142 11: what a Mac keeps of a workspace's days of the wiki goes once
+/// the workspace is removed; another workspace's stays.
+#[tokio::test]
+async fn a_removed_workspaces_record_of_its_days_goes() {
+    let home = tempfile::tempdir().unwrap();
+    let d = Daemon::start(home, &[("MOONLET_TEST_WIKI_EVERY_MS", "200"), ("MOONLET_TEST_WIKI_GAP_MS", "0")]).await;
+    let made: Value = d.call("workspace.create", json!({ "name": "Side project", "color": "blue" })).await;
+    let gone = made["id"].as_str().unwrap().to_string();
+    let stays = workspaces(&d).await.into_iter().find(|w| *w != gone).unwrap();
+    let record = |ws: &str| d.home.path().join(format!("wiki-days/{ws}.json"));
+    std::fs::create_dir_all(d.home.path().join("wiki-days")).unwrap();
+    for ws in [&gone, &stays] {
+        std::fs::write(record(ws), "{}").unwrap();
+    }
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    assert!(record(&gone).exists() && record(&stays).exists());
+    let _: Value = d.call("workspace.delete", json!({ "id": gone })).await;
+    within(Duration::from_secs(10), "the removed workspace's record gone", || async { !record(&gone).exists() }).await;
+    assert!(record(&stays).exists());
+}
+
+/// X142 11: the index a Mac keeps of a workspace's wiki goes once the
+/// workspace is removed; another workspace's stays.
+#[tokio::test]
+async fn a_removed_workspaces_wiki_index_goes() {
+    let home = tempfile::tempdir().unwrap();
+    let d = Daemon::start(home, &[("MOONLET_TEST_WIKI_EVERY_MS", "200"), ("MOONLET_TEST_WIKI_GAP_MS", "0")]).await;
+    let made: Value = d.call("workspace.create", json!({ "name": "Side project", "color": "blue" })).await;
+    let gone = made["id"].as_str().unwrap().to_string();
+    let stays = workspaces(&d).await.into_iter().find(|w| *w != gone).unwrap();
+    let index = |ws: &str| d.home.path().join(format!("wiki-index/{ws}.json"));
+    std::fs::create_dir_all(d.home.path().join("wiki-index")).unwrap();
+    for ws in [&gone, &stays] {
+        std::fs::write(index(ws), "{}").unwrap();
+    }
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    assert!(index(&gone).exists() && index(&stays).exists());
+    let _: Value = d.call("workspace.delete", json!({ "id": gone })).await;
+    within(Duration::from_secs(10), "the removed workspace's index gone", || async { !index(&gone).exists() }).await;
+    assert!(index(&stays).exists());
 }
 
 /// The days `d`, the central host, has sent.
@@ -969,6 +1116,72 @@ async fn the_wiki_list_says_who_changed_a_page_its_copy_set_aside_and_names_no_h
     assert_eq!(listed(&book, &ws).await["bad_names"], json!(["team/Draft.md"]));
 }
 
+/// X142 11: the central host's list names each paired Mac that is offline
+/// and since when, and nothing while all are linked; a Mac paired no more
+/// is not waited for.
+#[tokio::test]
+async fn the_central_hosts_list_names_its_offline_macs() {
+    let (mut mini, mut book, _air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    wiki_of(&mini, &ws);
+    on(&mut mini, &ws).await;
+    let linked = || async { mini.call::<Vec<Value>>("worker.list", json!({})).await.len() };
+    within(Duration::from_secs(30), "both Macs linked", || async { linked().await == 2 }).await;
+    assert_eq!(listed(&mini, &ws).await.get("offline_hosts"), None);
+    let before = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    book.stop();
+    within(Duration::from_secs(30), "the MacBook named", || async { listed(&mini, &ws).await.get("offline_hosts").is_some() }).await;
+    let list = listed(&mini, &ws).await;
+    assert_eq!(list["offline_hosts"].as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list["offline_hosts"][0]["host"], "Alex's MacBook Pro");
+    assert!(list["offline_hosts"][0]["since"].as_u64().is_some_and(|t| t + 1_000 >= before), "{list}");
+    assert_eq!(list.get("sync"), None, "the central host is in step with itself");
+    book.restart().await;
+    within(Duration::from_secs(60), "nobody named", || async { listed(&mini, &ws).await.get("offline_hosts").is_none() }).await;
+
+    book.stop();
+    within(Duration::from_secs(30), "the MacBook named again", || async { listed(&mini, &ws).await.get("offline_hosts").is_some() }).await;
+    let status: Value = mini.call("mobile.status", json!({})).await;
+    let device = status["devices"].as_array().unwrap().iter().find(|d| d["name"] == "Alex's MacBook Pro").unwrap()["id"].clone();
+    let _: Value = mini.call("mobile.revoke", json!({ "id": device })).await;
+    assert_eq!(listed(&mini, &ws).await.get("offline_hosts"), None);
+}
+
+/// X142 11: `team.wiki_read` opens a copy set aside by the name the list
+/// gives it, on every host; a file there the list does not name is no page,
+/// and a search finds no copy.
+#[tokio::test]
+async fn a_copy_set_aside_is_read_only_while_the_list_has_it() {
+    let (mut mini, book, air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_book, on_air) = (wiki_of(&book, &ws), wiki_of(&air, &ws));
+    let on_mini = wiki_of(&mini, &ws);
+    std::fs::write(on_book.join("team/naming.md"), "kebab-case\n").unwrap();
+    std::fs::write(on_air.join("team/naming.md"), "snake_case\n").unwrap();
+    on(&mut mini, &ws).await;
+    for (d, wiki) in [(&mini, &on_mini), (&book, &on_book), (&air, &on_air)] {
+        within(Duration::from_secs(30), "the copy in the list and on the disk", || async {
+            let marked = text(wiki, "naming.md").is_some_and(|t| t.contains("Changed on two hosts"));
+            marked && set_asides(wiki).len() == 1 && listed(d, &ws).await["set_aside"].as_array().is_some_and(|a| a.len() == 1)
+        })
+        .await;
+        let path = format!("conflicts/{}.md", listed(d, &ws).await["set_aside"][0]["id"].as_str().unwrap());
+        let copy: Value = d.call("team.wiki_read", json!({ "workspace": ws, "path": path })).await;
+        let page: Value = d.call("team.wiki_read", json!({ "workspace": ws, "path": "team/naming.md" })).await;
+        let lost = copy["text"].as_str().unwrap().trim_end().to_string();
+        assert!(["kebab-case", "snake_case"].contains(&lost.as_str()), "{lost}");
+        assert!(!page["text"].as_str().unwrap().contains(&lost), "the page is the other version: {page}");
+        let hits: Value = d.call("team.wiki_search", json!({ "workspace": ws, "query": lost })).await;
+        assert_eq!(hits["hits"], json!([]), "a search finds no copy");
+    }
+    let conflicts = on_book.join("conflicts");
+    std::fs::write(conflicts.join("0123456789abcdef.md"), "by hand\n").unwrap();
+    for path in ["conflicts/0123456789abcdef.md", "conflicts/../team/naming.md", "conflicts/notes.md"] {
+        let refused = book.try_call("team.wiki_read", json!({ "workspace": ws, "path": path })).await.unwrap_err();
+        assert!(refused.contains("not a page of the team's wiki"), "{path}: {refused}");
+    }
+}
+
 /// X142 10a: a member's list says it is offline while its central host is
 /// away, and nothing once it is back in step.
 #[tokio::test]
@@ -982,7 +1195,7 @@ async fn a_members_list_says_offline_while_its_central_host_is_away_and_nothing_
     mini.stop();
     within(Duration::from_secs(60), "offline in the MacBook's list", || async {
         let list = listed(&book, &ws).await;
-        list["sync"]["state"] == "offline" && list["sync"]["since"].as_u64().is_some()
+        list["sync"]["state"] == "offline" && list["sync"]["since"].as_u64().is_some() && list["sync"]["host"] == "studio-mini"
     })
     .await;
     mini.restart().await;
