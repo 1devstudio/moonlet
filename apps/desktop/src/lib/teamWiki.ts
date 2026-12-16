@@ -613,7 +613,8 @@ export interface PurgeWords {
 /** The purge dialog's words; plain text, as a page's title and path are teammate-written. */
 export function purgeWords(p: Purge, workspace: string, l: Pick<WikiList, "sync" | "offline_hosts">): PurgeWords {
   const away = hostsAway(l);
-  const what = p.kind === "wiki" ? "these pages" : p.kind === "copies" ? "the copies" : "the page";
+  const one = p.kind === "wiki" && p.pages === 1 && !p.more;
+  const what = p.kind === "wiki" && !one ? "these pages" : p.kind === "copies" ? "the copies" : "the page";
   const offline =
     away.length > 1
       ? `${away.length} hosts are offline. If their work matters, cancel and let them sync first. Otherwise they remove ${what} when they're back.`
@@ -622,7 +623,7 @@ export function purgeWords(p: Purge, workspace: string, l: Pick<WikiList, "sync"
         : null;
   const end = "that other hosts haven't synced yet are removed too, and no copy is kept. It can't be undone.";
   if (p.kind === "wiki") {
-    const all = p.pages === 1 && !p.more ? "its one page, along with its" : `all ${pageCount(p.pages, p.more)}, along with their`;
+    const all = one ? "its one page, along with its" : `all ${pageCount(p.pages, p.more)}, along with their`;
     return { title: `Purge the whole wiki of ${workspace}?`, body: `This removes ${all} day copies and set-aside copies. Changes and new pages ${end}`, offline, action: "Purge wiki", failed: "Couldn't purge the wiki" };
   }
   if (p.kind === "copies") {

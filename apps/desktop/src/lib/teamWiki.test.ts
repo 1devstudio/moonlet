@@ -779,6 +779,7 @@ describe("the words of a purge (10b)", () => {
     });
     expect(purgeWords({ ...wiki, pages: 1200, more: true }, "Personal", {}).body).toMatch(/^This removes all 1,200\+ pages, along with their day copies/);
     expect(purgeWords({ ...wiki, pages: 1 }, "Personal", {}).body).toMatch(/^This removes its one page, along with its day copies and set-aside copies\. Changes and new pages/);
+    expect(purgeWords({ ...wiki, pages: 1 }, "Personal", away("air")).offline).toMatch(/Otherwise it removes the page when it's back\.$/);
   });
 
   it("says what a host offline now does, while the sync line reports one", () => {

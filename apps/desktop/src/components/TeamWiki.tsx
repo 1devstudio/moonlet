@@ -2,7 +2,7 @@
 // A list column (index, Team-wide, each project, or search hits) and a
 // reader. Titles and search lines are teammate-written: text only, in <bdi>.
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { AlertTriangle, BookmarkCheck, ChevronLeft, ChevronRight, Search } from "lucide-react";
+import { AlertTriangle, BookmarkCheck, ChevronLeft, ChevronRight, MoreHorizontal, Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { markParts } from "../lib/artifacts";
 import { cx } from "../lib/cx";
@@ -14,6 +14,8 @@ import {
   type ListAgain,
   type OpenRead,
   type PageState,
+  type Purge,
+  type Purged,
   type WikiCall,
   type WikiHistory,
   type WikiReads,
@@ -31,13 +33,18 @@ import {
   headLine,
   historyGo,
   historyStep,
+  historyWithout,
   hitGroups,
   latestLine,
+  lessPurged,
   listAgain,
   listAgainAfterFailure,
   listWiki,
   pageTitle,
   permanentLine,
+  purgeOf,
+  purgeRule,
+  purgeWiki,
   readFailHint,
   readFinished,
   readStarted,
@@ -55,6 +62,8 @@ import {
   wikiLink,
   withoutMarker,
 } from "../lib/teamWiki";
+import { Menu, type MenuItem } from "./Menu";
+import { PurgeDialog } from "./PurgeDialog";
 import { Alert, GroupHead, HistoryCopies, Leftovers, Marks, StaleBadge, Strip, SyncLine, rowCls } from "./WikiParts";
 import { Button, IconButton, Kbd, Pane, fieldRingCls, inputCls, ringCls } from "./ui";
 
@@ -142,12 +151,20 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
   useEffect(() => scroller.current?.scrollTo({ top: 0 }), [hits]);
 
   const again = useRef<{ for: WikiList; open: string; next: ListAgain | null; last: ListAgain | null } | null>(null);
+  // The daemon removes what was purged in its next round: until a list comes
+  // without it, it is left out here.
+  const purges = useRef<Purged[]>([]);
+  const take = useCallback((l: WikiList) => {
+    const { list: left, waiting } = lessPurged(l, purges.current, Date.now());
+    purges.current = waiting;
+    setList(left);
+  }, []);
   const load = useCallback(() => {
     again.current = null;
     setListError(null);
     setList(null);
-    listWiki(call, workspace).then(setList, (e) => setListError(errorMessage(e)));
-  }, [call, workspace]);
+    listWiki(call, workspace).then(take, (e) => setListError(errorMessage(e)));
+  }, [call, workspace, take]);
   useEffect(load, [load]);
   // With no page open, the first one opens, also when it comes later.
   const first = list && firstPage(list.pages);
@@ -177,13 +194,13 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
       if (next) again.current.next = listAgainAfterFailure(next, Date.now());
       setFailedAsks((n) => n + 1);
     };
-    const t = setTimeout(() => listWiki(call, workspace).then((l) => live && setList(l), failedAsk), askAgainIn(list, next));
+    const t = setTimeout(() => listWiki(call, workspace).then((l) => live && take(l), failedAsk), askAgainIn(list, next, purges.current));
     return () => {
       live = false;
       clearTimeout(t);
     };
     // `openRead` is read through `openKey`.
-  }, [list, call, workspace, failedAsks, openKey]);
+  }, [list, call, workspace, failedAsks, openKey, take]);
 
   const readPage = useCallback(
     (path: string) => {
@@ -290,6 +307,45 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
     if (target) return open(target);
     const url = openableUrl(href);
     if (url) void openUrl(url).catch(errorToast);
+  };
+
+  // Purge (10b), the desktop app's alone: in the ⋯ of the wiki and of the page or copy open, never on a row.
+  const account = useStore((s) => s.accounts[host]);
+  const rule = list && purgeRule(list, account);
+  const [asking, setAsking] = useState<{ path: string | null; from: Element | null } | null>(null);
+  const wikiHead = useRef<HTMLHeadingElement>(null);
+  const closeAsking = () => {
+    if (asking?.from instanceof HTMLElement && asking.from.isConnected) asking.from.focus();
+    setAsking(null);
+  };
+  const purge = async (p: Purge) => {
+    await purgeWiki(call, workspace, p);
+    const path = p.kind === "wiki" ? null : p.path;
+    purges.current = [...purges.current, { path, at: Date.now() }];
+    setList((l) => l && lessPurged(l, purges.current, Date.now()).list);
+    const copies = [...opened].filter(([, c]) => path === null || c.page === path).map(([read]) => read);
+    setHistory((h) => historyWithout(h, new Set(path === null ? h.paths : [path, ...copies])));
+    // The page's own ⋯ goes with it: the focus goes to the wiki's title. A dialog opened since stays.
+    if (asking) wikiHead.current?.focus();
+    setAsking((a) => (a === asking ? null : a));
+  };
+  /** The ⋯ of a purge at `path`, null for the whole wiki; none when there is nothing to purge there. */
+  const purgeMenu = (path: string | null) => {
+    const of = list && rule && purgeOf(list, path);
+    if (!rule || !of) return null;
+    const label = of.kind === "wiki" ? "Purge wiki…" : of.kind === "copies" ? "Purge copies…" : "Purge page…";
+    const items: MenuItem[] = [{ label, danger: true, disabled: rule.disabled, onSelect: () => setAsking({ path, from: document.activeElement }) }];
+    return (
+      <Menu
+        align="right"
+        trigger={(show) => (
+          <IconButton title={path === null ? "More for the wiki" : "More for this page"} aria-haspopup="menu" className={ringCls} onClick={show}>
+            <MoreHorizontal size={16} />
+          </IconButton>
+        )}
+        items={items}
+      />
+    );
   };
 
   const listBody = () => {
@@ -474,9 +530,10 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
     <Pane className="flex h-full flex-col">
       <header data-tauri-drag-region="deep" aria-label="Wiki" className="drag flex h-ui-44 shrink-0 items-center gap-3 pl-4 pr-[10px]">
         <div className="flex min-w-0 flex-1 flex-col">
-          <h1 className="truncate ui-text-14 font-semibold leading-tight text-fg">Wiki</h1>
+          <h1 ref={wikiHead} tabIndex={-1} className="truncate outline-none ui-text-14 font-semibold leading-tight text-fg">Wiki</h1>
           <span className="truncate ui-text-12 leading-tight text-muted">{list ? headLine(name, pages.length, list.more) : name}</span>
         </div>
+        {purgeMenu(null)}
       </header>
       {list && !list.available && (
         <div className="px-3 pt-1">
@@ -526,7 +583,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
               <IconButton title="Forward (⌘])" className={ringCls} disabled={history.at >= history.paths.length - 1} onClick={forward}>
                 <ChevronRight size={14} />
               </IconButton>
-              <nav aria-label="Wiki page path" className="ml-2 flex min-w-0 items-center gap-1 ui-text-12.5 text-muted">
+              <nav aria-label="Wiki page path" className="ml-2 flex min-w-0 flex-1 items-center gap-1 ui-text-12.5 text-muted">
                 <span className="shrink-0">Wiki</span>
                 {group && (
                   <>
@@ -557,6 +614,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
                   </>
                 )}
               </nav>
+              {pagePath && purgeMenu(pagePath)}
             </div>
             <div ref={readerBox} tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto px-5 pb-8 pt-4 outline-none">
               {reader()}
@@ -564,6 +622,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
           </section>
         </div>
       )}
+      {asking && list && <PurgeDialog list={list} path={asking.path} workspace={name} onPurge={purge} onClose={closeAsking} />}
     </Pane>
   );
 }

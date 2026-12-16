@@ -343,7 +343,7 @@ export function ConfirmDialog({
         }}
       >
         <div className="flex items-center justify-between border-b border-border bg-panel-2 px-4 py-2.5">
-          <h2 className="ui-text-13 font-semibold">{title}</h2>
+          <h2 className="min-w-0 [overflow-wrap:anywhere] ui-text-13 font-semibold">{title}</h2>
           <IconButton title="Close" onClick={onCancel}>
             <X size={14} />
           </IconButton>
