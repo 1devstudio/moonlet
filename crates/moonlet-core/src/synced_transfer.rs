@@ -582,11 +582,13 @@ pub fn offer_round(m: &mut Member, mine: &mut Manifest, folder: &Folder, clock: 
     // and sweeps take turns. Whenever the purges changed too: a night may
     // hold a version the manifest no longer names.
     let due = m.seen.purged != *folder.purges || unpurged(mine.clone(), folder).0.len() != mine.len();
-    let purged = purge_pages(m, mine, folder)?;
     if due {
         // Not done until the store is clean too, though `mine` no longer
-        // names what is to purge.
+        // names what is to purge once its pages are gone.
         m.seen.purged = Purges::default();
+    }
+    let purged = purge_pages(m, mine, folder)?;
+    if due {
         m.store.purge(&mut m.seen.record(mine), folder.purges, &BTreeSet::new())?;
         m.seen.purged = folder.purges.clone();
     }
@@ -2497,6 +2499,41 @@ mod tests {
             mini.round(&mut c, T0 + 3).unwrap();
             assert_eq!((mini.page("team/x.md"), mini.store.get(&sha(b"# Secret plan\n"))), (None, None));
         }
+    }
+
+    /// X142 10d: a purge the host applied before, whose page its central
+    /// host's head brought back, applied again at a round that learns a
+    /// project and cannot remove another file the purge reaches: once it
+    /// can, the next round cleans the store too, though the manifest no
+    /// longer names the page.
+    #[test]
+    fn a_round_stopped_between_its_pages_and_its_store_cleans_the_store_next() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        mini.write("projects/shop/old.md", "# Old\n");
+        lap.write("team/x.md", "# Secret plan\n");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        // mini hears of the purge; the head it fetches still has the page.
+        let old = mini.shared().join("wiki/projects/shop");
+        c.purges = Purges::new([Purge::new("wiki", "ws-1", "team/x.md", c.head.files["team/x.md"].stamp.clone()), Purge::new("wiki", "ws-1", "projects/shop/old.md", stamp(u64::MAX / 2, 0, "central"))]);
+        mini.round(&mut c, T0 + 2).unwrap();
+        assert_eq!(mini.page("projects/shop/old.md"), None);
+        assert_eq!(mini.page("team/x.md").as_deref(), Some("# Secret plan\n"), "brought back by the head");
+        c.store.purge(&mut c.head, &c.purges, &BTreeSet::new()).unwrap();
+        mini.write("projects/shop/old.md", "# Old\n");
+        mini.projects.push("shop".into());
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let shared = mini.shared();
+        let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: WIKI_RULE, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
+        let mut member = Member { store: &mut mini.store, shared: &shared, projects: &mini.projects, index_dir: &shared, index_name: "index.json", seen: &mut mini.seen };
+        assert!(offer_round(&mut member, &mut mini.mine, &folder, &mut mini.clock, T0 + 3, false).is_err());
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o700)).unwrap();
+        mini.round(&mut c, T0 + 4).unwrap();
+        assert_eq!((mini.page("team/x.md"), mini.page("projects/shop/old.md")), (None, None));
+        assert_eq!(mini.store.get(&sha(b"# Secret plan\n")), None);
     }
 
     /// X142 10d: a purge whose page could not be removed, its host's daemon
