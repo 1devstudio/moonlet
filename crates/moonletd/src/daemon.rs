@@ -3222,8 +3222,9 @@ impl Daemon {
                     let through = clock.stamp_now(now_ms());
                     self.sessions.clock_join(&clock);
                     blocking(move || {
-                        let (_, projects) = sessions.wiki_shared(&r.workspace)?;
-                        sessions.purge_folder("wiki", &r.workspace, r.path.as_deref(), through, &projects)
+                        // Refuses a workspace this host does not have.
+                        sessions.wiki_shared(&r.workspace)?;
+                        sessions.purge_folder("wiki", &r.workspace, r.path.as_deref(), through)
                     })
                     .await?;
                 }
@@ -3959,11 +3960,10 @@ impl Daemon {
 
     /// What a synced folder's request of `workspace` needs of the account,
     /// with a fork of its clock: an account gone meanwhile stamps nothing.
-    fn folder_account(&self, workspace: &str) -> Result<crate::team_files::Account, RpcError> {
+    fn folder_account(&self) -> Result<crate::team_files::Account, RpcError> {
         Ok(crate::team_files::Account {
             team: self.sessions.team_root(),
             workspaces: self.sessions.list_workspaces().into_iter().map(|w| w.id).collect(),
-            projects: self.sessions.workspace_project_names(workspace),
             purges: self.sessions.folder_purges(),
             clock: self.sessions.clock_fork().ok_or_else(|| RpcError::new("no_account", "this host shares no account"))?,
         })
@@ -4012,7 +4012,7 @@ impl Daemon {
         }
         // Stamped on a fork of the account's clock: an account gone since
         // the check above stamps nothing.
-        let account = || self.folder_account(&folder.workspace);
+        let account = || self.folder_account();
         match method {
             m::FOLDER_OFFER => {
                 let r: m::FolderOffer = params(p)?;
@@ -4142,6 +4142,7 @@ impl Daemon {
         let names = self.sessions.member_names();
         let host = |log: &str| moonlet_core::account::log_owner(log).and_then(|id| names.get(id)).cloned().unwrap_or_else(|| "another host".into());
         let marks = moonlet_core::synced_transfer::marks(&files);
+        let Ok((shared, projects)) = self.sessions.wiki_shared(ws) else { return };
         for page in &mut list.pages {
             if let Some(v) = files.get(&page.path) {
                 page.latest = Some(WikiChange { host: host(&v.stamp.member), at: v.stamp.ms });
@@ -4153,13 +4154,13 @@ impl Daemon {
             .filter(|(_, v)| v.blob.is_some())
             .filter_map(|(path, v)| {
                 let id = path.strip_prefix("conflicts/")?.strip_suffix(".md")?.to_string();
-                let a = v.of.as_ref()?;
+                // A copy of a page this host lists (X142 10d): its project
+                // may be one only other hosts know.
+                let a = v.of.as_ref().filter(|a| moonlet_core::team_memory::is_wiki_page(&a.page, &projects))?;
                 Some(WikiSetAside { id, page: a.page.clone(), host: host(&a.lost.member), at: a.lost.ms, cleared: a.cleared })
             })
             .collect();
-        if let Ok((shared, projects)) = self.sessions.wiki_shared(ws) {
-            list.bad_names = tokio::task::spawn_blocking(move || moonlet_core::team_memory::wiki_bad_names(&shared, &projects)).await.unwrap_or_default();
-        }
+        list.bad_names = tokio::task::spawn_blocking(move || moonlet_core::team_memory::wiki_bad_names(&shared, &projects)).await.unwrap_or_default();
     }
 
     /// Design systems (X64).
@@ -5892,6 +5893,7 @@ impl Daemon {
                 let Some(clock) = self.sessions.clock_fork() else { continue };
                 let (index_dir, index_name) = self.sessions.wiki_index_place(ws);
                 let leftovers = index_dir.join("sync-leftovers");
+                let day_records = index_dir.join(format!("wiki-days/{ws}.json"));
                 let place = crate::team_files::Place {
                     leftovers,
                     team: self.sessions.team_root(),
@@ -5925,7 +5927,7 @@ impl Daemon {
                     let (shared, purges, days, ws) = (shared.clone(), purges.clone(), self.wiki_days.clone(), ws.clone());
                     let _ = tokio::task::spawn_blocking(move || days.apply_purges(&ws, &shared, &purges)).await;
                 }
-                if let Err(e) = crate::team_files::follow_days(ws, shared, projects, purges, &host, &self.wiki_days).await {
+                if let Err(e) = crate::team_files::follow_days(ws, day_records, shared, projects, purges, &host, &self.wiki_days).await {
                     tracing::info!("the wiki's days did not catch up: {e:#}");
                 }
             }
@@ -5943,7 +5945,7 @@ impl Daemon {
                 }
                 let place = crate::team_files::OwnPlace { shared, projects, index_dir, index_name };
                 let join = |clock: &moonlet_core::account::Log| self.sessions.clock_join(clock);
-                match self.team_folders.own_round(&ws, || self.folder_account(&ws), join, place, members, me).await {
+                match self.team_folders.own_round(&ws, || self.folder_account(), join, place, members, me).await {
                     Ok(round) => {
                         if round.purged {
                             self.sessions.reload_wiki_index(&ws);

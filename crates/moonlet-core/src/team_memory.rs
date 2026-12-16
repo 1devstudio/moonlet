@@ -272,6 +272,19 @@ pub fn is_wiki_slug(name: &str) -> bool {
 /// projects the daemon knows) and no page a file an agent reads its rules
 /// from. Whatever lists, reads, quotes, copies or syncs the wiki asks this.
 pub fn is_wiki_page(path: &str, projects: &[String]) -> bool {
+    is_wiki_path(path) && project_of(path).is_none_or(|project| projects.iter().any(|k| k == project))
+}
+
+/// The project a wiki path is of; none for a path outside `projects/`.
+pub fn project_of(path: &str) -> Option<&str> {
+    path.strip_prefix("projects/").and_then(|p| p.split('/').next())
+}
+
+/// Whether `path` has a wiki page's shape, whatever the project it names
+/// (X142 10d): hosts of one account may know different projects, so what
+/// goes between them, and what a purge reaches, is held to this alone. A
+/// host lists, reads, quotes and writes only a [page](is_wiki_page).
+pub fn is_wiki_path(path: &str) -> bool {
     let page = |p: &str| {
         let agent_file = crate::team::AGENT_FILES.iter().chain(&crate::team::OTHER_AGENT_FILES).any(|f| f.eq_ignore_ascii_case(p));
         p.strip_suffix(".md").is_some_and(is_wiki_slug) && !agent_file
@@ -279,7 +292,7 @@ pub fn is_wiki_page(path: &str, projects: &[String]) -> bool {
     match path.split('/').collect::<Vec<_>>().as_slice() {
         ["index.md"] => true,
         ["team", p] => page(p),
-        ["projects", project, p] => is_wiki_slug(project) && projects.iter().any(|k| k == project) && page(p),
+        ["projects", project, p] => is_wiki_slug(project) && page(p),
         _ => false,
     }
 }
@@ -303,6 +316,12 @@ pub fn touches_wiki(rel: &str) -> bool {
 /// chat is let write one, and none is listed, quoted or copied as a page.
 pub fn is_synced_wiki_file(path: &str, projects: &[String]) -> bool {
     is_wiki_page(path, projects) || crate::synced_folder::is_set_aside(path)
+}
+
+/// Whether `path` may go between hosts in a wiki's manifest (X142 10d): a
+/// page of any project by its [shape](is_wiki_path), or a copy set aside.
+pub fn is_synced_wiki_path(path: &str) -> bool {
+    is_wiki_path(path) || crate::synced_folder::is_set_aside(path)
 }
 
 /// What the hook of a teammate's chat says of a file tool call in the
@@ -1388,6 +1407,38 @@ pub fn wiki_bad_names(shared: &Path, projects: &[String]) -> Vec<String> {
     bad
 }
 
+/// The names in folder `rel` under `home`, when it is a real folder: one
+/// past the wiki's most entries at most.
+fn names_in(home: &Path, rel: &str) -> impl Iterator<Item = String> {
+    let folder = confined(home, rel).ok().filter(|d| std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir()));
+    let entries = folder.and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten().take(WIKI_MOST_ENTRIES + 1);
+    entries.filter_map(|e| e.file_name().to_str().map(str::to_string))
+}
+
+/// Every file in the wiki of `shared` that has a synced page's
+/// [shape](is_synced_wiki_path), whatever its project: what a purge may
+/// reach (X142 10d). No link is followed, and no file is read. Refused
+/// when the wiki holds more entries than are looked at.
+pub fn wiki_files_by_shape(shared: &Path) -> Result<Vec<String>> {
+    let Ok((home, rel)) = in_team(shared, "wiki") else { return Ok(Vec::new()) };
+    let projects: Vec<String> = names_in(&home, &format!("{rel}/projects")).filter(|n| is_wiki_slug(n)).collect();
+    let (_, _, mut pages, more) = wiki_paths(shared, &projects);
+    let copies: Vec<String> = names_in(&home, &format!("{rel}/conflicts")).map(|n| format!("conflicts/{n}")).collect();
+    if more || copies.len() > WIKI_MOST_ENTRIES {
+        bail!("the wiki holds more than {WIKI_MOST_ENTRIES} entries");
+    }
+    pages.extend(copies.into_iter().filter(|p| crate::synced_folder::is_set_aside(p)));
+    Ok(pages)
+}
+
+/// When file `path` of the wiki in `shared` last changed (its change time,
+/// ms); none when it is not there, or is no file.
+pub fn wiki_changed_ms(shared: &Path, path: &str) -> Option<u64> {
+    let (home, rel) = in_team(shared, &format!("wiki/{path}")).ok()?;
+    let meta = std::fs::symlink_metadata(confined(&home, &rel).ok()?).ok().filter(|m| m.is_file())?;
+    Some(u64::try_from(page_stat(&meta).1 / 1_000_000).unwrap_or(0))
+}
+
 /// Every page of the team's wiki in `shared`, its stat and its bytes, for
 /// the copy each host syncs (X142 6b): read only as files, through no link.
 /// A page `same` says is unchanged since its stat is not read (its bytes
@@ -1404,12 +1455,7 @@ pub fn wiki_files(shared: &Path, projects: &[String], same: &dyn Fn(&str, PageSt
         bail!("the wiki holds more than {WIKI_MOST_ENTRIES} entries");
     }
     // The copies set aside, from `conflicts/` when it is a real folder.
-    let conflicts = confined(&home, &format!("{rel}/conflicts")).ok().filter(|d| std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir()));
-    for e in conflicts.and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten().take(WIKI_MOST_ENTRIES + 1) {
-        if let Some(path) = e.file_name().to_str().map(|n| format!("conflicts/{n}")).filter(|p| crate::synced_folder::is_set_aside(p)) {
-            pages.push(path);
-        }
-    }
+    pages.extend(names_in(&home, &format!("{rel}/conflicts")).map(|n| format!("conflicts/{n}")).filter(|p| crate::synced_folder::is_set_aside(p)));
     if pages.len() > WIKI_MOST_ENTRIES {
         bail!("the wiki holds more than {WIKI_MOST_ENTRIES} entries");
     }
@@ -1472,9 +1518,10 @@ pub fn wiki_bytes(shared: &Path, path: &str, projects: &[String]) -> Option<Vec<
 }
 
 /// Removes page `path` of the wiki in `shared` when it is a file; a link
-/// put in its place is left, and nothing is removed through one.
-pub fn wiki_remove(shared: &Path, path: &str, projects: &[String]) -> Result<()> {
-    if !is_synced_wiki_file(path, projects) {
+/// put in its place is left, and nothing is removed through one. A page of
+/// a project this host does not know is removed too: a purge reaches it.
+pub fn wiki_remove(shared: &Path, path: &str) -> Result<()> {
+    if !is_synced_wiki_path(path) {
         bail!("not a page of the team's wiki");
     }
     let refused = || anyhow::anyhow!("a page of the wiki cannot be removed");

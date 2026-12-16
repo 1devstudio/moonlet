@@ -396,13 +396,15 @@ async fn a_member_whose_head_is_lost_takes_the_central_hosts_pages() {
     assert_eq!(pages(&on_book), ["from-air.md", "shared.md"]);
 }
 
-/// The files in a wiki's `conflicts/` folder, by name.
+/// The copies in a wiki's `conflicts/` folder, by name: not one still
+/// being written, under a name of its own until it is whole.
 fn set_asides(wiki: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(wiki.join("conflicts"))
         .into_iter()
         .flatten()
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".md"))
         .collect();
     names.sort();
     names
@@ -592,6 +594,56 @@ async fn a_round_that_panics_with_stderr_gone_leaves_the_daemon_running() {
     assert!(log.contains("a wiki round ended early"), "the panic happened");
 }
 
+/// A process reading a pipe until this is dropped.
+struct ReadBy(std::process::Child);
+impl Drop for ReadBy {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// X142 10d: log lines that can be written neither to the log file nor to
+/// stderr, as on a full disk, end nothing: the wiki's rounds go on, and
+/// lines are kept again once the log file takes them.
+#[tokio::test]
+async fn lines_that_cannot_be_logged_leave_the_wiki_going_round() {
+    let (mut mini, addr) = central().await;
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("link.json"), json!({ "central": null, "worker": { "id": BOOK, "name": "Alex's MacBook Pro", "enabled": false } }).to_string()).unwrap();
+    // Both are pipes read by a `cat` until the daemon runs: every write to
+    // them fails from then on.
+    let (log, stderr) = (home.path().join("logs/moonletd.log"), home.path().join("logs/stderr.log"));
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    // Opened to write as well, so a `cat` ends only when it is killed.
+    let read = |pipe: &Path, to: std::process::Stdio| {
+        let pipe = std::fs::OpenOptions::new().read(true).write(true).open(pipe).unwrap();
+        ReadBy(std::process::Command::new("cat").stdin(pipe).stdout(to).spawn().unwrap())
+    };
+    let readers = [&log, &stderr].map(|pipe| {
+        assert!(std::process::Command::new("mkfifo").arg(pipe).status().unwrap().success());
+        read(pipe, std::process::Stdio::null())
+    });
+    let env: Vec<(&str, &str)> = [("MOONLET_MOBILE_ADDRS", "127.0.0.2"), ("MOONLET_TEST_LOAD", "0.5"), ("MOONLET_TEST_WIKI_PANIC_ONCE", "stopped")].into_iter().chain(FAST.iter().copied()).collect();
+    let book = Daemon::start(home, &env).await;
+    drop(readers);
+    link(&book, &mini, &addr, "Alex's MacBook Pro").await;
+    for d in [&mini, &book] {
+        within(Duration::from_secs(10), "both known", || async { known(d).await == 2 }).await;
+    }
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book) = (wiki_of(&mini, &ws), wiki_of(&book, &ws));
+    std::fs::write(on_book.join("team/naming.md"), "# Naming\n").unwrap();
+    // The first round panics, so the loop itself logs a line.
+    on(&mut mini, &ws).await;
+    within(Duration::from_secs(30), "the page on the central host", || async { text(&on_mini, "naming.md").is_some() }).await;
+
+    let kept = tempfile::NamedTempFile::new().unwrap();
+    let _reader = read(&log, kept.reopen().unwrap().into());
+    mini.restart().await;
+    within(Duration::from_secs(30), "a line logged again", || async { std::fs::metadata(kept.path()).unwrap().len() > 0 }).await;
+}
+
 /// The member's puts `d`, the central host, has answered.
 fn puts_answered(d: &Daemon) -> usize {
     std::fs::read_to_string(d.home.path().join("logs/moonletd.log")).unwrap_or_default().matches("method=\"folder.put\"").count()
@@ -626,8 +678,18 @@ async fn a_mac_waking_catches_up_with_the_wiki() {
     let (mut mini, book, air) = account_with(SLOW).await;
     let ws = workspaces(&mini).await.remove(0);
     let (on_mini, on_book, on_air) = (wiki_of(&mini, &ws), wiki_of(&book, &ws), wiki_of(&air, &ws));
+    std::fs::write(on_mini.join("team/first.md"), "# First\n").unwrap();
     on(&mut mini, &ws).await;
-    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    // The Air's sleep here stops no round of its own, so one still on its
+    // way would bring it the page: it has had its first round, and every
+    // round after that is done.
+    within(Duration::from_secs(30), "the first page on both members", || async { text(&on_air, "first.md").is_some() && text(&on_book, "first.md").is_some() }).await;
+    within(Duration::from_secs(30), "every round done", || async {
+        let before = puts_answered(&mini);
+        tokio::time::sleep(PAST_TWO_CHECKS).await;
+        puts_answered(&mini) == before
+    })
+    .await;
     let _: Value = air.call("power.simulate", json!({ "event": "sleep" })).await;
     std::fs::write(on_book.join("team/naming.md"), "# Naming\nkebab-case\n").unwrap();
     within(Duration::from_secs(10), "the page on the central host", || async { text(&on_mini, "naming.md").is_some() }).await;
@@ -766,6 +828,97 @@ async fn the_apps_switch_and_purge_reach_every_host() {
     .await;
     tokio::time::sleep(PAST_TWO_CHECKS).await;
     assert!([&on_mini, &on_book, &on_air].iter().all(|w| text(w, "naming.md").is_none()), "never back");
+}
+
+/// Adds project `shop`, a repository made in `code`, to `d`.
+async fn knows_shop(d: &Daemon, code: &Path) {
+    let shop = code.join("shop");
+    std::fs::create_dir(&shop).unwrap();
+    for args in [&["init", "-q"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first"]] {
+        assert!(std::process::Command::new("git").args(args).current_dir(&shop).status().unwrap().success());
+    }
+    let _: Value = d.call("project.add", json!({ "path": shop })).await;
+}
+
+/// The days `d`, the central host, has sent.
+fn days_sent(d: &Daemon) -> usize {
+    std::fs::read_to_string(d.home.path().join("logs/moonletd.log")).unwrap_or_default().matches("method=\"folder.day\"").count()
+}
+
+/// X142 10d: a member that does not know a project takes a day without
+/// that project's pages, once: neither the re-read (each second here) nor a
+/// restart fetches it again. A hand edit is still replaced and a purge
+/// still reaches the day; the project added later brings its pages.
+#[tokio::test]
+async fn a_member_takes_a_day_without_the_pages_of_a_project_it_does_not_know() {
+    let (mut mini, addr) = central_with(DAYS).await;
+    let mut book = mac_with(BOOK, "Alex's MacBook Pro", json!({}), DAYS).await;
+    link(&book, &mini, &addr, "Alex's MacBook Pro").await;
+    for d in [&mini, &book] {
+        within(Duration::from_secs(10), "both known", || async { known(d).await == 2 }).await;
+    }
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book) = (wiki_of(&mini, &ws), wiki_of(&book, &ws));
+    let (code, code_too) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    knows_shop(&mini, code.path()).await;
+    let day = "2026-12-10";
+    day_page(&on_mini, day, "rules.md", "# Rules\n");
+    day_page(&on_mini, day, "secret.md", "# Secret\n");
+    let till = |wiki: &Path| wiki.parent().unwrap().join("history").join(day).join("wiki/projects/shop/till.md");
+    std::fs::create_dir_all(till(&on_mini).parent().unwrap()).unwrap();
+    std::fs::write(till(&on_mini), "# Till\n").unwrap();
+    on(&mut mini, &ws).await;
+    within(Duration::from_secs(30), "the day without the project's page", || async { day_text(&on_book, day, "rules.md").is_some() }).await;
+    assert_eq!(day_text(&on_book, day, "secret.md").as_deref(), Some("# Secret\n"));
+    assert!(!till(&on_book).exists());
+    let sent = days_sent(&mini);
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    book.restart().await;
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    assert_eq!(days_sent(&mini), sent, "not fetched again");
+
+    let rules = on_book.parent().unwrap().join("history").join(day).join("wiki/team/rules.md");
+    std::fs::remove_file(&rules).unwrap();
+    std::fs::write(&rules, "edited\n").unwrap();
+    within(Duration::from_secs(15), "the edited copy replaced", || async { day_text(&on_book, day, "rules.md").as_deref() == Some("# Rules\n") }).await;
+
+    let _: Value = mini.call("team.purge_folder", json!({ "workspace": ws, "path": "team/secret.md" })).await;
+    within(Duration::from_secs(15), "the purged page gone from the day", || async { day_text(&on_book, day, "secret.md").is_none() }).await;
+    assert!(!till(&on_book).exists());
+
+    knows_shop(&book, code_too.path()).await;
+    within(Duration::from_secs(15), "the project's page once it is known", || async { till(&on_book).exists() }).await;
+    assert_eq!(std::fs::read_to_string(till(&on_book)).unwrap(), "# Till\n");
+    assert_eq!((day_text(&on_book, day, "rules.md").as_deref(), day_text(&on_book, day, "secret.md")), (Some("# Rules\n"), None));
+}
+
+/// X142 10d: a project only one Mac knows: its page goes to no other
+/// host's disk and is deleted on none, every other page goes round both
+/// ways, and a purge of the whole wiki takes both from every host.
+#[tokio::test]
+async fn a_project_only_one_mac_knows_leaves_the_wiki_going_round() {
+    let (mut mini, book, air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book, on_air) = (wiki_of(&mini, &ws), wiki_of(&book, &ws), wiki_of(&air, &ws));
+    let code = tempfile::tempdir().unwrap();
+    knows_shop(&book, code.path()).await;
+    std::fs::create_dir_all(on_book.join("projects/shop")).unwrap();
+    std::fs::write(on_book.join("projects/shop/till.md"), "# Till\n").unwrap();
+    std::fs::write(on_book.join("team/from-book.md"), "# From book\n").unwrap();
+    std::fs::write(on_air.join("team/from-air.md"), "# From air\n").unwrap();
+    on(&mut mini, &ws).await;
+    within(Duration::from_secs(30), "the team's pages on every host", || async {
+        [&on_mini, &on_book, &on_air].iter().all(|w| text(w, "from-book.md").is_some() && text(w, "from-air.md").is_some())
+    })
+    .await;
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    assert_eq!(std::fs::read_to_string(on_book.join("projects/shop/till.md")).unwrap(), "# Till\n");
+    assert!(!on_mini.join("projects/shop").exists() && !on_air.join("projects/shop").exists());
+    let _: Value = mini.call("team.purge_folder", json!({ "workspace": ws })).await;
+    within(Duration::from_secs(30), "every page purged", || async {
+        !on_book.join("projects/shop/till.md").exists() && [&on_mini, &on_book, &on_air].iter().all(|w| text(w, "from-book.md").is_none() && text(w, "from-air.md").is_none())
+    })
+    .await;
 }
 
 /// The wiki of workspace `ws` as `d`'s app lists it.
