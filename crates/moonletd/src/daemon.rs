@@ -5945,6 +5945,13 @@ impl Daemon {
         }
     }
 
+    /// A purge took pages of workspace `ws`'s wiki: its index is read
+    /// again, and so are its days, which lost them too (X142 12).
+    fn wiki_purged(&self, ws: &str) {
+        self.sessions.reload_wiki_index(ws);
+        self.wiki_days.clear();
+    }
+
     /// The purges this host knows, carried out on each workspace's wiki
     /// whose team files were turned off (X142 12): on its pages, store and
     /// days, with no round, its central host linked or not. In the wiki's
@@ -5974,7 +5981,7 @@ impl Daemon {
                 out.map_err(|e| (e.code == crate::team_files::PURGE_STOPPED, e.message))
             };
             match out {
-                Ok(true) => self.sessions.reload_wiki_index(ws),
+                Ok(true) => self.wiki_purged(ws),
                 Ok(false) => {}
                 // Named by the workspace's id, which says no page.
                 Err((true, _)) if self.wiki_stopped.first(ws, &purges) => {
@@ -6032,7 +6039,7 @@ impl Daemon {
                 match out {
                     Ok(round) => {
                         if round.purged {
-                            self.sessions.reload_wiki_index(ws);
+                            self.wiki_purged(ws);
                         }
                         if round.skipped > 0 {
                             tracing::warn!(skipped = round.skipped, "a wiki round could not write some pages");
@@ -6070,7 +6077,7 @@ impl Daemon {
                 match self.team_folders.own_round(&ws, || self.folder_account(), join, place, members, me).await {
                     Ok(round) => {
                         if round.purged {
-                            self.sessions.reload_wiki_index(&ws);
+                            self.wiki_purged(&ws);
                         }
                         if round.skipped > 0 {
                             tracing::warn!(skipped = round.skipped, "a wiki round could not write some pages");

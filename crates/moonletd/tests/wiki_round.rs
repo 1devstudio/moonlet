@@ -1027,6 +1027,59 @@ async fn a_mac_away_for_a_purge_and_off_carries_the_purge_out_once_it_is_back() 
     assert_eq!(text(&wiki_of(&book, &ws), "naming.md").as_deref(), Some("# Naming\n"));
 }
 
+/// X142 12: a Mac hears of a purge days after it was made, team files off,
+/// and copied the page at night meanwhile: the page leaves that day's copy
+/// too, and the day's other page stays.
+#[tokio::test]
+async fn a_mac_that_hears_of_a_purge_days_later_keeps_the_page_in_no_day() {
+    let (mini, mut book, _air, ws) = in_step_with_a_secret().await;
+    book.stop();
+    purge(&mini, &ws, "team/secret.md").await;
+    switch(&mini, &ws, false).await;
+    let on_book = wiki_of(&book, &ws);
+    // Named by a later day and written after the purge.
+    for (page, words) in [("secret.md", SECRET), ("naming.md", "# Naming\n")] {
+        day_page(&on_book, "2126-12-10", page, words);
+    }
+    book.restart().await;
+    within(Duration::from_secs(20), "the page gone from the Mac and its later day", || async {
+        left_of(&book, &ws, "secret.md", "never to be kept").is_empty() && day_text(&on_book, "2126-12-10", "secret.md").is_none()
+    })
+    .await;
+    assert_eq!(day_text(&on_book, "2126-12-10", "naming.md").as_deref(), Some("# Naming\n"));
+}
+
+/// X142 12: the central host cannot remove a purged page for some days and
+/// copies it at night meanwhile, and its members take that day from it.
+/// Once the page can be removed, it leaves that day on every host, long
+/// before every page is read again.
+#[tokio::test]
+async fn a_page_the_central_host_could_not_remove_for_days_leaves_every_hosts_days() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mini, book, air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let wikis = [&mini, &book, &air].map(|d| wiki_of(d, &ws));
+    std::fs::write(wikis[0].join("team/secret.md"), SECRET).unwrap();
+    switch(&mini, &ws, true).await;
+    within(Duration::from_secs(30), "the page on every host", || async { wikis.iter().all(|w| text(w, "secret.md").is_some()) }).await;
+    let mode = |m: u32| std::fs::set_permissions(wikis[0].join("team"), std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    purge(&mini, &ws, "team/secret.md").await;
+    within(Duration::from_secs(20), "the page gone from the members", || async { wikis[1..].iter().all(|w| text(w, "secret.md").is_none()) }).await;
+    for (page, words) in [("naming.md", "# Naming\n"), ("secret.md", SECRET)] {
+        day_page(&wikis[0], "being-made", page, words);
+    }
+    // Whole at once, as a night's copy is.
+    let history = wikis[0].parent().unwrap().join("history");
+    std::fs::rename(history.join("being-made"), history.join("2126-12-10")).unwrap();
+    within(Duration::from_secs(20), "the day on the members", || async { wikis[1..].iter().all(|w| day_text(w, "2126-12-10", "secret.md").is_some()) }).await;
+    mode(0o700);
+    within(Duration::from_secs(20), "the page in no host's day", || async { wikis.iter().all(|w| day_text(w, "2126-12-10", "secret.md").is_none()) }).await;
+    for w in &wikis {
+        assert_eq!((text(w, "secret.md"), day_text(w, "2126-12-10", "naming.md").as_deref()), (None, Some("# Naming\n")));
+    }
+}
+
 /// X142 12: once a purge is carried out while team files are off, a page
 /// made again under that name is a new page on the central host and on a
 /// member alike: it stays, after each daemon started again too.
