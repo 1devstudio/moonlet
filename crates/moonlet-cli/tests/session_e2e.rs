@@ -315,6 +315,56 @@ done
     assert_eq!(stdout(&d.moonlet(None, &["session", "read", &long.id])), "reply 1\n");
 }
 
+/// A chat whose state can't be fetched, here one that waits with a request
+/// longer than one frame, has no status in the list; the others have theirs.
+#[tokio::test]
+async fn a_session_whose_state_cannot_be_fetched_does_not_hide_the_others_in_the_list() {
+    let script = r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"initialize"'*) echo '{"type":"system","subtype":"init","session_id":"sess-1","model":"fake"}' ;;
+    *'"type":"user"'*huge*)
+      big=$(head -c 17000000 /dev/zero | tr '\0' x)
+      echo '{"type":"control_request","request_id":"p1","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"t1","input":{"command":"'$big'"}}}' ;;
+    *'"type":"user"'*)
+      echo '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"reply 1"}]}}'
+      echo '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1}}' ;;
+  esac
+done
+"#;
+    let d = Daemon::with_claude(script).await;
+    let web = d.home.path().join("code/web");
+    git_repo(&web);
+    let mut c = Client::connect_app(&d.socket, d.home.path()).await.unwrap();
+    let _: Project = c.request(methods::PROJECT_ADD, serde_json::json!({"path": web})).await.unwrap();
+    let new = |text: &str| -> Session { serde_json::from_str(&stdout(&d.moonlet(None, &["session", "new", "web", "--agent", "claude", text]))).unwrap() };
+    let before = new("Say hello");
+    let huge = new("A huge request");
+    let after = new("Say bye");
+    for s in [&before, &after] {
+        assert_eq!(stdout(&d.moonlet(None, &["session", "wait", &s.id, "--timeout", "20"])), "done\n");
+    }
+    // The huge request is there once the chat's state no longer fits a frame.
+    let chat = huge.terminals[0];
+    let mut error = String::new();
+    for _ in 0..300 {
+        if let Err(e) = c.request::<_, serde_json::Value>(methods::CHAT_STATE, serde_json::json!({"id": chat})).await {
+            error = e.to_string();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(error.contains("too_large"), "{error}");
+
+    let ls = stdout(&d.moonlet(None, &["session", "ls"]));
+    for (s, status, name) in [(&before, " done ", "Say hello"), (&huge, " - ", "A huge request"), (&after, " done ", "Say bye")] {
+        assert!(ls.lines().any(|l| l.starts_with(&s.id) && l.contains(status) && l.ends_with(name)), "{name}: {ls}");
+    }
+    let json: serde_json::Value = serde_json::from_str(&stdout(&d.moonlet(None, &["session", "ls", "--json"]))).unwrap();
+    let status = |s: &Session| json.as_array().unwrap().iter().find(|r| r["session"]["id"] == s.id.as_str()).unwrap()["status"].clone();
+    assert_eq!([status(&before), status(&huge), status(&after)], [serde_json::json!("done"), serde_json::Value::Null, serde_json::json!("done")]);
+}
+
 /// An agent that leaves out `--agent` gets an agent it can follow, not a shell.
 #[tokio::test]
 async fn a_session_an_agent_opens_without_naming_an_agent_runs_one() {
