@@ -519,19 +519,24 @@ export function copyRow(l: Pick<WikiList, "set_aside">, copy: WikiSetAside): Cop
   return copiesOf(l, copy.page).find((c) => c.copy.id === copy.id) ?? copyRows([copy], [])[0];
 }
 
-/** Whether an open copy's page was deleted. A list that is not whole may only leave it out: then as `before`. */
-export function pageGone(l: Pick<WikiList, "pages" | "more"> | null, path: string, before: boolean): boolean {
-  if (!l || l.pages.some((p) => p.path === path)) return false;
-  return l.more ? before : true;
+/** What the list says of an open copy's page: listed, deleted, or only not listed, as a list that is not whole may leave it out. */
+export function copyPage(l: Pick<WikiList, "pages" | "more"> | null, path: string): "listed" | "deleted" | "not_listed" {
+  if (l?.pages.some((p) => p.path === path)) return "listed";
+  return !l || l.more ? "not_listed" : "deleted";
+}
+
+/** A copy whose page the list lacks, with what its row says of that page. */
+export interface MissingCopy extends CopyRow {
+  why: "Page deleted" | "Page not listed";
 }
 
 /** The copies whose page is not in the list, newest first, or those whose old
- *  path holds `query`: the list's last group. None while the list is not
- *  whole, as their pages may be among those it leaves out. */
-export function copiesOfDeleted(l: Pick<WikiList, "pages" | "more" | "set_aside" | "bad_names">, query = ""): CopyRow[] {
-  if (l.more) return [];
+ *  path holds `query`: the list's last group. While the list is not whole
+ *  none of them is called deleted. */
+export function copiesOfMissing(l: Pick<WikiList, "pages" | "more" | "set_aside" | "bad_names">, query = ""): MissingCopy[] {
   const listed = new Set(l.pages.map((p) => p.path));
-  return copyRows((l.set_aside ?? []).filter((c) => !listed.has(c.page) && holds(c.page, query)), l.bad_names ?? []);
+  const rows = copyRows((l.set_aside ?? []).filter((c) => !listed.has(c.page) && holds(c.page, query)), l.bad_names ?? []);
+  return rows.map((r) => ({ ...r, why: l.more ? "Page not listed" : "Page deleted" }));
 }
 
 /** The wiki path a copy set aside is read by. */
@@ -542,8 +547,8 @@ export function badNames(l: Pick<WikiList, "bad_names">, query = ""): string[] {
   return (l.bad_names ?? []).filter((n) => holds(n, query));
 }
 
-/** What a name no host sends says under it. */
-export const BAD_NAME_HINT = "This name can't be used on other hosts. Rename the file to sync it.";
+/** What a name no host sends says under it: true of a bad name, a link and an unknown project's file alike, as the daemon does not say which it is. */
+export const BAD_NAME_HINT = "Not sent to other hosts because of its name, type or folder.";
 
 /** A file's path as plain text: control, bidi and invisible characters as `\u{202e}`. */
 export function visibleName(path: string): string {

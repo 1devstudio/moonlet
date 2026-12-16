@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { markParts } from "./artifacts";
 import { firstPage, groupLabel, headLine, pageCount, shownRows, historyGo, historyStep, searchLine, searchNote, unavailableLine, hitGroups, wikiLink, isStale, staleSince, longDate, pageTitle, readFailHint, rowLabel, shortAge, wikiGroups } from "./teamWiki";
-import { askAgainIn, badNames, copiesOf, copyRow, pageGone, copiesOfDeleted, middleCut, splitAtHistory, visibleName } from "./teamWiki";
+import { BAD_NAME_HINT, askAgainIn, badNames, copiesOf, copyPage, copyRow, copiesOfMissing, middleCut, splitAtHistory, visibleName } from "./teamWiki";
 import { changedLine, latestLine, syncLine, withoutMarker } from "./teamWiki";
 import { ageWords, hitText, listAgain, permanentLine, readerStaleSince, listAgainAfterFailure, NO_READS, readFinished, readStarted } from "./teamWiki";
 
@@ -596,7 +596,7 @@ describe("copies set aside (10)", () => {
   });
 
   it("lists apart the copies of pages the list lacks, with the time when one path has two of a day", () => {
-    expect(copiesOfDeleted(list).map((c) => [c.copy.id, c.day, c.host])).toEqual([
+    expect(copiesOfMissing(list).map((c) => [c.copy.id, c.day, c.host])).toEqual([
       ["eeeeeeeeeeeeeeee", "6 Dec 2026", "studio-mac"],
       ["cccccccccccccccc", "5 Dec 2026, 13:47", "studio-mac"],
       ["dddddddddddddddd", "5 Dec 2026, 09:05", "air"],
@@ -604,16 +604,22 @@ describe("copies set aside (10)", () => {
   });
 
   it("finds them by their old path, in any letter case", () => {
-    expect(copiesOfDeleted(list, " SHOP/old ").map((c) => c.copy.id)).toEqual(["eeeeeeeeeeeeeeee"]);
-    expect(copiesOfDeleted(list, "naming")).toEqual([]);
+    expect(copiesOfMissing(list, " SHOP/old ").map((c) => c.copy.id)).toEqual(["eeeeeeeeeeeeeeee"]);
+    expect(copiesOfMissing(list, "naming")).toEqual([]);
   });
 
   it("gives a copy back to its page once the page is listed again", () => {
-    expect(copiesOfDeleted({ ...list, pages: [...list.pages, page("team/gone.md", "Gone")] }).map((c) => c.copy.page)).toEqual(["projects/shop/old.md"]);
+    expect(copiesOfMissing({ ...list, pages: [...list.pages, page("team/gone.md", "Gone")] }).map((c) => c.copy.page)).toEqual(["projects/shop/old.md"]);
   });
 
-  it("calls no page deleted when the list is not whole", () => {
-    expect(copiesOfDeleted({ ...list, more: true })).toEqual([]);
+  it("says their page was deleted, or only that it is not listed when the list is not whole", () => {
+    expect(copiesOfMissing(list).map((c) => c.why)).toEqual(["Page deleted", "Page deleted", "Page deleted"]);
+    expect(copiesOfMissing({ ...list, more: true }).map((c) => [c.copy.page, c.why])).toEqual([
+      ["projects/shop/old.md", "Page not listed"],
+      ["team/gone.md", "Page not listed"],
+      ["team/gone.md", "Page not listed"],
+    ]);
+    expect(copiesOfMissing({ ...list, more: true }, "old").map((c) => c.why)).toEqual(["Page not listed"]);
   });
 
   it("gives an open copy its row, its time included, also once the list lacks it", () => {
@@ -622,16 +628,16 @@ describe("copies set aside (10)", () => {
     expect(copyRow({}, list.set_aside[3]).host).toBe("air");
   });
 
-  it("calls an open copy's page gone when a whole list lacks it, and keeps what it said while the list is not whole", () => {
-    expect(pageGone(list, "team/gone.md", false)).toBe(true);
-    expect(pageGone(list, "team/naming.md", true)).toBe(false);
-    expect(pageGone({ ...list, more: true }, "team/gone.md", true)).toBe(true);
-    expect(pageGone({ ...list, more: true }, "team/gone.md", false)).toBe(false);
-    expect(pageGone(null, "team/gone.md", false)).toBe(false);
+  it("says whether an open copy's page is listed, deleted, or only not listed, the list not being whole", () => {
+    expect(copyPage(list, "team/naming.md")).toBe("listed");
+    expect(copyPage(list, "team/gone.md")).toBe("deleted");
+    expect(copyPage({ ...list, more: true }, "team/naming.md")).toBe("listed");
+    expect(copyPage({ ...list, more: true }, "team/gone.md")).toBe("not_listed");
+    expect(copyPage(null, "team/gone.md")).toBe("not_listed");
   });
 
   it("never opens a copy whose old path is now a name no host sends", () => {
-    expect(copiesOfDeleted({ ...list, bad_names: ["team/gone.md"] }).map((c) => [c.copy.page, c.opens])).toEqual([
+    expect(copiesOfMissing({ ...list, bad_names: ["team/gone.md"] }).map((c) => [c.copy.page, c.opens])).toEqual([
       ["projects/shop/old.md", true],
       ["team/gone.md", false],
       ["team/gone.md", false],
@@ -640,6 +646,10 @@ describe("copies set aside (10)", () => {
 });
 
 describe("names no host sends (10)", () => {
+  it("says why without naming one cause, as the daemon gives none", () => {
+    expect(BAD_NAME_HINT).toBe("Not sent to other hosts because of its name, type or folder.");
+  });
+
   it("shows control, bidi and invisible characters as escapes, and nothing else changed", () => {
     expect(visibleName("team/Rules.md")).toBe("team/Rules.md");
     expect(visibleName("team/a\u202etxt.exe\n\u200b.md")).toBe("team/a\\u{202e}txt.exe\\u{a}\\u{200b}.md");

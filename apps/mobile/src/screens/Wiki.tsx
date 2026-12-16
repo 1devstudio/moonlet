@@ -8,12 +8,12 @@ import { DaemonError, rpc } from "@desktop/lib/daemon";
 import { markParts } from "@desktop/lib/artifacts";
 import { openableUrl, renderWikiMarkdown } from "@desktop/lib/markdown";
 import type { WikiHits, WikiList, WikiPage, WikiSetAside, WikiText } from "@desktop/lib/protocol";
-import { BAD_NAME_HINT, type CopyRow, type WikiCall, askAgainIn, badNames, changedLine, copiesOf, copiesOfDeleted, copyPath, copyRow, hitGroups, isStale, type ListAgain, listAgain, type OpenRead, latestLine, listAgainAfterFailure, listWiki, longDate, middleCut, pageGone, permanentLine, readerStaleSince, pageTitle, readWikiPage, searchLine, searchNote, searchWiki, shortAge, splitAtHistory, syncLine, unavailableLine, visibleName, wikiGroups, wikiLink, withoutMarker } from "@desktop/lib/teamWiki";
+import { BAD_NAME_HINT, type MissingCopy, type WikiCall, askAgainIn, badNames, changedLine, copiesOf, copiesOfMissing, copyPage, copyPath, copyRow, hitGroups, isStale, type ListAgain, listAgain, type OpenRead, latestLine, listAgainAfterFailure, listWiki, longDate, middleCut, permanentLine, readerStaleSince, pageTitle, readWikiPage, searchLine, searchNote, searchWiki, shortAge, splitAtHistory, syncLine, unavailableLine, visibleName, wikiGroups, wikiLink, withoutMarker } from "@desktop/lib/teamWiki";
 import { ProjectMarkView } from "@desktop/components/SessionRowView";
 import { type Screen, showScreen, useApp } from "../lib/app";
 import { errorText } from "../lib/busy";
 import { useNow } from "../lib/now";
-import { backFromCopy, backLabel, badNameLabel, copyLabel, deletedCopyLabel, hitLabel, hostTrouble, keptVersion, offersWiki, voiceOverLabel, shownTitle, wikiRowText, withoutTitle } from "../lib/wiki";
+import { backFromCopy, backLabel, badNameLabel, copyLabel, missingCopyLabel, hitLabel, hostTrouble, keptVersion, offersWiki, voiceOverLabel, shownTitle, wikiRowText, withoutTitle } from "../lib/wiki";
 import { Btn, cx } from "../components/ui";
 
 type WikiScreenRef = Extract<Screen, { kind: "wiki" }>;
@@ -165,9 +165,9 @@ function CopyButton({ label, onOpen, children }: { label: string; onOpen: () => 
   );
 }
 
-/** The list's last groups, or a search's: the names no host sends, then the copies whose page was deleted. */
-function Leftovers({ bad, copies, onCopy }: { bad: string[]; copies: CopyRow[]; onCopy: (c: WikiSetAside) => void }) {
-  const said = (c: CopyRow) => `Page deleted · set aside ${c.day} from ${c.host}`;
+/** The list's last groups, or a search's: the names no host sends, then the copies whose page the list lacks. */
+function Leftovers({ bad, copies, onCopy }: { bad: string[]; copies: MissingCopy[]; onCopy: (c: WikiSetAside) => void }) {
+  const said = (c: MissingCopy) => `${c.why} · set aside ${c.day} from ${c.host}`;
   return (
     <>
       {bad.length > 0 && (
@@ -186,12 +186,12 @@ function Leftovers({ bad, copies, onCopy }: { bad: string[]; copies: CopyRow[]; 
           <Box label="Set-aside copies">
             {copies.map((c) =>
               c.opens ? (
-                <CopyButton key={c.copy.id} label={deletedCopyLabel(c)} onOpen={() => onCopy(c.copy)}>
+                <CopyButton key={c.copy.id} label={missingCopyLabel(c)} onOpen={() => onCopy(c.copy)}>
                   <CutPath path={c.copy.page} />
                   <span className="text-[13px] leading-snug text-muted">{said(c)}</span>
                 </CopyButton>
               ) : (
-                <BadNameRow key={c.copy.id} name={c.copy.page} label={deletedCopyLabel(c)} hint={said(c)} />
+                <BadNameRow key={c.copy.id} name={c.copy.page} label={missingCopyLabel(c)} hint={said(c)} />
               ),
             )}
           </Box>
@@ -326,7 +326,7 @@ function ListBody({ screen, list, error, reload }: { screen: WikiScreenRef; list
   if (!list) return <Skeleton />;
   const found = hits ? hitGroups(hits.found.hits, pages) : null;
   const bad = badNames(list, hits?.query);
-  const copies = copiesOfDeleted(list, hits?.query);
+  const copies = copiesOfMissing(list, hits?.query);
   const leftovers = <Leftovers bad={bad} copies={copies} onCopy={(c) => open(c.page, c)} />;
   return (
     <div className="flex flex-col pt-2">
@@ -552,26 +552,25 @@ function PageView({ screen, path }: { screen: WikiScreenRef; path: string }) {
   );
 }
 
-/** A copy set aside, read only, under a bar that says so: of a page that is still there, or of one deleted. */
+/** A copy set aside, read only, under a bar that says so: of a page that is listed, or of one deleted or not listed. */
 function CopyView({ screen, path, copy }: { screen: WikiScreenRef; path: string; copy: WikiSetAside }) {
   const { host, workspace } = screen;
   const { read, again } = useRead(host, workspace, copyPath(copy));
   const { list } = useWikiList(host, workspace, { kept: true, watch: true });
   const pages = list?.pages ?? [];
-  const before = useRef(false);
-  const deleted = pageGone(list, path, before.current);
-  useEffect(() => void (before.current = deleted), [deleted]);
+  const of = copyPage(list, path);
+  const missing = of !== "listed";
   const row = copyRow(list ?? {}, copy);
   const title = useRef<HTMLHeadingElement>(null);
   useEffect(() => title.current?.focus(), []);
   return (
     <>
-      <BackBar screen={{ ...screen, from: backFromCopy(screen, deleted) }} />
+      <BackBar screen={{ ...screen, from: backFromCopy(screen, missing) }} />
       <div className="flex min-h-[44px] flex-none flex-wrap items-center gap-x-2 border-y border-[#4a3b17] bg-[#2a2210] px-4 text-[13.5px]">
         <GitCompare size={15} className="flex-none text-blocked" aria-hidden="true" />
-        {deleted ? (
+        {missing ? (
           <span className="flex min-w-0 flex-1 flex-col gap-0.5 py-2">
-            <span>Set-aside copy of a deleted page</span>
+            <span>{of === "deleted" ? "Set-aside copy of a deleted page" : "Set-aside copy of a page that isn't listed"}</span>
             <span className="text-[12.5px] text-muted [overflow-wrap:anywhere]">{`Set aside ${row.day} from ${row.host} · read only`}</span>
           </span>
         ) : (
@@ -588,11 +587,11 @@ function CopyView({ screen, path, copy }: { screen: WikiScreenRef; path: string;
       </div>
       <div className="scroll min-h-0 flex-1 overflow-x-hidden px-4" style={BELOW}>
         <article aria-label="Set-aside copy" className="flex flex-col gap-1 pt-3">
-          {!deleted && <PathLine path={path} />}
+          {!missing && <PathLine path={path} />}
           <h1 ref={title} tabIndex={-1} className="m-0 text-[20px] leading-tight font-semibold outline-none [overflow-wrap:anywhere]">
-            <bdi>{deleted ? visibleName(path) : shownTitle(path, pages)}</bdi>
+            <bdi>{missing ? visibleName(path) : shownTitle(path, pages)}</bdi>
           </h1>
-          {!deleted && <span className="text-[13px] text-muted [overflow-wrap:anywhere]">{`Changed ${longDate(copy.at)} on ${row.host}`}</span>}
+          {!missing && <span className="text-[13px] text-muted [overflow-wrap:anywhere]">{`Changed ${longDate(copy.at)} on ${row.host}`}</span>}
           <PageBody screen={screen} path={path} read={read} pages={pages} onRetry={again} />
         </article>
       </div>
