@@ -356,7 +356,8 @@ pub struct Head {
     /// Each stamp clamped, by the stamp it was taken as, and each of a text
     /// the head had already, by the stamp of the version it kept (X142 12):
     /// a change made on top of it before its author heard back names the
-    /// first as its base.
+    /// first as its base. Kept as long as the stamp it was taken as is in
+    /// the 30 days: for an older version such a change is set aside, not lost.
     pub taken_as: BTreeMap<Stamp, Stamp>,
     /// Of a host's record of its own wiki only, never of the head the
     /// central host hands out: the pages it does not write.
