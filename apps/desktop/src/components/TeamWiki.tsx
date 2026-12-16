@@ -8,6 +8,7 @@ import { markParts } from "../lib/artifacts";
 import { cx } from "../lib/cx";
 import { rpc } from "../lib/daemon";
 import { openableUrl, renderWikiMarkdown } from "../lib/markdown";
+import { fromOtherDialog } from "../lib/modal";
 import type { WikiHits, WikiList, WikiPage, WikiSetAside } from "../lib/protocol";
 import { errorMessage, errorToast, useStore } from "../lib/store";
 import {
@@ -42,10 +43,13 @@ import {
   listWiki,
   pageTitle,
   permanentLine,
+  newerChange,
+  purgeAction,
   purgeOf,
   purgeRule,
   purgeWiki,
   readFailHint,
+  readAgainStarted,
   readFinished,
   readStarted,
   readWikiPage,
@@ -203,9 +207,9 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
   }, [list, call, workspace, failedAsks, openKey, take]);
 
   const readPage = useCallback(
-    (path: string) => {
+    (path: string, again = false) => {
       const n = ++readCount.current;
-      setReads((r) => readStarted(r, path, n));
+      setReads((r) => (again ? readAgainStarted : readStarted)(r, path, n));
       readWikiPage(call, workspace, path).then(
         (read) => setReads((r) => readFinished(r, path, n, { read })),
         (e) => setReads((r) => readFinished(r, path, n, { error: errorMessage(e) })),
@@ -251,6 +255,8 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // The purge dialog has the keys while it is open.
+      if (fromOtherDialog(e, null)) return;
       const typing = e.target instanceof HTMLElement && (e.target.closest("input, textarea, [contenteditable]") !== null);
       if (e.key === "/" && !typing && !e.metaKey && !e.ctrlKey) {
         e.preventDefault();
@@ -283,6 +289,11 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
 
   const pages = list?.pages ?? [];
   const current = pages.find((p) => p.path === pagePath);
+  // The page changed since it was read: its marks are of the new text, so read that.
+  const newer = newerChange(page, current);
+  useEffect(() => {
+    if (newer !== null && shown) readPage(shown, true);
+  }, [newer, shown, readPage]);
   const bad = list ? badNames(list, hits?.query) : [];
   const gone = list ? copiesOfMissing(list, hits?.query) : [];
   const empty = !!list && pages.length === 0 && !list.bad_names?.length && !list.set_aside?.length;
@@ -318,23 +329,27 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
     if (asking?.from instanceof HTMLElement && asking.from.isConnected) asking.from.focus();
     setAsking(null);
   };
+  // As they are once the daemon has answered: the dialog may be closed, or another open, by then.
+  const latest = useRef({ asking, opened });
+  latest.current = { asking, opened };
   const purge = async (p: Purge) => {
     await purgeWiki(call, workspace, p);
     const path = p.kind === "wiki" ? null : p.path;
     purges.current = [...purges.current, { path, at: Date.now() }];
     setList((l) => l && lessPurged(l, purges.current, Date.now()).list);
-    const copies = [...opened].filter(([, c]) => path === null || c.page === path).map(([read]) => read);
+    const copies = [...latest.current.opened].filter(([, c]) => path === null || c.page === path).map(([read]) => read);
     setHistory((h) => historyWithout(h, new Set(path === null ? h.paths : [path, ...copies])));
-    // The page's own ⋯ goes with it: the focus goes to the wiki's title. A dialog opened since stays.
-    if (asking) wikiHead.current?.focus();
-    setAsking((a) => (a === asking ? null : a));
+    // Closed while it ran: the focus and a dialog opened since stay.
+    if (latest.current.asking !== asking) return;
+    // The page's own ⋯ goes with it: the focus goes to the wiki's title.
+    wikiHead.current?.focus();
+    setAsking(null);
   };
   /** The ⋯ of a purge at `path`, null for the whole wiki; none when there is nothing to purge there. */
   const purgeMenu = (path: string | null) => {
     const of = list && rule && purgeOf(list, path);
     if (!rule || !of) return null;
-    const label = of.kind === "wiki" ? "Purge wiki…" : of.kind === "copies" ? "Purge copies…" : "Purge page…";
-    const items: MenuItem[] = [{ label, danger: true, disabled: rule.disabled, onSelect: () => setAsking({ path, from: document.activeElement }) }];
+    const items: MenuItem[] = [{ label: `${purgeAction(of)}…`, danger: true, disabled: rule.disabled, onSelect: () => setAsking({ path, from: document.activeElement }) }];
     return (
       <Menu
         align="right"
@@ -525,6 +540,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
     );
   };
 
+  const synced = connected && !listError ? list : null;
   const group = current ? groupLabel(current) : null;
   return (
     <Pane className="flex h-full flex-col">
@@ -543,7 +559,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
         </div>
       )}
       {/* With the host itself out of reach, what it last said of its sync says nothing. */}
-      <SyncLine list={connected && !listError ? list : null} now={now} />
+      <SyncLine list={synced} now={now} />
       {listError ? (
         <div className="p-5">
           <Alert tone="error" title="Couldn't read the wiki on this Mac">
@@ -622,7 +638,7 @@ export function TeamWiki({ host, workspace }: { host: string; workspace: string 
           </section>
         </div>
       )}
-      {asking && list && <PurgeDialog list={list} path={asking.path} workspace={name} onPurge={purge} onClose={closeAsking} />}
+      {asking && list && <PurgeDialog list={list} sync={synced ?? {}} path={asking.path} workspace={name} onPurge={purge} onClose={closeAsking} />}
     </Pane>
   );
 }

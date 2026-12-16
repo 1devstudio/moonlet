@@ -7,10 +7,11 @@ import { type Purge, purgeConfirmed, purgeOf, purgeWords } from "../lib/teamWiki
 import { Alert } from "./WikiParts";
 import { ConfirmDialog, Field, inputCls } from "./ui";
 
-/** `path` is what was picked, null for the whole wiki. While it is open the
+/** `path` is what was picked, null for the whole wiki; `sync` is what
+ *  the sync line shows. While it is open the
  *  dialog follows the list: a page back at the path of its copies is what is
  *  purged then, and a host that goes offline is named. */
-export function PurgeDialog({ list, path, workspace, onPurge, onClose }: { list: WikiList; path: string | null; workspace: string; onPurge: (p: Purge) => Promise<void>; onClose: () => void }) {
+export function PurgeDialog({ list, sync, path, workspace, onPurge, onClose }: { list: WikiList; sync: Pick<WikiList, "sync" | "offline_hosts">; path: string | null; workspace: string; onPurge: (p: Purge) => Promise<void>; onClose: () => void }) {
   const [typed, setTyped] = useState("");
   const [running, setRunning] = useState<Purge | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -28,7 +29,7 @@ export function PurgeDialog({ list, path, workspace, onPurge, onClose }: { list:
   }, []);
   const purge = running ?? now ?? last;
   if (!purge) return null;
-  const words = purgeWords(purge, workspace, list);
+  const words = purgeWords(purge, workspace, sync);
   const go = () => {
     setRunning(purge);
     setError(null);

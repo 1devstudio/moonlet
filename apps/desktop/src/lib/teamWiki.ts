@@ -391,6 +391,16 @@ export function readStarted(r: WikiReads, path: string, n: number): WikiReads {
   return { ...r, page: { path }, latest: { ...r.latest, [path]: n } };
 }
 
+/** Read `n` of the page shown starts again, its text staying until the new one is read. */
+export function readAgainStarted(r: WikiReads, path: string, n: number): WikiReads {
+  return { ...r, latest: { ...r.latest, [path]: n } };
+}
+
+/** The change the list gives an open page when that is newer than the text shown, so it is read again; else null. */
+export function newerChange(page: PageState | null, listed: WikiPage | undefined): number | null {
+  return page?.read && listed?.path === page.path && listed.changed > page.read.changed ? listed.changed : null;
+}
+
 /** Read `n` of `path` ended: only a page's latest read changes the reader or its row's mark, whatever order reads end in. */
 export function readFinished(r: WikiReads, path: string, n: number, outcome: { read: WikiText } | { error: string }): WikiReads {
   if (r.latest[path] !== n) return r;
@@ -599,6 +609,11 @@ export function purgeRule(l: Pick<WikiList, "pages" | "set_aside">, account: Pic
   return account.central === null ? {} : { disabled: `Only the central host, ${hostName(account.central, "another host")}, can purge` };
 }
 
+const PURGE_ACTIONS: Record<Purge["kind"], string> = { page: "Purge page", copies: "Purge copies", wiki: "Purge wiki" };
+
+/** A purge's button, and with "…" its menu item. */
+export const purgeAction = (p: Purge) => PURGE_ACTIONS[p.kind];
+
 /** What the purge dialog says. */
 export interface PurgeWords {
   title: string;
@@ -621,21 +636,22 @@ export function purgeWords(p: Purge, workspace: string, l: Pick<WikiList, "sync"
       : away.length === 1
         ? `${hostName(away[0].host, "The central host")} is offline. If its work matters, cancel and let it sync first. Otherwise it removes ${what} when it's back.`
         : null;
+  const action = purgeAction(p);
   const end = "that other hosts haven't synced yet are removed too, and no copy is kept. It can't be undone.";
   if (p.kind === "wiki") {
     const all = one ? "its one page, along with its" : `all ${pageCount(p.pages, p.more)}, along with their`;
-    return { title: `Purge the whole wiki of ${workspace}?`, body: `This removes ${all} day copies and set-aside copies. Changes and new pages ${end}`, offline, action: "Purge wiki", failed: "Couldn't purge the wiki" };
+    return { title: `Purge the whole wiki of ${workspace}?`, body: `This removes ${all} day copies and set-aside copies. Changes and new pages ${end}`, offline, action, failed: "Couldn't purge the wiki" };
   }
   if (p.kind === "copies") {
     return {
       title: `Purge the copies of "${visibleName(p.path)}"?`,
       body: `This removes the page at this path from the wiki of ${workspace}, if there is one, along with all its set-aside copies and day copies, on every host. Changes to this page ${end}`,
       offline,
-      action: "Purge copies",
+      action,
       failed: "Couldn't purge the copies",
     };
   }
-  return { title: `Purge "${p.title}"?`, body: `This removes the page from the wiki of ${workspace}, along with its day copies and set-aside copies. Changes to it ${end}`, offline, action: "Purge page", failed: "Couldn't purge the page" };
+  return { title: `Purge "${p.title}"?`, body: `This removes the page from the wiki of ${workspace}, along with its day copies and set-aside copies. Changes to it ${end}`, offline, action, failed: "Couldn't purge the page" };
 }
 
 /** Whether a purge may go: the whole wiki's only once the workspace's name is typed. */

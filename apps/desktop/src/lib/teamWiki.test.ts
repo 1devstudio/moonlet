@@ -4,7 +4,7 @@ import { firstPage, groupLabel, headLine, pageCount, shownRows, historyGo, histo
 import { BAD_NAME_HINT, askAgainIn, badNames, copiesOf, copyPage, copyRow, copiesOfMissing, middleCut, splitAtHistory, visibleName } from "./teamWiki";
 import { changedLine, latestLine, syncLine, withoutMarker } from "./teamWiki";
 import { badNameLabel, copyLabel, missingCopyLabel } from "./teamWiki";
-import { historyWithout, lessPurged, purgeConfirmed, purgeOf, purgeRule, purgeWords } from "./teamWiki";
+import { historyWithout, lessPurged, newerChange, purgeAction, readAgainStarted, purgeConfirmed, purgeOf, purgeRule, purgeWords } from "./teamWiki";
 import { ageWords, hitText, listAgain, permanentLine, readerStaleSince, listAgainAfterFailure, NO_READS, readFinished, readStarted } from "./teamWiki";
 
 const page = (path: string, title: string, changed = 0, group?: "index" | "team" | "project", project?: string) => ({
@@ -862,5 +862,39 @@ describe("a row changed on two hosts (10b)", () => {
     expect(rowLabel(p, now)).toBe("Naming, changed 4 Dec 2026, changed on two hosts");
     expect(rowLabel({ ...p, changed: new Date(2026, 0, 2).getTime() }, now)).toBe("Naming, stale, no change since 2 Jan 2026, changed on two hosts");
     expect(rowLabel({ ...p, two_hosts: undefined }, now)).toBe("Naming, changed 4 Dec 2026");
+  });
+});
+
+describe("an open page that changed since it was read (10b)", () => {
+  const listed = page("team/naming.md", "Naming", 2000);
+  const read = (changed: number) => ({ path: "team/naming.md", read: { text: "# Naming\n", changed, cut: false } });
+
+  it("is read again at the change the list gives, when that is newer than the text shown", () => {
+    expect(newerChange(read(1000), listed)).toBe(2000);
+    expect(newerChange(read(2000), listed)).toBeNull();
+    expect(newerChange(read(3000), listed)).toBeNull();
+  });
+
+  it("is not while it is being read, when it could not be read, or when the list lacks it", () => {
+    expect(newerChange({ path: "team/naming.md" }, listed)).toBeNull();
+    expect(newerChange({ path: "team/naming.md", error: "no such page" }, listed)).toBeNull();
+    expect(newerChange(read(1000), undefined)).toBeNull();
+    expect(newerChange(null, listed)).toBeNull();
+    expect(newerChange({ ...read(1000), path: "conflicts/aaaaaaaaaaaaaaaa.md" }, listed)).toBeNull();
+  });
+
+  it("keeps its text on screen until the new one is read", () => {
+    const shown = readFinished(readStarted(NO_READS, "team/naming.md", 1), "team/naming.md", 1, { read: read(1000).read });
+    const again = readAgainStarted(shown, "team/naming.md", 2);
+    expect(again.page?.read?.changed).toBe(1000);
+    expect(readFinished(again, "team/naming.md", 2, { read: read(2000).read }).page?.read?.changed).toBe(2000);
+  });
+});
+
+describe("the menu's words for a purge (10b)", () => {
+  it("are the dialog's action", () => {
+    expect(purgeAction({ kind: "page", path: "team/naming.md", title: "Naming" })).toBe("Purge page");
+    expect(purgeAction({ kind: "copies", path: "team/gone.md" })).toBe("Purge copies");
+    expect(purgeAction({ kind: "wiki", pages: 13, more: false })).toBe("Purge wiki");
   });
 });
