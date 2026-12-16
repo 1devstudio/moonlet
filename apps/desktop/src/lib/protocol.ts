@@ -1109,6 +1109,35 @@ export interface WikiList {
   pages: WikiPage[];
   /** The wiki holds more than the 5,000 entries looked at, or than 4 MiB of pages. */
   more: boolean;
+  /** Whether team files are on, so the wiki goes between the account's hosts (12); absent from a daemon from before it: not known. */
+  team_files?: boolean;
+  /** On a member with team files on, while not in step with its central host (10a). */
+  sync?: WikiSync;
+  /** On the central host, its paired Macs not linked now (11). */
+  offline_hosts?: { host: string; since: number }[];
+  /** The copies set aside of pages changed on two hosts (7a). */
+  set_aside?: WikiSetAside[];
+  /** Files in the wiki no host sends, by path: names only, never to be opened (10a). */
+  bad_names?: string[];
+}
+
+/** How a member's wiki stands with its central host (X142 10a). */
+export interface WikiSync {
+  state: "offline" | "catching_up";
+  /** When it was last in step, ms; none if never since the daemon started. */
+  since?: number;
+  /** The central host's name; none from a build before. */
+  host?: string;
+}
+
+/** A copy set aside, `conflicts/<id>.md`: the version of `page` that `host` made at `at` and that lost (7a). */
+export interface WikiSetAside {
+  id: string;
+  page: string;
+  host: string;
+  at: number;
+  /** Its page's mark was cleared: kept 30 days from then. */
+  cleared?: boolean;
 }
 
 export interface WikiPage {
@@ -1126,6 +1155,10 @@ export interface WikiPage {
   pending?: boolean;
   /** Its Current part says `Permanent: yes` (5g): never shown stale. */
   permanent?: boolean;
+  /** The host whose change is the page's latest, and when, ms (10a). */
+  latest?: { host: string; at: number };
+  /** Changed on two hosts at once: the id of a copy set aside (7a). */
+  two_hosts?: string;
 }
 
 /** A wiki page, at most 1 MiB of it: `team.wiki_read`. */

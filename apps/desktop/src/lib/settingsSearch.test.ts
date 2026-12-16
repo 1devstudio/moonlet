@@ -30,6 +30,13 @@ const ctx: SearchContext = {
 const shown = (q: string) => searchSettings(q, ctx).map((r) => [r.before + r.hit + r.after, r.path, r.value]);
 
 describe("searching settings (X43)", () => {
+  it("finds each workspace's switch for syncing its wiki (X142)", () => {
+    expect(searchSettings("sync the wiki", ctx).map((r) => [r.path, r.setting])).toEqual([
+      ["Workspaces › Personal", "ws-wiki-sync"],
+      ["Workspaces › Acme", "ws-wiki-sync"],
+    ]);
+  });
+
   it("finds the daemon's login item by the names macOS uses (X56)", () => {
     for (const q of ["login items", "background items", "SMAppService"]) {
       expect(shown(q)).toEqual([["Start the moonlet daemon at login", "App › General › Background daemon", ""]]);

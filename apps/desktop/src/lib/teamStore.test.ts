@@ -76,6 +76,16 @@ describe("teamPageShown", () => {
   });
 });
 
+describe("openWiki", () => {
+  it("opens a host's wiki on a page when asked to, and the next time without one", () => {
+    openWiki("mini", "w1", { page: "team/naming.md" });
+    expect(useTeam.getState().wiki).toEqual({ host: "mini", workspace: "w1", page: "team/naming.md" });
+    openWiki("local", "w1");
+    expect(useTeam.getState().wiki).toEqual({ host: "local", workspace: "w1" });
+    useTeam.setState({ wiki: null });
+  });
+});
+
 describe("readMemory (X133)", () => {
   it("answers the text of a file that was read, an empty one too", async () => {
     answers["team.memory_read"] = () => ({ text: "Likes short PRs.\n" });

@@ -289,6 +289,27 @@ describe("the demo Mac (X123)", () => {
       expect(call("demo-mac", "team.wiki", { workspace: "acme" })).toEqual({ available: true, pages: [], more: false });
     });
 
+    // X142 10
+    it("has a page changed on two hosts, its copy and a deleted page's to read, and a name no host sends", () => {
+      type List = { pages: { path: string; two_hosts?: string; latest?: { host: string; at: number } }[]; set_aside?: { id: string; page: string; host: string }[]; bad_names?: string[] };
+      const list = call<List>("demo-mac", "team.wiki", { workspace: "personal" });
+      const copies = list.set_aside ?? [];
+      expect(copies.map((c) => [c.id, c.page, c.host])).toEqual([
+        ["5f0c1d2e3a4b6978", "projects/storefront/checkout.md", "build-box"],
+        ["9a8b7c6d5e4f3021", "team/meeting-notes.md", "build-box"],
+      ]);
+      expect(list.pages.filter((p) => p.two_hosts).map((p) => [p.path, p.two_hosts, p.latest?.host])).toEqual([["projects/storefront/checkout.md", "5f0c1d2e3a4b6978", "Demo Mac"]]);
+      expect(list.pages.every((p) => p.latest)).toBe(true);
+      expect(list.bad_names).toEqual(["team/Launch Plan.md"]);
+
+      const read = (path: string) => call<{ text: string }>("demo-mac", "team.wiki_read", { workspace: "personal", path }).text;
+      expect(read("conflicts/5f0c1d2e3a4b6978.md")).toContain("Totals round half to even");
+      expect(read("projects/storefront/checkout.md")).toContain("conflicts/5f0c1d2e3a4b6978.md");
+      expect(read("conflicts/9a8b7c6d5e4f3021.md")).toContain("# Meeting notes");
+      expect(() => read("conflicts/ffffffffffffffff.md")).toThrow(expect.objectContaining({ code: "failed" }));
+      expect(() => read("team/Launch Plan.md")).toThrow(expect.objectContaining({ code: "failed" }));
+    });
+
     // X142: "re" is on lines 1, 3, 6, 8 and 16 of the release page; a page gives 3.
     it("says a wiki search left lines out, and refuses a workspace it does not know", () => {
       type Hits = { hits: { path: string; line: number }[]; more: boolean };
