@@ -7,7 +7,7 @@ import { DEFAULT_RULES } from "@desktop/lib/keepInStep";
 import type { Task } from "@desktop/lib/tasks";
 import type { TaskSnapshot } from "@desktop/lib/taskSnapshot";
 import { longDate } from "@desktop/lib/teamWiki";
-import type { BoardAsk, ChatItem, ChatState, Commit, Job, PermissionAsk, Project, PrStack, PullRequest, Section, Session, TeamAsk, Teammate, TerminalInfo, Workspace } from "@desktop/lib/protocol";
+import type { BoardAsk, ChatItem, ChatState, Commit, Job, PermissionAsk, Project, PrStack, PullRequest, Section, Session, TeamAsk, Teammate, TerminalInfo, WikiSetAside, Workspace } from "@desktop/lib/protocol";
 import type { HostEntry } from "./app";
 
 export const DEMO_MAC = "demo-mac";
@@ -50,6 +50,9 @@ export interface DemoHost {
   memory: Record<string, DemoMemory>;
   /** The team wiki's pages (X142) by workspace id, in the daemon's order: index, team/, projects/. */
   wiki: Record<string, DemoWikiPage[]>;
+  /** The copies set aside of wiki pages changed on two hosts, and the names no host sends (X142 10), by workspace id. */
+  wikiCopies: Record<string, (WikiSetAside & { text: string })[]>;
+  wikiBadNames: Record<string, string[]>;
 }
 
 export interface DemoWikiPage {
@@ -58,7 +61,12 @@ export interface DemoWikiPage {
   changed: number;
   /** Its Current part says `Permanent: yes` (5g). */
   permanent?: boolean;
+  /** Changed on two hosts: the id of its copy set aside (7a). */
+  two_hosts?: string;
 }
+
+const CHECKOUT_COPY = "5f0c1d2e3a4b6978";
+const NOTES_COPY = "9a8b7c6d5e4f3021";
 
 export interface DemoMemory {
   files: Record<string, string>;
@@ -123,8 +131,17 @@ function demoWiki(now: number): DemoWikiPage[] {
     { ...page("team/naming.md", 400, ["# Naming", "", "## Current", "", "Permanent: yes", "", "- Files and folders are named in kebab case: `release-checklist.md`.", "", "## History", "", `- ${on(400)} · Confirmed by the user as permanent.`]), permanent: true },
     page("team/onboarding.md", 150, ["# Onboarding a teammate", "", "## Current", "", "- A new teammate reads `TEAM.md` and this wiki's index first.", "", "## History", "", `- ${on(150)} · Page started.`]),
     page("team/release-process.md", 2, ["# Release process", "", "## Current", "", "- The phone app goes to TestFlight from Demo Mac every weekday at 18:00.", "- A release needs two approvals; see [Code review](code-review.md).", "", "![The release checklist](https://example.com/checklist.png)", "", "## History", "", `- ${on(2)} · Builds moved to Demo Mac.`, "", "## Sources", "", "- [Storefront pull request #128](https://github.com/acme/storefront/pull/128)"]),
-    page("projects/storefront/checkout.md", 1, ["# Checkout", "", "## Current", "", "- Totals round half up, to the cent, after tax.", "", "| Case | Before | After | Note |", "| --- | --- | --- | --- |", "| 0.125 | 0.12 | 0.13 | half up after tax, as the partner's invoices |", "", "```ts", "export const total = (cents: number, tax: number) => Math.round(cents * (1 + tax));", "```", "", "## History", "", `- ${on(1)} · Rounding after tax, SHOP-201.`]),
+    { ...page("projects/storefront/checkout.md", 1, [`> **Changed on two hosts.** The other version is in \`conflicts/${CHECKOUT_COPY}.md\` in this wiki. Keep what you want from it here, then delete this line.`, "# Checkout", "", "## Current", "", "- Totals round half up, to the cent, after tax.", "", "| Case | Before | After | Note |", "| --- | --- | --- | --- |", "| 0.125 | 0.12 | 0.13 | half up after tax, as the partner's invoices |", "", "```ts", "export const total = (cents: number, tax: number) => Math.round(cents * (1 + tax));", "```", "", "## History", "", `- ${on(1)} · Rounding after tax, SHOP-201.`]), two_hosts: CHECKOUT_COPY },
     page("projects/storefront/react-upgrades.md", 3, ["# React upgrades", "", "## Current", "", "- Upgrades need the whole test suite green before a pull request.", "", "## History", "", `- ${on(3)} · React 19 tested by Quinn.`, "", "## Sources", "", "- [Code review](../../team/code-review.md)"]),
+  ];
+}
+
+function demoWikiCopies(now: number): DemoHost["wikiCopies"][string] {
+  const DAY = 24 * 60 * MIN;
+  const on = (daysAgo: number) => longDate(now - daysAgo * DAY);
+  return [
+    { id: CHECKOUT_COPY, page: "projects/storefront/checkout.md", host: "build-box", at: now - DAY - 20 * MIN, text: `# Checkout\n\n## Current\n\n- Totals round half to even, to the cent, before tax.\n\n## History\n\n- ${on(1)} · Rounding before tax, SHOP-198.\n` },
+    { id: NOTES_COPY, page: "team/meeting-notes.md", host: "build-box", at: now - 4 * DAY, text: `# Meeting notes\n\n## Current\n\n- The weekly call is on Mondays at 10:00.\n\n## History\n\n- ${on(4)} · Moved to Mondays.\n` },
   ];
 }
 
@@ -622,6 +639,8 @@ export function demoWorld(now: number): Record<string, DemoHost> {
     sessions: [rounding, dark, react, guide],
     ...team,
     wiki: { personal: demoWiki(now) },
+    wikiCopies: { personal: demoWikiCopies(now) },
+    wikiBadNames: { personal: ["team/Launch Plan.md"] },
     terminals: [
       ...team.terminals,
       terminal(now, 1, rounding, { agent_state: "working", agent_message: "Running pnpm test src/checkout", last_output_at: now - 5_000 }),
@@ -683,6 +702,8 @@ export function demoWorld(now: number): Record<string, DemoHost> {
     teamAsks: [],
     memory: {},
     wiki: {},
+    wikiCopies: {},
+    wikiBadNames: {},
   };
 
   return { [DEMO_MAC]: mac, [DEMO_BOX]: box };

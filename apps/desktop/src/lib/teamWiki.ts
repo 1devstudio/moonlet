@@ -1,6 +1,6 @@
 // The team wiki's page (X142 phase 4): grouping, titles, dates and search
 // hits. No desktop-only imports, so the phone can use it through @desktop.
-import type { WikiHits, WikiList, WikiPage, WikiText } from "./protocol";
+import type { WikiHits, WikiList, WikiPage, WikiSetAside, WikiText } from "./protocol";
 
 export interface WikiGroup {
   /** "index", "team" or `project:<name>`. */
@@ -399,4 +399,164 @@ export function readFinished(r: WikiReads, path: string, n: number, outcome: { r
   else failed.delete(path);
   const page = r.page?.path === path ? { path, ...outcome } : r.page;
   return { ...r, page, failed };
+}
+
+// What the list says of the sync (X142 10). Host names, paths and file names
+// are plain text: never Markdown, HTML or a link.
+
+/** A time of day in this machine's time zone: "14:02". */
+function clockTime(ms: number): string {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+const sameDay = (a: number, b: number) => longDate(a) === longDate(b);
+
+/** A host's name as shown: without bidi controls; `none` when the daemon gave no name. */
+const hostName = (host: string | undefined, none: string) => withoutBidi(host ?? "").trim() || none;
+
+/** The one quiet line above the list: a host offline, or the central host being caught up with; null in step, and for the first second of catching up (`late` once that has passed), which most rounds take less than. Offline wins. */
+export function syncLine(l: Pick<WikiList, "sync" | "offline_hosts">, now: number, late = true): string | null {
+  const away = l.sync?.state === "offline" ? [l.sync] : (l.offline_hosts ?? []);
+  if (away.length > 1) return `${away.length} hosts are offline`;
+  if (away.length === 1) {
+    const { host, since } = away[0];
+    return `${hostName(host, "The central host")} is offline${since === undefined ? "" : ` since ${sameDay(since, now) ? clockTime(since) : longDate(since)}`}`;
+  }
+  return late && l.sync?.state === "catching_up" ? `Catching up with ${hostName(l.sync.host, "the central host")}…` : null;
+}
+
+/** How soon an open wiki asks for its list again, so the sync line and the marks come and go: 2 s while catching up, else 30 s, or sooner when `pages` wait to be indexed. */
+export function askAgainIn(l: Pick<WikiList, "sync">, pages: ListAgain | null): number {
+  return Math.min(l.sync?.state === "catching_up" ? 2000 : 30_000, pages?.delay ?? Infinity);
+}
+
+/** The line under an open page's title, `changed` its read's change time:
+ *  the latest change's day and host, while the list is of the text shown,
+ *  else the file's day alone; null when neither is known. */
+export function changedLine(changed: number | undefined, listed: WikiPage | undefined): string | null {
+  const latest = listedForRead(changed, listed) ? listed.latest : undefined;
+  if (latest) return `Changed ${longDate(latest.at)} on ${hostName(latest.host, "another host")}`;
+  const at = changed ?? listed?.changed;
+  return at === undefined ? null : `Changed ${longDate(at)}`;
+}
+
+/** The latest change of a page changed on two hosts: "Latest change on studio-mini at 14:02", or its day when that is not today. */
+export function latestLine(latest: NonNullable<WikiPage["latest"]>, now: number): string {
+  return `Latest change on ${hostName(latest.host, "another host")}${sameDay(latest.at, now) ? ` at ${clockTime(latest.at)}` : `, ${longDate(latest.at)}`}`;
+}
+
+/** The lines the host puts on top of a page changed on two hosts (7a), word for word as `marker` in `synced_transfer.rs` writes them. */
+const MARKER = /^(?:> \*\*Changed on two hosts\.\*\* The other version is in `conflicts\/[0-9a-f]{16}\.md` in this wiki\. Keep what you want from it here, then delete this line\.[ \t\r]*(?:\n|$))+/;
+
+/** A page's text without those lines: the app says it above the text. */
+export const withoutMarker = (text: string) => text.replace(MARKER, "");
+
+/** A History part's first line, as the daemon reads it (`part_lines` in `team_memory.rs`): the heading or the bold label. */
+const HISTORY_LINE = /^(?: {0,3}##[ \t]+history[ \t]*:?[ \t\r]*$|\*\*[ \t]*history[ \t]*:?[ \t]*\*\*)/i;
+const FENCE = /^ {0,3}(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}|~{3,})/;
+
+/** A page's text up to its History, and from there on; "" when it has none. Inside a code fence nothing counts. */
+export function splitAtHistory(text: string): [string, string] {
+  let fence: string | null = null;
+  let at = 0;
+  for (const line of text.split("\n")) {
+    if (fence !== null) {
+      const t = line.trim();
+      if (t.length >= fence.length && t === fence[0].repeat(t.length)) fence = null;
+    } else {
+      fence = FENCE.exec(line)?.[1] ?? null;
+      if (fence === null && HISTORY_LINE.test(line)) return [text.slice(0, at), text.slice(at)];
+    }
+    at += line.length + 1;
+  }
+  return [text, ""];
+}
+
+/** A copy set aside as its row shows it. */
+export interface CopyRow {
+  copy: WikiSetAside;
+  /** "5 Dec 2026", or "5 Dec 2026, 13:47" when its page has two of that day. */
+  day: string;
+  /** The same for a screen reader: "5 December 2026". */
+  longDay: string;
+  host: string;
+  /** Not when its old path is now a name no host sends: such a row opens nothing. */
+  opens: boolean;
+}
+
+function copyRows(copies: WikiSetAside[], bad: readonly string[]): CopyRow[] {
+  return [...copies]
+    .sort((a, b) => b.at - a.at)
+    .map((copy) => {
+      const d = new Date(copy.at);
+      const time = copies.some((c) => c !== copy && c.page === copy.page && sameDay(c.at, copy.at)) ? `, ${clockTime(copy.at)}` : "";
+      return {
+        copy,
+        day: longDate(copy.at) + time,
+        longDay: `${d.getDate()} ${LONG_MONTHS[d.getMonth()]} ${d.getFullYear()}${time}`,
+        host: hostName(copy.host, "another host"),
+        opens: !bad.includes(copy.page),
+      };
+    });
+}
+
+const LONG_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/** Whether a path holds `query`, as it is or as it is shown. */
+function holds(path: string, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  return path.toLowerCase().includes(q) || visibleName(path).toLowerCase().includes(q);
+}
+
+/** The copies set aside of page `path`, newest first: its History shows them. */
+export function copiesOf(l: Pick<WikiList, "set_aside">, path: string): CopyRow[] {
+  return copyRows((l.set_aside ?? []).filter((c) => c.page === path), []);
+}
+
+/** An open copy's row, also once the list lacks the copy. */
+export function copyRow(l: Pick<WikiList, "set_aside">, copy: WikiSetAside): CopyRow {
+  return copiesOf(l, copy.page).find((c) => c.copy.id === copy.id) ?? copyRows([copy], [])[0];
+}
+
+/** Whether an open copy's page was deleted. A list that is not whole may only leave it out: then as `before`. */
+export function pageGone(l: Pick<WikiList, "pages" | "more"> | null, path: string, before: boolean): boolean {
+  if (!l || l.pages.some((p) => p.path === path)) return false;
+  return l.more ? before : true;
+}
+
+/** The copies whose page is not in the list, newest first, or those whose old
+ *  path holds `query`: the list's last group. None while the list is not
+ *  whole, as their pages may be among those it leaves out. */
+export function copiesOfDeleted(l: Pick<WikiList, "pages" | "more" | "set_aside" | "bad_names">, query = ""): CopyRow[] {
+  if (l.more) return [];
+  const listed = new Set(l.pages.map((p) => p.path));
+  return copyRows((l.set_aside ?? []).filter((c) => !listed.has(c.page) && holds(c.page, query)), l.bad_names ?? []);
+}
+
+/** The wiki path a copy set aside is read by. */
+export const copyPath = (c: Pick<WikiSetAside, "id">) => `conflicts/${c.id}.md`;
+
+/** The names in the wiki no host sends, or those that hold `query`. Each may be a planted link: shown, never opened. */
+export function badNames(l: Pick<WikiList, "bad_names">, query = ""): string[] {
+  return (l.bad_names ?? []).filter((n) => holds(n, query));
+}
+
+/** What a name no host sends says under it. */
+export const BAD_NAME_HINT = "This name can't be used on other hosts. Rename the file to sync it.";
+
+/** A file's path as plain text: control, bidi and invisible characters as `\u{202e}`. */
+export function visibleName(path: string): string {
+  return path.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => `\\u{${c.codePointAt(0)?.toString(16)}}`);
+}
+
+const NAME_WHOLE = 24;
+const NAME_END = 15;
+
+/** A path in two, to cut it in the middle: the first part may be cut short, the second (the file name, or a long one's end) shows whole. An escape of `visibleName` counts as one character. */
+export function middleCut(path: string): [string, string] {
+  const slash = path.lastIndexOf("/");
+  const name = path.slice(slash + 1).match(/\\u\{[0-9a-f]+\}|./gsu) ?? [];
+  const at = name.length <= NAME_WHOLE ? Math.max(slash, 0) : path.length - name.slice(-NAME_END).join("").length;
+  return [path.slice(0, at), path.slice(at)];
 }

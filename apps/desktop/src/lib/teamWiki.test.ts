@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { markParts } from "./artifacts";
 import { firstPage, groupLabel, headLine, pageCount, shownRows, historyGo, historyStep, searchLine, searchNote, unavailableLine, hitGroups, wikiLink, isStale, staleSince, longDate, pageTitle, readFailHint, rowLabel, shortAge, wikiGroups } from "./teamWiki";
+import { askAgainIn, badNames, copiesOf, copyRow, pageGone, copiesOfDeleted, middleCut, splitAtHistory, visibleName } from "./teamWiki";
+import { changedLine, latestLine, syncLine, withoutMarker } from "./teamWiki";
 import { ageWords, hitText, listAgain, permanentLine, readerStaleSince, listAgainAfterFailure, NO_READS, readFinished, readStarted } from "./teamWiki";
 
 const page = (path: string, title: string, changed = 0, group?: "index" | "team" | "project", project?: string) => ({
@@ -480,5 +482,183 @@ describe("permanent pages (5g)", () => {
     expect(permanentLine(old, undefined)).toBeNull();
     // Opened after it changed: the list's Permanent may be gone from this text.
     expect(permanentLine(old + 1, page)).toBeNull();
+  });
+});
+
+describe("the sync line (10)", () => {
+  const now = new Date(2026, 11, 5, 15, 30).getTime();
+  const today = new Date(2026, 11, 5, 14, 2).getTime();
+  const before = new Date(2026, 11, 3, 14, 2).getTime();
+
+  it("says which host is offline and since when, by the day when that is not today", () => {
+    expect(syncLine({ sync: { state: "offline", since: today, host: "studio-mini" } }, now)).toBe("studio-mini is offline since 14:02");
+    expect(syncLine({ sync: { state: "offline", since: before, host: "studio-mini" } }, now)).toBe("studio-mini is offline since 3 Dec 2026");
+    expect(syncLine({ sync: { state: "offline", host: "studio-mini" } }, now)).toBe("studio-mini is offline");
+    expect(syncLine({ sync: { state: "offline", since: today } }, now)).toBe("The central host is offline since 14:02");
+    expect(syncLine({ offline_hosts: [{ host: "studio-mac", since: today }] }, now)).toBe("studio-mac is offline since 14:02");
+    expect(syncLine({ offline_hosts: [{ host: "studio-mac", since: today }, { host: "air", since: before }] }, now)).toBe("2 hosts are offline");
+  });
+
+  it("says whom it catches up with, and nothing once in step", () => {
+    expect(syncLine({ sync: { state: "catching_up", since: today, host: "studio-mini" } }, now)).toBe("Catching up with studio-mini…");
+    expect(syncLine({ sync: { state: "catching_up" } }, now)).toBe("Catching up with the central host…");
+    expect(syncLine({}, now)).toBeNull();
+    expect(syncLine({ offline_hosts: [] }, now)).toBeNull();
+  });
+
+  it("holds back the catching up line for its first second, and no offline line", () => {
+    expect(syncLine({ sync: { state: "catching_up", host: "studio-mini" } }, now, false)).toBeNull();
+    expect(syncLine({ sync: { state: "catching_up", host: "studio-mini" } }, now, true)).toBe("Catching up with studio-mini…");
+    expect(syncLine({ sync: { state: "offline", host: "studio-mini" } }, now, false)).toBe("studio-mini is offline");
+  });
+
+  it("asks for an open wiki's list again every 2 s while catching up, else every 30 s, or sooner for a page not indexed yet", () => {
+    expect(askAgainIn({ sync: { state: "catching_up" } }, null)).toBe(2000);
+    expect(askAgainIn({ sync: { state: "offline" } }, null)).toBe(30_000);
+    expect(askAgainIn({}, null)).toBe(30_000);
+    expect(askAgainIn({}, { pending: "team/a.md", delay: 8000, since: 0 })).toBe(8000);
+    expect(askAgainIn({ sync: { state: "catching_up" } }, { pending: "team/a.md", delay: 8000, since: 0 })).toBe(2000);
+  });
+});
+
+describe("who changed a page last (10)", () => {
+  const now = new Date(2026, 11, 5, 15, 30).getTime();
+  const at = new Date(2026, 11, 3, 14, 2).getTime();
+  const taken = new Date(2026, 11, 4, 9, 0).getTime();
+  const listed = { ...page("team/naming.md", "Naming", taken), latest: { host: "studio-mini", at } };
+
+  it("gives the day and the host of the latest change, only when the list is of the text shown", () => {
+    expect(changedLine(taken, listed)).toBe("Changed 3 Dec 2026 on studio-mini");
+    expect(changedLine(undefined, listed)).toBe("Changed 3 Dec 2026 on studio-mini");
+    expect(changedLine(taken + 1, listed)).toBe("Changed 4 Dec 2026");
+    expect(changedLine(taken, { ...listed, latest: undefined })).toBe("Changed 4 Dec 2026");
+    expect(changedLine(taken, undefined)).toBe("Changed 4 Dec 2026");
+    expect(changedLine(undefined, undefined)).toBeNull();
+  });
+
+  it("gives the time of today's change on a page changed on two hosts, else its day", () => {
+    expect(latestLine({ host: "studio-mini", at: new Date(2026, 11, 5, 14, 2).getTime() }, now)).toBe("Latest change on studio-mini at 14:02");
+    expect(latestLine({ host: "studio-mini", at }, now)).toBe("Latest change on studio-mini, 3 Dec 2026");
+  });
+});
+
+describe("the line a page changed on two hosts starts with (7a)", () => {
+  const line = "> **Changed on two hosts.** The other version is in `conflicts/0123456789abcdef.md` in this wiki. Keep what you want from it here, then delete this line.";
+  it("is left out of the text shown, the app saying it above the text", () => {
+    expect(withoutMarker(`${line}\n# Naming\n\nText.\n`)).toBe("# Naming\n\nText.\n");
+    expect(withoutMarker(`${line} \r\n${line}\n# Naming\n`)).toBe("# Naming\n");
+  });
+
+  it("stays when it is not the first line, or not the line word for word", () => {
+    expect(withoutMarker(`# Naming\n${line}\n`)).toBe(`# Naming\n${line}\n`);
+    expect(withoutMarker("> **Changed on two hosts.** Mine.\n# Naming\n")).toBe("> **Changed on two hosts.** Mine.\n# Naming\n");
+  });
+});
+
+describe("a page's text parted at its History (10)", () => {
+  it("parts it before the History heading or bold label, in any case", () => {
+    expect(splitAtHistory("# A\n\n## Current\n\nText.\n\n## History\n\n- 1 Dec\n")).toEqual(["# A\n\n## Current\n\nText.\n\n", "## History\n\n- 1 Dec\n"]);
+    expect(splitAtHistory("Text.\n\n  ## history:\n- 1 Dec\n")).toEqual(["Text.\n\n", "  ## history:\n- 1 Dec\n"]);
+    expect(splitAtHistory("Text.\n\n**History**\n- 1 Dec\n")).toEqual(["Text.\n\n", "**History**\n- 1 Dec\n"]);
+    expect(splitAtHistory("Text.\n**History:** 1 Dec\n")).toEqual(["Text.\n", "**History:** 1 Dec\n"]);
+  });
+
+  it("puts everything before when there is no History, or only one inside a code fence", () => {
+    expect(splitAtHistory("# A\n\nThe ## History of it.\n")).toEqual(["# A\n\nThe ## History of it.\n", ""]);
+    const fenced = "- ```md\n  ## x\n## History\n  ```\n~~~\n## History\n```\n~~~\nText.\n";
+    expect(splitAtHistory(fenced)).toEqual([fenced, ""]);
+    expect(splitAtHistory(`${fenced}## History\n`)).toEqual([fenced, "## History\n"]);
+  });
+});
+
+describe("copies set aside (10)", () => {
+  const at = (day: number, h: number, m: number) => new Date(2026, 11, day, h, m).getTime();
+  const copy = (id: string, of: string, when: number, host = "studio-mac") => ({ id, page: of, host, at: when });
+  const list = {
+    pages: [page("team/naming.md", "Naming")],
+    more: false,
+    set_aside: [
+      copy("aaaaaaaaaaaaaaaa", "team/naming.md", at(3, 9, 5)),
+      copy("bbbbbbbbbbbbbbbb", "team/naming.md", at(5, 13, 47)),
+      copy("cccccccccccccccc", "team/gone.md", at(5, 13, 47)),
+      copy("dddddddddddddddd", "team/gone.md", at(5, 9, 5), "air"),
+      copy("eeeeeeeeeeeeeeee", "projects/shop/old.md", at(6, 8, 0)),
+    ],
+  };
+
+  it("lists a page's copies newest first, each with the day it was set aside and its host", () => {
+    expect(copiesOf(list, "team/naming.md").map((c) => [c.copy.id, c.day, c.longDay, c.host])).toEqual([
+      ["bbbbbbbbbbbbbbbb", "5 Dec 2026", "5 December 2026", "studio-mac"],
+      ["aaaaaaaaaaaaaaaa", "3 Dec 2026", "3 December 2026", "studio-mac"],
+    ]);
+    expect(copiesOf(list, "team/none.md")).toEqual([]);
+    expect(copiesOf({}, "team/naming.md")).toEqual([]);
+  });
+
+  it("lists apart the copies of pages the list lacks, with the time when one path has two of a day", () => {
+    expect(copiesOfDeleted(list).map((c) => [c.copy.id, c.day, c.host])).toEqual([
+      ["eeeeeeeeeeeeeeee", "6 Dec 2026", "studio-mac"],
+      ["cccccccccccccccc", "5 Dec 2026, 13:47", "studio-mac"],
+      ["dddddddddddddddd", "5 Dec 2026, 09:05", "air"],
+    ]);
+  });
+
+  it("finds them by their old path, in any letter case", () => {
+    expect(copiesOfDeleted(list, " SHOP/old ").map((c) => c.copy.id)).toEqual(["eeeeeeeeeeeeeeee"]);
+    expect(copiesOfDeleted(list, "naming")).toEqual([]);
+  });
+
+  it("gives a copy back to its page once the page is listed again", () => {
+    expect(copiesOfDeleted({ ...list, pages: [...list.pages, page("team/gone.md", "Gone")] }).map((c) => c.copy.page)).toEqual(["projects/shop/old.md"]);
+  });
+
+  it("calls no page deleted when the list is not whole", () => {
+    expect(copiesOfDeleted({ ...list, more: true })).toEqual([]);
+  });
+
+  it("gives an open copy its row, its time included, also once the list lacks it", () => {
+    expect(copyRow(list, list.set_aside[3]).day).toBe("5 Dec 2026, 09:05");
+    expect(copyRow({}, list.set_aside[3]).day).toBe("5 Dec 2026");
+    expect(copyRow({}, list.set_aside[3]).host).toBe("air");
+  });
+
+  it("calls an open copy's page gone when a whole list lacks it, and keeps what it said while the list is not whole", () => {
+    expect(pageGone(list, "team/gone.md", false)).toBe(true);
+    expect(pageGone(list, "team/naming.md", true)).toBe(false);
+    expect(pageGone({ ...list, more: true }, "team/gone.md", true)).toBe(true);
+    expect(pageGone({ ...list, more: true }, "team/gone.md", false)).toBe(false);
+    expect(pageGone(null, "team/gone.md", false)).toBe(false);
+  });
+
+  it("never opens a copy whose old path is now a name no host sends", () => {
+    expect(copiesOfDeleted({ ...list, bad_names: ["team/gone.md"] }).map((c) => [c.copy.page, c.opens])).toEqual([
+      ["projects/shop/old.md", true],
+      ["team/gone.md", false],
+      ["team/gone.md", false],
+    ]);
+  });
+});
+
+describe("names no host sends (10)", () => {
+  it("shows control, bidi and invisible characters as escapes, and nothing else changed", () => {
+    expect(visibleName("team/Rules.md")).toBe("team/Rules.md");
+    expect(visibleName("team/a\u202etxt.exe\n\u200b.md")).toBe("team/a\\u{202e}txt.exe\\u{a}\\u{200b}.md");
+    expect(visibleName("team/**b** <i>é</i>.md")).toBe("team/**b** <i>é</i>.md");
+  });
+
+  it("cuts a name in the middle, its file name or that one's end kept whole", () => {
+    expect(middleCut("projects/storefront/Release Notes.md")).toEqual(["projects/storefront", "/Release Notes.md"]);
+    expect(middleCut("Notes.txt")).toEqual(["", "Notes.txt"]);
+    expect(middleCut("team/a-very-long-name-that-goes-on-and-on.md")).toEqual(["team/a-very-long-name-that-go", "es-on-and-on.md"]);
+    // An escape is never cut in two.
+    expect(middleCut("team/Release plan\\u{202e}Notes of 12.md")).toEqual(["team/Release plan", "\\u{202e}Notes of 12.md"]);
+  });
+
+  it("finds them by name, in any letter case", () => {
+    const list = { bad_names: ["team/Rules.md", "team/notes.txt"] };
+    expect(badNames(list)).toEqual(["team/Rules.md", "team/notes.txt"]);
+    expect(badNames(list, " rules ")).toEqual(["team/Rules.md"]);
+    expect(badNames({}, "rules")).toEqual([]);
+    expect(badNames({ bad_names: ["team/a\u202eb.md"] }, "u{202e}")).toEqual(["team/a\u202eb.md"]);
   });
 });
