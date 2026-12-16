@@ -477,6 +477,25 @@ impl Origin {
     }
 }
 
+/// `repo.lookup` of GitHub's `acme/shop` makes the daemon run
+/// `git ls-remote` on its https and ssh addresses. Neither may leave the
+/// machine: https asks the refusing proxy, and the error names it.
+#[tokio::test]
+async fn a_scratch_daemons_git_never_reaches_the_network() {
+    // No `gh` on its PATH, whose API calls git's settings do not reach.
+    let (d, _) = central_with(&[("PATH", "/usr/bin:/bin")]).await;
+    let began = std::time::Instant::now();
+    let refused = d
+        .try_call(
+            "repo.lookup",
+            json!({ "repo": "acme/shop", "origin": "github.com/acme/shop" }),
+        )
+        .await
+        .unwrap_err();
+    assert!(refused.contains("127.0.0.1 port 9"), "{refused}");
+    assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
+}
+
 fn env_for(origin: &Origin) -> Vec<(String, String)> {
     vec![
         ("GIT_CONFIG_GLOBAL".to_string(), origin.config()),
@@ -486,7 +505,9 @@ fn env_for(origin: &Origin) -> Vec<(String, String)> {
 
 /// [`central`], with `origin`'s git config so it can clone `shop`, and a
 /// [`mac`] linked to it. The Mac's own git config is left alone: with the
-/// rule in it, git would name the origin by its local folder.
+/// rule in it, git would name the origin by its local folder. Its fetches of
+/// the https origin never reach GitHub all the same: every scratch daemon's
+/// git asks a proxy that refuses at once (`common::spawn`).
 async fn pair_of(origin: &Origin) -> (Daemon, String, Daemon) {
     let env = env_for(origin);
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
