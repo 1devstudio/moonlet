@@ -16,10 +16,11 @@ use serde_json::{Value, json};
 const BOOK: &str = "7d3f1c2a-5b8e-4e61-9a0f-2c4d6e8b1f37";
 const AIR: &str = "0b9e4f61-2a7c-4d3e-8f15-6c2a9d0e7b48";
 const MINI: &str = "0f6c2a9e-9d2b-4f5e-8f1a-2b3c4d5e6f70";
-const FAST: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "200"), ("MOONLET_TEST_WIKI_EVERY_MS", "200")];
+const FAST: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "200"), ("MOONLET_TEST_WIKI_EVERY_MS", "200"), ("MOONLET_TEST_WIKI_GAP_MS", "0")];
 /// Every timer ten minutes away: a round comes only from what triggers one
-/// (X142 8). Power simulation on, for the wake.
-const SLOW: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "600000"), ("MOONLET_TEST_WIKI_EVERY_MS", "600000"), ("MOONLET_TEST_POWER", "1")];
+/// (X142 8), and no gap: a link-up round at start ends before a page is
+/// written. Power simulation on, for the wake.
+const SLOW: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "600000"), ("MOONLET_TEST_WIKI_EVERY_MS", "600000"), ("MOONLET_TEST_WIKI_GAP_MS", "0"), ("MOONLET_TEST_POWER", "1")];
 
 /// Longer than two team checks several times over.
 const PAST_TWO_CHECKS: Duration = Duration::from_millis(3_000);
@@ -536,6 +537,86 @@ async fn a_page_change_starts_a_round_with_no_timer() {
     .await;
 }
 
+/// X142 10c: a member's round that panics ends only that round: the next
+/// ones take its page to the central host, and the log says a round ended
+/// early without the panic's words, which may name a page; nor does its
+/// stderr.
+#[tokio::test]
+async fn a_round_that_panics_leaves_the_next_rounds_and_its_words_out_of_the_log() {
+    let (mut mini, addr) = central().await;
+    let book = mac_with(BOOK, "Alex's MacBook Pro", json!({}), &[("MOONLET_TEST_TEAM_WATCH_MS", "200"), ("MOONLET_TEST_WIKI_EVERY_MS", "200"), ("MOONLET_TEST_WIKI_GAP_MS", "0"), ("MOONLET_TEST_WIKI_PANIC_ONCE", "stopped at team/secret-plans.md")]).await;
+    link(&book, &mini, &addr, "Alex's MacBook Pro").await;
+    for d in [&mini, &book] {
+        within(Duration::from_secs(10), "both known", || async { known(d).await == 2 }).await;
+    }
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book) = (wiki_of(&mini, &ws), wiki_of(&book, &ws));
+    std::fs::write(on_book.join("team/naming.md"), "# Naming\n").unwrap();
+    on(&mut mini, &ws).await;
+    within(Duration::from_secs(30), "the page on the central host", || async { text(&on_mini, "naming.md").is_some() }).await;
+    let log = std::fs::read_to_string(book.home.path().join("logs/moonletd.log")).unwrap();
+    assert!(log.contains("a wiki round ended early"), "the panic happened");
+    assert!(!log.contains("secret-plans"), "the panic's words are not logged");
+    let err = std::fs::read_to_string(book.home.path().join("logs/stderr.log")).unwrap();
+    assert!(err.contains("panicked"), "the panic is told on stderr: {err}");
+    assert!(!err.contains("secret-plans"), "with no words of it: {err}");
+}
+
+/// X142 10c: a panic whose line cannot be written to stderr still ends
+/// only its round: the daemon goes on, and the next round sends the page.
+#[tokio::test]
+async fn a_round_that_panics_with_stderr_gone_leaves_the_daemon_running() {
+    let (mut mini, addr) = central().await;
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("link.json"), json!({ "central": null, "worker": { "id": BOOK, "name": "Alex's MacBook Pro", "enabled": false } }).to_string()).unwrap();
+    // The daemon's stderr is a pipe whose only reader goes once it runs:
+    // every write to it fails from then on.
+    let stderr = home.path().join("logs/stderr.log");
+    std::fs::create_dir_all(stderr.parent().unwrap()).unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(&stderr).status().unwrap().success());
+    let reader = std::fs::OpenOptions::new().read(true).write(true).open(&stderr).unwrap();
+    let env: Vec<(&str, &str)> = [("MOONLET_MOBILE_ADDRS", "127.0.0.2"), ("MOONLET_TEST_LOAD", "0.5"), ("MOONLET_TEST_WIKI_PANIC_ONCE", "stopped")].into_iter().chain(FAST.iter().copied()).collect();
+    let book = Daemon::start(home, &env).await;
+    std::fs::remove_file(&stderr).unwrap();
+    drop(reader);
+    link(&book, &mini, &addr, "Alex's MacBook Pro").await;
+    for d in [&mini, &book] {
+        within(Duration::from_secs(10), "both known", || async { known(d).await == 2 }).await;
+    }
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book) = (wiki_of(&mini, &ws), wiki_of(&book, &ws));
+    std::fs::write(on_book.join("team/naming.md"), "# Naming\n").unwrap();
+    on(&mut mini, &ws).await;
+    within(Duration::from_secs(30), "the page on the central host", || async { text(&on_mini, "naming.md").is_some() }).await;
+    let log = std::fs::read_to_string(book.home.path().join("logs/moonletd.log")).unwrap();
+    assert!(log.contains("a wiki round ended early"), "the panic happened");
+}
+
+/// The member's puts `d`, the central host, has answered.
+fn puts_answered(d: &Daemon) -> usize {
+    std::fs::read_to_string(d.home.path().join("logs/moonletd.log")).unwrap_or_default().matches("method=\"folder.put\"").count()
+}
+
+/// X142 10c: a page changed every tenth of a second for three seconds
+/// starts rounds at least the gap apart, never one per change.
+#[tokio::test]
+async fn rounds_on_a_page_changing_all_the_time_run_at_least_the_gap_apart() {
+    const GAP: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "600000"), ("MOONLET_TEST_WIKI_EVERY_MS", "600000"), ("MOONLET_TEST_WIKI_QUIET_MS", "50"), ("MOONLET_TEST_WIKI_GAP_MS", "1500")];
+    let (mut mini, book, _air) = account_with(GAP).await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book) = (wiki_of(&mini, &ws), wiki_of(&book, &ws));
+    on(&mut mini, &ws).await;
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    let before = puts_answered(&mini);
+    for n in 0..30 {
+        std::fs::write(on_book.join("team/naming.md"), format!("# Naming\n{n}\n")).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    within(Duration::from_secs(10), "the last change on the central host", || async { text(&on_mini, "naming.md").as_deref() == Some("# Naming\n29\n") }).await;
+    let puts = puts_answered(&mini) - before;
+    assert!((1..=4).contains(&puts), "{puts} rounds in about three seconds");
+}
+
 /// X142 8: a Mac asleep while another member changed the wiki catches up
 /// as it wakes, with no step of the user's and every timer ten minutes
 /// away. (Its sleep here is `power.simulate`; how long it slept does not
@@ -583,7 +664,7 @@ async fn a_member_catches_up_with_the_wiki_when_its_link_comes_back() {
 
 /// Every timer short, and the wiki read again every second, so a day's
 /// copy edited by hand is found soon.
-const DAYS: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "200"), ("MOONLET_TEST_WIKI_EVERY_MS", "200"), ("MOONLET_TEST_WIKI_REREAD_MS", "1000")];
+const DAYS: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "200"), ("MOONLET_TEST_WIKI_EVERY_MS", "200"), ("MOONLET_TEST_WIKI_GAP_MS", "0"), ("MOONLET_TEST_WIKI_REREAD_MS", "1000")];
 
 /// Writes `text` as page `team/<page>` of day `day`'s copy of the wiki
 /// beside `wiki`.

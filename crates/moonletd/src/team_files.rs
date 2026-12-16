@@ -185,8 +185,9 @@ impl TeamFolders {
                 }
                 out
             }
-            // Only a panic: the folder is loaded again from its files.
-            Err(e) => Err(internal(e)),
+            // Only a panic: the folder is loaded again from its files. Its
+            // words never go out: they may name a page.
+            Err(_) => Err(RpcError::new("internal", "the synced folder's request stopped early")),
         }
     }
 
@@ -355,7 +356,7 @@ impl MemberFolders {
         .await;
         let (m, offer, mut p) = match first {
             Ok(r) => r,
-            Err(e) => return (Err(e.into()), Log::new("")),
+            Err(_) => return (Err(stopped_early()), Log::new("")),
         };
         let Some(mut m) = m else {
             self.note(ws, None);
@@ -416,9 +417,9 @@ impl MemberFolders {
                 (round, clock)
             }
             // Only a panic: the folder is loaded again from its files.
-            Err(e) => {
+            Err(_) => {
                 self.note(ws, None);
-                (Err(e.into()), Log::new(""))
+                (Err(stopped_early()), Log::new(""))
             }
         }
     }
@@ -450,6 +451,41 @@ impl MemberFolders {
     }
 }
 
+/// How many folder requests a member may make a minute (X142 10c): a
+/// day's copy is bundled whole at each `folder.day`, so few of those; a
+/// `folder.put` is not counted.
+pub const FOLDER_DAYS_A_MINUTE: u32 = 30;
+pub const FOLDER_REQUESTS_A_MINUTE: u32 = 600;
+
+/// Each member's folder requests in the current minute, by its log name.
+#[derive(Default)]
+pub struct FolderRate {
+    counts: std::sync::Mutex<HashMap<(String, bool), (u64, u32)>>,
+}
+
+impl FolderRate {
+    /// Whether `member` may make a `method` request now; counted when it
+    /// may. A `folder.put` always may: it takes the pack its offer already
+    /// sent, which would otherwise be left waiting.
+    pub fn allow(&self, member: &str, method: &str, now_ms: u64) -> bool {
+        if method == moonlet_proto::methods::FOLDER_PUT {
+            return true;
+        }
+        let day = method == moonlet_proto::methods::FOLDER_DAY;
+        let minute = now_ms / 60_000;
+        let most = if day { FOLDER_DAYS_A_MINUTE } else { FOLDER_REQUESTS_A_MINUTE };
+        let mut counts = self.counts.lock().unwrap();
+        // Only this minute's counts are kept.
+        counts.retain(|_, (at, _)| *at == minute);
+        let (_, n) = counts.entry((member.to_string(), day)).or_insert((minute, 0));
+        if *n >= most {
+            return false;
+        }
+        *n += 1;
+        true
+    }
+}
+
 /// The digest of each day's copy of a workspace's wiki this host has read
 /// (X142 9a): a day's copy is not read again until the wiki's re-read
 /// clears them, so a copy edited by hand is found then. A digest a day was
@@ -462,6 +498,9 @@ pub struct DayDigests {
     by: std::sync::Mutex<Option<Purges>>,
     /// The purges last applied to each workspace's days on disk.
     applied: std::sync::Mutex<HashMap<String, Purges>>,
+    /// The purges a warning was logged for, once each, that did not reach
+    /// every day's copy.
+    warned: std::sync::Mutex<HashMap<String, Purges>>,
 }
 
 impl DayDigests {
@@ -489,7 +528,7 @@ impl DayDigests {
         }
         let d = moonlet_core::team_memory::day_pages(shared, day, projects).ok().map(|p| {
             let p = match purges {
-                Some(purges) => unpurged(p, ws, day, purges),
+                Some(purges) => unpurged(p, shared, ws, day, purges),
                 None => p,
             };
             moonlet_core::team_memory::day_digest(&p)
@@ -509,20 +548,33 @@ impl DayDigests {
         if purges.is_empty() || self.applied.lock().unwrap().get(ws) == Some(purges) {
             return;
         }
-        // Another copy held the lock: tried again at the next round.
-        let Some(removed) = moonlet_core::team_memory::purge_days(shared, |day, path| purges.reaches_day("wiki", ws, path, day)) else { return };
+        // Not done (another copy held the lock, or a page stayed): tried
+        // again at the next round.
+        // Each day's write time read once, before anything of the day is
+        // removed: a removal moves its folder's change time.
+        let written = std::cell::RefCell::new(HashMap::new());
+        let out = moonlet_core::team_memory::purge_days(shared, |day, path| {
+            let at = *written.borrow_mut().entry(day.to_string()).or_insert_with(|| moonlet_core::team_memory::day_written_ms(shared, day));
+            purges.reaches_day("wiki", ws, path, day, at)
+        });
+        let (Ok(removed) | Err(removed)) = out;
         if removed > 0 {
             tracing::info!(removed, "purged pages left the wiki's days");
             self.clear();
         }
-        self.applied.lock().unwrap().insert(ws.to_string(), purges.clone());
+        if out.is_ok() {
+            self.applied.lock().unwrap().insert(ws.to_string(), purges.clone());
+        } else if self.warned.lock().unwrap().insert(ws.to_string(), purges.clone()).as_ref() != Some(purges) {
+            tracing::warn!("purged pages did not yet leave every day's copy of the wiki; tried again at each round");
+        }
     }
 }
 
 /// `pages` of day `day` of workspace `ws`'s wiki, without those a purge
 /// reaches.
-fn unpurged(pages: std::collections::BTreeMap<String, String>, ws: &str, day: &str, purges: &Purges) -> std::collections::BTreeMap<String, String> {
-    pages.into_iter().filter(|(path, _)| !purges.reaches_day("wiki", ws, path, day)).collect()
+fn unpurged(pages: std::collections::BTreeMap<String, String>, shared: &std::path::Path, ws: &str, day: &str, purges: &Purges) -> std::collections::BTreeMap<String, String> {
+    let written = moonlet_core::team_memory::day_written_ms(shared, day);
+    pages.into_iter().filter(|(path, _)| !purges.reaches_day("wiki", ws, path, day, written)).collect()
 }
 
 /// Day `day`'s copy of the wiki in `shared` as a bundle, for a member
@@ -531,7 +583,7 @@ pub fn day_bundle(shared: &std::path::Path, projects: &[String], day: &str, ws: 
     use moonlet_core::synced_folder::{Version, check};
     use moonlet_proto::types::Stamp;
     use sha2::{Digest, Sha256};
-    let pages = unpurged(moonlet_core::team_memory::day_pages(shared, day, projects)?, ws, day, purges);
+    let pages = unpurged(moonlet_core::team_memory::day_pages(shared, day, projects)?, shared, ws, day, purges);
     let (mut manifest, mut blobs) = (Manifest::new(), std::collections::BTreeMap::new());
     for (path, text) in pages {
         let blob = Blob(Sha256::digest(text.as_bytes()).into());
@@ -609,7 +661,7 @@ async fn fetch_day(ws: &str, folder: &moonlet_proto::methods::FolderRef, d: moon
         let pack = host.take_expected_pack(transfer).ok_or_else(|| anyhow::anyhow!("the central host's day did not arrive"))?;
         let (shared, projects, digests, ws, purges) = (shared.to_path_buf(), projects.to_vec(), digests.clone(), ws.to_string(), purges.clone());
         let put = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-            let pages = day_of(&pack, &projects).filter(|p| p.keys().all(|path| !purges.reaches_day("wiki", &ws, path, &d.day)));
+            let pages = day_of(&pack, &projects).filter(|p| p.keys().all(|path| !purges.reaches_day("wiki", &ws, path, &d.day, None)));
             match pages {
                 Some(pages) if moonlet_core::team_memory::day_digest(&pages) == d.digest => {
                     moonlet_core::team_memory::put_day(&shared, &d.day, &pages)?;
@@ -694,6 +746,12 @@ fn rpc(e: RpcError) -> anyhow::Error {
     anyhow::anyhow!("{}: {}", e.code, e.message)
 }
 
+/// A round's task that panicked, without the panic's words: they may name
+/// a page.
+fn stopped_early() -> anyhow::Error {
+    anyhow::anyhow!("the wiki round stopped early")
+}
+
 fn internal(e: impl std::fmt::Display) -> RpcError {
     RpcError::new("internal", e.to_string())
 }
@@ -703,9 +761,38 @@ mod tests {
     use super::*;
     use moonlet_core::synced_folder::{Manifest, Version, check};
     use moonlet_core::synced_transfer::{decode_bundle, encode_bundle};
+    use moonlet_proto::methods as m;
     use moonlet_proto::types::Stamp;
     use std::collections::BTreeMap;
     use std::sync::Mutex;
+
+    /// X142 10c: a member makes at most 30 `folder.day` and 600 other
+    /// folder requests a minute; the next minute it may again, and another
+    /// member is counted apart.
+    #[test]
+    fn a_member_is_held_to_its_folder_requests_a_minute() {
+        let rate = FolderRate::default();
+        let t0 = 1_800_000_000_000;
+        assert!((0..30).all(|i| rate.allow("lap", m::FOLDER_DAY, t0 + i)));
+        assert!(!rate.allow("lap", m::FOLDER_DAY, t0 + 30));
+        assert!(rate.allow("air", m::FOLDER_DAY, t0 + 31));
+        assert!((0..600).all(|i| rate.allow("lap", m::FOLDER_OFFER, t0 + i)));
+        assert!(!rate.allow("lap", m::FOLDER_OFFER, t0 + 700));
+        assert!(rate.allow("lap", m::FOLDER_DAY, t0 + 60_000));
+        assert!(rate.allow("lap", m::FOLDER_OFFER, t0 + 60_000));
+    }
+
+    /// X142 10c: a `folder.put` is never held back, past the limit too:
+    /// its pack was sent with the `folder.offer` before it, which would
+    /// be left waiting with no put to take it.
+    #[test]
+    fn a_members_put_is_taken_past_its_limit() {
+        let rate = FolderRate::default();
+        let t0 = 1_800_000_000_000;
+        assert!((0..600).all(|i| rate.allow("lap", m::FOLDER_OFFER, t0 + i)));
+        assert!(!rate.allow("lap", m::FOLDER_OFFER, t0 + 600));
+        assert!(rate.allow("lap", m::FOLDER_PUT, t0 + 601));
+    }
 
     /// A page `path` made by `member` at `ms`, as a bundle.
     fn page(path: &str, text: &str, ms: u64, member: &str) -> Vec<u8> {

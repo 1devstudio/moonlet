@@ -2281,9 +2281,10 @@ async fn a_central_host_lets_go_of_its_own_ids_saved_as_a_macs_at_start() {
     assert_eq!(unpaired.len(), 1, "{unpaired:?}");
     assert!(unpaired[0].ends_with("let go of 1 saved worker ids whose Mac is no longer paired"), "{}", unpaired[0]);
     assert!(!log.contains(other) && !log.contains(old), "the log names no id");
-    // The Mac that held them registers neither.
-    let token = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
+    // A paired Mac registers neither (each through a pairing of its own:
+    // a pairing's links are for one id).
     for (n, id) in [(1, current), (2, old)] {
+        let token = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
         let mut s = raw_linked(&addr, &token, id, "moonletd-worker").await;
         let reg = ask(&mut s, n, "worker.register", registration(id, "Alex's MacBook Pro")).await;
         assert_eq!(refusal(&reg), Some(("forbidden", "that worker id is this host's own")), "{id}");
@@ -2329,6 +2330,21 @@ async fn a_worker_link_registers_only_the_id_it_was_made_for() {
     assert_eq!(refusal(&ask(&mut s, 2, "worker.register", registration(BOOK, "Alex's MacBook Pro")).await), None);
 }
 
+/// X142 10c: a paired Mac's token has links made for one worker id only:
+/// once it named its own, asking for a link that names another Mac's id,
+/// one no Mac holds yet, is refused, and its own id still gets one.
+#[tokio::test]
+async fn a_paired_macs_token_gets_links_for_one_worker_id_only() {
+    let (mini, addr) = central().await;
+    let token = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
+    let _ = common::link_token(&addr, &token, BOOK).await;
+    let mut mac = common::raw(&addr, &token, "moonletd-worker").await;
+    let other = ask(&mut mac, 1, "worker.credential", json!({ "replace": false, "worker": AIR })).await;
+    assert_eq!(refusal(&other), Some(("forbidden", "this Mac's links are made for another worker id")));
+    let own = ask(&mut mac, 2, "worker.credential", json!({ "replace": false, "worker": BOOK })).await;
+    assert_eq!(refusal(&own), None);
+}
+
 /// X142 6c-register: a Mac whose daemon asks for its worker link again
 /// without naming an id, as an older build does, keeps the id its earlier
 /// link held: the new link takes it over.
@@ -2345,6 +2361,32 @@ async fn a_macs_new_worker_link_takes_over_the_id_its_earlier_link_held() {
     };
     let mut second = common::raw(&addr, &again, "moonletd-worker").await;
     assert_eq!(refusal(&ask(&mut second, 2, "worker.register", registration(BOOK, "Alex's MacBook Pro")).await), None);
+}
+
+/// X142 10c: a link a Mac's older build asked for names no id: it takes
+/// over the id its Mac holds and no other, neither another Mac's nor one
+/// no Mac holds yet.
+#[tokio::test]
+async fn an_older_builds_link_registers_its_macs_id_and_no_other() {
+    let (mini, addr) = central().await;
+    let book = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
+    let mut first = common::raw_linked(&addr, &book, BOOK, "moonletd-worker").await;
+    assert_eq!(refusal(&ask(&mut first, 1, "worker.register", registration(BOOK, "Alex's MacBook Pro")).await), None);
+    let air = pair(&mini, &addr, "Alex's MacBook Air", DeviceKind::Desktop).await;
+    let mut on_air = common::raw_linked(&addr, &air, AIR, "moonletd-worker").await;
+    assert_eq!(refusal(&ask(&mut on_air, 1, "worker.register", registration(AIR, "Alex's MacBook Air")).await), None);
+    let mut mac = common::raw(&addr, &book, "moonletd-worker").await;
+    let older = match ask(&mut mac, 1, "worker.credential", json!({ "replace": false })).await {
+        Message::Response { result: Some(r), .. } => r["token"].as_str().expect("a token").to_string(),
+        other => panic!("worker.credential refused: {other:?}"),
+    };
+    for (n, id) in [(1, AIR), (2, "3c8a1e5f-7d2b-4f90-a6e4-1b9d0c7f2e53")] {
+        let mut s = common::raw(&addr, &older, "moonletd-worker").await;
+        let reg = ask(&mut s, n, "worker.register", registration(id, "Alex's MacBook Pro")).await;
+        assert_eq!(refusal(&reg), Some(("forbidden", "this Mac links only with the worker id it linked with before")), "{id}");
+    }
+    let mut s = common::raw(&addr, &older, "moonletd-worker").await;
+    assert_eq!(refusal(&ask(&mut s, 3, "worker.register", registration(BOOK, "Alex's MacBook Pro")).await), None);
 }
 
 /// X142 6c-register: a paired devices file that cannot be read says nothing

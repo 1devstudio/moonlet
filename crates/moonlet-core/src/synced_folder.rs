@@ -634,11 +634,14 @@ impl Purges {
     /// so any purge of the path, or of the folder, reaching to the start
     /// of that day anywhere (its midnight in the earliest time zone, UTC+14)
     /// or later. A page made again after its purge is in the days after.
-    pub fn reaches_day(&self, kind: &str, workspace: &str, path: &str, day: &str) -> bool {
+    /// `written` is when the day's copy was written, when known: a copy
+    /// written before the purge is reached too, whatever date it is named
+    /// by (a host's clock set far ahead names its days late).
+    pub fn reaches_day(&self, kind: &str, workspace: &str, path: &str, day: &str, written: Option<u64>) -> bool {
         let Some(start) = day_start_ms(day) else { return true };
         [purge_hash(kind, workspace, path), purge_hash(kind, workspace, "")]
             .iter()
-            .any(|h| self.0.get(h).is_some_and(|s| s.ms >= start))
+            .any(|h| self.0.get(h).is_some_and(|s| s.ms >= start || written.is_some_and(|w| s.ms >= w)))
     }
 }
 
@@ -1319,13 +1322,26 @@ mod tests {
         // 2026-12-10 12:00 UTC.
         let through = Stamp { ms: 1_796_904_000_000, n: 0, member: "mini".into() };
         let purges = Purges::new([Purge::new("wiki", "ws-1", "team/a.md", through.clone())]);
-        assert!(purges.reaches_day("wiki", "ws-1", "team/a.md", "2026-12-10"));
-        assert!(purges.reaches_day("wiki", "ws-1", "team/a.md", "2026-12-11"));
-        assert!(!purges.reaches_day("wiki", "ws-1", "team/a.md", "2026-12-12"), "made again after its purge");
-        assert!(!purges.reaches_day("wiki", "ws-1", "team/b.md", "2026-12-10"));
-        assert!(!purges.reaches_day("wiki", "ws-2", "team/a.md", "2026-12-10"));
+        assert!(purges.reaches_day("wiki", "ws-1", "team/a.md", "2026-12-10", None));
+        assert!(purges.reaches_day("wiki", "ws-1", "team/a.md", "2026-12-11", None));
+        assert!(!purges.reaches_day("wiki", "ws-1", "team/a.md", "2026-12-12", None), "made again after its purge");
+        assert!(!purges.reaches_day("wiki", "ws-1", "team/b.md", "2026-12-10", None));
+        assert!(!purges.reaches_day("wiki", "ws-2", "team/a.md", "2026-12-10", None));
         let folder = Purges::new([Purge::folder("wiki", "ws-1", through)]);
-        assert!(folder.reaches_day("wiki", "ws-1", "projects/shop/x.md", "2026-12-11"));
+        assert!(folder.reaches_day("wiki", "ws-1", "projects/shop/x.md", "2026-12-11", None));
+    }
+
+    /// A day named by a date after the purge, but whose copy was written
+    /// before it (its host's clock set far ahead), is reached; one written
+    /// after the purge is not.
+    #[test]
+    fn a_purge_reaches_a_day_copy_written_before_it_whatever_its_date() {
+        // 2026-12-10 12:00 UTC.
+        let purges = Purges::new([Purge::new("wiki", "ws-1", "team/a.md", Stamp { ms: 1_796_904_000_000, n: 0, member: "mini".into() })]);
+        // 2026-12-09 12:00 UTC and 2026-12-11 12:00 UTC.
+        assert!(purges.reaches_day("wiki", "ws-1", "team/a.md", "2027-03-01", Some(1_796_817_600_000)));
+        assert!(!purges.reaches_day("wiki", "ws-1", "team/a.md", "2027-03-01", Some(1_796_990_400_000)));
+        assert!(!purges.reaches_day("wiki", "ws-1", "team/a.md", "2027-03-01", None));
     }
 
     #[test]

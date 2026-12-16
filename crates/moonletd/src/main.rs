@@ -245,6 +245,16 @@ fn run_daemon(
     handoff: Option<PathBuf>,
 ) -> Result<()> {
     init_logging();
+    // A panic says where it happened, never its words: they may quote a
+    // page of the team's wiki or another file (X142 10c).
+    std::panic::set_hook(Box::new(|info| {
+        let thread = std::thread::current();
+        let at = info.location().map_or_else(|| "an unknown place".to_string(), |l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
+        // Not `eprintln!`: it panics itself when stderr cannot be written,
+        // and a panic in here ends the daemon.
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "thread '{}' panicked at {at}", thread.name().unwrap_or("<unnamed>"));
+    }));
     // A dead client must never kill the daemon.
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);

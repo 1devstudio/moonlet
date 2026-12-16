@@ -97,6 +97,8 @@ pub struct Daemon {
     wiki_kick: Arc<tokio::sync::Notify>,
     /// The digests of the wiki's days this host has read (X142 9a).
     wiki_days: Arc<crate::team_files::DayDigests>,
+    /// Each member's folder requests this minute (X142 10c).
+    folder_rate: crate::team_files::FolderRate,
     /// Copies of every member's sessions on the central host (X72).
     pub session_copies: Arc<crate::session_copies::SessionCopies>,
     /// One look at a time for sessions another member now owns (X73).
@@ -1026,6 +1028,12 @@ fn wiki_quiet() -> std::time::Duration {
     test_ms("MOONLET_TEST_WIKI_QUIET_MS", 800)
 }
 
+/// The least time between the starts of two wiki rounds, however often a
+/// page changes (X142 10c).
+fn wiki_gap() -> std::time::Duration {
+    test_ms("MOONLET_TEST_WIKI_GAP_MS", 2_000)
+}
+
 /// How often every page is read again, its size and times aside.
 fn wiki_reread() -> std::time::Duration {
     test_ms("MOONLET_TEST_WIKI_REREAD_MS", 600_000)
@@ -1419,6 +1427,7 @@ impl Daemon {
             member_folders: Default::default(),
             wiki_kick: Default::default(),
             wiki_days: Default::default(),
+            folder_rate: Default::default(),
             session_copies,
             letting_go: Default::default(),
             bringing_back: Default::default(),
@@ -3794,11 +3803,16 @@ impl Daemon {
                 // token registered: they are the same Mac's.
                 let mac = self.mobile.minted_by(device);
                 // A Mac registers only the id its link was made for, or one
-                // it holds already; a cloud machine as its record says.
+                // it holds already; a cloud machine the one its record keeps.
                 // Tests only: a central host from before this rule, which
                 // took any id first come.
                 let first_come = std::env::var_os("MOONLET_TEST_FIRST_COME").is_some() || std::env::var_os("MOONLET_TEST_BEFORE_WORKER_LINKS").is_some();
-                let bind = if first_come || self.machines.machine_of(device).is_some() || self.mobile.kind_of(device) != Some(m::DeviceKind::Desktop) {
+                let bind = if first_come {
+                    crate::workers::Bind::Any
+                } else if let Some(machine) = self.machines.machine_of(device) {
+                    // A cloud machine: the id its record keeps, once it has one.
+                    self.machines.worker_of(&machine).map_or(crate::workers::Bind::Any, crate::workers::Bind::To)
+                } else if self.mobile.kind_of(device) != Some(m::DeviceKind::Desktop) {
                     crate::workers::Bind::Any
                 } else {
                     self.mobile.link_made_for(device).map_or_else(|| crate::workers::Bind::Held(mac.clone()), crate::workers::Bind::To)
@@ -3981,6 +3995,9 @@ impl Daemon {
         // offered would count as this host's.
         if self.claims_this_host(&worker) {
             return Err(refused());
+        }
+        if !self.folder_rate.allow(&worker, method, moonlet_core::account::now_ms()) {
+            return Err(RpcError::new("busy", "too many synced folder requests from this Mac; it tries again shortly"));
         }
         if !self.sessions.has_account() {
             return Err(RpcError::new("no_account", "this host shares no account"));
@@ -5826,11 +5843,14 @@ impl Daemon {
                     d.wiki_days.clear();
                     read_all_at = tokio::time::Instant::now();
                 }
+                let started = tokio::time::Instant::now();
                 // On a task of its own: a panic ends that round, never the
                 // wiki's loop.
                 let round = d.clone();
+                // Never the panic's words: they may name a page.
                 if let Err(e) = tokio::spawn(async move { round.keep_team_folders().await }).await {
-                    tracing::warn!("a wiki round ended early: {e}");
+                    let how = if e.is_panic() { "it panicked" } else { "it was cancelled" };
+                    tracing::warn!("a wiki round ended early: {how}");
                 }
                 let next = tokio::time::Instant::now() + wiki_every();
                 loop {
@@ -5842,8 +5862,10 @@ impl Daemon {
                         break;
                     }
                 }
-                // Whatever else changes meanwhile joins this round.
+                // Whatever else changes meanwhile joins this round, and
+                // rounds stay the gap apart.
                 tokio::time::sleep(wiki_quiet()).await;
+                tokio::time::sleep_until(started + wiki_gap()).await;
             }
         });
     }
@@ -5858,6 +5880,15 @@ impl Daemon {
             let workspaces: Vec<String> = self.sessions.list_workspaces().into_iter().map(|w| w.id).collect();
             for ws in workspaces.iter().filter(|ws| self.sessions.team_files_enabled(ws)) {
                 let Ok((shared, projects)) = self.sessions.wiki_shared(ws) else { continue };
+                // Test builds only: the first member round panics once, with
+                // the message given (X142 10c).
+                #[cfg(debug_assertions)]
+                if let Ok(message) = std::env::var("MOONLET_TEST_WIKI_PANIC_ONCE") {
+                    static PANICKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                    if !PANICKED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                        panic!("{message}");
+                    }
+                }
                 let Some(clock) = self.sessions.clock_fork() else { continue };
                 let (index_dir, index_name) = self.sessions.wiki_index_place(ws);
                 let leftovers = index_dir.join("sync-leftovers");
