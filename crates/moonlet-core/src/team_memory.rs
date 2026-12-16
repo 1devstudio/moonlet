@@ -753,15 +753,18 @@ pub fn purge_days(shared: &Path, gone: impl Fn(&str, &str) -> bool) -> Result<us
         let top = format!("{history}/{day}/wiki");
         // A copy made before copies kept their write time, or whose time
         // does not read, keeps its folder's, before anything removed from
-        // it moves that.
+        // it moves that. Where no plain file stands in the time's place (a
+        // link, a folder), none is written, as a try that fails would move
+        // the folder's time too: the day is not done, and is looked at all
+        // the same, as is one whose file cannot be replaced.
         if recorded_in(&home, &top).is_none() {
-            let Some(at) = written_in(&home, &top) else {
+            let there = confined(&home, &top).and_then(|copy| Ok(std::fs::symlink_metadata(copy.join(WRITTEN))?)).ok();
+            let keep = |at: u64| write_mode(&home, &format!("{top}/{WRITTEN}"), &at.to_string(), 0o400).is_ok();
+            if !there.as_ref().is_none_or(|m| m.is_file()) || !written_in(&home, &top).is_some_and(keep) {
                 done = false;
-                continue;
-            };
-            if write_mode(&home, &format!("{top}/{WRITTEN}"), &at.to_string(), 0o400).is_err() {
-                done = false;
-                continue;
+                if there.is_none() {
+                    continue;
+                }
             }
         }
         let mut stack = vec![String::new()];
@@ -2350,6 +2353,61 @@ mod tests {
             assert_eq!(purge_days(&shared, gone), Ok(1), "{damaged:?}");
             assert!(!team.join("secret.md").exists());
         }
+    }
+
+    /// Purges a page the purge reaches by the day's date, from a day whose
+    /// `.written` is what `plant` puts at its path: the page goes, and the
+    /// day is not done, as its write time cannot be kept.
+    fn purged_with_write_time_planted(plant: impl Fn(&Path)) {
+        use crate::synced_folder::{Purge, Purges};
+        let (_root, _dir, shared) = folders();
+        std::fs::write(wiki(&shared).join("team/secret.md"), "secret\n").unwrap();
+        assert!(copy_wiki(&shared, "2026-12-10", &[]).unwrap().is_some());
+        let copy = shared.join("history/2026-12-10/wiki");
+        std::fs::remove_file(copy.join(".written")).unwrap();
+        plant(&copy.join(".written"));
+        // 12 Dec 2026 12:00 UTC, two days after the day's date.
+        let purges = Purges::new([Purge::folder("wiki", "ws-1", moonlet_proto::types::Stamp { ms: 1_797_076_800_000, n: 0, member: "mini".into() })]);
+        assert_eq!(purge_days(&shared, |day, path| purges.reaches_day("wiki", "ws-1", path, day, None)), Err(2), "the index and the page went, the day is not done");
+        assert!(!copy.join("team/secret.md").exists());
+    }
+
+    /// X142 11: a link where a day keeps its write time keeps no page of
+    /// that day from a purge, and is not followed.
+    #[test]
+    fn a_purge_reaches_a_day_whose_write_time_is_a_link() {
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("elsewhere");
+        std::fs::write(&target, "kept\n").unwrap();
+        purged_with_write_time_planted(|at| std::os::unix::fs::symlink(&target, at).unwrap());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "kept\n");
+    }
+
+    /// X142 11: nor does a folder there.
+    #[test]
+    fn a_purge_reaches_a_day_whose_write_time_is_a_folder() {
+        purged_with_write_time_planted(|at| std::fs::create_dir(at).unwrap());
+    }
+
+    /// X142 11: such a day keeps its folder's change time for the purge, so
+    /// a day dated after a purge but written before it is reached too.
+    #[test]
+    fn a_purge_reaches_a_later_day_written_before_it_whose_write_time_is_a_folder() {
+        use crate::synced_folder::{Purge, Purges};
+        let (_root, _dir, shared) = folders();
+        std::fs::write(wiki(&shared).join("team/secret.md"), "secret\n").unwrap();
+        assert!(copy_wiki(&shared, "2127-03-01", &[]).unwrap().is_some());
+        let copy = shared.join("history/2127-03-01/wiki");
+        std::fs::remove_file(copy.join(".written")).unwrap();
+        std::fs::create_dir(copy.join(".written")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let purges = Purges::new([Purge::folder("wiki", "ws-1", moonlet_proto::types::Stamp { ms: crate::account::now_ms(), n: 0, member: "mini".into() })]);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        // Read once, as the daemon does: what is removed moves the folder's time.
+        let written = std::cell::OnceCell::new();
+        let gone = |day: &str, path: &str| purges.reaches_day("wiki", "ws-1", path, day, *written.get_or_init(|| day_written_ms(&shared, day)));
+        assert_eq!(purge_days(&shared, gone), Err(2), "the index and the page went, the day is not done");
+        assert!(!copy.join("team/secret.md").exists());
     }
 
     /// X142 10a: the names in the wiki no host sends are flagged: a name
