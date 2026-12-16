@@ -1,5 +1,6 @@
 // Settings › Workspaces › <name> (X43): name, colour and Claude profile
-// (X32, X33), its sections, and Delete. Edits wait for Save in the bar.
+// (X32, X33), its sections, the team wiki's sync (X142), and Delete. Edits
+// wait for Save in the bar; the sync's switch applies at once.
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { rpc } from "../../lib/daemon";
@@ -15,6 +16,7 @@ import { WorkspaceMark } from "../WorkspaceSwitcher";
 import { Button, cx } from "../ui";
 import { Card, PageBody, PageHeading, Row, SaveBar, Section, Status, fieldCls, radioProps } from "./controls";
 import { useUnsaved } from "./useUnsaved";
+import { WikiSyncRow } from "./WikiSyncRow";
 
 function Swatches({ value, onChange, labelledBy }: { value: WorkspaceColor; onChange: (c: WorkspaceColor) => void; labelledBy: string }) {
   const checked = WORKSPACE_COLORS.findIndex((c) => c.id === value);
@@ -262,6 +264,11 @@ export function WorkspacePage({ host, id }: { host: string; id: string }) {
           ) : (
             <div className="px-4 py-3 ui-text-12.5 text-muted">No sections.</div>
           )}
+        </Card>
+      </Section>
+      <Section title="Team wiki">
+        <Card>
+          <WikiSyncRow host={host} id={ws.id} workspace={ws.name} />
         </Card>
       </Section>
       <Section title="Delete">
