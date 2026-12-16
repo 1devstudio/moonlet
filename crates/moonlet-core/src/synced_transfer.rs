@@ -2129,6 +2129,65 @@ mod tests {
         assert!(!leftovers.path().join(&copy).exists());
     }
 
+    /// X142 12: a host comes with the text of a page marked as changed on
+    /// two hosts, without its marker line. It takes the version the head
+    /// kept, with the line, and at its next round offers that one, with no
+    /// text: nothing of its own again.
+    #[test]
+    fn a_host_with_the_same_text_takes_the_version_kept_and_offers_no_own_one_again() {
+        let mut c = Central::new();
+        let (mut lap, mut mini, mut air) = (Host::new("lap"), Host::new("mini"), Host::new("air"));
+        let path = two_edits_at_once(&mut c, &mut lap, &mut mini);
+        c.members.insert("air".into());
+        let before = c.head.files.clone();
+        air.write("team/a.md", "mini's edit");
+        air.round(&mut c, T0 + 6).unwrap();
+        assert_eq!(air.page("team/a.md"), Some(marked(&path, "mini's edit")));
+        let (_, sent) = air.round_sent(&mut c, T0 + 7).unwrap();
+        assert_eq!((&sent.manifest, sent.blobs.len()), (&before, 0));
+        assert_eq!(c.head.files, before);
+    }
+
+    /// X142 12: two hosts have the same index before they first sync: the
+    /// version the head has stays, and so does its text on both.
+    #[test]
+    fn an_index_the_same_on_two_hosts_is_left_as_it_is() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        let index = "# Team wiki\n- [A](team/a.md)\n";
+        lap.write("index.md", index);
+        mini.write("index.md", index);
+        lap.round(&mut c, T0).unwrap();
+        let before = c.head.files.clone();
+        mini.round(&mut c, T0 + 1).unwrap();
+        assert_eq!(c.head.files, before);
+        assert_eq!((lap.page("index.md").as_deref(), mini.page("index.md").as_deref()), (Some(index), Some(index)));
+    }
+
+    /// X142 12: a page is purged while another host has the same text of
+    /// its own, never sent. Written before the purge, it goes; written
+    /// again after it, it is a new page on every host, with no copy.
+    #[test]
+    fn an_equal_text_meets_a_purge_as_any_text_does() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("team/a.md", "same\n");
+        mini.write("team/a.md", "same\n");
+        lap.round(&mut c, crate::account::now_ms()).unwrap();
+        let at = c.purge_now(Some("team/a.md"));
+        mini.round(&mut c, at).unwrap();
+        lap.round(&mut c, at + 1).unwrap();
+        assert_eq!((lap.page("team/a.md"), mini.page("team/a.md")), (None, None));
+        assert!(c.head.files.is_empty(), "{:?}", c.head.files.keys());
+        mini.write("team/a.md", "same\n");
+        mini.round(&mut c, at + 2).unwrap();
+        lap.round(&mut c, at + 3).unwrap();
+        assert_eq!((lap.page("team/a.md").as_deref(), mini.page("team/a.md").as_deref()), (Some("same\n"), Some("same\n")));
+        assert_eq!(c.head.files.keys().collect::<Vec<_>>(), ["team/a.md"]);
+    }
+
     /// X142 7b (U1): `index.md` changed on two hosts at once keeps the lines
     /// both added: the later change's text, each line only the other has
     /// after the line it followed there. Nothing is set aside and no page

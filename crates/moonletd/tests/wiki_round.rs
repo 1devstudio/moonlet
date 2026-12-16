@@ -495,6 +495,27 @@ async fn two_members_changing_one_page_apart_end_with_the_page_a_copy_and_the_ma
     }
 }
 
+/// X142 12: team files go on where every host already has the same page,
+/// made on each apart. It stays as it is on every host: no copy is set
+/// aside, and no marker line is written.
+#[tokio::test]
+async fn a_page_the_same_on_every_host_before_the_first_sync_gets_no_copy() {
+    let (mut mini, book, air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let hosts = [wiki_of(&mini, &ws), wiki_of(&book, &ws), wiki_of(&air, &ws)];
+    for w in &hosts {
+        std::fs::write(w.join("team/naming.md"), "# Naming\nkebab-case\n").unwrap();
+    }
+    std::fs::write(hosts[1].join("team/after.md"), "# After\n").unwrap();
+    on(&mut mini, &ws).await;
+    within(Duration::from_secs(30), "the MacBook's other page on every host", || async { hosts.iter().all(|w| text(w, "after.md").is_some()) }).await;
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    for w in &hosts {
+        assert_eq!(text(w, "naming.md").as_deref(), Some("# Naming\nkebab-case\n"));
+        assert_eq!(set_asides(w), Vec::<String>::new());
+    }
+}
+
 /// X142 7b with three daemons: the MacBook and the Air each add a line to
 /// `index.md` while apart. Every host ends with both lines, nothing set
 /// aside and no marker line.
