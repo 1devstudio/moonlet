@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clockLines, notSyncingLine, composerWorkspace, isShown, workspaceMembers, lastSessionKey, mergeHost, mergeProfileChange, mergePrompt, sharedNotice, mergeTargets, parseWsKey, restoreTarget, rowNeedsYou, wsKey, composerOptions, composerPick, composerProjects, composerTarget, createRequest, newSectionWorkspace, currentWorkspace, deleteBlocked, switcherRows, workspaceDirty, workspaceInitial, sectionRows, syncWorkspaceForm, workspaceCanSave, workspacesNeedingYou, workspaceSummary } from "./workspaces";
+import { clockLines, notSyncingLine, composerWorkspace, isShown, workspaceMembers, lastSessionKey, mergeHost, mergeProfileChange, mergePrompt, sharedNotice, mergeTargets, parseWsKey, restoreTarget, rowNeedsYou, wsKey, composerOptions, composerPick, composerProjects, composerTarget, createRequest, newSectionWorkspace, currentWorkspace, deleteBlocked, switcherRows, workspaceDirty, workspaceInitial, sectionRows, syncWorkspaceForm, withSavedWorkspace, workspaceCanSave, workspacesNeedingYou, workspaceSummary } from "./workspaces";
 import type { Section, Session, Workspace } from "./protocol";
 
 const w = (id: string, name: string, section_ids: string[], color: Workspace["color"] = "clay", claude_profile: string | null = null): Workspace => ({ id, name, color, section_ids, claude_profile, created_at: 0 });
@@ -280,6 +280,19 @@ describe("the workspace settings page (X43)", () => {
   it("keeps the user's edits when the workspace changes elsewhere", () => {
     const renamed = { ...acme, name: "Acme Inc" };
     expect(syncWorkspaceForm(acme, renamed, { name: "Acme Corp", color: "blue", profile: "work" })).toEqual({ name: "Acme Corp", color: "blue", profile: "work" });
+  });
+
+  it("has nothing left to save once the reply to a save is in, before the daemon's event", () => {
+    const saved = { ...acme, name: "Acme Inc" };
+    const other = w("w9", "Other", []);
+    const list = withSavedWorkspace([other, acme], acme, saved);
+    expect(list.map((x) => x.name)).toEqual(["Other", "Acme Inc"]);
+    expect(workspaceDirty(list[1], { name: "Acme Inc", color: "blue", profile: "work" })).toBe(false);
+  });
+
+  it("keeps what the daemon's event said when it came before the reply to a save", () => {
+    const newer = { ...acme, name: "Acme Ltd" };
+    expect(withSavedWorkspace([newer], acme, { ...acme, name: "Acme Inc" }).map((x) => x.name)).toEqual(["Acme Ltd"]);
   });
 
   it("can save changes, but not a blank name, nothing changed, or during a save", () => {

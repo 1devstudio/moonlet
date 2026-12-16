@@ -59,6 +59,7 @@ Settings move out of the 600 px modal into a full-window page with a left nav. A
 - [x] "Delete workspace" is disabled with the X32 reason when blocked, otherwise asks first and deletes.
 - [x] Edits show a bar "Unsaved changes to <name>" with Discard and Save (⌘↵). Save is disabled while the name is empty.
 - [x] Leaving the page (nav, close, Esc) with unsaved edits asks "Discard unsaved changes to <name>?" first.
+- [x] Leaving a workspace, project or Cloud workers page while it saves waits for the save to end, then happens as if clicked then: it goes when nothing is left to save (`settingsNavigation.test.ts` › "waits while a save is running, and goes there once it ended"), and asks when the save failed or more was typed ("asks once the save ended with edits left, and stays on Keep editing"). The last click counts ("goes where the last click during a save said"), and one on the open page means staying ("stays when the last click during a save was on the open page").
 - [x] "Workspace settings…" in the workspace switcher and the profile footer open this page.
 
 ### Project pages

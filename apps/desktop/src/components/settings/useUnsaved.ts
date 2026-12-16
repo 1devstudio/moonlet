@@ -1,9 +1,9 @@
 // Unsaved edits on a workspace or project page (X43): leaving asks first
-// (the leave guard), and ⌘↵ saves.
+// (the leave guard), or waits for a save that is running, and ⌘↵ saves.
 
 import { useEffect, useRef } from "react";
 import { closeRequest } from "../../lib/projectSettings";
-import { setLeaveGuard } from "../../lib/settingsNavigation";
+import { saveEnded, setLeaveGuard } from "../../lib/settingsNavigation";
 import { saveKeySaves } from "../../lib/settingsPage";
 
 export function useUnsaved(state: { dirty: boolean; saving: boolean; message: string }, save: () => void) {
@@ -32,4 +32,10 @@ export function useUnsaved(state: { dirty: boolean; saving: boolean; message: st
       window.removeEventListener("keydown", onKey, true);
     };
   }, []);
+  // After the render that ends a save, so the guard reads what it left.
+  const wasSaving = useRef(false);
+  useEffect(() => {
+    if (wasSaving.current && !state.saving) void saveEnded();
+    wasSaving.current = state.saving;
+  }, [state.saving]);
 }

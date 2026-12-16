@@ -75,8 +75,9 @@ export function loadFailure(reload: boolean, message: string, path?: string): { 
   return reload ? { close: false, saveErr: { message: `Could not reload ${configName(path)}: ${message}`, stale: true } } : { close: true };
 }
 
-/** What Close, Cancel or Esc does: close, ask before discarding edits (X23),
- *  or nothing while a save runs, since a successful save closes the dialog. */
+/** What leaving a settings page with a save bar does: close, ask before
+ *  discarding edits (X23), or wait while a save runs; the click then takes
+ *  effect once the save ended (X43, `saveEnded`). */
 export function closeRequest(s: { saving: boolean; parseError: boolean; dirty: boolean }): "close" | "ask" | "wait" {
   if (s.saving) return "wait";
   return s.parseError || !s.dirty ? "close" : "ask";

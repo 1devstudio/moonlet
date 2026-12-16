@@ -140,7 +140,7 @@ describe("closeRequest", () => {
     expect(closeRequest({ saving: false, parseError: false, dirty: true })).toBe("ask");
   });
 
-  it("waits while a save is running, which closes the dialog itself", () => {
+  it("waits while a save is running", () => {
     expect(closeRequest({ saving: true, parseError: false, dirty: true })).toBe("wait");
   });
 });

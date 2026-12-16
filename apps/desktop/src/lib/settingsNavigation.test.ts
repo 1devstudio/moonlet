@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { answerConfirm } from "./confirm";
-import { goSettings, setLeaveGuard } from "./settingsNavigation";
+import { goSettings, saveEnded, setLeaveGuard, type LeaveGuard } from "./settingsNavigation";
 import { openProjectSettings, runAction } from "./actions";
 import { useStore } from "./store";
 
@@ -8,6 +8,13 @@ vi.mock("./daemon", () => ({ rpc: vi.fn(), sendInput: vi.fn() }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setBadgeCount: () => Promise.resolve() }) }));
 
 const tick = () => new Promise((r) => setTimeout(r));
+
+/** A page with a save running; the test sets what the save leaves behind. */
+function savingPage() {
+  const page: ReturnType<LeaveGuard> = { state: "wait", message: "Discard unsaved changes to Acme?" };
+  setLeaveGuard(() => page);
+  return page;
+}
 
 describe("moving around the settings page (X43)", () => {
   beforeEach(() => {
@@ -56,10 +63,65 @@ describe("moving around the settings page (X43)", () => {
     expect(useStore.getState().settingsPage).toEqual({ page: "workspace", host: "local", id: "acme" });
   });
 
-  it("stays put while a save is running", async () => {
-    setLeaveGuard(() => ({ state: "wait", message: "" }));
-    await goSettings(null);
+  it("waits while a save is running, and goes there once it ended", async () => {
+    const page = savingPage();
+    await goSettings({ page: "hosts" });
     expect(useStore.getState().confirm).toBeNull();
+    expect(useStore.getState().settingsPage).toEqual({ page: "workspace", host: "local", id: "acme" });
+    page.state = "close";
+    await saveEnded();
+    expect(useStore.getState().confirm).toBeNull();
+    expect(useStore.getState().settingsPage).toEqual({ page: "hosts" });
+  });
+
+  it("closes the page once the save ended, when Close or Esc came while it ran", async () => {
+    const page = savingPage();
+    await goSettings(null);
+    page.state = "close";
+    await saveEnded();
+    expect(useStore.getState().settingsPage).toBeNull();
+  });
+
+  it("asks once the save ended with edits left, and stays on Keep editing", async () => {
+    const page = savingPage();
+    await goSettings({ page: "hosts" });
+    page.state = "ask";
+    const going = saveEnded();
+    await tick();
+    expect(useStore.getState().confirm?.options).toMatchObject({ title: "Discard changes", message: "Discard unsaved changes to Acme?" });
+    answerConfirm(false, false);
+    await going;
+    expect(useStore.getState().settingsPage).toEqual({ page: "workspace", host: "local", id: "acme" });
+    // Answered: the next save doesn't bring the click back.
+    page.state = "close";
+    await saveEnded();
+    expect(useStore.getState().settingsPage).toEqual({ page: "workspace", host: "local", id: "acme" });
+  });
+
+  it("goes where the last click during a save said", async () => {
+    const page = savingPage();
+    await goSettings(null);
+    await goSettings({ page: "general" });
+    await goSettings({ page: "hosts" });
+    page.state = "close";
+    await saveEnded();
+    expect(useStore.getState().settingsPage).toEqual({ page: "hosts" });
+  });
+
+  it("stays when the last click during a save was on the open page", async () => {
+    const page = savingPage();
+    await goSettings({ page: "hosts" });
+    await goSettings({ page: "workspace", host: "local", id: "acme" });
+    page.state = "close";
+    await saveEnded();
+    expect(useStore.getState().settingsPage).toEqual({ page: "workspace", host: "local", id: "acme" });
+  });
+
+  it("forgets a click made during a save once its page is gone", async () => {
+    savingPage();
+    await goSettings({ page: "hosts" });
+    setLeaveGuard(null);
+    await saveEnded();
     expect(useStore.getState().settingsPage).toEqual({ page: "workspace", host: "local", id: "acme" });
   });
 });

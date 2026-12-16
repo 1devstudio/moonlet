@@ -3,11 +3,11 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { rpc } from "../../lib/daemon";
-import { M, type ClaudeProfile, type WorkspaceColor } from "../../lib/protocol";
+import { M, type ClaudeProfile, type Workspace, type WorkspaceColor } from "../../lib/protocol";
 import { askConfirm } from "../../lib/confirm";
 import { errorToast, refreshProfile, toast, useStore } from "../../lib/store";
 import { goSettings, setLeaveGuard } from "../../lib/settingsNavigation";
-import { WORKSPACE_COLORS, deleteBlocked, sectionRows, syncWorkspaceForm, workspaceCanSave, workspaceDirty, workspaceSummary } from "../../lib/workspaces";
+import { WORKSPACE_COLORS, deleteBlocked, sectionRows, syncWorkspaceForm, withSavedWorkspace, workspaceCanSave, workspaceDirty, workspaceSummary } from "../../lib/workspaces";
 import { DEFAULT_PROFILE, NEW_PROFILE, accountState, defaultFolder, profileOptions, runningClaudeAgents, switchConfirm } from "../../lib/profiles";
 import { accountNote } from "../../lib/settingsPage";
 import { ClaudeAuthDialog } from "../Profiles";
@@ -167,8 +167,11 @@ export function WorkspacePage({ host, id }: { host: string; id: string }) {
       return;
     }
     try {
-      await rpc(host, M.workspaceUpdate, { id: ws.id, name: name.trim(), color, claude_profile: profile || null });
-      setName(name.trim());
+      const saved = await rpc<Workspace>(host, M.workspaceUpdate, { id: ws.id, name: name.trim(), color, claude_profile: profile || null });
+      // Nothing is unsaved once `saving` ends, even before the daemon's event.
+      useStore.setState((s) => ({ workspaces: { ...s.workspaces, [host]: withSavedWorkspace(s.workspaces[host] ?? [], ws, saved) } }));
+      // What was typed while it saved stays.
+      setName((n) => (n === name ? name.trim() : n));
       toast(`Saved ${name.trim()}`);
     } catch (e) {
       errorToast(e);
