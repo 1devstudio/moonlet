@@ -830,6 +830,27 @@ async fn the_apps_switch_and_purge_reach_every_host() {
     assert!([&on_mini, &on_book, &on_air].iter().all(|w| text(w, "naming.md").is_none()), "never back");
 }
 
+/// X142 11: a purge of the whole wiki takes a file no version is known of,
+/// such as a page of a project the Mac does not know; the Mac's log says
+/// how many it took, and names none.
+#[tokio::test]
+async fn the_log_counts_the_files_of_no_known_version_a_purge_took() {
+    let (mini, book, _air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let on_book = wiki_of(&book, &ws);
+    let _: Value = mini.call("team.set_files", json!({ "workspace": ws, "enabled": true })).await;
+    let old = on_book.join("projects/ghost/old.md");
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::write(&old, "# Old\n").unwrap();
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    assert!(old.exists());
+    let _: Value = mini.call("team.purge_folder", json!({ "workspace": ws })).await;
+    within(Duration::from_secs(30), "the file gone", || async { !old.exists() }).await;
+    let log = || std::fs::read_to_string(book.home.path().join("logs/moonletd.log")).unwrap();
+    within(Duration::from_secs(10), "the count in the log", || async { log().contains("a purge took files of no known version from the wiki removed=1") }).await;
+    assert!(!log().contains("ghost"), "{}", log());
+}
+
 /// Adds project `shop`, a repository made in `code`, to `d`.
 async fn knows_shop(d: &Daemon, code: &Path) {
     let shop = code.join("shop");

@@ -446,6 +446,14 @@ pub fn write_taken(store: &Store, shared: &std::path::Path, projects: &[String],
     Ok(skipped)
 }
 
+/// Removes page `path` of the wiki in `shared` for a purge. One that cannot
+/// be removed stops the round, so nothing of it is offered; the error the
+/// daemon logs says so and names no page (X142 11).
+fn remove_purged(shared: &std::path::Path, path: &str) -> anyhow::Result<()> {
+    use anyhow::Context;
+    crate::team_memory::wiki_remove(shared, path).context("a purge cannot remove a page, so this wiki stops syncing until it can")
+}
+
 /// The member side of the purges this host missed while away (Kevin B1),
 /// applied before it detects: each version of `mine` a purge removes is
 /// dropped, never set aside, its page removed from the wiki in `shared` and
@@ -463,7 +471,7 @@ pub fn apply_purges(mine: &mut Manifest, behind: &mut Behind, folder: &Folder, s
     let mut index = crate::team_memory::WikiIndex::load(index_dir, index_name);
     let mut forgot = false;
     for path in &gone {
-        crate::team_memory::wiki_remove(shared, path)?;
+        remove_purged(shared, path)?;
         forgot |= index.forget(path);
     }
     for path in &gone {
@@ -543,12 +551,15 @@ fn purge_unnamed(m: &Member, folder: &Folder, named: &dyn Fn(&str) -> bool) -> a
         // Asked just before it is removed: one saved meanwhile stays.
         let Some(changed_ms) = crate::team_memory::wiki_changed_ms(m.shared, &path) else { continue };
         let Some(hash) = folder.purges.reaches_file(folder.kind, folder.workspace, &path, changed_ms) else { continue };
-        crate::team_memory::wiki_remove(m.shared, &path)?;
+        remove_purged(m.shared, &path)?;
         forgot |= index.forget(&path);
         purged.push(hash);
     }
     if forgot {
         index.save(m.index_dir, m.index_name)?;
+    }
+    if !purged.is_empty() {
+        tracing::info!(removed = purged.len(), "a purge took files of no known version from the wiki");
     }
     Ok(purged)
 }
@@ -2571,6 +2582,29 @@ mod tests {
         assert_eq!([mini.page("team/x.md"), lap.page("team/x.md")], [None, None]);
         assert!(!c.head.files.contains_key("team/x.md"));
         assert_eq!(mini.store.get(&sha(b"# Secret plan\n")), None);
+    }
+
+    /// X142 11: a page a purge reaches that cannot be removed, its version
+    /// known or not, stops its wiki's rounds until it can be; the error says
+    /// so, and names no page.
+    #[test]
+    fn a_purge_that_cannot_remove_a_page_says_it_stops_the_wiki() {
+        use std::os::unix::fs::PermissionsExt;
+        for known in [true, false] {
+            let (mut c, _lap, mut mini, _) = shop_everywhere();
+            if !known {
+                (mini.mine, mini.seen) = (Manifest::new(), Seen::new());
+            }
+            c.purge_now(Some(SHOP));
+            let shared = mini.shared();
+            let shop = shared.join("wiki/projects/shop");
+            std::fs::set_permissions(&shop, std::fs::Permissions::from_mode(0o500)).unwrap();
+            let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: WIKI_RULE, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
+            let mut member = Member { store: &mut mini.store, shared: &shared, projects: &mini.projects, index_dir: &shared, index_name: "index.json", seen: &mut mini.seen };
+            let err = offer_round(&mut member, &mut mini.mine, &folder, &mut mini.clock, T0 + 3, false).unwrap_err();
+            std::fs::set_permissions(&shop, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(format!("{err:#}"), "a purge cannot remove a page, so this wiki stops syncing until it can: a page of the wiki cannot be removed", "known: {known}");
+        }
     }
 
     /// X142 10d: a host an earlier build stopped after its store was
