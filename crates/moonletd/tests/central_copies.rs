@@ -1009,8 +1009,13 @@ async fn a_copy_switched_by_hand_to_another_branch_goes_back_without_moving_it()
 /// when `$HOME/ask-again` is there, as Claude Code asks again for the step
 /// it was cut off in. The answers to permissions go to
 /// `$HOME/claude-control`.
+///
+/// An agent started while `$HOME/conversation` is there has the id in it.
+/// One sent `STREAM` says a word each 0.1 s, 120 of them, then
+/// "Stream done.".
 const TOOL_CLAUDE: &str = r#"#!/bin/sh
 ID=0d6e2a4c-1b3f-4a5e-9c7d-8e1f2a3b4c5d
+[ -f "$HOME/conversation" ] && ID=$(cat "$HOME/conversation")
 DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(pwd -P | sed 's/[^A-Za-z0-9]/-/g')"
 mkdir -p "$DIR/$ID/tool-results"
 T="$DIR/$ID.jsonl"
@@ -1026,6 +1031,29 @@ turn() {
   echo "$RESULT"; echo "$RESULT" >> "$T"
   SAID='{"type":"assistant","message":{"id":"m2","role":"assistant","content":[{"type":"text","text":"Fixed."}]},"session_id":"'$ID'"}'
   echo "$SAID"; echo "$SAID" >> "$T"
+  echo '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1}}'
+}
+long() {
+  echo '{"type":"user","message":{"role":"user","content":"Go on and on"},"sessionId":"'$ID'"}' >> "$T"
+  BIG=$(head -c 1000000 /dev/zero | tr '\0' x)
+  N=1
+  while [ $N -le 18 ]; do
+    SAID='{"type":"assistant","message":{"id":"long'$N'","role":"assistant","content":[{"type":"text","text":"'$BIG'"}]},"session_id":"'$ID'"}'
+    echo "$SAID"; echo "$SAID" >> "$T"
+    N=$((N + 1))
+  done
+  SAID='{"type":"assistant","message":{"id":"long-end","role":"assistant","content":[{"type":"text","text":"Long done."}]},"session_id":"'$ID'"}'
+  echo "$SAID"; echo "$SAID" >> "$T"
+  echo '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1}}'
+}
+stream() {
+  N=1
+  while [ $N -le 120 ]; do
+    echo '{"type":"assistant","message":{"id":"s'$N'","role":"assistant","content":[{"type":"text","text":"Word '$N'."}]},"session_id":"'$ID'"}'
+    sleep 0.1
+    N=$((N + 1))
+  done
+  echo '{"type":"assistant","message":{"id":"s-end","role":"assistant","content":[{"type":"text","text":"Stream done."}]},"session_id":"'$ID'"}'
   echo '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1}}'
 }
 while IFS= read -r line; do
@@ -1060,6 +1088,10 @@ while IFS= read -r line; do
       printf '%s\n' "$line" >> "$HOME/claude-user"
       USE='{"type":"assistant","message":{"id":"m9","role":"assistant","content":[{"type":"tool_use","id":"toolu_09","name":"Bash","input":{"command":"sleep 600"}}]},"session_id":"'$ID'"}'
       echo "$USE"; echo "$USE" >> "$T" ;;
+    *'"type":"user"'*LONG*)
+      printf '%s\n' "$line" >> "$HOME/claude-user"
+      long ;;
+    *'"type":"user"'*STREAM*) stream ;;
     *'"type":"user"'*)
       printf '%s\n' "$line" >> "$HOME/claude-user"
       turn ;;
@@ -1450,6 +1482,405 @@ async fn a_members_chat_reaches_the_central_hosts_copy() {
     assert_eq!(kinds, ["user", "tool", "assistant"]);
     assert_eq!(chat["items"][0]["text"], json!("Fix the cart"));
     assert_eq!(chat["agent_session"], json!(CONVERSATION));
+}
+
+/// Waits until studio-mini's copy has the first chat of session `made` at
+/// the end of its turn.
+async fn turn_copied(mini: &Daemon, made: &Value) {
+    within(Duration::from_secs(30), "the chat on studio-mini", || async {
+        mini.try_call("session.copy", json!({ "session": made["id"] }))
+            .await
+            .is_ok_and(|i| i["chats"][0]["state"]["status"] == json!("done"))
+    })
+    .await;
+}
+
+/// Makes the first chat of session `made` longer than one frame (16 MiB):
+/// a message with `LONG` makes [`TOOL_CLAUDE`] say 18 messages of 1 MB,
+/// then "Long done.". Gives the agent's whole transcript.
+async fn say_long(book: &Daemon, made: &Value) -> String {
+    let _: Value = book
+        .call("chat.send", json!({ "id": made["terminals"][0], "text": "LONG" }))
+        .await;
+    let transcript = project_folder(book, &path_of(made)).join(format!("{CONVERSATION}.jsonl"));
+    // Not `chat.state`: its answer is as long as the chat. The agent's
+    // transcript says when the turn ended.
+    within(Duration::from_secs(60), "the long turn to end", || async {
+        std::fs::read_to_string(&transcript).is_ok_and(|t| t.contains("Long done."))
+    })
+    .await;
+    let whole = std::fs::read_to_string(&transcript).unwrap();
+    assert!(whole.len() > 18_000_000, "{} bytes", whole.len());
+    whole
+}
+
+/// The file of chat `agent` in `mini`'s copy of session `made`. Read in
+/// place of `session.copy`, whose answer would be over one frame as well.
+fn chat_file(mini: &Daemon, made: &Value, agent: &Value) -> PathBuf {
+    mini.home
+        .path()
+        .join("session-copies")
+        .join(made["id"].as_str().unwrap())
+        .join("chats")
+        .join(format!("{agent}.json"))
+}
+
+/// studio-mini, with `extra` in its environment, and the MacBook linked to
+/// it through a [`Network`], for a chat longer than one frame. studio-mini
+/// pings each 5 s, not each 200 ms as in the other tests: a debug build
+/// that reads or writes 18 MB can answer later than that, and would lose
+/// its link. Outside tests it is 10 s. In the background the MacBook sends
+/// a long chat again only `again_ms` after the last time, outside tests
+/// 30 s.
+async fn pair_for_long_chats(origin: &Origin, extra: &[(&str, &str)], again_ms: &str) -> (Daemon, Daemon, Network) {
+    let env = [&[("MOONLET_WORKER_PING_MS", "5000")], extra].concat();
+    let book_env = [("MOONLET_TEST_LONG_CHAT_MS", again_ms)];
+    let (mini, addr, book) = agents_not_linked_as(origin, false, None, &env, &book_env).await;
+    let network = Network::to(&addr).await;
+    link_through(&book, &mini, &addr, &network.addr).await;
+    (mini, book, network)
+}
+
+/// studio-mini from before long chats (X72), which does not know
+/// `session.chat_pack`.
+const BEFORE_LONG_CHATS: &[(&str, &str)] = &[("MOONLET_TEST_BEFORE_CHAT_PACK", "1")];
+
+#[tokio::test]
+async fn a_chat_too_long_for_one_frame_still_reaches_the_central_hosts_copy() {
+    let origin = Origin::new();
+    let (mini, book, _network) = pair_for_long_chats(&origin, &[], "2000").await;
+    origin.add_to(&mini).await;
+    let project = origin.add_to(&book).await;
+    let made = session_with_a_turn(&book, &project).await;
+    // The copying works until the long turn.
+    turn_copied(&mini, &made).await;
+    let copy = copy_of(&mini, &made).await;
+
+    let whole = say_long(&book, &made).await;
+    let chat = chat_file(&mini, &made, &made["terminals"][0]);
+    within(Duration::from_secs(90), "the last reply in studio-mini's copy of the chat", || async {
+        std::fs::read_to_string(&chat).is_ok_and(|c| c.contains("Long done."))
+    })
+    .await;
+    let ours = project_folder(&mini, &copy).join(format!("{CONVERSATION}.jsonl"));
+    within(Duration::from_secs(90), "the whole transcript on studio-mini", || async {
+        std::fs::read_to_string(&ours).is_ok_and(|t| t == whole)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_chat_too_long_for_a_central_host_from_before_holds_up_no_other_chat() {
+    const SECOND: &str = "1f7e3b5d-2c4a-4b6f-8d9e-0a1b2c3d4e5f";
+    let origin = Origin::new();
+    let (mini, book, network) = pair_for_long_chats(&origin, BEFORE_LONG_CHATS, "2000").await;
+    origin.add_to(&mini).await;
+    let project = origin.add_to(&book).await;
+    let made = session_with_a_turn(&book, &project).await;
+    turn_copied(&mini, &made).await;
+    let copy = copy_of(&mini, &made).await;
+    // A second chat, after the long one, with a conversation of its own.
+    std::fs::write(home_of(&book).join("conversation"), SECOND).unwrap();
+    let second: Value = book
+        .call(
+            "terminal.create",
+            json!({ "cwd": made["path"], "session_id": made["id"], "kind": "agent", "agent": "claude", "chat": true }),
+        )
+        .await;
+    say_long(&book, &made).await;
+    let _: Value = book
+        .call("chat.send", json!({ "id": second["id"], "text": "Fix the cart" }))
+        .await;
+
+    within(Duration::from_secs(90), "the second chat and its checkpoint on studio-mini", || async {
+        let Ok(info) = mini.try_call("session.copy", json!({ "session": made["id"] })).await else { return false };
+        let chats = info["chats"].as_array().unwrap();
+        let points = info["checkpoints"].as_array().unwrap();
+        chats.iter().any(|c| c["terminal"] == second["id"] && c["state"]["status"] == json!("done"))
+            && points.iter().any(|p| p["terminal"] == second["id"] && p["agent_session"] == json!(SECOND))
+    })
+    .await;
+    let file = format!("{SECOND}.jsonl");
+    let theirs = std::fs::read_to_string(project_folder(&book, &path_of(&made)).join(&file)).unwrap();
+    assert_eq!(theirs.lines().count(), 4);
+    reads(&project_folder(&mini, &copy).join(&file), &theirs).await;
+
+    // The long one is as it last fit.
+    let long = std::fs::read_to_string(chat_file(&mini, &made, &made["terminals"][0])).unwrap();
+    assert!(long.contains("Fixed.") && !long.contains("Long done."));
+    assert!(long.len() < 16 * 1024 * 1024, "{} bytes", long.len());
+
+    // No pack of it goes to a host that would only keep it in memory: the
+    // network would go down with the first of its bytes, and it is tried
+    // at every round, each 5 s.
+    network.cut_after(&"x".repeat(1000));
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    std::fs::write(path_of(&made).join("src/cart.ts"), "c\n").unwrap();
+    reads(&copy.join("src/cart.ts"), "c\n").await;
+}
+
+#[tokio::test]
+async fn a_busy_session_whose_long_chat_cannot_be_sent_stays_on_the_mac_at_sleep() {
+    let origin = Origin::new();
+    let (mini, book, _network) = pair_for_long_chats(&origin, BEFORE_LONG_CHATS, "2000").await;
+    origin.add_to(&mini).await;
+    let project = origin.add_to(&book).await;
+    let long = session_with_a_turn_named(&book, &project, "fix-search").await;
+    turn_copied(&mini, &long).await;
+    copy_of(&mini, &long).await;
+    say_long(&book, &long).await;
+    // At work, so it would go, were its chat sent.
+    let _: Value = book
+        .call("chat.send", json!({ "id": long["terminals"][0], "text": "HOLD on" }))
+        .await;
+    within(Duration::from_secs(30), "the turn running", || async {
+        agent_log(&book, "claude-user").contains("HOLD on")
+    })
+    .await;
+    let made = busy_session(&mini, &book, &project).await;
+
+    let _: Value = book
+        .call("power.simulate", json!({ "event": "sleep" }))
+        .await;
+    let theirs: Vec<Value> = mini.call("session.list", json!({})).await;
+    assert!(theirs.iter().any(|s| s["id"] == made["id"]), "fix-cart stayed on the MacBook");
+    assert!(
+        theirs.iter().all(|s| s["id"] != long["id"]),
+        "studio-mini continues fix-search from a copy short of its last changes"
+    );
+    let own: Vec<Value> = book.call("session.list", json!({})).await;
+    assert!(own.iter().any(|s| s["id"] == long["id"]), "fix-search is no longer the MacBook's");
+}
+
+/// Whether the chat in `file` is at the end of a turn whose last reply is
+/// `reply`.
+fn ended_with(file: &Path, reply: &str) -> bool {
+    let Some(chat) = std::fs::read(file).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { return false };
+    let said = |i: &&Value| i["kind"] == json!("assistant");
+    chat["status"] == json!("done") && chat["items"].as_array().unwrap().iter().rfind(said).is_some_and(|i| i["text"] == json!(reply))
+}
+
+#[tokio::test]
+async fn a_long_chat_that_keeps_changing_is_sent_again_only_after_a_while_and_ends_up_whole() {
+    let origin = Origin::new();
+    let (mini, book, _network) = pair_for_long_chats(&origin, &[], "4000").await;
+    origin.add_to(&mini).await;
+    let project = origin.add_to(&book).await;
+    let made = session_with_a_turn(&book, &project).await;
+    turn_copied(&mini, &made).await;
+    say_long(&book, &made).await;
+    let chat = chat_file(&mini, &made, &made["terminals"][0]);
+    within(Duration::from_secs(60), "the long chat on studio-mini", || async { ended_with(&chat, "Long done.") }).await;
+
+    let _: Value = book
+        .call("chat.send", json!({ "id": made["terminals"][0], "text": "STREAM" }))
+        .await;
+    // When each version of the chat was written on studio-mini: once for
+    // each time it was sent.
+    let written = || std::fs::metadata(&chat).unwrap().modified().unwrap();
+    let mut sends = vec![written()];
+    let start = std::time::Instant::now();
+    loop {
+        assert!(start.elapsed() < Duration::from_secs(90), "the last state never came: {sends:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let at = written();
+        if sends.last() == Some(&at) {
+            continue;
+        }
+        sends.push(at);
+        if ended_with(&chat, "Stream done.") {
+            break;
+        }
+    }
+    let mut gaps: Vec<Duration> = sends.windows(2).map(|w| w[1].duration_since(w[0]).unwrap()).collect();
+    // The end of the turn does not wait.
+    gaps.pop();
+    assert!(!gaps.is_empty(), "never sent while it changed: {sends:?}");
+    assert!(gaps.iter().all(|g| *g >= Duration::from_secs(4)), "sent again too soon: {gaps:?}");
+}
+
+/// The MacBook's session with a long chat on studio-mini, which the
+/// background does not send again for 10 minutes.
+async fn long_chat_just_sent(origin: &Origin) -> (Daemon, Daemon, Network, Value) {
+    let (mini, book, network) = pair_for_long_chats(origin, &[], "600000").await;
+    origin.add_to(&mini).await;
+    let project = origin.add_to(&book).await;
+    let made = session_with_a_turn(&book, &project).await;
+    turn_copied(&mini, &made).await;
+    copy_of(&mini, &made).await;
+    say_long(&book, &made).await;
+    let chat = chat_file(&mini, &made, &made["terminals"][0]);
+    within(Duration::from_secs(60), "the long chat on studio-mini", || async { ended_with(&chat, "Long done.") }).await;
+    (mini, book, network, made)
+}
+
+#[tokio::test]
+async fn a_long_chat_whose_turn_ended_goes_at_once_though_it_was_just_sent() {
+    let origin = Origin::new();
+    // Sent at the end of a turn, and not again for 10 minutes.
+    let (mini, book, _network, made) = long_chat_just_sent(&origin).await;
+    let copy = copy_of(&mini, &made).await;
+    let file = format!("{CONVERSATION}.jsonl");
+    let chat = chat_file(&mini, &made, &made["terminals"][0]);
+
+    // A whole turn, shorter than the time between two sends.
+    let _: Value = book
+        .call("chat.send", json!({ "id": made["terminals"][0], "text": "Fix it again" }))
+        .await;
+    within(Duration::from_secs(60), "the next turn's last reply on studio-mini", || async { ended_with(&chat, "Fixed.") }).await;
+    let theirs = std::fs::read_to_string(project_folder(&book, &path_of(&made)).join(&file)).unwrap();
+    assert_eq!(theirs.matches("Fixed.").count(), 2);
+    let ours = project_folder(&mini, &copy).join(&file);
+    within(Duration::from_secs(30), "its transcript", || async { std::fs::read_to_string(&ours).is_ok_and(|t| t == theirs) }).await;
+}
+
+#[tokio::test]
+async fn a_long_chat_sent_a_moment_ago_waits_alone_and_still_goes_at_once_at_sleep() {
+    let origin = Origin::new();
+    let (mini, book, _network, made) = long_chat_just_sent(&origin).await;
+    let copy = copy_of(&mini, &made).await;
+    let agent = &made["terminals"][0];
+    let file = format!("{CONVERSATION}.jsonl");
+    let theirs = project_folder(&book, &path_of(&made)).join(&file);
+    let ours = project_folder(&mini, &copy).join(&file);
+    let _: Value = book
+        .call("chat.send", json!({ "id": agent, "text": "HOLD on" }))
+        .await;
+    within(Duration::from_secs(30), "the running turn's transcript", || async {
+        std::fs::read_to_string(&theirs).is_ok_and(|t| t.contains("toolu_09"))
+    })
+    .await;
+
+    // A second chat of the session goes meanwhile; the long one and its
+    // transcript wait, over more than one round, each 5 s.
+    std::fs::write(home_of(&book).join("conversation"), "1f7e3b5d-2c4a-4b6f-8d9e-0a1b2c3d4e5f").unwrap();
+    let second: Value = book
+        .call(
+            "terminal.create",
+            json!({ "cwd": made["path"], "session_id": made["id"], "kind": "agent", "agent": "claude", "chat": true }),
+        )
+        .await;
+    let _: Value = book
+        .call("chat.send", json!({ "id": second["id"], "text": "Fix the cart" }))
+        .await;
+    within(Duration::from_secs(30), "the second chat on studio-mini", || async {
+        std::fs::read_to_string(chat_file(&mini, &made, &second["id"])).is_ok_and(|c| c.contains("Fixed."))
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let held = std::fs::read_to_string(chat_file(&mini, &made, agent)).unwrap();
+    assert!(!held.contains("HOLD on"), "the long chat was sent again at once");
+    assert!(!std::fs::read_to_string(&ours).unwrap().contains("toolu_09"), "its transcript went without it");
+
+    // The lid closes: all of it goes now, and the session with it.
+    let _: Value = book
+        .call("power.simulate", json!({ "event": "sleep" }))
+        .await;
+    assert!(!session_on(&mini, &made).await.is_null(), "the session stayed on the MacBook");
+    assert!(std::fs::read_to_string(&ours).unwrap().contains("toolu_09"), "short of its last changes");
+}
+
+#[tokio::test]
+async fn a_long_chat_sent_a_moment_ago_still_goes_at_once_when_its_session_is_moved() {
+    let origin = Origin::new();
+    let (mini, book, _network, made) = long_chat_just_sent(&origin).await;
+    let copy = copy_of(&mini, &made).await;
+    let agent = &made["terminals"][0];
+    let file = format!("{CONVERSATION}.jsonl");
+    let theirs = project_folder(&book, &path_of(&made)).join(&file);
+    let ours = project_folder(&mini, &copy).join(&file);
+    let _: Value = book
+        .call("chat.send", json!({ "id": agent, "text": "HOLD on" }))
+        .await;
+    within(Duration::from_secs(30), "the running turn's transcript", || async {
+        std::fs::read_to_string(&theirs).is_ok_and(|t| t.contains("toolu_09"))
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let held = std::fs::read_to_string(chat_file(&mini, &made, agent)).unwrap();
+    assert!(!held.contains("HOLD on"), "the long chat was sent again at once");
+
+    let _: Value = book
+        .call("session.move", json!({ "session": made["id"], "to": MINI, "now": true }))
+        .await;
+    assert!(!session_on(&mini, &made).await.is_null(), "the session stayed on the MacBook");
+    assert!(std::fs::read_to_string(&ours).unwrap().contains("toolu_09"), "short of its last changes");
+}
+
+#[tokio::test]
+async fn a_long_chat_the_central_host_could_not_keep_is_not_sent_again_at_once() {
+    let origin = Origin::new();
+    let (mini, book, _network) = pair_for_long_chats(&origin, &[], "600000").await;
+    origin.add_to(&mini).await;
+    let project = origin.add_to(&book).await;
+    let made = session_with_a_turn(&book, &project).await;
+    turn_copied(&mini, &made).await;
+    let copy = copy_of(&mini, &made).await;
+    // A folder in the way of the chat's file: studio-mini cannot write it.
+    let chat = chat_file(&mini, &made, &made["terminals"][0]);
+    std::fs::remove_file(&chat).unwrap();
+    std::fs::create_dir_all(chat.join("in the way")).unwrap();
+    say_long(&book, &made).await;
+    // The end of the turn was tried: it is there under the name it is
+    // written by first, and cannot take the chat's own.
+    let first = chat.with_extension("tmp");
+    within(Duration::from_secs(90), "the end of the turn tried", || async { ended_with(&first, "Long done.") }).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    std::fs::remove_dir_all(&chat).unwrap();
+
+    // It could be kept now, and rounds go on, but it waits.
+    std::fs::write(path_of(&made).join("src/cart.ts"), "c\n").unwrap();
+    reads(&copy.join("src/cart.ts"), "c\n").await;
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    assert!(!chat.exists(), "the end of the turn was sent again right after it failed");
+    // A move sends it at once.
+    let _: Value = book
+        .call("session.move", json!({ "session": made["id"], "to": MINI, "now": true }))
+        .await;
+    assert!(!session_on(&mini, &made).await.is_null(), "the session stayed on the MacBook");
+}
+
+#[tokio::test]
+async fn a_chat_in_a_pack_is_taken_only_from_the_sessions_owner_and_only_when_it_is_a_chat() {
+    let origin = Origin::new();
+    let (mini, mut book) = pair_with_agents(&origin).await;
+    origin.add_to(&mini).await;
+    let project = origin.add_to(&book).await;
+    let made = session_with_a_turn(&book, &project).await;
+    turn_copied(&mini, &made).await;
+    let agent = &made["terminals"][0];
+    let chat = chat_file(&mini, &made, agent);
+    let params = |pack: Option<u32>| json!({ "session": made["id"], "terminal": agent, "pack": pack });
+    let idle = br#"{"items":[],"status":"idle"}"#;
+    // The MacBook's daemon goes, so only what this test sends arrives.
+    book.stop();
+    let had = std::fs::read_to_string(&chat).unwrap();
+
+    let air = HandLink::to(&mini, AIR, "MacBook Air").await;
+    let refused = air.ask("session.chat_pack", params(None)).await.unwrap_err();
+    assert!(refused.starts_with("forbidden"), "{refused}");
+    // One more than the packs that may wait on a link (16), which would
+    // end it: a refused one is not kept.
+    for transfer in 1..=17 {
+        air.send_pack(transfer, idle);
+        let refused = air.ask("session.chat_pack", params(Some(transfer))).await.unwrap_err();
+        assert!(refused.starts_with("forbidden"), "{refused}");
+    }
+    assert_eq!(std::fs::read_to_string(&chat).unwrap(), had);
+
+    let own = HandLink::of(&mini, &book, BOOK, "MacBook").await;
+    assert_eq!(own.ask("session.chat_pack", params(None)).await, Ok(json!(true)));
+    own.send_pack(1, b"not a chat");
+    for (transfer, what) in [(1, "bytes that are no chat"), (2, "a pack that never came")] {
+        let refused = own.ask("session.chat_pack", params(Some(transfer))).await.unwrap_err();
+        assert!(refused.starts_with("invalid_params"), "{what}: {refused}");
+    }
+    assert_eq!(std::fs::read_to_string(&chat).unwrap(), had);
+
+    own.send_pack(3, idle);
+    assert_eq!(own.ask("session.chat_pack", params(Some(3))).await, Ok(json!(true)));
+    let now: Value = serde_json::from_str(&std::fs::read_to_string(&chat).unwrap()).unwrap();
+    assert_eq!((&now["status"], &now["items"]), (&json!("idle"), &json!([])));
 }
 
 #[tokio::test]
@@ -5864,13 +6295,17 @@ struct HandLink {
     next: std::sync::atomic::AtomicU64,
 }
 
+/// The address `mini` listens on for its members.
+async fn listening_at(mini: &Daemon) -> String {
+    let status: Value = mini.call("mobile.status", json!({})).await;
+    status["listening"][0].as_str().unwrap().to_string()
+}
+
 impl HandLink {
     /// Pairs as the Mac `name` with the central host `mini` and links as
     /// worker `id`.
     async fn to(mini: &Daemon, id: &str, name: &str) -> HandLink {
-        use moonlet_proto::{Frame, Message, read_frame, write_frame};
-        let status: Value = mini.call("mobile.status", json!({})).await;
-        let addr = status["listening"][0].as_str().unwrap().to_string();
+        let addr = listening_at(mini).await;
         let p: MobilePairing = mini
             .call("mobile.pair_start", json!({ "kind": "desktop" }))
             .await;
@@ -5878,7 +6313,20 @@ impl HandLink {
             .await
             .unwrap()
             .token;
-        let (mut rd, mut wr) = raw_linked(&addr, &token, id, "moonletd-worker").await.into_split();
+        HandLink::over(raw_linked(&addr, &token, id, "moonletd-worker").await, id, name).await
+    }
+
+    /// Links as `member`, whose daemon has stopped, with the link it had.
+    async fn of(mini: &Daemon, member: &Daemon, id: &str, name: &str) -> HandLink {
+        let link: Value = serde_json::from_slice(&std::fs::read(member.home.path().join("link.json")).unwrap()).unwrap();
+        let token = link["central"]["token"].as_str().unwrap();
+        HandLink::over(raw(&listening_at(mini).await, token, "moonletd-worker").await, id, name).await
+    }
+
+    /// Registers as worker `id` on connection `s`.
+    async fn over(s: tokio::net::TcpStream, id: &str, name: &str) -> HandLink {
+        use moonlet_proto::{Frame, Message, read_frame, write_frame};
+        let (mut rd, mut wr) = s.into_split();
         let (out, mut outgoing) = tokio::sync::mpsc::unbounded_channel::<Frame>();
         tokio::spawn(async move {
             while let Some(f) = outgoing.recv().await {
@@ -5911,6 +6359,13 @@ impl HandLink {
         let link = HandLink { out, waiting, next: 1.into() };
         link.ask("worker.register", registration(id, name)).await.unwrap();
         link
+    }
+
+    /// Sends `pack` as transfer `transfer`, for a request to name.
+    fn send_pack(&self, transfer: u32, pack: &[u8]) {
+        for f in moonlet_proto::pack_frames(transfer, pack) {
+            self.out.send(f).unwrap();
+        }
     }
 
     async fn ask(&self, method: &str, params: Value) -> Result<Value, String> {

@@ -505,6 +505,7 @@ const WORKER_LINK_METHODS: &[&str] = &[
     m::SESSION_OPEN,
     m::SESSION_OFFER,
     m::SESSION_CHAT,
+    m::SESSION_CHAT_PACK,
     m::SESSION_TRANSCRIPT,
     m::SESSION_CHECKPOINT,
     m::SESSION_EVENT,
@@ -2741,7 +2742,14 @@ impl Daemon {
                 }
                 Box::pin(self.forward(conn, params(p)?)).await
             }
-            m::SESSION_OPEN | m::SESSION_OFFER | m::SESSION_CHAT | m::SESSION_TRANSCRIPT | m::SESSION_CHECKPOINT | m::SESSION_EVENT | m::SESSION_TAKE | m::SESSION_GIVE_BACK | m::SESSION_TRANSCRIPT_FETCH | m::SESSION_YIELD | m::SESSION_PIN | m::SESSION_FILES => {
+            m::SESSION_OPEN | m::SESSION_OFFER | m::SESSION_CHAT | m::SESSION_CHAT_PACK | m::SESSION_TRANSCRIPT | m::SESSION_CHECKPOINT | m::SESSION_EVENT | m::SESSION_TAKE | m::SESSION_GIVE_BACK | m::SESSION_TRANSCRIPT_FETCH | m::SESSION_YIELD | m::SESSION_PIN | m::SESSION_FILES => {
+                // Tests only: a central host from before long chats.
+                if method == m::SESSION_CHAT_PACK && std::env::var_os("MOONLET_TEST_BEFORE_CHAT_PACK").is_some() {
+                    return Err(RpcError::new("forbidden", WORKER_LINK_ONLY));
+                }
+                // Taken before any check, so a refused one is dropped.
+                let chat = p.get("pack").filter(|_| method == m::SESSION_CHAT_PACK).and_then(Value::as_u64);
+                let chat = chat.and_then(|t| conn.take_pack(u32::try_from(t).ok()?));
                 // Only a linked Mac's daemon, as for `design.offer` (X72).
                 let refused = || RpcError::new("forbidden", "only a member of the account sends its sessions");
                 let device = conn.phone.as_deref().ok_or_else(refused)?;
@@ -2755,6 +2763,8 @@ impl Daemon {
                     ok(self.session_copies.opened(&worker, params(p)?).await?)
                 } else if method == m::SESSION_CHAT {
                     ok(self.session_copies.chat_offered(&worker, params(p)?)?)
+                } else if method == m::SESSION_CHAT_PACK {
+                    ok(self.session_copies.chat_pack_offered(&worker, params(p)?, chat)?)
                 } else if method == m::SESSION_TRANSCRIPT {
                     let r: m::SessionTranscript = params(p)?;
                     let bytes = conn.take_pack(r.pack).ok_or_else(|| RpcError::new("invalid_params", "the bytes did not arrive"))?;
