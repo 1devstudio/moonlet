@@ -6,6 +6,8 @@
 #
 # - Drops every MOONLET_* and JAUNT_* variable (MOONLET_SOCK points at the
 #   real daemon; the e2e app merges the parent's environment into its own).
+# - Drops CLAUDE_CONFIG_DIR, which a session with a Claude profile sets: a
+#   test would read that profile instead of the folder it expects.
 # - Sets TAURI_WEBDRIVER_PORT to 4545 unless given, so a run does not drive
 #   another worktree's e2e app on the default 4445.
 # - --scratch-home sets MOONLET_HOME to a fresh temp dir: moonlet binaries
@@ -24,7 +26,7 @@ fi
 
 unset_args=()
 while IFS='=' read -r name _; do
-  [[ "$name" == MOONLET_* || "$name" == JAUNT_* ]] && unset_args+=(-u "$name")
+  [[ "$name" == MOONLET_* || "$name" == JAUNT_* || "$name" == CLAUDE_CONFIG_DIR ]] && unset_args+=(-u "$name")
 done < <(env)
 
 extra=("TAURI_WEBDRIVER_PORT=${TAURI_WEBDRIVER_PORT:-4545}")
