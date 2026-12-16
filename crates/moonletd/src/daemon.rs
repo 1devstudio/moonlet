@@ -4095,6 +4095,56 @@ impl Daemon {
         }
     }
 
+    /// Adds to the app's list of workspace `ws`'s wiki what its sync knows,
+    /// with team files on (X142 10a): who changed each page last, a page
+    /// changed on two hosts and its copy set aside, the copies set aside,
+    /// the names no host sends, and, on a member not in step, the line
+    /// saying so.
+    async fn wiki_marks(self: &Arc<Self>, ws: &str, list: &mut moonlet_proto::types::WikiList) {
+        use moonlet_proto::types::{WikiChange, WikiSetAside, WikiSync};
+        if !self.sessions.has_account() || !self.sessions.team_files_enabled(ws) || self.link.info().worker.cloud {
+            return;
+        }
+        let member = self.link.info().central.is_some();
+        let files = if member {
+            let view = self.member_folders.view(ws).unwrap_or_default();
+            // Linked to a central host that keeps no folders (before 6c):
+            // no sync to speak of, not offline.
+            let state = match (self.link.connected(), self.link.folders_host().is_some()) {
+                (false, _) => Some("offline"),
+                (true, true) if !view.in_step => Some("catching_up"),
+                _ => None,
+            };
+            if let Some(state) = state {
+                list.sync = Some(WikiSync { state: state.into(), since: view.in_step_at });
+            }
+            view.files
+        } else {
+            self.team_folders.view(ws).unwrap_or_default()
+        };
+        let names = self.sessions.member_names();
+        let host = |log: &str| moonlet_core::account::log_owner(log).and_then(|id| names.get(id)).cloned().unwrap_or_else(|| "another host".into());
+        let marks = moonlet_core::synced_transfer::marks(&files);
+        for page in &mut list.pages {
+            if let Some(v) = files.get(&page.path) {
+                page.latest = Some(WikiChange { host: host(&v.stamp.member), at: v.stamp.ms });
+            }
+            page.two_hosts = marks.get(&page.path).and_then(|ids| ids.iter().next().cloned());
+        }
+        list.set_aside = files
+            .iter()
+            .filter(|(_, v)| v.blob.is_some())
+            .filter_map(|(path, v)| {
+                let id = path.strip_prefix("conflicts/")?.strip_suffix(".md")?.to_string();
+                let a = v.of.as_ref()?;
+                Some(WikiSetAside { id, page: a.page.clone(), host: host(&a.lost.member), at: a.lost.ms, cleared: a.cleared })
+            })
+            .collect();
+        if let Ok((shared, projects)) = self.sessions.wiki_shared(ws) {
+            list.bad_names = tokio::task::spawn_blocking(move || moonlet_core::team_memory::wiki_bad_names(&shared, &projects)).await.unwrap_or_default();
+        }
+    }
+
     /// Design systems (X64).
     async fn handle_design(self: &Arc<Self>, conn: &Conn, method: &str, p: Value) -> HandlerResult {
         // The app and the agents' CLI on this Mac, never a paired device.
@@ -5753,8 +5803,12 @@ impl Daemon {
         }));
         // Back on the link: what changed meanwhile, at once.
         self.link.on_link_up({
-            let kick = kick.clone();
-            move || kick.notify_one()
+            let (kick, folders) = (kick.clone(), self.member_folders.clone());
+            move || {
+                // Catching up until its next round is done (X142 10a).
+                folders.link_back();
+                kick.notify_one()
+            }
         });
         let d = self.clone();
         tokio::spawn(async move {
@@ -10076,7 +10130,10 @@ impl Daemon {
             }
             m::TEAM_WIKI => {
                 let r: m::TeamWiki = params(p)?;
-                ok({ let w = self.sessions.clone(); blocking(move || w.team_wiki(&r.workspace)).await? })
+                let ws = r.workspace.clone();
+                let mut list = { let w = self.sessions.clone(); blocking(move || w.team_wiki(&r.workspace)).await? };
+                self.wiki_marks(&ws, &mut list).await;
+                ok(list)
             }
             m::TEAM_WIKI_READ => {
                 let r: m::TeamWikiPage = params(p)?;
