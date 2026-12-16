@@ -658,6 +658,9 @@ pub fn purge_alone(m: &mut Member, of: Alone, folder: &Folder) -> anyhow::Result
         }
         Alone::Unread => {
             let purged = purge_unnamed(m, folder, &|_| false)?;
+            // Only the head says which page a copy set aside is of. They
+            // are the central host's again with its tree.
+            tracing::warn!(workspace = %folder.workspace, "a purge went by when each file of a wiki changed, as its head cannot be read: a copy set aside of a purged page may still be there");
             // No head or night says which text is of which page; the
             // central host sends each again with its tree.
             m.store.sweep(&Head::default(), &BTreeSet::new())?;

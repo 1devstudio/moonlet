@@ -963,6 +963,12 @@ async fn in_step_with_a_secret() -> (Daemon, Daemon, Daemon, String) {
     (mini, book, air, ws)
 }
 
+/// The warnings in `d`'s log with `words` that name workspace `ws`.
+fn warned(d: &Daemon, ws: &str, words: &str) -> usize {
+    let log = std::fs::read_to_string(d.home.path().join("logs/moonletd.log")).unwrap();
+    log.lines().filter(|l| l.contains("WARN") && l.contains(words) && l.contains(&format!("workspace={ws}"))).count()
+}
+
 /// Damages the head in `store` and each night's copy of it.
 fn lose_head(store: &Path) {
     std::fs::write(store.join("head.json"), "{").unwrap();
@@ -1076,6 +1082,7 @@ async fn a_mac_whose_head_is_lost_carries_a_purge_out_and_still_takes_the_centra
     book.restart().await;
     within(Duration::from_secs(20), "the page gone from the Mac", || async { left_of(&book, &ws, "secret.md", "never to be kept").is_empty() }).await;
     assert_eq!(text(&wiki_of(&book, &ws), "naming.md").as_deref(), Some("# Naming\n"));
+    assert_eq!(warned(&book, &ws, "a copy set aside of a purged page may still be there"), 1);
     std::fs::write(wiki_of(&book, &ws).join("team/only-book.md"), "# Only here\n").unwrap();
     switch(&mini, &ws, true).await;
     within(Duration::from_secs(30), "the MacBook's wiki as the central host's", || async { pages(&wiki_of(&book, &ws)) == ["naming.md"] }).await;
@@ -1097,6 +1104,7 @@ async fn a_central_host_whose_head_is_lost_carries_a_purge_out_on_its_pages() {
     within(Duration::from_secs(20), "the page and its day gone", || async { text(&wiki, "secret.md").is_none() && day_text(&wiki, "2026-12-10", "secret.md").is_none() }).await;
     assert_eq!(text(&wiki, "naming.md").as_deref(), Some("# Naming\n"));
     assert_eq!(std::fs::read_to_string(store.join("head.json")).unwrap(), "{");
+    assert_eq!(warned(&mini, &ws, "its store may still hold a purged page's text"), 1);
 }
 
 /// X142 12: a page that cannot be removed keeps the purge open while team
@@ -1109,10 +1117,7 @@ async fn a_purge_stopped_while_team_files_are_off_is_tried_until_it_is_done() {
     std::fs::set_permissions(&team, std::fs::Permissions::from_mode(0o500)).unwrap();
     purge(&mini, &ws, "team/secret.md").await;
     switch(&mini, &ws, false).await;
-    let warnings = || {
-        let log = std::fs::read_to_string(mini.home.path().join("logs/moonletd.log")).unwrap();
-        log.lines().filter(|l| l.contains("WARN") && l.contains("a purge cannot remove a page") && l.contains(&format!("workspace={ws}"))).count()
-    };
+    let warnings = || warned(&mini, &ws, "a purge cannot remove a page");
     within(Duration::from_secs(20), "a warning", || async { warnings() > 0 }).await;
     tokio::time::sleep(PAST_TWO_CHECKS).await;
     assert_eq!(warnings(), 1);

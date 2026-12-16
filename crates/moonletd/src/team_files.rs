@@ -59,6 +59,7 @@ pub struct TeamFolders {
     /// What each wiki whose head cannot be read had purged on its own
     /// ([`TeamFolders::purge_alone`]).
     unread: tokio::sync::Mutex<HashMap<String, Seen>>,
+    unread_warned: OncePerPurges,
 }
 
 impl TeamFolders {
@@ -153,6 +154,9 @@ impl TeamFolders {
         let mut unread = self.unread.lock().await;
         let seen = unread.remove(workspace);
         let (a, ws) = (account()?, workspace.to_string());
+        if self.unread_warned.first(workspace, &a.purges) {
+            tracing::warn!(workspace = %workspace, "a purge goes by this host's own record of a wiki whose head cannot be read: its store may still hold a purged page's text");
+        }
         let run = tokio::task::spawn_blocking(move || {
             let mut store = Store::open(&a.team, "wiki", &ws, &a.workspaces).map_err(internal)?;
             let mut read = Seen::new();
