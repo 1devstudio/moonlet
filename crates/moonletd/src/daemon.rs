@@ -1050,7 +1050,9 @@ fn copies_set_aside(files: &moonlet_core::synced_folder::Manifest, projects: &[S
         .collect()
 }
 
-/// How long a wiki must be quiet after a change before its round.
+/// How long after a change its round starts. A fixed wait, not a wait for
+/// quiet: what changes meanwhile joins the round, so a page changed all the
+/// time holds none off.
 fn wiki_quiet() -> std::time::Duration {
     test_ms("MOONLET_TEST_WIKI_QUIET_MS", 800)
 }
