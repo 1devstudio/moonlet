@@ -6,8 +6,9 @@ One command brings up a test environment for a manual QA round, and one takes it
 scripts/qa-env/qa-env.sh up --seed scripts/qa-env/seed.example.json
 scripts/qa-env/qa-env.sh status --root <run folder>         # what runs, and whether up finished, failed (why) or stopped
 scripts/qa-env/qa-env.sh check --root <run folder>          # up's checks again, on what runs now
-scripts/qa-env/qa-env.sh down --root <run folder>            # keeps the folder for review
-scripts/qa-env/qa-env.sh down --root <run folder> --purge    # and removes it
+scripts/qa-env/qa-env.sh down --root <run folder>               # removes the build output, keeps the run folder for review
+scripts/qa-env/qa-env.sh down --root <run folder> --purge       # removes both
+scripts/qa-env/qa-env.sh down --root <run folder> --keep-build  # keeps both, to bring it up again with --no-build
 ```
 
 `up` prints the run folder; `. <run folder>/env.sh` sets `QA_ROOT`, after which `status` and `down` need no `--root`. `down` is safe to run twice. `qa-env.sh --help` lists every option.
@@ -16,8 +17,8 @@ Node 24, pnpm and cargo must be on `PATH` (or give `--node`). The phones need Pl
 
 ## What `up` does
 
-1. **Refuses** a run folder that is, holds or lies in `~/.moonlet` or the calling session's `MOONLET_HOME`, even through a link; one under `/tmp/san3-qa`; one that is not empty; and any port it needs that is busy.
-2. **Builds** in the checkout under test (`--worktree`, default this one): `pnpm install --frozen-lockfile`, `pnpm e2e:build` (the app, `moonletd` and `moonlet`, all in `target/e2e`), and the phone bridge (`bridge/main.rs`, on that checkout's crates, in `target/qa-bridge`). `--compare <commit>` also builds that commit's `moonletd` to `<run>/compare/moonletd`; `restart-daemon --daemon <run>/compare/moonletd` runs it on the same home. `--no-build` skips all of it.
+1. **Refuses** a run folder that is, holds or lies in `~/.moonlet` or the calling session's `MOONLET_HOME`, even through a link; one under `/tmp/san3-qa`; one that is not empty; any port it needs that is busy; and a build with less free disk space than the limit (see [Disk](#disk)).
+2. **Builds** in the checkout under test (`--worktree`, default this one): `pnpm install --frozen-lockfile`, `pnpm e2e:build` (the app, `moonletd` and `moonlet`, all in `target/e2e`), and the phone bridge (`bridge/main.rs`, on that checkout's crates, in `target/qa-bridge`). `--compare <commit>` also builds that commit's `moonletd` to `<run>/compare/moonletd`; `restart-daemon --daemon <run>/compare/moonletd` runs it on the same home. `--no-build` skips all of it. A `CARGO_TARGET_DIR` of the caller is ignored.
 3. **Scratch homes:** `<run>/h` is `MOONLET_HOME`, `<run>/uh` is `HOME`, and `h/mobile.json` starts with phone access off (`--mobile-port` fixes its port).
 4. **Claude:** `<run>/bin-stub/claude` is first on `PATH`, and the scratch `.zprofile`, `.zshrc` and `.profile` put it first in the daemon's login shell too (the daemon and the app run `claude auth status` and usage probes from there). It logs its arguments to `<run>/claude-stub.log`, says `QA stub: no Claude in this run` and exits 1. `--real-claude <path>` puts a logging wrapper of the real one there instead: real `claude -p` runs write transcripts to the real `~/.claude/projects` and cost money. Every launch, stub or real, is recorded in `<run>/claude-launches.log` (`=== <time> STUB|REAL pid …`).
    **Before the daemon or the app starts** (and before `restart-daemon`), `up` runs `<bin>/claude` and refuses to go on unless it says the stub's line and exits 1 (with `--real-claude`: unless the wrapper is there), and unless the daemon's login shell finds that same `claude`. `qa-env.sh check-claude` runs the same check on a run. The daemon and the app get the same `PATH`.
@@ -32,7 +33,19 @@ Node 24, pnpm and cargo must be on `PATH` (or give `--node`). The phones need Pl
 
 ## What `down` does
 
-In this order: revokes each paired device (each must answer `true`), turns phone access off and shows the status; stops the phone server with its bridges and WebKit, then Vite; ends the WebDriver session, stops the app, then the watcher; stops the daemon only if `ps eww` shows this run's `MOONLET_HOME`; stops the listener. Each process is stopped by the pid `up` saved, and only after `ps eww` shows it belongs to this run (its `HOME`, or for `/bin/bash`, which hides its environment, the run folder on its command line). A pid that is not this run's is left alone. Nothing is matched by name. Then it checks that the run's ports are free, that no process still has the run's `HOME`, and whether the checkout is clean. It exits 1 (`down: incomplete`) when a revoke did not answer `true`, a port is still busy or a process still has the run's `HOME`.
+In this order: stops `up` itself and its build, if they still run; revokes each paired device (each must answer `true`), turns phone access off and shows the status; stops the phone server with its bridges and WebKit, then Vite; ends the WebDriver session, stops the app, then the watcher; stops the daemon only if `ps eww` shows this run's `MOONLET_HOME`; stops the listener. Each process is stopped by the pid `up` saved, and only after `ps eww` shows it belongs to this run (its `HOME`, for a build its `QA_ROOT`, or for `/bin/bash`, which hides its environment, the run folder on its command line). A pid that is not this run's is left alone. Nothing is matched by name. Then it checks that the run's ports are free, that no process still has the run's `HOME`, and whether the checkout is clean, and removes the build output (below). It exits 1 (`down: incomplete`) when a revoke did not answer `true`, a port is still busy, a process still has the run's `HOME`, or a build folder has to stay because something runs from it.
+
+## Disk
+
+A full `up` with `--compare` took 7.3 GB at its largest, from a checkout with `node_modules` and no `target` (macOS, version 0.2.11). Most of it is three folders under the checkout's `target/`: `e2e` (the app, `moonletd` and `moonlet`; 5.0 GB), `qa-compare` (the `--compare` commit; 1.9 GB) and `qa-bridge` (the phone bridge; 0.2 GB). The run folder took 0.1 GB. `down` removes nothing else in the checkout: `node_modules` (1 GB) stays, as do `apps/desktop/dist` (21 MB) and the two `src-tauri/gen` folders (1 MB), which the builds write too.
+
+- **What `down` removes.** Just before the build that makes one of the three, `up` writes its name to `<run>/build-output.txt`, unless the folder is there already. `down` removes what is recorded, also after an `up` that failed or was killed, and prints each folder with its size and the free space afterwards. It names each folder it leaves, and why:
+  - it was there before `up`;
+  - it, or `target`, is a link, which can lead to another checkout's output (`--compare` refuses to start through one);
+  - another process runs from it, such as a second run on the same checkout with `--no-build`, or a process of this run is left. Stop it and run `down` again. `--purge` then also leaves the run folder, which has the record.
+- **`down --keep-build`** keeps them for a re-check with `up --no-build`. A later `down --root <run folder>` of the run that built them removes them. It cannot go with `--purge`, which would remove the record.
+- **`status`** names what `down` will remove.
+- **The limit.** `up` prints the free space on the checkout's volume before the builds, after each one and at the end, and refuses to build with less than 18 GB free: the 7.3 GB above, rounded up, and 10 GB to spare. `--min-free <GB>` changes that (whole numbers; 0 for no limit). A GB here is 1024³ bytes.
 
 ## The run folder
 
@@ -41,6 +54,7 @@ In this order: revokes each paired device (each must answer `true`), turns phone
 | `env.sh` | `QA_ROOT`, `QA_H`, `QA_UH`, `QA_SOCK`, `QA_E`, `QA_NODE`, the ports. Source it before the helpers. |
 | `r` | `r call <method> [json]`, `r chat <id> <text>`: `rpc.mjs` on this daemon |
 | `pids/*.pid`, `ports.txt` | what `up` started and the ports it listened on; `down` reads them |
+| `build-output.txt` | the folders under the checkout's `target/` that `up` made; `down` removes them |
 | `up.status` | `up`'s result: running (its pid), done, or FAILED and why; `status` shows it |
 | `logs/` | builds, daemon, app, listener, Vite, phone server and bridges, `front.log`, `focus.log` |
 | `ids.sh`, `ids.json`, `phones.txt` | seeded ids, paired phones (`p1 <device id>`) |
