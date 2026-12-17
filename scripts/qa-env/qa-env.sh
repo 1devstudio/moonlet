@@ -359,6 +359,11 @@ cmd_up() {
     port_busy "$p" && busy="$busy $p"
   done
   [ -z "$busy" ] || die "refusing to start: port(s)$busy busy (see --*-port)"
+  local browsers="$HOME/Library/Caches/ms-playwright"
+  if [ "$PHONES" -gt 0 ]; then
+    PLAYWRIGHT_BROWSERS_PATH=$browsers "$NODE" -e "const p=require('$REPO/node_modules/playwright-core').webkit.executablePath(); process.exit(require('fs').existsSync(p)?0:1)" \
+      || die "no Playwright WebKit: run pnpm install here, then pnpm exec playwright-core install webkit"
+  fi
   [ $BUILD = 0 ] || [ "$(free_kb)" -ge $((10#$MIN_FREE * 1048576)) ] \
     || die "refusing to start: $(free_gb) GB free on the volume of $WT, and the limit is $MIN_FREE GB (--min-free GB changes it, 0 switches it off)"
 
@@ -521,9 +526,6 @@ EOF
   if [ "$PHONES" -gt 0 ]; then
     [ -x "$BRIDGE" ] || fail "no phone bridge $BRIDGE: drop --no-build"
     [ -f "$WT/apps/mobile/node_modules/vite/bin/vite.js" ] || fail "no Vite in $WT/apps/mobile: run pnpm install"
-    local browsers="$HOME/Library/Caches/ms-playwright"
-    PLAYWRIGHT_BROWSERS_PATH=$browsers "$NODE" -e "const p=require('$REPO/node_modules/playwright-core').webkit.executablePath(); process.exit(require('fs').existsSync(p)?0:1)" \
-      || fail "no Playwright WebKit: run pnpm install here, then pnpm exec playwright-core install webkit"
     # Only node goes to the background (not a `cd && …` list), so its pid is the one saved.
     (cd "$WT/apps/mobile" || exit 1
       env -i HOME="$UH" PATH="$nodedir:/usr/bin:/bin" TMPDIR="$ROOT/tmp" \

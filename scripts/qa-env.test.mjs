@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 
 const SCRIPT = fileURLToPath(new URL("./qa-env/qa-env.sh", import.meta.url));
 const STUBTEST = fileURLToPath(new URL("./qa-env/desktop/stubtest.mjs", import.meta.url));
+const REPO = fileURLToPath(new URL("..", import.meta.url));
 
 // A test's own folder, with a fake HOME holding a .moonlet. After the test,
 // passed or failed, every run folder made under it is taken down and the
@@ -88,11 +89,21 @@ mkdir -p "$out/debug" "$out/release" && echo made > "$out/debug/moonletd" && ech
   return { node: path.join(tools, "node"), calls };
 }
 
+// An empty file where Playwright looks for WebKit under the browsers folder.
+function fakeWebKit(browsers) {
+  const r = spawnSync(process.execPath, ["-e", "console.log(require('playwright-core').webkit.executablePath())"], { cwd: REPO, env: { PLAYWRIGHT_BROWSERS_PATH: browsers }, encoding: "utf8" });
+  const exe = r.stdout.trim();
+  assert.ok(exe.startsWith(browsers + path.sep), r.stdout + r.stderr);
+  fs.mkdirSync(path.dirname(exe), { recursive: true });
+  fs.writeFileSync(exe, "");
+}
+
 // A checkout with fake builds: run(...) is qa-env.sh up on it, down(...) its teardown.
 async function building(t, then) {
   const { dir, home } = scratch(t);
   const wt = checkout(dir, home);
   const { node, calls } = fakeTools(dir, then);
+  fakeWebKit(path.join(home, "Library", "Caches", "ms-playwright"));
   const root = path.join(dir, "run");
   const args = ["up", "--root", root, "--worktree", wt, "--no-app", ...anyPort(await freePort()), "--node", node, "--min-free", "0"];
   return {
@@ -658,6 +669,18 @@ test("up refuses to start with less free space than --min-free, and makes nothin
   const started = run.up(["--no-daemon", "--no-build", "--min-free", "999999"]);
   assert.equal(started.code, 0, started.out);
   assert.match(started.out, /free space: \d+\.\d GB/);
+});
+
+test("with phones and no WebKit, up fails before the free-space check and builds nothing", async (t) => {
+  const run = await building(t);
+  fs.rmSync(path.join(run.home, "Library"), { recursive: true });
+  for (const more of [[], ["--min-free", "999999"]]) {
+    const r = run.up(more);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /no Playwright WebKit/);
+    assert.equal(fs.existsSync(run.root), false);
+    assert.equal(fs.existsSync(run.calls), false);
+  }
 });
 
 test("up says the free space before the builds, after each and at the end", async (t) => {
