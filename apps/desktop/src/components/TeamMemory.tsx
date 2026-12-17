@@ -2,11 +2,11 @@
 // what the last night changed, the daily log and the topic notes; and the
 // dialog that shows a file, edits it, or puts an earlier night back.
 import { ChevronRight } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { rpc } from "../lib/daemon";
 import type { MemoryHit, Teammate } from "../lib/protocol";
 import { useStore } from "../lib/store";
-import { MEMORY_LIMIT, type FileRead, type MemoryRow, charCount, dayOf, editable, fileNote, fits, mayEdit, memoryRows, nightDiff } from "../lib/teamMemory";
+import { MEMORY_LIMIT, afterSave, type FileRead, type MemoryRow, charCount, dayOf, editable, fileNote, fits, mayEdit, memoryRows, nightDiff } from "../lib/teamMemory";
 import { loadMemory, openWiki, readMemory, restoreMemory, saveMemory, searchMemory, teamOf, useTeam } from "../lib/teamStore";
 import { listWiki, pageCount } from "../lib/teamWiki";
 import { Card, Row, Section } from "./settings/controls";
@@ -130,6 +130,11 @@ export function MemoryDialog({ host, teammate, path }: { host: string; teammate:
   const nights = useTeam((s) => s.memory[teammate]?.nights);
   const [file, setFile] = useState<FileRead>({ state: "reading" });
   const [text, setText] = useState("");
+  const [saving, setSaving] = useState(false);
+  // What the editor holds at the moment a save ends; null once this dialog is gone.
+  const open = useRef<{ path: string; text: string } | null>(null);
+  open.current = { path, text };
+  useEffect(() => () => void (open.current = null), []);
   const [night, setNight] = useState("");
   const [earlier, setEarlier] = useState<FileRead>({ state: "reading" });
   useEffect(() => {
@@ -155,6 +160,18 @@ export function MemoryDialog({ host, teammate, path }: { host: string; teammate:
   const shownRead = night ? earlier : file;
   const shown = night ? (earlier.state === "read" ? earlier.text : "") : text;
   const name = path.split("/").pop();
+  const save = (sent: string) => {
+    setSaving(true);
+    void saveMemory(host, teammate, path, sent).then((ok) => {
+      if (!open.current) return;
+      setSaving(false);
+      if (!ok) return;
+      const after = afterSave({ path, text: sent }, open.current);
+      if (after === "gone") return;
+      if (after === "done") close();
+      else setFile({ state: "read", text: sent });
+    });
+  };
   return (
     <Dialog
       title={`${t.name} · ${path}`}
@@ -181,8 +198,8 @@ export function MemoryDialog({ host, teammate, path }: { host: string; teammate:
             </Button>
           ) : (
             edits && (
-              <Button variant="primary" disabled={!mayEdit(path, file) || text === saved || !fits(text)} onClick={() => void saveMemory(host, teammate, path, text).then((ok) => ok && close())}>
-                Save
+              <Button variant="primary" disabled={saving || !mayEdit(path, file) || text === saved || !fits(text)} onClick={() => save(text)}>
+                {saving ? "Saving…" : "Save"}
               </Button>
             )
           )}

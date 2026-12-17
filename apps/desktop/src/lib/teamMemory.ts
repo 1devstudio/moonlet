@@ -66,3 +66,15 @@ export function fileNote(path: string, name: string): string {
   if (path === "TEAM.md") return "Teammates do not write this file directly. Every night it gets what they noted in their logs as true for the whole team. You can edit it at any time.";
   return "";
 }
+
+/** What is sent to be saved, or what an editor holds: a file and its text. */
+export interface MemoryEdit {
+  path: string;
+  text: string;
+}
+
+/** What a finished save does to the screen: `done` closes the editor, `keep` leaves it open with the newer text, `gone` changes nothing (the editor was closed, or shows another file). */
+export function afterSave(sent: MemoryEdit, open: MemoryEdit | null): "done" | "keep" | "gone" {
+  if (!open || open.path !== sent.path) return "gone";
+  return open.text === sent.text ? "done" : "keep";
+}
