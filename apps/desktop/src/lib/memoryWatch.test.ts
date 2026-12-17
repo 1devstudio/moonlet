@@ -117,7 +117,7 @@ describe("watchFile (X133)", () => {
     // The daemon answered "stale": the file holds B.
     done();
     await d.answer("B\n");
-    expect(editor).toEqual({ base: "A\n", text: "A typed\n", theirs: "B\n", mine: null });
+    expect(editor).toEqual({ base: "A\n", text: "A typed\n", theirs: "B\n", mine: null, was: null });
     w.stop();
   });
 });

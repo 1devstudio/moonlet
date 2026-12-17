@@ -82,16 +82,18 @@ export function afterSave(sent: MemoryEdit, open: MemoryEdit | null): "done" | "
 /** An editor of `MEMORY.md` or `TEAM.md` (X133): `base` is the file's text
  *  it started from, `text` what it holds; `theirs` is a newer text of the
  *  file it was told of while the user's typing is kept, and `mine` the
- *  user's text kept after they took the new version, until it closes. */
+ *  user's text kept after they took the new version, until it closes, with
+ *  `was`, the base that text was typed over. */
 export interface Editor {
   base: string;
   text: string;
   theirs: string | null;
   mine: string | null;
+  was: string | null;
 }
 
 /** An editor of a file just read as `text`. */
-export const editorOf = (text: string): Editor => ({ base: text, text, theirs: null, mine: null });
+export const editorOf = (text: string): Editor => ({ base: text, text, theirs: null, mine: null, was: null });
 
 /** The editor once the file is read again as `disk`. */
 export function onDisk(e: Editor, disk: string): Editor {
@@ -101,11 +103,20 @@ export function onDisk(e: Editor, disk: string): Editor {
   return { ...e, theirs: disk };
 }
 
-/** "Use the new version": the editor holds `theirs`, and keeps the user's text as `mine`. */
-export const takeNewVersion = (e: Editor): Editor => (e.theirs === null ? e : { base: e.theirs, text: e.theirs, theirs: null, mine: e.text });
+/** "Use the new version": the editor holds `theirs`, and keeps the user's
+ *  text as `mine` with the base it was typed over; a `mine` kept already,
+ *  the user's own text, is never replaced. */
+export function takeNewVersion(e: Editor): Editor {
+  if (e.theirs === null) return e;
+  const kept = e.mine !== null ? { mine: e.mine, was: e.was } : { mine: e.text, was: e.base };
+  return { base: e.theirs, text: e.theirs, theirs: null, ...kept };
+}
 
-/** "Bring back mine": the user's text again, over the version taken. */
-export const bringBackMine = (e: Editor): Editor => (e.mine === null ? e : { base: e.base, text: e.mine, theirs: null, mine: null });
+/** "Bring back mine": the user's text over the base they started from,
+ *  measured against the newest version known, so a plain Save never
+ *  replaces the version they took: the editor is told of it as theirs,
+ *  unless their text is that version or it is back to where they started. */
+export const bringBackMine = (e: Editor): Editor => (e.mine === null ? e : onDisk({ base: e.was ?? e.base, text: e.mine, theirs: null, mine: null, was: null }, e.base));
 
 /** The `base` a save sends: the newest version the user was told of, so a
  *  later change of the file is caught again. */

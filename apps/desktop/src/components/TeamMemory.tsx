@@ -256,25 +256,30 @@ export function MemoryDialog({ host, teammate, path }: { host: string; teammate:
     >
       <div className="flex flex-col gap-3 p-4">
         {note && <p className="ui-text-12 m-0 leading-snug text-muted">{note}</p>}
-        {line && (
-          <div role="status" className="ui-text-12 flex h-5 items-center gap-1.5 leading-snug text-fg">
-            <CircleAlert size={12} aria-hidden className="shrink-0 text-blocked" />
-            <span className="min-w-0 truncate">{line.text}</span>
-            <button type="button" className="shrink-0 cursor-pointer border-0 bg-transparent p-0 text-accent hover:underline" onClick={onLine}>
-              {line.action}
-            </button>
-          </div>
-        )}
-        {shownRead.state === "failed" && <p className="ui-text-12 m-0 leading-snug text-[#e5484d]">{`${name} could not be read.`}</p>}
-        <textarea
-          ref={area}
-          aria-label={showing ? `${name}, new version, read only` : path}
-          className={cx(inputCls, "h-[44vh] resize-none font-mono leading-relaxed", line && "h-[calc(44vh-32px)]")}
-          disabled={file.state !== "read"}
-          readOnly={!edits || !!night || showing}
-          value={shown}
-          onChange={(e) => editor && setEditor({ ...editor, text: e.target.value })}
-        />
+        {/* A fixed box, so the footer stays where it is: the line takes what it needs and the text the rest. */}
+        <div className="flex h-[44vh] flex-col gap-3">
+          {line && (
+            <div role="status" className="ui-text-12 flex min-h-5 shrink-0 items-start gap-1.5 leading-snug text-fg">
+              <CircleAlert size={12} aria-hidden className="mt-[0.2em] shrink-0 text-blocked" />
+              <span className="min-w-0">
+                {line.text}{" "}
+                <button type="button" className="cursor-pointer border-0 bg-transparent p-0 text-accent hover:underline" onClick={onLine}>
+                  {line.action}
+                </button>
+              </span>
+            </div>
+          )}
+          {shownRead.state === "failed" && <p className="ui-text-12 m-0 shrink-0 leading-snug text-[#e5484d]">{`${name} could not be read.`}</p>}
+          <textarea
+            ref={area}
+            aria-label={showing ? `${name}, new version, read only` : path}
+            className={cx(inputCls, "min-h-0 flex-1 resize-none font-mono leading-relaxed")}
+            disabled={file.state !== "read"}
+            readOnly={!edits || !!night || showing}
+            value={shown}
+            onChange={(e) => editor && setEditor({ ...editor, text: e.target.value })}
+          />
+        </div>
       </div>
     </Dialog>
   );
