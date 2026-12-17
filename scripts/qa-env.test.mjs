@@ -688,3 +688,19 @@ test("a CARGO_TARGET_DIR of the caller does not send a build elsewhere", async (
   assert.equal(fs.existsSync(elsewhere), false);
   assert.equal(fs.existsSync(run.target("qa-bridge", "target", "release", "qa-phone-bridge")), true);
 });
+
+test("down keeps a build folder it could not check for processes, and ends incomplete", async (t) => {
+  const run = await building(t);
+  assert.equal(run.up().code, 0);
+  // An lsof that lists nothing, as one that cannot run; ports are still asked of the real one.
+  const bin = path.join(run.dir, "broken-lsof");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, "lsof"), `#!/bin/sh\ncase " $* " in *" -F "*) exit 1 ;; esac\nexec /usr/sbin/lsof "$@"\n`, { mode: 0o755 });
+  const r = qa(run.home, ["down", "--root", run.root], { PATH: `${bin}:${process.env.PATH}` });
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, new RegExp(`build output: kept ${run.target("e2e")} \\(\\d+ MB\\): could not check what runs from it \\(lsof\\)`));
+  assert.match(r.out, /down: incomplete, see above/);
+  assert.equal(fs.existsSync(run.target("e2e", "debug", "app")), true);
+  assert.equal(run.down().code, 0);
+  assert.equal(fs.existsSync(run.target("e2e")), false);
+});

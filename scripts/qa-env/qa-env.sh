@@ -98,11 +98,13 @@ linked() { [ -L "$WT/target" ] || [ -L "$WT/target/$1" ]; }
 record_output() { [ -e "$WT/target/$1" ] || linked "$1" || recorded "$1" || echo "$1" >> "$ROOT/build-output.txt"; }
 
 # The user's processes that run from folder $1: their program, a library or their
-# working folder is in it, or they hold a cargo build's lock there.
+# working folder is in it, or they hold a cargo build's lock there. Fails when lsof
+# lists no process at all: it always lists this shell, so the check did not run.
 running_from() {
-  lsof -nP -u "$(id -u)" -F pfn 2>/dev/null | DIR="$1" awk '
+  { lsof -nP -u "$(id -u)" -F pfn 2>/dev/null || true; } | DIR="$1" awk '
     { v = substr($0, 2) }
-    /^p/ { pid = v }
+    /^p/ { pid = v; listed = 1 }
+    END { exit !listed }
     /^f/ { fd = v }
     /^n/ && index(v "/", ENVIRON["DIR"] "/") == 1 && (fd == "txt" || fd == "cwd" || v ~ /\/\.cargo[a-z-]*lock$/) && !seen[pid]++ { printf "%s%s", sep, pid; sep = " " }'
 }
@@ -135,8 +137,9 @@ remove_output() {
       remove)
         size=$(size_of "$d")
         if [ $KEEP_BUILD = 1 ]; then say "build output: kept $d ($size): --keep-build"; kept=1; continue; fi
-        busy=$(running_from "$d")
+        busy=$(running_from "$d") || busy="?"
         if [ -n "$left" ]; then say "build output: kept $d ($size): a process of this run is left"; result=1
+        elif [ "$busy" = "?" ]; then say "build output: kept $d ($size): could not check what runs from it (lsof)"; result=1
         elif [ -n "$busy" ]; then say "build output: kept $d ($size): pid $busy runs from it"; result=1
         elif rm -rf "$d"; then forget_output "$name"; say "build output: removed $d ($size)"
         else say "build output: $d could not be removed"; result=1; fi ;;
