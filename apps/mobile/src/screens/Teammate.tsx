@@ -2,12 +2,12 @@
 // user, the sessions and asks it follows, its routines and limits, and
 // its memory.
 
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ChevronLeft, Pause, Play } from "lucide-react";
 import { rpc } from "@desktop/lib/daemon";
 import { M, type MemoryHit, type MemoryOverview, type Routine, type Teammate } from "@desktop/lib/protocol";
 import { type RoutineForm, approvalLine, SESSION_LIMITS, SPEND_LIMITS, chatToStart, dollars, emptyRoutine, limitCard, limitPicks, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, teammateWork, queueHint, withRoutine, withoutRoutine } from "@desktop/lib/team";
-import { MEMORY_LIMIT, charCount, dayOf, fileNote, fits, mayEdit, memoryRows, nightDiff, type FileRead, type MemoryRow } from "@desktop/lib/teamMemory";
+import { MEMORY_LIMIT, afterSave, charCount, dayOf, fileNote, fits, mayEdit, memoryRows, nightDiff, type FileRead, type MemoryRow } from "@desktop/lib/teamMemory";
 import { colorHex } from "@desktop/lib/workspaces";
 import { showScreen, useApp, useShownWorkspace } from "../lib/app";
 import { phoneBoards } from "../lib/board";
@@ -349,6 +349,9 @@ function MemoryTab({ host, t }: { host: string; t: Teammate }) {
   const [current, setCurrent] = useState<string | null>(null);
   const [file, setFile] = useState<{ path: string; read: FileRead } | null>(null);
   const [draft, setDraft] = useState<string | null>(null);
+  // What the editor holds at the moment a save ends; null when no editor is open.
+  const editing = useRef<{ path: string; text: string } | null>(null);
+  editing.current = file && draft !== null ? { path: file.path, text: draft } : null;
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<MemoryHit[] | null>(null);
   const { busy, error, setError, run } = useBusy();
@@ -461,9 +464,12 @@ function MemoryTab({ host, t }: { host: string; t: Teammate }) {
                 disabled={busy || !fits(draft) || draft === fileText}
                 onClick={() =>
                   void run(async () => {
-                    setOverview(await saveMemory(host, t.id, file.path, draft));
-                    setFile({ path: file.path, read: { state: "read", text: draft } });
-                    setDraft(null);
+                    const sent = { path: file.path, text: draft };
+                    setOverview(await saveMemory(host, t.id, sent.path, sent.text));
+                    const after = afterSave(sent, editing.current);
+                    if (after === "gone") return;
+                    setFile({ path: sent.path, read: { state: "read", text: sent.text } });
+                    if (after === "done") setDraft(null);
                   })
                 }
               >
@@ -522,7 +528,7 @@ export function TeammateScreen({ host, id, tab }: { host: string; id: string; ta
         {tab === "chat" && <ChatTab key={t.id} host={host} t={t} />}
         {tab === "work" && <WorkTab host={host} t={t} />}
         {tab === "routines" && <RoutinesTab host={host} t={t} />}
-        {tab === "memory" && <MemoryTab key={t.id} host={host} t={t} />}
+        {tab === "memory" && <MemoryTab key={`${host}/${t.id}`} host={host} t={t} />}
       </div>
     </div>
   );

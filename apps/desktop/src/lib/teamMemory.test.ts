@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MemoryOverview } from "./protocol";
-import { charCount, dayOf, editable, fileNote, fits, mayEdit, memoryRows, nightDiff, sizeLabel } from "./teamMemory";
+import { afterSave, charCount, dayOf, editable, fileNote, fits, mayEdit, memoryRows, nightDiff, sizeLabel } from "./teamMemory";
 
 const overview: MemoryOverview = {
   files: [
@@ -84,5 +84,30 @@ describe("mayEdit (X133)", () => {
 
   it("never allows a log, however it was read", () => {
     expect(mayEdit("log/2026-12-04.md", { state: "read", text: "Fixed the build." })).toBe(false);
+  });
+});
+
+describe("afterSave (X133)", () => {
+  const sent = { path: "MEMORY.md", text: "Likes short PRs.\n" };
+
+  it("is done when the editor still holds what was sent", () => {
+    expect(afterSave(sent, { path: "MEMORY.md", text: "Likes short PRs.\n" })).toBe("done");
+  });
+
+  it("keeps the editor open when the text changed while the save ran", () => {
+    expect(afterSave(sent, { path: "MEMORY.md", text: "Likes short PRs.\nReviews on Mondays.\n" })).toBe("keep");
+  });
+
+  it("is done when the text was changed and typed back to what was sent", () => {
+    // Only the text at the moment the save ends counts, not what was typed in between.
+    expect(afterSave({ path: "TEAM.md", text: "Deploys go out on Tuesdays.\n" }, { path: "TEAM.md", text: "Deploys go out on Tuesdays.\n" })).toBe("done");
+  });
+
+  it("is gone when the editor was closed", () => {
+    expect(afterSave(sent, null)).toBe("gone");
+  });
+
+  it("is gone when another file is open, whatever its text", () => {
+    expect(afterSave(sent, { path: "TEAM.md", text: "Likes short PRs.\n" })).toBe("gone");
   });
 });

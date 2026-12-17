@@ -212,7 +212,7 @@ export function Dialogs() {
     case "new-workspace":
       return <NewWorkspaceDialog />;
     case "memory":
-      return <MemoryDialog key={`${dialog.teammate}/${dialog.path}`} host={dialog.host} teammate={dialog.teammate} path={dialog.path} />;
+      return <MemoryDialog key={`${dialog.host}/${dialog.teammate}/${dialog.path}`} host={dialog.host} teammate={dialog.teammate} path={dialog.path} />;
     case "routine":
       return <RoutineDialog key={`${dialog.teammate}/${dialog.routine ?? ""}`} host={dialog.host} teammate={dialog.teammate} routine={dialog.routine} />;
     case "hire":
