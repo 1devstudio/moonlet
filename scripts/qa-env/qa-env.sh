@@ -25,7 +25,7 @@ up options:
   --root DIR          the run folder (new or empty; default: a new one under \$TMPDIR)
   --worktree DIR      the checkout under test (default: this one)
   --node PATH         Node 24 (default: node on PATH)
-  --no-build          skip pnpm install, pnpm e2e:build and the cargo builds
+  --no-build          skip every build: pnpm install, pnpm e2e:build, the phone bridge
   --compare COMMIT    also build moonletd from COMMIT, to <root>/compare/moonletd
   --seed FILE         seed workspaces, projects, teammates and wiki pages (seed.example.json)
   --phones N          headless phones to pair (default 1); --no-phones for none
@@ -336,7 +336,6 @@ EOF
     }
     build pnpm-install pnpm install --frozen-lockfile
     build e2e pnpm e2e:build
-    build cargo cargo build -p moonletd -p moonlet-cli
     if [ "$PHONES" -gt 0 ]; then
       local b=$WT/target/qa-bridge
       mkdir -p "$b/src"

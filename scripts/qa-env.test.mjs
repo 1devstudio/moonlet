@@ -365,7 +365,7 @@ test("up refuses --compare with --no-build, which would build nothing to compare
   assert.equal(fs.existsSync(root), false);
 });
 
-test("up installs with the lockfile frozen, so a lockfile change fails the build", async (t) => {
+test("up installs with the lockfile frozen and builds only what the run uses", async (t) => {
   const { dir, home } = scratch(t);
   const wt = path.join(dir, "checkout");
   fs.mkdirSync(wt);
@@ -380,5 +380,5 @@ test("up installs with the lockfile frozen, so a lockfile change fails the build
   for (const tool of ["pnpm", "cargo"]) fs.writeFileSync(path.join(tools, tool), `#!/bin/sh\necho "${tool} $*" >> '${calls}'\n`, { mode: 0o755 });
   const r = qa(home, ["up", "--root", path.join(dir, "run"), "--worktree", wt, "--no-app", "--no-phones", ...anyPort(await freePort()), "--node", path.join(tools, "node")]);
   assert.match(r.out, /FAILED: no .*\/target\/e2e\/debug\/moonletd/);
-  assert.equal(fs.readFileSync(calls, "utf8"), "pnpm install --frozen-lockfile\npnpm e2e:build\ncargo build -p moonletd -p moonlet-cli\n");
+  assert.equal(fs.readFileSync(calls, "utf8"), "pnpm install --frozen-lockfile\npnpm e2e:build\n");
 });
