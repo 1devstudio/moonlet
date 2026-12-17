@@ -493,3 +493,62 @@ for (const [name, signal] of [["killed during a build", "SIGKILL"], ["still buil
     await new Promise((r) => setTimeout(r, 300));
     assert.equal(fs.existsSync(run.target("e2e")), false, r.out);
   });
+
+for (const [name, link] of [["target", (run) => run.target()], ["a build folder", (run) => run.target("e2e")]])
+  test(`down leaves what a build wrote through ${name} that is a link`, async (t) => {
+    const run = await building(t);
+    const other = path.join(run.dir, "other-checkout-target");
+    fs.mkdirSync(other);
+    fs.writeFileSync(path.join(other, "theirs"), "theirs");
+    fs.mkdirSync(path.dirname(link(run)), { recursive: true });
+    fs.symlinkSync(other, link(run));
+    assert.equal(run.up().code, 0);
+    const status = qa(run.home, ["status", "--root", run.root]);
+    assert.doesNotMatch(status.out, /target\/e2e/);
+    const r = run.down();
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, new RegExp(`build output: kept ${run.target("e2e")} \\(\\d+ MB\\): reached through a link`));
+    assert.equal(fs.readFileSync(path.join(other, "theirs"), "utf8"), "theirs");
+    assert.equal(fs.readFileSync(run.target("e2e", "debug", "app"), "utf8"), "made\n");
+    assert.equal(fs.lstatSync(link(run)).isSymbolicLink(), true);
+  });
+
+test("a build folder replaced by a link after up is left alone", async (t) => {
+  const run = await building(t);
+  assert.equal(run.up().code, 0);
+  const other = path.join(run.dir, "other");
+  fs.renameSync(run.target("e2e"), other);
+  fs.symlinkSync(other, run.target("e2e"));
+  const r = run.down();
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /reached through a link/);
+  assert.equal(fs.readFileSync(path.join(other, "debug", "app"), "utf8"), "made\n");
+});
+
+test("up refuses --compare through a link, as it empties qa-compare/src first", async (t) => {
+  const run = await building(t);
+  const other = path.join(run.dir, "other");
+  fs.mkdirSync(path.join(other, "qa-compare", "src"), { recursive: true });
+  fs.writeFileSync(path.join(other, "qa-compare", "src", "theirs"), "theirs");
+  fs.symlinkSync(other, run.target());
+  const r = run.up(["--no-daemon", "--compare", "HEAD"]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /refusing --compare: .*\/target\/qa-compare is reached through a link/);
+  assert.equal(fs.existsSync(run.root), false);
+  assert.equal(fs.readFileSync(path.join(other, "qa-compare", "src", "theirs"), "utf8"), "theirs");
+});
+
+test("a record edited to name anything else removes nothing", async (t) => {
+  const run = await building(t);
+  fs.mkdirSync(run.target("debug"), { recursive: true });
+  const outside = path.join(run.dir, "outside");
+  fs.mkdirSync(outside);
+  assert.equal(run.up().code, 0);
+  const names = ["../crates", "../../outside", outside, "debug", ".", "", "e2e/../debug", "*"];
+  fs.mkdirSync(path.join(run.wt, "crates"));
+  fs.writeFileSync(path.join(run.root, "build-output.txt"), names.join("\n") + "\n");
+  const r = run.down();
+  assert.equal(r.code, 0, r.out);
+  for (const left of [outside, path.join(run.wt, "crates"), run.target("debug"), run.target("e2e")]) assert.equal(fs.existsSync(left), true, left);
+  assert.match(r.out, /build output: "\.\.\/crates" in the record is not a folder up builds; ignored/);
+});

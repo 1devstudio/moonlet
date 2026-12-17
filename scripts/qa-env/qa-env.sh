@@ -88,12 +88,16 @@ free_kb() { df -Pk "$WT" | awk 'NR == 2 { print $4 }'; }
 say_free() { say "free space: $(awk -v k="$(free_kb)" 'BEGIN { printf "%.1f GB", k / 1048576 }')${1:+ $1}"; }
 recorded() { grep -qxF "$1" "$ROOT/build-output.txt" 2>/dev/null; }
 
-# Just before a build that makes target/<name>: records it, unless it is there already.
-record_output() { [ -e "$WT/target/$1" ] || recorded "$1" || echo "$1" >> "$ROOT/build-output.txt"; }
+# A link can lead to another checkout's output: what is behind one is never ours.
+linked() { [ -L "$WT/target" ] || [ -L "$WT/target/$1" ]; }
 
-# What down does with target/<name>: gone, remove or before (there before up).
+# Just before a build that makes target/<name>: records it, unless it is there already.
+record_output() { [ -e "$WT/target/$1" ] || linked "$1" || recorded "$1" || echo "$1" >> "$ROOT/build-output.txt"; }
+
+# What down does with target/<name>: gone, link, remove or before (there before up).
 fate() {
   if [ ! -e "$WT/target/$1" ]; then echo gone
+  elif linked "$1"; then echo link
   elif recorded "$1"; then echo remove
   else echo before; fi
 }
@@ -102,10 +106,15 @@ fate() {
 # from the record once its folder is gone: one made later is not this run's.
 remove_output() {
   local name d size
+  while IFS= read -r name; do
+    case " $BUILD_OUTPUT " in *" $name "*) [ -n "$name" ] && continue ;; esac
+    say "build output: \"$name\" in the record is not a folder up builds; ignored"
+  done < <(cat "$ROOT/build-output.txt" 2>/dev/null)
   for name in $BUILD_OUTPUT; do
     d=$WT/target/$name
     case $(fate "$name") in
       gone) forget_output "$name" ;;
+      link) say "build output: kept $d ($(size_of "$d")): reached through a link" ;;
       before) say "build output: kept $d ($(size_of "$d")): was there before up" ;;
       remove)
         size=$(size_of "$d")
@@ -302,6 +311,7 @@ cmd_up() {
   case $PHONES in '' | *[!0-9]*) die "--phones needs a number" ;; esac
   [ "$DAEMON" = 1 ] || { APP=0; PHONES=0; SEED=""; }
   [ -z "$COMPARE" ] || [ "$BUILD" = 1 ] || die "--compare builds a daemon: it cannot go with --no-build"
+  if [ -n "$COMPARE" ] && linked qa-compare; then die "refusing --compare: $WT/target/qa-compare is reached through a link, and its src is emptied first"; fi
   if [ -n "$REAL_CLAUDE" ]; then
     REAL_CLAUDE=$(resolve "$REAL_CLAUDE")
     [ -f "$REAL_CLAUDE" ] && [ -x "$REAL_CLAUDE" ] || die "--real-claude $REAL_CLAUDE is not an executable"
