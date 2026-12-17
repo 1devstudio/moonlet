@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MemoryOverview } from "./protocol";
-import { afterSave, charCount, dayOf, editable, fileNote, fits, mayEdit, memoryRows, nightDiff, sizeLabel } from "./teamMemory";
+import { afterSave, baseOfSave, bringBackMine, changedLine, charCount, dayOf, editable, editorOf, fileNote, fits, mayEdit, memoryRows, nightDiff, onDisk, saveErrorUnder, savedAs, sizeLabel, takesClick, takeNewVersion } from "./teamMemory";
 
 const overview: MemoryOverview = {
   files: [
@@ -109,5 +109,98 @@ describe("afterSave (X133)", () => {
 
   it("is gone when another file is open, whatever its text", () => {
     expect(afterSave(sent, { path: "TEAM.md", text: "Likes short PRs.\n" })).toBe("gone");
+  });
+});
+
+describe("onDisk (X133)", () => {
+  it("changes nothing when the file still holds what the editor started from", () => {
+    expect(onDisk({ base: "A\n", text: "A typed\n", theirs: null, mine: null }, "A\n")).toEqual({ base: "A\n", text: "A typed\n", theirs: null, mine: null });
+  });
+
+  it("drops the new version it told of when the file is back to what the editor started from", () => {
+    expect(onDisk({ base: "A\n", text: "A typed\n", theirs: "B\n", mine: null }, "A\n")).toEqual({ base: "A\n", text: "A typed\n", theirs: null, mine: null });
+  });
+
+  it("takes the new text when nothing was typed", () => {
+    expect(onDisk({ base: "A\n", text: "A\n", theirs: null, mine: null }, "B\n")).toEqual({ base: "B\n", text: "B\n", theirs: null, mine: null });
+  });
+
+  it("takes the new text as its base when what was typed is the new text", () => {
+    expect(onDisk({ base: "A\n", text: "B\n", theirs: "C\n", mine: null }, "B\n")).toEqual({ base: "B\n", text: "B\n", theirs: null, mine: null });
+  });
+
+  it("keeps what was typed and holds the new text as theirs", () => {
+    expect(onDisk({ base: "A\n", text: "A typed\n", theirs: null, mine: null }, "B\n")).toEqual({ base: "A\n", text: "A typed\n", theirs: "B\n", mine: null });
+  });
+
+  it("holds a file changed again as the newer theirs", () => {
+    expect(onDisk({ base: "A\n", text: "A typed\n", theirs: "B\n", mine: null }, "C\n")).toEqual({ base: "A\n", text: "A typed\n", theirs: "C\n", mine: null });
+  });
+
+  it("starts an editor at the text read", () => {
+    expect(editorOf("A\n")).toEqual({ base: "A\n", text: "A\n", theirs: null, mine: null });
+  });
+});
+
+describe("the new version (X133)", () => {
+  const told = { base: "A\n", text: "A typed\n", theirs: "B\n", mine: null };
+
+  it("takes the new version and keeps the user's text as mine", () => {
+    expect(takeNewVersion(told)).toEqual({ base: "B\n", text: "B\n", theirs: null, mine: "A typed\n" });
+  });
+
+  it("brings back mine over the version taken", () => {
+    expect(bringBackMine({ base: "B\n", text: "B edited\n", theirs: null, mine: "A typed\n" })).toEqual({ base: "B\n", text: "A typed\n", theirs: null, mine: null });
+  });
+
+  it("is told of the file again after mine was brought back only when it changed once more", () => {
+    const back = bringBackMine(takeNewVersion(told));
+    expect(onDisk(back, "B\n").theirs).toBeNull();
+    expect(onDisk(back, "C\n").theirs).toBe("C\n");
+  });
+
+  it("sends the new version it was told of as the base of a save, else the text it started from", () => {
+    expect(baseOfSave(told)).toBe("B\n");
+    expect(baseOfSave({ ...told, theirs: null })).toBe("A\n");
+  });
+
+  it("counts what was sent as its base after a save that stays open, and drops the new version it was told of", () => {
+    expect(savedAs({ base: "A\n", text: "A typed more\n", theirs: "B\n", mine: null }, "A typed\n")).toEqual({ base: "A typed\n", text: "A typed more\n", theirs: null, mine: null });
+  });
+});
+
+describe("changedLine (X133)", () => {
+  const told = { base: "A\n", text: "A typed\n", theirs: "B\n", mine: null };
+
+  it("says the file changed while the user's text shows", () => {
+    expect(changedLine("MEMORY.md", told, false)).toEqual({ text: "MEMORY.md changed while you were editing.", action: "Show the new version", main: "Save mine anyway" });
+  });
+
+  it("says the new version is read only while it shows", () => {
+    expect(changedLine("TEAM.md", told, true)).toEqual({ text: "This is the new version, read only. Yours is kept.", action: "Back to mine", main: "Use the new version" });
+  });
+
+  it("says the new version is being edited once taken", () => {
+    expect(changedLine("MEMORY.md", takeNewVersion(told), false)).toEqual({ text: "Now editing the new version.", action: "Bring back mine", main: "Save" });
+  });
+
+  it("is gone when no new version is told of nor taken", () => {
+    expect(changedLine("MEMORY.md", { ...told, theirs: null }, true)).toBeNull();
+  });
+});
+
+describe("takesClick (X133)", () => {
+  it("ignores a click on the relabelled main button for 1 s after it changed", () => {
+    expect(takesClick(10_000, 10_999)).toBe(false);
+    expect(takesClick(10_000, 11_000)).toBe(true);
+  });
+});
+
+describe("saveErrorUnder (X133)", () => {
+  it("shows a failed save's error only under the file it belongs to", () => {
+    const failed = { path: "MEMORY.md", error: "disk full" };
+    expect(saveErrorUnder(failed, "TEAM.md")).toBeNull();
+    expect(saveErrorUnder(failed, "MEMORY.md")).toBe("disk full");
+    expect(saveErrorUnder(null, "MEMORY.md")).toBeNull();
   });
 });

@@ -58,8 +58,10 @@ export async function hire(host: string, req: TeamHire): Promise<Teammate> {
 export const memoryOf = (host: string, id: string) => rpc<MemoryOverview>(host, M.teamMemory, { id });
 export const memoryFile = (host: string, id: string, path: string) => rpc<{ text: string }>(host, M.teamMemoryRead, { id, path }).then((r) => r.text);
 /** X136: the phone edits and searches memory, lets a teammate go and
- *  takes a session over, as the Mac's app does. */
-export const saveMemory = (host: string, id: string, path: string, text: string) => rpc<MemoryOverview>(host, M.teamMemoryWrite, { id, path, text });
+ *  takes a session over, as the Mac's app does. A save's `base` is the text
+ *  its editor started from: a file that holds anything else now is refused
+ *  as "stale" (X133). */
+export const saveMemory = (host: string, id: string, path: string, text: string, base: string) => rpc<MemoryOverview>(host, M.teamMemoryWrite, { id, path, text, base });
 export const searchMemory = (host: string, id: string, query: string) => rpc<MemoryHit[]>(host, M.teamMemorySearch, { id, query });
 export async function letGo(host: string, id: string) {
   await rpc(host, M.teamLetGo, { id });

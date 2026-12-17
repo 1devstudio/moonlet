@@ -200,7 +200,7 @@ export class DemoMac {
       case "team.memory_restore":
         return this.restoreMemory(h, p.id as string, p.day as string);
       case "team.memory_write":
-        return this.writeMemory(h, p.id as string, p.path as string, p.text as string);
+        return this.writeMemory(h, p.id as string, p.path as string, p.text as string, p.base as string | undefined);
       case "team.memory_search":
         return this.searchMemory(h, p.id as string, p.query as string);
       case "team.wiki":
@@ -276,10 +276,12 @@ export class DemoMac {
     return this.memory(h, id);
   }
 
-  private writeMemory(h: DemoHost, id: string, path: string, text: string): MemoryOverview {
+  /** As the daemon: with `base`, a file that holds anything else now is left as it is (X133). */
+  private writeMemory(h: DemoHost, id: string, path: string, text: string, base?: string): MemoryOverview {
     const m = h.memory[this.teammate(h, id).id];
     if (!m || !editable(path)) throw new DemoError("failed", `${path} is not edited here`);
     if (!fits(text)) throw new DemoError("failed", `${charCount(text)} characters; ${MEMORY_LIMIT} at most`);
+    if (base !== undefined && (m.files[path] ?? "") !== base) throw new DemoError("stale", `${path} changed since it was read`);
     m.files[path] = text;
     return this.memory(h, id);
   }

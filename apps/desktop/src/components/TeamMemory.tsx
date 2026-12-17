@@ -1,12 +1,14 @@
 // A teammate's Memory tab (X133): the two files every chat starts with,
 // what the last night changed, the daily log and the topic notes; and the
 // dialog that shows a file, edits it, or puts an earlier night back.
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, CircleAlert } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { cx } from "../lib/cx";
 import { rpc } from "../lib/daemon";
+import { memoryKey, memorySaving, useFileWatch, useKeptPlace } from "../lib/memoryWatch";
 import type { MemoryHit, Teammate } from "../lib/protocol";
 import { useStore } from "../lib/store";
-import { MEMORY_LIMIT, afterSave, type FileRead, type MemoryRow, charCount, dayOf, editable, fileNote, fits, mayEdit, memoryRows, nightDiff } from "../lib/teamMemory";
+import { MEMORY_LIMIT, type Editor, afterSave, baseOfSave, bringBackMine, changedLine, charCount, dayOf, editable, editorOf, type FileRead, fileNote, fits, mayEdit, type MemoryRow, memoryRows, nightDiff, onDisk, savedAs, takeNewVersion, takesClick } from "../lib/teamMemory";
 import { loadMemory, openWiki, readMemory, restoreMemory, saveMemory, searchMemory, teamOf, useTeam } from "../lib/teamStore";
 import { listWiki, pageCount } from "../lib/teamWiki";
 import { Card, Row, Section } from "./settings/controls";
@@ -128,49 +130,95 @@ export function MemoryDialog({ host, teammate, path }: { host: string; teammate:
   const close = () => useStore.setState({ dialog: null });
   const t = useTeam((s) => teamOf(s, host).find((m) => m.id === teammate));
   const nights = useTeam((s) => s.memory[teammate]?.nights);
+  const edits = editable(path);
   const [file, setFile] = useState<FileRead>({ state: "reading" });
-  const [text, setText] = useState("");
+  // The editor of MEMORY.md or TEAM.md, once it was read (X133).
+  const [editor, setEditor] = useState<Editor | null>(null);
+  const latest = useRef(editor);
+  latest.current = editor;
+  // The new version of the file on screen, read only, instead of the user's text.
+  const [showNew, setShowNew] = useState(false);
   const [saving, setSaving] = useState(false);
   // What the editor holds at the moment a save ends; null once this dialog is gone.
   const open = useRef<{ path: string; text: string } | null>(null);
-  open.current = { path, text };
+  open.current = { path, text: editor?.text ?? "" };
   useEffect(() => () => void (open.current = null), []);
   const [night, setNight] = useState("");
   const [earlier, setEarlier] = useState<FileRead>({ state: "reading" });
-  useEffect(() => {
-    let live = true;
-    void readMemory(host, teammate, path).then((read) => {
-      if (!live) return;
+  // The text keeps its scroll and caret when another text is put in it.
+  const { area, hold } = useKeptPlace();
+  const key = memoryKey(host, teammate, path);
+  // MEMORY.md and TEAM.md are read again while they show, as a teammate may write them.
+  useFileWatch(
+    edits && !night ? key : null,
+    () => readMemory(host, teammate, path),
+    (read) => {
       setFile(read);
-      if (read.state === "read") setText(read.text);
-    });
+      if (read.state !== "read") return;
+      const was = latest.current;
+      const next = was ? onDisk(was, read.text) : editorOf(read.text);
+      if (was && (next.text !== was.text || next.theirs !== was.theirs)) hold();
+      if (next.theirs === null) setShowNew(false);
+      setEditor(next);
+    },
+  );
+  useEffect(() => {
+    if (edits) return;
+    let live = true;
+    void readMemory(host, teammate, path).then((read) => live && setFile(read));
     return () => void (live = false);
-  }, [host, teammate, path]);
+  }, [host, teammate, path, edits]);
   useEffect(() => {
     let live = true;
     setEarlier({ state: "reading" });
     if (night) void readMemory(host, teammate, `history/${night}/MEMORY.md`).then((read) => live && setEarlier(read));
     return () => void (live = false);
   }, [host, teammate, night]);
+  const name = path.split("/").pop() ?? path;
+  const showing = showNew && editor?.theirs != null;
+  const line = editor && !night ? changedLine(name, editor, showing) : null;
+  const main = line?.main ?? "Save";
+  // A click meant for the button's old label is not taken by its new one.
+  const mainAt = useRef({ label: main, at: 0 });
+  useEffect(() => {
+    if (mainAt.current.label !== main) mainAt.current = { label: main, at: Date.now() };
+  }, [main]);
   if (!t) return null;
-  const edits = editable(path);
   const note = fileNote(path, t.name);
   const history = path === "MEMORY.md" ? (nights ?? []) : [];
-  const saved = file.state === "read" ? file.text : null;
+  const text = editor?.text ?? "";
   const shownRead = night ? earlier : file;
-  const shown = night ? (earlier.state === "read" ? earlier.text : "") : text;
-  const name = path.split("/").pop();
-  const save = (sent: string) => {
+  const shown = night ? (earlier.state === "read" ? earlier.text : "") : showing ? (editor?.theirs ?? "") : edits ? text : file.state === "read" ? file.text : "";
+  const save = (e: Editor) => {
+    const sent = e.text;
+    const done = memorySaving(key);
     setSaving(true);
-    void saveMemory(host, teammate, path, sent).then((ok) => {
-      if (!open.current) return;
-      setSaving(false);
-      if (!ok) return;
-      const after = afterSave({ path, text: sent }, open.current);
-      if (after === "gone") return;
-      if (after === "done") close();
-      else setFile({ state: "read", text: sent });
+    void saveMemory(host, teammate, path, sent, baseOfSave(e)).then((result) => {
+      // A save refused as stale ends here too: the file is read at once, and its new version shown.
+      if (open.current) {
+        setSaving(false);
+        const after = result === "saved" ? afterSave({ path, text: sent }, open.current) : "gone";
+        if (after === "done") close();
+        else if (after === "keep") setEditor((now) => now && savedAs(now, sent));
+      }
+      done();
     });
+  };
+  const onMain = () => {
+    if (!editor || !takesClick(mainAt.current.at, Date.now())) return;
+    if (showing) {
+      hold();
+      setShowNew(false);
+      setEditor(takeNewVersion(editor));
+    } else save(editor);
+  };
+  const onLine = () => {
+    if (!editor) return;
+    hold();
+    if (editor.theirs !== null) {
+      if (!showing) setNight("");
+      setShowNew(!showing);
+    } else setEditor(bringBackMine(editor));
   };
   return (
     <Dialog
@@ -187,7 +235,7 @@ export function MemoryDialog({ host, teammate, path }: { host: string; teammate:
               ))}
             </select>
           )}
-          {edits && !night && <span aria-label="Size" className={fits(text) ? "ui-text-12 whitespace-nowrap text-muted" : "ui-text-12 whitespace-nowrap text-[#e5484d]"}>{`${charCount(text).toLocaleString("en-US")} / ${MEMORY_LIMIT.toLocaleString("en-US")}`}</span>}
+          {edits && !night && !showing && <span aria-label="Size" className={fits(text) ? "ui-text-12 whitespace-nowrap text-muted" : "ui-text-12 whitespace-nowrap text-[#e5484d]"}>{`${charCount(text).toLocaleString("en-US")} / ${MEMORY_LIMIT.toLocaleString("en-US")}`}</span>}
           <span className="flex-1" />
           <Button variant="ghost" onClick={close}>
             {edits ? "Cancel" : "Close"}
@@ -198,8 +246,8 @@ export function MemoryDialog({ host, teammate, path }: { host: string; teammate:
             </Button>
           ) : (
             edits && (
-              <Button variant="primary" disabled={saving || !mayEdit(path, file) || text === saved || !fits(text)} onClick={() => save(text)}>
-                {saving ? "Saving…" : "Save"}
+              <Button variant="primary" disabled={!showing && (saving || !editor || !mayEdit(path, file) || text === baseOfSave(editor) || !fits(text))} onClick={onMain}>
+                {saving && !showing ? "Saving…" : main}
               </Button>
             )
           )}
@@ -208,8 +256,25 @@ export function MemoryDialog({ host, teammate, path }: { host: string; teammate:
     >
       <div className="flex flex-col gap-3 p-4">
         {note && <p className="ui-text-12 m-0 leading-snug text-muted">{note}</p>}
+        {line && (
+          <div role="status" className="ui-text-12 flex h-5 items-center gap-1.5 leading-snug text-fg">
+            <CircleAlert size={12} aria-hidden className="shrink-0 text-blocked" />
+            <span className="min-w-0 truncate">{line.text}</span>
+            <button type="button" className="shrink-0 cursor-pointer border-0 bg-transparent p-0 text-accent hover:underline" onClick={onLine}>
+              {line.action}
+            </button>
+          </div>
+        )}
         {shownRead.state === "failed" && <p className="ui-text-12 m-0 leading-snug text-[#e5484d]">{`${name} could not be read.`}</p>}
-        <textarea aria-label={path} className={`${inputCls} h-[44vh] resize-none font-mono leading-relaxed`} disabled={file.state !== "read"} readOnly={!edits || !!night} value={shown} onChange={(e) => setText(e.target.value)} />
+        <textarea
+          ref={area}
+          aria-label={showing ? `${name}, new version, read only` : path}
+          className={cx(inputCls, "h-[44vh] resize-none font-mono leading-relaxed", line && "h-[calc(44vh-32px)]")}
+          disabled={file.state !== "read"}
+          readOnly={!edits || !!night || showing}
+          value={shown}
+          onChange={(e) => editor && setEditor({ ...editor, text: e.target.value })}
+        />
       </div>
     </Dialog>
   );

@@ -78,3 +78,56 @@ export function afterSave(sent: MemoryEdit, open: MemoryEdit | null): "done" | "
   if (!open || open.path !== sent.path) return "gone";
   return open.text === sent.text ? "done" : "keep";
 }
+
+/** An editor of `MEMORY.md` or `TEAM.md` (X133): `base` is the file's text
+ *  it started from, `text` what it holds; `theirs` is a newer text of the
+ *  file it was told of while the user's typing is kept, and `mine` the
+ *  user's text kept after they took the new version, until it closes. */
+export interface Editor {
+  base: string;
+  text: string;
+  theirs: string | null;
+  mine: string | null;
+}
+
+/** An editor of a file just read as `text`. */
+export const editorOf = (text: string): Editor => ({ base: text, text, theirs: null, mine: null });
+
+/** The editor once the file is read again as `disk`. */
+export function onDisk(e: Editor, disk: string): Editor {
+  if (disk === e.base) return { ...e, theirs: null };
+  if (e.text === e.base) return { ...e, base: disk, text: disk, theirs: null };
+  if (e.text === disk) return { ...e, base: disk, theirs: null };
+  return { ...e, theirs: disk };
+}
+
+/** "Use the new version": the editor holds `theirs`, and keeps the user's text as `mine`. */
+export const takeNewVersion = (e: Editor): Editor => (e.theirs === null ? e : { base: e.theirs, text: e.theirs, theirs: null, mine: e.text });
+
+/** "Bring back mine": the user's text again, over the version taken. */
+export const bringBackMine = (e: Editor): Editor => (e.mine === null ? e : { base: e.base, text: e.mine, theirs: null, mine: null });
+
+/** The `base` a save sends: the newest version the user was told of, so a
+ *  later change of the file is caught again. */
+export const baseOfSave = (e: Editor): string => e.theirs ?? e.base;
+
+/** An editor that stays open after its save of `sent`: the file holds that now. */
+export const savedAs = (e: Editor, sent: string): Editor => ({ ...e, base: sent, theirs: null });
+
+/** The line that says the file changed, its text button, and what the main
+ *  button reads; null when there is none. `showing` is the new version on screen. */
+export function changedLine(name: string, e: Editor, showing: boolean): { text: string; action: string; main: string } | null {
+  if (e.theirs !== null) {
+    return showing
+      ? { text: "This is the new version, read only. Yours is kept.", action: "Back to mine", main: "Use the new version" }
+      : { text: `${name} changed while you were editing.`, action: "Show the new version", main: "Save mine anyway" };
+  }
+  if (e.mine !== null) return { text: "Now editing the new version.", action: "Bring back mine", main: "Save" };
+  return null;
+}
+
+/** Whether the main button takes a click at `now`, its label last changed at `changedAt` (ms). */
+export const takesClick = (changedAt: number, now: number): boolean => now - changedAt >= 1000;
+
+/** A failed save's error, shown only under the file it was a save of. */
+export const saveErrorUnder = (failed: { path: string; error: string } | null, path: string): string | null => (failed?.path === path ? failed.error : null);

@@ -1846,6 +1846,23 @@ fn short_enough(text: &str) -> Result<()> {
     Ok(())
 }
 
+/// A save over a memory file that changed since its editor read it (X133).
+#[derive(Debug, thiserror::Error)]
+#[error("{0} changed since it was read")]
+pub struct Stale(pub String);
+
+/// Whether memory file `path` of the teammate whose folder is `dir` still
+/// holds `base`, the text the user's editor started from; a file that is
+/// not there holds "". No `base` (an older app) passes, and a file that
+/// cannot be read is its error. A changed one is [`Stale`].
+pub fn still_at(dir: &Path, path: &str, base: Option<&str>) -> Result<()> {
+    let Some(base) = base else { return Ok(()) };
+    if text_or_none(&memory(dir), path)?.as_deref().unwrap_or_default() != base {
+        return Err(Stale(path.to_string()).into());
+    }
+    Ok(())
+}
+
 /// The user's edit of the teammate's `MEMORY.md`.
 pub fn write_own(dir: &Path, text: &str) -> Result<()> {
     short_enough(text)?;

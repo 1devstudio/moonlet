@@ -412,6 +412,9 @@ pub struct SessionManager {
     handed: Mutex<Vec<HandedAsk>>,
     /// This host's teammates (X127).
     team: crate::team::Team,
+    /// Held while the user's edit of a memory file is checked and saved
+    /// (X133), so two saves never both pass the check of what the file holds.
+    memory_saves: Mutex<()>,
 }
 
 /// `path` with its links followed, as far as it exists yet.
@@ -677,6 +680,7 @@ impl SessionManager {
             starting_queued: Default::default(),
             handed: Default::default(),
             team,
+            memory_saves: Mutex::new(()),
             file,
             worktrees_root,
             terminals,
@@ -1072,13 +1076,26 @@ impl SessionManager {
     }
 
     /// The user's edit of teammate `id`'s `MEMORY.md`, or of its team's
-    /// `TEAM.md`, which every teammate of the workspace then has.
-    pub fn team_memory_write(&self, id: &str, path: &str, text: &str) -> Result<moonlet_proto::types::MemoryOverview> {
+    /// `TEAM.md`, which every teammate of the workspace then has. With
+    /// `base`, the text the editor started from, a file that holds anything
+    /// else now is left as it is and the save is
+    /// [`crate::team_memory::Stale`]; `TEAM.md` is compared with the
+    /// teammate's copy brought up to date, what `team.memory_read` answers.
+    pub fn team_memory_write(&self, id: &str, path: &str, text: &str, base: Option<&str>) -> Result<moonlet_proto::types::MemoryOverview> {
         let t = self.team.get(id).with_context(|| format!("no teammate {id}"))?;
         let (dir, shared) = self.teammate_dirs(&t)?;
+        // One save at a time, so two never both pass the check before either writes.
+        let _one = self.memory_saves.lock().unwrap_or_else(|e| e.into_inner());
         match path {
-            "MEMORY.md" => crate::team_memory::write_own(&dir, text)?,
+            "MEMORY.md" => {
+                crate::team_memory::still_at(&dir, path, base)?;
+                crate::team_memory::write_own(&dir, text)?;
+            }
             "TEAM.md" => {
+                if base.is_some() {
+                    crate::team_memory::ensure(&dir, &shared)?;
+                    crate::team_memory::still_at(&dir, path, base)?;
+                }
                 crate::team_memory::write_team(&shared, text, &crate::team::today())?;
                 self.share_team_file(&t.workspace);
             }
@@ -7894,14 +7911,14 @@ done
         let (mira, quinn) = (hire("Mira"), hire("Quinn"));
         let o = mgr.team_memory(&mira.id).unwrap();
         assert_eq!(o.files.iter().map(|f| (f.path.as_str(), f.chars, f.limit)).collect::<Vec<_>>(), [("MEMORY.md", 0, Some(2_500)), ("TEAM.md", 0, Some(2_500))]);
-        let o = mgr.team_memory_write(&mira.id, "MEMORY.md", "Deploys go out on Tuesdays.\n").unwrap();
+        let o = mgr.team_memory_write(&mira.id, "MEMORY.md", "Deploys go out on Tuesdays.\n", None).unwrap();
         assert_eq!(o.files[0].chars, 28);
-        mgr.team_memory_write(&mira.id, "TEAM.md", "- Ship small PRs (from you)\n").unwrap();
+        mgr.team_memory_write(&mira.id, "TEAM.md", "- Ship small PRs (from you)\n", None).unwrap();
         // The team's file is every teammate's; its own notes are not.
         assert_eq!(mgr.team_memory_read(&quinn.id, "TEAM.md").unwrap(), "- Ship small PRs (from you)\n");
         assert_eq!(mgr.team_memory_read(&quinn.id, "MEMORY.md").unwrap(), "");
-        assert_eq!(mgr.team_memory_write(&mira.id, "log/2026-12-04.md", "x").unwrap_err().to_string(), "log/2026-12-04.md is not edited here");
-        assert_eq!(mgr.team_memory_write(&mira.id, "MEMORY.md", &"x".repeat(2_501)).unwrap_err().to_string(), "2501 characters; 2500 at most, so shorten it first");
+        assert_eq!(mgr.team_memory_write(&mira.id, "log/2026-12-04.md", "x", None).unwrap_err().to_string(), "log/2026-12-04.md is not edited here");
+        assert_eq!(mgr.team_memory_write(&mira.id, "MEMORY.md", &"x".repeat(2_501), None).unwrap_err().to_string(), "2501 characters; 2500 at most, so shorten it first");
 
         let chat = mgr.teammate_chat(&mira.id, bin).unwrap();
         wait_until("the first message never showed", || chats.state(chat).is_ok_and(|st| st.items.iter().any(|i| i.kind == "user"))).await;
@@ -7921,7 +7938,7 @@ done
         mgr.set_cli(Path::new("/opt/moonlet"));
         let hire = |name: &str| mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: name.into(), role: "CTO".into(), ..Default::default() }).unwrap();
         let (mira, quinn) = (hire("Mira"), hire("Quinn"));
-        mgr.team_memory_write(&mira.id, "MEMORY.md", "Before the night.\n").unwrap();
+        mgr.team_memory_write(&mira.id, "MEMORY.md", "Before the night.\n", None).unwrap();
         mgr.team_memory(&quinn.id).unwrap();
         // Three at night, three days on, in UTC; Mira logged the day before.
         let three = (now_ms() / 86_400_000 + 3) * 86_400_000 + 3 * 3_600_000;
@@ -7944,7 +7961,7 @@ done
         assert_eq!((o.nights, o.last_night.as_deref()), (vec![today.clone()], Some("Before the night.\n")));
 
         // Mira's update, undone by the user.
-        mgr.team_memory_write(&mira.id, "MEMORY.md", "After the night.\n").unwrap();
+        mgr.team_memory_write(&mira.id, "MEMORY.md", "After the night.\n", None).unwrap();
         mgr.team_memory_restore(&mira.id, &today).unwrap();
         assert_eq!(mgr.team_memory_read(&mira.id, "MEMORY.md").unwrap(), "Before the night.\n");
     }
@@ -7959,7 +7976,7 @@ done
         let hire = |name: &str| mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: name.into(), role: "CTO".into(), ..Default::default() }).unwrap();
         mgr.set_cli(Path::new("/opt/moonlet"));
         let (mira, quinn) = (hire("Mira"), hire("Quinn"));
-        mgr.team_memory_write(&quinn.id, "MEMORY.md", "Quinn's notes.\n").unwrap();
+        mgr.team_memory_write(&quinn.id, "MEMORY.md", "Quinn's notes.\n", None).unwrap();
         mgr.team_memory(&mira.id).unwrap();
         let bad: &[u8] = b"GOOD-LINE\n\xff\xfe\x00\x01binary\x80\n";
         let three = (now_ms() / 86_400_000 + 3) * 86_400_000 + 3 * 3_600_000;

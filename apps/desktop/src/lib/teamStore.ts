@@ -109,14 +109,18 @@ export const readMemory = (host: string, id: string, path: string): Promise<File
     (e): FileRead => ({ state: "failed", error: e instanceof Error ? e.message : String(e) }),
   );
 
-/** Saves the user's edit of `MEMORY.md` or `TEAM.md`; whether it was kept. */
-export async function saveMemory(host: string, id: string, path: string, text: string): Promise<boolean> {
+/** Saves the user's edit of `MEMORY.md` or `TEAM.md` over `base`, the text
+ *  the editor started from: `saved`, `stale` when the file holds something
+ *  else now (nothing was written, and no toast says so: the editor does),
+ *  or `failed`, with a toast. */
+export async function saveMemory(host: string, id: string, path: string, text: string, base: string): Promise<"saved" | "stale" | "failed"> {
   try {
-    keepMemory(id, await rpc<MemoryOverview>(host, M.teamMemoryWrite, { id, path, text }));
-    return true;
+    keepMemory(id, await rpc<MemoryOverview>(host, M.teamMemoryWrite, { id, path, text, base }));
+    return "saved";
   } catch (e) {
+    if (e && typeof e === "object" && "code" in e && e.code === "stale") return "stale";
     errorToast(e);
-    return false;
+    return "failed";
   }
 }
 

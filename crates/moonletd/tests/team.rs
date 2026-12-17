@@ -266,3 +266,86 @@ async fn a_memory_file_that_cannot_be_read_is_left_as_it_is() {
     let err = d.try_call(methods::TEAM_MEMORY_READ, json!({"id": mira.id, "path": "MEMORY.md"})).await.unwrap_err();
     assert!(err.contains("MEMORY.md"), "{err}");
 }
+
+/// A daemon with teammate Mira, whose memory folder is made.
+async fn with_mira() -> (Daemon, Teammate) {
+    let d = Daemon::start(tempfile::tempdir().unwrap(), &[]).await;
+    let ws: Vec<Workspace> = d.call(methods::WORKSPACE_LIST, json!({})).await;
+    let mira: Teammate = d.call(methods::TEAM_HIRE, json!({"workspace": ws[0].id, "name": "Mira", "role": "CTO"})).await;
+    let _: serde_json::Value = d.call(methods::TEAM_MEMORY, json!({"id": mira.id})).await;
+    (d, mira)
+}
+
+/// X133: a save sent with the text its editor started from is kept while the
+/// file still holds that text.
+#[tokio::test]
+async fn a_save_over_the_text_it_was_read_from_is_kept() {
+    use serde_json::Value;
+    let (d, mira) = with_mira().await;
+    let _: Value = d.call(methods::TEAM_MEMORY_WRITE, json!({"id": mira.id, "path": "MEMORY.md", "text": "First.\n"})).await;
+    let _: Value = d.call(methods::TEAM_MEMORY_WRITE, json!({"id": mira.id, "path": "MEMORY.md", "text": "Second.\n", "base": "First.\n"})).await;
+    let read: Value = d.call(methods::TEAM_MEMORY_READ, json!({"id": mira.id, "path": "MEMORY.md"})).await;
+    assert_eq!(read, json!({"text": "Second.\n"}));
+}
+
+/// X133: a save whose file changed since its editor read it writes nothing
+/// and is refused as "stale"; the file's bytes stay as they are.
+#[tokio::test]
+async fn a_save_over_a_file_changed_since_it_was_read_is_refused_as_stale() {
+    use serde_json::Value;
+    let (d, mira) = with_mira().await;
+    let file = d.home.path().join("team").join(&mira.id).join("memory/MEMORY.md");
+    std::fs::write(&file, "Mira wrote this meanwhile.\n").unwrap();
+    let err = d.try_call(methods::TEAM_MEMORY_WRITE, json!({"id": mira.id, "path": "MEMORY.md", "text": "Mine.\n", "base": ""})).await.unwrap_err();
+    assert_eq!(err, "stale: MEMORY.md changed since it was read");
+    assert_eq!(std::fs::read(&file).unwrap(), b"Mira wrote this meanwhile.\n");
+    let read: Value = d.call(methods::TEAM_MEMORY_READ, json!({"id": mira.id, "path": "MEMORY.md"})).await;
+    assert_eq!(read, json!({"text": "Mira wrote this meanwhile.\n"}));
+}
+
+/// X133: an app that sends no `base` (an older one) saves as before, over
+/// whatever the file holds.
+#[tokio::test]
+async fn a_save_without_a_base_replaces_the_file_as_before() {
+    use serde_json::Value;
+    let (d, mira) = with_mira().await;
+    let file = d.home.path().join("team").join(&mira.id).join("memory/MEMORY.md");
+    std::fs::write(&file, "Mira wrote this meanwhile.\n").unwrap();
+    let _: Value = d.call(methods::TEAM_MEMORY_WRITE, json!({"id": mira.id, "path": "MEMORY.md", "text": "Mine.\n"})).await;
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "Mine.\n");
+}
+
+/// X133: a file that is not there counts as empty.
+#[tokio::test]
+async fn a_missing_memory_file_counts_as_empty_for_a_save() {
+    use serde_json::Value;
+    let (d, mira) = with_mira().await;
+    let file = d.home.path().join("team").join(&mira.id).join("memory/MEMORY.md");
+    std::fs::remove_file(&file).unwrap();
+    let err = d.try_call(methods::TEAM_MEMORY_WRITE, json!({"id": mira.id, "path": "MEMORY.md", "text": "Mine.\n", "base": "Gone.\n"})).await.unwrap_err();
+    assert_eq!(err, "stale: MEMORY.md changed since it was read");
+    assert!(!file.exists());
+    let _: Value = d.call(methods::TEAM_MEMORY_WRITE, json!({"id": mira.id, "path": "MEMORY.md", "text": "Mine.\n", "base": ""})).await;
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "Mine.\n");
+}
+
+/// X133: a save of `TEAM.md` is compared with the team's file as it is now,
+/// not with a teammate's copy made before it changed; after a refusal a new
+/// read shows the text that was compared.
+#[tokio::test]
+async fn a_team_file_save_is_compared_with_the_teams_file_as_it_is_now() {
+    use serde_json::Value;
+    let (d, mira) = with_mira().await;
+    let copy = d.home.path().join("team").join(&mira.id).join("memory/TEAM.md");
+    let team = d.home.path().join("team/.shared").join(&mira.workspace).join("TEAM.md");
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "");
+    std::fs::write(&team, "- Changed by hand\n").unwrap();
+    // Mira's copy still says "", what the editor read.
+    let err = d.try_call(methods::TEAM_MEMORY_WRITE, json!({"id": mira.id, "path": "TEAM.md", "text": "- Mine\n", "base": ""})).await.unwrap_err();
+    assert_eq!(err, "stale: TEAM.md changed since it was read");
+    assert_eq!(std::fs::read(&team).unwrap(), b"- Changed by hand\n");
+    let read: Value = d.call(methods::TEAM_MEMORY_READ, json!({"id": mira.id, "path": "TEAM.md"})).await;
+    assert_eq!(read, json!({"text": "- Changed by hand\n"}));
+    let _: Value = d.call(methods::TEAM_MEMORY_WRITE, json!({"id": mira.id, "path": "TEAM.md", "text": "- Mine\n", "base": "- Changed by hand\n"})).await;
+    assert_eq!(std::fs::read_to_string(&team).unwrap(), "- Mine\n");
+}

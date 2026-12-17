@@ -1160,7 +1160,7 @@ fn store_error(e: anyhow::Error) -> RpcError {
     {
         return RpcError::new("invalid_params", e.to_string());
     }
-    if e.is::<pages::Stale>() {
+    if e.is::<pages::Stale>() || e.is::<moonlet_core::team_memory::Stale>() {
         return RpcError::new("stale", e.to_string());
     }
     // Said plainly, with no path: the canvas's did-not-load bar shows it,
@@ -10343,7 +10343,7 @@ impl Daemon {
             }
             m::TEAM_MEMORY_WRITE => {
                 let r: m::TeamMemoryWrite = params(p)?;
-                ok({ let w = self.sessions.clone(); blocking(move || w.team_memory_write(&r.id, &r.path, &r.text)).await? })
+                ok({ let w = self.sessions.clone(); blocking(move || w.team_memory_write(&r.id, &r.path, &r.text, r.base.as_deref())).await? })
             }
             m::TEAM_MEMORY_RESTORE => {
                 let r: m::TeamMemoryNight = params(p)?;
