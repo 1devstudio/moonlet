@@ -4,11 +4,11 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { rpc } from "../../lib/daemon";
-import { M, type ClaudeProfile, type WorkspaceColor } from "../../lib/protocol";
+import { M, type ClaudeProfile, type Workspace, type WorkspaceColor } from "../../lib/protocol";
 import { askConfirm } from "../../lib/confirm";
 import { errorToast, refreshProfile, toast, useStore } from "../../lib/store";
 import { goSettings, setLeaveGuard } from "../../lib/settingsNavigation";
-import { WORKSPACE_COLORS, deleteBlocked, sectionRows, syncWorkspaceForm, workspaceCanSave, workspaceDirty, workspaceSummary } from "../../lib/workspaces";
+import { WORKSPACE_COLORS, deleteBlocked, sectionRows, syncWorkspaceForm, withSavedWorkspace, workspaceCanSave, workspaceDirty, workspaceSummary } from "../../lib/workspaces";
 import { DEFAULT_PROFILE, NEW_PROFILE, accountState, defaultFolder, profileOptions, runningClaudeAgents, switchConfirm } from "../../lib/profiles";
 import { accountNote } from "../../lib/settingsPage";
 import { ClaudeAuthDialog } from "../Profiles";
@@ -28,7 +28,7 @@ function Swatches({ value, onChange, labelledBy }: { value: WorkspaceColor; onCh
           type="button"
           {...radioProps(i, checked, WORKSPACE_COLORS.length, (k) => onChange(WORKSPACE_COLORS[k].id))}
           aria-label={value === c.id ? `${c.label}, selected` : c.label}
-          className="h-[22px] w-[22px] rounded-md"
+          className="h-[22px] w-[22px] rounded-md disabled:cursor-not-allowed disabled:opacity-40"
           style={{ background: c.hex, boxShadow: value === c.id ? "0 0 0 2px var(--color-panel), 0 0 0 4px #e6e6e6" : undefined }}
         />
       ))}
@@ -108,7 +108,7 @@ function ProfileRows({ host, value, onChange }: { host: string; value: string; o
             </Button>
           )}
           {host === "local" && (
-            <button type="button" className="ui-text-12.5 text-accent-2 hover:text-accent" onClick={() => void goSettings({ page: "profiles" })}>
+            <button type="button" className="ui-text-12.5 text-accent-2 enabled:hover:text-accent disabled:cursor-not-allowed disabled:opacity-40" onClick={() => void goSettings({ page: "profiles" })}>
               Manage profiles
             </button>
           )}
@@ -169,7 +169,9 @@ export function WorkspacePage({ host, id }: { host: string; id: string }) {
       return;
     }
     try {
-      await rpc(host, M.workspaceUpdate, { id: ws.id, name: name.trim(), color, claude_profile: profile || null });
+      const saved = await rpc<Workspace>(host, M.workspaceUpdate, { id: ws.id, name: name.trim(), color, claude_profile: profile || null });
+      // Nothing is unsaved once `saving` ends, even before the daemon's event.
+      useStore.setState((s) => ({ workspaces: { ...s.workspaces, [host]: withSavedWorkspace(s.workspaces[host] ?? [], saved) } }));
       setName(name.trim());
       toast(`Saved ${name.trim()}`);
     } catch (e) {
@@ -205,7 +207,7 @@ export function WorkspacePage({ host, id }: { host: string; id: string }) {
     <PageBody
       bar={
         dirty && (
-          <SaveBar dirty={dirty} canSave={canSave} onDiscard={discard} onSave={() => void save()}>
+          <SaveBar dirty={dirty} canSave={canSave} saving={saving} onDiscard={discard} onSave={() => void save()}>
             <span className="flex items-center gap-2 ui-text-12.5 text-muted">
               <span className="h-1.5 w-1.5 rounded-full bg-accent" />
               Unsaved changes to {shown}
@@ -217,72 +219,74 @@ export function WorkspacePage({ host, id }: { host: string; id: string }) {
       <PageHeading title={shown} icon={<WorkspaceMark name={shown} color={color} size={44} />}>
         {workspaceSummary(ws, remote, runtime.sessions)}
       </PageHeading>
-      <Section title="Name and colour">
-        <Card>
-          <Row
-            setting="ws-name"
-            label="Name"
-            htmlFor="settings-ws-name"
-            hint={
-              !name.trim() && (
-                <span id={nameHint} className="text-error">
-                  Enter a name.
-                </span>
-              )
-            }
-          >
-            <input
-              id="settings-ws-name"
-              className={cx(fieldCls, "w-[260px]")}
-              value={name}
-              placeholder="Acme"
-              aria-invalid={!name.trim()}
-              aria-describedby={!name.trim() ? nameHint : undefined}
-              onChange={(e) => setName(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && void save()}
-            />
-          </Row>
-          <Row setting="ws-color" label="Colour" labelId={colorId}>
-            <Swatches value={color} onChange={setColor} labelledBy={colorId} />
-          </Row>
-        </Card>
-      </Section>
-      <Section title="Claude profile">
-        <Card>
-          <ProfileRows host={host} value={profile} onChange={setProfile} />
-        </Card>
-      </Section>
-      <Section title="Sections" hint="Rename, reorder and add sections in the sidebar.">
-        <Card>
-          {rows.length ? (
-            rows.map((r) => (
-              <div key={r.id} className="flex items-center px-4 py-3 ui-text-13">
-                <span className="flex-1 truncate">{r.name}</span>
-                <span className="ui-text-12 text-faint">{r.projects}</span>
-              </div>
-            ))
-          ) : (
-            <div className="px-4 py-3 ui-text-12.5 text-muted">No sections.</div>
-          )}
-        </Card>
-      </Section>
-      <Section title="Team wiki">
-        <Card>
-          {/* Anew for each workspace and host: a switch still running is never shown as another's. */}
-          <WikiSyncRow key={`${host}/${ws.id}`} host={host} id={ws.id} workspace={ws.name} />
-        </Card>
-      </Section>
-      <Section title="Delete">
-        <Card danger>
-          <Row setting="ws-delete" label="Delete workspace" hint={blocked ?? "Its archived sessions move to another workspace."}>
-            <span title={blocked ?? undefined}>
-              <Button size="sm" variant="danger" disabled={!!blocked} onClick={() => void remove()}>
-                Delete workspace
-              </Button>
-            </span>
-          </Row>
-        </Card>
-      </Section>
+      <fieldset disabled={saving} className="m-0 flex min-w-0 flex-col gap-8 border-0 p-0">
+        <Section title="Name and colour">
+          <Card>
+            <Row
+              setting="ws-name"
+              label="Name"
+              htmlFor="settings-ws-name"
+              hint={
+                !name.trim() && (
+                  <span id={nameHint} className="text-error">
+                    Enter a name.
+                  </span>
+                )
+              }
+            >
+              <input
+                id="settings-ws-name"
+                className={cx(fieldCls, "w-[260px]")}
+                value={name}
+                placeholder="Acme"
+                aria-invalid={!name.trim()}
+                aria-describedby={!name.trim() ? nameHint : undefined}
+                onChange={(e) => setName(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && void save()}
+              />
+            </Row>
+            <Row setting="ws-color" label="Colour" labelId={colorId}>
+              <Swatches value={color} onChange={setColor} labelledBy={colorId} />
+            </Row>
+          </Card>
+        </Section>
+        <Section title="Claude profile">
+          <Card>
+            <ProfileRows host={host} value={profile} onChange={setProfile} />
+          </Card>
+        </Section>
+        <Section title="Sections" hint="Rename, reorder and add sections in the sidebar.">
+          <Card>
+            {rows.length ? (
+              rows.map((r) => (
+                <div key={r.id} className="flex items-center px-4 py-3 ui-text-13">
+                  <span className="flex-1 truncate">{r.name}</span>
+                  <span className="ui-text-12 text-faint">{r.projects}</span>
+                </div>
+              ))
+            ) : (
+              <div className="px-4 py-3 ui-text-12.5 text-muted">No sections.</div>
+            )}
+          </Card>
+        </Section>
+        <Section title="Team wiki">
+          <Card>
+            {/* Anew for each workspace and host: a switch still running is never shown as another's. */}
+            <WikiSyncRow key={`${host}/${ws.id}`} host={host} id={ws.id} workspace={ws.name} />
+          </Card>
+        </Section>
+        <Section title="Delete">
+          <Card danger>
+            <Row setting="ws-delete" label="Delete workspace" hint={blocked ?? "Its archived sessions move to another workspace."}>
+              <span title={blocked ?? undefined}>
+                <Button size="sm" variant="danger" disabled={!!blocked} onClick={() => void remove()}>
+                  Delete workspace
+                </Button>
+              </span>
+            </Row>
+          </Card>
+        </Section>
+      </fieldset>
     </PageBody>
   );
 }

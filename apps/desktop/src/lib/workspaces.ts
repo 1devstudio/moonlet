@@ -404,6 +404,13 @@ export function syncWorkspaceForm(before: Workspace, after: Workspace, f: Worksp
   return workspaceDirty(before, f) ? f : { name: after.name, color: after.color, profile: after.claude_profile ?? "" };
 }
 
+/** The workspaces once a save was answered with `saved`, whose
+ * workspaces.changed event can come after the reply. Only what the page saves
+ * is taken from it: a section added meanwhile stays. */
+export function withSavedWorkspace(list: Workspace[], saved: Workspace): Workspace[] {
+  return list.map((w) => (w.id === saved.id ? { ...w, name: saved.name, color: saved.color, claude_profile: saved.claude_profile } : w));
+}
+
 /** Save on a workspace page: something changed, the name isn't blank, and
  * no save is running. */
 export function workspaceCanSave(ws: Workspace, f: WorkspaceForm, saving: boolean): boolean {
