@@ -2521,7 +2521,7 @@ impl Daemon {
             m::CHAT_STATE => {
                 let r: m::ChatStateAsk = params(p)?;
                 let state = if r.last_reply { self.chats.state_with_last_reply(r.id) } else { self.chats.state(r.id) };
-                ok(state.map_err(internal)?)
+                ok(state.map_err(internal)?.newest_within(m::CHAT_STATE_BYTES))
             }
             m::CHAT_SUMMARIES => ok(self
                 .chats
@@ -7779,7 +7779,7 @@ impl Daemon {
                     .ok()
                     .and_then(|id| self.session_copies.copy_chat(&r.session, id))
                     .ok_or_else(|| RpcError::new("not_found", "the copy has no such chat"))?;
-                ok(state)
+                ok(state.newest_within(m::CHAT_STATE_BYTES))
             }
             m::CHAT_SUMMARIES => {
                 let info = self.session_copies.copy_info(&r.session)?;

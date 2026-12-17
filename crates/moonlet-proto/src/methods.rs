@@ -363,9 +363,15 @@ pub const SHELL_HISTORY: &str = "shell.history";
 pub const SHELL_COMMANDS: &str = "shell.commands";
 /// `{id, last_reply?}` ([`ChatStateAsk`]) → the chat's `ChatState`. With
 /// `last_reply`, the items are only the agent's last reply (the last item of
-/// kind `assistant`), if it has one, so the answer stays small however long
-/// the chat is.
+/// kind `assistant`), if it has one: the earlier items are left out. An
+/// answer still over [`CHAT_STATE_BYTES`] leaves out its oldest items and
+/// counts them in `left_out` (X81). What is not an item (requests, queued
+/// messages) is never cut: should that alone pass a frame's limit, the
+/// request fails with `too_large`.
 pub const CHAT_STATE: &str = "chat.state";
+/// How many bytes of JSON an answer to `chat.state` holds at most (X81): a
+/// frame's limit less room for the rest of the message.
+pub const CHAT_STATE_BYTES: usize = crate::MAX_FRAME_LEN - 64 * 1024;
 pub const CHAT_SEND: &str = "chat.send";
 /// Every chat's state without its items: `[{ id, state }]` (X40).
 pub const CHAT_SUMMARIES: &str = "chat.summaries";
@@ -1060,8 +1066,8 @@ fn default_rows() -> u16 {
 }
 
 /// Params of `chat.state`. With `last_reply`, the items are only the agent's
-/// last reply (the last item of kind `assistant`), if it has one, so the
-/// answer stays small however long the chat is.
+/// last reply (the last item of kind `assistant`), if it has one: the
+/// earlier items are left out.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatStateAsk {
     pub id: TerminalId,

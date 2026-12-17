@@ -4,7 +4,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowUp, CornerDownLeft, ListChecks, Loader2, MessageCircleQuestion, MessageSquareDashed, Plus, Square, SquareTerminal } from "lucide-react";
 import { rpc } from "@desktop/lib/daemon";
-import { askQuestions, chatBlocks, chatDraft, chatKey, questionAnswers, saveChatDraft, turnRunning, useChat, useChatOnScreen, waitingForLogin } from "@desktop/lib/chat";
+import { askQuestions, chatBlocks, chatDraft, chatKey, leftOutLine, questionAnswers, saveChatDraft, turnRunning, waitingForLogin } from "@desktop/lib/chat";
 import { CLAUDE_MODES, agentEfforts, chatModelPatch } from "@desktop/lib/agents";
 import { type AsideAnswer, type ChatState, M, type PermissionAsk, type QueuedMessage, type Session } from "@desktop/lib/protocol";
 import { type Aside, asideFooter, asideSettled, queuedHeader, waitingOn } from "@desktop/lib/queued";
@@ -16,6 +16,7 @@ import { ageText, askHeadline } from "../lib/cards";
 import { reviewScreen } from "../lib/agentsStrip";
 import { asideStep, blockKey, chatFooter, queuedActions, sessionChat } from "../lib/chatView";
 import { errorText } from "../lib/busy";
+import { useOpenChat } from "../lib/openChat";
 import { type What, cancelHeld, dismissFailed, heldKey, sendFor, useAnswering, useHeld, useHeldLine } from "../lib/held";
 import { AgentDetail, AgentsList, AgentsStrip, AskerLine, ChatBlockView } from "../components/chat";
 import { Markdown } from "../components/Markdown";
@@ -331,7 +332,8 @@ export function ChatTab({ host, session }: { host: string; session: Session }) {
 export function ChatView({ host, terminal, cwd, from }: { host: string; terminal: number; cwd: string; from: Screen }) {
   const key = chatKey(host, terminal);
   const review = reviewScreen(from);
-  const st = useChat((s) => s.chats[key]);
+  // On screen, its items load, and load again should they go (X81).
+  const { st, error: loadError } = useOpenChat(host, terminal);
   const hostLabel = useApp((s) => s.hosts[host]?.label ?? host);
   const [picker, setPicker] = useState<"model" | "mode" | null>(null);
   // The subagent whose sheet is open, by its key (X42), or the list of them.
@@ -358,8 +360,6 @@ export function ChatView({ host, terminal, cwd, from }: { host: string; terminal
     );
   }, [st, unqueuing]); // eslint-disable-line react-hooks/exhaustive-deps
   const scroller = useRef<HTMLDivElement>(null);
-  // On screen, its items load, and load again should they go (X81).
-  useChatOnScreen(host, terminal, true, console.error);
   const blocks = st ? chatBlocks(st.items, "collapsed") : [];
   // Follow the conversation's end as it grows.
   useLayoutEffect(() => {
@@ -367,7 +367,15 @@ export function ChatView({ host, terminal, cwd, from }: { host: string; terminal
     if (el) el.scrollTop = el.scrollHeight;
   }, [blocks.length, st?.items[st.items.length - 1]?.text.length, st?.queued.length]);
 
+  if (!st && loadError !== null)
+    return (
+      <div role="alert" className="p-6 text-[14px] text-muted">
+        This conversation could not be loaded.
+        <div className="mt-1 text-[13px] break-words">{loadError}</div>
+      </div>
+    );
   if (!st) return <div className="p-6 text-[14px] text-muted">Loading the conversation…</div>;
+  const leftOut = leftOutLine(st.left_out, 0);
   const ask = st.pending[0];
   const agents = { id: terminal, st };
   const footer = chatFooter(st);
@@ -378,6 +386,7 @@ export function ChatView({ host, terminal, cwd, from }: { host: string; terminal
   return (
     <div className="flex h-full flex-col">
       <main ref={scroller} className="scroll flex min-h-0 flex-1 flex-col gap-2 px-4 py-3">
+        {leftOut && <div className="self-center text-center text-[12.5px] text-muted">{leftOut}</div>}
         {blocks.map((b) => (
           <ChatBlockView key={blockKey(b)} block={b} cwd={cwd} agents={agents} onAgent={setAgentOpen} />
         ))}

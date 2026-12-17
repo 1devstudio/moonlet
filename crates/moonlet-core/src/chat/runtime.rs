@@ -2831,6 +2831,36 @@ done
         chats.shutdown().await;
     }
 
+    /// X22: what `moonlet session ls`, `wait` and `read` ask for.
+    #[tokio::test]
+    async fn the_state_with_the_last_reply_has_only_that_item_and_the_stored_chat_keeps_all() {
+        let (dir, _terms, chats) = setup().await;
+        let cwd = dir.path().display().to_string();
+        let shown = |st: &ChatState| st.items.iter().map(|i| i.kind.clone()).collect::<Vec<_>>();
+
+        // No reply yet: a message and the tool call it started.
+        let a = chats.create(ChatCreate { cwd: cwd.clone(), agent: "claude".into(), ..Default::default() }).unwrap().id;
+        wait_for(&chats, a, |s| s.agent_session.is_some()).await;
+        chats.send(a, "run a long command", &[]).unwrap();
+        wait_for(&chats, a, |s| s.items.iter().any(|i| i.tool.is_some())).await;
+        let st = chats.state_with_last_reply(a).unwrap();
+        assert!(st.items.is_empty(), "{:?}", st.items);
+        assert_eq!(st.status, "working");
+        assert_eq!(shown(&chats.state(a).unwrap()), ["user", "tool"]);
+
+        // Two replies: the last one, whole.
+        let b = chats.create(ChatCreate { cwd, agent: "claude".into(), ..Default::default() }).unwrap().id;
+        wait_for(&chats, b, |s| s.agent_session.is_some()).await;
+        chats.send(b, "write a long reply and exit", &[]).unwrap();
+        let before = wait_for(&chats, b, |s| s.items.iter().any(|i| i.text == "The end.")).await;
+        let st = chats.state_with_last_reply(b).unwrap();
+        assert_eq!(st.items.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), ["The end."]);
+        let after = chats.state(b).unwrap();
+        assert!(after.items.len() >= before.items.len());
+        assert_eq!(shown(&after)[..3], ["user", "assistant", "assistant"]);
+        chats.shutdown().await;
+    }
+
     /// The Plan tab shows only for a chat with a plan, which the app knows
     /// without the chat's items once the plan is answered.
     #[tokio::test]

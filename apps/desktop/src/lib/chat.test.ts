@@ -23,6 +23,8 @@ import {
   mergeItems,
   onChatItem,
   onChatState,
+  leftOutLine,
+  chatIsNew,
   planAnswer,
   planApproveLabel,
   planOf,
@@ -108,6 +110,19 @@ describe("chat helpers", () => {
     const st = useChat.getState().chats[chatKey("h", 1)];
     expect(st.status).toBe("done");
     expect(st.items[0].text).toBe("late");
+  });
+
+  it("says how many earlier messages a chat too long leaves out, once every block it has is shown (X81)", () => {
+    expect(leftOutLine(1204, 0)).toBe("1,204 earlier messages are not shown: this chat is too long to load whole.");
+    expect(leftOutLine(1, 0)).toBe("1 earlier message is not shown: this chat is too long to load whole.");
+    expect(leftOutLine(1204, 51)).toBeNull();
+    expect(leftOutLine(undefined, 0)).toBeNull();
+  });
+
+  it("is a new chat only when nothing was said in it, not when all of it is left out (X81)", () => {
+    expect(chatIsNew({ items: [] })).toBe(true);
+    expect(chatIsNew({ items: [], left_out: 3 })).toBe(false);
+    expect(chatIsNew({ items: [item("a", "hi")] })).toBe(false);
   });
 
   it("folds runs of tool calls into groups and leaves text and thinking out", () => {
