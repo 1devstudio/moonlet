@@ -9151,3 +9151,57 @@ async fn a_chat_too_long_for_one_frame_opens_with_its_newest_messages_and_its_re
     // One more item, none of the stored ones gone.
     assert_eq!(st["left_out"].as_u64().unwrap() + st["items"].as_array().unwrap().len() as u64, 21);
 }
+
+/// X81: opens a chat of 18 long messages, asks included, and waits until it
+/// waits for the user; the helper of the two tests below.
+async fn a_long_chat(d: &HomeDaemon) -> (Client, serde_json::Value) {
+    let mut c = d.client().await;
+    let made: serde_json::Value = c
+        .request(methods::TERMINAL_CREATE, serde_json::json!({ "cwd": d.home.path(), "agent": "claude", "chat": true }))
+        .await
+        .unwrap();
+    let id = made["id"].clone();
+    let _: serde_json::Value = c.request(methods::CHAT_SEND, serde_json::json!({ "id": id, "text": "go on and on" })).await.unwrap();
+    for _ in 0..600 {
+        let all: serde_json::Value = c.request(methods::CHAT_SUMMARIES, serde_json::json!({})).await.unwrap();
+        if all[0]["state"]["status"] == "blocked" {
+            return (c, id);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the chat was never blocked");
+}
+
+/// X81: a new effort on a chat past one frame is applied and answered with
+/// the newest messages that fit, like `chat.state`.
+#[tokio::test]
+async fn a_new_effort_on_a_chat_too_long_for_one_frame_is_answered_with_its_newest_messages() {
+    let d = fake_claude_daemon(LONG_CLAUDE).await;
+    let (mut c, id) = a_long_chat(&d).await;
+
+    let st: serde_json::Value = c.request(methods::CHAT_SETTINGS, serde_json::json!({ "id": id, "effort": "high" })).await.unwrap();
+    assert_eq!(st["effort"], "high");
+    assert!(st["left_out"].as_u64().unwrap() > 0);
+    assert_eq!(st["items"].as_array().unwrap().last().unwrap()["tool"]["name"], "Bash");
+
+    let again: serde_json::Value = c.request(methods::CHAT_STATE, serde_json::json!({ "id": id })).await.unwrap();
+    assert_eq!(again["effort"], "high");
+}
+
+/// X81: a folder added to a chat past one frame is answered the same way.
+#[tokio::test]
+async fn a_folder_added_to_a_chat_too_long_for_one_frame_is_answered_with_its_newest_messages() {
+    let d = fake_claude_daemon(LONG_CLAUDE).await;
+    let (mut c, id) = a_long_chat(&d).await;
+    let dir = d.home.path().join("extra");
+    std::fs::create_dir(&dir).unwrap();
+    let dir = std::fs::canonicalize(&dir).unwrap();
+
+    let st: serde_json::Value = c.request(methods::CHAT_ADD_DIR, serde_json::json!({ "id": id, "path": dir })).await.unwrap();
+    assert_eq!(st["add_dirs"], serde_json::json!([dir]));
+    assert!(st["left_out"].as_u64().unwrap() > 0);
+    assert_eq!(st["items"].as_array().unwrap().last().unwrap()["kind"], "system");
+
+    let again: serde_json::Value = c.request(methods::CHAT_STATE, serde_json::json!({ "id": id })).await.unwrap();
+    assert_eq!(again["add_dirs"], serde_json::json!([dir]));
+}

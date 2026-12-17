@@ -2581,7 +2581,7 @@ impl Daemon {
                     let change = m::TeamUpdate { id: t.id, chat_mode: Some(mode), ..Default::default() };
                     self.sessions.update_teammate(change, &bin).map_err(internal)?;
                 }
-                ok(self.chats.settings(r.id, r.model, r.effort, r.mode).map_err(internal)?)
+                ok(self.chats.settings(r.id, r.model, r.effort, r.mode).map_err(internal)?.newest_within(m::CHAT_STATE_BYTES))
             }
             m::CHAT_MCP => {
                 let r: m::ChatMcp = params(p)?;
@@ -2595,7 +2595,7 @@ impl Daemon {
                 if let Some(t) = self.sessions.teammate_of(r.id) {
                     return Err(RpcError::new("forbidden", format!("give {} a folder in its Profile", t.name)));
                 }
-                ok(self.chats.add_dir(r.id, &r.path).map_err(internal)?)
+                ok(self.chats.add_dir(r.id, &r.path).map_err(internal)?.newest_within(m::CHAT_STATE_BYTES))
             }
             m::TERMINAL_LIST => {
                 let mut list = s.list();
