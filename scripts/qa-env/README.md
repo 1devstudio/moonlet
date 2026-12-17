@@ -3,7 +3,7 @@
 One command brings up a test environment for a manual QA round, and one takes it down. Everything runs from one scratch run folder, under `env -i`, so a round never touches the real `~/.moonlet`, the real daemon, another session's daemon or the real Claude.
 
 ```sh
-scripts/qa-env/qa-env.sh up --seed scripts/qa-env/seed.example.json
+scripts/qa-env/qa-env.sh up --no-app --seed scripts/qa-env/seed.example.json
 scripts/qa-env/qa-env.sh status --root <run folder>         # what runs, and whether up finished, failed (why) or stopped
 scripts/qa-env/qa-env.sh check --root <run folder>          # up's checks again, on what runs now
 scripts/qa-env/qa-env.sh down --root <run folder>               # removes the build output, keeps the run folder for review
@@ -11,15 +11,17 @@ scripts/qa-env/qa-env.sh down --root <run folder> --purge       # removes both
 scripts/qa-env/qa-env.sh down --root <run folder> --keep-build  # keeps both, to bring it up again with --no-build
 ```
 
+Leave out `--no-app` only when you have a slot for the desktop app: its window comes to the screen.
+
 `up` prints the run folder; `. <run folder>/env.sh` sets `QA_ROOT`, after which `status` and `down` need no `--root`. `down` is safe to run twice. `qa-env.sh --help` lists every option.
 
-Node 24, pnpm and cargo must be on `PATH` (or give `--node`). The phones need Playwright's WebKit once: `pnpm install`, then `pnpm exec playwright-core install webkit`.
+Node, pnpm and cargo must be on `PATH` (or give node with `--node`). Node 24 is the tested version (`.nvmrc`); with another, `up` prints a warning and goes on. The phones need Playwright's WebKit once: `pnpm install`, then `pnpm exec playwright-core install webkit`.
 
 That install goes to Playwright's shared cache, `~/Library/Caches/ms-playwright`, and removes the browsers there that no other Playwright install still uses. To leave the shared cache untouched, install WebKit into a folder of your own, and give `up` the same variable:
 
 ```sh
 PLAYWRIGHT_BROWSERS_PATH=$HOME/qa-browsers pnpm exec playwright-core install webkit
-PLAYWRIGHT_BROWSERS_PATH=$HOME/qa-browsers scripts/qa-env/qa-env.sh up
+PLAYWRIGHT_BROWSERS_PATH=$HOME/qa-browsers scripts/qa-env/qa-env.sh up --no-app
 ```
 
 `up` looks for WebKit in `PLAYWRIGHT_BROWSERS_PATH` when it is set, and in the shared cache otherwise; without it, `up` fails before it builds anything.
@@ -44,12 +46,14 @@ PLAYWRIGHT_BROWSERS_PATH=$HOME/qa-browsers scripts/qa-env/qa-env.sh up
 
 In this order: stops `up` itself and its build, if they still run; revokes each paired device (each must answer `true`), turns phone access off and shows the status; stops the phone server with its bridges and WebKit, then Vite; ends the WebDriver session, stops the app, then the watcher; stops the daemon only if `ps eww` shows this run's `MOONLET_HOME`; stops the listener. Each process is stopped by the pid `up` saved, and only after `ps eww` shows it belongs to this run (its `HOME`, for a build its `QA_ROOT`, or for `/bin/bash`, which hides its environment, the run folder on its command line). A pid that is not this run's is left alone. Nothing is matched by name. Then it checks that the run's ports are free, that no process still has the run's `HOME`, and whether the checkout is clean, and removes the build output (below). It exits 1 (`down: incomplete`) when a revoke did not answer `true`, a port is still busy, a process still has the run's `HOME`, or a build folder has to stay because something runs from it.
 
+A port still busy is expected when another run took the same ports after this run's processes had stopped: `down` names it as not this run's and leaves it alone. When busy ports are the only reason given, everything of this run is stopped and its build output removed by then. Run `down` again once the other run is down; it then ends without `incomplete`. After `--purge` the run folder is gone already, and nothing is left to finish.
+
 ## Disk
 
 A full `up` with `--compare` took 7.3 GB at its largest, from a checkout with `node_modules` and no `target` (macOS, version 0.2.11). Most of it is three folders under the checkout's `target/`: `e2e` (the app, `moonletd` and `moonlet`; 5.0 GB), `qa-compare` (the `--compare` commit; 1.9 GB) and `qa-bridge` (the phone bridge; 0.2 GB). The run folder took 0.1 GB. `down` removes nothing else in the checkout: `node_modules` (1 GB) stays, as do `apps/desktop/dist` (21 MB) and the two `src-tauri/gen` folders (1 MB), which the builds write too.
 
 - **What `down` removes.** Just before the build that makes one of the three, `up` writes its name to `<run>/build-output.txt`, unless the folder is there already. `down` removes what is recorded, also after an `up` that failed or was killed, and prints each folder with its size and the free space afterwards. It names each folder it leaves, and why:
-  - it was there before `up`;
+  - it was there before `up`. `up` still builds into it, and `down` then keeps all of it, the new build included. With `--compare`, a `target/qa-compare` that was there before gets the new commit's source and build. Remove such a folder before `up` if `down` should take it away;
   - it, or `target`, is a link, which can lead to another checkout's output (`--compare` refuses to start through one);
   - another process runs from it, such as a second run on the same checkout with `--no-build`, or a process of this run is left. Stop it and run `down` again. `--purge` then also leaves the run folder, which has the record.
 - **`down --keep-build`** keeps them for a re-check with `up --no-build`. A later `down --root <run folder>` of the run that built them removes them. It cannot go with `--purge`, which would remove the record.
