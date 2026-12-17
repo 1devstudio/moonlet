@@ -11,6 +11,7 @@ import { parseCopyHost } from "@desktop/lib/copyHost";
 import { continueWait } from "@desktop/lib/centralCopies";
 import type { Session } from "@desktop/lib/protocol";
 import { useApp } from "./app";
+import { useBusy } from "./busy";
 import { useNow } from "./now";
 
 export type What = "message" | "answer";
@@ -309,4 +310,12 @@ export function useHeldLine(
   const now = useNow(1000);
   if (!h || !session) return null;
   return { line: heldLine(session, central, what, now), sending: h.sending };
+}
+
+/** useBusy for an answer to chat `terminal` of `host`: busy also while an
+ * answer is held for it (X73). */
+export function useAnswering(host: string, terminal: number): ReturnType<typeof useBusy> {
+  const b = useBusy();
+  const held = useHeld((s) => !!s.held[heldKey(host, terminal, "answer")]);
+  return { ...b, busy: b.busy || held };
 }

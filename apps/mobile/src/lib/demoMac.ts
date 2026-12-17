@@ -301,13 +301,16 @@ export class DemoMac {
     const pages = (h.wiki[workspace] ?? []).map((w) => {
       const [group, project] = w.path === "index.md" ? ["index" as const] : w.path.startsWith("team/") ? ["team" as const] : ["project" as const, w.path.split("/")[1]];
       const title = /^# (.+)$/m.exec(w.text)?.[1] ?? w.path;
-      return { path: w.path, group, ...(project && { project }), title, changed: w.changed, ...(w.permanent && { permanent: true }) };
+      return { path: w.path, group, ...(project && { project }), title, changed: w.changed, ...(w.permanent && { permanent: true }), latest: { host: "Demo Mac", at: w.changed }, ...(w.two_hosts && { two_hosts: w.two_hosts }) };
     });
-    return { available: true, pages, more: false };
+    const copies = (h.wikiCopies[workspace] ?? []).map(({ text: _, ...copy }) => copy);
+    const bad = h.wikiBadNames[workspace] ?? [];
+    return { available: true, pages, more: false, ...(copies.length && { set_aside: copies }), ...(bad.length && { bad_names: bad }) };
   }
 
   private wikiPage(h: DemoHost, workspace: string, path: string): WikiText {
-    const w = h.wiki[workspace]?.find((x) => x.path === path);
+    const copy = h.wikiCopies[workspace]?.find((c) => `conflicts/${c.id}.md` === path);
+    const w = copy ? { text: copy.text, changed: copy.at } : h.wiki[workspace]?.find((x) => x.path === path);
     if (!w) throw new DemoError("failed", `${path} is no wiki page`);
     return { text: w.text, changed: w.changed, cut: false };
   }

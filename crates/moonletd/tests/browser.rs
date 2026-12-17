@@ -429,23 +429,24 @@ async fn linked_book_one_along(central: &Daemon, addr: &str) -> Daemon {
     book
 }
 
+/// Free means free on both loopbacks, as a sign-in's forward binds both.
+fn port_is_free(port: u16) -> bool {
+    std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+        && std::net::TcpListener::bind(("::1", port))
+            .map_or_else(|e| e.kind() != std::io::ErrorKind::AddrInUse, |_| true)
+}
+
 /// Two free ports in a row, below the range the system hands out to
 /// other tests' listeners, so none of those takes the second meanwhile.
 /// Each test of this file gets its own pair, and a run in another
-/// checkout starts elsewhere; free means free on both loopbacks, as a
-/// sign-in's forward binds both.
+/// checkout starts elsewhere.
 fn two_free_ports() -> u16 {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let free = |port: u16| {
-        std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
-            && std::net::TcpListener::bind(("::1", port))
-                .map_or_else(|e| e.kind() != std::io::ErrorKind::AddrInUse, |_| true)
-    };
     let start = std::process::id().wrapping_mul(2_654_435_761) % 4_999;
     for _ in 0..5000u32 {
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let port = 20_000 + (((start + n) % 4_999) * 2) as u16;
-        if free(port) && free(port + 1) {
+        if port_is_free(port) && port_is_free(port + 1) {
             return port;
         }
     }
@@ -586,6 +587,11 @@ async fn a_port_taken_on_the_mac_waits_for_retry() {
         .expect("a browser.show");
     assert_eq!(shown["port_taken"], json!(true));
     drop(holder);
+    // A process forked meanwhile can still hold the socket until its exec.
+    within(Duration::from_secs(5), "the held port to be free again", || async {
+        port_is_free(port + 1)
+    })
+    .await;
     let _: bool = app
         .request("browser.retry", json!({ "url": shown["url"] }))
         .await

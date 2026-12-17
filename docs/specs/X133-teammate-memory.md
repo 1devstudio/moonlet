@@ -22,6 +22,7 @@ A teammate (X127) remembers nothing between chats but what it writes down. Each 
 The folder
 
 - [ ] A teammate's memory is the folder `memory` in its own folder: `MEMORY.md`, `TEAM.md`, `log/<day>.md`, `notes/<topic>.md` and `history/<day>/MEMORY.md`. It is made when the teammate's chat starts or its memory is first read.
+- [ ] A `MEMORY.md` the daemon cannot read as text (not UTF-8, say) is left as it is, never made empty: it is made only where no file is at all (tests `a_memory_file_that_cannot_be_read_is_left_as_it_is` in `team_memory.rs` and in `moonletd/tests/team.rs`).
 - [ ] `TEAM.md` is one file for all teammates of a workspace, kept by the daemon and copied into each teammate's folder. A teammate's rules deny it editing `TEAM.md` and `history`, in whatever letter case the path is written.
 - [ ] A new chat's first message tells the teammate how its memory works and quotes `MEMORY.md`, `TEAM.md`, the team wiki's `index.md` (X142, in a block marked as teammates' notes) and the logs of yesterday and today, each cut at its limit with "[… the rest is in the file]". An empty file is left out.
 
@@ -46,6 +47,7 @@ Desktop
 - [ ] **Always loaded** lists `MEMORY.md` ("own notes · 1,840 / 2,500") and `TEAM.md` ("shared by team · 1,120 / 2,500"). **Daily log** names today's log "Today", yesterday's "Yesterday" and older ones by their day; **Topic notes** lists notes by name.
 - [ ] **Last night** lists the lines the night added and removed in `MEMORY.md`, with **Undo**, which puts the file back. It is not shown when nothing changed.
 - [ ] Pressing a file opens it. `MEMORY.md` and `TEAM.md` are edited there: the size is shown beside the limit, and **Save** waits for a change that fits. Logs and notes are read only.
+- [ ] A file takes no typing before it was read; one that cannot be read says so (the desktop: "<file> could not be read."; the phone: the daemon's error) and cannot be edited or saved, on both.
 - [ ] `MEMORY.md`'s dialog lists the nights kept; picking one shows the file as it was, with **Restore**.
 - [ ] The search field lists the lines found with their file and line; pressing one opens the file.
 
@@ -88,6 +90,7 @@ The design's Memory tab and file dialog. The diff of the last night is the lines
 - Unit (`moonlet-core/src/team.rs`): the rules that deny `TEAM.md` and `history`.
 - Daemon (`moonletd/tests/team.rs`): memory read, edited, searched, refused outside the folder and to other callers, and kept across a restart.
 - Desktop (`apps/desktop/src/lib/teamMemory.test.ts`): the rows, sizes, the day, the night's diff, which files are edited, each file's note.
+- Desktop (`apps/desktop/src/lib/teamMemory.test.ts`, `teamStore.test.ts`), also used by the phone: "allows MEMORY.md and TEAM.md only once they were read, an empty file too", "never allows a log, however it was read", "answers the text of a file that was read, an empty one too", "answers failed, with the daemon's error, when the file could not be read".
 - e2e (`apps/desktop/e2e/specs/team.e2e.ts`): the Memory tab lists the files, saves an edit and finds a line.
 
 ## Open questions

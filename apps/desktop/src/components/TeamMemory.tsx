@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import { rpc } from "../lib/daemon";
 import type { MemoryHit, Teammate } from "../lib/protocol";
 import { useStore } from "../lib/store";
-import { MEMORY_LIMIT, type MemoryRow, charCount, dayOf, editable, fileNote, fits, memoryRows, nightDiff } from "../lib/teamMemory";
+import { MEMORY_LIMIT, type FileRead, type MemoryRow, charCount, dayOf, editable, fileNote, fits, mayEdit, memoryRows, nightDiff } from "../lib/teamMemory";
 import { loadMemory, openWiki, readMemory, restoreMemory, saveMemory, searchMemory, teamOf, useTeam } from "../lib/teamStore";
 import { listWiki, pageCount } from "../lib/teamWiki";
 import { Card, Row, Section } from "./settings/controls";
@@ -44,7 +44,7 @@ export function Memory({ host, t }: { host: string; t: Teammate }) {
   // What the last night changed is read against the file as it is now.
   useEffect(() => {
     let live = true;
-    if (overview?.last_night != null) void readMemory(host, t.id, "MEMORY.md").then((text) => live && setCurrent(text));
+    if (overview?.last_night != null) void readMemory(host, t.id, "MEMORY.md").then((r) => live && setCurrent(r.state === "read" ? r.text : null));
     else setCurrent(null);
     return () => void (live = false);
   }, [host, t.id, overview]);
@@ -67,7 +67,7 @@ export function Memory({ host, t }: { host: string; t: Teammate }) {
     <aside aria-label="Memory" className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-4">
       <input aria-label="Search memory" className={inputCls} placeholder={`Search ${t.name}'s memory`} value={query} onChange={(e) => setQuery(e.target.value)} />
       <Card>
-        <button type="button" data-team-wiki className="flex items-center gap-3 px-4 py-3 text-left hover:bg-hover" onClick={() => openWiki(host, t.workspace, { id: t.id, tab: "Memory" })}>
+        <button type="button" data-team-wiki className="flex items-center gap-3 px-4 py-3 text-left hover:bg-hover" onClick={() => openWiki(host, t.workspace, { from: { id: t.id, tab: "Memory" } })}>
           <span className="ui-text-13 min-w-0 flex-1 truncate">Team wiki</span>
           {wikiPages && <span className="ui-text-12 shrink-0 text-muted">{pageCount(wikiPages.n, wikiPages.more)}</span>}
           <ChevronRight size={14} className="shrink-0 text-faint" />
@@ -128,30 +128,33 @@ export function MemoryDialog({ host, teammate, path }: { host: string; teammate:
   const close = () => useStore.setState({ dialog: null });
   const t = useTeam((s) => teamOf(s, host).find((m) => m.id === teammate));
   const nights = useTeam((s) => s.memory[teammate]?.nights);
-  const [saved, setSaved] = useState<string | null>(null);
+  const [file, setFile] = useState<FileRead>({ state: "reading" });
   const [text, setText] = useState("");
   const [night, setNight] = useState("");
-  const [earlier, setEarlier] = useState<string | null>(null);
+  const [earlier, setEarlier] = useState<FileRead>({ state: "reading" });
   useEffect(() => {
     let live = true;
     void readMemory(host, teammate, path).then((read) => {
       if (!live) return;
-      setSaved(read ?? "");
-      setText(read ?? "");
+      setFile(read);
+      if (read.state === "read") setText(read.text);
     });
     return () => void (live = false);
   }, [host, teammate, path]);
   useEffect(() => {
     let live = true;
-    if (night) void readMemory(host, teammate, `history/${night}/MEMORY.md`).then((read) => live && setEarlier(read ?? ""));
-    else setEarlier(null);
+    setEarlier({ state: "reading" });
+    if (night) void readMemory(host, teammate, `history/${night}/MEMORY.md`).then((read) => live && setEarlier(read));
     return () => void (live = false);
   }, [host, teammate, night]);
   if (!t) return null;
   const edits = editable(path);
   const note = fileNote(path, t.name);
   const history = path === "MEMORY.md" ? (nights ?? []) : [];
-  const shown = night ? (earlier ?? "") : text;
+  const saved = file.state === "read" ? file.text : null;
+  const shownRead = night ? earlier : file;
+  const shown = night ? (earlier.state === "read" ? earlier.text : "") : text;
+  const name = path.split("/").pop();
   return (
     <Dialog
       title={`${t.name} · ${path}`}
@@ -178,7 +181,7 @@ export function MemoryDialog({ host, teammate, path }: { host: string; teammate:
             </Button>
           ) : (
             edits && (
-              <Button variant="primary" disabled={saved === null || text === saved || !fits(text)} onClick={() => void saveMemory(host, teammate, path, text).then((ok) => ok && close())}>
+              <Button variant="primary" disabled={!mayEdit(path, file) || text === saved || !fits(text)} onClick={() => void saveMemory(host, teammate, path, text).then((ok) => ok && close())}>
                 Save
               </Button>
             )
@@ -188,7 +191,8 @@ export function MemoryDialog({ host, teammate, path }: { host: string; teammate:
     >
       <div className="flex flex-col gap-3 p-4">
         {note && <p className="ui-text-12 m-0 leading-snug text-muted">{note}</p>}
-        <textarea aria-label={path} className={`${inputCls} h-[44vh] resize-none font-mono leading-relaxed`} readOnly={!edits || !!night} value={shown} onChange={(e) => setText(e.target.value)} />
+        {shownRead.state === "failed" && <p className="ui-text-12 m-0 leading-snug text-[#e5484d]">{`${name} could not be read.`}</p>}
+        <textarea aria-label={path} className={`${inputCls} h-[44vh] resize-none font-mono leading-relaxed`} disabled={file.state !== "read"} readOnly={!edits || !!night} value={shown} onChange={(e) => setText(e.target.value)} />
       </div>
     </Dialog>
   );

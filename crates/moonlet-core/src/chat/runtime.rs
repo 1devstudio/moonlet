@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use moonlet_proto::methods::{self, ChatItemEvent, ChatStateEvent};
-use moonlet_proto::types::{AgentState, ArchivedChat, AsideAnswer, ChatImage, ChatState, ClaudeModel, ClaudeUsage, PermissionAsk, StateSource, TerminalInfo, TerminalKind, ToolCall};
+use moonlet_proto::types::{AgentState, ArchivedChat, AsideAnswer, ChatImage, ChatItem, ChatState, ClaudeModel, ClaudeUsage, PermissionAsk, StateSource, TerminalInfo, TerminalKind, ToolCall};
 use moonlet_proto::{Message, TerminalId};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -231,6 +231,16 @@ pub struct ChatManager {
     /// those a crashed daemon left), recorded until they are gone, so a crash
     /// meanwhile still leaves them to the next daemon (X79).
     dying: Mutex<crate::leftovers::Leftovers>,
+}
+
+/// A copy of `st` whose items are `pick(items)`. The items are taken out under
+/// the lock and put back, so the rest of the state is cloned and they are not.
+fn state_cloned_with(st: &mut ChatState, pick: impl FnOnce(&[ChatItem]) -> Vec<ChatItem>) -> ChatState {
+    let items = std::mem::take(&mut st.items);
+    let mut copy = st.clone();
+    copy.items = pick(&items);
+    st.items = items;
+    copy
 }
 
 /// An added directory as the agent gets it: absolute and existing, so it
@@ -516,6 +526,16 @@ impl ChatManager {
         Ok(self.get(id)?.inner.lock().unwrap().state.clone())
     }
 
+    /// The chat's state with only the agent's last reply as items: the last
+    /// item of kind `assistant`, if there is one. The other items are not copied.
+    pub fn state_with_last_reply(&self, id: TerminalId) -> Result<ChatState> {
+        let chat = self.get(id)?;
+        let mut inner = chat.inner.lock().unwrap();
+        Ok(state_cloned_with(&mut inner.state, |items| {
+            items.iter().rev().find(|i| i.kind == "assistant").cloned().into_iter().collect()
+        }))
+    }
+
     /// What the chat waits for from the user, without copying its items.
     pub fn pending(&self, id: TerminalId) -> Result<Vec<moonlet_proto::types::PermissionAsk>> {
         Ok(self.get(id)?.inner.lock().unwrap().state.pending.clone())
@@ -528,11 +548,7 @@ impl ChatManager {
             .into_iter()
             .map(|(id, c)| {
                 let mut inner = c.inner.lock().unwrap();
-                // The rest of the state is cloned; the items are not copied.
-                let items = std::mem::take(&mut inner.state.items);
-                let st = inner.state.clone();
-                inner.state.items = items;
-                (id, st)
+                (id, state_cloned_with(&mut inner.state, |_| Vec::new()))
             })
             .collect()
     }
@@ -2812,6 +2828,36 @@ done
         let asked = sa.pending[0].asked_at.expect("the ask says when it was asked");
         assert!(before <= asked && asked <= after, "{before} <= {asked} <= {after}");
         assert!(sums[1].1.pending.is_empty());
+        chats.shutdown().await;
+    }
+
+    /// X22: what `moonlet session ls`, `wait` and `read` ask for.
+    #[tokio::test]
+    async fn the_state_with_the_last_reply_has_only_that_item_and_the_stored_chat_keeps_all() {
+        let (dir, _terms, chats) = setup().await;
+        let cwd = dir.path().display().to_string();
+        let shown = |st: &ChatState| st.items.iter().map(|i| i.kind.clone()).collect::<Vec<_>>();
+
+        // No reply yet: a message and the tool call it started.
+        let a = chats.create(ChatCreate { cwd: cwd.clone(), agent: "claude".into(), ..Default::default() }).unwrap().id;
+        wait_for(&chats, a, |s| s.agent_session.is_some()).await;
+        chats.send(a, "run a long command", &[]).unwrap();
+        wait_for(&chats, a, |s| s.items.iter().any(|i| i.tool.is_some())).await;
+        let st = chats.state_with_last_reply(a).unwrap();
+        assert!(st.items.is_empty(), "{:?}", st.items);
+        assert_eq!(st.status, "working");
+        assert_eq!(shown(&chats.state(a).unwrap()), ["user", "tool"]);
+
+        // Two replies: the last one, whole.
+        let b = chats.create(ChatCreate { cwd, agent: "claude".into(), ..Default::default() }).unwrap().id;
+        wait_for(&chats, b, |s| s.agent_session.is_some()).await;
+        chats.send(b, "write a long reply and exit", &[]).unwrap();
+        let before = wait_for(&chats, b, |s| s.items.iter().any(|i| i.text == "The end.")).await;
+        let st = chats.state_with_last_reply(b).unwrap();
+        assert_eq!(st.items.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), ["The end."]);
+        let after = chats.state(b).unwrap();
+        assert!(after.items.len() >= before.items.len());
+        assert_eq!(shown(&after)[..3], ["user", "assistant", "assistant"]);
         chats.shutdown().await;
     }
 

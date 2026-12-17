@@ -63,6 +63,8 @@ import {
   limitShowing,
   showChats,
   useChatOnScreen,
+  chatIsNew,
+  leftOutLine,
   type PlanChoice,
   planAnswer,
   planApproveLabel,
@@ -1522,6 +1524,7 @@ export function AgentView({
   const placed = useMemo(() => notesByBlock(blocks, st ? agentNotes(st.items, st.subagents ?? []) : []), [blocks, st]);
   // The last blocks render; "Show earlier" adds more (X81).
   const { rendered: renderedBlocks, earlier, showEarlier, setLimit } = useShowEarlier(blocks, { step: BLOCKS_SHOWN, reset: id, scroller, key: blockKey, atEnd: () => stick.current });
+  const leftOut = leftOutLine(st?.left_out, earlier);
   // A jump to an item among the earlier blocks shows them (X81); it is
   // done once the transcript it looks in has loaded.
   const reveal = useChat((s) => (s.reveal?.key === chatKey(host, id) ? s.reveal : null));
@@ -1836,10 +1839,11 @@ export function AgentView({
             {lead}
             {!st ? (
               <div className="py-10 text-center ui-text-13 text-faint">Loading conversation…</div>
-            ) : st.items.length === 0 ? (
+            ) : chatIsNew(st) ? (
               <NewChat host={host} sessionId={wsId} self={id} cwd={cwd} visible={visible} onMention={(m) => editor.current?.mention(m)} />
             ) : (
               [
+                ...(leftOut ? [<div key="left-out" className="self-center px-2 py-1 ui-text-12.5 text-faint">{leftOut}</div>] : []),
                 ...(earlier > 0
                   ? [<ShowEarlier key="show-earlier" earlier={earlier} onClick={showEarlier} className="self-center px-2 py-1 ui-text-12.5" />]
                   : placed.lead.map((n, i) => <AgentNoteView key={`lead-${i}`} note={n} />)),
