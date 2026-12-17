@@ -350,8 +350,8 @@ test("a seed session is created in its workspace, on one of that workspace's pro
   const { sessionParams } = await seedLib();
   const projects = { storefront: "p-store", api: "p-api" };
   assert.deepEqual(
-    sessionParams({ key: "CC", project: "storefront", name: "Checkout copy", branch: "qa-rb3-checkout", agent: "claude" }, "w-alpha", projects),
-    { workspace_id: "w-alpha", project_id: "p-store", name: "Checkout copy", branch: "qa-rb3-checkout", agent: "claude" },
+    sessionParams({ key: "CC", project: "storefront", name: "Checkout copy", branch: "checkout-copy", agent: "claude" }, "w-alpha", projects),
+    { workspace_id: "w-alpha", project_id: "p-store", name: "Checkout copy", branch: "checkout-copy", agent: "claude" },
   );
   assert.throws(() => sessionParams({ key: "X", project: "ledger", name: "Elsewhere" }, "w-alpha", projects), /session X: ledger is not a project of this workspace/);
 });

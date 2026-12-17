@@ -77,7 +77,6 @@ guard_root() {
     case "$r/" in "$home/"*) die "refusing $given: it is inside the real moonlet home $home" ;; esac
     case "$home/" in "$r/"*) die "refusing $given: it holds the real moonlet home $home" ;; esac
   done
-  case "$r/" in /tmp/san3-qa/* | /private/tmp/san3-qa/*) die "refusing $given: /tmp/san3-qa is the hand-made QA setup" ;; esac
   echo "$r"
 }
 
