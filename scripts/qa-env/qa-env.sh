@@ -95,6 +95,16 @@ linked() { [ -L "$WT/target" ] || [ -L "$WT/target/$1" ]; }
 # Just before a build that makes target/<name>: records it, unless it is there already.
 record_output() { [ -e "$WT/target/$1" ] || linked "$1" || recorded "$1" || echo "$1" >> "$ROOT/build-output.txt"; }
 
+# The user's processes that run from folder $1: their program, a library or their
+# working folder is in it, or they hold a cargo build's lock there.
+running_from() {
+  lsof -nP -u "$(id -u)" -F pfn 2>/dev/null | DIR="$1" awk '
+    { v = substr($0, 2) }
+    /^p/ { pid = v }
+    /^f/ { fd = v }
+    /^n/ && index(v "/", ENVIRON["DIR"] "/") == 1 && (fd == "txt" || fd == "cwd" || v ~ /\/\.cargo[a-z-]*lock$/) && !seen[pid]++ { printf "%s%s", sep, pid; sep = " " }'
+}
+
 # What down does with target/<name>: gone, link, remove or before (there before up).
 fate() {
   if [ ! -e "$WT/target/$1" ]; then echo gone
@@ -103,11 +113,13 @@ fate() {
   else echo before; fi
 }
 
-# down's part: removes what up recorded, and says what it leaves. A name is dropped
-# from the record once its folder is gone: one made later is not this run's.
+# down's part: removes what up recorded, and says what it leaves; $1 is set when a
+# process of the run is left. Returns 1 when a folder has to wait for a later down.
+# A name is dropped from the record once its folder is gone: one made later is not
+# this run's.
 remove_output() {
-  local name d size kept=""
-  if [ ! -d "$WT" ]; then say "the checkout $WT is gone: no build output to remove"; return; fi
+  local left=$1 name d size kept="" busy result=0
+  if [ ! -d "$WT" ]; then say "the checkout $WT is gone: no build output to remove"; return 0; fi
   while IFS= read -r name; do
     case " $BUILD_OUTPUT " in *" $name "*) [ -n "$name" ] && continue ;; esac
     say "build output: \"$name\" in the record is not a folder up builds; ignored"
@@ -121,11 +133,16 @@ remove_output() {
       remove)
         size=$(size_of "$d")
         if [ $KEEP_BUILD = 1 ]; then say "build output: kept $d ($size): --keep-build"; kept=1; continue; fi
-        rm -rf "$d" && forget_output "$name" && say "build output: removed $d ($size)" ;;
+        busy=$(running_from "$d")
+        if [ -n "$left" ]; then say "build output: kept $d ($size): a process of this run is left"; result=1
+        elif [ -n "$busy" ]; then say "build output: kept $d ($size): pid $busy runs from it"; result=1
+        elif rm -rf "$d"; then forget_output "$name"; say "build output: removed $d ($size)"
+        else say "build output: $d could not be removed"; result=1; fi ;;
     esac
   done
   [ -z "$kept" ] || say "remove it with: $0 down --root $ROOT"
   say_free
+  return $result
 }
 forget_output() {
   local f="$ROOT/build-output.txt"
@@ -635,7 +652,7 @@ cmd_status() {
 }
 
 cmd_down() {
-  local id ok st p busy="" v f incomplete=""
+  local id ok st p busy="" v f incomplete="" left="" waits=""
   [ $KEEP_BUILD = 0 ] || [ $PURGE = 0 ] || die "--keep-build cannot go with --purge: the record of the build output is in the run folder"
   load_root
   # 0. An up that still runs, so that it starts nothing more, and a build of it.
@@ -671,12 +688,13 @@ cmd_down() {
     port_busy "$p" && busy="$busy $p"
   done
   [ -z "$busy" ] && say "ports free" || { say "ports still busy:$busy (not this run's processes)"; incomplete=1; }
-  v=$(leftovers)
+  v=$(leftovers); left=$v
   [ -z "$v" ] && say "no process left with HOME=$UH" || { say "still running with HOME=$UH: $v"; incomplete=1; }
   if [ -d "$WT" ]; then v=$(git -C "$WT" status --porcelain); say "worktree $WT: ${v:+NOT }clean"; fi
-  remove_output
+  remove_output "$left" || { incomplete=1; waits=1; }
   if [ $PURGE = 1 ]; then
     [ -z "$(leftovers)" ] || die "not purging $ROOT: processes still run with its HOME"
+    [ -z "$waits" ] || die "down: incomplete, see above. Not purging $ROOT: it has the record of the build output"
     rm -rf "$ROOT" && say "removed $ROOT"
   else
     say "kept $ROOT for review (--purge removes it)"

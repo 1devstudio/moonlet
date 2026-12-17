@@ -602,3 +602,47 @@ test("down and status say it when the checkout is gone, which is no error", asyn
   assert.match(r.out, new RegExp(`the checkout ${run.wt} is gone: no build output to remove`));
   assert.doesNotMatch(status.out + r.out, /fatal|No such file/);
 });
+
+// A process of the test's own, stopped after it; `node` is the program it runs as.
+async function running(t, env, node = process.execPath) {
+  const p = spawn(node, ["-e", "console.log('up'); setInterval(() => {}, 1000)"], { env: { PATH: "/usr/bin:/bin", ...env }, stdio: ["ignore", "pipe", "ignore"] });
+  const ended = new Promise((r) => p.once("exit", r));
+  t.after(() => p.kill("SIGKILL"));
+  await new Promise((r) => p.stdout.once("data", r));
+  return { pid: p.pid, stop: () => (p.kill("SIGKILL"), ended) };
+}
+
+test("down keeps a build folder another process runs from, names it, and ends incomplete", async (t) => {
+  const run = await building(t);
+  assert.equal(run.up(["--no-daemon", "--compare", "HEAD"]).code, 0);
+  // As a second run on this checkout with --no-build: its program is in target/e2e.
+  const program = run.target("e2e", "debug", "moonletd");
+  fs.copyFileSync(process.execPath, program, fs.constants.COPYFILE_FICLONE);
+  const other = await running(t, {}, program);
+  for (const flags of [[], ["--purge"]]) {
+    const r = run.down(...flags);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, new RegExp(`build output: kept ${run.target("e2e")} \\(\\d+ MB\\): pid ${other.pid} runs from it`));
+    assert.match(r.out, /down: incomplete, see above/);
+    assert.equal(fs.existsSync(program), true);
+    assert.equal(fs.existsSync(run.target("qa-compare")), false);
+    assert.equal(fs.existsSync(path.join(run.root, "build-output.txt")), true);
+  }
+  await other.stop();
+  assert.equal(run.down("--purge").code, 0);
+  assert.equal(fs.existsSync(run.target("e2e")), false);
+  assert.equal(fs.existsSync(run.root), false);
+});
+
+test("down keeps all build output while a process of the run is left", async (t) => {
+  const run = await building(t);
+  assert.equal(run.up().code, 0);
+  const left = await running(t, { HOME: path.join(run.root, "uh") });
+  const r = run.down();
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, new RegExp(`build output: kept ${run.target("e2e")} \\(\\d+ MB\\): a process of this run is left`));
+  assert.equal(fs.existsSync(run.target("e2e", "debug", "app")), true);
+  await left.stop();
+  assert.equal(run.down().code, 0);
+  assert.equal(fs.existsSync(run.target("e2e")), false);
+});
