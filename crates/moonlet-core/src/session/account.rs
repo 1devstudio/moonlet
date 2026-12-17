@@ -766,6 +766,12 @@ impl SessionManager {
         self.with_log(|log| team_files_enabled_in(log, workspace))
     }
 
+    /// Whether the central host turned workspace `workspace`'s team files
+    /// off after they were on (X142 12): one never turned on has no record.
+    pub fn team_files_turned_off(&self, workspace: &str) -> bool {
+        self.with_log(|log| permission_records(log, TEAM_FILES).get(workspace).and_then(|r| r.get("enabled")) == Some(&Value::Bool(false)))
+    }
+
     /// Turns workspace `workspace`'s team files on or off for the whole
     /// account (X142). Only the central host does: off is `enabled: false`,
     /// never a delete, so it can be turned on again.
@@ -795,15 +801,18 @@ impl SessionManager {
     /// folder with no path, every version up to `through`. Only the central
     /// host does, and only of a path the folder may hold, exactly as it
     /// holds it. The record is never deleted; a later purge of the same
-    /// path replaces it only when it reaches further.
-    pub fn purge_folder(&self, kind: &str, workspace: &str, path: Option<&str>, through: Stamp, projects: &[String]) -> Result<()> {
+    /// path replaces it only when it reaches further. Refused while the
+    /// workspace's team files are off (X142 12): a purge is of what went to
+    /// other hosts.
+    pub fn purge_folder(&self, kind: &str, workspace: &str, path: Option<&str>, through: Stamp) -> Result<()> {
         if !crate::synced_store::KINDS.contains(&kind) || workspace.is_empty() {
             bail!("no synced folder {kind} in workspace {workspace:?}");
         }
         if let Some(path) = path
-            && !crate::team_memory::is_wiki_page(path, projects)
+            && !crate::team_memory::is_wiki_path(path)
         {
-            bail!("{path:?} is no page of the wiki");
+            // No path in the words: a refusal is logged (purge logs carry the hash only).
+            bail!("that is no page of the wiki");
         }
         let purge = match path {
             Some(path) => Purge::new(kind, workspace, path, through),
@@ -815,6 +824,11 @@ impl SessionManager {
             let me = log_owner(a.log.member()).context("this Mac is in no account")?;
             if a.log.account().is_some_and(|central| central != me) {
                 bail!("only the central host purges a synced folder");
+            }
+            // The app's words for it too. Never "turn it on first": that
+            // would send the page to every host before it is purged.
+            if !team_files_enabled_in(&a.log, workspace) {
+                bail!("Purge works only while wiki sync is on");
             }
             let id = crate::hash::hex(&purge.hash);
             let reached = folder_purges_in(&a.log).into_iter().any(|p| p.hash == purge.hash && p.through >= purge.through);
@@ -838,14 +852,25 @@ impl SessionManager {
     pub fn folder_members(&self, worker: &str) -> Option<(BTreeSet<String>, String)> {
         self.with_log(|log| {
             let version = log.version();
+            // Never one of this host's own logs.
+            let own: Vec<&str> = log.former().iter().map(String::as_str).chain([log.member()]).collect();
             let from = version
                 .iter()
-                .filter(|(name, _)| log_owner(name) == Some(worker))
+                .filter(|(name, _)| log_owner(name) == Some(worker) && !own.contains(&name.as_str()))
                 .filter_map(|(name, seq)| Some((log.get(name, *seq)?.stamp.clone(), name.clone())))
                 .max()
                 .map(|(_, name)| name)?;
             let members = version.into_keys().chain([log.member().to_string()]).collect();
             Some((members, from))
+        })
+    }
+
+    /// The account's logs, each a member of a synced folder, and this
+    /// host's own, under which its own wiki is offered (X142 6c-central).
+    pub fn folder_logs(&self) -> Option<(BTreeSet<String>, String)> {
+        self.with_log(|log| {
+            let me = log.member().to_string();
+            Some((log.version().into_keys().chain([me.clone()]).collect(), me))
         })
     }
 
@@ -1614,27 +1639,14 @@ impl SessionManager {
     }
 }
 
-/// Whether `command` is approved, in `log`, as the setup of the project
-/// whose identity key is `key` ([`permission_records`]).
 /// The [`FOLDER_PURGE`] records that count in `log`, each as a [`Purge`];
 /// one with no hash for its id or no stamp is none.
 fn folder_purges_in(log: &Log) -> Vec<Purge> {
-    let hash = |id: &str| -> Option<[u8; 32]> {
-        let digits = id.as_bytes();
-        if digits.len() != 64 || !digits.iter().all(|d| d.is_ascii_digit() || (b'a'..=b'f').contains(d)) {
-            return None;
-        }
-        let mut out = [0; 32];
-        for (i, b) in out.iter_mut().enumerate() {
-            *b = u8::from_str_radix(&id[2 * i..2 * i + 2], 16).ok()?;
-        }
-        Some(out)
-    };
     permission_records(log, FOLDER_PURGE)
         .into_iter()
         .filter_map(|(id, r)| {
             let through = serde_json::from_value::<Stamp>(r.get("through")?.clone()).ok()?;
-            Some(Purge { hash: hash(&id)?, through })
+            Some(Purge { hash: crate::hash::sha256_from_hex(&id)?, through })
         })
         .collect()
 }
@@ -1643,6 +1655,8 @@ fn team_files_enabled_in(log: &Log, workspace: &str) -> bool {
     permission_records(log, TEAM_FILES).get(workspace).and_then(|r| r.get("enabled")) == Some(&Value::Bool(true))
 }
 
+/// Whether `command` is approved, in `log`, as the setup of the project
+/// whose identity key is `key` ([`permission_records`]).
 fn setup_approved_in(log: &Log, key: &str, command: &str) -> bool {
     permission_records(log, SETUP_APPROVAL).get(key).and_then(|r| r.get(command)) == Some(&Value::Bool(true))
 }
@@ -2803,23 +2817,26 @@ mod tests {
     async fn folder_purges_are_written_by_the_central_host_alone_and_read_by_hash() {
         use crate::synced_folder::{Blob, Version};
         let (_homes, mini, book, air) = refereed_account().await;
-        let projects = vec!["shop".to_string()];
         let at = |n| moonlet_proto::types::Stamp { ms: 1_000, n, member: "lap.aaaaaa".into() };
-        let version = |n| Version { stamp: at(n), blob: Some(Blob([1; 32])), base: None };
+        let version = |n| Version { stamp: at(n), blob: Some(Blob([1; 32])), base: None, of: None };
         // `printf 'wiki\0ws-1\0team/a.md' | shasum -a 256`
         let page = hex("a0e912a89b3f8e0f748d129fbc82a355a229b9aea36836bd5701dd1f65931c73");
         // `printf 'wiki\0ws-1\0' | shasum -a 256`
         let folder = hex("d80d45756ddf8978732e22ccd3e8af35bfd85aea927781bbc66d405a2ac23fb9");
 
-        assert!(book.purge_folder("wiki", "ws-1", Some("team/a.md"), at(5), &projects).is_err());
-        for bad in ["team/A.md", "team/../a.md", "team/.store/x", "notes.txt", "projects/other/a.md"] {
-            assert!(mini.purge_folder("wiki", "ws-1", Some(bad), at(5), &projects).is_err(), "{bad}");
+        assert!(book.purge_folder("wiki", "ws-1", Some("team/a.md"), at(5)).is_err());
+        for bad in ["team/A.md", "team/../a.md", "team/.store/x", "notes.txt", "projects/other/AGENTS.md"] {
+            assert!(mini.purge_folder("wiki", "ws-1", Some(bad), at(5)).is_err(), "{bad}");
         }
-        assert!(mini.purge_folder("design", "ws-1", None, at(5), &projects).is_err());
+        assert!(mini.purge_folder("design", "ws-1", None, at(5)).is_err());
+        // Team files are off, as they are until turned on (X142 12).
+        let off = mini.purge_folder("wiki", "ws-1", Some("team/a.md"), at(5)).unwrap_err();
+        assert_eq!(off.to_string(), "Purge works only while wiki sync is on");
         assert!(mini.folder_purges().is_empty());
+        mini.set_team_files("ws-1", true).unwrap();
 
-        mini.purge_folder("wiki", "ws-1", Some("team/a.md"), at(5), &projects).unwrap();
-        mini.purge_folder("wiki", "ws-1", Some("team/a.md"), at(3), &projects).unwrap();
+        mini.purge_folder("wiki", "ws-1", Some("team/a.md"), at(5)).unwrap();
+        mini.purge_folder("wiki", "ws-1", Some("team/a.md"), at(3)).unwrap();
         sync(&mini, &book);
         sync(&mini, &air);
         for m in [&mini, &book, &air] {
@@ -2829,7 +2846,11 @@ mod tests {
             assert_eq!(purges.covering("wiki", "ws-1", "team/b.md", &version(1)), None);
         }
 
-        mini.purge_folder("wiki", "ws-1", None, at(9), &projects).unwrap();
+        // A project this host does not know, or knows no more (X142 10d).
+        mini.purge_folder("wiki", "ws-1", Some("projects/gone/a.md"), at(4)).unwrap();
+        assert!(mini.folder_purges().covering("wiki", "ws-1", "projects/gone/a.md", &version(4)).is_some());
+
+        mini.purge_folder("wiki", "ws-1", None, at(9)).unwrap();
         sync(&mini, &book);
         let purges = book.folder_purges();
         assert_eq!(purges.covering("wiki", "ws-1", "team/b.md", &version(8)).map(|h| h.to_vec()), Some(folder));
@@ -2852,6 +2873,9 @@ mod tests {
         assert_eq!(members, BTreeSet::from([names(&mini), names(&book), names(&air)]));
         assert_eq!(mini.folder_members("air").unwrap().1, names(&air));
         assert_eq!(mini.folder_members("phone"), None);
+        // This host's own log is never a member's to offer under.
+        let own = names(&mini);
+        assert_eq!(mini.folder_members(log_owner(&own).unwrap()), None);
     }
 
     /// A member's own `folder_purge` change counts nowhere: it would

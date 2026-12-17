@@ -9,7 +9,7 @@ import { hostsApi, onDaemonEvent, onHostStatus, rpc } from "../../lib/daemon";
 import { countdown, deviceLine, devicesOfKind, pairEndedText } from "../../lib/mobile";
 import { addHostReady, displayCode, readAddHostInput } from "../../lib/addHost";
 import { EV, M, type DeviceKind, type ExecStatus, type HostInfo, type LinkInfo, type MobilePairing, type MobileStatus } from "../../lib/protocol";
-import { errorToast, toast, useStore } from "../../lib/store";
+import { addHost, errorToast, toast, useStore } from "../../lib/store";
 import { hostActions, hostLine, phoneAccessLine, removeAsks, updateCommand } from "../../lib/settingsPage";
 import { Button, Dialog, Field, IconButton, cx, inputCls } from "../ui";
 import { HostRestartButton, HostUpdateButton } from "../HostUpdate";
@@ -74,18 +74,16 @@ function AddHostDialog({ name: initialName, onClose }: { name: string; onClose: 
   }, [ssh]);
   const input = readAddHostInput(text);
   const ready = addHostReady(ssh ? { ssh, alias } : { text, name });
-  const added = (info: HostInfo) => {
-    useStore.setState((s) => ({ hosts: { ...s.hosts, [info.id]: info } }));
-    onClose();
-  };
   const submit = async () => {
     if (!ready || busy) return;
     setError(null);
     setBusy(true);
     try {
-      if (ssh) added(await hostsApi.add(alias.trim()));
-      else if (input.kind === "link") added(await hostsApi.pair(input.name, input.addrs, input.code));
-      else if (input.kind === "code") added(await hostsApi.pair(name.trim(), null, input.code));
+      if (ssh) await addHost(() => hostsApi.add(alias.trim()));
+      else if (input.kind === "link") await addHost(() => hostsApi.pair(input.name, input.addrs, input.code));
+      else if (input.kind === "code") await addHost(() => hostsApi.pair(name.trim(), null, input.code));
+      else return;
+      onClose();
     } catch (e) {
       setError((e as { message?: string }).message ?? String(e));
     } finally {

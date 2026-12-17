@@ -190,7 +190,7 @@ describe("moveConfirm (X106)", () => {
   it("asks before Claude agents in the picked sessions switch profiles, as moving a section does (X33)", () => {
     const local = { host: "local", workspaces, profiles, sessions, terminals: [term(7, "refund")] };
     expect(moveConfirm(picked, target("client", "work"), [local])).toBe(
-      "1 session in this workspace has an agent. A running agent keeps its account until it restarts, then signs in with Work profile and starts a new conversation.",
+      "1 session in this workspace has an agent. Each switches to Work profile with its next message once nothing in it runs or waits. Its conversation is copied there, or starts anew if it cannot be. Claude in a terminal tab keeps its account until you restart it.",
     );
     // The same profile, or no agent running: nothing to ask.
     expect(moveConfirm(picked, target("research", null), [local])).toBeNull();

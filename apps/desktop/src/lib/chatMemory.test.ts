@@ -90,6 +90,28 @@ describe("chats kept in memory (X81)", () => {
     expect(texts("l", 1)).toBeUndefined();
   });
 
+  it("keeps how many messages a chat too long leaves out through its events, until it loads again", async () => {
+    const leftOut = () => useChat.getState().chats[chatKey("m", 1)]?.left_out;
+    daemon["m:1"] = chat("the end", { left_out: 7 });
+    await showChat("m", 1);
+    expect(leftOut()).toBe(7);
+    // Events carry no items, and do not say how many are left out.
+    onChatState("m", 1, { ...chat(""), items: [], status: "working" });
+    expect(leftOut()).toBe(7);
+    // Loaded again while an event comes: the new answer's count.
+    daemon["m:1"] = chat("the end, later", { left_out: 9 });
+    const read = reloadChats("m", [1]);
+    onChatState("m", 1, { ...chat(""), items: [], status: "done" });
+    await read;
+    expect(texts("m", 1)).toEqual(["the end, later"]);
+    expect(chatSummary(useChat.getState(), "m", 1)?.status).toBe("done");
+    expect(leftOut()).toBe(9);
+    // One that fits again leaves nothing out.
+    daemon["m:1"] = chat("whole");
+    await reloadChats("m", [1]);
+    expect(leftOut()).toBeUndefined();
+  });
+
   it("reloads on connect only the chats already in memory", async () => {
     daemon["e:1"] = chat("shown");
     daemon["e:2"] = chat("in the Agents panel");

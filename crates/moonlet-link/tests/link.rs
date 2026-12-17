@@ -616,6 +616,37 @@ async fn a_pack_the_host_sends_arrives_whole_under_its_transfer_id() {
     }
 }
 
+/// X142 6c: a pack this Mac names before the daemon sends it comes whole
+/// under that name, within the size it expects; one byte past that size
+/// ends the link, so no more of it is kept.
+#[tokio::test]
+async fn a_pack_this_mac_names_is_held_to_the_size_it_expects() {
+    let (host, _seen, mut rx) = start();
+    let mut daemon = FakeDaemon::accept(&mut rx).await;
+    // Once the link is up: a new one forgets every pack of the last.
+    let call = tokio::spawn({
+        let host = host.clone();
+        async move { host.request("chat.state", json!({ "id": 1 })).await }
+    });
+    let (id, _, _) = daemon.next_request().await;
+    daemon.send(Frame::Json(Message::ok(id, json!({})))).await;
+    call.await.unwrap().unwrap();
+    let named = host.expect_pack(10).unwrap();
+    assert_eq!(named, 0x8000_0001);
+    for f in moonlet_proto::pack_frames(named, b"0123456789") {
+        daemon.send(f).await;
+    }
+    eventually("the named pack", || host.take_expected_pack(named).is_some_and(|p| p == b"0123456789")).await;
+
+    let over = host.expect_pack(10).unwrap();
+    for f in moonlet_proto::pack_frames(over, b"0123456789A") {
+        daemon.send(f).await;
+    }
+    let again = tokio::time::timeout(Duration::from_secs(5), FakeDaemon::accept(&mut rx)).await;
+    assert!(again.is_ok(), "the link kept a pack past its size");
+    assert_eq!(host.take_expected_pack(over), None);
+}
+
 /// [`Pipe`] to this Mac's own daemon, whose app credential it read (X75).
 struct OwnDaemon(Pipe);
 

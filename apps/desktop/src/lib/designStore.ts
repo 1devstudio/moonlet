@@ -599,7 +599,9 @@ function listing(fetch: (host: string, workspace: string, key: string) => Promis
       if (stale.delete(key)) void load(host, workspace, true).catch(() => {});
     }));
   };
-  return { load, wanted, reload: (host: string, workspace: string) => void load(host, workspace, true).catch(() => {}) };
+  /** Ends when every listing on its way now has ended, failed ones too. */
+  const settled = () => Promise.allSettled(Object.values(onTheWay));
+  return { load, wanted, settled, reload: (host: string, workspace: string) => void load(host, workspace, true).catch(() => {}) };
 }
 
 const designListing = listing(async (host, workspace, key) => {
@@ -845,7 +847,8 @@ export function openNewDesign(ws: { host: string; id: string }) {
 }
 
 /** The viewport picked last per design (`itemKey`) while it is not saved:
- *  shown, and laid over a listing that comes back meanwhile. */
+ *  shown, and laid over a listing that comes back meanwhile, one asked before
+ *  the save was answered too. */
 const pickedViewports: Record<string, string> = {};
 /** The viewport saves of each design, one at a time, the latest pick last. */
 const viewportSaves = latestSends();
@@ -887,7 +890,11 @@ export async function saveViewport(host: string, place: DesignPlace, slug: strin
     sent = pickedViewports[key];
     await rpc(host, M.designViewport, { ...designRef(place, slug), viewport: sent });
   });
-  if (!viewportSaves.busy(key) && pickedViewports[key] === sent) delete pickedViewports[key];
+  // A listing asked before the save was answered may have read the old size:
+  // the pick stays over it until it ends. Not awaited, so the save is as quick.
+  void designListing.settled().then(() => {
+    if (!viewportSaves.busy(key) && pickedViewports[key] === sent) delete pickedViewports[key];
+  });
 }
 
 /** A design system's name, also after it was removed; null when never listed. */

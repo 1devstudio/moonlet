@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clockLines, notSyncingLine, composerWorkspace, isShown, workspaceMembers, lastSessionKey, mergeHost, mergeProfileChange, mergePrompt, sharedNotice, mergeTargets, parseWsKey, restoreTarget, rowNeedsYou, wsKey, composerOptions, composerPick, composerProjects, composerTarget, createRequest, newSectionWorkspace, currentWorkspace, deleteBlocked, switcherRows, workspaceDirty, workspaceInitial, sectionRows, syncWorkspaceForm, workspaceCanSave, workspacesNeedingYou, workspaceSummary } from "./workspaces";
+import { clockLines, notSyncingLine, composerWorkspace, isShown, workspaceMembers, lastSessionKey, mergeHost, mergeProfileChange, mergePrompt, sharedNotice, mergeTargets, parseWsKey, restoreTarget, rowNeedsYou, wsKey, composerOptions, composerPick, composerProjects, composerTarget, createRequest, newSectionWorkspace, currentWorkspace, deleteBlocked, switcherRows, workspaceDirty, workspaceInitial, sectionRows, syncWorkspaceForm, withSavedWorkspace, workspaceCanSave, workspacesNeedingYou, workspaceSummary } from "./workspaces";
 import type { Section, Session, Workspace } from "./protocol";
 
 const w = (id: string, name: string, section_ids: string[], color: Workspace["color"] = "clay", claude_profile: string | null = null): Workspace => ({ id, name, color, section_ids, claude_profile, created_at: 0 });
@@ -119,7 +119,7 @@ describe("workspaces of an account (X68)", () => {
       "Move the 2 sections of Acme, with their sessions, into Personal, and delete Acme? Every Mac sharing them gets the change.",
     );
     expect(mergePrompt(w("acme", "Acme", ["x"]), book, { agents: 2, profile: "Work profile" }).message).toBe(
-      "Move the 1 section of Acme, with its sessions, into Personal, and delete Acme? Every Mac sharing them gets the change. 2 sessions in this workspace have agents. A running agent keeps its account until it restarts, then signs in with Work profile and starts a new conversation.",
+      "Move the 1 section of Acme, with its sessions, into Personal, and delete Acme? Every Mac sharing them gets the change. 2 sessions in this workspace have agents. Each switches to Work profile with its next message once nothing in it runs or waits. Its conversation is copied there, or starts anew if it cannot be. Claude in a terminal tab keeps its account until you restart it.",
     );
   });
 
@@ -280,6 +280,20 @@ describe("the workspace settings page (X43)", () => {
   it("keeps the user's edits when the workspace changes elsewhere", () => {
     const renamed = { ...acme, name: "Acme Inc" };
     expect(syncWorkspaceForm(acme, renamed, { name: "Acme Corp", color: "blue", profile: "work" })).toEqual({ name: "Acme Corp", color: "blue", profile: "work" });
+  });
+
+  it("has nothing left to save once the reply to a save is in, before the daemon's event", () => {
+    const list = withSavedWorkspace([w("w9", "Other", []), acme], { ...acme, name: "Acme Inc" });
+    expect(list.map((x) => x.name)).toEqual(["Other", "Acme Inc"]);
+    expect(workspaceDirty(list[1], { name: "Acme Inc", color: "blue", profile: "work" })).toBe(false);
+  });
+
+  it("takes the saved name, colour and profile from the reply, and keeps a section added while it saved", () => {
+    // The event of the added section came first, still with the old name.
+    const withSection = { ...acme, section_ids: [...acme.section_ids, "s-new"] };
+    const list = withSavedWorkspace([withSection], { ...acme, name: "Acme Inc", color: "violet", claude_profile: null });
+    expect(list[0]).toMatchObject({ name: "Acme Inc", color: "violet", claude_profile: null });
+    expect(list[0].section_ids).toContain("s-new");
   });
 
   it("can save changes, but not a blank name, nothing changed, or during a save", () => {

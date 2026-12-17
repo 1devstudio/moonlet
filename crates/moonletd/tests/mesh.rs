@@ -163,6 +163,13 @@ async fn account() -> (Daemon, String, Daemon, Daemon) {
     account_env(&[]).await
 }
 
+/// [`account`], whose central host pings its Macs every 5 s instead of every
+/// 200 ms: for tests of what a linked Mac does, where three pings missed on a
+/// busy machine would drop it. A link that is lost still fails them.
+async fn account_kept_linked() -> (Daemon, String, Daemon, Daemon) {
+    account_env(&[("MOONLET_WORKER_PING_MS", "5000")]).await
+}
+
 /// [`account`], with more of the central host's environment.
 async fn account_env(extra: &[(&str, &str)]) -> (Daemon, String, Daemon, Daemon) {
     account_with(extra, &[]).await
@@ -733,7 +740,7 @@ async fn run_in(d: &Daemon, session: &Value, sub: &str, argv: &[&str]) -> Ran {
 
 #[tokio::test]
 async fn a_line_that_starts_with_cd_runs_its_command_in_that_folder_on_another_host() {
-    let (mini, _addr, book, _air) = account().await;
+    let (mini, _addr, book, _air) = account_kept_linked().await;
     let repo = tempfile::tempdir().unwrap();
     let session = book_session(&book, repo.path()).await;
     mini_takes(&mini, true).await;
@@ -1367,7 +1374,7 @@ async fn the_central_host_passes_on_only_the_routing_methods() {
             .await
             .unwrap()
             .token;
-    let mut s = raw(&addr, &token, "moonletd-worker").await;
+    let mut s = raw_linked(&addr, &token, "2c4d6e8b-1f37-4e61-9a0f-7d3f1c2a5b8e", "moonletd-worker").await;
     let mut reg = registration("2c4d6e8b-1f37-4e61-9a0f-7d3f1c2a5b8e", "Maya's Mac");
     reg["peer"] = json!(true);
     assert_eq!(refusal(&ask(&mut s, 1, "worker.register", reg).await), None);
@@ -1407,7 +1414,7 @@ async fn the_central_host_passes_on_only_the_routing_methods() {
             .await
             .unwrap()
             .token;
-    let mut old = raw(&addr, &old_token, "moonletd-worker").await;
+    let mut old = raw_linked(&addr, &old_token, "5b8e2c4d-6e8b-4f37-9a0f-1c2a7d3f4e61", "moonletd-worker").await;
     let mut reg = registration("5b8e2c4d-6e8b-4f37-9a0f-1c2a7d3f4e61", "Old Mac");
     reg["heavy"] = json!(true);
     assert_eq!(
@@ -1724,7 +1731,7 @@ const SETUP: &str = "mkdir -p node_modules && touch node_modules/.set-up";
 /// Air, which has no app, makes its routing copy at the first run, which
 /// stays on the MacBook while the Air's setup waits for the user.
 async fn air_waits_for_setup(setup: &str) -> (Daemon, Daemon, Daemon, Value, tempfile::TempDir) {
-    let (mini, _addr, book, air) = account().await;
+    let (mini, _addr, book, air) = account_kept_linked().await;
     let repo = tempfile::tempdir().unwrap();
     let session = book_session_with(
         &book,
@@ -2183,4 +2190,66 @@ async fn an_approved_setup_a_restart_of_its_hosts_daemon_ended_runs_again_when_i
     linked(&air).await;
     let ran = run_on_air(&book, &session, &["sh", "-c", "test -e node_modules/.set-up && echo set"]).await;
     assert_eq!((ran.stdout.as_str(), ran.status), ("set\n", 0), "{ran:?}");
+}
+
+#[tokio::test]
+async fn a_setup_approved_while_its_hosts_daemon_was_stopped_starts_once_when_the_daemon_starts() {
+    let outside = tempfile::tempdir().unwrap();
+    let (runs, done) = (outside.path().join("runs"), outside.path().join("done"));
+    let setup = format!("echo run >> {}; sleep 2; touch {}", runs.display(), done.display());
+    let (mut mini, _addr, book, _air) = account_kept_linked().await;
+    let repo = tempfile::tempdir().unwrap();
+    let session = book_session_with(&book, repo.path(), &format!("setup = {}\n{RUN_HEAVY}", json!(setup))).await;
+    mini_takes(&mini, true).await;
+    run(&book, &session, &["sh", "-c", "true"]).await;
+    let waiting: Vec<Value> = mini.call("exec.setups", json!({})).await;
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert_eq!(waiting[0]["command"], json!(setup));
+    let projects: Value = book.call("project.list", json!({})).await;
+    let key = account_key(&book, projects[0]["id"].as_str().unwrap()).await;
+    // The session's own setup on the MacBook wrote the same files.
+    within(Duration::from_secs(20), "the session's setup done", || async { done.exists() }).await;
+    std::fs::remove_file(&runs).unwrap();
+    std::fs::remove_file(&done).unwrap();
+    // studio-mini is the central host, so an approval in its own log counts.
+    write_into_own_log(&mut mini, "setup_approval", &key, &setup, json!(true)).await;
+    within(Duration::from_secs(30), "the setup done", || async { done.exists() }).await;
+    assert_eq!(std::fs::read_to_string(&runs).unwrap(), "run\n");
+}
+
+/// The wiki folder of workspace `ws` in `d`'s team folder, made.
+fn wiki_of(d: &Daemon, ws: &str) -> std::path::PathBuf {
+    let wiki = d.home.path().join("team/.shared").join(ws).join("wiki");
+    std::fs::create_dir_all(wiki.join("team")).unwrap();
+    std::fs::create_dir_all(wiki.join("projects")).unwrap();
+    wiki
+}
+
+/// X142 6c: once the central host turns a workspace's team files on, a
+/// page a teammate writes on one Mac reaches the others' disks through
+/// the central host, and a page deleted on one goes from the others.
+/// With team files off, nothing goes.
+#[tokio::test]
+async fn a_wiki_page_written_on_one_mac_reaches_the_others_once_team_files_are_on() {
+    let fast = [("MOONLET_TEST_TEAM_WATCH_MS", "200"), ("MOONLET_TEST_WIKI_EVERY_MS", "200")];
+    let (mut mini, addr, book, air) = account_with(&fast, &fast).await;
+    let ws: Vec<Value> = mini.call("workspace.list", json!({})).await;
+    let ws = ws[0]["id"].as_str().unwrap().to_string();
+    let (on_book, on_air) = (wiki_of(&book, &ws), wiki_of(&air, &ws));
+    std::fs::write(on_book.join("team/naming.md"), "# Naming\nkebab-case\n").unwrap();
+    // Off: the page stays on the MacBook.
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert!(!on_air.join("team/naming.md").exists());
+
+    write_into_own_log(&mut mini, "team_files", &ws, "enabled", json!(true)).await;
+    let _ = addr;
+    within(Duration::from_secs(30), "the page on the Air", || async {
+        std::fs::read_to_string(on_air.join("team/naming.md")).ok().as_deref() == Some("# Naming\nkebab-case\n")
+    })
+    .await;
+    std::fs::remove_file(on_air.join("team/naming.md")).unwrap();
+    within(Duration::from_secs(30), "the page gone from the MacBook", || async {
+        !on_book.join("team/naming.md").exists()
+    })
+    .await;
 }

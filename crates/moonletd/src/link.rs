@@ -433,6 +433,9 @@ pub struct WorkerLink {
     synced: AtomicUsize,
     /// Set while `link.set` applies a change, which says `link.changed` once.
     quiet: AtomicBool,
+    /// The central host said, registering this link, that it keeps synced
+    /// folders (X142 6c): a central host from before says nothing.
+    central_folders: AtomicBool,
     /// Set while the link trades its paired token for a worker link: a
     /// registration asked for meanwhile is the move's to make.
     moving: AtomicBool,
@@ -450,7 +453,10 @@ pub struct WorkerLink {
     /// exchange says (X71).
     in_step: Mutex<Weak<Host>>,
     /// Told once a link's first account exchange is done.
-    on_in_step: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
+    on_in_step: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
+    /// Told each time this Mac registers with its central host: at every
+    /// link up, the same link back after a drop included.
+    on_up: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
     /// The copies this Mac keeps, which the link serves (X60).
     sync: std::sync::OnceLock<Weak<crate::sync::LiveCopies>>,
     /// Routed commands this machine runs for its central host (X62).
@@ -487,12 +493,14 @@ impl WorkerLink {
             told_asleep: Mutex::new(None),
             synced: AtomicUsize::new(0),
             quiet: AtomicBool::new(false),
+            central_folders: AtomicBool::new(false),
             moving: AtomicBool::new(false),
             account_loop: AtomicU64::new(0),
             clocks: Mutex::new(Clocks::default()),
             not_syncing: Mutex::new(None),
             in_step: Mutex::new(Weak::new()),
-            on_in_step: std::sync::OnceLock::new(),
+            on_in_step: Mutex::new(Vec::new()),
+            on_up: Mutex::new(Vec::new()),
             sync: std::sync::OnceLock::new(),
             runs: std::sync::OnceLock::new(),
             forwarder: std::sync::OnceLock::new(),
@@ -887,6 +895,18 @@ impl WorkerLink {
         self.store.lock().unwrap().central().map(|c| c.name.clone())
     }
 
+    /// The link's connection, while it is open and its central host keeps
+    /// synced folders (X142 6c).
+    pub fn folders_host(&self) -> Option<Arc<Host>> {
+        self.host().filter(|_| self.central_folders.load(Ordering::SeqCst))
+    }
+
+    /// Whether the link is connected to its central host now: its host
+    /// is kept while it reconnects (X142 10a).
+    pub fn connected(&self) -> bool {
+        matches!(*self.state.lock().unwrap(), LinkState::Connected { .. })
+    }
+
     /// The link's connection while it is open (X60).
     pub fn host(&self) -> Option<Arc<Host>> {
         self.host.lock().unwrap().clone()
@@ -965,6 +985,7 @@ impl WorkerLink {
     /// Closes the link, if it is open.
     pub fn close(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
+        self.central_folders.store(false, Ordering::SeqCst);
         if let Some(h) = self.host.lock().unwrap().take() {
             h.stop();
         }
@@ -1022,22 +1043,26 @@ impl WorkerLink {
         // A host list that is there but cannot be read may hold it: the
         // link keeps the paired token rather than end the app's.
         let file = moonlet_core::ssh::saved_hosts_file();
-        let hosts = match std::fs::read(&file) {
+        // A list that cannot be read may hold the token: the link gets one
+        // of its own beside it, so the app keeps its way in (X142
+        // 6c-register: a central host links a Mac only by a token made
+        // for its worker id).
+        let apps = match std::fs::read(&file) {
             Ok(b) => match serde_json::from_slice::<moonlet_core::ssh::SavedHosts>(&b) {
-                Ok(h) => h,
+                Ok(h) => h.holds_token(&was),
                 Err(e) => {
-                    tracing::warn!("the link keeps this Mac's paired token: cannot read {}: {e}", file.display());
-                    return false;
+                    tracing::warn!("the app may hold this Mac's paired token: cannot read {}: {e}", file.display());
+                    true
                 }
             },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => moonlet_core::ssh::SavedHosts::default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
             Err(e) => {
-                tracing::warn!("the link keeps this Mac's paired token: cannot read {}: {e}", file.display());
-                return false;
+                tracing::warn!("the app may hold this Mac's paired token: cannot read {}: {e}", file.display());
+                true
             }
         };
-        let apps = hosts.holds_token(&was);
-        let ask = serde_json::to_value(m::WorkerCredential { replace: !apps }).unwrap();
+        let id = self.store.lock().unwrap().worker().id.clone();
+        let ask = serde_json::to_value(m::WorkerCredential { replace: !apps, worker: Some(id) }).unwrap();
         let given = match host.request(m::WORKER_CREDENTIAL, ask).await {
             Ok(v) => match serde_json::from_value::<m::WorkerCredentialGiven>(v) {
                 Ok(g) => g,
@@ -1119,10 +1144,17 @@ impl WorkerLink {
         let params = serde_json::to_value(reg).unwrap();
         match host.request(m::WORKER_REGISTER, params).await {
             // The central host serves copies to registered workers only.
-            Ok(_) => {
+            Ok(reply) => {
+                // One from before 6c answers `true`: no synced folders.
+                let folders = reply.get("synced_folders").and_then(|v| v.as_bool()) == Some(true);
+                self.central_folders.store(folders, Ordering::SeqCst);
                 tracing::debug!(host = %host.id, "registered with the central host");
                 if let Some(sync) = self.sync() {
                     sync.link_up();
+                }
+                let up = self.on_up.lock().unwrap().clone();
+                for f in up {
+                    f();
                 }
                 tokio::spawn(self.clone().keep_account(host.clone()));
                 // A cloud machine reports its machine setup (X63).
@@ -1208,9 +1240,16 @@ impl WorkerLink {
         self.in_step.lock().unwrap().upgrade().is_some_and(|h| Arc::ptr_eq(&h, &host))
     }
 
-    /// Calls `f` each time a link's first account exchange is done.
+    /// Calls `f` each time a link's first account exchange is done, after
+    /// whatever was asked before: design copies and the wiki both follow it.
     pub fn on_account_in_step(&self, f: impl Fn() + Send + Sync + 'static) {
-        let _ = self.on_in_step.set(Box::new(f));
+        self.on_in_step.lock().unwrap().push(Arc::new(f));
+    }
+
+    /// Calls `f` each time this Mac registers with its central host: when
+    /// the link comes up, and back up after it dropped.
+    pub fn on_link_up(&self, f: impl Fn() + Send + Sync + 'static) {
+        self.on_up.lock().unwrap().push(Arc::new(f));
     }
 
     /// The first exchange on `host` is done, or there is none to make.
@@ -1219,10 +1258,12 @@ impl WorkerLink {
             return;
         }
         let was = std::mem::replace(&mut *self.in_step.lock().unwrap(), Arc::downgrade(host));
-        if !was.upgrade().is_some_and(|h| Arc::ptr_eq(&h, host))
-            && let Some(f) = self.on_in_step.get()
-        {
-            f();
+        if !was.upgrade().is_some_and(|h| Arc::ptr_eq(&h, host)) {
+            // Called with the list let go of: a callback may ask for more.
+            let all = self.on_in_step.lock().unwrap().clone();
+            for f in all {
+                f();
+            }
         }
     }
 
@@ -1880,6 +1921,7 @@ pub fn attach_account(daemon: &Arc<crate::daemon::Daemon>) {
         return;
     }
     daemon.sessions.name_member(&worker.name);
+    daemon.let_go_own_worker_ids();
     // Worker settings kept in link.json before X89 become the account's,
     // giving way to any change another member made meanwhile; then this
     // host follows the account's (X89).
@@ -1930,10 +1972,6 @@ pub fn attach_account(daemon: &Arc<crate::daemon::Daemon>) {
     if daemon.link.info().central.is_none() {
         daemon.sessions.referee_permissions(None);
     }
-    // Setups that wait here, for the apps on other members, and those
-    // approved while this host was away (X60).
-    daemon.sync.report_setups();
-    daemon.sync.run_approved_setups();
 }
 
 /// A routing call from member `from`, passed on by the central host (X89):

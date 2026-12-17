@@ -80,4 +80,10 @@ describe("confirmFocus", () => {
     expect(confirmFocus({ label: "Push, then archive" })).toBe("alt");
     expect(confirmFocus({ label: "Push, then archive", disabled: "Commit the changes first" })).toBe("cancel");
   });
+
+  it("is where the caller says: on Cancel for what can't be undone, or on none when a field of its own takes the focus", () => {
+    expect(confirmFocus(undefined, "cancel")).toBe("cancel");
+    expect(confirmFocus(undefined, "field")).toBe("field");
+    expect(confirmFocus({ label: "Push, then archive" }, "cancel")).toBe("cancel");
+  });
 });

@@ -17,6 +17,9 @@ pub const KINDS: &[&str] = &["wiki"];
 
 /// The largest blob kept: a wiki page's cap.
 pub const BLOB_CAP: u64 = 1024 * 1024;
+/// The room past [`BLOB_CAP`] a page on disk may take for its marker lines
+/// (X142 7a): what the head holds of it is still at most `BLOB_CAP`.
+pub const MARK_ROOM: u64 = 64 * 1024;
 
 /// The most a wiki's pages may hold together, and so the most one bundle
 /// carries (Kevin a44 A3): above it the wiki is shown as over size.
@@ -56,6 +59,10 @@ struct HeadFile {
     files: Vec<(String, crate::synced_folder::Version)>,
     seen: Vec<moonlet_proto::types::Stamp>,
     taken_as: Vec<(moonlet_proto::types::Stamp, moonlet_proto::types::Stamp)>,
+    #[serde(default, skip_serializing_if = "crate::synced_folder::Behind::is_empty")]
+    behind: crate::synced_folder::Behind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    projects: Option<std::collections::BTreeSet<String>>,
 }
 
 /// The bytes of the file at `path`, at most `cap` of them; none when it is
@@ -75,7 +82,7 @@ fn read_capped(path: &Path, cap: u64) -> Option<Vec<u8>> {
 
 fn parse_head(bytes: &[u8]) -> Option<Head> {
     let f: HeadFile = serde_json::from_slice(bytes).ok()?;
-    Some(Head { files: f.files.into_iter().collect(), seen: f.seen.into_iter().collect(), taken_as: f.taken_as.into_iter().collect() })
+    Some(Head { files: f.files.into_iter().collect(), seen: f.seen.into_iter().collect(), taken_as: f.taken_as.into_iter().collect(), behind: f.behind, projects: f.projects })
 }
 
 impl Store {
@@ -163,6 +170,40 @@ impl Store {
     }
 }
 
+/// Whether `e`, an error of [`Store::load`], says the folder's head and
+/// every night are lost, so it needs a resync; any other error (its lock
+/// not taken) passes and is tried again.
+pub fn needs_resync(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<NeedsResync>().is_some()
+}
+
+/// The error of a folder whose head and every night are lost.
+#[derive(Debug)]
+struct NeedsResync;
+
+impl std::fmt::Display for NeedsResync {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("this synced folder's head cannot be read: it needs a resync")
+    }
+}
+
+impl std::error::Error for NeedsResync {}
+
+impl Store {
+    /// The central host's record of what its own wiki holds (X142
+    /// 6c-central), `own.json`: none, or one that does not read, is empty.
+    pub fn load_own(&self) -> Head {
+        read_capped(&self.dir.join("own.json"), HEAD_CAP).and_then(|b| parse_head(&b)).unwrap_or_default()
+    }
+
+    /// Keeps `own` as the central host's record of its own wiki.
+    pub fn save_own(&self, own: &Head) -> Result<()> {
+        let _lock = self.lock()?;
+        crate::paths::write_whole(&self.dir.join("own.json"), &head_bytes(own)?, 0o600)?;
+        Ok(())
+    }
+}
+
 impl Store {
     /// Saves `head` as `head.json`, at most once a second: a save sooner
     /// waits for the next one or for [`Self::flush`].
@@ -189,12 +230,16 @@ impl Store {
         }
     }
 
+    /// A head that cannot be written waits as the pending one, for the
+    /// next flush to try again.
     fn write_head(&mut self, head: &Head) -> Result<()> {
-        let _lock = self.lock()?;
-        self.pending = None;
-        let bytes = head_bytes(head)?;
-        crate::paths::write_whole(&self.dir.join("head.json"), &bytes, 0o600)?;
-        Ok(())
+        let written = (|| -> Result<()> {
+            let _lock = self.lock()?;
+            crate::paths::write_whole(&self.dir.join("head.json"), &head_bytes(head)?, 0o600)?;
+            Ok(())
+        })();
+        self.pending = written.is_err().then(|| head.clone());
+        written
     }
 
     /// Keeps `head` as the copy of night `day` (`2026-12-06`), and only the
@@ -261,7 +306,7 @@ impl Store {
             None => match nights.iter().find_map(|n| read_capped(n, HEAD_CAP).and_then(|b| parse_head(&b))) {
                 Some(head) => head,
                 None if std::fs::symlink_metadata(&file).is_err() && nights.is_empty() => Head::default(),
-                None => bail!("this synced folder's head cannot be read: it needs a resync"),
+                None => return Err(NeedsResync.into()),
             },
         };
         // Whichever copy it is, a purge recorded since it was written
@@ -304,6 +349,13 @@ impl Store {
     fn unpurged(&self, head: &mut Head, purges: &Purges) -> bool {
         let before = head.files.len();
         head.files.retain(|path, v| purges.covering(&self.kind, &self.workspace, path, v).is_none());
+        for (path, held) in head.behind.iter_mut() {
+            if held.as_ref().is_some_and(|v| purges.covering(&self.kind, &self.workspace, path, v).is_some()) {
+                *held = None;
+            }
+        }
+        let files = &head.files;
+        head.behind.retain(|path, held| held.is_some() || files.contains_key(path));
         head.files.len() != before
     }
 }
@@ -313,6 +365,8 @@ fn head_bytes(head: &Head) -> Result<Vec<u8>> {
         files: head.files.clone().into_iter().collect(),
         seen: head.seen.iter().cloned().collect(),
         taken_as: head.taken_as.clone().into_iter().collect(),
+        behind: head.behind.clone(),
+        projects: head.projects.clone(),
     };
     Ok(serde_json::to_vec(&file)?)
 }
@@ -526,7 +580,7 @@ mod tests {
     fn a_head(store: &Store, text: &[u8], ms: u64) -> Head {
         let blob = store.put(text).unwrap();
         let mut head = Head::default();
-        head.files.insert("team/a.md".into(), Version { stamp: stamp(ms, 0, "lap.aaaaaa"), blob: Some(blob), base: None });
+        head.files.insert("team/a.md".into(), Version { stamp: stamp(ms, 0, "lap.aaaaaa"), blob: Some(blob), base: None, of: None });
         head.seen.insert(stamp(ms, 0, "lap.aaaaaa"));
         head.taken_as.insert(stamp(ms + 600_000, 0, "lap.aaaaaa"), stamp(ms, 0, "lap.aaaaaa"));
         head
@@ -567,6 +621,22 @@ mod tests {
         assert_eq!(load(), first, "a second after the last write");
     }
 
+    /// A head whose write fails waits for the next flush, as one saved
+    /// within its second does: the failure is not the last word (#832).
+    #[test]
+    fn a_head_that_cannot_be_written_is_written_by_the_next_flush() {
+        let team = tempfile::tempdir().unwrap();
+        let mut store = open(team.path());
+        let head = a_head(&store, b"v1", T0);
+        let load = || open(team.path()).load(&mut Log::new("mini.bbbbbb"), T0, &Purges::default()).unwrap();
+        // A folder where the head's file goes: its write fails.
+        std::fs::create_dir_all(store.dir().join("head.json/x")).unwrap();
+        assert!(store.save_head(&head, T0).is_err());
+        std::fs::remove_dir_all(store.dir().join("head.json")).unwrap();
+        store.flush(T0 + 1).unwrap();
+        assert_eq!(load(), head);
+    }
+
     /// A crash after a blob is in place but before the head names it: the
     /// last head is loaded, and the half-written head left by the crash is
     /// removed.
@@ -599,7 +669,13 @@ mod tests {
         for night in ["2026-12-05", "2026-12-06"] {
             std::fs::write(store.dir().join("nights").join(format!("{night}.json")), b"").unwrap();
         }
-        assert!(load().is_err(), "needs a resync");
+        assert!(load().is_err_and(|e| needs_resync(&e)), "needs a resync");
+        // A store whose lock cannot be taken is not lost: it is tried
+        // again, never taken over by the central host's tree (#832).
+        std::fs::write(store.dir().join("head.json"), head_bytes(&newer).unwrap()).unwrap();
+        let _ = std::fs::remove_file(store.dir().join("lock"));
+        std::fs::create_dir_all(store.dir().join("lock/x")).unwrap();
+        assert!(load().is_err_and(|e| !needs_resync(&e)));
         let fresh = tempfile::tempdir().unwrap();
         assert_eq!(open(fresh.path()).load(&mut Log::new("mini.bbbbbb"), T0, &Purges::default()).unwrap(), Head::default());
     }

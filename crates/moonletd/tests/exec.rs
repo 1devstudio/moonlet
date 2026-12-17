@@ -1028,6 +1028,134 @@ async fn only_approved_env_names_reach_the_worker() {
     assert!(!ran.stdout.contains("HOME_GROWN"), "{lines:?}");
 }
 
+/// A folder, outside the temporary ones (a saved PATH leaves those out),
+/// with one tool, `shop-tool`, which prints `word`.
+fn tool_folder(word: &str) -> tempfile::TempDir {
+    std::fs::create_dir_all(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let tools = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    write(&tools.path().join("bin/shop-tool"), &format!("#!/bin/sh\necho {word}\n"));
+    std::fs::set_permissions(
+        tools.path().join("bin/shop-tool"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    tools
+}
+
+/// A daemon whose login shell prints nothing (it is `false`), as when it
+/// takes too long, and that inherited the bare PATH launchd gives.
+const NO_LOGIN_SHELL: [(&str, &str); 2] = [("SHELL", "/usr/bin/false"), ("PATH", "/usr/bin:/bin")];
+
+/// A data folder whose saved login PATH is `path`.
+fn home_saving(path: &str) -> tempfile::TempDir {
+    let home = tempfile::tempdir().unwrap();
+    let saved = home.path().join("login-path");
+    write(&saved, path);
+    std::fs::set_permissions(&saved, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    home
+}
+
+#[tokio::test]
+async fn a_program_only_the_saved_login_path_reaches_is_found() {
+    // The daemon starts with the PATH the last good start saved.
+    let tools = tool_folder("tool");
+    let home = home_saving(&format!("{}/bin:/usr/bin:/bin", tools.path().display()));
+    let c = central_in(home, RUN_CONFIG, &NO_LOGIN_SHELL).await;
+    c.approve_runs().await;
+    assert_eq!(
+        c.run(&["shop-tool"]).await,
+        Ran {
+            stdout: "tool\n".into(),
+            stderr: "moonlet: running on studio-mini\n".into(),
+            status: 0,
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_rich_inherited_path_runs_before_the_saved_one() {
+    let (saved, inherited) = (tool_folder("saved"), tool_folder("inherited"));
+    let home = home_saving(&format!("{}/bin:/usr/bin:/bin", saved.path().display()));
+    let path = format!("{}/bin:/usr/bin:/bin", inherited.path().display());
+    let c = central_in(home, RUN_CONFIG, &[("SHELL", "/usr/bin/false"), ("PATH", &path)]).await;
+    c.approve_runs().await;
+    assert_eq!(c.run(&["shop-tool"]).await.stdout, "inherited\n");
+}
+
+#[tokio::test]
+async fn a_saved_folder_others_can_write_is_not_searched() {
+    let tools = tool_folder("tool");
+    // In a group that is not `admin`, whatever group the parent folder has.
+    // SAFETY: getgid cannot fail.
+    std::os::unix::fs::chown(tools.path().join("bin"), None, Some(unsafe { libc::getgid() })).unwrap();
+    std::fs::set_permissions(tools.path().join("bin"), std::os::unix::fs::PermissionsExt::from_mode(0o775)).unwrap();
+    let home = home_saving(&format!("{}/bin:/usr/bin:/bin", tools.path().display()));
+    let c = central_in(home, RUN_CONFIG, &NO_LOGIN_SHELL).await;
+    c.approve_runs().await;
+    let ran = c.run(&["shop-tool"]).await;
+    assert_eq!(ran.status, 127);
+    assert!(ran.stderr.contains("cannot run shop-tool: No such file or directory (os error 2); PATH searched: "), "{}", ran.stderr);
+    assert!(!ran.stderr.contains(&tools.path().display().to_string()), "{}", ran.stderr);
+}
+
+#[tokio::test]
+async fn a_program_that_is_not_executable_does_not_blame_the_path() {
+    let tools = tool_folder("tool");
+    std::fs::set_permissions(
+        tools.path().join("bin/shop-tool"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o644),
+    )
+    .unwrap();
+    let home = home_saving(&format!("{}/bin:/usr/bin:/bin", tools.path().display()));
+    let c = central_in(home, RUN_CONFIG, &NO_LOGIN_SHELL).await;
+    c.approve_runs().await;
+    let ran = c.run(&["shop-tool"]).await;
+    assert_eq!(ran.status, 127);
+    assert_eq!(
+        ran.stderr,
+        "moonlet: running on studio-mini\nmoonlet: cannot run shop-tool: Permission denied (os error 13)\n"
+    );
+}
+
+#[tokio::test]
+async fn a_program_whose_interpreter_is_missing_does_not_blame_the_path() {
+    let tools = tool_folder("tool");
+    write(&tools.path().join("bin/shop-tool"), "#!/nonexistent/interpreter\n");
+    let home = home_saving(&format!("{}/bin:/usr/bin:/bin", tools.path().display()));
+    let c = central_in(home, RUN_CONFIG, &NO_LOGIN_SHELL).await;
+    c.approve_runs().await;
+    let ran = c.run(&["shop-tool"]).await;
+    assert_eq!(ran.status, 127);
+    assert_eq!(
+        ran.stderr,
+        "moonlet: running on studio-mini\nmoonlet: cannot run shop-tool: No such file or directory (os error 2)\n"
+    );
+}
+
+#[tokio::test]
+async fn a_program_given_with_a_folder_does_not_blame_the_path() {
+    let c = central_with("[heavy]\ncommands = [\"./missing-tool\"]\n", &NO_LOGIN_SHELL).await;
+    c.approve_runs().await;
+    let ran = c.run(&["./missing-tool"]).await;
+    assert_eq!(ran.status, 127);
+    assert_eq!(
+        ran.stderr,
+        "moonlet: running on studio-mini\nmoonlet: cannot run ./missing-tool: No such file or directory (os error 2)\n"
+    );
+}
+
+#[tokio::test]
+async fn a_program_not_found_says_which_path_was_searched() {
+    let c = central_in(tempfile::tempdir().unwrap(), RUN_CONFIG, &NO_LOGIN_SHELL).await;
+    c.approve_runs().await;
+    let ran = c.run(&["shop-tool"]).await;
+    assert_eq!(ran.status, 127);
+    let want = "moonlet: cannot run shop-tool: No such file or directory (os error 2); PATH searched: ";
+    let line = ran.stderr.lines().find(|l| l.starts_with(want)).unwrap_or_else(|| panic!("{}", ran.stderr));
+    // Without a saved PATH the fallback's folders, which end at Homebrew's.
+    assert!(line[want.len()..].split(':').any(|d| d == "/opt/homebrew/bin"), "{line}");
+}
+
 #[tokio::test]
 async fn a_routed_command_runs_without_a_shell_from_the_same_folder() {
     let c = central_with(RUN_CONFIG, &[]).await;

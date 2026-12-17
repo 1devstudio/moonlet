@@ -1119,7 +1119,7 @@ impl SessionManager {
     /// The folder workspace `ws`'s teammates share, for the app's wiki
     /// methods (X142): `ws` is an exact id the daemon knows; errors name no
     /// path.
-    fn wiki_shared(&self, ws: &str) -> Result<(PathBuf, Vec<String>)> {
+    pub fn wiki_shared(&self, ws: &str) -> Result<(PathBuf, Vec<String>)> {
         if !self.list_workspaces().iter().any(|w| w.id == ws) {
             bail!("no such workspace");
         }
@@ -1140,6 +1140,25 @@ impl SessionManager {
     /// teammate reaches it and it is never synced.
     fn wiki_index_file(ws: &str) -> String {
         format!("wiki-index/{ws}.json")
+    }
+
+    /// Where this host keeps workspace `ws`'s wiki index: the folder, and
+    /// the file's name below it (5f).
+    pub fn wiki_index_place(&self, ws: &str) -> (PathBuf, String) {
+        (self.file.parent().unwrap_or(Path::new("/")).to_path_buf(), Self::wiki_index_file(ws))
+    }
+
+    /// Lets go of workspace `ws`'s wiki index held in memory, so the next
+    /// use reads its file again: after a synced folder's purge wrote it
+    /// (X142 6c).
+    pub fn reload_wiki_index(&self, ws: &str) {
+        self.wiki_index.lock().unwrap().remove(ws);
+    }
+
+    /// Lets go of the wiki indexes held in memory of workspaces not in
+    /// `live` (X142 11).
+    pub fn keep_wiki_indexes(&self, live: &[String]) {
+        self.wiki_index.lock().unwrap().retain(|ws, _| live.contains(ws));
     }
 
     /// Runs `f` on workspace `ws`'s wiki index, loaded from its file the
@@ -1204,27 +1223,33 @@ impl SessionManager {
             let yesterday = crate::routines::day(now.saturating_sub(86_400_000), offset_s);
             let mates: Vec<(&Teammate, PathBuf, PathBuf)> = team.iter().filter(|t| t.workspace == ws).filter_map(|t| self.teammate_dirs(t).ok().map(|(d, s)| (t, d, s))).collect();
             let mut facts = Vec::new();
+            let mut unkept = BTreeSet::new();
             for (t, dir, shared) in &mates {
                 let kept = crate::team_memory::ensure(dir, shared).and_then(|_| crate::team_memory::snapshot(dir, &today));
                 if let Err(e) = kept {
-                    tracing::warn!("memory of {}: {e:#}", t.name);
+                    tracing::warn!("memory of {}: {e:#}; no copy was kept, so it is not asked to update its notes tonight", t.name);
+                    unkept.insert(t.id.clone());
                 }
                 facts.extend(crate::team_memory::team_facts(&crate::team_memory::log_of(dir, &yesterday)).into_iter().map(|f| (t.name.clone(), f)));
             }
             if let Some((_, _, shared)) = mates.first() {
-                let before = crate::team_memory::team_text(shared);
-                let rebuilt = crate::team_memory::rebuild_team(&before, &facts);
-                if rebuilt != before {
-                    if let Err(e) = crate::team_memory::write_team(shared, &rebuilt, &today) {
-                        tracing::warn!("the team's file of {ws}: {e:#}");
+                match crate::team_memory::team_text(shared) {
+                    Ok(before) => {
+                        let rebuilt = crate::team_memory::rebuild_team(&before, &facts);
+                        if rebuilt != before {
+                            if let Err(e) = crate::team_memory::write_team(shared, &rebuilt, &today) {
+                                tracing::warn!("the team's file of {ws}: {e:#}");
+                            }
+                            self.share_team_file(ws);
+                        }
                     }
-                    self.share_team_file(ws);
+                    Err(e) => tracing::warn!("the team's file of {ws} is left out of tonight: {e:#}; the TEAM: lines of {yesterday} are still in the teammates' logs of that day, and are not added later"),
                 }
             }
             let _ = self.team.set_night(ws, &today);
             let (Some(bin), Some(chats)) = (self.cli.get(), self.chats.get()) else { continue };
             for (t, dir, _) in &mates {
-                if t.paused || t.at_limit || !crate::team_memory::logged(dir, &yesterday) {
+                if t.paused || t.at_limit || unkept.contains(&t.id) || !crate::team_memory::logged(dir, &yesterday) {
                     continue;
                 }
                 let sent = self.teammate_chat(&t.id, bin).and_then(|chat| chats.send(chat, &crate::team_memory::night_message(&yesterday), &[]));
@@ -1242,8 +1267,10 @@ impl SessionManager {
 
     /// Copies the wiki of every workspace that has one, a teammate on this
     /// host or not, once a day from three on (X142): what puts a page back
-    /// after a teammate wrote over it. Returns how many were copied.
-    pub fn copy_wikis(&self, now: u64, offset_s: i64) -> usize {
+    /// after a teammate wrote over it. A workspace `from_central` takes is
+    /// left out: its days are the central host's (X142 9a). Returns how
+    /// many were copied.
+    pub fn copy_wikis(&self, now: u64, offset_s: i64, from_central: &dyn Fn(&str) -> bool) -> usize {
         let Some(day) = crate::team_memory::wiki_copy_due(now, offset_s) else { return 0 };
         let Ok(root) = self.file.with_file_name("team").canonicalize() else { return 0 };
         // Today's failures, each logged once: a wiki refused for a link where
@@ -1252,7 +1279,7 @@ impl SessionManager {
         // tried at every check.
         self.wiki_copy_failed.lock().unwrap().retain(|(_, d), _| *d == day);
         let mut copied = 0;
-        for ws in self.list_workspaces() {
+        for ws in self.list_workspaces().into_iter().filter(|ws| !from_central(&ws.id)) {
             let key = (ws.id.clone(), day.clone());
             if self.wiki_copy_failed.lock().unwrap().get(&key) == Some(&true) {
                 continue;
@@ -3479,12 +3506,14 @@ impl SessionManager {
         // Only a Claude chat's conversation can go on as a new one; a chat of
         // another agent starts afresh as that agent's.
         let claude = |t: &&TerminalInfo| t.agent.as_deref() == Some("claude");
-        let chats: Vec<moonlet_proto::types::ChatState> = infos
+        // With the folder each conversation is in: the profile its chat last
+        // ran in, until a message carries it to the workspace's new one (X33).
+        let (chats, folders): (Vec<moonlet_proto::types::ChatState>, Vec<PathBuf>) = infos
             .iter()
             .filter(|t| t.chat)
             .filter(claude)
-            .filter_map(|t| self.chats.get().and_then(|c| c.state(t.id).ok()))
-            .collect();
+            .filter_map(|t| self.chats.get().and_then(|c| Some((c.state(t.id).ok()?, c.claude_folder(t.id).ok()?))))
+            .unzip();
         let fresh_chats: Vec<String> = infos.iter().filter(|t| t.chat && !claude(t)).filter_map(|t| t.agent.clone()).collect();
         let agents: Vec<String> = infos.iter().filter(|t| !t.chat && t.kind == TerminalKind::Agent).filter_map(|t| t.agent.clone()).collect();
         let req = SessionCreate {
@@ -3504,7 +3533,7 @@ impl SessionManager {
         let (patterns, _, _) = self.copied_files(&repo.identity);
         let from = PathBuf::from(&src.path);
         let projects = self.claude_dir(&src.id).join("projects");
-        let conversations: Vec<String> = chats.iter().filter_map(|c| c.agent_session.clone()).collect();
+        let conversations: Vec<(String, PathBuf)> = chats.iter().zip(folders).filter_map(|(c, f)| Some((c.agent_session.clone()?, f))).collect();
         let prepare = move |ws: Session| async move {
             let to = PathBuf::from(&ws.path);
             let theirs = crate::sync::snapshot(&from, u64::MAX, &patterns).await?;
@@ -3512,8 +3541,9 @@ impl SessionManager {
             if theirs.tree != ours.tree {
                 crate::sync::apply(&to, &ours.tree, &theirs.tree).await?;
             }
-            let (here, there) = (projects.join(crate::transcript::project_folder(&from)), projects.join(crate::transcript::project_folder(&to)));
-            for id in &conversations {
+            let there = projects.join(crate::transcript::project_folder(&to));
+            for (id, folder) in &conversations {
+                let here = folder.join("projects").join(crate::transcript::project_folder(&from));
                 crate::transcript::copy_transcript(&here, &there, id)?;
             }
             Ok(())
@@ -3950,11 +3980,13 @@ impl SessionManager {
     }
 
     /// [`Self::pr_status`] once no other lookup of session `id` runs: what a
-    /// lookup that ended after `asked` found, or a new lookup. Read again
-    /// here, as the lookup before may have changed both.
+    /// lookup that ended in a later millisecond than `asked` found, or a new
+    /// lookup. One that ended in the same millisecond is not taken, as it may
+    /// have ended before the request came (at worst `gh` runs once more).
+    /// Read again here, as the lookup before may have changed both.
     async fn pr_status_alone(&self, path: &Path, id: &str, asked: u64) -> Result<Option<PullRequest>> {
         let known = self.prs.session(id);
-        if let Some(k) = known.as_ref().filter(|k| k.checked_at >= asked) {
+        if let Some(k) = known.as_ref().filter(|k| k.checked_at > asked) {
             return Ok(k.pr.clone());
         }
         let Some(s) = self.session_at(path).filter(|s| s.id == id) else {
@@ -5125,6 +5157,118 @@ mod tests {
         assert!(!args.last().unwrap().contains("--resume"), "{args:?}");
         let notes: Vec<String> = chats.state(chat).unwrap().items.into_iter().filter(|i| i.kind == "system").map(|i| i.text).collect();
         assert!(notes.contains(&"Started a new conversation: this workspace now uses Private".to_string()), "{notes:?}");
+    }
+
+    const CONVERSATION: &str = "0d6e2a4c-1b3f-4a5e-9c7d-8e1f2a3b4c5d";
+
+    /// A session of a workspace in profile Work, its first turn over and its
+    /// agent still running, whose conversation Claude saved in Work's folder.
+    /// Returns the session and the workspace's id, with Private to switch to.
+    async fn session_in_work(repo: &tempfile::TempDir, home: &tempfile::TempDir, mgr: &Arc<SessionManager>, chats: &crate::chat::runtime::ChatManager) -> (Session, String, String) {
+        let claude = home.path().join("bin/claude");
+        let script = std::fs::read_to_string(&claude).unwrap().replace("sess-1", CONVERSATION);
+        std::fs::write(&claude, script).unwrap();
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let work = mgr.create_profile("Work", Some(&folder(home, "claude-work"))).unwrap();
+        let private = mgr.create_profile("Private", Some(&folder(home, "claude-private"))).unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        set_profile(mgr, &ws, Some(&work.id));
+        let mut req = new_session(&r.id, None);
+        req.agent = Some("claude".into());
+        req.prompt = Some("hi".into());
+        let s = mgr.create_session(req).await.unwrap();
+        wait_until("the first turn never ended", || chats.state(s.terminals[0]).is_ok_and(|st| st.status == "done")).await;
+        let saved = transcript_in(home, "claude-work", &s);
+        std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        std::fs::write(saved, "{\"type\":\"user\"}\n").unwrap();
+        (s, ws, private.id)
+    }
+
+    fn transcript_in(home: &tempfile::TempDir, profile: &str, s: &Session) -> PathBuf {
+        let project = crate::transcript::project_folder(Path::new(&s.path));
+        home.path().join(profile).join("projects").join(project).join(format!("{CONVERSATION}.jsonl"))
+    }
+
+    /// X33: an agent already running takes the workspace's new profile with
+    /// its next message, and its conversation goes on there.
+    #[tokio::test]
+    async fn a_running_agent_switches_profile_with_its_next_message_and_keeps_its_conversation() {
+        let (repo, home, mgr, chats) = structured().await;
+        let (s, ws, private) = session_in_work(&repo, &home, &mgr, &chats).await;
+        let chat = s.terminals[0];
+        let env = Path::new(&s.path).join("claude-env");
+
+        set_profile(&mgr, &ws, Some(&private));
+        chats.send(chat, "again", &[]).unwrap();
+
+        assert_eq!(nth_line(&env, 2).await, folder(&home, "claude-private"));
+        let args = nth_line(&Path::new(&s.path).join("claude-args"), 2).await;
+        assert!(args.contains("--resume 0d6e2a4c-1b3f-4a5e-9c7d-8e1f2a3b4c5d"), "{args}");
+        assert_eq!(std::fs::read_to_string(transcript_in(&home, "claude-private", &s)).unwrap(), "{\"type\":\"user\"}\n");
+        let notes: Vec<String> = chats.state(chat).unwrap().items.into_iter().filter(|i| i.kind == "system").map(|i| i.text).collect();
+        assert_eq!(notes, ["This workspace now uses Private: the conversation goes on there"]);
+
+        // The next message finds the agent in the right profile.
+        wait_until("the second turn never ended", || chats.state(chat).is_ok_and(|st| st.status == "done")).await;
+        chats.send(chat, "once more", &[]).unwrap();
+        wait_until("the third message never arrived", || lines_of(&Path::new(&s.path).join("claude-user")).len() == 3).await;
+        assert_eq!(lines_of(&env).len(), 2);
+    }
+
+    /// X33: a profile switch never cuts a running turn off: a message sent
+    /// during it goes to the same agent, and the first one after it switches.
+    #[tokio::test]
+    async fn a_running_turn_ends_in_the_profile_it_started_in() {
+        let (repo, home, mgr, chats) = structured().await;
+        let (s, ws, private) = session_in_work(&repo, &home, &mgr, &chats).await;
+        let chat = s.terminals[0];
+        let env = Path::new(&s.path).join("claude-env");
+        chats.send(chat, "run a long command", &[]).unwrap();
+
+        set_profile(&mgr, &ws, Some(&private));
+        chats.send(chat, "end the turn", &[]).unwrap();
+        wait_until("the message never reached the running agent", || lines_of(&Path::new(&s.path).join("claude-user")).len() == 3).await;
+        assert_eq!(lines_of(&env), [folder(&home, "claude-work")]);
+
+        wait_until("the turn never ended", || chats.state(chat).is_ok_and(|st| st.status == "done")).await;
+        // The fake never says it read the queued message: take it back.
+        for q in chats.state(chat).unwrap().queued {
+            chats.unqueue(chat, &q.id).unwrap();
+        }
+        wait_until("the queue never emptied", || chats.state(chat).is_ok_and(|st| st.queued.is_empty())).await;
+        chats.send(chat, "again", &[]).unwrap();
+        assert_eq!(nth_line(&env, 2).await, folder(&home, "claude-private"));
+    }
+
+    /// X33: a conversation Claude no longer has in the old profile starts
+    /// anew, whatever an earlier switch left of it in the new one.
+    #[tokio::test]
+    async fn a_conversation_gone_from_the_old_profile_is_not_resumed_from_an_older_copy() {
+        let (repo, home, mgr, chats) = structured().await;
+        let (s, ws, private) = session_in_work(&repo, &home, &mgr, &chats).await;
+        std::fs::remove_file(transcript_in(&home, "claude-work", &s)).unwrap();
+        let older = transcript_in(&home, "claude-private", &s);
+        std::fs::create_dir_all(older.parent().unwrap()).unwrap();
+        std::fs::write(older, "{\"type\":\"user\"}\n").unwrap();
+
+        set_profile(&mgr, &ws, Some(&private));
+        chats.send(s.terminals[0], "again", &[]).unwrap();
+
+        let args = nth_line(&Path::new(&s.path).join("claude-args"), 2).await;
+        assert!(!args.contains("--resume"), "{args}");
+    }
+
+    /// X33, X112: a fork made after a profile switch, before the next
+    /// message, has the conversation the old profile still holds.
+    #[tokio::test]
+    async fn a_fork_made_right_after_a_profile_switch_has_the_conversation() {
+        let (repo, home, mgr, chats) = structured().await;
+        let (s, ws, private) = session_in_work(&repo, &home, &mgr, &chats).await;
+        set_profile(&mgr, &ws, Some(&private));
+
+        let fork = mgr.fork_session(&s.id).await.unwrap();
+
+        assert_eq!(std::fs::read_to_string(transcript_in(&home, "claude-private", &fork)).unwrap(), "{\"type\":\"user\"}\n");
     }
 
     /// X143: a fake `claude` whose claude.ai connector needs sign-in until
@@ -7805,6 +7949,39 @@ done
         assert_eq!(mgr.team_memory_read(&mira.id, "MEMORY.md").unwrap(), "Before the night.\n");
     }
 
+    /// X133: the night leaves a team file that cannot be read as it is, and
+    /// keeps going for every teammate; a teammate whose `MEMORY.md` cannot be
+    /// read keeps it, and the night's copy of it is not made empty.
+    #[tokio::test]
+    async fn the_night_replaces_no_file_that_cannot_be_read() {
+        let (_repo, home, mgr, _chats) = structured().await;
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let hire = |name: &str| mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: name.into(), role: "CTO".into(), ..Default::default() }).unwrap();
+        mgr.set_cli(Path::new("/opt/moonlet"));
+        let (mira, quinn) = (hire("Mira"), hire("Quinn"));
+        mgr.team_memory_write(&quinn.id, "MEMORY.md", "Quinn's notes.\n").unwrap();
+        mgr.team_memory(&mira.id).unwrap();
+        let bad: &[u8] = b"GOOD-LINE\n\xff\xfe\x00\x01binary\x80\n";
+        let three = (now_ms() / 86_400_000 + 3) * 86_400_000 + 3 * 3_600_000;
+        let (today, yesterday) = (crate::routines::day(three, 0), crate::routines::day(three - 86_400_000, 0));
+        let team_dir = home.path().join("team");
+        let (mira_own, shared_team) = (team_dir.join(&mira.id).join("memory/MEMORY.md"), team_dir.join(".shared").join(&ws).join("TEAM.md"));
+        std::fs::write(&mira_own, bad).unwrap();
+        std::fs::write(&shared_team, bad).unwrap();
+        let log = team_dir.join(&quinn.id).join("memory/log").join(format!("{yesterday}.md"));
+        std::fs::write(&log, "TEAM: Staging is staging.acme.test\n").unwrap();
+
+        let mira_log = team_dir.join(&mira.id).join("memory/log").join(format!("{yesterday}.md"));
+        std::fs::write(&mira_log, "Mira worked.\n").unwrap();
+
+        assert_eq!(mgr.run_nightly(three, 0), 1, "Mira's notes were not kept, so only Quinn is asked");
+        assert_eq!((mgr.team.get(&mira.id).unwrap().chat, mgr.team.get(&quinn.id).unwrap().chat.is_some()), (None, true));
+        assert_eq!(std::fs::read(&shared_team).unwrap(), bad, "the team's file is left out of the night");
+        assert_eq!(std::fs::read(&mira_own).unwrap(), bad);
+        assert!(!team_dir.join(&mira.id).join("memory/history").join(&today).join("MEMORY.md").exists());
+        assert_eq!(std::fs::read_to_string(team_dir.join(&quinn.id).join("memory/history").join(&today).join("MEMORY.md")).unwrap(), "Quinn's notes.\n", "the others' night goes on");
+    }
+
     /// X142 phase 2: every workspace with a wiki gets a day's copy at the
     /// first check from three on, once, a teammate on this host or not; a
     /// workspace with no wiki gets none, a wiki with a link where a folder
@@ -7836,23 +8013,43 @@ done
         // 2026-12-05 03:00 UTC.
         let three = 1_796_439_600_000;
 
-        assert_eq!(mgr.copy_wikis(three - 60_000, 0), 0, "not before three");
-        assert_eq!(mgr.copy_wikis(three + 20 * 60_000, 0), 2);
+        assert_eq!(mgr.copy_wikis(three - 60_000, 0, &|_| false), 0, "not before three");
+        assert_eq!(mgr.copy_wikis(three + 20 * 60_000, 0, &|_| false), 2);
         // D put right: still no copy that day; E unblocked: copied now.
         std::fs::remove_file(shared(&d).join("wiki/team")).unwrap();
         std::fs::create_dir(shared(&d).join("wiki/team")).unwrap();
         std::fs::remove_file(shared(&e).join("history/2026-12-05")).unwrap();
-        assert_eq!(mgr.copy_wikis(three + 40 * 60_000, 0), 1, "once a day, E at last");
-        assert_eq!(mgr.copy_wikis(three + 60 * 60_000, 0), 0, "once a day");
+        assert_eq!(mgr.copy_wikis(three + 40 * 60_000, 0, &|_| false), 1, "once a day, E at last");
+        assert_eq!(mgr.copy_wikis(three + 60 * 60_000, 0, &|_| false), 0, "once a day");
         for ws in [&a, &b, &e] {
             assert!(shared(ws).join("history/2026-12-05/wiki/index.md").is_file(), "{ws}");
         }
         assert!(!shared(&c).exists(), "no wiki, no copy");
         assert!(!shared(&d).join("history").exists(), "a refused wiki, no copy that day");
         // Asleep through three the next day: the first check at seven makes it.
-        assert_eq!(mgr.copy_wikis(three + 86_400_000 + 4 * 3_600_000, 0), 4);
+        assert_eq!(mgr.copy_wikis(three + 86_400_000 + 4 * 3_600_000, 0, &|_| false), 4);
         assert!(shared(&b).join("history/2026-12-06/wiki/index.md").is_file());
         assert!(shared(&d).join("history/2026-12-06/wiki/index.md").is_file());
+    }
+
+    /// X142 9a: a workspace whose days are the central host's gets no copy
+    /// of this host's own; the others still do.
+    #[tokio::test]
+    async fn a_workspace_whose_days_are_the_central_hosts_gets_no_copy_here() {
+        let (_repo, home, mgr, _chats) = structured().await;
+        let a = mgr.list_workspaces()[0].id.clone();
+        let b = mgr.create_workspace(WorkspaceCreate { name: "B".into(), color: WorkspaceColor::Blue, move_sections: vec![], claude_profile: None }).unwrap().id;
+        let shared = |ws: &str| home.path().canonicalize().unwrap().join("team/.shared").join(ws);
+        for ws in [&a, &b] {
+            std::fs::create_dir_all(shared(ws).join("wiki/team")).unwrap();
+            std::fs::create_dir_all(shared(ws).join("wiki/projects")).unwrap();
+            std::fs::write(shared(ws).join("wiki/index.md"), "- x\n").unwrap();
+        }
+        // 2026-12-05 03:20 UTC.
+        let after_three = 1_796_439_600_000 + 20 * 60_000;
+        assert_eq!(mgr.copy_wikis(after_three, 0, &|ws| ws == a), 1);
+        assert!(!shared(&a).join("history").exists());
+        assert!(shared(&b).join("history/2026-12-05/wiki/index.md").is_file());
     }
 
     /// X142 5f: the 8 MiB the wiki index reads in one check is shared by

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use moonlet_proto::methods::{self, ChatItemEvent, ChatStateEvent};
-use moonlet_proto::types::{AgentState, ArchivedChat, AsideAnswer, ChatImage, ChatState, ClaudeModel, ClaudeUsage, PermissionAsk, StateSource, TerminalInfo, TerminalKind, ToolCall};
+use moonlet_proto::types::{AgentState, ArchivedChat, AsideAnswer, ChatImage, ChatItem, ChatState, ClaudeModel, ClaudeUsage, PermissionAsk, StateSource, TerminalInfo, TerminalKind, ToolCall};
 use moonlet_proto::{Message, TerminalId};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -231,6 +231,16 @@ pub struct ChatManager {
     /// those a crashed daemon left), recorded until they are gone, so a crash
     /// meanwhile still leaves them to the next daemon (X79).
     dying: Mutex<crate::leftovers::Leftovers>,
+}
+
+/// A copy of `st` whose items are `pick(items)`. The items are taken out under
+/// the lock and put back, so the rest of the state is cloned and they are not.
+fn state_cloned_with(st: &mut ChatState, pick: impl FnOnce(&[ChatItem]) -> Vec<ChatItem>) -> ChatState {
+    let items = std::mem::take(&mut st.items);
+    let mut copy = st.clone();
+    copy.items = pick(&items);
+    st.items = items;
+    copy
 }
 
 /// An added directory as the agent gets it: absolute and existing, so it
@@ -516,6 +526,16 @@ impl ChatManager {
         Ok(self.get(id)?.inner.lock().unwrap().state.clone())
     }
 
+    /// The chat's state with only the agent's last reply as items: the last
+    /// item of kind `assistant`, if there is one. The other items are not copied.
+    pub fn state_with_last_reply(&self, id: TerminalId) -> Result<ChatState> {
+        let chat = self.get(id)?;
+        let mut inner = chat.inner.lock().unwrap();
+        Ok(state_cloned_with(&mut inner.state, |items| {
+            items.iter().rev().find(|i| i.kind == "assistant").cloned().into_iter().collect()
+        }))
+    }
+
     /// What the chat waits for from the user, without copying its items.
     pub fn pending(&self, id: TerminalId) -> Result<Vec<moonlet_proto::types::PermissionAsk>> {
         Ok(self.get(id)?.inner.lock().unwrap().state.pending.clone())
@@ -528,11 +548,7 @@ impl ChatManager {
             .into_iter()
             .map(|(id, c)| {
                 let mut inner = c.inner.lock().unwrap();
-                // The rest of the state is cloned; the items are not copied.
-                let items = std::mem::take(&mut inner.state.items);
-                let st = inner.state.clone();
-                inner.state.items = items;
-                (id, st)
+                (id, state_cloned_with(&mut inner.state, |_| Vec::new()))
             })
             .collect()
     }
@@ -639,10 +655,10 @@ impl ChatManager {
         self.send_held(chat, inner)
     }
 
-    /// Starts the agent, or starts it again for new settings, unless it
-    /// runs already.
+    /// Starts the agent, or starts it again for new settings or a new Claude
+    /// profile, unless it runs already.
     fn ready_agent(&self, chat: &Arc<Chat>, inner: &mut Inner) -> Result<()> {
-        if inner.restart || inner.stdin.is_none() {
+        if inner.restart || inner.stdin.is_none() || self.profile_changed(inner) {
             // A restart for new settings keeps what the agent left running (a
             // dev server it started): it ends with the new agent instead (X79).
             // Handed over first, so a failed start keeps them with the chat.
@@ -655,6 +671,12 @@ impl ChatManager {
             }
         }
         Ok(())
+    }
+
+    /// Whether the running Claude should start again in its workspace's new
+    /// profile (X33). Never while it is at work: that ends where it began.
+    fn profile_changed(&self, inner: &Inner) -> bool {
+        inner.cfg.agent == "claude" && !super::at_work(&inner.state) && self.launch(inner).env.get(crate::profiles::CONFIG_DIR_VAR) != inner.cfg.config_dir.as_ref()
     }
 
     /// Writes one message to the agent.
@@ -1091,6 +1113,23 @@ impl ChatManager {
         }
     }
 
+    /// [`Self::stop`] of chat `id`, removed, returning once its agent and
+    /// what it started are gone (SIGTERM, then SIGKILL after
+    /// [`crate::process::TERM_GRACE`]): for a caller that deletes the folder
+    /// the agent ran in next.
+    pub async fn stop_until_gone(&self, id: TerminalId) {
+        let Ok(chat) = self.get(id) else { return };
+        let table = crate::process::table();
+        let stopping = Self::detach_agent(&mut chat.inner.lock().unwrap(), &table);
+        self.chats.lock().unwrap().remove(&id);
+        let _ = std::fs::remove_file(self.file(id));
+        if let Some(stopping) = stopping {
+            // Ended as every stop is, so a shutdown waits for it too and a
+            // caller that goes away mid-wait does not cut it short.
+            let _ = self.end_later(stopping).await;
+        }
+    }
+
     /// Persists every chat (before a restart or upgrade).
     pub fn save_all(&self) {
         let chats: Vec<_> = self.chats.lock().unwrap().values().cloned().collect();
@@ -1337,12 +1376,18 @@ impl ChatManager {
         }
     }
 
-    /// Ends `stopping` in the background; `shutdown` waits for it.
-    fn end_later(&self, stopping: crate::process::Stopping) {
+    /// Ends `stopping` in the background; `shutdown` waits for it. The
+    /// receiver resolves once it has ended, for a caller that waits too.
+    fn end_later(&self, stopping: crate::process::Stopping) -> tokio::sync::oneshot::Receiver<()> {
         self.dying.lock().unwrap().processes.extend(stopping.agent.into_iter().chain(stopping.family.members()));
+        let (gone, when_gone) = tokio::sync::oneshot::channel();
         let mut ending = self.ending.lock().unwrap();
         ending.retain(|e| !e.is_finished());
-        ending.push(tokio::spawn(stopping.end()));
+        ending.push(tokio::spawn(async move {
+            stopping.end().await;
+            let _ = gone.send(());
+        }));
+        when_gone
     }
 
     /// Detaches the agent process from `inner`, with everything it started,
@@ -1727,12 +1772,18 @@ impl ChatManager {
             }
             let session = inner.state.agent_session.clone().context("Claude has no conversation to ask about yet")?;
             let running = inner.state.items.iter().rev().filter_map(|i| i.tool.as_ref()).find(|t| t.status == "running").map(|t| t.summary.clone());
-            // As at a start (X33): a conversation kept in another profile's folder cannot be resumed.
-            let launch = self.launch(&inner);
-            if launch.env.get(crate::profiles::CONFIG_DIR_VAR) != inner.cfg.config_dir.as_ref() {
+            // A conversation kept in another profile's folder cannot be resumed
+            // until the next message carries it over (X33). A chat at work
+            // stays in its profile, and so does an aside about it.
+            let mut launch = self.launch(&inner);
+            if self.profile_changed(&inner) {
                 let now = launch.profile.unwrap_or_else(|| "the default Claude profile".into());
-                bail!("This conversation is in another Claude profile: send Claude a message to start one in {now}.");
+                bail!("This conversation is in another Claude profile: send Claude a message to switch to {now}.");
             }
+            match &inner.cfg.config_dir {
+                Some(dir) => launch.env.insert(crate::profiles::CONFIG_DIR_VAR.into(), dir.clone()),
+                None => launch.env.remove(crate::profiles::CONFIG_DIR_VAR),
+            };
             let args = super::claude::aside_args(&inner.cfg, &session, question, running.as_deref());
             let env = self.agent_env(id, &inner, launch.env);
             ("claude".to_string(), args, inner.cfg.cwd.clone(), env)
@@ -1742,6 +1793,38 @@ impl ChatManager {
         let run = tokio::process::Command::new(&exe).args(&args).current_dir(&cwd).env_clear().envs(&env).stdin(Stdio::null()).kill_on_drop(true).output();
         let out = tokio::time::timeout(ASIDE_TIMEOUT, run).await.map_err(|_| anyhow::anyhow!("The aside took too long."))?.context("failed to start claude")?;
         super::claude::aside_answer(&String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr))
+    }
+
+    /// Puts chat `id`'s conversation in the profile its session uses now,
+    /// when a switch left it in another one (X33): for a session that moves
+    /// before its next message would carry it over (X73).
+    pub fn carry_to_current_profile(&self, id: TerminalId) {
+        let Ok(chat) = self.get(id) else { return };
+        let inner = chat.inner.lock().unwrap();
+        let Some(conversation) = inner.state.agent_session.clone().filter(|_| inner.cfg.agent == "claude") else { return };
+        let config_dir = self.launch(&inner).env.get(crate::profiles::CONFIG_DIR_VAR).cloned();
+        if config_dir != inner.cfg.config_dir {
+            self.carry_conversation(&inner, config_dir.as_deref(), &conversation);
+        }
+    }
+
+    /// Copies conversation `id` from the profile folder the chat last ran in
+    /// to `config_dir`, the one it starts in now (X33). False when there was
+    /// none to copy: what an earlier switch left there is out of date. A
+    /// link is not followed, as elsewhere transcripts are moved.
+    fn carry_conversation(&self, inner: &Inner, config_dir: Option<&str>, id: &str) -> bool {
+        let project = crate::transcript::project_folder(Path::new(&inner.cfg.cwd));
+        let folder = |dir: Option<&str>| crate::profiles::claude_folder(dir, self.terms.base_env()).join("projects").join(&project);
+        let (here, there) = (folder(inner.cfg.config_dir.as_deref()), folder(config_dir));
+        let file = format!("{id}.jsonl");
+        if !std::fs::symlink_metadata(here.join(&file)).is_ok_and(|m| m.is_file()) {
+            return false;
+        }
+        if let Err(e) = crate::transcript::copy_transcript(&here, &there, id) {
+            tracing::warn!("cannot copy a conversation to its new Claude profile: {e:#}");
+            return false;
+        }
+        there.join(file).is_file()
     }
 
     fn spawn(&self, chat: &Arc<Chat>, inner: &mut Inner) -> Result<()> {
@@ -1768,13 +1851,21 @@ impl ChatManager {
         let adapter = adapter_for(&inner.cfg.agent).context("unknown agent")?;
         let launch = self.launch(inner);
         // A Claude conversation lives in its profile's folder (X33): after
-        // the workspace switched profiles, start a new one. Other agents keep
-        // their history elsewhere.
+        // the workspace switched profiles, it is copied to the new one, or a
+        // new one starts when it cannot be. Other agents keep their history
+        // elsewhere.
         let config_dir = launch.env.get(crate::profiles::CONFIG_DIR_VAR).cloned();
-        if inner.cfg.agent == "claude" && inner.state.agent_session.is_some() && inner.cfg.config_dir != config_dir {
-            inner.state.agent_session = None;
+        if inner.cfg.agent == "claude"
+            && inner.cfg.config_dir != config_dir
+            && let Some(id) = inner.state.agent_session.clone()
+        {
             let now = launch.profile.clone().unwrap_or_else(|| "the default Claude profile".into());
-            let note = format!("Started a new conversation: this workspace now uses {now}");
+            let note = if self.carry_conversation(inner, config_dir.as_deref(), &id) {
+                format!("This workspace now uses {now}: the conversation goes on there")
+            } else {
+                inner.state.agent_session = None;
+                format!("Started a new conversation: this workspace now uses {now}")
+            };
             let o = upsert(&mut inner.state, item(super::local_id("system"), "system", note));
             self.apply(chat, inner, vec![o]);
         }
@@ -2659,7 +2750,29 @@ done
         wait_for(&chats, id, |s| s.agent_session.is_some()).await;
         *profile.lock().unwrap() = "/profiles/work".into();
         let err = chats.aside(id, "which port?").await.unwrap_err();
-        assert_eq!(err.to_string(), "This conversation is in another Claude profile: send Claude a message to start one in Work.");
+        assert_eq!(err.to_string(), "This conversation is in another Claude profile: send Claude a message to switch to Work.");
+    }
+
+    /// X33: a running turn keeps its profile, so an aside during it is
+    /// answered there, from the conversation it is about.
+    #[tokio::test]
+    async fn an_aside_during_a_turn_is_answered_in_the_profile_the_turn_runs_in() {
+        let (dir, _terms, chats) = setup().await;
+        let profile = Arc::new(Mutex::new("/profiles/personal".to_string()));
+        let current = profile.clone();
+        chats.set_session_env(Box::new(move |_| SessionLaunch {
+            env: BTreeMap::from([(crate::profiles::CONFIG_DIR_VAR.to_string(), current.lock().unwrap().clone())]),
+            profile: Some("Work".into()),
+        }));
+        let id = chats.create(ChatCreate { cwd: dir.path().display().to_string(), agent: "claude".into(), session_id: Some("s1".into()), ..Default::default() }).unwrap().id;
+        wait_for(&chats, id, |s| s.agent_session.is_some()).await;
+        chats.send(id, "run a long command", &[]).unwrap();
+        wait_for(&chats, id, |s| s.items.iter().any(|i| i.tool.is_some())).await;
+        *profile.lock().unwrap() = "/profiles/work".into();
+
+        assert_eq!(chats.aside(id, "which port?").await.unwrap().text, "Port 4000.");
+        let env = std::fs::read_to_string(dir.path().join("claude-env")).unwrap();
+        assert_eq!(env.lines().collect::<Vec<_>>(), ["/profiles/personal", "/profiles/personal"]);
     }
 
     #[tokio::test]
@@ -2715,6 +2828,36 @@ done
         let asked = sa.pending[0].asked_at.expect("the ask says when it was asked");
         assert!(before <= asked && asked <= after, "{before} <= {asked} <= {after}");
         assert!(sums[1].1.pending.is_empty());
+        chats.shutdown().await;
+    }
+
+    /// X22: what `moonlet session ls`, `wait` and `read` ask for.
+    #[tokio::test]
+    async fn the_state_with_the_last_reply_has_only_that_item_and_the_stored_chat_keeps_all() {
+        let (dir, _terms, chats) = setup().await;
+        let cwd = dir.path().display().to_string();
+        let shown = |st: &ChatState| st.items.iter().map(|i| i.kind.clone()).collect::<Vec<_>>();
+
+        // No reply yet: a message and the tool call it started.
+        let a = chats.create(ChatCreate { cwd: cwd.clone(), agent: "claude".into(), ..Default::default() }).unwrap().id;
+        wait_for(&chats, a, |s| s.agent_session.is_some()).await;
+        chats.send(a, "run a long command", &[]).unwrap();
+        wait_for(&chats, a, |s| s.items.iter().any(|i| i.tool.is_some())).await;
+        let st = chats.state_with_last_reply(a).unwrap();
+        assert!(st.items.is_empty(), "{:?}", st.items);
+        assert_eq!(st.status, "working");
+        assert_eq!(shown(&chats.state(a).unwrap()), ["user", "tool"]);
+
+        // Two replies: the last one, whole.
+        let b = chats.create(ChatCreate { cwd, agent: "claude".into(), ..Default::default() }).unwrap().id;
+        wait_for(&chats, b, |s| s.agent_session.is_some()).await;
+        chats.send(b, "write a long reply and exit", &[]).unwrap();
+        let before = wait_for(&chats, b, |s| s.items.iter().any(|i| i.text == "The end.")).await;
+        let st = chats.state_with_last_reply(b).unwrap();
+        assert_eq!(st.items.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), ["The end."]);
+        let after = chats.state(b).unwrap();
+        assert!(after.items.len() >= before.items.len());
+        assert_eq!(shown(&after)[..3], ["user", "assistant", "assistant"]);
         chats.shutdown().await;
     }
 

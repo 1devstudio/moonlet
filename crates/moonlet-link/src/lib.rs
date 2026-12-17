@@ -160,6 +160,8 @@ pub struct Host {
     /// Packs the daemon sent, by transfer id, for its requests (X60).
     packs: Mutex<PackAssembler>,
     next_transfer: AtomicU32,
+    /// Ids for packs this Mac names before the daemon sends them.
+    next_named: AtomicU32,
     /// How many times the link connected: a run that started on one
     /// connection is lost when another one replaced it (X89).
     connections: AtomicU64,
@@ -232,6 +234,7 @@ impl Host {
             requests: Mutex::new(None),
             packs: Mutex::new(PackAssembler::default()),
             next_transfer: AtomicU32::new(1),
+            next_named: AtomicU32::new(1),
             connections: AtomicU64::new(0),
             heard: Mutex::new(std::time::Instant::now()),
             batch: Mutex::new(Vec::new()),
@@ -376,11 +379,23 @@ impl Host {
     /// transfer id, for the request that uses it to name (X60). Frames go
     /// out in order, so the pack is whole before that request arrives.
     pub fn send_pack(&self, pack: &[u8]) -> Result<u32, RpcError> {
+        let transfer = self.reserve_transfer();
+        self.send_pack_as(transfer, pack)?;
+        Ok(transfer)
+    }
+
+    /// A transfer id for a pack a request declares before it is sent, as
+    /// a synced folder's offer does (X142 6c): [`Self::send_pack_as`] sends it.
+    pub fn reserve_transfer(&self) -> u32 {
+        self.next_transfer.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Sends `pack` as transfer `transfer`, from [`Self::reserve_transfer`].
+    pub fn send_pack_as(&self, transfer: u32, pack: &[u8]) -> Result<(), RpcError> {
         let link = self.link.lock().unwrap();
         let link = link
             .as_ref()
             .ok_or_else(|| RpcError::new("disconnected", "not connected"))?;
-        let transfer = self.next_transfer.fetch_add(1, Ordering::Relaxed);
         // Chunk by chunk, so a ping's reply can go out between two.
         for f in moonlet_proto::pack_frames(transfer, pack) {
             let bytes = encode_frame(&f).map_err(|e| RpcError::new("too_large", e.to_string()))?;
@@ -388,7 +403,7 @@ impl Host {
                 .send(bytes)
                 .map_err(|_| RpcError::new("disconnected", "connection closed"))?;
         }
-        Ok(transfer)
+        Ok(())
     }
 
     /// Sends output of routed command `run` to the central host (X62):
@@ -408,6 +423,21 @@ impl Host {
     /// The pack the daemon sent as `transfer`, once it is whole; once.
     pub fn take_pack(&self, transfer: u32) -> Option<Vec<u8>> {
         self.packs.lock().unwrap().take(transfer)
+    }
+
+    /// A transfer id this Mac names for a pack the daemon is to send, as a
+    /// synced folder's fetch does (X142 6c), held to `size` bytes from its
+    /// first chunk: a chunk past it ends the link. None while as many
+    /// transfers wait as may.
+    pub fn expect_pack(&self, size: usize) -> Option<u32> {
+        let transfer = self.next_named.fetch_add(1, Ordering::Relaxed) | moonlet_proto::RECEIVER_NAMED;
+        self.packs.lock().unwrap().expect(transfer, size).then_some(transfer)
+    }
+
+    /// The pack of transfer `transfer`, from [`Self::expect_pack`], once it
+    /// is whole; once.
+    pub fn take_expected_pack(&self, transfer: u32) -> Option<Vec<u8>> {
+        self.packs.lock().unwrap().take_expected(transfer)
     }
 
     pub fn input(&self, session: TerminalId, data: Vec<u8>) -> Result<(), RpcError> {
@@ -861,11 +891,15 @@ fn request_timeout(method: &str) -> Duration {
     } else if method.starts_with("sync.")
         || method == moonlet_proto::methods::SESSION_OPEN
         || method == moonlet_proto::methods::SESSION_OFFER
+        || method == moonlet_proto::methods::SESSION_CHAT_PACK
         || method == moonlet_proto::methods::SESSION_TRANSCRIPT
         || method == moonlet_proto::methods::SESSION_TRANSCRIPT_FETCH
+        || method == moonlet_proto::methods::SESSION_CHAT_FETCH
+        || method == moonlet_proto::methods::FOLDER_PUT
     {
         // A copy's first pack can be a whole repository's history (X60,
-        // X72), and opening one may clone the project first.
+        // X72), and opening one may clone the project first. A wiki
+        // round's pack, sent just before its put, is up to 75 MB (X142).
         600
     } else {
         60
@@ -910,6 +944,13 @@ mod tests {
         assert_eq!(request_timeout("session.archive"), Duration::from_secs(1200));
         // Clean up removes a worktree the same way.
         assert_eq!(request_timeout("project.worktree_remove"), Duration::from_secs(1200));
+    }
+
+    /// X142 6c: a wiki round's put waits for its pack, up to the bundle's
+    /// 75 MB cap, sent just before it: ten minutes, about 1 Mbit/s.
+    #[test]
+    fn waits_for_a_wiki_pack_as_long_as_a_copys() {
+        assert_eq!(request_timeout("folder.put"), Duration::from_secs(600));
     }
 
     #[test]

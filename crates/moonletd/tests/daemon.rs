@@ -487,7 +487,7 @@ async fn terminals_do_not_inherit_the_daemon_starters_environment() {
         )
         .await
         .unwrap();
-    let _: AttachResult = c
+    let first: AttachResult = c
         .request(
             methods::TERMINAL_ATTACH,
             TerminalAttach {
@@ -498,7 +498,11 @@ async fn terminals_do_not_inherit_the_daemon_starters_environment() {
         )
         .await
         .unwrap();
-    output_until(&mut c, "home=[").await;
+    // The shell may have printed before the attach: then the line is in the
+    // attach's snapshot, and no output follows it.
+    if !first.snapshot.contains("home=[") {
+        output_until(&mut c, "home=[").await;
+    }
     let screen: AttachResult = c
         .request(
             methods::TERMINAL_ATTACH,
@@ -2011,9 +2015,14 @@ async fn fake_gh_daemon(script: &str) -> (TestDaemon, Vec<tempfile::TempDir>) {
 /// A login shell that does not print its environment in time (as during an
 /// upgrade on a busy Mac) leaves terminals and agents the PATH the daemon
 /// inherited, not a bare system one that lacks `~/.local/bin` and the like.
+/// The shell is waited for once, 20 s, and not tried again: a shell that
+/// hangs holds the daemon back by that and no more.
 #[tokio::test]
 async fn a_slow_login_shell_leaves_the_inherited_path() {
-    let bin = tempfile::tempdir().unwrap();
+    let began = std::time::Instant::now();
+    // Outside the temporary folders, which the inherited PATH leaves out.
+    std::fs::create_dir_all(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let bin = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     write_script(&bin.path().join("gh"), "#!/bin/sh\necho '{\"number\":7,\"title\":\"Gift cards\",\"body\":\"\",\"url\":\"https://github.com/acme/web/issues/7\",\"state\":\"OPEN\",\"stateReason\":\"\",\"assignees\":[],\"labels\":[],\"updatedAt\":\"2026-10-14T09:00:00Z\",\"closedByPullRequestsReferences\":[]}'\n");
     let shell = bin.path().join("slow-shell");
     write_script(&shell, "#!/bin/sh\nexec sleep 30\n");
@@ -2029,6 +2038,8 @@ async fn a_slow_login_shell_leaves_the_inherited_path() {
         .await
         .unwrap();
     assert_eq!(task["title"].as_str(), Some("Gift cards"));
+    // One wait of 20 s; a retry after the timeout would make it 40 s.
+    assert!(began.elapsed() < Duration::from_secs(35), "{:?}", began.elapsed());
 }
 
 #[tokio::test]
@@ -4632,6 +4643,60 @@ async fn a_renamed_design_system_keeps_its_one_agent_and_removing_it_stops_that_
     let terminals: Vec<TerminalInfo> = c.request(methods::TERMINAL_LIST, ()).await.unwrap();
     let running: Vec<u32> = terminals.iter().filter(|t| t.chat).map(|t| t.id).collect();
     assert_eq!(running, Vec::<u32>::new(), "the agent of the removed system ({agent}) still runs");
+}
+
+/// A fake `claude` that notes its pid in `$HOME/agent.pid` and, once its
+/// input closes, takes a second to exit, as an agent writing what it keeps
+/// does, in the folder it runs in.
+const FAKE_CLAUDE_SLOW_TO_EXIT: &str = r#"#!/bin/sh
+echo $$ > "$HOME/agent.pid"
+trap '' TERM
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"initialize"'*) echo '{"type":"system","subtype":"init","session_id":"s1","model":"fake"}' ;;
+  esac
+done
+sleep 1
+echo bye > last-words
+"#;
+
+/// X64: removing a design system ends its agent before its folder goes, so
+/// nothing the agent writes on its way out lands in a folder being deleted.
+#[tokio::test]
+async fn removing_a_design_system_ends_its_agent_before_its_folder_goes() {
+    use moonlet_proto::types::{Project, Workspace};
+    let d = fake_claude_daemon(FAKE_CLAUDE_SLOW_TO_EXIT).await;
+    let repo = d.home.path().join("repo");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join("src/ui.tsx"), "export const Button = () => null;\n").unwrap();
+    for args in [vec!["init", "-q", "-b", "main"], vec!["add", "-A"], vec!["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]] {
+        assert!(Command::new("git").args(&args).current_dir(&repo).output().unwrap().status.success());
+    }
+    let mut c = d.client().await;
+    let ws: Workspace = c.request(methods::WORKSPACE_CREATE, serde_json::json!({"name": "1devstudio", "color": "clay"})).await.unwrap();
+    let project: Project = c.request(methods::PROJECT_ADD, serde_json::json!({"path": repo})).await.unwrap();
+    let created: serde_json::Value = c
+        .request(methods::DESIGN_SYSTEM_CREATE, serde_json::json!({"workspace": ws.id, "name": "storefront", "sources": [{"project": project.id}]}))
+        .await
+        .unwrap();
+    assert!(created["agent"].as_u64().is_some(), "{created}");
+    let pid_file = d.home.path().join("agent.pid");
+    let mut pid = None;
+    for _ in 0..200 {
+        pid = std::fs::read_to_string(&pid_file).ok().and_then(|s| s.trim().parse::<i32>().ok());
+        if pid.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let pid = nix::unistd::Pid::from_raw(pid.expect("the agent never started"));
+
+    let _: bool = c.request(methods::DESIGN_SYSTEM_REMOVE, serde_json::json!({"workspace": ws.id, "slug": "storefront"})).await.unwrap();
+
+    let alive = nix::sys::signal::kill(pid, None).is_ok();
+    assert!(!alive, "the agent still runs once its system is removed");
+    let folder = d.home.path().join(".moonlet/design/library/systems/storefront");
+    assert!(!folder.exists(), "{} is still there", folder.display());
 }
 
 /// X64: a sync recorded while Sync starts the system's agent keeps both: the
@@ -9017,4 +9082,72 @@ async fn a_teammate_reads_the_board_and_changes_tasks_only_when_allowed() {
     let move_it = json!({"terminal": chat, "token": token, "action": action});
     let err = cli.request::<_, Value>(methods::TEAM_TASK_REQUEST, move_it).await.unwrap_err();
     assert!(err.to_string().contains("this is not Mira's chat"), "{err}");
+}
+
+/// X81: a fake `claude` that answers a message with 18 messages of about
+/// 1 MB, more than one frame (16 MiB), and then asks to run a command. An
+/// answer to that ends its turn with "Answered.".
+const LONG_CLAUDE: &str = r#"#!/bin/sh
+big=$(head -c 1000000 /dev/zero | tr '\0' x)
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"initialize"'*) echo '{"type":"system","subtype":"init","session_id":"sess-1","model":"fake"}' ;;
+    *'"type":"control_response"'*)
+      echo '{"type":"assistant","message":{"id":"end","content":[{"type":"text","text":"Answered."}]}}'
+      echo '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1}}' ;;
+    *'"type":"user"'*)
+      i=0
+      while [ $i -lt 18 ]; do
+        i=$((i+1))
+        echo '{"type":"assistant","message":{"id":"big'$i'","content":[{"type":"text","text":"'$i' '$big'"}]}}'
+      done
+      echo '{"type":"assistant","message":{"id":"ask","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"make clean"}}]}}'
+      echo '{"type":"control_request","request_id":"p1","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"toolu_1","input":{"command":"make clean"}}}' ;;
+  esac
+done
+"#;
+
+/// X81: a chat past one frame opens with its newest messages and says how
+/// many it leaves out; the request it waits with is there to be answered.
+#[tokio::test]
+async fn a_chat_too_long_for_one_frame_opens_with_its_newest_messages_and_its_request_can_be_answered() {
+    let d = fake_claude_daemon(LONG_CLAUDE).await;
+    let mut c = d.client().await;
+    let made: serde_json::Value = c
+        .request(methods::TERMINAL_CREATE, serde_json::json!({ "cwd": d.home.path(), "agent": "claude", "chat": true }))
+        .await
+        .unwrap();
+    let id = made["id"].clone();
+    let _: serde_json::Value = c.request(methods::CHAT_SEND, serde_json::json!({ "id": id, "text": "go on and on" })).await.unwrap();
+    // The summaries carry no items, so they answer however long the chat is.
+    let status = async |c: &mut Client, wanted: &str| {
+        for _ in 0..600 {
+            let all: serde_json::Value = c.request(methods::CHAT_SUMMARIES, serde_json::json!({})).await.unwrap();
+            if all[0]["state"]["status"] == wanted {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the chat was never {wanted}");
+    };
+    status(&mut c, "blocked").await;
+
+    // The user's message, 18 long ones and the tool call: 20 items. Sixteen
+    // long ones and the call fit in 16 MiB (16,777,216 bytes).
+    let st: serde_json::Value = c.request(methods::CHAT_STATE, serde_json::json!({ "id": id })).await.unwrap();
+    assert_eq!(st["left_out"], 3);
+    let items = st["items"].as_array().unwrap();
+    assert_eq!(items.len(), 17);
+    assert!(items[0]["text"].as_str().unwrap().starts_with("3 xxx"), "the oldest one that fits comes first");
+    assert_eq!(items[16]["tool"]["name"], "Bash");
+    assert_eq!(st["pending"][0]["summary"], "make clean");
+
+    let ask = st["pending"][0]["id"].clone();
+    let _: serde_json::Value = c.request(methods::CHAT_PERMISSION, serde_json::json!({ "id": id, "ask": ask, "decision": "allow" })).await.unwrap();
+    status(&mut c, "done").await;
+    let st: serde_json::Value = c.request(methods::CHAT_STATE, serde_json::json!({ "id": id })).await.unwrap();
+    assert!(st["pending"].as_array().unwrap().is_empty());
+    assert_eq!(st["items"].as_array().unwrap().last().unwrap()["text"], "Answered.");
+    // One more item, none of the stored ones gone.
+    assert_eq!(st["left_out"].as_u64().unwrap() + st["items"].as_array().unwrap().len() as u64, 21);
 }

@@ -129,6 +129,15 @@ pub const TEAM_MEMORY_RESTORE: &str = "team.memory_restore";
 pub const TEAM_MEMORY_SEARCH: &str = "team.memory_search";
 /// [`TeamWiki`] → [`WikiList`](crate::types::WikiList): the team's wiki of a workspace (X142).
 pub const TEAM_WIKI: &str = "team.wiki";
+/// [`TeamSetFiles`] → `true`: turns a workspace's team files, its wiki
+/// going between the account's Macs, on or off (X142 9b). The central
+/// host's alone, from the moonlet app on it or a paired Mac's app.
+pub const TEAM_SET_FILES: &str = "team.set_files";
+/// [`TeamPurgeFolder`] → `true`: removes a page of a workspace's wiki, or
+/// the whole wiki, from moonlet's folders on every host for good (X142
+/// 9b). The central host's alone, from the moonlet app on it or a paired
+/// Mac's app.
+pub const TEAM_PURGE_FOLDER: &str = "team.purge_folder";
 /// [`TeamWikiPage`] → [`WikiText`](crate::types::WikiText): a page of it.
 pub const TEAM_WIKI_READ: &str = "team.wiki_read";
 /// [`TeamWikiSearch`] → [`WikiHits`](crate::types::WikiHits).
@@ -231,6 +240,8 @@ pub const SESSION_OPEN: &str = "session.open";
 pub const SESSION_OFFER: &str = "session.offer";
 /// A member sends one of its session's chats to the central host (X72).
 pub const SESSION_CHAT: &str = "session.chat";
+/// A member sends a chat too long for one frame, as a pack (X72).
+pub const SESSION_CHAT_PACK: &str = "session.chat_pack";
 /// A member sends what was added to its agent's transcript (X72).
 pub const SESSION_TRANSCRIPT: &str = "session.transcript";
 /// A member says the copy's files and transcript agree up to here (X72).
@@ -262,6 +273,8 @@ pub const SESSION_GIVE_BACK: &str = "session.give_back";
 /// A member fetches one of a session's transcript files from the central
 /// host, once it owns the session (X73).
 pub const SESSION_TRANSCRIPT_FETCH: &str = "session.transcript_fetch";
+/// One chat of a session just taken, too long for `session.take`'s reply (X73).
+pub const SESSION_CHAT_FETCH: &str = "session.chat_fetch";
 /// The app brings a session another member runs to this Mac (X73).
 pub const SESSION_BRING: &str = "session.bring";
 /// A member going to sleep hands its sessions to the central host (X73).
@@ -352,7 +365,17 @@ pub const GH_PR_CREATE: &str = "gh.pr_create";
 pub const GH_ISSUES: &str = "gh.issues";
 pub const SHELL_HISTORY: &str = "shell.history";
 pub const SHELL_COMMANDS: &str = "shell.commands";
+/// `{id, last_reply?}` ([`ChatStateAsk`]) → the chat's `ChatState`. With
+/// `last_reply`, the items are only the agent's last reply (the last item of
+/// kind `assistant`), if it has one: the earlier items are left out. An
+/// answer still over [`CHAT_STATE_BYTES`] leaves out its oldest items and
+/// counts them in `left_out` (X81). What is not an item (requests, queued
+/// messages) is never cut: should that alone pass a frame's limit, the
+/// request fails with `too_large`.
 pub const CHAT_STATE: &str = "chat.state";
+/// How many bytes of JSON an answer to `chat.state` holds at most (X81): a
+/// frame's limit less room for the rest of the message.
+pub const CHAT_STATE_BYTES: usize = crate::MAX_FRAME_LEN - 64 * 1024;
 pub const CHAT_SEND: &str = "chat.send";
 /// Every chat's state without its items: `[{ id, state }]` (X40).
 pub const CHAT_SUMMARIES: &str = "chat.summaries";
@@ -561,6 +584,14 @@ pub const FOLDER_PUT: &str = "folder.put";
 /// synced folder and the blobs the member lacks (X142 6c). Members'
 /// daemons only.
 pub const FOLDER_FETCH: &str = "folder.fetch";
+/// [`FolderRef`] → [`FolderDays`]: the days the central host has a copy
+/// of a synced folder for, each with its digest (X142 9a). Members'
+/// daemons only.
+pub const FOLDER_DAYS: &str = "folder.days";
+/// [`FolderDayFetch`] → [`FolderFetched`]: one day's copy of a synced
+/// folder on the central host, as a bundle (X142 9a). Members' daemons
+/// only.
+pub const FOLDER_DAY: &str = "folder.day";
 /// [`DesignMove`] → `true`: this member becomes the owner of a design
 /// system or workspace design it holds a copy of, so its agent runs here
 /// (X71). Refused with `not_current` while the copy is older than the
@@ -1038,6 +1069,16 @@ fn default_rows() -> u16 {
     24
 }
 
+/// Params of `chat.state`. With `last_reply`, the items are only the agent's
+/// last reply (the last item of kind `assistant`), if it has one: the
+/// earlier items are left out.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatStateAsk {
+    pub id: TerminalId,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub last_reply: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TerminalRef {
     pub id: TerminalId,
@@ -1468,6 +1509,19 @@ pub struct SessionChat {
     pub live: Option<Vec<crate::TerminalId>>,
 }
 
+/// `session.chat_pack`, member → central host (X72): a chat too long for
+/// `session.chat`, whose state goes as a pack transfer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionChatPack {
+    pub session: String,
+    pub terminal: crate::TerminalId,
+    /// The pack with the chat's [`crate::types::ChatState`] as JSON. None
+    /// only asks whether the central host takes this session's chats so: one
+    /// from before would keep a pack nobody claims in memory.
+    #[serde(default)]
+    pub pack: Option<u32>,
+}
+
 /// `session.transcript`, member → central host (X72): bytes added to one
 /// of the agent's transcript files, from byte `from`, carried as a pack
 /// transfer. `file` is relative to Claude Code's project folder.
@@ -1633,6 +1687,11 @@ pub struct SessionTake {
     /// since; otherwise `busy` or `used`.
     #[serde(default)]
     pub returning: bool,
+    /// The member can fetch the chats one by one (`session.chat_fetch`)
+    /// when together they are too long for the reply. False from a member
+    /// from before.
+    #[serde(default)]
+    pub chats_apart: bool,
 }
 
 /// `session.take`'s reply: the new ownership number, the session's chats
@@ -1642,6 +1701,24 @@ pub struct SessionTaken {
     pub epoch: u64,
     pub chats: Vec<SessionCopyChat>,
     pub transcripts: Vec<String>,
+    /// The session's chats, in their order, when together they are too long
+    /// for this reply: `chats` is then empty, and each is fetched with
+    /// `session.chat_fetch`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apart: Vec<TerminalId>,
+}
+
+/// `session.chat_fetch {session, terminal}` → `{pack}` (X73): one chat of a
+/// session the central host just gave the member, its state as JSON.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionChatFetch {
+    pub session: String,
+    pub terminal: TerminalId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionChatFetched {
+    pub pack: u32,
 }
 
 /// `session.transcript_fetch {session, file}` → `{pack}` (X73).
@@ -2368,6 +2445,22 @@ pub struct TeamMemorySearch {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TeamWiki {
     pub workspace: String,
+}
+
+/// `team.set_files`: the workspace, and whether its team files go round.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamSetFiles {
+    pub workspace: String,
+    pub enabled: bool,
+}
+
+/// `team.purge_folder`: the workspace, and the page's path in its wiki
+/// (`team/naming.md`); none purges the whole wiki.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamPurgeFolder {
+    pub workspace: String,
+    #[serde(default)]
+    pub path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3980,6 +4073,10 @@ pub struct WorkerCredential {
     /// was the link's alone. False when this Mac's app holds it too.
     #[serde(default)]
     pub replace: bool,
+    /// The asking Mac's worker id: the only one the link registers
+    /// (X142 6c-register). None from a build before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<String>,
 }
 
 /// `worker.credential` result: a token that only links a member.
@@ -4238,6 +4335,33 @@ pub struct FolderFetch {
     pub folder: FolderRef,
     #[serde(default)]
     pub have: Vec<String>,
+    /// The transfer the head comes under, one the member named from the
+    /// ids a receiver names ([`crate::RECEIVER_NAMED`]), so it holds that
+    /// pack to the size it expects from its first byte.
+    pub transfer: u32,
+}
+
+/// The days the central host keeps copies of a folder for, newest first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderDays {
+    pub days: Vec<FolderDay>,
+}
+
+/// One day's copy: its day (`YYYY-MM-DD`) and the digest of its pages.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderDay {
+    pub day: String,
+    pub digest: String,
+}
+
+/// `folder.day`: the folder, the day, and the transfer the copy comes
+/// under, one the member named ([`crate::RECEIVER_NAMED`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderDayFetch {
+    #[serde(flatten)]
+    pub folder: FolderRef,
+    pub day: String,
+    pub transfer: u32,
 }
 
 /// The head a `folder.fetch` asked for, as a bundle in `pack` (a transfer

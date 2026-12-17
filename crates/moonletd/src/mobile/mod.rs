@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -266,6 +266,12 @@ struct StoredDevice {
     /// The paired Mac whose connection asked for this worker link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     minted_by: Option<String>,
+    /// The worker id this worker link was made for, the only one it
+    /// registers (X142 6c-register); none on one made before. On a paired
+    /// Mac, the one id its worker links are made for, the first it named
+    /// (X142 10c).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    worker: Option<String>,
     /// Until this worker link is first used: that use removes `minted_by`,
     /// whose token was the link's alone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -473,6 +479,15 @@ pub struct Mobile {
     asking: tokio::sync::Mutex<()>,
     /// Connections waiting for their `auth`, at most [`UNAUTHED_MAX`].
     pub(crate) unauthed: Arc<tokio::sync::Semaphore>,
+    /// Whether the devices file was read (or is not there yet): one that
+    /// cannot be read says nothing of which devices are paired.
+    read: bool,
+    /// Whether the file may be written: at once when it was read; else
+    /// once the unreadable one is kept beside (X142 10c).
+    writable: AtomicBool,
+    /// Held while the file is written: two saves at once never both move
+    /// a file beside, the second the first one's good file.
+    writing: Mutex<()>,
 }
 
 /// How many connections may wait for their `auth` at once.
@@ -480,10 +495,10 @@ pub const UNAUTHED_MAX: usize = 32;
 
 impl Mobile {
     pub fn load(file: PathBuf, emit: impl Fn(Message) + Send + Sync + 'static) -> Mobile {
-        let data = std::fs::read_to_string(&file)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+        let (data, read) = match std::fs::read_to_string(&file) {
+            Ok(s) => serde_json::from_str(&s).map_or((MobileFile::default(), false), |d| (d, true)),
+            Err(e) => (MobileFile::default(), e.kind() == std::io::ErrorKind::NotFound),
+        };
         let joins = std::fs::read(file.with_file_name("join-codes.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
@@ -502,6 +517,9 @@ impl Mobile {
             seen: Mutex::new(Seen::default()),
             asking: tokio::sync::Mutex::new(()),
             unauthed: Arc::new(tokio::sync::Semaphore::new(UNAUTHED_MAX)),
+            writable: AtomicBool::new(read),
+            writing: Mutex::new(()),
+            read,
         }
     }
 
@@ -645,9 +663,34 @@ impl Mobile {
     }
 
     fn save(&self, data: &MobileFile) {
-        if let Err(e) = write_private(&self.file, &serde_json::to_vec_pretty(data).unwrap()) {
+        if let Err(e) = self.write(data) {
             tracing::warn!("cannot write {}: {e:#}", self.file.display());
         }
+    }
+
+    /// Writes the devices file. One that could not be read is never
+    /// written over: it is kept beside first, as `<file>.unreadable`, so
+    /// its pairings can be had back (X142 10c).
+    fn write(&self, data: &MobileFile) -> anyhow::Result<()> {
+        let _writing = self.writing.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.writable.load(Ordering::SeqCst) {
+            let aside = self.file.with_extension("json.unreadable");
+            let aside = if aside.exists() { self.file.with_extension(format!("json.unreadable-{}", now_ms())) } else { aside };
+            match std::fs::rename(&self.file, &aside) {
+                Ok(()) => {
+                    // It holds the tokens' hashes: for this user alone, whatever
+                    // its mode was. Put back, it also pairs again the devices
+                    // unpaired since (X142 11).
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&aside, std::fs::Permissions::from_mode(0o600));
+                    tracing::warn!("the paired devices file could not be read; it is kept beside as {}", aside.display())
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => anyhow::bail!("the unreadable devices file cannot be kept beside: {e}"),
+            }
+            self.writable.store(true, Ordering::SeqCst);
+        }
+        write_private(&self.file, &serde_json::to_vec_pretty(data).unwrap())
     }
 
     fn changed(&self) {
@@ -855,17 +898,25 @@ impl Mobile {
     /// the Mac's name, in place of `device` with `replace`: the first time
     /// it is used, `device` is removed, so its token stops working. The
     /// worker links `device` asked for before, used or not, go now: the
-    /// member keeps only the newest.
-    pub fn worker_credential(&self, device: &str, replace: bool) -> Result<String, RpcError> {
+    /// member keeps only the newest. Also gives the links that went.
+    pub fn worker_credential(&self, device: &str, replace: bool, worker: Option<String>) -> Result<(String, Vec<String>), RpcError> {
         let token = random_hex(32);
         let gone: Vec<String> = {
             let mut data = self.data.lock().unwrap();
             let mut next = data.clone();
             let asker = next
                 .devices
-                .iter()
+                .iter_mut()
                 .find(|d| d.id == device && d.kind == DeviceKind::Desktop && !d.worker_link)
                 .ok_or_else(|| RpcError::new("forbidden", "only a paired Mac's daemon asks for a worker link"))?;
+            // One worker id per paired Mac: never another Mac's, held or
+            // not yet.
+            if let Some(id) = &worker {
+                match &asker.worker {
+                    Some(own) if own != id => return Err(RpcError::new("forbidden", "this Mac's links are made for another worker id")),
+                    _ => asker.worker = Some(id.clone()),
+                }
+            }
             let name = asker.name.clone();
             let gone: Vec<String> = next
                 .devices
@@ -884,20 +935,39 @@ impl Mobile {
                 machine: None,
                 worker_link: true,
                 minted_by: Some(device.to_string()),
+                worker,
                 replaces: replace,
             });
             // Given only once kept: a token the central host would not know
             // after a restart would strand the member.
-            write_private(&self.file, &serde_json::to_vec_pretty(&next).unwrap())
-                .map_err(|e| RpcError::new("internal", format!("cannot write {}: {e:#}", self.file.display())))?;
+            self.write(&next).map_err(|e| RpcError::new("internal", format!("cannot write {}: {e:#}", self.file.display())))?;
             *data = next;
             gone
         };
-        for id in gone {
-            self.close_device(&id);
+        for id in &gone {
+            self.close_device(id);
         }
         self.changed();
-        Ok(token)
+        Ok((token, gone))
+    }
+
+    /// Whether which devices are paired is known: the devices file was read
+    /// at start, and none that could not be is kept beside it (X142 11).
+    /// The file written after such a one lacks its devices, also once the
+    /// daemon started again.
+    pub fn devices_read(&self) -> bool {
+        self.read && !self.kept_beside()
+    }
+
+    /// Whether a devices file that could not be read is kept beside, or
+    /// the folder does not say.
+    fn kept_beside(&self) -> bool {
+        let Some((dir, name)) = self.file.parent().zip(self.file.file_name()) else { return true };
+        let beside = format!("{}.unreadable", name.to_string_lossy());
+        match std::fs::read_dir(dir) {
+            Ok(mut entries) => entries.any(|e| e.map_or(true, |e| e.file_name().to_string_lossy().starts_with(&beside))),
+            Err(_) => true,
+        }
     }
 
     /// Whether device `id` is still paired. A device that removed itself
@@ -916,6 +986,11 @@ impl Mobile {
             .iter()
             .find(|d| d.id == id && d.worker_link)
             .and_then(|d| d.minted_by.clone())
+    }
+
+    /// The worker id worker link `id` was made for, if it says one.
+    pub fn link_made_for(&self, id: &str) -> Option<String> {
+        self.data.lock().unwrap().devices.iter().find(|d| d.id == id && d.worker_link).and_then(|d| d.worker.clone())
     }
 
     /// Whether device `id`, or a worker link it asked for, is paired: the
@@ -1050,6 +1125,7 @@ impl Mobile {
                     machine: Some(machine.clone()),
                     worker_link: false,
                     minted_by: None,
+                    worker: None,
                     replaces: false,
                 };
                 let device_id = dev.id.clone();
@@ -1097,6 +1173,7 @@ impl Mobile {
                             machine: None,
                             worker_link: false,
                             minted_by: None,
+                            worker: None,
                             replaces: false,
                         };
                         let device_id = dev.id.clone();
@@ -1265,6 +1342,26 @@ fn write_through(tmp: &std::path::Path, path: &std::path::Path, bytes: &[u8]) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// X142 10c: a devices file that cannot be read is never written over:
+    /// the first save keeps it beside, as `mobile.json.unreadable`, so its
+    /// pairings can still be had back.
+    #[test]
+    fn an_unreadable_devices_file_is_kept_beside_before_the_first_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("mobile.json");
+        std::fs::write(&file, "{ not json").unwrap();
+        let mobile = Mobile::load(file.clone(), |_| {});
+        mobile.set_enabled(true);
+        assert_eq!(std::fs::read_to_string(dir.path().join("mobile.json.unreadable")).unwrap(), "{ not json");
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir.path().join("mobile.json.unreadable")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "kept for this user alone");
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved["enabled"], serde_json::json!(true));
+        mobile.set_enabled(false);
+        assert_eq!(std::fs::read_to_string(dir.path().join("mobile.json.unreadable")).unwrap(), "{ not json", "kept once, never written over");
+    }
 
     /// Files written from several tasks at once, as the copies file is
     /// saved: every write goes through, and the file always holds one
@@ -1453,7 +1550,7 @@ mod tests {
     #[test]
     fn a_worker_link_replaces_the_macs_token_the_first_time_it_is_used() {
         let (_dir, mobile) = with_mac();
-        let link = mobile.worker_credential("d1", true).unwrap();
+        let link = mobile.worker_credential("d1", true, None).unwrap().0;
         // The member may not have saved the new token yet: the old one works
         // until the new one is used.
         let old = by_token(&mobile, "tok").expect("the old token before the new one is used");
@@ -1471,7 +1568,7 @@ mod tests {
     #[test]
     fn a_worker_link_beside_the_apps_token_leaves_that_token_working() {
         let (_dir, mobile) = with_mac();
-        let link = mobile.worker_credential("d1", false).unwrap();
+        let link = mobile.worker_credential("d1", false, None).unwrap().0;
         assert!(by_token(&mobile, &link).unwrap().worker_link);
         let app = by_token(&mobile, "tok").expect("the app's token");
         assert!(!app.worker_link);
@@ -1480,11 +1577,11 @@ mod tests {
     #[test]
     fn only_a_paired_macs_own_token_gets_a_worker_link() {
         let (_dir, mobile) = with_mac();
-        assert_eq!(mobile.worker_credential("p1", true).unwrap_err().code, "forbidden");
-        assert_eq!(mobile.worker_credential("nope", true).unwrap_err().code, "forbidden");
-        let link = mobile.worker_credential("d1", false).unwrap();
+        assert_eq!(mobile.worker_credential("p1", true, None).unwrap_err().code, "forbidden");
+        assert_eq!(mobile.worker_credential("nope", true, None).unwrap_err().code, "forbidden");
+        let link = mobile.worker_credential("d1", false, None).unwrap().0;
         let id = by_token(&mobile, &link).unwrap().device_id;
-        assert_eq!(mobile.worker_credential(&id, false).unwrap_err().code, "forbidden");
+        assert_eq!(mobile.worker_credential(&id, false, None).unwrap_err().code, "forbidden");
     }
 
     #[test]
@@ -1492,7 +1589,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let (dir, mobile) = with_mac();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
-        let asked = mobile.worker_credential("d1", true);
+        let asked = mobile.worker_credential("d1", true, None);
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(asked.unwrap_err().code, "internal");
         assert_eq!(names(&mobile), ["Alex's MacBook Pro", "iPhone"]);
@@ -1502,7 +1599,7 @@ mod tests {
     #[test]
     fn removing_a_mac_removes_the_worker_link_it_asked_for() {
         let (_dir, mobile) = with_mac();
-        let link = mobile.worker_credential("d1", false).unwrap();
+        let link = mobile.worker_credential("d1", false, None).unwrap().0;
         mobile.revoke("d1").unwrap();
         assert!(by_token(&mobile, &link).is_none(), "the Mac's link still works");
         assert_eq!(names(&mobile), ["iPhone"]);
@@ -1511,8 +1608,8 @@ mod tests {
     #[test]
     fn asking_again_drops_the_worker_link_asked_for_before() {
         let (_dir, mobile) = with_mac();
-        let first = mobile.worker_credential("d1", true).unwrap();
-        let second = mobile.worker_credential("d1", true).unwrap();
+        let first = mobile.worker_credential("d1", true, None).unwrap().0;
+        let second = mobile.worker_credential("d1", true, None).unwrap().0;
         assert!(by_token(&mobile, &first).is_none(), "the first worker link still works");
         assert!(by_token(&mobile, &second).unwrap().worker_link);
         assert_eq!(names(&mobile), ["iPhone", "Alex's MacBook Pro"]);

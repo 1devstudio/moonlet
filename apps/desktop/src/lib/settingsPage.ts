@@ -17,7 +17,7 @@ export type AppPage = "general" | "appearance" | "terminal" | "agents" | "git" |
 export type SettingsRoute =
   /** `focus` is a row's `data-setting`, scrolled to and highlighted (X50 Manage › Boards). */
   | { page: AppPage; focus?: string }
-  | { page: "workspace"; host: string; id: string } | { page: "project"; host: string; id: string; focus?: "run" };
+  | { page: "workspace"; host: string; id: string; focus?: string } | { page: "project"; host: string; id: string; focus?: "run" };
 
 export interface NavEntry {
   /** Unique within the nav. */

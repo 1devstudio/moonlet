@@ -36,6 +36,12 @@ impl Daemon {
         }
     }
 
+    /// Stops the daemon; [`Self::restart`] starts it again.
+    fn stop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
     async fn restart(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -801,6 +807,13 @@ impl Cloud {
     }
 
     /// The device token the first fake machine paired with.
+    /// The worker id the fake machine registers with, the one its record
+    /// keeps.
+    fn machine_worker(&self) -> String {
+        let link: Value = serde_json::from_slice(&std::fs::read(self.fake_dirs()[0].join("home/link.json")).unwrap()).unwrap();
+        link["worker"]["id"].as_str().unwrap().to_string()
+    }
+
     fn machine_token(&self) -> String {
         let link: Value = serde_json::from_slice(
             &std::fs::read(self.fake_dirs()[0].join("home/link.json")).unwrap(),
@@ -865,13 +878,13 @@ async fn a_cloud_device_opens_copies_of_its_own_project_only() {
     let theirs = theirs["id"].as_str().unwrap();
     let mine = mine["id"].as_str().unwrap();
     assert_eq!(
-        open_as_worker(&c.addr, &token, theirs, "c-1")
+        open_as_worker(&c.addr, &token, &c.machine_worker(), theirs, "c-1")
             .await
             .as_deref(),
         Some("forbidden")
     );
     assert_eq!(
-        open_as_worker(&c.addr, &token, mine, "c-2")
+        open_as_worker(&c.addr, &token, &c.machine_worker(), mine, "c-2")
             .await
             .as_deref(),
         None
@@ -882,7 +895,7 @@ async fn a_cloud_device_opens_copies_of_its_own_project_only() {
 async fn a_machine_being_removed_opens_no_copy_over_its_open_connection() {
     let c = cloud().await;
     c.ready().await;
-    let mut link = worker_link(&c.addr, &c.machine_token()).await;
+    let mut link = worker_link(&c.addr, &c.machine_token(), &c.machine_worker()).await;
     let mine: Value =
         c.d.call(
             "session.create",
@@ -910,7 +923,7 @@ async fn a_machine_being_removed_calls_only_worker_methods_over_its_open_connect
     // a cloud machine's.
     let c = cloud().await;
     c.ready().await;
-    let mut link = worker_link(&c.addr, &c.machine_token()).await;
+    let mut link = worker_link(&c.addr, &c.machine_token(), &c.machine_worker()).await;
     let pid = remove_while_stalled(&c).await;
     let mut refused = Vec::new();
     for (id, method) in [(2, "session.list"), (3, "terminal.list"), (4, "mobile.status")] {
@@ -986,8 +999,18 @@ async fn remove_while_stalled(c: &Cloud) -> nix::unistd::Pid {
     pid
 }
 
+/// The worker id `worker_link` registers: a Mac's link for it is made for
+/// this id.
+const INTRUDER_ID: &str = "8d0f6b1e-0000-4000-8000-00000000c10d";
+
 /// A connection with `token`, registered as a worker, as a machine's link is.
-async fn worker_link(addr: &str, token: &str) -> tokio::net::TcpStream {
+async fn worker_link(addr: &str, token: &str, id: &str) -> tokio::net::TcpStream {
+    member_link(addr, token, false, id).await
+}
+
+/// [`worker_link`], registered as a member that takes other members' calls
+/// (`peer`, X89) when `peer` is set.
+async fn member_link(addr: &str, token: &str, peer: bool, id: &str) -> tokio::net::TcpStream {
     use moonlet_proto::{read_frame, write_frame};
     let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
     let auth = Message::Auth {
@@ -1010,7 +1033,7 @@ async fn worker_link(addr: &str, token: &str) -> tokio::net::TcpStream {
         &mut s,
         1,
         "worker.register",
-        json!({ "id": "8d0f6b1e-0000-4000-8000-00000000c10d", "name": "intruder", "os": "linux", "arch": "x86_64", "cores": 2, "version": "0.1.29", "projects": [], "heavy": true }),
+        json!({ "id": id, "name": "intruder", "os": "linux", "arch": "x86_64", "cores": 2, "version": "0.1.29", "projects": [], "heavy": true, "peer": peer }),
     )
     .await;
     assert_eq!(registered, None);
@@ -1051,8 +1074,8 @@ async fn ask_link(
 
 /// `sync.open` of copy `copy` for session `session`, over a connection with
 /// `token` that registered as a worker first, as a machine's link does.
-async fn open_as_worker(addr: &str, token: &str, session: &str, copy: &str) -> Option<String> {
-    let mut s = worker_link(addr, token).await;
+async fn open_as_worker(addr: &str, token: &str, id: &str, session: &str, copy: &str) -> Option<String> {
+    let mut s = worker_link(addr, token, id).await;
     ask_link(
         &mut s,
         2,
@@ -1326,24 +1349,31 @@ async fn retry_tries_a_failing_removal_again_after_the_central_host_restarts() {
     let id = m["id"].as_str().unwrap().to_string();
     let fails_left =
         |c: &Cloud| std::fs::read_to_string(c.fake.path().join("fail-destroy")).unwrap();
-    c.steer("fail-destroy", "2");
+    // Every destroy fails, the removal's and the sweep's: after the
+    // restart both call it, and which of them takes a failure is not fixed.
+    c.steer("fail-destroy", "1000");
     let _: Value = c.d.call("cloud.down", json!({ "machine": id })).await;
     for _ in 0..100 {
-        if fails_left(&c) == "1" {
+        if fails_left(&c) != "1000" {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert_eq!(fails_left(&c), "1");
+    assert_ne!(fails_left(&c), "1000");
+    // Read once the daemon is stopped: a call can still be under way.
+    c.d.stop();
+    let at_restart: u32 = fails_left(&c).parse().unwrap();
     c.d.restart().await;
-    // The removal goes on after the restart, and fails once more.
+    // The removal goes on after the restart, and so does the sweep: both
+    // fail once.
     for _ in 0..100 {
-        if fails_left(&c) == "0" {
+        if fails_left(&c).parse::<u32>().unwrap() <= at_restart - 2 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert_eq!(fails_left(&c), "0");
+    assert!(fails_left(&c).parse::<u32>().unwrap() <= at_restart - 2);
+    c.steer("fail-destroy", "0");
     let _: Value = c.d.call("cloud.down", json!({ "machine": id })).await;
     for _ in 0..30 {
         if c.machines().await["removed"][0]["id"] == id.as_str() {
@@ -2963,9 +2993,11 @@ async fn a_members_command_counts_on_its_machine_while_its_copy_is_prepared() {
     let worker = machine["worker"].as_str().unwrap().to_string();
     // A member's daemon, by hand, that never answers the machine's calls
     // back for the session's files: the prepare goes on. It registers as
-    // the worker "intruder".
+    // the worker "intruder", one that takes calls, or the central host
+    // would refuse the machine's call back and the prepare end at once.
     let token = pair(&c.d, &c.addr, "Maya's Mac", DeviceKind::Desktop).await;
-    let mut s = worker_link(&c.addr, &token).await;
+    let token = common::link_token(&c.addr, &token, INTRUDER_ID).await;
+    let mut s = member_link(&c.addr, &token, true, INTRUDER_ID).await;
     let identity = json!({ "origin": null, "root": c.key.trim() });
     let call = json!({ "to": worker, "method": "exec.prepare", "params": {
         "session": "s1", "identity": identity, "session_name": "big-refactor"
@@ -3018,7 +3050,8 @@ async fn a_cloud_machine_takes_a_members_command_of_its_own_project_only() {
     let worker = machine["worker"].as_str().unwrap().to_string();
     // A member's daemon, by hand.
     let token = pair(&c.d, &c.addr, "Maya's Mac", DeviceKind::Desktop).await;
-    let mut s = worker_link(&c.addr, &token).await;
+    let token = common::link_token(&c.addr, &token, INTRUDER_ID).await;
+    let mut s = worker_link(&c.addr, &token, INTRUDER_ID).await;
     let other = json!({ "origin": null, "root": "0123456789abcdef0123456789abcdef01234567" });
     for (id, identity) in [(2, other), (3, Value::Null)] {
         let call = json!({ "to": worker, "method": "exec.prepare", "params": { "session": "s", "identity": identity } });
@@ -3117,7 +3150,8 @@ async fn the_central_host_checks_a_members_command_for_a_cloud_machine_against_t
     }
     // A member's daemon, by hand, that skips its own check.
     let token = pair(&c.d, &c.addr, "Maya's Mac", DeviceKind::Desktop).await;
-    let mut s = worker_link(&c.addr, &token).await;
+    let token = common::link_token(&c.addr, &token, INTRUDER_ID).await;
+    let mut s = worker_link(&c.addr, &token, INTRUDER_ID).await;
     let start = |argv: Value| {
         json!({ "to": worker, "method": "exec.start", "params": {
             "run": 1, "copy": "x", "argv": argv, "cwd": "", "env": {}, "tree": "", "head": "", "session_path": "", "outputs": []
@@ -3208,4 +3242,47 @@ async fn a_cloud_machines_link_is_told_no_synced_folders_and_is_refused_a_folder
         panic!("a cloud machine's folder offer was taken")
     };
     assert_eq!(e.code, "forbidden");
+}
+
+/// X142 10c: a cloud machine links with the worker id its record keeps,
+/// the one it registered first: never another one, which could be a Mac's
+/// that has not linked yet.
+#[tokio::test]
+async fn a_cloud_machine_registers_only_the_worker_id_its_record_keeps() {
+    use moonlet_proto::{read_frame, write_frame};
+    let c = cloud().await;
+    let (_, code, name) = unjoined(&c).await;
+    let mut s = tokio::net::TcpStream::connect(&c.addr).await.unwrap();
+    let auth = Message::Auth { token: None, pair: Some(code), device: Some(name), route: None, kind: None };
+    write_frame(&mut s, &Frame::Json(auth)).await.unwrap();
+    let Ok(Some(Frame::Json(Message::Authed { token: Some(token), .. }))) = read_frame(&mut s).await else {
+        panic!("the join code did not pair")
+    };
+    let own = "c0ffee00-0000-4000-8000-0000000000aa";
+    let mut first = common::raw(&c.addr, &token, "moonletd-worker").await;
+    assert!(matches!(worker_ask(&mut first, 1, "worker.register", common::registration(own, "shop-1")).await, Message::Response { result: Some(_), .. }));
+    drop(first);
+    let mut other = common::raw(&c.addr, &token, "moonletd-worker").await;
+    let Message::Response { error: Some(e), .. } = worker_ask(&mut other, 1, "worker.register", common::registration("7d3f1c2a-5b8e-4e61-9a0f-2c4d6e8b1f37", "shop-1")).await else {
+        panic!("a cloud machine took another worker id")
+    };
+    assert_eq!((e.code.as_str(), e.message.as_str()), ("forbidden", "this link was made for another worker id"));
+    let mut again = common::raw(&c.addr, &token, "moonletd-worker").await;
+    assert!(matches!(worker_ask(&mut again, 1, "worker.register", common::registration(own, "shop-1")).await, Message::Response { result: Some(_), .. }));
+}
+
+/// X142 9b (Kevin a500 item 1): a cloud machine, as its app or its link,
+/// neither turns team files on nor purges a page.
+#[tokio::test]
+async fn a_cloud_machine_never_sets_team_files_or_purges() {
+    let c = cloud().await;
+    c.ready().await;
+    let token = c.machine_token();
+    let ws: Vec<Value> = c.d.call("workspace.list", json!({})).await;
+    let ws = ws[0]["id"].as_str().unwrap().to_string();
+    for (method, params) in [("team.set_files", json!({ "workspace": ws, "enabled": true })), ("team.purge_folder", json!({ "workspace": ws, "path": "team/a.md" }))] {
+        for client in ["moonlet-app", "moonletd-worker"] {
+            assert_eq!(as_device_client(&c.addr, &token, client, method, params.clone()).await.as_deref(), Some("forbidden"), "{method} as {client}");
+        }
+    }
 }

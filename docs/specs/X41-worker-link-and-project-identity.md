@@ -55,7 +55,7 @@ Added 2026-11-17, after a security audit: the link used to authenticate with the
 - [x] A worker link's connection reaches only the methods a member's daemon sends its central host, an allowlist (`WORKER_LINK_METHODS` in `daemon.rs`):
   - the link: `daemon.info`, `worker.register`, `account.sync`, and `worker.sleep` (X73: going to sleep, and awake again);
   - keeping projects in sync and routing copies (X60, X89): `session.list`, `project.list`, `sync.open`, `sync.fetch`, `sync.offer`, `sync.close`, `sync.closing`, `sync.update`;
-  - the member's sessions and their files (X72, X74): `session.open`, `session.offer`, `session.chat`, `session.transcript`, `session.checkpoint`, `session.event`, `session.take`, `session.give_back`, `session.transcript_fetch`, `session.yield`, `session.pin`, `session.files`, `session.files_fetch`, `files.checkout`;
+  - the member's sessions and their files (X72, X74): `session.open`, `session.offer`, `session.chat`, `session.chat_pack`, `session.transcript`, `session.checkpoint`, `session.event`, `session.take`, `session.give_back`, `session.transcript_fetch`, `session.chat_fetch`, `session.yield`, `session.pin`, `session.files`, `session.files_fetch`, `files.checkout`;
   - design copies (X71): `design.offer`, `design.fetch`;
   - where the user is, URLs and sign-ins between members (X75): `presence.active`, `browser.route`, `tunnel.open`, `signins.here`;
   - heavy commands between members (X89): `peer.call`, `worker.status`, `worker.peers`, `cloud.overflow`, `exec.prepare`, `exec.start`, `exec.cancel`, `exec.done`.

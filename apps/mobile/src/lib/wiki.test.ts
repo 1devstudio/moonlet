@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import type { Screen } from "./app";
+import { backFromCopy, keptVersion } from "./wiki";
 import { backLabel, hitLabel, hostTrouble, offersWiki, teamWikis, voiceOverLabel, wikiRowText, withoutTitle, shownTitle } from "./wiki";
 
 const NOW = 1_796_558_400_000;
@@ -117,5 +119,29 @@ describe("shownTitle", () => {
     expect(shownTitle("team/release-process.md", pages)).toBe("Release process");
     expect(shownTitle("projects/storefront/checkout-rules.md", pages)).toBe("Checkout rules");
     expect(shownTitle("index.md", [])).toBe("Index");
+  });
+});
+
+describe("what VoiceOver reads for the sync's marks (X142 10)", () => {
+  const copy = { copy: { id: "0123456789abcdef", page: "team/naming.md", host: "studio-mac", at: NOW }, day: "5 Dec 2026", longDay: "5 December 2026", host: "studio-mac", opens: true };
+
+  const list = { kind: "wiki", host: "mac", workspace: "w", path: null, query: "nam" } satisfies Screen;
+  const opened = { ...list, path: "team/naming.md", from: list } satisfies Screen;
+
+  it("goes back to the page a copy was opened from, at the kept version, and opens the page when it was opened from the list", () => {
+    expect(keptVersion({ ...opened, copy: copy.copy, from: opened })).toBe(opened);
+    expect(keptVersion({ ...opened, copy: copy.copy, from: list })).toEqual({ ...opened, copy: undefined });
+  });
+
+  it("goes back from a copy to where it was opened, and to the list once its page is gone", () => {
+    expect(backFromCopy({ ...opened, copy: copy.copy, from: opened }, false)).toBe(opened);
+    expect(backFromCopy({ ...opened, copy: copy.copy, from: opened }, true)).toBe(list);
+    expect(backFromCopy({ ...opened, copy: copy.copy, from: list }, true)).toBe(list);
+  });
+
+  it("reads a row changed on two hosts after its age", () => {
+    const p = { path: "team/naming.md", title: "Naming", group: "team" as const, changed: NOW - 2 * HOUR, two_hosts: "0123456789abcdef" };
+    expect(voiceOverLabel(p, NOW)).toBe("Naming, team-wide, changed 2 hours ago, changed on two hosts");
+    expect(voiceOverLabel({ ...p, changed: NOW - 150 * DAY }, NOW)).toBe("Naming, team-wide, changed 5 months ago, stale, changed on two hosts");
   });
 });

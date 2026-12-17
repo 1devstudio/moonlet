@@ -173,6 +173,14 @@ impl Conn {
         })
     }
 
+    /// [`Conn::detached`] still open, for tests that register a worker on it.
+    #[cfg(test)]
+    pub fn open_for_test(id: ClientId, client: &str) -> Arc<Conn> {
+        let conn = Conn::detached(id, client, None);
+        conn.gone.store(false, Ordering::Relaxed);
+        conn
+    }
+
     /// [`Conn::detached`] for a request a central host passed on from one
     /// of its phones (X72): it gets a phone's rules here too.
     pub fn detached_phone(id: ClientId, client: &str, phone: Option<String>) -> Arc<Conn> {
@@ -235,13 +243,20 @@ impl Conn {
     /// for the request that uses it to name (X60). Frames go out in order,
     /// so the pack is whole before that request arrives.
     pub fn send_pack(&self, pack: &[u8]) -> Result<u32, RpcError> {
-        let transfer = self.next_transfer.fetch_add(1, Ordering::Relaxed);
+        // Never an id the client names ([`moonlet_proto::RECEIVER_NAMED`]).
+        let transfer = self.next_transfer.fetch_add(1, Ordering::Relaxed) & !moonlet_proto::RECEIVER_NAMED;
+        self.send_pack_as(transfer, pack)?;
+        Ok(transfer)
+    }
+
+    /// Sends `pack` as transfer `transfer`, one the client named.
+    pub fn send_pack_as(&self, transfer: u32, pack: &[u8]) -> Result<(), RpcError> {
         for f in moonlet_proto::pack_frames(transfer, pack) {
             if !self.tx.send(f) {
                 return Err(RpcError::new("disconnected", "connection closed"));
             }
         }
-        Ok(transfer)
+        Ok(())
     }
 
     /// Holds the client's transfer `transfer` to `size` bytes from its first

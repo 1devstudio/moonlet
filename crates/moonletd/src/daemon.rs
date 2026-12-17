@@ -90,6 +90,17 @@ pub struct Daemon {
     pub copies: Arc<crate::copies::DesignCopies>,
     /// Synced folders this host keeps as the central host (X142 6c).
     team_folders: Arc<crate::team_files::TeamFolders>,
+    /// This host's own copy of each synced folder, as a member (X142 6c).
+    member_folders: Arc<crate::team_files::MemberFolders>,
+    /// Rung for a wiki round soon (X142 8): a page changed, the Mac woke,
+    /// the link came up, or the central host took a member's change.
+    wiki_kick: Arc<tokio::sync::Notify>,
+    /// The digests of the wiki's days this host has read (X142 9a).
+    wiki_days: Arc<crate::team_files::DayDigests>,
+    /// The purges a warning was logged for that stopped a wiki's rounds.
+    wiki_stopped: crate::team_files::OncePerPurges,
+    /// Each member's folder requests this minute (X142 10c).
+    folder_rate: crate::team_files::FolderRate,
     /// Copies of every member's sessions on the central host (X72).
     pub session_copies: Arc<crate::session_copies::SessionCopies>,
     /// One look at a time for sessions another member now owns (X73).
@@ -496,12 +507,14 @@ const WORKER_LINK_METHODS: &[&str] = &[
     m::SESSION_OPEN,
     m::SESSION_OFFER,
     m::SESSION_CHAT,
+    m::SESSION_CHAT_PACK,
     m::SESSION_TRANSCRIPT,
     m::SESSION_CHECKPOINT,
     m::SESSION_EVENT,
     m::SESSION_TAKE,
     m::SESSION_GIVE_BACK,
     m::SESSION_TRANSCRIPT_FETCH,
+    m::SESSION_CHAT_FETCH,
     m::SESSION_YIELD,
     m::SESSION_PIN,
     m::SESSION_FILES,
@@ -514,6 +527,8 @@ const WORKER_LINK_METHODS: &[&str] = &[
     m::FOLDER_OFFER,
     m::FOLDER_PUT,
     m::FOLDER_FETCH,
+    m::FOLDER_DAYS,
+    m::FOLDER_DAY,
     // Where the user is, URLs and sign-ins between members (X75).
     m::PRESENCE_ACTIVE,
     m::BROWSER_ROUTE,
@@ -853,19 +868,6 @@ pub const APP_CLIENT: &str = "moonlet-app";
 /// The name the phone app gives in its hello (X40).
 pub const MOBILE_CLIENT: &str = "moonlet-mobile";
 
-/// A blob's id from its SHA-256 in lowercase hex.
-fn blob_of(hex: &str) -> Option<moonlet_core::synced_folder::Blob> {
-    let digits = hex.as_bytes();
-    if digits.len() != 64 || !digits.iter().all(|d| d.is_ascii_digit() || (b'a'..=b'f').contains(d)) {
-        return None;
-    }
-    let mut out = [0u8; 32];
-    for (i, b) in out.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
-    }
-    Some(moonlet_core::synced_folder::Blob(out))
-}
-
 fn params<T: DeserializeOwned>(v: Value) -> Result<T, RpcError> {
     serde_json::from_value(v).map_err(|e| RpcError::new("invalid_params", e.to_string()))
 }
@@ -1014,6 +1016,64 @@ fn session_agent(terminals: &[moonlet_proto::types::TerminalInfo], session: &str
 fn team_watch_unit() -> u64 {
     std::env::var("MOONLET_TEST_TEAM_WATCH_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(15_000)
 }
+
+fn test_ms(name: &str, default_ms: u64) -> std::time::Duration {
+    std::time::Duration::from_millis(std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default_ms))
+}
+
+/// Whether a test asked for `name`, which takes a check of this host's
+/// away: in debug builds only, so nothing set in a release build's
+/// environment does (X142 11).
+fn test_skips(name: &str) -> bool {
+    cfg!(debug_assertions) && std::env::var_os(name).is_some()
+}
+
+/// How often a wiki round runs with nothing to start one (X142 8); tests
+/// set `MOONLET_TEST_WIKI_EVERY_MS`.
+fn wiki_every() -> std::time::Duration {
+    test_ms("MOONLET_TEST_WIKI_EVERY_MS", 30_000)
+}
+
+/// The name of the host whose log is `log`, of `names` by worker id.
+fn host_of(names: &std::collections::BTreeMap<String, String>, log: &str) -> String {
+    moonlet_core::account::log_owner(log).and_then(|id| names.get(id)).cloned().unwrap_or_else(|| "another host".into())
+}
+
+/// The copies set aside in `files` that the app's list has (X142 10a):
+/// those of a page this host lists, as its project may be one only other
+/// hosts know (10d).
+fn copies_set_aside(files: &moonlet_core::synced_folder::Manifest, projects: &[String], names: &std::collections::BTreeMap<String, String>) -> Vec<moonlet_proto::types::WikiSetAside> {
+    files
+        .iter()
+        .filter(|(_, v)| v.blob.is_some())
+        .filter_map(|(path, v)| {
+            let id = path.strip_prefix("conflicts/")?.strip_suffix(".md")?.to_string();
+            let a = v.of.as_ref().filter(|a| moonlet_core::team_memory::is_wiki_page(&a.page, projects))?;
+            Some(moonlet_proto::types::WikiSetAside { id, page: a.page.clone(), host: host_of(names, &a.lost.member), at: a.lost.ms, cleared: a.cleared })
+        })
+        .collect()
+}
+
+/// How long after a change its round starts. A fixed wait, not a wait for
+/// quiet: what changes meanwhile joins the round, so a page changed all the
+/// time holds none off.
+fn wiki_quiet() -> std::time::Duration {
+    test_ms("MOONLET_TEST_WIKI_QUIET_MS", 800)
+}
+
+/// The least time between the starts of two wiki rounds, however often a
+/// page changes (X142 10c).
+fn wiki_gap() -> std::time::Duration {
+    test_ms("MOONLET_TEST_WIKI_GAP_MS", 2_000)
+}
+
+/// How often every page is read again, its size and times aside.
+fn wiki_reread() -> std::time::Duration {
+    test_ms("MOONLET_TEST_WIKI_REREAD_MS", 600_000)
+}
+
+/// The watchers' client id for the wiki folders.
+const WIKI_WATCH_CLIENT: u64 = u64::MAX - 42;
 
 /// How long a teammate's command waits for the user to allow a change to a
 /// task (X132); tests shorten it with `MOONLET_TEST_BOARD_ASK_MS`.
@@ -1394,9 +1454,14 @@ impl Daemon {
             claude_dir,
             terminals.clone(),
         );
-        Arc::new(Self {
+        let daemon = Arc::new(Self {
             copies,
             team_folders: Default::default(),
+            member_folders: Default::default(),
+            wiki_kick: Default::default(),
+            wiki_days: Default::default(),
+            wiki_stopped: Default::default(),
+            folder_rate: Default::default(),
             session_copies,
             letting_go: Default::default(),
             bringing_back: Default::default(),
@@ -1483,7 +1548,30 @@ impl Daemon {
             task_snapshots: Arc::new(TaskSnapshots::load(tasks::dir())),
             task_relay: TaskRelay::new(tasks_timeout),
             apps: Mutex::new(BTreeMap::new()),
-        })
+        });
+        let own = Arc::downgrade(&daemon);
+        daemon.workers.set_own(move |id| own.upgrade().is_some_and(|d| d.claims_this_host(id)));
+        daemon
+    }
+
+    /// Lets go of the worker ids saved as a Mac's that are this host's own,
+    /// once its account's log is read (a build that took any id first come
+    /// may have saved one), and those of Macs paired no more. Only counts
+    /// are logged.
+    pub(crate) fn let_go_own_worker_ids(&self) {
+        let gone = self.workers.let_go(|id, _| self.claims_this_host(id));
+        if gone > 0 {
+            tracing::info!("let go of {gone} saved worker ids that are this host's own");
+        }
+        // A Mac paired no more holds no id: paired again, it links anew.
+        // A devices file that could not be read says nothing of that.
+        if !self.mobile.devices_read() {
+            return;
+        }
+        let gone = self.workers.let_go(|_, owner| !self.mobile.holds_ids_of(owner));
+        if gone > 0 {
+            tracing::info!("let go of {gone} saved worker ids whose Mac is no longer paired");
+        }
     }
 
     /// Refuses to message the agent of a design system or design another
@@ -2433,8 +2521,9 @@ impl Daemon {
                 }
             }
             m::CHAT_STATE => {
-                let r: m::TerminalRef = params(p)?;
-                ok(self.chats.state(r.id).map_err(internal)?)
+                let r: m::ChatStateAsk = params(p)?;
+                let state = if r.last_reply { self.chats.state_with_last_reply(r.id) } else { self.chats.state(r.id) };
+                ok(state.map_err(internal)?.newest_within(m::CHAT_STATE_BYTES))
             }
             m::CHAT_SUMMARIES => ok(self
                 .chats
@@ -2687,7 +2776,14 @@ impl Daemon {
                 }
                 Box::pin(self.forward(conn, params(p)?)).await
             }
-            m::SESSION_OPEN | m::SESSION_OFFER | m::SESSION_CHAT | m::SESSION_TRANSCRIPT | m::SESSION_CHECKPOINT | m::SESSION_EVENT | m::SESSION_TAKE | m::SESSION_GIVE_BACK | m::SESSION_TRANSCRIPT_FETCH | m::SESSION_YIELD | m::SESSION_PIN | m::SESSION_FILES => {
+            m::SESSION_OPEN | m::SESSION_OFFER | m::SESSION_CHAT | m::SESSION_CHAT_PACK | m::SESSION_TRANSCRIPT | m::SESSION_CHECKPOINT | m::SESSION_EVENT | m::SESSION_TAKE | m::SESSION_GIVE_BACK | m::SESSION_TRANSCRIPT_FETCH | m::SESSION_CHAT_FETCH | m::SESSION_YIELD | m::SESSION_PIN | m::SESSION_FILES => {
+                // Tests only: a central host from before long chats.
+                if method == m::SESSION_CHAT_PACK && std::env::var_os("MOONLET_TEST_BEFORE_CHAT_PACK").is_some() {
+                    return Err(RpcError::new("forbidden", WORKER_LINK_ONLY));
+                }
+                // Taken before any check, so a refused one is dropped.
+                let chat = p.get("pack").filter(|_| method == m::SESSION_CHAT_PACK).and_then(Value::as_u64);
+                let chat = chat.and_then(|t| conn.take_pack(u32::try_from(t).ok()?));
                 // Only a linked Mac's daemon, as for `design.offer` (X72).
                 let refused = || RpcError::new("forbidden", "only a member of the account sends its sessions");
                 let device = conn.phone.as_deref().ok_or_else(refused)?;
@@ -2701,6 +2797,8 @@ impl Daemon {
                     ok(self.session_copies.opened(&worker, params(p)?).await?)
                 } else if method == m::SESSION_CHAT {
                     ok(self.session_copies.chat_offered(&worker, params(p)?)?)
+                } else if method == m::SESSION_CHAT_PACK {
+                    ok(self.session_copies.chat_pack_offered(&worker, params(p)?, chat)?)
                 } else if method == m::SESSION_TRANSCRIPT {
                     let r: m::SessionTranscript = params(p)?;
                     let bytes = conn.take_pack(r.pack).ok_or_else(|| RpcError::new("invalid_params", "the bytes did not arrive"))?;
@@ -2786,6 +2884,9 @@ impl Daemon {
                     let bytes = self.session_copies.transcript_bytes(&worker, &r)?;
                     let pack = if bytes.is_empty() { None } else { Some(conn.send_pack(&bytes)?) };
                     ok(m::SessionTranscriptFetched { pack })
+                } else if method == m::SESSION_CHAT_FETCH {
+                    let chat = self.session_copies.given_chat(&worker, &params(p)?)?;
+                    ok(m::SessionChatFetched { pack: conn.send_pack(&chat)? })
                 } else if method == m::SESSION_EVENT {
                     ok(self.session_copies.event_offered(&worker, params(p)?)?)
                 } else if method == m::SESSION_CHECKPOINT {
@@ -3061,7 +3162,7 @@ impl Daemon {
                     ok(m::DesignFetched { pack })
                 }
             }
-            m::FOLDER_OFFER | m::FOLDER_PUT | m::FOLDER_FETCH => self.handle_folder(conn, method, p).await,
+            m::FOLDER_OFFER | m::FOLDER_PUT | m::FOLDER_FETCH | m::FOLDER_DAYS | m::FOLDER_DAY => self.handle_folder(conn, method, p).await,
             method if method.starts_with("design.") => self.handle_design(conn, method, p).await,
             m::REPO_GH_STATUS => ok(moonlet_core::repo_clone::gh_status().await),
             m::REPO_LOOKUP => {
@@ -3149,6 +3250,35 @@ impl Daemon {
                 ok(self.heavy.set(&r.project, &r.heavy)?)
             }
             // An agent could otherwise approve the commands it adds (X62).
+            // The team's wiki between the Macs (X142 9b): the moonlet app's
+            // alone, never a cloud machine's.
+            m::TEAM_SET_FILES | m::TEAM_PURGE_FOLDER => {
+                self.app_or_paired_mac(conn, "the team's files")?;
+                if conn.cloud.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err(RpcError::new("forbidden", "only the moonlet app manages the team's files"));
+                }
+                let sessions = self.sessions.clone();
+                if method == m::TEAM_SET_FILES {
+                    let r: m::TeamSetFiles = params(p)?;
+                    blocking(move || sessions.set_team_files(&r.workspace, r.enabled)).await?;
+                } else {
+                    let r: m::TeamPurgeFolder = params(p)?;
+                    let Some(mut clock) = self.sessions.clock_fork() else {
+                        return Err(RpcError::new("no_account", "this host shares no account"));
+                    };
+                    let through = clock.stamp_now(now_ms());
+                    self.sessions.clock_join(&clock);
+                    blocking(move || {
+                        // Refuses a workspace this host does not have.
+                        sessions.wiki_shared(&r.workspace)?;
+                        sessions.purge_folder("wiki", &r.workspace, r.path.as_deref(), through)
+                    })
+                    .await?;
+                }
+                // A round takes it in at once.
+                self.wiki_kick.notify_one();
+                ok(true)
+            }
             m::HEAVY_APPROVE => {
                 self.app_or_paired_mac(conn, "heavy commands")?;
                 let r: m::HeavyApprove = params(p)?;
@@ -3531,7 +3661,7 @@ impl Daemon {
             // that is only a worker link.
             m::WORKER_CREDENTIAL => {
                 // Tests only: a central host from before worker links.
-                if std::env::var_os("MOONLET_TEST_BEFORE_WORKER_LINKS").is_some() {
+                if test_skips("MOONLET_TEST_BEFORE_WORKER_LINKS") {
                     return Err(RpcError::new("unknown_method", format!("unknown method {method}")));
                 }
                 let refused = || RpcError::new("forbidden", "only a paired Mac's daemon asks for a worker link");
@@ -3540,7 +3670,10 @@ impl Daemon {
                     return Err(refused());
                 }
                 let r: m::WorkerCredential = params(p)?;
-                let token = self.mobile.worker_credential(device, r.replace)?;
+                let (token, gone) = self.mobile.worker_credential(device, r.replace, r.worker)?;
+                // The ids the Mac's earlier links held stay the Mac's, for
+                // its new link to take over.
+                self.workers.hand_over(&gone, device);
                 ok(m::WorkerCredentialGiven { token })
             }
             m::WORKER_LIST => ok(self.workers.list()),
@@ -3625,8 +3758,7 @@ impl Daemon {
                 // member may claim: they are no secret, as every version
                 // names them.
                 let sent = r.changes.len();
-                let own: Vec<String> = self.sessions.account_names().iter().filter_map(|n| log_owner(n).map(String::from)).collect();
-                let claims_this_host = worker == self.link.info().worker.id || own.contains(&worker);
+                let claims_this_host = self.claims_this_host(&worker);
                 r.changes.retain(|c| !claims_this_host && log_owner(&c.stamp.member) == Some(worker.as_str()));
                 if r.changes.len() < sent {
                     tracing::warn!(worker = %worker, "dropped {} account changes stamped as another member", sent - r.changes.len());
@@ -3695,6 +3827,15 @@ impl Daemon {
                     Some(_) => {}
                 }
                 let mut r: m::WorkerRegister = params(p)?;
+                // A worker id of this host's own, now or before, is never
+                // another Mac's: every gate that takes a linked worker
+                // would take it for this host.
+                // Tests only: links a worker under this host's own id, so the
+                // gates behind it can be shown to refuse one.
+                let skip = test_skips("MOONLET_TEST_REGISTER_OWN_ID");
+                if !skip && self.claims_this_host(&r.id) {
+                    return Err(RpcError::new("forbidden", "that worker id is this host's own"));
+                }
                 // Only a member of the account runs other members' commands:
                 // never a cloud machine, whatever it says (X89).
                 let cloud = conn.cloud.load(std::sync::atomic::Ordering::Relaxed)
@@ -3709,8 +3850,23 @@ impl Daemon {
                 // A Mac's worker link takes over the worker ids its paired
                 // token registered: they are the same Mac's.
                 let mac = self.mobile.minted_by(device);
+                // A Mac registers only the id its link was made for, or one
+                // it holds already; a cloud machine the one its record keeps.
+                // Tests only: a central host from before this rule, which
+                // took any id first come.
+                let first_come = test_skips("MOONLET_TEST_FIRST_COME") || test_skips("MOONLET_TEST_BEFORE_WORKER_LINKS");
+                let bind = if first_come {
+                    crate::workers::Bind::Any
+                } else if let Some(machine) = self.machines.machine_of(device) {
+                    // A cloud machine: the id its record keeps, once it has one.
+                    self.machines.worker_of(&machine).map_or(crate::workers::Bind::Any, crate::workers::Bind::To)
+                } else if self.mobile.kind_of(device) != Some(m::DeviceKind::Desktop) {
+                    crate::workers::Bind::Any
+                } else {
+                    self.mobile.link_made_for(device).map_or_else(|| crate::workers::Bind::Held(mac.clone()), crate::workers::Bind::To)
+                };
                 self.workers
-                    .register(conn.clone(), device, r, |owner| mobile.holds_ids_of(owner) && mac.as_deref() != Some(owner))?;
+                    .register(conn.clone(), device, r, bind, |owner| mobile.holds_ids_of(owner) && mac.as_deref() != Some(owner))?;
                 self.sync.worker_linked(&id);
                 if let Some(machine) = self.machines.machine_of(device) {
                     self.machines.registered(&machine, &id);
@@ -3849,6 +4005,25 @@ impl Daemon {
         }
     }
 
+    /// What a synced folder's request of `workspace` needs of the account,
+    /// with a fork of its clock: an account gone meanwhile stamps nothing.
+    fn folder_account(&self) -> Result<crate::team_files::Account, RpcError> {
+        Ok(crate::team_files::Account {
+            team: self.sessions.team_root(),
+            workspaces: self.sessions.list_workspaces().into_iter().map(|w| w.id).collect(),
+            purges: self.sessions.folder_purges(),
+            clock: self.sessions.clock_fork().ok_or_else(|| RpcError::new("no_account", "this host shares no account"))?,
+        })
+    }
+
+    /// Whether `worker`, a linked worker's id, is one of this host's own:
+    /// its current id, or one its account's logs were named after. Those
+    /// ids are no secret, as every version names them, so no member may
+    /// claim one.
+    fn claims_this_host(&self, worker: &str) -> bool {
+        worker == self.link.info().worker.id || self.sessions.account_names().iter().any(|n| log_owner(n) == Some(worker))
+    }
+
     /// A member's synced folder on its central host (X142 6c): `folder.*`
     /// from a linked Mac's daemon only, as design copies (X71), for a
     /// workspace this host knows with team files on. An offer is checked
@@ -3863,6 +4038,14 @@ impl Daemon {
         let mac = self.mobile.kind_of(device) == Some(m::DeviceKind::Desktop);
         let cloud = conn.cloud.load(std::sync::atomic::Ordering::Relaxed);
         let worker = self.workers.worker_on(conn.id).filter(|_| mac && !cloud).ok_or_else(refused)?;
+        // A worker id of this host's own is never a member's: what it
+        // offered would count as this host's.
+        if self.claims_this_host(&worker) {
+            return Err(refused());
+        }
+        if !self.folder_rate.allow(&worker, method, moonlet_core::account::now_ms()) {
+            return Err(RpcError::new("busy", "too many synced folder requests from this Mac; it tries again shortly"));
+        }
         if !self.sessions.has_account() {
             return Err(RpcError::new("no_account", "this host shares no account"));
         }
@@ -3874,13 +4057,9 @@ impl Daemon {
         if !self.sessions.team_files_enabled(&folder.workspace) {
             return Err(RpcError::new("forbidden", "team files are off for that workspace"));
         }
-        let account = || crate::team_files::Account {
-            team: self.sessions.team_root(),
-            workspaces: self.sessions.list_workspaces().into_iter().map(|w| w.id).collect(),
-            projects: self.sessions.workspace_project_names(&folder.workspace),
-            purges: self.sessions.folder_purges(),
-            clock: self.sessions.clock_fork().unwrap_or_else(|| moonlet_core::account::Log::new("")),
-        };
+        // Stamped on a fork of the account's clock: an account gone since
+        // the check above stamps nothing.
+        let account = || self.folder_account();
         match method {
             m::FOLDER_OFFER => {
                 let r: m::FolderOffer = params(p)?;
@@ -3903,6 +4082,10 @@ impl Daemon {
                     .ok_or_else(|| RpcError::new("forbidden", "the account has not heard from this Mac yet"))?;
                 let join = |clock: &moonlet_core::account::Log| self.sessions.clock_join(clock);
                 let out = self.team_folders.put(&folder.kind, &folder.workspace, account, join, from, members, pack).await;
+                // Its own wiki takes the change in at once.
+                if out.is_ok() {
+                    self.wiki_kick.notify_one();
+                }
                 let folders = self.team_folders.clone();
                 tokio::spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
@@ -3911,21 +4094,145 @@ impl Daemon {
                 out?;
                 ok(true)
             }
+            // The central host's copies of the wiki by day (X142 9a).
+            m::FOLDER_DAYS | m::FOLDER_DAY => {
+                if folder.kind != "wiki" {
+                    return Err(RpcError::new("invalid_params", "no days are kept of that folder"));
+                }
+                let (shared, projects) = self.sessions.wiki_shared(&folder.workspace).map_err(|_| RpcError::new("invalid_params", "this synced folder cannot be opened"))?;
+                let digests = self.wiki_days.clone();
+                let ws = folder.workspace.clone();
+                let purges = self.sessions.folder_purges();
+                if method == m::FOLDER_DAYS {
+                    let days = tokio::task::spawn_blocking(move || {
+                        let days = moonlet_core::team_memory::wiki_days(&shared);
+                        days.into_iter()
+                            .take(moonlet_core::team_memory::NIGHTS_KEPT)
+                            // A day it cannot read is listed with no digest,
+                            // so no member drops its copy of it.
+                            .map(|day| m::FolderDay { digest: digests.of(&ws, &shared, &projects, &day, Some(&purges)).unwrap_or_default(), day })
+                            .collect::<Vec<_>>()
+                    })
+                    .await
+                    .map_err(|e| RpcError::new("internal", e.to_string()))?;
+                    return ok(m::FolderDays { days });
+                }
+                let r: m::FolderDayFetch = params(p)?;
+                if r.transfer & moonlet_proto::RECEIVER_NAMED == 0 {
+                    return Err(RpcError::new("invalid_params", "a fetch names a transfer its member receives"));
+                }
+                if !moonlet_core::team_memory::is_day(&r.day) {
+                    return Err(RpcError::new("invalid_params", "no such day"));
+                }
+                let bundle = tokio::task::spawn_blocking(move || crate::team_files::day_bundle(&shared, &projects, &r.day, &ws, &purges))
+                    .await
+                    .map_err(|e| RpcError::new("internal", e.to_string()))?
+                    // Fixed words: the error may name this host's paths.
+                    .map_err(|_| RpcError::new("invalid_params", "no copy of that day"))?;
+                if bundle.len() as u64 > FOLDER_BUNDLE_CAP {
+                    return Err(RpcError::new("too_large", format!("a synced folder's bundle is at most {FOLDER_BUNDLE_CAP} bytes")));
+                }
+                conn.send_pack_as(r.transfer, &bundle)?;
+                ok(m::FolderFetched { pack: r.transfer })
+            }
             _ => {
                 let r: m::FolderFetch = params(p)?;
+                if r.transfer & moonlet_proto::RECEIVER_NAMED == 0 {
+                    return Err(RpcError::new("invalid_params", "a fetch names a transfer its member receives"));
+                }
                 if r.have.len() > moonlet_core::synced_folder::MAX_FILES {
                     return Err(RpcError::new("invalid_params", "too many blobs named"));
                 }
                 let have = r
                     .have
                     .iter()
-                    .map(|h| blob_of(h).ok_or_else(|| RpcError::new("invalid_params", "a blob is named by its SHA-256 in hex")))
+                    .map(|h| moonlet_core::hash::sha256_from_hex(h).map(moonlet_core::synced_folder::Blob).ok_or_else(|| RpcError::new("invalid_params", "a blob is named by its SHA-256 in hex")))
                     .collect::<Result<_, _>>()?;
                 let join = |clock: &moonlet_core::account::Log| self.sessions.clock_join(clock);
-                let out = self.team_folders.fetch(&folder.kind, &folder.workspace, account, join, have).await;
-                ok(m::FolderFetched { pack: conn.send_pack(&out?)? })
+                let bundle = self.team_folders.fetch(&folder.kind, &folder.workspace, account, join, have).await?;
+                if bundle.len() as u64 > FOLDER_BUNDLE_CAP {
+                    return Err(RpcError::new("too_large", format!("a synced folder's bundle is at most {FOLDER_BUNDLE_CAP} bytes")));
+                }
+                conn.send_pack_as(r.transfer, &bundle)?;
+                ok(m::FolderFetched { pack: r.transfer })
             }
         }
+    }
+
+    /// Whether the app is shown the sync of workspace `ws`'s wiki (X142
+    /// 10a): its team files are on, and this is no cloud machine.
+    fn shows_wiki_sync(&self, ws: &str) -> bool {
+        self.sessions.has_account() && self.sessions.team_files_enabled(ws) && !self.link.info().worker.cloud
+    }
+
+    /// The manifest this host holds of workspace `ws`'s wiki: a member's
+    /// after its last round, or the central host's head.
+    fn wiki_manifest(&self, ws: &str) -> moonlet_core::synced_folder::Manifest {
+        match self.link.info().central.is_some() {
+            true => self.member_folders.view(ws).unwrap_or_default().files,
+            false => self.team_folders.view(ws).unwrap_or_default(),
+        }
+    }
+
+    /// This central host's paired Macs that are not linked now, by name
+    /// (X142 11): never a cloud machine, nor a Mac paired no more, whose
+    /// record the account keeps.
+    fn offline_macs(&self, names: &std::collections::BTreeMap<String, String>) -> Vec<moonlet_proto::types::WikiOffline> {
+        let away = self.workers.away().into_iter().filter(|(id, device, _)| self.mobile.kind_of(device) == Some(m::DeviceKind::Desktop) && !self.claims_this_host(id));
+        let mut out: Vec<_> = away.filter_map(|(id, _, since)| Some(moonlet_proto::types::WikiOffline { host: names.get(&id)?.clone(), since })).collect();
+        out.sort_by(|a, b| a.host.cmp(&b.host));
+        out
+    }
+
+    /// The copies set aside the app's list of workspace `ws`'s wiki has, by
+    /// id (X142 11).
+    fn listed_copies(&self, ws: &str, projects: &[String]) -> Vec<String> {
+        if !self.shows_wiki_sync(ws) {
+            return Vec::new();
+        }
+        copies_set_aside(&self.wiki_manifest(ws), projects, &Default::default()).into_iter().map(|a| a.id).collect()
+    }
+
+    /// Adds to the app's list of workspace `ws`'s wiki whether its team
+    /// files are on (X142 12), and what its sync knows
+    /// with them on (X142 10a): who changed each page last, a page
+    /// changed on two hosts and its copy set aside, the copies set aside,
+    /// the names no host sends, and, on a member not in step, the line
+    /// saying so.
+    async fn wiki_marks(self: &Arc<Self>, ws: &str, list: &mut moonlet_proto::types::WikiList) {
+        use moonlet_proto::types::{WikiChange, WikiSync};
+        let on = self.shows_wiki_sync(ws);
+        list.team_files = Some(on);
+        if !on {
+            return;
+        }
+        let names = self.sessions.member_names();
+        if let Some(central) = self.link.info().central {
+            let view = self.member_folders.view(ws).unwrap_or_default();
+            // Linked to a central host that keeps no folders (before 6c):
+            // no sync to speak of, not offline.
+            let state = match (self.link.connected(), self.link.folders_host().is_some()) {
+                (false, _) => Some("offline"),
+                (true, true) if !view.in_step => Some("catching_up"),
+                _ => None,
+            };
+            if let Some(state) = state {
+                list.sync = Some(WikiSync { state: state.into(), since: view.in_step_at, host: central.name });
+            }
+        } else {
+            list.offline_hosts = self.offline_macs(&names);
+        }
+        let files = self.wiki_manifest(ws);
+        let marks = moonlet_core::synced_transfer::marks(&files);
+        let Ok((shared, projects)) = self.sessions.wiki_shared(ws) else { return };
+        for page in &mut list.pages {
+            if let Some(v) = files.get(&page.path) {
+                page.latest = Some(WikiChange { host: host_of(&names, &v.stamp.member), at: v.stamp.ms });
+            }
+            page.two_hosts = marks.get(&page.path).and_then(|ids| ids.iter().next().cloned());
+        }
+        list.set_aside = copies_set_aside(&files, &projects, &names);
+        list.bad_names = tokio::task::spawn_blocking(move || moonlet_core::team_memory::wiki_bad_names(&shared, &projects)).await.unwrap_or_default();
     }
 
     /// Design systems (X64).
@@ -4073,7 +4380,13 @@ impl Daemon {
                 // After a start running now, so its agent is the one stopped.
                 let lock = self.design_lock(&r.workspace, &r.slug);
                 let _held = lock.lock().await;
-                self.stop_sync_agent(&r.workspace, &r.slug);
+                // Gone before its folder is: an agent on its way out may
+                // still write there.
+                if let Some(id) = self.agent_of(&r.workspace, &r.slug) {
+                    self.chats.stop_until_gone(id).await;
+                    // Drops the terminal record; its chat is already gone.
+                    let _ = self.terminals.kill(id, true);
+                }
                 blocking(move || store.remove_system(&r.workspace, &r.slug)).await?;
                 ok(true)
             }
@@ -5514,6 +5827,13 @@ impl Daemon {
             loop {
                 tick.tick().await;
                 let sessions = d.sessions.clone();
+                // A member's wiki of a workspace with team files on takes
+                // its days from its central host, not from its own copy (X142 9a).
+                let from_central: std::collections::HashSet<String> = if d.link.folders_host().is_some() && !d.link.info().worker.cloud && sessions.has_account() {
+                    sessions.list_workspaces().into_iter().map(|w| w.id).filter(|ws| sessions.team_files_enabled(ws)).collect()
+                } else {
+                    Default::default()
+                };
                 // Chats are read and files written: off the async workers.
                 let _ = tokio::task::spawn_blocking(move || {
                     sessions.sample_team_spend();
@@ -5523,7 +5843,7 @@ impl Daemon {
                     // Memory is gone through at night (X133).
                     sessions.run_nightly(now, offset);
                     // Each workspace's wiki is copied once a day (X142).
-                    sessions.copy_wikis(now, offset);
+                    sessions.copy_wikis(now, offset, &|ws| from_central.contains(ws));
                     // And its index catches up with its pages (X142 5f).
                     sessions.index_wikis();
                     // What a teammate's sessions ask goes to the teammate that approves it (X137).
@@ -5543,6 +5863,258 @@ impl Daemon {
                 }
             }
         });
+    }
+
+    /// Each workspace's wiki goes between the Macs (X142 8): a round
+    /// [`wiki_quiet`] after a page change, every [`wiki_every`], at once
+    /// after a wake, when the link comes up and when its first account
+    /// exchange is done, and on the central host when it took a member's
+    /// change. Every [`wiki_reread`] each page
+    /// is read again, not only those whose size or times changed. Runs for
+    /// the daemon's life, one round at a time.
+    pub fn follow_wiki(self: &Arc<Self>) {
+        let kick = self.wiki_kick.clone();
+        let watch = moonlet_core::fs::Watchers::new(Arc::new({
+            let kick = kick.clone();
+            move |msg| {
+                // Only a change a round can send: not a `.DS_Store`, an
+                // editor's swap file or a file outside a wiki.
+                if let Message::Event { name, data } = msg
+                    && name == m::EV_FS_CHANGED
+                    && let Ok(changed) = serde_json::from_value::<m::FsChanged>(data)
+                    && changed.paths.iter().any(|p| {
+                        std::path::Path::new(p)
+                            .strip_prefix(&changed.root)
+                            .is_ok_and(|rel| moonlet_core::team_memory::touches_wiki(&rel.to_string_lossy()))
+                    })
+                {
+                    kick.notify_one();
+                }
+            }
+        }));
+        // Back on the link: what changed meanwhile, at once.
+        self.link.on_link_up({
+            let (kick, folders) = (kick.clone(), self.member_folders.clone());
+            move || {
+                // Catching up until its next round is done (X142 10a).
+                folders.link_back();
+                kick.notify_one()
+            }
+        });
+        // What the account's other hosts changed meanwhile, such as team
+        // files turned on (X142 11): known only after the round the link's
+        // return started.
+        self.link.on_account_in_step({
+            let kick = kick.clone();
+            move || kick.notify_one()
+        });
+        let d = self.clone();
+        tokio::spawn(async move {
+            // Every workspace's wiki is under one folder: watched once it
+            // is there, looked for every 2 s until then.
+            let shared = d.sessions.team_root().join(".shared");
+            let mut watching = false;
+            // The Mac's steady clock: a wall clock set back never holds
+            // the next full read off.
+            let mut read_all_at = tokio::time::Instant::now();
+            loop {
+                if read_all_at.elapsed() >= wiki_reread() {
+                    d.member_folders.read_all_again().await;
+                    d.team_folders.read_all_again().await;
+                    d.wiki_days.clear();
+                    read_all_at = tokio::time::Instant::now();
+                }
+                let started = tokio::time::Instant::now();
+                // On a task of its own: a panic ends that round, never the
+                // wiki's loop.
+                let round = d.clone();
+                // Never the panic's words: they may name a page.
+                if let Err(e) = tokio::spawn(async move { round.keep_team_folders().await }).await {
+                    let how = if e.is_panic() { "it panicked" } else { "it was cancelled" };
+                    tracing::warn!("a wiki round ended early: {how}");
+                }
+                let next = tokio::time::Instant::now() + wiki_every();
+                loop {
+                    if !watching {
+                        watching = shared.is_dir() && watch.watch(&shared.display().to_string(), WIKI_WATCH_CLIENT).is_ok();
+                    }
+                    let until = if watching { next } else { next.min(tokio::time::Instant::now() + std::time::Duration::from_secs(2)) };
+                    if tokio::time::timeout_at(until, kick.notified()).await.is_ok() || until >= next {
+                        break;
+                    }
+                }
+                // Whatever else changes meanwhile joins this round, and
+                // rounds stay the gap apart.
+                tokio::time::sleep(wiki_quiet()).await;
+                tokio::time::sleep_until(started + wiki_gap()).await;
+            }
+        });
+    }
+
+    /// Warns that a purge stopped workspace `ws`'s wiki, once for each
+    /// change of the purges: it stays so round after round (X142 11). Named
+    /// by the workspace's id, which says no page.
+    fn warn_of_stopped_wiki(&self, ws: &str, why: &str) {
+        if self.wiki_stopped.first(ws, &self.sessions.folder_purges()) {
+            tracing::warn!(workspace = %ws, "a wiki round did not complete: {why}");
+        }
+    }
+
+    /// Reads workspace `ws`'s wiki index again, and its days, when a purge
+    /// took pages of its wiki, which left them too (X142 12). `took` says
+    /// whether one did, of a round or a purge alone: none for one that
+    /// failed, which may have removed pages first, so any purge counts.
+    fn wiki_purged(&self, ws: &str, took: Option<bool>) {
+        if took.unwrap_or_else(|| !self.sessions.folder_purges().is_empty()) {
+            self.sessions.reload_wiki_index(ws);
+            self.wiki_days.clear();
+        }
+    }
+
+    /// The purges this host knows, carried out on each workspace's wiki
+    /// whose team files were turned off (X142 12): on its pages, store and
+    /// days, with no round, its central host linked or not. In the wiki's
+    /// loop, so never beside a round.
+    async fn purge_wikis_off(self: &Arc<Self>) {
+        let purges = self.sessions.folder_purges();
+        if purges.is_empty() {
+            return;
+        }
+        let workspaces: Vec<String> = self.sessions.list_workspaces().into_iter().map(|w| w.id).collect();
+        for ws in workspaces.iter().filter(|ws| self.sessions.team_files_turned_off(ws)) {
+            let Ok((shared, projects)) = self.sessions.wiki_shared(ws) else { continue };
+            let (index_dir, index_name) = self.sessions.wiki_index_place(ws);
+            let days_of = shared.clone();
+            // Whether a page went, or whether a page that stays stopped it.
+            let out = if self.link.info().central.is_some() {
+                let Some(clock) = self.sessions.clock_fork() else { continue };
+                let leftovers = index_dir.join("sync-leftovers");
+                let place = crate::team_files::Place { leftovers, team: self.sessions.team_root(), workspaces: workspaces.clone(), shared, projects, index_dir, index_name, purges: purges.clone(), clock };
+                let (out, clock) = self.member_folders.purge_alone(ws, place).await;
+                self.sessions.clock_join(&clock);
+                out.map_err(|e| (e.is::<moonlet_core::synced_transfer::PurgeStopped>(), format!("{e:#}")))
+            } else {
+                let place = crate::team_files::OwnPlace { shared, projects, index_dir, index_name };
+                let join = |clock: &moonlet_core::account::Log| self.sessions.clock_join(clock);
+                let out = self.team_folders.purge_alone(ws, || self.folder_account(), join, place).await;
+                out.map_err(|e| (e.code == crate::team_files::PURGE_STOPPED, e.message))
+            };
+            self.wiki_purged(ws, out.as_ref().ok().copied());
+            match out {
+                Ok(_) => {}
+                // Named by the workspace's id, which says no page.
+                Err((true, _)) if self.wiki_stopped.first(ws, &purges) => {
+                    tracing::warn!(workspace = %ws, "a purge cannot remove a page of a wiki that does not sync now; tried again until it can");
+                }
+                Err((true, _)) => {}
+                Err((false, why)) => tracing::info!("the purges of a wiki that does not sync now were not carried out: {why}"),
+            }
+            let (purges, days, ws) = (purges.clone(), self.wiki_days.clone(), ws.clone());
+            let _ = tokio::task::spawn_blocking(move || days.apply_purges(&ws, &days_of, &purges)).await;
+        }
+    }
+
+    /// One round of each workspace's wiki whose team files are on, with
+    /// the central host, when this Mac is a member whose central host keeps
+    /// synced folders; then every head waiting for its second is written
+    /// and, after the night hour, each kept as the night's copy (X142 6c).
+    async fn keep_team_folders(self: &Arc<Self>) {
+        let live: Vec<String> = self.sessions.list_workspaces().into_iter().map(|w| w.id).collect();
+        self.wiki_days.keep_workspaces(&moonlet_core::paths::home().join("wiki-days"), &live);
+        self.sessions.keep_wiki_indexes(&live);
+        crate::team_files::keep_records(&moonlet_core::paths::home().join("wiki-index"), &live);
+        let cloud = self.link.info().worker.cloud;
+        if let Some(host) = self.link.folders_host().filter(|_| !cloud && self.sessions.has_account()) {
+            let workspaces: Vec<String> = self.sessions.list_workspaces().into_iter().map(|w| w.id).collect();
+            for ws in workspaces.iter().filter(|ws| self.sessions.team_files_enabled(ws)) {
+                let Ok((shared, projects)) = self.sessions.wiki_shared(ws) else { continue };
+                // Test builds only: the first member round panics once, with
+                // the message given (X142 10c).
+                #[cfg(debug_assertions)]
+                if let Ok(message) = std::env::var("MOONLET_TEST_WIKI_PANIC_ONCE") {
+                    static PANICKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                    if !PANICKED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                        panic!("{message}");
+                    }
+                }
+                let Some(clock) = self.sessions.clock_fork() else { continue };
+                let (index_dir, index_name) = self.sessions.wiki_index_place(ws);
+                let leftovers = index_dir.join("sync-leftovers");
+                let day_records = index_dir.join(format!("wiki-days/{ws}.json"));
+                let place = crate::team_files::Place {
+                    leftovers,
+                    team: self.sessions.team_root(),
+                    workspaces: workspaces.clone(),
+                    shared,
+                    projects,
+                    index_dir,
+                    index_name,
+                    purges: self.sessions.folder_purges(),
+                    clock,
+                };
+                let days_place = (place.shared.clone(), place.projects.clone());
+                let (out, clock) = self.member_folders.round(ws, place, host.clone()).await;
+                self.sessions.clock_join(&clock);
+                self.wiki_purged(ws, out.as_ref().ok().map(|round| round.purged));
+                match out {
+                    Ok(round) => {
+                        if round.skipped > 0 {
+                            tracing::warn!(skipped = round.skipped, "a wiki round could not write some pages");
+                        }
+                    }
+                    // A workspace name says no page; the error names none.
+                    Err(e) if e.is::<moonlet_core::synced_transfer::PurgeStopped>() => self.warn_of_stopped_wiki(ws, &format!("{e:#}")),
+                    Err(e) => tracing::info!("a wiki round did not complete: {e:#}"),
+                }
+                // Its copies by day are the central host's (X142 9a).
+                let (shared, projects) = days_place;
+                let purges = self.sessions.folder_purges();
+                {
+                    let (shared, purges, days, ws) = (shared.clone(), purges.clone(), self.wiki_days.clone(), ws.clone());
+                    let _ = tokio::task::spawn_blocking(move || days.apply_purges(&ws, &shared, &purges)).await;
+                }
+                if let Err(e) = crate::team_files::follow_days(ws, day_records, shared, projects, purges, &host, &self.wiki_days).await {
+                    tracing::info!("the wiki's days did not catch up: {e:#}");
+                }
+            }
+        }
+        // The central host's own wiki, its teammates' pages, in the head
+        // it holds for the members (X142 6c-central).
+        if self.link.info().central.is_none() && !cloud && self.sessions.has_account() {
+            for ws in self.sessions.list_workspaces().into_iter().map(|w| w.id).filter(|ws| self.sessions.team_files_enabled(ws)) {
+                let Ok((shared, projects)) = self.sessions.wiki_shared(&ws) else { continue };
+                let Some((members, me)) = self.sessions.folder_logs() else { continue };
+                let (index_dir, index_name) = self.sessions.wiki_index_place(&ws);
+                {
+                    let (shared, purges, days, ws) = (shared.clone(), self.sessions.folder_purges(), self.wiki_days.clone(), ws.clone());
+                    let _ = tokio::task::spawn_blocking(move || days.apply_purges(&ws, &shared, &purges)).await;
+                }
+                let place = crate::team_files::OwnPlace { shared, projects, index_dir, index_name };
+                let join = |clock: &moonlet_core::account::Log| self.sessions.clock_join(clock);
+                let out = self.team_folders.own_round(&ws, || self.folder_account(), join, place, members, me).await;
+                self.wiki_purged(&ws, out.as_ref().ok().map(|round| round.purged));
+                match out {
+                    Ok(round) => {
+                        if round.skipped > 0 {
+                            tracing::warn!(skipped = round.skipped, "a wiki round could not write some pages");
+                        }
+                    }
+                    // A workspace name says no page; the error names none.
+                    Err(e) if e.code == crate::team_files::PURGE_STOPPED => self.warn_of_stopped_wiki(&ws, &e.message),
+                    Err(e) => tracing::info!("the central host's own wiki round did not complete: {}", e.message),
+                }
+            }
+        }
+        if !cloud && self.sessions.has_account() {
+            self.purge_wikis_off().await;
+        }
+        let now = now_ms();
+        let night = moonlet_core::team_memory::wiki_copy_due(now, moonlet_core::team::local_offset_s(now));
+        self.member_folders.tick(night.as_deref()).await;
+        self.team_folders.flush().await;
+        if let Some(day) = night {
+            self.team_folders.night(&day).await;
+        }
     }
 
     /// Follows this host's sessions' PRs: archives a session once its PR
@@ -6338,7 +6910,7 @@ impl Daemon {
         // A takeover kept already, sent again (its answer was lost, or
         // the member has not heard yet): kept.
         if r.forced && text("owner").as_deref() == Some(worker) {
-            return Ok(m::SessionTaken { epoch, chats: Vec::new(), transcripts: Vec::new() });
+            return Ok(m::SessionTaken { epoch, chats: Vec::new(), transcripts: Vec::new(), apart: Vec::new() });
         }
         if epoch != r.epoch {
             return Err(RpcError::new("stale", "that session moved meanwhile"));
@@ -6365,6 +6937,21 @@ impl Daemon {
         }
         let pin = r.pin || (forced && pinned);
         let chats: Vec<moonlet_proto::TerminalId> = s.terminals.iter().copied().filter(|t| self.chats.is_chat(*t)).collect();
+        let read_chats = || -> Vec<m::SessionCopyChat> {
+            let state = |t: &moonlet_proto::TerminalId| self.chats.state(*t).ok().map(|state| m::SessionCopyChat { terminal: *t, state });
+            chats.iter().filter_map(state).collect()
+        };
+        // A member from before cannot get chats too long for the answer:
+        // refused while nothing has changed. A takeover reads no chats from
+        // the answer, so any member may make it.
+        let needs_answer = !r.chats_apart && !r.forced;
+        let too_large = || RpcError::new("too_large", "a chat of this session is too long for this Mac's version of moonlet: update it first");
+        if needs_answer {
+            let states = read_chats();
+            if crate::session_copies::too_long(&states, &self.session_copies.transcripts_of(&s, &states)) {
+                return Err(too_large());
+            }
+        }
         let running = chats
             .iter()
             .any(|t| self.chats.state(*t).is_ok_and(|st| matches!(st.status.as_str(), "working" | "blocked")));
@@ -6395,11 +6982,13 @@ impl Daemon {
                 let _ = self.chats.cut_off(*t);
             }
         }
-        let states: Vec<m::SessionCopyChat> = chats
-            .iter()
-            .filter_map(|t| self.chats.state(*t).ok().map(|state| m::SessionCopyChat { terminal: *t, state }))
-            .collect();
+        let states = read_chats();
         let transcripts = self.session_copies.transcripts_of(&s, &states);
+        // A turn that ran on can have made them too long since.
+        let apart = crate::session_copies::too_long(&states, &transcripts);
+        if apart && needs_answer {
+            return Err(too_large());
+        }
         // Its worktree is the member's copy from now on, on the copy's own
         // branch, so no branch of the session's name stays checked out here.
         let path = Path::new(&s.path);
@@ -6424,6 +7013,11 @@ impl Daemon {
             back().await;
             return Err(RpcError::new("busy", "a message came in as it moved; it moves when the turn ends"));
         }
+        // The member fetches the conversations from the profile the workspace
+        // uses now (X33).
+        for t in &chats {
+            self.chats.carry_to_current_profile(*t);
+        }
         // Given up only once the account names its new owner: otherwise it
         // stays this host's, as it was.
         if !self.sessions.set_session_owner(&r.session, worker, epoch + 1, pin.then_some(worker)) {
@@ -6440,7 +7034,8 @@ impl Daemon {
         self.took_with.lock().unwrap().remove(&r.session);
         // Its designs here become copies (X128).
         self.copies.kick();
-        Ok(m::SessionTaken { epoch: epoch + 1, chats: states, transcripts })
+        let (chats, apart) = if apart { (Vec::new(), states.iter().map(|c| c.terminal).collect()) } else { (states, Vec::new()) };
+        Ok(m::SessionTaken { epoch: epoch + 1, chats, transcripts, apart })
     }
 
     /// `session.bring` on a member (X73): takes the session the central
@@ -6492,7 +7087,7 @@ impl Daemon {
         let held = if returning { self.sync.hold(&r.session).await? } else { self.sync.hold_or_make(&r.session).await? };
         let host = self.link.host().ok_or_else(|| RpcError::new("unreachable", "the central host is not connected"))?;
         let epoch = epoch_of(Some(&record));
-        let ask = serde_json::to_value(m::SessionTake { session: r.session.clone(), epoch, now: r.now, pin, forced: false, returning })
+        let ask = serde_json::to_value(m::SessionTake { session: r.session.clone(), epoch, now: r.now, pin, forced: false, returning, chats_apart: true })
             .map_err(internal)?;
         // Written down before it is sent: a take whose answer is lost, or
         // cut off by a sleep or the daemon stopping, is finished or handed
@@ -6529,6 +7124,15 @@ impl Daemon {
             }
             Err::<m::SessionBrought, _>(e)
         };
+        // Chats too long for the answer are fetched before anything changes
+        // here: without all of them the session goes on there.
+        let mut chats = taken.chats;
+        for terminal in taken.apart {
+            match Self::fetch_chat(&host, &r.session, terminal).await {
+                Ok(chat) => chats.push(chat),
+                Err(e) => return give_back(e).await,
+            }
+        }
         // The central host's last files first: what it sent while the copy
         // was held never landed.
         let kept_on = match self.sync.catch_up(&held, !returning).await {
@@ -6591,7 +7195,7 @@ impl Daemon {
         // The message goes to the chat it was typed in, else the first.
         let mut first = None;
         let mut typed_in = None;
-        for chat in taken.chats {
+        for chat in chats {
             let started = self.sessions.continue_chat(&adopted, chat.state).map_err(internal)?;
             first.get_or_insert(started.id);
             if r.terminal == Some(chat.terminal) {
@@ -6609,6 +7213,18 @@ impl Daemon {
             tracing::warn!(session = %r.session, "cannot send the message it was brought for: {e:#}");
         }
         Ok(m::SessionBrought { session: self.sessions.session(&r.session).map_err(internal)?, kept_on })
+    }
+
+    /// Chat `terminal` of `session`, which the central host `host` just gave
+    /// this Mac, fetched from it (X73).
+    async fn fetch_chat(host: &moonlet_link::Host, session: &str, terminal: moonlet_proto::TerminalId) -> Result<m::SessionCopyChat, RpcError> {
+        let ask = m::SessionChatFetch { session: session.to_string(), terminal };
+        let fetched = host.request(m::SESSION_CHAT_FETCH, serde_json::to_value(ask).map_err(internal)?).await?;
+        let failed = |e: String| RpcError::new("failed", format!("cannot fetch a chat of the session: {e}"));
+        let fetched: m::SessionChatFetched = serde_json::from_value(fetched).map_err(|e| failed(e.to_string()))?;
+        let bytes = host.take_pack(fetched.pack).ok_or_else(|| failed("it did not arrive".to_string()))?;
+        let state = serde_json::from_slice(&bytes).map_err(|e| failed(format!("not a chat: {e}")))?;
+        Ok(m::SessionCopyChat { terminal, state })
     }
 
     /// Takes in `session`, with account record `record`, at worktree
@@ -6760,6 +7376,8 @@ impl Daemon {
                 }
             }
             Power::Wake => {
+                // The wiki catches up on what it missed asleep (X142 8).
+                self.wiki_kick.notify_one();
                 let sleeps = self.asleep.lock().unwrap().sleeps;
                 if sleeps == 0 {
                     return;
@@ -7126,7 +7744,7 @@ impl Daemon {
             let asked = host
                 .request(
                     m::SESSION_TAKE,
-                    serde_json::to_value(m::SessionTake { session: session.clone(), epoch: base, now: true, pin: false, forced: true, returning: false })
+                    serde_json::to_value(m::SessionTake { session: session.clone(), epoch: base, now: true, pin: false, forced: true, returning: false, chats_apart: true })
                         .unwrap_or_default(),
                 )
                 .await;
@@ -7214,14 +7832,18 @@ impl Daemon {
                     .ok()
                     .and_then(|id| self.session_copies.copy_chat(&r.session, id))
                     .ok_or_else(|| RpcError::new("not_found", "the copy has no such chat"))?;
-                ok(state)
+                ok(state.newest_within(m::CHAT_STATE_BYTES))
             }
             m::CHAT_SUMMARIES => {
                 let info = self.session_copies.copy_info(&r.session)?;
+                // Without their items, as this host's own (X40).
                 ok(info
                     .chats
                     .into_iter()
-                    .map(|c| serde_json::json!({ "id": c.terminal, "state": c.state }))
+                    .map(|mut c| {
+                        c.state.items.clear();
+                        serde_json::json!({ "id": c.terminal, "state": c.state })
+                    })
                     .collect::<Vec<_>>())
             }
             // The PR's status too, so the phone's PR tab is never left waiting.
@@ -9733,11 +10355,19 @@ impl Daemon {
             }
             m::TEAM_WIKI => {
                 let r: m::TeamWiki = params(p)?;
-                ok({ let w = self.sessions.clone(); blocking(move || w.team_wiki(&r.workspace)).await? })
+                let ws = r.workspace.clone();
+                let mut list = { let w = self.sessions.clone(); blocking(move || w.team_wiki(&r.workspace)).await? };
+                self.wiki_marks(&ws, &mut list).await;
+                ok(list)
             }
             m::TEAM_WIKI_READ => {
                 let r: m::TeamWikiPage = params(p)?;
-                ok({ let w = self.sessions.clone(); blocking(move || w.team_wiki_read(&r.workspace, &r.path)).await? })
+                if !r.path.starts_with("conflicts/") {
+                    return ok({ let w = self.sessions.clone(); blocking(move || w.team_wiki_read(&r.workspace, &r.path)).await? });
+                }
+                let (shared, projects) = self.sessions.wiki_shared(&r.workspace).map_err(store_error)?;
+                let listed = self.listed_copies(&r.workspace, &projects);
+                ok(blocking(move || moonlet_core::team_memory::wiki_read_copy(&shared, &r.path, &listed)).await?)
             }
             m::TEAM_WIKI_SEARCH => {
                 let r: m::TeamWikiSearch = params(p)?;

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use crate::account::Log;
-use crate::synced_folder::{Blob, Checked, Disk, Head, Manifest, Merged, Purges, Refused, Taken};
+use crate::synced_folder::{Aside, Behind, Blob, Checked, Disk, Head, Manifest, Merged, Purges, Refused, Taken, Version};
 use crate::synced_store::Store;
 
 /// The most a bundle's manifest takes: [`crate::synced_folder::MAX_FILES`]
@@ -124,7 +124,8 @@ pub struct Received {
 /// `store`. Its blobs wait in a quarantine beside the store and are moved
 /// in only once the whole offer is taken.
 pub fn receive(store: &Store, head: &mut Head, folder: &Folder, from: &str, bytes: &[u8], clock: &mut Log, now_ms: u64) -> Result<Received, Refused> {
-    use crate::synced_folder::{check, check_bundle, missing_in_offer, offer};
+    use crate::synced_folder::{check, check_bundle, merge_lines, missing_in_offer, offer_merging};
+    use sha2::Digest;
     let bundle = decode_bundle(bytes)?;
     check_bundle(&check(bundle.manifest.clone(), folder.is_file)?, &bundle.blobs)?;
     // Checked whole first: a purged version's blob is the offer's, not a
@@ -139,10 +140,28 @@ pub fn receive(store: &Store, head: &mut Head, folder: &Folder, from: &str, byte
         return Err(Refused::MissingBlob);
     }
     let mut taken = head.clone();
-    let merged = offer(&mut taken, &sent, from, folder.members, clock, now_ms)?;
+    // `index.md` met at once keeps the lines both sides added (X142 7b,
+    // U1); a merge past a page's 1 MiB sets the lost text aside instead.
+    let mut joined: BTreeMap<Blob, Vec<u8>> = BTreeMap::new();
+    let bytes_of = |b: &Blob| bundle.blobs.get(b).cloned().or_else(|| store.get(b));
+    let mut merge = |path: &str, kept: &Version, lost: &Version| {
+        if path != "index.md" {
+            return None;
+        }
+        let text = merge_lines(&bytes_of(&kept.blob?)?, &bytes_of(&lost.blob?)?)?;
+        if text.len() as u64 > crate::synced_store::BLOB_CAP {
+            return None;
+        }
+        let blob = Blob(sha2::Sha256::digest(&text).into());
+        joined.insert(blob, text);
+        Some(blob)
+    };
+    let merged = offer_merging(&mut taken, &sent, from, folder.members, clock, now_ms, &mut merge)?;
+    // Each blob once: a merge can come out as a text the offer carries.
+    let needed: BTreeSet<Blob> = needed.into_iter().chain(joined.keys().copied().filter(|b| store.len(b).is_none())).collect();
     // The live files and the copies set aside, each blob once.
     let live: BTreeSet<Blob> = taken.files.values().chain(merged.aside.iter().map(|(_, v)| v)).filter_map(|v| v.blob).collect();
-    let size = |b: &Blob| bundle.blobs.get(b).map(|bytes| bytes.len() as u64).or_else(|| store.len(b)).unwrap_or(0);
+    let size = |b: &Blob| bundle.blobs.get(b).or_else(|| joined.get(b)).map(|bytes| bytes.len() as u64).or_else(|| store.len(b)).unwrap_or(0);
     if live.iter().map(size).sum::<u64>() > folder.live_cap {
         return Err(Refused::Full);
     }
@@ -154,7 +173,8 @@ pub fn receive(store: &Store, head: &mut Head, folder: &Folder, from: &str, byte
         return Err(Refused::Full);
     }
     for b in &needed {
-        quarantine.hold(b, &bundle.blobs[b]).map_err(|_| Refused::NotKept)?;
+        let bytes = bundle.blobs.get(b).or_else(|| joined.get(b)).ok_or(Refused::MissingBlob)?;
+        quarantine.hold(b, bytes).map_err(|_| Refused::NotKept)?;
     }
     quarantine.take_in().map_err(|_| Refused::NotKept)?;
     *head = taken;
@@ -181,16 +201,176 @@ pub fn bundle_head(store: &Store, head: &Head, have: &BTreeSet<Blob>, is_file: &
     Ok(encode_bundle(&checked, &blobs))
 }
 
+/// What a member's last rounds read of its pages and wrote of their
+/// marks, kept between rounds while its daemon runs.
+#[derive(Debug, Clone, Default)]
+pub struct Seen {
+    /// Each page's stat, its blob without its marker lines, and the marks
+    /// whose line it starts with.
+    pages: BTreeMap<String, (crate::team_memory::PageStat, Blob, BTreeSet<String>)>,
+    /// The marks whose line this host wrote or found on its disk, by page:
+    /// only a line shown here can be deleted here.
+    shown: BTreeMap<String, BTreeSet<String>>,
+    /// The pages its manifest holds but its disk does not (X142 10d), kept
+    /// with the manifest in its store.
+    behind: Behind,
+    /// The projects this host knew at its last round, kept beside `behind`;
+    /// none when its store says nothing of them.
+    projects: Option<BTreeSet<String>>,
+    /// The purges its store was last cleaned by.
+    purged: Purges,
+}
+
+impl Seen {
+    pub fn new() -> Seen {
+        Seen::default()
+    }
+
+    /// Forgets what was read, so every page is read again.
+    pub fn clear(&mut self) {
+        self.pages.clear();
+    }
+
+    /// The seen of a host whose daemon starts: nothing read, and the pages
+    /// its store's record says it does not write.
+    pub fn starting(record: Head) -> Seen {
+        Seen { behind: record.behind, projects: record.projects, ..Seen::default() }
+    }
+
+    /// `files`, this host's manifest, as its store keeps it.
+    pub fn record(&self, files: &Manifest) -> Head {
+        Head { files: files.clone(), behind: self.behind.clone(), projects: self.projects.clone(), ..Head::default() }
+    }
+}
+
+/// The marked pages of a manifest (X142 7a): by page, the ids of the
+/// copies of it kept and not cleared.
+pub type Marks = BTreeMap<String, BTreeSet<String>>;
+
+/// The marks `m` holds.
+pub fn marks(m: &Manifest) -> Marks {
+    let mut out = Marks::new();
+    for (path, v) in m {
+        let id = path.strip_prefix("conflicts/").and_then(|p| p.strip_suffix(".md"));
+        if let (Some(a), Some(_), Some(id)) = (&v.of, v.blob, id)
+            && !a.cleared
+        {
+            out.entry(a.page.clone()).or_default().insert(id.to_string());
+        }
+    }
+    out
+}
+
+/// The line a page marked by copy `id` starts with on each host's disk,
+/// written by that host only (X142 7a, option a′): the page the head
+/// holds never has it.
+pub fn marker(id: &str) -> String {
+    format!("> **Changed on two hosts.** The other version is in `conflicts/{id}.md` in this wiki. Keep what you want from it here, then delete this line.")
+}
+
+/// The id of the marker line `line` is, trailing spaces, tabs and a
+/// carriage return aside.
+fn marker_id(line: &[u8]) -> Option<String> {
+    let line = std::str::from_utf8(line).ok()?.trim_end_matches([' ', '\t', '\r']);
+    let id = line.strip_prefix("> **Changed on two hosts.** The other version is in `conflicts/")?.get(..16)?;
+    (crate::synced_folder::is_set_aside(&format!("conflicts/{id}.md")) && line == marker(id)).then(|| id.to_string())
+}
+
+/// The leading marker lines of `bytes`: each one's id and where it ends.
+fn leading_marks(bytes: &[u8]) -> Vec<(String, usize)> {
+    let mut out = vec![];
+    let mut at = 0;
+    while at < bytes.len() {
+        let end = bytes[at..].iter().position(|b| *b == b'\n').map_or(bytes.len(), |i| at + i + 1);
+        let line = bytes[at..end].strip_suffix(b"\n").unwrap_or(&bytes[at..end]);
+        let Some(id) = marker_id(line) else { break };
+        out.push((id, end));
+        at = end;
+    }
+    out
+}
+
+/// A page's bytes as the head holds it: the leading marker lines of the
+/// marks in `strip` taken off. Gives too the marks whose line it starts
+/// with.
+fn unmark<'b>(bytes: &'b [u8], strip: Option<&BTreeSet<String>>) -> (BTreeSet<String>, &'b [u8]) {
+    let lines = leading_marks(bytes);
+    let on_disk = lines.iter().map(|(id, _)| id.clone()).collect();
+    let cut = lines.iter().take_while(|(id, _)| strip.is_some_and(|s| s.contains(id))).last().map_or(0, |(_, end)| *end);
+    (on_disk, &bytes[cut..])
+}
+
+/// `text` with the marker lines of `marks` before it, as many as fit in
+/// [`crate::synced_store::MARK_ROOM`]; and the marks whose line it holds.
+/// A mark left out is written once one before it is cleared.
+fn with_marks(marks: Option<&BTreeSet<String>>, text: &[u8]) -> (Vec<u8>, BTreeSet<String>) {
+    let (mut out, mut written) = (Vec::new(), BTreeSet::new());
+    for id in marks.into_iter().flatten() {
+        let line = format!("{}\n", marker(id));
+        if (out.len() + line.len()) as u64 > crate::synced_store::MARK_ROOM {
+            break;
+        }
+        out.extend_from_slice(line.as_bytes());
+        written.insert(id.clone());
+    }
+    out.extend_from_slice(text);
+    (out, written)
+}
+
 /// The member side before it [detects](crate::synced_folder::detect):
 /// the wiki's pages in `shared` as they are on disk, each read through no
-/// link and kept in `store`. Refused whole when a page is past 1 MiB or
-/// the pages pass [`crate::synced_store::WIKI_CAP`]: the wiki is over size.
-pub fn snapshot(store: &Store, shared: &std::path::Path, projects: &[String]) -> anyhow::Result<Disk> {
-    let mut disk = Disk::new();
-    for (path, bytes) in crate::team_memory::wiki_files(shared, projects)? {
-        disk.insert(path, store.put(&bytes)?);
+/// link and kept in `store` without the marker lines of `marks`. A page
+/// whose size, change time and inode are as `seen` holds them, its blob
+/// still kept, is not read again; `seen` is then what this read saw.
+/// Refused whole when a page is past 1 MiB or the pages pass
+/// [`crate::synced_store::WIKI_CAP`]: the wiki is over size.
+pub fn snapshot(store: &Store, shared: &std::path::Path, projects: &[String], seen: &mut Seen, marks: &Marks) -> anyhow::Result<Disk> {
+    let same = |path: &str, stat| seen.pages.get(path).is_some_and(|(s, b, _)| *s == stat && store.len(b).is_some());
+    let files = crate::team_memory::wiki_files(shared, projects, &same)?;
+    let (mut disk, mut now) = (Disk::new(), BTreeMap::new());
+    for (path, (stat, bytes)) in files {
+        let (blob, on_disk) = match bytes {
+            Some(bytes) => {
+                let (on_disk, clean) = unmark(&bytes, marks.get(&path));
+                if clean.len() as u64 > crate::synced_store::BLOB_CAP {
+                    anyhow::bail!("a page of the wiki is past 1 MiB");
+                }
+                (store.put(clean)?, on_disk)
+            }
+            None => {
+                let (_, blob, on_disk) = &seen.pages[&path];
+                (*blob, on_disk.clone())
+            }
+        };
+        // A mark's line on the disk is shown here, whoever wrote it (a
+        // daemon that restarted wrote it before).
+        if let Some(m) = marks.get(&path) {
+            seen.shown.entry(path.clone()).or_default().extend(on_disk.intersection(m).cloned());
+        }
+        disk.insert(path.clone(), blob);
+        now.insert(path, (stat, blob, on_disk));
     }
+    seen.pages = now;
     Ok(disk)
+}
+
+/// The marks whose line this host showed and its disk lacks now: the
+/// teammate deleted it, so each is cleared on top of what `mine` holds.
+fn clears(seen: &mut Seen, mine: &Manifest, marks: &Marks, clock: &mut Log, now_ms: u64) -> Vec<(String, Version)> {
+    let mut out = vec![];
+    for (page, ids) in marks {
+        let on_disk = seen.pages.get(page).map(|(_, _, d)| d.clone()).unwrap_or_default();
+        let shown = seen.shown.entry(page.clone()).or_default();
+        for id in ids.iter().filter(|id| shown.contains(*id) && !on_disk.contains(*id)) {
+            let path = format!("conflicts/{id}.md");
+            if let Some(had) = mine.get(&path) {
+                let of = had.of.clone().map(|a| Aside { cleared: true, ..a });
+                out.push((path, Version { stamp: clock.stamp_now(now_ms), blob: had.blob, base: Some(had.stamp.clone()), of }));
+            }
+        }
+        shown.retain(|id| on_disk.contains(id));
+    }
+    out
 }
 
 /// The member side after it [took](crate::synced_folder::take) the head:
@@ -199,56 +379,543 @@ pub fn snapshot(store: &Store, shared: &std::path::Path, projects: &[String]) ->
 /// it [left out](crate::synced_folder::Taken::left_out), is removed, so the
 /// next detect does not offer it again as new (Kevin a112, B6). A page
 /// changed on disk since `disk` was read is left as it is; a page that
-/// cannot be written is skipped. Gives how many were skipped, for the log
-/// (a count, never a path).
-pub fn write_taken(store: &Store, shared: &std::path::Path, projects: &[String], disk: &Disk, taken: &Taken) -> anyhow::Result<usize> {
+/// cannot be written is skipped. Gives the paths skipped, for the round to
+/// keep at the version on disk (the log says only how many).
+pub fn write_taken(store: &Store, shared: &std::path::Path, projects: &[String], disk: &Disk, taken: &Taken, read: &Marks, seen: &mut Seen) -> anyhow::Result<BTreeSet<String>> {
     use crate::team_memory::{wiki_bytes, wiki_put, wiki_remove};
     use sha2::{Digest, Sha256};
     // A page changed since the round read it keeps the change: it is the
     // next round's to offer.
     let as_read = |path: &str| {
-        let now = wiki_bytes(shared, path, projects).map(|b| Blob(Sha256::digest(&b).into()));
+        let now = wiki_bytes(shared, path, projects).map(|b| Blob(Sha256::digest(unmark(&b, read.get(path)).1).into()));
         now.as_ref() == disk.get(path)
     };
-    // A page that cannot be written (a link planted at its path) is
-    // skipped, counted for the log, and the round goes on.
-    let mut skipped = 0;
-    for (path, v) in &taken.files {
-        let done = match v.blob {
-            Some(b) if disk.get(path) != Some(&b) && as_read(path) => {
-                let bytes = store.get(&b).ok_or_else(|| anyhow::anyhow!("a page's blob is not kept"))?;
-                wiki_put(shared, path, &bytes, projects)
-            }
-            None if disk.contains_key(path) && as_read(path) => wiki_remove(shared, path, projects),
-            _ => Ok(()),
-        };
-        skipped += usize::from(done.is_err());
+    // Each host writes the marks the head holds on its own disk (X142 7a).
+    let want = crate::synced_transfer::marks(&taken.files);
+    let lines_on_disk = |path: &str| seen.pages.get(path).map(|(_, _, d)| d.clone()).unwrap_or_default();
+    // Each blob to write is checked before any page is written: a round
+    // that cannot read one writes nothing, so its pages and its manifest
+    // stay as they were and none is offered as this host's own edit next
+    // round. Read again to write, so the whole wiki is never held at once.
+    let blob = |b: &Blob| store.get(b).ok_or_else(|| anyhow::anyhow!("a page's blob is not kept"));
+    // A page of a project this host does not know stays off its disk, and
+    // what the disk has of one stays as it is (X142 10d).
+    let known = |path: &str| crate::team_memory::is_synced_wiki_file(path, projects);
+    for (path, v) in taken.files.iter().filter(|(path, _)| known(path)) {
+        if let Some(b) = v.blob.filter(|b| disk.get(path) != Some(b)) {
+            blob(&b)?;
+        }
     }
-    for path in taken.left_out.iter().filter(|p| as_read(p)) {
-        skipped += usize::from(wiki_remove(shared, path, projects).is_err());
+    // A page that cannot be written (a link planted at its path) is
+    // skipped, and the round goes on.
+    let mut skipped = BTreeSet::new();
+    let mut shown = vec![];
+    for (path, v) in taken.files.iter().filter(|(path, _)| known(path)) {
+        let lines = want.get(path);
+        let done = match v.blob {
+            Some(b) if disk.get(path) != Some(&b) && as_read(path) => blob(&b).and_then(|bytes| {
+                let (page, written) = with_marks(lines, &bytes);
+                wiki_put(shared, path, &page, projects).map(|()| Some(written))
+            }),
+            // The page as it was, its marks changed: its lines only.
+            Some(_) if disk.contains_key(path) && lines_on_disk(path) != with_marks(lines, b"").1 && as_read(path) => {
+                let now = wiki_bytes(shared, path, projects).ok_or_else(|| anyhow::anyhow!("a page of the wiki cannot be read"));
+                now.and_then(|now| {
+                    let text = &now[leading_marks(&now).last().map_or(0, |(_, end)| *end)..];
+                    let (page, written) = with_marks(lines, text);
+                    wiki_put(shared, path, &page, projects).map(|()| Some(written))
+                })
+            }
+            None if disk.contains_key(path) && as_read(path) => wiki_remove(shared, path).map(|()| None),
+            _ => Ok(None),
+        };
+        match done {
+            Ok(Some(written)) => shown.push((path.clone(), written)),
+            Ok(None) => {}
+            Err(_) => {
+                skipped.insert(path.clone());
+            }
+        }
+    }
+    seen.shown.extend(shown);
+    for path in taken.left_out.iter().filter(|p| known(p) && as_read(p)) {
+        if wiki_remove(shared, path).is_err() {
+            skipped.insert(path.clone());
+        }
     }
     Ok(skipped)
+}
+
+/// Why a round stopped: a purge reaches a page that cannot be removed
+/// (X142 11). In the error's chain, so the daemon can tell it from others.
+#[derive(Debug)]
+pub struct PurgeStopped;
+
+impl std::fmt::Display for PurgeStopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a purge cannot remove a page, so this wiki stops syncing until it can")
+    }
+}
+
+/// Removes page `path` of the wiki in `shared` for a purge. One that cannot
+/// be removed stops the round, so nothing of it is offered; the error the
+/// daemon logs says so and names no page (X142 11).
+fn remove_purged(shared: &std::path::Path, path: &str) -> anyhow::Result<()> {
+    use anyhow::Context;
+    crate::team_memory::wiki_remove(shared, path).context(PurgeStopped)
+}
+
+/// The days' copies of the wiki in `shared`, held while a purge takes pages
+/// out of them and out of the wiki (X142 12): a copy made in between would
+/// keep a page for good.
+fn days_held(shared: &std::path::Path) -> anyhow::Result<crate::team_memory::HeldDays> {
+    use anyhow::Context;
+    let days = crate::team_memory::hold_days(shared).context(PurgeStopped)?;
+    days.context("the wiki is being copied for its day, so a purge is carried out at the next round")
 }
 
 /// The member side of the purges this host missed while away (Kevin B1),
 /// applied before it detects: each version of `mine` a purge removes is
 /// dropped, never set aside, its page removed from the wiki in `shared` and
 /// from this host's wiki index kept as `index_dir/index_name`. Gives the
-/// purges' hashes, all the log may say of them.
-pub fn apply_purges(mine: &mut Manifest, folder: &Folder, shared: &std::path::Path, projects: &[String], index_dir: &std::path::Path, index_name: &str) -> anyhow::Result<Vec<[u8; 32]>> {
+/// purges' hashes, all the log may say of them. A page of a project this
+/// host does not know goes too, and so does the older version of one that
+/// its disk still has (`behind`).
+///
+/// Each page leaves every day's copy of the wiki here too (X142 12): a host
+/// that hears of a purge late, or could not remove the page for a while,
+/// copied it each night meanwhile. `mine` names the pages until that is
+/// done, so a purge stopped on the way is done again. The index is saved
+/// without the pages that went by then all the same.
+pub fn apply_purges(mine: &mut Manifest, behind: &mut Behind, folder: &Folder, shared: &std::path::Path, index_dir: &std::path::Path, index_name: &str) -> anyhow::Result<Vec<[u8; 32]>> {
+    use anyhow::Context;
     let (kept, purged) = unpurged(mine.clone(), folder);
-    let gone: Vec<String> = mine.keys().filter(|p| !kept.contains_key(*p)).cloned().collect();
+    let old = |(path, held): (&String, &Option<Version>)| {
+        let covered = held.as_ref().is_some_and(|v| folder.purges.covering(folder.kind, folder.workspace, path, v).is_some());
+        covered.then(|| path.clone())
+    };
+    let gone: BTreeSet<String> = mine.keys().filter(|p| !kept.contains_key(*p)).cloned().chain(behind.iter().filter_map(old)).collect();
     let mut index = crate::team_memory::WikiIndex::load(index_dir, index_name);
     let mut forgot = false;
+    let mut remove = || -> anyhow::Result<()> {
+        if gone.is_empty() {
+            return Ok(());
+        }
+        let days = days_held(shared);
+        for path in &gone {
+            remove_purged(shared, path)?;
+            forgot |= index.forget(path);
+        }
+        // The wiki is rid of them whatever the days do.
+        let days = days?;
+        gone.iter().try_for_each(|path| days.remove(path)).context(PurgeStopped)
+    };
+    let removed = remove();
+    let saved = if forgot { index.save(index_dir, index_name) } else { Ok(()) };
+    removed?;
     for path in &gone {
-        crate::team_memory::wiki_remove(shared, path, projects)?;
-        forgot |= index.forget(path);
+        // The disk has none of it now; the manifest may hold a later one.
+        match kept.contains_key(path) {
+            true => behind.insert(path.clone(), None),
+            false => behind.remove(path),
+        };
     }
-    if forgot {
-        index.save(index_dir, index_name)?;
-    }
+    saved?;
     *mine = kept;
     Ok(purged)
+}
+
+/// A synced folder on a member host (X142 6c): its store, the folder it
+/// mirrors (`shared`, holding `wiki/`), the projects naming its pages, and
+/// where this host keeps its wiki index.
+pub struct Member<'a> {
+    pub store: &'a mut Store,
+    pub shared: &'a std::path::Path,
+    pub projects: &'a [String],
+    pub index_dir: &'a std::path::Path,
+    pub index_name: &'a str,
+    /// What its last round read, kept between rounds.
+    pub seen: &'a mut Seen,
+}
+
+/// A round's first half, what the member sends: the disk as it read it,
+/// the manifest it offers, that manifest as a bundle with the blobs of
+/// the pages changed since its last round, and every blob it holds for
+/// the head, for the fetch to leave out.
+#[derive(Debug, Clone)]
+pub struct Offer {
+    pub disk: Disk,
+    pub sent: Manifest,
+    pub bundle: Vec<u8>,
+    pub have: BTreeSet<Blob>,
+    /// The purges this host missed and applied first, by hash (Kevin B1).
+    pub purged: Vec<[u8; 32]>,
+    /// The marks whose lines the read took off its pages.
+    pub marks: Marks,
+}
+
+/// The purges in `folder` applied to a host's own pages before it detects
+/// what changed: to the versions `mine` and its record name
+/// ([`apply_purges`]), and, when the purges changed or a project is new to
+/// it, to the files neither names (X142 10d). Gives the purges' hashes.
+fn purge_pages(m: &mut Member, mine: &mut Manifest, folder: &Folder) -> anyhow::Result<Vec<[u8; 32]>> {
+    let mut purged = apply_purges(mine, &mut m.seen.behind, folder, m.shared, m.index_dir, m.index_name)?;
+    let new_project = m.projects.iter().any(|p| m.seen.projects.as_ref().is_none_or(|had| !had.contains(p)));
+    if m.seen.purged != *folder.purges || new_project {
+        let behind = &m.seen.behind;
+        // A record of none says no version of what is there, if anything.
+        let named = |path: &str| behind.get(path).map_or_else(|| mine.contains_key(path), Option::is_some);
+        purged.extend(purge_unnamed(m, folder, &named)?);
+    }
+    Ok(purged)
+}
+
+/// Removes each file in the wiki that no version is known of, as `named`
+/// says, and that a purge in `folder` reaches by when it changed (X142
+/// 10d): such as a page of a project this host does not know, left by a
+/// resync. Offered as new once the project is known, it would come back to
+/// every host. It leaves every day's copy first (X142 12), as only the file
+/// says that the page was here. Stopped on the way, the index is saved
+/// without the files that went all the same. Gives the purges' hashes.
+fn purge_unnamed(m: &Member, folder: &Folder, named: &dyn Fn(&str) -> bool) -> anyhow::Result<Vec<[u8; 32]>> {
+    use anyhow::Context;
+    if folder.purges.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (mut purged, mut forgot, mut days) = (Vec::new(), false, None);
+    let mut index = crate::team_memory::WikiIndex::load(m.index_dir, m.index_name);
+    let mut remove = |path: String| -> anyhow::Result<()> {
+        if named(&path) {
+            return Ok(());
+        }
+        let reached = || folder.purges.reaches_file(folder.kind, folder.workspace, &path, crate::team_memory::wiki_changed_ms(m.shared, &path)?);
+        if reached().is_none() {
+            return Ok(());
+        }
+        if days.is_none() {
+            days = Some(days_held(m.shared)?);
+        }
+        days.iter().try_for_each(|d| d.remove(&path)).context(PurgeStopped)?;
+        // Asked just before it is removed: one saved meanwhile stays.
+        let Some(hash) = reached() else { return Ok(()) };
+        remove_purged(m.shared, &path)?;
+        forgot |= index.forget(&path);
+        purged.push(hash);
+        Ok(())
+    };
+    let removed = crate::team_memory::wiki_files_by_shape(m.shared)?.into_iter().try_for_each(&mut remove);
+    let saved = if forgot { index.save(m.index_dir, m.index_name) } else { Ok(()) };
+    removed?;
+    saved?;
+    if !purged.is_empty() {
+        tracing::info!(removed = purged.len(), "a purge took files of no known version from the wiki");
+    }
+    Ok(purged)
+}
+
+/// A member's manifest as its store kept it, loaded when its daemon
+/// starts. Purged versions are kept in it: its next round's
+/// [`offer_round`] finds them there and removes their pages from its disk,
+/// wiki index and store. Dropped here, their pages would stay on disk and
+/// be offered as new.
+///
+/// Gives it with what the host has seen so far: the pages it does not
+/// write.
+pub fn load_mine(store: &Store, clock: &mut Log, now_ms: u64) -> anyhow::Result<(Manifest, Seen)> {
+    let head = store.load(clock, now_ms, &Purges::default())?;
+    Ok((head.files.clone(), Seen::starting(head)))
+}
+
+/// A member's round, first half (X142 6c): the purges it missed applied
+/// first, so nothing of them is offered; then its pages read and what
+/// changed since `mine`, its manifest after the last round, detected. Only
+/// the blobs of versions `mine` lacks travel: the central host took the
+/// others already.
+/// `every_blob` bundles the blob of every page offered, not only of those
+/// changed since the last round: for a central host that lost what it
+/// took (refused the last offer as missing a blob).
+pub fn offer_round(m: &mut Member, mine: &mut Manifest, folder: &Folder, clock: &mut Log, now_ms: u64, every_blob: bool) -> anyhow::Result<Offer> {
+    let purged = purge_member(m, mine, folder)?;
+    let (disk, sent, bundle, marks) = offered(m, mine, folder, clock, now_ms, every_blob)?;
+    let have = sent.values().filter_map(|v| v.blob).collect();
+    Ok(Offer { bundle, disk, sent, have, purged, marks })
+}
+
+/// The purges in `folder` applied to a member's pages, then to its store,
+/// its record and nights with it. Gives the purges' hashes.
+fn purge_member(m: &mut Member, mine: &mut Manifest, folder: &Folder) -> anyhow::Result<Vec<[u8; 32]>> {
+    // The pages first, then the store: until the pages are gone the store
+    // still names them, so a round that stops on the way, its daemon
+    // started again or not, does it again. Cleaned before anything is sent
+    // or taken: no blob of the round is in flight, and a folder's rounds
+    // and sweeps take turns. Whenever the purges changed too: a night may
+    // hold a version the manifest no longer names.
+    let due = m.seen.purged != *folder.purges || unpurged(mine.clone(), folder).0.len() != mine.len();
+    if due {
+        // Not done until the store is clean too, though `mine` no longer
+        // names what is to purge once its pages are gone.
+        m.seen.purged = Purges::default();
+    }
+    let purged = purge_pages(m, mine, folder)?;
+    if due {
+        m.store.purge(&mut m.seen.record(mine), folder.purges, &BTreeSet::new())?;
+        m.seen.purged = folder.purges.clone();
+    }
+    Ok(purged)
+}
+
+/// Whose record [`purge_alone`] goes by.
+pub enum Alone<'a> {
+    /// A member's manifest.
+    Member(&'a mut Manifest),
+    /// What the central host last wrote to or read from its own disk. The
+    /// caller applied the purges to its head and store.
+    Central(&'a mut Manifest),
+    /// A member whose head cannot be read: no version is known, so each
+    /// file goes by when it changed. Its head is left as it is, so it
+    /// still takes the central host's tree later.
+    Unread,
+}
+
+/// The purges in `folder` carried out by a host on its own, while the
+/// folder is not synced (X142 12): its pages, in the wiki and in its days,
+/// then its store, in a round's order, and what is left recorded, so a page
+/// made again later stays. Nothing is read to be sent, sent or taken. Once
+/// for each change of the purges and at the daemon's start; one that stops
+/// is done again. Gives whether it took a page.
+pub fn purge_alone(m: &mut Member, of: Alone, folder: &Folder) -> anyhow::Result<bool> {
+    if m.seen.purged == *folder.purges {
+        return Ok(false);
+    }
+    let purged = match of {
+        Alone::Member(mine) => purge_member(m, mine, folder)?,
+        Alone::Central(own) => {
+            let purged = purge_pages(m, own, folder)?;
+            m.store.save_own(&m.seen.record(own))?;
+            purged
+        }
+        Alone::Unread => {
+            let purged = purge_unnamed(m, folder, &|_| false)?;
+            // Only the head says which page a copy set aside is of. They
+            // are the central host's again with its tree.
+            tracing::warn!(workspace = %folder.workspace, "a purge went by when each file of a wiki changed, as its head cannot be read: a copy set aside of a purged page may still be there");
+            // No head or night says which text is of which page; the
+            // central host sends each again with its tree.
+            m.store.sweep(&Head::default(), &BTreeSet::new())?;
+            purged
+        }
+    };
+    m.seen.purged = folder.purges.clone();
+    Ok(!purged.is_empty())
+}
+
+/// The pages read, what changed since `mine` detected, and the bundle of
+/// that manifest with the blobs of the changed versions only; and the
+/// marks whose lines the read took off its pages.
+///
+/// A page of a project this host does not know is offered as `mine` holds
+/// it: the disk was not read for it, so nothing is detected there, neither
+/// a delete of the page nor of its marker line (X142 10d). One whose
+/// project it did not know at its last round starts from the version its
+/// disk has, and is never read as deleted: a page not there may be one it
+/// never wrote, whatever the record says or lacks.
+fn offered(m: &mut Member, mine: &Manifest, folder: &Folder, clock: &mut Log, now_ms: u64, every_blob: bool) -> anyhow::Result<(Disk, Manifest, Vec<u8>, Marks)> {
+    use anyhow::Context;
+    let known = |path: &str| crate::team_memory::is_synced_wiki_file(path, m.projects);
+    let mut read = marks(mine);
+    read.retain(|page, _| known(page));
+    for path in m.seen.behind.keys().filter(|path| known(path)) {
+        // The lines of its marks then, cleared since or not.
+        let lines = crate::team_memory::wiki_bytes(m.shared, path, m.projects).map(|b| leading_marks(&b)).unwrap_or_default();
+        if !lines.is_empty() {
+            read.entry(path.clone()).or_default().extend(lines.into_iter().map(|(id, _)| id));
+        }
+    }
+    let disk = snapshot(m.store, m.shared, m.projects, m.seen, &read)?;
+    let mut mine = mine.clone();
+    let new_here = |path: &str| crate::team_memory::project_of(path).is_some_and(|p| known(path) && m.seen.projects.as_ref().is_none_or(|had| !had.contains(p)));
+    let back: BTreeSet<String> = mine.keys().chain(m.seen.behind.keys()).filter(|path| known(path) && (m.seen.behind.contains_key(*path) || new_here(path))).cloned().collect();
+    for path in back {
+        let there = disk.get(&path);
+        // Written before a stop, the record not yet: the manifest's page.
+        if there.is_some() && there == mine.get(&path).and_then(|v| v.blob.as_ref()) {
+            continue;
+        }
+        let held = match m.seen.behind.get(&path) {
+            Some(held) => held.clone(),
+            // No record at all: what the disk has is of no version known.
+            None => mine.get(&path).filter(|_| m.seen.projects.is_some()).cloned(),
+        };
+        match held.filter(|_| there.is_some()) {
+            Some(v) => mine.insert(path, v),
+            None => mine.remove(&path),
+        };
+    }
+    let mine = &mine;
+    let mut as_held = disk.clone();
+    as_held.extend(mine.iter().filter(|(path, _)| !known(path)).filter_map(|(path, v)| Some((path.clone(), v.blob?))));
+    let mut sent = crate::synced_folder::detect(clock, now_ms, mine, &as_held);
+    sent.extend(clears(m.seen, mine, &read, clock, now_ms));
+    let checked = crate::synced_folder::check(sent.clone(), folder.is_file).map_err(|e| anyhow::anyhow!("the wiki cannot be offered: {e:?}"))?;
+    let mut blobs = BTreeMap::new();
+    for v in sent.iter().filter(|(path, v)| every_blob || mine.get(*path) != Some(*v)).map(|(_, v)| v) {
+        if let Some(b) = v.blob {
+            blobs.insert(b, m.store.get(&b).context("a page's blob is not kept")?);
+        }
+    }
+    Ok((disk, sent, encode_bundle(&checked, &blobs), read))
+}
+
+/// A member's round, second half (X142 6c): the head the central host
+/// sent (`fetched`, a bundle), checked by the folder's rule and each blob
+/// against its id, its blobs kept, then taken over what `offer` sent and
+/// written out. Gives the member's manifest now, kept as its head, and how
+/// many pages could not be written.
+pub fn take_round(m: &mut Member, offer: &Offer, fetched: &[u8], is_file: &dyn Fn(&str) -> bool, clock: &mut Log, now_ms: u64) -> anyhow::Result<(Manifest, usize)> {
+    let head = checked_head(m, fetched, is_file)?;
+    let taken = crate::synced_folder::take(clock, now_ms, &offer.sent, &offer.sent, &head);
+    write_round(m, &offer.disk, &offer.sent, taken, &offer.marks, now_ms)
+}
+
+/// A member whose head cannot be read (it needs a resync) takes the
+/// central host's head `fetched` as its tree, offering nothing: each page
+/// the head holds is written, and each page on its disk the head lacks is
+/// removed. Gives its manifest now, how many pages could not be written,
+/// and whether a purge in `folder` took a page, which is then kept nowhere:
+/// the index changed.
+pub fn adopt_round(m: &mut Member, fetched: &[u8], folder: &Folder, clock: &mut Log, now_ms: u64, leftovers: &dyn Fn() -> std::io::Result<std::path::PathBuf>) -> anyhow::Result<(Manifest, usize, bool)> {
+    let head = checked_head(m, fetched, folder.is_file)?;
+    for v in head.values() {
+        clock.witness(now_ms, &v.stamp);
+    }
+    // The version of no file here is known: what a purge reaches goes, but
+    // for the pages the head has and this host writes over below.
+    let written = |path: &str| head.contains_key(path) && crate::team_memory::is_synced_wiki_file(path, m.projects);
+    let purged = !purge_unnamed(m, folder, &written)?.is_empty();
+    let disk = snapshot(m.store, m.shared, m.projects, m.seen, &Marks::new())?;
+    let left_out: Vec<String> = disk.keys().filter(|p| !head.contains_key(*p)).cloned().collect();
+    // Each page the head lacks is copied to the folder `leftovers` makes
+    // before it leaves the wiki, as a copy's leftovers are (X60): a lost
+    // head never costs a page. None is removed unless all were copied.
+    // But a copy set aside: nothing says which page it is of, so whether a
+    // purge reaches it.
+    let kept: Vec<&String> = left_out.iter().filter(|p| !crate::synced_folder::is_set_aside(p)).collect();
+    if !kept.is_empty() {
+        let folder = leftovers()?;
+        crate::paths::ensure_private_dir(&folder)?;
+        for path in kept {
+            let Some(bytes) = crate::team_memory::wiki_bytes(m.shared, path, m.projects) else { continue };
+            let to = folder.join(path);
+            let mut dir = folder.clone();
+            for part in std::path::Path::new(path).parent().into_iter().flat_map(|p| p.components()) {
+                dir.push(part);
+                crate::paths::ensure_private_dir(&dir)?;
+            }
+            crate::paths::write_whole(&to, &bytes, 0o600)?;
+        }
+    }
+    let (mine, skipped) = write_round(m, &disk, &Manifest::new(), crate::synced_folder::Taken { files: head, left_out }, &Marks::new(), now_ms)?;
+    Ok((mine, skipped, purged))
+}
+
+/// The central host's head as `fetched` brought it: checked by the
+/// folder's rule and each blob against its id, its blobs kept.
+fn checked_head(m: &mut Member, fetched: &[u8], is_file: &dyn Fn(&str) -> bool) -> anyhow::Result<Manifest> {
+    let refused = |e: Refused| anyhow::anyhow!("the central host's head was refused: {e:?}");
+    let bundle = decode_bundle(fetched).map_err(refused)?;
+    let head = crate::synced_folder::check(bundle.manifest, is_file).map_err(refused)?;
+    crate::synced_folder::check_bundle(&head, &bundle.blobs).map_err(refused)?;
+    for bytes in bundle.blobs.values() {
+        m.store.put(bytes)?;
+    }
+    if head.files().values().filter_map(|v| v.blob).any(|b| m.store.len(&b).is_none()) {
+        anyhow::bail!("the central host's head names a page this host does not hold");
+    }
+    Ok(head.files().clone())
+}
+
+/// Writes `taken` out over `disk` and keeps it as the member's head. Once
+/// the pages are written the manifest is the member's, though its head
+/// waits to be saved: a save that fails is logged and tried again, never
+/// leaves the pages to be detected as this host's edits.
+fn write_round(m: &mut Member, disk: &Disk, base: &Manifest, taken: crate::synced_folder::Taken, read: &Marks, now_ms: u64) -> anyhow::Result<(Manifest, usize)> {
+    let (files, skipped) = write_out(m, disk, base, taken, read)?;
+    if let Err(e) = m.store.save_head(&m.seen.record(&files), now_ms) {
+        tracing::warn!("a synced folder's head cannot be saved yet: {e:#}");
+    }
+    Ok((files, skipped))
+}
+
+/// Writes `taken` out over `disk`: gives the manifest of what the disk
+/// holds now and how many pages could not be written.
+fn write_out(m: &mut Member, disk: &Disk, base: &Manifest, mut taken: crate::synced_folder::Taken, read: &Marks) -> anyhow::Result<(Manifest, usize)> {
+    // A blob that does not read stops the round before any page is
+    // written. The next round reads every page again, not only those
+    // whose stat moved, so a damaged blob of a page this host holds is
+    // put whole again.
+    let skipped = write_taken(m.store, m.shared, m.projects, disk, &taken, read, m.seen).inspect_err(|_| m.seen.clear())?;
+    // A page not written stays at the version its disk holds (`base`, what
+    // the round offered), so the next round writes the head's version
+    // again rather than offer the old text as this host's edit.
+    for path in &skipped {
+        match base.get(path) {
+            Some(v) => taken.files.insert(path.clone(), v.clone()),
+            None => taken.files.remove(path),
+        };
+    }
+    // What the disk has of a page this host does not write is what it had
+    // when the page first went on without it (X142 10d).
+    let known = |path: &str| crate::team_memory::is_synced_wiki_file(path, m.projects);
+    let behind = &mut m.seen.behind;
+    for path in base.keys().chain(taken.files.keys()).filter(|path| !known(path)) {
+        if base.get(path) != taken.files.get(path) && !behind.contains_key(path) {
+            behind.insert(path.clone(), base.get(path).filter(|v| v.blob.is_some()).cloned());
+        }
+    }
+    behind.retain(|path, held| !known(path) && (held.is_some() || taken.files.contains_key(path)));
+    m.seen.projects = Some(m.projects.iter().cloned().collect());
+    Ok((taken.files, skipped.len()))
+}
+
+/// What the central host's round of its own wiki did.
+#[derive(Debug, Default, PartialEq)]
+pub struct OwnRound {
+    /// What taking its own changes into the head did.
+    pub received: Received,
+    /// Pages it could not write (a count, never a path).
+    pub skipped: usize,
+    /// Whether purges were applied to its own pages, so the index changed.
+    pub purged: bool,
+}
+
+/// The central host's round of its own wiki (X142 6c-central), its
+/// teammates' pages in `m.shared`: a member's round with no link. `own` is
+/// what it last wrote to or read from its own disk, kept apart from the
+/// `head` it holds for every member, so a member's page it wrote out is
+/// not detected as its edit. What changed is taken into `head` as `me`'s
+/// offer, by the same rule as a member's, then the head is written out.
+/// The caller applied the account's purges to `head` and the store
+/// already; they are applied to its own pages here. `own` is kept in the
+/// store's own record.
+pub fn own_round(m: &mut Member, own: &mut Manifest, head: &mut Head, folder: &Folder, me: &str, clock: &mut Log, now_ms: u64) -> anyhow::Result<OwnRound> {
+    let due = m.seen.purged != *folder.purges;
+    let purged = purge_pages(m, own, folder)?;
+    if due {
+        // Kept before the purges count as done: what follows may fail, and
+        // a record that still names a purged page would take one made again
+        // later for it.
+        m.store.save_own(&m.seen.record(own))?;
+        m.seen.purged = folder.purges.clone();
+    }
+    let (disk, sent, bundle, read) = offered(m, own, folder, clock, now_ms, false)?;
+    let received = receive(m.store, head, folder, me, &bundle, clock, now_ms).map_err(|e| anyhow::anyhow!("the central host's own wiki was refused: {e:?}"))?;
+    let taken = crate::synced_folder::take(clock, now_ms, &sent, &sent, &head.files);
+    let (files, skipped) = write_out(m, &disk, &sent, taken, &read)?;
+    *own = files;
+    if let Err(e) = m.store.save_own(&m.seen.record(own)) {
+        tracing::warn!("the central host's record of its own wiki cannot be saved yet: {e:#}");
+    }
+    Ok(OwnRound { received, skipped, purged: !purged.is_empty() })
 }
 
 /// What was dropped from offers and already logged, by host: each path
@@ -310,7 +977,7 @@ mod tests {
     }
 
     fn page(stamp: Stamp, blob: Option<Blob>) -> Version {
-        Version { stamp, blob, base: None }
+        Version { stamp, blob, base: None, of: None }
     }
 
     fn sha(bytes: &[u8]) -> Blob {
@@ -328,14 +995,84 @@ mod tests {
         purges: Purges,
         live_cap: u64,
         store_cap: u64,
+        own: Manifest,
+        own_seen: Seen,
+        /// The projects this host knows.
+        projects: Vec<String>,
     }
+
+    /// The folder a member takes the central host's tree for.
+    fn adopting<'a>(members: &'a BTreeSet<String>, purges: &'a Purges) -> Folder<'a> {
+        Folder { kind: "wiki", workspace: "ws-1", is_file: WIKI_RULE, members, purges, live_cap: 0, store_cap: 0 }
+    }
+
+    /// The wiki's rule for a path, as the daemon gives it to a round.
+    const WIKI_RULE: &dyn Fn(&str) -> bool = &crate::team_memory::is_synced_wiki_path;
 
     impl Central {
         fn new() -> Central {
             let team = tempfile::tempdir().unwrap();
             let store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
             let members = BTreeSet::from(["central".to_string(), "lap".to_string()]);
-            Central { _team: team, store, head: Head::default(), clock: Log::new("central"), members, purges: Purges::default(), live_cap: crate::synced_store::LIVE_CAP, store_cap: crate::synced_store::STORE_CAP }
+            Central { _team: team, store, head: Head::default(), clock: Log::new("central"), members, purges: Purges::default(), live_cap: crate::synced_store::LIVE_CAP, store_cap: crate::synced_store::STORE_CAP, own: Manifest::new(), own_seen: Seen::new(), projects: vec![] }
+        }
+
+        /// The wiki of the central host's own teammates.
+        fn shared(&self) -> std::path::PathBuf {
+            let shared = self._team.path().join(".shared/ws-1");
+            std::fs::create_dir_all(shared.join("wiki/team")).unwrap();
+            shared
+        }
+
+        fn page(&self, path: &str) -> Option<String> {
+            std::fs::read_to_string(self.shared().join("wiki").join(path)).ok()
+        }
+
+        fn write(&self, path: &str, text: &str) {
+            let file = self.shared().join("wiki").join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+
+        /// The central host's round of its own wiki.
+        fn own_round(&mut self, now: u64) -> OwnRound {
+            self.try_own_round(now).unwrap()
+        }
+
+        fn try_own_round(&mut self, now: u64) -> anyhow::Result<OwnRound> {
+            let shared = self.shared();
+            let mut member = Member { store: &mut self.store, shared: &shared, projects: &self.projects, index_dir: &shared, index_name: "index.json", seen: &mut self.own_seen };
+            let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: WIKI_RULE, members: &self.members, purges: &self.purges, live_cap: self.live_cap, store_cap: self.store_cap };
+            own_round(&mut member, &mut self.own, &mut self.head, &folder, "central", &mut self.clock, now)
+        }
+
+        /// The purges carried out on its own wiki while the folder is not
+        /// synced.
+        fn purge_alone(&mut self) -> anyhow::Result<bool> {
+            let shared = self.shared();
+            let mut member = Member { store: &mut self.store, shared: &shared, projects: &self.projects, index_dir: &shared, index_name: "index.json", seen: &mut self.own_seen };
+            let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: WIKI_RULE, members: &self.members, purges: &self.purges, live_cap: self.live_cap, store_cap: self.store_cap };
+            purge_alone(&mut member, Alone::Central(&mut self.own), &folder)
+        }
+
+        /// Its daemon starts again: of its own wiki it knows what its
+        /// store's record says.
+        fn restart_own(&mut self) {
+            let kept = self.store.load_own();
+            self.own = kept.files.clone();
+            self.own_seen = Seen::starting(kept);
+        }
+
+        /// A purge of `path`, or of the whole wiki, made now by the clock
+        /// the files are written by: nothing is written within 20 ms of it.
+        /// Gives a time after it, for the rounds that follow.
+        fn purge_now(&mut self, path: Option<&str>) -> u64 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let through = stamp(crate::account::now_ms(), 0, "central");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            self.purges = Purges::new([path.map_or_else(|| Purge::folder("wiki", "ws-1", through.clone()), |p| Purge::new("wiki", "ws-1", p, through.clone()))]);
+            self.store.purge(&mut self.head, &self.purges, &BTreeSet::new()).unwrap();
+            crate::account::now_ms() + 1_000
         }
 
         fn receive(&mut self, from: &str, m: Manifest, blobs: &[&[u8]]) -> Result<Received, Refused> {
@@ -372,7 +1109,7 @@ mod tests {
     const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
     fn one_page() -> Checked {
-        let v = Version { stamp: Stamp { ms: T0, n: 1, member: "mini".into() }, blob: Some(Blob(hex(ABC).try_into().unwrap())), base: None };
+        let v = Version { stamp: Stamp { ms: T0, n: 1, member: "mini".into() }, blob: Some(Blob(hex(ABC).try_into().unwrap())), base: None, of: None };
         check(Manifest::from([("index.md".to_string(), v)]), |_| true).unwrap()
     }
 
@@ -431,7 +1168,7 @@ mod tests {
         let id = Blob(hex(ABC).try_into().unwrap());
         let bytes = encode_bundle(&one_page(), &BTreeMap::from([(id, b"abc".to_vec())]));
         let manifest = format!(
-            "4d534631 00000001 0008 696e6465782e6d64 {:016x} 00000001 04 6d696e69 01 {ABC} 00",
+            "4d534632 00000001 0008 696e6465782e6d64 {:016x} 00000001 04 6d696e69 01 {ABC} 00 00",
             T0
         );
         let want = hex(&format!("4d534231 {:08x} {manifest} 00000001 {ABC} 00000003 616263", hex(&manifest).len()));
@@ -540,7 +1277,7 @@ mod tests {
         let mut c = Central::new();
         let old = stamp(T0 - 10, 0, "lap");
         c.purges = Purges::new([Purge::new("wiki", "ws-1", "team/x.md", old.clone())]);
-        let edited = Version { stamp: stamp(T0, 0, "lap"), blob: Some(sha(b"edit")), base: Some(old.clone()) };
+        let edited = Version { stamp: stamp(T0, 0, "lap"), blob: Some(sha(b"edit")), base: Some(old.clone()), of: None };
         for v in [page(old, Some(sha(b"x"))), edited] {
             let blob = v.blob.unwrap();
             let bytes: &[u8] = if blob == sha(b"x") { b"x" } else { b"edit" };
@@ -579,6 +1316,10 @@ mod tests {
         store: Store,
         clock: Log,
         mine: Manifest,
+        seen: Seen,
+        every_blob: bool,
+        /// The projects this host knows.
+        projects: Vec<String>,
     }
 
     impl Host {
@@ -587,7 +1328,7 @@ mod tests {
             std::fs::create_dir_all(team.path().join(".shared/ws-1/wiki/team")).unwrap();
             std::fs::create_dir_all(team.path().join(".shared/ws-1/wiki/projects")).unwrap();
             let store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
-            Host { team, store, clock: Log::new(name), mine: Manifest::new() }
+            Host { team, store, clock: Log::new(name), mine: Manifest::new(), seen: Seen::new(), every_blob: false, projects: vec![] }
         }
 
         fn shared(&self) -> std::path::PathBuf {
@@ -599,27 +1340,1187 @@ mod tests {
         }
 
         fn write(&self, path: &str, text: &str) {
-            std::fs::write(self.shared().join("wiki").join(path), text).unwrap();
+            let file = self.shared().join("wiki").join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
         }
 
-        /// Detects, offers all it has to `c`, takes the head back and
-        /// writes it out: one round.
-        fn round(&mut self, c: &mut Central, now: u64) -> Result<Received, Refused> {
-            let disk = snapshot(&self.store, &self.shared(), &[]).unwrap();
-            let sent = crate::synced_folder::detect(&mut self.clock, now, &self.mine, &disk);
-            let checked = check(sent.clone(), |_| true).unwrap();
-            let blobs = checked.files().values().filter_map(|v| v.blob).map(|b| (b, self.store.get(&b).unwrap())).collect();
-            let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
+        /// One round with `c`, as a member's daemon runs it over its link:
+        /// offer, put, fetch, take. Gives what the central host did, and
+        /// the bundle the round sent.
+        fn round_sent(&mut self, c: &mut Central, now: u64) -> Result<(Received, Bundle), Refused> {
+            let shared = self.shared();
+            let mut member = Member { store: &mut self.store, shared: &shared, projects: &self.projects, index_dir: &shared, index_name: "index.json", seen: &mut self.seen };
+            let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: WIKI_RULE, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
+            let offer = offer_round(&mut member, &mut self.mine, &folder, &mut self.clock, now, self.every_blob).unwrap();
             let me = self.clock.member().to_string();
-            let got = receive(&c.store, &mut c.head, &folder, &me, &encode_bundle(&checked, &blobs), &mut c.clock, now)?;
-            for b in c.head.files.values().filter_map(|v| v.blob) {
-                self.store.put(&c.store.get(&b).unwrap()).unwrap();
-            }
-            let taken = crate::synced_folder::take(&mut self.clock, now, &sent, &sent, &c.head.files);
-            write_taken(&self.store, &self.shared(), &[], &disk, &taken).unwrap();
-            self.mine = taken.files;
-            Ok(got)
+            let got = receive(&c.store, &mut c.head, &folder, &me, &offer.bundle, &mut c.clock, now)?;
+            let fetched = bundle_head(&c.store, &c.head, &offer.have, WIKI_RULE).unwrap();
+            let (mine, _) = take_round(&mut member, &offer, &fetched, WIKI_RULE, &mut self.clock, now).unwrap();
+            self.mine = mine;
+            Ok((got, decode_bundle(&offer.bundle).unwrap()))
         }
+
+        /// Its daemon starts again, with only what its store kept.
+        fn restart(&mut self, now: u64) {
+            self.store.flush(now).unwrap();
+            (self.mine, self.seen) = load_mine(&self.store, &mut self.clock, now).unwrap();
+        }
+
+        /// The purges `c` has carried out here while the folder is not
+        /// synced.
+        fn purge_alone(&mut self, c: &Central) -> anyhow::Result<bool> {
+            let shared = self.shared();
+            let mut member = Member { store: &mut self.store, shared: &shared, projects: &self.projects, index_dir: &shared, index_name: "index.json", seen: &mut self.seen };
+            purge_alone(&mut member, Alone::Member(&mut self.mine), &adopting(&c.members, &c.purges))
+        }
+
+        fn round(&mut self, c: &mut Central, now: u64) -> Result<Received, Refused> {
+            self.round_sent(c, now).map(|(got, _)| got)
+        }
+
+        /// Its head and nights are lost: it takes the central host's tree.
+        /// Gives the folder its leftovers went to.
+        fn resync(&mut self, c: &Central, now: u64) -> tempfile::TempDir {
+            let (shared, leftovers) = (self.shared(), tempfile::tempdir().unwrap());
+            self.seen = Seen::new();
+            let mut member = Member { store: &mut self.store, shared: &shared, projects: &self.projects, index_dir: &shared, index_name: "index.json", seen: &mut self.seen };
+            let fetched = bundle_head(&c.store, &c.head, &BTreeSet::new(), WIKI_RULE).unwrap();
+            (self.mine, ..) = adopt_round(&mut member, &fetched, &adopting(&c.members, &c.purges), &mut self.clock, now, &|| Ok(leftovers.path().to_path_buf())).unwrap();
+            leftovers
+        }
+    }
+
+    /// A central host that lost what it took (stopped before its head was
+    /// written) refuses the member's next offer as missing a blob; the
+    /// offer after that carries every page's blob, and the page reaches
+    /// the other hosts again.
+    #[test]
+    fn a_member_whose_central_host_lost_what_it_took_sends_every_page_again() {
+        let mut c = Central::new();
+        let mut lap = Host::new("lap");
+        lap.write("team/a.md", "from lap");
+        lap.round(&mut c, T0).unwrap();
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        assert_eq!(lap.round(&mut c, T0 + 1).err(), Some(Refused::MissingBlob));
+        lap.every_blob = true;
+        lap.round(&mut c, T0 + 2).unwrap();
+        let mut mini = Host::new("mini");
+        mini.round(&mut c, T0 + 3).unwrap();
+        assert_eq!(mini.page("team/a.md").as_deref(), Some("from lap"));
+    }
+
+    /// A member whose head and nights cannot be read takes the central
+    /// host's head as its tree, offering nothing: what its disk holds that
+    /// the head does not goes, and its next round goes on as any other.
+    #[test]
+    fn a_member_that_lost_its_head_takes_the_central_hosts_tree_and_offers_nothing() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("team/a.md", "from lap");
+        lap.round(&mut c, T0).unwrap();
+        mini.write("team/stale.md", "only here");
+        std::fs::write(mini.store.dir().join("head.json"), b"{").unwrap();
+        assert!(mini.store.load(&mut mini.clock, T0, &Purges::default()).is_err(), "it needs a resync");
+        let shared = mini.shared();
+        let mut member = Member { store: &mut mini.store, shared: &shared, projects: &[], index_dir: &shared, index_name: "index.json", seen: &mut Seen::new() };
+        let fetched = bundle_head(&c.store, &c.head, &BTreeSet::new(), &|_| true).unwrap();
+        // Its pages the head lacks are set aside, never deleted (Kevin a500).
+        let leftovers = tempfile::tempdir().unwrap();
+        let aside = leftovers.path().join("wiki-ws-1");
+        let (mine, skipped, purged) = adopt_round(&mut member, &fetched, &adopting(&c.members, &c.purges), &mut mini.clock, T0 + 1, &|| Ok(aside.clone())).unwrap();
+        assert_eq!((skipped, purged, mine.keys().map(String::as_str).collect::<Vec<_>>()), (0, false, vec!["team/a.md"]));
+        assert_eq!((mini.page("team/a.md").as_deref(), mini.page("team/stale.md")), (Some("from lap"), None));
+        let kept = aside.join("team/stale.md");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "only here");
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(!c.head.files.contains_key("team/stale.md"));
+        mini.mine = mine;
+        mini.write("team/b.md", "from mini");
+        mini.round(&mut c, T0 + 2).unwrap();
+        assert_eq!(c.head.files["team/b.md"].stamp.member, "mini");
+    }
+
+    /// Kevin a531: a page the head lacks that cannot be read (mode 0000)
+    /// is never removed by a member taking the central host's tree: the
+    /// round stops before any page is written or removed, and the page
+    /// stays as it is.
+    #[test]
+    fn a_member_taking_the_central_hosts_tree_never_removes_a_page_it_cannot_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("team/a.md", "from lap");
+        lap.round(&mut c, T0).unwrap();
+        mini.write("team/locked.md", "only here");
+        let locked = mini.shared().join("wiki/team/locked.md");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let shared = mini.shared();
+        let mut member = Member { store: &mut mini.store, shared: &shared, projects: &[], index_dir: &shared, index_name: "index.json", seen: &mut Seen::new() };
+        let fetched = bundle_head(&c.store, &c.head, &BTreeSet::new(), &|_| true).unwrap();
+        let leftovers = tempfile::tempdir().unwrap();
+        let aside = leftovers.path().join("wiki-ws-1");
+        assert!(adopt_round(&mut member, &fetched, &adopting(&c.members, &c.purges), &mut mini.clock, T0 + 1, &|| Ok(aside.clone())).is_err());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(mini.page("team/locked.md").as_deref(), Some("only here"));
+        assert_eq!(mini.page("team/a.md"), None, "nothing written");
+    }
+
+    /// A round bundles only the blobs of the pages changed since the
+    /// round before: what the central host took already is not sent again.
+    #[test]
+    fn a_round_sends_only_the_blobs_of_pages_changed_since_the_last() {
+        let mut c = Central::new();
+        let mut lap = Host::new("lap");
+        lap.write("team/a.md", "abc");
+        lap.write("team/b.md", "xyz");
+        let (_, sent) = lap.round_sent(&mut c, T0).unwrap();
+        assert_eq!(sent.blobs.len(), 2);
+        let (_, sent) = lap.round_sent(&mut c, T0 + 1).unwrap();
+        assert_eq!(sent.blobs, BTreeMap::new());
+        lap.write("team/b.md", "xyz, again");
+        let (_, sent) = lap.round_sent(&mut c, T0 + 2).unwrap();
+        assert_eq!(sent.blobs.into_values().collect::<Vec<_>>(), [b"xyz, again".to_vec()]);
+        assert_eq!(sent.manifest.len(), 2, "the manifest is whole");
+    }
+
+    /// A round reads only the pages whose size, change time or inode moved
+    /// since the round before: an unchanged wiki reads no page, so one that
+    /// no longer opens goes on as it was, and a changed one is read again.
+    #[test]
+    fn a_round_of_an_unchanged_wiki_sends_no_blob() {
+        let mut c = Central::new();
+        let mut lap = Host::new("lap");
+        lap.write("team/a.md", "abc");
+        lap.write("team/b.md", "xyz");
+        lap.round(&mut c, T0).unwrap();
+        let (_, sent) = lap.round_sent(&mut c, T0 + 1).unwrap();
+        assert_eq!((sent.manifest.len(), sent.blobs.len()), (2, 0));
+        lap.write("team/b.md", "xyz, again");
+        let (_, sent) = lap.round_sent(&mut c, T0 + 2).unwrap();
+        assert_eq!(sent.blobs.into_values().collect::<Vec<_>>(), [b"xyz, again".to_vec()]);
+    }
+
+    /// A page rewritten in place at the same size, its modification time
+    /// set back (`cp -p`, `touch -r`), is read again: the change time
+    /// moved (#832 review).
+    #[test]
+    fn a_round_offers_a_page_rewritten_in_place_at_the_same_size() {
+        let mut c = Central::new();
+        let mut lap = Host::new("lap");
+        lap.write("team/a.md", "abc");
+        lap.round(&mut c, T0).unwrap();
+        let a = lap.shared().join("wiki/team/a.md");
+        let modified = std::fs::metadata(&a).unwrap().modified().unwrap();
+        std::fs::write(&a, "abd").unwrap();
+        std::fs::File::options().write(true).open(&a).unwrap().set_modified(modified).unwrap();
+        let (_, sent) = lap.round_sent(&mut c, T0 + 1).unwrap();
+        assert_eq!(sent.blobs.into_values().collect::<Vec<_>>(), [b"abd".to_vec()]);
+    }
+
+    /// A round that cannot read one of the head's blobs writes no page:
+    /// a page written before it would stay on disk while the manifest
+    /// stays old, and the next round would offer it as this host's own
+    /// edit (#832 review).
+    #[test]
+    fn a_round_with_a_damaged_blob_writes_no_page_and_offers_none_as_its_own() {
+        use sha2::{Digest, Sha256};
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        mini.write("team/a.md", "two");
+        mini.write("team/b.md", "one");
+        mini.round(&mut c, T0).unwrap();
+        // lap holds b's blob already, damaged, so the head comes without it.
+        let one = Blob(Sha256::digest(b"one").into());
+        lap.store.put(b"one").unwrap();
+        let name: String = one.0.iter().map(|b| format!("{b:02x}")).collect();
+        std::fs::write(lap.store.dir().join("objects").join(&name[..2]).join(&name), b"oNe").unwrap();
+        let shared = lap.shared();
+        let mut member = Member { store: &mut lap.store, shared: &shared, projects: &[], index_dir: &shared, index_name: "index.json", seen: &mut lap.seen };
+        let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
+        let offer = offer_round(&mut member, &mut lap.mine, &folder, &mut lap.clock, T0 + 1, false).unwrap();
+        let fetched = bundle_head(&c.store, &c.head, &BTreeSet::from([one]), &|_| true).unwrap();
+        assert!(take_round(&mut member, &offer, &fetched, &|_| true, &mut lap.clock, T0 + 1).is_err());
+        assert_eq!((lap.page("team/a.md"), lap.page("team/b.md")), (None, None), "no page written");
+        let got = lap.round(&mut c, T0 + 2).unwrap();
+        assert_eq!(got.merged.aside, vec![]);
+        assert_eq!((c.head.files["team/a.md"].stamp.member.as_str(), c.head.files["team/b.md"].stamp.member.as_str()), ("mini", "mini"));
+        assert_eq!((lap.page("team/a.md").as_deref(), lap.page("team/b.md").as_deref()), (Some("two"), Some("one")));
+    }
+
+    /// A blob of this host's own page damaged in its store, which a page
+    /// from another host shares, stops one round only: the next reads its
+    /// pages again, so the store holds the blob whole and the page is
+    /// written (#832).
+    #[test]
+    fn a_damaged_blob_of_a_page_this_host_holds_is_read_again_after_the_round_it_stopped() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("team/a.md", "one");
+        lap.round(&mut c, T0).unwrap();
+        let name: String = sha(b"one").0.iter().map(|b| format!("{b:02x}")).collect();
+        std::fs::write(lap.store.dir().join("objects").join(&name[..2]).join(&name), b"oNe").unwrap();
+        mini.write("team/b.md", "one");
+        mini.round(&mut c, T0 + 1).unwrap();
+        let shared = lap.shared();
+        let mut member = Member { store: &mut lap.store, shared: &shared, projects: &[], index_dir: &shared, index_name: "index.json", seen: &mut lap.seen };
+        let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
+        let offer = offer_round(&mut member, &mut lap.mine, &folder, &mut lap.clock, T0 + 2, false).unwrap();
+        let fetched = bundle_head(&c.store, &c.head, &offer.have, &|_| true).unwrap();
+        assert!(take_round(&mut member, &offer, &fetched, &|_| true, &mut lap.clock, T0 + 2).is_err());
+        lap.round(&mut c, T0 + 3).unwrap();
+        assert_eq!(lap.page("team/b.md").as_deref(), Some("one"));
+    }
+
+    /// A page the round could not write stays at the version its disk
+    /// holds: once it can be written, the next round writes the head's
+    /// version, and never offers the old text back as this host's edit
+    /// (#832).
+    #[test]
+    fn a_page_a_round_could_not_write_is_written_later_and_never_offered_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("team/a.md", "A");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        mini.write("team/a.md", "B");
+        mini.round(&mut c, T0 + 2).unwrap();
+        let team = lap.shared().join("wiki/team");
+        std::fs::set_permissions(&team, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let skipped = lap.round(&mut c, T0 + 3);
+        std::fs::set_permissions(&team, std::fs::Permissions::from_mode(0o700)).unwrap();
+        skipped.unwrap();
+        assert_eq!(lap.page("team/a.md").as_deref(), Some("A"), "not written yet");
+        lap.round(&mut c, T0 + 4).unwrap();
+        assert_eq!(lap.page("team/a.md").as_deref(), Some("B"));
+        assert_eq!((c.head.files["team/a.md"].blob, c.head.files["team/a.md"].stamp.member.as_str()), (Some(sha(b"B")), "mini"));
+    }
+
+    /// X142 6c-central: a page a teammate writes on the central host
+    /// reaches a member, and a member's page reaches the central host's
+    /// own wiki.
+    #[test]
+    fn a_page_written_on_the_central_host_reaches_a_member_and_back() {
+        let mut c = Central::new();
+        let mut lap = Host::new("lap");
+        c.write("team/central.md", "from the central host");
+        c.own_round(T0);
+        lap.write("team/lap.md", "from lap");
+        lap.round(&mut c, T0 + 1).unwrap();
+        assert_eq!(lap.page("team/central.md").as_deref(), Some("from the central host"));
+        c.own_round(T0 + 2);
+        assert_eq!(c.page("team/lap.md").as_deref(), Some("from lap"));
+        assert_eq!(c.head.files["team/central.md"].stamp.member, "central");
+    }
+
+    /// X142 6c-central: a member's page the central host wrote to its own
+    /// wiki is not taken back as the central host's edit.
+    #[test]
+    fn a_members_page_the_central_host_wrote_out_is_not_its_own_edit() {
+        let mut c = Central::new();
+        let mut lap = Host::new("lap");
+        lap.write("team/a.md", "from lap");
+        lap.round(&mut c, T0).unwrap();
+        c.own_round(T0 + 1);
+        assert_eq!(c.page("team/a.md").as_deref(), Some("from lap"));
+        let got = c.own_round(T0 + 2);
+        assert_eq!(got, OwnRound::default());
+        assert_eq!(c.head.files["team/a.md"].stamp.member, "lap");
+    }
+
+    /// X142 6c-central: the central host's round applies a purge to its own
+    /// wiki first: the page leaves its disk and is not offered back.
+    #[test]
+    fn the_central_hosts_own_round_removes_a_purged_page() {
+        let mut c = Central::new();
+        let mut lap = Host::new("lap");
+        lap.write("team/x.md", "# Secret plan\n");
+        lap.round(&mut c, T0).unwrap();
+        c.own_round(T0 + 1);
+        assert_eq!(c.page("team/x.md").as_deref(), Some("# Secret plan\n"));
+        let through = c.head.files["team/x.md"].stamp.clone();
+        c.purges = Purges::new([Purge::new("wiki", "ws-1", "team/x.md", through)]);
+        c.head.files.remove("team/x.md");
+        let got = c.own_round(T0 + 2);
+        assert!(got.purged);
+        assert_eq!(c.page("team/x.md"), None);
+        assert!(!c.head.files.contains_key("team/x.md"));
+    }
+
+    /// X142 6c-central: with its record of its own wiki lost (`own.json`
+    /// gone or unreadable), the central host's edit of a member's page is
+    /// taken whole and the member's version set aside: nothing is lost.
+    #[test]
+    fn a_central_host_that_lost_its_own_record_sets_aside_and_loses_no_page() {
+        let mut c = Central::new();
+        let mut lap = Host::new("lap");
+        lap.write("team/a.md", "from lap");
+        lap.round(&mut c, T0).unwrap();
+        c.own_round(T0 + 1);
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(c.store.dir().join("own.json")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        std::fs::write(c.store.dir().join("own.json"), b"not json").unwrap();
+        c.own = c.store.load_own().files;
+        assert!(c.own.is_empty(), "an unreadable record counts as empty");
+        c.write("team/a.md", "central's edit");
+        let got = c.own_round(T0 + 2);
+        let aside: Vec<Option<Blob>> = got.received.merged.aside.iter().map(|(_, v)| v.blob).collect();
+        assert_eq!(aside, [Some(sha(b"from lap"))]);
+        assert_eq!(c.head.files["team/a.md"].blob, Some(sha(b"central's edit")));
+        let copy = c.head.files.keys().find(|p| p.starts_with("conflicts/")).unwrap().clone();
+        assert_eq!(c.page("team/a.md"), Some(marked(&copy, "central's edit")));
+    }
+
+    /// The central host stopped before its head was written: its own record
+    /// still names a page the head and the store lost. Its next round takes
+    /// the page in again, and a member gets it.
+    #[test]
+    fn a_central_host_that_lost_its_head_takes_its_own_pages_in_again() {
+        let mut c = Central::new();
+        c.write("team/a.md", "central's page");
+        c.own_round(T0);
+        c.head = Head::default();
+        c.store.sweep(&c.head, &BTreeSet::new()).unwrap();
+        c.own_round(T0 + 1);
+        let mut lap = Host::new("lap");
+        lap.round(&mut c, T0 + 2).unwrap();
+        assert_eq!(lap.page("team/a.md").as_deref(), Some("central's page"));
+    }
+
+    /// X142 6c-central: the central host's teammate and a member edit one
+    /// page at once: one edit wins, the other is set aside, nothing lost.
+    #[test]
+    fn a_central_edit_and_a_member_edit_at_once_end_as_one_winner_and_one_set_aside() {
+        let mut c = Central::new();
+        let mut lap = Host::new("lap");
+        lap.write("team/a.md", "v0");
+        lap.round(&mut c, T0).unwrap();
+        c.own_round(T0 + 1);
+        lap.write("team/a.md", "lap's edit");
+        c.write("team/a.md", "central's edit");
+        lap.round(&mut c, T0 + 2).unwrap();
+        let got = c.own_round(T0 + 3);
+        let aside: Vec<Option<Blob>> = got.received.merged.aside.iter().map(|(_, v)| v.blob).collect();
+        assert_eq!(aside, [Some(sha(b"lap's edit"))]);
+        assert_eq!(c.head.files["team/a.md"].blob, Some(sha(b"central's edit")));
+        let copy = c.head.files.keys().find(|p| p.starts_with("conflicts/")).unwrap().clone();
+        assert_eq!(c.page("team/a.md"), Some(marked(&copy, "central's edit")));
+    }
+
+    /// Two members edit one page at once and both go round; the central
+    /// host goes round too. Gives the path of the copy set aside.
+    fn two_edits_at_once(c: &mut Central, lap: &mut Host, mini: &mut Host) -> String {
+        c.members.insert("mini".into());
+        lap.write("team/a.md", "v0");
+        lap.round(c, T0).unwrap();
+        mini.round(c, T0 + 1).unwrap();
+        lap.write("team/a.md", "lap's edit");
+        mini.write("team/a.md", "mini's edit");
+        lap.round(c, T0 + 2).unwrap();
+        mini.round(c, T0 + 3).unwrap();
+        lap.round(c, T0 + 4).unwrap();
+        c.own_round(T0 + 5);
+        c.head.files.keys().find(|p| p.starts_with("conflicts/")).expect("a copy set aside").clone()
+    }
+
+    /// Three hosts that know project `shop`, whose page two members changed
+    /// at once: its copy set aside is on every host. Gives the copy's path.
+    fn shop_everywhere() -> (Central, Host, Host, String) {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        for projects in [&mut c.projects, &mut lap.projects, &mut mini.projects] {
+            projects.push("shop".into());
+        }
+        lap.write(SHOP, "v0");
+        lap.write("team/a.md", "v0");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        lap.write(SHOP, "lap's edit");
+        mini.write(SHOP, "mini's edit");
+        for at in [2, 10] {
+            lap.round(&mut c, T0 + at).unwrap();
+            mini.round(&mut c, T0 + at + 1).unwrap();
+            c.own_round(T0 + at + 2);
+        }
+        let copy = c.head.files.keys().find(|p| p.starts_with("conflicts/")).expect("a copy set aside").clone();
+        (c, lap, mini, copy)
+    }
+
+    const SHOP: &str = "projects/shop/a.md";
+
+    /// X142 10d: the central host no longer knows a project that has a page
+    /// and a copy set aside: every other page goes on both ways, and the
+    /// project's own page between the members that know it.
+    #[test]
+    fn a_project_the_central_host_no_longer_knows_leaves_every_page_syncing() {
+        let (mut c, mut lap, mut mini, _) = shop_everywhere();
+        c.projects.clear();
+        lap.write("team/a.md", "from lap");
+        c.write("team/b.md", "from central");
+        lap.write(SHOP, "lap's next");
+        c.own_round(T0 + 20);
+        lap.round(&mut c, T0 + 21).unwrap();
+        mini.round(&mut c, T0 + 22).unwrap();
+        c.own_round(T0 + 23);
+        assert_eq!(mini.page("team/a.md").as_deref(), Some("from lap"));
+        assert_eq!(c.page("team/a.md").as_deref(), Some("from lap"));
+        assert_eq!(lap.page("team/b.md").as_deref(), Some("from central"));
+        assert_eq!(mini.page("team/b.md").as_deref(), Some("from central"));
+        assert_eq!(mini.page(SHOP).as_deref(), Some("lap's next"));
+    }
+
+    /// X142 10d: a member that does not know a project takes no page of it
+    /// onto its disk and deletes none; once it knows the project, even
+    /// after its daemon started again, it has the page as the others do.
+    #[test]
+    fn a_member_that_learns_a_project_late_gets_its_pages_and_deletes_none() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        c.projects.push("shop".into());
+        lap.projects.push("shop".into());
+        lap.write(SHOP, "from lap");
+        mini.write("team/a.md", "from mini");
+        for at in [0, 10] {
+            lap.round(&mut c, T0 + at).unwrap();
+            mini.round(&mut c, T0 + at + 1).unwrap();
+            c.own_round(T0 + at + 2);
+        }
+        assert_eq!(mini.page(SHOP), None);
+        assert_eq!(lap.page("team/a.md").as_deref(), Some("from mini"));
+        mini.restart(T0 + 2_000);
+        mini.projects.push("shop".into());
+        mini.round(&mut c, T0 + 2_001).unwrap();
+        lap.round(&mut c, T0 + 2_002).unwrap();
+        c.own_round(T0 + 2_003);
+        assert_eq!([mini.page(SHOP), lap.page(SHOP), c.page(SHOP)], [(); 3].map(|()| Some("from lap".to_string())));
+    }
+
+    /// X142 10d: a project gone from one host and back there: the page
+    /// changed meanwhile elsewhere replaces the old text that host kept,
+    /// which is not offered as its edit; no copy is set aside.
+    #[test]
+    fn a_project_back_on_a_host_takes_what_changed_meanwhile() {
+        for central in [false, true] {
+            let mut c = Central::new();
+            c.members.insert("mini".into());
+            let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+            for projects in [&mut c.projects, &mut lap.projects, &mut mini.projects] {
+                projects.push("shop".into());
+            }
+            let all = |c: &mut Central, lap: &mut Host, mini: &mut Host, at: u64| {
+                lap.round(c, T0 + at).unwrap();
+                mini.round(c, T0 + at + 1).unwrap();
+                c.own_round(T0 + at + 2);
+            };
+            lap.write(SHOP, "v1");
+            all(&mut c, &mut lap, &mut mini, 0);
+            if central { c.projects.clear() } else { mini.projects.clear() }
+            all(&mut c, &mut lap, &mut mini, 10);
+            lap.write(SHOP, "v2");
+            all(&mut c, &mut lap, &mut mini, 20);
+            all(&mut c, &mut lap, &mut mini, 30);
+            if central { c.projects.push("shop".into()) } else { mini.projects.push("shop".into()) }
+            all(&mut c, &mut lap, &mut mini, 40);
+            all(&mut c, &mut lap, &mut mini, 50);
+            assert_eq!([mini.page(SHOP), lap.page(SHOP), c.page(SHOP)], [(); 3].map(|()| Some("v2".to_string())), "central: {central}");
+            assert!(!c.head.files.keys().any(|p| p.starts_with("conflicts/")), "central: {central}");
+        }
+    }
+
+    /// X142 10d: a host that stops knowing a project whose page is marked
+    /// clears no mark: the marker line it no longer reads was not deleted.
+    #[test]
+    fn a_project_no_longer_known_clears_no_mark() {
+        let (mut c, mut lap, mut mini, copy) = shop_everywhere();
+        mini.projects.clear();
+        mini.round(&mut c, T0 + 20).unwrap();
+        lap.round(&mut c, T0 + 21).unwrap();
+        let line = format!("> **Changed on two hosts.** The other version is in `{copy}` in this wiki.");
+        assert!(lap.page(SHOP).unwrap().starts_with(&line), "{:?}", lap.page(SHOP));
+    }
+
+    /// X142 10d: a purge of a page of a project no host knows any more takes
+    /// the page and its copy from every host's disk.
+    #[test]
+    fn a_purge_reaches_a_page_of_a_project_no_longer_known() {
+        for whole in [false, true] {
+            let (mut c, mut lap, mut mini, copy) = shop_everywhere();
+            for projects in [&mut c.projects, &mut lap.projects, &mut mini.projects] {
+                projects.clear();
+            }
+            c.own_round(T0 + 20);
+            lap.round(&mut c, T0 + 21).unwrap();
+            let through = stamp(T0 + 30, 0, "central");
+            let purge = if whole { Purge::folder("wiki", "ws-1", through) } else { Purge::new("wiki", "ws-1", SHOP, through) };
+            c.purges = Purges::new([purge]);
+            c.store.purge(&mut c.head, &c.purges, &BTreeSet::new()).unwrap();
+            for at in [40, 50] {
+                c.own_round(T0 + at);
+                lap.round(&mut c, T0 + at + 1).unwrap();
+                mini.round(&mut c, T0 + at + 2).unwrap();
+            }
+            let team = (!whole).then(|| "v0".to_string());
+            for (who, page) in [("central", c.page(SHOP)), ("lap", lap.page(SHOP)), ("mini", mini.page(SHOP)), ("central's copy", c.page(&copy)), ("lap's copy", lap.page(&copy)), ("mini's copy", mini.page(&copy))] {
+                assert_eq!(page, None, "{who}, whole: {whole}");
+            }
+            assert_eq!([c.page("team/a.md"), lap.page("team/a.md"), mini.page("team/a.md")], [(); 3].map(|()| team.clone()), "whole: {whole}");
+        }
+    }
+
+    /// X142 10d: a host whose record of what its disk has is missing (`own`
+    /// and `lap` keep it in the file their manifest is in) and that now
+    /// knows a project whose page it never wrote: the page is not read as
+    /// deleted, and it is written there.
+    #[test]
+    fn a_missing_record_of_the_disk_never_reads_as_a_delete() {
+        let (mut c, mut lap, mut mini) = shop_at_lap_only();
+        mini.store.flush(T0 + 2_000).unwrap();
+        for file in [mini.store.dir().join("head.json"), c.store.dir().join("own.json")] {
+            let mut kept: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            let kept = kept.as_object_mut().unwrap();
+            assert!(kept.remove("behind").is_some() && kept.remove("projects").is_some());
+            std::fs::write(&file, serde_json::to_vec(&kept).unwrap()).unwrap();
+        }
+        shop_learned(&mut c, &mut lap, &mut mini);
+    }
+
+    /// X142 10d: a host with no record of what its disk has, whose text of
+    /// a page of a project it knows again is an older one: that text is not
+    /// taken for an edit of the newer one, and neither is lost.
+    #[test]
+    fn a_text_of_no_recorded_version_meets_the_heads_and_neither_is_lost() {
+        let (mut c, mut lap, mut mini) = shop_at_lap_only();
+        mini.store.flush(T0 + 2_000).unwrap();
+        let file = mini.store.dir().join("head.json");
+        let mut kept: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        kept.as_object_mut().unwrap().retain(|k, _| k != "behind" && k != "projects");
+        std::fs::write(&file, serde_json::to_vec(&kept).unwrap()).unwrap();
+        mini.restart(T0 + 2_000);
+        mini.write(SHOP, "from before");
+        mini.projects.push("shop".into());
+        for at in [3_000, 4_000] {
+            mini.round(&mut c, T0 + at).unwrap();
+            lap.round(&mut c, T0 + at + 1).unwrap();
+        }
+        let copy = c.head.files.keys().find(|p| p.starts_with("conflicts/")).expect("a copy set aside").clone();
+        for (who, host) in [("lap", &lap), ("mini", &mini)] {
+            let both = host.page(SHOP).unwrap() + &host.page(&copy).unwrap();
+            assert!(both.contains("from lap") && both.contains("from before"), "{who}: {both}");
+        }
+    }
+
+    /// X142 10d: a host stopped after it wrote a page of a project it just
+    /// learned, before its record was: the page, there or not, is neither
+    /// read as deleted nor set aside as a change of its own.
+    #[test]
+    fn a_record_older_than_the_disk_never_reads_as_a_delete() {
+        for written in [true, false] {
+            let (mut c, mut lap, mut mini) = shop_at_lap_only();
+            if written {
+                mini.write(SHOP, "from lap");
+                c.write(SHOP, "from lap");
+            }
+            shop_learned(&mut c, &mut lap, &mut mini);
+            assert!(!c.head.files.keys().any(|p| p.starts_with("conflicts/")), "written: {written}");
+        }
+    }
+
+    /// X142 10d: a page of a project removed from a host's disk while the
+    /// host did not know the project comes back with it.
+    #[test]
+    fn a_page_gone_from_the_disk_while_its_project_was_unknown_comes_back() {
+        let (mut c, mut lap, mut mini, _) = shop_everywhere();
+        mini.projects.clear();
+        mini.round(&mut c, T0 + 20).unwrap();
+        std::fs::remove_dir_all(mini.shared().join("wiki/projects/shop")).unwrap();
+        mini.round(&mut c, T0 + 21).unwrap();
+        mini.projects.push("shop".into());
+        mini.round(&mut c, T0 + 22).unwrap();
+        lap.round(&mut c, T0 + 23).unwrap();
+        assert!(mini.page(SHOP).is_some_and(|p| p.ends_with("mini's edit")));
+        assert!(lap.page(SHOP).is_some_and(|p| p.ends_with("mini's edit")));
+    }
+
+    /// Project `shop` known to `lap` alone, its page in every manifest.
+    fn shop_at_lap_only() -> (Central, Host, Host) {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.projects.push("shop".into());
+        lap.write(SHOP, "from lap");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        c.own_round(T0 + 2);
+        assert_eq!((mini.page(SHOP), c.page(SHOP)), (None, None));
+        (c, lap, mini)
+    }
+
+    /// `mini` and the central host start again, knowing `shop`: its page is
+    /// on every disk after their rounds.
+    fn shop_learned(c: &mut Central, lap: &mut Host, mini: &mut Host) {
+        mini.restart(T0 + 2_000);
+        let own = c.store.load_own();
+        c.own = own.files.clone();
+        c.own_seen = Seen::starting(own);
+        mini.projects.push("shop".into());
+        c.projects.push("shop".into());
+        for at in [3_000, 4_000] {
+            c.own_round(T0 + at);
+            mini.round(c, T0 + at + 1).unwrap();
+            lap.round(c, T0 + at + 2).unwrap();
+        }
+        assert_eq!([mini.page(SHOP), lap.page(SHOP), c.page(SHOP)], [(); 3].map(|()| Some("from lap".to_string())));
+    }
+
+    /// X142 10d: a mark cleared elsewhere while a host did not know the
+    /// project: once it knows it again its marker line goes, and is sent to
+    /// no host as a part of the page.
+    #[test]
+    fn a_mark_cleared_while_a_project_was_unknown_leaves_no_line_behind() {
+        let (mut c, mut lap, mut mini, _) = shop_everywhere();
+        mini.projects.clear();
+        mini.round(&mut c, T0 + 20).unwrap();
+        lap.write(SHOP, "merged");
+        lap.round(&mut c, T0 + 21).unwrap();
+        mini.round(&mut c, T0 + 22).unwrap();
+        mini.projects.push("shop".into());
+        for at in [30, 40] {
+            mini.round(&mut c, T0 + at).unwrap();
+            lap.round(&mut c, T0 + at + 1).unwrap();
+            c.own_round(T0 + at + 2);
+        }
+        assert_eq!([mini.page(SHOP), lap.page(SHOP), c.page(SHOP)], [(); 3].map(|()| Some("merged".to_string())));
+    }
+
+    /// X142 10d: a purge leaves a member's nights too when its manifest no
+    /// longer names the page: the next round after the purge, no blob and
+    /// no night of it is left.
+    #[test]
+    fn a_purge_cleans_a_night_that_still_holds_a_page_the_manifest_dropped() {
+        let mut c = Central::new();
+        let mut lap = Host::new("lap");
+        lap.write("team/a.md", "a secret");
+        lap.round(&mut c, T0).unwrap();
+        lap.store.save_night(&lap.seen.record(&lap.mine), "2026-12-01").unwrap();
+        let blob = sha(b"a secret");
+        std::fs::remove_file(lap.shared().join("wiki/team/a.md")).unwrap();
+        lap.round(&mut c, T0 + 1).unwrap();
+        crate::synced_folder::prune(&mut c.head, T0 + 40 * 86_400_000);
+        lap.round(&mut c, T0 + 40 * 86_400_000).unwrap();
+        assert!(lap.store.get(&blob).is_some(), "the night keeps it");
+        c.purges = Purges::new([Purge::new("wiki", "ws-1", "team/a.md", stamp(T0 + 50, 0, "central"))]);
+        lap.round(&mut c, T0 + 40 * 86_400_000 + 1).unwrap();
+        assert!(lap.store.get(&blob).is_none());
+    }
+
+    /// X142 10d: a member taking the central host's tree keeps no copy of a
+    /// page purged since it was last changed, and one of any other page.
+    #[test]
+    fn a_member_taking_the_central_hosts_tree_keeps_no_copy_of_a_purged_page() {
+        let mut c = Central::new();
+        let mut mini = Host::new("mini");
+        mini.write("team/purged.md", "purged");
+        mini.write("team/again.md", "made again after its purge");
+        let shared = mini.shared();
+        let mut member = Member { store: &mut mini.store, shared: &shared, projects: &[], index_dir: &shared, index_name: "index.json", seen: &mut Seen::new() };
+        let fetched = bundle_head(&c.store, &c.head, &BTreeSet::new(), WIKI_RULE).unwrap();
+        // The files were written by this machine's clock, after T0.
+        let later = stamp(u64::MAX / 2, 0, "central");
+        c.purges = Purges::new([Purge::new("wiki", "ws-1", "team/purged.md", later), Purge::new("wiki", "ws-1", "team/again.md", stamp(1, 0, "central"))]);
+        let leftovers = tempfile::tempdir().unwrap();
+        let aside = leftovers.path().join("wiki-ws-1");
+        let (_, _, purged) = adopt_round(&mut member, &fetched, &adopting(&c.members, &c.purges), &mut mini.clock, T0 + 1, &|| Ok(aside.clone())).unwrap();
+        assert!(purged, "the index is to be read again");
+        assert_eq!((mini.page("team/purged.md"), mini.page("team/again.md")), (None, None));
+        assert!(!aside.join("team/purged.md").exists());
+        assert_eq!(std::fs::read_to_string(aside.join("team/again.md")).unwrap(), "made again after its purge");
+    }
+
+    /// Two rounds of every host, then: `path` is on no disk and not in the
+    /// head.
+    fn gone_everywhere(c: &mut Central, lap: &mut Host, mini: &mut Host, at: u64, path: &str, case: &str) {
+        for at in [at, at + 10] {
+            c.own_round(at);
+            mini.round(c, at + 1).unwrap();
+            lap.round(c, at + 2).unwrap();
+        }
+        c.own_round(at + 20);
+        assert_eq!([c.page(path), lap.page(path), mini.page(path)], [None, None, None], "{case}: {path}");
+        assert!(c.head.files.get(path).is_none_or(|v| v.blob.is_none()), "{case}: {path} in the head");
+    }
+
+    /// X142 10d: a host that does not know a project takes the central
+    /// host's tree after a page of it, or the whole wiki, was purged: the
+    /// file it still has goes, and once it knows the project again the page
+    /// comes back on no host.
+    #[test]
+    fn a_page_purged_before_a_resync_leaves_a_host_that_does_not_know_its_project() {
+        for whole in [false, true] {
+            let case = format!("whole: {whole}");
+            let (mut c, mut lap, mut mini, copy) = shop_everywhere();
+            mini.projects.clear();
+            let after = c.purge_now((!whole).then_some(SHOP));
+            mini.resync(&c, after);
+            assert_eq!(mini.page(SHOP), None, "{case}");
+            mini.projects.push("shop".into());
+            gone_everywhere(&mut c, &mut lap, &mut mini, after + 30, SHOP, &case);
+            gone_everywhere(&mut c, &mut lap, &mut mini, after + 60, &copy, &case);
+            assert_eq!(mini.page("team/a.md"), (!whole).then(|| "v0".to_string()), "{case}");
+        }
+    }
+
+    /// X142 10d: the same when the page was only deleted before the resync,
+    /// its record kept or too old to be, and purged after it.
+    #[test]
+    fn a_page_purged_after_a_resync_leaves_a_host_that_does_not_know_its_project() {
+        for (whole, kept) in [(false, true), (false, false), (true, true), (true, false)] {
+            let case = format!("whole: {whole}, its delete kept: {kept}");
+            let (mut c, mut lap, mut mini, _) = shop_everywhere();
+            mini.projects.clear();
+            std::fs::remove_file(lap.shared().join("wiki").join(SHOP)).unwrap();
+            lap.round(&mut c, T0 + 20).unwrap();
+            c.own_round(T0 + 21);
+            if !kept {
+                c.head.files.remove(SHOP);
+            }
+            mini.resync(&c, T0 + 22);
+            assert!(mini.page(SHOP).is_some(), "{case}: no purge reaches it yet");
+            let after = c.purge_now((!whole).then_some(SHOP));
+            mini.round(&mut c, after).unwrap();
+            assert_eq!(mini.page(SHOP), None, "{case}");
+            mini.projects.push("shop".into());
+            gone_everywhere(&mut c, &mut lap, &mut mini, after + 30, SHOP, &case);
+        }
+    }
+
+    /// X142 10d: the central host with no record of its own wiki that reads,
+    /// not knowing the project either.
+    #[test]
+    fn a_purged_page_leaves_a_central_host_that_lost_the_record_of_its_own_wiki() {
+        let (mut c, mut lap, mut mini, _) = shop_everywhere();
+        c.projects.clear();
+        let after = c.purge_now(Some(SHOP));
+        (c.own, c.own_seen) = (Manifest::new(), Seen::new());
+        c.own_round(after);
+        assert_eq!(c.page(SHOP), None);
+        c.projects.push("shop".into());
+        gone_everywhere(&mut c, &mut lap, &mut mini, after + 30, SHOP, "own record lost");
+    }
+
+    /// X142 10d: a file changed after the purge of its path is a new page:
+    /// it stays, and goes round once its project is known again.
+    #[test]
+    fn a_page_changed_after_its_purge_stays_through_a_resync() {
+        let (mut c, mut lap, mut mini, _) = shop_everywhere();
+        mini.projects.clear();
+        let after = c.purge_now(Some(SHOP));
+        mini.write(SHOP, "made after the purge");
+        mini.resync(&c, after);
+        assert_eq!(mini.page(SHOP).as_deref(), Some("made after the purge"));
+        mini.projects.push("shop".into());
+        for at in [30, 40] {
+            mini.round(&mut c, after + at).unwrap();
+            lap.round(&mut c, after + at + 1).unwrap();
+        }
+        assert_eq!([lap.page(SHOP), mini.page(SHOP)], [(); 2].map(|()| Some("made after the purge".to_string())));
+    }
+
+    /// X142 10d: a page purged and made again elsewhere: the old text a
+    /// host that does not know the project still has at its resync is set
+    /// aside nowhere once it knows it.
+    #[test]
+    fn a_purged_text_is_not_set_aside_when_its_page_was_made_again() {
+        let (mut c, mut lap, mut mini, _) = shop_everywhere();
+        mini.projects.clear();
+        let after = c.purge_now(Some(SHOP));
+        lap.round(&mut c, after).unwrap();
+        lap.write(SHOP, "made again");
+        lap.round(&mut c, after + 1).unwrap();
+        mini.resync(&c, after + 2);
+        mini.projects.push("shop".into());
+        for at in [10, 20] {
+            mini.round(&mut c, after + at).unwrap();
+            lap.round(&mut c, after + at + 1).unwrap();
+        }
+        assert_eq!([lap.page(SHOP), mini.page(SHOP)], [(); 2].map(|()| Some("made again".to_string())));
+        assert!(!c.head.files.iter().any(|(p, v)| p.starts_with("conflicts/") && v.blob.is_some()), "nothing set aside");
+    }
+
+    /// X142 10d: the same when the host hears of the purge only after its
+    /// resync: the head names the page made again, not the old text.
+    #[test]
+    fn a_purge_heard_after_a_resync_reaches_the_old_text_of_a_page_made_again() {
+        let (mut c, mut lap, mut mini, _) = shop_everywhere();
+        mini.projects.clear();
+        let after = c.purge_now(Some(SHOP));
+        lap.round(&mut c, after).unwrap();
+        lap.write(SHOP, "made again");
+        lap.round(&mut c, after + 1).unwrap();
+        let purges = std::mem::take(&mut c.purges);
+        mini.resync(&c, after + 2);
+        c.purges = purges;
+        mini.round(&mut c, after + 3).unwrap();
+        mini.projects.push("shop".into());
+        for at in [10, 20] {
+            mini.round(&mut c, after + at).unwrap();
+            lap.round(&mut c, after + at + 1).unwrap();
+        }
+        assert_eq!([lap.page(SHOP), mini.page(SHOP)], [(); 2].map(|()| Some("made again".to_string())));
+        assert!(!c.head.files.iter().any(|(p, v)| p.starts_with("conflicts/") && v.blob.is_some()), "nothing set aside");
+    }
+
+    /// X142 10d: a page whose version a purge does not reach stays, though
+    /// its file is older than the purge: a known version counts, never the
+    /// file's time.
+    #[test]
+    fn a_page_of_a_known_version_stays_whatever_its_files_time() {
+        let (mut c, mut lap, mut mini, _) = shop_everywhere();
+        let now = crate::account::now_ms();
+        lap.write("team/b.md", "stamped after the purge");
+        for at in [10_000, 10_010] {
+            lap.round(&mut c, now + at).unwrap();
+            mini.round(&mut c, now + at + 1).unwrap();
+        }
+        c.purges = Purges::new([Purge::folder("wiki", "ws-1", stamp(now + 5_000, 0, "central"))]);
+        c.store.purge(&mut c.head, &c.purges, &BTreeSet::new()).unwrap();
+        for at in [20_000, 20_010] {
+            lap.round(&mut c, now + at).unwrap();
+            mini.round(&mut c, now + at + 1).unwrap();
+        }
+        assert_eq!([lap.page("team/a.md"), mini.page("team/a.md")], [None, None]);
+        assert_eq!([lap.page("team/b.md"), mini.page("team/b.md")], [(); 2].map(|()| Some("stamped after the purge".to_string())));
+    }
+
+    /// X142 10d: a file older than its purge put back under a project this
+    /// host does not know, after the purge was applied here (its stamp is
+    /// from a clock ahead): it goes as the project is known again, before
+    /// it is offered.
+    #[test]
+    fn a_purged_file_put_back_goes_before_a_project_known_again_is_offered() {
+        let (mut c, mut lap, mut mini, _) = shop_everywhere();
+        mini.projects.clear();
+        let through = crate::account::now_ms() + 60_000;
+        c.purges = Purges::new([Purge::new("wiki", "ws-1", SHOP, stamp(through, 0, "central"))]);
+        c.store.purge(&mut c.head, &c.purges, &BTreeSet::new()).unwrap();
+        mini.round(&mut c, through + 1).unwrap();
+        mini.round(&mut c, through + 2).unwrap();
+        mini.write(SHOP, "the old text");
+        mini.projects.push("shop".into());
+        gone_everywhere(&mut c, &mut lap, &mut mini, through + 10, SHOP, "put back");
+    }
+
+    /// X142 10d: a page of a project every host knows, written on one before
+    /// a purge of it or of the whole wiki and never sent: the purge takes it
+    /// as any other, and no host keeps its text. Written again after the
+    /// purge it is a new page, which stays and reaches every host.
+    #[test]
+    fn a_page_never_sent_goes_with_a_purge_made_after_it_was_written() {
+        const NEW: &str = "projects/shop/new.md";
+        for whole in [false, true] {
+            let case = format!("whole: {whole}");
+            let (mut c, mut lap, mut mini, _) = shop_everywhere();
+            lap.write(NEW, "never sent");
+            let after = c.purge_now((!whole).then_some(NEW));
+            gone_everywhere(&mut c, &mut lap, &mut mini, after, NEW, &case);
+            assert!([&c.store, &lap.store, &mini.store].iter().all(|s| s.get(&sha(b"never sent")).is_none()), "{case}");
+            lap.write(NEW, "written after the purge");
+            for at in [30, 40] {
+                lap.round(&mut c, after + at).unwrap();
+                mini.round(&mut c, after + at + 1).unwrap();
+                c.own_round(after + at + 2);
+            }
+            assert_eq!([c.page(NEW), lap.page(NEW), mini.page(NEW)], [(); 3].map(|()| Some("written after the purge".to_string())), "{case}");
+        }
+    }
+
+    /// X142 10d: the copy set aside of a purged page is kept in no
+    /// leftovers: its path does not say which page it is of.
+    #[test]
+    fn a_resync_keeps_no_leftover_of_a_copy_set_aside() {
+        let (mut c, _lap, mut mini, copy) = shop_everywhere();
+        let after = c.purge_now(Some(SHOP));
+        let leftovers = mini.resync(&c, after);
+        assert_eq!((mini.page(&copy), mini.page(SHOP)), (None, None));
+        assert!(!leftovers.path().join(&copy).exists());
+    }
+
+    /// X142 12: a host comes with the text of a page marked as changed on
+    /// two hosts, without its marker line. It takes the version the head
+    /// kept, with the line, and at its next round offers that one, with no
+    /// text: nothing of its own again.
+    #[test]
+    fn a_host_with_the_same_text_takes_the_version_kept_and_offers_no_own_one_again() {
+        let mut c = Central::new();
+        let (mut lap, mut mini, mut air) = (Host::new("lap"), Host::new("mini"), Host::new("air"));
+        let path = two_edits_at_once(&mut c, &mut lap, &mut mini);
+        c.members.insert("air".into());
+        let before = c.head.files.clone();
+        air.write("team/a.md", "mini's edit");
+        air.round(&mut c, T0 + 6).unwrap();
+        assert_eq!(air.page("team/a.md"), Some(marked(&path, "mini's edit")));
+        let (_, sent) = air.round_sent(&mut c, T0 + 7).unwrap();
+        assert_eq!((&sent.manifest, sent.blobs.len()), (&before, 0));
+        assert_eq!(c.head.files, before);
+    }
+
+    /// X142 12: two hosts have the same index before they first sync: the
+    /// version the head has stays, and so does its text on both.
+    #[test]
+    fn an_index_the_same_on_two_hosts_is_left_as_it_is() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        let index = "# Team wiki\n- [A](team/a.md)\n";
+        lap.write("index.md", index);
+        mini.write("index.md", index);
+        lap.round(&mut c, T0).unwrap();
+        let before = c.head.files.clone();
+        mini.round(&mut c, T0 + 1).unwrap();
+        assert_eq!(c.head.files, before);
+        assert_eq!((lap.page("index.md").as_deref(), mini.page("index.md").as_deref()), (Some(index), Some(index)));
+    }
+
+    /// X142 12: a page is purged while another host has the same text of
+    /// its own, never sent. Written before the purge, it goes; written
+    /// again after it, it is a new page on every host, with no copy.
+    #[test]
+    fn an_equal_text_meets_a_purge_as_any_text_does() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("team/a.md", "same\n");
+        mini.write("team/a.md", "same\n");
+        lap.round(&mut c, crate::account::now_ms()).unwrap();
+        let at = c.purge_now(Some("team/a.md"));
+        mini.round(&mut c, at).unwrap();
+        lap.round(&mut c, at + 1).unwrap();
+        assert_eq!((lap.page("team/a.md"), mini.page("team/a.md")), (None, None));
+        assert!(c.head.files.is_empty(), "{:?}", c.head.files.keys());
+        mini.write("team/a.md", "same\n");
+        mini.round(&mut c, at + 2).unwrap();
+        lap.round(&mut c, at + 3).unwrap();
+        assert_eq!((lap.page("team/a.md").as_deref(), mini.page("team/a.md").as_deref()), (Some("same\n"), Some("same\n")));
+        assert_eq!(c.head.files.keys().collect::<Vec<_>>(), ["team/a.md"]);
+    }
+
+    /// X142 7b (U1): `index.md` changed on two hosts at once keeps the lines
+    /// both added: the later change's text, each line only the other has
+    /// after the line it followed there. Nothing is set aside and no page
+    /// is marked.
+    #[test]
+    fn an_index_changed_on_two_hosts_at_once_keeps_both_hosts_added_lines() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("index.md", "# Team wiki\n- [A](team/a.md)\n");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        lap.write("index.md", "# Team wiki\n- [A](team/a.md)\n- [B](team/b.md)\n");
+        mini.write("index.md", "# Team wiki\n- [A](team/a.md)\n- [C](team/c.md)\n");
+        lap.round(&mut c, T0 + 2).unwrap();
+        mini.round(&mut c, T0 + 3).unwrap();
+        lap.round(&mut c, T0 + 4).unwrap();
+        c.own_round(T0 + 5);
+        mini.round(&mut c, T0 + 6).unwrap();
+        let both = "# Team wiki\n- [A](team/a.md)\n- [B](team/b.md)\n- [C](team/c.md)\n";
+        for (who, text) in [("lap", lap.page("index.md")), ("mini", mini.page("index.md")), ("central", c.page("index.md"))] {
+            assert_eq!(text.as_deref(), Some(both), "{who}");
+        }
+        assert!(!c.head.files.keys().any(|p| p.starts_with("conflicts/")), "{:?}", c.head.files.keys());
+    }
+
+    /// X142 7b: a merge that comes out as the offered text itself (the
+    /// other side only removed a line) is taken like any other: the blob
+    /// is kept once, the offer is not refused.
+    #[test]
+    fn an_index_merge_equal_to_the_offered_text_is_taken() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("index.md", "a\nb\n");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        lap.write("index.md", "a\n");
+        mini.write("index.md", "a\nb\nc\n");
+        lap.round(&mut c, T0 + 2).unwrap();
+        mini.round(&mut c, T0 + 3).unwrap();
+        c.own_round(T0 + 4);
+        lap.round(&mut c, T0 + 5).unwrap();
+        for (who, text) in [("lap", lap.page("index.md")), ("mini", mini.page("index.md")), ("central", c.page("index.md"))] {
+            assert_eq!(text.as_deref(), Some("a\nb\nc\n"), "{who}");
+        }
+    }
+
+    /// X142 7b (Kevin a554, M1): two indexes of many short lines meeting at
+    /// once are not merged line by line, which would hold every folder
+    /// request while it ran: past 5,000 lines the later text is kept and
+    /// the other set aside, at once.
+    #[test]
+    fn two_indexes_of_many_lines_meeting_at_once_are_set_aside_at_once() {
+        let (done, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut c = Central::new();
+            c.members.insert("mini".into());
+            let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+            // Just under 1 MiB each, every line its own.
+            let many = |who: char| -> String { (0..150_000).map(|i| format!("{who}{i:x}\n")).collect() };
+            lap.write("index.md", "a\n");
+            lap.round(&mut c, T0).unwrap();
+            mini.round(&mut c, T0 + 1).unwrap();
+            lap.write("index.md", &many('l'));
+            mini.write("index.md", &many('m'));
+            lap.round(&mut c, T0 + 2).unwrap();
+            mini.round(&mut c, T0 + 3).unwrap();
+            let lost: Vec<String> = c.head.files.values().filter_map(|v| v.of.as_ref()).filter(|a| a.page == "index.md").map(|a| a.lost.member.clone()).collect();
+            let _ = done.send(lost);
+        });
+        let lost = match got.recv_timeout(std::time::Duration::from_secs(10)) {
+            Ok(lost) => lost,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("the offer took past 10 s"),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => panic!("a round failed"),
+        };
+        // The earlier change, lap's, set aside; mini's later one kept.
+        assert_eq!(lost, ["lap"]);
+    }
+
+    /// X142 7b: an `index.md` whose merge would pass a page's 1 MiB is not
+    /// merged: the later change is kept and the other set aside, as any
+    /// page's.
+    #[test]
+    fn an_index_whose_merge_would_pass_a_mib_is_set_aside_instead() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        let many = |who: &str| -> String { (0..20_000).map(|i| format!("- [{who} {i:05}](team/{who}-{i:05}.md)\n")).collect() };
+        lap.write("index.md", "# Team wiki\n");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        lap.write("index.md", &format!("# Team wiki\n{}", many("lap")));
+        mini.write("index.md", &format!("# Team wiki\n{}", many("mini")));
+        lap.round(&mut c, T0 + 2).unwrap();
+        mini.round(&mut c, T0 + 3).unwrap();
+        c.own_round(T0 + 4);
+        let asides: Vec<&String> = c.head.files.iter().filter(|(_, v)| v.of.as_ref().is_some_and(|a| a.page == "index.md")).map(|(p, _)| p).collect();
+        assert_eq!(asides.len(), 1, "{:?}", c.head.files.keys().collect::<Vec<_>>());
+        assert_eq!(c.page(asides[0]), Some(format!("# Team wiki\n{}", many("lap"))));
+    }
+
+    /// X142 7a: the copy set aside reaches every host's wiki as a file at
+    /// the path the central host named, holding the losing text.
+    #[test]
+    fn the_copy_set_aside_is_written_in_every_hosts_wiki() {
+        let mut c = Central::new();
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        let path = two_edits_at_once(&mut c, &mut lap, &mut mini);
+        for (who, text) in [("lap", lap.page(&path)), ("mini", mini.page(&path)), ("central", c.page(&path))] {
+            assert_eq!(text.as_deref(), Some("lap's edit"), "{who}");
+        }
+        for (who, text) in [("lap", lap.page("team/a.md")), ("mini", mini.page("team/a.md")), ("central", c.page("team/a.md"))] {
+            assert!(text.as_deref().is_some_and(|t| t.ends_with("mini's edit")), "{who}: {text:?}");
+        }
+    }
+
+    /// The line a marked page starts with on each host's disk, as a
+    /// teammate reads it.
+    fn marked(path: &str, text: &str) -> String {
+        format!("> **Changed on two hosts.** The other version is in `{path}` in this wiki. Keep what you want from it here, then delete this line.\n{text}")
+    }
+
+    /// X142 7a, option a′: each host writes the marker line on its own
+    /// disk only; the page the head holds stays clean, and the line is
+    /// never offered as an edit.
+    #[test]
+    fn a_marked_page_starts_with_the_marker_line_on_every_host_and_the_line_never_syncs() {
+        let mut c = Central::new();
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        let path = two_edits_at_once(&mut c, &mut lap, &mut mini);
+        mini.round(&mut c, T0 + 6).unwrap();
+        let want = marked(&path, "mini's edit");
+        for (who, text) in [("lap", lap.page("team/a.md")), ("mini", mini.page("team/a.md")), ("central", c.page("team/a.md"))] {
+            assert_eq!(text.as_deref(), Some(want.as_str()), "{who}");
+        }
+        let head = c.head.files["team/a.md"].clone();
+        assert_eq!(head.blob, Some(sha(b"mini's edit")));
+        lap.round(&mut c, T0 + 7).unwrap();
+        mini.round(&mut c, T0 + 8).unwrap();
+        c.own_round(T0 + 9);
+        assert_eq!(c.head.files["team/a.md"], head, "the line was offered as an edit");
+    }
+
+    /// X142 7a: a page of the full 1 MiB that is marked still goes round
+    /// on every host: its marker line is room the cap leaves for it.
+    #[test]
+    fn a_marked_page_of_a_full_mib_still_goes_round() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        let full = "m".repeat(crate::synced_store::BLOB_CAP as usize);
+        lap.write("team/a.md", "v0");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        lap.write("team/a.md", "lap's edit");
+        mini.write("team/a.md", &full);
+        lap.round(&mut c, T0 + 2).unwrap();
+        mini.round(&mut c, T0 + 3).unwrap();
+        lap.round(&mut c, T0 + 4).unwrap();
+        let path = c.head.files.keys().find(|p| p.starts_with("conflicts/")).unwrap().clone();
+        assert_eq!(lap.page("team/a.md"), Some(marked(&path, &full)));
+        let head = c.head.files["team/a.md"].clone();
+        lap.round(&mut c, T0 + 5).unwrap();
+        assert_eq!(c.head.files["team/a.md"], head);
+    }
+
+    /// X142 7a: the teammate on one host deletes the marker line, keeping
+    /// the page; every host's mark clears, the line leaves every disk, and
+    /// the copy stays where it was, its mark cleared.
+    #[test]
+    fn deleting_the_marker_line_on_one_host_clears_the_mark_on_every_host() {
+        let mut c = Central::new();
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        let path = two_edits_at_once(&mut c, &mut lap, &mut mini);
+        mini.round(&mut c, T0 + 6).unwrap();
+        lap.write("team/a.md", "mini's edit");
+        lap.round(&mut c, T0 + 7).unwrap();
+        mini.round(&mut c, T0 + 8).unwrap();
+        c.own_round(T0 + 9);
+        lap.round(&mut c, T0 + 10).unwrap();
+        assert!(c.head.files[&path].of.as_ref().is_some_and(|a| a.cleared), "{:?}", c.head.files[&path]);
+        for (who, text) in [("lap", lap.page("team/a.md")), ("mini", mini.page("team/a.md")), ("central", c.page("team/a.md"))] {
+            assert_eq!(text.as_deref(), Some("mini's edit"), "{who}");
+        }
+        assert_eq!(mini.page(&path).as_deref(), Some("lap's edit"));
+    }
+
+    /// Deleting a marked page on one host deletes it everywhere and clears
+    /// its mark: the copy stays, cleared, and a page made again at that
+    /// path later starts with no marker line.
+    #[test]
+    fn deleting_a_marked_page_clears_its_mark_and_keeps_the_copy() {
+        let mut c = Central::new();
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        let path = two_edits_at_once(&mut c, &mut lap, &mut mini);
+        mini.round(&mut c, T0 + 6).unwrap();
+        std::fs::remove_file(lap.shared().join("wiki/team/a.md")).unwrap();
+        lap.round(&mut c, T0 + 7).unwrap();
+        mini.round(&mut c, T0 + 8).unwrap();
+        assert_eq!(mini.page("team/a.md"), None);
+        assert!(c.head.files[&path].of.as_ref().is_some_and(|a| a.cleared), "{:?}", c.head.files[&path]);
+        assert_eq!(mini.page(&path).as_deref(), Some("lap's edit"));
+        mini.write("team/a.md", "new page");
+        mini.round(&mut c, T0 + 9).unwrap();
+        lap.round(&mut c, T0 + 10).unwrap();
+        assert_eq!(lap.page("team/a.md").as_deref(), Some("new page"));
     }
 
     #[test]
@@ -649,14 +2550,14 @@ mod tests {
         std::fs::write(outside.path().join("secret"), "token").unwrap();
         let lap = Host::new("lap");
         std::os::unix::fs::symlink(outside.path().join("secret"), lap.shared().join("wiki/team/leak.md")).unwrap();
-        assert_eq!(snapshot(&lap.store, &lap.shared(), &[]).unwrap(), Disk::new());
+        assert_eq!(snapshot(&lap.store, &lap.shared(), &[], &mut Seen::new(), &Marks::new()).unwrap(), Disk::new());
 
         let mini = Host::new("mini");
         std::fs::remove_dir(mini.shared().join("wiki/team")).unwrap();
         std::os::unix::fs::symlink(outside.path(), mini.shared().join("wiki/team")).unwrap();
         let b = mini.store.put(b"planted").unwrap();
         let taken = Taken { files: Manifest::from([("team/x.md".to_string(), page(stamp(T0, 0, "lap"), Some(b)))]), left_out: Vec::new() };
-        assert_eq!(write_taken(&mini.store, &mini.shared(), &[], &Disk::new(), &taken).unwrap(), 1);
+        assert_eq!(write_taken(&mini.store, &mini.shared(), &[], &Disk::new(), &taken, &Marks::new(), &mut Seen::new()).unwrap(), BTreeSet::from(["team/x.md".to_string()]));
         assert!(!outside.path().join("x.md").exists());
     }
 
@@ -664,14 +2565,14 @@ mod tests {
     fn a_wiki_with_a_page_past_1_mib_or_past_64_mib_in_all_is_not_read_for_a_round() {
         let lap = Host::new("lap");
         lap.write("team/big.md", &"x".repeat(MIB as usize + 1));
-        assert!(snapshot(&lap.store, &lap.shared(), &[]).is_err());
+        assert!(snapshot(&lap.store, &lap.shared(), &[], &mut Seen::new(), &Marks::new()).is_err());
         std::fs::remove_file(lap.shared().join("wiki/team/big.md")).unwrap();
         for n in 0..65 {
             lap.write(&format!("team/p{n}.md"), &"x".repeat(MIB as usize));
         }
-        assert!(snapshot(&lap.store, &lap.shared(), &[]).is_err());
+        assert!(snapshot(&lap.store, &lap.shared(), &[], &mut Seen::new(), &Marks::new()).is_err());
         std::fs::remove_file(lap.shared().join("wiki/team/p64.md")).unwrap();
-        assert_eq!(snapshot(&lap.store, &lap.shared(), &[]).unwrap().len(), 64);
+        assert_eq!(snapshot(&lap.store, &lap.shared(), &[], &mut Seen::new(), &Marks::new()).unwrap().len(), 64);
     }
 
     /// Kevin a112, B6: the head forgot the delete while mini was away, so
@@ -724,7 +2625,7 @@ mod tests {
 
         let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
         let shared = mini.shared();
-        let said = apply_purges(&mut mini.mine, &folder, &shared, &[], &state, "wiki-index/ws-1.json").unwrap();
+        let said = apply_purges(&mut mini.mine, &mut Behind::new(), &folder, &shared, &state, "wiki-index/ws-1.json").unwrap();
         assert_eq!(said, [<[u8; 32]>::try_from(hex(X_HASH)).unwrap()]);
         assert_eq!(mini.page("team/x.md"), None);
         let kept = std::fs::read_to_string(state.join("wiki-index/ws-1.json")).unwrap();
@@ -733,6 +2634,481 @@ mod tests {
         assert_eq!(got, Received::default());
         assert!(!c.head.files.contains_key("team/x.md"));
         assert_eq!(c.store.get(&sha(b"# Secret plan, v2\n")), None);
+    }
+
+    /// X142 12: a page a host had when it was purged goes there by the
+    /// version its record names, not by the disk: changed after the purge,
+    /// or deleted and made again, before the host heard of it, it goes too.
+    #[test]
+    fn a_page_changed_after_a_purge_its_host_had_not_heard_of_goes_too() {
+        for made_again in [false, true] {
+            let mut c = Central::new();
+            let mut lap = Host::new("lap");
+            lap.write("team/a.md", "first\n");
+            lap.round(&mut c, crate::account::now_ms()).unwrap();
+            let at = c.purge_now(Some("team/a.md"));
+            if made_again {
+                std::fs::remove_file(lap.shared().join("wiki/team/a.md")).unwrap();
+            }
+            lap.write("team/a.md", "after the purge\n");
+            lap.round(&mut c, at).unwrap();
+            assert_eq!(lap.page("team/a.md"), None, "made again: {made_again}");
+            assert!(c.head.files.is_empty(), "{:?}", c.head.files.keys());
+        }
+    }
+
+    /// A purge this host missed takes the page's content out of its own
+    /// store too, not only off its disk, at its next round.
+    #[test]
+    fn a_purge_a_host_missed_leaves_nothing_of_the_page_in_its_store() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("team/x.md", "# Secret plan\n");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        assert!(mini.store.get(&sha(b"# Secret plan\n")).is_some());
+        let through = c.head.files["team/x.md"].stamp.clone();
+        c.purges = Purges::new([Purge::new("wiki", "ws-1", "team/x.md", through)]);
+        c.head.files.remove("team/x.md");
+        mini.round(&mut c, T0 + 2).unwrap();
+        assert_eq!((mini.page("team/x.md"), mini.store.get(&sha(b"# Secret plan\n"))), (None, None));
+    }
+
+    /// A member that restarts after it heard of a purge, before its next
+    /// round, still removes the page from its disk at that round and
+    /// offers nothing of it (#832).
+    #[test]
+    fn a_member_that_restarts_after_a_purge_removes_the_page_at_its_next_round() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("team/x.md", "# Secret plan\n");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        mini.store.flush(T0 + 5_000).unwrap();
+        let through = c.head.files["team/x.md"].stamp.clone();
+        c.purges = Purges::new([Purge::new("wiki", "ws-1", "team/x.md", through)]);
+        c.head.files.remove("team/x.md");
+        // mini's daemon starts again.
+        mini.store = Store::open(mini.team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
+        mini.mine = load_mine(&mini.store, &mut mini.clock, T0 + 2).unwrap().0;
+        mini.seen = Seen::new();
+        let got = mini.round(&mut c, T0 + 3).unwrap();
+        assert_eq!(got, Received::default());
+        assert_eq!(mini.page("team/x.md"), None);
+        assert!(!c.head.files.contains_key("team/x.md"));
+    }
+
+    /// A purge whose store cleanup fails is applied again at the next
+    /// round, until the page's content has left the store too (#832), its
+    /// daemon started again meanwhile or not.
+    #[test]
+    fn a_purge_whose_store_cleanup_failed_is_applied_again_next_round() {
+        for restarted in [false, true] {
+            let mut c = Central::new();
+            c.members.insert("mini".into());
+            let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+            lap.write("team/x.md", "# Secret plan\n");
+            lap.round(&mut c, T0).unwrap();
+            mini.round(&mut c, T0 + 1).unwrap();
+            let through = c.head.files["team/x.md"].stamp.clone();
+            c.purges = Purges::new([Purge::new("wiki", "ws-1", "team/x.md", through)]);
+            c.head.files.remove("team/x.md");
+            // A folder where the store's lock goes: its cleanup fails.
+            let lock = mini.store.dir().join("lock");
+            let _ = std::fs::remove_file(&lock);
+            std::fs::create_dir_all(lock.join("x")).unwrap();
+            let shared = mini.shared();
+            let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
+            let mut member = Member { store: &mut mini.store, shared: &shared, projects: &[], index_dir: &shared, index_name: "index.json", seen: &mut mini.seen };
+            assert!(offer_round(&mut member, &mut mini.mine, &folder, &mut mini.clock, T0 + 2, false).is_err());
+            std::fs::remove_dir_all(&lock).unwrap();
+            if restarted {
+                mini.restart(T0 + 2);
+            }
+            mini.round(&mut c, T0 + 3).unwrap();
+            assert_eq!((mini.page("team/x.md"), mini.store.get(&sha(b"# Secret plan\n"))), (None, None));
+        }
+    }
+
+    /// X142 10d: a purge the host applied before, whose page its central
+    /// host's head brought back, applied again at a round that learns a
+    /// project and cannot remove another file the purge reaches: once it
+    /// can, the next round cleans the store too, though the manifest no
+    /// longer names the page.
+    #[test]
+    fn a_round_stopped_between_its_pages_and_its_store_cleans_the_store_next() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        mini.write("projects/shop/old.md", "# Old\n");
+        lap.write("team/x.md", "# Secret plan\n");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        // mini hears of the purge; the head it fetches still has the page.
+        let old = mini.shared().join("wiki/projects/shop");
+        c.purges = Purges::new([Purge::new("wiki", "ws-1", "team/x.md", c.head.files["team/x.md"].stamp.clone()), Purge::new("wiki", "ws-1", "projects/shop/old.md", stamp(u64::MAX / 2, 0, "central"))]);
+        mini.round(&mut c, T0 + 2).unwrap();
+        assert_eq!(mini.page("projects/shop/old.md"), None);
+        assert_eq!(mini.page("team/x.md").as_deref(), Some("# Secret plan\n"), "brought back by the head");
+        c.store.purge(&mut c.head, &c.purges, &BTreeSet::new()).unwrap();
+        mini.write("projects/shop/old.md", "# Old\n");
+        mini.projects.push("shop".into());
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let shared = mini.shared();
+        let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: WIKI_RULE, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
+        let mut member = Member { store: &mut mini.store, shared: &shared, projects: &mini.projects, index_dir: &shared, index_name: "index.json", seen: &mut mini.seen };
+        assert!(offer_round(&mut member, &mut mini.mine, &folder, &mut mini.clock, T0 + 3, false).is_err());
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o700)).unwrap();
+        mini.round(&mut c, T0 + 4).unwrap();
+        assert_eq!((mini.page("team/x.md"), mini.page("projects/shop/old.md")), (None, None));
+        assert_eq!(mini.store.get(&sha(b"# Secret plan\n")), None);
+    }
+
+    /// X142 10d: a purge whose page could not be removed, its host's daemon
+    /// then started again: the store still names the page, so the purge
+    /// removes it once it can, and it is offered to no host as new.
+    #[test]
+    fn a_purge_stopped_before_its_page_was_removed_is_applied_after_a_restart() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("team/x.md", "# Secret plan\n");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        // Older than the file's own time: only the store says what it is.
+        let through = c.head.files["team/x.md"].stamp.clone();
+        c.purges = Purges::new([Purge::new("wiki", "ws-1", "team/x.md", through)]);
+        c.head.files.remove("team/x.md");
+        lap.round(&mut c, T0 + 2).unwrap();
+        let shared = mini.shared();
+        let team = shared.join("wiki/team");
+        std::fs::set_permissions(&team, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: WIKI_RULE, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
+        let mut member = Member { store: &mut mini.store, shared: &shared, projects: &[], index_dir: &shared, index_name: "index.json", seen: &mut mini.seen };
+        assert!(offer_round(&mut member, &mut mini.mine, &folder, &mut mini.clock, T0 + 3, false).is_err());
+        std::fs::set_permissions(&team, std::fs::Permissions::from_mode(0o700)).unwrap();
+        mini.restart(T0 + 4);
+        for at in [5, 10] {
+            mini.round(&mut c, T0 + at).unwrap();
+            lap.round(&mut c, T0 + at + 1).unwrap();
+        }
+        assert_eq!([mini.page("team/x.md"), lap.page("team/x.md")], [None, None]);
+        assert!(!c.head.files.contains_key("team/x.md"));
+        assert_eq!(mini.store.get(&sha(b"# Secret plan\n")), None);
+    }
+
+    /// X142 11: a page a purge reaches that cannot be removed, its version
+    /// known or not, stops its wiki's rounds until it can be; the error says
+    /// so, and names no page.
+    #[test]
+    fn a_purge_that_cannot_remove_a_page_says_it_stops_the_wiki() {
+        use std::os::unix::fs::PermissionsExt;
+        for known in [true, false] {
+            let (mut c, _lap, mut mini, _) = shop_everywhere();
+            if !known {
+                (mini.mine, mini.seen) = (Manifest::new(), Seen::new());
+            }
+            c.purge_now(Some(SHOP));
+            let shared = mini.shared();
+            let shop = shared.join("wiki/projects/shop");
+            std::fs::set_permissions(&shop, std::fs::Permissions::from_mode(0o500)).unwrap();
+            let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: WIKI_RULE, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
+            let mut member = Member { store: &mut mini.store, shared: &shared, projects: &mini.projects, index_dir: &shared, index_name: "index.json", seen: &mut mini.seen };
+            let err = offer_round(&mut member, &mut mini.mine, &folder, &mut mini.clock, T0 + 3, false).unwrap_err();
+            std::fs::set_permissions(&shop, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(format!("{err:#}"), "a purge cannot remove a page, so this wiki stops syncing until it can: a page of the wiki cannot be removed", "known: {known}");
+        }
+    }
+
+    /// X142 12: the central host's round carried a purge out and then
+    /// failed, and team files went off before one went through. A page made
+    /// again under that name is a new one, and stays through a restart.
+    #[test]
+    fn a_page_made_again_after_a_round_that_failed_past_its_purge_stays_through_a_restart() {
+        let mut c = Central::new();
+        c.write("team/secret.md", "to be purged");
+        c.own_round(T0);
+        let after = c.purge_now(Some("team/secret.md"));
+        c.write("team/large.md", "more than the folder takes");
+        c.live_cap = 1;
+        assert!(c.try_own_round(after).is_err(), "the folder is full");
+        assert_eq!(c.page("team/secret.md"), None);
+        c.purge_alone().unwrap();
+        c.write("team/secret.md", "made again");
+        c.restart_own();
+        c.purge_alone().unwrap();
+        assert_eq!(c.page("team/secret.md").as_deref(), Some("made again"));
+    }
+
+    /// The wiki in `shared` copied for each of `days`, as at night.
+    fn copy_nights(shared: &std::path::Path, projects: &[String], days: &[&str]) {
+        for day in days {
+            assert!(crate::team_memory::copy_wiki(shared, day, projects).unwrap().is_some(), "a copy of {day}");
+        }
+    }
+
+    /// Page `path` of day `day`'s copy of the wiki in `shared`.
+    fn day_page(shared: &std::path::Path, day: &str, path: &str) -> Option<String> {
+        std::fs::read_to_string(shared.join("history").join(day).join("wiki").join(path)).ok()
+    }
+
+    fn chmod(at: &std::path::Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// X142 12: a host hears of a purge days after it was made, its wiki
+    /// synced or not, and copied the page each night meanwhile. The page
+    /// leaves every day's copy, whatever the day's date; a page that stays
+    /// keeps its days.
+    #[test]
+    fn a_purge_heard_of_days_later_takes_the_page_out_of_every_days_copy() {
+        for synced in [true, false] {
+            let (mut c, _lap, mut mini, _) = shop_everywhere();
+            let after = c.purge_now(Some(SHOP));
+            let (shared, days) = (mini.shared(), ["2126-12-10", "2126-12-11"]);
+            copy_nights(&shared, &mini.projects, &days);
+            assert!(day_page(&shared, days[1], SHOP).is_some());
+            if synced {
+                mini.round(&mut c, after).unwrap();
+            } else {
+                assert!(mini.purge_alone(&c).unwrap());
+            }
+            for day in days {
+                assert_eq!(day_page(&shared, day, SHOP), None, "synced: {synced}, {day}");
+                assert_eq!(day_page(&shared, day, "team/a.md").as_deref(), Some("v0"), "synced: {synced}, {day}");
+            }
+        }
+    }
+
+    /// X142 12: of a purge of the whole wiki too: a page made after it
+    /// stays by its time, and so do its days.
+    #[test]
+    fn a_page_made_after_a_purge_of_the_whole_wiki_keeps_its_days() {
+        let (mut c, _lap, mut mini, _) = shop_everywhere();
+        c.purge_now(None);
+        mini.write("team/new.md", "made after it");
+        let shared = mini.shared();
+        copy_nights(&shared, &mini.projects, &["2126-12-10"]);
+        assert!(mini.purge_alone(&c).unwrap());
+        assert_eq!(mini.page("team/new.md").as_deref(), Some("made after it"));
+        assert_eq!(day_page(&shared, "2126-12-10", "team/new.md").as_deref(), Some("made after it"));
+        assert_eq!([SHOP, "team/a.md"].map(|path| day_page(&shared, "2126-12-10", path)), [None, None]);
+    }
+
+    /// X142 12: a page that cannot be removed for some days is copied each
+    /// night meanwhile. Once it can be, it leaves those days with the wiki.
+    #[test]
+    fn a_page_a_purge_could_not_remove_for_days_leaves_the_days_copied_meanwhile() {
+        let mut c = Central::new();
+        c.write("team/secret.md", "to be purged");
+        c.write("projects/shop/a.md", "stays");
+        c.projects.push("shop".into());
+        c.own_round(T0);
+        let after = c.purge_now(Some("team/secret.md"));
+        let shared = c.shared();
+        chmod(&shared.join("wiki/team"), 0o500);
+        for (n, day) in ["2126-12-10", "2126-12-11"].into_iter().enumerate() {
+            assert!(c.try_own_round(after + n as u64).is_err());
+            copy_nights(&shared, &c.projects, &[day]);
+            assert!(day_page(&shared, day, "team/secret.md").is_some());
+        }
+        chmod(&shared.join("wiki/team"), 0o700);
+        c.own_round(after + 10);
+        assert_eq!(c.page("team/secret.md"), None);
+        for day in ["2126-12-10", "2126-12-11"] {
+            assert_eq!(day_page(&shared, day, "team/secret.md"), None, "{day}");
+            assert_eq!(day_page(&shared, day, "projects/shop/a.md").as_deref(), Some("stays"), "{day}");
+        }
+    }
+
+    /// X142 12: a purge stopped at a day's copy has left the wiki, and is
+    /// not done: the host's record still names the page, so it is done
+    /// again after a restart, on the central host and on a member alike.
+    #[test]
+    fn a_purge_stopped_at_a_days_copy_is_done_again_after_a_restart() {
+        let (mut c, _lap, mut mini, _) = shop_everywhere();
+        c.purge_now(Some(SHOP));
+        let day = "2126-12-10";
+        let folder = |shared: &std::path::Path| shared.join("history").join(day).join("wiki/projects/shop");
+        for (shared, projects) in [(c.shared(), &c.projects), (mini.shared(), &mini.projects)] {
+            copy_nights(&shared, projects, &[day]);
+            chmod(&folder(&shared), 0o500);
+        }
+        for err in [c.purge_alone().unwrap_err(), mini.purge_alone(&c).unwrap_err()] {
+            assert_eq!(format!("{err:#}"), "a purge cannot remove a page, so this wiki stops syncing until it can: a page of a day's copy of the wiki cannot be removed");
+        }
+        assert_eq!([c.page(SHOP), mini.page(SHOP)], [None, None]);
+        c.restart_own();
+        mini.restart(T0 + 100);
+        assert!(c.purge_alone().is_err() && mini.purge_alone(&c).is_err());
+        for shared in [c.shared(), mini.shared()] {
+            chmod(&folder(&shared), 0o700);
+        }
+        c.purge_alone().unwrap();
+        mini.purge_alone(&c).unwrap();
+        for shared in [c.shared(), mini.shared()] {
+            assert_eq!(day_page(&shared, day, SHOP), None);
+            assert_eq!(day_page(&shared, day, "team/a.md").as_deref(), Some("v0"));
+        }
+    }
+
+    /// X142 12: until a purge stopped at a day's copy is done, the host's
+    /// record still names the page, so one made again meanwhile goes too,
+    /// on the central host and on a member alike; one made after it stays.
+    #[test]
+    fn a_page_made_again_while_its_purge_is_stopped_at_a_days_copy_goes_too() {
+        let (mut c, _lap, mut mini, _) = shop_everywhere();
+        c.purge_now(Some(SHOP));
+        let folder = |shared: &std::path::Path| shared.join("history/2126-12-10/wiki/projects/shop");
+        for (shared, projects) in [(c.shared(), &c.projects), (mini.shared(), &mini.projects)] {
+            copy_nights(&shared, projects, &["2126-12-10"]);
+            chmod(&folder(&shared), 0o500);
+        }
+        assert!(c.purge_alone().is_err() && mini.purge_alone(&c).is_err());
+        assert_eq!([c.page(SHOP), mini.page(SHOP)], [None, None]);
+        c.write(SHOP, "made again");
+        mini.write(SHOP, "made again");
+        for shared in [c.shared(), mini.shared()] {
+            chmod(&folder(&shared), 0o700);
+        }
+        c.purge_alone().unwrap();
+        mini.purge_alone(&c).unwrap();
+        assert_eq!([c.page(SHOP), mini.page(SHOP)], [None, None]);
+        c.write(SHOP, "made after it");
+        mini.write(SHOP, "made after it");
+        c.purge_alone().unwrap();
+        mini.purge_alone(&c).unwrap();
+        assert_eq!([c.page(SHOP), mini.page(SHOP)].map(|p| p.as_deref() == Some("made after it")), [true, true]);
+    }
+
+    /// X142 12: a purge that removed a page and then stopped at a day's copy
+    /// takes the page's title out of the host's index file all the same; a
+    /// page that stays keeps its own. So also for files no version is known
+    /// of.
+    #[test]
+    fn a_purge_stopped_at_a_days_copy_leaves_no_title_of_a_page_it_removed() {
+        for known in [true, false] {
+            let (mut c, _lap, mut mini, _) = shop_everywhere();
+            mini.write("team/a.md", "# Secret plan\n");
+            c.purge_now(None);
+            mini.write("team/new.md", "# Made after it\n");
+            let shared = mini.shared();
+            let mut index = crate::team_memory::WikiIndex::default();
+            index.refresh(&shared, &mini.projects, &mut u64::MAX.clone());
+            index.save(&shared, "index.json").unwrap();
+            let titles = || std::fs::read_to_string(shared.join("index.json")).unwrap();
+            assert!(titles().contains("Secret plan") && titles().contains("Made after it"));
+            if !known {
+                (mini.mine, mini.seen) = (Manifest::new(), Seen::new());
+            }
+            copy_nights(&shared, &mini.projects, &["2126-12-10"]);
+            chmod(&shared.join("history/2126-12-10/wiki/projects/shop"), 0o500);
+            assert!(mini.purge_alone(&c).is_err(), "known: {known}");
+            assert_eq!(mini.page("team/a.md"), None, "known: {known}");
+            assert!(!titles().contains("Secret plan"), "known: {known}");
+            assert!(titles().contains("Made after it"), "known: {known}");
+            chmod(&shared.join("history/2126-12-10/wiki/projects/shop"), 0o700);
+        }
+    }
+
+    /// X142 12: a file no version is known of is named by the wiki alone,
+    /// so it leaves the wiki only once its days are clean.
+    #[test]
+    fn a_file_of_no_known_version_stays_until_its_days_are_clean() {
+        let (mut c, _lap, mut mini, _) = shop_everywhere();
+        (mini.mine, mini.seen) = (Manifest::new(), Seen::new());
+        c.purge_now(Some(SHOP));
+        let shared = mini.shared();
+        copy_nights(&shared, &mini.projects, &["2126-12-10"]);
+        let folder = shared.join("history/2126-12-10/wiki/projects/shop");
+        chmod(&folder, 0o500);
+        assert!(mini.purge_alone(&c).is_err());
+        assert!(mini.page(SHOP).is_some());
+        chmod(&folder, 0o700);
+        assert!(mini.purge_alone(&c).unwrap());
+        assert_eq!((mini.page(SHOP), day_page(&shared, "2126-12-10", SHOP)), (None, None));
+    }
+
+    /// X142 12: a night's copy under way may have read the page already:
+    /// the purge is not done until the copy is.
+    #[test]
+    fn a_purge_during_a_copy_of_the_wiki_is_done_after_it() {
+        use std::os::unix::io::AsRawFd;
+        let (mut c, _lap, mut mini, _) = shop_everywhere();
+        c.purge_now(Some(SHOP));
+        let shared = mini.shared();
+        copy_nights(&shared, &mini.projects, &["2126-12-10"]);
+        let lock = std::fs::File::open(shared.join("history/.copy.lock")).unwrap();
+        assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+        let err = mini.purge_alone(&c).unwrap_err();
+        assert!(!err.is::<PurgeStopped>(), "nothing to warn of: {err:#}");
+        assert!(day_page(&shared, "2126-12-10", SHOP).is_some());
+        drop(lock);
+        mini.purge_alone(&c).unwrap();
+        assert_eq!((mini.page(SHOP), day_page(&shared, "2126-12-10", SHOP)), (None, None));
+    }
+
+    /// X142 10d: a host an earlier build stopped after its store was
+    /// cleaned and before the page was removed: no version of the file is
+    /// known, and its purge is later than the file, so it goes.
+    #[test]
+    fn a_purge_stopped_after_the_store_was_cleaned_still_removes_the_page() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("team/x.md", "# Secret plan\n");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        let after = c.purge_now(Some("team/x.md"));
+        mini.store.purge(&mut mini.seen.record(&mini.mine), &c.purges, &BTreeSet::new()).unwrap();
+        mini.restart(after);
+        for at in [1, 10] {
+            mini.round(&mut c, after + at).unwrap();
+            lap.round(&mut c, after + at + 1).unwrap();
+        }
+        assert_eq!([mini.page("team/x.md"), lap.page("team/x.md")], [None, None]);
+        assert!(!c.head.files.contains_key("team/x.md"));
+    }
+
+    /// A page whose blob left this host's store (a sweep) is read again at
+    /// the next round, though its file did not change: the round still
+    /// holds every blob it names.
+    #[test]
+    fn a_page_whose_blob_left_the_store_is_read_again_and_the_round_goes_on() {
+        let mut c = Central::new();
+        let mut lap = Host::new("lap");
+        lap.write("team/a.md", "abc");
+        lap.round(&mut c, T0).unwrap();
+        let name: String = sha(b"abc").0.iter().map(|b| format!("{b:02x}")).collect();
+        std::fs::remove_file(lap.store.dir().join("objects").join(&name[..2]).join(&name)).unwrap();
+        let (_, sent) = lap.round_sent(&mut c, T0 + 1).unwrap();
+        assert_eq!(sent.blobs, BTreeMap::new(), "nothing changed to send");
+        assert_eq!(lap.store.get(&sha(b"abc")), Some(b"abc".to_vec()));
+    }
+
+    /// A head that cannot be saved does not undo the round: the pages it
+    /// wrote are the member's, and the next round offers none of them as
+    /// its own edit.
+    #[test]
+    fn a_round_that_cannot_save_its_head_keeps_its_new_manifest() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        mini.write("team/b.md", "from mini");
+        mini.round(&mut c, T0).unwrap();
+        // A folder where the head's file goes: no save of it can succeed.
+        std::fs::create_dir_all(lap.store.dir().join("head.json/x")).unwrap();
+        lap.write("team/a.md", "from lap");
+        lap.round(&mut c, T0 + 1).unwrap();
+        assert_eq!(lap.page("team/b.md").as_deref(), Some("from mini"));
+        let (_, sent) = lap.round_sent(&mut c, T0 + 2).unwrap();
+        assert_eq!(sent.blobs, BTreeMap::new());
+        assert_eq!((c.head.files["team/a.md"].stamp.member.as_str(), c.head.files["team/b.md"].stamp.member.as_str()), ("lap", "mini"));
     }
 
     /// The host's stores together are held to their cap: another
@@ -757,7 +3133,7 @@ mod tests {
         let lap = Host::new("lap");
         lap.write("team/a.md", "read\n");
         lap.write("team/b.md", "read\n");
-        let disk = snapshot(&lap.store, &lap.shared(), &[]).unwrap();
+        let disk = snapshot(&lap.store, &lap.shared(), &[], &mut Seen::new(), &Marks::new()).unwrap();
         lap.write("team/a.md", "edited meanwhile\n");
         lap.write("team/b.md", "edited meanwhile\n");
         let theirs = lap.store.put(b"theirs\n").unwrap();
@@ -765,7 +3141,7 @@ mod tests {
             files: Manifest::from([("team/a.md".to_string(), page(stamp(T0, 0, "mini"), Some(theirs)))]),
             left_out: vec!["team/b.md".to_string()],
         };
-        write_taken(&lap.store, &lap.shared(), &[], &disk, &taken).unwrap();
+        write_taken(&lap.store, &lap.shared(), &[], &disk, &taken, &Marks::new(), &mut Seen::new()).unwrap();
         assert_eq!(lap.page("team/a.md").as_deref(), Some("edited meanwhile\n"));
         assert_eq!(lap.page("team/b.md").as_deref(), Some("edited meanwhile\n"));
     }
@@ -781,7 +3157,7 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), mini.shared().join("wiki/team")).unwrap();
         let err = wiki_put(&mini.shared(), "team/secret-plan.md", b"x", &[]).unwrap_err().to_string();
         assert!(!err.contains("secret-plan"), "{err}");
-        let err = wiki_remove(&mini.shared(), "team/secret-plan.md", &[]).unwrap_err().to_string();
+        let err = wiki_remove(&mini.shared(), "team/secret-plan.md").unwrap_err().to_string();
         assert!(!err.contains("secret-plan"), "{err}");
     }
 
@@ -798,8 +3174,8 @@ mod tests {
             ]),
             left_out: Vec::new(),
         };
-        let skipped = write_taken(&mini.store, &mini.shared(), &[], &Disk::new(), &taken).unwrap();
-        assert_eq!(skipped, 1);
+        let skipped = write_taken(&mini.store, &mini.shared(), &[], &Disk::new(), &taken, &Marks::new(), &mut Seen::new()).unwrap();
+        assert_eq!(skipped.len(), 1);
         assert_eq!(mini.page("team/b.md").as_deref(), Some("b\n"));
         assert!(!outside.path().join("x").exists());
     }

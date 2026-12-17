@@ -23,10 +23,13 @@ export function tabWrap(panel: Element, active: Element | null, back: boolean): 
   return null;
 }
 
-/** The confirm dialog's button that Enter presses (X23, X55): a usable alt,
- *  such as "Push, then archive"; Cancel when the alt is disabled next to a
- *  danger action, so Enter never archives anyway; otherwise the action. */
-export function confirmFocus(alt?: { label: string; disabled?: string }): "alt" | "cancel" | "action" {
+/** The confirm dialog's button that Enter presses (X23, X55): where the
+ *  caller starts it, Cancel or a field of its own (no button then); else a
+ *  usable alt, such as "Push, then archive"; Cancel when the alt is disabled
+ *  next to a danger action, so Enter never archives anyway; otherwise the
+ *  action. */
+export function confirmFocus(alt?: { label: string; disabled?: string }, start?: "cancel" | "field"): "alt" | "cancel" | "action" | "field" {
+  if (start) return start;
   if (!alt) return "action";
   return alt.disabled ? "cancel" : "alt";
 }
