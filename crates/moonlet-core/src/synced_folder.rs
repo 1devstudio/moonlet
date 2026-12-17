@@ -353,8 +353,11 @@ pub struct Head {
     /// Every stamp offered and taken in, as offered, whether it won or
     /// lost: an offer naming one again (a reply it never got) is old news.
     pub seen: BTreeSet<Stamp>,
-    /// Each stamp clamped, by the stamp it was taken as: a change made on
-    /// top of it before its author heard back names the first as its base.
+    /// Each stamp clamped, by the stamp it was taken as, and each of a text
+    /// the head had already, by the stamp of the version it kept (X142 12):
+    /// a change made on top of it before its author heard back names the
+    /// first as its base. Kept as long as the stamp it was taken as is in
+    /// the 30 days: for an older version such a change is set aside, not lost.
     pub taken_as: BTreeMap<Stamp, Stamp>,
     /// Of a host's record of its own wiki only, never of the head the
     /// central host hands out: the pages it does not write.
@@ -424,7 +427,8 @@ pub fn missing_in_offer(head: &Head, offered: &Checked, from: &str, members: &BT
 
 /// The central side of an offer: takes `offered` into `head`. A version on
 /// top of the head replaces it; any other meets it, and the later stamp
-/// wins (ties by member name). A stamp more than [`FUTURE_MS`] ahead of
+/// wins (ties by member name), unless both are the same text: then the
+/// version there stays. A stamp more than [`FUTURE_MS`] ahead of
 /// `now_ms` is taken as made now before the central host's clock sees it.
 /// `from` is the member offering, `members` the account's members, the
 /// central host included.
@@ -467,6 +471,7 @@ fn take_offer(head: &mut Head, offered: &Checked, dropped: &BTreeSet<String>, cl
             continue;
         }
         let mut o = o.clone();
+        let offered_as = o.stamp.clone();
         if o.stamp.ms > now_ms.saturating_add(FUTURE_MS) {
             // The central host's own stamp: one the author makes later can
             // never be the same.
@@ -493,13 +498,23 @@ fn take_offer(head: &mut Head, offered: &Checked, dropped: &BTreeSet<String>, cl
             }
             continue;
         }
+        let on_top = |h: &Version| o.base.as_ref().is_some_and(|b| *b == h.stamp || head.taken_as.get(b) == Some(&h.stamp));
+        // The text the head has already, made apart (X142 12): the version
+        // there stays, whichever stamp is later, and a change its author
+        // makes on top of its own is one on top of that. Two deletes are
+        // no text: they follow the rule below.
+        if let Some(h) = current.filter(|h| h.blob.is_some() && h.blob == o.blob && !on_top(h)) {
+            let kept = h.stamp.clone();
+            head.taken_as.insert(offered_as, kept);
+            continue;
+        }
         let (winner, loser) = match current {
             // On top of nothing: a new file, unless it replaced a version,
             // or is older than the deletes kept, so its delete may be
             // forgotten. That one is handed back, never brought back.
             None if o.base.is_some() || o.stamp.ms < now_ms.saturating_sub(KEEP_MS) => (None, Some(o)),
             None => (Some(o), None),
-            Some(h) if o.base.as_ref().is_some_and(|b| *b == h.stamp || head.taken_as.get(b) == Some(&h.stamp)) => (Some(o), None),
+            Some(h) if on_top(h) => (Some(o), None),
             Some(h) if o.stamp > h.stamp => (Some(o), Some(h.clone())),
             Some(_) => (None, Some(o)),
         };
@@ -968,6 +983,103 @@ mod tests {
             names.push(path);
         }
         assert_eq!(names[0], names[1]);
+    }
+
+    /// X142 12: two hosts made one page with the same text apart. The head
+    /// keeps the version it has, whichever stamp is later: nothing of it
+    /// changes, nothing is set aside, and both hosts hold that version.
+    #[test]
+    fn an_equal_text_made_apart_keeps_the_version_already_there() {
+        for (laptop_at, mini_at) in [(T0, T0 + MIN), (T0 + MIN, T0)] {
+            let mut c = central();
+            let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+            laptop.edit(laptop_at, "team/a.md", "same");
+            mini.edit(mini_at, "team/a.md", "same");
+            laptop.sync(T0 + 2 * MIN, &mut c);
+            let before = c.head.files.clone();
+            let merged = mini.sync(T0 + 3 * MIN, &mut c);
+            laptop.sync(T0 + 4 * MIN, &mut c);
+            assert_eq!(blobs_aside(&merged.aside), vec![], "mini at {mini_at}");
+            assert_eq!(before["team/a.md"].stamp, stamp(laptop_at, 0, "laptop.aaaaaa"));
+            assert_eq!((&c.head.files, &laptop.mine, &mini.mine), (&before, &before, &before), "mini at {mini_at}");
+        }
+    }
+
+    /// X142 12: the mini changes such a page before it heard that the head
+    /// kept the laptop's version: its change names its own version as its
+    /// base, and replaces the page plainly, its clock right or too far ahead.
+    #[test]
+    fn a_change_on_top_of_an_equal_text_whose_reply_was_lost_is_no_conflict() {
+        for mini_at in [T0 + MIN, T0 + 120 * MIN] {
+            let mut c = central();
+            let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+            laptop.edit(T0, "team/a.md", "same");
+            laptop.sync(T0, &mut c);
+            mini.edit(mini_at, "team/a.md", "same");
+            offer(&mut c.head, &check(mini.mine.clone(), wiki).unwrap(), "mini.bbbbbb", &members(), &mut c.clock, T0 + 2 * MIN).unwrap();
+            mini.edit(mini_at + MIN, "team/a.md", "changed");
+            let merged = mini.sync(T0 + 3 * MIN, &mut c);
+            assert_eq!(blobs_aside(&merged.aside), vec![], "mini at {mini_at}");
+            assert_eq!(live(&c.head.files), BTreeMap::from([("team/a.md".to_string(), b("changed"))]));
+        }
+    }
+
+    /// X142 12: a page deleted on one host and made with the same text on
+    /// another follows the latest rule, as any text does: the later wins,
+    /// and the text that loses to the delete is set aside.
+    #[test]
+    fn an_equal_text_and_a_delete_follow_the_latest_rule() {
+        for (delete_at, page_kept) in [(10, true), (20, false)] {
+            let mut c = central();
+            let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+            laptop.edit(T0, "team/a.md", "same");
+            laptop.sync(T0, &mut c);
+            laptop.delete(T0 + delete_at * MIN, "team/a.md");
+            laptop.sync(T0 + 21 * MIN, &mut c);
+            mini.edit(T0 + 15 * MIN, "team/a.md", "same");
+            let merged = mini.sync(T0 + 22 * MIN, &mut c);
+            let page = ("team/a.md".to_string(), b("same"));
+            let want = if page_kept { BTreeMap::from([page]) } else { BTreeMap::new() };
+            assert_eq!(live(&c.head.files), want, "delete at {delete_at}");
+            let want_aside = if page_kept { vec![] } else { vec![("team/a.md".to_string(), Some(b("same")))] };
+            assert_eq!(blobs_aside(&merged.aside), want_aside, "delete at {delete_at}");
+        }
+    }
+
+    /// X142 12: the text being the one the head has changes nothing in what
+    /// an offer is checked for: another member's name is refused, and
+    /// another member's version from before the 30 days kept is dropped.
+    #[test]
+    fn an_equal_text_is_checked_as_any_offer_is() {
+        let mut c = central();
+        let mut laptop = Host::new("laptop.aaaaaa");
+        laptop.edit(T0 + 40 * DAY, "team/a.md", "same");
+        laptop.sync(T0 + 40 * DAY, &mut c);
+        let before = c.head.clone();
+        let minis = |ms: u64| check(Manifest::from([("team/a.md".to_string(), Version { stamp: stamp(ms, 0, "mini.bbbbbb"), blob: Some(b("same")), base: None, of: None })]), wiki).unwrap();
+        let spoofed = offer(&mut c.head, &minis(T0 + 40 * DAY), "laptop.aaaaaa", &members(), &mut c.clock, T0 + 40 * DAY);
+        assert_eq!(spoofed, Err(Refused::NotYours));
+        let old = offer(&mut c.head, &minis(T0), "laptop.aaaaaa", &members(), &mut c.clock, T0 + 40 * DAY).unwrap();
+        assert_eq!(old.dropped, vec![("team/a.md".to_string(), stamp(T0, 0, "mini.bbbbbb"))]);
+        assert_eq!(c.head, before);
+    }
+
+    /// X142 12: a host brings the text a page marked as changed on two
+    /// hosts has already: the page, its copy and its mark stay as they are.
+    #[test]
+    fn an_equal_text_leaves_a_marked_page_and_its_copy_as_they_are() {
+        let mut c = central();
+        let (mut laptop, mut mini, mut own) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"), Host::new("central.zzzzzz"));
+        laptop.edit(T0, "team/a.md", "lost");
+        mini.edit(T0 + MIN, "team/a.md", "kept");
+        laptop.sync(T0 + 2 * MIN, &mut c);
+        mini.sync(T0 + 3 * MIN, &mut c);
+        let before = c.head.files.clone();
+        own.edit(T0 + 4 * MIN, "team/a.md", "kept");
+        own.sync(T0 + 5 * MIN, &mut c);
+        assert_eq!(c.head.files, before);
+        let marked: Vec<_> = set_asides(&own.mine).into_iter().map(|(_, text, of)| (text, of)).collect();
+        assert_eq!(marked, [(Some(b("lost")), Some(("team/a.md".to_string(), false)))]);
     }
 
     impl Host {

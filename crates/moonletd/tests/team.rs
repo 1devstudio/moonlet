@@ -181,7 +181,7 @@ async fn the_app_lists_reads_and_searches_a_workspaces_wiki() {
     let ws: Vec<Workspace> = d.call(methods::WORKSPACE_LIST, json!({})).await;
     let id = ws[0].id.clone();
     let none: Value = d.call(methods::TEAM_WIKI, json!({"workspace": id})).await;
-    assert_eq!(none, json!({"available": true, "pages": [], "more": false}));
+    assert_eq!(none, json!({"available": true, "pages": [], "more": false, "team_files": false}));
 
     let w = d.home.path().join("team/.shared").join(&id).join("wiki");
     std::fs::create_dir_all(w.join("team")).unwrap();
@@ -245,4 +245,24 @@ async fn a_teammates_memory_is_read_edited_and_kept() {
     d.restart().await;
     let kept: Value = d.call(methods::TEAM_MEMORY_READ, json!({"id": mira.id, "path": "MEMORY.md"})).await;
     assert_eq!(kept, json!({"text": "Deploys go out on Tuesdays.\n"}));
+}
+
+/// X133: a `MEMORY.md` the daemon cannot read as text stays as it is when the
+/// Memory tab opens, and reading it is an error, not an empty text.
+#[tokio::test]
+async fn a_memory_file_that_cannot_be_read_is_left_as_it_is() {
+    use serde_json::Value;
+    let mut d = Daemon::start(tempfile::tempdir().unwrap(), &[]).await;
+    let ws: Vec<Workspace> = d.call(methods::WORKSPACE_LIST, json!({})).await;
+    let mira: Teammate = d.call(methods::TEAM_HIRE, json!({"workspace": ws[0].id, "name": "Mira", "role": "CTO"})).await;
+    let _: Value = d.call(methods::TEAM_MEMORY, json!({"id": mira.id})).await;
+
+    let file = d.home.path().join("team").join(&mira.id).join("memory/MEMORY.md");
+    let bytes = b"GOOD-LINE\n\xff\xfe\x00\x01binary\x80\n".to_vec();
+    std::fs::write(&file, &bytes).unwrap();
+
+    let _: Value = d.call(methods::TEAM_MEMORY, json!({"id": mira.id})).await;
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    let err = d.try_call(methods::TEAM_MEMORY_READ, json!({"id": mira.id, "path": "MEMORY.md"})).await.unwrap_err();
+    assert!(err.contains("MEMORY.md"), "{err}");
 }

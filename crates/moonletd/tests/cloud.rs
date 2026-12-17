@@ -36,6 +36,12 @@ impl Daemon {
         }
     }
 
+    /// Stops the daemon; [`Self::restart`] starts it again.
+    fn stop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
     async fn restart(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -1343,24 +1349,31 @@ async fn retry_tries_a_failing_removal_again_after_the_central_host_restarts() {
     let id = m["id"].as_str().unwrap().to_string();
     let fails_left =
         |c: &Cloud| std::fs::read_to_string(c.fake.path().join("fail-destroy")).unwrap();
-    c.steer("fail-destroy", "2");
+    // Every destroy fails, the removal's and the sweep's: after the
+    // restart both call it, and which of them takes a failure is not fixed.
+    c.steer("fail-destroy", "1000");
     let _: Value = c.d.call("cloud.down", json!({ "machine": id })).await;
     for _ in 0..100 {
-        if fails_left(&c) == "1" {
+        if fails_left(&c) != "1000" {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert_eq!(fails_left(&c), "1");
+    assert_ne!(fails_left(&c), "1000");
+    // Read once the daemon is stopped: a call can still be under way.
+    c.d.stop();
+    let at_restart: u32 = fails_left(&c).parse().unwrap();
     c.d.restart().await;
-    // The removal goes on after the restart, and fails once more.
+    // The removal goes on after the restart, and so does the sweep: both
+    // fail once.
     for _ in 0..100 {
-        if fails_left(&c) == "0" {
+        if fails_left(&c).parse::<u32>().unwrap() <= at_restart - 2 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert_eq!(fails_left(&c), "0");
+    assert!(fails_left(&c).parse::<u32>().unwrap() <= at_restart - 2);
+    c.steer("fail-destroy", "0");
     let _: Value = c.d.call("cloud.down", json!({ "machine": id })).await;
     for _ in 0..30 {
         if c.machines().await["removed"][0]["id"] == id.as_str() {

@@ -2110,6 +2110,51 @@ async fn with_the_owner_away_reads_come_from_the_copy_and_the_rest_waits_for_it(
     assert!(waits.contains("MacBook"), "{waits}");
 }
 
+/// X81: the copy's chat is answered as the owner's is, with the newest
+/// messages that fit one frame.
+#[tokio::test]
+async fn with_the_owner_away_a_copys_chat_too_long_for_one_frame_opens_with_its_newest_messages() {
+    let origin = Origin::new();
+    let (mini, book) = pair_with_agents(&origin).await;
+    origin.add_to(&mini).await;
+    let project = origin.add_to(&book).await;
+    let made = session_with_a_turn(&book, &project).await;
+    let agent = made["terminals"][0].clone();
+    within(Duration::from_secs(30), "the chat on studio-mini", || async {
+        mini.try_call("session.copy", json!({ "session": made["id"] }))
+            .await
+            .is_ok_and(|i| i["chats"][0]["state"]["status"] == json!("done"))
+    })
+    .await;
+    copy_of(&mini, &made).await;
+    drop(book);
+    within(Duration::from_secs(5), "MacBook unreachable", || async {
+        with_copies(&mini)
+            .await
+            .iter()
+            .any(|s| s["id"] == made["id"] && s["owner"]["reachable"] == json!(false))
+    })
+    .await;
+
+    // The copy as a chat of 18 messages of 1 MB leaves it.
+    let file = mini
+        .home
+        .path()
+        .join("session-copies")
+        .join(made["id"].as_str().unwrap())
+        .join("chats")
+        .join(format!("{agent}.json"));
+    let big = "x".repeat(1_000_000);
+    let items: Vec<Value> = (1..=18).map(|n| json!({ "id": format!("m{n}"), "kind": "assistant", "text": big, "ts": n })).collect();
+    std::fs::write(&file, json!({ "items": items, "status": "done" }).to_string()).unwrap();
+
+    let state = forward(&mini, &made, "chat.state", json!({ "id": agent })).await.unwrap();
+    assert_eq!(state["left_out"], json!(2));
+    assert_eq!(state["items"].as_array().unwrap().len(), 16);
+    assert_eq!(state["items"][0]["id"], json!("m3"));
+    assert_eq!(state["items"][15]["id"], json!("m18"));
+}
+
 #[tokio::test]
 async fn the_owners_chat_events_reach_the_central_hosts_clients() {
     let origin = Origin::new();

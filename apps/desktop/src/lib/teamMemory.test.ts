@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MemoryOverview } from "./protocol";
-import { charCount, dayOf, editable, fileNote, fits, memoryRows, nightDiff, sizeLabel } from "./teamMemory";
+import { charCount, dayOf, editable, fileNote, fits, mayEdit, memoryRows, nightDiff, sizeLabel } from "./teamMemory";
 
 const overview: MemoryOverview = {
   files: [
@@ -71,5 +71,18 @@ describe("files", () => {
     expect(fileNote("MEMORY.md", "Mira")).toBe("Mira updates this file every night at 3:00, from the day's log. Your edits are kept.");
     expect(fileNote("TEAM.md", "Mira")).toContain("Teammates do not write this file directly.");
     expect(fileNote("log/2026-12-04.md", "Mira")).toBe("");
+  });
+});
+
+describe("mayEdit (X133)", () => {
+  it("allows MEMORY.md and TEAM.md only once they were read, an empty file too", () => {
+    expect(mayEdit("MEMORY.md", { state: "reading" })).toBe(false);
+    expect(mayEdit("TEAM.md", { state: "failed", error: "no memory file TEAM.md" })).toBe(false);
+    expect(mayEdit("MEMORY.md", { state: "read", text: "Likes short PRs.\n" })).toBe(true);
+    expect(mayEdit("TEAM.md", { state: "read", text: "" })).toBe(true);
+  });
+
+  it("never allows a log, however it was read", () => {
+    expect(mayEdit("log/2026-12-04.md", { state: "read", text: "Fixed the build." })).toBe(false);
   });
 });

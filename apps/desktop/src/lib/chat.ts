@@ -118,8 +118,8 @@ export function onChatState(host: string, id: number, state: ChatState) {
   }
   useChat.setState((s) => {
     const cur = s.chats[key];
-    // The event carries everything but the items.
-    if (cur) return { chats: { ...s.chats, [key]: { ...state, items: cur.items } } };
+    // The event carries everything but the items and how many are left out.
+    if (cur) return { chats: { ...s.chats, [key]: { ...state, items: cur.items, left_out: cur.left_out } } };
     // Kept even for a chat not read yet: a `chat.summaries` in flight skips
     // it as older than this event (`loadChatSummaries`).
     return { summaries: { ...s.summaries, [key]: summary(state) } };
@@ -131,6 +131,18 @@ const summary = ({ items: _, ...rest }: ChatState): ChatSummary => rest;
 /** A chat's status, asks and subagents, with its items in memory or not
  *  (X81); undefined until it is loaded. */
 export const chatSummary = (s: ChatStore, host: string, id: number): ChatSummary | undefined => s.chats[chatKey(host, id)] ?? s.summaries[chatKey(host, id)];
+
+/** Nothing was said in the chat yet; one too long for any of its items to
+ *  load is not new (X81). */
+export const chatIsNew = (st: Pick<ChatState, "items" | "left_out">) => st.items.length === 0 && !st.left_out;
+
+/** The line above a chat too long to load whole (X81): how many earlier
+ *  messages are missing, once no block it has is `earlier` than those shown. */
+export function leftOutLine(leftOut: number | undefined, earlier: number): string | null {
+  if (!leftOut || earlier > 0) return null;
+  const are = leftOut === 1 ? "message is" : "messages are";
+  return `${leftOut.toLocaleString("en-US")} earlier ${are} not shown: this chat is too long to load whole.`;
+}
 
 /** How many chats off screen keep their items in memory: the last ones
  *  shown (X81). */
@@ -284,7 +296,7 @@ export async function loadChat(host: string, id: number) {
     const buf = buffered.get(key);
     const keep = keepsItems(key);
     const items = keep ? mergeItems(st.items, buf?.items ?? []) : [];
-    const latest: ChatState = { ...empty, ...(buf?.state ? { ...buf.state, items } : { ...st, items }) };
+    const latest: ChatState = { ...empty, ...(buf?.state ? { ...buf.state, items, left_out: st.left_out } : { ...st, items }) };
     useChat.setState((s) => placeChat(s, key, latest, keep));
   } catch (e) {
     // A reload of a chat already shown failed: keep the events it held.
