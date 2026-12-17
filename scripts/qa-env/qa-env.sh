@@ -78,15 +78,56 @@ guard_root() {
   echo "$r"
 }
 
+# The folders up's builds make under the checkout's target/. Only these are ever
+# removed, and only when up recorded (in <run>/build-output.txt) that it made them.
+BUILD_OUTPUT="e2e qa-bridge qa-compare"
+
+human() { awk -v k="$1" 'BEGIN { if (k >= 1048576) printf "%.1f GB", k / 1048576; else printf "%d MB", k / 1024 }'; }
+size_of() { human "$(du -sk "$1/." 2>/dev/null | awk '{ print $1 }')"; }
+free_kb() { df -Pk "$WT" | awk 'NR == 2 { print $4 }'; }
+say_free() { say "free space: $(awk -v k="$(free_kb)" 'BEGIN { printf "%.1f GB", k / 1048576 }')${1:+ $1}"; }
+recorded() { grep -qxF "$1" "$ROOT/build-output.txt" 2>/dev/null; }
+
+# Just before a build that makes target/<name>: records it, unless it is there already.
+record_output() { [ -e "$WT/target/$1" ] || recorded "$1" || echo "$1" >> "$ROOT/build-output.txt"; }
+
+# What down does with target/<name>: gone, remove or before (there before up).
+fate() {
+  if [ ! -e "$WT/target/$1" ]; then echo gone
+  elif recorded "$1"; then echo remove
+  else echo before; fi
+}
+
+# down's part: removes what up recorded, and says what it leaves. A name is dropped
+# from the record once its folder is gone: one made later is not this run's.
+remove_output() {
+  local name d size
+  for name in $BUILD_OUTPUT; do
+    d=$WT/target/$name
+    case $(fate "$name") in
+      gone) forget_output "$name" ;;
+      before) say "build output: kept $d ($(size_of "$d")): was there before up" ;;
+      remove)
+        size=$(size_of "$d")
+        rm -rf "$d" && forget_output "$name" && say "build output: removed $d ($size)" ;;
+    esac
+  done
+  say_free
+}
+forget_output() {
+  local f="$ROOT/build-output.txt"
+  if recorded "$1"; then { grep -vxF "$1" "$f" || true; } > "$f.new" && mv "$f.new" "$f"; fi
+}
+
 port_busy() { lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
 
-# Whether pid runs in this run: its environment has the scratch HOME, or (for
-# platform binaries such as /bin/bash, whose environment ps cannot show) its
-# command line names the run folder.
+# Whether pid runs in this run: its environment has the scratch HOME (or, for a
+# build, which keeps the real HOME, QA_ROOT), or (for platform binaries such as
+# /bin/bash, whose environment ps cannot show) its command line names the run folder.
 ours() {
   local line
   line=$(ps eww -o command= -p "$1" 2>/dev/null) || return 1
-  case " $line " in *" HOME=$UH "* | *" $ROOT/"* | *" $ROOT "*) return 0 ;; esac
+  case " $line " in *" HOME=$UH "* | *" QA_ROOT=$ROOT "* | *" $ROOT/"* | *" $ROOT "*) return 0 ;; esac
   return 1
 }
 # The daemon and the app also have this run's MOONLET_HOME.
@@ -119,6 +160,17 @@ stop_pid() {
   for k in $alive; do ours "$k" && kill -9 "$k" 2>/dev/null; done
   rm -f "$f"
   say "$name: stopped $pid${kids:+ (and ${kids% })}"
+}
+
+# The pid of this run's up, if it still runs. The pid counts as up's only while it
+# has up's start time: a pid can be used again.
+up_pid() {
+  local st p started
+  st=$(cat "$ROOT/up.status" 2>/dev/null)
+  case $st in "up: running, pid "*"(started "*) ;; *) return 1 ;; esac
+  p=${st#up: running, pid }; p=${p%%[ ,]*}
+  started=${st#*(started }; started=${started%%)*}
+  [ "$(ps -o lstart= -p "$p" 2>/dev/null)" = "$started" ] && echo "$p"
 }
 
 rpc() { QA_SOCK="$H/run/d.sock" QA_HOME="$H" "$NODE" "$QA/rpc.mjs" call "$@"; }
@@ -330,14 +382,17 @@ EOF
     build() {
       local name=$1; shift
       say "build: $name"
-      (cd "$WT" && PATH="$nodedir:$PATH" "$@") > "$ROOT/logs/build-$name.log" 2>&1
-      local s=$?; echo "$name $s" >> "$ROOT/build-status.txt"
+      # sh saves its pid, then becomes the build: down stops a build that outlived up.
+      (cd "$WT" && QA_ROOT="$ROOT" PATH="$nodedir:$PATH" /bin/sh -c 'echo $$ > "$0"; exec "$@"' "$ROOT/pids/build.pid" "$@") > "$ROOT/logs/build-$name.log" 2>&1
+      local s=$?; rm -f "$ROOT/pids/build.pid"; echo "$name $s" >> "$ROOT/build-status.txt"
       [ $s = 0 ] || fail "build $name exited $s (logs/build-$name.log)"
     }
     build pnpm-install pnpm install --frozen-lockfile
+    record_output e2e
     build e2e pnpm e2e:build
     if [ "$PHONES" -gt 0 ]; then
       local b=$WT/target/qa-bridge
+      record_output qa-bridge
       mkdir -p "$b/src"
       cp "$QA/bridge/main.rs" "$b/src/main.rs"
       cp "$WT/Cargo.lock" "$b/Cargo.lock"
@@ -363,10 +418,10 @@ EOF
     if [ -n "$COMPARE" ]; then
       local c=$WT/target/qa-compare sha
       sha=$(git -C "$WT" rev-parse --verify "$COMPARE^{commit}") || fail "--compare $COMPARE: no such commit"
+      record_output qa-compare
       rm -rf "$c/src" && mkdir -p "$c/src" "$ROOT/compare"
       git -C "$WT" archive "$sha" | tar -x -C "$c/src" || fail "git archive $sha"
-      (cd "$c/src" && CARGO_TARGET_DIR="$c/target" cargo build -p moonletd) > "$ROOT/logs/build-compare.log" 2>&1 || fail "build compare (logs/build-compare.log)"
-      echo "compare $sha 0" >> "$ROOT/build-status.txt"
+      build compare cargo build -p moonletd --manifest-path "$c/src/Cargo.toml" --target-dir "$c/target"
       cp "$c/target/debug/moonletd" "$ROOT/compare/moonletd"
       echo "$sha" > "$ROOT/compare/commit"
       say "compare: $ROOT/compare/moonletd from $sha"
@@ -537,14 +592,11 @@ cmd_status() {
   local f name pid p
   load_root
   echo "run folder $ROOT ($WT at $(git -C "$WT" rev-parse --short HEAD))"
-  # up's result: done, FAILED (and why), or a pid that is gone with no result. The
-  # pid counts as up's only while it has up's start time: a pid can be used again.
-  local st started; st=$(cat "$ROOT/up.status" 2>/dev/null || echo "up: no result recorded")
+  # up's result: done, FAILED (and why), or a pid that is gone with no result.
+  local st; st=$(cat "$ROOT/up.status" 2>/dev/null || echo "up: no result recorded")
   case $st in "up: running, pid "*)
-    p=${st#up: running, pid }; p=${p%%[ ,]*}
-    started=""; case $st in *"(started "*) started=${st#*(started }; started=${started%%)*} ;; esac
-    [ -n "$started" ] && [ "$(ps -o lstart= -p "$p" 2>/dev/null)" = "$started" ] \
-      || st="up: stopped part way, with no result (pid $p is gone)" ;;
+    p=${st#up: running, pid }
+    up_pid > /dev/null || st="up: stopped part way, with no result (pid ${p%%[ ,]*} is gone)" ;;
   esac
   echo "  $st"
   for f in "$ROOT"/pids/*.pid; do
@@ -567,6 +619,9 @@ cmd_status() {
 cmd_down() {
   local id ok st p busy="" v f incomplete=""
   load_root
+  # 0. An up that still runs, so that it starts nothing more, and a build of it.
+  p=$(up_pid) && kill "$p" && say "up: stopped $p"
+  stop_pid build
   # 1. Phones: revoke each, then phone access off.
   if daemon_up; then
     for id in $(rpc mobile.status | json 'v.devices.map(d => d.id).join(" ")'); do
@@ -601,6 +656,7 @@ cmd_down() {
   [ -z "$v" ] && say "no process left with HOME=$UH" || { say "still running with HOME=$UH: $v"; incomplete=1; }
   v=$(git -C "$WT" status --porcelain)
   say "worktree $WT: ${v:+NOT }clean"
+  remove_output
   if [ $PURGE = 1 ]; then
     [ -z "$(leftovers)" ] || die "not purging $ROOT: processes still run with its HOME"
     rm -rf "$ROOT" && say "removed $ROOT"

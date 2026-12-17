@@ -29,9 +29,10 @@ function scratch(t) {
   return { dir, home };
 }
 
+const qaEnv = (home) => ({ PATH: process.env.PATH, HOME: home, USER: os.userInfo().username, TMPDIR: os.tmpdir() });
+
 function qa(home, args, extra = {}) {
-  const env = { PATH: process.env.PATH, HOME: home, USER: os.userInfo().username, TMPDIR: os.tmpdir(), ...extra };
-  const r = spawnSync("bash", [SCRIPT, ...args], { env, encoding: "utf8", timeout: 60_000 });
+  const r = spawnSync("bash", [SCRIPT, ...args], { env: { ...qaEnv(home), ...extra }, encoding: "utf8", timeout: 60_000 });
   return { code: r.status, out: r.stdout + r.stderr };
 }
 
@@ -55,6 +56,52 @@ async function answers(port) {
 const anyPort = (port) => ["--listener-port", String(port)];
 
 const up = (root, port) => ["up", "--root", root, "--no-build", "--no-daemon", "--listener-port", String(port), "--node", process.execPath];
+
+// A small git checkout to give with --worktree, with nothing built.
+function checkout(dir, home) {
+  const wt = path.join(dir, "checkout");
+  fs.mkdirSync(wt);
+  fs.writeFileSync(path.join(wt, ".gitignore"), "/target\n");
+  fs.writeFileSync(path.join(wt, "Cargo.lock"), "");
+  const git = (...a) => spawnSync("git", ["-c", "user.name=QA", "-c", "user.email=qa@example.invalid", ...a], { cwd: wt, env: { HOME: home, PATH: "/usr/bin:/bin" } });
+  git("init", "-q");
+  git("add", ".");
+  git("commit", "-q", "-m", "init");
+  return wt;
+}
+
+// Fake pnpm and cargo beside a link to node, whose folder the builds have first
+// on PATH. Each logs its call; the builds make the folders the real ones make, and
+// `then` (sh) runs at the end of pnpm e2e:build.
+function fakeTools(dir, then = "") {
+  const tools = path.join(dir, "tools");
+  fs.mkdirSync(tools);
+  fs.symlinkSync(process.execPath, path.join(tools, "node"));
+  const calls = path.join(dir, "calls");
+  const tool = (name, body) => fs.writeFileSync(path.join(tools, name), `#!/bin/sh\necho "${name} $*" >> '${calls}'\n${body}\n`, { mode: 0o755 });
+  tool("pnpm", `[ "$1" = e2e:build ] || exit 0\nmkdir -p target/e2e/debug && echo made > target/e2e/debug/app\n${then}`);
+  // As cargo does: --target-dir, else CARGO_TARGET_DIR, else target beside the manifest.
+  tool("cargo", `out=$CARGO_TARGET_DIR manifest=.
+while [ $# -gt 0 ]; do case $1 in --manifest-path) manifest=$(dirname "$2") ;; --target-dir) out=$2 ;; esac; shift; done
+out=\${out:-$manifest/target}
+mkdir -p "$out/debug" "$out/release" && echo made > "$out/debug/moonletd" && echo made > "$out/release/qa-phone-bridge"`);
+  return { node: path.join(tools, "node"), calls };
+}
+
+// A checkout with fake builds: run(...) is qa-env.sh up on it, down(...) its teardown.
+async function building(t, then) {
+  const { dir, home } = scratch(t);
+  const wt = checkout(dir, home);
+  const { node, calls } = fakeTools(dir, then);
+  const root = path.join(dir, "run");
+  const args = ["up", "--root", root, "--worktree", wt, "--no-app", ...anyPort(await freePort()), "--node", node];
+  return {
+    dir, home, wt, root, calls, args,
+    target: (...p) => path.join(wt, "target", ...p),
+    up: (more = ["--no-daemon"], env) => qa(home, [...args, ...more], env),
+    down: (...more) => qa(home, ["down", "--root", root, ...more]),
+  };
+}
 
 test("up refuses a run folder inside ~/.moonlet and creates nothing", async (t) => {
   const { home } = scratch(t);
@@ -252,11 +299,7 @@ test("the desktop stub test waits for the app's Tauri internals before it runs",
 test("after an up that stopped part way, status says so and check runs the checks on what runs", async (t) => {
   const { dir, home } = scratch(t);
   // A checkout with nothing built: up starts the listener, then fails at the daemon.
-  const wt = path.join(dir, "checkout");
-  fs.mkdirSync(wt);
-  const git = (...a) => spawnSync("git", ["-c", "user.name=QA", "-c", "user.email=qa@example.invalid", ...a], { cwd: wt, env: { HOME: home, PATH: "/usr/bin:/bin" } });
-  git("init", "-q");
-  git("commit", "-q", "--allow-empty", "-m", "init");
+  const wt = checkout(dir, home);
   const root = path.join(dir, "run");
   const r = qa(home, ["up", "--root", root, "--worktree", wt, "--no-build", "--no-app", "--no-phones", ...anyPort(await freePort()), "--node", process.execPath]);
   assert.equal(r.code, 1);
@@ -326,11 +369,7 @@ test("the seed refuses two things under one key, so ids.sh never loses one", asy
 
 test("status does not take another process on up's old pid for a running up", async (t) => {
   const { dir, home } = scratch(t);
-  const wt = path.join(dir, "checkout");
-  fs.mkdirSync(wt);
-  const git = (...a) => spawnSync("git", ["-c", "user.name=QA", "-c", "user.email=qa@example.invalid", ...a], { cwd: wt, env: { HOME: home, PATH: "/usr/bin:/bin" } });
-  git("init", "-q");
-  git("commit", "-q", "--allow-empty", "-m", "init");
+  const wt = checkout(dir, home);
   const root = path.join(dir, "run");
   qa(home, ["up", "--root", root, "--worktree", wt, "--no-build", "--no-app", "--no-phones", ...anyPort(await freePort()), "--node", process.execPath]);
   // An up killed part way leaves "running"; its pid now belongs to this test's node.
@@ -366,19 +405,91 @@ test("up refuses --compare with --no-build, which would build nothing to compare
 });
 
 test("up installs with the lockfile frozen and builds only what the run uses", async (t) => {
-  const { dir, home } = scratch(t);
-  const wt = path.join(dir, "checkout");
-  fs.mkdirSync(wt);
-  const git = (...a) => spawnSync("git", ["-c", "user.name=QA", "-c", "user.email=qa@example.invalid", ...a], { cwd: wt, env: { HOME: home, PATH: "/usr/bin:/bin" } });
-  git("init", "-q");
-  git("commit", "-q", "--allow-empty", "-m", "init");
-  // The builds run with node's folder first on PATH: fake pnpm and cargo sit beside it.
-  const tools = path.join(dir, "tools");
-  fs.mkdirSync(tools);
-  fs.symlinkSync(process.execPath, path.join(tools, "node"));
-  const calls = path.join(dir, "calls");
-  for (const tool of ["pnpm", "cargo"]) fs.writeFileSync(path.join(tools, tool), `#!/bin/sh\necho "${tool} $*" >> '${calls}'\n`, { mode: 0o755 });
-  const r = qa(home, ["up", "--root", path.join(dir, "run"), "--worktree", wt, "--no-app", "--no-phones", ...anyPort(await freePort()), "--node", path.join(tools, "node")]);
-  assert.match(r.out, /FAILED: no .*\/target\/e2e\/debug\/moonletd/);
-  assert.equal(fs.readFileSync(calls, "utf8"), "pnpm install --frozen-lockfile\npnpm e2e:build\n");
+  const run = await building(t);
+  assert.match(run.up(["--no-phones"]).out, /FAILED: no .*\/target\/e2e\/debug\/moonletd/);
+  assert.equal(fs.readFileSync(run.calls, "utf8"), "pnpm install --frozen-lockfile\npnpm e2e:build\n");
 });
+
+test("down removes the build output up made, and nothing else under target", async (t) => {
+  const run = await building(t);
+  fs.mkdirSync(run.target("debug"), { recursive: true });
+  fs.writeFileSync(run.target("debug", "mine"), "mine");
+  // With phones and --compare every build runs; up then fails, as no real daemon was built.
+  assert.match(run.up(["--compare", "HEAD"]).out, /FAILED: no .*\/target\/e2e\/debug\/moonletd/);
+  assert.deepEqual(fs.readdirSync(run.target()).sort(), ["debug", "e2e", "qa-bridge", "qa-compare"]);
+  const r = run.down();
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(fs.readdirSync(run.target()), ["debug"]);
+  assert.equal(fs.readFileSync(run.target("debug", "mine"), "utf8"), "mine");
+  for (const name of ["e2e", "qa-bridge", "qa-compare"]) assert.match(r.out, new RegExp(`build output: removed ${run.target(name)} \\(\\d+ MB\\)`));
+  assert.match(r.out, /free space: \d+\.\d GB/);
+  const again = run.down();
+  assert.equal(again.code, 0, again.out);
+  assert.doesNotMatch(again.out, /build output: removed/);
+});
+
+test("down leaves a build folder that was there before up, with what the build wrote into it", async (t) => {
+  const run = await building(t);
+  fs.mkdirSync(run.target("e2e"), { recursive: true });
+  fs.writeFileSync(run.target("e2e", "mine"), "mine");
+  assert.equal(run.up(["--no-daemon", "--compare", "HEAD"]).code, 0);
+  const r = run.down();
+  assert.equal(r.code, 0, r.out);
+  assert.equal(fs.readFileSync(run.target("e2e", "mine"), "utf8"), "mine");
+  assert.equal(fs.readFileSync(run.target("e2e", "debug", "app"), "utf8"), "made\n");
+  assert.match(r.out, new RegExp(`build output: kept ${run.target("e2e")} \\(\\d+ MB\\): was there before up`));
+  assert.match(r.out, new RegExp(`build output: removed ${run.target("qa-compare")} `));
+});
+
+test("a second down leaves a folder somebody built again after the first", async (t) => {
+  const run = await building(t);
+  assert.equal(run.up().code, 0);
+  assert.equal(run.down().code, 0);
+  fs.mkdirSync(run.target("e2e"), { recursive: true });
+  fs.writeFileSync(run.target("e2e", "theirs"), "theirs");
+  assert.equal(run.down().code, 0);
+  assert.equal(fs.readFileSync(run.target("e2e", "theirs"), "utf8"), "theirs");
+});
+
+test("down removes what a build that failed part way had begun", async (t) => {
+  const run = await building(t, "exit 3");
+  const r = run.up();
+  assert.equal(r.code, 1);
+  assert.match(r.out, /FAILED: build e2e exited 3/);
+  assert.equal(fs.existsSync(run.target("e2e", "debug", "app")), true);
+  assert.equal(run.down().code, 0);
+  assert.equal(fs.existsSync(run.target("e2e")), false);
+});
+
+// A build that goes on until it is stopped, writing into target/e2e all the time.
+const ENDLESS = `exec "$(dirname "$0")/node" -e 'setInterval(() => { require("fs").mkdirSync("target/e2e/debug", { recursive: true }); require("fs").writeFileSync("target/e2e/debug/late", String(process.pid)); }, 20)'`;
+const until = async (what) => {
+  for (let i = 0; i < 300 && !what(); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.ok(what(), `not within 15 s: ${what}`);
+};
+
+for (const [name, signal] of [["killed during a build", "SIGKILL"], ["still building", null]])
+  test(`down stops the build of an up ${name}, and removes what it had begun`, async (t) => {
+    // Whatever the test finds, neither up nor its build outlives it (hooks run in
+    // order: this one before the folder goes).
+    let run, up;
+    t.after(() => {
+      up?.kill("SIGKILL");
+      try {
+        process.kill(Number(fs.readFileSync(run.target("e2e", "debug", "late"), "utf8")), "SIGKILL");
+      } catch {} // down stopped it
+    });
+    run = await building(t, ENDLESS);
+    up = spawn("bash", [SCRIPT, ...run.args, "--no-daemon"], { env: qaEnv(run.home), stdio: "ignore" });
+    const ended = new Promise((r) => up.once("exit", () => r("ended")));
+    await until(() => fs.existsSync(run.target("e2e", "debug", "late")));
+    if (signal) {
+      up.kill(signal);
+      await ended;
+    }
+    const r = run.down();
+    assert.equal(r.code, 0, r.out);
+    assert.equal(await Promise.race([ended, new Promise((r) => setTimeout(r, 5000, "up still runs"))]), "ended");
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(fs.existsSync(run.target("e2e")), false, r.out);
+  });
