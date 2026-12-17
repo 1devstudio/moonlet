@@ -514,6 +514,7 @@ const WORKER_LINK_METHODS: &[&str] = &[
     m::SESSION_TAKE,
     m::SESSION_GIVE_BACK,
     m::SESSION_TRANSCRIPT_FETCH,
+    m::SESSION_CHAT_FETCH,
     m::SESSION_YIELD,
     m::SESSION_PIN,
     m::SESSION_FILES,
@@ -2775,7 +2776,7 @@ impl Daemon {
                 }
                 Box::pin(self.forward(conn, params(p)?)).await
             }
-            m::SESSION_OPEN | m::SESSION_OFFER | m::SESSION_CHAT | m::SESSION_CHAT_PACK | m::SESSION_TRANSCRIPT | m::SESSION_CHECKPOINT | m::SESSION_EVENT | m::SESSION_TAKE | m::SESSION_GIVE_BACK | m::SESSION_TRANSCRIPT_FETCH | m::SESSION_YIELD | m::SESSION_PIN | m::SESSION_FILES => {
+            m::SESSION_OPEN | m::SESSION_OFFER | m::SESSION_CHAT | m::SESSION_CHAT_PACK | m::SESSION_TRANSCRIPT | m::SESSION_CHECKPOINT | m::SESSION_EVENT | m::SESSION_TAKE | m::SESSION_GIVE_BACK | m::SESSION_TRANSCRIPT_FETCH | m::SESSION_CHAT_FETCH | m::SESSION_YIELD | m::SESSION_PIN | m::SESSION_FILES => {
                 // Tests only: a central host from before long chats.
                 if method == m::SESSION_CHAT_PACK && std::env::var_os("MOONLET_TEST_BEFORE_CHAT_PACK").is_some() {
                     return Err(RpcError::new("forbidden", WORKER_LINK_ONLY));
@@ -2883,6 +2884,9 @@ impl Daemon {
                     let bytes = self.session_copies.transcript_bytes(&worker, &r)?;
                     let pack = if bytes.is_empty() { None } else { Some(conn.send_pack(&bytes)?) };
                     ok(m::SessionTranscriptFetched { pack })
+                } else if method == m::SESSION_CHAT_FETCH {
+                    let chat = self.session_copies.given_chat(&worker, &params(p)?)?;
+                    ok(m::SessionChatFetched { pack: conn.send_pack(&chat)? })
                 } else if method == m::SESSION_EVENT {
                     ok(self.session_copies.event_offered(&worker, params(p)?)?)
                 } else if method == m::SESSION_CHECKPOINT {
@@ -6906,7 +6910,7 @@ impl Daemon {
         // A takeover kept already, sent again (its answer was lost, or
         // the member has not heard yet): kept.
         if r.forced && text("owner").as_deref() == Some(worker) {
-            return Ok(m::SessionTaken { epoch, chats: Vec::new(), transcripts: Vec::new() });
+            return Ok(m::SessionTaken { epoch, chats: Vec::new(), transcripts: Vec::new(), apart: Vec::new() });
         }
         if epoch != r.epoch {
             return Err(RpcError::new("stale", "that session moved meanwhile"));
@@ -6933,6 +6937,21 @@ impl Daemon {
         }
         let pin = r.pin || (forced && pinned);
         let chats: Vec<moonlet_proto::TerminalId> = s.terminals.iter().copied().filter(|t| self.chats.is_chat(*t)).collect();
+        let read_chats = || -> Vec<m::SessionCopyChat> {
+            let state = |t: &moonlet_proto::TerminalId| self.chats.state(*t).ok().map(|state| m::SessionCopyChat { terminal: *t, state });
+            chats.iter().filter_map(state).collect()
+        };
+        // A member from before cannot get chats too long for the answer:
+        // refused while nothing has changed. A takeover reads no chats from
+        // the answer, so any member may make it.
+        let needs_answer = !r.chats_apart && !r.forced;
+        let too_large = || RpcError::new("too_large", "a chat of this session is too long for this Mac's version of moonlet: update it first");
+        if needs_answer {
+            let states = read_chats();
+            if crate::session_copies::too_long(&states, &self.session_copies.transcripts_of(&s, &states)) {
+                return Err(too_large());
+            }
+        }
         let running = chats
             .iter()
             .any(|t| self.chats.state(*t).is_ok_and(|st| matches!(st.status.as_str(), "working" | "blocked")));
@@ -6963,11 +6982,13 @@ impl Daemon {
                 let _ = self.chats.cut_off(*t);
             }
         }
-        let states: Vec<m::SessionCopyChat> = chats
-            .iter()
-            .filter_map(|t| self.chats.state(*t).ok().map(|state| m::SessionCopyChat { terminal: *t, state }))
-            .collect();
+        let states = read_chats();
         let transcripts = self.session_copies.transcripts_of(&s, &states);
+        // A turn that ran on can have made them too long since.
+        let apart = crate::session_copies::too_long(&states, &transcripts);
+        if apart && needs_answer {
+            return Err(too_large());
+        }
         // Its worktree is the member's copy from now on, on the copy's own
         // branch, so no branch of the session's name stays checked out here.
         let path = Path::new(&s.path);
@@ -7013,7 +7034,8 @@ impl Daemon {
         self.took_with.lock().unwrap().remove(&r.session);
         // Its designs here become copies (X128).
         self.copies.kick();
-        Ok(m::SessionTaken { epoch: epoch + 1, chats: states, transcripts })
+        let (chats, apart) = if apart { (Vec::new(), states.iter().map(|c| c.terminal).collect()) } else { (states, Vec::new()) };
+        Ok(m::SessionTaken { epoch: epoch + 1, chats, transcripts, apart })
     }
 
     /// `session.bring` on a member (X73): takes the session the central
@@ -7065,7 +7087,7 @@ impl Daemon {
         let held = if returning { self.sync.hold(&r.session).await? } else { self.sync.hold_or_make(&r.session).await? };
         let host = self.link.host().ok_or_else(|| RpcError::new("unreachable", "the central host is not connected"))?;
         let epoch = epoch_of(Some(&record));
-        let ask = serde_json::to_value(m::SessionTake { session: r.session.clone(), epoch, now: r.now, pin, forced: false, returning })
+        let ask = serde_json::to_value(m::SessionTake { session: r.session.clone(), epoch, now: r.now, pin, forced: false, returning, chats_apart: true })
             .map_err(internal)?;
         // Written down before it is sent: a take whose answer is lost, or
         // cut off by a sleep or the daemon stopping, is finished or handed
@@ -7102,6 +7124,15 @@ impl Daemon {
             }
             Err::<m::SessionBrought, _>(e)
         };
+        // Chats too long for the answer are fetched before anything changes
+        // here: without all of them the session goes on there.
+        let mut chats = taken.chats;
+        for terminal in taken.apart {
+            match Self::fetch_chat(&host, &r.session, terminal).await {
+                Ok(chat) => chats.push(chat),
+                Err(e) => return give_back(e).await,
+            }
+        }
         // The central host's last files first: what it sent while the copy
         // was held never landed.
         let kept_on = match self.sync.catch_up(&held, !returning).await {
@@ -7164,7 +7195,7 @@ impl Daemon {
         // The message goes to the chat it was typed in, else the first.
         let mut first = None;
         let mut typed_in = None;
-        for chat in taken.chats {
+        for chat in chats {
             let started = self.sessions.continue_chat(&adopted, chat.state).map_err(internal)?;
             first.get_or_insert(started.id);
             if r.terminal == Some(chat.terminal) {
@@ -7182,6 +7213,18 @@ impl Daemon {
             tracing::warn!(session = %r.session, "cannot send the message it was brought for: {e:#}");
         }
         Ok(m::SessionBrought { session: self.sessions.session(&r.session).map_err(internal)?, kept_on })
+    }
+
+    /// Chat `terminal` of `session`, which the central host `host` just gave
+    /// this Mac, fetched from it (X73).
+    async fn fetch_chat(host: &moonlet_link::Host, session: &str, terminal: moonlet_proto::TerminalId) -> Result<m::SessionCopyChat, RpcError> {
+        let ask = m::SessionChatFetch { session: session.to_string(), terminal };
+        let fetched = host.request(m::SESSION_CHAT_FETCH, serde_json::to_value(ask).map_err(internal)?).await?;
+        let failed = |e: String| RpcError::new("failed", format!("cannot fetch a chat of the session: {e}"));
+        let fetched: m::SessionChatFetched = serde_json::from_value(fetched).map_err(|e| failed(e.to_string()))?;
+        let bytes = host.take_pack(fetched.pack).ok_or_else(|| failed("it did not arrive".to_string()))?;
+        let state = serde_json::from_slice(&bytes).map_err(|e| failed(format!("not a chat: {e}")))?;
+        Ok(m::SessionCopyChat { terminal, state })
     }
 
     /// Takes in `session`, with account record `record`, at worktree
@@ -7701,7 +7744,7 @@ impl Daemon {
             let asked = host
                 .request(
                     m::SESSION_TAKE,
-                    serde_json::to_value(m::SessionTake { session: session.clone(), epoch: base, now: true, pin: false, forced: true, returning: false })
+                    serde_json::to_value(m::SessionTake { session: session.clone(), epoch: base, now: true, pin: false, forced: true, returning: false, chats_apart: true })
                         .unwrap_or_default(),
                 )
                 .await;
@@ -7793,10 +7836,14 @@ impl Daemon {
             }
             m::CHAT_SUMMARIES => {
                 let info = self.session_copies.copy_info(&r.session)?;
+                // Without their items, as this host's own (X40).
                 ok(info
                     .chats
                     .into_iter()
-                    .map(|c| serde_json::json!({ "id": c.terminal, "state": c.state }))
+                    .map(|mut c| {
+                        c.state.items.clear();
+                        serde_json::json!({ "id": c.terminal, "state": c.state })
+                    })
                     .collect::<Vec<_>>())
             }
             // The PR's status too, so the phone's PR tab is never left waiting.
