@@ -395,7 +395,7 @@ EOF
   # --- desktop app
   if [ $APP = 1 ]; then
     if ! grep -q 'activate_ignoring_other_apps(false)' "$WT/apps/desktop/src-tauri/src/lib.rs" 2>/dev/null; then
-      say "app: NOT STARTED. $WT has no X12 background fix (b7439860b, PR #801), so its e2e app would come to the front."
+      say "app: NOT STARTED. $WT has no X12 background fix (d3ae627bc, PR #810), so its e2e app would come to the front."
       APP=0
     else
       [ -x "$E/moonlet-app" ] || fail "no $E/moonlet-app: build first"
