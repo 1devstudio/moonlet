@@ -73,11 +73,15 @@ describe("Design system sync", () => {
     };
     progress("inventory", "3 changed, 1 new, 1 gone");
     await explain("Inventory's result did not show", () => expect(steps.$('.//li[contains(., "Inventory")]')).toHaveText(expect.stringContaining("3 changed, 1 new, 1 gone")));
+    // The text is in the search, so each poll looks for the current step again: an
+    // element found once is the previous step's span, which stays in the page
+    // and only loses aria-current, and its text never becomes the next step's.
+    const current = (text: string) => steps.$(`.//span[@aria-current="step"][contains(., "${text}")]`);
     progress("tokens", "no change");
-    await explain("Tokens did not become the current step", () => expect(steps.$('.//span[@aria-current="step"]')).toHaveText(expect.stringContaining("Tokens")));
+    await explain("Tokens did not become the current step", () => expect(current("Tokens")).toBeExisting());
     progress("cards", "1 of 3");
-    await explain("Cards did not become the current step", () => expect(steps.$('.//span[@aria-current="step"]')).toHaveText(expect.stringContaining("Cards")));
-    await explain("Cards' result did not show", () => expect(steps.$('.//span[@aria-current="step"]')).toHaveText(expect.stringContaining("1 of 3")));
+    await explain("Cards did not become the current step", () => expect(current("Cards")).toBeExisting());
+    await explain("Cards' result did not show", () => expect(current("1 of 3")).toBeExisting());
   });
 
   it("stops the sync, then shows what it left: a card edited by hand beside the sync's version", async () => {
