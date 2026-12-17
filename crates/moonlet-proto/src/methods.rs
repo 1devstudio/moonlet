@@ -240,6 +240,8 @@ pub const SESSION_OPEN: &str = "session.open";
 pub const SESSION_OFFER: &str = "session.offer";
 /// A member sends one of its session's chats to the central host (X72).
 pub const SESSION_CHAT: &str = "session.chat";
+/// A member sends a chat too long for one frame, as a pack (X72).
+pub const SESSION_CHAT_PACK: &str = "session.chat_pack";
 /// A member sends what was added to its agent's transcript (X72).
 pub const SESSION_TRANSCRIPT: &str = "session.transcript";
 /// A member says the copy's files and transcript agree up to here (X72).
@@ -1503,6 +1505,19 @@ pub struct SessionChat {
     /// the others.
     #[serde(default)]
     pub live: Option<Vec<crate::TerminalId>>,
+}
+
+/// `session.chat_pack`, member → central host (X72): a chat too long for
+/// `session.chat`, whose state goes as a pack transfer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionChatPack {
+    pub session: String,
+    pub terminal: crate::TerminalId,
+    /// The pack with the chat's [`crate::types::ChatState`] as JSON. None
+    /// only asks whether the central host takes this session's chats so: one
+    /// from before would keep a pack nobody claims in memory.
+    #[serde(default)]
+    pub pack: Option<u32>,
 }
 
 /// `session.transcript`, member → central host (X72): bytes added to one
