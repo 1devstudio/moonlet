@@ -93,7 +93,7 @@ function JobDetail({ host, session, job, now, onBack }: { host: string; session:
     if (box.current && follow.current) box.current.scrollTop = box.current.scrollHeight;
   }, [out]);
   // The last lines render; Show earlier adds more, keeping the reader's place (X81).
-  const { rendered, earlier, showEarlier } = useShowEarlier(lines ?? NO_LINES, { step: LINES_SHOWN, reset: job.id, scroller: box, key: lineKey, atEnd: () => follow.current });
+  const { rendered, earlier, showEarlier } = useShowEarlier(lines ?? NO_LINES, { step: LINES_SHOWN, reset: job.id, scroller: box, key: lineKey, atEnd: () => follow.current, onShow: (atEnd) => void (follow.current = atEnd) });
   const state = jobStateLine(job, now, session.name);
   const footer = jobFooter(job, session.name, hostLabel);
   const chip = chipFromJob(job);

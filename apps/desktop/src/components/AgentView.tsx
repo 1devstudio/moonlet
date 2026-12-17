@@ -1523,7 +1523,7 @@ export function AgentView({
   const agentRowsHere = useMemo(() => agentRows([{ id, st }], agentNow), [id, st, agentNow]);
   const placed = useMemo(() => notesByBlock(blocks, st ? agentNotes(st.items, st.subagents ?? []) : []), [blocks, st]);
   // The last blocks render; "Show earlier" adds more (X81).
-  const { rendered: renderedBlocks, earlier, showEarlier, setLimit } = useShowEarlier(blocks, { step: BLOCKS_SHOWN, reset: id, scroller, key: blockKey, atEnd: () => stick.current });
+  const { rendered: renderedBlocks, earlier, showEarlier, setLimit } = useShowEarlier(blocks, { step: BLOCKS_SHOWN, reset: id, scroller, key: blockKey, atEnd: () => stick.current, onShow: (atEnd) => void (stick.current = atEnd) });
   const leftOut = leftOutLine(st?.left_out, earlier);
   // A jump to an item among the earlier blocks shows them (X81); it is
   // done once the transcript it looks in has loaded.

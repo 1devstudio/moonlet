@@ -70,8 +70,10 @@ the end of a long transcript, and keeps the end of a job's output.
       chat's asks (`knows a plan waits from its chat's asks while the Plan tab
       is closed and the chat's items are not in memory (X81)`).
 - [x] A chat renders its last 200 blocks. "Show earlier" shows 200 more each
-      time it is clicked, keeping the view where it was
-      (`shows the last 200 blocks and counts the earlier ones`, `keeps the
+      time it is clicked, keeping the view where it was and taking note
+      from the real position that the reader left the end (`tells whether
+      the reader is at the end from the real position when Show earlier is
+      pressed`; `shows the last 200 blocks and counts the earlier ones`, `keeps the
       reader as far from the bottom after Show earlier, and at the end after
       a filter or Find changed`). A plan that waits for approval shows its
       card under the blocks when its row is among the earlier ones
