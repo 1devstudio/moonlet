@@ -12,9 +12,10 @@ usage() {
 usage:
   qa-env.sh up [options]           build, then start the environment in a new run folder
   qa-env.sh status [--root DIR]    what is running
-  qa-env.sh down [--root DIR] [--purge]
-                                   revoke the phones, stop what up started; --purge also
-                                   removes the run folder (kept by default, for review)
+  qa-env.sh down [--root DIR] [--keep-build | --purge]
+                                   revoke the phones, stop what up started, remove the build
+                                   output up made (--keep-build keeps it, for a re-check);
+                                   --purge also removes the run folder (kept by default, for review)
   qa-env.sh restart-daemon [--root DIR] [--daemon BIN]
                                    restart the scratch daemon, e.g. with the --compare build
   qa-env.sh check [--root DIR]     run up's checks again on what runs (ps eww, listeners, claude, worktree)
@@ -105,7 +106,8 @@ fate() {
 # down's part: removes what up recorded, and says what it leaves. A name is dropped
 # from the record once its folder is gone: one made later is not this run's.
 remove_output() {
-  local name d size
+  local name d size kept=""
+  if [ ! -d "$WT" ]; then say "the checkout $WT is gone: no build output to remove"; return; fi
   while IFS= read -r name; do
     case " $BUILD_OUTPUT " in *" $name "*) [ -n "$name" ] && continue ;; esac
     say "build output: \"$name\" in the record is not a folder up builds; ignored"
@@ -118,9 +120,11 @@ remove_output() {
       before) say "build output: kept $d ($(size_of "$d")): was there before up" ;;
       remove)
         size=$(size_of "$d")
+        if [ $KEEP_BUILD = 1 ]; then say "build output: kept $d ($size): --keep-build"; kept=1; continue; fi
         rm -rf "$d" && forget_output "$name" && say "build output: removed $d ($size)" ;;
     esac
   done
+  [ -z "$kept" ] || say "remove it with: $0 down --root $ROOT"
   say_free
 }
 forget_output() {
@@ -261,7 +265,7 @@ load_root() {
 
 CMD=${1:-}; [ $# -gt 0 ] && shift
 ROOT_ARG="" WT="" NODE="" BUILD=1 COMPARE="" SEED="" PHONES=1 APP=1 DAEMON=1 REAL_CLAUDE="" TZ_ARG=""
-VITE_PORT=1441 WD_PORT=4564 PHONE_PORT=4590 LISTENER_PORT=8799 MOBILE_PORT=0 PURGE=0 DAEMON_BIN=""
+VITE_PORT=1441 WD_PORT=4564 PHONE_PORT=4590 LISTENER_PORT=8799 MOBILE_PORT=0 PURGE=0 KEEP_BUILD=0 DAEMON_BIN=""
 need() { [ $# -ge 2 ] && [ -n "$2" ] || die "$1 needs a value"; }
 while [ $# -gt 0 ]; do
   case $1 in
@@ -284,6 +288,7 @@ while [ $# -gt 0 ]; do
     --mobile-port) need "$@"; MOBILE_PORT=$2; shift ;;
     --daemon) need "$@"; DAEMON_BIN=$2; shift ;;
     --purge) PURGE=1 ;;
+    --keep-build) KEEP_BUILD=1 ;;
     -h | --help) usage; exit 0 ;;
     *) usage >&2; die "unknown option $1" ;;
   esac
@@ -595,13 +600,13 @@ summary() {
   [ -f "$ROOT/ids.sh" ] && echo "  ids         $(tr '\n' ' ' < "$ROOT/ids.sh")"
   [ -f "$ROOT/compare/moonletd" ] && echo "  compare     $ROOT/compare/moonletd ($(cat "$ROOT/compare/commit"))"
   echo "  status: $0 status --root $ROOT"
-  echo "  down:   $0 down --root $ROOT [--purge]"
+  echo "  down:   $0 down --root $ROOT [--keep-build | --purge]"
 }
 
 cmd_status() {
   local f name pid p
   load_root
-  echo "run folder $ROOT ($WT at $(git -C "$WT" rev-parse --short HEAD))"
+  echo "run folder $ROOT ($WT$([ -d "$WT" ] && echo " at $(git -C "$WT" rev-parse --short HEAD)" || echo ", which is gone"))"
   # up's result: done, FAILED (and why), or a pid that is gone with no result.
   local st; st=$(cat "$ROOT/up.status" 2>/dev/null || echo "up: no result recorded")
   case $st in "up: running, pid "*)
@@ -623,11 +628,15 @@ cmd_status() {
   fi
   [ -f "$ROOT/pids/app.pid" ] && echo "  WebDriver $(curl -s -m 2 "http://127.0.0.1:$WD_PORT/status" || echo 'no answer')"
   [ -f "$ROOT/logs/listener.log" ] && echo "  listener $QA_LISTENER_PORT: $(wc -l < "$ROOT/logs/listener.log" | tr -d ' ') requests"
-  echo "  down: $0 down --root $ROOT [--purge]"
+  for name in $BUILD_OUTPUT; do
+    [ "$(fate "$name")" = remove ] && echo "  down removes the build output $WT/target/$name ($(size_of "$WT/target/$name"))"
+  done
+  echo "  down: $0 down --root $ROOT [--keep-build | --purge]"
 }
 
 cmd_down() {
   local id ok st p busy="" v f incomplete=""
+  [ $KEEP_BUILD = 0 ] || [ $PURGE = 0 ] || die "--keep-build cannot go with --purge: the record of the build output is in the run folder"
   load_root
   # 0. An up that still runs, so that it starts nothing more, and a build of it.
   p=$(up_pid) && kill "$p" && say "up: stopped $p"
@@ -664,8 +673,7 @@ cmd_down() {
   [ -z "$busy" ] && say "ports free" || { say "ports still busy:$busy (not this run's processes)"; incomplete=1; }
   v=$(leftovers)
   [ -z "$v" ] && say "no process left with HOME=$UH" || { say "still running with HOME=$UH: $v"; incomplete=1; }
-  v=$(git -C "$WT" status --porcelain)
-  say "worktree $WT: ${v:+NOT }clean"
+  if [ -d "$WT" ]; then v=$(git -C "$WT" status --porcelain); say "worktree $WT: ${v:+NOT }clean"; fi
   remove_output
   if [ $PURGE = 1 ]; then
     [ -z "$(leftovers)" ] || die "not purging $ROOT: processes still run with its HOME"

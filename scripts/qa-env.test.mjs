@@ -552,3 +552,53 @@ test("a record edited to name anything else removes nothing", async (t) => {
   for (const left of [outside, path.join(run.wt, "crates"), run.target("debug"), run.target("e2e")]) assert.equal(fs.existsSync(left), true, left);
   assert.match(r.out, /build output: "\.\.\/crates" in the record is not a folder up builds; ignored/);
 });
+
+test("down --keep-build keeps the build output, and a later plain down removes it", async (t) => {
+  const run = await building(t);
+  assert.equal(run.up().code, 0);
+  const kept = run.down("--keep-build");
+  assert.equal(kept.code, 0, kept.out);
+  assert.equal(fs.existsSync(run.target("e2e", "debug", "app")), true);
+  assert.match(kept.out, new RegExp(`build output: kept ${run.target("e2e")} \\(\\d+ MB\\): --keep-build`));
+  assert.match(kept.out, new RegExp(`remove it with: .*qa-env\\.sh down --root ${run.root}\\n`));
+  assert.equal(run.down().code, 0);
+  assert.equal(fs.existsSync(run.target("e2e")), false);
+});
+
+test("down refuses --keep-build with --purge, which would lose the record, and stops nothing", async (t) => {
+  const run = await building(t);
+  assert.equal(run.up().code, 0);
+  const r = run.down("--keep-build", "--purge");
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /--keep-build cannot go with --purge/);
+  assert.doesNotThrow(() => process.kill(Number(fs.readFileSync(path.join(run.root, "pids", "listener.pid"), "utf8")), 0));
+  assert.equal(fs.existsSync(run.target("e2e", "debug", "app")), true);
+});
+
+test("down --purge leaves neither the run folder nor the build output", async (t) => {
+  const run = await building(t);
+  assert.equal(run.up().code, 0);
+  assert.equal(run.down("--purge").code, 0);
+  assert.equal(fs.existsSync(run.root), false);
+  assert.equal(fs.existsSync(run.target("e2e")), false);
+});
+
+test("status names the build output down will remove", async (t) => {
+  const run = await building(t);
+  fs.mkdirSync(run.target("qa-compare"), { recursive: true });
+  assert.equal(run.up().code, 0);
+  assert.match(qa(run.home, ["status", "--root", run.root]).out, new RegExp(`  down removes the build output ${run.target("e2e")} \\(\\d+ MB\\)\\n`));
+  assert.doesNotMatch(qa(run.home, ["status", "--root", run.root]).out, /build output .*qa-compare/);
+});
+
+test("down and status say it when the checkout is gone, which is no error", async (t) => {
+  const run = await building(t);
+  assert.equal(run.up().code, 0);
+  fs.rmSync(run.wt, { recursive: true });
+  const status = qa(run.home, ["status", "--root", run.root]);
+  assert.equal(status.code, 0, status.out);
+  const r = run.down();
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, new RegExp(`the checkout ${run.wt} is gone: no build output to remove`));
+  assert.doesNotMatch(status.out + r.out, /fatal|No such file/);
+});
