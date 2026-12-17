@@ -683,6 +683,22 @@ test("with phones and no WebKit, up fails before the free-space check and builds
   }
 });
 
+test("the phones use the caller's PLAYWRIGHT_BROWSERS_PATH over the shared cache", async (t) => {
+  const run = await building(t);
+  const own = path.join(run.dir, "browsers");
+  fs.mkdirSync(own);
+  // The shared cache has WebKit, the caller's folder not yet: the caller's folder counts.
+  const missing = run.up(["--min-free", "999999"], { PLAYWRIGHT_BROWSERS_PATH: own });
+  assert.match(missing.out, /no Playwright WebKit/);
+
+  fs.rmSync(path.join(run.home, "Library"), { recursive: true });
+  fakeWebKit(own);
+  const found = run.up(["--min-free", "999999"], { PLAYWRIGHT_BROWSERS_PATH: own });
+  assert.equal(found.code, 1, found.out);
+  assert.doesNotMatch(found.out, /no Playwright WebKit/);
+  assert.match(found.out, /refusing to start: \d+\.\d GB free/);
+});
+
 test("up says the free space before the builds, after each and at the end", async (t) => {
   const run = await building(t);
   const r = run.up(["--no-daemon", "--compare", "HEAD", "--min-free", "0"]);

@@ -15,6 +15,15 @@ scripts/qa-env/qa-env.sh down --root <run folder> --keep-build  # keeps both, to
 
 Node 24, pnpm and cargo must be on `PATH` (or give `--node`). The phones need Playwright's WebKit once: `pnpm install`, then `pnpm exec playwright-core install webkit`.
 
+That install goes to Playwright's shared cache, `~/Library/Caches/ms-playwright`, and removes the browsers there that no other Playwright install still uses. To leave the shared cache untouched, install WebKit into a folder of your own, and give `up` the same variable:
+
+```sh
+PLAYWRIGHT_BROWSERS_PATH=$HOME/qa-browsers pnpm exec playwright-core install webkit
+PLAYWRIGHT_BROWSERS_PATH=$HOME/qa-browsers scripts/qa-env/qa-env.sh up
+```
+
+`up` looks for WebKit in `PLAYWRIGHT_BROWSERS_PATH` when it is set, and in the shared cache otherwise; without it, `up` fails before it builds anything.
+
 ## What `up` does
 
 1. **Refuses** a run folder that is, holds or lies in `~/.moonlet` or the calling session's `MOONLET_HOME`, even through a link; one that is not empty; any port it needs that is busy; phones without Playwright's WebKit; and a build with less free disk space than the limit (see [Disk](#disk)).
