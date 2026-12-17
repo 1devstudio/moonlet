@@ -812,6 +812,15 @@ fn day_text(wiki: &Path, day: &str, page: &str) -> Option<String> {
     std::fs::read_to_string(wiki.parent().unwrap().join("history").join(day).join("wiki/team").join(page)).ok()
 }
 
+/// Day `day`'s copy beside `wiki` with `gone` out of it and `kept` still
+/// there as `text`. A member replaces a day with two renames, so for an
+/// instant the day has no folder and `gone` is gone from it: a wait for
+/// "gone" alone is also true then, and a read of the day right after it
+/// finds nothing. This is the whole state to wait for.
+fn day_without(wiki: &Path, day: &str, gone: &str, kept: &str, text: &str) -> bool {
+    day_text(wiki, day, gone).is_none() && day_text(wiki, day, kept).as_deref() == Some(text)
+}
+
 /// X142 9a: the days of a member's copies of the wiki are the central
 /// host's: a day it keeps reaches every member whole, read-only, over
 /// what the member had for that day; a day it keeps none of goes from
@@ -866,7 +875,7 @@ async fn a_page_purged_after_a_day_was_copied_is_in_no_hosts_days() {
     let id = Sha256::digest(format!("wiki\0{ws}\0team/secret.md")).iter().map(|b| format!("{b:02x}")).collect::<String>();
     write_into_own_log(&mut mini, "folder_purge", &id, "through", json!({ "ms": now_ms(), "n": 0, "member": member })).await;
     within(Duration::from_secs(30), "the purged page gone from every host's day", || async {
-        [&on_mini, &on_book, &on_air].iter().all(|w| day_text(w, "2026-12-10", "secret.md").is_none())
+        [&on_mini, &on_book, &on_air].iter().all(|w| day_without(w, "2026-12-10", "secret.md", "rules.md", "# Rules\n"))
     })
     .await;
     for w in [&on_mini, &on_book, &on_air] {
@@ -996,7 +1005,7 @@ async fn a_purge_followed_by_off_is_carried_out_on_every_host() {
     let all = [&mini, &book, &air];
     purge(&mini, &ws, "team/secret.md").await;
     switch(&mini, &ws, false).await;
-    within(Duration::from_secs(20), "the page gone from every host", || async { all.iter().all(|d| left_of(d, &ws, "secret.md", "never to be kept").is_empty()) }).await;
+    within(Duration::from_secs(20), "the page gone from every host", || async { all.iter().all(|d| left_of(d, &ws, "secret.md", "never to be kept").is_empty() && day_text(&wiki_of(d, &ws), "2026-12-10", "naming.md").is_some()) }).await;
     for d in all {
         let left = left_of(d, &ws, "naming.md", "# Naming");
         assert!(["wiki", "day", "head.json", "nights/2026-12-10.json"].iter().all(|at| left.iter().any(|l| l == at)), "{left:?}");
@@ -1074,7 +1083,7 @@ async fn a_page_the_central_host_could_not_remove_for_days_leaves_every_hosts_da
     std::fs::rename(history.join("being-made"), history.join("2126-12-10")).unwrap();
     within(Duration::from_secs(20), "the day on the members", || async { wikis[1..].iter().all(|w| day_text(w, "2126-12-10", "secret.md").is_some()) }).await;
     mode(0o700);
-    within(Duration::from_secs(20), "the page in no host's day", || async { wikis.iter().all(|w| day_text(w, "2126-12-10", "secret.md").is_none()) }).await;
+    within(Duration::from_secs(20), "the page in no host's day", || async { wikis.iter().all(|w| day_without(w, "2126-12-10", "secret.md", "naming.md", "# Naming\n")) }).await;
     for w in &wikis {
         assert_eq!((text(w, "secret.md"), day_text(w, "2126-12-10", "naming.md").as_deref()), (None, Some("# Naming\n")));
     }
@@ -1111,7 +1120,7 @@ async fn a_round_that_removes_a_page_and_then_fails_still_takes_it_from_the_memb
     let stays = history.join("2126-12-11/wiki/team");
     mode(stays.clone(), 0o500);
     mode(wikis[0].join("team"), 0o700);
-    within(Duration::from_secs(20), "the page gone from the day it left on the central host", || async { wikis.iter().all(|w| day_text(w, "2126-12-10", "secret.md").is_none()) }).await;
+    within(Duration::from_secs(20), "the page gone from the day it left on the central host", || async { wikis.iter().all(|w| day_without(w, "2126-12-10", "secret.md", "naming.md", "# Naming\n")) }).await;
     for w in &wikis {
         assert_eq!((text(w, "secret.md"), day_text(w, "2126-12-10", "naming.md").as_deref()), (None, Some("# Naming\n")));
     }
@@ -1389,7 +1398,7 @@ async fn a_member_takes_a_day_without_the_pages_of_a_project_it_does_not_know() 
     within(Duration::from_secs(15), "the edited copy replaced", || async { day_text(&on_book, day, "rules.md").as_deref() == Some("# Rules\n") }).await;
 
     let _: Value = mini.call("team.purge_folder", json!({ "workspace": ws, "path": "team/secret.md" })).await;
-    within(Duration::from_secs(15), "the purged page gone from the day", || async { day_text(&on_book, day, "secret.md").is_none() }).await;
+    within(Duration::from_secs(15), "the purged page gone from the day", || async { day_without(&on_book, day, "secret.md", "rules.md", "# Rules\n") }).await;
     assert!(!till(&on_book).exists());
 
     knows_shop(&book, code_too.path()).await;
