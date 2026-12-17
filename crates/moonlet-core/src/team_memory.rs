@@ -112,6 +112,28 @@ fn read_text(root: &Path, rel: &str) -> std::result::Result<(String, bool, u64),
     }
 }
 
+/// The text of `root/rel`; none only when no file is there. A file that is
+/// there but is not read whole as text is an error, said by `name`: what is
+/// written over it is then lost.
+fn text_or_none_as(root: &Path, rel: &str, name: &str) -> Result<Option<String>> {
+    match read_text(root, rel) {
+        Ok((text, false, _)) => Ok(Some(text)),
+        Ok((_, true, _)) => bail!("{name} is larger than 1 MB, so it is left as it is; shorten it in an editor"),
+        Err(Unread::Missing) => Ok(None),
+        Err(_) => bail!("{name} cannot be read as text, so it is left as it is; fix it or move it away by hand"),
+    }
+}
+
+fn text_or_none(root: &Path, rel: &str) -> Result<Option<String>> {
+    text_or_none_as(root, rel, rel)
+}
+
+/// [`text_or_none`] of `rel` in the team's shared folder, named by `rel`.
+fn shared_text_or_none(shared: &Path, rel: &str) -> Result<Option<String>> {
+    let (home, r) = in_team(shared, rel)?;
+    text_or_none_as(&home, &r, rel)
+}
+
 fn read_or_empty(root: &Path, rel: &str) -> String {
     read_in(root, rel).unwrap_or_default()
 }
@@ -181,10 +203,6 @@ fn in_team(shared: &Path, rel: &str) -> Result<(PathBuf, String)> {
     let dot = shared.parent().filter(|p| p.file_name().is_some_and(|n| n == ".shared")).context("no .shared folder")?;
     let home = dot.parent().context("no team folder")?;
     Ok((home.to_path_buf(), if rel.is_empty() { format!(".shared/{ws}") } else { format!(".shared/{ws}/{rel}") }))
-}
-
-fn read_shared(shared: &Path, rel: &str) -> Option<String> {
-    in_team(shared, rel).ok().and_then(|(home, r)| read_in(&home, &r))
 }
 
 fn write_shared(shared: &Path, rel: &str, text: &str) -> Result<()> {
@@ -1709,7 +1727,14 @@ pub fn ensure(dir: &Path, shared: &Path) -> Result<()> {
         }
     }
     make_if_absent(&m, OWN)?;
-    write(&m, TEAM, &read_shared(shared, TEAM).unwrap_or_default())?;
+    // A team file that cannot be read leaves the teammate's copy as it is.
+    match shared_text_or_none(shared, TEAM) {
+        Ok(text) => write(&m, TEAM, &text.unwrap_or_default())?,
+        Err(e) => {
+            tracing::warn!("team {}: {e:#}", shared.file_name().unwrap_or_default().to_string_lossy());
+            make_if_absent(&m, TEAM)?;
+        }
+    }
     // Every teammate writes the wiki, so what one put there keeps no
     // other's memory from being made, nor its chat from starting.
     if let Err(e) = ensure_wiki(shared) {
@@ -1824,14 +1849,19 @@ fn short_enough(text: &str) -> Result<()> {
 /// The user's edit of the teammate's `MEMORY.md`.
 pub fn write_own(dir: &Path, text: &str) -> Result<()> {
     short_enough(text)?;
+    text_or_none(&memory(dir), OWN)?;
     write(&memory(dir), OWN, text)
 }
 
 /// Keeps the teammate's `MEMORY.md` as night `day`'s, and only the last
-/// [`NIGHTS_KEPT`] nights.
+/// [`NIGHTS_KEPT`] nights. Both files are read before one is written: one
+/// that cannot be read is an error, and nothing is written or dropped.
 pub fn snapshot(dir: &Path, day: &str) -> Result<()> {
     let m = memory(dir);
-    write(&m, &format!("history/{day}/{OWN}"), &read_or_empty(&m, OWN))?;
+    let own = text_or_none(&m, OWN)?.unwrap_or_default();
+    let copy = format!("history/{day}/{OWN}");
+    text_or_none(&m, &copy)?;
+    write(&m, &copy, &own)?;
     for old in nights(dir).into_iter().skip(NIGHTS_KEPT) {
         if let Ok(folder) = confined(&m, &format!("history/{old}")) {
             let _ = std::fs::remove_dir_all(folder);
@@ -1841,11 +1871,14 @@ pub fn snapshot(dir: &Path, day: &str) -> Result<()> {
 }
 
 /// Puts night `day`'s `MEMORY.md` back. What it replaces is kept as
-/// `today`'s night first, unless today already has one, so nothing is lost.
+/// `today`'s night first, unless today already has one. The night, the
+/// present file and today's copy are all read first: one that cannot be
+/// read is an error, and nothing is written.
 pub fn restore(dir: &Path, day: &str, today: &str) -> Result<()> {
     let m = memory(dir);
-    let kept = read_in(&m, &format!("history/{day}/{OWN}")).with_context(|| format!("no night {day}"))?;
-    if read_in(&m, &format!("history/{today}/{OWN}")).is_none() {
+    let kept = text_or_none(&m, &format!("history/{day}/{OWN}"))?.with_context(|| format!("no night {day}"))?;
+    text_or_none(&m, OWN)?;
+    if text_or_none(&m, &format!("history/{today}/{OWN}"))?.is_none() {
         snapshot(dir, today)?;
     }
     write(&m, OWN, &kept)
@@ -1889,15 +1922,16 @@ pub fn rebuild_team(current: &str, facts: &[(String, String)]) -> String {
 pub fn write_team(shared: &Path, text: &str, day: &str) -> Result<()> {
     short_enough(text)?;
     let night = format!("history/{day}/{TEAM}");
-    if let (Some(before), None) = (read_shared(shared, TEAM), read_shared(shared, &night)) {
+    let (before, copy) = (shared_text_or_none(shared, TEAM)?, shared_text_or_none(shared, &night)?);
+    if let (Some(before), None) = (before, copy) {
         write_shared(shared, &night, &before)?;
     }
     write_shared(shared, TEAM, text)
 }
 
 /// The team's shared `TEAM.md`.
-pub fn team_text(shared: &Path) -> String {
-    read_shared(shared, TEAM).unwrap_or_default()
+pub fn team_text(shared: &Path) -> Result<String> {
+    Ok(shared_text_or_none(shared, TEAM)?.unwrap_or_default())
 }
 
 fn clipped(text: &str, most: usize) -> String {
@@ -2001,8 +2035,15 @@ pub fn prompt_section(dir: &Path, wiki: Option<&Path>, today: &str, yesterday: &
             out.push_str(&format!("\n{head}\n{}\n{end}", without_marker(&crate::team::quoted(&text), INDEX_END)));
         }
     };
-    block("MEMORY.md:", clipped(&read_or_empty(&m, OWN), LIMIT), "");
-    block("TEAM.md:", clipped(&read_or_empty(&m, TEAM), LIMIT), "");
+    // One that cannot be read is said so, not left out as if it were empty.
+    // A file over 1 MB is quoted up to the limit, as it always was.
+    let own = |name: &str| match read_text(&m, name) {
+        Ok((text, _, _)) => clipped(&text, LIMIT),
+        Err(Unread::Missing) => String::new(),
+        Err(_) => "cannot be read as text: leave it as it is and tell the user".to_string(),
+    };
+    block("MEMORY.md:", own(OWN), "");
+    block("TEAM.md:", own(TEAM), "");
     if let Some(wiki) = wiki {
         block(INDEX_START, clipped(&read_or_empty(wiki, "index.md"), INDEX_SHOWN), &format!("{INDEX_END}\n"));
     }
@@ -2795,7 +2836,7 @@ mod tests {
         write_team(&shared, "First.\n", "2026-12-04").unwrap();
         write_team(&shared, "Second.\n", "2026-12-04").unwrap();
         write_team(&shared, "Third.\n", "2026-12-04").unwrap();
-        assert_eq!(team_text(&shared), "Third.\n");
+        assert_eq!(team_text(&shared).unwrap(), "Third.\n");
         assert_eq!(std::fs::read_to_string(shared.join("history/2026-12-04/TEAM.md")).unwrap(), "First.\n");
         assert!(write_team(&shared, &"x".repeat(2_501), "2026-12-04").is_err());
     }
@@ -2982,7 +3023,7 @@ mod tests {
         ensure(&dir, &shared).unwrap();
         assert_eq!(read(&dir, "TEAM.md").unwrap(), "", "the team's file is not read through it");
         assert_eq!(wiki_ready(&shared), None);
-        assert_eq!(team_text(&shared), "");
+        assert!(team_text(&shared).is_err());
         assert!(write_team(&shared, "- Mine\n", "2026-12-05").is_err());
         assert_eq!(std::fs::read_dir(outside.join("w1")).unwrap().count(), 1, "nothing was made outside");
         assert_eq!(std::fs::read_to_string(outside.join("w1/TEAM.md")).unwrap(), "planted\n");
@@ -3033,6 +3074,155 @@ mod tests {
         assert!(ensure(&dir, &shared).is_err());
         assert_eq!(std::fs::read_link(&own).unwrap(), target);
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "the user's own file\n");
+    }
+
+    const BAD: &[u8] = b"GOOD-LINE\n\xff\xfe\x00\x01binary\x80\n";
+
+    /// X133: a night is kept only from a `MEMORY.md` that was read: one that
+    /// cannot be, and a day's copy that cannot be, are left as they are, and
+    /// no older night is dropped.
+    #[test]
+    fn a_night_is_not_kept_from_a_memory_file_that_cannot_be_read() {
+        let (_root, dir, _shared) = folders();
+        let m = memory(&dir);
+        for n in 1..=30 {
+            put(&dir, &format!("history/2026-10-{n:02}/MEMORY.md"), "old\n");
+        }
+        put(&dir, "history/2026-12-05/MEMORY.md", "good copy of the day\n");
+        std::fs::write(m.join("MEMORY.md"), BAD).unwrap();
+        let err = snapshot(&dir, "2026-12-05").unwrap_err().to_string();
+        assert_eq!(err, "MEMORY.md cannot be read as text, so it is left as it is; fix it or move it away by hand");
+        assert_eq!(std::fs::read(m.join("MEMORY.md")).unwrap(), BAD);
+        assert_eq!(std::fs::read_to_string(m.join("history/2026-12-05/MEMORY.md")).unwrap(), "good copy of the day\n");
+        assert_eq!(nights(&dir).len(), 31, "no older night is pruned");
+
+        // The day's copy cannot be read: it is left as it is.
+        put(&dir, "MEMORY.md", "fine\n");
+        std::fs::write(m.join("history/2026-12-05/MEMORY.md"), BAD).unwrap();
+        let err = snapshot(&dir, "2026-12-05").unwrap_err().to_string();
+        assert_eq!(err, "history/2026-12-05/MEMORY.md cannot be read as text, so it is left as it is; fix it or move it away by hand");
+        assert_eq!(std::fs::read(m.join("history/2026-12-05/MEMORY.md")).unwrap(), BAD);
+    }
+
+    /// X133: a night is put back only over a `MEMORY.md` that was read, and
+    /// keeps a copy of today only where today's can be read.
+    #[test]
+    fn a_night_is_not_put_back_over_a_file_that_cannot_be_read() {
+        let (_root, dir, _shared) = folders();
+        let m = memory(&dir);
+        put(&dir, "history/2026-12-03/MEMORY.md", "the night asked for\n");
+        put(&dir, "history/2026-12-05/MEMORY.md", "good copy of today\n");
+        std::fs::write(m.join("MEMORY.md"), BAD).unwrap();
+        assert!(restore(&dir, "2026-12-03", "2026-12-05").is_err());
+        assert_eq!(std::fs::read(m.join("MEMORY.md")).unwrap(), BAD);
+        assert_eq!(std::fs::read_to_string(m.join("history/2026-12-05/MEMORY.md")).unwrap(), "good copy of today\n");
+
+        // Today's copy cannot be read, the present file can.
+        put(&dir, "MEMORY.md", "present\n");
+        std::fs::write(m.join("history/2026-12-05/MEMORY.md"), BAD).unwrap();
+        assert!(restore(&dir, "2026-12-03", "2026-12-05").is_err());
+        assert_eq!(std::fs::read_to_string(m.join("MEMORY.md")).unwrap(), "present\n");
+        assert_eq!(std::fs::read(m.join("history/2026-12-05/MEMORY.md")).unwrap(), BAD);
+
+        // Nothing wrong: put back, today's night kept.
+        std::fs::remove_file(m.join("history/2026-12-05/MEMORY.md")).unwrap();
+        restore(&dir, "2026-12-03", "2026-12-05").unwrap();
+        assert_eq!(std::fs::read_to_string(m.join("MEMORY.md")).unwrap(), "the night asked for\n");
+        assert_eq!(std::fs::read_to_string(m.join("history/2026-12-05/MEMORY.md")).unwrap(), "present\n");
+    }
+
+    /// X133: the user's Save does not replace a `MEMORY.md` that cannot be read.
+    #[test]
+    fn a_save_does_not_replace_a_memory_file_that_cannot_be_read() {
+        let (_root, dir, _shared) = folders();
+        let own = memory(&dir).join("MEMORY.md");
+        std::fs::write(&own, BAD).unwrap();
+        let err = write_own(&dir, "new text\n").unwrap_err().to_string();
+        assert_eq!(err, "MEMORY.md cannot be read as text, so it is left as it is; fix it or move it away by hand");
+        assert_eq!(std::fs::read(&own).unwrap(), BAD);
+        std::fs::remove_file(&own).unwrap();
+        write_own(&dir, "new text\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&own).unwrap(), "new text\n");
+    }
+
+    /// X133: a save of the team's `TEAM.md` replaces neither a file that
+    /// cannot be read nor the night's copy that cannot be read.
+    #[test]
+    fn a_save_does_not_replace_a_team_file_or_its_copy_that_cannot_be_read() {
+        let (_root, _dir, shared) = folders();
+        let (team, copy) = (shared.join("TEAM.md"), shared.join("history/2026-12-05/TEAM.md"));
+        std::fs::write(&team, BAD).unwrap();
+        assert!(write_team(&shared, "- Mine\n", "2026-12-05").is_err());
+        assert_eq!(std::fs::read(&team).unwrap(), BAD);
+        assert!(!copy.exists(), "no copy of what was not read");
+
+        std::fs::write(&team, "good\n").unwrap();
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::write(&copy, BAD).unwrap();
+        assert!(write_team(&shared, "- Mine\n", "2026-12-05").is_err());
+        assert_eq!(std::fs::read(&copy).unwrap(), BAD);
+        assert_eq!(std::fs::read_to_string(&team).unwrap(), "good\n");
+    }
+
+    /// X133: a teammate's copy of `TEAM.md` is left as it is when the
+    /// team's file cannot be read, and is made empty only where none is.
+    #[test]
+    fn a_teammates_team_copy_is_kept_when_the_teams_file_cannot_be_read() {
+        let (_root, dir, shared) = folders();
+        let copy = memory(&dir).join("TEAM.md");
+        std::fs::write(shared.join("TEAM.md"), BAD).unwrap();
+        std::fs::write(&copy, "copy as it was\n").unwrap();
+        ensure(&dir, &shared).unwrap();
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "copy as it was\n");
+        assert_eq!(std::fs::read(shared.join("TEAM.md")).unwrap(), BAD);
+        std::fs::remove_file(&copy).unwrap();
+        ensure(&dir, &shared).unwrap();
+        assert_eq!(std::fs::read(&copy).unwrap(), b"");
+    }
+
+    /// X133: a chat is told of a `MEMORY.md` or `TEAM.md` that cannot be
+    /// read, and not that it is empty; a missing or empty one is left out.
+    #[test]
+    fn a_new_chat_is_told_of_a_memory_file_that_cannot_be_read() {
+        let (_root, dir, shared) = folders();
+        let told = |dir: &Path| prompt_section(dir, Some(&shared.join("wiki")), "2026-12-04", "2026-12-03");
+        let note = "cannot be read as text: leave it as it is and tell the user";
+        assert!(!told(&dir).contains(note), "an empty file is left out");
+        std::fs::write(memory(&dir).join("MEMORY.md"), BAD).unwrap();
+        std::fs::write(memory(&dir).join("TEAM.md"), BAD).unwrap();
+        let told = told(&dir);
+        assert!(told.contains(&format!("MEMORY.md:\n> {note}")) || told.contains(&format!("MEMORY.md:\n{note}")), "{told}");
+        assert_eq!(told.matches(note).count(), 2, "{told}");
+        assert!(!told.contains("GOOD-LINE"));
+    }
+
+    /// X133: a file over 1 MB is refused with its true reason, whoever
+    /// would replace it, and its bytes are kept.
+    #[test]
+    fn a_memory_file_over_1_mb_is_refused_with_its_reason() {
+        let (_root, dir, shared) = folders();
+        let big = vec![b'a'; 1_048_577];
+        let (own, team) = (memory(&dir).join("MEMORY.md"), shared.join("TEAM.md"));
+        std::fs::write(&own, &big).unwrap();
+        let said = |r: Result<()>, name: &str| assert_eq!(r.unwrap_err().to_string(), format!("{name} is larger than 1 MB, so it is left as it is; shorten it in an editor"));
+        said(write_own(&dir, "new\n"), "MEMORY.md");
+        said(snapshot(&dir, "2026-12-05"), "MEMORY.md");
+        put(&dir, "history/2026-12-03/MEMORY.md", "night\n");
+        said(restore(&dir, "2026-12-03", "2026-12-05"), "MEMORY.md");
+        assert_eq!(std::fs::read(&own).unwrap(), big);
+        std::fs::write(&team, &big).unwrap();
+        said(write_team(&shared, "- Mine\n", "2026-12-05"), "TEAM.md");
+        assert_eq!(std::fs::read(&team).unwrap(), big);
+    }
+
+    /// X133: a `MEMORY.md` over 1 MB is quoted up to the limit, as before.
+    #[test]
+    fn a_new_chat_quotes_a_memory_file_over_1_mb_up_to_the_limit() {
+        let (_root, dir, shared) = folders();
+        std::fs::write(memory(&dir).join("MEMORY.md"), vec![b'a'; 1_048_577]).unwrap();
+        let told = prompt_section(&dir, Some(&shared.join("wiki")), "2026-12-04", "2026-12-03");
+        assert!(told.contains("[… the rest is in the file]"), "{told}");
+        assert!(!told.contains("cannot be read as text"), "{told}");
     }
 
     /// Security review 2026-12-05: a rule reads `*`, `[` and the like in
