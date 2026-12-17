@@ -1863,6 +1863,17 @@ pub fn still_at(dir: &Path, path: &str, base: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// Whether the team's `TEAM.md` in `shared` still holds `base`, as
+/// [`still_at`] does for a teammate's own file: the file the app reads and
+/// saves is the team's, not the teammate's copy of it.
+pub fn team_still_at(shared: &Path, base: Option<&str>) -> Result<()> {
+    let Some(base) = base else { return Ok(()) };
+    if team_text(shared)? != base {
+        return Err(Stale(TEAM.to_string()).into());
+    }
+    Ok(())
+}
+
 /// The user's edit of the teammate's `MEMORY.md`.
 pub fn write_own(dir: &Path, text: &str) -> Result<()> {
     short_enough(text)?;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MemoryOverview } from "./protocol";
-import { afterSave, baseOfSave, bringBackMine, changedLine, charCount, dayOf, editable, editorOf, fileNote, fits, mayEdit, memoryRows, nightDiff, onDisk, saveErrorUnder, savedAs, sizeLabel, takesClick, takeNewVersion } from "./teamMemory";
+import { afterSave, baseOfSave, bringBackMine, changedLine, charCount, dayOf, editable, editorOf, fileNote, fits, mayEdit, memoryRows, nightDiff, onDisk, relabelled, saveErrorUnder, savedAs, sizeLabel, takesClick, takesClickOn, takeNewVersion } from "./teamMemory";
 
 const overview: MemoryOverview = {
   files: [
@@ -213,6 +213,23 @@ describe("takesClick (X133)", () => {
   it("ignores a click on the relabelled main button for 1 s after it changed", () => {
     expect(takesClick(10_000, 10_999)).toBe(false);
     expect(takesClick(10_000, 11_000)).toBe(true);
+  });
+});
+
+describe("relabelled (X133)", () => {
+  it("guards the main button of the file whose label changed for 1 s", () => {
+    const shown = relabelled(null, "TEAM.md", "Save", 10_000);
+    const changed = relabelled(shown, "TEAM.md", "Save mine anyway", 20_000);
+    expect(takesClickOn(changed, "TEAM.md", 20_999)).toBe(false);
+    expect(takesClickOn(changed, "TEAM.md", 21_000)).toBe(true);
+    expect(relabelled(changed, "TEAM.md", "Save mine anyway", 20_500)).toEqual(changed);
+  });
+
+  it("starts a newly opened file unguarded, whatever the last file's label did", () => {
+    const changed = relabelled(relabelled(null, "TEAM.md", "Save", 10_000), "TEAM.md", "Save mine anyway", 20_000);
+    expect(takesClickOn(changed, "MEMORY.md", 20_100)).toBe(true);
+    const opened = relabelled(changed, "MEMORY.md", "Save", 20_100);
+    expect(takesClickOn(opened, "MEMORY.md", 20_200)).toBe(true);
   });
 });
 

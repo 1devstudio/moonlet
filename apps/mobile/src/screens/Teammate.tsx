@@ -7,7 +7,7 @@ import { ChevronLeft, CircleAlert, Pause, Play } from "lucide-react";
 import { rpc } from "@desktop/lib/daemon";
 import { M, type MemoryHit, type MemoryOverview, type Routine, type Teammate } from "@desktop/lib/protocol";
 import { type RoutineForm, approvalLine, SESSION_LIMITS, SPEND_LIMITS, chatToStart, dollars, emptyRoutine, limitCard, limitPicks, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, teammateWork, queueHint, withRoutine, withoutRoutine } from "@desktop/lib/team";
-import { MEMORY_LIMIT, type Editor, afterSave, baseOfSave, bringBackMine, changedLine, charCount, dayOf, editable, editorOf, fileNote, fits, mayEdit, memoryRows, nightDiff, onDisk, saveErrorUnder, savedAs, takeNewVersion, takesClick, type FileRead, type MemoryRow } from "@desktop/lib/teamMemory";
+import { MEMORY_LIMIT, type Editor, afterSave, baseOfSave, bringBackMine, changedLine, charCount, dayOf, editable, editorOf, fileNote, fits, mayEdit, memoryRows, nightDiff, type MainLabel, onDisk, relabelled, saveErrorUnder, savedAs, takeNewVersion, takesClickOn, type FileRead, type MemoryRow } from "@desktop/lib/teamMemory";
 import { memoryKey, memorySaving, useFileWatch, useKeptPlace } from "@desktop/lib/memoryWatch";
 import { colorHex } from "@desktop/lib/workspaces";
 import { showScreen, useApp, useShownWorkspace } from "../lib/app";
@@ -447,11 +447,13 @@ function MemoryTab({ host, t }: { host: string; t: Teammate }) {
   const showing = showNew && editor?.theirs != null;
   const line = editor ? changedLine(name, editor, showing) : null;
   const main = line?.main ?? "Save";
-  // A tap meant for the button's old label is not taken by its new one.
-  const mainAt = useRef({ label: main, at: 0 });
+  // A tap meant for the button's old label is not taken by its new one; the
+  // tab stays mounted, so the guard is the open file's alone.
+  const mainAt = useRef<MainLabel | null>(null);
+  const shownPath = file?.path ?? null;
   useEffect(() => {
-    if (mainAt.current.label !== main) mainAt.current = { label: main, at: Date.now() };
-  }, [main]);
+    mainAt.current = shownPath === null ? null : relabelled(mainAt.current, shownPath, main, Date.now());
+  }, [shownPath, main]);
   const now = new Date();
   const rows = overview ? memoryRows(overview, dayOf(now), dayOf(now, 1)) : null;
   const diff = overview?.last_night != null && current != null ? nightDiff(overview.last_night, current) : null;
@@ -559,7 +561,7 @@ function MemoryTab({ host, t }: { host: string; t: Teammate }) {
                 tone="primary"
                 disabled={!showing && (saving === file.path || !fits(editor.text) || editor.text === baseOfSave(editor))}
                 onClick={() => {
-                  if (!takesClick(mainAt.current.at, Date.now())) return;
+                  if (!takesClickOn(mainAt.current, file.path, Date.now())) return;
                   if (!showing) return save(file.path, editor);
                   hold();
                   setShowNew(false);

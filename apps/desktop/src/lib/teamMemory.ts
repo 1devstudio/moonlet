@@ -142,3 +142,21 @@ export const takesClick = (changedAt: number, now: number): boolean => now - cha
 
 /** A failed save's error, shown only under the file it was a save of. */
 export const saveErrorUnder = (failed: { path: string; error: string } | null, path: string): string | null => (failed?.path === path ? failed.error : null);
+
+/** The main button's last label, for the file it was shown for, and when it changed (ms; 0 is never). */
+export interface MainLabel {
+  path: string;
+  label: string;
+  at: number;
+}
+
+/** The main button's label record once it reads `label` for file `path` at
+ *  `now`: a label change counts only for the file open when it changed, and
+ *  a file newly opened starts unguarded. */
+export function relabelled(last: MainLabel | null, path: string, label: string, now: number): MainLabel {
+  if (!last || last.path !== path) return { path, label, at: 0 };
+  return last.label === label ? last : { path, label, at: now };
+}
+
+/** [`takesClick`] for file `path`: a change of another file's label does not guard it. */
+export const takesClickOn = (last: MainLabel | null, path: string, now: number): boolean => !last || last.path !== path || takesClick(last.at, now);

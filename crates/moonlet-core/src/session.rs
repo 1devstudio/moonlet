@@ -1070,17 +1070,24 @@ impl SessionManager {
         Ok(crate::team_memory::overview(&dir))
     }
 
+    /// A file of teammate `id`'s memory. `TEAM.md` is the team's file itself,
+    /// not the teammate's copy, so an open editor sees a change of it made
+    /// at night, on another device or by a save for another teammate.
     pub fn team_memory_read(&self, id: &str, path: &str) -> Result<String> {
         let t = self.team.get(id).with_context(|| format!("no teammate {id}"))?;
-        crate::team_memory::read(&self.teammate_dirs(&t)?.0, path)
+        let (dir, shared) = self.teammate_dirs(&t)?;
+        if path == "TEAM.md" {
+            return crate::team_memory::team_text(&shared);
+        }
+        crate::team_memory::read(&dir, path)
     }
 
     /// The user's edit of teammate `id`'s `MEMORY.md`, or of its team's
     /// `TEAM.md`, which every teammate of the workspace then has. With
     /// `base`, the text the editor started from, a file that holds anything
     /// else now is left as it is and the save is
-    /// [`crate::team_memory::Stale`]; `TEAM.md` is compared with the
-    /// teammate's copy brought up to date, what `team.memory_read` answers.
+    /// [`crate::team_memory::Stale`]; `TEAM.md` is compared with the team's
+    /// file, what `team.memory_read` answers.
     pub fn team_memory_write(&self, id: &str, path: &str, text: &str, base: Option<&str>) -> Result<moonlet_proto::types::MemoryOverview> {
         let t = self.team.get(id).with_context(|| format!("no teammate {id}"))?;
         let (dir, shared) = self.teammate_dirs(&t)?;
@@ -1092,10 +1099,7 @@ impl SessionManager {
                 crate::team_memory::write_own(&dir, text)?;
             }
             "TEAM.md" => {
-                if base.is_some() {
-                    crate::team_memory::ensure(&dir, &shared)?;
-                    crate::team_memory::still_at(&dir, path, base)?;
-                }
+                crate::team_memory::team_still_at(&shared, base)?;
                 crate::team_memory::write_team(&shared, text, &crate::team::today())?;
                 self.share_team_file(&t.workspace);
             }
