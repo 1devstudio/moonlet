@@ -94,7 +94,7 @@ async function building(t, then) {
   const wt = checkout(dir, home);
   const { node, calls } = fakeTools(dir, then);
   const root = path.join(dir, "run");
-  const args = ["up", "--root", root, "--worktree", wt, "--no-app", ...anyPort(await freePort()), "--node", node];
+  const args = ["up", "--root", root, "--worktree", wt, "--no-app", ...anyPort(await freePort()), "--node", node, "--min-free", "0"];
   return {
     dir, home, wt, root, calls, args,
     target: (...p) => path.join(wt, "target", ...p),
@@ -645,4 +645,46 @@ test("down keeps all build output while a process of the run is left", async (t)
   await left.stop();
   assert.equal(run.down().code, 0);
   assert.equal(fs.existsSync(run.target("e2e")), false);
+});
+
+test("up refuses to start with less free space than --min-free, and makes nothing", async (t) => {
+  const run = await building(t);
+  const r = run.up(["--no-daemon", "--min-free", "999999"]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /refusing to start: \d+\.\d GB free .* the limit is 999999 GB \(--min-free GB changes it, 0 switches it off\)/);
+  assert.equal(fs.existsSync(run.root), false);
+  assert.equal(fs.existsSync(run.calls), false);
+
+  const started = run.up(["--no-daemon", "--no-build", "--min-free", "999999"]);
+  assert.equal(started.code, 0, started.out);
+  assert.match(started.out, /free space: \d+\.\d GB/);
+});
+
+test("up says the free space before the builds, after each and at the end", async (t) => {
+  const run = await building(t);
+  const r = run.up(["--no-daemon", "--compare", "HEAD", "--min-free", "0"]);
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(
+    r.out.split("\n").filter((l) => /free space/.test(l)).map((l) => l.replace(/\d+\.\d/, "N")),
+    ["before the builds", "after build pnpm-install", "after build e2e", "after build compare", "at the end of up"].map((when) => `qa-env: free space: N GB ${when}`),
+  );
+});
+
+test("--min-free takes whole numbers only", async (t) => {
+  const run = await building(t);
+  for (const bad of ["12.5", "-1", "lots"]) {
+    const r = run.up(["--no-daemon", "--min-free", bad]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /--min-free needs a whole number of GB/);
+  }
+  assert.equal(fs.existsSync(run.root), false);
+});
+
+test("a CARGO_TARGET_DIR of the caller does not send a build elsewhere", async (t) => {
+  const run = await building(t);
+  const elsewhere = path.join(run.dir, "elsewhere");
+  const env = { CARGO_TARGET_DIR: elsewhere, CARGO_BUILD_TARGET_DIR: elsewhere };
+  assert.match(run.up([], env).out, /FAILED: no .*\/target\/e2e\/debug\/moonletd/);
+  assert.equal(fs.existsSync(elsewhere), false);
+  assert.equal(fs.existsSync(run.target("qa-bridge", "target", "release", "qa-phone-bridge")), true);
 });

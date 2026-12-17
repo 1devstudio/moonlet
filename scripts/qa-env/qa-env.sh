@@ -27,6 +27,8 @@ up options:
   --worktree DIR      the checkout under test (default: this one)
   --node PATH         Node 24 (default: node on PATH)
   --no-build          skip every build: pnpm install, pnpm e2e:build, the phone bridge
+  --min-free GB       refuse to build with less than this free on the checkout's volume
+                      (default $MIN_FREE, 0 for no limit)
   --compare COMMIT    also build moonletd from COMMIT, to <root>/compare/moonletd
   --seed FILE         seed workspaces, projects, teammates and wiki pages (seed.example.json)
   --phones N          headless phones to pair (default 1); --no-phones for none
@@ -86,7 +88,8 @@ BUILD_OUTPUT="e2e qa-bridge qa-compare"
 human() { awk -v k="$1" 'BEGIN { if (k >= 1048576) printf "%.1f GB", k / 1048576; else printf "%d MB", k / 1024 }'; }
 size_of() { human "$(du -sk "$1/." 2>/dev/null | awk '{ print $1 }')"; }
 free_kb() { df -Pk "$WT" | awk 'NR == 2 { print $4 }'; }
-say_free() { say "free space: $(awk -v k="$(free_kb)" 'BEGIN { printf "%.1f GB", k / 1048576 }')${1:+ $1}"; }
+free_gb() { awk -v k="$(free_kb)" 'BEGIN { printf "%.1f", k / 1048576 }'; }
+say_free() { say "free space: $(free_gb) GB $1"; }
 recorded() { grep -qxF "$1" "$ROOT/build-output.txt" 2>/dev/null; }
 
 # A link can lead to another checkout's output: what is behind one is never ours.
@@ -141,7 +144,7 @@ remove_output() {
     esac
   done
   [ -z "$kept" ] || say "remove it with: $0 down --root $ROOT"
-  say_free
+  say_free "after down"
   return $result
 }
 forget_output() {
@@ -282,7 +285,7 @@ load_root() {
 
 CMD=${1:-}; [ $# -gt 0 ] && shift
 ROOT_ARG="" WT="" NODE="" BUILD=1 COMPARE="" SEED="" PHONES=1 APP=1 DAEMON=1 REAL_CLAUDE="" TZ_ARG=""
-VITE_PORT=1441 WD_PORT=4564 PHONE_PORT=4590 LISTENER_PORT=8799 MOBILE_PORT=0 PURGE=0 KEEP_BUILD=0 DAEMON_BIN=""
+VITE_PORT=1441 WD_PORT=4564 PHONE_PORT=4590 LISTENER_PORT=8799 MOBILE_PORT=0 PURGE=0 KEEP_BUILD=0 MIN_FREE=30 DAEMON_BIN=""
 need() { [ $# -ge 2 ] && [ -n "$2" ] || die "$1 needs a value"; }
 while [ $# -gt 0 ]; do
   case $1 in
@@ -304,6 +307,7 @@ while [ $# -gt 0 ]; do
     --listener-port) need "$@"; LISTENER_PORT=$2; shift ;;
     --mobile-port) need "$@"; MOBILE_PORT=$2; shift ;;
     --daemon) need "$@"; DAEMON_BIN=$2; shift ;;
+    --min-free) need "$@"; MIN_FREE=$2; shift ;;
     --purge) PURGE=1 ;;
     --keep-build) KEEP_BUILD=1 ;;
     -h | --help) usage; exit 0 ;;
@@ -319,6 +323,8 @@ REAL_MOONLET_HOME=${MOONLET_HOME:-}
 PASS=$(env | grep -E '^MOONLET_TEST_[A-Z0-9_]+=' | grep -v '^MOONLET_TEST_APP_EXE=' || true)
 for v in $(env | sed -nE 's/^((MOONLET|JAUNT)_[A-Za-z0-9_]*)=.*/\1/p'); do unset "$v"; done
 TMPDIR=${TMPDIR:-/tmp}
+# Nor does a target folder of the caller's: each build goes where down looks for it.
+unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR CARGO_BUILD_BUILD_DIR
 
 # --- up
 
@@ -330,6 +336,7 @@ cmd_up() {
   NODE=${NODE:-$(command -v node || true)}
   [ -x "$NODE" ] || die "no node: give --node PATH"
   case $("$NODE" --version) in v24.*) ;; *) say "warning: $NODE is $("$NODE" --version); .nvmrc says 24" ;; esac
+  case $MIN_FREE in *[!0-9]*) die "--min-free needs a whole number of GB" ;; esac
   case $PHONES in '' | *[!0-9]*) die "--phones needs a number" ;; esac
   [ "$DAEMON" = 1 ] || { APP=0; PHONES=0; SEED=""; }
   [ -z "$COMPARE" ] || [ "$BUILD" = 1 ] || die "--compare builds a daemon: it cannot go with --no-build"
@@ -350,6 +357,8 @@ cmd_up() {
     port_busy "$p" && busy="$busy $p"
   done
   [ -z "$busy" ] || die "refusing to start: port(s)$busy busy (see --*-port)"
+  [ $BUILD = 0 ] || [ "$(free_kb)" -ge $((10#$MIN_FREE * 1048576)) ] \
+    || die "refusing to start: $(free_gb) GB free on the volume of $WT, and the limit is $MIN_FREE GB (--min-free GB changes it, 0 switches it off)"
 
   if [ -n "$ROOT_ARG" ]; then mkdir -p "$ROOT"; else ROOT=$(mktemp -d "$TMPDIR/moonlet-qa.XXXXXX") && ROOT=$(guard_root "$ROOT") || exit 1; fi
   H=$ROOT/h UH=$ROOT/uh E=$WT/target/e2e/debug
@@ -410,6 +419,7 @@ EOF
   # --- builds
   local nodedir; nodedir=$(dirname "$NODE")
   BRIDGE=$WT/target/qa-bridge/target/release/qa-phone-bridge
+  say_free "before the $([ $BUILD = 1 ] && echo builds || echo start)"
   if [ $BUILD = 1 ]; then
     build() {
       local name=$1; shift
@@ -417,6 +427,7 @@ EOF
       # sh saves its pid, then becomes the build: down stops a build that outlived up.
       (cd "$WT" && QA_ROOT="$ROOT" PATH="$nodedir:$PATH" /bin/sh -c 'echo $$ > "$0"; exec "$@"' "$ROOT/pids/build.pid" "$@") > "$ROOT/logs/build-$name.log" 2>&1
       local s=$?; rm -f "$ROOT/pids/build.pid"; echo "$name $s" >> "$ROOT/build-status.txt"
+      say_free "after build $name"
       [ $s = 0 ] || fail "build $name exited $s (logs/build-$name.log)"
     }
     build pnpm-install pnpm install --frozen-lockfile
@@ -557,6 +568,7 @@ EOF
   checks || fail "checks"
   echo "up: done at $(date '+%F %T')" > "$ROOT/up.status"
   summary
+  [ $BUILD = 0 ] || say_free "at the end of up"
 }
 
 # The checks up prints: each pid's environment, the listeners, the Claude stub
