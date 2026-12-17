@@ -28,6 +28,13 @@ Forbidden test anti-patterns, the inverse of the three rules above:
 - **Tautological tests:** recomputing the expected value with the same logic or formula as the implementation, so the test passes by construction.
 - **Bulk, horizontally sliced tests:** writing a large batch of tests before any code exists, which commits to an imagined structure instead of stepping through red-green-refactor.
 
+### Running tests
+
+- **Cargo by hand:** `scripts/clean-env.sh --scratch-home cargo test -p moonletd --test daemon`. A moonlet session's environment points at the user's real daemon, and the script takes that away. `pnpm test`, `pnpm check` and `pnpm e2e` already go through it.
+- **App tests:** `pnpm e2e` keeps the app's window in the background, but it still needs an unlocked screen and a Mac that nobody is working on. Ask the user for a time first, and do one run at a time.
+
 ### Done
 
 The work is done when `pnpm check` passes, and `pnpm e2e` too when a crucial feature changed. A change to how something looks is done once you have seen it in the real app: screenshot it with `apps/desktop/e2e/snap.ts`. Your report names the new tests and quotes the pass lines.
+
+Once a worktree's pull request has merged, remove the worktree's `target/`: it takes many gigabytes.
