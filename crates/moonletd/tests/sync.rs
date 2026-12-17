@@ -1010,6 +1010,45 @@ async fn a_mac_with_the_project_keeps_the_copy_in_its_own_clone_out_of_its_workt
     assert!(worktrees.is_empty(), "{worktrees:?}");
 }
 
+/// The Mac's git reaches a server that takes the connection and never
+/// answers: the copy does not wait for it, and all of it comes from the
+/// central host.
+#[tokio::test]
+async fn a_git_server_that_never_answers_does_not_hold_up_the_copy() {
+    let central = central().await;
+    // Never accepted: the system completes the connection, nothing answers.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = format!("http://{}", silent.local_addr().unwrap());
+    let worker = worker_env(
+        None,
+        "7d3f1c2a-5b8e-4e61-9a0f-2c4d6e8b1f37",
+        "Alex's MacBook Pro",
+        &[
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "http.proxy"),
+            ("GIT_CONFIG_VALUE_0", &proxy),
+        ],
+    )
+    .await;
+    let repo = own_clone(&central, &worker, &[]).await;
+    let s = central.session_path();
+    write(&s.join("src/cart.ts"), "b\n");
+    git(&s, &["commit", "-qam", "cart"]);
+    link(&central, &worker).await;
+    let _: Copy = worker
+        .call("sync.start", json!({ "session": central.session_id() }))
+        .await;
+    // Within 30 s: the 20 s of silence, and a margin.
+    let copy = in_sync(&worker).await;
+    assert_eq!(read(&Path::new(&copy.path).join("src/cart.ts")).as_deref(), Some("b\n"));
+    let log = read(&worker.home.path().join("logs/moonletd.log")).unwrap();
+    let said: Vec<&str> = log.lines().filter(|l| l.contains("nothing for 20 s")).collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    let folder = std::fs::canonicalize(&repo).unwrap();
+    assert!(said[0].contains(folder.to_str().unwrap()), "{said:?}");
+    assert!(!said[0].contains("git.invalid"), "{said:?}");
+}
+
 #[tokio::test]
 async fn a_branch_checked_out_on_this_mac_pauses_the_copy() {
     let central = central().await;

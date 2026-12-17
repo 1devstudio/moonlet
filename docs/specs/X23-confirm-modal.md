@@ -25,7 +25,7 @@ Every "are you sure?" in moonlet was a native macOS sheet from the Tauri dialog 
 - [x] Esc in a modal opened over Settings or Project settings closes only the modal.
 - [x] The action button has focus when the modal opens. A modal that is still checking what to ask, as the archive prompt does (X55), holds the focus itself until it is ready. (`lib/modal.test.ts` "focuses the action, a usable alt instead, and Cancel next to a disabled alt (X23, X55)")
 - [x] Tab and Shift+Tab stay inside the modal, and the modal sits above the toasts.
-- [x] Closing Project settings while a save runs asks nothing; the save closes it.
+- [x] Closing Project settings while a save runs asks nothing yet: the page closes once the save has ended, and asks only if edits are left (X43).
 
 ## UI
 

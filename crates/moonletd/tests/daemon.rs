@@ -9083,3 +9083,71 @@ async fn a_teammate_reads_the_board_and_changes_tasks_only_when_allowed() {
     let err = cli.request::<_, Value>(methods::TEAM_TASK_REQUEST, move_it).await.unwrap_err();
     assert!(err.to_string().contains("this is not Mira's chat"), "{err}");
 }
+
+/// X81: a fake `claude` that answers a message with 18 messages of about
+/// 1 MB, more than one frame (16 MiB), and then asks to run a command. An
+/// answer to that ends its turn with "Answered.".
+const LONG_CLAUDE: &str = r#"#!/bin/sh
+big=$(head -c 1000000 /dev/zero | tr '\0' x)
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"initialize"'*) echo '{"type":"system","subtype":"init","session_id":"sess-1","model":"fake"}' ;;
+    *'"type":"control_response"'*)
+      echo '{"type":"assistant","message":{"id":"end","content":[{"type":"text","text":"Answered."}]}}'
+      echo '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1}}' ;;
+    *'"type":"user"'*)
+      i=0
+      while [ $i -lt 18 ]; do
+        i=$((i+1))
+        echo '{"type":"assistant","message":{"id":"big'$i'","content":[{"type":"text","text":"'$i' '$big'"}]}}'
+      done
+      echo '{"type":"assistant","message":{"id":"ask","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"make clean"}}]}}'
+      echo '{"type":"control_request","request_id":"p1","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"toolu_1","input":{"command":"make clean"}}}' ;;
+  esac
+done
+"#;
+
+/// X81: a chat past one frame opens with its newest messages and says how
+/// many it leaves out; the request it waits with is there to be answered.
+#[tokio::test]
+async fn a_chat_too_long_for_one_frame_opens_with_its_newest_messages_and_its_request_can_be_answered() {
+    let d = fake_claude_daemon(LONG_CLAUDE).await;
+    let mut c = d.client().await;
+    let made: serde_json::Value = c
+        .request(methods::TERMINAL_CREATE, serde_json::json!({ "cwd": d.home.path(), "agent": "claude", "chat": true }))
+        .await
+        .unwrap();
+    let id = made["id"].clone();
+    let _: serde_json::Value = c.request(methods::CHAT_SEND, serde_json::json!({ "id": id, "text": "go on and on" })).await.unwrap();
+    // The summaries carry no items, so they answer however long the chat is.
+    let status = async |c: &mut Client, wanted: &str| {
+        for _ in 0..600 {
+            let all: serde_json::Value = c.request(methods::CHAT_SUMMARIES, serde_json::json!({})).await.unwrap();
+            if all[0]["state"]["status"] == wanted {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the chat was never {wanted}");
+    };
+    status(&mut c, "blocked").await;
+
+    // The user's message, 18 long ones and the tool call: 20 items. Sixteen
+    // long ones and the call fit in 16 MiB (16,777,216 bytes).
+    let st: serde_json::Value = c.request(methods::CHAT_STATE, serde_json::json!({ "id": id })).await.unwrap();
+    assert_eq!(st["left_out"], 3);
+    let items = st["items"].as_array().unwrap();
+    assert_eq!(items.len(), 17);
+    assert!(items[0]["text"].as_str().unwrap().starts_with("3 xxx"), "the oldest one that fits comes first");
+    assert_eq!(items[16]["tool"]["name"], "Bash");
+    assert_eq!(st["pending"][0]["summary"], "make clean");
+
+    let ask = st["pending"][0]["id"].clone();
+    let _: serde_json::Value = c.request(methods::CHAT_PERMISSION, serde_json::json!({ "id": id, "ask": ask, "decision": "allow" })).await.unwrap();
+    status(&mut c, "done").await;
+    let st: serde_json::Value = c.request(methods::CHAT_STATE, serde_json::json!({ "id": id })).await.unwrap();
+    assert!(st["pending"].as_array().unwrap().is_empty());
+    assert_eq!(st["items"].as_array().unwrap().last().unwrap()["text"], "Answered.");
+    // One more item, none of the stored ones gone.
+    assert_eq!(st["left_out"].as_u64().unwrap() + st["items"].as_array().unwrap().len() as u64, 21);
+}

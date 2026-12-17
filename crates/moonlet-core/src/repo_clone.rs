@@ -655,7 +655,19 @@ pub fn clone_command(
 /// Kills the clone's process group when dropped before the clone exited:
 /// gh runs git as its own child, which killing gh alone would leave
 /// writing into the folder.
-struct KillGroupOnDrop(Option<u32>);
+pub(crate) struct KillGroupOnDrop(Option<u32>);
+
+impl KillGroupOnDrop {
+    pub(crate) fn new(pid: Option<u32>) -> Self {
+        Self(pid)
+    }
+
+    /// For a child that exited: its group id may soon belong to another
+    /// process.
+    pub(crate) fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
 
 impl Drop for KillGroupOnDrop {
     fn drop(&mut self) {

@@ -102,6 +102,20 @@ the end of a long transcript, and keeps the end of a job's output.
       load are merged with one copy of the transcript
       (`applies events held during a load in order, the latest version of an
       item winning`).
+- [x] A chat too long for one answer (16 MiB) opens with its newest messages
+      that fit and every request that waits for the user, under "N earlier
+      messages are not shown: this chat is too long to load whole.", while the
+      chat on disk stays whole, and the phone says why a chat could not be
+      loaded instead of loading for ever (`a_chat_that_fits_is_answered_whole_and_unchanged`,
+      `a_chat_too_long_keeps_its_newest_items_in_order_and_says_how_many_it_leaves_out`,
+      `a_newest_item_too_large_alone_leaves_no_items_and_counts_them_all`,
+      `a_chat_too_long_for_one_frame_opens_with_its_newest_messages_and_its_request_can_be_answered`,
+      `with_the_owner_away_a_copys_chat_too_long_for_one_frame_opens_with_its_newest_messages`,
+      `says how many earlier messages a chat too long leaves out, once every block it has is shown (X81)`,
+      `is a new chat only when nothing was said in it, not when all of it is left out (X81)`,
+      `keeps how many messages a chat too long leaves out through its events, until it loads again`,
+      `says why a conversation could not be loaded, until a later load works (X81)`,
+      `does not show a failure that came once the conversation was loaded, or of an earlier try (X81)`).
 - [x] A job's view keeps at most the last 1 MiB of its output (counted in
       characters, a newline included), dropping whole lines from the start,
       and says "Earlier output trimmed" above what it keeps. Lines keep the

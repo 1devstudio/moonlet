@@ -3,11 +3,17 @@
 //! applying the result. Plain git plumbing; the daemons move the trees.
 
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
+use nix::sys::signal::{Signal, killpg};
+use nix::unistd::Pid;
+use tokio::io::AsyncReadExt;
+use tokio::time::{Instant, timeout, timeout_at};
 
-use crate::git::{git_with, run_raw_env};
+use crate::git::{command, git_with, run_raw_env};
+use crate::repo_clone::KillGroupOnDrop;
 
 /// Files over this size stay on their own machine.
 pub const MAX_FILE: u64 = 100 * 1024 * 1024;
@@ -1112,20 +1118,36 @@ pub async fn fast_forward(worktree: &Path, branch: &str, from: &str, to: &str) -
 /// staging area must follow, unless another branch was checked out
 /// meanwhile, whose staging area stays.
 async fn reset_index(worktree: &Path, branch: Option<&str>, to: &str) -> Result<()> {
-    let until = std::time::Instant::now() + Duration::from_secs(5);
-    loop {
+    while_index_locked(Duration::from_secs(5), || async move {
         let head = git_env(worktree, &[], &["rev-parse", "HEAD"], None).await?;
         let still = String::from_utf8_lossy(&head).trim() == to
             && self::branch(worktree).await?.as_deref() == branch;
-        if !still {
-            return Ok(());
+        if still {
+            git_env(worktree, &[], &["reset", "-q"], None).await?;
         }
-        match git_env(worktree, &[], &["reset", "-q"], None).await {
-            Err(e) if std::time::Instant::now() < until && format!("{e:#}").contains("index.lock") => {
+        Ok(())
+    })
+    .await
+}
+
+/// Runs `attempt` again for as long as another git holds the staging
+/// area's lock, up to `wait`. An attempt counts by when it began: on macOS
+/// another child started at the same moment can hold git's output open, and
+/// a failure that took no time is then heard of only when that child ends.
+async fn while_index_locked<F>(wait: Duration, attempt: impl Fn() -> F) -> Result<()>
+where
+    F: Future<Output = Result<()>>,
+{
+    let mut began = Instant::now();
+    let until = began + wait;
+    loop {
+        match attempt().await {
+            Err(e) if began < until && format!("{e:#}").contains("index.lock") => {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            other => return other.map(drop),
+            other => return other,
         }
+        began = Instant::now();
     }
 }
 
@@ -1376,17 +1398,138 @@ fn clone_error(stderr: &str) -> String {
 }
 
 /// Fetches origin, so only what it lacks needs to come from the central
-/// host. A failed fetch only means more comes from there.
+/// host. A failed fetch only means more comes from there, and so does one
+/// whose server goes silent.
 pub async fn fetch_origin(repo: &Path) {
-    let _ = run_raw_env(
-        "git",
-        repo,
-        &["fetch", "-q", "--no-tags", "origin"],
-        &origin_env(),
-        None,
-        Duration::from_secs(600),
-    )
+    if fetch_watched(repo, &origin_env(), FETCH_SILENCE).await {
+        // Never the URL, which may hold a token, nor what git printed.
+        tracing::warn!(
+            "ended the fetch of origin in {}: git showed nothing for {} s",
+            repo.display(),
+            FETCH_SILENCE.as_secs()
+        );
+    }
+}
+
+/// How long a fetch may take in all.
+const FETCH_LIMIT: Duration = Duration::from_secs(600);
+
+/// How long a fetch may show no sign of life while it waits on the server.
+/// Git's server sends a keepalive every 5 s while it prepares a pack.
+const FETCH_SILENCE: Duration = Duration::from_secs(20);
+
+/// How long git gets to remove its locks once asked to end. A half-received
+/// pack (`objects/pack/tmp_pack_*`) stays all the same, until a gc.
+const FETCH_END: Duration = Duration::from_secs(2);
+
+/// Runs the fetch; true when it was ended because git printed nothing for
+/// `silence` before everything had arrived. What git does after that is
+/// silent on a large repository and needs no server: only [`FETCH_LIMIT`]
+/// holds there.
+async fn fetch_watched(repo: &Path, env: &[(&str, &str)], silence: Duration) -> bool {
+    // unpackLimit: git unpacks a small fetch without any progress when
+    // stderr is no terminal, however long it takes; index-pack reports.
+    let args = [
+        "-c",
+        "fetch.unpackLimit=1",
+        "fetch",
+        "--progress",
+        "--no-tags",
+        "origin",
+    ];
+    let mut cmd = command("git", repo, &args, env);
+    // Prints each packet, the keepalives too, which --progress hides. It
+    // names the refs: counted as a sign of life, never kept or logged.
+    cmd.env("GIT_TRACE_PACKET", "2")
+        // In a narrow terminal git splits the line [`Arrived`] looks for.
+        .env("COLUMNS", "1000")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        // Its own group, so git-remote-https, ssh and index-pack end too.
+        .process_group(0)
+        .kill_on_drop(true);
+    let Ok(mut child) = cmd.spawn() else {
+        return false;
+    };
+    let mut group = KillGroupOnDrop::new(child.id());
+    let Some(mut stderr) = child.stderr.take() else {
+        return false;
+    };
+    let limit = Instant::now() + FETCH_LIMIT;
+    let mut arrived = Arrived::default();
+    let mut watching = true;
+    let mut buf = vec![0u8; 16 * 1024];
+    let silent = loop {
+        let until = if watching {
+            limit.min(Instant::now() + silence)
+        } else {
+            limit
+        };
+        let read = async {
+            match stderr.read(&mut buf).await {
+                Ok(n) if n > 0 => n,
+                // Closed: git is exiting.
+                _ => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            biased;
+            // Git's exit ends the fetch, not the end of its output, which a
+            // process it left behind may still hold. The rest is not needed.
+            _ = child.wait() => {
+                group.disarm();
+                return false;
+            }
+            n = timeout_at(until, read) => match n {
+                Ok(n) => watching = watching && !arrived.read(&buf[..n]),
+                Err(_) => break until < limit,
+            }
+        }
+    };
+    if let Some(pid) = child.id() {
+        let _ = killpg(Pid::from_raw(pid as i32), Signal::SIGTERM);
+    }
+    // Every process of the group holds stderr, so it closes with the last.
+    let _ = timeout(FETCH_END, async {
+        while stderr.read(&mut buf).await.is_ok_and(|n| n > 0) {}
+    })
     .await;
+    // Kills what is left, before git is waited for: until then no other
+    // process can get its group id.
+    drop(group);
+    let _ = child.wait().await;
+    silent
+}
+
+/// Finds git's own line saying that everything arrived in what a fetch
+/// prints. Keeps only the start of the line it is in: a repository with
+/// many refs prints a lot.
+#[derive(Default)]
+struct Arrived {
+    line: Vec<u8>,
+}
+
+impl Arrived {
+    /// How git's line starts; the server's lines start with `remote: `, the
+    /// packet trace's with the time. All are [`Self::LEN`] long.
+    const STARTS: [&[u8]; 2] = [b"Receiving objects: 100% (", b"Unpacking objects: 100% ("];
+    const LEN: usize = Self::STARTS[0].len();
+
+    /// Whether the line has come, with `bytes` the next ones read.
+    fn read(&mut self, bytes: &[u8]) -> bool {
+        for part in bytes.split_inclusive(|b| matches!(b, b'\r' | b'\n')) {
+            let room = Self::LEN - self.line.len();
+            self.line.extend_from_slice(&part[..part.len().min(room)]);
+            if Self::STARTS.contains(&self.line.as_slice()) {
+                return true;
+            }
+            if part.ends_with(b"\r") || part.ends_with(b"\n") {
+                self.line.clear();
+            }
+        }
+        false
+    }
 }
 
 /// The commits `repo`'s branches, remote-tracking branches and copy bases
@@ -1701,6 +1844,23 @@ mod tests {
         assert_eq!(text(git(p, &["rev-parse", "HEAD"]).await.unwrap()), to);
         assert_eq!(text(git(p, &["diff", "--cached", "--name-only"]).await.unwrap()), "");
         assert_eq!(std::fs::read_to_string(p.join("src/cart.ts")).unwrap(), "export const cart = [1];\n");
+    }
+
+    /// A failed attempt can be heard of late: on macOS a child started at
+    /// the same moment can hold git's output open until it ends itself.
+    #[tokio::test]
+    async fn a_locked_staging_area_gets_one_more_try_when_the_answer_came_late() {
+        let tries = std::cell::Cell::new(0);
+        let reset = while_index_locked(Duration::from_millis(50), || async {
+            tries.set(tries.get() + 1);
+            if tries.get() == 1 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                bail!("git reset -q: fatal: Unable to create '/shop/.git/index.lock': File exists.");
+            }
+            Ok(())
+        })
+        .await;
+        assert!(reset.is_ok(), "{reset:?}");
     }
 
     fn set_mode(path: &Path, mode: u32) {
@@ -3057,5 +3217,209 @@ mod tests {
             );
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
+    }
+
+    /// A repository whose `origin` is `url`, with nothing fetched yet.
+    async fn fetching_from(url: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "-q", "-b", "main"]).await.unwrap();
+        git(dir.path(), &["remote", "add", "origin", url]).await.unwrap();
+        dir
+    }
+
+    fn script(path: &Path, text: &str) -> String {
+        std::fs::write(path, text).unwrap();
+        set_mode(path, 0o755);
+        path.to_str().unwrap().to_string()
+    }
+
+    /// Waits until no process of group `pgid` is left: a killed one takes a
+    /// moment to go.
+    async fn group_gone(pgid: i32) {
+        for _ in 0..100 {
+            if killpg(Pid::from_raw(pgid), None).is_err() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("group {pgid} still runs after 5 s");
+    }
+
+    /// The git server takes the connection and never answers (X60).
+    #[tokio::test]
+    async fn a_fetch_from_a_server_that_never_answers_ends_with_all_its_processes() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = format!("http://{}", listener.local_addr().unwrap());
+        // In the command line of git's own child, so its group is found.
+        let url = format!("https://git.invalid/acme/{}.git", std::process::id());
+        let repo = fetching_from(&url).await;
+        let env = [
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "http.proxy"),
+            ("GIT_CONFIG_VALUE_0", proxy.as_str()),
+        ];
+        let silent_server = async {
+            let held = listener.accept().await.unwrap();
+            let ps = std::process::Command::new("ps")
+                .args(["-axww", "-o", "pgid=,command="])
+                .output()
+                .unwrap();
+            let pgid: i32 = String::from_utf8_lossy(&ps.stdout)
+                .lines()
+                .find(|l| l.contains(&url))
+                .and_then(|l| l.split_whitespace().next()?.parse().ok())
+                .expect("git's child is running");
+            (held, pgid)
+        };
+        let (ended, (_held, pgid)) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                fetch_watched(repo.path(), &env, Duration::from_secs(1)),
+                silent_server
+            )
+        })
+        .await
+        .expect("the fetch still waits for the silent server");
+        assert!(ended);
+        group_gone(pgid).await;
+    }
+
+    /// An ssh that does not end when asked to is ended all the same (X60).
+    #[tokio::test]
+    async fn a_silent_fetch_whose_ssh_ignores_the_request_to_end_is_killed() {
+        let bin = tempfile::tempdir().unwrap();
+        let pid = bin.path().join("pgid");
+        let ssh = script(
+            &bin.path().join("ssh"),
+            &format!(
+                "#!/bin/sh\ntrap '' TERM\nps -o pgid= -p $$ > '{}'\nwhile :; do sleep 1; done\n",
+                pid.display()
+            ),
+        );
+        let repo = fetching_from("ssh://git.invalid/acme/shop.git").await;
+        let env = [
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("GIT_SSH_COMMAND", ssh.as_str()),
+            ("GIT_SSH_VARIANT", "simple"),
+        ];
+        let ended = tokio::time::timeout(
+            Duration::from_secs(15),
+            fetch_watched(repo.path(), &env, Duration::from_secs(2)),
+        )
+        .await
+        .expect("the fetch still waits for the silent ssh");
+        assert!(ended);
+        let pgid = std::fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
+        group_gone(pgid).await;
+    }
+
+    /// Fetches [`worked_example`] over a stand-in for ssh that runs the
+    /// server's side here, with `config` as both sides' git settings, what
+    /// the server sends going through the shell command `line`, and `hook`,
+    /// when given, as this side's reference-transaction hook. Gives whether
+    /// the fetch was ended, and whether it brought the commit.
+    async fn fetch_over_ssh(
+        config: &str,
+        line: &str,
+        hook: Option<&str>,
+        silence: Duration,
+    ) -> (bool, bool) {
+        let served = worked_example().await;
+        // Few objects, one of them large and not compressible.
+        let mut large = vec![0u8; 256 * 1024];
+        std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom").unwrap(), &mut large).unwrap();
+        std::fs::write(served.path().join("photo.jpg"), large).unwrap();
+        git(served.path(), &["add", "photo.jpg"]).await.unwrap();
+        git(served.path(), &["commit", "-q", "-m", "photo"]).await.unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        // The server's own git never sees this side's trace setting.
+        let ssh = script(
+            &bin.path().join("ssh"),
+            &format!("#!/bin/sh\nunset GIT_TRACE_PACKET\nfor last; do :; done\nsh -c \"$last\" | {line}\n"),
+        );
+        let url = format!("ssh://git.invalid{}", served.path().display());
+        let repo = fetching_from(&url).await;
+        if let Some(hook) = hook {
+            let hooks = repo.path().join(".git/hooks");
+            std::fs::create_dir_all(&hooks).unwrap();
+            script(&hooks.join("reference-transaction"), hook);
+        }
+        // A file: git hands no GIT_CONFIG_COUNT settings to ssh.
+        let settings = bin.path().join("gitconfig");
+        std::fs::write(&settings, config).unwrap();
+        let env = [
+            ("GIT_CONFIG_GLOBAL", settings.to_str().unwrap()),
+            ("GIT_SSH_COMMAND", ssh.as_str()),
+            ("GIT_SSH_VARIANT", "simple"),
+            // A narrow terminal's: git would split its progress lines.
+            ("COLUMNS", "20"),
+        ];
+        let ended = fetch_watched(repo.path(), &env, silence).await;
+        let fetched = git(repo.path(), &["rev-parse", "--verify", "-q", "origin/main"]).await;
+        (ended, fetched.is_ok())
+    }
+
+    /// The server works on its pack for longer than the silence and sends
+    /// only git's keepalives meanwhile (X60).
+    #[tokio::test]
+    async fn a_fetch_whose_server_only_sends_keepalives_goes_on() {
+        let bin = tempfile::tempdir().unwrap();
+        let slow = script(&bin.path().join("slow"), "#!/bin/sh\nsleep 7\nexec \"$@\"\n");
+        let config = format!("[uploadpack]\n\tpackObjectsHook = {slow}\n\tkeepAlive = 1\n");
+        let got = fetch_over_ssh(&config, "cat", None, Duration::from_secs(3)).await;
+        assert_eq!(got, (false, true));
+    }
+
+    /// A large file on a slow line takes longer than the silence (X60).
+    #[tokio::test]
+    async fn a_fetch_of_few_objects_over_a_slow_line_goes_on() {
+        // 16 KB every 0.4 s: about 7 s in all.
+        let slow = "perl -e 'while (sysread STDIN, $b, 16384) { syswrite STDOUT, $b; select undef, undef, undef, 0.4 }'";
+        let got = fetch_over_ssh("", slow, None, Duration::from_secs(3)).await;
+        assert_eq!(got, (false, true));
+    }
+
+    /// Everything has arrived and git works on here without a word, as it
+    /// does when it checks a large fetch (X60).
+    #[tokio::test]
+    async fn a_fetch_that_is_silent_once_everything_arrived_goes_on() {
+        let hook = "#!/bin/sh\ncat > /dev/null\n[ \"$1\" != prepared ] || sleep 5\n";
+        let got = fetch_over_ssh("", "cat", Some(hook), Duration::from_secs(2)).await;
+        assert_eq!(got, (false, true));
+    }
+
+    /// Git has exited, but a process it started still holds its output (X60).
+    #[tokio::test]
+    async fn a_finished_fetch_does_not_wait_for_a_process_it_left_behind() {
+        let line = "{ sleep 10 < /dev/null > /dev/null & cat; }";
+        let fetch = fetch_over_ssh("", line, None, Duration::from_secs(8));
+        let got = tokio::time::timeout(Duration::from_secs(6), fetch)
+            .await
+            .expect("the fetch still waits for the process left behind");
+        assert_eq!(got, (false, true));
+    }
+
+    /// Only git's own progress line says that everything arrived (X60): not
+    /// the server's lines, nor a ref of that name in the packet trace.
+    #[test]
+    fn only_gits_own_line_says_that_everything_arrived() {
+        let says = |reads: &[&str]| {
+            let mut arrived = Arrived::default();
+            reads.iter().any(|r| arrived.read(r.as_bytes()))
+        };
+        assert!(says(&[
+            "remote: Total 9 (delta 0)        \nReceiving objects:  88% (8/9)\rReceiving objects: 100% (9/9), 1.20 KiB | 1.20 MiB/s, done.\n"
+        ]));
+        assert!(says(&["Unpacking objects:  66% (2/3)\rUnpacking objects: 100% (3/3), done.\n"]));
+        assert!(says(&["Receiving objects:  88% (8/9)\rReceiving obj", "ects: 10", "0% (9/9)\r"]));
+
+        assert!(!says(&["Receiving objects:  99% (99/100)\r"]));
+        assert!(!says(&["remote: Receiving objects: 100% (9/9), done.\n"]));
+        assert!(!says(&["remote: ", "Receiving objects: 100% (9/9), done.\n"]));
+        assert!(!says(&[
+            "22:29:47.345136 pkt-line.c:85           packet:        fetch< 1f0c refs/heads/",
+            "Receiving objects: 100% (9/9)\n"
+        ]));
+        assert!(!says(&["Resolving deltas: 100% (4/4), done.\n"]));
     }
 }

@@ -41,6 +41,11 @@ const QUIET: Duration = Duration::from_millis(300);
 /// How often a member looks at its sessions with no file event: a commit
 /// in a linked worktree changes nothing the file watcher sees.
 const EVERY: Duration = Duration::from_secs(5);
+/// How long after a chat too long for one frame was last sent, or failed
+/// to be, the background sends it again: it goes whole each time, and a
+/// turn changes it all the time, which would be gigabytes in minutes. The
+/// end of a turn goes at once, so the copy is whole while the agent rests.
+const LONG_CHAT_EVERY: Duration = Duration::from_secs(30);
 /// The file in a leftovers folder that lists the files deleted meanwhile,
 /// which the folder cannot hold themselves.
 const DELETED_LIST: &str = "moonlet-deleted.txt";
@@ -85,14 +90,36 @@ const PENDING_MAX: usize = 4 * 1024 * 1024;
 /// How many of a transcript file's first bytes tell it from one made again.
 const HEAD: usize = 256;
 
+/// The longest chat that goes in a `session.chat`: one frame, less 64 KiB
+/// for the rest of the message. A longer one goes as a pack.
+const CHAT_MAX: usize = moonlet_proto::MAX_FRAME_LEN - 64 * 1024;
+
+/// Whether `chats`, with the paths of their `transcripts`, are too long for
+/// one answer.
+pub fn too_long(chats: &[m::SessionCopyChat], transcripts: &[String]) -> bool {
+    serde_json::to_vec(&(chats, transcripts)).map_or(true, |json| json.len() > CHAT_MAX)
+}
+
 /// How many bytes of a transcript file go in one `session.transcript`.
 const CHUNK: usize = 4 * 1024 * 1024;
+
+/// [`LONG_CHAT_EVERY`]; shorter or longer in tests
+/// (`MOONLET_TEST_LONG_CHAT_MS`).
+fn long_chat_every() -> Duration {
+    std::env::var("MOONLET_TEST_LONG_CHAT_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map_or(LONG_CHAT_EVERY, Duration::from_millis)
+}
 
 /// What the central host has of one session's chats, on its member.
 #[derive(Default)]
 struct Talk {
     /// A hash of each chat's state as last sent.
     states: BTreeMap<TerminalId, String>,
+    /// When the last try to send each chat as a pack ended, and what of it
+    /// that was: whether its turn was over, and its [`progress`].
+    packed: BTreeMap<TerminalId, (std::time::Instant, (bool, (usize, usize)))>,
     /// The first bytes of each transcript file it holds, up to [`HEAD`],
     /// to tell a file made again.
     heads: BTreeMap<String, Vec<u8>>,
@@ -109,6 +136,14 @@ struct Talk {
     mtimes: BTreeMap<String, std::time::SystemTime>,
     /// The session's open chats, as the central host last heard.
     live: Option<Vec<TerminalId>>,
+}
+
+/// What became of one chat in a round.
+enum Said {
+    /// The central host has it, and the checkpoint to take if one is due.
+    Sent(Option<Point>),
+    /// It waits for [`LONG_CHAT_EVERY`] to pass.
+    HeldBack,
 }
 
 /// A checkpoint to send once the files are sent.
@@ -1240,7 +1275,7 @@ impl SessionCopies {
                 failed.extend(live.map(|s| s.id));
                 break;
             }
-            if !self.send_session(&host, &s).await {
+            if !self.send_session(&host, &s, kind).await {
                 failed.insert(s.id);
             }
         }
@@ -1276,19 +1311,17 @@ impl SessionCopies {
     /// Sends what is new of session `s`: its chats and transcripts, its
     /// files and commit, its copied files and its checkpoints. True when
     /// all of it that counts was sent.
-    async fn send_session(&self, host: &moonlet_link::Host, s: &moonlet_proto::types::Session) -> bool {
+    async fn send_session(&self, host: &moonlet_link::Host, s: &moonlet_proto::types::Session, kind: Round) -> bool {
         let lock = self.session_lock(&s.id);
         let _one = lock.lock().await;
-        let mut sent = true;
         // The transcript goes first: the files sent after it are at least
         // as far along, so a checkpoint never names a transcript ahead of
         // its files.
-        let said = match self.send_talk(host, s).await {
+        let (said, mut sent) = match self.send_talk(host, s, kind).await {
             Ok(said) => said,
             Err(e) => {
                 tracing::debug!(session = %s.id, "cannot send the chats: {e:#}");
-                sent = false;
-                Vec::new()
+                (Vec::new(), false)
             }
         };
         if let Err(e) = self.send(host, s).await {
@@ -1341,7 +1374,7 @@ impl SessionCopies {
         for s in live {
             let (me, host) = (self.clone(), host.clone());
             sending.spawn(async move {
-                let sent = me.send_session(&host, &s).await;
+                let sent = me.send_session(&host, &s, Round::Asked).await;
                 (s.id, sent)
             });
         }
@@ -1570,12 +1603,14 @@ impl SessionCopies {
 
     /// Sends the chats of session `s` that changed and what was added to
     /// their agents' transcripts. Gives a checkpoint to take for each chat
-    /// that finished a tool call or a turn since the last one.
+    /// that finished a tool call or a turn since the last one, and whether
+    /// every chat was sent: one that cannot be holds up no other.
     async fn send_talk(
         &self,
         host: &moonlet_link::Host,
         s: &moonlet_proto::types::Session,
-    ) -> Result<Vec<Point>> {
+        kind: Round,
+    ) -> Result<(Vec<Point>, bool)> {
         let chats: Vec<(TerminalId, ChatState)> = s
             .terminals
             .iter()
@@ -1610,15 +1645,53 @@ impl SessionCopies {
                 .or_default()
                 .live = Some(live);
         }
+        let mut all = true;
         for (terminal, state) in chats {
-            let hash = moonlet_core::hash::sha256_hex(&serde_json::to_vec(&state)?);
-            let known = self
-                .talk
-                .lock()
-                .unwrap()
-                .get(&s.id)
-                .and_then(|t| t.states.get(&terminal).cloned());
-            if known.as_ref() != Some(&hash) {
+            match self.send_chat(host, s, terminal, state, kind).await {
+                Ok(Said::Sent(point)) => points.extend(point),
+                Ok(Said::HeldBack) => all = false,
+                Err(e) => {
+                    tracing::debug!(session = %s.id, chat = terminal, "cannot send a chat: {e:#}");
+                    all = false;
+                }
+            }
+        }
+        Ok((points, all))
+    }
+
+    /// Sends chat `terminal` of session `s`, now `state`, when it changed,
+    /// then what was added to its agent's transcript: never that without
+    /// the chat, so the copy's parts stay in step. The background holds
+    /// back a long chat it tried to send less than [`LONG_CHAT_EVERY`] ago,
+    /// but for the end of a turn it has not tried yet.
+    async fn send_chat(
+        &self,
+        host: &moonlet_link::Host,
+        s: &moonlet_proto::types::Session,
+        terminal: TerminalId,
+        state: ChatState,
+        kind: Round,
+    ) -> Result<Said> {
+        let progress = progress(&state);
+        let over = !matches!(state.status.as_str(), "working" | "blocked");
+        let json = serde_json::to_vec(&state)?;
+        let hash = moonlet_core::hash::sha256_hex(&json);
+        let known = self
+            .talk
+            .lock()
+            .unwrap()
+            .get(&s.id)
+            .and_then(|t| t.states.get(&terminal).cloned());
+        if known.as_ref() != Some(&hash) {
+            if json.len() > CHAT_MAX {
+                let tried = self.talk.lock().unwrap().get(&s.id).and_then(|t| t.packed.get(&terminal).copied());
+                let now = (over, progress);
+                let soon = tried.is_some_and(|(at, what)| at.elapsed() < long_chat_every() && !(over && what != now));
+                if kind == Round::Background && soon {
+                    return Ok(Said::HeldBack);
+                }
+                self.send_long_chat(host, s, terminal, &json, now).await?;
+            } else {
                 host.request(
                     m::SESSION_CHAT,
                     serde_json::to_value(m::SessionChat {
@@ -1630,81 +1703,114 @@ impl SessionCopies {
                 )
                 .await
                 .map_err(|e| anyhow::anyhow!("{}: {}", e.code, e.message))?;
+            }
+            self.talk
+                .lock()
+                .unwrap()
+                .entry(s.id.clone())
+                .or_default()
+                .states
+                .insert(terminal, hash);
+            self.sent_any
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        let Some(id) = state.agent_session.clone() else {
+            return Ok(Said::Sent(None));
+        };
+        let folder = self.conversation_folder(s, terminal);
+        let main = format!("{id}.jsonl");
+        for file in transcript_files(&folder, &id) {
+            self.send_file(host, s, &id, &folder, &file).await?;
+        }
+        // No transcript yet (or not Claude Code's): nothing to resume.
+        if !folder.join(&main).is_file() {
+            return Ok(Said::Sent(None));
+        }
+        let sent = self
+            .talk
+            .lock()
+            .unwrap()
+            .get(&s.id)
+            .and_then(|t| t.files.get(&main).copied())
+            .unwrap_or(0);
+        // Read only when something it depends on moved since the last
+        // look, not at every round.
+        let known = self
+            .talk
+            .lock()
+            .unwrap()
+            .get(&s.id)
+            .and_then(|t| t.scanned.get(&terminal).copied())
+            .filter(|(p, n, o, _)| *p == progress && *n == sent && *o == over)
+            .map(|(_, _, _, len)| len);
+        let len = match known {
+            Some(len) => len,
+            None => {
+                let text = std::fs::read(folder.join(&main)).unwrap_or_default();
+                let text = String::from_utf8_lossy(&text[..(sent as usize).min(text.len())])
+                    .into_owned();
+                let len = transcript::checkpoint_len(&text, over) as u64;
                 self.talk
                     .lock()
                     .unwrap()
                     .entry(s.id.clone())
                     .or_default()
-                    .states
-                    .insert(terminal, hash);
-                self.sent_any
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                    .scanned
+                    .insert(terminal, (progress, sent, over, len));
+                len
             }
-            let Some(id) = state.agent_session.clone() else {
-                continue;
-            };
-            let folder = self.conversation_folder(s, terminal);
-            let main = format!("{id}.jsonl");
-            for file in transcript_files(&folder, &id) {
-                self.send_file(host, s, &id, &folder, &file).await?;
-            }
-            // No transcript yet (or not Claude Code's): nothing to resume.
-            if !folder.join(&main).is_file() {
-                continue;
-            }
-            let progress = progress(&state);
-            let sent = self
-                .talk
-                .lock()
-                .unwrap()
-                .get(&s.id)
-                .and_then(|t| t.files.get(&main).copied())
-                .unwrap_or(0);
-            let over = !matches!(state.status.as_str(), "working" | "blocked");
-            // Read only when something it depends on moved since the last
-            // look, not at every round.
-            let known = self
-                .talk
-                .lock()
-                .unwrap()
-                .get(&s.id)
-                .and_then(|t| t.scanned.get(&terminal).copied())
-                .filter(|(p, n, o, _)| *p == progress && *n == sent && *o == over)
-                .map(|(_, _, _, len)| len);
-            let len = match known {
-                Some(len) => len,
-                None => {
-                    let text = std::fs::read(folder.join(&main)).unwrap_or_default();
-                    let text = String::from_utf8_lossy(&text[..(sent as usize).min(text.len())])
-                        .into_owned();
-                    let len = transcript::checkpoint_len(&text, over) as u64;
-                    self.talk
-                        .lock()
-                        .unwrap()
-                        .entry(s.id.clone())
-                        .or_default()
-                        .scanned
-                        .insert(terminal, (progress, sent, over, len));
-                    len
-                }
-            };
-            let last = self
-                .talk
-                .lock()
-                .unwrap()
-                .get(&s.id)
-                .and_then(|t| t.points.get(&terminal).cloned());
-            if last == Some((progress, len, id.clone())) {
-                continue;
-            }
-            points.push(Point {
-                terminal,
-                agent_session: id,
-                len,
-                progress,
-            });
+        };
+        let last = self
+            .talk
+            .lock()
+            .unwrap()
+            .get(&s.id)
+            .and_then(|t| t.points.get(&terminal).cloned());
+        if last == Some((progress, len, id.clone())) {
+            return Ok(Said::Sent(None));
         }
-        Ok(points)
+        Ok(Said::Sent(Some(Point {
+            terminal,
+            agent_session: id,
+            len,
+            progress,
+        })))
+    }
+
+    /// Sends chat `terminal` of session `s`, whose state is `json`, as a
+    /// pack: it is too long for one frame. The central host is asked first,
+    /// so one from before long chats is sent no pack it would only keep in
+    /// memory.
+    async fn send_long_chat(
+        &self,
+        host: &moonlet_link::Host,
+        s: &moonlet_proto::types::Session,
+        terminal: TerminalId,
+        json: &[u8],
+        what: (bool, (usize, usize)),
+    ) -> Result<()> {
+        let ask = |pack| {
+            let r = m::SessionChatPack { session: s.id.clone(), terminal, pack };
+            host.request(m::SESSION_CHAT_PACK, serde_json::to_value(r).unwrap_or_default())
+        };
+        let failed = |e: RpcError| anyhow::anyhow!("{}: {}", e.code, e.message);
+        ask(None).await.map_err(|e| {
+            // One from before worker links does not know the method; a later
+            // one refuses a member's link what it does not list.
+            if e.code == "unknown_method" || e.message == crate::daemon::WORKER_LINK_ONLY {
+                anyhow::anyhow!("the central host is from before long chats")
+            } else {
+                failed(e)
+            }
+        })?;
+        let sent = match host.send_pack(json) {
+            Ok(pack) => ask(Some(pack)).await,
+            Err(e) => Err(e),
+        };
+        // A failed try counts too: one that timed out would else go again
+        // at the next round.
+        self.talk.lock().unwrap().entry(s.id.clone()).or_default().packed.insert(terminal, (std::time::Instant::now(), what));
+        sent.map(drop).map_err(failed)
     }
 
     /// Sends what was added to transcript file `file` since the central
@@ -2264,6 +2370,19 @@ impl SessionCopies {
         Ok(true)
     }
 
+    /// `session.chat_pack` from member `worker`: [`Self::chat_offered`] for
+    /// a chat too long for one frame, whose state came as `pack`. A request
+    /// that names no pack only asks whether this host takes them.
+    pub fn chat_pack_offered(&self, worker: &str, r: m::SessionChatPack, pack: Option<Vec<u8>>) -> Result<bool, RpcError> {
+        self.owned_by(&r.session, worker)?;
+        if r.pack.is_none() {
+            return Ok(true);
+        }
+        let pack = pack.ok_or_else(|| RpcError::new("invalid_params", "the chat did not arrive"))?;
+        let state = serde_json::from_slice(&pack).map_err(|e| RpcError::new("invalid_params", format!("not a chat: {e}")))?;
+        self.chat_offered(worker, m::SessionChat { session: r.session, terminal: r.terminal, state: Some(state), live: None })
+    }
+
     /// The folder a copy's transcript files go in: Claude Code's project
     /// folder for the copy's worktree, in the profile its workspace uses
     /// on this host.
@@ -2698,6 +2817,20 @@ impl SessionCopies {
         held.given.clone()
     }
 
+    /// `session.chat_fetch` from member `worker`, which owns the session
+    /// now: one of its chats as this host gave it, as JSON. They are kept,
+    /// unchanged, until that member opens the session, which it does only
+    /// once it runs it.
+    pub fn given_chat(&self, worker: &str, r: &m::SessionChatFetch) -> Result<Vec<u8>, RpcError> {
+        self.owned_by(&r.session, worker)?;
+        let data = self.data.lock().unwrap();
+        let given = data.held.get(&r.session).filter(|h| h.owner == worker).and_then(|h| h.given.as_ref());
+        let chat = given
+            .and_then(|chats| chats.iter().find(|c| c.terminal == r.terminal))
+            .ok_or_else(|| RpcError::new("not_given", "this host did not give that chat"))?;
+        serde_json::to_vec(&chat.state).map_err(|e| RpcError::new("internal", e.to_string()))
+    }
+
     /// `session.transcript_fetch` from member `worker`, which owns the
     /// session now: the bytes of one of its transcript files, as this host,
     /// the session's former owner, has them.
@@ -2954,6 +3087,21 @@ impl SessionCopies {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chats_are_too_long_for_one_answer_with_the_transcript_paths_counted() {
+        // One answer holds 16,711,680 bytes: 16 MiB less 64 KiB.
+        let chat = serde_json::json!({
+            "terminal": 3,
+            "state": { "status": "done", "items": [{ "id": "m1", "kind": "assistant", "ts": 1, "text": "x".repeat(16_600_000) }] },
+        });
+        let chats: Vec<m::SessionCopyChat> = vec![serde_json::from_value(chat).unwrap()];
+        let paths = |n: usize| vec!["t".repeat(100); n];
+        assert!(!too_long(&chats, &[]));
+        // About 10 KB of paths still fit, 120 KB do not.
+        assert!(!too_long(&chats, &paths(100)));
+        assert!(too_long(&chats, &paths(1_200)));
+    }
 
     #[test]
     fn saves_queued_while_one_is_written_go_to_the_disk_as_the_latest_and_a_failed_one_is_tried_again() {

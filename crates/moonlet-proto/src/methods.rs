@@ -240,6 +240,8 @@ pub const SESSION_OPEN: &str = "session.open";
 pub const SESSION_OFFER: &str = "session.offer";
 /// A member sends one of its session's chats to the central host (X72).
 pub const SESSION_CHAT: &str = "session.chat";
+/// A member sends a chat too long for one frame, as a pack (X72).
+pub const SESSION_CHAT_PACK: &str = "session.chat_pack";
 /// A member sends what was added to its agent's transcript (X72).
 pub const SESSION_TRANSCRIPT: &str = "session.transcript";
 /// A member says the copy's files and transcript agree up to here (X72).
@@ -271,6 +273,8 @@ pub const SESSION_GIVE_BACK: &str = "session.give_back";
 /// A member fetches one of a session's transcript files from the central
 /// host, once it owns the session (X73).
 pub const SESSION_TRANSCRIPT_FETCH: &str = "session.transcript_fetch";
+/// One chat of a session just taken, too long for `session.take`'s reply (X73).
+pub const SESSION_CHAT_FETCH: &str = "session.chat_fetch";
 /// The app brings a session another member runs to this Mac (X73).
 pub const SESSION_BRING: &str = "session.bring";
 /// A member going to sleep hands its sessions to the central host (X73).
@@ -363,9 +367,15 @@ pub const SHELL_HISTORY: &str = "shell.history";
 pub const SHELL_COMMANDS: &str = "shell.commands";
 /// `{id, last_reply?}` ([`ChatStateAsk`]) → the chat's `ChatState`. With
 /// `last_reply`, the items are only the agent's last reply (the last item of
-/// kind `assistant`), if it has one, so the answer stays small however long
-/// the chat is.
+/// kind `assistant`), if it has one: the earlier items are left out. An
+/// answer still over [`CHAT_STATE_BYTES`] leaves out its oldest items and
+/// counts them in `left_out` (X81). What is not an item (requests, queued
+/// messages) is never cut: should that alone pass a frame's limit, the
+/// request fails with `too_large`.
 pub const CHAT_STATE: &str = "chat.state";
+/// How many bytes of JSON an answer to `chat.state` holds at most (X81): a
+/// frame's limit less room for the rest of the message.
+pub const CHAT_STATE_BYTES: usize = crate::MAX_FRAME_LEN - 64 * 1024;
 pub const CHAT_SEND: &str = "chat.send";
 /// Every chat's state without its items: `[{ id, state }]` (X40).
 pub const CHAT_SUMMARIES: &str = "chat.summaries";
@@ -1060,8 +1070,8 @@ fn default_rows() -> u16 {
 }
 
 /// Params of `chat.state`. With `last_reply`, the items are only the agent's
-/// last reply (the last item of kind `assistant`), if it has one, so the
-/// answer stays small however long the chat is.
+/// last reply (the last item of kind `assistant`), if it has one: the
+/// earlier items are left out.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatStateAsk {
     pub id: TerminalId,
@@ -1499,6 +1509,19 @@ pub struct SessionChat {
     pub live: Option<Vec<crate::TerminalId>>,
 }
 
+/// `session.chat_pack`, member → central host (X72): a chat too long for
+/// `session.chat`, whose state goes as a pack transfer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionChatPack {
+    pub session: String,
+    pub terminal: crate::TerminalId,
+    /// The pack with the chat's [`crate::types::ChatState`] as JSON. None
+    /// only asks whether the central host takes this session's chats so: one
+    /// from before would keep a pack nobody claims in memory.
+    #[serde(default)]
+    pub pack: Option<u32>,
+}
+
 /// `session.transcript`, member → central host (X72): bytes added to one
 /// of the agent's transcript files, from byte `from`, carried as a pack
 /// transfer. `file` is relative to Claude Code's project folder.
@@ -1664,6 +1687,11 @@ pub struct SessionTake {
     /// since; otherwise `busy` or `used`.
     #[serde(default)]
     pub returning: bool,
+    /// The member can fetch the chats one by one (`session.chat_fetch`)
+    /// when together they are too long for the reply. False from a member
+    /// from before.
+    #[serde(default)]
+    pub chats_apart: bool,
 }
 
 /// `session.take`'s reply: the new ownership number, the session's chats
@@ -1673,6 +1701,24 @@ pub struct SessionTaken {
     pub epoch: u64,
     pub chats: Vec<SessionCopyChat>,
     pub transcripts: Vec<String>,
+    /// The session's chats, in their order, when together they are too long
+    /// for this reply: `chats` is then empty, and each is fetched with
+    /// `session.chat_fetch`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apart: Vec<TerminalId>,
+}
+
+/// `session.chat_fetch {session, terminal}` → `{pack}` (X73): one chat of a
+/// session the central host just gave the member, its state as JSON.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionChatFetch {
+    pub session: String,
+    pub terminal: TerminalId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionChatFetched {
+    pub pack: u32,
 }
 
 /// `session.transcript_fetch {session, file}` → `{pack}` (X73).
