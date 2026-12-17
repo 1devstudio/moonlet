@@ -455,7 +455,7 @@ anyhow = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["full"] }
 EOF
-      build bridge cargo build --release --manifest-path "$b/Cargo.toml"
+      build bridge cargo build --release --manifest-path "$b/Cargo.toml" --target-dir "$b/target"
     fi
     if [ -n "$COMPARE" ]; then
       local c=$WT/target/qa-compare sha
