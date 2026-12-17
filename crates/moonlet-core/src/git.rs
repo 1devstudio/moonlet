@@ -33,16 +33,9 @@ pub(crate) async fn run_raw(
     run_raw_env(program, cwd, args, &[], stdin, timeout).await
 }
 
-/// [`run_raw`], with variables set after the inherited ones are cleared,
-/// such as a private `GIT_INDEX_FILE` (X60).
-pub(crate) async fn run_raw_env(
-    program: &str,
-    cwd: &Path,
-    args: &[&str],
-    env: &[(&str, &str)],
-    stdin: Option<&[u8]>,
-    timeout: Duration,
-) -> Result<Output> {
+/// `program` in `cwd` as moonlet runs git: the inherited repository
+/// variables cleared, then `env`, never asking anything.
+pub(crate) fn command(program: &str, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Command {
     let mut cmd = Command::new(program);
     // Repository-location variables inherited from whoever started the
     // daemon (a git hook, say) would point every call at another repo.
@@ -64,15 +57,29 @@ pub(crate) async fn run_raw_env(
         .current_dir(cwd)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("LC_ALL", "C")
-        .stdin(if stdin.is_some() {
-            std::process::Stdio::piped()
-        } else {
-            std::process::Stdio::null()
-        })
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
+        .env("LC_ALL", "C");
+    cmd
+}
+
+/// [`run_raw`], with variables set after the inherited ones are cleared,
+/// such as a private `GIT_INDEX_FILE` (X60).
+pub(crate) async fn run_raw_env(
+    program: &str,
+    cwd: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    stdin: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<Output> {
+    let mut cmd = command(program, cwd, args, env);
+    cmd.stdin(if stdin.is_some() {
+        std::process::Stdio::piped()
+    } else {
+        std::process::Stdio::null()
+    })
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped())
+    .kill_on_drop(true);
     let mut child = cmd
         .spawn()
         .with_context(|| format!("cannot run {program}"))?;
