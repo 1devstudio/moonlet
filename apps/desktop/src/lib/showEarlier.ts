@@ -41,13 +41,15 @@ export const showEarlierLabel = (earlier: number, unit?: string) =>
 /**
  * The last `step` of `rows` to render in `scroller`, and `step` more for each
  * `showEarlier`, which keeps the view where the reader was: as far from the
- * bottom as before. While the reader is not `atEnd`, rows that arrive add
- * to what renders (`limitAfter`), so nothing slides away above them. From
- * the end again when `reset` changes.
+ * bottom as before. It first tells `onShow` whether the reader is at the end,
+ * read from the scroller itself, because a scroll event can be held back.
+ * While the reader is not `atEnd`, rows that arrive add to what renders
+ * (`limitAfter`), so nothing slides away above them. From the end again when
+ * `reset` changes.
  */
 export function useShowEarlier<T, K>(
   rows: readonly T[],
-  { step, reset, scroller, key, atEnd }: { step: number; reset: unknown; scroller: RefObject<HTMLElement | null>; key: (row: T) => K; atEnd: () => boolean },
+  { step, reset, scroller, key, atEnd, onShow }: { step: number; reset: unknown; scroller: RefObject<HTMLElement | null>; key: (row: T) => K; atEnd: () => boolean; onShow?: (atEnd: boolean) => void },
 ) {
   const [limit, setLimit] = useState(step);
   const [resetSeen, setResetSeen] = useState(reset);
@@ -77,6 +79,7 @@ export function useShowEarlier<T, K>(
   const { rendered, earlier } = useMemo(() => lastOf(rows, limit), [rows, limit]);
   const showEarlier = () => {
     const el = scroller.current;
+    onShow?.(nearBottom(el));
     keepFromBottom.current = el ? el.scrollHeight - el.scrollTop : null;
     setLimit((n) => n + step);
   };
