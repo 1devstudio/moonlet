@@ -367,7 +367,7 @@ async function openApp() {
  *  commands, or a host that was once a member of the account: a spec that
  *  approves has a project of its own (jobs.e2e.ts), and one that reads the
  *  hosts finds its row by what it is (routing.e2e.ts). */
-function resetToBaseline(w: World) {
+export function resetToBaseline(w: World) {
   const baseline = readBaseline(w);
   // One that cannot go does not keep the rest: what is left is checked below.
   const refused: string[] = [];
@@ -392,13 +392,17 @@ function resetToBaseline(w: World) {
     for (const id of ids) if (!held[home]?.includes(id) && Object.values(held).some((x) => x.includes(id))) rpc(w, "section.move", { id, workspace_id: home });
   }
   refused.push(...restoreAccount(w, baseline));
+  // A Mac or phone a spec paired: none was paired at the start (seed).
+  const devices = unpairDevices(w);
   const account = accountSnapshot(w);
   const left = [
+    ...devices.left,
     ...addedSessions().map((s) => `session ${s.id}`),
     ...addedProjects().map((p) => `project ${p.id}`),
     ...account.sections.filter((id) => !baseline.sections.includes(id)).map((id) => `section ${id}`),
     ...account.workspaces.filter((id) => !baseline.workspaces.includes(id)).map((id) => `workspace ${id}`),
   ];
+  refused.push(...devices.refused);
   if (left.length) throw new Error(`the reset could not remove what an earlier spec added: ${left.join(", ")}\n${refused.join("\n")}`);
   // A tab a spec left open (a job's output, say) is saved with its session
   // and opens again in the next spec's window. Back to the tabs the session
@@ -413,6 +417,27 @@ function resetToBaseline(w: World) {
   if (Object.keys(back).length) rpc(w, "claude.set_defaults", back);
   const stuck = Object.keys(now).filter((k) => !(k in baseline.defaults));
   if (stuck.length) console.warn(`resetToBaseline: the default ${stuck.join(", ")} of a new session was set since the start and stays`);
+}
+
+/** Removes the devices paired with the app's daemon that `which` picks (all by
+ *  default), as Settings does: a Mac paired once stays listed as an offline
+ *  host after its daemon stops (the wiki's sync line counts it, X142). A cloud
+ *  machine's device is not listed here; cloud-workers removes its machines.
+ *  `left` is what is still paired after, `refused` why one did not go. */
+export function unpairDevices(w: World, which: (d: { id: string; name: string }) => boolean = () => true): { left: string[]; refused: string[] } {
+  type Device = { id: string; name: string };
+  const paired = () => rpc<{ devices: Device[] }>(w, "mobile.status", {}).devices.filter(which);
+  const refused: string[] = [];
+  for (const d of paired()) {
+    // Removing a Mac also removes the worker links it asked for.
+    if (!paired().some((x) => x.id === d.id)) continue;
+    try {
+      rpc(w, "mobile.revoke", { id: d.id });
+    } catch (e) {
+      refused.push(`mobile.revoke ${d.name} (${d.id}): ${e}`);
+    }
+  }
+  return { left: paired().map((d) => `paired device ${d.name} (${d.id})`), refused };
 }
 
 /** One JSON frame of the daemon's protocol: `[u32 len][u8 kind 1][json]`. */
