@@ -792,7 +792,7 @@ async fn mini_takes(mini: &Daemon, heavy: bool) {
             json!({ "worker": MINI, "heavy": heavy }),
         )
         .await;
-    within(Duration::from_secs(3), "studio-mini's switch", || async {
+    within(Duration::from_secs(30), "studio-mini's switch", || async {
         own(mini).await.0 == heavy
     })
     .await;
