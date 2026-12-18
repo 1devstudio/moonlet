@@ -126,6 +126,7 @@ New events: `repo.clone_progress { id, repo, path, step, current, total, size?, 
 
 - Repository text crosses from the UI to `gh` and `git` arguments. The daemon accepts only `owner/name` made of `[A-Za-z0-9._-]` and not starting with `-`. It accepts only SSH addresses of the form `git@github.com:owner/name(.git)`, so no text can become an option.
 - The clone runs with `GIT_TERMINAL_PROMPT=0`, so a private repository without access fails instead of waiting for a password.
+- The clone's ssh runs in batch mode, as X70's does (`GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10"` unless the user has an ssh command of their own), so an unknown host or a missing key fails at once instead of waiting on a prompt nobody sees. (`a_clone_from_github_runs_ssh_in_batch_mode_unless_the_user_has_an_ssh_command`)
 - No token is read or stored by moonlet. Private repositories clone through the host's own `gh` sign-in.
 
 ## Out of scope

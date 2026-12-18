@@ -694,7 +694,7 @@ pub async fn clone(
 ) -> Result<()> {
     checked_ref(repo, ssh)?;
     let (program, args) = clone_command(repo, ssh, gh_signed_in, &dest.display().to_string());
-    run_clone(program, args, &[], dest, on_progress).await
+    run_clone(program, args, &batch_ssh().await, dest, on_progress).await
 }
 
 /// Clones a project's `origin` from `url`, one of its addresses, or with
