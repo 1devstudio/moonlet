@@ -549,6 +549,19 @@ test("up refuses --compare through a link, as it empties qa-compare/src first", 
   assert.equal(fs.readFileSync(path.join(other, "qa-compare", "src", "theirs"), "utf8"), "theirs");
 });
 
+test("up refuses --compare with a qa-compare it did not make, and deletes and builds nothing", async (t) => {
+  const run = await building(t);
+  fs.mkdirSync(run.target("qa-compare", "src"), { recursive: true });
+  fs.writeFileSync(run.target("qa-compare", "src", "marker"), "mine");
+  const r = run.up(["--no-daemon", "--compare", "HEAD"]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /refusing --compare: .*\/target\/qa-compare was there before up/);
+  assert.match(r.out, /down --root <the run that made it>/);
+  assert.equal(fs.readFileSync(run.target("qa-compare", "src", "marker"), "utf8"), "mine");
+  assert.equal(fs.existsSync(run.root), false);
+  assert.equal(fs.existsSync(run.calls), false);
+});
+
 test("a record edited to name anything else removes nothing", async (t) => {
   const run = await building(t);
   fs.mkdirSync(run.target("debug"), { recursive: true });

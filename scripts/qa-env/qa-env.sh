@@ -343,6 +343,9 @@ cmd_up() {
   [ "$DAEMON" = 1 ] || { APP=0; PHONES=0; SEED=""; }
   [ -z "$COMPARE" ] || [ "$BUILD" = 1 ] || die "--compare builds a daemon: it cannot go with --no-build"
   if [ -n "$COMPARE" ] && linked qa-compare; then die "refusing --compare: $WT/target/qa-compare is reached through a link, and its src is emptied first"; fi
+  if [ -n "$COMPARE" ] && [ -e "$WT/target/qa-compare" ]; then
+    die "refusing --compare: $WT/target/qa-compare was there before up, and its src is emptied first. Remove it yourself, or take it down with the run that made it: $0 down --root <the run that made it>"
+  fi
   if [ -n "$REAL_CLAUDE" ]; then
     REAL_CLAUDE=$(resolve "$REAL_CLAUDE")
     [ -f "$REAL_CLAUDE" ] && [ -x "$REAL_CLAUDE" ] || die "--real-claude $REAL_CLAUDE is not an executable"
