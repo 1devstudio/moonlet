@@ -192,6 +192,20 @@ test("down stops what up started, twice without harm, and keeps the run folder u
   assert.match(again.out, /nothing to do/);
 });
 
+test("down does not take its own check for a process of the run, where ps shows awk's environment", async (t) => {
+  const { dir, home } = scratch(t);
+  const root = path.join(dir, "run");
+  assert.equal(qa(home, up(root, await freePort())).code, 0);
+  // ps eww hides a platform binary's environment only while SIP is on; it is off
+  // on a CI runner. An awk that is node, which ps shows in full, does the same here.
+  const bin = path.join(dir, "awk-shown");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, "awk"), `#!${process.execPath}\nconst r = require("child_process").spawnSync("/usr/bin/awk", process.argv.slice(2), { stdio: "inherit" });\nprocess.exit(r.status ?? 1);\n`, { mode: 0o755 });
+  const r = qa(home, ["down", "--root", root], { PATH: `${bin}:${process.env.PATH}` });
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /no process left with HOME=/);
+});
+
 test("down leaves alone a recorded pid that is not this run's", async (t) => {
   const { dir, home } = scratch(t);
   const root = path.join(dir, "run");

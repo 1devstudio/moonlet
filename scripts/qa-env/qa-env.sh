@@ -272,7 +272,9 @@ stop_daemon() {
 
 # Processes still running with this run's HOME, from any parent.
 # (The pattern goes to awk in its environment: on its command line, awk would match itself.)
-leftovers() { ps eww -axo pid=,command= 2>/dev/null | U=" HOME=$UH " awk 'index($0 " ", ENVIRON["U"]) { printf "%s ", $1 }'; }
+# awk gets the path alone: given " HOME=<uh> " whole, it would match its own
+# environment, which ps eww shows where SIP is off (a CI runner).
+leftovers() { ps eww -axo pid=,command= 2>/dev/null | U=$UH awk 'index($0 " ", " HOME=" ENVIRON["U"] " ") { printf "%s ", $1 }'; }
 
 load_root() {
   [ -n "${ROOT_ARG:-${QA_ROOT:-}}" ] || die "which run? give --root DIR (up printed it)"
