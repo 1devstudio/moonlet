@@ -493,7 +493,8 @@ for (const [name, signal] of [["killed during a build", "SIGKILL"], ["still buil
     run = await building(t, ENDLESS);
     up = spawn("bash", [SCRIPT, ...run.args, "--no-daemon"], { env: qaEnv(run.home), stdio: "ignore" });
     const ended = new Promise((r) => up.once("exit", () => r("ended")));
-    await until(() => fs.existsSync(run.target("e2e", "debug", "late")));
+    let builder = 0;
+    await until(() => (builder = Number(fs.existsSync(run.target("e2e", "debug", "late")) && fs.readFileSync(run.target("e2e", "debug", "late"), "utf8"))) > 0);
     if (signal) {
       up.kill(signal);
       await ended;
@@ -501,7 +502,14 @@ for (const [name, signal] of [["killed during a build", "SIGKILL"], ["still buil
     const r = run.down();
     assert.equal(r.code, 0, r.out);
     assert.equal(await Promise.race([ended, new Promise((r) => setTimeout(r, 5000, "up still runs"))]), "ended");
-    await new Promise((r) => setTimeout(r, 300));
+    // Once the build is gone, nothing can write the folder again.
+    await until(() => {
+      try {
+        return !process.kill(builder, 0);
+      } catch {
+        return true;
+      }
+    });
     assert.equal(fs.existsSync(run.target("e2e")), false, r.out);
   });
 
