@@ -124,6 +124,19 @@ the end of a long transcript, and keeps the end of a job's output.
       (`a_new_effort_on_a_chat_too_long_for_one_frame_is_answered_with_its_newest_messages`).
 - [x] A folder added to such a chat (`chat.add_dir`) is added, and answers the
       same way (`a_folder_added_to_a_chat_too_long_for_one_frame_is_answered_with_its_newest_messages`).
+- [x] An archived session whose chats are too long for one answer (16 MiB)
+      shows each transcript with its newest messages that fit, under "N earlier
+      messages are not shown: this chat is too long to load whole."; the
+      chats share one answer, so a small chat is whole while a big one is cut,
+      and the chats kept on disk stay whole (`an_archived_chat_too_long_for_one_frame_is_answered_with_its_newest_messages`,
+      `an_archived_sessions_chats_share_one_frame_and_a_small_chat_is_answered_whole`,
+      `an_archived_chat_that_fits_is_answered_whole_and_unchanged`,
+      `an_archived_chat_too_long_keeps_its_newest_items_in_order_and_says_how_many_it_leaves_out`,
+      `an_archived_chats_id_title_and_agent_are_never_cut`,
+      `a_session_history_that_fits_is_answered_whole_and_unchanged`,
+      `a_session_historys_chats_share_one_budget_and_a_small_chat_is_never_cut_for_a_big_one`,
+      `a_session_historys_whole_answer_stays_under_the_limit`;
+      `archivedSession.test.ts` "says nothing for a transcript whole, and how many earlier messages it leaves out otherwise").
 - [x] A job's view keeps at most the last 1 MiB of its output (counted in
       characters, a newline included), dropping whole lines from the start,
       and says "Earlier output trimmed" above what it keeps. Lines keep the
