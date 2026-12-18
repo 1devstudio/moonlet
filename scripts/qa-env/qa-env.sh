@@ -710,7 +710,11 @@ cmd_down() {
   done
   [ -z "$busy" ] && say "ports free" || { say "ports still busy:$busy (not this run's processes)"; incomplete=1; }
   v=$(leftovers); left=$v
-  [ -z "$v" ] && say "no process left with HOME=$UH" || { say "still running with HOME=$UH: $v"; incomplete=1; }
+  if [ -z "$v" ]; then say "no process left with HOME=$UH"; else
+    say "still running with HOME=$UH:"
+    for p in $v; do say "  pid $p: $(ps -o command= -p "$p" 2>/dev/null | cut -c1-200)"; done
+    incomplete=1
+  fi
   if [ -d "$WT" ]; then v=$(git -C "$WT" status --porcelain); say "worktree $WT: ${v:+NOT }clean"; fi
   remove_output "$left" || { incomplete=1; waits=1; }
   if [ $PURGE = 1 ]; then

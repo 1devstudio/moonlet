@@ -687,6 +687,7 @@ test("down keeps all build output while a process of the run is left", async (t)
   const r = run.down();
   assert.equal(r.code, 1, r.out);
   assert.match(r.out, new RegExp(`build output: kept ${run.target("e2e")} \\(\\d+ MB\\): a process of this run is left`));
+  assert.match(r.out, new RegExp(`still running with HOME=.*/uh:\n.*pid ${left.pid}: \\S*node -e console\\.log\\('up'\\)`));
   assert.equal(fs.existsSync(run.target("e2e", "debug", "app")), true);
   await left.stop();
   assert.equal(run.down().code, 0);
