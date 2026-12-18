@@ -142,9 +142,10 @@ way to resume starts again.
 
 ## Protocol and RPCs
 
-- `session.history { id }` (new) → `{ chats: [{ id, title, agent, items }] }`:
+- `session.history { id }` (new) → `{ chats: [{ id, title, agent, items, left_out? }] }`:
   the kept chats of an archived session, oldest first. Fails for a session
-  that is not archived.
+  that is not archived. Chats too long for one frame together keep their
+  newest items, and `left_out` counts the older ones (X81).
 - `session.archive` keeps the session's chats and its restore entries, and
   sets `archived_at`.
 - `session.unarchive` brings back the kept chats and replays the kept restore
