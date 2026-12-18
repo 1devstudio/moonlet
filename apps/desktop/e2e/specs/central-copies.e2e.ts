@@ -24,6 +24,8 @@ const sock = join(w.root, "book.sock");
 const env = { ...w.env, MOONLET_HOME: home, MOONLET_SOCK: sock, MOONLET_MOBILE_ADDRS: "::1", MOONLET_TEST_APP_EXE: process.execPath };
 const clone = join(w.root, "book", "repo");
 const SESSION = "Fix cart";
+/** The name the second daemon links with, and is paired under. */
+const MAC = "MacBook";
 const row = sel.sessionRow(SESSION);
 
 /** One request to the MacBook's daemon over its socket. */
@@ -58,12 +60,19 @@ describe("the central host's copies of other members' sessions (X88)", () => {
     mkdirSync(home, { recursive: true });
     writeFileSync(join(home, "mobile.json"), '{ "enabled": true, "port": 0 }\n');
     execFileSync(join(BIN_DIR, "moonletd"), ["start"], { env, stdio: "pipe" });
-    await bookApp("link.set", { worker: { name: "MacBook" } });
+    await bookApp("link.set", { worker: { name: MAC } });
   });
 
   after(async () => {
     // Unpaired first: a Mac paired once stays an offline host of the app's daemon.
-    const unpaired = unpairDevices(w, (d) => d.name === "MacBook");
+    // A failure is said once every other step has run.
+    let unpaired: string[] = [];
+    try {
+      const { left, refused } = unpairDevices(w, (d) => d.name === MAC);
+      if (left.length) unpaired = [...left, ...refused];
+    } catch (e) {
+      unpaired = [`the paired devices could not be read or removed: ${e}`];
+    }
     try {
       execFileSync(join(BIN_DIR, "moonlet"), ["rpc", "daemon.shutdown", "{}"], { env, stdio: "pipe" });
     } catch {
@@ -75,7 +84,7 @@ describe("the central host's copies of other members' sessions (X88)", () => {
     if ((await $(allow).getAttribute("aria-checked")) === "true") await $(allow).click();
     await closeSettings();
     restoreAccount(w, shared);
-    if (unpaired.left.length) throw new Error(`the MacBook stays paired: ${[...unpaired.left, ...unpaired.refused].join(", ")}`);
+    if (unpaired.length) throw new Error(`the ${MAC} stays paired: ${unpaired.join(", ")}`);
   });
 
   it("lists the MacBook's session with the host icon naming it", async () => {
