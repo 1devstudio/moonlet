@@ -16,15 +16,15 @@
   --color-border: #242424;
   --color-border-strong: #2e2e2e;
   --color-fg: #e6e6e6;
-  --color-muted: #8c8c8c;
-  --color-faint: #7d7d7d;
+  --color-muted: #9c9c9c;
+  --color-faint: #898989;
   --color-accent: #d97757;
   --color-accent-2: #e8956f;
   --color-working: #d97757;
   --color-blocked: #f2c94c;
   --color-done: #3ecf6e;
   --color-error: #ef5f5f;
-  --color-idle: #5e5e5e;
+  --color-idle: #727272;
   --color-add: #3ecf6e;
   --color-del: #ef5f5f;
   --color-merged: #a371f7;

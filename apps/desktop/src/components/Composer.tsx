@@ -779,7 +779,7 @@ export function Composer({
               </button>
             )}
           />
-          <span className="text-border-strong">|</span>
+          <span className="text-border-strong" aria-hidden="true">|</span>
           {artifact ? (
             // The artifact is the composer's source (X114).
             <SourceChip label={`${KIND_WORDS[artifact.kind]} ${artifact.name}`} title={artifact.name} drop={`Start without the ${artifact.kind}`} onDrop={() => (setArtifact(null), setRefused(null))}>
@@ -819,7 +819,7 @@ export function Composer({
               />
               {suggestion && (
                 <>
-                  <span className="text-border-strong">·</span>
+                  <span className="text-border-strong" aria-hidden="true">·</span>
                   <span className="min-w-0 flex-1 truncate text-faint">
                     {suggestion.from} {suggestion.verb}{" "}
                     <span className="font-mono ui-text-12 text-fg">{suggestion.task.key}</span>
