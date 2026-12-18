@@ -246,6 +246,17 @@ describe("the demo Mac (X123)", () => {
       expect(() => call("demo-mac", "team.memory_write", { id: "demo-mira", path: "log/2026-01-01.md", text: "x" })).toThrow(expect.objectContaining({ code: "failed" }));
     });
 
+    // X133
+    it("refuses a save of Mira's memory as stale when the file changed since it was read", () => {
+      const before = call<{ text: string }>("demo-mac", "team.memory_read", { id: "demo-mira", path: "MEMORY.md" }).text;
+      expect(() => call("demo-mac", "team.memory_write", { id: "demo-mira", path: "MEMORY.md", text: "Mine.\n", base: "Not what it holds.\n" })).toThrow(
+        expect.objectContaining({ code: "stale", message: "MEMORY.md changed since it was read" }),
+      );
+      expect(call("demo-mac", "team.memory_read", { id: "demo-mira", path: "MEMORY.md" })).toEqual({ text: before });
+      call("demo-mac", "team.memory_write", { id: "demo-mira", path: "MEMORY.md", text: "Mine.\n", base: before });
+      expect(call("demo-mac", "team.memory_read", { id: "demo-mira", path: "MEMORY.md" })).toEqual({ text: "Mine.\n" });
+    });
+
     it("takes a session over from Mira, and lets Quinn go", () => {
       const mine = () => call<{ id: string; teammate?: string | null }[]>("demo-mac", "session.list").filter((s) => s.teammate === "demo-mira").map((s) => s.id);
       expect(mine()).toEqual(["react-19"]);

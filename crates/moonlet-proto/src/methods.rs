@@ -2427,6 +2427,11 @@ pub struct TeamMemoryWrite {
     /// `MEMORY.md` or `TEAM.md`.
     pub path: String,
     pub text: String,
+    /// The text the editor started from: when the file now holds anything
+    /// else, nothing is written and the answer is "stale". None from an
+    /// older app, which saves over whatever is there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

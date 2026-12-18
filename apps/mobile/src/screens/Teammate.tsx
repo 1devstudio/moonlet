@@ -3,11 +3,12 @@
 // its memory.
 
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { ChevronLeft, Pause, Play } from "lucide-react";
+import { ChevronLeft, CircleAlert, Pause, Play } from "lucide-react";
 import { rpc } from "@desktop/lib/daemon";
 import { M, type MemoryHit, type MemoryOverview, type Routine, type Teammate } from "@desktop/lib/protocol";
 import { type RoutineForm, approvalLine, SESSION_LIMITS, SPEND_LIMITS, chatToStart, dollars, emptyRoutine, limitCard, limitPicks, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, teammateWork, queueHint, withRoutine, withoutRoutine } from "@desktop/lib/team";
-import { MEMORY_LIMIT, afterSave, charCount, dayOf, fileNote, fits, mayEdit, memoryRows, nightDiff, type FileRead, type MemoryRow } from "@desktop/lib/teamMemory";
+import { MEMORY_LIMIT, type Editor, afterSave, baseOfSave, bringBackMine, changedLine, charCount, dayOf, editable, editorOf, fileNote, fits, mayEdit, memoryRows, nightDiff, type MainLabel, onDisk, relabelled, saveErrorUnder, savedAs, takeNewVersion, takesClickOn, type FileRead, type MemoryRow } from "@desktop/lib/teamMemory";
+import { memoryKey, memorySaving, useFileWatch, useKeptPlace } from "@desktop/lib/memoryWatch";
 import { colorHex } from "@desktop/lib/workspaces";
 import { showScreen, useApp, useShownWorkspace } from "../lib/app";
 import { phoneBoards } from "../lib/board";
@@ -348,10 +349,20 @@ function MemoryTab({ host, t }: { host: string; t: Teammate }) {
   const [overview, setOverview] = useState<MemoryOverview | null>(null);
   const [current, setCurrent] = useState<string | null>(null);
   const [file, setFile] = useState<{ path: string; read: FileRead } | null>(null);
-  const [draft, setDraft] = useState<string | null>(null);
+  // The editor of the file shown, once the user pressed Edit (X133).
+  const [editor, setEditor] = useState<Editor | null>(null);
+  const latest = useRef(editor);
+  latest.current = editor;
+  // The new version of the file on screen, read only, instead of the user's text.
+  const [showNew, setShowNew] = useState(false);
+  // The text keeps its scroll and caret when another text is put in it.
+  const { area, hold } = useKeptPlace();
+  // The file whose save runs, and a failed save's error, shown only under its own file.
+  const [saving, setSaving] = useState<string | null>(null);
+  const [failed, setFailed] = useState<{ path: string; error: string } | null>(null);
   // What the editor holds at the moment a save ends; null when no editor is open.
   const editing = useRef<{ path: string; text: string } | null>(null);
-  editing.current = file && draft !== null ? { path: file.path, text: draft } : null;
+  editing.current = file && editor ? { path: file.path, text: editor.text } : null;
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<MemoryHit[] | null>(null);
   const { busy, error, setError, run } = useBusy();
@@ -380,15 +391,69 @@ function MemoryTab({ host, t }: { host: string; t: Teammate }) {
     else setCurrent(null);
     return () => void (live = false);
   }, [host, t.id, overview]);
-  const open = (path: string) => {
-    setDraft(null);
-    setFile({ path, read: { state: "reading" } });
-    void memoryFile(host, t.id, path).then(
-      (text) => setFile((f) => (f?.path === path ? { path, read: { state: "read", text } } : f)),
-      (e) => setFile((f) => (f?.path === path ? { path, read: { state: "failed", error: errorText(e) } } : f)),
+  const readFile = (path: string): Promise<FileRead> =>
+    memoryFile(host, t.id, path).then(
+      (text): FileRead => ({ state: "read", text }),
+      (e): FileRead => ({ state: "failed", error: errorText(e) }),
     );
+  const open = (path: string) => {
+    setEditor(null);
+    setShowNew(false);
+    setFile({ path, read: { state: "reading" } });
+    // MEMORY.md and TEAM.md are read by their watch below.
+    if (!editable(path)) void readFile(path).then((read) => setFile((f) => (f?.path === path ? { path, read } : f)));
+  };
+  const watched = file && editable(file.path) ? file.path : null;
+  // Read again while the sheet is open, as a teammate may write them.
+  useFileWatch(
+    watched && memoryKey(host, t.id, watched),
+    () => readFile(watched ?? ""),
+    (read) => {
+      const path = watched ?? "";
+      setFile((f) => (f?.path === path ? { path, read } : f));
+      const was = latest.current;
+      if (read.state !== "read" || !was) return;
+      const next = onDisk(was, read.text);
+      if (next.text !== was.text || next.theirs !== was.theirs) hold();
+      if (next.theirs === null) setShowNew(false);
+      setEditor(next);
+    },
+  );
+  const save = (path: string, e: Editor) => {
+    const sent = { path, text: e.text };
+    const done = memorySaving(memoryKey(host, t.id, path));
+    setSaving(path);
+    setFailed((f) => (f?.path === path ? null : f));
+    void saveMemory(host, t.id, path, sent.text, baseOfSave(e))
+      .then(
+        (o) => {
+          setOverview(o);
+          const after = afterSave(sent, editing.current);
+          if (after === "gone") return;
+          setFile({ path, read: { state: "read", text: sent.text } });
+          if (after === "done") setEditor(null);
+          else setEditor((now) => now && savedAs(now, sent.text));
+        },
+        // A save refused as stale shows the file's new version: its watch reads it once the save ended.
+        (err) => (err as { code?: string }).code !== "stale" && setFailed({ path, error: errorText(err) }),
+      )
+      .finally(() => {
+        setSaving(null);
+        done();
+      });
   };
   const fileText = file?.read.state === "read" ? file.read.text : null;
+  const name = file?.path.split("/").pop() ?? "";
+  const showing = showNew && editor?.theirs != null;
+  const line = editor ? changedLine(name, editor, showing) : null;
+  const main = line?.main ?? "Save";
+  // A tap meant for the button's old label is not taken by its new one; the
+  // tab stays mounted, so the guard is the open file's alone.
+  const mainAt = useRef<MainLabel | null>(null);
+  const shownPath = file?.path ?? null;
+  useEffect(() => {
+    mainAt.current = shownPath === null ? null : relabelled(mainAt.current, shownPath, main, Date.now());
+  }, [shownPath, main]);
   const now = new Date();
   const rows = overview ? memoryRows(overview, dayOf(now), dayOf(now, 1)) : null;
   const diff = overview?.last_night != null && current != null ? nightDiff(overview.last_night, current) : null;
@@ -444,36 +509,66 @@ function MemoryTab({ host, t }: { host: string; t: Teammate }) {
         </>
       )}
       {file && (
-        <Sheet label={file.path} onClose={() => setFile(null)}>
+        <Sheet
+          label={file.path}
+          onClose={() => {
+            setFile(null);
+            setEditor(null);
+          }}
+        >
           <div className="scroll flex flex-col gap-2 px-4 pb-2">
             <span className="text-[16px] font-semibold">{file.path}</span>
             {fileNote(file.path, t.name) && <span className="text-[12.5px] leading-snug text-muted">{fileNote(file.path, t.name)}</span>}
-            {draft === null ? (
+            {editor === null ? (
               <pre className="m-0 whitespace-pre-wrap break-words rounded-[10px] border border-border bg-bg p-3 font-mono text-[12.5px] leading-relaxed">{file.read.state === "reading" ? "Reading…" : file.read.state === "failed" ? file.read.error : file.read.text}</pre>
             ) : (
               <>
-                <textarea aria-label={`Edit ${file.path}`} rows={12} value={draft} onChange={(e) => setDraft(e.target.value)} className="rounded-[10px] border border-border-strong bg-bg p-3 font-mono text-[12.5px] leading-relaxed outline-none" />
-                <span className={cx("text-[12.5px]", fits(draft) ? "text-muted" : "text-error")}>{`${charCount(draft)} / ${MEMORY_LIMIT} characters`}</span>
+                <textarea
+                  ref={area}
+                  aria-label={showing ? `${name}, new version, read only` : `Edit ${file.path}`}
+                  rows={12}
+                  readOnly={showing}
+                  value={showing ? (editor.theirs ?? "") : editor.text}
+                  onChange={(e) => setEditor({ ...editor, text: e.target.value })}
+                  className="rounded-[10px] border border-border-strong bg-bg p-3 font-mono text-[12.5px] leading-relaxed outline-none"
+                />
+                {!showing && <span className={cx("text-[12.5px]", fits(editor.text) ? "text-muted" : "text-error")}>{`${charCount(editor.text)} / ${MEMORY_LIMIT} characters`}</span>}
               </>
             )}
-            {error && <span className="text-[12.5px] text-error">{error}</span>}
-            {mayEdit(file.path, file.read) && draft === null && <Btn onClick={() => setDraft(fileText)}>Edit</Btn>}
-            {draft !== null && (
+            {saveErrorUnder(failed, file.path) && <span className="text-[12.5px] text-error">{saveErrorUnder(failed, file.path)}</span>}
+            {line && (
+              <div role="status" className="flex flex-col">
+                <span className="flex items-start gap-1.5 text-[12px] leading-snug text-fg">
+                  <CircleAlert size={12} aria-hidden className="mt-[2px] shrink-0 text-blocked" />
+                  <span className="min-w-0">{line.text}</span>
+                </span>
+                <button
+                  type="button"
+                  className="flex h-11 items-center self-start bg-transparent p-0 text-[12px] text-accent"
+                  onClick={() => {
+                    hold();
+                    if (editor?.theirs != null) setShowNew(!showing);
+                    else if (editor) setEditor(bringBackMine(editor));
+                  }}
+                >
+                  {line.action}
+                </button>
+              </div>
+            )}
+            {mayEdit(file.path, file.read) && editor === null && <Btn onClick={() => fileText !== null && setEditor(editorOf(fileText))}>Edit</Btn>}
+            {editor !== null && (
               <Btn
                 tone="primary"
-                disabled={busy || !fits(draft) || draft === fileText}
-                onClick={() =>
-                  void run(async () => {
-                    const sent = { path: file.path, text: draft };
-                    setOverview(await saveMemory(host, t.id, sent.path, sent.text));
-                    const after = afterSave(sent, editing.current);
-                    if (after === "gone") return;
-                    setFile({ path: sent.path, read: { state: "read", text: sent.text } });
-                    if (after === "done") setDraft(null);
-                  })
-                }
+                disabled={!showing && (saving === file.path || !fits(editor.text) || editor.text === baseOfSave(editor))}
+                onClick={() => {
+                  if (!takesClickOn(mainAt.current, file.path, Date.now())) return;
+                  if (!showing) return save(file.path, editor);
+                  hold();
+                  setShowNew(false);
+                  setEditor(takeNewVersion(editor));
+                }}
               >
-                {busy ? "Saving…" : "Save"}
+                {saving === file.path && !showing ? "Saving…" : main}
               </Btn>
             )}
           </div>

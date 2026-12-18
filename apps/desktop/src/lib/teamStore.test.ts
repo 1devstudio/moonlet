@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { openOverview, readMemory, openTeammate, openWiki, startTeam, teamOf, teamPageShown, useTeam } from "./teamStore";
+import { rpc } from "./daemon";
+import { errorToast } from "./store";
+import { openOverview, readMemory, openTeammate, openWiki, saveMemory, startTeam, teamOf, teamPageShown, useTeam } from "./teamStore";
 
 /** What the daemon answers, by method. */
 const answers = vi.hoisted(() => ({}) as Record<string, () => unknown>);
@@ -99,5 +101,31 @@ describe("readMemory (X133)", () => {
       throw new Error("no memory file MEMORY.md");
     };
     expect(await readMemory("local", "4dd6fbb267eb", "MEMORY.md")).toEqual({ state: "failed", error: "no memory file MEMORY.md" });
+  });
+});
+
+describe("saveMemory (X133)", () => {
+  it("sends the text the editor started from, and answers saved", async () => {
+    answers["team.memory_write"] = () => ({ files: [], logs: [], notes: [], nights: [] });
+    expect(await saveMemory("local", "4dd6fbb267eb", "MEMORY.md", "Mine.\n", "A\n")).toBe("saved");
+    expect(vi.mocked(rpc)).toHaveBeenLastCalledWith("local", "team.memory_write", { id: "4dd6fbb267eb", path: "MEMORY.md", text: "Mine.\n", base: "A\n" });
+  });
+
+  it("answers stale, with no error toast, when the file changed since it was read", async () => {
+    vi.mocked(errorToast).mockClear();
+    answers["team.memory_write"] = () => {
+      throw Object.assign(new Error("MEMORY.md changed since it was read"), { code: "stale" });
+    };
+    expect(await saveMemory("local", "4dd6fbb267eb", "MEMORY.md", "Mine.\n", "A\n")).toBe("stale");
+    expect(errorToast).not.toHaveBeenCalled();
+  });
+
+  it("answers failed, with an error toast, when the save failed otherwise", async () => {
+    vi.mocked(errorToast).mockClear();
+    answers["team.memory_write"] = () => {
+      throw Object.assign(new Error("2501 characters; 2500 at most"), { code: "failed" });
+    };
+    expect(await saveMemory("local", "4dd6fbb267eb", "MEMORY.md", "Mine.\n", "A\n")).toBe("failed");
+    expect(errorToast).toHaveBeenCalledTimes(1);
   });
 });
