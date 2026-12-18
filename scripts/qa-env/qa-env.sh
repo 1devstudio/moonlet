@@ -28,7 +28,7 @@ up options:
   --node PATH         Node 24 (default: node on PATH)
   --no-build          skip every build: pnpm install, pnpm e2e:build, the phone bridge
   --min-free GB       refuse to build with less than this free on the checkout's volume
-                      (default $MIN_FREE, 0 for no limit)
+                      (default $MIN_FREE, 0 for no limit, at most 999999)
   --compare COMMIT    also build moonletd from COMMIT, to <root>/compare/moonletd
   --seed FILE         seed workspaces, projects, teammates and wiki pages (seed.example.json)
   --phones N          headless phones to pair (default 1); --no-phones for none
@@ -338,7 +338,7 @@ cmd_up() {
   NODE=${NODE:-$(command -v node || true)}
   [ -x "$NODE" ] || die "no node: give --node PATH"
   case $("$NODE" --version) in v24.*) ;; *) say "warning: $NODE is $("$NODE" --version); .nvmrc says 24" ;; esac
-  case $MIN_FREE in *[!0-9]*) die "--min-free needs a whole number of GB" ;; esac
+  case $MIN_FREE in '' | *[!0-9]* | ???????*) die "--min-free needs a whole number of GB, at most 6 digits" ;; esac
   case $PHONES in '' | *[!0-9]*) die "--phones needs a number" ;; esac
   [ "$DAEMON" = 1 ] || { APP=0; PHONES=0; SEED=""; }
   [ -z "$COMPARE" ] || [ "$BUILD" = 1 ] || die "--compare builds a daemon: it cannot go with --no-build"

@@ -732,7 +732,7 @@ test("up says the free space before the builds, after each and at the end", asyn
 
 test("--min-free takes whole numbers only", async (t) => {
   const run = await building(t);
-  for (const bad of ["12.5", "-1", "lots"]) {
+  for (const bad of ["12.5", "-1", "lots", "1234567", "99999999999999999999"]) {
     const r = run.up(["--no-daemon", "--min-free", bad]);
     assert.equal(r.code, 1, r.out);
     assert.match(r.out, /--min-free needs a whole number of GB/);

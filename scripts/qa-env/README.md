@@ -58,7 +58,7 @@ A full `up` with `--compare` took 7.3 GB at its largest, from a checkout with `n
   - another process runs from it, such as a second run on the same checkout with `--no-build`, or a process of this run is left. Stop it and run `down` again. `--purge` then also leaves the run folder, which has the record.
 - **`down --keep-build`** keeps them for a re-check with `up --no-build`. A later `down --root <run folder>` of the run that built them removes them. It cannot go with `--purge`, which would remove the record.
 - **`status`** names what `down` will remove.
-- **The limit.** `up` prints the free space on the checkout's volume before the builds, after each one and at the end, and refuses to build with less than 18 GB free: the 7.3 GB above, rounded up, and 10 GB to spare. `--min-free <GB>` changes that (whole numbers; 0 for no limit). A GB here is 1024³ bytes.
+- **The limit.** `up` prints the free space on the checkout's volume before the builds, after each one and at the end, and refuses to build with less than 18 GB free: the 7.3 GB above, rounded up, and 10 GB to spare. `--min-free <GB>` changes that (a whole number up to 999999; 0 for no limit). A GB here is 1024³ bytes.
 
 ## The run folder
 
