@@ -15,8 +15,39 @@ use super::{card, check, fsx};
 /// What `--render` and `snap` say when no moonlet app is there to render.
 pub const NO_APP: &str = "Open moonlet to render cards";
 
-/// A screenshot smaller than this is `blank`, as in design-sync.
+/// A screenshot this size or more is never `blank`; one smaller is looked at.
 pub const BLANK_BELOW: usize = 5 * 1024;
+
+/// Whether a card's screenshot is `blank`: nothing was painted, so every
+/// pixel is the colour of the first. The daemon does not know the page's
+/// background (a card may set its own), so the first pixel stands for it.
+/// A PNG of `BLANK_BELOW` or more has something on it and is not decoded;
+/// one that does not decode counts as blank.
+pub fn is_blank(png: &[u8]) -> bool {
+    if png.len() >= BLANK_BELOW {
+        return false;
+    }
+    let mut decoder = ::png::Decoder::new(std::io::Cursor::new(png));
+    decoder.set_transformations(::png::Transformations::EXPAND);
+    let Ok(mut reader) = decoder.read_info() else {
+        return true;
+    };
+    let Some(size) = reader.output_buffer_size() else {
+        return true;
+    };
+    let mut pixels = vec![0; size];
+    let Ok(frame) = reader.next_frame(&mut pixels) else {
+        return true;
+    };
+    let pixels = &pixels[..frame.buffer_size()];
+    // Expanded, a pixel is whole bytes: its samples at 8 or 16 bits each.
+    let pixel = frame.color_type.samples() * (frame.bit_depth as usize).div_ceil(8);
+    let mut each = pixels.chunks_exact(pixel);
+    let Some(first) = each.next() else {
+        return true;
+    };
+    each.all(|p| p == first)
+}
 
 /// Where the render check's results go, in the system's folder.
 pub const REPORT: &str = ".cache/render-check.json";
@@ -554,5 +585,34 @@ mod tests {
         );
         assert_eq!(std::fs::read(&saved[0]).unwrap(), b"forms");
         assert_eq!(std::fs::read(&saved[1]).unwrap(), b"custom");
+    }
+
+    #[test]
+    fn a_small_screenshot_with_something_painted_is_not_blank() {
+        // The ghost button at 400x160 as the app captured it: 4996 bytes.
+        let ghost = include_bytes!("../fixtures/screenshots/ghost-400x160.png");
+        assert_eq!(ghost.len(), 4996);
+        assert!(!is_blank(ghost));
+    }
+
+    #[test]
+    fn a_screenshot_where_nothing_was_painted_is_blank() {
+        // A 400x160 card that never painted: 1613 bytes, every pixel the page's.
+        let never_painted = include_bytes!("../fixtures/screenshots/blank-400x160.png");
+        assert_eq!(never_painted.len(), 1613);
+        assert!(is_blank(never_painted));
+    }
+
+    #[test]
+    fn a_screenshot_at_or_over_5_kb_is_not_blank_and_not_decoded() {
+        // Not a PNG at all: decoded, it would count as blank.
+        assert!(!is_blank(&[0u8; 5 * 1024]));
+        assert!(!is_blank(&[0u8; 6 * 1024]));
+    }
+
+    #[test]
+    fn a_small_screenshot_that_does_not_decode_is_blank() {
+        assert!(is_blank(b"\x89PNG\r\n\x1a\nnot a picture"));
+        assert!(is_blank(b""));
     }
 }

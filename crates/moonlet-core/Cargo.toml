@@ -42,6 +42,9 @@ sha1 = "0.10"
 # as data: URLs; already in the lockfile.
 base64 = "0.22"
 sha2 = "0.10"
+# Whether a card's screenshot is blank (X64): its pixels; already in the
+# lockfile.
+png = "0.18"
 
 # Delete in the Files tab moves to the Trash (X98); already built for the app.
 [target.'cfg(target_os = "macos")'.dependencies]

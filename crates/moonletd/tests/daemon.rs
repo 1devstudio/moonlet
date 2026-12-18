@@ -4896,9 +4896,10 @@ async fn render_fixture(d: &TestDaemon) -> (Client, String, PathBuf) {
 
 /// A stand-in for the moonlet app (X64): says it renders cards, then
 /// answers each `design.render` it gets, and hands every one to `seen`. A
-/// card's flags: the field's empty mount is bad; a screenshot is the PNG
-/// signature, padded to `png_bytes`.
-async fn fake_app(d: &TestDaemon, png_bytes: usize) -> tokio::sync::mpsc::UnboundedReceiver<serde_json::Value> {
+/// card's flags: the field's empty mount is bad; a screenshot is `png`.
+async fn fake_app(d: &TestDaemon, png: Vec<u8>) -> tokio::sync::mpsc::UnboundedReceiver<serde_json::Value> {
+    use base64::Engine;
+    let png_base64 = base64::engine::general_purpose::STANDARD.encode(png);
     let mut app = Client::connect_app(&d.socket, d.home.path()).await.unwrap();
     let _: serde_json::Value = app.request(methods::DESIGN_RENDER_READY, serde_json::json!({})).await.unwrap();
     let (seen, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -4910,8 +4911,7 @@ async fn fake_app(d: &TestDaemon, png_bytes: usize) -> tokio::sync::mpsc::Unboun
             }
             let mut done = serde_json::json!({"id": data["id"]});
             if data["want"] == "png" {
-                // `iVBORw0KGgo` is the PNG signature; each `AAAA` three zero bytes more.
-                done["png_base64"] = format!("iVBORw0KGgo{}", "A".repeat((png_bytes - 8) / 3 * 4 + 1)).into();
+                done["png_base64"] = png_base64.clone().into();
             } else if data["path"].as_str().is_some_and(|p| p.ends_with("field.html")) {
                 done["metrics"] = serde_json::json!({"flags": ["rootEmpty", "bad"], "errors": []});
             } else {
@@ -4928,7 +4928,7 @@ async fn fake_app(d: &TestDaemon, png_bytes: usize) -> tokio::sync::mpsc::Unboun
 async fn the_app_renders_each_card_for_the_render_check_and_its_flags_are_kept() {
     let d = TestDaemon::start().await;
     let (mut c, w, dir) = render_fixture(&d).await;
-    let mut seen = fake_app(&d, 100).await;
+    let mut seen = fake_app(&d, Vec::new()).await;
     let out: serde_json::Value = c
         .request(methods::DESIGN_CHECK, serde_json::json!({"workspace": w, "slug": "storefront", "render": true}))
         .await
@@ -4964,7 +4964,10 @@ async fn the_app_renders_each_card_for_the_render_check_and_its_flags_are_kept()
 async fn the_app_snaps_a_card_and_the_screenshot_is_saved_in_the_system() {
     let d = TestDaemon::start().await;
     let (mut c, w, dir) = render_fixture(&d).await;
-    let mut seen = fake_app(&d, 6 * 1024).await;
+    // The PNG signature and zeros, 6 KB: over the size where a screenshot is looked at.
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.resize(6 * 1024, 0);
+    let mut seen = fake_app(&d, png).await;
     let shot: serde_json::Value = c
         .request(
             methods::DESIGN_SNAP,
@@ -4991,16 +4994,22 @@ async fn the_app_snaps_a_card_and_the_screenshot_is_saved_in_the_system() {
 }
 
 #[tokio::test]
-async fn a_screenshot_under_5_kb_is_blank() {
-    let d = TestDaemon::start().await;
-    let (mut c, w, _) = render_fixture(&d).await;
-    let _seen = fake_app(&d, 100).await;
-    let shot: serde_json::Value = c
-        .request(methods::DESIGN_SNAP, serde_json::json!({"workspace": w, "slug": "storefront", "path": "components/forms/field/field.html", "viewport": [600, 400]}))
-        .await
-        .unwrap();
-    assert_eq!(shot["blank"], true);
-    assert!(shot["path"].as_str().unwrap().ends_with("/.cache/screenshots/components/forms/field/field-600x400.png"), "{shot}");
+async fn a_screenshot_is_blank_when_nothing_was_painted_not_when_it_is_small() {
+    // Real captures at 400x160, both under 5 KB: a ghost button (4996 bytes),
+    // and a card that never painted (1613 bytes).
+    let ghost = include_bytes!("../../moonlet-core/src/fixtures/screenshots/ghost-400x160.png");
+    let never_painted = include_bytes!("../../moonlet-core/src/fixtures/screenshots/blank-400x160.png");
+    for (png, blank) in [(ghost.to_vec(), false), (never_painted.to_vec(), true)] {
+        let d = TestDaemon::start().await;
+        let (mut c, w, _) = render_fixture(&d).await;
+        let _seen = fake_app(&d, png).await;
+        let shot: serde_json::Value = c
+            .request(methods::DESIGN_SNAP, serde_json::json!({"workspace": w, "slug": "storefront", "path": "components/forms/field/field.html", "viewport": [600, 400]}))
+            .await
+            .unwrap();
+        assert_eq!(shot["blank"], blank, "{shot}");
+        assert!(shot["path"].as_str().unwrap().ends_with("/.cache/screenshots/components/forms/field/field-600x400.png"), "{shot}");
+    }
 }
 
 #[tokio::test]
