@@ -2545,6 +2545,28 @@ async fn a_central_host_with_no_account_refuses_a_folder_offer() {
     assert_eq!(refused(&ask(&mut book, 2, "folder.offer", offer).await), Some("no_account"));
 }
 
+/// Step 2 (X127): turning team sync on is the moonlet app's alone, on the
+/// central host or from a paired Mac's app: never the CLI or a teammate's
+/// chat, a phone, or a Mac's daemon over its worker link.
+#[tokio::test]
+async fn team_sync_is_the_moonlet_apps_alone() {
+    let (mini, addr) = central().await;
+    let ws = mini.workspaces().await[0].id.clone();
+    let on = json!({ "workspace": ws, "enabled": true });
+    let mut cli = Client::connect(&mini.socket, "moonlet-cli").await.unwrap();
+    let e = cli.request::<_, Value>("team.set_sync", on.clone()).await.unwrap_err();
+    assert!(e.to_string().contains("forbidden"), "from the CLI: {e}");
+    let phone = pair(&mini, &addr, "iPhone", DeviceKind::Phone).await;
+    let mut phone = raw(&addr, &phone, "moonlet-mobile").await;
+    assert_eq!(refused(&ask(&mut phone, 40, "team.set_sync", on.clone()).await), Some("forbidden"), "from a phone");
+    let mut worker = member(&mini, &addr, AIR, "Alex's MacBook Air").await;
+    assert_eq!(refused(&ask(&mut worker, 40, "team.set_sync", on.clone()).await), Some("forbidden"), "over a worker link");
+    let mac = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
+    let mut mac_app = raw(&addr, &mac, "moonlet-app").await;
+    assert_eq!(refused(&ask(&mut mac_app, 40, "team.set_sync", on.clone()).await), None, "from a paired Mac's app");
+    assert_eq!(mini.try_call("team.set_sync", json!({ "workspace": ws, "enabled": false })).await.err(), None, "from the app");
+}
+
 /// X142 9b (Kevin a500 item 1): turning team files on and purging a page
 /// are the moonlet app's alone, on the central host or from a paired
 /// Mac's app: never the CLI or a teammate's chat (both the local CLI),

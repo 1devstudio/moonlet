@@ -3272,7 +3272,8 @@ async fn a_cloud_machine_registers_only_the_worker_id_its_record_keeps() {
 }
 
 /// X142 9b (Kevin a500 item 1): a cloud machine, as its app or its link,
-/// neither turns team files on nor purges a page.
+/// neither turns team files on nor purges a page; nor turns team sync on
+/// (X127).
 #[tokio::test]
 async fn a_cloud_machine_never_sets_team_files_or_purges() {
     let c = cloud().await;
@@ -3280,7 +3281,11 @@ async fn a_cloud_machine_never_sets_team_files_or_purges() {
     let token = c.machine_token();
     let ws: Vec<Value> = c.d.call("workspace.list", json!({})).await;
     let ws = ws[0]["id"].as_str().unwrap().to_string();
-    for (method, params) in [("team.set_files", json!({ "workspace": ws, "enabled": true })), ("team.purge_folder", json!({ "workspace": ws, "path": "team/a.md" }))] {
+    for (method, params) in [
+        ("team.set_files", json!({ "workspace": ws, "enabled": true })),
+        ("team.purge_folder", json!({ "workspace": ws, "path": "team/a.md" })),
+        ("team.set_sync", json!({ "workspace": ws, "enabled": true })),
+    ] {
         for client in ["moonlet-app", "moonletd-worker"] {
             assert_eq!(as_device_client(&c.addr, &token, client, method, params.clone()).await.as_deref(), Some("forbidden"), "{method} as {client}");
         }
