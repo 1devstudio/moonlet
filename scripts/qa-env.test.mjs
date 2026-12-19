@@ -403,6 +403,7 @@ test("the seed refuses two things under one key, so ids.sh never loses one", asy
   assert.deepEqual(ids, { A: "w-alpha", SA: "s-alpha" });
   assert.throws(() => addId(ids, "SA", "t-mira"), /key SA is used twice/);
   assert.throws(() => addId(ids, "1x", "t"), /key 1x is not a shell name/);
+  assert.throws(() => addId(ids, undefined, "t"), /key undefined is not a shell name/);
   assert.deepEqual(ids, { A: "w-alpha", SA: "s-alpha" });
 });
 

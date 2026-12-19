@@ -25,7 +25,7 @@ export function sessionParams({ key, project, ...rest }, workspaceId, projects) 
 // Records a seeded id under its key for ids.sh, refusing a key used twice (a teammate
 // "SA" would hide workspace A's section) and one that is not a shell variable name.
 export function addId(ids, key, id) {
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error(`key ${key} is not a shell name`);
+  if (typeof key !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error(`key ${key} is not a shell name`);
   if (Object.hasOwn(ids, key)) throw new Error(`key ${key} is used twice`);
   ids[key] = id;
 }
