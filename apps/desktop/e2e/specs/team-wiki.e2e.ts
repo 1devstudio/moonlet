@@ -1,4 +1,4 @@
-// The team wiki (X142 phase 4): open it from the sidebar's Team section, the
+// The team wiki (X142 phase 4): open it from the sidebar's Wiki row, the
 // index first, search it, open a page, and the unavailable state.
 
 import fs from "node:fs";
@@ -36,8 +36,8 @@ describe("team wiki", () => {
     fs.rmSync(wiki, { recursive: true, force: true });
   });
 
-  it("opens from the Team section on the index, finds a page and follows a link", async () => {
-    const row = $('//section[@aria-label="Team"]//div[@role="button"][@data-team-wiki]');
+  it("opens from the sidebar's Wiki row on the index, finds a page and follows a link", async () => {
+    const row = $('//nav//button[@data-team-wiki]');
     await expect(row).toBeDisplayed({ wait: 30_000 });
     await row.click();
 
@@ -82,7 +82,7 @@ describe("team wiki", () => {
     try {
       await $(sel.sessionRow(SESSION)).click();
       await expect($('//header[@aria-label="Wiki"]')).not.toExist();
-      await $('//section[@aria-label="Team"]//div[@role="button"][@data-team-wiki]').click();
+      await $('//nav//button[@data-team-wiki]').click();
       const row = $(`${list}//button[@data-page="team/safe-name.md"]`);
       await expect(row).toHaveText(expect.stringContaining("safe txt.exe"));
       await fill(`${list}//input[@type="search"]`, "Open safe");
@@ -105,7 +105,7 @@ describe("team wiki", () => {
     for (const f of [kept, old]) fs.utimesSync(f, yearAgo, yearAgo);
     try {
       await $(sel.sessionRow(SESSION)).click();
-      await $('//section[@aria-label="Team"]//div[@role="button"][@data-team-wiki]').click();
+      await $('//nav//button[@data-team-wiki]').click();
       const keptRow = $(`${list}//button[@data-page="team/naming.md"]`);
       const oldRow = $(`${list}//button[@data-page="team/old-rule.md"]`);
       // Indexed: the titles are read, and the old page is stale.
@@ -140,7 +140,7 @@ describe("team wiki", () => {
       // Leave for the session and come back, so the list is read again.
       await $(sel.sessionRow(SESSION)).click();
       await expect($('//header[@aria-label="Wiki"]')).not.toExist();
-      await $('//section[@aria-label="Team"]//div[@role="button"][@data-team-wiki]').click();
+      await $('//nav//button[@data-team-wiki]').click();
       await expect($('//*[@role="alert"]')).toHaveText(expect.stringContaining("The team's wiki is unavailable on this Mac: a wiki folder is missing or is a link to another folder"));
       await expect($('//*[@role="alert"]')).toHaveText(expect.stringContaining("Teammates can't read or write it until this is fixed."));
       await expect($(`${reader}//article`)).toHaveText(expect.stringContaining("Start at Release process."));
@@ -151,7 +151,7 @@ describe("team wiki", () => {
   });
 
   it("says when there is no wiki, marks a page it cannot read, and opens from a teammate's Memory tab", async () => {
-    const wikiRow = $('//section[@aria-label="Team"]//div[@role="button"][@data-team-wiki]');
+    const wikiRow = $('//nav//button[@data-team-wiki]');
     const reopen = async () => {
       await $(sel.sessionRow(SESSION)).click();
       await expect($('//header[@aria-label="Wiki"]')).not.toExist();
@@ -237,7 +237,7 @@ describe("team wiki", () => {
       await expect(memoryRow).toHaveText(expect.stringContaining("3 pages"));
       await memoryRow.click();
       await expect($('//header[@aria-label="Wiki"]//h1')).toHaveText("Wiki");
-      await expect($('//section[@aria-label="Team"]//div[@data-team-wiki][@aria-current="true"]')).toBeDisplayed();
+      await expect($('//nav//button[@data-team-wiki][@aria-current="true"]')).toBeDisplayed();
 
       // Back to the teammate: its Memory tab is still the one selected.
       await $('//section[@aria-label="Team"]//div[@data-teammate="Wren"]').click();

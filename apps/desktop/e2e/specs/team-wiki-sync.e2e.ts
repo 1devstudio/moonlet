@@ -27,7 +27,7 @@ const reader = '//section[@aria-label="Wiki page"]';
 const heavy = '//*[@data-setting="heavy-commands"]';
 const menuItem = (label: string) => `//*[@data-menu-panel]//button[normalize-space()="${label}"]`;
 const dialog = (title: string) => `//div[@role="dialog"][@aria-label='${title}']`;
-const wikiRow = '//section[@aria-label="Team"]//div[@role="button"][@data-team-wiki]';
+const wikiRow = '//nav//button[@data-team-wiki]';
 const row = (page: string) => `${list}//button[@data-page="${page}"]`;
 
 const syncRow = '//*[@data-setting="ws-wiki-sync"]';
