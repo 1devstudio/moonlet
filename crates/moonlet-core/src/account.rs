@@ -69,6 +69,14 @@ pub enum RecordKind {
     /// empty path for the whole folder): `through`, the latest stamp it
     /// removes. Only the central host writes it, and never deletes it.
     FolderPurge,
+    /// The account-wide Git settings every member's change counts for
+    /// (X55), under the one id `git`: `branch_prefix`.
+    GitDefaults,
+    /// The account-wide Git settings that act as permissions (X55), under
+    /// the one id `git`: `archive_worktree`, `archive_branch`,
+    /// `delete_remote_branch`, `warn_unpushed`, `archive_on_merge` and
+    /// `archive_on_close`. Only the central host's changes count.
+    GitArchive,
 }
 
 impl RecordKind {
@@ -90,6 +98,8 @@ impl RecordKind {
             RecordKind::SetupApproval => "setup_approval",
             RecordKind::Setup => "setup",
             RecordKind::ClaudeDefaults => "claude_defaults",
+            RecordKind::GitDefaults => "git_defaults",
+            RecordKind::GitArchive => "git_archive",
         }
     }
 }
