@@ -3,6 +3,7 @@
 //! driven by JSON lines on stdin; replies, statuses and events as JSON lines on stdout.
 use moonlet_link::tailnet::{TailnetConnector, pair};
 use moonlet_link::{Events, Host, HostInfo, HostOptions};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use moonlet_proto::methods::DeviceKind;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -67,7 +68,14 @@ async fn main() {
                         Arc::new(Ev),
                         tokio::runtime::Handle::current(),
                     );
-                    hosts.lock().unwrap().insert(s("id"), h);
+                    // The real app's host_subscribe does this with a Tauri channel: without a sink
+                    // Host::flush_output drops the terminal output. One line per batch, bytes in base64.
+                    let id = s("id");
+                    let host = id.clone();
+                    h.set_output(move |buf| {
+                        out(json!({"output": {"host": host, "data": STANDARD.encode(buf)}}));
+                    });
+                    hosts.lock().unwrap().insert(id, h);
                     out(json!({"seq": seq, "ok": null}));
                 }
                 "info" => {
@@ -97,6 +105,27 @@ async fn main() {
                     };
                     match h.request(&s("method"), cmd["params"].clone()).await {
                         Ok(v) => out(json!({"seq": seq, "ok": v})),
+                        Err(e) => {
+                            out(json!({"seq": seq, "err": serde_json::to_value(&e).unwrap()}))
+                        }
+                    }
+                }
+                "input" => {
+                    let h = hosts.lock().unwrap().get(&s("host")).cloned();
+                    let Some(h) = h else {
+                        return out(
+                            json!({"seq": seq, "err": {"code": "no_host", "message": "no such host"}}),
+                        );
+                    };
+                    // The real app's send_input takes a TerminalId (u32) and the text's bytes.
+                    let Some(session) = cmd["session"].as_u64().and_then(|n| u32::try_from(n).ok())
+                    else {
+                        return out(
+                            json!({"seq": seq, "err": {"code": "bad_session", "message": "session is not a terminal id"}}),
+                        );
+                    };
+                    match h.input(session, s("data").into_bytes()) {
+                        Ok(()) => out(json!({"seq": seq, "ok": null})),
                         Err(e) => {
                             out(json!({"seq": seq, "err": serde_json::to_value(&e).unwrap()}))
                         }

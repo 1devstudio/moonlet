@@ -491,6 +491,7 @@ publish = false
 moonlet-link = { path = "$wt_toml/crates/moonlet-link" }
 moonlet-proto = { path = "$wt_toml/crates/moonlet-proto" }
 anyhow = "1"
+base64 = "0.22.1"
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["full"] }
 EOF

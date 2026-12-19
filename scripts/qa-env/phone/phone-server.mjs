@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { subscribe, outputMessage } from './channel.mjs';
 const require = createRequire(`${process.env.QA_REPO}/node_modules/`);
 const { webkit, devices } = require('playwright-core');
 
@@ -54,7 +55,8 @@ function startBridge(name) {
   const b = spawn(process.env.QA_BRIDGE, [], { stdio: ['pipe', 'pipe', 'pipe'], env: { PATH: '/usr/bin:/bin', HOME: process.env.QA_UH } });
   const pending = new Map(); let seq = 0; let buf = '';
   const hosts = new Map(); // id -> entry
-  const bridge = { proc: b, hosts, page: null,
+  const subs = new Map(); // host id -> the page's output Channel (host_subscribe), see channel.mjs
+  const bridge = { proc: b, hosts, subs, page: null,
     call(o) { const s = ++seq; return new Promise((res) => { pending.set(s, res); b.stdin.write(JSON.stringify({ ...o, seq: s }) + '\n'); }); } };
   b.stdout.on('data', (d) => {
     buf += d; let i;
@@ -64,6 +66,9 @@ function startBridge(name) {
       if (m.seq !== undefined && m.seq !== null && pending.has(m.seq)) { pending.get(m.seq)(m); pending.delete(m.seq); continue; }
       if (m.status) { const e = { ...m.status, mac: m.status.id, via: null }; hosts.set(e.id, e); log({ phone: name, kind: 'status', status: e.status, message: e.message });
         bridge.page?.evaluate(([e]) => window.__qaEmit('host-status', e), [e]).catch(() => {}); }
+      if (m.output) { const d = outputMessage(subs, m);
+        // The page's Channel takes an ArrayBuffer, as the real core's binary channel sends it.
+        if (d) bridge.page?.evaluate(([id, p]) => { p.message = new Uint8Array(p.message).buffer; window.__TAURI_INTERNALS__.runCallback(id, p); }, [d.id, d.payload]).catch(() => {}); }
       if (m.event) { log({ phone: name, kind: 'event', name: m.event.name });
         bridge.page?.evaluate(([e]) => window.__qaEmit('daemon-event', e), [m.event]).catch(() => {}); }
     }
@@ -98,8 +103,16 @@ async function newPhone(name, opts = {}) {
           return JSON.stringify({ ok: bridge.hosts.get(id) });
         }
         case 'host_reconnect': await bridge.call({ op: 'reconnect', id: args.id }); return JSON.stringify({ ok: null });
-        case 'mac_forget': await bridge.call({ op: 'stop', id: args.id }); bridge.hosts.delete(args.id); return JSON.stringify({ ok: null });
-        case 'host_subscribe': case 'send_input': case 'log_js': return JSON.stringify({ ok: null });
+        case 'mac_forget': await bridge.call({ op: 'stop', id: args.id }); bridge.hosts.delete(args.id); bridge.subs.delete(args.id); return JSON.stringify({ ok: null });
+        case 'host_subscribe': {
+          if (subscribe(bridge.subs, args.host, args.channel) === null) return JSON.stringify({ err: { code: 'failed', message: 'QA shim: host_subscribe without a channel' } });
+          return JSON.stringify({ ok: null });
+        }
+        case 'send_input': {
+          const r = await bridge.call({ op: 'input', host: args.host, session: args.session, data: args.data });
+          return JSON.stringify('ok' in r ? { ok: null } : { err: r.err });
+        }
+        case 'log_js': return JSON.stringify({ ok: null });
         case 'app_info': return JSON.stringify({ ok: { version: '0.1.16' } });
         case 'bundle_version': return JSON.stringify({ ok: '0.1.16' });
         default:
