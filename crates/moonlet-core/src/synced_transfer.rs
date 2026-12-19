@@ -384,6 +384,12 @@ fn clears(seen: &mut Seen, mine: &Manifest, marks: &Marks, clock: &mut Log, now_
 pub fn write_taken(store: &Store, shared: &std::path::Path, projects: &[String], disk: &Disk, taken: &Taken, read: &Marks, seen: &mut Seen) -> anyhow::Result<BTreeSet<String>> {
     use crate::team_memory::{wiki_bytes, wiki_put, wiki_remove};
     use sha2::{Digest, Sha256};
+    // A host where no teammate has worked has no wiki folders: without
+    // them its wiki is unavailable, however many pages it receives. A
+    // folder that cannot be made leaves the pages' own writes to refuse.
+    if let Err(e) = crate::team_memory::ensure_wiki_folders(shared) {
+        tracing::warn!("the wiki's folders in {}: {e:#}", shared.display());
+    }
     // A page changed since the round read it keeps the change: it is the
     // next round's to offer.
     let as_read = |path: &str| {
@@ -3163,6 +3169,20 @@ mod tests {
         assert!(!err.contains("secret-plan"), "{err}");
         let err = wiki_remove(&mini.shared(), "team/secret-plan.md").unwrap_err().to_string();
         assert!(!err.contains("secret-plan"), "{err}");
+    }
+
+    /// A host where no teammate has worked has no wiki folders: a round
+    /// that brings it one team page leaves the wiki available there.
+    #[test]
+    fn a_round_on_a_host_with_no_teammate_leaves_the_wiki_available() {
+        let team = tempfile::tempdir().unwrap();
+        let store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
+        let shared = team.path().join(".shared/ws-1");
+        let b = store.put(b"# Naming\n").unwrap();
+        let taken = Taken { files: Manifest::from([("team/naming.md".to_string(), page(stamp(T0, 0, "lap"), Some(b)))]), left_out: Vec::new() };
+        assert_eq!(write_taken(&store, &shared, &[], &Disk::new(), &taken, &Marks::new(), &mut Seen::new()).unwrap(), BTreeSet::new());
+        assert_eq!(std::fs::read_to_string(shared.join("wiki/team/naming.md")).unwrap(), "# Naming\n");
+        assert_eq!(crate::team_memory::wiki_ready(&shared), Some(shared.join("wiki")));
     }
 
     #[test]

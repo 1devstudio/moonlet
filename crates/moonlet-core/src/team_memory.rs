@@ -1746,16 +1746,27 @@ pub fn ensure(dir: &Path, shared: &Path) -> Result<()> {
 /// Makes the team's wiki in `shared`, with an empty `index.md` when it has
 /// none. Teammates write there, so a link on the way is refused, not followed.
 fn ensure_wiki(shared: &Path) -> Result<()> {
-    // Folder by folder from the team folder, each looked at before the next.
+    ensure_wiki_folders(shared)?;
+    let (home, rel) = in_team(shared, "wiki/index.md")?;
+    make_if_absent(&home, &rel)
+}
+
+/// Makes the wiki's folders in `shared`, and the team folder when this host
+/// has none yet, so a host that only receives pages has a wiki a chat can
+/// be given. A link where a folder belongs is an error, not followed and not
+/// replaced. No `index.md` is made here: on a host that has not pulled yet,
+/// an empty one would be a local edit nobody made, racing the real index.
+pub fn ensure_wiki_folders(shared: &Path) -> Result<()> {
     let (home, ws) = in_team(shared, "")?;
+    std::fs::create_dir_all(&home)?;
+    // Folder by folder from the team folder, each looked at before the next.
     for sub in [".shared".to_string(), ws.clone()].into_iter().chain(WIKI_FOLDERS.map(|w| format!("{ws}/{w}"))) {
         let folder = confined(&home, &sub)?;
         if std::fs::symlink_metadata(&folder).is_err() {
             std::fs::create_dir(&folder)?;
         }
     }
-    let (home, rel) = in_team(shared, "wiki/index.md")?;
-    make_if_absent(&home, &rel)
+    Ok(())
 }
 
 /// Makes an empty `root/rel` only where no file is at all: one that cannot
@@ -3036,6 +3047,53 @@ mod tests {
             }
         }
         found
+    }
+
+    /// A host where no teammate has worked has no team folder yet: the
+    /// wiki's folders are made from nothing, and no `index.md` is made.
+    #[test]
+    fn the_wikis_folders_are_made_on_a_host_with_no_teammate() {
+        let root = tempfile::tempdir().unwrap();
+        let shared = root.path().join("team/.shared/w1");
+        ensure_wiki_folders(&shared).unwrap();
+        for folder in ["wiki", "wiki/team", "wiki/projects"] {
+            let meta = std::fs::symlink_metadata(shared.join(folder)).unwrap();
+            assert!(meta.is_dir() && !meta.is_symlink(), "{folder}");
+        }
+        assert!(std::fs::symlink_metadata(shared.join("wiki/index.md")).is_err(), "no index.md");
+    }
+
+    /// A host with no teammate that has received only a team page lists
+    /// the wiki as available, and a chat is given it.
+    #[test]
+    fn a_wiki_that_only_received_a_team_page_is_available() {
+        let root = tempfile::tempdir().unwrap();
+        let shared = root.path().join("team/.shared/w1");
+        ensure_wiki_folders(&shared).unwrap();
+        wiki_put(&shared, "team/x.md", b"# X\n", &[]).unwrap();
+        let list = wiki_list(&shared, &[], &WikiIndex::default());
+        assert!(list.available);
+        assert_eq!(list.reason, None);
+        assert_eq!(wiki_ready(&shared), Some(shared.join("wiki")));
+    }
+
+    /// A link where a wiki folder belongs is an error: it is not followed,
+    /// not replaced, and the wiki stays unavailable.
+    #[test]
+    fn a_link_where_a_wiki_folder_belongs_is_refused() {
+        for at in ["wiki/projects", "wiki"] {
+            let root = tempfile::tempdir().unwrap();
+            let outside = root.path().join("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            let shared = root.path().join("team/.shared/w1");
+            let link = shared.join(at);
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            assert!(ensure_wiki_folders(&shared).is_err(), "{at}");
+            assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink(), "{at} is still a link");
+            assert_eq!(walk(&outside), Vec::<String>::new(), "{at}");
+            assert_eq!(wiki_list(&shared, &[], &WikiIndex::default()).reason.as_deref(), Some("folders"), "{at}");
+        }
     }
 
     /// QA 2026-12-05 (D4): a link at `.shared`, above the workspace's
