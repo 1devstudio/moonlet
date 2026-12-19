@@ -605,7 +605,7 @@ struct Held {
     given: Option<Vec<m::SessionCopyChat>>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Data {
     /// On a member: by session id.
     #[serde(default)]
@@ -636,37 +636,48 @@ struct Data {
 /// `session-copies.json`'s saves on their way to the disk. A save flushes
 /// the file and its folder (about 10 ms on a Mac), and the central host
 /// saves at every offer, transcript and checkpoint of every session it
-/// holds: the saves made while one is written go to the disk as one.
+/// holds: the saves made while one is written go to the disk as one. A
+/// save is a copy of the data, turned into the file's bytes as it is
+/// written, so the data is not held meanwhile: with chats given away it
+/// can be many megabytes (X73).
 #[derive(Default)]
-struct Saves {
+struct Saves<T = Data> {
     /// The number of the latest save.
     next: std::sync::atomic::AtomicU64,
     /// The latest save not written yet, by number.
-    pending: Mutex<Option<(u64, Vec<u8>)>>,
+    pending: Mutex<Option<(u64, T)>>,
     /// Held while writing: the number of the latest save on the disk.
     written: Mutex<u64>,
 }
 
-impl Saves {
-    /// Queues `bytes` as the latest save, while the data it comes from is
-    /// held, and gives its number.
-    fn queue(&self, bytes: Vec<u8>) -> u64 {
+impl<T> Saves<T> {
+    /// Queues `save` as the latest, while the data it comes from is held,
+    /// and gives its number.
+    fn queue(&self, save: T) -> u64 {
         let n = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        *self.pending.lock().unwrap() = Some((n, bytes));
+        *self.pending.lock().unwrap() = Some((n, save));
         n
     }
 
-    /// Writes to `file` the latest save queued, unless save `n` or a later
-    /// one is on the disk already. A write that fails is said in the log
-    /// and left for the next save to try again, unless a later one is
-    /// already queued.
-    fn flush(&self, n: u64, file: &Path) {
+    /// Writes to `file` the latest save queued, as `bytes` makes it,
+    /// unless save `n` or a later one is on the disk already. All of it
+    /// under the one lock, so an older save never replaces a newer one. A
+    /// write that fails is said in the log and left for the next save to
+    /// try again, unless a later one is already queued.
+    fn flush(&self, n: u64, file: &Path, bytes: impl FnOnce(&T) -> Result<Vec<u8>, String>) {
         let mut written = self.written.lock().unwrap();
         if *written >= n {
             return;
         }
-        let Some((latest, bytes)) = self.pending.lock().unwrap().take() else {
+        let Some((latest, save)) = self.pending.lock().unwrap().take() else {
             return;
+        };
+        let bytes = match bytes(&save) {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::warn!("cannot save {}: {e}", file.display());
+                return;
+            }
         };
         // The fixed temp file saves used before SAN-17 N-3, readable by
         // others when one was cut off: a file or link, never a folder.
@@ -680,10 +691,20 @@ impl Saves {
             Ok(()) => *written = latest,
             Err(e) => {
                 tracing::warn!("cannot save {}: {e:#}", file.display());
-                self.pending.lock().unwrap().get_or_insert((latest, bytes));
+                self.pending.lock().unwrap().get_or_insert((latest, save));
             }
         }
     }
+}
+
+/// Saves `data`, held by the caller, to `file` through `saves`: a copy,
+/// numbered while `data` is held so a later number is later data, then
+/// lets go of it before the copy is turned into bytes and written. On
+/// return the file holds this save, or a later one.
+fn save_to(saves: &Saves, file: &Path, data: std::sync::MutexGuard<'_, Data>) {
+    let n = saves.queue(data.clone());
+    drop(data);
+    off_the_runtime(|| saves.flush(n, file, |d| serde_json::to_vec_pretty(d).map_err(|e| e.to_string())));
 }
 
 /// What `file` holds. One that cannot be read is moved aside, never
@@ -1245,17 +1266,7 @@ impl SessionCopies {
     /// disk is flushed. Saves made meanwhile go to the disk as one: each
     /// returns once its own, or a later one, is there.
     fn save(&self, data: std::sync::MutexGuard<'_, Data>) {
-        let bytes = match serde_json::to_vec_pretty(&*data) {
-            Ok(b) => b,
-            Err(e) => {
-                tracing::warn!("cannot save {}: {e}", self.file.display());
-                return;
-            }
-        };
-        // Numbered while `data` is held, so a later number is later data.
-        let n = self.saves.queue(bytes);
-        drop(data);
-        self.saves.flush(n, &self.file);
+        save_to(&self.saves, &self.file, data);
     }
 
     /// Where the central host keeps its copy of `session`, once made.
@@ -3166,11 +3177,108 @@ mod tests {
         assert!(too_long(&a_chat_over_one_answer(), &[]));
     }
 
+    /// Copies data holding `sessions` sessions given away, each with a chat
+    /// of 6 MB, as a central host keeps them until their owners open them.
+    fn data_with_given_chats(sessions: usize) -> Data {
+        let mut data = Data::default();
+        for i in 0..sessions {
+            let chat = serde_json::json!({
+                "terminal": 3,
+                "state": { "status": "done", "items": [{ "id": "m1", "kind": "assistant", "ts": 1, "text": "x".repeat(6_000_000) }] },
+            });
+            let held = Held { owner: "book".into(), given: Some(vec![serde_json::from_value(chat).unwrap()]), ..Default::default() };
+            data.held.insert(format!("session-{i}"), held);
+        }
+        data
+    }
+
+    #[test]
+    fn saves_from_many_threads_leave_the_latest_data_on_the_disk() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("session-copies.json");
+        let saves = Saves::default();
+        let data = Mutex::new(Data::default());
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for _ in 0..40 {
+                        let mut d = data.lock().unwrap();
+                        *d.forced.entry("fix-cart".into()).or_insert(0) += 1;
+                        save_to(&saves, &file, d);
+                    }
+                });
+            }
+        });
+        // 8 threads, 40 saves each.
+        assert_eq!(load(&file).forced.get("fix-cart"), Some(&320));
+    }
+
+    #[test]
+    fn a_big_save_lets_go_of_the_data_before_it_writes() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("session-copies.json");
+        let saves = Saves::default();
+        let data = Mutex::new(data_with_given_chats(4));
+        let (held, holding) = std::sync::mpsc::channel();
+        let waited = std::thread::scope(|s| {
+            s.spawn(|| {
+                let d = data.lock().unwrap();
+                held.send(()).unwrap();
+                save_to(&saves, &file, d);
+            });
+            holding.recv().unwrap();
+            let asked = std::time::Instant::now();
+            drop(data.lock().unwrap());
+            asked.elapsed()
+        });
+        assert!(waited < std::time::Duration::from_millis(200), "waited {waited:?} for the data");
+        assert_eq!(load(&file).held.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_big_save_on_a_current_thread_runtime_reaches_the_disk() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("session-copies.json");
+        let data = Mutex::new(data_with_given_chats(2));
+        save_to(&Saves::default(), &file, data.lock().unwrap());
+        assert_eq!(load(&file).held.len(), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_big_save_on_a_multi_thread_runtime_reaches_the_disk() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("session-copies.json");
+        let data = Mutex::new(data_with_given_chats(2));
+        save_to(&Saves::default(), &file, data.lock().unwrap());
+        assert_eq!(load(&file).held.len(), 2);
+    }
+
+    #[test]
+    fn a_save_cut_off_half_way_leaves_the_last_whole_file() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("session-copies.json");
+        // The last whole save, and the temp file of the next one, which a
+        // kill -9 cut off half way a minute ago.
+        std::fs::write(&file, "{\"forced\":{\"fix-cart\":2}}").unwrap();
+        let stray = home.path().join("session-copies.json.0123456789abcdef0123456789abcdef.tmp");
+        std::fs::write(&stray, "{\"forced\":{\"fix-ca").unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&stray).unwrap().set_modified(old).unwrap();
+        let data = Mutex::new(load(&file));
+        assert_eq!(data.lock().unwrap().forced.get("fix-cart"), Some(&2));
+        // The daemon's first save takes no notice of it, and clears it.
+        data.lock().unwrap().forced.insert("fix-cart".into(), 3);
+        save_to(&Saves::default(), &file, data.lock().unwrap());
+        assert_eq!(load(&file).forced.get("fix-cart"), Some(&3));
+        assert!(!stray.exists());
+    }
+
     #[test]
     fn saves_queued_while_one_is_written_go_to_the_disk_as_the_latest_and_a_failed_one_is_tried_again() {
         let home = tempfile::tempdir().unwrap();
         let file = home.path().join("session-copies.json");
-        let saves = Saves::default();
+        let saves = Saves::<Vec<u8>>::default();
+        let as_is = |b: &Vec<u8>| Ok(b.clone());
         // What a save cut off left before SAN-17 N-3, readable by others:
         // gone with the first save; a folder there is left.
         let old = home.path().join("session-copies.tmp");
@@ -3178,24 +3286,24 @@ mod tests {
         let first = saves.queue(b"{\"held\":{}}".to_vec());
         let second = saves.queue(b"{\"held\":{\"fix-cart\":{}}}".to_vec());
         // The first to write writes the latest; the other has nothing left.
-        saves.flush(first, &file);
+        saves.flush(first, &file, as_is);
         assert!(std::fs::symlink_metadata(&old).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"{\"held\":{\"fix-cart\":{}}}");
         // This user's alone to read (SAN-17 N-3).
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
         std::fs::remove_file(&file).unwrap();
-        saves.flush(second, &file);
+        saves.flush(second, &file, as_is);
         assert!(!file.exists());
 
         // A folder nothing can be written in: the save stays queued for
         // the next one.
         std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
         let third = saves.queue(b"{\"forced\":{\"fix-cart\":2}}".to_vec());
-        saves.flush(third, &file);
+        saves.flush(third, &file, as_is);
         assert!(!file.exists());
         std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        saves.flush(third, &file);
+        saves.flush(third, &file, as_is);
         assert_eq!(std::fs::read(&file).unwrap(), b"{\"forced\":{\"fix-cart\":2}}");
     }
 
