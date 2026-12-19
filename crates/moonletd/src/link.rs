@@ -1992,8 +1992,16 @@ pub fn attach_account(daemon: &Arc<crate::daemon::Daemon>) {
     });
     // A host with no central host of its own is its account's central
     // host: it referees the records that act as permissions (X89, X74).
-    if daemon.link.info().central.is_none() {
+    let central = daemon.link.info().central.is_none();
+    if central {
         daemon.sessions.referee_permissions(None);
+    }
+    // Account-wide Git settings kept in git.toml before X55 made them the
+    // account's: the central host brings its own, a member only its
+    // branch prefix, each only where the account holds none yet.
+    let own = moonlet_core::git_settings::load(&moonlet_core::git_settings::path());
+    if let Err(e) = daemon.sessions.seed_git_settings(&own, central) {
+        tracing::warn!("cannot bring this host's Git settings into the account: {e:#}");
     }
 }
 
