@@ -2885,8 +2885,10 @@ impl Daemon {
                     let pack = if bytes.is_empty() { None } else { Some(conn.send_pack(&bytes)?) };
                     ok(m::SessionTranscriptFetched { pack })
                 } else if method == m::SESSION_CHAT_FETCH {
-                    let chat = self.session_copies.given_chat(&worker, &params(p)?)?;
-                    ok(m::SessionChatFetched { pack: conn.send_pack(&chat)? })
+                    let r = params(p)?;
+                    // Many megabytes: built off the runtime (X73).
+                    let pack = crate::session_copies::off_the_runtime(|| conn.send_pack(&self.session_copies.given_chat(&worker, &r)?))?;
+                    ok(m::SessionChatFetched { pack })
                 } else if method == m::SESSION_EVENT {
                     ok(self.session_copies.event_offered(&worker, params(p)?)?)
                 } else if method == m::SESSION_CHECKPOINT {
