@@ -386,6 +386,15 @@ test("a seed session is created in its workspace, on one of that workspace's pro
   assert.throws(() => sessionParams({ key: "X", project: "ledger", name: "Elsewhere" }, "w-alpha", projects), /session X: ledger is not a project of this workspace/);
 });
 
+test("a seed session cannot replace the workspace or project the seed checked", async () => {
+  const { sessionParams } = await seedLib();
+  const projects = { storefront: "p-store" };
+  assert.deepEqual(
+    sessionParams({ key: "CC", project: "storefront", name: "Checkout", workspace_id: "w-other", project_id: "p-stale" }, "w-alpha", projects),
+    { name: "Checkout", workspace_id: "w-alpha", project_id: "p-store" },
+  );
+});
+
 test("the seed refuses two things under one key, so ids.sh never loses one", async () => {
   const { addId } = await seedLib();
   const ids = {};

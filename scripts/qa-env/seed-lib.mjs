@@ -15,10 +15,11 @@ export function pageBytes(page, listener) {
 export const urlsIn = (bytes) => bytes.toString('latin1').match(/https?:\/\/[^\s)"'>]+|mailto:[^\s)]+/gi) ?? [];
 
 // session.create's params for a seed session { key, project, ...rest }: rest (name,
-// branch, agent, prompt…) as given, on that workspace's project of that name.
+// branch, agent, prompt…) as given, on that workspace's project of that name. The
+// workspace and project checked here are the ones used: rest cannot name others.
 export function sessionParams({ key, project, ...rest }, workspaceId, projects) {
   if (!Object.hasOwn(projects, project)) throw new Error(`session ${key}: ${project} is not a project of this workspace`);
-  return { workspace_id: workspaceId, project_id: projects[project], ...rest };
+  return { ...rest, workspace_id: workspaceId, project_id: projects[project] };
 }
 
 // Records a seeded id under its key for ids.sh, refusing a key used twice (a teammate
