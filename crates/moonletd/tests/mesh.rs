@@ -744,6 +744,7 @@ async fn a_line_that_starts_with_cd_runs_its_command_in_that_folder_on_another_h
     let repo = tempfile::tempdir().unwrap();
     let session = book_session(&book, repo.path()).await;
     mini_takes(&mini, true).await;
+    member_sees_mini_take(&book).await;
     let worktree = std::path::PathBuf::from(session["path"].as_str().unwrap());
     std::fs::create_dir_all(worktree.join("web")).unwrap();
     std::fs::write(worktree.join("web/package.json"), "{}\n").unwrap();
@@ -792,8 +793,23 @@ async fn mini_takes(mini: &Daemon, heavy: bool) {
             json!({ "worker": MINI, "heavy": heavy }),
         )
         .await;
-    within(Duration::from_secs(30), "studio-mini's switch", || async {
+    within(Duration::from_secs(3), "studio-mini's switch", || async {
         own(mini).await.0 == heavy
+    })
+    .await;
+}
+
+/// Waits until `member` counts studio-mini among the hosts that take heavy
+/// commands, and reaches it: its link to the central host is up and its own
+/// view of the account's worker settings has studio-mini's switch on.
+/// `mini_takes` waits only for studio-mini's own switch; a command routed
+/// before the member knows leaves studio-mini out of its candidates and runs
+/// on the member itself ("every host is full ... Running on ... anyway").
+async fn member_sees_mini_take(member: &Daemon) {
+    within(Duration::from_secs(30), "the member sees studio-mini take heavy commands", || async {
+        let info: Value = member.call("link.get", json!({})).await;
+        info["state"]["kind"] == json!("connected")
+            && settings(member).await.iter().any(|(id, _, heavy, _)| id == MINI && *heavy)
     })
     .await;
 }
