@@ -7851,7 +7851,10 @@ async fn a_bring_whose_central_host_goes_silent_for_good_ends_after_30_s() {
     let brought = tokio::time::timeout(Duration::from_secs(60), book.try_call("session.bring", json!({ "session": made["id"] }))).await;
     let took = asked.elapsed();
     assert!(matches!(brought, Ok(Err(_))), "the bring answered {brought:?} after {took:?}");
-    assert!(took >= Duration::from_secs(28) && took < Duration::from_secs(45), "the bring ended after {took:?}");
+    // The 30 s count from the last byte the MacBook heard, which can be a
+    // ping some seconds before the bring was asked: at least 15 s only
+    // shows the bring was not cut off at the 2 s check of the link.
+    assert!(took >= Duration::from_secs(15) && took < Duration::from_secs(45), "the bring ended after {took:?}");
 }
 
 #[tokio::test]
