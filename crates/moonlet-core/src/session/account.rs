@@ -164,14 +164,17 @@ fn by_home(c: &Change, homes: &Homes) -> bool {
 }
 
 /// Each teammate's home in `log` (X127), whose central host is `referee`
-/// once it referees permissions. The first home is the oldest `home` that
-/// names its own author: the host that hired the teammate. After that, a
-/// `home` counts only from the central host, and the later stamp wins. A
-/// home names a member, a worker id that owns a log in the account: a
-/// cloud machine never does (X63), so it is never a home.
+/// once it referees permissions. The first home is the `home` that names
+/// its own author: the host that hired the teammate. A stamp is its
+/// author's word, so the oldest of two such claims proves nothing: a first
+/// home two hosts claim counts for neither. After that, a `home` counts
+/// only from the central host, and the later stamp wins. A home names a
+/// member, a worker id that owns a log in the account: a cloud machine
+/// never does (X63), so it is never a home.
 fn teammate_homes(log: &Log, referee: Option<&str>) -> Homes {
     let members: BTreeSet<String> = log.version().keys().filter_map(|n| log_owner(n)).map(String::from).collect();
     let mut first: Map<&str, &Change> = Map::new();
+    let mut claimed_twice: BTreeSet<&str> = BTreeSet::new();
     let mut moved: Map<&str, &Change> = Map::new();
     for c in log.changes_of(TEAMMATE_ACCESS) {
         let ChangeOp::Set { field, value } = &c.op else { continue };
@@ -181,7 +184,9 @@ fn teammate_homes(log: &Log, referee: Option<&str>) -> Homes {
         }
         if author == to {
             let slot = first.entry(c.id.as_str()).or_insert(c);
-            if c.stamp < slot.stamp {
+            if log_owner(&slot.stamp.member) != Some(author) {
+                claimed_twice.insert(c.id.as_str());
+            } else if c.stamp < slot.stamp {
                 *slot = c;
             }
         }
@@ -192,6 +197,7 @@ fn teammate_homes(log: &Log, referee: Option<&str>) -> Homes {
             }
         }
     }
+    first.retain(|id, _| !claimed_twice.contains(id));
     let mut latest = first;
     for (id, c) in moved {
         let slot = latest.entry(id).or_insert(c);
@@ -548,6 +554,20 @@ pub fn new_routine_id() -> String {
     new_id()
 }
 
+/// Each teammate's latest pause in `log` (X127), by id: the latest
+/// `paused_at` any member wrote, none dated after its own change. Every
+/// member pauses; none takes a pause back by writing an older one.
+fn latest_pauses(log: &Log) -> Map<&str, u64> {
+    let mut out: Map<&str, u64> = Map::new();
+    for c in log.changes_of(TEAMMATE) {
+        let ChangeOp::Set { field, value } = &c.op else { continue };
+        let Some(at) = value.as_u64().filter(|at| field == "paused_at" && *at <= c.stamp.ms) else { continue };
+        let slot = out.entry(c.id.as_str()).or_insert(at);
+        *slot = (*slot).max(at);
+    }
+    out
+}
+
 /// The team as the account log holds it (X127): nothing reads it yet.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TeamOnLog {
@@ -628,6 +648,7 @@ fn team_in(log: &Log) -> TeamOnLog {
     use moonlet_proto::types::WorkspaceColor;
     let homes = teammate_homes(log, permission_gate(log).map(|(_, referee)| referee));
     let access = permission_records(log, TEAMMATE_ACCESS);
+    let pauses = latest_pauses(log);
     let workspaces = first_values(log, TEAMMATE, "workspace");
     let get = |kind: RecordKind, r: Option<&Record>, f: &str| r.and_then(|r| r.get(f)).and_then(|v| team_value(kind, f, v));
     let text = |kind: RecordKind, r: Option<&Record>, f: &str| get(kind, r, f).and_then(|v| v.as_str().map(String::from));
@@ -657,7 +678,7 @@ fn team_in(log: &Log) -> TeamOnLog {
             effort: text(TEAMMATE, r, "effort"),
             reports_to: text(TEAMMATE, r, "reports_to").filter(|b| !b.is_empty()),
             hired_at: number(TEAMMATE, r, "hired_at").unwrap_or(0),
-            paused: number(TEAMMATE, r, "paused_at").unwrap_or(0) > resumed,
+            paused: pauses.get(id.as_str()).copied().unwrap_or(0) > resumed,
             home: homes.get(id).cloned(),
             access: AccessOnLog {
                 mode: text(TEAMMATE_ACCESS, a, "mode"),
@@ -1630,8 +1651,9 @@ impl SessionManager {
             if !t.paused {
                 return Ok(Vec::new());
             }
-            let now = now_ms();
-            Ok(vec![log.set(now, TEAMMATE_ACCESS, id, "resumed_at", json!(now))])
+            // After the latest pause, though a member dated it ahead.
+            let at = now_ms().max(latest_pauses(now_log).get(id).map_or(0, |p| p + 1));
+            Ok(vec![log.set(now_ms(), TEAMMATE_ACCESS, id, "resumed_at", json!(at))])
         })
     }
 
@@ -4405,8 +4427,9 @@ mod tests {
 
     /// X127: a teammate's first home is the host that hired it, named by
     /// itself; a first home naming another host never counts. After the
-    /// hire, a member's home change counts nowhere, and the central
-    /// host's counts everywhere.
+    /// hire, a member's home change never makes it the home: a second
+    /// claim leaves the teammate with none. The central host's counts
+    /// everywhere.
     #[tokio::test]
     async fn a_teammates_home_is_the_host_that_hired_it_and_only_the_central_host_moves_it() {
         let (_homes, mini, book, air) = refereed_account().await;
@@ -4417,11 +4440,14 @@ mod tests {
         put(&air, t, "teammate_access", "t1", "home", serde_json::json!("book"));
         hired_by_hand(&book, t + 1, "t2", "ws", "Noa");
         sync_all(&mini, &book, &air);
-        put(&air, t + 2, "teammate_access", "t2", "home", serde_json::json!("air"));
-        sync_all(&mini, &book, &air);
         for m in [&mini, &book, &air] {
             assert_eq!(on_log(m, "t1").unwrap().home, None);
             assert_eq!(on_log(m, "t2").unwrap().home.as_deref(), Some("book"));
+        }
+        put(&air, t + 2, "teammate_access", "t2", "home", serde_json::json!("air"));
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            assert_eq!(on_log(m, "t2").unwrap().home, None);
         }
         put(&mini, t + 3, "teammate_access", "t2", "home", serde_json::json!("air"));
         sync_all(&mini, &book, &air);
@@ -4805,6 +4831,61 @@ mod tests {
         put(&book, now_ms() + 1_000, "teammate_access", "boss", "reports_to", serde_json::json!("t1"));
         sync_all(&mini, &book, &air);
         assert_eq!(on_log(&mini, "boss").unwrap().reports_to, None);
+    }
+
+    /// X127: a stamp is its author's word. A member that writes a home
+    /// naming itself, dated before the hire, does not become the home: a
+    /// first home two hosts claim counts for neither, and the teammate's
+    /// access counts only from the central host until it names a home.
+    #[tokio::test]
+    async fn a_home_a_member_claims_with_an_older_stamp_makes_it_no_home() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        hire(&book, "t1", "ws", "Mira", serde_json::json!({}));
+        sync_all(&mini, &book, &air);
+        put(&air, 1, "teammate_access", "t1", "home", serde_json::json!("air"));
+        put(&air, now_ms() + 1_000, "teammate_access", "t1", "spend_per_day", serde_json::json!(500.0));
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            let t = on_log(m, "t1").unwrap();
+            assert_eq!((t.home, t.access.spend_per_day), (None, Some(20.0)));
+        }
+        put(&mini, now_ms() + 2_000, "teammate_access", "t1", "home", serde_json::json!("book"));
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            assert_eq!(on_log(m, "t1").unwrap().home.as_deref(), Some("book"));
+        }
+    }
+
+    /// X127: no member takes a pause back. A `paused_at` written later but
+    /// dated before the pause leaves the teammate paused; one dated after
+    /// its own change reads as never set; and the home resumes one dated
+    /// ahead with its change.
+    #[tokio::test]
+    async fn a_member_cannot_take_a_pause_back_by_writing_an_older_one() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        hire(&book, "t1", "ws", "Mira", serde_json::json!({}));
+        sync_all(&mini, &book, &air);
+        air.pause_on_log("t1").unwrap();
+        put(&air, now_ms() + 1_000, "teammate", "t1", "paused_at", serde_json::json!(0));
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            assert!(on_log(m, "t1").unwrap().paused);
+        }
+        book.resume_on_log("t1").unwrap();
+        let ahead = now_ms() + 3_600_000;
+        put(&air, ahead - 1, "teammate", "t1", "paused_at", serde_json::json!(ahead + 864_000_000));
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            assert!(!on_log(m, "t1").unwrap().paused);
+        }
+        put(&air, ahead, "teammate", "t1", "paused_at", serde_json::json!(ahead));
+        sync_all(&mini, &book, &air);
+        assert!(on_log(&book, "t1").unwrap().paused);
+        book.resume_on_log("t1").unwrap();
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            assert!(!on_log(m, "t1").unwrap().paused);
+        }
     }
 
     #[tokio::test]
