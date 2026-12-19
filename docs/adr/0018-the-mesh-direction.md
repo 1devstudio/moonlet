@@ -1,7 +1,7 @@
 # ADR 0018: Hosts form a mesh: the team, its files and its settings are the same on every host, and the centre can move
 
 - **Status:** proposed (2026-12-19); its first slice is Step 2 (1DE-79), "the same team on every host"
-- **Changes:** [ADR 0014](0014-one-account-across-hosts.md)'s "The user picks it and can move it to another member later" (once step 4 is built, the user ranks the hosts and the highest-ranked host that is up acts as the central host), its "If the central host itself is offline, the phone shows that, and nothing else: the user accepts this" (the phone then tries the members in rank order), its "Members exchange the changes the other has not seen through the central host" (members also link to each other directly), and its "Every member holds every secret moonlet owns" (a teammate's token stays on its host). [X89](../specs/X89-every-host-runs-heavy-commands.md)'s "Direct links between members can come later" (they become the direction). [X127](../specs/X127-teammates.md)'s `team.json`, "the teammates of this host, and each one's secret": the teammate list is the account's, and only the secret stays on its host.
+- **Changes:** [ADR 0014](0014-one-account-across-hosts.md)'s "The user picks it and can move it to another member later" (once step 4 is built, the user ranks the hosts and the highest-ranked host that is up acts as the central host), its "If the central host itself is offline, the phone shows that, and nothing else: the user accepts this" (the phone then tries the members in rank order), its "Members exchange the changes the other has not seen through the central host" (members also link to each other directly), and its "Every member holds every secret moonlet owns" (a teammate's token stays on its host). Whether a phone paired with every member puts new secrets on each member is left to step 4's ADR. [X89](../specs/X89-every-host-runs-heavy-commands.md)'s "Direct links between members can come later" (they become the direction). [X127](../specs/X127-teammates.md)'s `team.json`, "the teammates of this host, and each one's secret": the teammate list is the account's, and only the secret stays on its host.
 - **Builds on:** [ADR 0014](0014-one-account-across-hosts.md) (members, the central host, the account log, "trust is the weakest member's"), [ADR 0015](0015-sessions-follow-the-user.md) (sessions follow the user), [X142](../specs/X142-team-wiki.md) (the team wiki's folder sync, shipped in 0.2.11) and [X89](../specs/X89-every-host-runs-heavy-commands.md) (which names the central host as a single point and direct links as the direction).
 
 ## Context
@@ -32,7 +32,7 @@ Today the account log, session ownership, hand-over, ranking for heavy commands,
 All decided by the user on 2026-12-05.
 
 - **Every host writes.** There is no owner with read-only copies of team data.
-- **The teammate list, `TEAM.md` and each teammate's whole folder are the same on every host,** through the account log and the folder sync that X142 introduced. Not only `memory/`.
+- **The teammate list, `TEAM.md` and each teammate's whole folder are the same on every host,** through the account log and the folder sync that X142 introduced, within a list of allowed paths, and a teammate's folder is offered only by its home host, except `MEMORY.md` and `TEAM.md`. Not only `memory/`.
 - **Nightly copies live on the central host** and sync to all hosts.
 
 ### Teammates run like sessions
@@ -89,6 +89,9 @@ Each one is useful on its own.
 
 ## Consequences
 
-- **Trust is the weakest member's** (ADR 0014). A member can steer a teammate on every host through its memory and notes, as the wiki already can. Fields that widen what a teammate may reach or spend count only from the central host or the teammate's home host.
+- **Trust is the weakest member's** (ADR 0014). A member can steer a teammate on every host through its memory and notes, as the wiki already can. Two kinds of field count from the centre alone: a teammate's access fields, which widen what it may reach or spend, and the Git archive settings. They count from the central host. The access fields also count from the teammate's home host.
+- **The central host's word stands for the user's.** Setup approvals, the team and wiki switches, purges, the Git archive settings and a teammate's access fields count because the central host wrote them, and today the user picks that host. Step 4 keeps that: only the user sets the ranking, a host standing in as centre does not get the right to write those permissions, and step 4 gets its own ADR and a security read before any code.
+- **A routine run away from its teammate's home has no more access than at home.** It runs with at most the teammate's access fields, no write folders and only the connectors the user confirmed on that host. Step 3 says how.
 - **Secrets stay put.** A teammate's token and its write folders never leave their host.
 - **The centre is still a single point until step 4.** While the central host is away, nothing is exchanged, and each host works on its own copy.
+- Steps 4 and 6 bring new surfaces: members that listen for each other, a phone paired with every member, and sign-ins forwarded between devices. Each gets a security read before code.
