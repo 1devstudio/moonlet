@@ -1887,6 +1887,7 @@ impl SessionManager {
     }
 
     pub fn hire_teammate(&self, req: TeamHire) -> Result<Teammate> {
+        self.team_changes_here(&req.workspace)?;
         crate::chat::check_mode(req.mode.as_deref())?;
         self.check_team_projects(&req.workspace, &req.project_ids)?;
         let t = self.team.hire(req, new_id(), now_ms())?;
@@ -1902,6 +1903,7 @@ impl SessionManager {
         }
         let relaunch = req.chat_mode.is_some() || req.write_dirs.is_some() || req.connectors.is_some() || req.edits_team.is_some();
         let now = self.team.get(&req.id).with_context(|| format!("no teammate {}", req.id))?;
+        self.team_changes_here(&now.workspace)?;
         if let Some(dirs) = req.write_dirs.take() {
             req.write_dirs = Some(self.checked_write_dirs(dirs, &now.write_dirs)?);
         }
@@ -2314,6 +2316,9 @@ impl SessionManager {
 
     /// Lets a teammate go and ends its chat. The sessions it started stay.
     pub fn let_go_teammate(&self, id: &str) -> Result<()> {
+        if let Some(t) = self.team.get(id) {
+            self.team_changes_here(&t.workspace)?;
+        }
         let chats = self.team.get(id).map(|t| self.chats_of(&t)).unwrap_or_default();
         let t = self.team.let_go(id)?;
         // Out of its channels, each told (ADR 0017); an archived one just

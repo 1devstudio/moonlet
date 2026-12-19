@@ -100,6 +100,16 @@ impl SessionManager {
         self.bring_team_on_log(&own, &known, &self.team.gone_in(workspaces))
     }
 
+    /// Refuses to change the team of workspace `workspace` while its team
+    /// is the account log's (X127): this version reads it from the log,
+    /// and writing to it comes next.
+    pub(super) fn team_changes_here(&self, workspace: &str) -> Result<()> {
+        if self.team.is_synced(workspace) {
+            bail!("team sync is on for this workspace, and this version of moonlet does not change a synced team yet");
+        }
+        Ok(())
+    }
+
     /// Refuses to run teammate `t` here unless this host is its home
     /// (X127): with team sync on, its chat, its routines and its nightly
     /// pass run only there. One with no home runs nowhere.
@@ -435,5 +445,28 @@ mod tests {
             assert_eq!(m.teammate_chat(&mira.id, bin).unwrap_err().to_string(), "Mira has no home: ask the central host to name one");
             assert_eq!(m.run_due_routines(nine, 0), 0);
         }
+    }
+
+    /// X127: with team sync on, this version only reads the team from the
+    /// log: hiring, changing and letting go are refused with the reason,
+    /// and nothing changes. A workspace without team sync is as before.
+    #[tokio::test]
+    async fn with_team_sync_on_the_team_is_not_changed_here_yet() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        let mira = hire(&h.mini, "Mira");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        let why = "team sync is on for this workspace, and this version of moonlet does not change a synced team yet";
+        let e = h.mini.hire_teammate(TeamHire { workspace: ws(&h.mini), name: "Noa".into(), role: "QA".into(), ..Default::default() }).unwrap_err();
+        assert_eq!(e.to_string(), why);
+        let e = h.mini.update_teammate(TeamUpdate { id: mira.id.clone(), paused: Some(true), ..Default::default() }, bin).unwrap_err();
+        assert_eq!(e.to_string(), why);
+        assert_eq!(h.mini.let_go_teammate(&mira.id).unwrap_err().to_string(), why);
+        let t = h.mini.list_team();
+        assert_eq!((t.len(), t[0].paused), (1, false));
+        let other = h.mini.create_workspace(WorkspaceCreate { name: "Other".into(), color: WorkspaceColor::Blue, move_sections: vec![], claude_profile: None }).unwrap();
+        let noa = h.mini.hire_teammate(TeamHire { workspace: other.id, name: "Noa".into(), role: "QA".into(), ..Default::default() }).unwrap();
+        h.mini.update_teammate(TeamUpdate { id: noa.id.clone(), paused: Some(true), ..Default::default() }, bin).unwrap();
+        h.mini.let_go_teammate(&noa.id).unwrap();
     }
 }
