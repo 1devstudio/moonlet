@@ -951,3 +951,33 @@ test("rpc.mjs chat prints the reply when the daemon left the oldest items out of
   assert.match(r.out, /\[user\] again\?\n\[assistant\] yes, again/);
   assert.doesNotMatch(r.out, /\[assistant\] older/);
 });
+
+const WD = fileURLToPath(new URL("./qa-env/desktop/wd.mjs", import.meta.url));
+
+// A WebDriver server that answers a session's title and nothing else; `stuck` hears
+// each request it leaves unanswered, and when the client gives it up.
+async function stuckWebDriver(t) {
+  const stuck = { seen: 0, dropped: 0 };
+  const server = http.createServer((req, res) => {
+    if (req.url.endsWith("/title")) { res.writeHead(200, { "content-type": "application/json" }); return res.end('{"value":"app"}'); }
+    stuck.seen++;
+    res.on("close", () => stuck.dropped++);
+  }).listen(0, "127.0.0.1");
+  await new Promise((r) => server.once("listening", r));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  return { stuck, port: server.address().port };
+}
+
+test("wd.mjs waitFor times out while its check is still waiting for an answer, and drops that request", async (t) => {
+  const { dir } = scratch(t);
+  fs.writeFileSync(path.join(dir, "wd-session.txt"), "s1");
+  const { stuck, port } = await stuckWebDriver(t);
+  const script = `import * as wd from ${JSON.stringify(WD)};
+    const t = Date.now();
+    await wd.waitFor(() => wd.ex("return 1"), 500, 50).catch((e) => console.log("rejected after", Date.now() - t < 5000 ? "the deadline" : "too long", e.message));`;
+  const r = await node("--input-type=module", ["-e", script], { QA_ROOT: dir, WD_PORT: String(port) });
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /^rejected after the deadline timed out: /);
+  assert.equal(stuck.seen, 1);
+  assert.equal(stuck.dropped, 1);
+});
