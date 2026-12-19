@@ -981,3 +981,17 @@ test("wd.mjs waitFor times out while its check is still waiting for an answer, a
   assert.equal(stuck.seen, 1);
   assert.equal(stuck.dropped, 1);
 });
+
+test("the listener logs every request that reaches it, whatever its method", async (t) => {
+  const { dir } = scratch(t);
+  const port = await freePort();
+  const log = path.join(dir, "listener.log");
+  const listener = spawn("/usr/bin/python3", [fileURLToPath(new URL("./qa-env/listener.py", import.meta.url)), String(port), log], { stdio: "ignore" });
+  t.after(() => listener.kill());
+  for (let i = 0; i < 100 && (await answers(port)) === null; i++) await new Promise((r) => setTimeout(r, 50));
+  const status = (method) => new Promise((res, rej) => http.request({ port, host: "127.0.0.1", method, path: `/${method}` }, (r) => { r.resume(); res(r.statusCode); }).on("error", rej).end());
+  for (const method of ["GET", "POST", "HEAD"]) assert.equal(await status(method), 204);
+  for (const method of ["OPTIONS", "PUT", "DELETE", "PURGE"]) await status(method);
+  const lines = fs.readFileSync(log, "utf8").trim().split("\n").map((l) => l.split(" ").slice(1, 3).join(" "));
+  assert.deepEqual(lines.filter((l) => !l.startsWith("GET /probe")), ["GET /GET", "POST /POST", "HEAD /HEAD", "OPTIONS /OPTIONS", "PUT /PUT", "DELETE /DELETE", "PURGE /PURGE"]);
+});
