@@ -1106,3 +1106,81 @@ test("restart-daemon leaves the running daemon alone when the replacement is not
   process.kill(d.process.pid, 0);
   assert.equal(fs.readFileSync(path.join(d.root, "pids", "daemon.pid"), "utf8").trim(), String(d.process.pid));
 });
+
+const GUARD = fileURLToPath(new URL("./qa-env/desktop/guard.mjs", import.meta.url));
+const FRONT_WATCH = fileURLToPath(new URL("./qa-env/desktop/front-watch.sh", import.meta.url));
+// As ps prints it, which up records as it is.
+const startOf = (pid) => spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8" }).stdout.replace(/\n$/, "");
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+// The run folder of a desktop app that is a process of the test's own: pids/app.pid,
+// and pids/app.start (its start time, as up records it) unless `start` says another.
+async function appRun(t, { start } = {}) {
+  const { dir } = scratch(t);
+  for (const d of ["logs", "pids"]) fs.mkdirSync(path.join(dir, d));
+  const app = await running(t, {});
+  fs.writeFileSync(path.join(dir, "pids", "app.pid"), `${app.pid}\n`);
+  fs.writeFileSync(path.join(dir, "pids", "app.start"), `${start ?? startOf(app.pid)}\n`);
+  fs.writeFileSync(path.join(dir, "wd-session.txt"), "s1");
+  return { dir, app, stopped: () => fs.existsSync(path.join(dir, "STOPPED")) };
+}
+// A pid's start time that is not the app's: a process that came after it, on the same pid.
+const ANOTHER_START = "Mon Jan  1 00:00:00 2001";
+
+// A WebDriver server for guard.mjs: document.hasFocus() is `focus`, or the request fails.
+async function focusWebDriver(t, focus) {
+  const server = http.createServer((req, res) => {
+    req.resume();
+    const reply = (status, value) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify({ value })); };
+    if (req.url.endsWith("/execute/sync")) return focus === "error" ? reply(500, { error: "javascript error", message: "page is gone" }) : reply(200, focus);
+    reply(200, req.method === "GET" ? "app" : null);
+  }).listen(0, "127.0.0.1");
+  await new Promise((r) => server.once("listening", r));
+  t.after(() => server.close());
+  return String(server.address().port);
+}
+
+test("guard stops the app by its pid when the page has focus, and says so", async (t) => {
+  const a = await appRun(t);
+  const r = await node(GUARD, ["step 1"], { QA_ROOT: a.dir, WD_PORT: await focusWebDriver(t, true) });
+  assert.equal(r.code, 3, r.out);
+  for (let i = 0; i < 100 && alive(a.app.pid); i++) await new Promise((res) => setTimeout(res, 50));
+  assert.equal(alive(a.app.pid), false);
+  assert.match(fs.readFileSync(path.join(a.dir, "STOPPED"), "utf8"), /hasFocus true at step 1/);
+});
+
+test("guard does not signal a pid that is no longer the app it started", async (t) => {
+  const a = await appRun(t, { start: ANOTHER_START });
+  const r = await node(GUARD, ["step 1"], { QA_ROOT: a.dir, WD_PORT: await focusWebDriver(t, true) });
+  assert.equal(r.code, 3, r.out);
+  assert.equal(alive(a.app.pid), true);
+  assert.match(fs.readFileSync(path.join(a.dir, "STOPPED"), "utf8"), /hasFocus true at step 1/);
+  assert.match(fs.readFileSync(path.join(a.dir, "logs", "focus.log"), "utf8"), /the app is gone: pid \d+ is not the app up started, left alone/);
+});
+
+// front-watch.sh on a run folder, with an lsappinfo that says `front` is the front app's pid.
+async function watching(t, a, front) {
+  const bin = path.join(a.dir, "fake-bin");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, "lsappinfo"), `#!/bin/sh\n[ "$1" = front ] && { echo ASN:0x1; exit; }\ncase "$3" in name) echo '"LSDisplayName"="Front"' ;; pid) echo '"pid"=${front}' ;; esac\n`, { mode: 0o755 });
+  return run("bash", [FRONT_WATCH, a.dir, "9"], { PATH: `${bin}:/usr/bin:/bin:/usr/sbin` });
+}
+
+test("the front watcher stops the app that came to the front, by its pid", async (t) => {
+  const a = await appRun(t);
+  const w = await watching(t, a, a.app.pid);
+  assert.equal(w.code, 0, w.out);
+  assert.equal(a.stopped(), true);
+  for (let i = 0; i < 100 && alive(a.app.pid); i++) await new Promise((res) => setTimeout(res, 50));
+  assert.equal(alive(a.app.pid), false);
+  assert.match(fs.readFileSync(path.join(a.dir, "logs", "front.log"), "utf8"), /STOP: e2e app in front/);
+});
+
+test("the front watcher leaves another process on the app's old pid alone, and stops watching", async (t) => {
+  const a = await appRun(t, { start: ANOTHER_START });
+  const w = await watching(t, a, a.app.pid);
+  assert.equal(w.code, 0, w.out);
+  assert.equal(alive(a.app.pid), true);
+  assert.equal(a.stopped(), false);
+  assert.match(fs.readFileSync(path.join(a.dir, "logs", "front.log"), "utf8"), /the app is gone: pid \d+ is not the app up started; no longer watching/);
+});

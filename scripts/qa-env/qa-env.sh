@@ -527,6 +527,9 @@ EOF
       base_env
       env -i "${ENVV[@]}" MOONLET_TRACKER_BASE=http://127.0.0.1:9 MOONLET_TRASH_DIR="$ROOT/trash" MOONLET_DOWNLOAD_DIR="$ROOT/downloads" \
         TAURI_WEBDRIVER_PORT="$WD_PORT" MOONLET_LOG=info nohup "$E/moonlet-app" >> "$ROOT/logs/app.log" 2>&1 &
+      # The app's start time goes first: the watcher and guard.mjs signal a pid only while it has it
+      # (a pid is used again after the app exits), and they read app.pid to find the app.
+      ps -o lstart= -p $! > "$ROOT/pids/app.start"
       echo $! > "$ROOT/pids/app.pid"
       for i in $(seq 60); do curl -s -m 1 "http://127.0.0.1:$WD_PORT/status" > /dev/null 2>&1 && break; sleep 0.5; done
       curl -s -m 2 "http://127.0.0.1:$WD_PORT/status" > /dev/null || fail "the app's WebDriver did not answer (logs/app.log)"
