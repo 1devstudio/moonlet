@@ -484,6 +484,70 @@ fn first_values<'a>(log: &'a Log, kind: RecordKind, field: &str) -> Map<&'a str,
     out
 }
 
+/// `fields` of team record `kind` as they go on the log, each value as
+/// [`team_value`] keeps it; refused, whole, for a field that is not of
+/// `kind`, one in `own` that a step of its own sets, or a value that does
+/// not fit.
+fn team_changes(kind: RecordKind, fields: &serde_json::Map<String, Value>, own: &[&str]) -> Result<Vec<(String, Value)>> {
+    let mut out = Vec::new();
+    for (field, value) in fields {
+        if !team_fields(kind).contains(&field.as_str()) || own.contains(&field.as_str()) {
+            bail!("{field} is not changed this way");
+        }
+        let Some(kept) = team_value(kind, field, value) else { bail!("{value} cannot be a {} {field}", match kind {
+            ROUTINE => "routine's",
+            _ => "teammate's",
+        }) };
+        out.push((field.clone(), kept));
+    }
+    Ok(out)
+}
+
+/// Field `field` of team record `r` of `kind`, as it counts: its value
+/// when it fits.
+fn counted(kind: RecordKind, r: &Record, field: &str) -> Option<Value> {
+    r.get(field).and_then(|v| team_value(kind, field, v))
+}
+
+/// Sets in `log` those of `fields` of record `id` of `kind` that differ
+/// from what counts in `now_log`.
+fn set_changed_team(now_log: &Log, log: &mut Log, now: u64, kind: RecordKind, id: &str, fields: Vec<(String, Value)>) -> Vec<Change> {
+    let records = if kind == TEAMMATE_ACCESS { permission_records(now_log, kind) } else { now_log.records(kind) };
+    let counts = records.get(id).cloned().unwrap_or_default();
+    fields
+        .into_iter()
+        .filter(|(f, v)| counted(kind, &counts, f).as_ref() != Some(v))
+        .map(|(f, v)| log.set(now, kind, id, &f, v))
+        .collect()
+}
+
+/// Refuses access field `field` of teammate `t` from host `me` unless it
+/// is the teammate's home or the central host of `log` (X127).
+fn may_change_access(log: &Log, me: &str, t: &TeammateOnLog, field: &str) -> Result<()> {
+    let central = log.account().or_else(|| log_owner(log.member())).unwrap_or_default();
+    if t.home.as_deref() == Some(me) || central == me {
+        return Ok(());
+    }
+    let home = t.home.as_deref().map_or("no host".to_string(), |h| format!("{h}, {}'s home,", t.name));
+    bail!("only {home} or the central host {central} changes its {field}")
+}
+
+/// Refuses `boss`, as whom teammate `id` of `workspace` reports to, unless
+/// it is empty (the user) or another listed teammate of that workspace.
+fn check_manager(team: &TeamOnLog, id: &str, workspace: &str, boss: &Value) -> Result<()> {
+    let boss = boss.as_str().unwrap_or_default();
+    if boss.is_empty() || team.teammates.iter().any(|t| t.id == boss && t.id != id && t.workspace == workspace) {
+        return Ok(());
+    }
+    bail!("no teammate {boss} on this team")
+}
+
+/// A new routine's id (X132): the same on every member, and never one
+/// another member made.
+pub fn new_routine_id() -> String {
+    new_id()
+}
+
 /// The team as the account log holds it (X127): nothing reads it yet.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TeamOnLog {
@@ -1470,6 +1534,199 @@ impl SessionManager {
     /// The team as the account log holds it (X127, [`team_in`]).
     pub fn team_on_log(&self) -> TeamOnLog {
         self.with_log(team_in)
+    }
+
+    /// Hires teammate `id` on the account log (X127): its `teammate` fields
+    /// and what it may reach and spend, `access`, in one batch, with its
+    /// hire's time and this host as its home. A hire without limits gets
+    /// 4 sessions and $20 a day, and one without projects every project,
+    /// as [`crate::team::Team::hire`] gives. A field set here by itself, or
+    /// a value that does not fit, is refused, and nothing is set.
+    pub fn hire_on_log(&self, id: &str, teammate: &serde_json::Map<String, Value>, access: &serde_json::Map<String, Value>) -> Result<()> {
+        let mut plain = team_changes(TEAMMATE, teammate, &["hired_at", "paused_at"])?;
+        let mut reach = team_changes(TEAMMATE_ACCESS, access, &[HOME, "resumed_at"])?;
+        for f in ["workspace", "name", "role"] {
+            if !plain.iter().any(|(k, _)| k == f) {
+                bail!("a teammate needs a {f}");
+            }
+        }
+        let has = |l: &[(String, Value)], f: &str| l.iter().any(|(k, _)| k == f);
+        if !has(&reach, "max_sessions") {
+            reach.push(("max_sessions".into(), json!(crate::team::HIRED_MAX_SESSIONS)));
+        }
+        if !has(&reach, "spend_per_day") {
+            reach.push(("spend_per_day".into(), json!(crate::team::HIRED_SPEND_PER_DAY)));
+        }
+        if !has(&reach, "all_projects") {
+            let none = reach.iter().find(|(k, _)| k == "projects").is_none_or(|(_, v)| v.as_array().is_some_and(Vec::is_empty));
+            reach.push(("all_projects".into(), json!(none)));
+        }
+        self.change_team(|now_log, log, me| {
+            if id.is_empty() || now_log.first_change(TEAMMATE, id).is_some() {
+                bail!("teammate {id:?} is on the account already");
+            }
+            let workspace = plain.iter().find(|(k, _)| k == "workspace").map(|(_, v)| v.clone()).unwrap_or_default();
+            if let Some((_, boss)) = plain.iter().find(|(k, _)| k == "reports_to") {
+                check_manager(&team_in(now_log), id, workspace.as_str().unwrap_or_default(), boss)?;
+            }
+            let now = now_ms();
+            plain.push(("hired_at".into(), json!(now)));
+            reach.push((HOME.into(), json!(me)));
+            let mut changes: Vec<Change> = plain.drain(..).map(|(f, v)| log.set(now, TEAMMATE, id, &f, v)).collect();
+            changes.extend(reach.drain(..).map(|(f, v)| log.set(now, TEAMMATE_ACCESS, id, &f, v)));
+            Ok(changes)
+        })
+    }
+
+    /// Changes teammate `id`'s `fields` on the account log (X127), each
+    /// into its record. Its workspace is fixed at its hire; what it may
+    /// reach and spend changes only on its home and the central host. A
+    /// field set by a step of its own, or a value that does not fit, is
+    /// refused, and nothing is set. One with the value that counts stays
+    /// as it is.
+    pub fn update_teammate_on_log(&self, id: &str, fields: &serde_json::Map<String, Value>) -> Result<()> {
+        if fields.contains_key("workspace") {
+            bail!("a teammate's workspace is fixed at its hire");
+        }
+        let fixed = ["hired_at", "paused_at", HOME, "resumed_at"];
+        let (plain, reach): (serde_json::Map<String, Value>, serde_json::Map<String, Value>) =
+            fields.clone().into_iter().partition(|(f, _)| TEAMMATE_FIELDS.contains(&f.as_str()));
+        let plain = team_changes(TEAMMATE, &plain, &fixed)?;
+        let reach = team_changes(TEAMMATE_ACCESS, &reach, &fixed)?;
+        self.change_team(|now_log, log, me| {
+            let team = team_in(now_log);
+            let t = team.teammates.iter().find(|t| t.id == id).with_context(|| format!("no teammate {id}"))?;
+            if let Some(f) = reach.first().map(|(f, _)| f) {
+                may_change_access(now_log, me, t, f)?;
+            }
+            if let Some((_, boss)) = plain.iter().find(|(k, _)| k == "reports_to") {
+                check_manager(&team, id, &t.workspace, boss)?;
+            }
+            let now = now_ms();
+            let mut changes = set_changed_team(now_log, log, now, TEAMMATE, id, plain);
+            changes.extend(set_changed_team(now_log, log, now, TEAMMATE_ACCESS, id, reach));
+            Ok(changes)
+        })
+    }
+
+    /// Pauses teammate `id` on the account log (X127): any member does.
+    pub fn pause_on_log(&self, id: &str) -> Result<()> {
+        self.change_team(|now_log, log, _| {
+            let t = team_in(now_log).teammates.into_iter().find(|t| t.id == id).with_context(|| format!("no teammate {id}"))?;
+            if t.paused {
+                return Ok(Vec::new());
+            }
+            let now = now_ms();
+            Ok(vec![log.set(now, TEAMMATE, id, "paused_at", json!(now))])
+        })
+    }
+
+    /// Resumes teammate `id` on the account log (X127). That turns its
+    /// spending back on, so only its home and the central host do.
+    pub fn resume_on_log(&self, id: &str) -> Result<()> {
+        self.change_team(|now_log, log, me| {
+            let t = team_in(now_log).teammates.into_iter().find(|t| t.id == id).with_context(|| format!("no teammate {id}"))?;
+            may_change_access(now_log, me, &t, "resumed_at")?;
+            if !t.paused {
+                return Ok(Vec::new());
+            }
+            let now = now_ms();
+            Ok(vec![log.set(now, TEAMMATE_ACCESS, id, "resumed_at", json!(now))])
+        })
+    }
+
+    /// Lets teammate `id` go on the account log (X127): a delete, final on
+    /// every member. Its access and routines are then no longer listed.
+    pub fn let_go_on_log(&self, id: &str) -> Result<()> {
+        self.change_team(|now_log, log, _| {
+            if now_log.is_deleted(TEAMMATE, id) {
+                return Ok(Vec::new());
+            }
+            if now_log.first_change(TEAMMATE, id).is_none() {
+                bail!("no teammate {id}");
+            }
+            Ok(vec![log.delete(now_ms(), TEAMMATE, id)])
+        })
+    }
+
+    /// Sets routine `id`'s `fields` on the account log (X132), making it
+    /// when it is new: then it needs its teammate, a name, a when and a
+    /// text, and its teammate has fewer than
+    /// [`crate::routines::ROUTINES_MAX`]. Its teammate is fixed once made.
+    /// Its `since` moves to now when it is new or its timing or switch
+    /// changes, as [`crate::routines::clean`] does. A value that does not
+    /// fit is refused, and nothing is set.
+    pub fn set_routine_on_log(&self, id: &str, fields: &serde_json::Map<String, Value>) -> Result<()> {
+        let mut given = team_changes(ROUTINE, fields, &["since"])?;
+        self.change_team(|now_log, log, _| {
+            if now_log.is_deleted(ROUTINE, id) {
+                bail!("routine {id} was deleted");
+            }
+            let first = first_values(now_log, ROUTINE, "teammate").get(id).and_then(|(_, v)| v.as_str()).map(String::from);
+            let named = given.iter().find(|(k, _)| k == "teammate").and_then(|(_, v)| v.as_str()).map(String::from);
+            let teammate = match (&first, &named) {
+                (Some(f), Some(n)) if f != n => bail!("a routine stays with the teammate it was made for"),
+                (Some(f), _) => f.clone(),
+                (None, Some(n)) => n.clone(),
+                (None, None) => bail!("a routine needs its teammate"),
+            };
+            let team = team_in(now_log);
+            let t = team.teammates.iter().find(|t| t.id == teammate).with_context(|| format!("no teammate {teammate}"))?;
+            let new = first.is_none();
+            if new {
+                for f in ["name", "when", "text"] {
+                    if !given.iter().any(|(k, _)| k == f) {
+                        bail!("a routine needs a {f}");
+                    }
+                }
+                if t.routines.len() >= crate::routines::ROUTINES_MAX || team.routines_cut.contains(&t.id) {
+                    bail!("a teammate has {} routines at most", crate::routines::ROUTINES_MAX);
+                }
+            }
+            let now = now_ms();
+            let counts = now_log.records(ROUTINE).remove(id).unwrap_or_default();
+            let timing = given.iter().any(|(k, v)| ["when", "working_days", "on"].contains(&k.as_str()) && counted(ROUTINE, &counts, k) != Some(v.clone()));
+            if new || timing {
+                given.push(("since".into(), json!(now)));
+            }
+            Ok(set_changed_team(now_log, log, now, ROUTINE, id, std::mem::take(&mut given)))
+        })
+    }
+
+    /// Deletes routine `id` from the account log (X132), final on every
+    /// member.
+    pub fn delete_routine_on_log(&self, id: &str) -> Result<()> {
+        self.change_team(|now_log, log, _| {
+            if now_log.is_deleted(ROUTINE, id) {
+                return Ok(Vec::new());
+            }
+            if now_log.first_change(ROUTINE, id).is_none() {
+                bail!("no routine {id}");
+            }
+            Ok(vec![log.delete(now_ms(), ROUTINE, id)])
+        })
+    }
+
+    /// Writes the team changes `make` gives into this member's log and
+    /// sends them on (X127); nothing when it gives none or refuses. `make`
+    /// gets the log as it is, a copy to set them in, and this host's
+    /// worker id.
+    fn change_team(&self, make: impl FnOnce(&Log, &mut Log, &str) -> Result<Vec<Change>>) -> Result<()> {
+        let changes = {
+            let mut account = self.account.lock().unwrap();
+            let a = account.as_mut().context("the team is kept in the account")?;
+            let me = log_owner(a.log.member()).context("this host has no worker id")?.to_string();
+            let mut log = a.log.clone();
+            let changes = make(&a.log, &mut log, &me)?;
+            if changes.is_empty() {
+                return Ok(());
+            }
+            write_private(&a.path, &log)?;
+            a.log = log;
+            changes
+        };
+        self.account_changed(changes);
+        Ok(())
     }
 
     /// A host's Git settings as they hold on it (X55): its own, `own`, with
@@ -4287,6 +4544,267 @@ mod tests {
             assert_eq!(t1.access.max_sessions, Some(4));
             assert_eq!(t1.routines.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["r3"]);
         }
+    }
+
+    /// Fields as the app sends them.
+    fn fields(v: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        v.as_object().unwrap().clone()
+    }
+
+    /// Hires teammate `id` called `name` in workspace `ws` on `m`, with
+    /// what it may reach and spend `access`.
+    fn hire(m: &SessionManager, id: &str, ws: &str, name: &str, access: serde_json::Value) {
+        m.hire_on_log(id, &fields(serde_json::json!({ "workspace": ws, "name": name, "role": "Reviewer" })), &fields(access)).unwrap();
+    }
+
+    /// X127: a teammate hired on one Mac is listed on every Mac with its
+    /// fields, its home and not paused.
+    #[tokio::test]
+    async fn a_teammate_hired_on_one_mac_is_listed_on_every_mac_with_its_home() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        let teammate = fields(serde_json::json!({
+            "workspace": "ws", "name": " Mira ", "role": "Staff reviewer", "instructions": "Keep the board tidy.",
+            "color": "blue", "model": "opus", "effort": "high",
+        }));
+        let access = fields(serde_json::json!({
+            "mode": "acceptEdits", "chat_mode": "auto", "projects": ["git.invalid/acme/shop|4171b03c"],
+            "connectors": ["linear"], "board_changes": true, "max_sessions": 2, "spend_per_day": 12.5,
+        }));
+        book.hire_on_log("t1", &teammate, &access).unwrap();
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            let t = on_log(m, "t1").unwrap();
+            assert_eq!(
+                (t.workspace.as_str(), t.name.as_str(), t.role.as_str(), t.instructions.as_str()),
+                ("ws", "Mira", "Staff reviewer", "Keep the board tidy.")
+            );
+            assert_eq!(t.color, moonlet_proto::types::WorkspaceColor::Blue);
+            assert_eq!((t.model.as_deref(), t.effort.as_deref()), (Some("opus"), Some("high")));
+            assert_eq!(t.home.as_deref(), Some("book"));
+            assert!(!t.paused);
+            assert!(t.hired_at > 0);
+            assert_eq!(t.reports_to, None);
+            let a = t.access;
+            assert_eq!((a.mode.as_deref(), a.chat_mode.as_deref()), (Some("acceptEdits"), Some("auto")));
+            assert_eq!(a.projects, ["git.invalid/acme/shop|4171b03c"]);
+            assert!(!a.all_projects);
+            assert_eq!(a.connectors, ["linear"]);
+            assert!(a.board_changes && !a.approves_sessions && !a.edits_team);
+            assert_eq!((a.max_sessions, a.spend_per_day), (Some(2), Some(12.5)));
+        }
+        // A hire without limits or projects gets the hire's: 4 sessions,
+        // $20 a day, every project.
+        hire(&air, "t2", "ws", "Noa", serde_json::json!({}));
+        let a = on_log(&air, "t2").unwrap().access;
+        assert_eq!((a.max_sessions, a.spend_per_day, a.all_projects), (Some(4), Some(20.0), true));
+        assert!(book.hire_on_log("t1", &teammate, &access).is_err(), "an id is hired once");
+    }
+
+    /// X127: two fields of a teammate changed on two Macs are both kept;
+    /// of one field changed on two Macs, the later stamp wins.
+    #[tokio::test]
+    async fn two_fields_changed_on_two_macs_are_both_kept_and_of_one_field_the_later_wins() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        hire(&book, "t1", "ws", "Mira", serde_json::json!({}));
+        sync_all(&mini, &book, &air);
+        air.update_teammate_on_log("t1", &fields(serde_json::json!({ "instructions": "Review every PR." }))).unwrap();
+        book.update_teammate_on_log("t1", &fields(serde_json::json!({ "color": "violet" }))).unwrap();
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            let t = on_log(m, "t1").unwrap();
+            assert_eq!((t.instructions.as_str(), t.color), ("Review every PR.", moonlet_proto::types::WorkspaceColor::Violet));
+        }
+        let t = now_ms() + 1_000;
+        put(&book, t + 10, "teammate", "t1", "role", serde_json::json!("Lead"));
+        put(&air, t + 5, "teammate", "t1", "role", serde_json::json!("Tester"));
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            assert_eq!(on_log(m, "t1").unwrap().role, "Lead");
+        }
+    }
+
+    /// X127: a teammate's workspace is fixed at its hire: the setter
+    /// refuses a change, and a later change on the log is ignored.
+    #[tokio::test]
+    async fn a_teammates_workspace_is_fixed_at_its_hire() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        hire(&book, "t1", "ws", "Mira", serde_json::json!({}));
+        sync_all(&mini, &book, &air);
+        let e = air.update_teammate_on_log("t1", &fields(serde_json::json!({ "workspace": "other" }))).unwrap_err();
+        assert_eq!(e.to_string(), "a teammate's workspace is fixed at its hire");
+        put(&air, now_ms() + 1_000, "teammate", "t1", "workspace", serde_json::json!("other"));
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            assert_eq!(on_log(m, "t1").unwrap().workspace, "ws");
+        }
+    }
+
+    /// X127: an access field set on a Mac that is neither the teammate's
+    /// home nor the central host is refused, naming who can set it; the
+    /// home and the central host set it.
+    #[tokio::test]
+    async fn a_teammates_access_is_set_only_on_its_home_or_the_central_host() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        hire(&book, "t1", "ws", "Mira", serde_json::json!({}));
+        sync_all(&mini, &book, &air);
+        let e = air.update_teammate_on_log("t1", &fields(serde_json::json!({ "spend_per_day": 500 }))).unwrap_err();
+        assert_eq!(e.to_string(), "only book, Mira's home, or the central host mini changes its spend_per_day");
+        book.update_teammate_on_log("t1", &fields(serde_json::json!({ "spend_per_day": 35 }))).unwrap();
+        mini.update_teammate_on_log("t1", &fields(serde_json::json!({ "edits_team": true }))).unwrap();
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            let a = on_log(m, "t1").unwrap().access;
+            assert_eq!((a.spend_per_day, a.edits_team), (Some(35.0), true));
+        }
+        // A value that does not fit is refused, and nothing of the change is set.
+        let e = book.update_teammate_on_log("t1", &fields(serde_json::json!({ "role": "Lead", "max_sessions": 51 }))).unwrap_err();
+        assert_eq!(e.to_string(), "51 cannot be a teammate's max_sessions");
+        assert_eq!(on_log(&book, "t1").unwrap().role, "Reviewer");
+    }
+
+    /// X127: any member pauses a teammate. Un-pausing turns its spending
+    /// back on, so it counts only from its home and the central host.
+    #[tokio::test]
+    async fn any_member_pauses_a_teammate_and_only_its_home_or_the_central_host_resumes_it() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        hire(&book, "t1", "ws", "Mira", serde_json::json!({}));
+        sync_all(&mini, &book, &air);
+        air.pause_on_log("t1").unwrap();
+        sync_all(&mini, &book, &air);
+        assert!(on_log(&mini, "t1").unwrap().paused);
+        assert!(air.resume_on_log("t1").is_err());
+        put(&air, now_ms() + 1_000, "teammate_access", "t1", "resumed_at", serde_json::json!(now_ms() + 1_000));
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            assert!(on_log(m, "t1").unwrap().paused);
+        }
+        book.resume_on_log("t1").unwrap();
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            assert!(!on_log(m, "t1").unwrap().paused);
+        }
+    }
+
+    /// X127: a teammate let go on one Mac is gone on every Mac, though
+    /// another edited it later; its access and routines are not listed.
+    #[tokio::test]
+    async fn a_teammate_let_go_on_one_mac_is_gone_everywhere_with_its_access_and_routines() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        hire(&book, "t1", "ws", "Mira", serde_json::json!({}));
+        let r = super::new_routine_id();
+        book.set_routine_on_log(&r, &fields(serde_json::json!({ "teammate": "t1", "name": "Standup", "on": true, "when": { "kind": "schedule", "at": "9:00" }, "text": "Post the board" }))).unwrap();
+        sync_all(&mini, &book, &air);
+        air.let_go_on_log("t1").unwrap();
+        book.update_teammate_on_log("t1", &fields(serde_json::json!({ "instructions": "Later." }))).unwrap();
+        put(&book, now_ms() + 1_000, "teammate_access", "t1", "spend_per_day", serde_json::json!(5));
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            assert_eq!(m.team_on_log(), super::TeamOnLog::default());
+        }
+        assert!(book.update_teammate_on_log("t1", &fields(serde_json::json!({ "role": "Lead" }))).is_err());
+    }
+
+    /// X132: two routines of one teammate edited on two Macs are both
+    /// kept; a routine's teammate is fixed when it is made; a 21st
+    /// routine is cut and marked.
+    #[tokio::test]
+    async fn routines_are_records_of_their_own_fixed_to_their_teammate_and_twenty_at_most() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        hire(&book, "t1", "ws", "Mira", serde_json::json!({}));
+        hire(&book, "t2", "ws", "Noa", serde_json::json!({}));
+        let routine = |name: &str| fields(serde_json::json!({ "teammate": "t1", "name": name, "on": true, "when": { "kind": "schedule", "at": "9:00" }, "text": "Post the board" }));
+        let (r1, r2) = (super::new_routine_id(), super::new_routine_id());
+        book.set_routine_on_log(&r1, &routine("Standup")).unwrap();
+        book.set_routine_on_log(&r2, &routine("Retro")).unwrap();
+        sync_all(&mini, &book, &air);
+        air.set_routine_on_log(&r1, &fields(serde_json::json!({ "text": "Post the board in #eng" }))).unwrap();
+        book.set_routine_on_log(&r2, &fields(serde_json::json!({ "when": { "kind": "schedule", "at": "16:30" } }))).unwrap();
+        let e = air.set_routine_on_log(&r2, &fields(serde_json::json!({ "teammate": "t2" }))).unwrap_err();
+        assert_eq!(e.to_string(), "a routine stays with the teammate it was made for");
+        put(&air, now_ms() + 1_000, "routine", &r2, "teammate", serde_json::json!("t2"));
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            let t1 = on_log(m, "t1").unwrap();
+            let got: Vec<(&str, &str)> = t1.routines.iter().map(|r| (r.name.as_str(), r.text.as_str())).collect();
+            assert_eq!(got, [("Standup", "Post the board in #eng"), ("Retro", "Post the board")]);
+            assert_eq!(t1.routines[1].when, moonlet_proto::types::RoutineWhen::Schedule { at: "16:30".into() });
+            assert!(on_log(m, "t2").unwrap().routines.is_empty());
+        }
+        for n in 3..=20 {
+            book.set_routine_on_log(&super::new_routine_id(), &routine(&format!("Routine {n}"))).unwrap();
+        }
+        let e = book.set_routine_on_log(&super::new_routine_id(), &routine("Routine 21")).unwrap_err();
+        assert_eq!(e.to_string(), "a teammate has 20 routines at most");
+        // One more, made on another Mac while apart.
+        let late = super::new_routine_id();
+        for (f, v) in [("teammate", serde_json::json!("t1")), ("name", serde_json::json!("Routine 21")), ("when", serde_json::json!({ "kind": "schedule", "at": "9:00" })), ("text", serde_json::json!("x"))] {
+            put(&air, now_ms() + 2_000, "routine", &late, f, v);
+        }
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            let team = m.team_on_log();
+            assert_eq!(team.routines_cut, ["t1"]);
+            let t1 = team.teammates.iter().find(|t| t.id == "t1").unwrap();
+            assert_eq!(t1.routines.len(), 20);
+            assert!(t1.routines.iter().all(|r| r.id != late));
+        }
+        book.delete_routine_on_log(&r1).unwrap();
+        sync_all(&mini, &book, &air);
+        assert!(on_log(&air, "t1").unwrap().routines.iter().all(|r| r.id != r1));
+    }
+
+    /// X127: two teammates named "Noa" and "noa" in one workspace, hired
+    /// on two Macs while apart, are both listed, and marked as a pair.
+    #[tokio::test]
+    async fn two_teammates_with_one_name_in_a_workspace_are_both_listed_and_marked() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        hire(&book, "t1", "ws", "Noa", serde_json::json!({}));
+        hire(&air, "t2", "ws", "noa", serde_json::json!({}));
+        hire(&air, "t3", "other", "Noa", serde_json::json!({}));
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            let team = m.team_on_log();
+            assert_eq!(team.teammates.len(), 3);
+            assert_eq!(team.same_name, [("t1".to_string(), "t2".to_string())]);
+        }
+    }
+
+    /// X127: a teammate reporting to one let go on another Mac reports to
+    /// the user.
+    #[tokio::test]
+    async fn a_manager_that_was_let_go_reads_as_the_user() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        hire(&book, "boss", "ws", "Mira", serde_json::json!({}));
+        hire(&book, "t1", "ws", "Noa", serde_json::json!({}));
+        book.update_teammate_on_log("t1", &fields(serde_json::json!({ "reports_to": "boss" }))).unwrap();
+        sync_all(&mini, &book, &air);
+        assert_eq!(on_log(&air, "t1").unwrap().reports_to.as_deref(), Some("boss"));
+        air.let_go_on_log("boss").unwrap();
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            assert_eq!(on_log(m, "t1").unwrap().reports_to, None);
+        }
+    }
+
+    /// X127: whom a teammate reports to only shows on the team: it lets
+    /// its manager answer, approve or send nothing for it. So it is a
+    /// plain field, and a member that is neither the home nor the central
+    /// host sets it for every Mac.
+    #[tokio::test]
+    async fn a_teammates_manager_is_a_plain_field_every_members_change_counts_for() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        hire(&book, "boss", "ws", "Mira", serde_json::json!({}));
+        hire(&book, "t1", "ws", "Noa", serde_json::json!({}));
+        sync_all(&mini, &book, &air);
+        air.update_teammate_on_log("t1", &fields(serde_json::json!({ "reports_to": "boss" }))).unwrap();
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            assert_eq!(on_log(m, "t1").unwrap().reports_to.as_deref(), Some("boss"));
+        }
+        // Written into the access record, it is no field of it.
+        put(&book, now_ms() + 1_000, "teammate_access", "boss", "reports_to", serde_json::json!("t1"));
+        sync_all(&mini, &book, &air);
+        assert_eq!(on_log(&mini, "boss").unwrap().reports_to, None);
     }
 
     #[tokio::test]
