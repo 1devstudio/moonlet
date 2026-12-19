@@ -734,8 +734,17 @@ async fn a_member_catches_up_with_the_wiki_when_its_link_comes_back() {
     let (mut mini, book, air) = account_with(SLOW).await;
     let ws = workspaces(&mini).await.remove(0);
     let (on_mini, on_book, on_air) = (wiki_of(&mini, &ws), wiki_of(&book, &ws), wiki_of(&air, &ws));
+    std::fs::write(on_mini.join("team/first.md"), "# First\n").unwrap();
     on(&mut mini, &ws).await;
-    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    // A round the relink started would bring the page to the Air, so the
+    // first page has reached both members and every round is done.
+    within(Duration::from_secs(30), "the first page on both members", || async { text(&on_air, "first.md").is_some() && text(&on_book, "first.md").is_some() }).await;
+    within(Duration::from_secs(30), "every round done", || async {
+        let before = puts_answered(&mini);
+        tokio::time::sleep(PAST_TWO_CHECKS).await;
+        puts_answered(&mini) == before
+    })
+    .await;
     std::fs::write(on_book.join("team/naming.md"), "# Naming\nkebab-case\n").unwrap();
     within(Duration::from_secs(10), "the page on the central host", || async { text(&on_mini, "naming.md").is_some() }).await;
     tokio::time::sleep(PAST_TWO_CHECKS).await;
