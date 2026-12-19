@@ -1637,8 +1637,11 @@ impl SessionManager {
             if t.paused {
                 return Ok(Vec::new());
             }
-            let now = now_ms();
-            Ok(vec![log.set(now, TEAMMATE, id, "paused_at", json!(now))])
+            // After the resume that counts, though it was dated ahead.
+            let resumed = permission_records(now_log, TEAMMATE_ACCESS).remove(id).and_then(|r| counted(TEAMMATE_ACCESS, &r, "resumed_at"));
+            let at = now_ms().max(resumed.and_then(|r| r.as_u64()).map_or(0, |r| r + 1));
+            // Stamped no earlier than it says, or it reads as never set.
+            Ok(vec![log.set(at, TEAMMATE, id, "paused_at", json!(at))])
         })
     }
 
@@ -1653,7 +1656,7 @@ impl SessionManager {
             }
             // After the latest pause, though a member dated it ahead.
             let at = now_ms().max(latest_pauses(now_log).get(id).map_or(0, |p| p + 1));
-            Ok(vec![log.set(now_ms(), TEAMMATE_ACCESS, id, "resumed_at", json!(at))])
+            Ok(vec![log.set(at, TEAMMATE_ACCESS, id, "resumed_at", json!(at))])
         })
     }
 
@@ -4858,8 +4861,8 @@ mod tests {
 
     /// X127: no member takes a pause back. A `paused_at` written later but
     /// dated before the pause leaves the teammate paused; one dated after
-    /// its own change reads as never set; and the home resumes one dated
-    /// ahead with its change.
+    /// its own change reads as never set; the home resumes one dated ahead,
+    /// and a pause made after that resume still counts.
     #[tokio::test]
     async fn a_member_cannot_take_a_pause_back_by_writing_an_older_one() {
         let (_homes, mini, book, air) = refereed_account().await;
@@ -4885,6 +4888,13 @@ mod tests {
         sync_all(&mini, &book, &air);
         for m in [&mini, &book, &air] {
             assert!(!on_log(m, "t1").unwrap().paused);
+        }
+        // That resume lands after the pause dated ahead; a pause made now
+        // still lands after it.
+        mini.pause_on_log("t1").unwrap();
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            assert!(on_log(m, "t1").unwrap().paused);
         }
     }
 
