@@ -3048,6 +3048,10 @@ mod tests {
         let err = mini.purge_alone(&c).unwrap_err();
         assert!(!err.is::<PurgeStopped>(), "nothing to warn of: {err:#}");
         assert!(day_page(&shared, "2126-12-10", SHOP).is_some());
+        // Let go outright, as the lock does: closing the file would not
+        // while a process forked meanwhile, by a test running beside this
+        // one, still holds it until it runs its program.
+        assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_UN) }, 0);
         drop(lock);
         mini.purge_alone(&c).unwrap();
         assert_eq!((mini.page(SHOP), day_page(&shared, "2126-12-10", SHOP)), (None, None));
