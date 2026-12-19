@@ -371,6 +371,11 @@ test("the seed's URL check finds URLs in a page that is not UTF-8", async () => 
   assert.deepEqual(urlsIn(page), ["http://evil.example/x", "mailto:a@b.example", "http://127.0.0.1:8799/a"]);
 });
 
+test("the seed's URL check finds URLs whatever the case of their scheme", async () => {
+  const { urlsIn } = await seedLib();
+  assert.deepEqual(urlsIn(Buffer.from("HTTPS://example.invalid/a Http://example.invalid/b and MAILTO:a@b.example")), ["HTTPS://example.invalid/a", "Http://example.invalid/b", "MAILTO:a@b.example"]);
+});
+
 test("a seed session is created in its workspace, on one of that workspace's projects", async () => {
   const { sessionParams } = await seedLib();
   const projects = { storefront: "p-store", api: "p-api" };

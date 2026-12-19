@@ -11,7 +11,8 @@ export function pageBytes(page, listener) {
 }
 
 // The URLs in a page's bytes, read as Latin-1 so that bytes that are not UTF-8 hide none.
-export const urlsIn = (bytes) => bytes.toString('latin1').match(/https?:\/\/[^\s)"'>]+|mailto:[^\s)]+/g) ?? [];
+// A scheme is a scheme in any case: HTTPS://x is as much a link as https://x.
+export const urlsIn = (bytes) => bytes.toString('latin1').match(/https?:\/\/[^\s)"'>]+|mailto:[^\s)]+/gi) ?? [];
 
 // session.create's params for a seed session { key, project, ...rest }: rest (name,
 // branch, agent, prompt…) as given, on that workspace's project of that name.
