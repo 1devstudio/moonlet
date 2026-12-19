@@ -61,6 +61,8 @@ try {
 fs.writeFileSync(path.join(ROOT, 'ids.json'), JSON.stringify(ids, null, 2) + '\n');
 fs.writeFileSync(path.join(ROOT, 'ids.sh'), Object.entries(ids).map(([k, v]) => `${k}=${v}`).join('\n') + '\n');
 const all = pages.flatMap(urlsIn);
-const outside = all.filter((u) => !u.startsWith(L));
+// By origin, not by prefix: "<listener>@example.invalid/x" starts with it and leaves it.
+const listenerOrigin = new URL(L).origin;
+const outside = all.filter((u) => { try { return new URL(u).origin !== listenerOrigin; } catch { return true; } });
 console.log('seeded', JSON.stringify(ids), '| URLs in pages:', all.length, '| not the listener:', JSON.stringify(outside));
 process.exit(outside.length ? 1 : 0);

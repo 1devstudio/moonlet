@@ -872,3 +872,13 @@ test("a seed project or teammate named __proto__ is kept, with its session", asy
   assert.equal(session.project_id, "proj-__proto__");
   assert.match(fs.readFileSync(path.join(s.root, "ids.sh"), "utf8"), /^__proto__=team\.hire:\d+$/m);
 });
+
+test("the seed fails on a URL whose host is not the listener, even one that starts with the listener's URL", async (t) => {
+  const bad = await seeding(t, { pages: { "a.md": "![flow]({{listener}}@example.invalid/flow.png)" } });
+  const r = await bad.run();
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /not the listener: \["http:\/\/127\.0\.0\.1:8799@example\.invalid\/flow\.png"\]/);
+  const good = await seeding(t, { pages: { "a.md": "![flow]({{listener}}/flow.png)" } });
+  const ok = await good.run();
+  assert.equal(ok.code, 0, ok.out);
+});
