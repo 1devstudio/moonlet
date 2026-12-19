@@ -1283,3 +1283,25 @@ test("the checks pass for a daemon whose HOME, socket and PATH hold a space", as
   assert.equal(other.code, 1, other.out);
   assert.match(other.out, /not this run's socket/);
 });
+
+test("down says in one short line what an rpc call answered when it failed, with no stack", async (t) => {
+  const answer = (failing) => (method) => {
+    if (method === failing) return { error: { code: "denied" } };
+    if (method === "mobile.status") return { devices: [{ id: "dev-1" }] };
+    return method === "mobile.revoke" ? true : { enabled: false, devices: [] };
+  };
+  for (const [failing, said] of [
+    ["mobile.status", /phones: could not list the paired devices \(mobile\.status\): \{"code":"denied"\}\n/],
+    ["mobile.revoke", /phone dev-1: revoke failed: \{"code":"denied"\}\n/],
+    ["mobile.set_enabled", /phone access: could not be turned off \(mobile\.set_enabled\): \{"code":"denied"\}\n/],
+  ]) {
+    const r = await (await runWithFakeDaemon(t, answer(failing))).down();
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, said);
+    assert.doesNotMatch(r.out, /SyntaxError|at JSON\.parse|node:internal|revoke answered \n/);
+  }
+  // A revoke the daemon answers false is an answer, not a failure.
+  const refused = await (await runWithFakeDaemon(t, (method) => (method === "mobile.revoke" ? false : answer("")(method)))).down();
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /phone dev-1: revoke answered false\n/);
+});

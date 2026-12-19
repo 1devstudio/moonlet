@@ -214,7 +214,15 @@ up_pid() {
 rpc() { QA_SOCK="$H/run/d.sock" QA_HOME="$H" "$NODE" "$QA/rpc.mjs" call "$@"; }
 # json '<js expression of v>': that expression (always one written in this
 # script, never data) of the JSON read from stdin.
-json() { "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const r=new Function("v","return ("+process.argv[1]+")")(JSON.parse(s));console.log(typeof r==="string"?r:JSON.stringify(r))})' "$1"; }
+# Input that is not JSON (rpc.mjs prints "ERROR <why>" when a call fails) is one short line, not a stack.
+json() { "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{let j;try{j=JSON.parse(s)}catch{console.error("qa-env: not a JSON answer: "+s.trim().split("\n")[0].slice(0,200));process.exit(1)}const r=new Function("v","return ("+process.argv[1]+")")(j);console.log(typeof r==="string"?r:JSON.stringify(r))})' "$1"; }
+# rpc_value '<js expression of v>' <method> [json]: that expression of the call's answer. When the
+# call fails, prints its error as one line, without "ERROR ", and returns 1.
+rpc_value() {
+  local expr=$1 out; shift
+  out=$(rpc "$@") || { out=${out%%$'\n'*}; echo "${out#ERROR }"; return 1; }
+  printf '%s' "$out" | json "$expr"
+}
 daemon_up() { [ -f "$ROOT/pids/daemon.pid" ] && ours_moonlet "$(cat "$ROOT/pids/daemon.pid")"; }
 
 # The environment the daemon and the app get, under env -i: the same for both,
@@ -712,18 +720,21 @@ cmd_down() {
   # 1. Phones: revoke each, then phone access off.
   if daemon_up; then
     # An empty list is an answer; a failed mobile.status is not, and revokes nothing.
-    if ids=$(rpc mobile.status | json 'v.devices.map(d => d.id).join(" ")'); then
+    if ids=$(rpc_value 'v.devices.map(d => d.id).join(" ")' mobile.status); then
       for id in $ids; do
-        ok=$(rpc mobile.revoke "{\"id\":\"$id\"}" | json 'v')
-        [ "$ok" = true ] && say "phone $id: revoked" || { say "phone $id: revoke answered $ok"; incomplete=1; }
+        if ok=$(rpc_value 'v' mobile.revoke "{\"id\":\"$id\"}"); then
+          [ "$ok" = true ] && say "phone $id: revoked" || { say "phone $id: revoke answered $ok"; incomplete=1; }
+        else
+          say "phone $id: revoke failed: $ok"; incomplete=1
+        fi
       done
     else
-      say "phones: could not list the paired devices (mobile.status), so none was revoked"; incomplete=1
+      say "phones: could not list the paired devices (mobile.status): $ids"; incomplete=1
     fi
-    if st=$(rpc mobile.set_enabled '{"enabled":false}' | json '({enabled: v.enabled, devices: v.devices})'); then
+    if st=$(rpc_value '({enabled: v.enabled, devices: v.devices})' mobile.set_enabled '{"enabled":false}'); then
       say "phone access: $st"
     else
-      say "phone access: could not be turned off (mobile.set_enabled)"; incomplete=1
+      say "phone access: could not be turned off (mobile.set_enabled): $st"; incomplete=1
     fi
   else
     say "daemon not running: no phones to revoke"
