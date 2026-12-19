@@ -32,7 +32,7 @@ Today the account log, session ownership, hand-over, ranking for heavy commands,
 All decided by the user on 2026-12-05.
 
 - **Every host writes.** There is no owner with read-only copies of team data.
-- **The teammate list, `TEAM.md` and each teammate's whole folder are the same on every host,** through the account log and the folder sync that X142 introduced, within a list of allowed paths, and a teammate's folder is offered only by its home host, except `MEMORY.md` and `TEAM.md`. Not only `memory/`.
+- **The teammate list, `TEAM.md` and each teammate's whole folder are the same on every host,** not only `memory/`, through the account log and the folder sync that X142 introduced, within a list of allowed paths, and a teammate's folder is offered only by its home host, except `MEMORY.md` and `TEAM.md`.
 - **Nightly copies live on the central host** and sync to all hosts.
 
 ### Teammates run like sessions
@@ -64,11 +64,12 @@ All decided by the user on 2026-12-05.
 
 ### The centre can move
 
-- **Step 4 of the plan, written with the user on 2026-12-05:**
+- **Decided by the user on 2026-12-19,** as step 4 of the plan written with them on 2026-12-05:
   - the user ranks the hosts once;
   - the highest-ranked host that is up acts as the central host;
   - the phone pairs with every member and tries them in rank order;
   - members link to each other directly, which X89 deferred.
+  - Step 4 gets its own ADR and a security read before any code.
 
 ## Steps
 
@@ -94,4 +95,4 @@ Each one is useful on its own.
 - **A routine run away from its teammate's home has no more access than at home.** It runs with at most the teammate's access fields, no write folders and only the connectors the user confirmed on that host. Step 3 says how.
 - **Secrets stay put.** A teammate's token and its write folders never leave their host.
 - **The centre is still a single point until step 4.** While the central host is away, nothing is exchanged, and each host works on its own copy.
-- Steps 4 and 6 bring new surfaces: members that listen for each other, a phone paired with every member, and sign-ins forwarded between devices. Each gets a security read before code.
+- **New surfaces get a security read first.** Steps 4 and 6 bring members that listen for each other, a phone paired with every member, and sign-ins forwarded between devices. Each gets a security read before code.
