@@ -1135,6 +1135,19 @@ pub struct Teammate {
     #[serde(default)]
     pub chat: Option<u32>,
     pub hired_at: u64,
+    /// With team sync on (X127): the worker id of the host that runs its
+    /// chat, its routines and its nightly pass. None with team sync off,
+    /// or when no host is its home.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
+    /// That host's name, as it calls itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_name: Option<String>,
+    /// With team sync on: the id of another teammate of its workspace with
+    /// the same name, hired on another host while apart (X127). The app
+    /// asks the user to let one go; nothing renames them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_name: Option<String>,
 }
 
 /// A file of a teammate's memory (X133), by its path in the memory folder.

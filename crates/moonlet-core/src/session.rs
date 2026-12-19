@@ -28,6 +28,7 @@ use crate::pty::user_shell;
 use crate::terminal::{TerminalManager, expand_home};
 
 mod account;
+mod team_sync;
 pub use account::{AccessOnLog, RoutineOnLog, TeamOnLog, TeammateOnLog, WorkerSettings, account_git_field, new_routine_id};
 
 const STATE_VERSION: u32 = 3;
@@ -1951,6 +1952,8 @@ impl SessionManager {
     /// Gives every teammate's chat its rules again (X127), after the folders
     /// of code on this host changed: a chat takes them from its next message.
     fn refresh_teammate_chats(&self) {
+        // A synced teammate's projects are this host's by identity (X127).
+        self.sync_team();
         let (Some(chats), Some(bin)) = (self.chats.get(), self.cli.get()) else { return };
         for t in self.team.list() {
             for chat in self.chats_of(&t) {
@@ -2330,6 +2333,7 @@ impl SessionManager {
         let live: Vec<String> = self.list_workspaces().into_iter().map(|w| w.id).collect();
         let channel_chats = self.team.channel_chats();
         let gone = self.team.keep_workspaces(&live).unwrap_or_default();
+        self.sync_team();
         for t in &gone {
             let own = channel_chats.iter().filter(|k| k.teammate == t.id).map(|k| k.chat);
             for chat in t.chat.into_iter().chain(own) {

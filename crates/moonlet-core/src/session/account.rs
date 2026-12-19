@@ -551,6 +551,67 @@ fn check_manager(team: &TeamOnLog, id: &str, workspace: &str, boss: &Value) -> R
     bail!("no teammate {boss} on this team")
 }
 
+/// Teammate `t`'s fields of [`TEAMMATE`] that change after its hire, as
+/// this host keeps them; a model or an effort never set is left out.
+fn plain_of(t: &Teammate) -> Vec<(&'static str, Value)> {
+    let mut out = vec![
+        ("name", json!(t.name)),
+        ("role", json!(t.role)),
+        ("instructions", json!(t.instructions)),
+        ("color", serde_json::to_value(t.color).unwrap_or(Value::Null)),
+        ("reports_to", json!(t.reports_to.clone().unwrap_or_default())),
+    ];
+    out.extend(t.model.as_ref().map(|m| ("model", json!(m))));
+    out.extend(t.effort.as_ref().map(|e| ("effort", json!(e))));
+    out
+}
+
+/// Teammate `t`'s fields of [`TEAMMATE_ACCESS`] but its home, as this host
+/// keeps them, with its projects as identity keys `projects`. No limit is
+/// zero on the log.
+fn access_of(t: &Teammate, projects: Vec<String>) -> Vec<(&'static str, Value)> {
+    let mut out = vec![
+        ("projects", json!(projects)),
+        ("all_projects", json!(t.all_projects)),
+        ("connectors", json!(t.connectors)),
+        ("board_changes", json!(t.board_changes)),
+        ("approves_sessions", json!(t.approves_sessions)),
+        ("edits_team", json!(t.edits_team)),
+        ("max_sessions", json!(t.max_sessions.unwrap_or(0))),
+        ("spend_per_day", json!(t.spend_per_day.unwrap_or(0.0))),
+    ];
+    out.extend(t.mode.as_ref().map(|m| ("mode", json!(m))));
+    out.extend(t.chat_mode.as_ref().map(|m| ("chat_mode", json!(m))));
+    out
+}
+
+/// Routine `r`'s fields of [`ROUTINE`] that change after it is made, as
+/// this host keeps them.
+fn routine_of(r: &moonlet_proto::types::Routine) -> Vec<(&'static str, Value)> {
+    vec![
+        ("name", json!(r.name)),
+        ("on", json!(r.on)),
+        ("when", serde_json::to_value(&r.when).unwrap_or(Value::Null)),
+        ("text", json!(r.text)),
+        ("working_days", json!(r.working_days)),
+    ]
+}
+
+/// `fields` of team record `kind` of `who`, each value as [`team_value`]
+/// keeps it; one that does not fit is left out, and said so.
+fn fitting(kind: RecordKind, who: &str, fields: impl IntoIterator<Item = (&'static str, Value)>) -> Vec<(String, Value)> {
+    fields
+        .into_iter()
+        .filter_map(|(f, v)| {
+            let kept = team_value(kind, f, &v);
+            if kept.is_none() {
+                tracing::warn!("{who}'s {f} is left off the account: it does not fit");
+            }
+            Some((f.to_string(), kept?))
+        })
+        .collect()
+}
+
 /// A new routine's id (X132): the same on every member, and never one
 /// another member made.
 pub fn new_routine_id() -> String {
@@ -1362,6 +1423,8 @@ impl SessionManager {
             changes
         };
         self.account_changed(changes);
+        // This host's own teammates go on the log first (X127).
+        self.sync_team();
         Ok(())
     }
 
@@ -1762,6 +1825,93 @@ impl SessionManager {
                 bail!("no routine {id}");
             }
             Ok(vec![log.delete(now_ms(), ROUTINE, id)])
+        })
+    }
+
+    /// The workspaces the central host turned team sync on for (X127), and
+    /// this host's worker id. None without an account.
+    pub(super) fn team_sync_on(&self) -> Option<(BTreeSet<String>, String)> {
+        self.with_account(|a| {
+            let me = log_owner(a.log.member())?.to_string();
+            let on = permission_records(&a.log, TEAM_SYNC).into_iter().filter(|(_, r)| r.get("enabled") == Some(&Value::Bool(true))).map(|(ws, _)| ws).collect();
+            Some((on, me))
+        })
+    }
+
+    /// Brings this host's own teammates `own` onto the log as team sync
+    /// turns on for their workspace (X127), each with the identity keys of
+    /// its projects, in one batch. A teammate the log has never held is
+    /// written whole, with this host as its home and its hire's time,
+    /// pause and routines as they are. One this host is the home of, held
+    /// since team sync was on before, gets the fields that differ, so what
+    /// changed here while it was off counts: its project keys this host has
+    /// no project for (`known` holds those it has) stay, a routine no
+    /// longer here is deleted. One let go here while it was off, in `gone`,
+    /// is let go. A teammate let go elsewhere, or whose home is another
+    /// host, is left as the log holds it. A value that does not fit is
+    /// left out, and a teammate or a routine without what it needs is not
+    /// written.
+    pub(super) fn bring_team_on_log(&self, own: &[(Teammate, Vec<String>)], known: &BTreeSet<String>, gone: &[String]) -> Result<()> {
+        self.change_team(|now_log, log, me| {
+            let now = now_ms();
+            let team = team_in(now_log);
+            let mut changes = Vec::new();
+            for (t, keys) in own {
+                let held = team.teammates.iter().find(|h| h.id == t.id);
+                if now_log.first_change(TEAMMATE, &t.id).is_none() {
+                    let plain = fitting(TEAMMATE, &t.name, plain_of(t).into_iter().chain([("workspace", json!(t.workspace)), ("hired_at", json!(t.hired_at))]));
+                    if ["workspace", "name", "role"].iter().any(|f| !plain.iter().any(|(k, _)| k == f)) {
+                        tracing::warn!("{} is not on the account: its name or role does not fit", t.name);
+                        continue;
+                    }
+                    changes.extend(plain.into_iter().map(|(f, v)| log.set(now, TEAMMATE, &t.id, &f, v)));
+                    if t.paused {
+                        changes.push(log.set(now, TEAMMATE, &t.id, "paused_at", json!(now)));
+                    }
+                    let access = fitting(TEAMMATE_ACCESS, &t.name, access_of(t, keys.clone()).into_iter().chain([(HOME, json!(me))]));
+                    changes.extend(access.into_iter().map(|(f, v)| log.set(now, TEAMMATE_ACCESS, &t.id, &f, v)));
+                    for r in &t.routines {
+                        let fields = fitting(ROUTINE, &r.name, routine_of(r).into_iter().chain([("teammate", json!(t.id)), ("since", json!(r.since))]));
+                        if ["name", "when", "text"].iter().all(|f| fields.iter().any(|(k, _)| k == f)) {
+                            changes.extend(fields.into_iter().map(|(f, v)| log.set(now, ROUTINE, &r.id, &f, v)));
+                        } else {
+                            tracing::warn!("routine {} of {} is not on the account: it does not fit", r.name, t.name);
+                        }
+                    }
+                    continue;
+                }
+                let Some(held) = held.filter(|h| h.home.as_deref() == Some(me)) else { continue };
+                changes.extend(set_changed_team(now_log, log, now, TEAMMATE, &t.id, fitting(TEAMMATE, &t.name, plain_of(t))));
+                let theirs = held.access.projects.iter().filter(|k| !known.contains(*k)).cloned();
+                let keys: Vec<String> = keys.iter().cloned().chain(theirs).collect();
+                changes.extend(set_changed_team(now_log, log, now, TEAMMATE_ACCESS, &t.id, fitting(TEAMMATE_ACCESS, &t.name, access_of(t, keys))));
+                if t.paused && !held.paused {
+                    let resumed = permission_records(now_log, TEAMMATE_ACCESS).remove(&t.id).and_then(|r| counted(TEAMMATE_ACCESS, &r, "resumed_at")).and_then(|r| r.as_u64());
+                    let at = now.max(resumed.map_or(0, |r| r + 1));
+                    changes.push(log.set(at, TEAMMATE, &t.id, "paused_at", json!(at)));
+                } else if !t.paused && held.paused {
+                    let at = now.max(latest_pauses(now_log).get(t.id.as_str()).map_or(0, |p| p + 1));
+                    changes.push(log.set(at, TEAMMATE_ACCESS, &t.id, "resumed_at", json!(at)));
+                }
+                for r in &t.routines {
+                    let mut fields = fitting(ROUTINE, &r.name, routine_of(r).into_iter().chain([("since", json!(r.since))]));
+                    if now_log.first_change(ROUTINE, &r.id).is_none() {
+                        fields.push(("teammate".into(), json!(t.id)));
+                    } else if now_log.is_deleted(ROUTINE, &r.id) {
+                        continue;
+                    }
+                    changes.extend(set_changed_team(now_log, log, now, ROUTINE, &r.id, fields));
+                }
+                for r in held.routines.iter().filter(|r| !t.routines.iter().any(|o| o.id == r.id)) {
+                    changes.push(log.delete(now, ROUTINE, &r.id));
+                }
+            }
+            for id in gone {
+                if team.teammates.iter().any(|h| &h.id == id && h.home.as_deref() == Some(me)) {
+                    changes.push(log.delete(now, TEAMMATE, id));
+                }
+            }
+            Ok(changes)
         })
     }
 
@@ -2519,6 +2669,9 @@ impl SessionManager {
             let applied = self.account.lock().unwrap().as_ref().map(|a| a.applied.clone()).unwrap_or_default();
             for f in applied {
                 f(&taken);
+            }
+            if taken.iter().any(|c| super::team_sync::TEAM_KINDS.contains(&c.kind.as_str())) {
+                self.sync_team();
             }
         }
         taken

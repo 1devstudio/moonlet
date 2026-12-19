@@ -55,6 +55,16 @@ struct Saved {
     /// What each channel cost (X145), by its id.
     #[serde(default)]
     channel_spend: std::collections::BTreeMap<String, ChannelSpend>,
+    /// The workspaces whose teammates are the account log's (X127): team
+    /// sync is on for them, and their rows here are the log's, with what
+    /// stays on this host.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    synced: std::collections::BTreeSet<String>,
+    /// The teammates let go here while their workspace's team sync was
+    /// off, by id, with their workspace: let go on the log too when it is
+    /// turned on again (X127).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    gone: std::collections::BTreeMap<String, String>,
 }
 
 /// What a channel cost on the last day it was read, and on the one before
@@ -447,6 +457,9 @@ impl Team {
             queue: Vec::new(),
             chat: None,
             hired_at: now,
+            home: None,
+            home_name: None,
+            same_name: None,
         };
         saved.teammates.push(teammate.clone());
         self.save(&saved)?;
@@ -760,6 +773,9 @@ impl Team {
         let mut saved = self.saved.lock().unwrap();
         let at = position(&saved.teammates, id)?;
         let t = saved.teammates.remove(at);
+        if !saved.synced.contains(&t.workspace) {
+            saved.gone.insert(t.id.clone(), t.workspace.clone());
+        }
         saved.tokens.remove(id);
         // Those that reported to it report to the user.
         for other in saved.teammates.iter_mut().filter(|o| o.reports_to.as_deref() == Some(id)) {
@@ -792,6 +808,85 @@ impl Team {
         Ok(gone)
     }
 
+    /// The workspaces whose teammates are the account log's (X127).
+    pub fn synced(&self) -> std::collections::BTreeSet<String> {
+        self.saved.lock().unwrap().synced.clone()
+    }
+
+    /// Whether workspace `workspace`'s teammates are the account log's.
+    pub fn is_synced(&self, workspace: &str) -> bool {
+        self.saved.lock().unwrap().synced.contains(workspace)
+    }
+
+    /// The teammates let go here while the team sync of their workspace,
+    /// one of `workspaces`, was off.
+    pub fn gone_in(&self, workspaces: &std::collections::BTreeSet<String>) -> Vec<String> {
+        self.saved.lock().unwrap().gone.iter().filter(|(_, ws)| workspaces.contains(*ws)).map(|(id, _)| id.clone()).collect()
+    }
+
+    /// Gives the routines of `workspaces`' teammates kept before Step 2,
+    /// with ids `r<n>` counted on this host alone, ids from `new_id` that
+    /// no other host makes (X127). When each last ran stays.
+    pub fn renumber_routines(&self, workspaces: &std::collections::BTreeSet<String>, mut new_id: impl FnMut() -> String) -> Result<()> {
+        let mut saved = self.saved.lock().unwrap();
+        let mut any = false;
+        for t in saved.teammates.iter_mut().filter(|t| workspaces.contains(&t.workspace)) {
+            for r in t.routines.iter_mut().filter(|r| counted_here(&r.id)) {
+                r.id = new_id();
+                any = true;
+            }
+        }
+        if any {
+            self.save(&saved)?;
+        }
+        Ok(())
+    }
+
+    /// Takes `from_log`, the teammates of the workspaces in `synced` as the
+    /// account log holds them (X127), as those workspaces' teammates, each
+    /// with what stays on this host: its write folders, its chat while
+    /// this host (`me`) is its home, and when each routine last ran. A
+    /// workspace whose team sync was on and is off keeps, as its own
+    /// again, the teammates this host is the home of. Returns whether the
+    /// team changed.
+    pub fn adopt(&self, synced: std::collections::BTreeSet<String>, from_log: Vec<Teammate>, me: &str) -> Result<bool> {
+        let mut saved = self.saved.lock().unwrap();
+        let old = saved.teammates.clone();
+        let was = std::mem::take(&mut saved.synced);
+        let mut rows: Vec<Teammate> = old
+            .iter()
+            .filter(|t| !synced.contains(&t.workspace))
+            .filter(|t| !was.contains(&t.workspace) || t.home.as_deref() == Some(me))
+            .cloned()
+            .map(|mut t| {
+                if was.contains(&t.workspace) {
+                    (t.home, t.home_name, t.same_name) = (None, None, None);
+                }
+                t
+            })
+            .collect();
+        for mut t in from_log.into_iter().filter(|t| synced.contains(&t.workspace)) {
+            if let Some(kept) = old.iter().find(|o| o.id == t.id) {
+                t.write_dirs = kept.write_dirs.clone();
+                t.chat = if t.home.as_deref() == Some(me) { kept.chat } else { None };
+                for r in &mut t.routines {
+                    r.last_ran = kept.routines.iter().find(|k| k.id == r.id).and_then(|k| k.last_ran);
+                }
+            }
+            rows.push(t);
+        }
+        rows.sort_by_key(|t| t.hired_at);
+        without_circles(&mut rows);
+        saved.gone.retain(|_, ws| !synced.contains(ws));
+        saved.synced = synced;
+        let changed = rows != old;
+        saved.teammates = rows;
+        if changed || saved.synced != was {
+            self.save(&saved)?;
+        }
+        Ok(changed)
+    }
+
     fn save(&self, saved: &Saved) -> Result<()> {
         if let Some(dir) = self.file.parent() {
             std::fs::create_dir_all(dir)?;
@@ -799,6 +894,95 @@ impl Team {
         crate::paths::write_whole(&self.file, &serde_json::to_vec_pretty(saved)?, 0o600)?;
         Ok(())
     }
+}
+
+/// Whether routine id `id` is one counted on this host alone, `r<n>`, as
+/// routines were numbered before Step 2.
+fn counted_here(id: &str) -> bool {
+    id.strip_prefix('r').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The rule of [`reports_without_a_circle`] on a team whose reports came
+/// from two hosts (X127): in hire order, a teammate whose managers lead
+/// back to it reports to the user, so a circle is broken at its oldest
+/// teammate on every host alike. So does one whose manager is not on its
+/// team.
+fn without_circles(rows: &mut [Teammate]) {
+    for i in 0..rows.len() {
+        let listed = |id: &String| rows.iter().any(|o| &o.id == id && o.workspace == rows[i].workspace);
+        if rows[i].reports_to.as_ref().is_some_and(|id| !listed(id)) {
+            rows[i].reports_to = None;
+        }
+        let mut at = rows[i].reports_to.clone();
+        for _ in 0..rows.len() {
+            let Some(id) = at else { break };
+            if id == rows[i].id {
+                rows[i].reports_to = None;
+                break;
+            }
+            at = rows.iter().find(|o| o.id == id).and_then(|o| o.reports_to.clone());
+        }
+    }
+}
+
+/// Teammate `t` as the account log holds it (X127), as this host lists it:
+/// its projects named by identity key become this host's projects with
+/// that key in `projects` (a key it has none for is dropped), its home's
+/// name from `names`, and the teammate it shares its name with,
+/// `same_name`. What stays on each host is left empty.
+pub fn from_log(t: &crate::session::TeammateOnLog, projects: &std::collections::BTreeMap<String, Vec<String>>, names: &std::collections::BTreeMap<String, String>, same_name: Option<String>) -> Teammate {
+    let a = &t.access;
+    Teammate {
+        id: t.id.clone(),
+        workspace: t.workspace.clone(),
+        name: t.name.clone(),
+        role: t.role.clone(),
+        instructions: t.instructions.clone(),
+        color: t.color,
+        model: t.model.clone(),
+        effort: t.effort.clone(),
+        mode: a.mode.clone(),
+        project_ids: a.projects.iter().flat_map(|k| projects.get(k).cloned().unwrap_or_default()).collect(),
+        all_projects: a.all_projects,
+        paused: t.paused,
+        board_changes: a.board_changes,
+        approves_sessions: a.approves_sessions,
+        edits_team: a.edits_team,
+        chat_mode: a.chat_mode.clone(),
+        write_dirs: Vec::new(),
+        connectors: a.connectors.clone(),
+        reports_to: t.reports_to.clone(),
+        routines: t
+            .routines
+            .iter()
+            .map(|r| moonlet_proto::types::Routine { id: r.id.clone(), name: r.name.clone(), on: r.on, when: r.when.clone(), text: r.text.clone(), working_days: r.working_days, since: r.since, last_ran: None })
+            .collect(),
+        max_sessions: a.max_sessions,
+        spend_per_day: a.spend_per_day,
+        spent_today: 0.0,
+        limit_today: None,
+        at_limit: false,
+        skipped_today: Vec::new(),
+        queue: Vec::new(),
+        chat: None,
+        hired_at: t.hired_at,
+        home_name: t.home.as_ref().and_then(|h| names.get(h).cloned()),
+        home: t.home.clone(),
+        same_name,
+    }
+}
+
+/// This host's projects by identity key, `<origin>|<root>` (X127): the
+/// name a teammate's project has on every host. A project without a root
+/// commit has none, and is this host's alone.
+pub fn project_keys(projects: &[moonlet_proto::types::Project]) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut out: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for p in projects {
+        if let Some(key) = crate::account::identity_key(&p.identity) {
+            out.entry(key).or_default().push(p.id.clone());
+        }
+    }
+    out
 }
 
 /// Refuses `t` reporting to itself, to one of another workspace or of no
