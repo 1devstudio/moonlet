@@ -1222,11 +1222,19 @@ test("rpc.mjs gives a call 120 s to answer, or QA_RPC_TIMEOUT_MS, and the handsh
   assert.deepEqual(await delays({ QA_RPC_TIMEOUT_MS: "soon" }), [10_000, 120_000]);
 });
 
-test("up does not take a port of 0, any free one, for one given to two components", async (t) => {
+test("up refuses a port of 0 for every port but the phone listener's, before it makes anything", async (t) => {
   const { dir, home } = scratch(t);
-  const r = qa(home, ["up", "--root", path.join(dir, "run"), "--no-build", "--no-app", "--listener-port", String(await freePort()), "--vite-port", "0", "--phone-port", "0", "--node", process.execPath]);
-  assert.doesNotMatch(r.out, /given to two components/);
-  assert.match(r.out, /no Playwright WebKit/, "it went on to the next check");
+  const root = path.join(dir, "run");
+  for (const flag of ["--listener-port", "--vite-port", "--wd-port", "--phone-port"]) {
+    const r = qa(home, ["up", "--root", root, "--no-build", "--no-daemon", "--node", process.execPath, flag, "0"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, new RegExp(`refusing ${flag} 0: 0, any free port, is only for --mobile-port`));
+    assert.equal(fs.existsSync(root), false);
+  }
+  // --mobile-port 0 is its default: any free port, and never a duplicate of another.
+  const mobile = qa(home, ["up", "--root", root, "--no-build", "--no-app", "--mobile-port", "0", "--listener-port", String(await freePort()), "--node", process.execPath]);
+  assert.doesNotMatch(mobile.out, /given to two components|refusing/);
+  assert.match(mobile.out, /no Playwright WebKit/, "it went on to the next check");
 });
 
 test("the seed refuses a missing or reused key before it creates anything", async (t) => {

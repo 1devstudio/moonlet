@@ -37,7 +37,7 @@ up options:
   --real-claude PATH  put a wrapper of the real claude first on PATH instead of the stub
   --tz TZ             the daemon's TZ
   --vite-port N --wd-port N --phone-port N --listener-port N --mobile-port N
-                      ports (default 1441, 4564, 4590, 8799; mobile 0 = any free one)
+                      ports (default 1441, 4564, 4590, 8799; mobile 0 = any free one, 0 for no other)
 Every MOONLET_TEST_* variable set when up runs is passed to the daemon.
 --root defaults to \$QA_ROOT (set by sourcing <root>/env.sh) for status, check, down, restart-daemon and check-claude.
 EOF
@@ -336,7 +336,7 @@ unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR CARGO_BUILD_BUILD_DIR
 # --- up
 
 cmd_up() {
-  local p busy="" i url dev n
+  local p busy="" i url dev n v
 
   WT=$(resolve "${WT:-$REPO}")
   [ -d "$WT/.git" ] || [ -f "$WT/.git" ] || die "$WT is not a git checkout"
@@ -345,6 +345,11 @@ cmd_up() {
   case $("$NODE" --version) in v24.*) ;; *) say "warning: $NODE is $("$NODE" --version); .nvmrc says 24" ;; esac
   case $MIN_FREE in '' | *[!0-9]* | ???????*) die "--min-free needs a whole number of GB, at most 6 digits" ;; esac
   case $PHONES in '' | *[!0-9]*) die "--phones needs a number" ;; esac
+  # Only the phone listener (--mobile-port) can be told to take any free port: the others
+  # are waited for, probed and recorded by their number.
+  for v in listener:$LISTENER_PORT vite:$VITE_PORT wd:$WD_PORT phone:$PHONE_PORT; do
+    [ "${v#*:}" != 0 ] || die "refusing --${v%%:*}-port 0: 0, any free port, is only for --mobile-port"
+  done
   [ "$DAEMON" = 1 ] || { APP=0; PHONES=0; SEED=""; }
   [ -z "$COMPARE" ] || [ "$BUILD" = 1 ] || die "--compare builds a daemon: it cannot go with --no-build"
   if [ -n "$COMPARE" ] && linked qa-compare; then die "refusing --compare: $WT/target/qa-compare is reached through a link, and its src is emptied first"; fi
@@ -364,12 +369,12 @@ cmd_up() {
   fi
 
   # The ports of the components that run: two on one would fail later, when the second
-  # cannot bind. A port of 0 is any free one, so it is never a duplicate.
+  # cannot bind. The phone listener's 0 (any free port) is left out: it is never a duplicate.
   local ports=("$LISTENER_PORT") dup
   [ $APP = 1 ] && ports+=("$WD_PORT")
   [ "$PHONES" -gt 0 ] && ports+=("$VITE_PORT" "$PHONE_PORT")
   [ "$DAEMON" = 1 ] && [ "$MOBILE_PORT" != 0 ] && ports+=("$MOBILE_PORT")
-  dup=$(printf '%s\n' "${ports[@]}" | grep -vx 0 | sort | uniq -d | tr '\n' ' ')
+  dup=$(printf '%s\n' "${ports[@]}" | sort | uniq -d | tr '\n' ' ')
   [ -z "$dup" ] || die "refusing to start: port ${dup% } is given to two components (see --*-port)"
   for p in "${ports[@]}"; do
     port_busy "$p" && busy="$busy $p"
