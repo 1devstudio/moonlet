@@ -764,7 +764,8 @@ impl Team {
     /// Takes `from_log`, the teammates of the workspaces in `synced` as the
     /// account log holds them (X127), as those workspaces' teammates, each
     /// with what stays on this host: its write folders, its chat while
-    /// this host (`me`) is its home, and when each routine last ran. A
+    /// this host (`me`) is its home, and when each routine last ran; it
+    /// runs here when `me` is its home. A
     /// workspace whose team sync was on and is off keeps, as its own
     /// again, the teammates this host is the home of. Returns whether the
     /// team changed.
@@ -779,12 +780,13 @@ impl Team {
             .cloned()
             .map(|mut t| {
                 if was.contains(&t.workspace) {
-                    (t.home, t.home_name, t.same_name) = (None, None, None);
+                    (t.home, t.home_name, t.same_name, t.runs_here) = (None, None, None, true);
                 }
                 t
             })
             .collect();
         for mut t in from_log.into_iter().filter(|t| synced.contains(&t.workspace)) {
+            t.runs_here = t.home.as_deref() == Some(me);
             if let Some(kept) = old.iter().find(|o| o.id == t.id) {
                 t.write_dirs = kept.write_dirs.clone();
                 t.chat = if t.home.as_deref() == Some(me) { kept.chat } else { None };
@@ -895,6 +897,7 @@ pub fn from_log(t: &crate::session::TeammateOnLog, projects: &std::collections::
         home_name: t.home.as_ref().and_then(|h| names.get(h).cloned()),
         home: t.home.clone(),
         same_name,
+        runs_here: false,
     }
 }
 
@@ -936,6 +939,7 @@ fn hired(teammates: &[Teammate], req: TeamHire, id: String, now: u64) -> Result<
         home: None,
         home_name: None,
         same_name: None,
+        runs_here: true,
     })
 }
 

@@ -92,6 +92,11 @@ describe("a teammate's chat", () => {
   it("is not started while the teammate is paused", () => {
     expect(chatToStart(mate({ chat: null, paused: true }), false)).toBe(false);
   });
+
+  it("is not started on a host that is not the teammate's home (X127)", () => {
+    expect(chatToStart(mate({ chat: null, runs_here: false, home_name: "MacBook" }), false)).toBe(false);
+    expect(chatToStart(mate({ chat: null, runs_here: true }), false)).toBe(true);
+  });
 });
 
 describe("a session a teammate started", () => {

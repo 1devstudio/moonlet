@@ -162,6 +162,7 @@ function TeammateChat({ host, t }: { host: string; t: Teammate }) {
     );
   }
   if (t.paused) return <Empty title={`${t.name} is paused`}>Resume {t.name} to start the chat.</Empty>;
+  if (t.runs_here === false) return <Empty title={`Runs on ${t.home_name ?? "another host"}`} />;
   return <Empty title={`Starting ${t.name}…`} />;
 }
 
