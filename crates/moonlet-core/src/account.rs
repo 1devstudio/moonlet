@@ -77,6 +77,20 @@ pub enum RecordKind {
     /// `delete_remote_branch`, `warn_unpushed`, `archive_on_merge` and
     /// `archive_on_close`. Only the central host's changes count.
     GitArchive,
+    /// A teammate (X127), by its id: the fields every member's change
+    /// counts for: `workspace` (fixed at the hire), `name`, `role`,
+    /// `instructions`, `color`, `model`, `effort`, `reports_to`,
+    /// `hired_at` and `paused_at`. A delete lets it go, on every member.
+    Teammate,
+    /// What a teammate may reach and spend (X127), by its id: `home`,
+    /// `mode`, `chat_mode`, `projects`, `all_projects`, `connectors`,
+    /// `board_changes`, `approves_sessions`, `edits_team`, `max_sessions`,
+    /// `spend_per_day` and `resumed_at`. A change counts only from the
+    /// teammate's home and the central host.
+    TeammateAccess,
+    /// A teammate's routine (X132), by its id: `teammate` (fixed when it
+    /// is made), `name`, `on`, `when`, `text`, `working_days` and `since`.
+    Routine,
 }
 
 impl RecordKind {
@@ -100,6 +114,9 @@ impl RecordKind {
             RecordKind::ClaudeDefaults => "claude_defaults",
             RecordKind::GitDefaults => "git_defaults",
             RecordKind::GitArchive => "git_archive",
+            RecordKind::Teammate => "teammate",
+            RecordKind::TeammateAccess => "teammate_access",
+            RecordKind::Routine => "routine",
         }
     }
 }
