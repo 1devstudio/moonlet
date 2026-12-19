@@ -1225,3 +1225,16 @@ test("up does not take a port of 0, any free one, for one given to two component
   assert.doesNotMatch(r.out, /given to two components/);
   assert.match(r.out, /no Playwright WebKit/, "it went on to the next check");
 });
+
+test("the seed refuses a missing or reused key before it creates anything", async (t) => {
+  for (const [workspace, said] of [
+    [{ sessions: [{ project: "storefront", name: "No key" }], projects: ["storefront"] }, /key undefined is not a shell name/],
+    [{ teammates: [{ key: "A", name: "Mira" }] }, /key A is used twice/],
+  ]) {
+    const s = await seeding(t, workspace);
+    const r = await s.run();
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, said);
+    assert.deepEqual(s.created, [], "the daemon was asked to create nothing");
+  }
+});

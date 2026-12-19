@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { connect } from './rpc.mjs';
-import { addId, pageBytes, sessionParams, urlsIn } from './seed-lib.mjs';
+import { addId, checkKeys, pageBytes, sessionParams, urlsIn } from './seed-lib.mjs';
 
 const { QA_HOME: H, QA_ROOT: ROOT, QA_UH: UH, QA_LISTENER_PORT: LP } = process.env;
 const L = `http://127.0.0.1:${LP}`;
@@ -29,6 +29,7 @@ function repo(name) {
   return dir;
 }
 
+checkKeys(seed);
 const c = await connect();
 // No prototype, so that a key named __proto__ is a key like any other.
 const ids = Object.create(null);

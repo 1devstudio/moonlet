@@ -22,6 +22,18 @@ export function sessionParams({ key, project, ...rest }, workspaceId, projects) 
   return { ...rest, workspace_id: workspaceId, project_id: projects[project] };
 }
 
+// Every key of a seed, checked in the order seed.mjs will record them, before anything is
+// created: a seed that fails on a key leaves nothing behind in the daemon.
+export function checkKeys(seed) {
+  const ids = Object.create(null);
+  for (const ws of seed.workspaces ?? []) {
+    addId(ids, ws.key, '');
+    addId(ids, `S${ws.key}`, '');
+    for (const { key } of ws.teammates ?? []) addId(ids, key, '');
+    for (const { key } of ws.sessions ?? []) addId(ids, key, '');
+  }
+}
+
 // Records a seeded id under its key for ids.sh, refusing a key used twice (a teammate
 // "SA" would hide workspace A's section) and one that is not a shell variable name.
 export function addId(ids, key, id) {
