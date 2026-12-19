@@ -1965,6 +1965,11 @@ pub fn attach_account(daemon: &Arc<crate::daemon::Daemon>) {
         if changes.iter().any(|c| c.kind == RecordKind::ClaudeDefaults.as_str()) {
             d.terminals.emit(Message::event(m::EV_CLAUDE_DEFAULTS_CHANGED, d.sessions.claude_defaults()));
         }
+        // Another member changed the account's Git settings, or the
+        // central host made one asked of it its own (X55).
+        if changes.iter().any(|c| [RecordKind::GitDefaults.as_str(), RecordKind::GitArchive.as_str()].contains(&c.kind.as_str())) {
+            d.terminals.emit(Message::event(m::EV_GIT_SETTINGS_CHANGED, d.git_settings()));
+        }
         // A setup approved, or answered, in an app on another member (X60).
         d.sync.setups_news(changes);
         let worker = RecordKind::Worker.as_str();

@@ -1738,6 +1738,12 @@ impl Daemon {
         Ok((id, name))
     }
 
+    /// This host's Git settings as they hold here (X55): its own
+    /// `git.toml`, with the account's fields on top where it has them.
+    pub fn git_settings(&self) -> moonlet_proto::types::GitSettings {
+        self.sessions.git_settings_over(git_settings::load(&git_settings::path()))
+    }
+
     /// Every member's worker settings, this host's first (X89): off and 2
     /// slots until set.
     pub fn worker_settings(&self) -> Vec<m::WorkerSettingsEntry> {
@@ -5929,7 +5935,7 @@ impl Daemon {
         if self.busy_reason(&s.id).is_some() {
             return forbidden(format!("{} is still working; wait with `moonlet session wait {}`, then archive it", s.name, s.id));
         }
-        let settings = git_settings::load(&git_settings::path());
+        let settings = self.git_settings();
         let remove_worktree = settings.archive_worktree == moonlet_proto::types::WorktreeOnArchive::Remove;
         if remove_worktree && Path::new(&s.path).exists() {
             let work = git::unpushed(Path::new(&s.path), Some(&s.branch), None).await.map_err(internal)?;
@@ -6321,7 +6327,7 @@ impl Daemon {
                 // Auto-fix forgets archived and deleted sessions (X117).
                 let live = d.sessions.list_sessions().into_iter().filter(|s| !s.archived).map(|s| s.id).collect();
                 d.autofix.keep_only(&live);
-                let settings = git_settings::load(&git_settings::path());
+                let settings = d.git_settings();
                 let fix_any = settings.auto_fix_prs || d.autofix.any_on();
                 if !settings.archive_on_merge && !fix_any {
                     continue;
@@ -6438,7 +6444,7 @@ impl Daemon {
         let save = |rec: &Record| self.autofix.update(&s.id, |r| *r = Some(after_step(r.as_ref(), &start, rec.clone()))).expect("just set");
         // Turned off while the step read GitHub: send nothing.
         let still_on = || self.autofix.get(&s.id).is_none_or(|r| r.on != Some(false));
-        let settings = git_settings::load(&git_settings::path());
+        let settings = self.git_settings();
         let show = |rec: &Record, on: bool, note: &str, last: Option<AutoFixSent>| moonlet_proto::types::AutoFix {
             pr: rec.pr,
             on,
@@ -6558,7 +6564,7 @@ impl Daemon {
         if !self.auto_archiving.lock().unwrap().insert(s.id.clone()) {
             return;
         }
-        let settings = git_settings::load(&git_settings::path());
+        let settings = self.git_settings();
         // The latest record: another check may have changed it.
         let Some(s) = self.sessions.list_sessions().into_iter().find(|x| x.id == s.id) else {
             self.auto_archiving.lock().unwrap().remove(&s.id);
@@ -10789,9 +10795,22 @@ impl Daemon {
                 }
                 ok(true)
             }
-            m::GIT_SETTINGS => ok(git_settings::load(&git_settings::path())),
+            m::GIT_SETTINGS => ok(self.git_settings()),
             m::GIT_SET_SETTINGS => {
-                let saved = git_settings::update(&git_settings::path(), p).map_err(internal)?;
+                // The whole is checked first, so nothing is saved when any
+                // of it is wrong.
+                git_settings::patched(&self.git_settings(), &p).map_err(internal)?;
+                let fields = p.as_object().cloned().unwrap_or_default();
+                let (account, own): (serde_json::Map<_, _>, serde_json::Map<_, _>) =
+                    fields.into_iter().partition(|(f, _)| moonlet_core::session::account_git_field(f));
+                if !account.is_empty() {
+                    // The account's, on every member or asked of the
+                    // central host (X55): only this Mac's app sets them.
+                    app_only(conn, "the account's Git settings")?;
+                    self.sessions.set_git_account(&account).map_err(|e| RpcError::new("invalid_params", format!("{e:#}")))?;
+                }
+                git_settings::update(&git_settings::path(), serde_json::Value::Object(own)).map_err(internal)?;
+                let saved = self.git_settings();
                 // PRs first seen from now on are auto-fixed (X117).
                 self.autofix.setting(saved.auto_fix_prs, now_ms());
                 self.terminals.emit(Message::event(m::EV_GIT_SETTINGS_CHANGED, &saved));
