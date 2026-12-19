@@ -105,7 +105,7 @@ function Transcript({ chat, cwd }: { chat: ArchivedChat; cwd: string }) {
   const blocks = useMemo(() => chatBlocks(chat.items, toolCalls), [chat.items, toolCalls]);
   const [limit, setLimit] = useState(SHOWN);
   const earlier = Math.max(0, blocks.length - limit);
-  const leftOut = leftOutNote(chat.left_out);
+  const leftOut = leftOutNote(chat.left_out, earlier);
   return (
     <section aria-label={`Transcript ${chat.title}`} className="mt-6 flex flex-col gap-0.5 ui-text-13.5">
       <div className="mb-2 border-b border-border pb-1 ui-text-11.5 font-medium text-faint">{chat.title}</div>

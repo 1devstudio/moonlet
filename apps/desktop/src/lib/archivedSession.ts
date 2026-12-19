@@ -35,9 +35,10 @@ export function historyNote(h: SessionHistory | Error): string | null {
 }
 
 /** The line above a kept transcript too long to load whole (X81): how many
- *  earlier messages `session.history` left out, in the live chat's words. */
-export function leftOutNote(leftOut: number | undefined): string | null {
-  return leftOutLine(leftOut, 0);
+ *  earlier messages `session.history` left out, in the live chat's words, and
+ *  only once no block it has is `earlier` than those shown. */
+export function leftOutNote(leftOut: number | undefined, earlier: number): string | null {
+  return leftOutLine(leftOut, earlier);
 }
 
 /** The tabs Restore starts again (X86): a terminal agent's transcript is
