@@ -1753,8 +1753,8 @@ fn ensure_wiki(shared: &Path) -> Result<()> {
 
 /// Makes the wiki's folders in `shared`, and the team folder when this host
 /// has none yet, so a host that only receives pages has a wiki a chat can
-/// be given. A link where a folder belongs is an error, not followed and not
-/// replaced. No `index.md` is made here: on a host that has not pulled yet,
+/// be given. A link or a file where a folder belongs is an error, and is
+/// left as it is. No `index.md` is made here: on a host that has not pulled yet,
 /// an empty one would be a local edit nobody made, racing the real index.
 pub fn ensure_wiki_folders(shared: &Path) -> Result<()> {
     let (home, ws) = in_team(shared, "")?;
@@ -1762,8 +1762,10 @@ pub fn ensure_wiki_folders(shared: &Path) -> Result<()> {
     // Folder by folder from the team folder, each looked at before the next.
     for sub in [".shared".to_string(), ws.clone()].into_iter().chain(WIKI_FOLDERS.map(|w| format!("{ws}/{w}"))) {
         let folder = confined(&home, &sub)?;
-        if std::fs::symlink_metadata(&folder).is_err() {
-            std::fs::create_dir(&folder)?;
+        match std::fs::symlink_metadata(&folder) {
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => bail!("{sub} is no folder"),
+            Err(_) => std::fs::create_dir(&folder)?,
         }
     }
     Ok(())
@@ -3092,6 +3094,22 @@ mod tests {
             assert!(ensure_wiki_folders(&shared).is_err(), "{at}");
             assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink(), "{at} is still a link");
             assert_eq!(walk(&outside), Vec::<String>::new(), "{at}");
+            assert_eq!(wiki_list(&shared, &[], &WikiIndex::default()).reason.as_deref(), Some("folders"), "{at}");
+        }
+    }
+
+    /// A file where a wiki folder belongs is an error too, and is left as
+    /// it is.
+    #[test]
+    fn a_file_where_a_wiki_folder_belongs_is_refused() {
+        for at in ["wiki/projects", "wiki"] {
+            let root = tempfile::tempdir().unwrap();
+            let shared = root.path().join("team/.shared/w1");
+            let file = shared.join(at);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "mine\n").unwrap();
+            assert!(ensure_wiki_folders(&shared).is_err(), "{at}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine\n", "{at}");
             assert_eq!(wiki_list(&shared, &[], &WikiIndex::default()).reason.as_deref(), Some("folders"), "{at}");
         }
     }
