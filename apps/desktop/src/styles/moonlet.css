@@ -16,15 +16,15 @@
   --color-border: #242424;
   --color-border-strong: #2e2e2e;
   --color-fg: #e6e6e6;
-  --color-muted: #8c8c8c;
-  --color-faint: #7d7d7d;
+  --color-muted: #9c9c9c;
+  --color-faint: #8a8a8a;
   --color-accent: #d97757;
   --color-accent-2: #e8956f;
   --color-working: #d97757;
   --color-blocked: #f2c94c;
   --color-done: #3ecf6e;
   --color-error: #ef5f5f;
-  --color-idle: #5e5e5e;
+  --color-idle: #727272;
   --color-add: #3ecf6e;
   --color-del: #ef5f5f;
   --color-merged: #a371f7;
@@ -452,7 +452,8 @@ body:not(.kbd-nav) button:focus {
 }
 .menu-select {
   padding-right: 28px;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%238c8c8c' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m7 15 5 5 5-5'/%3E%3Cpath d='m7 9 5-5 5 5'/%3E%3C/svg%3E");
+  /* The stroke is --color-muted: a data: SVG can't read a custom property, so change it with the token. */
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%239c9c9c' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m7 15 5 5 5-5'/%3E%3Cpath d='m7 9 5-5 5 5'/%3E%3C/svg%3E");
   background-position: right 8px center;
 }
 
