@@ -1,4 +1,4 @@
-// Removing a project from a section (X5, X32).
+// Removing a project from a section, and deleting a section (X5, X32).
 
 import { $, $$, browser, expect } from "@wdio/globals";
 import { PROJECT, projectId, rpc, sel, world } from "../fixtures";
@@ -32,5 +32,28 @@ describe("Section projects", () => {
     // section hands its project back to the workspace's other section.
     rpc(w, "section.delete", { id: other.id });
     await expect(projectHeaders()).toBeElementsArrayOfSize(1);
+  });
+
+  it("asks before Delete section deletes it, and Cancel keeps it", async () => {
+    const personal = rpc<{ id: string }[]>(w, "workspace.list", {})[0];
+    rpc(w, "section.create", { workspace_id: personal.id, name: "Doomed" });
+    const header = `//div[contains(@class, "group")][.//span[normalize-space()="Doomed"]]`;
+    const names = () => rpc<{ name: string }[]>(w, "section.list", {}).map((x) => x.name);
+    const deleteFromMenu = async () => {
+      await $(`${header}//button[@title="Section options"]`).click();
+      await $(sel.button("Delete section")).click();
+      await expect($(sel.confirm("Delete section"))).toBeDisplayed();
+      await expect($(sel.confirm("Delete section"))).toHaveText(expect.stringContaining("Delete Doomed? Its projects and sessions are kept."));
+    };
+
+    await deleteFromMenu();
+    await $(sel.confirmButton("Cancel")).click();
+    await expect($(sel.confirm("Delete section"))).not.toBeDisplayed();
+    expect(names()).toContain("Doomed");
+
+    await deleteFromMenu();
+    await $(sel.confirmButton("Delete")).click();
+    await expect($(header)).not.toBeDisplayed();
+    expect(names()).not.toContain("Doomed");
   });
 });
