@@ -1277,6 +1277,9 @@ struct Network {
     /// Goes down as studio-mini sends this, which never reaches the
     /// MacBook, as a lid closing just as a request leaves would make it.
     before: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+    /// How many bytes a second studio-mini's side carries to the MacBook;
+    /// 0 for as fast as it can.
+    slow: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Network {
@@ -1291,8 +1294,9 @@ impl Network {
             lose: Default::default(),
             dropped: Default::default(),
             before: Default::default(),
+            slow: Default::default(),
         };
-        let (addr, cut, which, after, lose, dropped, before) = (
+        let (addr, cut, which, after, lose, dropped, before, slow) = (
             addr.to_string(),
             network.cut.clone(),
             network.which.clone(),
@@ -1300,11 +1304,12 @@ impl Network {
             network.lose.clone(),
             network.dropped.clone(),
             network.before.clone(),
+            network.slow.clone(),
         );
         tokio::spawn(async move {
             while let Ok((member, _)) = listener.accept().await {
                 if let Ok(central) = tokio::net::TcpStream::connect(&addr).await {
-                    tokio::spawn(carry(member, central, cut.clone(), which.clone(), after.clone(), lose.clone(), dropped.clone(), before.clone()));
+                    tokio::spawn(carry(member, central, cut.clone(), which.clone(), after.clone(), lose.clone(), dropped.clone(), before.clone(), slow.clone()));
                 }
             }
         });
@@ -1340,6 +1345,12 @@ impl Network {
         dropped.windows(what.len()).any(|x| x == what.as_bytes())
     }
 
+    /// Carries what studio-mini sends at `bytes_per_sec` from now on, a
+    /// slow link that keeps delivering.
+    fn slow_to_the_mac(&self, bytes_per_sec: u64) {
+        self.slow.store(bytes_per_sec, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Back up, the same network.
     fn cut_back(&self) {
         self.cut(false);
@@ -1363,6 +1374,7 @@ async fn carry(
     lose: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
     dropped: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
     before: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+    slow: std::sync::Arc<std::sync::atomic::AtomicU64>,
 ) {
     use std::sync::atomic::Ordering::SeqCst;
     let has = |bytes: &[u8], w: &[u8]| bytes.windows(w.len()).any(|x| x == w);
@@ -1414,8 +1426,18 @@ async fn carry(
                             dropped.clear();
                         }
                         dropped.extend_from_slice(&b[..n]);
-                    } else if to_member.write_all(&b[..n]).await.is_err() {
-                        return;
+                    } else {
+                        // Slowed, a piece at a time with a pause after each.
+                        let rate = slow.load(SeqCst);
+                        let piece = if rate == 0 { n } else { 8 * 1024 };
+                        for part in b[..n].chunks(piece) {
+                            if to_member.write_all(part).await.is_err() {
+                                return;
+                            }
+                            if rate > 0 {
+                                tokio::time::sleep(Duration::from_micros(part.len() as u64 * 1_000_000 / rate)).await;
+                            }
+                        }
                     }
                 }
                 _ => {
@@ -7766,6 +7788,21 @@ async fn a_session_with_a_chat_too_long_for_one_frame_can_be_brought_to_the_mac(
     let (mini, book, made, _network) = long_session_on_mini(&origin).await;
     let brought = book.try_call("session.bring", json!({ "session": made["id"] })).await;
     assert!(brought.is_ok(), "the bring answered {brought:?}");
+    assert_eq!(runs_whole_and_answers(&mini, &book, &made).await, BOOK);
+}
+
+/// A link slow enough that the answer to the MacBook's check of it waits
+/// over 2 s behind the session's chat, though data keeps arriving all the
+/// while: the MacBook keeps the link and the bring completes (X73).
+#[tokio::test]
+async fn a_session_with_a_chat_too_long_for_one_frame_can_be_brought_over_a_slow_link() {
+    let origin = Origin::new();
+    let (mini, book, made, network) = long_session_on_mini(&origin).await;
+    // About 1.5 MB a second: the chat's 18 MB take some 12 s to come.
+    network.slow_to_the_mac(1_500_000);
+    let brought = book.try_call("session.bring", json!({ "session": made["id"] })).await;
+    assert!(brought.is_ok(), "the bring answered {brought:?}");
+    network.slow_to_the_mac(0);
     assert_eq!(runs_whole_and_answers(&mini, &book, &made).await, BOOK);
 }
 
