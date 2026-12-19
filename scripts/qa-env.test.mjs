@@ -1305,3 +1305,47 @@ test("down says in one short line what an rpc call answered when it failed, with
   assert.equal(refused.code, 1, refused.out);
   assert.match(refused.out, /phone dev-1: revoke answered false\n/);
 });
+
+const channelLib = () => import("./qa-env/phone/channel.mjs");
+
+test("a phone's terminal output reaches the channel the page gave for its host, as bytes", async () => {
+  const { subscribe, outputMessage } = await channelLib();
+  const subs = new Map();
+  // JSON.stringify of a Tauri Channel is "__CHANNEL__:<callback id>".
+  assert.equal(subscribe(subs, "mac-1", "__CHANNEL__:7"), 7);
+  assert.deepEqual(outputMessage(subs, { output: { host: "mac-1", data: "aGVsbG8=" } }), {
+    id: 7,
+    payload: { index: 0, message: [104, 101, 108, 108, 111] },
+  });
+  // Bytes that are not UTF-8 come through whole.
+  assert.deepEqual(outputMessage(subs, { output: { host: "mac-1", data: "b2v//n4=" } }).payload.message, [0x6f, 0x6b, 0xff, 0xfe, 0x7e]);
+});
+
+test("a channel's messages carry an index that counts up from 0, the order the page's Channel keeps", async () => {
+  const { subscribe, outputMessage } = await channelLib();
+  const subs = new Map();
+  subscribe(subs, "mac-1", "__CHANNEL__:3");
+  const index = (data) => outputMessage(subs, { output: { host: "mac-1", data } }).payload.index;
+  assert.deepEqual([index("YQ=="), index("Yg=="), index("Yw==")], [0, 1, 2]);
+});
+
+test("a new subscription for a host replaces the old one, and output for a host with none goes nowhere", async () => {
+  const { subscribe, outputMessage } = await channelLib();
+  const subs = new Map();
+  subscribe(subs, "mac-1", "__CHANNEL__:3");
+  outputMessage(subs, { output: { host: "mac-1", data: "YQ==" } });
+  subscribe(subs, "mac-1", "__CHANNEL__:9");
+  subscribe(subs, "mac-2", "__CHANNEL__:4");
+  assert.deepEqual(outputMessage(subs, { output: { host: "mac-1", data: "Yg==" } }), { id: 9, payload: { index: 0, message: [98] } });
+  assert.deepEqual(outputMessage(subs, { output: { host: "mac-2", data: "Yw==" } }), { id: 4, payload: { index: 0, message: [99] } });
+  assert.equal(outputMessage(subs, { output: { host: "mac-3", data: "YQ==" } }), null);
+});
+
+test("something that is not a channel does not replace a host's subscription", async () => {
+  const { subscribe, outputMessage } = await channelLib();
+  const subs = new Map();
+  subscribe(subs, "mac-1", "__CHANNEL__:3");
+  assert.equal(subscribe(subs, "mac-1", "nope"), null);
+  assert.equal(subscribe(subs, "mac-1", undefined), null);
+  assert.equal(outputMessage(subs, { output: { host: "mac-1", data: "YQ==" } }).id, 3);
+});
