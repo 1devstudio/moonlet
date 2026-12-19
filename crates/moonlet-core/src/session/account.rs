@@ -1121,6 +1121,52 @@ impl SessionManager {
         git_over(own, self.with_log(git_account_in))
     }
 
+    /// Brings this host's own account-wide Git settings, `own` from its
+    /// `git.toml`, into the account at a start (X55), for those the
+    /// account holds none of yet and that are not the defaults. The
+    /// central host writes both records' fields. A member writes only the
+    /// branch prefix, stamped as old as can be so the central host's and
+    /// any later change win; it never writes an archive field, and keeps
+    /// its own until the account sets it. Gives the archive fields this
+    /// member keeps so.
+    pub fn seed_git_settings(&self, own: &moonlet_proto::types::GitSettings, central: bool) -> Result<Vec<String>> {
+        let own = serde_json::to_value(own)?;
+        let defaults = serde_json::to_value(moonlet_proto::types::GitSettings::default())?;
+        let changed = |f: &str| own.get(f).filter(|v| defaults.get(f) != Some(*v) && git_field_fits(f, v)).cloned();
+        let (changes, kept) = {
+            let mut account = self.account.lock().unwrap();
+            let a = account.as_mut().context("the account-wide Git settings are kept in the account")?;
+            let holds = git_account_in(&a.log);
+            let mut log = a.log.clone();
+            let mut changes = Vec::new();
+            let mut kept = Vec::new();
+            for (kind, fields) in [(GIT_DEFAULTS, &GIT_DEFAULTS_FIELDS[..]), (GIT_ARCHIVE, &GIT_ARCHIVE_FIELDS[..])] {
+                for f in fields {
+                    let Some(value) = changed(f).filter(|_| !holds.contains_key(*f)) else { continue };
+                    if central {
+                        changes.push(log.set(now_ms(), kind, GIT, f, value));
+                    } else if kind == GIT_DEFAULTS {
+                        changes.push(log.set_oldest(kind, GIT, f, value));
+                    } else {
+                        kept.push(f.to_string());
+                    }
+                }
+            }
+            if !changes.is_empty() {
+                write_private(&a.path, &log)?;
+                a.log = log;
+            }
+            (changes, kept)
+        };
+        for field in &kept {
+            tracing::info!(field = field.as_str(), "this Mac keeps its own Git setting until the account sets it; from then the account's counts");
+        }
+        if !changes.is_empty() {
+            self.account_changed(changes);
+        }
+        Ok(kept)
+    }
+
     /// Sets account-wide Git settings `fields` (X55) as this member's
     /// changes, made for its app, and sends them on. The branch prefix
     /// counts at once, on every member; an archive field is asked of the
@@ -3616,6 +3662,83 @@ mod tests {
         for m in [&mini, &air] {
             assert_eq!(m.git_settings_over(own.clone()), own);
         }
+    }
+
+    /// The upgrade (X55): the central host brings its own non-default
+    /// values the account holds none of, once; a later start writes
+    /// nothing over what the account holds by then.
+    #[tokio::test]
+    async fn the_central_host_brings_its_own_git_settings_once() {
+        let (_homes, mini, book, _air) = refereed_account().await;
+        let own = moonlet_proto::types::GitSettings {
+            branch_prefix: "studio/".into(),
+            delete_remote_branch: true,
+            stage_all: false,
+            ..Default::default()
+        };
+        assert_eq!(mini.seed_git_settings(&own, true).unwrap(), Vec::<String>::new());
+        sync(&mini, &book);
+        let s = book.git_settings_over(Default::default());
+        assert_eq!(s.branch_prefix, "studio/");
+        assert!(s.delete_remote_branch);
+        // Per-host fields never go, and a default is not written.
+        assert!(s.stage_all);
+        book.set_git_account(&git_fields(serde_json::json!({ "branch_prefix": "alex/", "warn_unpushed": false }))).unwrap();
+        let asks = book.permission_asks();
+        sync(&book, &mini);
+        assert_eq!(mini.take_over("book", &asks), 1);
+        // The next start.
+        mini.seed_git_settings(&own, true).unwrap();
+        sync(&mini, &book);
+        for m in [&mini, &book] {
+            let s = m.git_settings_over(Default::default());
+            assert_eq!((s.branch_prefix.as_str(), s.delete_remote_branch, s.warn_unpushed), ("alex/", true, false));
+        }
+    }
+
+    /// The upgrade (X55): a member brings its own branch prefix only while
+    /// the account has none, and the central host's, brought at the same
+    /// time while apart, wins over it.
+    #[tokio::test]
+    async fn a_member_brings_its_own_branch_prefix_only_when_the_account_has_none() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        book.seed_git_settings(&own_git("alex/"), false).unwrap();
+        sync(&book, &mini);
+        sync(&mini, &air);
+        air.seed_git_settings(&own_git("air/"), false).unwrap();
+        sync(&air, &mini);
+        sync(&mini, &book);
+        for m in [&mini, &book, &air] {
+            assert_eq!(m.git_settings_over(own_git("own/")).branch_prefix, "alex/");
+        }
+
+        let (_homes, mini, book, _air) = refereed_account().await;
+        book.seed_git_settings(&own_git("alex/"), false).unwrap();
+        mini.seed_git_settings(&own_git("studio/"), true).unwrap();
+        sync(&book, &mini);
+        for m in [&mini, &book] {
+            assert_eq!(m.git_settings_over(own_git("own/")).branch_prefix, "studio/");
+        }
+    }
+
+    /// The upgrade (X55): a member's own non-default archive value goes
+    /// to no log; it stays that member's until the account sets the
+    /// field, and then the account's counts.
+    #[tokio::test]
+    async fn a_members_own_archive_setting_stays_its_own_until_the_account_sets_it() {
+        let (_homes, mini, book, _air) = refereed_account().await;
+        let own = moonlet_proto::types::GitSettings { delete_remote_branch: true, archive_on_merge: true, ..Default::default() };
+        assert_eq!(book.seed_git_settings(&own, false).unwrap(), ["delete_remote_branch", "archive_on_merge"]);
+        assert_eq!(book.permission_asks(), vec![]);
+        sync(&book, &mini);
+        assert_eq!(mini.git_settings_over(Default::default()), Default::default());
+        assert!(book.git_settings_over(own.clone()).delete_remote_branch);
+        mini.set_git_account(&git_fields(serde_json::json!({ "delete_remote_branch": false }))).unwrap();
+        sync(&mini, &book);
+        let s = book.git_settings_over(own.clone());
+        assert!(!s.delete_remote_branch);
+        assert!(s.archive_on_merge);
+        assert_eq!(book.seed_git_settings(&own, false).unwrap(), ["archive_on_merge"]);
     }
 
     #[tokio::test]
