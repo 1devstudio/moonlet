@@ -981,7 +981,7 @@ async fn a_design_system_made_on_one_member_is_copied_to_every_member_and_follow
     let folder = book.home.path().join("design").join("library").join("systems/acme-web");
     std::fs::write(folder.join("styles.css"), "@import \"tokens/colors.css\";\n").unwrap();
     for d in [&mini, &air] {
-        within(Duration::from_secs(30), "Acme web copied", || async {
+        within(Duration::from_secs(10), "Acme web copied", || async {
             design_file(d, "acme-web", "styles.css").as_deref() == Some("@import \"tokens/colors.css\";\n")
         })
         .await;
@@ -990,7 +990,7 @@ async fn a_design_system_made_on_one_member_is_copied_to_every_member_and_follow
 
     // An edit on the MacBook reaches the Air.
     std::fs::write(folder.join("styles.css"), "@import \"tokens/brand.css\";\n").unwrap();
-    within(Duration::from_secs(30), "the edit on the Air", || async {
+    within(Duration::from_secs(5), "the edit on the Air", || async {
         design_file(&air, "acme-web", "styles.css").as_deref() == Some("@import \"tokens/brand.css\";\n")
     })
     .await;
@@ -1000,7 +1000,7 @@ async fn a_design_system_made_on_one_member_is_copied_to_every_member_and_follow
         .call("design.system.remove", json!({ "workspace": books, "slug": "acme-web" }))
         .await;
     for d in [&mini, &air] {
-        within(Duration::from_secs(30), "Acme web gone", || async { systems(d, &books).await.is_empty() }).await;
+        within(Duration::from_secs(5), "Acme web gone", || async { systems(d, &books).await.is_empty() }).await;
     }
 }
 
