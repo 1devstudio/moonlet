@@ -103,7 +103,7 @@ Profile (page `index--profile`)
 
 ### On the account log (Step 2)
 
-Step 2 (1DE-79) makes the team the same on every host. Its first part adds three record kinds to the account log (X68) in `moonlet-core`, with their readers, their gate and their setters. **Nothing reads these records yet:** `team.json`, the `team.*` methods, the daemon and the app still use each host's own roster. The switch that writes each host's teammates to the log and reads the roster from it comes next, and the central host's confirmation of a moved home after that. Tests are in `moonlet-core` `session/account.rs`.
+Step 2 (1DE-79) makes the team the same on every host. Its first part adds three record kinds to the account log (X68) in `moonlet-core`, with their readers, their gate and their setters. Its second part, "Team sync" below, reads them for a workspace once the central host turns team sync on for it. Writing a synced team from the `team.*` methods comes next, and the central host's confirmation of a moved home after that. Tests are in `moonlet-core` `session/account.rs`.
 
 - [x] `teammate`, by teammate id, holds `workspace`, `name`, `role`, `instructions`, `color`, `model`, `effort`, `reports_to`, `hired_at` and `paused_at`. Every member's change counts, and per field the latest stamp wins: two fields changed on two Macs are both kept. (`a_teammate_hired_on_one_mac_is_listed_on_every_mac_with_its_home`, `two_fields_changed_on_two_macs_are_both_kept_and_of_one_field_the_later_wins`)
 - [x] `teammate_access`, by teammate id, holds `home`, `mode`, `chat_mode`, `projects`, `all_projects`, `connectors`, `board_changes`, `approves_sessions`, `edits_team`, `max_sessions`, `spend_per_day` and `resumed_at`: what widens what a teammate may reach or spend. It acts as a permission (X89), but counts only from the teammate's home and the central host. A change from any other member counts on no host, its own included. It is never asked of the central host. (`a_spend_limit_from_a_member_that_is_not_the_home_counts_on_no_mac_not_even_its_own`, `a_teammates_access_is_set_only_on_its_home_or_the_central_host`)
@@ -120,6 +120,24 @@ Step 2 (1DE-79) makes the team the same on every host. Its first part adds three
 - [x] Two teammates with one name in a workspace, in any case, hired on two Macs while apart, are both listed and marked as a pair (`same_name`); nothing renames them. (`two_teammates_with_one_name_in_a_workspace_are_both_listed_and_marked`)
 - [x] The setters (`hire_on_log`, `update_teammate_on_log`, `pause_on_log`, `resume_on_log`, `let_go_on_log`, `set_routine_on_log`, `delete_routine_on_log`) check every value before they write anything, write only what differs from what counts, and send the changes on. A hire writes `teammate` and `teammate_access` in one batch, with `hired_at` and this host as its home. An access field set on a host that is neither the home nor the central host is refused, naming those that can set it. (`a_teammate_hired_on_one_mac_is_listed_on_every_mac_with_its_home`, `a_teammates_access_is_set_only_on_its_home_or_the_central_host`)
 
+### Team sync (Step 2)
+
+The central host turns team sync on per workspace. While it is on, the workspace's team is the account log's, the same on every host. Tests are in `moonlet-core` `session/team_sync.rs` unless named otherwise.
+
+- [x] **The switch** is a record of its own, `team_sync`, by workspace id, with `enabled`. Only the central host's change counts, not before it referees; a member's, through its app or written into its log, counts nowhere. Off is `enabled: false`, never a delete. It is not the wiki's switch: turning team files on never turns team sync on. (`team_sync_is_turned_on_and_off_by_the_central_host_alone` in `session/account.rs`)
+- [x] `team.set_sync { workspace, enabled }` → `true` sets it, from the moonlet app on the central host or a paired Mac's app only: never the CLI or a teammate's chat, a phone, a Mac's daemon over its worker link, or a cloud machine. (`team_sync_is_the_moonlet_apps_alone` in `moonletd/tests/account.rs`, `a_cloud_machine_never_sets_team_files_or_purges` in `moonletd/tests/cloud.rs`)
+- [x] **The first write.** When team sync turns on for a workspace, each host writes its own teammates of it to the log, with itself as their home, their hire's time, their pause and their routines, once: no host ever writes another host's teammate first. A host writes its own as it starts, or as the switch reaches it, so one that was away or joins later writes its own then. Two with one name in any case are both kept and marked as a pair (`same_name` on `Teammate`); nothing renames them. (`each_host_writes_its_own_teammates_to_the_log_once_when_team_sync_turns_on`)
+- [x] Routines numbered `r<n>` on each host get ids from `new_routine_id` at the first write; when one last ran stays on its host. (`routines_numbered_on_each_host_get_ids_of_their_own_on_the_first_write`)
+- [x] **Projects** go on the log by identity key and come back as each host's own project with that key; a key a host has no project for is dropped there. A project without a first commit has no key, so the first write drops it from the teammate's projects, on its own host too, and logs one line saying so. (`projects_go_by_identity_key_and_come_back_as_each_hosts_own`)
+- [x] **The roster** of a synced workspace is the log's: profile, access, home and routines, with what stays on each host: the teammate's secret, its write folders, its chat number, its asks, activity, queue and spend, when each routine last ran, and the nights. Other hosts have none of it. (`the_roster_from_the_log_keeps_what_stays_on_each_host`)
+- [x] Reports set on two hosts that make a circle are both kept on the log; every host breaks the circle at its oldest teammate, which then reports to the user. (`a_circle_of_reports_made_on_two_hosts_is_broken_at_its_oldest_teammate`)
+- [x] **Only the home runs a teammate:** its chat, its routines of all three kinds, its queued sessions and its nightly pass (the night copy of `MEMORY.md`, its `TEAM:` lines and the night's message). Another host lists it with its home (`home`, `home_name` on `Teammate`), refuses to start its chat with "<name> runs on <host>", and refuses a teammate's ask to it with the same words before keeping the ask. (`a_host_that_is_not_the_home_starts_no_chat_runs_no_routine_or_night_and_refuses_an_ask`)
+- [x] A teammate with no home (its first home claimed by two members) runs nowhere, the host that hired it included: its chat is refused with "<name> has no home: ask the central host to name one". (`a_teammate_with_no_home_runs_nowhere`)
+- [x] While team sync is on, `team.hire`, `team.update` and `team.let_go` for the workspace are refused, saying "team sync is on for this workspace, and this version of moonlet does not change a synced team yet", and change nothing. A workspace without team sync is as before. (`with_team_sync_on_the_team_is_not_changed_here_yet`)
+- [x] **Turning it off** leaves each host, as its own again, the teammates it is the home of, which it changes as before; the others are no longer listed there, and their folders stay. (`turning_team_sync_off_leaves_each_host_the_teammates_it_is_the_home_of`)
+- [x] **On again**, a host writes what it changed of the teammates it is the home of while it was off: the fields that differ from the log, a pause or a resume, its routines (one no longer there is deleted), and a let-go. Project keys it has no project for stay on the log. (`edits_made_while_team_sync_was_off_count_when_it_is_on_again`)
+- [ ] An older moonlet in the account does not know `team_sync`: it keeps its own roster and never writes its teammates, until it is updated.
+
 ## UI
 
 As drawn in the `team` design: `empty`, `hire`, `hire--projects-open`, `index`, `session`, `paused`. The Profile is a column beside the chat, not a tab: the Work, Routines and Memory tabs, the Profile's Reports to and Model fields and its per-board switches, the ask card, the limit card, the team overview, the Tasks marks, Take over, and the Hire dialog's Reports to and Model fields belong to later phases.
@@ -131,6 +149,7 @@ As drawn in the `team` design: `empty`, `hire`, `hire--projects-open`, `index`, 
 - `team.update { id, name?, role?, instructions?, color?, model?, effort?, mode?, project_ids?, all_projects?, paused? }` → `Teammate`
 - `team.let_go { id }` → `{}`
 - `team.chat { id }` → `{ chat }`: the teammate's chat, started when it has none
+- `team.set_sync { workspace, enabled }` → `true`: team sync on or off for a workspace (Step 2), the central host's alone
 - Event `team.changed {}`
 - `Session.teammate`: the id of the teammate whose chat started the session.
 - `team.tasks { terminal }` → `WorkspaceSnapshot[]`: the boards of the workspace the terminal belongs to.
@@ -141,11 +160,11 @@ As drawn in the `team` design: `empty`, `hire`, `hire--projects-open`, `index`, 
 - `project.list { terminal? }`: for a teammate's chat, only the projects the teammate may work in. `moonlet project ls` and `moonlet session new` send the caller's terminal.
 - For `session.create`, `project.list`, `team.tasks` and the session, chat, terminal, heavy-command, design and artifact methods a local process may call, the daemon finds the caller's own terminal from its process: the chat or terminal whose agent or shell is among the caller's parents. That one counts over the terminal the request names.
 
-`Teammate`: `id`, `workspace`, `name`, `role`, `instructions`, `color`, `model`, `effort`, `mode`, `project_ids`, `all_projects`, `paused`, `board_changes`, `chat_mode`, `write_dirs`, `chat`, `hired_at`.
+`Teammate`: `id`, `workspace`, `name`, `role`, `instructions`, `color`, `model`, `effort`, `mode`, `project_ids`, `all_projects`, `paused`, `board_changes`, `chat_mode`, `write_dirs`, `chat`, `hired_at`; with team sync on, `home`, `home_name` and `same_name`.
 
 ## Data and config
 
-- `team.json` beside `state.json`: the teammates of this host, and each one's secret. It is written whole on each change, readable by the user only.
+- `team.json` beside `state.json`: the teammates of this host, and each one's secret. It is written whole on each change, readable by the user only. For a workspace with team sync on, its rows are the account log's with what stays on this host (`synced`), and it keeps the teammates let go while team sync was off (`gone`) until it is on again.
 - `MOONLET_TEAMMATE_TOKEN` in a teammate's chat: its secret.
 - `<moonlet home>/team/<teammate id>/`: the teammate's folder, where its chat runs. It holds no repository.
 
@@ -172,7 +191,7 @@ As drawn in the `team` design: `empty`, `hire`, `hire--projects-open`, `index`, 
 - Memory (`MEMORY.md`, `TEAM.md`, the daily log, the night): X133.
 - The phone pages, the team overview and the marks on task cards: X134.
 - A changed name, role or instructions reaching a chat that already runs: they count from the teammate's next chat.
-- Sharing a teammate between hosts: Step 2 keeps the team on the account log (see "On the account log"), and nothing reads it yet.
+- Changing a synced team from the `team.*` methods, and a running chat taking a change made on another host: the next part of Step 2.
 - Session labels and the pinned section, which have their own designs.
 
 ## Test plan
