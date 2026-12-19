@@ -612,6 +612,83 @@ fn fitting(kind: RecordKind, who: &str, fields: impl IntoIterator<Item = (&'stat
         .collect()
 }
 
+/// The changes host `me` sets in `log` for teammate `id`'s `fields`,
+/// `(plain, access)` as [`team_changes`] gave them: each that differs from
+/// what counts in `now_log`. Refused, whole, for an access field from a
+/// host that is neither its home nor the central host, or a manager not
+/// on its team.
+fn fields_changed(now_log: &Log, log: &mut Log, me: &str, id: &str, (plain, reach): (Vec<(String, Value)>, Vec<(String, Value)>)) -> Result<Vec<Change>> {
+    let team = team_in(now_log);
+    let t = team.teammates.iter().find(|t| t.id == id).with_context(|| format!("no teammate {id}"))?;
+    if let Some(f) = reach.first().map(|(f, _)| f) {
+        may_change_access(now_log, me, t, f)?;
+    }
+    if let Some((_, boss)) = plain.iter().find(|(k, _)| k == "reports_to") {
+        check_manager(&team, id, &t.workspace, boss)?;
+    }
+    let now = now_ms();
+    let mut changes = set_changed_team(now_log, log, now, TEAMMATE, id, plain);
+    changes.extend(set_changed_team(now_log, log, now, TEAMMATE_ACCESS, id, reach));
+    Ok(changes)
+}
+
+/// The pause of teammate `id` set in `log` (X127), none when it is paused
+/// in `now_log` already. Any member pauses.
+fn paused_now(now_log: &Log, log: &mut Log, id: &str) -> Result<Vec<Change>> {
+    let t = team_in(now_log).teammates.into_iter().find(|t| t.id == id).with_context(|| format!("no teammate {id}"))?;
+    if t.paused {
+        return Ok(Vec::new());
+    }
+    // After the resume that counts, though it was dated ahead.
+    let resumed = permission_records(now_log, TEAMMATE_ACCESS).remove(id).and_then(|r| counted(TEAMMATE_ACCESS, &r, "resumed_at"));
+    let at = now_ms().max(resumed.and_then(|r| r.as_u64()).map_or(0, |r| r + 1));
+    // Stamped no earlier than it says, or it reads as never set.
+    Ok(vec![log.set(at, TEAMMATE, id, "paused_at", json!(at))])
+}
+
+/// The resume of teammate `id` host `me` sets in `log` (X127), none when it
+/// is not paused in `now_log`. It turns spending back on, so it is refused
+/// from a host that is neither its home nor the central host.
+fn resumed_now(now_log: &Log, log: &mut Log, me: &str, id: &str) -> Result<Vec<Change>> {
+    let t = team_in(now_log).teammates.into_iter().find(|t| t.id == id).with_context(|| format!("no teammate {id}"))?;
+    may_change_access(now_log, me, &t, "resumed_at")?;
+    if !t.paused {
+        return Ok(Vec::new());
+    }
+    // After the latest pause, though a member dated it ahead.
+    let at = now_ms().max(latest_pauses(now_log).get(id).map_or(0, |p| p + 1));
+    Ok(vec![log.set(at, TEAMMATE_ACCESS, id, "resumed_at", json!(at))])
+}
+
+/// Teammate `id`'s routines `given`, the whole list as the app sends it,
+/// set in `log` against those it has in `now_log` (X132): checked and
+/// numbered as [`crate::routines::clean`] does, with [`new_routine_id`]
+/// for a new one. A new routine is made, a kept one gets the fields that
+/// differ, and one not given is deleted.
+fn routines_changed(now_log: &Log, log: &mut Log, id: &str, given: Vec<moonlet_proto::types::Routine>) -> Result<Vec<Change>> {
+    let team = team_in(now_log);
+    let t = team.teammates.iter().find(|t| t.id == id).with_context(|| format!("no teammate {id}"))?;
+    let kept: Vec<moonlet_proto::types::Routine> = t
+        .routines
+        .iter()
+        .map(|r| moonlet_proto::types::Routine { id: r.id.clone(), name: r.name.clone(), on: r.on, when: r.when.clone(), text: r.text.clone(), working_days: r.working_days, since: r.since, last_ran: None })
+        .collect();
+    let now = now_ms();
+    let wanted = crate::routines::clean(given, &kept, now, new_routine_id)?;
+    let mut changes = Vec::new();
+    for r in &wanted {
+        let mut fields = fitting(ROUTINE, &r.name, routine_of(r).into_iter().chain([("since", json!(r.since))]));
+        if !kept.iter().any(|k| k.id == r.id) {
+            fields.push(("teammate".into(), json!(id)));
+        }
+        changes.extend(set_changed_team(now_log, log, now, ROUTINE, &r.id, fields));
+    }
+    for r in kept.iter().filter(|k| !wanted.iter().any(|w| w.id == k.id)) {
+        changes.push(log.delete(now, ROUTINE, &r.id));
+    }
+    Ok(changes)
+}
+
 /// A new routine's id (X132): the same on every member, and never one
 /// another member made.
 pub fn new_routine_id() -> String {
@@ -1702,58 +1779,50 @@ impl SessionManager {
     /// refused, and nothing is set. One with the value that counts stays
     /// as it is.
     pub fn update_teammate_on_log(&self, id: &str, fields: &serde_json::Map<String, Value>) -> Result<()> {
+        self.update_on_log(id, fields, None, None)
+    }
+
+    /// Changes teammate `id` on the account log as one edit of the app does
+    /// (X127, X132), in one batch: its `fields` as
+    /// [`Self::update_teammate_on_log`] sets them, a pause or a resume as
+    /// [`Self::pause_on_log`] and [`Self::resume_on_log`] do, and its
+    /// `routines`, the whole list as the app sends it, against those the
+    /// log holds: a new one (an empty id, or one the log does not hold for
+    /// it) gets [`new_routine_id`], a changed one gets the fields that
+    /// changed, and one left out is deleted. Its `since` moves as
+    /// [`crate::routines::clean`] moves it. When one part is refused,
+    /// nothing is set.
+    pub fn update_on_log(&self, id: &str, fields: &serde_json::Map<String, Value>, paused: Option<bool>, routines: Option<Vec<moonlet_proto::types::Routine>>) -> Result<()> {
         if fields.contains_key("workspace") {
             bail!("a teammate's workspace is fixed at its hire");
         }
         let fixed = ["hired_at", "paused_at", HOME, "resumed_at"];
         let (plain, reach): (serde_json::Map<String, Value>, serde_json::Map<String, Value>) =
             fields.clone().into_iter().partition(|(f, _)| TEAMMATE_FIELDS.contains(&f.as_str()));
-        let plain = team_changes(TEAMMATE, &plain, &fixed)?;
-        let reach = team_changes(TEAMMATE_ACCESS, &reach, &fixed)?;
+        let fields = (team_changes(TEAMMATE, &plain, &fixed)?, team_changes(TEAMMATE_ACCESS, &reach, &fixed)?);
         self.change_team(|now_log, log, me| {
-            let team = team_in(now_log);
-            let t = team.teammates.iter().find(|t| t.id == id).with_context(|| format!("no teammate {id}"))?;
-            if let Some(f) = reach.first().map(|(f, _)| f) {
-                may_change_access(now_log, me, t, f)?;
+            let mut changes = fields_changed(now_log, log, me, id, fields)?;
+            match paused {
+                Some(true) => changes.extend(paused_now(now_log, log, id)?),
+                Some(false) => changes.extend(resumed_now(now_log, log, me, id)?),
+                None => {}
             }
-            if let Some((_, boss)) = plain.iter().find(|(k, _)| k == "reports_to") {
-                check_manager(&team, id, &t.workspace, boss)?;
+            if let Some(given) = routines {
+                changes.extend(routines_changed(now_log, log, id, given)?);
             }
-            let now = now_ms();
-            let mut changes = set_changed_team(now_log, log, now, TEAMMATE, id, plain);
-            changes.extend(set_changed_team(now_log, log, now, TEAMMATE_ACCESS, id, reach));
             Ok(changes)
         })
     }
 
     /// Pauses teammate `id` on the account log (X127): any member does.
     pub fn pause_on_log(&self, id: &str) -> Result<()> {
-        self.change_team(|now_log, log, _| {
-            let t = team_in(now_log).teammates.into_iter().find(|t| t.id == id).with_context(|| format!("no teammate {id}"))?;
-            if t.paused {
-                return Ok(Vec::new());
-            }
-            // After the resume that counts, though it was dated ahead.
-            let resumed = permission_records(now_log, TEAMMATE_ACCESS).remove(id).and_then(|r| counted(TEAMMATE_ACCESS, &r, "resumed_at"));
-            let at = now_ms().max(resumed.and_then(|r| r.as_u64()).map_or(0, |r| r + 1));
-            // Stamped no earlier than it says, or it reads as never set.
-            Ok(vec![log.set(at, TEAMMATE, id, "paused_at", json!(at))])
-        })
+        self.change_team(|now_log, log, _| paused_now(now_log, log, id))
     }
 
     /// Resumes teammate `id` on the account log (X127). That turns its
     /// spending back on, so only its home and the central host do.
     pub fn resume_on_log(&self, id: &str) -> Result<()> {
-        self.change_team(|now_log, log, me| {
-            let t = team_in(now_log).teammates.into_iter().find(|t| t.id == id).with_context(|| format!("no teammate {id}"))?;
-            may_change_access(now_log, me, &t, "resumed_at")?;
-            if !t.paused {
-                return Ok(Vec::new());
-            }
-            // After the latest pause, though a member dated it ahead.
-            let at = now_ms().max(latest_pauses(now_log).get(id).map_or(0, |p| p + 1));
-            Ok(vec![log.set(at, TEAMMATE_ACCESS, id, "resumed_at", json!(at))])
-        })
+        self.change_team(|now_log, log, me| resumed_now(now_log, log, me, id))
     }
 
     /// Lets teammate `id` go on the account log (X127): a delete, final on
@@ -4950,6 +5019,88 @@ mod tests {
             assert_eq!(m.team_on_log(), super::TeamOnLog::default());
         }
         assert!(book.update_teammate_on_log("t1", &fields(serde_json::json!({ "role": "Lead" }))).is_err());
+    }
+
+    /// A routine as the app sends it in a teammate's list: an empty id for
+    /// a new one.
+    fn app_routine(id: &str, name: &str, at: &str, text: &str) -> moonlet_proto::types::Routine {
+        moonlet_proto::types::Routine {
+            id: id.into(),
+            name: name.into(),
+            on: true,
+            when: moonlet_proto::types::RoutineWhen::Schedule { at: at.into() },
+            text: text.into(),
+            working_days: false,
+            since: 0,
+            last_ran: None,
+        }
+    }
+
+    /// What member `m` wrote to record `id` after its change number
+    /// `after`: each change's field, or `deleted`.
+    fn written_since(m: &SessionManager, after: u64, id: &str) -> Vec<String> {
+        let (name, _) = m.own_log().unwrap();
+        let all: Vec<Change> = m.account_changes_for(&Default::default());
+        all.into_iter()
+            .filter(|c| c.stamp.member == name && c.seq > after && c.id == id)
+            .map(|c| match c.op {
+                moonlet_proto::types::ChangeOp::Set { field, .. } => field,
+                moonlet_proto::types::ChangeOp::Delete => "deleted".into(),
+            })
+            .collect()
+    }
+
+    /// X132, X127: a teammate's routines, sent whole as the app sends them,
+    /// go on the log as a diff: a new routine gets an id of its own, a
+    /// changed one gets only the fields that changed, and one left out is
+    /// deleted on every Mac.
+    #[tokio::test]
+    async fn a_routine_list_goes_on_the_log_as_new_changed_and_deleted_routines() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        hire(&book, "t1", "ws", "Mira", serde_json::json!({}));
+        let none = fields(serde_json::json!({}));
+        let list = vec![app_routine("", "Standup", "9:00", "Post the board"), app_routine("", "Retro", "16:00", "Run the retro")];
+        book.update_on_log("t1", &none, None, Some(list)).unwrap();
+        sync_all(&mini, &book, &air);
+        let made = on_log(&air, "t1").unwrap().routines;
+        let ids: Vec<&str> = made.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids.len(), 2);
+        assert!(ids.iter().all(|id| id.len() == 12) && ids[0] != ids[1], "{ids:?}");
+        let (standup, retro) = (made[0].id.clone(), made[1].id.clone());
+
+        let before = air.own_log().unwrap().1;
+        let list = vec![app_routine(&standup, "Standup", "9:00", "Post the board in #eng"), app_routine("", "Demo", "15:00", "Demo the week")];
+        air.update_on_log("t1", &none, None, Some(list)).unwrap();
+        assert_eq!(written_since(&air, before, &standup), ["text"]);
+        assert_eq!(written_since(&air, before, &retro), ["deleted"]);
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            let t1 = on_log(m, "t1").unwrap();
+            let got: Vec<(&str, &str)> = t1.routines.iter().map(|r| (r.name.as_str(), r.text.as_str())).collect();
+            assert_eq!(got, [("Standup", "Post the board in #eng"), ("Demo", "Demo the week")]);
+            assert_eq!((t1.routines[0].id.as_str(), t1.routines[0].since), (standup.as_str(), made[0].since), "a new text keeps its since");
+            assert!(m.with_log(|log| log.is_deleted(super::ROUTINE, &retro)));
+        }
+    }
+
+    /// X127: a change of fields, a pause and routines goes on the log in one
+    /// batch, so one refused part writes none of it.
+    #[tokio::test]
+    async fn a_refused_part_of_a_teammates_change_writes_none_of_it() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        hire(&book, "t1", "ws", "Mira", serde_json::json!({}));
+        sync_all(&mini, &book, &air);
+        let before = air.own_log().unwrap().1;
+        let routines = Some(vec![app_routine("", "Standup", "9:00", "Post the board")]);
+        let e = air.update_on_log("t1", &fields(serde_json::json!({ "role": "Lead", "spend_per_day": 5 })), Some(true), routines).unwrap_err();
+        assert_eq!(e.to_string(), "only book, Mira's home, or the central host mini changes its spend_per_day");
+        assert_eq!(air.own_log().unwrap().1, before);
+        let e = air.update_on_log("t1", &fields(serde_json::json!({})), Some(false), None).unwrap_err();
+        assert_eq!(e.to_string(), "only book, Mira's home, or the central host mini changes its resumed_at");
+        air.update_on_log("t1", &fields(serde_json::json!({ "role": "Lead" })), Some(true), None).unwrap();
+        sync_all(&mini, &book, &air);
+        let t1 = on_log(&mini, "t1").unwrap();
+        assert_eq!((t1.role.as_str(), t1.paused, t1.routines.len()), ("Lead", true, 0));
     }
 
     /// X132: two routines of one teammate edited on two Macs are both
