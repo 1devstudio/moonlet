@@ -1921,12 +1921,9 @@ impl SessionManager {
         let t = self.team.update(req)?;
         // Pausing stops the turn it is in the middle of, and drops the
         // messages that waited behind it: they would run as the next turn.
-        if let (true, Some(chats)) = (pausing, self.chats.get()) {
+        if pausing {
             for chat in self.chats_of(&t) {
-                for waiting in chats.state(chat).map(|st| st.queued).unwrap_or_default() {
-                    let _ = chats.unqueue(chat, &waiting.id);
-                }
-                let _ = chats.interrupt(chat);
+                self.stop_turn_and_queue(chat);
             }
         }
         // A chat that runs takes its new mode and folders from its next
@@ -1944,6 +1941,16 @@ impl SessionManager {
         // Resumed, or its limit raised.
         self.catch_up(bin);
         Ok(t)
+    }
+
+    /// Stops the turn teammate chat `chat` is in the middle of, and drops
+    /// the messages that waited behind it, as a pause does.
+    fn stop_turn_and_queue(&self, chat: TerminalId) {
+        let Some(chats) = self.chats.get() else { return };
+        for waiting in chats.state(chat).map(|st| st.queued).unwrap_or_default() {
+            let _ = chats.unqueue(chat, &waiting.id);
+        }
+        let _ = chats.interrupt(chat);
     }
 
     /// Where the `moonlet` binary is, told by the daemon as it starts.

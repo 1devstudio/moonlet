@@ -877,6 +877,13 @@ impl Team {
         }
         rows.sort_by_key(|t| t.hired_at);
         without_circles(&mut rows);
+        // One let go on any host leaves what it had here, as a let-go does.
+        for gone in old.iter().filter(|o| (was.contains(&o.workspace) || synced.contains(&o.workspace)) && !rows.iter().any(|r| r.id == o.id)) {
+            saved.tokens.remove(&gone.id);
+            saved.asks.retain(|a| a.from != gone.id && a.to != gone.id);
+            saved.spend.remove(&gone.id);
+            saved.queue.retain(|w| w.teammate != gone.id);
+        }
         saved.gone.retain(|_, ws| !synced.contains(ws));
         saved.synced = synced;
         let changed = rows != old;
@@ -969,6 +976,67 @@ pub fn from_log(t: &crate::session::TeammateOnLog, projects: &std::collections::
         home_name: t.home.as_ref().and_then(|h| names.get(h).cloned()),
         home: t.home.clone(),
         same_name,
+    }
+}
+
+/// What a teammate's running chat on this host does when the team read
+/// from the account log changes it (X127).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Follow {
+    /// Its chat ends here: it was let go, or this host is no longer its
+    /// home.
+    pub end: bool,
+    /// Its turn stops and the messages waiting behind it are dropped, as a
+    /// pause made here does.
+    pub pause: bool,
+    /// Its chat takes its new settings.
+    pub relaunch: Option<Relaunch>,
+}
+
+/// When a running chat takes new settings (X127).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Relaunch {
+    /// Its agent starts again with them at its next message, as after a
+    /// change made here.
+    NextMessage,
+    /// Its agent ends now, so it does nothing more by the old ones, and
+    /// starts with them at its next message.
+    Now,
+}
+
+/// What the running chat on host `me` of teammate `was` does when the team
+/// read from the log makes it `now` (X127), none when it was let go:
+/// - let go, or its home no longer `me`: its chat ends;
+/// - newly paused: its turn stops and its waiting messages go;
+/// - what it may reach narrowed (a lower `chat_mode`, a connector, team
+///   edits or a project taken, or its sessions' `mode` changed): its agent
+///   ends now and starts again by the new settings, so nothing more runs
+///   by the old ones;
+/// - widened: its agent starts again by them at its next message.
+///
+/// Its name, role, instructions, model and effort are taken by its next
+/// chat; its limits are read at each use.
+pub fn follow(was: &Teammate, now: Option<&Teammate>, me: &str) -> Follow {
+    let Some(now) = now.filter(|n| n.home.as_deref() == Some(me)) else {
+        return Follow { end: true, ..Default::default() };
+    };
+    let rank = |m: &Option<String>| CHAT_MODES.iter().position(|c| Some(*c) == m.as_deref()).unwrap_or(0);
+    let lost = |was: &[String], now: &[String]| was.iter().any(|w| !now.contains(w));
+    let narrowed = rank(&now.chat_mode) < rank(&was.chat_mode)
+        || lost(&was.connectors, &now.connectors)
+        || (was.edits_team && !now.edits_team)
+        || (was.all_projects && !now.all_projects)
+        || (!now.all_projects && lost(&was.project_ids, &now.project_ids))
+        || was.mode != now.mode;
+    let changed = now.chat_mode != was.chat_mode || now.connectors != was.connectors || now.edits_team != was.edits_team || now.all_projects != was.all_projects || now.project_ids != was.project_ids;
+    Follow {
+        end: false,
+        pause: now.paused && !was.paused,
+        relaunch: match () {
+            _ if narrowed => Some(Relaunch::Now),
+            _ if changed => Some(Relaunch::NextMessage),
+            _ => None,
+        },
     }
 }
 
@@ -2791,5 +2859,55 @@ mod tests {
             refusal(may_ask_task(&team.update(paused).unwrap(), "comments")),
             "Mira is paused"
         );
+    }
+
+    /// X127: what a teammate's running chat on its home does when the team
+    /// read from the log changes it: each field, one at a time, from a
+    /// teammate in `acceptEdits` with two connectors, two projects, team
+    /// edits and sessions in `auto`.
+    #[test]
+    fn a_running_chat_follows_each_kind_of_change_to_its_teammate() {
+        let (_dir, team) = team();
+        let mut was = team.hire(TeamHire { project_ids: vec!["p1".into(), "p2".into()], mode: Some("auto".into()), ..mira() }, "t1".into(), 1_000).unwrap();
+        (was.chat_mode, was.connectors, was.edits_team, was.home) = (Some("acceptEdits".into()), vec!["linear".into(), "github".into()], true, Some("book".into()));
+        let changed = |f: &dyn Fn(&mut Teammate)| {
+            let mut now = was.clone();
+            f(&mut now);
+            follow(&was, Some(&now), "book")
+        };
+        let (none, next, at_once) = (Follow::default(), Follow { relaunch: Some(Relaunch::NextMessage), ..Default::default() }, Follow { relaunch: Some(Relaunch::Now), ..Default::default() });
+
+        assert_eq!(follow(&was, None, "book"), Follow { end: true, ..Default::default() }, "let go");
+        assert_eq!(changed(&|t| t.home = Some("air".into())), Follow { end: true, ..Default::default() }, "its home moved");
+        assert_eq!(changed(&|t| t.home = None), Follow { end: true, ..Default::default() }, "it has no home");
+        assert_eq!(changed(&|t| t.paused = true), Follow { pause: true, ..Default::default() }, "paused");
+        assert_eq!(changed(&|t| (t.paused, t.connectors) = (true, vec![])), Follow { pause: true, relaunch: Some(Relaunch::Now), ..Default::default() }, "paused, and a connector taken");
+
+        // Narrowed: before it does anything more.
+        assert_eq!(changed(&|t| t.chat_mode = Some("manual".into())), at_once, "chat_mode down");
+        assert_eq!(changed(&|t| t.chat_mode = None), at_once, "chat_mode back to manual");
+        assert_eq!(changed(&|t| t.connectors = vec!["linear".into()]), at_once, "a connector taken");
+        assert_eq!(changed(&|t| t.edits_team = false), at_once, "team edits taken");
+        assert_eq!(changed(&|t| t.project_ids = vec!["p1".into()]), at_once, "a project taken");
+        assert_eq!(changed(&|t| t.mode = Some("plan".into())), at_once, "its sessions' mode changed");
+        // Widened: at its next message.
+        assert_eq!(changed(&|t| t.chat_mode = Some("auto".into())), next, "chat_mode up");
+        assert_eq!(changed(&|t| t.connectors.push("slack".into())), next, "a connector given");
+        assert_eq!(changed(&|t| t.project_ids.push("p3".into())), next, "a project given");
+        assert_eq!(changed(&|t| t.all_projects = true), next, "every project given");
+        // What the next start takes.
+        for (what, f) in [
+            ("name", &(|t: &mut Teammate| t.name = "Noa".into()) as &dyn Fn(&mut Teammate)),
+            ("role", &|t: &mut Teammate| t.role = "Lead".into()),
+            ("instructions", &|t: &mut Teammate| t.instructions = "Review every PR.".into()),
+            ("model", &|t: &mut Teammate| t.model = Some("opus".into())),
+            ("effort", &|t: &mut Teammate| t.effort = Some("high".into())),
+            ("a limit", &|t: &mut Teammate| t.spend_per_day = Some(5.0)),
+        ] {
+            assert_eq!(changed(f), none, "{what}");
+        }
+        let mut every = was.clone();
+        every.all_projects = true;
+        assert_eq!(follow(&every, Some(&Teammate { all_projects: false, ..every.clone() }), "book"), at_once, "every project taken");
     }
 }
