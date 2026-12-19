@@ -360,7 +360,15 @@ cmd_up() {
     guard_root "$TMPDIR/moonlet-qa" >/dev/null || exit 1
   fi
 
-  for p in "$LISTENER_PORT" $( [ $APP = 1 ] && echo "$WD_PORT") $( [ "$PHONES" -gt 0 ] && echo "$VITE_PORT $PHONE_PORT") $( [ "$DAEMON" = 1 ] && [ "$MOBILE_PORT" != 0 ] && echo "$MOBILE_PORT"); do
+  # The fixed ports of the components that run (the phone listener's 0 is any free one):
+  # two on one port would fail later, when the second cannot bind.
+  local ports=("$LISTENER_PORT") dup
+  [ $APP = 1 ] && ports+=("$WD_PORT")
+  [ "$PHONES" -gt 0 ] && ports+=("$VITE_PORT" "$PHONE_PORT")
+  [ "$DAEMON" = 1 ] && [ "$MOBILE_PORT" != 0 ] && ports+=("$MOBILE_PORT")
+  dup=$(printf '%s\n' "${ports[@]}" | sort | uniq -d | tr '\n' ' ')
+  [ -z "$dup" ] || die "refusing to start: port ${dup% } is given to two components (see --*-port)"
+  for p in "${ports[@]}"; do
     port_busy "$p" && busy="$busy $p"
   done
   [ -z "$busy" ] || die "refusing to start: port(s)$busy busy (see --*-port)"

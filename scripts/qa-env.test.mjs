@@ -995,3 +995,16 @@ test("the listener logs every request that reaches it, whatever its method", asy
   const lines = fs.readFileSync(log, "utf8").trim().split("\n").map((l) => l.split(" ").slice(1, 3).join(" "));
   assert.deepEqual(lines.filter((l) => !l.startsWith("GET /probe")), ["GET /GET", "POST /POST", "HEAD /HEAD", "OPTIONS /OPTIONS", "PUT /PUT", "DELETE /DELETE", "PURGE /PURGE"]);
 });
+
+test("up refuses two components on one fixed port before it starts anything", async (t) => {
+  const { dir, home } = scratch(t);
+  const root = path.join(dir, "run");
+  const port = await freePort();
+  const r = qa(home, ["up", "--root", root, "--no-build", "--no-app", "--listener-port", String(port), "--vite-port", String(port), "--node", process.execPath]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, new RegExp(`refusing to start: port ${port} is given to two components`));
+  assert.equal(fs.existsSync(root), false);
+  // The phone listener's port 0 means any free one, and every component not run has no port to give.
+  const none = qa(home, ["up", "--root", root, "--no-build", "--no-daemon", "--listener-port", String(port), "--vite-port", String(port), "--node", process.execPath]);
+  assert.equal(none.code, 0, none.out);
+});
