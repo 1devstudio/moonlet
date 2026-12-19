@@ -45,14 +45,23 @@ async function freePort() {
   return port;
 }
 
-// Listens on the port as soon as whoever had it lets go: tries until it can, for 10 s at most.
-async function bindWhenFree(server, port) {
-  for (let i = 0; ; i++) {
-    const error = await new Promise((res) => { server.once("error", res); server.listen(port, "127.0.0.1", () => { server.off("error", res); res(null); }); });
-    if (!error) return;
-    assert.ok(error.code === "EADDRINUSE" && i < 100, `the listener did not give up port ${port}: ${error.message}`);
-    await new Promise((r) => setTimeout(r, 100));
+// Whether cond() holds within `tries` checks, `everyMs` apart: a wait for a condition, never for a fixed time.
+async function waitUntil(cond, { tries = 100, everyMs = 50 } = {}) {
+  for (let i = 0; i < tries; i++) {
+    if (await cond()) return true;
+    await new Promise((r) => setTimeout(r, everyMs));
   }
+  return Boolean(await cond());
+}
+
+// Listens on the port as soon as whoever had it lets go, for 10 s at most.
+async function bindWhenFree(server, port) {
+  let error;
+  const bound = await waitUntil(() => new Promise((res) => {
+    server.once("error", (e) => { error = e; res(false); });
+    server.listen(port, "127.0.0.1", () => { server.removeAllListeners("error"); res(true); });
+  }), { tries: 100, everyMs: 100 });
+  assert.ok(bound, `the listener did not give up port ${port}: ${error?.message}`);
 }
 
 async function answers(port) {
@@ -1001,7 +1010,7 @@ test("the listener logs every request that reaches it, whatever its method", asy
   const log = path.join(dir, "listener.log");
   const listener = spawn("/usr/bin/python3", [fileURLToPath(new URL("./qa-env/listener.py", import.meta.url)), String(port), log], { stdio: "ignore" });
   t.after(() => listener.kill());
-  for (let i = 0; i < 100 && (await answers(port)) === null; i++) await new Promise((r) => setTimeout(r, 50));
+  assert.ok(await waitUntil(async () => (await answers(port)) !== null), "the listener answers");
   const status = (method) => new Promise((res, rej) => http.request({ port, host: "127.0.0.1", method, path: `/${method}` }, (r) => { r.resume(); res(r.statusCode); }).on("error", rej).end());
   for (const method of ["GET", "POST", "HEAD"]) assert.equal(await status(method), 204);
   for (const method of ["OPTIONS", "PUT", "DELETE", "PURGE"]) await status(method);
@@ -1090,22 +1099,19 @@ test("down ends incomplete when it could not list the paired devices, or turn ph
 });
 
 test("down --purge ends incomplete, and names the folder that remains, when it cannot remove the run folder", { skip: process.getuid() === 0 && "root can remove it" }, async (t) => {
-  const { dir, home } = scratch(t);
-  const parent = path.join(dir, "parent");
+  const { home } = scratch(t);
+  // Outside the test's folder, whose cleanup would meet the read-only parent before the restore below.
+  const parent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "qa-env-readonly-")));
+  t.after(() => { fs.chmodSync(parent, 0o755); fs.rmSync(parent, { recursive: true, force: true }); });
   const root = path.join(parent, "run");
-  fs.mkdirSync(parent);
   assert.equal(qa(home, up(root, await freePort())).code, 0);
   // The folder's parent is read-only: its contents can go, the folder cannot.
   fs.chmodSync(parent, 0o555);
-  try {
-    const r = qa(home, ["down", "--root", root, "--purge"]);
-    assert.equal(r.code, 1, r.out);
-    assert.match(r.out, new RegExp(`could not remove ${root}`));
-    assert.match(r.out, /down: incomplete, see above/);
-    assert.doesNotMatch(r.out, /removed .*run\n/);
-  } finally {
-    fs.chmodSync(parent, 0o755);
-  }
+  const r = qa(home, ["down", "--root", root, "--purge"]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, new RegExp(`could not remove ${root}`));
+  assert.match(r.out, /down: incomplete, see above/);
+  assert.doesNotMatch(r.out, /removed .*run\n/);
 });
 
 test("restart-daemon leaves the running daemon alone when the replacement is not an executable", async (t) => {
@@ -1154,8 +1160,7 @@ test("guard stops the app by its pid when the page has focus, and says so", asyn
   const a = await appRun(t);
   const r = await node(GUARD, ["step 1"], { QA_ROOT: a.dir, WD_PORT: await focusWebDriver(t, true) });
   assert.equal(r.code, 3, r.out);
-  for (let i = 0; i < 100 && alive(a.app.pid); i++) await new Promise((res) => setTimeout(res, 50));
-  assert.equal(alive(a.app.pid), false);
+  assert.ok(await waitUntil(() => !alive(a.app.pid)), "the app is stopped");
   assert.match(fs.readFileSync(path.join(a.dir, "STOPPED"), "utf8"), /hasFocus true at step 1/);
 });
 
@@ -1181,8 +1186,7 @@ test("the front watcher stops the app that came to the front, by its pid", async
   const w = await watching(t, a, a.app.pid);
   assert.equal(w.code, 0, w.out);
   assert.equal(a.stopped(), true);
-  for (let i = 0; i < 100 && alive(a.app.pid); i++) await new Promise((res) => setTimeout(res, 50));
-  assert.equal(alive(a.app.pid), false);
+  assert.ok(await waitUntil(() => !alive(a.app.pid)), "the app is stopped");
   assert.match(fs.readFileSync(path.join(a.dir, "logs", "front.log"), "utf8"), /STOP: e2e app in front/);
 });
 
@@ -1199,8 +1203,7 @@ test("guard stops the app when the focus request fails, and keeps the error", as
   const a = await appRun(t);
   const r = await node(GUARD, ["step 1"], { QA_ROOT: a.dir, WD_PORT: await focusWebDriver(t, "error") });
   assert.equal(r.code, 3, r.out);
-  for (let i = 0; i < 100 && alive(a.app.pid); i++) await new Promise((res) => setTimeout(res, 50));
-  assert.equal(alive(a.app.pid), false);
+  assert.ok(await waitUntil(() => !alive(a.app.pid)), "the app is stopped");
   assert.match(fs.readFileSync(path.join(a.dir, "STOPPED"), "utf8"), /hasFocus unknown \(.*page is gone.*\) at step 1/);
 });
 
