@@ -37,6 +37,7 @@ Chat
 
 - [ ] `team.chat` on a teammate with no chat starts one in the teammate's folder and returns its id; a second call returns the same chat.
 - [ ] The chat's first prompt holds the teammate's name, role, standing instructions and the names of its projects.
+- [ ] The first prompt tells the teammate to ask the user with `AskUserQuestion`, never as a question in its reply, so the question stays open in the chat until the user answers, whatever messages arrive after it. (`a_teammate_asks_the_user_with_the_question_tool` in `moonlet-core/src/team.rs`)
 - [ ] The chat's settings allow the `session`, `project` and `task` commands of moonlet's own binary, reading the web (`WebFetch`, `WebSearch`), and editing files in the teammate's own folder.
 - [ ] The chat's settings deny editing in every folder of code on the host: each project's folder and the folder of the sessions' worktrees, by the path given and by its real path.
 - [ ] The chat runs in the mode the user picked for it, whatever mode the teammate's sessions run in. With none picked it runs in Manual: it asks before anything its rules do not allow.
