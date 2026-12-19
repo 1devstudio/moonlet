@@ -197,7 +197,7 @@ export function TaskLineHeader({ g }: { g: TaskGroup }) {
           <TaskGlyph column={g.column} size={11} />
         ) : (
           <svg width="11" height="11" viewBox="0 0 14 14" aria-hidden="true">
-            <circle cx="7" cy="7" r="5.5" fill="none" stroke="#5e5e5e" strokeWidth="1.6" strokeDasharray="2 2" />
+            <circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--color-idle)" strokeWidth="1.6" strokeDasharray="2 2" />
           </svg>
         )}
       </span>
