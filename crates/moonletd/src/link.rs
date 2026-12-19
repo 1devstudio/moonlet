@@ -2003,6 +2003,9 @@ pub fn attach_account(daemon: &Arc<crate::daemon::Daemon>) {
     if let Err(e) = daemon.sessions.seed_git_settings(&own, central) {
         tracing::warn!("cannot bring this host's Git settings into the account: {e:#}");
     }
+    // A host that was away, or not yet of this version, when team sync
+    // went on writes its own teammates now, and lists the account's (X127).
+    daemon.sessions.sync_team();
 }
 
 /// A routing call from member `from`, passed on by the central host (X89):
