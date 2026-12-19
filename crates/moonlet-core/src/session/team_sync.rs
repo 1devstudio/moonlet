@@ -18,14 +18,23 @@ impl SessionManager {
     /// start, and whenever the log, the switch or this host's projects
     /// change: never on a tick.
     pub fn sync_team(&self) -> bool {
+        let Some((before, me)) = self.team_from_log() else { return false };
+        self.follow_team(&before, &me);
+        self.emit_team();
+        true
+    }
+
+    /// Takes the team from the log as [`Self::sync_team`] says. Returns the
+    /// team as it was before, and this host's worker id, when it changed.
+    fn team_from_log(&self) -> Option<(Vec<Teammate>, String)> {
         static ONE: Mutex<()> = Mutex::new(());
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-        let Some((on, me)) = self.team_sync_on() else { return false };
+        let (on, me) = self.team_sync_on()?;
         let live: BTreeSet<String> = self.list_workspaces().into_iter().map(|w| w.id).collect();
         let mut synced: BTreeSet<String> = on.intersection(&live).cloned().collect();
         let was = self.team.synced();
         if synced.is_empty() && was.is_empty() {
-            return false;
+            return None;
         }
         let newly: BTreeSet<String> = synced.difference(&was).cloned().collect();
         if !newly.is_empty() {
@@ -50,16 +59,50 @@ impl SessionManager {
                 crate::team::from_log(t, &projects, &names, pair)
             })
             .collect();
+        let before = self.team.list();
         match self.team.adopt(synced, rows, &me) {
-            Ok(changed) => {
-                if changed {
-                    self.emit_team();
-                }
-                changed
-            }
+            Ok(changed) => changed.then_some((before, me)),
             Err(e) => {
                 tracing::warn!("the team from the account is not saved: {e:#}");
-                false
+                None
+            }
+        }
+    }
+
+    /// Makes each chat this host ran for a synced teammate, as it was in
+    /// `before`, follow what the log now says of it (X127,
+    /// [`crate::team::follow`]): another host's change, or this host's own
+    /// made through the log. A chat that ends goes as a let-go's does; one
+    /// whose home moved keeps what stays on this host. A pause stops its
+    /// turn as a pause made here does. New settings are taken by the next
+    /// agent start, which builds the chat's rules from the teammate as it
+    /// is then; access narrowed ends the agent now, so it does nothing more
+    /// by the old ones.
+    fn follow_team(&self, before: &[Teammate], me: &str) {
+        let after = self.team.list();
+        for was in before.iter().filter(|t| t.home.as_deref() == Some(me)) {
+            let Some(chat) = was.chat else { continue };
+            let now = after.iter().find(|t| t.id == was.id);
+            // Team sync turned off: its home keeps it, as its own.
+            if now.is_some_and(|t| !self.team.is_synced(&t.workspace)) {
+                continue;
+            }
+            let follow = crate::team::follow(was, now, me);
+            if follow.end {
+                if now.is_none() {
+                    self.settings_asks.forget_teammate(&was.id);
+                }
+                let _ = self.terminals.kill(chat, true);
+                continue;
+            }
+            let Some(chats) = self.chats.get() else { continue };
+            if follow.pause {
+                self.stop_turn_and_queue(chat);
+            }
+            match follow.relaunch {
+                Some(crate::team::Relaunch::Now) => chats.stop(chat, false),
+                Some(crate::team::Relaunch::NextMessage) => chats.restart_next(chat),
+                None => {}
             }
         }
     }
@@ -531,5 +574,123 @@ mod tests {
             );
             assert_eq!(t.routines[0].id, standup);
         }
+    }
+
+    async fn wait_until(what: &str, check: impl Fn() -> bool) {
+        for _ in 0..250 {
+            if check() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("{what}");
+    }
+
+    /// The lines teammate `id`'s stand-in Claude wrote on host `m`, one
+    /// for each start, with its arguments.
+    fn starts(m: &SessionManager, id: &str) -> Vec<String> {
+        let text = std::fs::read_to_string(m.team_root().join(id).join("claude-args")).unwrap_or_default();
+        text.lines().map(String::from).collect()
+    }
+
+    /// Hosts with team sync on, `book` the home of Mira, whose chat runs
+    /// there with the `linear` connector.
+    async fn running_on_book() -> (Hosts, Teammate, TerminalId, Arc<crate::chat::runtime::ChatManager>) {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        let mira = hire(&h.book, "Mira");
+        h.book.update_teammate(TeamUpdate { id: mira.id.clone(), connectors: Some(vec!["linear".into()]), ..Default::default() }, bin).unwrap();
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let chat = h.book.teammate_chat(&mira.id, bin).unwrap();
+        let chats = h.book.chats.get().unwrap().clone();
+        wait_until("its agent starts", || starts(&h.book, &mira.id).len() == 1).await;
+        (h, mira, chat, chats)
+    }
+
+    /// X127: a teammate let go on another host ends its chat on its home,
+    /// and what it had there goes, as a let-go made there does.
+    #[tokio::test]
+    async fn a_teammate_let_go_on_another_host_ends_its_chat_on_its_home() {
+        let (h, mira, chat, _chats) = running_on_book().await;
+        let token = h.book.team.token(&mira.id).unwrap();
+        h.air.let_go_on_log(&mira.id).unwrap();
+        h.sync();
+        assert_eq!(h.book.list_team(), []);
+        assert!(!h.book.terminals.list().iter().any(|i| i.id == chat), "its chat is gone");
+        assert!(!h.book.team.holds_token(&mira.id, &token));
+    }
+
+    /// X127: a teammate paused on another host stops the turn its chat on
+    /// its home is in, and the messages that waited behind it are dropped,
+    /// as a pause made there does.
+    #[tokio::test]
+    async fn a_pause_from_another_host_stops_the_turn_and_drops_what_waited() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        // The stand-in agent asks to run a command when told to, so the
+        // chat's first turn stays open.
+        let mira = h.book.hire_teammate(TeamHire { workspace: ws(&h.book), name: "Mira".into(), role: "CTO".into(), instructions: "run a command".into(), ..Default::default() }).unwrap();
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let chat = h.book.teammate_chat(&mira.id, bin).unwrap();
+        let chats = h.book.chats.get().unwrap().clone();
+        wait_until("the chat asks", || chats.state(chat).unwrap().pending.len() == 1).await;
+        chats.send(chat, "and then this", &[]).unwrap();
+        assert_eq!(chats.state(chat).unwrap().queued.len(), 1);
+
+        h.air.pause_on_log(&mira.id).unwrap();
+        h.sync();
+        assert!(h.book.list_team()[0].paused);
+        wait_until("the turn stops", || {
+            let st = chats.state(chat).unwrap();
+            st.pending.is_empty() && st.status != "working" && st.status != "blocked"
+        })
+        .await;
+        wait_until("the queue empties", || chats.state(chat).unwrap().queued.is_empty()).await;
+    }
+
+    /// X127: when the central host moves a teammate's home away, its chat
+    /// on the old home ends, as for a let-go, but what stays on that host
+    /// stays: its write folders and its token.
+    #[tokio::test]
+    async fn a_home_moved_away_ends_the_chat_there_and_keeps_what_stays_on_that_host() {
+        let (h, mira, chat, _chats) = running_on_book().await;
+        let notes = tempfile::tempdir().unwrap();
+        let dir = notes.path().canonicalize().unwrap().display().to_string();
+        h.book.team.update(TeamUpdate { id: mira.id.clone(), write_dirs: Some(vec![dir.clone()]), ..Default::default() }).unwrap();
+        let token = h.book.team.token(&mira.id).unwrap();
+        written_by_itself(&h.mini, "teammate_access", &mira.id, "home", serde_json::json!("air"));
+        h.sync();
+        assert!(!h.book.terminals.list().iter().any(|i| i.id == chat), "its chat is gone");
+        let t = h.book.list_team().remove(0);
+        assert_eq!((t.home.as_deref(), t.chat, t.write_dirs), (Some("air"), None, vec![dir]));
+        assert!(h.book.team.holds_token(&mira.id, &token));
+    }
+
+    /// X127: a connector taken away on the central host ends the running
+    /// agent on the home at once, so it does nothing more with it, and the
+    /// next message starts it without; one given starts it again with it
+    /// at the next message, the running one left to finish.
+    #[tokio::test]
+    async fn access_narrowed_elsewhere_ends_the_agent_now_and_widened_waits_for_the_next_message() {
+        let (h, mira, chat, chats) = running_on_book().await;
+        assert!(starts(&h.book, &mira.id)[0].contains("mcp__linear__*"));
+        let connectors = |names: &[&str]| serde_json::json!({ "connectors": names }).as_object().unwrap().clone();
+
+        h.mini.update_teammate_on_log(&mira.id, &connectors(&[])).unwrap();
+        h.sync();
+        assert_eq!(chats.agent_pid(chat), None, "ended now");
+        chats.send(chat, "hi", &[]).unwrap();
+        wait_until("it starts again", || starts(&h.book, &mira.id).len() == 2).await;
+        assert!(!starts(&h.book, &mira.id)[1].contains("mcp__linear__*"));
+
+        h.mini.update_teammate_on_log(&mira.id, &connectors(&["github"])).unwrap();
+        h.sync();
+        assert!(chats.agent_pid(chat).is_some(), "left running");
+        assert_eq!(starts(&h.book, &mira.id).len(), 2);
+        chats.send(chat, "hi again", &[]).unwrap();
+        wait_until("it starts again", || starts(&h.book, &mira.id).len() == 3).await;
+        assert!(starts(&h.book, &mira.id)[2].contains("mcp__github__*"));
     }
 }
