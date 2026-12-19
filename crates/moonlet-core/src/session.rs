@@ -28,7 +28,7 @@ use crate::pty::user_shell;
 use crate::terminal::{TerminalManager, expand_home};
 
 mod account;
-pub use account::{WorkerSettings, account_git_field};
+pub use account::{AccessOnLog, RoutineOnLog, TeamOnLog, TeammateOnLog, WorkerSettings, account_git_field};
 
 const STATE_VERSION: u32 = 3;
 /// How many sessions' PRs are looked up on GitHub at once, whichever app or
