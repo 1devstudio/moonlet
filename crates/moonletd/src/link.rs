@@ -1481,7 +1481,8 @@ impl WorkerLink {
     /// owns each; any other caller leaves that word to the wake. The link's state is not taken at its word, as a link from
     /// before a sleep can look up long after the central host dropped it:
     /// it proves itself first with a round trip, and one that gives no
-    /// answer within [`ANSWER_BEFORE_RELINKING`] is made again, once.
+    /// answer within [`ANSWER_BEFORE_RELINKING`], and carried nothing
+    /// meanwhile, is made again, once; one still carrying data is asked again.
     pub async fn sync_now(self: &Arc<Self>, wait: std::time::Duration, awake: bool) -> bool {
         if self.central_name().is_none() || !self.sessions.has_account() || self.is_cloud() {
             return false;
@@ -1495,6 +1496,7 @@ impl WorkerLink {
             }
             let up = matches!(*self.state.lock().unwrap(), LinkState::Connected { .. });
             if let Some(host) = self.host().filter(|_| up) {
+                let probed = std::time::Instant::now();
                 let proved = tokio::time::timeout(left.min(ANSWER_BEFORE_RELINKING), host.request(m::DAEMON_INFO, Value::Null)).await;
                 match proved {
                     // A link that answers has the rest of the time, however
@@ -1535,7 +1537,10 @@ impl WorkerLink {
                     }
                     // Lost: the link is made again by itself.
                     Ok(Err(_)) => {}
-                    Err(_) if !made_again => {
+                    // A link busy delivering packs is alive, as in the
+                    // central host's pings (X73): the answer waits behind
+                    // them. Only one silent for the whole check is made again.
+                    Err(_) if !made_again && host.silent_for() >= probed.elapsed() => {
                         made_again = true;
                         host.reconnect();
                     }
