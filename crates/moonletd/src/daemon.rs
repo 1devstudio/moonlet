@@ -4368,6 +4368,7 @@ impl Daemon {
         use moonlet_proto::types::{WikiChange, WikiSync};
         let on = self.shows_wiki_sync(ws);
         list.team_files = Some(on);
+        list.team_sync = Some(self.sessions.team_sync_enabled(ws));
         if !on {
             return;
         }

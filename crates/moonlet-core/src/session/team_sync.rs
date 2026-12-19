@@ -610,8 +610,9 @@ mod tests {
         assert_eq!(mira.home.as_deref(), Some("book"));
         h.sync();
         for m in h.all() {
-            let listed: Vec<(String, Option<String>)> = m.list_team().into_iter().map(|t| (t.id, t.home)).collect();
-            assert_eq!(listed, [(mira.id.clone(), Some("book".to_string()))]);
+            let listed: Vec<(String, Option<String>, Option<String>, bool)> = m.list_team().into_iter().map(|t| (t.id, t.home, t.home_name, t.runs_here)).collect();
+            let here = Arc::ptr_eq(m, &h.book);
+            assert_eq!(listed, [(mira.id.clone(), Some("book".to_string()), Some("MacBook".to_string()), here)]);
         }
 
         let edit = TeamUpdate { id: mira.id.clone(), instructions: Some("Review every PR.".into()), paused: Some(true), routines: Some(vec![routine("Stand-up", "9:00")]), ..Default::default() };
@@ -701,9 +702,9 @@ mod tests {
         assert_eq!(h.air.list_team().len(), 2);
         h.mini.set_team_sync(&ws(&h.mini), false).unwrap();
         h.sync();
-        let listed = |m: &SessionManager| m.list_team().into_iter().map(|t| (t.id, t.home)).collect::<Vec<_>>();
-        assert_eq!(listed(&h.mini), [(mira.id.clone(), None)]);
-        assert_eq!(listed(&h.book), [(noa.id.clone(), None)]);
+        let listed = |m: &SessionManager| m.list_team().into_iter().map(|t| (t.id, t.home, t.runs_here)).collect::<Vec<_>>();
+        assert_eq!(listed(&h.mini), [(mira.id.clone(), None, true)]);
+        assert_eq!(listed(&h.book), [(noa.id.clone(), None, true)]);
         assert_eq!(listed(&h.air), []);
         h.mini.update_teammate(TeamUpdate { id: mira.id.clone(), instructions: Some("Review every PR.".into()), ..Default::default() }, bin).unwrap();
         assert_eq!(h.mini.list_team()[0].instructions, "Review every PR.");

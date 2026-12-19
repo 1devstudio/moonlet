@@ -318,8 +318,9 @@ export function withTemplate(f: HireForm, role: string): HireForm {
 }
 
 /** Whether the app asks the daemon for the teammate's chat: when it has
- *  none, or the one recorded is no terminal any more (`known`), unless paused. */
-export const chatToStart = (t: Teammate, known: boolean): boolean => !t.paused && !(t.chat != null && known);
+ *  none, or the one recorded is no terminal any more (`known`), unless
+ *  paused, or it runs on another host (X127). */
+export const chatToStart = (t: Teammate, known: boolean): boolean => !t.paused && t.runs_here !== false && !(t.chat != null && known);
 
 /** A change `team.update` takes. */
 export type TeamPatch = { id: string } & Partial<Pick<Teammate, "name" | "role" | "instructions" | "mode" | "project_ids" | "all_projects" | "paused" | "board_changes" | "approves_sessions" | "edits_team" | "chat_mode" | "write_dirs" | "connectors" | "reports_to" | "routines" | "max_sessions" | "spend_per_day">> & { raise_today?: number };

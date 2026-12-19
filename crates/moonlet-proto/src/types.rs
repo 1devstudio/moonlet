@@ -1148,6 +1148,15 @@ pub struct Teammate {
     /// asks the user to let one go; nothing renames them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub same_name: Option<String>,
+    /// Whether this host runs its chat, its routines and its nightly pass:
+    /// with team sync on, only its home does (X127). True with team sync
+    /// off, and from a daemon before it.
+    #[serde(default = "runs_here")]
+    pub runs_here: bool,
+}
+
+fn runs_here() -> bool {
+    true
 }
 
 /// A file of a teammate's memory (X133), by its path in the memory folder.
@@ -1205,6 +1214,10 @@ pub struct WikiList {
     /// before it, so not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team_files: Option<bool>,
+    /// Whether the workspace's team is the same on every host (X127): said
+    /// when off too. None from a daemon before it, so not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_sync: Option<bool>,
     /// On a member with team files on, while it is not in step with its
     /// central host: offline, or catching up (X142 10a). None once in step.
     #[serde(default, skip_serializing_if = "Option::is_none")]

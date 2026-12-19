@@ -1068,6 +1068,10 @@ export interface Teammate {
   /** Its chat's terminal, once started. */
   chat?: number | null;
   hired_at: number;
+  /** Whether this host runs its chat (X127): with team sync on, only its home does. Absent from a daemon before it: it does. */
+  runs_here?: boolean;
+  /** With team sync on, the name of the host that runs it (X127). */
+  home_name?: string | null;
 }
 
 export type RoutineWhen = { kind: "schedule"; at: string } | { kind: "task"; board: string; column: string } | { kind: "session"; change: "pr_ready" | "pr_merged" };
@@ -1120,6 +1124,8 @@ export interface WikiList {
   more: boolean;
   /** Whether team files are on, so the wiki goes between the account's hosts (12); absent from a daemon from before it: not known. */
   team_files?: boolean;
+  /** Whether the workspace's team is the same on every host (X127); absent from a daemon from before it: not known. */
+  team_sync?: boolean;
   /** On a member with team files on, while not in step with its central host (10a). */
   sync?: WikiSync;
   /** On the central host, its paired Macs not linked now (11). */
