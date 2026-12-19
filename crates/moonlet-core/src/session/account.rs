@@ -70,6 +70,8 @@ const TEAMMATE: RecordKind = RecordKind::Teammate;
 const TEAMMATE_ACCESS: RecordKind = RecordKind::TeammateAccess;
 /// A teammate's routine (X132).
 const ROUTINE: RecordKind = RecordKind::Routine;
+/// Whether a workspace's team is the same on every host (X127).
+const TEAM_SYNC: RecordKind = RecordKind::TeamSync;
 /// A project's setup on one member, as that member reports it, and the
 /// answers apps on other members give it (X60, X62).
 const SETUP: RecordKind = RecordKind::Setup;
@@ -89,13 +91,14 @@ const SETUP_REPORT: [&str; 6] = ["state", "project", "identity", "command", "exi
 /// So is what archiving does with worktrees and branches (X55): the
 /// central host's alone, asked for by a member's app. So is what a
 /// teammate may reach and spend (X127): its home host's and the central
-/// host's, never asked for.
-const PERMISSIONS: [RecordKind; 9] =
-    [WORKER, HEAVY_APPROVAL, PROJECT_FILES, SETUP_APPROVAL, CLAUDE_DEFAULTS, TEAM_FILES, FOLDER_PURGE, GIT_ARCHIVE, TEAMMATE_ACCESS];
+/// host's, never asked for. So is whether a workspace's team is the same
+/// on every host (X127): the central host's alone, never asked for.
+const PERMISSIONS: [RecordKind; 10] =
+    [WORKER, HEAVY_APPROVAL, PROJECT_FILES, SETUP_APPROVAL, CLAUDE_DEFAULTS, TEAM_FILES, FOLDER_PURGE, GIT_ARCHIVE, TEAMMATE_ACCESS, TEAM_SYNC];
 /// The permissions that count from the central host alone, never from
 /// every member, not even before it referees them.
 fn central_only(kind: &str) -> bool {
-    [SETUP_APPROVAL, TEAM_FILES, FOLDER_PURGE, GIT_ARCHIVE].iter().any(|k| k.as_str() == kind)
+    [SETUP_APPROVAL, TEAM_FILES, FOLDER_PURGE, GIT_ARCHIVE, TEAM_SYNC].iter().any(|k| k.as_str() == kind)
 }
 /// The permissions a member asks its central host to make its own, once
 /// its app made one: those of a project, for the whole account. A host's
@@ -1332,6 +1335,36 @@ impl SessionManager {
         Ok(())
     }
 
+    /// Whether workspace `workspace`'s team is the same on every host
+    /// (X127): only as the central host set it.
+    pub fn team_sync_enabled(&self, workspace: &str) -> bool {
+        self.with_log(|log| team_sync_enabled_in(log, workspace))
+    }
+
+    /// Turns team sync on or off for workspace `workspace`, for the whole
+    /// account (X127). Only the central host does: off is `enabled: false`,
+    /// never a delete, so it can be turned on again.
+    pub fn set_team_sync(&self, workspace: &str, enabled: bool) -> Result<()> {
+        let changes = {
+            let mut account = self.account.lock().unwrap();
+            let a = account.as_mut().context("team sync is kept in the account")?;
+            let me = log_owner(a.log.member()).context("this Mac is in no account")?;
+            if a.log.account().is_some_and(|central| central != me) {
+                bail!("only the central host turns team sync on or off");
+            }
+            if team_sync_enabled_in(&a.log, workspace) == enabled {
+                return Ok(());
+            }
+            let mut log = a.log.clone();
+            let changes = vec![log.set(now_ms(), TEAM_SYNC, workspace, "enabled", json!(enabled))];
+            write_private(&a.path, &log)?;
+            a.log = log;
+            changes
+        };
+        self.account_changed(changes);
+        Ok(())
+    }
+
     /// Removes a synced folder's file from every Mac for good (X142, Edgar
     /// a9): `path` in the folder of `kind` in `workspace`, or the whole
     /// folder with no path, every version up to `through`. Only the central
@@ -2504,6 +2537,10 @@ fn folder_purges_in(log: &Log) -> Vec<Purge> {
         .collect()
 }
 
+fn team_sync_enabled_in(log: &Log, workspace: &str) -> bool {
+    permission_records(log, TEAM_SYNC).get(workspace).and_then(|r| r.get("enabled")) == Some(&Value::Bool(true))
+}
+
 fn team_files_enabled_in(log: &Log, workspace: &str) -> bool {
     permission_records(log, TEAM_FILES).get(workspace).and_then(|r| r.get("enabled")) == Some(&Value::Bool(true))
 }
@@ -3663,6 +3700,35 @@ mod tests {
         mini.set_team_files("ws-1", true).unwrap();
         sync(&mini, &book);
         assert!(book.team_files_enabled("ws-1"), "turned on again: never deleted");
+    }
+
+    /// Step 2 (X127): team sync is the central host's to turn on and off,
+    /// one workspace at a time; a member's word, through its app or its
+    /// log, counts nowhere. It is not the wiki's switch: turning team
+    /// files on never turns team sync on.
+    #[tokio::test]
+    async fn team_sync_is_turned_on_and_off_by_the_central_host_alone() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        let e = book.set_team_sync("ws-1", true).unwrap_err();
+        assert_eq!(e.to_string(), "only the central host turns team sync on or off");
+        put(&book, now_ms() + 5, "team_sync", "ws-1", "enabled", serde_json::json!(true));
+        mini.set_team_files("ws-1", true).unwrap();
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            assert!(!m.team_sync_enabled("ws-1"));
+        }
+        mini.set_team_sync("ws-1", true).unwrap();
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            assert!(m.team_sync_enabled("ws-1"));
+            assert!(!m.team_sync_enabled("ws-2"));
+        }
+        mini.set_team_sync("ws-1", false).unwrap();
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            assert!(!m.team_sync_enabled("ws-1"));
+            assert!(m.team_files_enabled("ws-1"), "the wiki's switch is its own");
+        }
     }
 
     /// Edgar a9: a purge is the central host's alone, keyed by the hash of

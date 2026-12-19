@@ -91,6 +91,10 @@ pub enum RecordKind {
     /// A teammate's routine (X132), by its id: `teammate` (fixed when it
     /// is made), `name`, `on`, `when`, `text`, `working_days` and `since`.
     Routine,
+    /// Whether a workspace's team is the same on every host (X127, Step
+    /// 2), by workspace id: `enabled`. Only the central host's changes
+    /// count. It is not the wiki's switch ([`RecordKind::TeamFiles`]).
+    TeamSync,
 }
 
 impl RecordKind {
@@ -117,6 +121,7 @@ impl RecordKind {
             RecordKind::Teammate => "teammate",
             RecordKind::TeammateAccess => "teammate_access",
             RecordKind::Routine => "routine",
+            RecordKind::TeamSync => "team_sync",
         }
     }
 }
