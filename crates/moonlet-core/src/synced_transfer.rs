@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use crate::account::Log;
 use crate::synced_folder::{Aside, Behind, Blob, Checked, Disk, Head, Manifest, Merged, Purges, Refused, Taken, Version};
-use crate::synced_store::Store;
+use crate::synced_store::{FolderKind, Store};
 
 /// The most a bundle's manifest takes: [`crate::synced_folder::MAX_FILES`]
 /// files of at most 1,214 bytes each (path, two stamps, a blob id), with
@@ -145,7 +145,7 @@ pub fn receive(store: &Store, head: &mut Head, folder: &Folder, from: &str, byte
     let mut joined: BTreeMap<Blob, Vec<u8>> = BTreeMap::new();
     let bytes_of = |b: &Blob| bundle.blobs.get(b).cloned().or_else(|| store.get(b));
     let mut merge = |path: &str, kept: &Version, lost: &Version| {
-        if path != "index.md" {
+        if !(store.kind().merges_lines)(path) {
             return None;
         }
         let text = merge_lines(&bytes_of(&kept.blob?)?, &bytes_of(&lost.blob?)?)?;
@@ -264,26 +264,26 @@ pub fn marks(m: &Manifest) -> Marks {
 /// The line a page marked by copy `id` starts with on each host's disk,
 /// written by that host only (X142 7a, option a′): the page the head
 /// holds never has it.
-pub fn marker(id: &str) -> String {
-    format!("> **Changed on two hosts.** The other version is in `conflicts/{id}.md` in this wiki. Keep what you want from it here, then delete this line.")
+pub fn marker(kind: &FolderKind, id: &str) -> String {
+    format!("> **Changed on two hosts.** The other version is in `conflicts/{id}.md` in {}. Keep what you want from it here, then delete this line.", kind.called)
 }
 
 /// The id of the marker line `line` is, trailing spaces, tabs and a
 /// carriage return aside.
-fn marker_id(line: &[u8]) -> Option<String> {
+fn marker_id(kind: &FolderKind, line: &[u8]) -> Option<String> {
     let line = std::str::from_utf8(line).ok()?.trim_end_matches([' ', '\t', '\r']);
     let id = line.strip_prefix("> **Changed on two hosts.** The other version is in `conflicts/")?.get(..16)?;
-    (crate::synced_folder::is_set_aside(&format!("conflicts/{id}.md")) && line == marker(id)).then(|| id.to_string())
+    (crate::synced_folder::is_set_aside(&format!("conflicts/{id}.md")) && line == marker(kind, id)).then(|| id.to_string())
 }
 
 /// The leading marker lines of `bytes`: each one's id and where it ends.
-fn leading_marks(bytes: &[u8]) -> Vec<(String, usize)> {
+fn leading_marks(kind: &FolderKind, bytes: &[u8]) -> Vec<(String, usize)> {
     let mut out = vec![];
     let mut at = 0;
     while at < bytes.len() {
         let end = bytes[at..].iter().position(|b| *b == b'\n').map_or(bytes.len(), |i| at + i + 1);
         let line = bytes[at..end].strip_suffix(b"\n").unwrap_or(&bytes[at..end]);
-        let Some(id) = marker_id(line) else { break };
+        let Some(id) = marker_id(kind, line) else { break };
         out.push((id, end));
         at = end;
     }
@@ -293,8 +293,8 @@ fn leading_marks(bytes: &[u8]) -> Vec<(String, usize)> {
 /// A page's bytes as the head holds it: the leading marker lines of the
 /// marks in `strip` taken off. Gives too the marks whose line it starts
 /// with.
-fn unmark<'b>(bytes: &'b [u8], strip: Option<&BTreeSet<String>>) -> (BTreeSet<String>, &'b [u8]) {
-    let lines = leading_marks(bytes);
+fn unmark<'b>(kind: &FolderKind, bytes: &'b [u8], strip: Option<&BTreeSet<String>>) -> (BTreeSet<String>, &'b [u8]) {
+    let lines = leading_marks(kind, bytes);
     let on_disk = lines.iter().map(|(id, _)| id.clone()).collect();
     let cut = lines.iter().take_while(|(id, _)| strip.is_some_and(|s| s.contains(id))).last().map_or(0, |(_, end)| *end);
     (on_disk, &bytes[cut..])
@@ -303,10 +303,10 @@ fn unmark<'b>(bytes: &'b [u8], strip: Option<&BTreeSet<String>>) -> (BTreeSet<St
 /// `text` with the marker lines of `marks` before it, as many as fit in
 /// [`crate::synced_store::MARK_ROOM`]; and the marks whose line it holds.
 /// A mark left out is written once one before it is cleared.
-fn with_marks(marks: Option<&BTreeSet<String>>, text: &[u8]) -> (Vec<u8>, BTreeSet<String>) {
+fn with_marks(kind: &FolderKind, marks: Option<&BTreeSet<String>>, text: &[u8]) -> (Vec<u8>, BTreeSet<String>) {
     let (mut out, mut written) = (Vec::new(), BTreeSet::new());
     for id in marks.into_iter().flatten() {
-        let line = format!("{}\n", marker(id));
+        let line = format!("{}\n", marker(kind, id));
         if (out.len() + line.len()) as u64 > crate::synced_store::MARK_ROOM {
             break;
         }
@@ -331,7 +331,7 @@ pub fn snapshot(store: &Store, shared: &std::path::Path, projects: &[String], se
     for (path, (stat, bytes)) in files {
         let (blob, on_disk) = match bytes {
             Some(bytes) => {
-                let (on_disk, clean) = unmark(&bytes, marks.get(&path));
+                let (on_disk, clean) = unmark(store.kind(), &bytes, marks.get(&path));
                 if clean.len() as u64 > crate::synced_store::BLOB_CAP {
                     anyhow::bail!("a page of the wiki is past 1 MiB");
                 }
@@ -393,7 +393,7 @@ pub fn write_taken(store: &Store, shared: &std::path::Path, projects: &[String],
     // A page changed since the round read it keeps the change: it is the
     // next round's to offer.
     let as_read = |path: &str| {
-        let now = wiki_bytes(shared, path, projects).map(|b| Blob(Sha256::digest(unmark(&b, read.get(path)).1).into()));
+        let now = wiki_bytes(shared, path, projects).map(|b| Blob(Sha256::digest(unmark(store.kind(), &b, read.get(path)).1).into()));
         now.as_ref() == disk.get(path)
     };
     // Each host writes the marks the head holds on its own disk (X142 7a).
@@ -406,7 +406,7 @@ pub fn write_taken(store: &Store, shared: &std::path::Path, projects: &[String],
     let blob = |b: &Blob| store.get(b).ok_or_else(|| anyhow::anyhow!("a page's blob is not kept"));
     // A page of a project this host does not know stays off its disk, and
     // what the disk has of one stays as it is (X142 10d).
-    let known = |path: &str| crate::team_memory::is_synced_wiki_file(path, projects);
+    let known = |path: &str| (store.kind().is_known_file)(path, projects);
     for (path, v) in taken.files.iter().filter(|(path, _)| known(path)) {
         if let Some(b) = v.blob.filter(|b| disk.get(path) != Some(b)) {
             blob(&b)?;
@@ -420,15 +420,15 @@ pub fn write_taken(store: &Store, shared: &std::path::Path, projects: &[String],
         let lines = want.get(path);
         let done = match v.blob {
             Some(b) if disk.get(path) != Some(&b) && as_read(path) => blob(&b).and_then(|bytes| {
-                let (page, written) = with_marks(lines, &bytes);
+                let (page, written) = with_marks(store.kind(), lines, &bytes);
                 wiki_put(shared, path, &page, projects).map(|()| Some(written))
             }),
             // The page as it was, its marks changed: its lines only.
-            Some(_) if disk.contains_key(path) && lines_on_disk(path) != with_marks(lines, b"").1 && as_read(path) => {
+            Some(_) if disk.contains_key(path) && lines_on_disk(path) != with_marks(store.kind(), lines, b"").1 && as_read(path) => {
                 let now = wiki_bytes(shared, path, projects).ok_or_else(|| anyhow::anyhow!("a page of the wiki cannot be read"));
                 now.and_then(|now| {
-                    let text = &now[leading_marks(&now).last().map_or(0, |(_, end)| *end)..];
-                    let (page, written) = with_marks(lines, text);
+                    let text = &now[leading_marks(store.kind(), &now).last().map_or(0, |(_, end)| *end)..];
+                    let (page, written) = with_marks(store.kind(), lines, text);
                     wiki_put(shared, path, &page, projects).map(|()| Some(written))
                 })
             }
@@ -727,12 +727,12 @@ pub fn purge_alone(m: &mut Member, of: Alone, folder: &Folder) -> anyhow::Result
 /// never wrote, whatever the record says or lacks.
 fn offered(m: &mut Member, mine: &Manifest, folder: &Folder, clock: &mut Log, now_ms: u64, every_blob: bool) -> anyhow::Result<(Disk, Manifest, Vec<u8>, Marks)> {
     use anyhow::Context;
-    let known = |path: &str| crate::team_memory::is_synced_wiki_file(path, m.projects);
+    let known = |path: &str| (m.store.kind().is_known_file)(path, m.projects);
     let mut read = marks(mine);
     read.retain(|page, _| known(page));
     for path in m.seen.behind.keys().filter(|path| known(path)) {
         // The lines of its marks then, cleared since or not.
-        let lines = crate::team_memory::wiki_bytes(m.shared, path, m.projects).map(|b| leading_marks(&b)).unwrap_or_default();
+        let lines = crate::team_memory::wiki_bytes(m.shared, path, m.projects).map(|b| leading_marks(m.store.kind(), &b)).unwrap_or_default();
         if !lines.is_empty() {
             read.entry(path.clone()).or_default().extend(lines.into_iter().map(|(id, _)| id));
         }
@@ -796,7 +796,7 @@ pub fn adopt_round(m: &mut Member, fetched: &[u8], folder: &Folder, clock: &mut 
     }
     // The version of no file here is known: what a purge reaches goes, but
     // for the pages the head has and this host writes over below.
-    let written = |path: &str| head.contains_key(path) && crate::team_memory::is_synced_wiki_file(path, m.projects);
+    let written = |path: &str| head.contains_key(path) && (m.store.kind().is_known_file)(path, m.projects);
     let purged = !purge_unnamed(m, folder, &written)?.is_empty();
     let disk = snapshot(m.store, m.shared, m.projects, m.seen, &Marks::new())?;
     let left_out: Vec<String> = disk.keys().filter(|p| !head.contains_key(*p)).cloned().collect();
@@ -871,7 +871,7 @@ fn write_out(m: &mut Member, disk: &Disk, base: &Manifest, mut taken: crate::syn
     }
     // What the disk has of a page this host does not write is what it had
     // when the page first went on without it (X142 10d).
-    let known = |path: &str| crate::team_memory::is_synced_wiki_file(path, m.projects);
+    let known = |path: &str| (m.store.kind().is_known_file)(path, m.projects);
     let behind = &mut m.seen.behind;
     for path in base.keys().chain(taken.files.keys()).filter(|path| !known(path)) {
         if base.get(path) != taken.files.get(path) && !behind.contains_key(path) {
