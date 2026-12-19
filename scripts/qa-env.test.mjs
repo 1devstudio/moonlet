@@ -1253,3 +1253,25 @@ test("the bridge's Cargo.toml holds a checkout path with a backslash and a doubl
   assert.match(toml, /^moonlet-link = \{ path = "(.*)\/crates\/moonlet-link" \}$/m);
   assert.equal(toml.match(/^moonlet-link = \{ path = "(.*)\/crates\/moonlet-link" \}$/m)[1], `${dir}/a\\"b\\\\c`);
 });
+
+test("the checks pass for a daemon whose HOME, socket and PATH hold a space", async (t) => {
+  const { dir, home } = scratch(t);
+  const spaced = path.join(dir, "a b");
+  fs.mkdirSync(spaced);
+  const wt = checkout(spaced, home);
+  const root = path.join(spaced, "R x");
+  const started = qa(home, ["up", "--root", root, "--worktree", wt, "--no-build", "--no-daemon", ...anyPort(await freePort()), "--node", process.execPath]);
+  assert.equal(started.code, 0, started.out);
+  // A process with the environment of the run's daemon, recorded as the daemon.
+  const daemon = await running(t, { HOME: `${root}/uh`, MOONLET_HOME: `${root}/h`, MOONLET_SOCK: `${root}/h/run/d.sock`, PATH: `${root}/bin-stub:/usr/bin:/bin` });
+  fs.writeFileSync(path.join(root, "pids", "daemon.pid"), `${daemon.pid}\n`);
+  const r = qa(home, ["check", "--root", root]);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, new RegExp(`daemon ${daemon.pid}: HOME=${root}/uh MOONLET_HOME=${root}/h MOONLET_SOCK=${root}/h/run/d\\.sock PATH=${root}/bin-stub:/usr/bin:/bin \n`));
+  assert.doesNotMatch(r.out, /not this run's|does not start with/);
+  // A socket that is another folder's is still refused.
+  fs.writeFileSync(path.join(root, "pids", "daemon.pid"), `${(await running(t, { HOME: `${root}/uh`, MOONLET_HOME: `${root}/h`, MOONLET_SOCK: `${root}/h/run/other.sock`, PATH: `${root}/bin-stub:/usr/bin` })).pid}\n`);
+  const other = qa(home, ["check", "--root", root]);
+  assert.equal(other.code, 1, other.out);
+  assert.match(other.out, /not this run's socket/);
+});

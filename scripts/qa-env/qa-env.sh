@@ -596,25 +596,34 @@ EOF
   [ $BUILD = 0 ] || say_free "at the end of up"
 }
 
+# The value of environment variable $1 in raw `ps eww` text on stdin: after " NAME=" up to
+# the next " OTHER=" token, or the end. A value can hold spaces (a run folder's name), so
+# ps eww text is never split on them; the other checks of it are substring tests, as ours is.
+env_value() {
+  awk -v n="$1" '{ k = index($0 " ", " " n "="); if (!k) exit 1; v = substr($0, k + length(n) + 2); if (match(v, / [A-Za-z_][A-Za-z0-9_]*=/)) v = substr(v, 1, RSTART - 1); print v }'
+}
+
 # The checks up prints: each pid's environment, the listeners, the Claude stub
 # and the worktree.
 checks() {
-  local f name pid line all="" bad=0 v got dpath="" apath=""
+  local f name pid raw line all="" bad=0 v got dpath="" apath="" var
   echo "--- ps eww (HOME, MOONLET_HOME, MOONLET_SOCK, PATH)"
   for f in "$ROOT"/pids/*.pid; do
     [ -f "$f" ] || continue
     name=$(basename "$f" .pid); pid=$(cat "$f")
     all="$all $pid $(descendants "$pid" | tr '\n' ' ')"
-    line=$(ps eww -o command= -p "$pid" | tr ' ' '\n' | grep -E '^(HOME|MOONLET_HOME|MOONLET_SOCK|PATH)=' | tr '\n' ' ')
+    raw=$(ps eww -o command= -p "$pid" 2>/dev/null)
+    line=""
+    for var in HOME MOONLET_HOME MOONLET_SOCK PATH; do v=$(printf '%s' "$raw" | env_value "$var") && line="$line$var=$v "; done
     ours "$pid" || { echo "  $name $pid: NOT this run's"; bad=1; continue; }
     echo "  $name $pid: ${line:-(a platform binary: ps shows no environment; its command names the run folder)}"
-    [ "$name" = daemon ] && dpath=$(echo " $line" | tr ' ' '\n' | grep '^PATH=')
-    [ "$name" = app ] && apath=$(echo " $line" | tr ' ' '\n' | grep '^PATH=')
+    [ "$name" = daemon ] && dpath=$(printf '%s' "$raw" | env_value PATH)
+    [ "$name" = app ] && apath=$(printf '%s' "$raw" | env_value PATH)
     case $name in
       daemon | app)
         if ! ours_moonlet "$pid"; then echo "    not this run's MOONLET_HOME"; bad=1; fi
-        case " $line" in *" MOONLET_SOCK=$H/run/d.sock "*) ;; *) echo "    not this run's socket"; bad=1 ;; esac
-        case " $line" in *" PATH=$BIN:"*) ;; *) echo "    PATH does not start with $BIN"; bad=1 ;; esac
+        case " $raw " in *" MOONLET_SOCK=$H/run/d.sock "*) ;; *) echo "    not this run's socket"; bad=1 ;; esac
+        case " $raw " in *" PATH=$BIN:"*) ;; *) echo "    PATH does not start with $BIN"; bad=1 ;; esac
         ;;
     esac
   done
