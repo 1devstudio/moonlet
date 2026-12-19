@@ -28,7 +28,7 @@ use crate::pty::user_shell;
 use crate::terminal::{TerminalManager, expand_home};
 
 mod account;
-pub use account::WorkerSettings;
+pub use account::{WorkerSettings, account_git_field};
 
 const STATE_VERSION: u32 = 3;
 /// How many sessions' PRs are looked up on GitHub at once, whichever app or
@@ -4221,7 +4221,7 @@ impl SessionManager {
         };
         let existing_branches = git::branches(&repo_path).await.unwrap_or_default();
         let config = read_config(&repo_path);
-        let settings = git_settings::load(&self.file.with_file_name("git.toml"));
+        let settings = self.git_settings_over(git_settings::load(&self.file.with_file_name("git.toml")));
         let branch = if let Some((_, branch)) = &adopted {
             branch.clone()
         } else if req.existing_branch {
