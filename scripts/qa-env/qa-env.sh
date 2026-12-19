@@ -684,7 +684,7 @@ cmd_status() {
 }
 
 cmd_down() {
-  local id ok st p busy="" v f incomplete="" left="" waits=""
+  local id ids ok st p busy="" v f incomplete="" left="" waits=""
   [ $KEEP_BUILD = 0 ] || [ $PURGE = 0 ] || die "--keep-build cannot go with --purge: the record of the build output is in the run folder"
   load_root
   # 0. An up that still runs, so that it starts nothing more, and a build of it.
@@ -692,12 +692,20 @@ cmd_down() {
   stop_pid build
   # 1. Phones: revoke each, then phone access off.
   if daemon_up; then
-    for id in $(rpc mobile.status | json 'v.devices.map(d => d.id).join(" ")'); do
-      ok=$(rpc mobile.revoke "{\"id\":\"$id\"}" | json 'v')
-      [ "$ok" = true ] && say "phone $id: revoked" || { say "phone $id: revoke answered $ok"; incomplete=1; }
-    done
-    st=$(rpc mobile.set_enabled '{"enabled":false}' | json '({enabled: v.enabled, devices: v.devices})')
-    say "phone access: $st"
+    # An empty list is an answer; a failed mobile.status is not, and revokes nothing.
+    if ids=$(rpc mobile.status | json 'v.devices.map(d => d.id).join(" ")'); then
+      for id in $ids; do
+        ok=$(rpc mobile.revoke "{\"id\":\"$id\"}" | json 'v')
+        [ "$ok" = true ] && say "phone $id: revoked" || { say "phone $id: revoke answered $ok"; incomplete=1; }
+      done
+    else
+      say "phones: could not list the paired devices (mobile.status), so none was revoked"; incomplete=1
+    fi
+    if st=$(rpc mobile.set_enabled '{"enabled":false}' | json '({enabled: v.enabled, devices: v.devices})'); then
+      say "phone access: $st"
+    else
+      say "phone access: could not be turned off (mobile.set_enabled)"; incomplete=1
+    fi
   else
     say "daemon not running: no phones to revoke"
   fi

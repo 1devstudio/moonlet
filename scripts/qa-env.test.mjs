@@ -1037,3 +1037,42 @@ test("up, status and down work on a run folder and a checkout whose paths have s
   assert.equal(down.code, 0, down.out);
   assert.match(down.out, /listener: stopped \d+/);
 });
+
+// An up --no-daemon run whose "daemon" is a process of the test's own with the run's
+// HOME and MOONLET_HOME, as down recognises one, answering at the run's socket.
+async function runWithFakeDaemon(t, handler) {
+  const { dir, home } = scratch(t);
+  const root = path.join(dir, "run");
+  assert.equal(qa(home, up(root, await freePort())).code, 0);
+  const daemon = await fakeDaemon(t, handler, { at: path.join(root, "h") });
+  const process = await running(t, { HOME: path.join(root, "uh"), MOONLET_HOME: path.join(root, "h") });
+  fs.writeFileSync(path.join(root, "pids", "daemon.pid"), `${process.pid}\n`);
+  return { root, home, daemon, process, down: (...more) => run("bash", [SCRIPT, "down", "--root", root, ...more], qaEnv(home)) };
+}
+
+test("down revokes each paired device, turns phone access off, and succeeds", async (t) => {
+  const calls = [];
+  const d = await runWithFakeDaemon(t, (method, params) => {
+    calls.push(method);
+    if (method === "mobile.status") return { devices: [{ id: "dev-1" }, { id: "dev-2" }] };
+    if (method === "mobile.revoke") return true;
+    return { enabled: false, devices: [] };
+  });
+  const r = await d.down();
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /phone dev-1: revoked\n.*phone dev-2: revoked/);
+  assert.match(r.out, /phone access: \{"enabled":false,"devices":\[\]\}/);
+  assert.deepEqual(calls, ["mobile.status", "mobile.revoke", "mobile.revoke", "mobile.set_enabled"]);
+});
+
+test("down ends incomplete when it could not list the paired devices, or turn phone access off", async (t) => {
+  const failing = (method) => async (m) => (m === method ? { error: { code: "failed" } } : m === "mobile.status" ? { devices: [] } : { enabled: false, devices: [] });
+  for (const [method, said] of [["mobile.status", /phones: could not list the paired devices \(mobile\.status\)/], ["mobile.set_enabled", /phone access: could not be turned off \(mobile\.set_enabled\)/]]) {
+    const d = await runWithFakeDaemon(t, failing(method));
+    const r = await d.down();
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, said);
+    assert.match(r.out, /down: incomplete, see above/);
+    assert.match(r.out, /daemon: stopped \d+/, "the rest of the teardown still runs");
+  }
+});
