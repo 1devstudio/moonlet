@@ -747,11 +747,15 @@ cmd_down() {
 }
 
 cmd_restart_daemon() {
+  local bin
   load_root
   [ -f "$ROOT/pids/app.pid" ] && die "the app is running and would start its own daemon: down first, or up --no-app"
   claude_gate daemon
+  # Before the running daemon is stopped: a replacement that cannot start would leave none.
+  bin=$(resolve "${DAEMON_BIN:-$E/moonletd}")
+  { [ -f "$bin" ] && [ -x "$bin" ]; } || die "the daemon to start, $bin, is not an executable: the running one is left alone"
   stop_daemon
-  start_daemon "${DAEMON_BIN:-$E/moonletd}"
+  start_daemon "$bin"
 }
 
 case $CMD in

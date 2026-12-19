@@ -1095,3 +1095,14 @@ test("down --purge ends incomplete, and names the folder that remains, when it c
     fs.chmodSync(parent, 0o755);
   }
 });
+
+test("restart-daemon leaves the running daemon alone when the replacement is not an executable", async (t) => {
+  const d = await runWithFakeDaemon(t, () => null);
+  const missing = path.join(path.dirname(d.root), "no-such-moonletd");
+  const r = await run("bash", [SCRIPT, "restart-daemon", "--root", d.root, "--daemon", missing], qaEnv(d.home));
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, new RegExp(`the daemon to start, ${missing}, is not an executable: the running one is left alone`));
+  assert.doesNotMatch(r.out, /daemon: stopped/);
+  process.kill(d.process.pid, 0);
+  assert.equal(fs.readFileSync(path.join(d.root, "pids", "daemon.pid"), "utf8").trim(), String(d.process.pid));
+});
