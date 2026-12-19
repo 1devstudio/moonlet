@@ -12,8 +12,43 @@ use anyhow::{Result, bail};
 use crate::account::Log;
 use crate::synced_folder::{Blob, Head, Purges};
 
+/// What a kind of synced folder carries and how (X142): the folder sync
+/// itself is the same for every kind.
+pub struct FolderKind {
+    /// Its name on the wire and in the store's path (`.store/<name>/<ws>`).
+    pub name: &'static str,
+    /// Whether a relative path is a file this kind carries, its set-aside
+    /// copies included, without knowing the workspace's projects.
+    pub is_file: fn(&str) -> bool,
+    /// The same, knowing the workspace's projects.
+    pub is_known_file: fn(&str, &[String]) -> bool,
+    /// Whether a file met on two hosts at once keeps the lines of both
+    /// (X142 7b) instead of setting one version aside.
+    pub merges_lines: fn(&str) -> bool,
+    /// Whether the central host keeps copies of it by day (X142 9a).
+    pub keeps_days: bool,
+    /// What the folder is called in the line that marks a file changed on
+    /// two hosts ("this wiki").
+    pub called: &'static str,
+}
+
+/// The wiki of X142.
+pub const WIKI: FolderKind = FolderKind {
+    name: "wiki",
+    is_file: crate::team_memory::is_synced_wiki_path,
+    is_known_file: crate::team_memory::is_synced_wiki_file,
+    merges_lines: |path| path == "index.md",
+    keeps_days: true,
+    called: "this wiki",
+};
+
 /// The kinds of synced folder.
-pub const KINDS: &[&str] = &["wiki"];
+pub const KINDS: &[&FolderKind] = &[&WIKI];
+
+/// The kind named `name`, if there is one.
+pub fn kind(name: &str) -> Option<&'static FolderKind> {
+    KINDS.iter().copied().find(|k| k.name == name)
+}
 
 /// The largest blob kept: a wiki page's cap.
 pub const BLOB_CAP: u64 = 1024 * 1024;
@@ -42,7 +77,7 @@ pub const NIGHTS_KEPT: usize = 7;
 /// one writer or prune at a time.
 pub struct Store {
     dir: PathBuf,
-    kind: String,
+    kind: &'static FolderKind,
     workspace: String,
     /// When `head.json` was last written, and a head waiting for its second.
     saved_at: Option<u64>,
@@ -91,20 +126,26 @@ impl Store {
     /// `workspaces`; anything else is refused.
     pub fn open(team: &Path, kind: &str, workspace: &str, workspaces: &[String]) -> Result<Store> {
         let plain = !workspace.is_empty() && !workspace.starts_with('.') && !workspace.contains('/');
-        if !KINDS.contains(&kind) || !plain || !workspaces.iter().any(|w| w == workspace) {
+        let kind = self::kind(kind).filter(|_| plain && workspaces.iter().any(|w| w == workspace));
+        let Some(kind) = kind else {
             bail!("no synced folder of that kind for that workspace");
-        }
+        };
         let mut dir = team.to_path_buf();
-        for part in [".store", kind, workspace] {
+        for part in [".store", kind.name, workspace] {
             dir.push(part);
             crate::paths::ensure_private_dir(&dir)?;
         }
-        Ok(Store { dir, kind: kind.into(), workspace: workspace.into(), saved_at: None, pending: None })
+        Ok(Store { dir, kind, workspace: workspace.into(), saved_at: None, pending: None })
     }
 
     fn blob_file(&self, blob: &Blob) -> PathBuf {
         let hex = hex(blob);
         self.dir.join("objects").join(&hex[..2]).join(hex)
+    }
+
+    /// The kind of folder this store keeps.
+    pub fn kind(&self) -> &'static FolderKind {
+        self.kind
     }
 
     /// The store's folder, `team/.store/<kind>/<workspace>`.
@@ -348,9 +389,9 @@ impl Store {
     /// Drops from `head` the versions `purges` remove; whether any was.
     fn unpurged(&self, head: &mut Head, purges: &Purges) -> bool {
         let before = head.files.len();
-        head.files.retain(|path, v| purges.covering(&self.kind, &self.workspace, path, v).is_none());
+        head.files.retain(|path, v| purges.covering(self.kind.name, &self.workspace, path, v).is_none());
         for (path, held) in head.behind.iter_mut() {
-            if held.as_ref().is_some_and(|v| purges.covering(&self.kind, &self.workspace, path, v).is_some()) {
+            if held.as_ref().is_some_and(|v| purges.covering(self.kind.name, &self.workspace, path, v).is_some()) {
                 *held = None;
             }
         }

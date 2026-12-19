@@ -4197,9 +4197,9 @@ impl Daemon {
             return Err(RpcError::new("no_account", "this host shares no account"));
         }
         let folder: m::FolderRef = params(p.clone())?;
-        if !moonlet_core::synced_store::KINDS.contains(&folder.kind.as_str()) {
+        let Some(kind) = moonlet_core::synced_store::kind(&folder.kind) else {
             return Err(RpcError::new("invalid_params", "no synced folder of that kind"));
-        }
+        };
         // An unknown workspace has its team files off too.
         if !self.sessions.team_files_enabled(&folder.workspace) {
             return Err(RpcError::new("forbidden", "team files are off for that workspace"));
@@ -4243,7 +4243,7 @@ impl Daemon {
             }
             // The central host's copies of the wiki by day (X142 9a).
             m::FOLDER_DAYS | m::FOLDER_DAY => {
-                if folder.kind != "wiki" {
+                if !kind.keeps_days {
                     return Err(RpcError::new("invalid_params", "no days are kept of that folder"));
                 }
                 let (shared, projects) = self.sessions.wiki_shared(&folder.workspace).map_err(|_| RpcError::new("invalid_params", "this synced folder cannot be opened"))?;

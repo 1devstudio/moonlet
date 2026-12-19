@@ -839,7 +839,7 @@ impl SessionManager {
     /// workspace's team files are off (X142 12): a purge is of what went to
     /// other hosts.
     pub fn purge_folder(&self, kind: &str, workspace: &str, path: Option<&str>, through: Stamp) -> Result<()> {
-        if !crate::synced_store::KINDS.contains(&kind) || workspace.is_empty() {
+        if crate::synced_store::kind(kind).is_none() || workspace.is_empty() {
             bail!("no synced folder {kind} in workspace {workspace:?}");
         }
         if let Some(path) = path
