@@ -35,7 +35,7 @@ function RowEnd({ end }: { end: TeamEnd }) {
   }
   return (
     <span role="img" aria-label={label} title={label} className={cx("flex shrink-0", end === "ask" ? "text-blocked" : "text-faint")}>
-      {end === "ask" ? <MessageCircleQuestion size={13} /> : end === "paused" ? <Pause size={13} /> : <CircleDollarSign size={13} />}
+      {end === "ask" ? <MessageCircleQuestion size={13} /> : end === "paused" ? <Pause size={13} /> : end === "limit" ? <CircleDollarSign size={13} /> : null}
     </span>
   );
 }
