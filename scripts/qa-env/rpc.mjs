@@ -6,10 +6,11 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 const SOCK = process.env.QA_SOCK;
 const HOME = process.env.QA_HOME;
-if (!SOCK || !HOME) { console.error('QA_SOCK and QA_HOME needed'); process.exit(2); }
-export function connect() {
+// The scratch daemon's socket and home are QA_SOCK and QA_HOME unless given.
+export function connect({ sock = SOCK, home = HOME } = {}) {
+  if (!sock || !home) throw new Error('QA_SOCK and QA_HOME needed');
   return new Promise((resolve, reject) => {
-    const s = net.createConnection(SOCK);
+    const s = net.createConnection(sock);
     let buf = Buffer.alloc(0);
     const pending = new Map();
     let welcome = null;
@@ -40,7 +41,7 @@ export function connect() {
       }
     });
     s.on('error', reject);
-    const token = fs.readFileSync(`${HOME}/run/app-token`, 'utf8').trim();
+    const token = fs.readFileSync(`${home}/run/app-token`, 'utf8').trim();
     send({ t: 'hello', protocol: 6, client: 'moonlet-app', app_token: token });
     const api = {
       call(method, params = {}) {
@@ -85,6 +86,7 @@ async function waitTurn(c, id, timeoutSec, decision, startCount) {
   return { st, asks };
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (!SOCK || !HOME) { console.error('QA_SOCK and QA_HOME needed'); process.exit(2); }
 const [cmd, ...rest] = process.argv.slice(2);
 const c = await connect();
 try {
