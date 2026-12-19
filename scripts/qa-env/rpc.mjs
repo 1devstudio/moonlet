@@ -6,15 +6,28 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 const SOCK = process.env.QA_SOCK;
 const HOME = process.env.QA_HOME;
-// The scratch daemon's socket and home are QA_SOCK and QA_HOME unless given.
-export function connect({ sock = SOCK, home = HOME } = {}) {
+// The scratch daemon's socket and home are QA_SOCK and QA_HOME unless given. The
+// daemon has handshakeMs to welcome us and each call requestMs to answer; a socket
+// that fails or closes ends the handshake and every call still waiting.
+export function connect({ sock = SOCK, home = HOME, handshakeMs = 10_000, requestMs = 60_000 } = {}) {
   if (!sock || !home) throw new Error('QA_SOCK and QA_HOME needed');
   return new Promise((resolve, reject) => {
     const s = net.createConnection(sock);
     let buf = Buffer.alloc(0);
     const pending = new Map();
     let welcome = null;
+    let gone = null;
     let nextId = 1;
+    const fail = (err) => {
+      if (gone) return;
+      gone = err;
+      clearTimeout(greeting);
+      if (!welcome) reject(err);
+      for (const p of pending.values()) p.reject(err);
+      pending.clear();
+      s.destroy();
+    };
+    const greeting = setTimeout(() => fail(new Error(`no welcome from the daemon in ${handshakeMs} ms`)), handshakeMs);
     const send = (obj) => {
       const body = Buffer.from(JSON.stringify(obj));
       const head = Buffer.alloc(5);
@@ -32,22 +45,27 @@ export function connect({ sock = SOCK, home = HOME } = {}) {
         buf = buf.subarray(4 + len);
         if (kind !== 1) continue;
         const m = JSON.parse(payload.toString());
-        if (m.t === 'welcome') { welcome = m; resolve(api); }
+        if (m.t === 'welcome') { welcome = m; clearTimeout(greeting); resolve(api); }
         else if (m.t === 'response') {
           const p = pending.get(m.id);
           if (p) { pending.delete(m.id); m.error ? p.reject(new Error(JSON.stringify(m.error))) : p.resolve(m.result); }
-          else if (m.error && !welcome) reject(new Error(JSON.stringify(m.error)));
+          else if (m.error && !welcome) fail(new Error(JSON.stringify(m.error)));
         }
       }
     });
-    s.on('error', reject);
+    s.on('error', fail);
+    s.on('close', () => fail(new Error('the daemon closed the connection')));
     const token = fs.readFileSync(`${home}/run/app-token`, 'utf8').trim();
     send({ t: 'hello', protocol: 6, client: 'moonlet-app', app_token: token });
     const api = {
       call(method, params = {}) {
+        if (gone) return Promise.reject(gone);
         const id = nextId++;
-        send({ t: 'request', id, method, params });
-        return new Promise((res, rej) => pending.set(id, { resolve: res, reject: rej }));
+        return new Promise((res, rej) => {
+          const timer = setTimeout(() => { pending.delete(id); rej(new Error(`${method}: no answer in ${requestMs} ms`)); }, requestMs);
+          pending.set(id, { resolve: (v) => { clearTimeout(timer); res(v); }, reject: (e) => { clearTimeout(timer); rej(e); } });
+          send({ t: 'request', id, method, params });
+        });
       },
       close() { s.end(); s.destroy(); },
     };

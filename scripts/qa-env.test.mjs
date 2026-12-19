@@ -834,7 +834,7 @@ async function fakeDaemon(t, handler, { welcome = true } = {}) {
   server.listen(sock);
   await new Promise((r) => server.once("listening", r));
   t.after(() => { for (const c of sockets) c.destroy(); server.close(); });
-  return { dir, home, sock, sockets, env: { QA_SOCK: sock, QA_HOME: home } };
+  return { dir, home, sock, sockets, server, env: { QA_SOCK: sock, QA_HOME: home } };
 }
 
 // node <script> <args> with env, async: the fake daemon answers from this process.
@@ -881,4 +881,29 @@ test("the seed fails on a URL whose host is not the listener, even one that star
   const good = await seeding(t, { pages: { "a.md": "![flow]({{listener}}/flow.png)" } });
   const ok = await good.run();
   assert.equal(ok.code, 0, ok.out);
+});
+
+const RPC = fileURLToPath(new URL("./qa-env/rpc.mjs", import.meta.url));
+const rpcLib = () => import("./qa-env/rpc.mjs");
+
+test("rpc.mjs gives up on a daemon that does not welcome it, and on one that closes the socket first", async (t) => {
+  const { connect } = await rpcLib();
+  const silent = await fakeDaemon(t, () => HANG, { welcome: false });
+  await assert.rejects(connect({ sock: silent.sock, home: silent.home, handshakeMs: 300 }), /no welcome from the daemon in 300 ms/);
+  const closing = await fakeDaemon(t, () => HANG, { welcome: false });
+  closing.server.on("connection", (c) => c.on("data", () => c.destroy()));
+  await assert.rejects(connect({ sock: closing.sock, home: closing.home, handshakeMs: 30_000 }), /the daemon closed the connection/);
+});
+
+test("rpc.mjs fails a call the daemon does not answer, and the calls pending when it closes the socket", async (t) => {
+  const { connect } = await rpcLib();
+  const d = await fakeDaemon(t, () => HANG);
+  const c = await connect({ sock: d.sock, home: d.home, requestMs: 300 });
+  await assert.rejects(c.call("workspace.list"), /workspace\.list: no answer in 300 ms/);
+  const slow = await connect({ sock: d.sock, home: d.home, requestMs: 30_000 });
+  const pending = slow.call("workspace.list");
+  const failed = assert.rejects(pending, /the daemon closed the connection/);
+  for (const s of d.sockets) s.destroy();
+  await failed;
+  await assert.rejects(slow.call("workspace.list"), /the daemon closed the connection/);
 });
