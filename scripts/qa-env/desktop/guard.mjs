@@ -1,8 +1,9 @@
 // guard.mjs: records document.hasFocus() after a step; if it is ever true, or the
 // front-app watcher stopped the app, ends the WebDriver session, kills the app
 // (by its saved pid, while that pid still has the start time up recorded: the pid
-// of an app that has exited can belong to any process) and exits 3. Import guard(step),
-// or run `node guard.mjs [step]`.
+// of an app that has exited can belong to any process) and exits 3. A focus request
+// that fails counts as focus that is not known to be absent. Import guard(step), or
+// run `node guard.mjs [step]`.
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -16,7 +17,7 @@ function isApp(pid) {
 }
 export async function guard(step) {
   if (fs.existsSync(`${D}/STOPPED`)) { console.log('STOPPED by watcher'); process.exit(3); }
-  const f = await wd.ex('return document.hasFocus()');
+  const f = await wd.ex('return document.hasFocus()').catch((e) => `unknown (${String(e.message).slice(0, 200)})`);
   fs.appendFileSync(`${D}/logs/focus.log`, `${at()} ${step} hasFocus=${f}\n`);
   if (f !== false) {
     const sid = fs.readFileSync(`${D}/wd-session.txt`, 'utf8').trim();

@@ -1184,3 +1184,12 @@ test("the front watcher leaves another process on the app's old pid alone, and s
   assert.equal(a.stopped(), false);
   assert.match(fs.readFileSync(path.join(a.dir, "logs", "front.log"), "utf8"), /the app is gone: pid \d+ is not the app up started; no longer watching/);
 });
+
+test("guard stops the app when the focus request fails, and keeps the error", async (t) => {
+  const a = await appRun(t);
+  const r = await node(GUARD, ["step 1"], { QA_ROOT: a.dir, WD_PORT: await focusWebDriver(t, "error") });
+  assert.equal(r.code, 3, r.out);
+  for (let i = 0; i < 100 && alive(a.app.pid); i++) await new Promise((res) => setTimeout(res, 50));
+  assert.equal(alive(a.app.pid), false);
+  assert.match(fs.readFileSync(path.join(a.dir, "STOPPED"), "utf8"), /hasFocus unknown \(.*page is gone.*\) at step 1/);
+});
