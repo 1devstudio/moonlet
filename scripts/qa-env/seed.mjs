@@ -30,7 +30,8 @@ function repo(name) {
 }
 
 const c = await connect();
-const ids = {};
+// No prototype, so that a key named __proto__ is a key like any other.
+const ids = Object.create(null);
 const pages = [];
 try {
   for (const ws of seed.workspaces ?? []) {
@@ -38,7 +39,7 @@ try {
     addId(ids, ws.key, w.id);
     const s = await c.call('section.create', { workspace_id: w.id, name: ws.section ?? 'Projects' });
     addId(ids, `S${ws.key}`, s.id);
-    const projects = {};
+    const projects = Object.create(null);
     for (const p of ws.projects ?? []) projects[p] = (await c.call('section.add_project', { id: s.id, path: repo(p) })).id;
     for (const { key, ...t } of ws.teammates ?? []) addId(ids, key, (await c.call('team.hire', { workspace: w.id, ...t })).id);
     for (const se of ws.sessions ?? []) addId(ids, se.key, (await c.call('session.create', sessionParams(se, w.id, projects))).id);

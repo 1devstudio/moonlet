@@ -794,3 +794,81 @@ test("down keeps a build folder it could not check for processes, and ends incom
   assert.equal(run.down().code, 0);
   assert.equal(fs.existsSync(run.target("e2e")), false);
 });
+
+// A moonletd as rpc.mjs sees it: a socket that answers hello with welcome (unless
+// `welcome` is false), then each request with handler(method, params): the result,
+// { error }, or HANG to say nothing. Its home holds the app token rpc.mjs reads.
+const HANG = Symbol("hang");
+async function fakeDaemon(t, handler, { welcome = true } = {}) {
+  const { dir } = scratch(t);
+  const home = path.join(dir, "daemon-home");
+  fs.mkdirSync(path.join(home, "run"), { recursive: true });
+  fs.writeFileSync(path.join(home, "run", "app-token"), "token\n");
+  const sock = path.join(home, "run", "d.sock");
+  const frame = (o) => {
+    const body = Buffer.from(JSON.stringify(o));
+    const head = Buffer.alloc(5);
+    head.writeUInt32BE(body.length + 1, 0);
+    head.writeUInt8(1, 4);
+    return Buffer.concat([head, body]);
+  };
+  const sockets = new Set();
+  const server = net.createServer((c) => {
+    sockets.add(c);
+    c.on("error", () => {});
+    let buf = Buffer.alloc(0);
+    c.on("data", async (d) => {
+      buf = Buffer.concat([buf, d]);
+      while (buf.length >= 4 && buf.length >= 4 + buf.readUInt32BE(0)) {
+        const len = buf.readUInt32BE(0);
+        const m = JSON.parse(buf.subarray(5, 4 + len).toString());
+        buf = buf.subarray(4 + len);
+        if (m.t === "hello" && welcome) c.write(frame({ t: "welcome" }));
+        if (m.t !== "request") continue;
+        const r = await handler(m.method, m.params);
+        if (r === HANG) continue;
+        c.write(frame(r?.error ? { t: "response", id: m.id, error: r.error } : { t: "response", id: m.id, result: r }));
+      }
+    });
+  });
+  server.listen(sock);
+  await new Promise((r) => server.once("listening", r));
+  t.after(() => { for (const c of sockets) c.destroy(); server.close(); });
+  return { dir, home, sock, sockets, env: { QA_SOCK: sock, QA_HOME: home } };
+}
+
+// node <script> <args> with env, async: the fake daemon answers from this process.
+async function node(script, args, env) {
+  const child = spawn(process.execPath, [script, ...args], { env: { PATH: process.env.PATH, ...env } });
+  const r = { out: "" };
+  child.stdout.on("data", (d) => (r.out += d));
+  child.stderr.on("data", (d) => (r.out += d));
+  r.code = await new Promise((res) => child.on("close", res));
+  return r;
+}
+
+const SEED = fileURLToPath(new URL("./qa-env/seed.mjs", import.meta.url));
+
+// seed.mjs on a fake daemon with this seed; the daemon's calls, and the run folder.
+async function seeding(t, workspace) {
+  const created = [];
+  const d = await fakeDaemon(t, (method, params) => {
+    created.push({ method, params });
+    return { id: method === "section.add_project" ? `proj-${path.basename(params.path)}` : `${method}:${created.length}` };
+  });
+  const root = path.join(d.dir, "run");
+  fs.mkdirSync(root);
+  const file = path.join(d.dir, "seed.json");
+  fs.writeFileSync(file, JSON.stringify({ workspaces: [{ name: "Alpha", key: "A", ...workspace }] }));
+  const run = () => node(SEED, [file], { ...d.env, QA_ROOT: root, QA_UH: path.join(d.dir, "home"), QA_LISTENER_PORT: "8799" });
+  return { created, root, run };
+}
+
+test("a seed project or teammate named __proto__ is kept, with its session", async (t) => {
+  const s = await seeding(t, { projects: ["__proto__"], teammates: [{ key: "__proto__", name: "Mira" }], sessions: [{ key: "S1", project: "__proto__", name: "Checkout" }] });
+  const r = await s.run();
+  assert.equal(r.code, 0, r.out);
+  const session = s.created.find((c) => c.method === "session.create").params;
+  assert.equal(session.project_id, "proj-__proto__");
+  assert.match(fs.readFileSync(path.join(s.root, "ids.sh"), "utf8"), /^__proto__=team\.hire:\d+$/m);
+});
