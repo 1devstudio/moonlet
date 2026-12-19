@@ -3411,6 +3411,18 @@ impl Daemon {
                 self.wiki_kick.notify_one();
                 ok(true)
             }
+            // Whether a workspace's team is the same on every host (X127):
+            // the moonlet app's alone, never a cloud machine's.
+            m::TEAM_SET_SYNC => {
+                self.app_or_paired_mac(conn, "team sync")?;
+                if conn.cloud.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err(RpcError::new("forbidden", "only the moonlet app turns team sync on or off"));
+                }
+                let r: m::TeamSetSync = params(p)?;
+                let sessions = self.sessions.clone();
+                blocking(move || sessions.set_team_sync(&r.workspace, r.enabled)).await?;
+                ok(true)
+            }
             m::HEAVY_APPROVE => {
                 self.app_or_paired_mac(conn, "heavy commands")?;
                 let r: m::HeavyApprove = params(p)?;

@@ -133,6 +133,10 @@ pub const TEAM_WIKI: &str = "team.wiki";
 /// going between the account's Macs, on or off (X142 9b). The central
 /// host's alone, from the moonlet app on it or a paired Mac's app.
 pub const TEAM_SET_FILES: &str = "team.set_files";
+/// [`TeamSetSync`] → `true`: turns team sync on or off for a workspace,
+/// its team the same on every host of the account (X127, Step 2). The
+/// central host's alone, from the moonlet app on it or a paired Mac's app.
+pub const TEAM_SET_SYNC: &str = "team.set_sync";
 /// [`TeamPurgeFolder`] → `true`: removes a page of a workspace's wiki, or
 /// the whole wiki, from moonlet's folders on every host for good (X142
 /// 9b). The central host's alone, from the moonlet app on it or a paired
@@ -2834,6 +2838,14 @@ pub struct TeamWiki {
 /// `team.set_files`: the workspace, and whether its team files go round.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TeamSetFiles {
+    pub workspace: String,
+    pub enabled: bool,
+}
+
+/// `team.set_sync`: the workspace, and whether its team is the same on
+/// every host (X127).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamSetSync {
     pub workspace: String,
     pub enabled: bool,
 }
