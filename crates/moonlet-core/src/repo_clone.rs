@@ -694,7 +694,7 @@ pub async fn clone(
 ) -> Result<()> {
     checked_ref(repo, ssh)?;
     let (program, args) = clone_command(repo, ssh, gh_signed_in, &dest.display().to_string());
-    run_clone(program, args, &[], dest, on_progress).await
+    run_clone(program, args, &batch_ssh().await, dest, on_progress).await
 }
 
 /// Clones a project's `origin` from `url`, one of its addresses, or with
@@ -709,11 +709,32 @@ pub async fn clone_origin(
     run_clone(program, args, &batch_ssh().await, dest, on_progress).await
 }
 
+/// How long a clone may print nothing on stderr before it is stopped. Any
+/// output starts the time again, so a slow clone that keeps reporting goes
+/// on: there is no limit on the whole.
+const CLONE_SILENCE: Duration = Duration::from_secs(120);
+
+/// How long the output a clone left in its pipe is read once it exited, as
+/// a process it left behind may hold the pipe open for ever.
+const CLONE_DRAIN: Duration = Duration::from_secs(2);
+
 async fn run_clone(
     program: &str,
     args: Vec<String>,
     env: &[(&str, &str)],
     dest: &Path,
+    on_progress: impl FnMut(Progress),
+) -> Result<()> {
+    run_clone_watched(program, args, env, dest, CLONE_SILENCE, on_progress).await
+}
+
+/// [`run_clone`] with the silence a clone may keep as a parameter.
+async fn run_clone_watched(
+    program: &str,
+    args: Vec<String>,
+    env: &[(&str, &str)],
+    dest: &Path,
+    silence: Duration,
     mut on_progress: impl FnMut(Progress),
 ) -> Result<()> {
     if !dest.is_absolute() {
@@ -749,28 +770,63 @@ async fn run_clone(
     let mut buf = [0u8; 4096];
     let mut pending = String::new();
     let mut last: Option<Progress> = None;
+    let mut exit = None;
+    let mut drain_end = None;
     loop {
-        let n = stderr.read(&mut buf).await?;
-        if n == 0 {
-            break;
-        }
-        let chunk = String::from_utf8_lossy(&buf[..n]);
-        text.push_str(&chunk);
-        pending.push_str(&chunk);
-        // Hand on whole segments; keep the unfinished one for the next read.
-        while let Some(end) = pending.find(['\r', '\n']) {
-            let segment: String = pending.drain(..=end).collect();
-            if let Some(p) = parse_progress(&segment)
-                && last.as_ref() != Some(&p)
-            {
-                last = Some(p.clone());
-                on_progress(p);
+        // After the program exited, only what it left in the pipe is read.
+        let until = drain_end.unwrap_or_else(|| tokio::time::Instant::now() + silence);
+        tokio::select! {
+            biased;
+            // The program's exit ends the clone, not the end of its output,
+            // which a process it left behind may still hold.
+            status = child.wait(), if exit.is_none() => {
+                exit = Some(status?);
+                // Exited: its group id may soon belong to another process.
+                group.disarm();
+                drain_end = Some(tokio::time::Instant::now() + CLONE_DRAIN);
+            }
+            read = tokio::time::timeout_at(until, stderr.read(&mut buf)) => {
+                let Ok(read) = read else {
+                    if exit.is_some() {
+                        break;
+                    }
+                    // Its whole group, as the drop does: gh's git is its own child.
+                    drop(group);
+                    let _ = child.wait().await;
+                    bail!(
+                        "The clone stopped: nothing came from the server for {} minutes. \
+                         Check the network or your access to the repository, and try again.",
+                        CLONE_SILENCE.as_secs() / 60
+                    );
+                };
+                let n = read?;
+                if n == 0 {
+                    break;
+                }
+                let chunk = String::from_utf8_lossy(&buf[..n]);
+                text.push_str(&chunk);
+                pending.push_str(&chunk);
+                // Hand on whole segments; keep the unfinished one for the next read.
+                while let Some(end) = pending.find(['\r', '\n']) {
+                    let segment: String = pending.drain(..=end).collect();
+                    if let Some(p) = parse_progress(&segment)
+                        && last.as_ref() != Some(&p)
+                    {
+                        last = Some(p.clone());
+                        on_progress(p);
+                    }
+                }
             }
         }
     }
-    let status = child.wait().await?;
-    // Exited: its group id may soon belong to another process.
-    group.0 = None;
+    let status = match exit {
+        Some(status) => status,
+        None => {
+            let status = child.wait().await?;
+            group.disarm();
+            status
+        }
+    };
     if !status.success() {
         bail!("{}", failure_reason(&text.replace('\r', "\n")));
     }
@@ -1415,5 +1471,116 @@ mod tests {
                 .to_string(),
             "gitlab.com/acme/ledger is not on GitHub: pick one of its addresses"
         );
+    }
+
+    /// Runs a fake clone program (a shell script) with `silence`; the
+    /// progress it reported, and how it ended. A clone that is never
+    /// stopped fails the test instead of hanging it.
+    async fn watched(script: &str, silence: Duration) -> (Vec<Progress>, Result<()>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("clone");
+        let mut seen = Vec::new();
+        let ended = tokio::time::timeout(
+            Duration::from_secs(10),
+            run_clone_watched(
+                "sh",
+                vec!["-c".into(), script.into()],
+                &[],
+                &dest,
+                silence,
+                |p| seen.push(p),
+            ),
+        )
+        .await
+        .expect("the clone was never stopped");
+        (seen, ended)
+    }
+
+    const STOPPED: &str = "The clone stopped: nothing came from the server for 2 minutes. Check the network or your access to the repository, and try again.";
+
+    #[tokio::test]
+    async fn a_clone_that_keeps_reporting_goes_on_past_the_silence() {
+        // 15 reports 0.2 s apart: 3 s in all, with at most 0.2 s of silence.
+        let script = "i=1; while [ $i -le 15 ]; do printf 'Receiving objects: %3d%% (%d/15)\\r' $((i*100/15)) $i >&2; sleep 0.2; i=$((i+1)); done";
+        let (seen, ended) = watched(script, Duration::from_secs(1)).await;
+        ended.unwrap();
+        assert_eq!(seen.len(), 15);
+        assert_eq!(seen.last().map(|p| (p.current, p.total)), Some((15, 15)));
+    }
+
+    #[tokio::test]
+    async fn any_output_starts_the_silence_again_though_it_is_no_progress() {
+        let script = "i=0; while [ $i -lt 15 ]; do printf 'remote: Total 0 (delta 0)\\r' >&2; sleep 0.2; i=$((i+1)); done";
+        let (seen, ended) = watched(script, Duration::from_secs(1)).await;
+        ended.unwrap();
+        assert_eq!(seen, []);
+    }
+
+    #[tokio::test]
+    async fn a_clone_that_goes_silent_is_stopped_with_everything_it_started() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pid_file = tmp.path().join("child.pid");
+        let script = format!(
+            "sleep 30 & echo $! > '{}'; echo \"Cloning into 'x'...\" >&2; sleep 30",
+            pid_file.display()
+        );
+        let began = std::time::Instant::now();
+        let (_, ended) = watched(&script, Duration::from_secs(1)).await;
+        assert_eq!(ended.unwrap_err().to_string(), STOPPED);
+        assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        let alive = || {
+            std::process::Command::new("kill")
+                .args(["-0", pid.trim()])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while alive() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!alive(), "the clone's child {pid} is still running");
+    }
+
+    #[tokio::test]
+    async fn a_clone_that_prints_nothing_is_stopped() {
+        let (_, ended) = watched("sleep 30", Duration::from_secs(1)).await;
+        assert_eq!(ended.unwrap_err().to_string(), STOPPED);
+    }
+
+    /// Kills the `sleep` a fake clone left behind, whose pid is in `file`.
+    fn kill_left_behind(file: &Path) {
+        if let Ok(pid) = std::fs::read_to_string(file) {
+            let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_clone_that_exited_does_not_wait_for_a_process_it_left_holding_stderr() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pid_file = tmp.path().join("left.pid");
+        let script = format!("sleep 30 & echo $! > '{}'; exit 0", pid_file.display());
+        let began = std::time::Instant::now();
+        let (_, ended) = watched(&script, Duration::from_secs(1)).await;
+        kill_left_behind(&pid_file);
+        ended.unwrap();
+        assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+    }
+
+    #[tokio::test]
+    async fn a_clone_that_failed_says_why_though_it_left_a_process_holding_stderr() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pid_file = tmp.path().join("left.pid");
+        let script = format!(
+            "sleep 30 & echo $! > '{}'; echo 'fatal: repository not found' >&2; exit 128",
+            pid_file.display()
+        );
+        let began = std::time::Instant::now();
+        let (_, ended) = watched(&script, Duration::from_secs(1)).await;
+        kill_left_behind(&pid_file);
+        assert_eq!(ended.unwrap_err().to_string(), "repository not found");
+        assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
     }
 }

@@ -31,6 +31,9 @@ impl TestDaemon {
             .arg("daemon")
             .env("MOONLET_TEST_APP_EXE", std::env::current_exe().unwrap())
             .env("MOONLET_EXIT_WITH", std::process::id().to_string())
+            // The user's own ssh command would change what a clone runs with.
+            .env_remove("GIT_SSH_COMMAND")
+            .env_remove("GIT_SSH")
             .envs(env.iter().map(|(k, v)| (*k, v.as_str())))
             .env("MOONLET_HOME", home.path())
             .env("MOONLET_SOCK", &socket)
@@ -3081,6 +3084,23 @@ async fn a_clone_from_github_becomes_a_project_and_reports_its_progress() {
         .await
         .unwrap_err();
     assert!(bad.to_string().contains("not a GitHub repository"), "{bad}");
+}
+
+/// X59: a clone of a repository never waits on an ssh prompt nobody sees.
+#[tokio::test]
+async fn a_clone_from_github_runs_ssh_in_batch_mode_unless_the_user_has_an_ssh_command() {
+    let (d, dirs) = fake_gh_daemon(&fake_clone_gh(
+        "echo \"$GIT_SSH_COMMAND\" > \"$GH_LOG.ssh\"; git init -q \"$4\"",
+    ))
+    .await;
+    let mut c = d.client().await;
+    let mut watcher = d.client().await;
+    let parent = dirs[1].path().join("moonlet");
+    let _: serde_json::Value = c.request(methods::REPO_CLONE, serde_json::json!({"id": "c-1", "repo": "acme/storefront", "parent": parent, "name": "storefront"})).await.unwrap();
+    let (_, done) = clone_events(&mut watcher).await;
+    assert_eq!(done["error"], serde_json::Value::Null);
+    let ssh = std::fs::read_to_string(dirs[0].path().join("gh.log.ssh")).unwrap();
+    assert_eq!(ssh.trim(), "ssh -o BatchMode=yes -o ConnectTimeout=10");
 }
 
 #[tokio::test]
