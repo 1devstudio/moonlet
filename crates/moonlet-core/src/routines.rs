@@ -40,40 +40,9 @@ pub fn clean(given: Vec<Routine>, kept: &[Routine], now: u64, mut new_id: impl F
     }
     let mut out: Vec<Routine> = Vec::new();
     for mut r in given {
-        r.name = r.name.trim().to_string();
-        r.text = r.text.trim().to_string();
-        if r.name.is_empty() {
-            bail!("a routine needs a name");
-        }
-        if r.name.chars().count() > NAME_MAX {
-            bail!("a routine's name is {NAME_MAX} characters at most");
-        }
-        if r.text.is_empty() {
-            bail!("{} needs what to do", r.name);
-        }
-        if r.text.chars().count() > TEXT_MAX {
-            bail!("what {} does is {TEXT_MAX} characters at most", r.name);
-        }
-        match &mut r.when {
-            RoutineWhen::Schedule { at } => {
-                let Some((h, m)) = time_of_day(at) else {
-                    bail!("{at} is no time of day; write it as 9:00");
-                };
-                *at = format!("{h}:{m:02}");
-            }
-            RoutineWhen::Task { board, column } => {
-                *board = board.trim().to_string();
-                *column = column.trim().to_string();
-                if board.is_empty() || column.is_empty() {
-                    bail!("{} needs a board and a column", r.name);
-                }
-            }
-            RoutineWhen::Session { change } => {
-                if !SESSION_CHANGES.contains(&change.as_str()) {
-                    bail!("a routine cannot wait for {change}");
-                }
-            }
-        }
+        r.name = checked_name(&r.name)?;
+        r.text = checked_text(&r.name, &r.text)?;
+        r.when = checked_when(&r.name, r.when)?;
         let before = kept.iter().find(|k| !r.id.is_empty() && k.id == r.id);
         match before {
             Some(k) => {
@@ -93,6 +62,58 @@ pub fn clean(given: Vec<Routine>, kept: &[Routine], now: u64, mut new_id: impl F
         out.push(r);
     }
     Ok(out)
+}
+
+/// `name` trimmed, as a routine's name: not empty, and at most
+/// [`NAME_MAX`] characters.
+pub fn checked_name(name: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        bail!("a routine needs a name");
+    }
+    if name.chars().count() > NAME_MAX {
+        bail!("a routine's name is {NAME_MAX} characters at most");
+    }
+    Ok(name.to_string())
+}
+
+/// `text` trimmed, as what routine `name` does: not empty, and at most
+/// [`TEXT_MAX`] characters.
+pub fn checked_text(name: &str, text: &str) -> Result<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        bail!("{name} needs what to do");
+    }
+    if text.chars().count() > TEXT_MAX {
+        bail!("what {name} does is {TEXT_MAX} characters at most");
+    }
+    Ok(text.to_string())
+}
+
+/// `when` as routine `name` keeps it: a time of day written as `9:00`, a
+/// board and a column, or a session change a routine may wait for.
+pub fn checked_when(name: &str, mut when: RoutineWhen) -> Result<RoutineWhen> {
+    match &mut when {
+        RoutineWhen::Schedule { at } => {
+            let Some((h, m)) = time_of_day(at) else {
+                bail!("{at} is no time of day; write it as 9:00");
+            };
+            *at = format!("{h}:{m:02}");
+        }
+        RoutineWhen::Task { board, column } => {
+            *board = board.trim().to_string();
+            *column = column.trim().to_string();
+            if board.is_empty() || column.is_empty() {
+                bail!("{name} needs a board and a column");
+            }
+        }
+        RoutineWhen::Session { change } => {
+            if !SESSION_CHANGES.contains(&change.as_str()) {
+                bail!("a routine cannot wait for {change}");
+            }
+        }
+    }
+    Ok(when)
 }
 
 /// Monday to Friday, for the day `local_s` (seconds since 1970 in the

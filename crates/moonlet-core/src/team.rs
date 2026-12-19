@@ -91,7 +91,7 @@ pub struct ChannelChat {
 }
 
 /// The most sessions at once a limit may name.
-const MAX_SESSIONS_CAP: u32 = 50;
+pub(crate) const MAX_SESSIONS_CAP: u32 = 50;
 
 /// The day it is on this host, as `2026-12-04`.
 pub fn today() -> String {
@@ -416,10 +416,7 @@ impl Team {
     pub fn hire(&self, req: TeamHire, id: String, now: u64) -> Result<Teammate> {
         let mut saved = self.saved.lock().unwrap();
         let name = free_name(&saved.teammates, &req.workspace, &req.name, None)?;
-        let role = req.role.trim();
-        if role.is_empty() {
-            bail!("the role is empty");
-        }
+        let role = checked_role(&req.role)?;
         let teammate = Teammate {
             id,
             workspace: req.workspace,
@@ -465,10 +462,7 @@ impl Team {
             t.name = free_name(&saved.teammates, &t.workspace, name, Some(&t.id))?;
         }
         if let Some(role) = &req.role {
-            if role.trim().is_empty() {
-                bail!("the role is empty");
-            }
-            t.role = role.trim().to_string();
+            t.role = checked_role(role)?.to_string();
         }
         if let Some(text) = &req.instructions {
             t.instructions = text.trim().to_string();
@@ -531,12 +525,6 @@ impl Team {
             }
             t.max_sessions = (n > 0).then_some(n);
         }
-        let dollars = |usd: f64| -> Result<f64> {
-            if !usd.is_finite() || usd < 0.0 {
-                bail!("a limit is a number of dollars");
-            }
-            Ok(usd)
-        };
         if let Some(usd) = req.spend_per_day {
             t.spend_per_day = Some(dollars(usd)?).filter(|usd| *usd > 0.0);
         }
@@ -931,6 +919,32 @@ fn position(teammates: &[Teammate], id: &str) -> Result<usize> {
     }
 }
 
+/// `name` trimmed, as a teammate's name: not empty.
+pub(crate) fn checked_name(name: &str) -> Result<&str> {
+    let name = name.trim();
+    if name.is_empty() {
+        bail!("the name is empty");
+    }
+    Ok(name)
+}
+
+/// `role` trimmed, as a teammate's role: not empty.
+pub(crate) fn checked_role(role: &str) -> Result<&str> {
+    let role = role.trim();
+    if role.is_empty() {
+        bail!("the role is empty");
+    }
+    Ok(role)
+}
+
+/// `usd` as a daily spend limit: a number of dollars, none below zero.
+pub(crate) fn dollars(usd: f64) -> Result<f64> {
+    if !usd.is_finite() || usd < 0.0 {
+        bail!("a limit is a number of dollars");
+    }
+    Ok(usd)
+}
+
 /// `name` trimmed, when no other teammate of the workspace has it.
 fn free_name(
     teammates: &[Teammate],
@@ -938,10 +952,7 @@ fn free_name(
     name: &str,
     own: Option<&str>,
 ) -> Result<String> {
-    let name = name.trim();
-    if name.is_empty() {
-        bail!("the name is empty");
-    }
+    let name = checked_name(name)?;
     let taken = teammates.iter().any(|t| {
         t.workspace == workspace
             && Some(t.id.as_str()) != own
@@ -1300,7 +1311,7 @@ pub const CHAT_MODES: [&str; 3] = ["manual", "acceptEdits", "auto"];
 
 /// The connectors a teammate was given, as they are kept: trimmed, each
 /// once. A name is the MCP server's, as the chat lists it.
-fn connectors(names: Vec<String>) -> Result<Vec<String>> {
+pub(crate) fn connectors(names: Vec<String>) -> Result<Vec<String>> {
     let mut kept: Vec<String> = Vec::new();
     for name in names {
         let name = name.trim().to_string();
