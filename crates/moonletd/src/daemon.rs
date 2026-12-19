@@ -4474,7 +4474,7 @@ impl Daemon {
                 let png = base64::engine::general_purpose::STANDARD
                     .decode(done.png_base64.unwrap_or_default())
                     .map_err(|e| RpcError::new("failed", format!("the app sent no PNG: {e}")))?;
-                let blank = png.len() < moonlet_core::design::render::BLANK_BELOW;
+                let blank = moonlet_core::design::render::is_blank(&png);
                 let path = blocking(move || store.write_screenshot(&r.workspace, &r.slug, &target, &png)).await?;
                 ok(serde_json::json!({"path": path, "blank": blank}))
             }

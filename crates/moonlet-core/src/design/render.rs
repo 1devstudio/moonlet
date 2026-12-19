@@ -15,8 +15,57 @@ use super::{card, check, fsx};
 /// What `--render` and `snap` say when no moonlet app is there to render.
 pub const NO_APP: &str = "Open moonlet to render cards";
 
-/// A screenshot smaller than this is `blank`, as in design-sync.
+/// A screenshot this size or more is never `blank`; one smaller is looked at.
 pub const BLANK_BELOW: usize = 5 * 1024;
+
+/// The widest or tallest screenshot decoded; a real card's is far smaller.
+const MAX_SIDE: u32 = 16384;
+
+/// The most pixels a decoded screenshot may have; a real card's has far fewer.
+const MAX_PIXELS: u64 = 8192 * 8192;
+
+/// Whether a card's screenshot is `blank`. Under `BLANK_BELOW` it is
+/// decoded, and blank when every pixel equals the first: the daemon does not
+/// know the page's background (a card may set its own), so the first pixel
+/// stands for it. A PNG of `BLANK_BELOW` or more is not blank and is not
+/// decoded. A PNG that fails to decode, or whose header is over the caps, is
+/// blank.
+pub fn is_blank(bytes: &[u8]) -> bool {
+    if bytes.len() >= BLANK_BELOW {
+        return false;
+    }
+    let limits = png::Limits { bytes: 16 * 1024 * 1024 };
+    let mut decoder = png::Decoder::new_with_limits(std::io::Cursor::new(bytes), limits);
+    decoder.set_transformations(png::Transformations::EXPAND);
+    let mut reader = match decoder.read_info() {
+        Ok(reader) => reader,
+        Err(_) => return true,
+    };
+    let (width, height) = (reader.info().width, reader.info().height);
+    if width > MAX_SIDE || height > MAX_SIDE || u64::from(width) * u64::from(height) > MAX_PIXELS {
+        return true;
+    }
+    // Expanded, a pixel is whole bytes: its samples at 8 or 16 bits each.
+    let (color, depth) = reader.output_color_type();
+    let pixel = color.samples() * (depth as usize).div_ceil(8);
+    // Interlaced rows come pass by pass, and the first pass starts at (0,0).
+    let mut first: Option<Vec<u8>> = None;
+    loop {
+        let row = match reader.next_row() {
+            Ok(Some(row)) => row,
+            Ok(None) => return true,
+            Err(_) => return true,
+        };
+        let mut pixels = row.data().chunks_exact(pixel);
+        if first.is_none() {
+            first = pixels.next().map(<[u8]>::to_vec);
+        }
+        let Some(first) = &first else { continue };
+        if !pixels.all(|p| p == first.as_slice()) {
+            return false;
+        }
+    }
+}
 
 /// Where the render check's results go, in the system's folder.
 pub const REPORT: &str = ".cache/render-check.json";
@@ -554,5 +603,186 @@ mod tests {
         );
         assert_eq!(std::fs::read(&saved[0]).unwrap(), b"forms");
         assert_eq!(std::fs::read(&saved[1]).unwrap(), b"custom");
+    }
+
+    #[test]
+    fn a_small_screenshot_with_something_painted_is_not_blank() {
+        // The ghost button at 400x160 as the app captured it: 4996 bytes.
+        let ghost = include_bytes!("../fixtures/screenshots/ghost-400x160.png");
+        assert_eq!(ghost.len(), 4996);
+        assert!(!is_blank(ghost));
+    }
+
+    #[test]
+    fn a_screenshot_where_nothing_was_painted_is_blank() {
+        // A 400x160 card that never painted: 1613 bytes, every pixel the page's.
+        let never_painted = include_bytes!("../fixtures/screenshots/blank-400x160.png");
+        assert_eq!(never_painted.len(), 1613);
+        assert!(is_blank(never_painted));
+    }
+
+    #[test]
+    fn a_screenshot_at_or_over_5_kb_is_not_blank_and_not_decoded() {
+        // Not a PNG at all: decoded, it would count as blank.
+        assert!(!is_blank(&[0u8; 5 * 1024]));
+        assert!(!is_blank(&[0u8; 6 * 1024]));
+    }
+
+    #[test]
+    fn a_small_screenshot_that_does_not_decode_is_blank() {
+        assert!(is_blank(b"\x89PNG\r\n\x1a\nnot a picture"));
+        assert!(is_blank(b""));
+    }
+
+    /// A PNG built by hand: the signature, an IHDR, one IDAT holding `raw`
+    /// in a zlib stream of stored (uncompressed) blocks, and IEND. `cut`
+    /// leaves out the zlib stream's end, so its data stops short.
+    fn png_by_hand(width: u32, height: u32, depth: u8, color_type: u8, interlaced: bool, raw: &[u8], cut: bool) -> Vec<u8> {
+        fn crc32(bytes: &[u8]) -> u32 {
+            let mut c = !0u32;
+            for b in bytes {
+                c ^= u32::from(*b);
+                for _ in 0..8 {
+                    c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+                }
+            }
+            !c
+        }
+        fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+            out.extend((data.len() as u32).to_be_bytes());
+            let start = out.len();
+            out.extend(kind);
+            out.extend(data);
+            let crc = crc32(&out[start..]);
+            out.extend(crc.to_be_bytes());
+        }
+        let mut zlib = vec![0x78, 0x01];
+        let blocks: Vec<&[u8]> = raw.chunks(0xFFFF).collect();
+        for (i, block) in blocks.iter().enumerate() {
+            let last = !cut && i + 1 == blocks.len();
+            zlib.push(u8::from(last));
+            let len = block.len() as u16;
+            zlib.extend(len.to_le_bytes());
+            zlib.extend((!len).to_le_bytes());
+            zlib.extend(*block);
+        }
+        if !cut {
+            let (mut a, mut b) = (1u32, 0u32);
+            for x in raw {
+                a = (a + u32::from(*x)) % 65521;
+                b = (b + a) % 65521;
+            }
+            zlib.extend(((b << 16) | a).to_be_bytes());
+        }
+        let mut ihdr = Vec::new();
+        ihdr.extend(width.to_be_bytes());
+        ihdr.extend(height.to_be_bytes());
+        ihdr.extend([depth, color_type, 0, 0, u8::from(interlaced)]);
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        chunk(&mut out, b"IHDR", &ihdr);
+        chunk(&mut out, b"IDAT", &zlib);
+        chunk(&mut out, b"IEND", &[]);
+        out
+    }
+
+    /// An 8-bit grey picture's rows as Adam7 lays them out, pass by pass,
+    /// each row after its filter byte 0.
+    fn grey_adam7(width: u32, height: u32, grey: impl Fn(u32, u32) -> u8) -> Vec<u8> {
+        let passes = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)];
+        let mut raw = Vec::new();
+        for (x0, y0, dx, dy) in passes {
+            if x0 >= width || y0 >= height {
+                continue;
+            }
+            for y in (y0..height).step_by(dy) {
+                raw.push(0);
+                raw.extend((x0..width).step_by(dx).map(|x| grey(x, y)));
+            }
+        }
+        raw
+    }
+
+    /// Rows of 8-bit grey, each after its filter byte 0.
+    fn grey_rows(rows: &[&[u8]]) -> Vec<u8> {
+        rows.iter().flat_map(|row| std::iter::once(0).chain(row.iter().copied())).collect()
+    }
+
+    const GREY: u8 = 0;
+    const RGBA: u8 = 6;
+    const HUGE: u32 = (1 << 31) - 1;
+
+    #[test]
+    fn a_small_screenshot_claiming_a_huge_picture_is_blank() {
+        // 100000 x 100000 RGBA claimed in the header, ten bytes of data.
+        let huge = png_by_hand(100_000, 100_000, 8, RGBA, false, &[0; 10], true);
+        assert!(huge.len() < BLANK_BELOW);
+        assert!(is_blank(&huge));
+    }
+
+    #[test]
+    fn a_header_with_a_huge_width_is_blank_at_once() {
+        let started = std::time::Instant::now();
+        assert!(is_blank(&png_by_hand(HUGE, 1, 16, RGBA, false, &[0; 10], true)));
+        assert!(started.elapsed() < std::time::Duration::from_secs(1), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_header_with_a_huge_height_is_blank() {
+        // The first two rows differ: read row by row, it would not be blank.
+        let rows = grey_rows(&[&[0], &[255]]);
+        assert!(is_blank(&png_by_hand(1, HUGE, 8, GREY, false, &rows, false)));
+    }
+
+    #[test]
+    fn a_header_with_a_height_just_over_16384_is_blank() {
+        let rows = grey_rows(&[&[0], &[255]]);
+        assert!(is_blank(&png_by_hand(1, 16_385, 8, GREY, false, &rows, false)));
+    }
+
+    #[test]
+    fn a_header_with_both_sides_huge_is_blank() {
+        // 4000000 x (2^31 - 1) 16-bit RGBA, about 69 PB: each row fits the
+        // decoder's limits, so only sizing the whole picture up front fails.
+        assert!(is_blank(&png_by_hand(4_000_000, HUGE, 16, RGBA, false, &[0; 10], true)));
+    }
+
+    #[test]
+    fn a_header_with_sides_under_16384_but_over_8192_squared_pixels_is_blank() {
+        // 4097 x 16384 is just over 8192 x 8192. Its first row differs from
+        // itself: read row by row, it would not be blank.
+        let mut first = vec![0u8; 4097];
+        first[1] = 255;
+        let rows = grey_rows(&[&first]);
+        let png = png_by_hand(4097, 16_384, 8, GREY, false, &rows, false);
+        assert!(png.len() < BLANK_BELOW);
+        assert!(is_blank(&png));
+    }
+
+    #[test]
+    fn a_uniform_screenshot_whose_data_stops_short_is_blank() {
+        let rows = grey_rows(&[&[7; 4], &[7; 4]]);
+        // Four rows claimed, two given, the zlib stream cut before its end.
+        let mut png = png_by_hand(4, 4, 8, GREY, false, &rows, true);
+        assert!(is_blank(&png));
+        // Cut inside the IDAT too, with IEND gone.
+        png.truncate(png.len() - 16);
+        assert!(is_blank(&png));
+    }
+
+    #[test]
+    fn a_screenshot_differing_only_in_its_last_pixel_is_not_blank() {
+        let rows = grey_rows(&[&[7, 7, 7], &[7, 7, 7], &[7, 7, 8]]);
+        assert!(!is_blank(&png_by_hand(3, 3, 8, GREY, false, &rows, false)));
+        let rows = grey_rows(&[&[7, 7, 7], &[7, 7, 7], &[7, 7, 7]]);
+        assert!(is_blank(&png_by_hand(3, 3, 8, GREY, false, &rows, false)));
+    }
+
+    #[test]
+    fn an_interlaced_screenshot_is_blank_only_when_every_pixel_is_the_first() {
+        let uniform = png_by_hand(8, 8, 8, GREY, true, &grey_adam7(8, 8, |_, _| 200), false);
+        assert!(is_blank(&uniform));
+        // One pixel away from (0,0), in the last Adam7 pass.
+        let one_off = png_by_hand(8, 8, 8, GREY, true, &grey_adam7(8, 8, |x, y| if (x, y) == (5, 3) { 10 } else { 200 }), false);
+        assert!(!is_blank(&one_off));
     }
 }
