@@ -79,11 +79,18 @@ function fmtItem(it) {
   }
   return `[${it.kind}] ${String(it.text).slice(0, 3000)}`;
 }
+// The seconds a command waits: a number above 0, so that waitTurn polls at least once.
+function seconds(arg) {
+  const n = Number(arg);
+  if (!(n > 0)) throw new Error(`the timeout is a number of seconds above 0, not ${arg}`);
+  return n;
+}
 async function waitTurn(c, id, timeoutSec, decision, startCount) {
   const deadline = Date.now() + timeoutSec * 1000;
   const asks = [];
   let st;
   let sawWork = false;
+  let done = false;
   while (Date.now() < deadline) {
     st = await c.call('chat.state', { id });
     for (const p of st.pending || []) {
@@ -97,12 +104,14 @@ async function waitTurn(c, id, timeoutSec, decision, startCount) {
     const items = st.items || [];
     if ((sawWork || items.length > startCount) && (st.status === 'idle' || st.status === 'done' || st.status === 'error') && !(st.pending || []).length && items.length > startCount) {
       const last = items[items.length - 1];
-      if (last && !last.partial && (last.kind === 'assistant' || last.kind === 'error')) break;
+      if (last && !last.partial && (last.kind === 'assistant' || last.kind === 'error')) { done = true; break; }
     }
     await sleep(1500);
   }
-  return { st, asks };
+  return { st, asks, timedOut: !done };
 }
+// The result of a wait that ran out: still working, and a failing exit.
+const timeout = (st, secs) => { console.log(`TIMEOUT: the turn was still ${st.status} after ${secs} s`); process.exitCode = 1; };
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
 if (!SOCK || !HOME) { console.error('QA_SOCK and QA_HOME needed'); process.exit(2); }
 const [cmd, ...rest] = process.argv.slice(2);
@@ -113,17 +122,21 @@ try {
     console.log(JSON.stringify(r, null, 2));
   } else if (cmd === 'chat') {
     const id = Number(rest[0]);
+    const secs = seconds(rest[2] || 240);
     const before = await c.call('chat.state', { id });
     const startCount = (before.items || []).length;
     await c.call('chat.send', { id, text: rest[1] });
-    const { st, asks } = await waitTurn(c, id, Number(rest[2] || 240), rest[3] || 'deny', startCount + 1);
+    const { st, asks, timedOut } = await waitTurn(c, id, secs, rest[3] || 'deny', startCount + 1);
     console.log(`--- status=${st.status} asks=${asks.length} cost=${st.cost_usd}`);
     for (const it of (st.items || []).slice(startCount)) console.log(fmtItem(it));
+    if (timedOut) timeout(st, secs);
   } else if (cmd === 'wait') {
     const id = Number(rest[0]);
-    const { st, asks } = await waitTurn(c, id, Number(rest[1] || 240), rest[2] || 'deny', 0);
+    const secs = seconds(rest[1] || 240);
+    const { st, asks, timedOut } = await waitTurn(c, id, secs, rest[2] || 'deny', 0);
     console.log(`--- status=${st.status} asks=${asks.length} mode=${st.mode} add_dirs=${JSON.stringify(st.add_dirs)}`);
     for (const it of st.items || []) console.log(fmtItem(it));
+    if (timedOut) timeout(st, secs);
   } else if (cmd === 'state') {
     const st = await c.call('chat.state', { id: Number(rest[0]) });
     console.log(JSON.stringify(st, null, 2));

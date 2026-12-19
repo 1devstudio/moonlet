@@ -907,3 +907,29 @@ test("rpc.mjs fails a call the daemon does not answer, and the calls pending whe
   await failed;
   await assert.rejects(slow.call("workspace.list"), /the daemon closed the connection/);
 });
+
+// chat.state as a daemon answers it for a chat whose status is `status` and whose
+// items are `items`, `left_out` of the oldest ones left out.
+const chatState = (status, items, left_out = 0) => ({ status, items, pending: [], left_out, cost_usd: 0 });
+const said = (kind, text) => ({ kind, text });
+
+test("rpc.mjs chat reports a turn that is still working at its deadline as a timeout, with a failing exit", async (t) => {
+  const d = await fakeDaemon(t, (method) => (method === "chat.state" ? chatState("working", [said("user", "earlier")]) : null));
+  const r = await node(RPC, ["chat", "1", "hello", "1"], d.env);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /--- status=working asks=0/);
+  assert.match(r.out, /TIMEOUT: the turn was still working after 1 s/);
+});
+
+test("rpc.mjs refuses a timeout that is not a number of seconds above 0, before it sends anything", async (t) => {
+  const methods = [];
+  const d = await fakeDaemon(t, (method) => (methods.push(method), chatState("idle", [])));
+  for (const [cmd, args] of [["wait", ["1"]], ["chat", ["1", "hello"]]]) {
+    for (const secs of ["0", "-5", "soon"]) {
+      const r = await node(RPC, [cmd, ...args, secs], d.env);
+      assert.equal(r.code, 1, r.out);
+      assert.match(r.out, new RegExp(`ERROR the timeout is a number of seconds above 0, not ${secs}`));
+    }
+  }
+  assert.deepEqual(methods, []);
+});
