@@ -462,6 +462,8 @@ EOF
       mkdir -p "$b/src"
       cp "$QA/bridge/main.rs" "$b/src/main.rs"
       cp "$WT/Cargo.lock" "$b/Cargo.lock"
+      # The checkout's path as a TOML basic string: backslash and double quote escaped.
+      local wt_toml=${WT//\\/\\\\}; wt_toml=${wt_toml//\"/\\\"}
       cat > "$b/Cargo.toml" <<EOF
 # Made by scripts/qa-env/qa-env.sh: the phone bridge, on this checkout's crates.
 [package]
@@ -473,8 +475,8 @@ publish = false
 [workspace]
 
 [dependencies]
-moonlet-link = { path = "$WT/crates/moonlet-link" }
-moonlet-proto = { path = "$WT/crates/moonlet-proto" }
+moonlet-link = { path = "$wt_toml/crates/moonlet-link" }
+moonlet-proto = { path = "$wt_toml/crates/moonlet-proto" }
 anyhow = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["full"] }

@@ -72,8 +72,8 @@ const anyPort = (port) => ["--listener-port", String(port)];
 const up = (root, port) => ["up", "--root", root, "--no-build", "--no-daemon", "--listener-port", String(port), "--node", process.execPath];
 
 // A small git checkout to give with --worktree, with nothing built.
-function checkout(dir, home) {
-  const wt = path.join(dir, "checkout");
+function checkout(dir, home, name = "checkout") {
+  const wt = path.join(dir, name);
   fs.mkdirSync(wt);
   fs.writeFileSync(path.join(wt, ".gitignore"), "/target\n");
   fs.writeFileSync(path.join(wt, "Cargo.lock"), "");
@@ -1237,4 +1237,16 @@ test("the seed refuses a missing or reused key before it creates anything", asyn
     assert.match(r.out, said);
     assert.deepEqual(s.created, [], "the daemon was asked to create nothing");
   }
+});
+
+test("the bridge's Cargo.toml holds a checkout path with a backslash and a double quote as TOML reads it", async (t) => {
+  const { dir, home } = scratch(t);
+  const wt = checkout(dir, home, 'a"b\\c');
+  const { node } = fakeTools(dir);
+  fakeWebKit(path.join(home, "Library", "Caches", "ms-playwright"));
+  // up goes on to start a daemon the fake builds did not make, and fails there: after the bridge's manifest is written.
+  qa(home, ["up", "--root", path.join(dir, "run"), "--worktree", wt, "--no-app", ...anyPort(await freePort()), "--node", node, "--min-free", "0"]);
+  const toml = fs.readFileSync(path.join(wt, "target", "qa-bridge", "Cargo.toml"), "utf8");
+  assert.match(toml, /^moonlet-link = \{ path = "(.*)\/crates\/moonlet-link" \}$/m);
+  assert.equal(toml.match(/^moonlet-link = \{ path = "(.*)\/crates\/moonlet-link" \}$/m)[1], `${dir}/a\\"b\\\\c`);
 });
