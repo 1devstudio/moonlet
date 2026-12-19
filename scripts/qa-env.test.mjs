@@ -1218,3 +1218,10 @@ test("rpc.mjs gives a call 120 s to answer, or QA_RPC_TIMEOUT_MS, and the handsh
   // Not a number of milliseconds above 0: the default.
   assert.deepEqual(await delays({ QA_RPC_TIMEOUT_MS: "soon" }), [10_000, 120_000]);
 });
+
+test("up does not take a port of 0, any free one, for one given to two components", async (t) => {
+  const { dir, home } = scratch(t);
+  const r = qa(home, ["up", "--root", path.join(dir, "run"), "--no-build", "--no-app", "--listener-port", String(await freePort()), "--vite-port", "0", "--phone-port", "0", "--node", process.execPath]);
+  assert.doesNotMatch(r.out, /given to two components/);
+  assert.match(r.out, /no Playwright WebKit/, "it went on to the next check");
+});
