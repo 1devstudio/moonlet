@@ -933,3 +933,21 @@ test("rpc.mjs refuses a timeout that is not a number of seconds above 0, before 
   }
   assert.deepEqual(methods, []);
 });
+
+test("rpc.mjs chat prints the reply when the daemon left the oldest items out of its answer", async (t) => {
+  // Three items before the send. After it the daemon leaves two out: the answer holds
+  // the third, the new question and the reply, of five in all.
+  let sent = false;
+  const d = await fakeDaemon(t, (method) => {
+    if (method === "chat.send") { sent = true; return null; }
+    if (method !== "chat.state") return null;
+    return sent
+      ? chatState("idle", [said("assistant", "older"), said("user", "again?"), said("assistant", "yes, again")], 2)
+      : chatState("idle", [said("user", "a"), said("assistant", "b"), said("assistant", "older")]);
+  });
+  const r = await node(RPC, ["chat", "1", "again?", "3"], d.env);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /--- status=idle asks=0/);
+  assert.match(r.out, /\[user\] again\?\n\[assistant\] yes, again/);
+  assert.doesNotMatch(r.out, /\[assistant\] older/);
+});

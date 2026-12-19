@@ -85,6 +85,9 @@ function seconds(arg) {
   if (!(n > 0)) throw new Error(`the timeout is a number of seconds above 0, not ${arg}`);
   return n;
 }
+// How many items a chat has had: the daemon may leave the oldest out of an answer (left_out).
+const itemCount = (st) => (st.left_out ?? 0) + (st.items || []).length;
+// waitTurn waits until the chat has more than startCount items, the last a finished reply.
 async function waitTurn(c, id, timeoutSec, decision, startCount) {
   const deadline = Date.now() + timeoutSec * 1000;
   const asks = [];
@@ -102,7 +105,7 @@ async function waitTurn(c, id, timeoutSec, decision, startCount) {
     }
     if (st.status === 'working' || st.status === 'blocked') sawWork = true;
     const items = st.items || [];
-    if ((sawWork || items.length > startCount) && (st.status === 'idle' || st.status === 'done' || st.status === 'error') && !(st.pending || []).length && items.length > startCount) {
+    if ((sawWork || itemCount(st) > startCount) && (st.status === 'idle' || st.status === 'done' || st.status === 'error') && !(st.pending || []).length && itemCount(st) > startCount) {
       const last = items[items.length - 1];
       if (last && !last.partial && (last.kind === 'assistant' || last.kind === 'error')) { done = true; break; }
     }
@@ -124,11 +127,11 @@ try {
     const id = Number(rest[0]);
     const secs = seconds(rest[2] || 240);
     const before = await c.call('chat.state', { id });
-    const startCount = (before.items || []).length;
+    const startCount = itemCount(before);
     await c.call('chat.send', { id, text: rest[1] });
     const { st, asks, timedOut } = await waitTurn(c, id, secs, rest[3] || 'deny', startCount + 1);
     console.log(`--- status=${st.status} asks=${asks.length} cost=${st.cost_usd}`);
-    for (const it of (st.items || []).slice(startCount)) console.log(fmtItem(it));
+    for (const it of (st.items || []).slice(Math.max(0, startCount - (st.left_out ?? 0)))) console.log(fmtItem(it));
     if (timedOut) timeout(st, secs);
   } else if (cmd === 'wait') {
     const id = Number(rest[0]);
