@@ -1,0 +1,302 @@
+//! Team sync (X127, Step 2): with the switch on for a workspace, its team
+//! is the account log's, the same on every host.
+
+use super::*;
+
+/// The record kinds whose changes can change the team as team sync reads
+/// it: the team's own, the switch, the referee that makes access count,
+/// and the workspaces a teammate belongs to.
+pub(super) const TEAM_KINDS: [&str; 6] = ["teammate", "teammate_access", "routine", "team_sync", "referee", "workspace"];
+
+impl SessionManager {
+    /// Brings this host's team in step with the account log (X127): for
+    /// each workspace the central host turned team sync on for, this host
+    /// first writes its own teammates to the log
+    /// ([`Self::bring_team_on_log`]), then lists the log's, with what
+    /// stays on this host. A workspace turned off keeps the teammates this
+    /// host is the home of. Returns whether the team changed. Called at
+    /// start, and whenever the log, the switch or this host's projects
+    /// change: never on a tick.
+    pub fn sync_team(&self) -> bool {
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((on, me)) = self.team_sync_on() else { return false };
+        let live: BTreeSet<String> = self.list_workspaces().into_iter().map(|w| w.id).collect();
+        let mut synced: BTreeSet<String> = on.intersection(&live).cloned().collect();
+        let was = self.team.synced();
+        if synced.is_empty() && was.is_empty() {
+            return false;
+        }
+        let newly: BTreeSet<String> = synced.difference(&was).cloned().collect();
+        if !newly.is_empty() {
+            if let Err(e) = self.bring_own_team(&newly) {
+                tracing::warn!("this host's teammates are not on the account yet, so their team sync waits: {e:#}");
+                synced.retain(|ws| !newly.contains(ws));
+            }
+        }
+        let team = self.team_on_log();
+        let projects = crate::team::project_keys(&self.state.lock().unwrap().projects);
+        let names = self.member_names();
+        let rows = team
+            .teammates
+            .iter()
+            .filter(|t| synced.contains(&t.workspace))
+            .map(|t| {
+                let pair = team.same_name.iter().find_map(|(a, b)| match () {
+                    _ if *a == t.id => Some(b.clone()),
+                    _ if *b == t.id => Some(a.clone()),
+                    _ => None,
+                });
+                crate::team::from_log(t, &projects, &names, pair)
+            })
+            .collect();
+        match self.team.adopt(synced, rows, &me) {
+            Ok(changed) => {
+                if changed {
+                    self.emit_team();
+                }
+                changed
+            }
+            Err(e) => {
+                tracing::warn!("the team from the account is not saved: {e:#}");
+                false
+            }
+        }
+    }
+
+    /// Writes this host's own teammates of `workspaces` to the log, as team
+    /// sync turns on for them (X127): routines numbered on this host get
+    /// ids of their own first, and projects go by identity key. A project
+    /// without a first commit has none, so it is dropped from the
+    /// teammate's projects, said in one line.
+    fn bring_own_team(&self, workspaces: &BTreeSet<String>) -> Result<()> {
+        self.team.renumber_routines(workspaces, new_routine_id)?;
+        let (keys, names): (BTreeMap<String, String>, BTreeMap<String, String>) = {
+            let st = self.state.lock().unwrap();
+            let keys = st.projects.iter().filter_map(|p| Some((p.id.clone(), crate::account::identity_key(&p.identity)?))).collect();
+            (keys, st.projects.iter().map(|p| (p.id.clone(), p.name.clone())).collect())
+        };
+        let known: BTreeSet<String> = keys.values().cloned().collect();
+        let own: Vec<(Teammate, Vec<String>)> = self
+            .team
+            .list()
+            .into_iter()
+            .filter(|t| workspaces.contains(&t.workspace))
+            .map(|t| {
+                let mut on_log = Vec::new();
+                for p in &t.project_ids {
+                    match keys.get(p) {
+                        Some(k) => on_log.push(k.clone()),
+                        None => tracing::info!(
+                            "{} has no first commit, so it is dropped from {}'s projects as team sync turns on",
+                            names.get(p).map_or(p.as_str(), String::as_str),
+                            t.name
+                        ),
+                    }
+                }
+                (t, on_log)
+            })
+            .collect();
+        self.bring_team_on_log(&own, &known, &self.team.gone_in(workspaces))
+    }
+
+    /// Refuses to run teammate `t` here unless this host is its home
+    /// (X127): with team sync on, its chat, its routines and its nightly
+    /// pass run only there. One with no home runs nowhere.
+    pub fn runs_here(&self, t: &Teammate) -> Result<()> {
+        if !self.team.is_synced(&t.workspace) {
+            return Ok(());
+        }
+        let me = self.own_log().and_then(|(name, _)| crate::account::log_owner(&name).map(String::from));
+        match &t.home {
+            Some(h) if Some(h) == me.as_ref() => Ok(()),
+            Some(h) => bail!("{} runs on {}", t.name, t.home_name.as_deref().unwrap_or(h)),
+            None => bail!("{} has no home: ask the central host to name one", t.name),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::*;
+    use moonlet_proto::types::Change;
+
+    /// A host of the account called `name`, with a chat runtime whose
+    /// Claude is a fake one.
+    async fn host(name: &str) -> (tempfile::TempDir, Arc<SessionManager>, Arc<crate::chat::runtime::ChatManager>) {
+        let home = tempfile::tempdir().unwrap();
+        let terminals = TerminalManager::new(home.path().join("s.sock"), crate::chat::runtime::tests::fake_claude_env(home.path()));
+        let chats = crate::chat::runtime::ChatManager::new(terminals.clone(), home.path().join("chats"));
+        let mgr = SessionManager::load(home.path().join("state.json"), home.path().join("worktrees"), terminals);
+        mgr.set_chats(chats.clone());
+        mgr.attach_account(home.path().join("account.json"), name).unwrap();
+        (home, mgr, chats)
+    }
+
+    struct Hosts {
+        _homes: Vec<tempfile::TempDir>,
+        mini: Arc<SessionManager>,
+        book: Arc<SessionManager>,
+        air: Arc<SessionManager>,
+    }
+
+    /// mini, the central host that referees permissions, and two members,
+    /// book and air, each calling itself by name.
+    async fn hosts() -> Hosts {
+        let (a, mini, _) = host("mini").await;
+        let (b, book, _) = host("book").await;
+        let (c, air, _) = host("air").await;
+        book.set_central_account(Some("mini".into()));
+        air.set_central_account(Some("mini".into()));
+        mini.referee_permissions(None);
+        mini.name_member("Studio mini");
+        book.name_member("MacBook");
+        air.name_member("Air");
+        let h = Hosts { _homes: vec![a, b, c], mini, book, air };
+        h.sync();
+        h
+    }
+
+    impl Hosts {
+        fn all(&self) -> [&Arc<SessionManager>; 3] {
+            [&self.mini, &self.book, &self.air]
+        }
+
+        /// What linked members do through the central host: each gets
+        /// what the others wrote.
+        fn sync(&self) {
+            for _ in 0..2 {
+                for m in [&self.book, &self.air] {
+                    m.apply_account(self.mini.account_changes_for(&m.account_version()));
+                    self.mini.apply_account(m.account_changes_for(&self.mini.account_version()));
+                }
+            }
+        }
+    }
+
+    fn ws(m: &SessionManager) -> String {
+        m.list_workspaces()[0].id.clone()
+    }
+
+    fn hire(m: &SessionManager, name: &str) -> Teammate {
+        m.hire_teammate(TeamHire { workspace: ws(m), name: name.into(), role: "Reviewer".into(), ..Default::default() }).unwrap()
+    }
+
+    /// The changes to record `id` that host `m` knows, by the worker that
+    /// made each.
+    fn authors(m: &SessionManager, id: &str) -> BTreeSet<String> {
+        let all: Vec<Change> = m.account_changes_for(&Default::default());
+        all.iter().filter(|c| c.id == id).filter_map(|c| crate::account::log_owner(&c.stamp.member).map(String::from)).collect()
+    }
+
+    /// X127: when the central host turns team sync on, each host writes its
+    /// own teammates to the log, with itself as their home, once; every
+    /// host then lists them all. Two with one name are both kept and
+    /// marked as a pair.
+    #[tokio::test]
+    async fn each_host_writes_its_own_teammates_to_the_log_once_when_team_sync_turns_on() {
+        let h = hosts().await;
+        let mira = hire(&h.mini, "Mira");
+        let noa = hire(&h.book, "Noa");
+        let other_mira = hire(&h.book, "mira");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        for m in h.all() {
+            let team = m.list_team();
+            let listed: Vec<(&str, Option<&str>, Option<&str>)> = team.iter().map(|t| (t.id.as_str(), t.home.as_deref(), t.home_name.as_deref())).collect();
+            assert_eq!(
+                listed,
+                [(mira.id.as_str(), Some("mini"), Some("Studio mini")), (noa.id.as_str(), Some("book"), Some("MacBook")), (other_mira.id.as_str(), Some("book"), Some("MacBook"))]
+            );
+            assert_eq!(team[0].hired_at, mira.hired_at, "its hire's time is kept");
+            assert_eq!((team[0].same_name.as_deref(), team[2].same_name.as_deref(), team[1].same_name.as_deref()), (Some(other_mira.id.as_str()), Some(mira.id.as_str()), None));
+        }
+        // Each teammate's records come from its own host alone.
+        assert_eq!(authors(&h.air, &mira.id), BTreeSet::from(["mini".to_string()]));
+        assert_eq!(authors(&h.air, &noa.id), BTreeSet::from(["book".to_string()]));
+        // Once: a start, or the switch heard again, writes nothing more.
+        let counts = |h: &Hosts| h.all().map(|m| m.own_log().unwrap().1);
+        let before = counts(&h);
+        for m in h.all() {
+            m.sync_team();
+        }
+        h.sync();
+        assert_eq!(counts(&h), before);
+    }
+
+    fn routine(name: &str, at: &str) -> moonlet_proto::types::Routine {
+        moonlet_proto::types::Routine {
+            id: String::new(),
+            name: name.into(),
+            on: true,
+            when: moonlet_proto::types::RoutineWhen::Schedule { at: at.into() },
+            text: "Post the board.".into(),
+            working_days: false,
+            since: 0,
+            last_ran: None,
+        }
+    }
+
+    /// X132: routines kept before Step 2 are numbered `r<n>` on each host,
+    /// so two hosts can hold the same id: the first write gives them ids
+    /// of their own. When one last ran stays on its host.
+    #[tokio::test]
+    async fn routines_numbered_on_each_host_get_ids_of_their_own_on_the_first_write() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        let mira = hire(&h.mini, "Mira");
+        let noa = hire(&h.book, "Noa");
+        for (m, t) in [(&h.mini, &mira), (&h.book, &noa)] {
+            m.update_teammate(TeamUpdate { id: t.id.clone(), routines: Some(vec![routine("Stand-up", "9:00")]), ..Default::default() }, bin).unwrap();
+            assert_eq!(m.list_team()[0].routines[0].id, "r1");
+        }
+        h.mini.team.routine_ran(&mira.id, "r1", 1_234).unwrap();
+        let since = h.mini.list_team()[0].routines[0].since;
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let ids: Vec<String> = h.air.list_team().iter().map(|t| t.routines[0].id.clone()).collect();
+        assert!(ids.iter().all(|id| id != "r1") && ids[0] != ids[1], "{ids:?}");
+        for m in h.all() {
+            let team = m.list_team();
+            let r = &team[0].routines[0];
+            assert_eq!((r.id.as_str(), r.name.as_str(), r.since), (ids[0].as_str(), "Stand-up", since));
+            assert_eq!(r.when, moonlet_proto::types::RoutineWhen::Schedule { at: "9:00".into() });
+            assert_eq!(r.last_ran, if Arc::ptr_eq(m, &h.mini) { Some(1_234) } else { None });
+        }
+    }
+
+    /// X127: a teammate's projects go on the log by identity key and come
+    /// back as each host's own project with that key; a key a host has no
+    /// project for is dropped there. A project without a first commit has
+    /// no key, so the first write drops it, on its own host too.
+    #[tokio::test]
+    async fn projects_go_by_identity_key_and_come_back_as_each_hosts_own() {
+        let h = hosts().await;
+        let repo = crate::git::tests::repo().await;
+        let shop = |m: &Arc<SessionManager>| {
+            let m = m.clone();
+            let path = repo.path().display().to_string();
+            async move { m.add_project(&path).await.unwrap() }
+        };
+        let (on_mini, on_book) = (shop(&h.mini).await, shop(&h.book).await);
+        assert_ne!(on_mini.id, on_book.id);
+        let fresh = tempfile::tempdir().unwrap();
+        assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(fresh.path()).status().unwrap().success());
+        let fresh = h.mini.add_project(&fresh.path().display().to_string()).await.unwrap();
+        let mira = h
+            .mini
+            .hire_teammate(TeamHire { workspace: ws(&h.mini), name: "Mira".into(), role: "Reviewer".into(), project_ids: vec![on_mini.id.clone(), fresh.id.clone()], ..Default::default() })
+            .unwrap();
+        assert_eq!(mira.project_ids.len(), 2);
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let projects = |m: &SessionManager| {
+            let t = m.list_team().into_iter().find(|t| t.id == mira.id).unwrap();
+            (t.project_ids, t.all_projects)
+        };
+        assert_eq!(projects(&h.mini), (vec![on_mini.id.clone()], false));
+        assert_eq!(projects(&h.book), (vec![on_book.id.clone()], false));
+        assert_eq!(projects(&h.air), (vec![], false));
+        assert_eq!(h.air.team_on_log().teammates[0].access.projects.len(), 1, "the key stays on the log");
+    }
+}
