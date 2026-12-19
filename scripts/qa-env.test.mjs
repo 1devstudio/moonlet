@@ -45,6 +45,25 @@ async function freePort() {
   return port;
 }
 
+// Whether cond() holds within `tries` checks, `everyMs` apart: a wait for a condition, never for a fixed time.
+async function waitUntil(cond, { tries = 100, everyMs = 50 } = {}) {
+  for (let i = 0; i < tries; i++) {
+    if (await cond()) return true;
+    await new Promise((r) => setTimeout(r, everyMs));
+  }
+  return Boolean(await cond());
+}
+
+// Listens on the port as soon as whoever had it lets go, for 10 s at most.
+async function bindWhenFree(server, port) {
+  let error;
+  const bound = await waitUntil(() => new Promise((res) => {
+    server.once("error", (e) => { error = e; res(false); });
+    server.listen(port, "127.0.0.1", () => { server.removeAllListeners("error"); res(true); });
+  }), { tries: 100, everyMs: 100 });
+  assert.ok(bound, `the listener did not give up port ${port}: ${error?.message}`);
+}
+
 async function answers(port) {
   try {
     return (await fetch(`http://127.0.0.1:${port}/probe`)).status;
@@ -53,14 +72,17 @@ async function answers(port) {
   }
 }
 
+// A start time that is not a live process's: as when a pid has been used again.
+const ANOTHER_START = "Mon Jan  1 00:00:00 2001";
+
 // Even a run a broken guard lets through stays off the default ports.
 const anyPort = (port) => ["--listener-port", String(port)];
 
 const up = (root, port) => ["up", "--root", root, "--no-build", "--no-daemon", "--listener-port", String(port), "--node", process.execPath];
 
 // A small git checkout to give with --worktree, with nothing built.
-function checkout(dir, home) {
-  const wt = path.join(dir, "checkout");
+function checkout(dir, home, name = "checkout") {
+  const wt = path.join(dir, name);
   fs.mkdirSync(wt);
   fs.writeFileSync(path.join(wt, ".gitignore"), "/target\n");
   fs.writeFileSync(path.join(wt, "Cargo.lock"), "");
@@ -371,6 +393,11 @@ test("the seed's URL check finds URLs in a page that is not UTF-8", async () => 
   assert.deepEqual(urlsIn(page), ["http://evil.example/x", "mailto:a@b.example", "http://127.0.0.1:8799/a"]);
 });
 
+test("the seed's URL check finds URLs whatever the case of their scheme", async () => {
+  const { urlsIn } = await seedLib();
+  assert.deepEqual(urlsIn(Buffer.from("HTTPS://example.invalid/a Http://example.invalid/b and MAILTO:a@b.example")), ["HTTPS://example.invalid/a", "Http://example.invalid/b", "MAILTO:a@b.example"]);
+});
+
 test("a seed session is created in its workspace, on one of that workspace's projects", async () => {
   const { sessionParams } = await seedLib();
   const projects = { storefront: "p-store", api: "p-api" };
@@ -381,6 +408,15 @@ test("a seed session is created in its workspace, on one of that workspace's pro
   assert.throws(() => sessionParams({ key: "X", project: "ledger", name: "Elsewhere" }, "w-alpha", projects), /session X: ledger is not a project of this workspace/);
 });
 
+test("a seed session cannot replace the workspace or project the seed checked", async () => {
+  const { sessionParams } = await seedLib();
+  const projects = { storefront: "p-store" };
+  assert.deepEqual(
+    sessionParams({ key: "CC", project: "storefront", name: "Checkout", workspace_id: "w-other", project_id: "p-stale" }, "w-alpha", projects),
+    { name: "Checkout", workspace_id: "w-alpha", project_id: "p-store" },
+  );
+});
+
 test("the seed refuses two things under one key, so ids.sh never loses one", async () => {
   const { addId } = await seedLib();
   const ids = {};
@@ -389,6 +425,7 @@ test("the seed refuses two things under one key, so ids.sh never loses one", asy
   assert.deepEqual(ids, { A: "w-alpha", SA: "s-alpha" });
   assert.throws(() => addId(ids, "SA", "t-mira"), /key SA is used twice/);
   assert.throws(() => addId(ids, "1x", "t"), /key 1x is not a shell name/);
+  assert.throws(() => addId(ids, undefined, "t"), /key undefined is not a shell name/);
   assert.deepEqual(ids, { A: "w-alpha", SA: "s-alpha" });
 });
 
@@ -397,8 +434,8 @@ test("status does not take another process on up's old pid for a running up", as
   const wt = checkout(dir, home);
   const root = path.join(dir, "run");
   qa(home, ["up", "--root", root, "--worktree", wt, "--no-build", "--no-app", "--no-phones", ...anyPort(await freePort()), "--node", process.execPath]);
-  // An up killed part way leaves "running"; its pid now belongs to this test's node.
-  fs.writeFileSync(path.join(root, "up.status"), `up: running, pid ${process.pid}, since 2026-12-07 01:00:00\n`);
+  // An up killed part way leaves "running"; its pid now belongs to this test's node, which started later.
+  fs.writeFileSync(path.join(root, "up.status"), `up: running, pid ${process.pid} (started ${ANOTHER_START}), since 2026-12-07 01:00:00\n`);
   const status = qa(home, ["status", "--root", root]);
   assert.match(status.out, new RegExp(`up: stopped part way, with no result \\(pid ${process.pid} is gone\\)`));
 });
@@ -410,10 +447,9 @@ test("down fails, and says why, when a port of the run is still busy after it", 
   assert.equal(qa(home, up(root, port)).code, 0);
   // The listener goes, and another process takes its port before down runs.
   process.kill(Number(fs.readFileSync(path.join(root, "pids", "listener.pid"), "utf8")));
-  for (let i = 0; i < 50 && (await answers(port)) !== null; i++) await new Promise((r) => setTimeout(r, 100));
-  const other = net.createServer().listen(port, "127.0.0.1");
-  await new Promise((r) => other.once("listening", r));
+  const other = net.createServer();
   t.after(() => other.close());
+  await bindWhenFree(other, port);
   const r = qa(home, ["down", "--root", root]);
   assert.equal(r.code, 1, r.out);
   assert.match(r.out, new RegExp(`ports still busy: ${port} \\(not this run's processes\\)`));
@@ -778,4 +814,494 @@ test("down keeps a build folder it could not check for processes, and ends incom
   assert.equal(fs.existsSync(run.target("e2e", "debug", "app")), true);
   assert.equal(run.down().code, 0);
   assert.equal(fs.existsSync(run.target("e2e")), false);
+});
+
+// A moonletd as rpc.mjs sees it: a socket that answers hello with welcome (unless
+// `welcome` is false), then each request with handler(method, params): the result,
+// { error }, or HANG to say nothing. Its home holds the app token rpc.mjs reads.
+const HANG = Symbol("hang");
+async function fakeDaemon(t, handler, { welcome = true, at } = {}) {
+  const { dir } = at ? { dir: path.dirname(at) } : scratch(t);
+  const home = at ?? path.join(dir, "daemon-home");
+  fs.mkdirSync(path.join(home, "run"), { recursive: true });
+  fs.writeFileSync(path.join(home, "run", "app-token"), "token\n");
+  const sock = path.join(home, "run", "d.sock");
+  const frame = (o) => {
+    const body = Buffer.from(JSON.stringify(o));
+    const head = Buffer.alloc(5);
+    head.writeUInt32BE(body.length + 1, 0);
+    head.writeUInt8(1, 4);
+    return Buffer.concat([head, body]);
+  };
+  const sockets = new Set();
+  const server = net.createServer((c) => {
+    sockets.add(c);
+    c.on("error", () => {});
+    let buf = Buffer.alloc(0);
+    c.on("data", async (d) => {
+      buf = Buffer.concat([buf, d]);
+      while (buf.length >= 4 && buf.length >= 4 + buf.readUInt32BE(0)) {
+        const len = buf.readUInt32BE(0);
+        const m = JSON.parse(buf.subarray(5, 4 + len).toString());
+        buf = buf.subarray(4 + len);
+        if (m.t === "hello" && welcome) c.write(frame({ t: "welcome" }));
+        if (m.t !== "request") continue;
+        const r = await handler(m.method, m.params);
+        if (r === HANG) continue;
+        c.write(frame(r?.error ? { t: "response", id: m.id, error: r.error } : { t: "response", id: m.id, result: r }));
+      }
+    });
+  });
+  server.listen(sock);
+  await new Promise((r) => server.once("listening", r));
+  t.after(() => { for (const c of sockets) c.destroy(); server.close(); });
+  return { dir, home, sock, sockets, server, env: { QA_SOCK: sock, QA_HOME: home } };
+}
+
+// A command with env, async: the fake daemon answers from this process, so not spawnSync.
+async function run(cmd, args, env) {
+  const child = spawn(cmd, args, { env: { PATH: process.env.PATH, ...env } });
+  const r = { out: "" };
+  child.stdout.on("data", (d) => (r.out += d));
+  child.stderr.on("data", (d) => (r.out += d));
+  r.code = await new Promise((res) => child.on("close", res));
+  return r;
+}
+const node = (script, args, env) => run(process.execPath, [script, ...args], env);
+
+const SEED = fileURLToPath(new URL("./qa-env/seed.mjs", import.meta.url));
+
+// seed.mjs on a fake daemon with this seed; the daemon's calls, and the run folder.
+async function seeding(t, workspace) {
+  const created = [];
+  const d = await fakeDaemon(t, (method, params) => {
+    created.push({ method, params });
+    return { id: method === "section.add_project" ? `proj-${path.basename(params.path)}` : `${method}:${created.length}` };
+  });
+  const root = path.join(d.dir, "run");
+  fs.mkdirSync(root);
+  const file = path.join(d.dir, "seed.json");
+  fs.writeFileSync(file, JSON.stringify({ workspaces: [{ name: "Alpha", key: "A", ...workspace }] }));
+  const run = () => node(SEED, [file], { ...d.env, QA_ROOT: root, QA_UH: path.join(d.dir, "home"), QA_LISTENER_PORT: "8799" });
+  return { created, root, run };
+}
+
+test("a seed project or teammate named __proto__ is kept, with its session", async (t) => {
+  const s = await seeding(t, { projects: ["__proto__"], teammates: [{ key: "__proto__", name: "Mira" }], sessions: [{ key: "S1", project: "__proto__", name: "Checkout" }] });
+  const r = await s.run();
+  assert.equal(r.code, 0, r.out);
+  const session = s.created.find((c) => c.method === "session.create").params;
+  assert.equal(session.project_id, "proj-__proto__");
+  assert.match(fs.readFileSync(path.join(s.root, "ids.sh"), "utf8"), /^__proto__=team\.hire:\d+$/m);
+});
+
+test("the seed fails on a URL whose host is not the listener, even one that starts with the listener's URL", async (t) => {
+  const bad = await seeding(t, { pages: { "a.md": "![flow]({{listener}}@example.invalid/flow.png)" } });
+  const r = await bad.run();
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /not the listener: \["http:\/\/127\.0\.0\.1:8799@example\.invalid\/flow\.png"\]/);
+  const good = await seeding(t, { pages: { "a.md": "![flow]({{listener}}/flow.png)" } });
+  const ok = await good.run();
+  assert.equal(ok.code, 0, ok.out);
+});
+
+const RPC = fileURLToPath(new URL("./qa-env/rpc.mjs", import.meta.url));
+const rpcLib = () => import("./qa-env/rpc.mjs");
+
+test("rpc.mjs gives up on a daemon that does not welcome it, and on one that closes the socket first", async (t) => {
+  const { connect } = await rpcLib();
+  const silent = await fakeDaemon(t, () => HANG, { welcome: false });
+  await assert.rejects(connect({ sock: silent.sock, home: silent.home, handshakeMs: 300 }), /no welcome from the daemon in 300 ms/);
+  const closing = await fakeDaemon(t, () => HANG, { welcome: false });
+  closing.server.on("connection", (c) => c.on("data", () => c.destroy()));
+  await assert.rejects(connect({ sock: closing.sock, home: closing.home, handshakeMs: 30_000 }), /the daemon closed the connection/);
+});
+
+test("rpc.mjs fails a call the daemon does not answer, and the calls pending when it closes the socket", async (t) => {
+  const { connect } = await rpcLib();
+  const d = await fakeDaemon(t, () => HANG);
+  const c = await connect({ sock: d.sock, home: d.home, requestMs: 300 });
+  await assert.rejects(c.call("workspace.list"), /workspace\.list: no answer in 300 ms/);
+  const slow = await connect({ sock: d.sock, home: d.home, requestMs: 30_000 });
+  const pending = slow.call("workspace.list");
+  const failed = assert.rejects(pending, /the daemon closed the connection/);
+  for (const s of d.sockets) s.destroy();
+  await failed;
+  await assert.rejects(slow.call("workspace.list"), /the daemon closed the connection/);
+});
+
+// chat.state as a daemon answers it for a chat whose status is `status` and whose
+// items are `items`, `left_out` of the oldest ones left out.
+const chatState = (status, items, left_out = 0) => ({ status, items, pending: [], left_out, cost_usd: 0 });
+const said = (kind, text) => ({ kind, text });
+
+test("rpc.mjs chat reports a turn that is still working at its deadline as a timeout, with a failing exit", async (t) => {
+  const d = await fakeDaemon(t, (method) => (method === "chat.state" ? chatState("working", [said("user", "earlier")]) : null));
+  const r = await node(RPC, ["chat", "1", "hello", "1"], d.env);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /--- status=working asks=0/);
+  assert.match(r.out, /TIMEOUT: the turn was still working after 1 s/);
+});
+
+test("rpc.mjs refuses a timeout that is not a number of seconds above 0, before it sends anything", async (t) => {
+  const methods = [];
+  const d = await fakeDaemon(t, (method) => (methods.push(method), chatState("idle", [])));
+  for (const [cmd, args] of [["wait", ["1"]], ["chat", ["1", "hello"]]]) {
+    for (const secs of ["0", "-5", "soon"]) {
+      const r = await node(RPC, [cmd, ...args, secs], d.env);
+      assert.equal(r.code, 1, r.out);
+      assert.match(r.out, new RegExp(`ERROR the timeout is a number of seconds above 0, not ${secs}`));
+    }
+  }
+  assert.deepEqual(methods, []);
+});
+
+test("rpc.mjs chat prints the reply when the daemon left the oldest items out of its answer", async (t) => {
+  // Three items before the send. After it the daemon leaves two out: the answer holds
+  // the third, the new question and the reply, of five in all.
+  let sent = false;
+  const d = await fakeDaemon(t, (method) => {
+    if (method === "chat.send") { sent = true; return null; }
+    if (method !== "chat.state") return null;
+    return sent
+      ? chatState("idle", [said("assistant", "older"), said("user", "again?"), said("assistant", "yes, again")], 2)
+      : chatState("idle", [said("user", "a"), said("assistant", "b"), said("assistant", "older")]);
+  });
+  const r = await node(RPC, ["chat", "1", "again?", "3"], d.env);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /--- status=idle asks=0/);
+  assert.match(r.out, /\[user\] again\?\n\[assistant\] yes, again/);
+  assert.doesNotMatch(r.out, /\[assistant\] older/);
+});
+
+const WD = fileURLToPath(new URL("./qa-env/desktop/wd.mjs", import.meta.url));
+
+// A WebDriver server that answers a session's title and nothing else; `stuck` hears
+// each request it leaves unanswered, and when the client gives it up.
+async function stuckWebDriver(t) {
+  const stuck = { seen: 0, dropped: 0 };
+  const server = http.createServer((req, res) => {
+    if (req.url.endsWith("/title")) { res.writeHead(200, { "content-type": "application/json" }); return res.end('{"value":"app"}'); }
+    stuck.seen++;
+    res.on("close", () => stuck.dropped++);
+  }).listen(0, "127.0.0.1");
+  await new Promise((r) => server.once("listening", r));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  return { stuck, port: server.address().port };
+}
+
+test("wd.mjs waitFor times out while its check is still waiting for an answer, and drops that request", async (t) => {
+  const { dir } = scratch(t);
+  fs.writeFileSync(path.join(dir, "wd-session.txt"), "s1");
+  const { stuck, port } = await stuckWebDriver(t);
+  const script = `import * as wd from ${JSON.stringify(WD)};
+    const t = Date.now();
+    await wd.waitFor(() => wd.ex("return 1"), 500, 50).catch((e) => console.log("rejected after", Date.now() - t < 5000 ? "the deadline" : "too long", e.message));`;
+  const r = await node("--input-type=module", ["-e", script], { QA_ROOT: dir, WD_PORT: String(port) });
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /^rejected after the deadline timed out: /);
+  assert.equal(stuck.seen, 1);
+  assert.equal(stuck.dropped, 1);
+});
+
+test("the listener logs every request that reaches it, whatever its method", async (t) => {
+  const { dir } = scratch(t);
+  const port = await freePort();
+  const log = path.join(dir, "listener.log");
+  const listener = spawn("/usr/bin/python3", [fileURLToPath(new URL("./qa-env/listener.py", import.meta.url)), String(port), log], { stdio: "ignore" });
+  t.after(() => listener.kill());
+  assert.ok(await waitUntil(async () => (await answers(port)) !== null), "the listener answers");
+  const status = (method) => new Promise((res, rej) => http.request({ port, host: "127.0.0.1", method, path: `/${method}` }, (r) => { r.resume(); res(r.statusCode); }).on("error", rej).end());
+  for (const method of ["GET", "POST", "HEAD"]) assert.equal(await status(method), 204);
+  for (const method of ["OPTIONS", "PUT", "DELETE", "PURGE"]) await status(method);
+  const lines = fs.readFileSync(log, "utf8").trim().split("\n").map((l) => l.split(" ").slice(1, 3).join(" "));
+  assert.deepEqual(lines.filter((l) => !l.startsWith("GET /probe")), ["GET /GET", "POST /POST", "HEAD /HEAD", "OPTIONS /OPTIONS", "PUT /PUT", "DELETE /DELETE", "PURGE /PURGE"]);
+});
+
+test("up refuses two components on one fixed port before it starts anything", async (t) => {
+  const { dir, home } = scratch(t);
+  const root = path.join(dir, "run");
+  const port = await freePort();
+  const r = qa(home, ["up", "--root", root, "--no-build", "--no-app", "--listener-port", String(port), "--vite-port", String(port), "--node", process.execPath]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, new RegExp(`refusing to start: port ${port} is given to two components`));
+  assert.equal(fs.existsSync(root), false);
+  // The phone listener's port 0 means any free one, and every component not run has no port to give.
+  const none = qa(home, ["up", "--root", root, "--no-build", "--no-daemon", "--listener-port", String(port), "--vite-port", String(port), "--node", process.execPath]);
+  assert.equal(none.code, 0, none.out);
+});
+
+test("up, status and down work on a run folder and a checkout whose paths have spaces", async (t) => {
+  const { dir, home } = scratch(t);
+  const spaced = path.join(dir, "a b"); // short: the run's socket path has a limit
+  fs.mkdirSync(spaced);
+  const wt = checkout(spaced, home);
+  const root = path.join(spaced, "R x");
+  const started = qa(home, ["up", "--root", root, "--worktree", wt, "--no-build", "--no-daemon", ...anyPort(await freePort()), "--node", process.execPath]);
+  assert.equal(started.code, 0, started.out);
+  // What up wrote for others to source or run: env.sh, the login shell's profile, the claude stub, r.
+  const status = qa(home, ["status", "--root", root]);
+  assert.equal(status.code, 0, status.out);
+  assert.match(status.out, new RegExp(`^run folder ${root} \\(${wt} at `));
+  const sh = (script) => spawnSync("/bin/sh", ["-c", script, "sh", root], { env: { PATH: "/usr/bin:/bin" }, encoding: "utf8" });
+  assert.equal(sh('. "$1/env.sh" && echo "$QA_ROOT|$QA_UH|$QA_WT|$QA_BIN"').stdout, `${root}|${root}/uh|${wt}|${root}/bin-stub\n`);
+  assert.equal(sh('. "$1/uh/.profile" && echo "$PATH"').stdout, `${root}/bin-stub:/usr/bin:/bin\n`);
+  const claude = spawnSync(path.join(root, "bin-stub", "claude"), ["--version"], { env: { PATH: "/usr/bin:/bin" }, encoding: "utf8" });
+  assert.equal(claude.stderr, "QA stub: no Claude in this run\n");
+  assert.match(fs.readFileSync(path.join(root, "claude-launches.log"), "utf8"), /ARG: --version/);
+  // r runs rpc.mjs under the run's env: against a daemon at the run's socket.
+  const daemon = await fakeDaemon(t, (method) => ({ method }), { at: path.join(root, "h") });
+  const r = await run(path.join(root, "r"), ["call", "workspace.list"], { PATH: "/usr/bin:/bin" });
+  assert.deepEqual(JSON.parse(r.out), { method: "workspace.list" }, r.out);
+  daemon.server.close();
+  const down = qa(home, ["down", "--root", root]);
+  assert.equal(down.code, 0, down.out);
+  assert.match(down.out, /listener: stopped \d+/);
+});
+
+// An up --no-daemon run whose "daemon" is a process of the test's own with the run's
+// HOME and MOONLET_HOME, as down recognises one, answering at the run's socket.
+async function runWithFakeDaemon(t, handler) {
+  const { dir, home } = scratch(t);
+  const root = path.join(dir, "run");
+  assert.equal(qa(home, up(root, await freePort())).code, 0);
+  const daemon = await fakeDaemon(t, handler, { at: path.join(root, "h") });
+  const process = await running(t, { HOME: path.join(root, "uh"), MOONLET_HOME: path.join(root, "h") });
+  fs.writeFileSync(path.join(root, "pids", "daemon.pid"), `${process.pid}\n`);
+  return { root, home, daemon, process, down: (...more) => run("bash", [SCRIPT, "down", "--root", root, ...more], qaEnv(home)) };
+}
+
+test("down revokes each paired device, turns phone access off, and succeeds", async (t) => {
+  const calls = [];
+  const d = await runWithFakeDaemon(t, (method, params) => {
+    calls.push(method);
+    if (method === "mobile.status") return { devices: [{ id: "dev-1" }, { id: "dev-2" }] };
+    if (method === "mobile.revoke") return true;
+    return { enabled: false, devices: [] };
+  });
+  const r = await d.down();
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /phone dev-1: revoked\n.*phone dev-2: revoked/);
+  assert.match(r.out, /phone access: \{"enabled":false,"devices":\[\]\}/);
+  assert.deepEqual(calls, ["mobile.status", "mobile.revoke", "mobile.revoke", "mobile.set_enabled"]);
+});
+
+test("down ends incomplete when it could not list the paired devices, or turn phone access off", async (t) => {
+  const failing = (method) => async (m) => (m === method ? { error: { code: "failed" } } : m === "mobile.status" ? { devices: [] } : { enabled: false, devices: [] });
+  for (const [method, said] of [["mobile.status", /phones: could not list the paired devices \(mobile\.status\)/], ["mobile.set_enabled", /phone access: could not be turned off \(mobile\.set_enabled\)/]]) {
+    const d = await runWithFakeDaemon(t, failing(method));
+    const r = await d.down();
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, said);
+    assert.match(r.out, /down: incomplete, see above/);
+    assert.match(r.out, /daemon: stopped \d+/, "the rest of the teardown still runs");
+  }
+});
+
+test("down --purge ends incomplete, and names the folder that remains, when it cannot remove the run folder", { skip: process.getuid() === 0 && "root can remove it" }, async (t) => {
+  const { home } = scratch(t);
+  // Outside the test's folder, whose cleanup would meet the read-only parent before the restore below.
+  const parent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "qa-env-readonly-")));
+  t.after(() => { fs.chmodSync(parent, 0o755); fs.rmSync(parent, { recursive: true, force: true }); });
+  const root = path.join(parent, "run");
+  assert.equal(qa(home, up(root, await freePort())).code, 0);
+  // The folder's parent is read-only: its contents can go, the folder cannot.
+  fs.chmodSync(parent, 0o555);
+  const r = qa(home, ["down", "--root", root, "--purge"]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, new RegExp(`could not remove ${root}`));
+  assert.match(r.out, /down: incomplete, see above/);
+  assert.doesNotMatch(r.out, /removed .*run\n/);
+});
+
+test("restart-daemon leaves the running daemon alone when the replacement is not an executable", async (t) => {
+  const d = await runWithFakeDaemon(t, () => null);
+  const missing = path.join(path.dirname(d.root), "no-such-moonletd");
+  const r = await run("bash", [SCRIPT, "restart-daemon", "--root", d.root, "--daemon", missing], qaEnv(d.home));
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, new RegExp(`the daemon to start, ${missing}, is not an executable: the running one is left alone`));
+  assert.doesNotMatch(r.out, /daemon: stopped/);
+  process.kill(d.process.pid, 0);
+  assert.equal(fs.readFileSync(path.join(d.root, "pids", "daemon.pid"), "utf8").trim(), String(d.process.pid));
+});
+
+const GUARD = fileURLToPath(new URL("./qa-env/desktop/guard.mjs", import.meta.url));
+const FRONT_WATCH = fileURLToPath(new URL("./qa-env/desktop/front-watch.sh", import.meta.url));
+// As ps prints it, which up records as it is.
+const startOf = (pid) => spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8" }).stdout.replace(/\n$/, "");
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+// The run folder of a desktop app that is a process of the test's own: pids/app.pid,
+// and pids/app.start (its start time, as up records it) unless `start` says another.
+async function appRun(t, { start } = {}) {
+  const { dir } = scratch(t);
+  for (const d of ["logs", "pids"]) fs.mkdirSync(path.join(dir, d));
+  const app = await running(t, {});
+  fs.writeFileSync(path.join(dir, "pids", "app.pid"), `${app.pid}\n`);
+  fs.writeFileSync(path.join(dir, "pids", "app.start"), `${start ?? startOf(app.pid)}\n`);
+  fs.writeFileSync(path.join(dir, "wd-session.txt"), "s1");
+  return { dir, app, stopped: () => fs.existsSync(path.join(dir, "STOPPED")) };
+}
+
+// A WebDriver server for guard.mjs: document.hasFocus() is `focus`, or the request fails.
+async function focusWebDriver(t, focus) {
+  const server = http.createServer((req, res) => {
+    req.resume();
+    const reply = (status, value) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify({ value })); };
+    if (req.url.endsWith("/execute/sync")) return focus === "error" ? reply(500, { error: "javascript error", message: "page is gone" }) : reply(200, focus);
+    reply(200, req.method === "GET" ? "app" : null);
+  }).listen(0, "127.0.0.1");
+  await new Promise((r) => server.once("listening", r));
+  t.after(() => server.close());
+  return String(server.address().port);
+}
+
+test("guard stops the app by its pid when the page has focus, and says so", async (t) => {
+  const a = await appRun(t);
+  const r = await node(GUARD, ["step 1"], { QA_ROOT: a.dir, WD_PORT: await focusWebDriver(t, true) });
+  assert.equal(r.code, 3, r.out);
+  assert.ok(await waitUntil(() => !alive(a.app.pid)), "the app is stopped");
+  assert.match(fs.readFileSync(path.join(a.dir, "STOPPED"), "utf8"), /hasFocus true at step 1/);
+});
+
+test("guard does not signal a pid that is no longer the app it started", async (t) => {
+  const a = await appRun(t, { start: ANOTHER_START });
+  const r = await node(GUARD, ["step 1"], { QA_ROOT: a.dir, WD_PORT: await focusWebDriver(t, true) });
+  assert.equal(r.code, 3, r.out);
+  assert.equal(alive(a.app.pid), true);
+  assert.match(fs.readFileSync(path.join(a.dir, "STOPPED"), "utf8"), /hasFocus true at step 1/);
+  assert.match(fs.readFileSync(path.join(a.dir, "logs", "focus.log"), "utf8"), /the app is gone: pid \d+ is not the app up started, left alone/);
+});
+
+// front-watch.sh on a run folder, with an lsappinfo that says `front` is the front app's pid.
+async function watching(t, a, front) {
+  const bin = path.join(a.dir, "fake-bin");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, "lsappinfo"), `#!/bin/sh\n[ "$1" = front ] && { echo ASN:0x1; exit; }\ncase "$3" in name) echo '"LSDisplayName"="Front"' ;; pid) echo '"pid"=${front}' ;; esac\n`, { mode: 0o755 });
+  return run("bash", [FRONT_WATCH, a.dir, "9"], { PATH: `${bin}:/usr/bin:/bin:/usr/sbin` });
+}
+
+test("the front watcher stops the app that came to the front, by its pid", async (t) => {
+  const a = await appRun(t);
+  const w = await watching(t, a, a.app.pid);
+  assert.equal(w.code, 0, w.out);
+  assert.equal(a.stopped(), true);
+  assert.ok(await waitUntil(() => !alive(a.app.pid)), "the app is stopped");
+  assert.match(fs.readFileSync(path.join(a.dir, "logs", "front.log"), "utf8"), /STOP: e2e app in front/);
+});
+
+test("the front watcher leaves another process on the app's old pid alone, and stops watching", async (t) => {
+  const a = await appRun(t, { start: ANOTHER_START });
+  const w = await watching(t, a, a.app.pid);
+  assert.equal(w.code, 0, w.out);
+  assert.equal(alive(a.app.pid), true);
+  assert.equal(a.stopped(), false);
+  assert.match(fs.readFileSync(path.join(a.dir, "logs", "front.log"), "utf8"), /the app is gone: pid \d+ is not the app up started; no longer watching/);
+});
+
+test("guard stops the app when the focus request fails, and keeps the error", async (t) => {
+  const a = await appRun(t);
+  const r = await node(GUARD, ["step 1"], { QA_ROOT: a.dir, WD_PORT: await focusWebDriver(t, "error") });
+  assert.equal(r.code, 3, r.out);
+  assert.ok(await waitUntil(() => !alive(a.app.pid)), "the app is stopped");
+  assert.match(fs.readFileSync(path.join(a.dir, "STOPPED"), "utf8"), /hasFocus unknown \(.*page is gone.*\) at step 1/);
+});
+
+test("rpc.mjs gives a call 120 s to answer, or QA_RPC_TIMEOUT_MS, and the handshake 10 s", async (t) => {
+  const d = await fakeDaemon(t, () => ({}));
+  // The timers rpc.mjs sets, read from the delays given to setTimeout: no waiting for one to fire.
+  const script = `const set = globalThis.setTimeout; const delays = [];
+    globalThis.setTimeout = (f, ms, ...a) => (delays.push(ms), set(f, ms, ...a));
+    const { connect } = await import(${JSON.stringify(RPC)});
+    const c = await connect(); await c.call("workspace.list"); c.close();
+    console.log(JSON.stringify(delays));`;
+  const delays = async (extra) => JSON.parse((await node("--input-type=module", ["-e", script], { ...d.env, ...extra })).out);
+  assert.deepEqual(await delays({}), [10_000, 120_000]);
+  assert.deepEqual(await delays({ QA_RPC_TIMEOUT_MS: "5000" }), [10_000, 5000]);
+  // Not a number of milliseconds above 0: the default.
+  assert.deepEqual(await delays({ QA_RPC_TIMEOUT_MS: "soon" }), [10_000, 120_000]);
+});
+
+test("up refuses a port of 0 for every port but the phone listener's, before it makes anything", async (t) => {
+  const { dir, home } = scratch(t);
+  const root = path.join(dir, "run");
+  for (const flag of ["--listener-port", "--vite-port", "--wd-port", "--phone-port"]) {
+    const r = qa(home, ["up", "--root", root, "--no-build", "--no-daemon", "--node", process.execPath, flag, "0"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, new RegExp(`refusing ${flag} 0: 0, any free port, is only for --mobile-port`));
+    assert.equal(fs.existsSync(root), false);
+  }
+  // --mobile-port 0 is its default: any free port, and never a duplicate of another.
+  const mobile = qa(home, ["up", "--root", root, "--no-build", "--no-app", "--mobile-port", "0", "--listener-port", String(await freePort()), "--node", process.execPath]);
+  assert.doesNotMatch(mobile.out, /given to two components|refusing/);
+  assert.match(mobile.out, /no Playwright WebKit/, "it went on to the next check");
+});
+
+test("the seed refuses a missing or reused key before it creates anything", async (t) => {
+  for (const [workspace, said] of [
+    [{ sessions: [{ project: "storefront", name: "No key" }], projects: ["storefront"] }, /key undefined is not a shell name/],
+    [{ teammates: [{ key: "A", name: "Mira" }] }, /key A is used twice/],
+  ]) {
+    const s = await seeding(t, workspace);
+    const r = await s.run();
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, said);
+    assert.deepEqual(s.created, [], "the daemon was asked to create nothing");
+  }
+});
+
+test("the bridge's Cargo.toml holds a checkout path with a backslash and a double quote as TOML reads it", async (t) => {
+  const { dir, home } = scratch(t);
+  const wt = checkout(dir, home, 'a"b\\c');
+  const { node } = fakeTools(dir);
+  fakeWebKit(path.join(home, "Library", "Caches", "ms-playwright"));
+  // up goes on to start a daemon the fake builds did not make, and fails there: after the bridge's manifest is written.
+  qa(home, ["up", "--root", path.join(dir, "run"), "--worktree", wt, "--no-app", ...anyPort(await freePort()), "--node", node, "--min-free", "0"]);
+  const toml = fs.readFileSync(path.join(wt, "target", "qa-bridge", "Cargo.toml"), "utf8");
+  assert.match(toml, /^moonlet-link = \{ path = "(.*)\/crates\/moonlet-link" \}$/m);
+  assert.equal(toml.match(/^moonlet-link = \{ path = "(.*)\/crates\/moonlet-link" \}$/m)[1], `${dir}/a\\"b\\\\c`);
+});
+
+test("the checks pass for a daemon whose HOME, socket and PATH hold a space", async (t) => {
+  const { dir, home } = scratch(t);
+  const spaced = path.join(dir, "a b");
+  fs.mkdirSync(spaced);
+  const wt = checkout(spaced, home);
+  const root = path.join(spaced, "R x");
+  const started = qa(home, ["up", "--root", root, "--worktree", wt, "--no-build", "--no-daemon", ...anyPort(await freePort()), "--node", process.execPath]);
+  assert.equal(started.code, 0, started.out);
+  // A process with the environment of the run's daemon, recorded as the daemon.
+  const daemon = await running(t, { HOME: `${root}/uh`, MOONLET_HOME: `${root}/h`, MOONLET_SOCK: `${root}/h/run/d.sock`, PATH: `${root}/bin-stub:/usr/bin:/bin` });
+  fs.writeFileSync(path.join(root, "pids", "daemon.pid"), `${daemon.pid}\n`);
+  const r = qa(home, ["check", "--root", root]);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, new RegExp(`daemon ${daemon.pid}: HOME=${root}/uh MOONLET_HOME=${root}/h MOONLET_SOCK=${root}/h/run/d\\.sock PATH=${root}/bin-stub:/usr/bin:/bin \n`));
+  assert.doesNotMatch(r.out, /not this run's|does not start with/);
+  // A socket that is another folder's is still refused.
+  fs.writeFileSync(path.join(root, "pids", "daemon.pid"), `${(await running(t, { HOME: `${root}/uh`, MOONLET_HOME: `${root}/h`, MOONLET_SOCK: `${root}/h/run/other.sock`, PATH: `${root}/bin-stub:/usr/bin` })).pid}\n`);
+  const other = qa(home, ["check", "--root", root]);
+  assert.equal(other.code, 1, other.out);
+  assert.match(other.out, /not this run's socket/);
+});
+
+test("down says in one short line what an rpc call answered when it failed, with no stack", async (t) => {
+  const answer = (failing) => (method) => {
+    if (method === failing) return { error: { code: "denied" } };
+    if (method === "mobile.status") return { devices: [{ id: "dev-1" }] };
+    return method === "mobile.revoke" ? true : { enabled: false, devices: [] };
+  };
+  for (const [failing, said] of [
+    ["mobile.status", /phones: could not list the paired devices \(mobile\.status\): \{"code":"denied"\}\n/],
+    ["mobile.revoke", /phone dev-1: revoke failed: \{"code":"denied"\}\n/],
+    ["mobile.set_enabled", /phone access: could not be turned off \(mobile\.set_enabled\): \{"code":"denied"\}\n/],
+  ]) {
+    const r = await (await runWithFakeDaemon(t, answer(failing))).down();
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, said);
+    assert.doesNotMatch(r.out, /SyntaxError|at JSON\.parse|node:internal|revoke answered \n/);
+  }
+  // A revoke the daemon answers false is an answer, not a failure.
+  const refused = await (await runWithFakeDaemon(t, (method) => (method === "mobile.revoke" ? false : answer("")(method)))).down();
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /phone dev-1: revoke answered false\n/);
 });

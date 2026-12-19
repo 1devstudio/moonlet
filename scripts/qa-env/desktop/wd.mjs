@@ -8,8 +8,10 @@ const SFILE = `${ROOT}/wd-session.txt`;
 const EL = 'element-6066-11e4-a52e-4f735466cecf';
 export const K = { Meta: '', Shift: '', Down: '', Up: '', Enter: '', Tab: '', Esc: '', Back: '', Space: '', Left: '', Right: '' };
 
+// The attempt waitFor is running: its requests end with it, at its deadline.
+let attempt = null;
 async function req(method, path, body) {
-  const r = await fetch(BASE + path, { method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const r = await fetch(BASE + path, { method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), signal: attempt?.signal });
   const j = await r.json().catch(() => ({}));
   if (!r.ok || (j.value && j.value.error)) throw new Error(`${method} ${path}: ${r.status} ${JSON.stringify(j.value ?? j).slice(0, 400)}`);
   return j.value;
@@ -49,7 +51,20 @@ export async function keys(seq) {
   await req('DELETE', await S('/actions'));
 }
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-export async function waitFor(fn, ms = 10000, step = 100) { const t = Date.now(); let last; while (Date.now() - t < ms) { try { last = await fn(); if (last) return last; } catch (e) { last = e; } await sleep(step); } throw new Error(`timed out: ${last}`); }
+/** Retries fn until it returns something truthy or ms pass; a call of fn that is still waiting for WebDriver at the deadline is abandoned, its request dropped. */
+export async function waitFor(fn, ms = 10000, step = 100) {
+  const t = Date.now(); let last;
+  while (Date.now() - t < ms) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(new Error('no answer before the deadline')), ms - (Date.now() - t));
+    const ended = new Promise((_, no) => ctl.signal.addEventListener('abort', () => no(ctl.signal.reason)));
+    ended.catch(() => {});
+    attempt = ctl;
+    try { last = await Promise.race([Promise.resolve().then(fn), ended]); if (last) return last; } catch (e) { last = e; } finally { clearTimeout(timer); attempt = null; }
+    await sleep(step);
+  }
+  throw new Error(`timed out: ${last}`);
+}
 /** The active element, described. */
 export async function active() { return ex(`const a=document.activeElement; if(!a) return null; const cs=getComputedStyle(a); return {tag:a.tagName, label:a.getAttribute('aria-label'), page:a.getAttribute('data-page')||a.getAttribute('data-hit'), text:(a.innerText||a.value||'').slice(0,80), title:a.getAttribute('title'), outline:cs.outlineStyle+' '+cs.outlineWidth+' '+cs.outlineColor, shadow:cs.boxShadow, focusVisible:a.matches(':focus-visible')};`); }
 export async function elshot(xpath, name) { const id = await find(xpath); const b64 = await req('GET', await S(`/element/${id}/screenshot`)); const f = `${ROOT}/shots/${name}.png`; fs.writeFileSync(f, Buffer.from(b64, 'base64')); return f; }

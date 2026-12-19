@@ -44,9 +44,9 @@ PLAYWRIGHT_BROWSERS_PATH=$HOME/qa-browsers scripts/qa-env/qa-env.sh up --no-app
 
 ## What `down` does
 
-In this order: stops `up` itself and its build, if they still run; revokes each paired device (each must answer `true`), turns phone access off and shows the status; stops the phone server with its bridges and WebKit, then Vite; ends the WebDriver session, stops the app, then the watcher; stops the daemon only if `ps eww` shows this run's `MOONLET_HOME`; stops the listener. Each process is stopped by the pid `up` saved, and only after `ps eww` shows it belongs to this run (its `HOME`, for a build its `QA_ROOT`, or for `/bin/bash`, which hides its environment, the run folder on its command line). A pid that is not this run's is left alone. Nothing is matched by name. Then it checks that the run's ports are free, that no process still has the run's `HOME`, and whether the checkout is clean, and removes the build output (below). It exits 1 (`down: incomplete`) when a revoke did not answer `true`, a port is still busy, a process still has the run's `HOME`, a build folder has to stay because something runs from it or `lsof`, which checks that, did not run, or a build folder could not be removed.
+In this order: stops `up` itself and its build, if they still run; revokes each paired device (each must answer `true`), turns phone access off and shows the status; stops the phone server with its bridges and WebKit, then Vite; ends the WebDriver session, stops the app, then the watcher; stops the daemon only if `ps eww` shows this run's `MOONLET_HOME`; stops the listener. Each process is stopped by the pid `up` saved, and only after `ps eww` shows it belongs to this run (its `HOME`, for a build its `QA_ROOT`, or for `/bin/bash`, which hides its environment, the run folder on its command line). A pid that is not this run's is left alone. Nothing is matched by name. Then it checks that the run's ports are free, that no process still has the run's `HOME`, and whether the checkout is clean, and removes the build output (below). It exits 1 (`down: incomplete`) when the list of paired devices could not be read, a revoke did not answer `true`, phone access could not be turned off, a port is still busy, a process still has the run's `HOME`, a build folder has to stay because something runs from it or `lsof`, which checks that, did not run, or a build folder could not be removed.
 
-A port still busy is expected when another run took the same ports after this run's processes had stopped: `down` names it as not this run's and leaves it alone. When busy ports are the only reason given, everything of this run is stopped and its build output removed by then. Run `down` again once the other run is down; it then ends without `incomplete`. After `--purge` the run folder is gone already, and nothing is left to finish.
+A port still busy is expected when another run took the same ports after this run's processes had stopped: `down` names it as not this run's and leaves it alone. When busy ports are the only reason given, everything of this run is stopped by then, and plain `down` has removed the build output that was eligible (`down --keep-build` keeps it, as it always does). Run `down` again once the other run is down; it then ends without `incomplete`. After `--purge` the run folder is gone already, and nothing is left to finish.
 
 ## Disk
 
@@ -84,5 +84,7 @@ node scripts/qa-env/desktop/stubtest.mjs        # after any reload of the app's 
 node scripts/qa-env/desktop/guard.mjs step-3    # hasFocus must stay false
 node scripts/qa-env/phone/phone.mjs run p1 'return await page.title()'
 ```
+
+`rpc.mjs` gives each call 120 s to answer and the handshake 10 s; `QA_RPC_TIMEOUT_MS` (milliseconds) changes the call's limit.
 
 `desktop/wd.mjs` is a small W3C WebDriver client for the app (`session`, `click`, `ex`, `shot`…); import it with `guard.mjs` in a step script.

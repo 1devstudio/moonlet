@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { connect } from './rpc.mjs';
-import { addId, pageBytes, sessionParams, urlsIn } from './seed-lib.mjs';
+import { addId, checkKeys, pageBytes, sessionParams, urlsIn } from './seed-lib.mjs';
 
 const { QA_HOME: H, QA_ROOT: ROOT, QA_UH: UH, QA_LISTENER_PORT: LP } = process.env;
 const L = `http://127.0.0.1:${LP}`;
@@ -29,8 +29,10 @@ function repo(name) {
   return dir;
 }
 
+checkKeys(seed);
 const c = await connect();
-const ids = {};
+// No prototype, so that a key named __proto__ is a key like any other.
+const ids = Object.create(null);
 const pages = [];
 try {
   for (const ws of seed.workspaces ?? []) {
@@ -38,7 +40,7 @@ try {
     addId(ids, ws.key, w.id);
     const s = await c.call('section.create', { workspace_id: w.id, name: ws.section ?? 'Projects' });
     addId(ids, `S${ws.key}`, s.id);
-    const projects = {};
+    const projects = Object.create(null);
     for (const p of ws.projects ?? []) projects[p] = (await c.call('section.add_project', { id: s.id, path: repo(p) })).id;
     for (const { key, ...t } of ws.teammates ?? []) addId(ids, key, (await c.call('team.hire', { workspace: w.id, ...t })).id);
     for (const se of ws.sessions ?? []) addId(ids, se.key, (await c.call('session.create', sessionParams(se, w.id, projects))).id);
@@ -60,6 +62,8 @@ try {
 fs.writeFileSync(path.join(ROOT, 'ids.json'), JSON.stringify(ids, null, 2) + '\n');
 fs.writeFileSync(path.join(ROOT, 'ids.sh'), Object.entries(ids).map(([k, v]) => `${k}=${v}`).join('\n') + '\n');
 const all = pages.flatMap(urlsIn);
-const outside = all.filter((u) => !u.startsWith(L));
+// By origin, not by prefix: "<listener>@example.invalid/x" starts with it and leaves it.
+const listenerOrigin = new URL(L).origin;
+const outside = all.filter((u) => { try { return new URL(u).origin !== listenerOrigin; } catch { return true; } });
 console.log('seeded', JSON.stringify(ids), '| URLs in pages:', all.length, '| not the listener:', JSON.stringify(outside));
 process.exit(outside.length ? 1 : 0);

@@ -37,13 +37,16 @@ up options:
   --real-claude PATH  put a wrapper of the real claude first on PATH instead of the stub
   --tz TZ             the daemon's TZ
   --vite-port N --wd-port N --phone-port N --listener-port N --mobile-port N
-                      ports (default 1441, 4564, 4590, 8799; mobile 0 = any free one)
+                      ports (default 1441, 4564, 4590, 8799; mobile 0 = any free one, 0 for no other)
 Every MOONLET_TEST_* variable set when up runs is passed to the daemon.
 --root defaults to \$QA_ROOT (set by sourcing <root>/env.sh) for status, check, down, restart-daemon and check-claude.
 EOF
 }
 
 say() { echo "qa-env: $*"; }
+# A value as shell input, for the files up writes that are sourced or run later:
+# a path with a space, a quote or a $ in it stays one word.
+q() { printf '%q' "$1"; }
 die() { echo "qa-env: $*" >&2; exit 1; }
 # Fails up (or another command) here; up's result goes to <run>/up.status for status.
 fail() {
@@ -211,7 +214,15 @@ up_pid() {
 rpc() { QA_SOCK="$H/run/d.sock" QA_HOME="$H" "$NODE" "$QA/rpc.mjs" call "$@"; }
 # json '<js expression of v>': that expression (always one written in this
 # script, never data) of the JSON read from stdin.
-json() { "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const r=new Function("v","return ("+process.argv[1]+")")(JSON.parse(s));console.log(typeof r==="string"?r:JSON.stringify(r))})' "$1"; }
+# Input that is not JSON (rpc.mjs prints "ERROR <why>" when a call fails) is one short line, not a stack.
+json() { "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{let j;try{j=JSON.parse(s)}catch{console.error("qa-env: not a JSON answer: "+s.trim().split("\n")[0].slice(0,200));process.exit(1)}const r=new Function("v","return ("+process.argv[1]+")")(j);console.log(typeof r==="string"?r:JSON.stringify(r))})' "$1"; }
+# rpc_value '<js expression of v>' <method> [json]: that expression of the call's answer. When the
+# call fails, prints its error as one line, without "ERROR ", and returns 1.
+rpc_value() {
+  local expr=$1 out; shift
+  out=$(rpc "$@") || { out=${out%%$'\n'*}; echo "${out#ERROR }"; return 1; }
+  printf '%s' "$out" | json "$expr"
+}
 daemon_up() { [ -f "$ROOT/pids/daemon.pid" ] && ours_moonlet "$(cat "$ROOT/pids/daemon.pid")"; }
 
 # The environment the daemon and the app get, under env -i: the same for both,
@@ -333,7 +344,7 @@ unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR CARGO_BUILD_BUILD_DIR
 # --- up
 
 cmd_up() {
-  local p busy="" i url dev n
+  local p busy="" i url dev n v
 
   WT=$(resolve "${WT:-$REPO}")
   [ -d "$WT/.git" ] || [ -f "$WT/.git" ] || die "$WT is not a git checkout"
@@ -342,6 +353,11 @@ cmd_up() {
   case $("$NODE" --version) in v24.*) ;; *) say "warning: $NODE is $("$NODE" --version); .nvmrc says 24" ;; esac
   case $MIN_FREE in '' | *[!0-9]* | ???????*) die "--min-free needs a whole number of GB, at most 6 digits" ;; esac
   case $PHONES in '' | *[!0-9]*) die "--phones needs a number" ;; esac
+  # Only the phone listener (--mobile-port) can be told to take any free port: the others
+  # are waited for, probed and recorded by their number.
+  for v in listener:$LISTENER_PORT vite:$VITE_PORT wd:$WD_PORT phone:$PHONE_PORT; do
+    [ "${v#*:}" != 0 ] || die "refusing --${v%%:*}-port 0: 0, any free port, is only for --mobile-port"
+  done
   [ "$DAEMON" = 1 ] || { APP=0; PHONES=0; SEED=""; }
   [ -z "$COMPARE" ] || [ "$BUILD" = 1 ] || die "--compare builds a daemon: it cannot go with --no-build"
   if [ -n "$COMPARE" ] && linked qa-compare; then die "refusing --compare: $WT/target/qa-compare is reached through a link, and its src is emptied first"; fi
@@ -360,7 +376,15 @@ cmd_up() {
     guard_root "$TMPDIR/moonlet-qa" >/dev/null || exit 1
   fi
 
-  for p in "$LISTENER_PORT" $( [ $APP = 1 ] && echo "$WD_PORT") $( [ "$PHONES" -gt 0 ] && echo "$VITE_PORT $PHONE_PORT") $( [ "$DAEMON" = 1 ] && [ "$MOBILE_PORT" != 0 ] && echo "$MOBILE_PORT"); do
+  # The ports of the components that run: two on one would fail later, when the second
+  # cannot bind. The phone listener's 0 (any free port) is left out: it is never a duplicate.
+  local ports=("$LISTENER_PORT") dup
+  [ $APP = 1 ] && ports+=("$WD_PORT")
+  [ "$PHONES" -gt 0 ] && ports+=("$VITE_PORT" "$PHONE_PORT")
+  [ "$DAEMON" = 1 ] && [ "$MOBILE_PORT" != 0 ] && ports+=("$MOBILE_PORT")
+  dup=$(printf '%s\n' "${ports[@]}" | sort | uniq -d | tr '\n' ' ')
+  [ -z "$dup" ] || die "refusing to start: port ${dup% } is given to two components (see --*-port)"
+  for p in "${ports[@]}"; do
     port_busy "$p" && busy="$busy $p"
   done
   [ -z "$busy" ] || die "refusing to start: port(s)$busy busy (see --*-port)"
@@ -390,7 +414,7 @@ cmd_up() {
     cat > "$BIN/claude" <<EOF
 #!/bin/sh
 # QA stub: never runs the real Claude.
-{ echo "=== \$(date +%T) STUB pid \$\$ cwd \$(pwd)"; for a in "\$@"; do printf 'ARG: %s\n' "\$a"; done; } | /usr/bin/tee -a "$ROOT/claude-stub.log" >> "$ROOT/claude-launches.log"
+{ echo "=== \$(date +%T) STUB pid \$\$ cwd \$(pwd)"; for a in "\$@"; do printf 'ARG: %s\n' "\$a"; done; } | /usr/bin/tee -a $(q "$ROOT/claude-stub.log") >> $(q "$ROOT/claude-launches.log")
 echo "QA stub: no Claude in this run" >&2
 exit 1
 EOF
@@ -398,7 +422,7 @@ EOF
     cat > "$BIN/claude" <<EOF
 #!/bin/bash
 # The real claude, for real claude -p runs only: logs each launch, then runs it with the real HOME.
-LOG="$ROOT/claude-launches.log"
+LOG=$(q "$ROOT/claude-launches.log")
 {
   echo "=== \$(date +%T) REAL pid \$\$ cwd \$(pwd)"
   printf 'ARG: %s\n' "\$@"
@@ -409,22 +433,22 @@ LOG="$ROOT/claude-launches.log"
     prev="\$a"
   done
 } >> "\$LOG"
-export HOME="$HOME"
-exec "$REAL_CLAUDE" "\$@" --setting-sources project,local --strict-mcp-config
+export HOME=$(q "$HOME")
+exec $(q "$REAL_CLAUDE") "\$@" --setting-sources project,local --strict-mcp-config
 EOF
     say "WARNING: real claude on PATH. claude -p writes transcripts to the real ~/.claude/projects and costs money."
   fi
   chmod +x "$BIN/claude"
   # The daemon finds agents on its login shell's PATH: put the bin folder first there too.
-  for f in .zprofile .zshrc .profile; do echo "export PATH=$BIN:\$PATH" > "$UH/$f"; done
+  for f in .zprofile .zshrc .profile; do echo "export PATH=$(q "$BIN"):\$PATH" > "$UH/$f"; done
 
   cat > "$ROOT/env.sh" <<EOF
 # Source this to drive the run: rpc.mjs, wd.mjs, phone.mjs and seed.mjs read these.
-export QA_ROOT=$ROOT QA_H=$H QA_UH=$UH QA_HOME=$H QA_SOCK=$H/run/d.sock
-export QA_WT=$WT QA_E=$E QA_NODE=$NODE QA_REPO=$REPO QA_BIN=$BIN QA_REAL_CLAUDE=$QA_REAL_CLAUDE
+export QA_ROOT=$(q "$ROOT") QA_H=$(q "$H") QA_UH=$(q "$UH") QA_HOME=$(q "$H") QA_SOCK=$(q "$H/run/d.sock")
+export QA_WT=$(q "$WT") QA_E=$(q "$E") QA_NODE=$(q "$NODE") QA_REPO=$(q "$REPO") QA_BIN=$(q "$BIN") QA_REAL_CLAUDE=$QA_REAL_CLAUDE
 export WD_PORT=$WD_PORT QA_VITE_PORT=$VITE_PORT QA_PHONE_PORT=$PHONE_PORT QA_LISTENER_PORT=$LISTENER_PORT
 EOF
-  printf '#!/bin/bash\n. "%s/env.sh"\nexec "%s" "%s/rpc.mjs" "$@"\n' "$ROOT" "$NODE" "$QA" > "$ROOT/r"
+  printf '#!/bin/bash\n. %s/env.sh\nexec %s %s/rpc.mjs "$@"\n' "$(q "$ROOT")" "$(q "$NODE")" "$(q "$QA")" > "$ROOT/r"
   chmod +x "$ROOT/r"
   say "run folder $ROOT"
 
@@ -451,6 +475,8 @@ EOF
       mkdir -p "$b/src"
       cp "$QA/bridge/main.rs" "$b/src/main.rs"
       cp "$WT/Cargo.lock" "$b/Cargo.lock"
+      # The checkout's path as a TOML basic string: backslash and double quote escaped.
+      local wt_toml=${WT//\\/\\\\}; wt_toml=${wt_toml//\"/\\\"}
       cat > "$b/Cargo.toml" <<EOF
 # Made by scripts/qa-env/qa-env.sh: the phone bridge, on this checkout's crates.
 [package]
@@ -462,8 +488,8 @@ publish = false
 [workspace]
 
 [dependencies]
-moonlet-link = { path = "$WT/crates/moonlet-link" }
-moonlet-proto = { path = "$WT/crates/moonlet-proto" }
+moonlet-link = { path = "$wt_toml/crates/moonlet-link" }
+moonlet-proto = { path = "$wt_toml/crates/moonlet-proto" }
 anyhow = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["full"] }
@@ -516,6 +542,9 @@ EOF
       base_env
       env -i "${ENVV[@]}" MOONLET_TRACKER_BASE=http://127.0.0.1:9 MOONLET_TRASH_DIR="$ROOT/trash" MOONLET_DOWNLOAD_DIR="$ROOT/downloads" \
         TAURI_WEBDRIVER_PORT="$WD_PORT" MOONLET_LOG=info nohup "$E/moonlet-app" >> "$ROOT/logs/app.log" 2>&1 &
+      # The app's start time goes first: the watcher and guard.mjs signal a pid only while it has it
+      # (a pid is used again after the app exits), and they read app.pid to find the app.
+      ps -o lstart= -p $! > "$ROOT/pids/app.start"
       echo $! > "$ROOT/pids/app.pid"
       for i in $(seq 60); do curl -s -m 1 "http://127.0.0.1:$WD_PORT/status" > /dev/null 2>&1 && break; sleep 0.5; done
       curl -s -m 2 "http://127.0.0.1:$WD_PORT/status" > /dev/null || fail "the app's WebDriver did not answer (logs/app.log)"
@@ -580,25 +609,34 @@ EOF
   [ $BUILD = 0 ] || say_free "at the end of up"
 }
 
+# The value of environment variable $1 in raw `ps eww` text on stdin: after " NAME=" up to
+# the next " OTHER=" token, or the end. A value can hold spaces (a run folder's name), so
+# ps eww text is never split on them; the other checks of it are substring tests, as ours is.
+env_value() {
+  awk -v n="$1" '{ k = index($0 " ", " " n "="); if (!k) exit 1; v = substr($0, k + length(n) + 2); if (match(v, / [A-Za-z_][A-Za-z0-9_]*=/)) v = substr(v, 1, RSTART - 1); print v }'
+}
+
 # The checks up prints: each pid's environment, the listeners, the Claude stub
 # and the worktree.
 checks() {
-  local f name pid line all="" bad=0 v got dpath="" apath=""
+  local f name pid raw line all="" bad=0 v got dpath="" apath="" var
   echo "--- ps eww (HOME, MOONLET_HOME, MOONLET_SOCK, PATH)"
   for f in "$ROOT"/pids/*.pid; do
     [ -f "$f" ] || continue
     name=$(basename "$f" .pid); pid=$(cat "$f")
     all="$all $pid $(descendants "$pid" | tr '\n' ' ')"
-    line=$(ps eww -o command= -p "$pid" | tr ' ' '\n' | grep -E '^(HOME|MOONLET_HOME|MOONLET_SOCK|PATH)=' | tr '\n' ' ')
+    raw=$(ps eww -o command= -p "$pid" 2>/dev/null)
+    line=""
+    for var in HOME MOONLET_HOME MOONLET_SOCK PATH; do v=$(printf '%s' "$raw" | env_value "$var") && line="$line$var=$v "; done
     ours "$pid" || { echo "  $name $pid: NOT this run's"; bad=1; continue; }
     echo "  $name $pid: ${line:-(a platform binary: ps shows no environment; its command names the run folder)}"
-    [ "$name" = daemon ] && dpath=$(echo " $line" | tr ' ' '\n' | grep '^PATH=')
-    [ "$name" = app ] && apath=$(echo " $line" | tr ' ' '\n' | grep '^PATH=')
+    [ "$name" = daemon ] && dpath=$(printf '%s' "$raw" | env_value PATH)
+    [ "$name" = app ] && apath=$(printf '%s' "$raw" | env_value PATH)
     case $name in
       daemon | app)
         if ! ours_moonlet "$pid"; then echo "    not this run's MOONLET_HOME"; bad=1; fi
-        case " $line" in *" MOONLET_SOCK=$H/run/d.sock "*) ;; *) echo "    not this run's socket"; bad=1 ;; esac
-        case " $line" in *" PATH=$BIN:"*) ;; *) echo "    PATH does not start with $BIN"; bad=1 ;; esac
+        case " $raw " in *" MOONLET_SOCK=$H/run/d.sock "*) ;; *) echo "    not this run's socket"; bad=1 ;; esac
+        case " $raw " in *" PATH=$BIN:"*) ;; *) echo "    PATH does not start with $BIN"; bad=1 ;; esac
         ;;
     esac
   done
@@ -673,7 +711,7 @@ cmd_status() {
 }
 
 cmd_down() {
-  local id ok st p busy="" v f incomplete="" left="" waits=""
+  local id ids ok st p busy="" v f incomplete="" left="" waits=""
   [ $KEEP_BUILD = 0 ] || [ $PURGE = 0 ] || die "--keep-build cannot go with --purge: the record of the build output is in the run folder"
   load_root
   # 0. An up that still runs, so that it starts nothing more, and a build of it.
@@ -681,12 +719,23 @@ cmd_down() {
   stop_pid build
   # 1. Phones: revoke each, then phone access off.
   if daemon_up; then
-    for id in $(rpc mobile.status | json 'v.devices.map(d => d.id).join(" ")'); do
-      ok=$(rpc mobile.revoke "{\"id\":\"$id\"}" | json 'v')
-      [ "$ok" = true ] && say "phone $id: revoked" || { say "phone $id: revoke answered $ok"; incomplete=1; }
-    done
-    st=$(rpc mobile.set_enabled '{"enabled":false}' | json '({enabled: v.enabled, devices: v.devices})')
-    say "phone access: $st"
+    # An empty list is an answer; a failed mobile.status is not, and revokes nothing.
+    if ids=$(rpc_value 'v.devices.map(d => d.id).join(" ")' mobile.status); then
+      for id in $ids; do
+        if ok=$(rpc_value 'v' mobile.revoke "{\"id\":\"$id\"}"); then
+          [ "$ok" = true ] && say "phone $id: revoked" || { say "phone $id: revoke answered $ok"; incomplete=1; }
+        else
+          say "phone $id: revoke failed: $ok"; incomplete=1
+        fi
+      done
+    else
+      say "phones: could not list the paired devices (mobile.status): $ids"; incomplete=1
+    fi
+    if st=$(rpc_value '({enabled: v.enabled, devices: v.devices})' mobile.set_enabled '{"enabled":false}'); then
+      say "phone access: $st"
+    else
+      say "phone access: could not be turned off (mobile.set_enabled): $st"; incomplete=1
+    fi
   else
     say "daemon not running: no phones to revoke"
   fi
@@ -720,7 +769,7 @@ cmd_down() {
   if [ $PURGE = 1 ]; then
     [ -z "$(leftovers)" ] || die "not purging $ROOT: processes still run with its HOME"
     [ -z "$waits" ] || die "down: incomplete, see above. Not purging $ROOT: it has the record of the build output"
-    rm -rf "$ROOT" && say "removed $ROOT"
+    if rm -rf "$ROOT"; then say "removed $ROOT"; else say "could not remove $ROOT: it remains"; incomplete=1; fi
   else
     say "kept $ROOT for review (--purge removes it)"
   fi
@@ -728,11 +777,15 @@ cmd_down() {
 }
 
 cmd_restart_daemon() {
+  local bin
   load_root
   [ -f "$ROOT/pids/app.pid" ] && die "the app is running and would start its own daemon: down first, or up --no-app"
   claude_gate daemon
+  # Before the running daemon is stopped: a replacement that cannot start would leave none.
+  bin=$(resolve "${DAEMON_BIN:-$E/moonletd}")
+  { [ -f "$bin" ] && [ -x "$bin" ]; } || die "the daemon to start, $bin, is not an executable: the running one is left alone"
   stop_daemon
-  start_daemon "${DAEMON_BIN:-$E/moonletd}"
+  start_daemon "$bin"
 }
 
 case $CMD in
