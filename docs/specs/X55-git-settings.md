@@ -7,7 +7,7 @@
 
 ## Summary
 
-Settings gains a **Git** page under App: how new sessions name and start their branches, what archiving a session does with its worktree folder and branch, how the Commit and Create pull request dialogs start, and how base branches are kept current. Each host keeps its own Git settings in its daemon, so sessions an agent opens through the daemon follow them too. Archiving also learns to warn before it removes work that exists only on this machine: uncommitted files, and commits not on origin.
+Settings gains a **Git** page under App: how new sessions name and start their branches, what archiving a session does with its worktree folder and branch, how the Commit and Create pull request dialogs start, and how base branches are kept current. Each host keeps its own Git settings in its daemon, so sessions an agent opens through the daemon follow them too. Since Step 2, the branch prefix and the archive settings are the account's, the same on every Mac (see "Account-wide fields"); the rest stay each host's own. Archiving also learns to warn before it removes work that exists only on this machine: uncommitted files, and commits not on origin.
 
 ## User journey
 
@@ -64,6 +64,19 @@ Settings gains a **Git** page under App: how new sessions name and start their b
 - [x] "Fetch from origin": 5 min (default), 15 min, Manually. Projects on that host fetch their base branch at that interval; Manually never fetches on a timer (connecting to the host and a session's PR merging still fetch).
 - [x] "Fast-forward base branches automatically" (default off): after a fetch finds the base branch only behind origin, moonlet pulls it as the ↓ chip would, with the chip's toast ("Pulled 3 commits into main. New sessions start from …"). A diverged branch keeps its chip.
 
+### Account-wide fields (Step 2)
+
+Decided by the user on 2026-12-19, with how they count set by security review: the branch prefix and the archive settings are the account's, kept in the account log (X68) as two records under the one id `git`. Every other field (`start_from`, `stage_all`, `draft_prs`, `fetch_minutes`, `fast_forward_base`, `auto_fix_prs`) stays in each host's `git.toml` and never goes to another Mac.
+
+- [x] `git_defaults` holds `branch_prefix`. Every member's change counts, and per field the latest stamp wins, as for a workspace. A prefix git would refuse, or longer than 100 characters, is refused when set, and reads as never set when another member's log holds one. (`moonlet-core` `session/account.rs` `the_branch_prefix_counts_from_every_member_and_the_latest_wins`, `a_branch_prefix_that_does_not_fit_is_refused_and_reads_as_never_set`)
+- [x] `git_archive` holds `archive_worktree`, `archive_branch`, `delete_remote_branch`, `warn_unpushed`, `archive_on_merge` and `archive_on_close`. These remove worktrees and branches, on origin too, and can turn off the warning about unpushed work, so the record acts as a permission (X89) and is handled as a setup approval (X60) is: it counts from the central host alone, also before the central host referees permissions, when it counts from nobody. A value outside a menu's choices, or a switch that is not `true` or `false`, is refused, never taken by the central host, and reads as never set. (`an_archive_setting_that_does_not_fit_is_refused_and_never_taken`, `an_archive_setting_made_before_the_central_host_referees_counts_only_once_it_is_taken`)
+- [x] An archive field a member's log holds counts on no Mac, not even that member, until the central host made it its own; nor can a member put one into `git_defaults`. (`an_archive_setting_a_member_writes_counts_on_no_mac_not_even_its_own`)
+- [x] The asked path: an archive field changed in a member's app is written to its log and asked of its central host (`account.sync`'s `asks`), which makes it its own; from then it counts on every Mac. The central host's own change counts at once. (`an_archive_setting_asked_of_the_central_host_and_made_its_own_counts_everywhere`; `moonletd/tests/account.rs` `account_git_settings_set_in_a_members_app_reach_the_central_host`)
+- [x] A host's settings, as `git.settings`, new sessions, archiving and auto-archive read them, are its own `git.toml` with the account's fields on top where the account has one that counts; where it has none, the host's own value stands. (`a_per_host_git_setting_never_reaches_another_mac`)
+- [x] `git.set_settings` sends the account-wide fields to the account, for this Mac's app only, and writes the rest to `git.toml`. The whole patch is checked first, so nothing is saved when any of it is wrong. Every app of a host hears `git.settings_changed` after a change made here and after one taken from another member. (`account_git_settings_set_in_a_members_app_reach_the_central_host`)
+- [x] Per-host fields stay per host: a change to `auto_fix_prs` on one Mac never reaches another. (`a_per_host_git_setting_never_reaches_another_mac`, `account_git_settings_set_in_a_members_app_reach_the_central_host`)
+- [ ] The upgrade: a host's own non-default values for these fields are not lost silently on the first start after the upgrade. Open: waits for the user's decision on how.
+
 ## UI
 
 As the design (`Settings · Git` and `Archive prompt · unpushed work`): page heading with the host switch on the right; four sections of cards. The prefix row is a two-column grid (label and hint, input with preview); "Start new branches from" is two radio cards; the rest are rows with a segmented control, a select or a switch.
@@ -99,6 +112,7 @@ As the design (`Settings · Git` and `Archive prompt · unpushed work`): page he
 
   Missing keys take their defaults. A file that does not parse gives the defaults; saving rewrites it.
 - `.moonlet/config.toml` gains `branch_prefix`.
+- The account log (`~/.moonlet/account.json`, X68) holds the account-wide fields: `git_defaults` and `git_archive`, id `git`. See "Account-wide fields".
 
 ## Security considerations
 
