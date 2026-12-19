@@ -837,4 +837,48 @@ mod tests {
         });
         assert_eq!(store.get(&blob), Some(b"abc".to_vec()));
     }
+
+    #[test]
+    fn a_kind_is_found_by_its_exact_name() {
+        assert_eq!(kind("wiki").map(|k| k.name), Some("wiki"));
+        for name in ["team", "", "Wiki", "wiki ", "wiki/"] {
+            assert!(kind(name).is_none(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn the_wiki_merges_the_lines_of_its_root_index_only() {
+        for (path, merges) in [("index.md", true), ("team/index.md", false), ("INDEX.md", false), ("team/a.md", false), ("projects/shop/index.md", false), ("", false)] {
+            assert_eq!((WIKI.merges_lines)(path), merges, "{path:?}");
+        }
+    }
+
+    #[test]
+    fn the_wiki_carries_pages_and_set_aside_copies_and_no_other_file() {
+        let aside = "conflicts/0123456789abcdef.md";
+        let shop = vec!["shop".to_string()];
+        // (path, carried whatever the projects, carried when `shop` is known, carried when no project is)
+        for (path, any, with_shop, with_none) in [
+            ("index.md", true, true, true),
+            ("team/a.md", true, true, true),
+            ("projects/shop/a.md", true, true, false),
+            (aside, true, true, true),
+            ("team/.hidden.md", false, false, false),
+            (".git/config", false, false, false),
+            ("team/a/b.md", false, false, false),
+            ("team/a.txt", false, false, false),
+            ("conflicts/short.md", false, false, false),
+            ("", false, false, false),
+        ] {
+            assert_eq!((WIKI.is_file)(path), any, "is_file {path:?}");
+            assert_eq!((WIKI.is_known_file)(path, &shop), with_shop, "is_known_file with shop {path:?}");
+            assert_eq!((WIKI.is_known_file)(path, &[]), with_none, "is_known_file with none {path:?}");
+        }
+    }
+
+    #[test]
+    fn the_wiki_keeps_days_and_is_called_this_wiki() {
+        assert!(WIKI.keeps_days);
+        assert_eq!(WIKI.called, "this wiki");
+    }
 }
