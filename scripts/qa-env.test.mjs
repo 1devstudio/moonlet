@@ -53,6 +53,9 @@ async function answers(port) {
   }
 }
 
+// A start time that is not a live process's: as when a pid has been used again.
+const ANOTHER_START = "Mon Jan  1 00:00:00 2001";
+
 // Even a run a broken guard lets through stays off the default ports.
 const anyPort = (port) => ["--listener-port", String(port)];
 
@@ -412,8 +415,8 @@ test("status does not take another process on up's old pid for a running up", as
   const wt = checkout(dir, home);
   const root = path.join(dir, "run");
   qa(home, ["up", "--root", root, "--worktree", wt, "--no-build", "--no-app", "--no-phones", ...anyPort(await freePort()), "--node", process.execPath]);
-  // An up killed part way leaves "running"; its pid now belongs to this test's node.
-  fs.writeFileSync(path.join(root, "up.status"), `up: running, pid ${process.pid}, since 2026-12-07 01:00:00\n`);
+  // An up killed part way leaves "running"; its pid now belongs to this test's node, which started later.
+  fs.writeFileSync(path.join(root, "up.status"), `up: running, pid ${process.pid} (started ${ANOTHER_START}), since 2026-12-07 01:00:00\n`);
   const status = qa(home, ["status", "--root", root]);
   assert.match(status.out, new RegExp(`up: stopped part way, with no result \\(pid ${process.pid} is gone\\)`));
 });
@@ -1124,8 +1127,6 @@ async function appRun(t, { start } = {}) {
   fs.writeFileSync(path.join(dir, "wd-session.txt"), "s1");
   return { dir, app, stopped: () => fs.existsSync(path.join(dir, "STOPPED")) };
 }
-// A pid's start time that is not the app's: a process that came after it, on the same pid.
-const ANOTHER_START = "Mon Jan  1 00:00:00 2001";
 
 // A WebDriver server for guard.mjs: document.hasFocus() is `focus`, or the request fails.
 async function focusWebDriver(t, focus) {
