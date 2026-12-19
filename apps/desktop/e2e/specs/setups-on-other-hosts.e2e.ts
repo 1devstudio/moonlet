@@ -6,6 +6,7 @@
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import { $, browser, expect } from "@wdio/globals";
 import { accountSnapshot, BIN_DIR, closeSettings, fill, openSettings, restoreAccount, rpc, sel, socketRpc, world } from "../fixtures";
@@ -26,6 +27,9 @@ const dialog = '//div[@role="dialog"][@aria-label="Add host"]';
 
 const centralApp = <T>(method: string, params: object = {}) => socketRpc<T>(sock, env, method, params, readFileSync(join(home, "run", "app-token"), "utf8").trim());
 
+/** The account's id of studio-mini's setup of `command`. */
+const setupId = (command: string) => `${MINI}|${identity.origin}|${identity.root}|${command}`;
+
 /** studio-mini's setup records, as its daemon writes them into the account. */
 function studioMiniReports() {
   const log = `${MINI}.bbbbbb`;
@@ -33,12 +37,60 @@ function studioMiniReports() {
   const at = Date.now();
   const set = (kind: string, id: string, field: string, value: unknown) => ({ stamp: { ms: at, n: seq, member: log }, seq: ++seq, kind, id, op: { set: { field, value } } });
   const setup = (command: string, fields: Record<string, unknown>) =>
-    Object.entries({ project: "shop", identity, command, ...fields }).map(([f, v]) => set("setup", `${MINI}|${identity.origin}|${identity.root}|${command}`, f, v));
+    Object.entries({ project: "shop", identity, command, ...fields }).map(([f, v]) => set("setup", setupId(command), f, v));
   return [
     set("member", log, "name", "studio-mini"),
     ...setup(WAITING, { state: "waiting" }),
     ...setup(FAILED, { state: "failed", exit: 3, line: "ERR_PNPM_FETCH_404 left-pad" }),
   ];
+}
+
+/** A port free on ::1 now, so the central host keeps it across a restart. */
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const s = createServer().listen(0, "::1", () => {
+      const { port } = s.address() as { port: number };
+      s.close(() => resolve(port));
+    });
+    s.on("error", reject);
+  });
+}
+
+/** studio-mini's setups end on the central host, as its daemon reports a
+ *  setup that ran (state `ready`), and this Mac's account copy takes that
+ *  before the link goes. Otherwise the failed one stays in the copy, and
+ *  the app asks about it at the start of every later spec file. The
+ *  central host reads its account at start, so it restarts on its port. */
+async function endStudioMiniSetups() {
+  try {
+    execFileSync(join(BIN_DIR, "moonlet"), ["rpc", "daemon.shutdown", "{}"], { env, stdio: "pipe" });
+  } catch {
+    // Already gone.
+  }
+  const stopped = () => {
+    try {
+      execFileSync(join(BIN_DIR, "moonletd"), ["status"], { env, stdio: "pipe" });
+      return false;
+    } catch {
+      return true;
+    }
+  };
+  await browser.waitUntil(stopped, { timeout: 10_000, timeoutMsg: "the central host did not stop" });
+  const file = join(home, "account.json");
+  const account = JSON.parse(readFileSync(file, "utf8")) as { changes: object[] };
+  const log = `${MINI}.bbbbbb`;
+  let seq = Math.max(0, ...(account.changes as { seq: number; stamp: { member: string } }[]).filter((c) => c.stamp.member === log).map((c) => c.seq));
+  const at = Date.now();
+  for (const command of [WAITING, FAILED]) {
+    seq += 1;
+    account.changes.push({ stamp: { ms: at, n: seq, member: log }, seq, kind: "setup", id: setupId(command), op: { set: { field: "state", value: "ready" } } });
+  }
+  writeFileSync(file, JSON.stringify(account));
+  execFileSync(join(BIN_DIR, "moonletd"), ["start"], { env, stdio: "pipe" });
+  await browser.waitUntil(() => !rpc<{ project: string }[]>(w, "exec.setups", { all: true }).some((s) => s.project === "shop"), {
+    timeout: 60_000,
+    timeoutMsg: "studio-mini's setups are still listed on this Mac, so later spec files will be asked about them",
+  });
 }
 
 interface Listed {
@@ -52,16 +104,18 @@ describe("setups waiting on another member (X60)", () => {
   let name = "";
   let shared = { workspaces: [] as string[], sections: [] as string[] };
 
-  before(() => {
+  before(async () => {
     shared = accountSnapshot(w);
     mkdirSync(home, { recursive: true });
-    writeFileSync(join(home, "mobile.json"), '{ "enabled": true, "port": 0 }\n');
+    writeFileSync(join(home, "mobile.json"), `{ "enabled": true, "port": ${await freePort()} }\n`);
     writeFileSync(join(home, "link.json"), JSON.stringify({ central: null, worker: { id: CENTRAL, name: "central", enabled: false } }));
     writeFileSync(join(home, "account.json"), JSON.stringify({ member: `${CENTRAL}.aaaaaa`, changes: studioMiniReports() }));
     execFileSync(join(BIN_DIR, "moonletd"), ["start"], { env, stdio: "pipe" });
   });
 
   after(async () => {
+    // Its failure is the spec's, once the rest is cleaned up.
+    const ended = await endStudioMiniSetups().then(() => null, (e: unknown) => e);
     // The app's daemon keeps link.json across specs: leave none.
     await openSettings("Hosts");
     if (name && (await $(`button[title="Remove ${name}"]`).isExisting())) await $(`button[title="Remove ${name}"]`).click();
@@ -72,6 +126,7 @@ describe("setups waiting on another member (X60)", () => {
       // Already gone.
     }
     restoreAccount(w, shared);
+    if (ended) throw ended;
   });
 
   it("asks on this Mac about the setups of a host with no app, and approves one for the account", async () => {

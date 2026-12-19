@@ -1,13 +1,17 @@
 // The Jobs tab (X62): a routed command is a job of its session, listed with
-// its output, opened as a tab, and stopped from the panel.
+// its output, opened as a tab, and stopped from the panel. It has a project of
+// its own: an approval of heavy commands is kept for good, by project, and
+// routing.e2e.ts needs e2e-repo without one.
 
-import { spawn } from "node:child_process";
-import { chmodSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { $, browser, expect } from "@wdio/globals";
-import { BIN_DIR, CONFIG, SESSION, daemonSock, projectId, resetConfig, rpc, sel, socketRpc, world } from "../fixtures";
+import { BIN_DIR, CONFIG, daemonSock, rpc, sel, socketRpc, world } from "../fixtures";
 
 const w = world();
+const repo = join(w.root, "jobs-repo");
+const SESSION = "Build the shop";
 const panel = '//*[@id="right-tabpanel"]';
 const row = (command: string) => `${panel}//div[@role="button"][@data-job=${JSON.stringify(command)}]`;
 const HEAVY = `${CONFIG}\n[heavy]\ncommands = ["./job.sh"]\n`;
@@ -18,6 +22,7 @@ echo "warn: slow disk" >&2
 if [ "$1" = slow ]; then sleep 60; fi
 `;
 
+let project: { id: string };
 let session: { id: string; path: string };
 
 /** Runs \`./job.sh\` in the session as Claude Code's hook has it run, and gives its exit status. */
@@ -39,12 +44,17 @@ const jsClick = (xpath: string) =>
 
 describe("jobs", () => {
   before(async () => {
-    session = rpc<{ id: string; name: string; path: string }[]>(w, "session.list", {}).find((s) => s.name === SESSION)!;
-    writeFileSync(join(session.path, "job.sh"), JOB);
-    chmodSync(join(session.path, "job.sh"), 0o755);
     // The worktree's own config decides what is routed; the project's is what gets approved.
-    writeFileSync(join(session.path, ".moonlet", "config.toml"), HEAVY);
-    resetConfig(w, HEAVY);
+    mkdirSync(join(repo, ".moonlet"), { recursive: true });
+    writeFileSync(join(repo, ".moonlet", "config.toml"), HEAVY);
+    writeFileSync(join(repo, "job.sh"), JOB);
+    chmodSync(join(repo, "job.sh"), 0o755);
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, env: w.env, stdio: "pipe" });
+    git("init", "-q", "-b", "main");
+    git("add", "-A");
+    git("-c", "user.email=e2e@moonlet.test", "-c", "user.name=e2e", "commit", "-qm", "init");
+    project = rpc<{ id: string }>(w, "project.add", { path: repo });
+    session = rpc<{ id: string; path: string }>(w, "session.create", { project_id: project.id, name: SESSION, agent: "none" });
     // Only the app approves (X62), so through the app's own connection.
     const approved = await browser.executeAsync((project: string, done: (r: unknown) => void) => {
       const tauri = (window as unknown as { __TAURI__: { core: { invoke(cmd: string, args: object): Promise<unknown> } } }).__TAURI__;
@@ -52,15 +62,14 @@ describe("jobs", () => {
         () => done(true),
         (e) => done(String(e?.message ?? e)),
       );
-    }, projectId(w));
+    }, project.id);
     expect(approved).toBe(true);
     await $(sel.sessionRow(SESSION)).click();
   });
 
   after(() => {
-    writeFileSync(join(session.path, ".moonlet", "config.toml"), CONFIG);
-    rmSync(join(session.path, "job.sh"), { force: true });
-    resetConfig(w, CONFIG);
+    if (session) rpc(w, "session.archive", { id: session.id });
+    if (project) rpc(w, "project.remove", { id: project.id });
   });
 
   it("the Jobs tab lists the job and opens its output", async () => {

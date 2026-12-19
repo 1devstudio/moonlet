@@ -2,7 +2,7 @@
 // that can never start a real agent, and helpers the specs share.
 
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { $, browser, expect } from "@wdio/globals";
@@ -146,6 +146,7 @@ function seed(w: World) {
   execFileSync(join(BIN_DIR, "moonletd"), ["start"], { env: w.env, stdio: "pipe" });
   const project = rpc<{ id: string }>(w, "project.add", { path: w.repo });
   rpc(w, "session.create", { project_id: project.id, name: SESSION, agent: "none" });
+  takeBaseline(w);
 }
 
 export function tearDown(w: World) {
@@ -219,18 +220,224 @@ export function accountSnapshot(w: World): { workspaces: string[]; sections: str
 
 /** Removes the workspaces and sections the app's daemon got since `before`,
  * once it is no longer linked, so the next spec sees only its own. */
-export function restoreAccount(w: World, before: { workspaces: string[]; sections: string[] }) {
+export function restoreAccount(w: World, before: { workspaces: string[]; sections: string[] }): string[] {
+  const refused: string[] = [];
   // One that cannot go (a section with live sessions, say) stays, and the
   // rest still go: a cleanup never fails the spec it follows.
   const tryRpc = (method: string, id: string) => {
     try {
       rpc(w, method, { id });
     } catch (e) {
+      refused.push(`${method} ${id}: ${e}`);
       console.warn(`restoreAccount: ${method} ${id}: ${e}`);
     }
   };
   for (const s of rpc<{ id: string }[]>(w, "section.list", {})) if (!before.sections.includes(s.id)) tryRpc("section.delete", s.id);
   for (const ws of rpc<{ id: string }[]>(w, "workspace.list", {})) if (!before.workspaces.includes(ws.id)) tryRpc("workspace.delete", ws.id);
+  return refused;
+}
+
+/** The app's daemon as `setUp` left it: what every spec file starts from. */
+interface Baseline {
+  workspaces: string[];
+  sections: string[];
+  /** The sections of each workspace, by its id. */
+  sectionsOf: Record<string, string[]>;
+  projects: string[];
+  /** Each session's saved tabs (`session.update`'s layout), by id. */
+  layouts: Record<string, unknown>;
+  defaults: Record<string, string>;
+  linked: boolean;
+}
+
+const baselineFile = (w: World) => join(w.root, "baseline.json");
+const readBaseline = (w: World) => JSON.parse(readFileSync(baselineFile(w), "utf8")) as Baseline;
+
+const sectionsOf = (w: World) => Object.fromEntries(rpc<{ id: string; section_ids: string[] }[]>(w, "workspace.list", {}).map((x) => [x.id, x.section_ids]));
+
+function takeBaseline(w: World) {
+  const baseline: Baseline = {
+    ...accountSnapshot(w),
+    sectionsOf: sectionsOf(w),
+    projects: rpc<{ id: string }[]>(w, "project.list", {}).map((p) => p.id),
+    layouts: Object.fromEntries(rpc<{ id: string; layout?: unknown }[]>(w, "session.list", {}).map((s) => [s.id, s.layout ?? null])),
+    defaults: rpc<Record<string, string>>(w, "claude.defaults", {}),
+    linked: rpc<{ central: unknown }>(w, "link.get", {}).central != null,
+  };
+  writeFileSync(baselineFile(w), JSON.stringify(baseline));
+}
+
+/** Puts the world back as `setUp` left it: what every spec file starts from
+ *  (wdio.conf.ts), so a spec that failed midway leaves nothing for the next.
+ *  It throws when it cannot. The app's page is gone while the daemon and the
+ *  window's saved state are put back, as the app saves both again on its
+ *  own: a session's tabs 600 ms after it loads them, its state whenever it
+ *  changes. */
+export async function resetWorld(w: World) {
+  await leaveApp();
+  resetToBaseline(w);
+  await browser.execute((keys: Record<string, string>) => {
+    for (const k of Object.keys(localStorage)) if (k.startsWith("moonlet.")) localStorage.removeItem(k);
+    for (const [k, v] of Object.entries(keys)) localStorage.setItem(k, v);
+  }, WINDOW_STATE);
+  await openApp();
+}
+
+/** The window's saved state at the start of every spec file: the app's own
+ *  defaults, written out. localStorage outlives a run, so what an earlier
+ *  run left there is no baseline. Every other `moonlet.*` key is unset. */
+const WINDOW_STATE: Record<string, string> = {
+  "moonlet.ui": JSON.stringify({
+    selected: null,
+    sidebarWidth: 280,
+    rightWidth: 380,
+    rightOpen: true,
+    sidebarOpen: true,
+    rightTab: "files",
+    collapsed: {},
+    changesView: "tree",
+    workspace: null,
+    lastSession: {},
+    mode: {},
+  }),
+  "moonlet.settings": JSON.stringify({
+    term: { fontFamily: '"JetBrains Mono", "SF Mono", Menlo, Monaco, monospace', fontSize: 13, optionIsMeta: true, allowOsc52: false, classicPrompt: false, webgl: true },
+    notifyWhenFocused: false,
+    defaultMode: "manual",
+    sounds: { blocked: "Glass", done: "Hero", error: "Basso" },
+    toolCalls: "collapsed",
+    shortcuts: {},
+    planApproveMode: "auto",
+    editorTheme: "dark-plus",
+    autoUpdateCheck: true,
+  }),
+};
+
+/** Navigates the window and waits until the page at `url` is the one there.
+ *  The driver does not wait for the load, so the old page may still answer.
+ *  `getUrl` asks in one call; `execute` takes two, and waits 30 s for its
+ *  answer when the page changes between them. */
+async function goTo(url: string) {
+  await browser.url(url);
+  await browser.waitUntil(async () => (await browser.getUrl()) === url, { timeout: 30_000, timeoutMsg: `the window did not load ${url}` });
+}
+
+/** Removes the hosts a spec added to the app (Settings > Hosts). The app keeps
+ *  them itself, not its daemon, and one left there keeps the next spec from
+ *  pairing a host of the same name. It throws when one stays. */
+async function removeHosts() {
+  const left = await browser.executeAsync((done: (left: string[]) => void) => {
+    const { invoke } = (window as unknown as { __TAURI__: { core: { invoke<T>(cmd: string, args?: object): Promise<T> } } }).__TAURI__.core;
+    const added = async () => (await invoke<{ id: string }[]>("host_list")).map((h) => h.id).filter((id) => id !== "local");
+    void (async () => {
+      const refused: string[] = [];
+      for (const id of await added()) await invoke("host_remove", { id }).catch((e) => refused.push(`${id}: ${e?.message ?? e}`));
+      const still = await added();
+      done(still.length ? [...still, ...refused] : []);
+    })().catch((e) => done([String(e?.message ?? e)]));
+  });
+  if (left.length) throw new Error(`the reset could not remove the hosts an earlier spec added: ${left.join(", ")}`);
+}
+
+/** Leaves the app for a page of its origin that runs no script, its style
+ *  sheet: localStorage is the app's there, and no app is left to write. A
+ *  reset that failed has left the window there already. */
+async function leaveApp() {
+  if (new URL(await browser.getUrl()).pathname.endsWith(".css")) return;
+  await $('link[rel="stylesheet"]').waitForExist({ timeout: 30_000 });
+  await removeHosts();
+  await goTo(await browser.execute(() => document.querySelector<HTMLLinkElement>('link[rel="stylesheet"]')!.href));
+}
+
+/** Loads the app again, from `leaveApp`'s page, until it shows its workspace. */
+async function openApp() {
+  await goTo(await browser.execute(() => new URL("/", location.href).href));
+  await $('button[aria-label^="Switch workspace, current: "]').waitForExist({ timeout: 30_000 });
+}
+
+/** Puts the app's daemon back as `setUp` left it: no link to another daemon,
+ *  no session, project, section or workspace added since, the first
+ *  sessions' tabs and the defaults of a new session as they were. It throws
+ *  when something added since is still there. An added session is archived
+ *  and its worktree kept, and removing a project deletes none of its files.
+ *  No file under the world's home is touched either: the team wiki
+ *  (team-wiki.e2e.ts) lives there, in the first workspace, which the
+ *  baseline keeps. A default set since the start cannot be unset over the
+ *  socket, so it is only reported. Nor can an approval of a project's heavy
+ *  commands, or a host that was once a member of the account: a spec that
+ *  approves has a project of its own (jobs.e2e.ts), and one that reads the
+ *  hosts finds its row by what it is (routing.e2e.ts). */
+export function resetToBaseline(w: World) {
+  const baseline = readBaseline(w);
+  // One that cannot go does not keep the rest: what is left is checked below.
+  const refused: string[] = [];
+  const attempt = (method: string, params: { id: string; remove_worktree?: boolean }) => {
+    try {
+      rpc(w, method, params);
+    } catch (e) {
+      refused.push(`${method} ${params.id}: ${e}`);
+    }
+  };
+  const addedSessions = () => rpc<{ id: string; archived?: boolean }[]>(w, "session.list", {}).filter((s) => !s.archived && !(s.id in baseline.layouts));
+  const addedProjects = () => rpc<{ id: string }[]>(w, "project.list", {}).filter((p) => !baseline.projects.includes(p.id));
+  if (!baseline.linked && rpc<{ central: unknown }>(w, "link.get", {}).central != null) rpc(w, "link.set", { central: null });
+  // The sessions first: a project with a live one cannot be removed, nor its
+  // section and workspace.
+  for (const s of addedSessions()) attempt("session.archive", { id: s.id, remove_worktree: false });
+  for (const p of addedProjects()) attempt("project.remove", { id: p.id });
+  // A first section a spec moved into a workspace it made goes home, as a
+  // workspace with a section in it cannot be deleted.
+  const held = sectionsOf(w);
+  for (const [home, ids] of Object.entries(baseline.sectionsOf)) {
+    for (const id of ids) if (!held[home]?.includes(id) && Object.values(held).some((x) => x.includes(id))) rpc(w, "section.move", { id, workspace_id: home });
+  }
+  refused.push(...restoreAccount(w, baseline));
+  // A Mac or phone a spec paired: none was paired at the start (seed).
+  const devices = unpairDevices(w);
+  const account = accountSnapshot(w);
+  const left = [
+    ...devices.left,
+    ...addedSessions().map((s) => `session ${s.id}`),
+    ...addedProjects().map((p) => `project ${p.id}`),
+    ...account.sections.filter((id) => !baseline.sections.includes(id)).map((id) => `section ${id}`),
+    ...account.workspaces.filter((id) => !baseline.workspaces.includes(id)).map((id) => `workspace ${id}`),
+  ];
+  refused.push(...devices.refused);
+  if (left.length) throw new Error(`the reset could not remove what an earlier spec added: ${left.join(", ")}\n${refused.join("\n")}`);
+  // A tab a spec left open (a job's output, say) is saved with its session
+  // and opens again in the next spec's window. Back to the tabs the session
+  // had, or to none: the app adds the session's live terminals itself.
+  for (const s of rpc<{ id: string; layout?: unknown }[]>(w, "session.list", {})) {
+    if (!(s.id in baseline.layouts)) continue;
+    const layout = baseline.layouts[s.id] ?? { tabs: [], active: null, focused: null };
+    if (JSON.stringify(s.layout ?? null) !== JSON.stringify(baseline.layouts[s.id])) rpc(w, "session.update", { id: s.id, layout });
+  }
+  const now = rpc<Record<string, string>>(w, "claude.defaults", {});
+  const back = Object.fromEntries(Object.entries(baseline.defaults).filter(([k, v]) => now[k] !== v));
+  if (Object.keys(back).length) rpc(w, "claude.set_defaults", back);
+  const stuck = Object.keys(now).filter((k) => !(k in baseline.defaults));
+  if (stuck.length) console.warn(`resetToBaseline: the default ${stuck.join(", ")} of a new session was set since the start and stays`);
+}
+
+/** Removes the devices paired with the app's daemon that `which` picks (all by
+ *  default), as Settings does: a Mac paired once stays listed as an offline
+ *  host after its daemon stops (the wiki's sync line counts it, X142). A cloud
+ *  machine's device is not listed here; cloud-workers removes its machines.
+ *  `left` is what is still paired after, `refused` why one did not go. */
+export function unpairDevices(w: World, which: (d: { id: string; name: string }) => boolean = () => true): { left: string[]; refused: string[] } {
+  type Device = { id: string; name: string };
+  const paired = () => rpc<{ devices: Device[] }>(w, "mobile.status", {}).devices.filter(which);
+  const refused: string[] = [];
+  for (const d of paired()) {
+    // Removing a Mac also removes the worker links it asked for.
+    if (!paired().some((x) => x.id === d.id)) continue;
+    try {
+      rpc(w, "mobile.revoke", { id: d.id });
+    } catch (e) {
+      refused.push(`mobile.revoke ${d.name} (${d.id}): ${e}`);
+    }
+  }
+  return { left: paired().map((d) => `paired device ${d.name} (${d.id})`), refused };
 }
 
 /** One JSON frame of the daemon's protocol: `[u32 len][u8 kind 1][json]`. */
@@ -286,9 +493,7 @@ export function daemonSock(w: World): string {
 export const projectId = (w: World) => rpc<{ id: string; name: string }[]>(w, "project.list", {}).find((p) => p.name === PROJECT)!.id;
 
 /** Puts `text` on disk and, when it parses, tells the app through a no-op
- *  save (which emits `projects.changed`), so the Run button refetches. The
- *  specs avoid reloading the window: after a second reload the embedded
- *  driver's typing no longer reaches React. */
+ *  save (which emits `projects.changed`), so the Run button refetches. */
 export function resetConfig(w: World, text: string) {
   writeConfig(w, text);
   const id = projectId(w);

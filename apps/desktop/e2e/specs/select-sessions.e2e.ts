@@ -112,8 +112,12 @@ describe("Select several sessions (X106)", () => {
 
     await modClick(sel.sessionRow("Pick three"), { metaKey: true });
     await $(`${bar("1 selected")}//button[starts-with(normalize-space(), "Move to")]`).click();
-    // The item's text starts with the workspace mark's letter.
-    await $('//button[.//span[normalize-space()="Acme client"]]').click();
+    // The item's text starts with the workspace mark's letter. It is greyed
+    // until the app knows that Acme holds the project, and a click on it
+    // then does nothing.
+    const target = $('//button[.//span[normalize-space()="Acme client"]]');
+    await target.waitForEnabled();
+    await target.click();
 
     await expect($(sel.sessionRow("Pick three"))).not.toBeExisting({ wait: 10_000 });
     const moved = rpc<{ id: string; workspace_id: string }[]>(w, "session.list", {}).find((s) => s.id === ids["Pick three"]);

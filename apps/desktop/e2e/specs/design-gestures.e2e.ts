@@ -67,7 +67,17 @@ describe("Gestures on a design's canvas", () => {
   });
 
   it("zooms in on a pinch, smoothly and out of Fit", async () => {
-    const fitted = await percent();
+    // Comment opened the right rail, which narrows the canvas: the zoom counts once it fits beside it.
+    await expect($('//aside[@aria-label="Right rail"]')).toBeDisplayed();
+    let fitted = NaN;
+    await browser.waitUntil(
+      async () => {
+        const before = fitted;
+        fitted = await percent();
+        return fitted === before;
+      },
+      { interval: 500, timeoutMsg: "the fitted zoom kept changing" },
+    );
     // e^(50/100) ≈ 1.65 times the fitted zoom.
     await wheel([{ deltaY: -50, ctrlKey: true }]);
     await expect(fit()).toHaveAttribute("aria-pressed", "false");

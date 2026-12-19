@@ -18,6 +18,15 @@ const cloudJson = () => {
 
 const allow = sel.settingsSwitch("Allow connections from my tailnet");
 
+/** Waits until the open page has loaded and no save of it is running: its form
+ *  is disabled until then. cloud.json is written before the page has the
+ *  daemon's reply, and a page that is still saving is not left: the click on
+ *  another page does nothing (settingsNavigation.ts). */
+const formReady = (page: string) =>
+  browser.waitUntil(() => browser.execute(() => !!document.querySelector('[aria-label="Settings"] fieldset:enabled')), {
+    timeoutMsg: `the ${page} form never finished loading or saving`,
+  });
+
 describe("cloud workers", () => {
   after(async () => {
     // Fake machines are scratch daemons: none outlives the spec.
@@ -53,6 +62,7 @@ describe("cloud workers", () => {
     expect(saved.providers).toEqual({ fake: {} });
     expect(saved.tailscale).toEqual({ mode: "oauth", client_id: "kD3fQx7CNTRL", client_secret: "", auth_key: "", tag: "tag:shop-worker" });
     await expect($(sel.text("No machines"))).toBeDisplayed();
+    await formReady("Cloud workers");
     // Out of range: the field says so and Save waits.
     await fill(sel.settingsField("At most"), "0");
     await expect($(sel.text("At least 1 machine."))).toBeDisplayed();
@@ -80,6 +90,7 @@ describe("cloud workers", () => {
     await $(sel.settingsButton("Save")).click();
     await browser.waitUntil(() => Object.values(cloudJson()?.projects ?? {}).length === 1, { timeoutMsg: "the project's setting never reached cloud.json" });
     expect(Object.values(cloudJson().projects)).toEqual([{ overflow: true, provider: "fake", type: "small", location: "here", image: "none" }]);
+    await formReady("Project settings");
   });
 
   it("Start a machine shows Starting, then Ready", async () => {
@@ -91,9 +102,7 @@ describe("cloud workers", () => {
     mkdirSync(w.env.MOONLET_CLOUD_FAKE, { recursive: true });
     writeFileSync(join(w.env.MOONLET_CLOUD_FAKE, "slow-create"), "3000");
     await $(sel.navEntry(PROJECT)).click();
-    await browser.waitUntil(() => browser.execute(() => !!document.querySelector('[aria-label="Settings"] fieldset:enabled')), {
-      timeoutMsg: "Project settings form never finished loading",
-    });
+    await formReady("Project settings");
     await $(sel.settingsButton("Start a machine")).click();
     const started = $(`//*[starts-with(normalize-space(), "Starting moonlet-${PROJECT}-")]`);
     await expect(started).toBeDisplayed();

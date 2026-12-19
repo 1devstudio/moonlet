@@ -14,7 +14,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { join } from "node:path";
 import { $, browser, expect } from "@wdio/globals";
 import { within } from "../design";
-import { PROJECT, rpc, sel, world } from "../fixtures";
+import { PROJECT, rpc, sel, showPage, world } from "../fixtures";
 
 const w = world();
 const FAKE = join(w.root, "bin", "claude");
@@ -88,6 +88,10 @@ describe("Build it and the Designs index", () => {
     await mode("Design").click();
     await $(`//nav[@aria-label="Designs"]//button[.//span[normalize-space()="Settings page"]]`).click();
     await expect($('//section[@aria-label="Design · Settings page"]')).toBeDisplayed();
+    // Build it takes the pages as the window lists them at the click: their labels have to be there by then.
+    await showPage("Overview");
+    await expect($('button[aria-label="index.html"]')).toHaveText(expect.stringContaining("rows"));
+    await $('button[aria-label="index.html"]').click();
   });
 
   after(async () => {
