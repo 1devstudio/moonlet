@@ -45,6 +45,16 @@ async function freePort() {
   return port;
 }
 
+// Listens on the port as soon as whoever had it lets go: tries until it can, for 10 s at most.
+async function bindWhenFree(server, port) {
+  for (let i = 0; ; i++) {
+    const error = await new Promise((res) => { server.once("error", res); server.listen(port, "127.0.0.1", () => { server.off("error", res); res(null); }); });
+    if (!error) return;
+    assert.ok(error.code === "EADDRINUSE" && i < 100, `the listener did not give up port ${port}: ${error.message}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
 async function answers(port) {
   try {
     return (await fetch(`http://127.0.0.1:${port}/probe`)).status;
@@ -428,10 +438,9 @@ test("down fails, and says why, when a port of the run is still busy after it", 
   assert.equal(qa(home, up(root, port)).code, 0);
   // The listener goes, and another process takes its port before down runs.
   process.kill(Number(fs.readFileSync(path.join(root, "pids", "listener.pid"), "utf8")));
-  for (let i = 0; i < 50 && (await answers(port)) !== null; i++) await new Promise((r) => setTimeout(r, 100));
-  const other = net.createServer().listen(port, "127.0.0.1");
-  await new Promise((r) => other.once("listening", r));
+  const other = net.createServer();
   t.after(() => other.close());
+  await bindWhenFree(other, port);
   const r = qa(home, ["down", "--root", root]);
   assert.equal(r.code, 1, r.out);
   assert.match(r.out, new RegExp(`ports still busy: ${port} \\(not this run's processes\\)`));
