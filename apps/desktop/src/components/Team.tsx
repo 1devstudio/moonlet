@@ -18,18 +18,9 @@ import { Card, Row, Section, SwitchRow } from "./settings/controls";
 import { WorkspaceMark } from "./WorkspaceSwitcher";
 import { Button, Dialog, Empty, Field, IconButton, Pane, inputCls, ringCls, selectCls } from "./ui";
 
-/** Three z's, as the design draws a resting teammate. */
-function Zzz({ size = 14 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
-      <path d="M3 12h7l-7 8h7" />
-      <path d="M13 4h5l-5 6h5" />
-      <path d="M18 14h3l-3 4h3" />
-    </svg>
-  );
-}
-
 function RowEnd({ end }: { end: TeamEnd }) {
+  // A resting teammate's row ends with nothing: only work, a question, a pause or the limit shows.
+  if (end === "rest") return null;
   const label = END_LABEL[end];
   if (end === "working") {
     return (
@@ -44,7 +35,7 @@ function RowEnd({ end }: { end: TeamEnd }) {
   }
   return (
     <span role="img" aria-label={label} title={label} className={cx("flex shrink-0", end === "ask" ? "text-blocked" : "text-faint")}>
-      {end === "ask" ? <MessageCircleQuestion size={13} /> : end === "paused" ? <Pause size={13} /> : end === "limit" ? <CircleDollarSign size={13} /> : <Zzz />}
+      {end === "ask" ? <MessageCircleQuestion size={13} /> : end === "paused" ? <Pause size={13} /> : end === "limit" ? <CircleDollarSign size={13} /> : null}
     </span>
   );
 }

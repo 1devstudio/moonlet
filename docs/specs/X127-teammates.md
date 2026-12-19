@@ -79,7 +79,7 @@ Sidebar (pages of the `team` design)
 
 - [ ] `empty`: a workspace with no teammate shows **Team** with the **+** button and no rows. (The page's centre card with role buttons is not built in this phase.)
 - [ ] `index`: teammates are listed in the order hired, each with its mark (its initial on its colour), name and role.
-- [ ] `index`: a teammate's row ends with one icon: working dots while its chat runs a turn, a question bubble when it waits for an answer (m49), zzz when it rests (m65), a pause icon when paused.
+- [ ] `index`: a teammate's row ends with one icon: working dots while its chat runs a turn, a question bubble when it waits for an answer (m49), a pause icon when paused, a coin at the daily limit. A resting teammate's row ends with no icon.
 - [ ] `hire`: Hire is disabled until the name and the role are filled in; the projects field (m355, m356) is a dropdown listing the workspace's projects, with "All projects" picked at first. The dialog also picks the permission mode of the teammate's sessions, Accept edits at first, whatever role is picked.
 - [ ] `hire`: the eight roles (m305) each fill in the role and what the teammate does; Blank leaves both to the user. A new teammate's mark takes the next of the five colours.
 - [ ] `index`: the teammate's page header (m136) shows its mark, name, and "<role> · <workspace> workspace · <projects>", with Pause and, under More, Let go. `paused`: Pause reads Resume.
