@@ -800,15 +800,21 @@ async fn mini_takes(mini: &Daemon, heavy: bool) {
 }
 
 /// Waits until `member` counts studio-mini among the hosts that take heavy
-/// commands, and reaches it: its link to the central host is up and its own
-/// view of the account's worker settings has studio-mini's switch on.
-/// `mini_takes` waits only for studio-mini's own switch; a command routed
-/// before the member knows leaves studio-mini out of its candidates and runs
-/// on the member itself ("every host is full ... Running on ... anyway").
+/// commands, and reaches it: its link to the central host is up, it knows
+/// the central host's account (the two things that make its `central_peer()`
+/// a link, which routing asks first), and its own view of the account's
+/// worker settings has studio-mini's switch on. `mini_takes` waits only for
+/// studio-mini's own switch; a command routed before the member knows leaves
+/// studio-mini out of its candidates and runs on the member itself ("every
+/// host is full ... Running on ... anyway"). It checks the link, the account
+/// and the settings view, not the live `worker.status` ask routing makes
+/// next, which no call on the member shows.
 async fn member_sees_mini_take(member: &Daemon) {
     within(Duration::from_secs(30), "the member sees studio-mini take heavy commands", || async {
         let info: Value = member.call("link.get", json!({})).await;
+        let account: Value = member.call("account.get", json!({})).await;
         info["state"]["kind"] == json!("connected")
+            && account["account"] == json!(MINI)
             && settings(member).await.iter().any(|(id, _, heavy, _)| id == MINI && *heavy)
     })
     .await;
