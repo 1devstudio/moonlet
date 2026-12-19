@@ -469,4 +469,67 @@ mod tests {
         h.mini.update_teammate(TeamUpdate { id: noa.id.clone(), paused: Some(true), ..Default::default() }, bin).unwrap();
         h.mini.let_go_teammate(&noa.id).unwrap();
     }
+
+    /// X127: turning team sync off leaves each host, as its own again, the
+    /// teammates it is the home of, which it changes as before; the others
+    /// are no longer listed there.
+    #[tokio::test]
+    async fn turning_team_sync_off_leaves_each_host_the_teammates_it_is_the_home_of() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        let mira = hire(&h.mini, "Mira");
+        let noa = hire(&h.book, "Noa");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        assert_eq!(h.air.list_team().len(), 2);
+        h.mini.set_team_sync(&ws(&h.mini), false).unwrap();
+        h.sync();
+        let listed = |m: &SessionManager| m.list_team().into_iter().map(|t| (t.id, t.home)).collect::<Vec<_>>();
+        assert_eq!(listed(&h.mini), [(mira.id.clone(), None)]);
+        assert_eq!(listed(&h.book), [(noa.id.clone(), None)]);
+        assert_eq!(listed(&h.air), []);
+        h.mini.update_teammate(TeamUpdate { id: mira.id.clone(), instructions: Some("Review every PR.".into()), ..Default::default() }, bin).unwrap();
+        assert_eq!(h.mini.list_team()[0].instructions, "Review every PR.");
+    }
+
+    /// X127: what a host changed of the teammates it is the home of while
+    /// team sync was off counts once it is on again: their fields, a pause,
+    /// their routines and a let-go.
+    #[tokio::test]
+    async fn edits_made_while_team_sync_was_off_count_when_it_is_on_again() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        let mira = hire(&h.mini, "Mira");
+        h.mini.update_teammate(TeamUpdate { id: mira.id.clone(), routines: Some(vec![routine("Stand-up", "9:00")]), ..Default::default() }, bin).unwrap();
+        let noa = hire(&h.book, "Noa");
+        let ivy = hire(&h.book, "Ivy");
+        let ws = ws(&h.mini);
+        h.mini.set_team_sync(&ws, true).unwrap();
+        h.sync();
+        h.mini.set_team_sync(&ws, false).unwrap();
+        h.sync();
+
+        let mut routines = h.mini.list_team()[0].routines.clone();
+        let standup = routines[0].id.clone();
+        routines[0].when = moonlet_proto::types::RoutineWhen::Schedule { at: "10:00".into() };
+        routines.push(routine("Retro", "16:00"));
+        let edit = TeamUpdate { id: mira.id.clone(), instructions: Some("Review every PR.".into()), paused: Some(true), routines: Some(routines), ..Default::default() };
+        h.mini.update_teammate(edit, bin).unwrap();
+        h.book.let_go_teammate(&ivy.id).unwrap();
+
+        h.mini.set_team_sync(&ws, true).unwrap();
+        h.sync();
+        for m in h.all() {
+            let team = m.list_team();
+            assert_eq!(team.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), [mira.id.as_str(), noa.id.as_str()]);
+            let t = &team[0];
+            assert_eq!((t.instructions.as_str(), t.paused), ("Review every PR.", true));
+            let r: Vec<(&str, &moonlet_proto::types::RoutineWhen)> = t.routines.iter().map(|r| (r.name.as_str(), &r.when)).collect();
+            assert_eq!(
+                r,
+                [("Stand-up", &moonlet_proto::types::RoutineWhen::Schedule { at: "10:00".into() }), ("Retro", &moonlet_proto::types::RoutineWhen::Schedule { at: "16:00".into() })]
+            );
+            assert_eq!(t.routines[0].id, standup);
+        }
+    }
 }
