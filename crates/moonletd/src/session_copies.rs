@@ -97,7 +97,36 @@ const CHAT_MAX: usize = moonlet_proto::MAX_FRAME_LEN - 64 * 1024;
 /// Whether `chats`, with the paths of their `transcripts`, are too long for
 /// one answer.
 pub fn too_long(chats: &[m::SessionCopyChat], transcripts: &[String]) -> bool {
-    serde_json::to_vec(&(chats, transcripts)).map_or(true, |json| json.len() > CHAT_MAX)
+    off_the_runtime(|| json_len(&(chats, transcripts))).is_none_or(|len| len > CHAT_MAX)
+}
+
+/// Runs `work`, long synchronous work such as going through a chat of many
+/// megabytes, so it does not hold up the runtime's other tasks: on a worker
+/// of a multi-thread runtime, the worker hands them on first. Elsewhere,
+/// as on a current-thread runtime where that is not possible, it just runs.
+pub fn off_the_runtime<R>(work: impl FnOnce() -> R) -> R {
+    match tokio::runtime::Handle::try_current() {
+        Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => tokio::task::block_in_place(work),
+        _ => work(),
+    }
+}
+
+/// How many bytes `serde_json::to_vec` would make of `value`, counted
+/// without building them: a chat can be many megabytes (X73).
+fn json_len<T: Serialize + ?Sized>(value: &T) -> Option<usize> {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, value).ok()?;
+    Some(count.0)
 }
 
 /// How many bytes of a transcript file go in one `session.transcript`.
@@ -3107,6 +3136,40 @@ mod tests {
         // About 10 KB of paths still fit, 120 KB do not.
         assert!(!too_long(&chats, &paths(100)));
         assert!(too_long(&chats, &paths(1_200)));
+    }
+
+    #[test]
+    fn a_long_chats_length_is_counted_as_many_bytes_as_its_json_has() {
+        let chat = serde_json::json!({
+            "terminal": 3,
+            "state": { "status": "done", "items": [
+                { "id": "m1", "kind": "user", "ts": 1, "text": "Fix the cart \u{e9}\"\n" },
+                { "id": "m2", "kind": "assistant", "ts": 2, "text": "x".repeat(2_000_000) },
+            ] },
+        });
+        let chats: Vec<m::SessionCopyChat> = vec![serde_json::from_value(chat).unwrap()];
+        let paths = vec!["/tmp/a.jsonl".to_string()];
+        let json = serde_json::to_vec(&(&chats, &paths)).unwrap();
+        assert_eq!(json_len(&(&chats, &paths)), Some(json.len()));
+    }
+
+    /// A chat of 17 MB, over one answer.
+    fn a_chat_over_one_answer() -> Vec<m::SessionCopyChat> {
+        let chat = serde_json::json!({
+            "terminal": 3,
+            "state": { "status": "done", "items": [{ "id": "m1", "kind": "assistant", "ts": 1, "text": "x".repeat(17_000_000) }] },
+        });
+        vec![serde_json::from_value(chat).unwrap()]
+    }
+
+    #[tokio::test]
+    async fn a_chat_is_measured_on_a_current_thread_runtime() {
+        assert!(too_long(&a_chat_over_one_answer(), &[]));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_chat_is_measured_on_a_multi_thread_runtime() {
+        assert!(too_long(&a_chat_over_one_answer(), &[]));
     }
 
     #[test]
