@@ -10128,7 +10128,7 @@ impl Daemon {
             }
             m::SESSION_HISTORY => {
                 let r: m::IdRef = params(p)?;
-                ok(m::SessionHistory { chats: w.history(&r.id).map_err(internal)? })
+                ok(m::SessionHistory { chats: w.history(&r.id).map_err(internal)? }.within(m::CHAT_STATE_BYTES))
             }
             m::SESSION_UPDATE => ok(w.update(params(p)?).map_err(internal)?),
             m::SESSION_LINK_PR => {

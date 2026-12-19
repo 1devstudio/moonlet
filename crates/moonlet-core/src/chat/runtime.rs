@@ -1324,7 +1324,7 @@ impl ChatManager {
         let Some(dir) = self.archived_dir(session) else { return Vec::new() };
         Self::saved_in(&dir)
             .into_iter()
-            .map(|(_, s)| ArchivedChat { id: s.info.id, title: s.info.title, agent: s.cfg.agent, items: s.state.items })
+            .map(|(_, s)| ArchivedChat { id: s.info.id, title: s.info.title, agent: s.cfg.agent, items: s.state.items, left_out: 0 })
             .collect()
     }
 

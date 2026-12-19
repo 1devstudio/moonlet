@@ -76,6 +76,8 @@ export interface ArchivedChat {
   title: string;
   agent: string;
   items: ChatItem[];
+  /** How many of the oldest items the answer leaves out, because the session's chats are too long for one frame (X81). */
+  left_out?: number;
 }
 
 /** The result of `session.history` (X86). */

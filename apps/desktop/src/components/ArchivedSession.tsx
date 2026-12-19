@@ -1,7 +1,7 @@
 import { Archive, RotateCcw } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { restoreSession } from "../lib/actions";
-import { archivedSummary, historyNote, keptTabs } from "../lib/archivedSession";
+import { archivedSummary, historyNote, keptTabs, leftOutNote } from "../lib/archivedSession";
 import { chatBlocks } from "../lib/chat";
 import { rpc } from "../lib/daemon";
 import { M, type ArchivedChat, type Session, type SessionHistory } from "../lib/protocol";
@@ -105,9 +105,11 @@ function Transcript({ chat, cwd }: { chat: ArchivedChat; cwd: string }) {
   const blocks = useMemo(() => chatBlocks(chat.items, toolCalls), [chat.items, toolCalls]);
   const [limit, setLimit] = useState(SHOWN);
   const earlier = Math.max(0, blocks.length - limit);
+  const leftOut = leftOutNote(chat.left_out, earlier);
   return (
     <section aria-label={`Transcript ${chat.title}`} className="mt-6 flex flex-col gap-0.5 ui-text-13.5">
       <div className="mb-2 border-b border-border pb-1 ui-text-11.5 font-medium text-faint">{chat.title}</div>
+      {leftOut && <p className="mb-1 self-center px-2 ui-text-12.5 text-faint">{leftOut}</p>}
       {earlier > 0 && (
         <button className="self-center px-2 py-1 ui-text-12.5 text-muted hover:text-fg" onClick={() => setLimit(limit + SHOWN)}>
           Show earlier ({earlier})

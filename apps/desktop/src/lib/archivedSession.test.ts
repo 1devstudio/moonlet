@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { archivedCount, archivedSummary, historyNote, keptTabs } from "./archivedSession";
+import { archivedCount, archivedSummary, historyNote, keptTabs, leftOutNote } from "./archivedSession";
 import { DaemonError } from "./daemon";
 
 const HOUR = 3_600_000;
@@ -61,6 +61,18 @@ describe("an archived session's page (X86)", () => {
   it("says a PR whose state it no longer knows by its number", () => {
     const s = { branch: "carts", created_at: now - DAY, archived_at: null };
     expect(archivedSummary(s, { project: "web", task: null, pr: { number: 131, state: "" }, now }).pr).toBe("#131");
+  });
+});
+
+describe("a kept transcript too long to load whole (X81, X86)", () => {
+  it("says nothing for a transcript whole, and how many earlier messages it leaves out otherwise", () => {
+    expect([leftOutNote(undefined, 0), leftOutNote(0, 0)]).toEqual([null, null]);
+    expect(leftOutNote(1, 0)).toBe("1 earlier message is not shown: this chat is too long to load whole.");
+    expect(leftOutNote(1204, 0)).toBe("1,204 earlier messages are not shown: this chat is too long to load whole.");
+  });
+
+  it("says nothing while Show earlier has blocks left to show, as the live chat does", () => {
+    expect([leftOutNote(1204, 607), leftOutNote(1204, 1)]).toEqual([null, null]);
   });
 });
 

@@ -1,6 +1,7 @@
 // An archived session, read only (X86): its page's summary, and the folded
 // line that lists a task's archived sessions.
 
+import { leftOutLine } from "./chat";
 import { DaemonError } from "./daemon";
 import { ago } from "./mobile";
 import type { Session, SessionHistory } from "./protocol";
@@ -31,6 +32,13 @@ export function historyNote(h: SessionHistory | Error): string | null {
   if (h instanceof DaemonError && h.code === "unknown_method") return "This host's moonlet cannot show this session's transcripts. Update it, or Restore the session.";
   if (h instanceof Error) return `Couldn't read this session's transcripts: ${h.message}`;
   return h.chats.length ? null : "No chat transcripts were kept for this session.";
+}
+
+/** The line above a kept transcript too long to load whole (X81): how many
+ *  earlier messages `session.history` left out, in the live chat's words, and
+ *  only once no block it has is `earlier` than those shown. */
+export function leftOutNote(leftOut: number | undefined, earlier: number): string | null {
+  return leftOutLine(leftOut, earlier);
 }
 
 /** The tabs Restore starts again (X86): a terminal agent's transcript is

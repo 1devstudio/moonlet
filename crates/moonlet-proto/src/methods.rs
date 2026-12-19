@@ -2143,6 +2143,31 @@ pub struct SessionHistory {
     pub chats: Vec<crate::types::ArchivedChat>,
 }
 
+impl SessionHistory {
+    /// The answer cut to `limit` bytes of JSON in all (X81). The chats keep
+    /// their order and share the budget so that a small chat is never cut
+    /// for a big one: from the smallest up, each gets the lesser of its own
+    /// size and what is left shared by the chats not yet served, and keeps
+    /// its newest items that fit in that. An answer that fits is unchanged.
+    pub fn within(self, limit: usize) -> SessionHistory {
+        use crate::types::json_len;
+        let n = self.chats.len();
+        // `{"chats":[` and `]}`, and a comma between the chats.
+        let mut left = limit.saturating_sub(json_len(&SessionHistory { chats: Vec::new() }) + n.saturating_sub(1));
+        let mut by_size: Vec<_> = self.chats.iter().enumerate().map(|(i, c)| (json_len(c), i)).collect();
+        by_size.sort();
+        let mut chats: Vec<_> = self.chats.into_iter().map(Some).collect();
+        for (served, (size, i)) in by_size.into_iter().enumerate() {
+            let share = left / (n - served);
+            let chat = chats[i].take().expect("each chat is served once");
+            let chat = if size > share { chat.newest_within(share) } else { chat };
+            left = left.saturating_sub(json_len(&chat));
+            chats[i] = Some(chat);
+        }
+        SessionHistory { chats: chats.into_iter().flatten().collect() }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionArchive {
     pub id: String,
@@ -5338,6 +5363,52 @@ pub struct CloudTypes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An archived chat `id` of `n` assistant messages `m1`…, each of about
+    /// 1,000 bytes of JSON.
+    fn kept(id: TerminalId, n: usize) -> crate::types::ArchivedChat {
+        let items: Vec<_> = (1..=n).map(|i| serde_json::json!({ "id": format!("m{i}"), "kind": "assistant", "text": "x".repeat(950), "ts": 1 })).collect();
+        serde_json::from_value(serde_json::json!({ "id": id, "title": format!("Chat {id}"), "agent": "claude", "items": items })).unwrap()
+    }
+
+    fn shown(h: &SessionHistory) -> Vec<(TerminalId, usize, u64)> {
+        h.chats.iter().map(|c| (c.id, c.items.len(), c.left_out)).collect()
+    }
+
+    #[test]
+    fn a_session_history_that_fits_is_answered_whole_and_unchanged() {
+        let whole = SessionHistory { chats: vec![kept(1, 2), kept(2, 3)] };
+        let json = serde_json::to_string(&whole).unwrap();
+        let answer = whole.within(100_000);
+        assert_eq!(serde_json::to_string(&answer).unwrap(), json);
+        assert!(!json.contains("left_out"));
+    }
+
+    #[test]
+    fn a_session_historys_chats_share_one_budget_and_a_small_chat_is_never_cut_for_a_big_one() {
+        // Two chats of 6 messages (about 6,400 bytes each) and a small one of
+        // 1 (about 1,050), in this order. 10,000 bytes cannot hold them all.
+        let whole = SessionHistory { chats: vec![kept(1, 6), kept(2, 1), kept(3, 6)] };
+        let answer = whole.within(10_000);
+        // The small chat whole; what is left, about 8,900, shared by the two big ones.
+        assert_eq!(shown(&answer), [(1, 4, 2), (2, 1, 0), (3, 4, 2)]);
+        assert_eq!(answer.chats[0].items[0].id, "m3");
+        assert_eq!(answer.chats[2].items[3].id, "m6");
+    }
+
+    #[test]
+    fn a_session_historys_whole_answer_stays_under_the_limit() {
+        for limit in [3_000, 7_000, 10_000, 15_000] {
+            let answer = SessionHistory { chats: vec![kept(1, 6), kept(2, 1), kept(3, 6), kept(4, 3)] }.within(limit);
+            let len = serde_json::to_vec(&answer).unwrap().len();
+            assert!(len <= limit, "{len} bytes in {limit}");
+        }
+    }
+
+    #[test]
+    fn a_session_history_with_no_chat_is_unchanged() {
+        assert!(SessionHistory { chats: vec![] }.within(100).chats.is_empty());
+    }
 
     /// X68: the clocks `account.sync` and `account.get` carry are optional
     /// both ways, so a host from before them reads what a newer one sends,

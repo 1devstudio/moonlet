@@ -1777,7 +1777,12 @@ async fn project_with_repo(
     d: &TestDaemon,
     c: &mut Client,
 ) -> (PathBuf, moonlet_proto::types::Project) {
-    let repo = d.home.path().join("repo");
+    project_in(d.home.path(), c).await
+}
+
+/// A git repository under `home` added as a project.
+async fn project_in(home: &std::path::Path, c: &mut Client) -> (PathBuf, moonlet_proto::types::Project) {
+    let repo = home.join("repo");
     std::fs::create_dir(&repo).unwrap();
     for args in [
         &["init", "-q", "-b", "main"][..],
@@ -9233,4 +9238,104 @@ async fn a_folder_added_to_a_chat_too_long_for_one_frame_is_answered_with_its_ne
 
     let again: serde_json::Value = c.request(methods::CHAT_STATE, serde_json::json!({ "id": id })).await.unwrap();
     assert_eq!(again["add_dirs"], serde_json::json!([dir]));
+}
+
+/// X81: a fake `claude` that answers a message with 1 MB messages: 18 for
+/// "long", 10 for "ten", one short one for "small"; then its turn ends.
+const SEVERAL_CLAUDE: &str = r#"#!/bin/sh
+big=$(head -c 1000000 /dev/zero | tr '\0' x)
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"initialize"'*) echo '{"type":"system","subtype":"init","session_id":"sess-1","model":"fake"}' ;;
+    *'"type":"user"'*)
+      case "$line" in *'"text":"long"'*) n=18 ;; *'"text":"ten"'*) n=10 ;; *) n=0 ;; esac
+      i=0
+      while [ $i -lt $n ]; do
+        i=$((i+1))
+        echo '{"type":"assistant","message":{"id":"big'$i'","content":[{"type":"text","text":"'$i' '$big'"}]}}'
+      done
+      echo '{"type":"assistant","message":{"id":"end","content":[{"type":"text","text":"Done."}]}}'
+      echo '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1}}' ;;
+  esac
+done
+"#;
+
+/// X81, X86: a session with a chat for each of `says`, each sent its text
+/// and left to finish its turn, then archived; the helper of the two tests
+/// below. Gives the session's id and the chats' ids.
+async fn an_archived_session_with_chats(d: &HomeDaemon, c: &mut Client, says: &[&str]) -> (String, Vec<u64>) {
+    use moonlet_proto::types::SessionArchived;
+    let (_repo, p) = project_in(d.home.path(), c).await;
+    let s = new_session(c, &p.id, "Long talks").await;
+    let mut ids = Vec::new();
+    for text in says {
+        let made: serde_json::Value = c
+            .request(methods::TERMINAL_CREATE, serde_json::json!({ "cwd": s.path, "session_id": s.id, "agent": "claude", "chat": true }))
+            .await
+            .unwrap();
+        let id = made["id"].as_u64().unwrap();
+        let _: serde_json::Value = c.request(methods::CHAT_SEND, serde_json::json!({ "id": id, "text": text })).await.unwrap();
+        ids.push(id);
+    }
+    for _ in 0..600 {
+        let all: serde_json::Value = c.request(methods::CHAT_SUMMARIES, serde_json::json!({})).await.unwrap();
+        let done = ids.iter().all(|id| all.as_array().unwrap().iter().any(|x| x["id"] == *id && x["state"]["status"] == "done" && x["state"]["items"].as_array().is_none_or(|i| i.is_empty())));
+        if done {
+            let _: SessionArchived = c.request(methods::SESSION_ARCHIVE, serde_json::json!({ "id": s.id })).await.unwrap();
+            return (s.id, ids);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the chats never ended their turns");
+}
+
+/// How many items the kept file of archived chat `chat` of `session` holds.
+fn kept_items(d: &HomeDaemon, session: &str, chat: u64) -> usize {
+    let file = d.home.path().join(".moonlet/chats/archived").join(session).join(format!("{chat}.json"));
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    saved["state"]["items"].as_array().unwrap().len()
+}
+
+/// X81, X86: an archived session whose chat is past one frame answers
+/// `session.history` with the chat's newest items and `left_out`; the chat
+/// kept on disk stays whole.
+#[tokio::test]
+async fn an_archived_chat_too_long_for_one_frame_is_answered_with_its_newest_messages() {
+    let d = fake_claude_daemon(SEVERAL_CLAUDE).await;
+    let mut c = d.client().await;
+    let (session, chats) = an_archived_session_with_chats(&d, &mut c, &["long"]).await;
+
+    // The user's message and 18 long ones and "Done.": 20 items.
+    let history: serde_json::Value = c.request(methods::SESSION_HISTORY, serde_json::json!({ "id": session })).await.unwrap();
+    let chat = &history["chats"][0];
+    assert_eq!(chat["id"], chats[0]);
+    assert!(chat["left_out"].as_u64().unwrap() > 0);
+    let items = chat["items"].as_array().unwrap();
+    assert_eq!(items.last().unwrap()["text"], "Done.");
+    assert_eq!(chat["left_out"].as_u64().unwrap() + items.len() as u64, 20);
+    assert_eq!(kept_items(&d, &session, chats[0]), 20, "the kept chat is whole");
+}
+
+/// X81, X86: the chats of an archived session share one answer: a small
+/// chat is whole, the big ones each keep their newest items.
+#[tokio::test]
+async fn an_archived_sessions_chats_share_one_frame_and_a_small_chat_is_answered_whole() {
+    let d = fake_claude_daemon(SEVERAL_CLAUDE).await;
+    let mut c = d.client().await;
+    let (session, chats) = an_archived_session_with_chats(&d, &mut c, &["ten", "small", "ten"]).await;
+
+    let history: serde_json::Value = c.request(methods::SESSION_HISTORY, serde_json::json!({ "id": session })).await.unwrap();
+    let got = history["chats"].as_array().unwrap();
+    assert_eq!(got.iter().map(|x| x["id"].as_u64().unwrap()).collect::<Vec<_>>(), chats, "in the order they were kept");
+    // Each big chat: the user's message, 10 long ones and "Done." = 12 items
+    // of about 1 MB; two do not fit in one frame (16 MiB). The small one: 2.
+    assert_eq!(got[1]["items"].as_array().unwrap().len(), 2);
+    assert!(got[1].get("left_out").is_none(), "the small chat is whole");
+    for big in [&got[0], &got[2]] {
+        assert!(big["left_out"].as_u64().unwrap() > 0);
+        assert_eq!(big["items"].as_array().unwrap().last().unwrap()["text"], "Done.");
+        assert_eq!(big["left_out"].as_u64().unwrap() + big["items"].as_array().unwrap().len() as u64, 12);
+    }
+    assert_eq!(kept_items(&d, &session, chats[0]), 12);
+    assert_eq!(kept_items(&d, &session, chats[2]), 12);
 }

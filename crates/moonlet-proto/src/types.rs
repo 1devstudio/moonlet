@@ -2026,6 +2026,25 @@ pub struct ArchivedChat {
     pub title: String,
     pub agent: String,
     pub items: Vec<ChatItem>,
+    /// How many of the oldest items this answer leaves out, because the
+    /// session's chats are too long for one frame (X81). Set only in an
+    /// answer to `session.history`, never in the stored chat.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub left_out: u64,
+}
+
+impl ArchivedChat {
+    /// The chat with its newest items that fit in `limit` bytes of JSON
+    /// together with its id, title and agent, which are never cut; `left_out`
+    /// counts the older ones. A chat that fits is unchanged.
+    pub fn newest_within(mut self, limit: usize) -> ArchivedChat {
+        let mut items = std::mem::take(&mut self.items);
+        self.left_out = items.len() as u64;
+        let cut = oldest_cut(&items, json_len(&self), limit);
+        self.items = items.split_off(cut);
+        self.left_out = cut as u64;
+        self
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -2108,20 +2127,26 @@ impl ChatState {
     pub fn newest_within(mut self, limit: usize) -> ChatState {
         let mut items = std::mem::take(&mut self.items);
         self.left_out = items.len() as u64;
-        let mut size = json_len(&self);
-        let fit = items.iter().rev().take_while(|i| {
-            size += json_len(i) + 1;
-            size <= limit
-        });
-        let cut = items.len() - fit.count();
+        let cut = oldest_cut(&items, json_len(&self), limit);
         self.items = items.split_off(cut);
         self.left_out = cut as u64;
         self
     }
 }
 
+/// How many of `items`, the oldest, do not fit when the newest are kept
+/// within `limit` bytes of JSON and `base` bytes are taken already.
+fn oldest_cut(items: &[ChatItem], base: usize, limit: usize) -> usize {
+    let mut size = base;
+    let fit = items.iter().rev().take_while(|i| {
+        size += json_len(i) + 1;
+        size <= limit
+    });
+    items.len() - fit.count()
+}
+
 /// How many bytes `v` takes as JSON, counted without keeping them.
-fn json_len(v: &impl Serialize) -> usize {
+pub(crate) fn json_len(v: &impl Serialize) -> usize {
     struct Count(usize);
     impl std::io::Write for Count {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -2428,6 +2453,41 @@ mod tests {
         assert_eq!(answer.left_out, 1);
         assert_eq!(answer.queued[0].text.len(), 5000);
         assert_eq!(answer.pending[0].id, "p1");
+    }
+
+    /// An archived chat of `texts`, each an assistant message `m1`, `m2`…
+    fn archived(texts: &[String]) -> ArchivedChat {
+        let items: Vec<_> = texts.iter().enumerate().map(|(i, t)| serde_json::json!({ "id": format!("m{}", i + 1), "kind": "assistant", "text": t, "ts": 1 })).collect();
+        serde_json::from_value(serde_json::json!({ "id": 7, "title": "Fix the build", "agent": "claude", "items": items })).unwrap()
+    }
+
+    fn archived_ids(chat: &ArchivedChat) -> Vec<&str> {
+        chat.items.iter().map(|i| i.id.as_str()).collect()
+    }
+
+    #[test]
+    fn an_archived_chat_that_fits_is_answered_whole_and_unchanged() {
+        let whole = archived(&["a".repeat(100), "b".repeat(100)]);
+        let answer = whole.clone().newest_within(10_000);
+        assert_eq!(answer, whole);
+        assert!(!serde_json::to_string(&answer).unwrap().contains("left_out"));
+    }
+
+    #[test]
+    fn an_archived_chat_too_long_keeps_its_newest_items_in_order_and_says_how_many_it_leaves_out() {
+        // Five messages of about 1,000 bytes: three fit in 4,000 with the rest.
+        let answer = archived(&["a", "b", "c", "d", "e"].map(|t| t.repeat(1000))).newest_within(4_000);
+        assert_eq!(archived_ids(&answer), ["m3", "m4", "m5"]);
+        assert_eq!(answer.left_out, 2);
+        assert!(serde_json::to_vec(&answer).unwrap().len() <= 4_000);
+    }
+
+    #[test]
+    fn an_archived_chats_id_title_and_agent_are_never_cut() {
+        let answer = archived(&["a".repeat(10), "b".repeat(5000)]).newest_within(4_000);
+        assert!(answer.items.is_empty());
+        assert_eq!(answer.left_out, 2);
+        assert_eq!((answer.id, answer.title.as_str(), answer.agent.as_str()), (7, "Fix the build", "claude"));
     }
 }
 
