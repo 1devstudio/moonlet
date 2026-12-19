@@ -52,11 +52,11 @@ pub fn prefix_error(p: &str) -> Option<&'static str> {
 /// One update at a time, so two quick changes both land.
 static WRITE: Mutex<()> = Mutex::new(());
 
-/// Applies `patch` (some of the settings, as JSON) over the saved ones and
-/// saves the result.
-pub fn update(file: &Path, patch: serde_json::Value) -> Result<GitSettings> {
-    let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
-    let mut merged = serde_json::to_value(load(file))?;
+/// `settings` with `patch` (some of the settings, as JSON) over them;
+/// refused when the patch is not Git settings or names a prefix git would
+/// reject.
+pub fn patched(settings: &GitSettings, patch: &serde_json::Value) -> Result<GitSettings> {
+    let mut merged = serde_json::to_value(settings)?;
     if let (Some(to), Some(from)) = (merged.as_object_mut(), patch.as_object()) {
         to.extend(from.clone());
     } else {
@@ -66,6 +66,14 @@ pub fn update(file: &Path, patch: serde_json::Value) -> Result<GitSettings> {
     if let Some(e) = prefix_error(&settings.branch_prefix) {
         anyhow::bail!(e);
     }
+    Ok(settings)
+}
+
+/// Applies `patch` (some of the settings, as JSON) over the saved ones and
+/// saves the result.
+pub fn update(file: &Path, patch: serde_json::Value) -> Result<GitSettings> {
+    let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let settings = patched(&load(file), &patch)?;
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }

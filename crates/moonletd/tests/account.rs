@@ -338,6 +338,56 @@ async fn a_default_mode_written_into_a_members_log_is_not_the_other_macs_default
     }
 }
 
+/// A host's Git settings as they hold there.
+async fn git(d: &Daemon) -> Value {
+    d.call("git.settings", json!({})).await
+}
+
+/// X55: the branch prefix set in a member's app is the central host's
+/// too; an archive field set there counts once the central host made the
+/// change its own, and the same field written into the member's log
+/// without its app counts nowhere. The other Git settings stay each
+/// Mac's own.
+#[tokio::test]
+async fn account_git_settings_set_in_a_members_app_reach_the_central_host() {
+    let (mini, addr) = central().await;
+    let mut book = mac(BOOK, "Alex's MacBook Pro").await;
+    link(&book, &mini, &addr, "Alex's MacBook Pro").await;
+    within(Duration::from_secs(10), "both Personal on studio-mini", || async { mini.names().await.len() == 2 }).await;
+
+    let set: Value = book.call("git.set_settings", json!({ "branch_prefix": "alex/", "auto_fix_prs": true })).await;
+    assert_eq!((&set["branch_prefix"], &set["auto_fix_prs"]), (&json!("alex/"), &json!(true)));
+    within(Duration::from_secs(10), "the prefix on studio-mini", || async { git(&mini).await["branch_prefix"] == "alex/" }).await;
+    assert_eq!(git(&mini).await["auto_fix_prs"], false);
+
+    // Written into the MacBook's log without its app: never asked, never
+    // anyone's. The prefix after it says it arrived.
+    write_into_own_log(&mut book, "git_archive", "git", "delete_remote_branch", json!(true)).await;
+    write_into_own_log(&mut book, "git_defaults", "git", "branch_prefix", json!("after/")).await;
+    within(Duration::from_secs(15), "the later prefix on studio-mini", || async { git(&mini).await["branch_prefix"] == "after/" }).await;
+    for d in [&mini, &book] {
+        assert_eq!(git(d).await["delete_remote_branch"], false);
+    }
+
+    // Set in the MacBook's app: asked of studio-mini, which makes it its
+    // own, and then every Mac's. studio-mini's app hears it.
+    let mut minis_app = Client::connect_app(&mini.socket, mini.home.path()).await.unwrap();
+    let _: Value = book.call("git.set_settings", json!({ "delete_remote_branch": true })).await;
+    for d in [&mini, &book] {
+        within(Duration::from_secs(15), "the switch once studio-mini took it", || async { git(d).await["delete_remote_branch"] == true }).await;
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let frame = tokio::time::timeout_at(deadline.into(), minis_app.next_frame()).await.expect("no git.settings_changed").unwrap().unwrap();
+        if let Frame::Json(Message::Event { name, data }) = frame
+            && name == "git.settings_changed"
+            && data["delete_remote_branch"] == true
+        {
+            break;
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_member_that_missed_a_change_has_it_at_its_next_exchange() {
     let (mini, addr) = central().await;
