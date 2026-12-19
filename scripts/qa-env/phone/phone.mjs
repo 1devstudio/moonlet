@@ -22,7 +22,10 @@ if (cmd === 'pair') {
     if (!(await pg.getByPlaceholder(/moonlet:\\/\\/pair/).count())) { await pg.getByText(/Paste the link/).first().tap().catch(() => {}); await sleep(800); }
     await pg.getByPlaceholder(/moonlet:\\/\\/pair/).fill(${JSON.stringify(arg)});
     await pg.screenshot({ path: ${JSON.stringify(`${shots}/${phone}-pair-link-pasted.png`)} });
-    await pg.getByRole('button', { name: 'Pair', exact: true }).tap(); await sleep(5000);
+    await pg.getByRole('button', { name: 'Pair', exact: true }).tap();
+    // The bridge dials (up to 5 s an address) and authenticates (up to 10 s) before the pair reply sets deviceId.
+    for (let i = 0; i < 100 && !ph.deviceId; i++) await sleep(250);
+    await sleep(1000);
     await pg.screenshot({ path: ${JSON.stringify(`${shots}/${phone}-paired.png`)} });
     return { dev: ph.deviceId ?? null };`);
   console.log(JSON.stringify(out));
