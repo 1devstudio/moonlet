@@ -85,4 +85,6 @@ node scripts/qa-env/desktop/guard.mjs step-3    # hasFocus must stay false
 node scripts/qa-env/phone/phone.mjs run p1 'return await page.title()'
 ```
 
+`rpc.mjs` gives each call 120 s to answer and the handshake 10 s; `QA_RPC_TIMEOUT_MS` (milliseconds) changes the call's limit.
+
 `desktop/wd.mjs` is a small W3C WebDriver client for the app (`session`, `click`, `ex`, `shot`…); import it with `guard.mjs` in a step script.

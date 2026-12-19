@@ -6,10 +6,13 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 const SOCK = process.env.QA_SOCK;
 const HOME = process.env.QA_HOME;
+// 120 s for a call to answer (session.create with a branch can pass 60 s on a loaded
+// Mac); QA_RPC_TIMEOUT_MS, a number of milliseconds above 0, changes it.
+const REQUEST_MS = Number(process.env.QA_RPC_TIMEOUT_MS) > 0 ? Number(process.env.QA_RPC_TIMEOUT_MS) : 120_000;
 // The scratch daemon's socket and home are QA_SOCK and QA_HOME unless given. The
 // daemon has handshakeMs to welcome us and each call requestMs to answer; a socket
 // that fails or closes ends the handshake and every call still waiting.
-export function connect({ sock = SOCK, home = HOME, handshakeMs = 10_000, requestMs = 60_000 } = {}) {
+export function connect({ sock = SOCK, home = HOME, handshakeMs = 10_000, requestMs = REQUEST_MS } = {}) {
   if (!sock || !home) throw new Error('QA_SOCK and QA_HOME needed');
   return new Promise((resolve, reject) => {
     const s = net.createConnection(sock);

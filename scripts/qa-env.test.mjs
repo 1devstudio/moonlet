@@ -1203,3 +1203,18 @@ test("guard stops the app when the focus request fails, and keeps the error", as
   assert.equal(alive(a.app.pid), false);
   assert.match(fs.readFileSync(path.join(a.dir, "STOPPED"), "utf8"), /hasFocus unknown \(.*page is gone.*\) at step 1/);
 });
+
+test("rpc.mjs gives a call 120 s to answer, or QA_RPC_TIMEOUT_MS, and the handshake 10 s", async (t) => {
+  const d = await fakeDaemon(t, () => ({}));
+  // The timers rpc.mjs sets, read from the delays given to setTimeout: no waiting for one to fire.
+  const script = `const set = globalThis.setTimeout; const delays = [];
+    globalThis.setTimeout = (f, ms, ...a) => (delays.push(ms), set(f, ms, ...a));
+    const { connect } = await import(${JSON.stringify(RPC)});
+    const c = await connect(); await c.call("workspace.list"); c.close();
+    console.log(JSON.stringify(delays));`;
+  const delays = async (extra) => JSON.parse((await node("--input-type=module", ["-e", script], { ...d.env, ...extra })).out);
+  assert.deepEqual(await delays({}), [10_000, 120_000]);
+  assert.deepEqual(await delays({ QA_RPC_TIMEOUT_MS: "5000" }), [10_000, 5000]);
+  // Not a number of milliseconds above 0: the default.
+  assert.deepEqual(await delays({ QA_RPC_TIMEOUT_MS: "soon" }), [10_000, 120_000]);
+});
