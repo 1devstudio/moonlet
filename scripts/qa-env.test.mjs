@@ -1,0 +1,781 @@
+// scripts/qa-env/qa-env.sh: its isolation guard, its port refusal and its
+// teardown. Each test gets a fake HOME, so the real ~/.moonlet is never near.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const SCRIPT = fileURLToPath(new URL("./qa-env/qa-env.sh", import.meta.url));
+const STUBTEST = fileURLToPath(new URL("./qa-env/desktop/stubtest.mjs", import.meta.url));
+const REPO = fileURLToPath(new URL("..", import.meta.url));
+
+// A test's own folder, with a fake HOME holding a .moonlet. After the test,
+// passed or failed, every run folder made under it is taken down and the
+// folder removed. That down runs with another HOME, so the guard does not
+// refuse a run a broken guard let into the fake ~/.moonlet.
+function scratch(t) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "qa-env-test-")));
+  const home = path.join(dir, "home");
+  fs.mkdirSync(path.join(home, ".moonlet"), { recursive: true });
+  t.after(() => {
+    const roots = fs.readdirSync(dir, { recursive: true }).filter((f) => path.basename(f) === ".qa-env").map((f) => path.dirname(path.join(dir, f)));
+    for (const root of roots) qa(path.join(dir, "cleanup-home"), ["down", "--root", root]);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  return { dir, home };
+}
+
+const qaEnv = (home) => ({ PATH: process.env.PATH, HOME: home, USER: os.userInfo().username, TMPDIR: os.tmpdir() });
+
+function qa(home, args, extra = {}) {
+  const r = spawnSync("bash", [SCRIPT, ...args], { env: { ...qaEnv(home), ...extra }, encoding: "utf8", timeout: 60_000 });
+  return { code: r.status, out: r.stdout + r.stderr };
+}
+
+async function freePort() {
+  const s = net.createServer().listen(0, "127.0.0.1");
+  await new Promise((r) => s.once("listening", r));
+  const { port } = s.address();
+  await new Promise((r) => s.close(r));
+  return port;
+}
+
+async function answers(port) {
+  try {
+    return (await fetch(`http://127.0.0.1:${port}/probe`)).status;
+  } catch {
+    return null;
+  }
+}
+
+// Even a run a broken guard lets through stays off the default ports.
+const anyPort = (port) => ["--listener-port", String(port)];
+
+const up = (root, port) => ["up", "--root", root, "--no-build", "--no-daemon", "--listener-port", String(port), "--node", process.execPath];
+
+// A small git checkout to give with --worktree, with nothing built.
+function checkout(dir, home) {
+  const wt = path.join(dir, "checkout");
+  fs.mkdirSync(wt);
+  fs.writeFileSync(path.join(wt, ".gitignore"), "/target\n");
+  fs.writeFileSync(path.join(wt, "Cargo.lock"), "");
+  const git = (...a) => spawnSync("git", ["-c", "user.name=QA", "-c", "user.email=qa@example.invalid", ...a], { cwd: wt, env: { HOME: home, PATH: "/usr/bin:/bin" } });
+  git("init", "-q");
+  git("add", ".");
+  git("commit", "-q", "-m", "init");
+  return wt;
+}
+
+// Fake pnpm and cargo beside a link to node, whose folder the builds have first
+// on PATH. Each logs its call; the builds make the folders the real ones make, and
+// `then` (sh) runs at the end of pnpm e2e:build.
+function fakeTools(dir, then = "") {
+  const tools = path.join(dir, "tools");
+  fs.mkdirSync(tools);
+  fs.symlinkSync(process.execPath, path.join(tools, "node"));
+  const calls = path.join(dir, "calls");
+  const tool = (name, body) => fs.writeFileSync(path.join(tools, name), `#!/bin/sh\necho "${name} $*" >> '${calls}'\n${body}\n`, { mode: 0o755 });
+  tool("pnpm", `[ "$1" = e2e:build ] || exit 0\nmkdir -p target/e2e/debug && echo made > target/e2e/debug/app\n${then}`);
+  // As cargo does: --target-dir, else CARGO_TARGET_DIR, else target beside the manifest.
+  tool("cargo", `out=$CARGO_TARGET_DIR manifest=.
+while [ $# -gt 0 ]; do case $1 in --manifest-path) manifest=$(dirname "$2") ;; --target-dir) out=$2 ;; esac; shift; done
+out=\${out:-$manifest/target}
+mkdir -p "$out/debug" "$out/release" && echo made > "$out/debug/moonletd" && echo made > "$out/release/qa-phone-bridge"`);
+  return { node: path.join(tools, "node"), calls };
+}
+
+// An empty file where Playwright looks for WebKit under the browsers folder.
+function fakeWebKit(browsers) {
+  const r = spawnSync(process.execPath, ["-e", "console.log(require('playwright-core').webkit.executablePath())"], { cwd: REPO, env: { PLAYWRIGHT_BROWSERS_PATH: browsers }, encoding: "utf8" });
+  const exe = r.stdout.trim();
+  assert.ok(exe.startsWith(browsers + path.sep), r.stdout + r.stderr);
+  fs.mkdirSync(path.dirname(exe), { recursive: true });
+  fs.writeFileSync(exe, "");
+}
+
+// A checkout with fake builds: run(...) is qa-env.sh up on it, down(...) its teardown.
+async function building(t, then) {
+  const { dir, home } = scratch(t);
+  const wt = checkout(dir, home);
+  const { node, calls } = fakeTools(dir, then);
+  fakeWebKit(path.join(home, "Library", "Caches", "ms-playwright"));
+  const root = path.join(dir, "run");
+  const args = ["up", "--root", root, "--worktree", wt, "--no-app", ...anyPort(await freePort()), "--node", node, "--min-free", "0"];
+  return {
+    dir, home, wt, root, calls, args,
+    target: (...p) => path.join(wt, "target", ...p),
+    up: (more = ["--no-daemon"], env) => qa(home, [...args, ...more], env),
+    down: (...more) => qa(home, ["down", "--root", root, ...more]),
+  };
+}
+
+test("up refuses a run folder inside ~/.moonlet and creates nothing", async (t) => {
+  const { home } = scratch(t);
+  const root = path.join(home, ".moonlet", "qa");
+  const r = qa(home, ["up", "--root", root, "--no-build", "--no-daemon", ...anyPort(await freePort())]);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /refusing .*: it is inside the real moonlet home/);
+  assert.equal(fs.existsSync(root), false);
+});
+
+test("up refuses a run folder that reaches ~/.moonlet through a link", async (t) => {
+  const { dir, home } = scratch(t);
+  fs.symlinkSync(path.join(home, ".moonlet"), path.join(dir, "link"));
+  const r = qa(home, ["up", "--root", path.join(dir, "link", "qa"), "--no-build", "--no-daemon", ...anyPort(await freePort())]);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /it is inside the real moonlet home/);
+  assert.deepEqual(fs.readdirSync(path.join(home, ".moonlet")), []);
+});
+
+test("up refuses a run folder that holds ~/.moonlet, such as HOME itself", async (t) => {
+  const { home } = scratch(t);
+  const r = qa(home, ["up", "--root", home, "--no-build", "--no-daemon", ...anyPort(await freePort())]);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /it holds the real moonlet home/);
+});
+
+test("up refuses a run folder inside the calling session's MOONLET_HOME", async (t) => {
+  const { dir, home } = scratch(t);
+  const session = path.join(dir, "session-home");
+  fs.mkdirSync(session);
+  const r = qa(home, ["up", "--root", path.join(session, "qa"), "--no-build", "--no-daemon", ...anyPort(await freePort())], { MOONLET_HOME: session });
+  assert.equal(r.code, 1);
+  assert.match(r.out, /it is inside the real moonlet home/);
+});
+
+test("up refuses to start when a port it needs is busy", async (t) => {
+  const { dir, home } = scratch(t);
+  const busy = net.createServer().listen(0, "127.0.0.1");
+  await new Promise((r) => busy.once("listening", r));
+  const port = busy.address().port;
+  try {
+    const root = path.join(dir, "run");
+    const r = qa(home, up(root, port));
+    assert.equal(r.code, 1);
+    assert.match(r.out, new RegExp(`refusing to start: port\\(s\\) ${port} busy`));
+    assert.equal(fs.existsSync(root), false);
+  } finally {
+    busy.close();
+  }
+});
+
+test("down stops what up started, twice without harm, and keeps the run folder until --purge", async (t) => {
+  const { dir, home } = scratch(t);
+  const root = path.join(dir, "run");
+  const port = await freePort();
+  const started = qa(home, up(root, port));
+  assert.equal(started.code, 0, started.out);
+  assert.equal(await answers(port), 204);
+
+  const first = qa(home, ["down", "--root", root]);
+  assert.equal(first.code, 0, first.out);
+  assert.match(first.out, /listener: stopped \d+/);
+  assert.match(first.out, /ports free/);
+  assert.equal(await answers(port), null);
+  assert.equal(fs.existsSync(root), true);
+
+  const second = qa(home, ["down", "--root", root]);
+  assert.equal(second.code, 0, second.out);
+  assert.doesNotMatch(second.out, /stopped/);
+  assert.match(second.out, /ports free/);
+
+  const purge = qa(home, ["down", "--root", root, "--purge"]);
+  assert.equal(purge.code, 0, purge.out);
+  assert.equal(fs.existsSync(root), false);
+  const again = qa(home, ["down", "--root", root, "--purge"]);
+  assert.equal(again.code, 0, again.out);
+  assert.match(again.out, /nothing to do/);
+});
+
+test("down does not take its own check for a process of the run, where ps shows awk's environment", async (t) => {
+  const { dir, home } = scratch(t);
+  const root = path.join(dir, "run");
+  assert.equal(qa(home, up(root, await freePort())).code, 0);
+  // ps eww hides a platform binary's environment only while SIP is on; it is off
+  // on a CI runner. An awk that is node, which ps shows in full, does the same here.
+  const bin = path.join(dir, "awk-shown");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, "awk"), `#!${process.execPath}\nconst r = require("child_process").spawnSync("/usr/bin/awk", process.argv.slice(2), { stdio: "inherit" });\nprocess.exit(r.status ?? 1);\n`, { mode: 0o755 });
+  const r = qa(home, ["down", "--root", root], { PATH: `${bin}:${process.env.PATH}` });
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /no process left with HOME=/);
+});
+
+test("down leaves alone a recorded pid that is not this run's", async (t) => {
+  const { dir, home } = scratch(t);
+  const root = path.join(dir, "run");
+  const started = qa(home, up(root, await freePort()));
+  assert.equal(started.code, 0, started.out);
+  // Another process, as if the pid had been reused, recorded under a name up uses.
+  const other = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { env: { HOME: home }, stdio: "ignore" });
+  try {
+    fs.writeFileSync(path.join(root, "pids", "vite.pid"), `${other.pid}\n`);
+    const r = qa(home, ["down", "--root", root]);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, new RegExp(`vite: pid ${other.pid} is not this run's; left alone`));
+    assert.equal(other.exitCode, null);
+    process.kill(other.pid, 0);
+  } finally {
+    other.kill();
+  }
+});
+
+test("the daemon is not started unless the bin folder's claude is the stub", async (t) => {
+  const { dir, home } = scratch(t);
+  const root = path.join(dir, "run");
+  const started = qa(home, up(root, await freePort()));
+  assert.equal(started.code, 0, started.out);
+  try {
+    const ok = qa(home, ["check-claude", "--root", root]);
+    assert.equal(ok.code, 0, ok.out);
+    assert.match(ok.out, new RegExp(`claude for a manual launch: ${root}/bin-stub/claude \\(the stub, verified\\)`));
+    assert.match(fs.readFileSync(path.join(root, "claude-launches.log"), "utf8"), /=== .* STUB pid .*\nARG: qa-env-gate\n/);
+
+    // The stub swapped for something else, as when a real wrapper is put back.
+    fs.writeFileSync(path.join(root, "bin-stub", "claude"), "#!/bin/sh\necho real >&2\nexit 0\n", { mode: 0o755 });
+    const r = qa(home, ["restart-daemon", "--root", root]);
+    assert.equal(r.code, 1);
+    assert.match(r.out, /refusing to start daemon: .*bin-stub\/claude is not the stub \(exit 0, stderr "real"\)/);
+    assert.equal(fs.existsSync(path.join(root, "pids", "daemon.pid")), false);
+  } finally {
+    qa(home, ["down", "--root", root, "--purge"]);
+  }
+});
+
+test("the daemon is not started when its login shell finds another claude first", async (t) => {
+  const { dir, home } = scratch(t);
+  const root = path.join(dir, "run");
+  const started = qa(home, up(root, await freePort()));
+  assert.equal(started.code, 0, started.out);
+  try {
+    const other = path.join(dir, "other-bin");
+    fs.mkdirSync(other);
+    fs.writeFileSync(path.join(other, "claude"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    fs.appendFileSync(path.join(root, "uh", ".zshrc"), `export PATH=${other}:$PATH\n`);
+    const r = qa(home, ["restart-daemon", "--root", root]);
+    assert.equal(r.code, 1);
+    assert.match(r.out, new RegExp(`refusing to start daemon: its login shell finds claude at '${other}/claude'`));
+  } finally {
+    qa(home, ["down", "--root", root, "--purge"]);
+  }
+});
+
+// A WebDriver server whose page gets its Tauri internals only 1 s after the
+// session starts, as the app's page does after WebDriver already says ready.
+// Scripts run against the fake page; invoke goes through window.fetch, as
+// Tauri's IPC does, so the opener stub (hook.mjs) can catch it.
+async function lateTauriApp(t) {
+  let win;
+  const page = () => {
+    win = { addEventListener() {} };
+    win.fetch = async () => new Response('"opened for real"', { status: 200 });
+    setTimeout(() => {
+      win.__TAURI_INTERNALS__ = {
+        invoke: (cmd, args) => win.fetch(`ipc://localhost/${encodeURIComponent(cmd)}`, { method: "POST", body: JSON.stringify(args) }).then((r) => r.json()),
+      };
+    }, 1000);
+  };
+  const run = (script, args, done) => {
+    const quiet = { error() {}, warn() {} };
+    const f = new Function("window", "document", "console", `return function () { ${script} }`)(win, { hasFocus: () => false }, quiet);
+    return f(...args, ...(done ? [done] : []));
+  };
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", async () => {
+      const reply = (status, value) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify({ value })); };
+      try {
+        if (req.url === "/session") { page(); return reply(200, { sessionId: "s1" }); }
+        const { script, args } = JSON.parse(body || "{}");
+        if (req.url.endsWith("/execute/sync")) return reply(200, (await run(script, args)) ?? null);
+        if (req.url.endsWith("/execute/async")) return reply(200, await new Promise((done) => run(script, args, done)));
+        reply(404, { error: "unknown command" });
+      } catch (e) {
+        reply(500, { error: "javascript error", message: String(e.message) });
+      }
+    });
+  }).listen(0, "127.0.0.1");
+  await new Promise((r) => server.once("listening", r));
+  t.after(() => server.close());
+  return server.address().port;
+}
+
+test("the desktop stub test waits for the app's Tauri internals before it runs", async (t) => {
+  const { dir } = scratch(t);
+  fs.mkdirSync(path.join(dir, "logs"));
+  fs.writeFileSync(path.join(dir, "logs", "listener.log"), "");
+  const wd = await lateTauriApp(t);
+  // Not spawnSync: the fake WebDriver server answers from this process.
+  const child = spawn(process.execPath, [STUBTEST], { env: { QA_ROOT: dir, WD_PORT: String(wd), QA_LISTENER_PORT: "9" } });
+  const r = { stdout: "", stderr: "" };
+  child.stdout.on("data", (d) => (r.stdout += d));
+  child.stderr.on("data", (d) => (r.stderr += d));
+  r.status = await new Promise((res) => child.on("close", res));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /desktop opener stub: PASS/);
+});
+
+test("after an up that stopped part way, status says so and check runs the checks on what runs", async (t) => {
+  const { dir, home } = scratch(t);
+  // A checkout with nothing built: up starts the listener, then fails at the daemon.
+  const wt = checkout(dir, home);
+  const root = path.join(dir, "run");
+  const r = qa(home, ["up", "--root", root, "--worktree", wt, "--no-build", "--no-app", "--no-phones", ...anyPort(await freePort()), "--node", process.execPath]);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /FAILED: no .*\/target\/e2e\/debug\/moonletd/);
+
+  const status = qa(home, ["status", "--root", root]);
+  assert.equal(status.code, 0, status.out);
+  assert.match(status.out, /up: FAILED .*: no .*\/target\/e2e\/debug\/moonletd/);
+  assert.match(status.out, /listener +\d+ running/);
+
+  const check = qa(home, ["check", "--root", root]);
+  assert.equal(check.code, 0, check.out);
+  assert.match(check.out, /--- ps eww[^]*\n  listener \d+: HOME=.*\/run\/uh /);
+  assert.match(check.out, /--- claude\n  the daemon's login shell finds: .*\/run\/bin-stub\/claude\n  stub: exit 1, "QA stub: no Claude in this run"/);
+});
+
+// ioreg -n Root -d1 -a, captured with the screen locked (names and UUID replaced).
+const LOCKED = fs.readFileSync(new URL("./qa-env/fixtures/ioreg-root-locked.xml", import.meta.url), "utf8");
+const screenLock = (input) => spawnSync("bash", [fileURLToPath(new URL("./qa-env/desktop/screen-lock.sh", import.meta.url))], { input, encoding: "utf8" });
+
+test("the front watcher reads whether the screen is locked from ioreg", () => {
+  assert.equal(screenLock(LOCKED).stdout, "true\n");
+  const unlocked = LOCKED.replace("\t\t\t<key>CGSSessionScreenIsLocked</key>\n\t\t\t<true/>\n\t\t\t<key>CGSSessionScreenLockedTime</key>\n\t\t\t<integer>1796590901</integer>\n", "");
+  assert.notEqual(unlocked, LOCKED);
+  assert.equal(screenLock(unlocked).stdout, "false\n");
+  assert.equal(screenLock(LOCKED.replace("<key>CGSSessionScreenIsLocked</key>\n\t\t\t<true/>", "<key>CGSSessionScreenIsLocked</key>\n\t\t\t<false/>")).stdout, "false\n");
+  assert.equal(screenLock("").stdout, "?\n");
+});
+
+const seedLib = () => import("./qa-env/seed-lib.mjs");
+
+test("a seed page is text with the listener's URL, or bytes from base64 that need not be UTF-8", async () => {
+  const { pageBytes } = await seedLib();
+  assert.deepEqual(pageBytes("See {{listener}}/a", "http://127.0.0.1:8799"), Buffer.from("See http://127.0.0.1:8799/a"));
+  assert.deepEqual(pageBytes({ text: "{{listener}}", age_days: 3 }, "http://127.0.0.1:1"), Buffer.from("http://127.0.0.1:1"));
+  assert.deepEqual(pageBytes({ base64: "b2v//n4=" }, "http://127.0.0.1:8799"), Buffer.from([0x6f, 0x6b, 0xff, 0xfe, 0x7e]));
+  assert.throws(() => pageBytes({ text: "a", base64: "YQ==" }, ""), /either text or base64/);
+  assert.throws(() => pageBytes({ base64: "not base64!" }, ""), /not base64/);
+});
+
+test("the seed's URL check finds URLs in a page that is not UTF-8", async () => {
+  const { urlsIn } = await seedLib();
+  const page = Buffer.concat([Buffer.from([0x6f, 0x6b, 0xff, 0xfe]), Buffer.from(' see http://evil.example/x and (mailto:a@b.example) '), Buffer.from([0x00]), Buffer.from('"http://127.0.0.1:8799/a"')]);
+  assert.deepEqual(urlsIn(page), ["http://evil.example/x", "mailto:a@b.example", "http://127.0.0.1:8799/a"]);
+});
+
+test("a seed session is created in its workspace, on one of that workspace's projects", async () => {
+  const { sessionParams } = await seedLib();
+  const projects = { storefront: "p-store", api: "p-api" };
+  assert.deepEqual(
+    sessionParams({ key: "CC", project: "storefront", name: "Checkout copy", branch: "checkout-copy", agent: "claude" }, "w-alpha", projects),
+    { workspace_id: "w-alpha", project_id: "p-store", name: "Checkout copy", branch: "checkout-copy", agent: "claude" },
+  );
+  assert.throws(() => sessionParams({ key: "X", project: "ledger", name: "Elsewhere" }, "w-alpha", projects), /session X: ledger is not a project of this workspace/);
+});
+
+test("the seed refuses two things under one key, so ids.sh never loses one", async () => {
+  const { addId } = await seedLib();
+  const ids = {};
+  addId(ids, "A", "w-alpha");
+  addId(ids, "SA", "s-alpha");
+  assert.deepEqual(ids, { A: "w-alpha", SA: "s-alpha" });
+  assert.throws(() => addId(ids, "SA", "t-mira"), /key SA is used twice/);
+  assert.throws(() => addId(ids, "1x", "t"), /key 1x is not a shell name/);
+  assert.deepEqual(ids, { A: "w-alpha", SA: "s-alpha" });
+});
+
+test("status does not take another process on up's old pid for a running up", async (t) => {
+  const { dir, home } = scratch(t);
+  const wt = checkout(dir, home);
+  const root = path.join(dir, "run");
+  qa(home, ["up", "--root", root, "--worktree", wt, "--no-build", "--no-app", "--no-phones", ...anyPort(await freePort()), "--node", process.execPath]);
+  // An up killed part way leaves "running"; its pid now belongs to this test's node.
+  fs.writeFileSync(path.join(root, "up.status"), `up: running, pid ${process.pid}, since 2026-12-07 01:00:00\n`);
+  const status = qa(home, ["status", "--root", root]);
+  assert.match(status.out, new RegExp(`up: stopped part way, with no result \\(pid ${process.pid} is gone\\)`));
+});
+
+test("down fails, and says why, when a port of the run is still busy after it", async (t) => {
+  const { dir, home } = scratch(t);
+  const root = path.join(dir, "run");
+  const port = await freePort();
+  assert.equal(qa(home, up(root, port)).code, 0);
+  // The listener goes, and another process takes its port before down runs.
+  process.kill(Number(fs.readFileSync(path.join(root, "pids", "listener.pid"), "utf8")));
+  for (let i = 0; i < 50 && (await answers(port)) !== null; i++) await new Promise((r) => setTimeout(r, 100));
+  const other = net.createServer().listen(port, "127.0.0.1");
+  await new Promise((r) => other.once("listening", r));
+  t.after(() => other.close());
+  const r = qa(home, ["down", "--root", root]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, new RegExp(`ports still busy: ${port} \\(not this run's processes\\)`));
+  assert.match(r.out, /down: incomplete, see above/);
+});
+
+test("up refuses --compare with --no-build, which would build nothing to compare", async (t) => {
+  const { dir, home } = scratch(t);
+  const root = path.join(dir, "run");
+  const r = qa(home, [...up(root, await freePort()), "--compare", "HEAD"]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /--compare builds a daemon: it cannot go with --no-build/);
+  assert.equal(fs.existsSync(root), false);
+});
+
+test("up installs with the lockfile frozen and builds only what the run uses", async (t) => {
+  const run = await building(t);
+  assert.match(run.up(["--no-phones"]).out, /FAILED: no .*\/target\/e2e\/debug\/moonletd/);
+  assert.equal(fs.readFileSync(run.calls, "utf8"), "pnpm install --frozen-lockfile\npnpm e2e:build\n");
+});
+
+test("down removes the build output up made, and nothing else under target", async (t) => {
+  const run = await building(t);
+  fs.mkdirSync(run.target("debug"), { recursive: true });
+  fs.writeFileSync(run.target("debug", "mine"), "mine");
+  // With phones and --compare every build runs; up then fails, as no real daemon was built.
+  assert.match(run.up(["--compare", "HEAD"]).out, /FAILED: no .*\/target\/e2e\/debug\/moonletd/);
+  assert.deepEqual(fs.readdirSync(run.target()).sort(), ["debug", "e2e", "qa-bridge", "qa-compare"]);
+  const r = run.down();
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(fs.readdirSync(run.target()), ["debug"]);
+  assert.equal(fs.readFileSync(run.target("debug", "mine"), "utf8"), "mine");
+  for (const name of ["e2e", "qa-bridge", "qa-compare"]) assert.match(r.out, new RegExp(`build output: removed ${run.target(name)} \\(\\d+ MB\\)`));
+  assert.match(r.out, /free space: \d+\.\d GB/);
+  const again = run.down();
+  assert.equal(again.code, 0, again.out);
+  assert.doesNotMatch(again.out, /build output: removed/);
+});
+
+test("down leaves a build folder that was there before up, with what the build wrote into it", async (t) => {
+  const run = await building(t);
+  fs.mkdirSync(run.target("e2e"), { recursive: true });
+  fs.writeFileSync(run.target("e2e", "mine"), "mine");
+  assert.equal(run.up(["--no-daemon", "--compare", "HEAD"]).code, 0);
+  const r = run.down();
+  assert.equal(r.code, 0, r.out);
+  assert.equal(fs.readFileSync(run.target("e2e", "mine"), "utf8"), "mine");
+  assert.equal(fs.readFileSync(run.target("e2e", "debug", "app"), "utf8"), "made\n");
+  assert.match(r.out, new RegExp(`build output: kept ${run.target("e2e")} \\(\\d+ MB\\): was there before up`));
+  assert.match(r.out, new RegExp(`build output: removed ${run.target("qa-compare")} `));
+});
+
+test("a second down leaves a folder somebody built again after the first", async (t) => {
+  const run = await building(t);
+  assert.equal(run.up().code, 0);
+  assert.equal(run.down().code, 0);
+  fs.mkdirSync(run.target("e2e"), { recursive: true });
+  fs.writeFileSync(run.target("e2e", "theirs"), "theirs");
+  assert.equal(run.down().code, 0);
+  assert.equal(fs.readFileSync(run.target("e2e", "theirs"), "utf8"), "theirs");
+});
+
+test("down removes what a build that failed part way had begun", async (t) => {
+  const run = await building(t, "exit 3");
+  const r = run.up();
+  assert.equal(r.code, 1);
+  assert.match(r.out, /FAILED: build e2e exited 3/);
+  assert.equal(fs.existsSync(run.target("e2e", "debug", "app")), true);
+  assert.equal(run.down().code, 0);
+  assert.equal(fs.existsSync(run.target("e2e")), false);
+});
+
+// A build that goes on until it is stopped, writing into target/e2e all the time.
+const ENDLESS = `exec "$(dirname "$0")/node" -e 'setInterval(() => { require("fs").mkdirSync("target/e2e/debug", { recursive: true }); require("fs").writeFileSync("target/e2e/debug/late", String(process.pid)); }, 20)'`;
+const until = async (what) => {
+  for (let i = 0; i < 300 && !what(); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.ok(what(), `not within 15 s: ${what}`);
+};
+
+for (const [name, signal] of [["killed during a build", "SIGKILL"], ["still building", null]])
+  test(`down stops the build of an up ${name}, and removes what it had begun`, async (t) => {
+    // Whatever the test finds, neither up nor its build outlives it (hooks run in
+    // order: this one before the folder goes).
+    let run, up;
+    t.after(() => {
+      up?.kill("SIGKILL");
+      try {
+        process.kill(Number(fs.readFileSync(run.target("e2e", "debug", "late"), "utf8")), "SIGKILL");
+      } catch {} // down stopped it
+    });
+    run = await building(t, ENDLESS);
+    up = spawn("bash", [SCRIPT, ...run.args, "--no-daemon"], { env: qaEnv(run.home), stdio: "ignore" });
+    const ended = new Promise((r) => up.once("exit", () => r("ended")));
+    let builder = 0;
+    await until(() => (builder = Number(fs.existsSync(run.target("e2e", "debug", "late")) && fs.readFileSync(run.target("e2e", "debug", "late"), "utf8"))) > 0);
+    if (signal) {
+      up.kill(signal);
+      await ended;
+    }
+    const r = run.down();
+    assert.equal(r.code, 0, r.out);
+    assert.equal(await Promise.race([ended, new Promise((r) => setTimeout(r, 5000, "up still runs"))]), "ended");
+    // Once the build is gone, nothing can write the folder again.
+    await until(() => {
+      try {
+        return !process.kill(builder, 0);
+      } catch {
+        return true;
+      }
+    });
+    assert.equal(fs.existsSync(run.target("e2e")), false, r.out);
+  });
+
+for (const [name, link] of [["target", (run) => run.target()], ["a build folder", (run) => run.target("e2e")]])
+  test(`down leaves what a build wrote through ${name} that is a link`, async (t) => {
+    const run = await building(t);
+    const other = path.join(run.dir, "other-checkout-target");
+    fs.mkdirSync(other);
+    fs.writeFileSync(path.join(other, "theirs"), "theirs");
+    fs.mkdirSync(path.dirname(link(run)), { recursive: true });
+    fs.symlinkSync(other, link(run));
+    assert.equal(run.up().code, 0);
+    const status = qa(run.home, ["status", "--root", run.root]);
+    assert.doesNotMatch(status.out, /target\/e2e/);
+    const r = run.down();
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, new RegExp(`build output: kept ${run.target("e2e")} \\(\\d+ MB\\): reached through a link`));
+    assert.equal(fs.readFileSync(path.join(other, "theirs"), "utf8"), "theirs");
+    assert.equal(fs.readFileSync(run.target("e2e", "debug", "app"), "utf8"), "made\n");
+    assert.equal(fs.lstatSync(link(run)).isSymbolicLink(), true);
+  });
+
+test("a build folder replaced by a link after up is left alone", async (t) => {
+  const run = await building(t);
+  assert.equal(run.up().code, 0);
+  const other = path.join(run.dir, "other");
+  fs.renameSync(run.target("e2e"), other);
+  fs.symlinkSync(other, run.target("e2e"));
+  const r = run.down();
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /reached through a link/);
+  assert.equal(fs.readFileSync(path.join(other, "debug", "app"), "utf8"), "made\n");
+});
+
+test("up refuses --compare through a link, as it empties qa-compare/src first", async (t) => {
+  const run = await building(t);
+  const other = path.join(run.dir, "other");
+  fs.mkdirSync(path.join(other, "qa-compare", "src"), { recursive: true });
+  fs.writeFileSync(path.join(other, "qa-compare", "src", "theirs"), "theirs");
+  fs.symlinkSync(other, run.target());
+  const r = run.up(["--no-daemon", "--compare", "HEAD"]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /refusing --compare: .*\/target\/qa-compare is reached through a link/);
+  assert.equal(fs.existsSync(run.root), false);
+  assert.equal(fs.readFileSync(path.join(other, "qa-compare", "src", "theirs"), "utf8"), "theirs");
+});
+
+test("up refuses --compare with a qa-compare it did not make, and deletes and builds nothing", async (t) => {
+  const run = await building(t);
+  fs.mkdirSync(run.target("qa-compare", "src"), { recursive: true });
+  fs.writeFileSync(run.target("qa-compare", "src", "marker"), "mine");
+  const r = run.up(["--no-daemon", "--compare", "HEAD"]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /refusing --compare: .*\/target\/qa-compare was there before up/);
+  assert.match(r.out, /down --root <the run that made it>/);
+  assert.equal(fs.readFileSync(run.target("qa-compare", "src", "marker"), "utf8"), "mine");
+  assert.equal(fs.existsSync(run.root), false);
+  assert.equal(fs.existsSync(run.calls), false);
+});
+
+test("a record edited to name anything else removes nothing", async (t) => {
+  const run = await building(t);
+  fs.mkdirSync(run.target("debug"), { recursive: true });
+  const outside = path.join(run.dir, "outside");
+  fs.mkdirSync(outside);
+  assert.equal(run.up().code, 0);
+  const names = ["../crates", "../../outside", outside, "debug", ".", "", "e2e/../debug", "*"];
+  fs.mkdirSync(path.join(run.wt, "crates"));
+  fs.writeFileSync(path.join(run.root, "build-output.txt"), names.join("\n") + "\n");
+  const r = run.down();
+  assert.equal(r.code, 0, r.out);
+  for (const left of [outside, path.join(run.wt, "crates"), run.target("debug"), run.target("e2e")]) assert.equal(fs.existsSync(left), true, left);
+  assert.match(r.out, /build output: "\.\.\/crates" in the record is not a folder up builds; ignored/);
+});
+
+test("down --keep-build keeps the build output, and a later plain down removes it", async (t) => {
+  const run = await building(t);
+  assert.equal(run.up().code, 0);
+  const kept = run.down("--keep-build");
+  assert.equal(kept.code, 0, kept.out);
+  assert.equal(fs.existsSync(run.target("e2e", "debug", "app")), true);
+  assert.match(kept.out, new RegExp(`build output: kept ${run.target("e2e")} \\(\\d+ MB\\): --keep-build`));
+  assert.match(kept.out, new RegExp(`remove it with: .*qa-env\\.sh down --root ${run.root}\\n`));
+  assert.equal(run.down().code, 0);
+  assert.equal(fs.existsSync(run.target("e2e")), false);
+});
+
+test("down refuses --keep-build with --purge, which would lose the record, and stops nothing", async (t) => {
+  const run = await building(t);
+  assert.equal(run.up().code, 0);
+  const r = run.down("--keep-build", "--purge");
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /--keep-build cannot go with --purge/);
+  assert.doesNotThrow(() => process.kill(Number(fs.readFileSync(path.join(run.root, "pids", "listener.pid"), "utf8")), 0));
+  assert.equal(fs.existsSync(run.target("e2e", "debug", "app")), true);
+});
+
+test("down --purge leaves neither the run folder nor the build output", async (t) => {
+  const run = await building(t);
+  assert.equal(run.up().code, 0);
+  assert.equal(run.down("--purge").code, 0);
+  assert.equal(fs.existsSync(run.root), false);
+  assert.equal(fs.existsSync(run.target("e2e")), false);
+});
+
+test("status names the build output down will remove", async (t) => {
+  const run = await building(t);
+  fs.mkdirSync(run.target("qa-compare"), { recursive: true });
+  assert.equal(run.up().code, 0);
+  assert.match(qa(run.home, ["status", "--root", run.root]).out, new RegExp(`  down removes the build output ${run.target("e2e")} \\(\\d+ MB\\)\\n`));
+  assert.doesNotMatch(qa(run.home, ["status", "--root", run.root]).out, /build output .*qa-compare/);
+});
+
+test("down and status say it when the checkout is gone, which is no error", async (t) => {
+  const run = await building(t);
+  assert.equal(run.up().code, 0);
+  fs.rmSync(run.wt, { recursive: true });
+  const status = qa(run.home, ["status", "--root", run.root]);
+  assert.equal(status.code, 0, status.out);
+  const r = run.down();
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, new RegExp(`the checkout ${run.wt} is gone: no build output to remove`));
+  assert.doesNotMatch(status.out + r.out, /fatal|No such file/);
+});
+
+// A process of the test's own, stopped after it; `node` is the program it runs as.
+async function running(t, env, node = process.execPath) {
+  const p = spawn(node, ["-e", "console.log('up'); setInterval(() => {}, 1000)"], { env: { PATH: "/usr/bin:/bin", ...env }, stdio: ["ignore", "pipe", "ignore"] });
+  const ended = new Promise((r) => p.once("exit", r));
+  t.after(() => p.kill("SIGKILL"));
+  await new Promise((r) => p.stdout.once("data", r));
+  return { pid: p.pid, stop: () => (p.kill("SIGKILL"), ended) };
+}
+
+test("down keeps a build folder another process runs from, names it, and ends incomplete", async (t) => {
+  const run = await building(t);
+  assert.equal(run.up(["--no-daemon", "--compare", "HEAD"]).code, 0);
+  // As a second run on this checkout with --no-build: its program is in target/e2e.
+  const program = run.target("e2e", "debug", "moonletd");
+  fs.copyFileSync(process.execPath, program, fs.constants.COPYFILE_FICLONE);
+  const other = await running(t, {}, program);
+  for (const flags of [[], ["--purge"]]) {
+    const r = run.down(...flags);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, new RegExp(`build output: kept ${run.target("e2e")} \\(\\d+ MB\\): pid ${other.pid} runs from it`));
+    assert.match(r.out, /down: incomplete, see above/);
+    assert.equal(fs.existsSync(program), true);
+    assert.equal(fs.existsSync(run.target("qa-compare")), false);
+    assert.equal(fs.existsSync(path.join(run.root, "build-output.txt")), true);
+  }
+  await other.stop();
+  assert.equal(run.down("--purge").code, 0);
+  assert.equal(fs.existsSync(run.target("e2e")), false);
+  assert.equal(fs.existsSync(run.root), false);
+});
+
+test("down keeps all build output while a process of the run is left", async (t) => {
+  const run = await building(t);
+  assert.equal(run.up().code, 0);
+  const left = await running(t, { HOME: path.join(run.root, "uh") });
+  const r = run.down();
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, new RegExp(`build output: kept ${run.target("e2e")} \\(\\d+ MB\\): a process of this run is left`));
+  assert.match(r.out, new RegExp(`still running with HOME=.*/uh:\n.*pid ${left.pid}: \\S*node -e console\\.log\\('up'\\)`));
+  assert.equal(fs.existsSync(run.target("e2e", "debug", "app")), true);
+  await left.stop();
+  assert.equal(run.down().code, 0);
+  assert.equal(fs.existsSync(run.target("e2e")), false);
+});
+
+test("up refuses to start with less free space than --min-free, and makes nothing", async (t) => {
+  const run = await building(t);
+  const r = run.up(["--no-daemon", "--min-free", "999999"]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /refusing to start: \d+\.\d GB free .* the limit is 999999 GB \(--min-free GB changes it, 0 switches it off\)/);
+  assert.equal(fs.existsSync(run.root), false);
+  assert.equal(fs.existsSync(run.calls), false);
+
+  const started = run.up(["--no-daemon", "--no-build", "--min-free", "999999"]);
+  assert.equal(started.code, 0, started.out);
+  assert.match(started.out, /free space: \d+\.\d GB/);
+});
+
+test("with phones and no WebKit, up fails before the free-space check and builds nothing", async (t) => {
+  const run = await building(t);
+  fs.rmSync(path.join(run.home, "Library"), { recursive: true });
+  for (const more of [[], ["--min-free", "999999"]]) {
+    const r = run.up(more);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /no Playwright WebKit/);
+    assert.equal(fs.existsSync(run.root), false);
+    assert.equal(fs.existsSync(run.calls), false);
+  }
+});
+
+test("the phones use the caller's PLAYWRIGHT_BROWSERS_PATH over the shared cache", async (t) => {
+  const run = await building(t);
+  const own = path.join(run.dir, "browsers");
+  fs.mkdirSync(own);
+  // The shared cache has WebKit, the caller's folder not yet: the caller's folder counts.
+  const missing = run.up(["--min-free", "999999"], { PLAYWRIGHT_BROWSERS_PATH: own });
+  assert.match(missing.out, /no Playwright WebKit/);
+
+  fs.rmSync(path.join(run.home, "Library"), { recursive: true });
+  fakeWebKit(own);
+  const found = run.up(["--min-free", "999999"], { PLAYWRIGHT_BROWSERS_PATH: own });
+  assert.equal(found.code, 1, found.out);
+  assert.doesNotMatch(found.out, /no Playwright WebKit/);
+  assert.match(found.out, /refusing to start: \d+\.\d GB free/);
+});
+
+test("up says the free space before the builds, after each and at the end", async (t) => {
+  const run = await building(t);
+  const r = run.up(["--no-daemon", "--compare", "HEAD", "--min-free", "0"]);
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(
+    r.out.split("\n").filter((l) => /free space/.test(l)).map((l) => l.replace(/\d+\.\d/, "N")),
+    ["before the builds", "after build pnpm-install", "after build e2e", "after build compare", "at the end of up"].map((when) => `qa-env: free space: N GB ${when}`),
+  );
+});
+
+test("--min-free takes whole numbers only", async (t) => {
+  const run = await building(t);
+  for (const bad of ["12.5", "-1", "lots", "1234567", "99999999999999999999"]) {
+    const r = run.up(["--no-daemon", "--min-free", bad]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /--min-free needs a whole number of GB/);
+  }
+  assert.equal(fs.existsSync(run.root), false);
+});
+
+test("a CARGO_TARGET_DIR of the caller does not send a build elsewhere", async (t) => {
+  const run = await building(t);
+  const elsewhere = path.join(run.dir, "elsewhere");
+  const env = { CARGO_TARGET_DIR: elsewhere, CARGO_BUILD_TARGET_DIR: elsewhere };
+  assert.match(run.up([], env).out, /FAILED: no .*\/target\/e2e\/debug\/moonletd/);
+  assert.equal(fs.existsSync(elsewhere), false);
+  assert.equal(fs.existsSync(run.target("qa-bridge", "target", "release", "qa-phone-bridge")), true);
+});
+
+test("down keeps a build folder it could not check for processes, and ends incomplete", async (t) => {
+  const run = await building(t);
+  assert.equal(run.up().code, 0);
+  // An lsof that lists nothing, as one that cannot run; ports are still asked of the real one.
+  const bin = path.join(run.dir, "broken-lsof");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, "lsof"), `#!/bin/sh\ncase " $* " in *" -F "*) exit 1 ;; esac\nexec /usr/sbin/lsof "$@"\n`, { mode: 0o755 });
+  const r = qa(run.home, ["down", "--root", run.root], { PATH: `${bin}:${process.env.PATH}` });
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, new RegExp(`build output: kept ${run.target("e2e")} \\(\\d+ MB\\): could not check what runs from it \\(lsof\\)`));
+  assert.match(r.out, /down: incomplete, see above/);
+  assert.equal(fs.existsSync(run.target("e2e", "debug", "app")), true);
+  assert.equal(run.down().code, 0);
+  assert.equal(fs.existsSync(run.target("e2e")), false);
+});

@@ -70,6 +70,10 @@ If you run the tests from a terminal inside moonlet, unset the `MOONLET_*` sessi
 env $(env | grep -E '^MOONLET_' | cut -d= -f1 | sed 's/^/-u /') pnpm e2e
 ```
 
+### A QA environment
+
+For a manual QA round, `scripts/qa-env/qa-env.sh up` builds a checkout and starts a scratch daemon, the e2e app in the background, headless paired phones and an optional seed, all in one scratch folder, with a Claude stub first on `PATH`. `qa-env.sh down` revokes the phones and stops only what `up` started. See [scripts/qa-env/README.md](scripts/qa-env/README.md).
+
 ## Code style
 
 - Match the surrounding code: its naming, comment density and idioms.

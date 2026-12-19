@@ -1,0 +1,117 @@
+// Minimal moonletd client: connects as the app (the daemon runs with
+// MOONLET_TEST_APP_EXE = this node). QA_SOCK and QA_HOME name the scratch daemon.
+//   node rpc.mjs call <method> [json] | chat <id> <text> [secs] [decision] | wait <id> | state <id>
+import net from 'node:net';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+const SOCK = process.env.QA_SOCK;
+const HOME = process.env.QA_HOME;
+if (!SOCK || !HOME) { console.error('QA_SOCK and QA_HOME needed'); process.exit(2); }
+export function connect() {
+  return new Promise((resolve, reject) => {
+    const s = net.createConnection(SOCK);
+    let buf = Buffer.alloc(0);
+    const pending = new Map();
+    let welcome = null;
+    let nextId = 1;
+    const send = (obj) => {
+      const body = Buffer.from(JSON.stringify(obj));
+      const head = Buffer.alloc(5);
+      head.writeUInt32BE(body.length + 1, 0);
+      head.writeUInt8(1, 4);
+      s.write(Buffer.concat([head, body]));
+    };
+    s.on('data', (d) => {
+      buf = Buffer.concat([buf, d]);
+      while (buf.length >= 4) {
+        const len = buf.readUInt32BE(0);
+        if (buf.length < 4 + len) break;
+        const kind = buf.readUInt8(4);
+        const payload = buf.subarray(5, 4 + len);
+        buf = buf.subarray(4 + len);
+        if (kind !== 1) continue;
+        const m = JSON.parse(payload.toString());
+        if (m.t === 'welcome') { welcome = m; resolve(api); }
+        else if (m.t === 'response') {
+          const p = pending.get(m.id);
+          if (p) { pending.delete(m.id); m.error ? p.reject(new Error(JSON.stringify(m.error))) : p.resolve(m.result); }
+          else if (m.error && !welcome) reject(new Error(JSON.stringify(m.error)));
+        }
+      }
+    });
+    s.on('error', reject);
+    const token = fs.readFileSync(`${HOME}/run/app-token`, 'utf8').trim();
+    send({ t: 'hello', protocol: 6, client: 'moonlet-app', app_token: token });
+    const api = {
+      call(method, params = {}) {
+        const id = nextId++;
+        send({ t: 'request', id, method, params });
+        return new Promise((res, rej) => pending.set(id, { resolve: res, reject: rej }));
+      },
+      close() { s.end(); s.destroy(); },
+    };
+  });
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function fmtItem(it) {
+  if (it.kind === 'tool' && it.tool) {
+    const t = it.tool;
+    return `[tool ${t.name} ${t.status}] ${t.summary}${t.output ? `\n    -> ${String(t.output).slice(0, 400).replace(/\n/g, '\n       ')}` : ''}`;
+  }
+  return `[${it.kind}] ${String(it.text).slice(0, 3000)}`;
+}
+async function waitTurn(c, id, timeoutSec, decision, startCount) {
+  const deadline = Date.now() + timeoutSec * 1000;
+  const asks = [];
+  let st;
+  let sawWork = false;
+  while (Date.now() < deadline) {
+    st = await c.call('chat.state', { id });
+    for (const p of st.pending || []) {
+      if (!asks.find((a) => a.id === p.id)) {
+        asks.push(p);
+        console.log(`!! PERMISSION ASK: tool=${p.tool} summary=${p.summary} input=${JSON.stringify(p.input).slice(0, 300)} -> answering ${decision}`);
+        { const d = decision === 'allow-read' ? (p.tool === 'Read' ? 'allow' : 'deny') : decision; await c.call('chat.permission', { id, ask: p.id, decision: d, message: d === 'deny' ? 'QA: denied by the tester' : undefined }); console.log('   answered', d); }
+      }
+    }
+    if (st.status === 'working' || st.status === 'blocked') sawWork = true;
+    const items = st.items || [];
+    if ((sawWork || items.length > startCount) && (st.status === 'idle' || st.status === 'done' || st.status === 'error') && !(st.pending || []).length && items.length > startCount) {
+      const last = items[items.length - 1];
+      if (last && !last.partial && (last.kind === 'assistant' || last.kind === 'error')) break;
+    }
+    await sleep(1500);
+  }
+  return { st, asks };
+}
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+const [cmd, ...rest] = process.argv.slice(2);
+const c = await connect();
+try {
+  if (cmd === 'call') {
+    const r = await c.call(rest[0], rest[1] ? JSON.parse(rest[1]) : {});
+    console.log(JSON.stringify(r, null, 2));
+  } else if (cmd === 'chat') {
+    const id = Number(rest[0]);
+    const before = await c.call('chat.state', { id });
+    const startCount = (before.items || []).length;
+    await c.call('chat.send', { id, text: rest[1] });
+    const { st, asks } = await waitTurn(c, id, Number(rest[2] || 240), rest[3] || 'deny', startCount + 1);
+    console.log(`--- status=${st.status} asks=${asks.length} cost=${st.cost_usd}`);
+    for (const it of (st.items || []).slice(startCount)) console.log(fmtItem(it));
+  } else if (cmd === 'wait') {
+    const id = Number(rest[0]);
+    const { st, asks } = await waitTurn(c, id, Number(rest[1] || 240), rest[2] || 'deny', 0);
+    console.log(`--- status=${st.status} asks=${asks.length} mode=${st.mode} add_dirs=${JSON.stringify(st.add_dirs)}`);
+    for (const it of st.items || []) console.log(fmtItem(it));
+  } else if (cmd === 'state') {
+    const st = await c.call('chat.state', { id: Number(rest[0]) });
+    console.log(JSON.stringify(st, null, 2));
+  }
+} catch (e) {
+  console.log('ERROR', e.message);
+  process.exitCode = 1;
+} finally {
+  c.close();
+}
+}
