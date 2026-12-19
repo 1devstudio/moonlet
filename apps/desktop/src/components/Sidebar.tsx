@@ -1,6 +1,6 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { archivedReason, autoArchiveNote } from "../lib/autoArchive";
-import { Archive, ArrowDown, Eye, EyeOff, Layers, ExternalLink, FolderInput, Pencil, AppWindow, PinOff, CornerDownRight, ArrowUpToLine, GitFork, Clock, Copy as CopyIcon, ArrowLeftRight, Bell, Pin, Server, Triangle, BellOff, Check, ChevronDown, ChevronRight, Circle, CircleAlert, CircleCheck, Command, Download, FolderPlus, History, Link2, Loader2, MoreHorizontal, PenTool, Plus, RotateCcw, RotateCw, Settings, ShieldAlert, X } from "lucide-react";
+import { Archive, ArrowDown, Eye, EyeOff, Layers, ExternalLink, FolderInput, Pencil, AppWindow, PinOff, CornerDownRight, ArrowUpToLine, GitFork, Clock, Copy as CopyIcon, ArrowLeftRight, Bell, BookOpen, Pin, Server, Triangle, BellOff, Check, ChevronDown, ChevronRight, Circle, CircleAlert, CircleCheck, Command, Download, FolderPlus, History, Link2, Loader2, MoreHorizontal, PenTool, Plus, RotateCcw, RotateCw, Settings, ShieldAlert, X } from "lucide-react";
 import { create } from "zustand";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { hostsApi, rpc } from "../lib/daemon";
@@ -9,7 +9,8 @@ import { menuTop } from "../lib/menuPlace";
 import { copyOffers } from "../lib/centralCopies";
 import { M, type Copy, type HostInfo, type Project, type Section, type SectionView, type Session, type Workspace } from "../lib/protocol";
 import { arrangeShared, sessionRowSelected, connectedHosts, filterAfterToggle, groupCollapseKey, groupHeading, lastActive, projectRemoval, sectionCollapseKey, sectionParts, sessionBadge, sessionGlyph, moveUnderTargets, nestedIn, openShortcut, sessionMenu, shownSections, type HostSession, type SharedGroup } from "../lib/sidebar";
-import { teamPageShown, useTeam } from "../lib/teamStore";
+import { openWiki, teamPageShown, useTeam } from "../lib/teamStore";
+import { sameWiki } from "../lib/wikiSync";
 import { closeClaudeUpdate, errorToast, markRead, markUnread, projKey, pullBaseEverywhere, selectSession, updateActions, updateClaude, sesKey, sessionState, sessionTerminals, shownWorkspace, termKey, toast, updateSettings, useStore } from "../lib/store";
 import { followMenu, offlineLine, readyMark, rowMark } from "../lib/follow";
 import { clockLines, notSyncingLine } from "../lib/workspaces";
@@ -40,7 +41,7 @@ import { designMark } from "../lib/sessionDesign";
 import { ProfileFooter } from "./Profiles";
 import { UsageMeter } from "./UsageMeter";
 import { movingSessions, runningClaudeAgents, switchConfirm } from "../lib/profiles";
-import { AgentIcon, Button, IconButton, Kbd, StateGlyph, cx } from "./ui";
+import { AgentIcon, Button, IconButton, Kbd, StateGlyph, cx, ringCls } from "./ui";
 import { updateButton } from "../lib/updater";
 import { HostUpdateButton } from "./HostUpdate";
 import { sidebarNotice } from "../lib/hostUpdate";
@@ -1124,12 +1125,15 @@ function HostNotice({ host }: { host: HostInfo }) {
   );
 }
 
-function NavRow({ icon, label, active, onClick, hint }: { icon: ReactNode; label: string; active?: boolean; onClick: () => void; hint?: string }) {
+function NavRow({ icon, label, active, onClick, hint, ...rest }: { icon: ReactNode; label: string; active?: boolean; onClick: () => void; hint?: string } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "onClick" | "className">) {
   return (
     <button
+      {...rest}
       onClick={onClick}
       className={cx(
-        "no-drag flex h-ui-34 w-full items-center gap-3 rounded-md px-3 text-left ui-text-14 transition-colors",
+        "no-drag flex h-ui-34 w-full items-center gap-3 rounded-md px-3 text-left ui-text-14 outline-none transition-colors",
+        ringCls,
+        "focus-visible:-outline-offset-2",
         active ? "bg-bg text-fg" : "text-muted hover:bg-tab-hover hover:text-fg",
       )}
     >
@@ -1159,6 +1163,8 @@ export function Sidebar() {
   const shown = useStore((s) => shownWorkspace(s));
   const showHistory = useStore((s) => s.showHistory);
   const showArtifacts = useStore((s) => s.showArtifacts);
+  const wiki = useTeam((s) => s.wiki);
+  const wikiOpen = !!shown && sameWiki(wiki, shown, accounts);
   const mode = useStore((s) => modeOf(s));
   const [rowMenu, setRowMenu] = useState<RowMenuState | null>(null);
   const [creating, setCreating] = useState(false);
@@ -1208,6 +1214,8 @@ export function Sidebar() {
         <NavRow icon={<Command size={15} strokeWidth={1.75} />} label="Run action" hint="⌘K" onClick={() => useStore.setState({ dialog: { kind: "palette" } })} />
         {/* A workspace's plans and designs (X114). */}
         <NavRow icon={<Layers size={15} strokeWidth={1.75} />} label="Artifacts" active={showArtifacts} onClick={() => useStore.setState({ showArtifacts: !showArtifacts, showHistory: false })} />
+        {/* The workspace's wiki (X142), under Artifacts; no teammate is picked. */}
+        {shown && <NavRow icon={<BookOpen size={15} strokeWidth={1.75} />} label="Wiki" active={wikiOpen} aria-current={wikiOpen || undefined} data-team-wiki onClick={() => openWiki(shown.host, shown.id)} />}
         <NavRow icon={<History size={15} strokeWidth={1.75} />} label="History" active={showHistory} onClick={() => useStore.setState({ showHistory: !showHistory, showArtifacts: false })} />
       </nav>
       {showArtifacts ? (
