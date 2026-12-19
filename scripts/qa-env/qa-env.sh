@@ -44,6 +44,9 @@ EOF
 }
 
 say() { echo "qa-env: $*"; }
+# A value as shell input, for the files up writes that are sourced or run later:
+# a path with a space, a quote or a $ in it stays one word.
+q() { printf '%q' "$1"; }
 die() { echo "qa-env: $*" >&2; exit 1; }
 # Fails up (or another command) here; up's result goes to <run>/up.status for status.
 fail() {
@@ -398,7 +401,7 @@ cmd_up() {
     cat > "$BIN/claude" <<EOF
 #!/bin/sh
 # QA stub: never runs the real Claude.
-{ echo "=== \$(date +%T) STUB pid \$\$ cwd \$(pwd)"; for a in "\$@"; do printf 'ARG: %s\n' "\$a"; done; } | /usr/bin/tee -a "$ROOT/claude-stub.log" >> "$ROOT/claude-launches.log"
+{ echo "=== \$(date +%T) STUB pid \$\$ cwd \$(pwd)"; for a in "\$@"; do printf 'ARG: %s\n' "\$a"; done; } | /usr/bin/tee -a $(q "$ROOT/claude-stub.log") >> $(q "$ROOT/claude-launches.log")
 echo "QA stub: no Claude in this run" >&2
 exit 1
 EOF
@@ -406,7 +409,7 @@ EOF
     cat > "$BIN/claude" <<EOF
 #!/bin/bash
 # The real claude, for real claude -p runs only: logs each launch, then runs it with the real HOME.
-LOG="$ROOT/claude-launches.log"
+LOG=$(q "$ROOT/claude-launches.log")
 {
   echo "=== \$(date +%T) REAL pid \$\$ cwd \$(pwd)"
   printf 'ARG: %s\n' "\$@"
@@ -417,22 +420,22 @@ LOG="$ROOT/claude-launches.log"
     prev="\$a"
   done
 } >> "\$LOG"
-export HOME="$HOME"
-exec "$REAL_CLAUDE" "\$@" --setting-sources project,local --strict-mcp-config
+export HOME=$(q "$HOME")
+exec $(q "$REAL_CLAUDE") "\$@" --setting-sources project,local --strict-mcp-config
 EOF
     say "WARNING: real claude on PATH. claude -p writes transcripts to the real ~/.claude/projects and costs money."
   fi
   chmod +x "$BIN/claude"
   # The daemon finds agents on its login shell's PATH: put the bin folder first there too.
-  for f in .zprofile .zshrc .profile; do echo "export PATH=$BIN:\$PATH" > "$UH/$f"; done
+  for f in .zprofile .zshrc .profile; do echo "export PATH=$(q "$BIN"):\$PATH" > "$UH/$f"; done
 
   cat > "$ROOT/env.sh" <<EOF
 # Source this to drive the run: rpc.mjs, wd.mjs, phone.mjs and seed.mjs read these.
-export QA_ROOT=$ROOT QA_H=$H QA_UH=$UH QA_HOME=$H QA_SOCK=$H/run/d.sock
-export QA_WT=$WT QA_E=$E QA_NODE=$NODE QA_REPO=$REPO QA_BIN=$BIN QA_REAL_CLAUDE=$QA_REAL_CLAUDE
+export QA_ROOT=$(q "$ROOT") QA_H=$(q "$H") QA_UH=$(q "$UH") QA_HOME=$(q "$H") QA_SOCK=$(q "$H/run/d.sock")
+export QA_WT=$(q "$WT") QA_E=$(q "$E") QA_NODE=$(q "$NODE") QA_REPO=$(q "$REPO") QA_BIN=$(q "$BIN") QA_REAL_CLAUDE=$QA_REAL_CLAUDE
 export WD_PORT=$WD_PORT QA_VITE_PORT=$VITE_PORT QA_PHONE_PORT=$PHONE_PORT QA_LISTENER_PORT=$LISTENER_PORT
 EOF
-  printf '#!/bin/bash\n. "%s/env.sh"\nexec "%s" "%s/rpc.mjs" "$@"\n' "$ROOT" "$NODE" "$QA" > "$ROOT/r"
+  printf '#!/bin/bash\n. %s/env.sh\nexec %s %s/rpc.mjs "$@"\n' "$(q "$ROOT")" "$(q "$NODE")" "$(q "$QA")" > "$ROOT/r"
   chmod +x "$ROOT/r"
   say "run folder $ROOT"
 

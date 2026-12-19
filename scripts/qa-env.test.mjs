@@ -799,9 +799,9 @@ test("down keeps a build folder it could not check for processes, and ends incom
 // `welcome` is false), then each request with handler(method, params): the result,
 // { error }, or HANG to say nothing. Its home holds the app token rpc.mjs reads.
 const HANG = Symbol("hang");
-async function fakeDaemon(t, handler, { welcome = true } = {}) {
-  const { dir } = scratch(t);
-  const home = path.join(dir, "daemon-home");
+async function fakeDaemon(t, handler, { welcome = true, at } = {}) {
+  const { dir } = at ? { dir: path.dirname(at) } : scratch(t);
+  const home = at ?? path.join(dir, "daemon-home");
   fs.mkdirSync(path.join(home, "run"), { recursive: true });
   fs.writeFileSync(path.join(home, "run", "app-token"), "token\n");
   const sock = path.join(home, "run", "d.sock");
@@ -837,15 +837,16 @@ async function fakeDaemon(t, handler, { welcome = true } = {}) {
   return { dir, home, sock, sockets, server, env: { QA_SOCK: sock, QA_HOME: home } };
 }
 
-// node <script> <args> with env, async: the fake daemon answers from this process.
-async function node(script, args, env) {
-  const child = spawn(process.execPath, [script, ...args], { env: { PATH: process.env.PATH, ...env } });
+// A command with env, async: the fake daemon answers from this process, so not spawnSync.
+async function run(cmd, args, env) {
+  const child = spawn(cmd, args, { env: { PATH: process.env.PATH, ...env } });
   const r = { out: "" };
   child.stdout.on("data", (d) => (r.out += d));
   child.stderr.on("data", (d) => (r.out += d));
   r.code = await new Promise((res) => child.on("close", res));
   return r;
 }
+const node = (script, args, env) => run(process.execPath, [script, ...args], env);
 
 const SEED = fileURLToPath(new URL("./qa-env/seed.mjs", import.meta.url));
 
@@ -1007,4 +1008,32 @@ test("up refuses two components on one fixed port before it starts anything", as
   // The phone listener's port 0 means any free one, and every component not run has no port to give.
   const none = qa(home, ["up", "--root", root, "--no-build", "--no-daemon", "--listener-port", String(port), "--vite-port", String(port), "--node", process.execPath]);
   assert.equal(none.code, 0, none.out);
+});
+
+test("up, status and down work on a run folder and a checkout whose paths have spaces", async (t) => {
+  const { dir, home } = scratch(t);
+  const spaced = path.join(dir, "a b"); // short: the run's socket path has a limit
+  fs.mkdirSync(spaced);
+  const wt = checkout(spaced, home);
+  const root = path.join(spaced, "R x");
+  const started = qa(home, ["up", "--root", root, "--worktree", wt, "--no-build", "--no-daemon", ...anyPort(await freePort()), "--node", process.execPath]);
+  assert.equal(started.code, 0, started.out);
+  // What up wrote for others to source or run: env.sh, the login shell's profile, the claude stub, r.
+  const status = qa(home, ["status", "--root", root]);
+  assert.equal(status.code, 0, status.out);
+  assert.match(status.out, new RegExp(`^run folder ${root} \\(${wt} at `));
+  const sh = (script) => spawnSync("/bin/sh", ["-c", script, "sh", root], { env: { PATH: "/usr/bin:/bin" }, encoding: "utf8" });
+  assert.equal(sh('. "$1/env.sh" && echo "$QA_ROOT|$QA_UH|$QA_WT|$QA_BIN"').stdout, `${root}|${root}/uh|${wt}|${root}/bin-stub\n`);
+  assert.equal(sh('. "$1/uh/.profile" && echo "$PATH"').stdout, `${root}/bin-stub:/usr/bin:/bin\n`);
+  const claude = spawnSync(path.join(root, "bin-stub", "claude"), ["--version"], { env: { PATH: "/usr/bin:/bin" }, encoding: "utf8" });
+  assert.equal(claude.stderr, "QA stub: no Claude in this run\n");
+  assert.match(fs.readFileSync(path.join(root, "claude-launches.log"), "utf8"), /ARG: --version/);
+  // r runs rpc.mjs under the run's env: against a daemon at the run's socket.
+  const daemon = await fakeDaemon(t, (method) => ({ method }), { at: path.join(root, "h") });
+  const r = await run(path.join(root, "r"), ["call", "workspace.list"], { PATH: "/usr/bin:/bin" });
+  assert.deepEqual(JSON.parse(r.out), { method: "workspace.list" }, r.out);
+  daemon.server.close();
+  const down = qa(home, ["down", "--root", root]);
+  assert.equal(down.code, 0, down.out);
+  assert.match(down.out, /listener: stopped \d+/);
 });
