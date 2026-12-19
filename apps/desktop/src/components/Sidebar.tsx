@@ -12,7 +12,7 @@ import { arrangeShared, sessionRowSelected, connectedHosts, filterAfterToggle, g
 import { teamPageShown, useTeam } from "../lib/teamStore";
 import { closeClaudeUpdate, errorToast, markRead, markUnread, projKey, pullBaseEverywhere, selectSession, updateActions, updateClaude, sesKey, sessionState, sessionTerminals, shownWorkspace, termKey, toast, updateSettings, useStore } from "../lib/store";
 import { followMenu, offlineLine, readyMark, rowMark } from "../lib/follow";
-import { clockLines, notSyncingLine } from "../lib/workspaces";
+import { clockLines, deleteSectionPrompt, notSyncingLine } from "../lib/workspaces";
 import { bringHere, moveSession, useReady } from "../lib/followStore";
 import { gitSettingsOf } from "../lib/gitSettings";
 import { aheadText, baseChip, behindHeadline, chipClick, fetchedLabel, pullPopoverPlacement, rebaseCommand, type BaseChip } from "../lib/baseSync";
@@ -735,6 +735,7 @@ function SectionBlock({ hosts: holding, ws, sec, onRowMenu }: { hosts: string[];
       label: "Delete section",
       danger: true,
       onSelect: async () => {
+        if (!(await askConfirm(deleteSectionPrompt(sec)))) return;
         try {
           await rpc(host, M.sectionDelete, { id: sec.id });
           toast(`Deleted ${sec.name}; its projects and sessions are kept`);

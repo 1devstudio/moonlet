@@ -138,6 +138,12 @@ export function mergePrompt(from: Workspace, into: Workspace, moving?: { agents:
   };
 }
 
+/** The question before a section is deleted. Deleting keeps its projects
+ * and sessions (X32), so the modal says so. */
+export function deleteSectionPrompt(sec: Section): ConfirmOptions {
+  return { title: "Delete section", message: `Delete ${sec.name}? Its projects and sessions are kept.`, action: "Delete", variant: "danger" };
+}
+
 /** What a merge of `from` into `into` does to `agents` Claude agents running
  * in `from`, when the two use other Claude profiles: the profile they move to. */
 export function mergeProfileChange(from: Workspace, into: Workspace, profiles: ProfileInfo[], agents: number): { agents: number; profile: string } | undefined {

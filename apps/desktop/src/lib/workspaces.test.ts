@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clockLines, notSyncingLine, composerWorkspace, isShown, workspaceMembers, lastSessionKey, mergeHost, mergeProfileChange, mergePrompt, sharedNotice, mergeTargets, parseWsKey, restoreTarget, rowNeedsYou, wsKey, composerOptions, composerPick, composerProjects, composerTarget, createRequest, newSectionWorkspace, currentWorkspace, deleteBlocked, switcherRows, workspaceDirty, workspaceInitial, sectionRows, syncWorkspaceForm, withSavedWorkspace, workspaceCanSave, workspacesNeedingYou, workspaceSummary } from "./workspaces";
+import { clockLines, notSyncingLine, composerWorkspace, isShown, workspaceMembers, lastSessionKey, mergeHost, mergeProfileChange, mergePrompt, sharedNotice, mergeTargets, parseWsKey, restoreTarget, rowNeedsYou, wsKey, composerOptions, composerPick, composerProjects, composerTarget, createRequest, newSectionWorkspace, currentWorkspace, deleteBlocked, deleteSectionPrompt, switcherRows, workspaceDirty, workspaceInitial, sectionRows, syncWorkspaceForm, withSavedWorkspace, workspaceCanSave, workspacesNeedingYou, workspaceSummary } from "./workspaces";
 import type { Section, Session, Workspace } from "./protocol";
 
 const w = (id: string, name: string, section_ids: string[], color: Workspace["color"] = "clay", claude_profile: string | null = null): Workspace => ({ id, name, color, section_ids, claude_profile, created_at: 0 });
@@ -201,6 +201,17 @@ describe("deleteBlocked", () => {
     expect(deleteBlocked(w("c", "Acme", ["a", "b"]), 2)).toBe("Move or delete its 2 sections first.");
     expect(deleteBlocked(w("c", "Acme", ["a"]), 2)).toBe("Move or delete its section first.");
     expect(deleteBlocked(w("c", "Acme", []), 2)).toBeNull();
+  });
+});
+
+describe("deleteSectionPrompt", () => {
+  it("asks before a section is deleted, and says its projects and sessions stay", () => {
+    expect(deleteSectionPrompt({ ...sec("s1"), name: "Client work" })).toEqual({
+      title: "Delete section",
+      message: "Delete Client work? Its projects and sessions are kept.",
+      action: "Delete",
+      variant: "danger",
+    });
   });
 });
 
