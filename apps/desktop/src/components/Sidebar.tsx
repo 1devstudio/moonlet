@@ -1125,10 +1125,11 @@ function HostNotice({ host }: { host: HostInfo }) {
   );
 }
 
-function NavRow({ icon, label, active, onClick, hint, ...rest }: { icon: ReactNode; label: string; active?: boolean; onClick: () => void; hint?: string } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "onClick" | "className">) {
+function NavRow({ icon, label, active, onClick, hint, ...rest }: { icon: ReactNode; label: string; active?: boolean; onClick: () => void; hint?: string } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "onClick" | "className" | "aria-current">) {
   return (
     <button
       {...rest}
+      aria-current={active || undefined}
       onClick={onClick}
       className={cx(
         "no-drag flex h-ui-34 w-full items-center gap-3 rounded-md px-3 text-left ui-text-14 outline-none transition-colors",
@@ -1215,7 +1216,7 @@ export function Sidebar() {
         {/* A workspace's plans and designs (X114). */}
         <NavRow icon={<Layers size={15} strokeWidth={1.75} />} label="Artifacts" active={showArtifacts} onClick={() => useStore.setState({ showArtifacts: !showArtifacts, showHistory: false })} />
         {/* The workspace's wiki (X142), under Artifacts; no teammate is picked. */}
-        {shown && <NavRow icon={<BookOpen size={15} strokeWidth={1.75} />} label="Wiki" active={wikiOpen} aria-current={wikiOpen || undefined} data-team-wiki onClick={() => openWiki(shown.host, shown.id)} />}
+        {shown && <NavRow icon={<BookOpen size={15} strokeWidth={1.75} />} label="Wiki" active={wikiOpen} data-team-wiki onClick={() => openWiki(shown.host, shown.id)} />}
         <NavRow icon={<History size={15} strokeWidth={1.75} />} label="History" active={showHistory} onClick={() => useStore.setState({ showHistory: !showHistory, showArtifacts: false })} />
       </nav>
       {showArtifacts ? (
