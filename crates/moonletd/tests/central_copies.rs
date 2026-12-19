@@ -1277,6 +1277,12 @@ struct Network {
     /// Goes down as studio-mini sends this, which never reaches the
     /// MacBook, as a lid closing just as a request leaves would make it.
     before: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+    /// How many bytes a second studio-mini's side carries to the MacBook;
+    /// 0 for as fast as it can.
+    slow: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Until when studio-mini's side carries nothing to the MacBook; what
+    /// it sends meanwhile arrives after.
+    held: std::sync::Arc<std::sync::Mutex<Option<tokio::time::Instant>>>,
 }
 
 impl Network {
@@ -1291,8 +1297,10 @@ impl Network {
             lose: Default::default(),
             dropped: Default::default(),
             before: Default::default(),
+            slow: Default::default(),
+            held: Default::default(),
         };
-        let (addr, cut, which, after, lose, dropped, before) = (
+        let (addr, cut, which, after, lose, dropped, before, slow, held) = (
             addr.to_string(),
             network.cut.clone(),
             network.which.clone(),
@@ -1300,11 +1308,13 @@ impl Network {
             network.lose.clone(),
             network.dropped.clone(),
             network.before.clone(),
+            network.slow.clone(),
+            network.held.clone(),
         );
         tokio::spawn(async move {
             while let Ok((member, _)) = listener.accept().await {
                 if let Ok(central) = tokio::net::TcpStream::connect(&addr).await {
-                    tokio::spawn(carry(member, central, cut.clone(), which.clone(), after.clone(), lose.clone(), dropped.clone(), before.clone()));
+                    tokio::spawn(carry(member, central, cut.clone(), which.clone(), after.clone(), lose.clone(), dropped.clone(), before.clone(), slow.clone(), held.clone()));
                 }
             }
         });
@@ -1340,6 +1350,18 @@ impl Network {
         dropped.windows(what.len()).any(|x| x == what.as_bytes())
     }
 
+    /// Carries what studio-mini sends at `bytes_per_sec` from now on, a
+    /// slow link that keeps delivering.
+    fn slow_to_the_mac(&self, bytes_per_sec: u64) {
+        self.slow.store(bytes_per_sec, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Carries nothing from studio-mini to the MacBook for `long`, then
+    /// all it sent meanwhile: a link silent that long, not down.
+    fn hold_to_the_mac(&self, long: Duration) {
+        *self.held.lock().unwrap() = Some(tokio::time::Instant::now() + long);
+    }
+
     /// Back up, the same network.
     fn cut_back(&self) {
         self.cut(false);
@@ -1363,6 +1385,8 @@ async fn carry(
     lose: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
     dropped: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
     before: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+    slow: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    held: std::sync::Arc<std::sync::Mutex<Option<tokio::time::Instant>>>,
 ) {
     use std::sync::atomic::Ordering::SeqCst;
     let has = |bytes: &[u8], w: &[u8]| bytes.windows(w.len()).any(|x| x == w);
@@ -1414,8 +1438,22 @@ async fn carry(
                             dropped.clear();
                         }
                         dropped.extend_from_slice(&b[..n]);
-                    } else if to_member.write_all(&b[..n]).await.is_err() {
-                        return;
+                    } else {
+                        let until = *held.lock().unwrap();
+                        if let Some(until) = until {
+                            tokio::time::sleep_until(until).await;
+                        }
+                        // Slowed, a piece at a time with a pause after each.
+                        let rate = slow.load(SeqCst);
+                        let piece = if rate == 0 { n } else { 8 * 1024 };
+                        for part in b[..n].chunks(piece) {
+                            if to_member.write_all(part).await.is_err() {
+                                return;
+                            }
+                            if rate > 0 {
+                                tokio::time::sleep(Duration::from_micros(part.len() as u64 * 1_000_000 / rate)).await;
+                            }
+                        }
                     }
                 }
                 _ => {
@@ -7767,6 +7805,56 @@ async fn a_session_with_a_chat_too_long_for_one_frame_can_be_brought_to_the_mac(
     let brought = book.try_call("session.bring", json!({ "session": made["id"] })).await;
     assert!(brought.is_ok(), "the bring answered {brought:?}");
     assert_eq!(runs_whole_and_answers(&mini, &book, &made).await, BOOK);
+}
+
+/// A link slow enough that the answer to the MacBook's check of it waits
+/// over 2 s behind the session's chat, though data keeps arriving all the
+/// while: the MacBook keeps the link and the bring completes (X73).
+#[tokio::test]
+async fn a_session_with_a_chat_too_long_for_one_frame_can_be_brought_over_a_slow_link() {
+    let origin = Origin::new();
+    let (mini, book, made, network) = long_session_on_mini(&origin).await;
+    // About 1.5 MB a second: the chat's 18 MB take some 12 s to come.
+    network.slow_to_the_mac(1_500_000);
+    let brought = book.try_call("session.bring", json!({ "session": made["id"] })).await;
+    assert!(brought.is_ok(), "the bring answered {brought:?}");
+    network.slow_to_the_mac(0);
+    assert_eq!(runs_whole_and_answers(&mini, &book, &made).await, BOOK);
+}
+
+/// The central host silent for longer than the MacBook's check of its link
+/// (2 s) while it answers the take, as one busy building that answer: the
+/// take is still under way, so the MacBook does not check the link for it,
+/// and the bring completes (X73). The hold is longer than the MacBook's
+/// look at its takes every 5 s plus the check's 2 s, so one such look
+/// falls inside it whenever the bring starts.
+#[tokio::test]
+async fn a_session_with_a_chat_too_long_for_one_frame_can_be_brought_while_the_central_host_is_silent() {
+    let origin = Origin::new();
+    let (mini, book, made, network) = long_session_on_mini(&origin).await;
+    network.hold_to_the_mac(Duration::from_secs(8));
+    let brought = book.try_call("session.bring", json!({ "session": made["id"] })).await;
+    assert!(brought.is_ok(), "the bring answered {brought:?}");
+    assert_eq!(runs_whole_and_answers(&mini, &book, &made).await, BOOK);
+}
+
+/// The central host gone for good as it gets the take: the network goes
+/// down and passes no close on. The MacBook's link has carried nothing for
+/// 30 s, so it is checked and made again, and the bring ends with an error
+/// then, rather than wait for ever (X73).
+#[tokio::test]
+async fn a_bring_whose_central_host_goes_silent_for_good_ends_after_30_s() {
+    let origin = Origin::new();
+    let (_mini, book, made, network) = long_session_on_mini(&origin).await;
+    network.cut_after("session.take");
+    let asked = std::time::Instant::now();
+    let brought = tokio::time::timeout(Duration::from_secs(60), book.try_call("session.bring", json!({ "session": made["id"] }))).await;
+    let took = asked.elapsed();
+    assert!(matches!(brought, Ok(Err(_))), "the bring answered {brought:?} after {took:?}");
+    // The 30 s count from the last byte the MacBook heard, which can be a
+    // ping some seconds before the bring was asked: at least 15 s only
+    // shows the bring was not cut off at the 2 s check of the link.
+    assert!(took >= Duration::from_secs(15) && took < Duration::from_secs(45), "the bring ended after {took:?}");
 }
 
 #[tokio::test]

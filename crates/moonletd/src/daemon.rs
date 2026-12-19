@@ -31,6 +31,10 @@ use crate::server::Conn;
 /// How often a member looks again for sessions to bring back (X73).
 const BRING_BACK_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long a link may carry nothing during a bring before it is checked
+/// and made again: the central host's wait for an unreachable member (X73).
+const BRING_SILENCE: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// How long a wake waits for the central host to answer a hand-over sent
 /// again, its agents stopped meanwhile (X73): it takes each session in one
 /// after another.
@@ -2885,8 +2889,10 @@ impl Daemon {
                     let pack = if bytes.is_empty() { None } else { Some(conn.send_pack(&bytes)?) };
                     ok(m::SessionTranscriptFetched { pack })
                 } else if method == m::SESSION_CHAT_FETCH {
-                    let chat = self.session_copies.given_chat(&worker, &params(p)?)?;
-                    ok(m::SessionChatFetched { pack: conn.send_pack(&chat)? })
+                    let r = params(p)?;
+                    // Many megabytes: built off the runtime (X73).
+                    let pack = crate::session_copies::off_the_runtime(|| conn.send_pack(&self.session_copies.given_chat(&worker, &r)?))?;
+                    ok(m::SessionChatFetched { pack })
                 } else if method == m::SESSION_EVENT {
                     ok(self.session_copies.event_offered(&worker, params(p)?)?)
                 } else if method == m::SESSION_CHECKPOINT {
@@ -8142,8 +8148,15 @@ impl Daemon {
             );
             ids
         };
+        // A take whose bring is still under way is that bring's: its own
+        // requests end with the link, and a central host building a long
+        // answer can be silent for seconds. Unless the link has carried
+        // nothing for BRING_SILENCE: then it is checked as any, and a dead
+        // one made again, which ends the bring.
+        let silent = self.link.host().map_or(std::time::Duration::ZERO, |h| h.silent_for());
+        let bringing = |id: &str| silent < BRING_SILENCE && self.bring_lock(id).try_lock().is_err();
         // Nothing to look at, by this Mac's records: no network.
-        if ids(&self.sessions.session_records()).is_empty() {
+        if ids(&self.sessions.session_records()).iter().all(|id| bringing(id)) {
             return;
         }
         // Records from before do not say what the central host did.
