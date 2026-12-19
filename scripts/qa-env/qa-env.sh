@@ -739,7 +739,7 @@ cmd_down() {
   if [ $PURGE = 1 ]; then
     [ -z "$(leftovers)" ] || die "not purging $ROOT: processes still run with its HOME"
     [ -z "$waits" ] || die "down: incomplete, see above. Not purging $ROOT: it has the record of the build output"
-    rm -rf "$ROOT" && say "removed $ROOT"
+    if rm -rf "$ROOT"; then say "removed $ROOT"; else say "could not remove $ROOT: it remains"; incomplete=1; fi
   else
     say "kept $ROOT for review (--purge removes it)"
   fi

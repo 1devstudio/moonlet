@@ -1076,3 +1076,22 @@ test("down ends incomplete when it could not list the paired devices, or turn ph
     assert.match(r.out, /daemon: stopped \d+/, "the rest of the teardown still runs");
   }
 });
+
+test("down --purge ends incomplete, and names the folder that remains, when it cannot remove the run folder", { skip: process.getuid() === 0 && "root can remove it" }, async (t) => {
+  const { dir, home } = scratch(t);
+  const parent = path.join(dir, "parent");
+  const root = path.join(parent, "run");
+  fs.mkdirSync(parent);
+  assert.equal(qa(home, up(root, await freePort())).code, 0);
+  // The folder's parent is read-only: its contents can go, the folder cannot.
+  fs.chmodSync(parent, 0o555);
+  try {
+    const r = qa(home, ["down", "--root", root, "--purge"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, new RegExp(`could not remove ${root}`));
+    assert.match(r.out, /down: incomplete, see above/);
+    assert.doesNotMatch(r.out, /removed .*run\n/);
+  } finally {
+    fs.chmodSync(parent, 0o755);
+  }
+});
