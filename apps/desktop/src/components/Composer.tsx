@@ -135,7 +135,7 @@ function SourcePicker({
               {error && <div className="p-3 ui-text-13 text-muted">{tab === "pr" ? "GitHub" : "Git"} unavailable: {error}</div>}
               {!error && items === null && <div className="p-3 ui-text-13 text-faint">Loading…</div>}
               {rows.map((r) => (
-                <button key={r.key} className="flex w-full items-start gap-2 rounded-md px-3 py-2 text-left hover:bg-[#2a2a2a]" onClick={r.onPick}>
+                <button key={r.key} className="flex w-full items-start gap-2 rounded-md px-3 py-2 text-left hover:bg-hover" onClick={r.onPick}>
                   {r.number !== null ? (
                     <span className="shrink-0 font-mono ui-text-12.5 text-muted">#{r.number}</span>
                   ) : (
