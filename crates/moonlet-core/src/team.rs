@@ -425,124 +425,42 @@ impl Team {
     /// and the projects exist.
     pub fn hire(&self, req: TeamHire, id: String, now: u64) -> Result<Teammate> {
         let mut saved = self.saved.lock().unwrap();
-        let name = free_name(&saved.teammates, &req.workspace, &req.name, None)?;
-        let role = checked_role(&req.role)?;
-        let teammate = Teammate {
-            id,
-            workspace: req.workspace,
-            name,
-            role: role.to_string(),
-            instructions: req.instructions.trim().to_string(),
-            color: req.color.unwrap_or(WorkspaceColor::Clay),
-            model: req.model,
-            effort: req.effort,
-            mode: req.mode,
-            all_projects: req.all_projects.unwrap_or(req.project_ids.is_empty()),
-            project_ids: req.project_ids,
-            paused: false,
-            board_changes: false,
-            approves_sessions: false,
-            edits_team: false,
-            chat_mode: None,
-            write_dirs: Vec::new(),
-            connectors: Vec::new(),
-            reports_to: None,
-            routines: Vec::new(),
-            max_sessions: Some(HIRED_MAX_SESSIONS),
-            spend_per_day: Some(HIRED_SPEND_PER_DAY),
-            spent_today: 0.0,
-            limit_today: None,
-            at_limit: false,
-            skipped_today: Vec::new(),
-            queue: Vec::new(),
-            chat: None,
-            hired_at: now,
-            home: None,
-            home_name: None,
-            same_name: None,
-        };
+        let teammate = hired(&saved.teammates, req, id, now)?;
         saved.teammates.push(teammate.clone());
         self.save(&saved)?;
         Ok(with_spend(teammate, None, &today()))
+    }
+
+    /// The teammate [`Self::hire`] would hire, as it checks it, without
+    /// hiring it: for a hire made on the account log (X127).
+    pub fn would_hire(&self, req: TeamHire, id: String, now: u64) -> Result<Teammate> {
+        hired(&self.saved.lock().unwrap().teammates, req, id, now)
+    }
+
+    /// Teammate `req.id` as [`Self::update`] would change it, as it checks
+    /// the change, without changing it or its routines: for a change made
+    /// on the account log (X127).
+    pub fn would_update(&self, mut req: TeamUpdate) -> Result<Teammate> {
+        let saved = self.saved.lock().unwrap();
+        let t = saved.teammates[position(&saved.teammates, &req.id)?].clone();
+        req.routines = None;
+        if let Some(usd) = req.raise_today.take() {
+            if dollars(usd)? == 0.0 {
+                bail!("a limit is a number of dollars");
+            }
+        }
+        changed(&saved.teammates, t, req, &mut saved.routines_made.clone())
     }
 
     /// Changes what `req` gives.
     pub fn update(&self, req: TeamUpdate) -> Result<Teammate> {
         let mut saved = self.saved.lock().unwrap();
         let at = position(&saved.teammates, &req.id)?;
-        let mut t = saved.teammates[at].clone();
-        if let Some(name) = &req.name {
-            t.name = free_name(&saved.teammates, &t.workspace, name, Some(&t.id))?;
-        }
-        if let Some(role) = &req.role {
-            t.role = checked_role(role)?.to_string();
-        }
-        if let Some(text) = &req.instructions {
-            t.instructions = text.trim().to_string();
-        }
-        if let Some(color) = req.color {
-            t.color = color;
-        }
-        if req.model.is_some() {
-            t.model = req.model;
-        }
-        if req.effort.is_some() {
-            t.effort = req.effort;
-        }
-        if req.mode.is_some() {
-            t.mode = req.mode;
-        }
-        if let Some(ids) = req.project_ids {
-            t.project_ids = ids;
-        }
-        if let Some(all) = req.all_projects {
-            t.all_projects = all;
-        }
-        if let Some(paused) = req.paused {
-            t.paused = paused;
-        }
-        if let Some(on) = req.board_changes {
-            t.board_changes = on;
-        }
-        if let Some(on) = req.approves_sessions {
-            t.approves_sessions = on;
-        }
-        if let Some(on) = req.edits_team {
-            t.edits_team = on;
-        }
-        if req.chat_mode.is_some() {
-            t.chat_mode = req.chat_mode;
-        }
-        if let Some(dirs) = req.write_dirs {
-            t.write_dirs = dirs;
-        }
-        if let Some(names) = req.connectors {
-            t.connectors = connectors(names)?;
-        }
-        if let Some(boss) = req.reports_to {
-            t.reports_to = if boss.is_empty() { None } else { Some(boss) };
-            reports_without_a_circle(&saved.teammates, &t)?;
-        }
-        if let Some(given) = req.routines {
-            let now = crate::paths::now_ms();
-            let mut made = saved.routines_made;
-            t.routines = crate::routines::clean(given, &t.routines, now, || {
-                made += 1;
-                format!("r{made}")
-            })?;
-            saved.routines_made = made;
-        }
-        if let Some(n) = req.max_sessions {
-            if n > MAX_SESSIONS_CAP {
-                bail!("{MAX_SESSIONS_CAP} sessions at once at most");
-            }
-            t.max_sessions = (n > 0).then_some(n);
-        }
-        if let Some(usd) = req.spend_per_day {
-            t.spend_per_day = Some(dollars(usd)?).filter(|usd| *usd > 0.0);
-        }
+        let raise = req.raise_today;
+        let Saved { teammates, routines_made, .. } = &mut *saved;
+        let t = changed(teammates, teammates[at].clone(), req, routines_made)?;
         let today = today();
-        if let Some(usd) = req.raise_today {
+        if let Some(usd) = raise {
             if dollars(usd)? == 0.0 {
                 bail!("a limit is a number of dollars");
             }
@@ -552,7 +470,8 @@ impl Team {
         }
         saved.teammates[at] = t.clone();
         self.save(&saved)?;
-        Ok(with_spend(t, saved.spend.get(&req.id), &today))
+        let spend = saved.spend.get(&t.id).cloned();
+        Ok(with_spend(t, spend.as_ref(), &today))
     }
 
     /// The teammate's secret, made the first time it is asked for.
@@ -977,6 +896,123 @@ pub fn from_log(t: &crate::session::TeammateOnLog, projects: &std::collections::
         home: t.home.clone(),
         same_name,
     }
+}
+
+/// The teammate `req` hires as `id` at `now` among `teammates`, checked:
+/// a free name and a role.
+fn hired(teammates: &[Teammate], req: TeamHire, id: String, now: u64) -> Result<Teammate> {
+    let name = free_name(teammates, &req.workspace, &req.name, None)?;
+    let role = checked_role(&req.role)?;
+    Ok(Teammate {
+        id,
+        workspace: req.workspace,
+        name,
+        role: role.to_string(),
+        instructions: req.instructions.trim().to_string(),
+        color: req.color.unwrap_or(WorkspaceColor::Clay),
+        model: req.model,
+        effort: req.effort,
+        mode: req.mode,
+        all_projects: req.all_projects.unwrap_or(req.project_ids.is_empty()),
+        project_ids: req.project_ids,
+        paused: false,
+        board_changes: false,
+        approves_sessions: false,
+        edits_team: false,
+        chat_mode: None,
+        write_dirs: Vec::new(),
+        connectors: Vec::new(),
+        reports_to: None,
+        routines: Vec::new(),
+        max_sessions: Some(HIRED_MAX_SESSIONS),
+        spend_per_day: Some(HIRED_SPEND_PER_DAY),
+        spent_today: 0.0,
+        limit_today: None,
+        at_limit: false,
+        skipped_today: Vec::new(),
+        queue: Vec::new(),
+        chat: None,
+        hired_at: now,
+        home: None,
+        home_name: None,
+        same_name: None,
+    })
+}
+
+/// Teammate `t` of `teammates` with what `req` changes, checked; a new
+/// routine is numbered after `made_before`. Today's limit is not its.
+fn changed(teammates: &[Teammate], mut t: Teammate, req: TeamUpdate, made_before: &mut u64) -> Result<Teammate> {
+    if let Some(name) = &req.name {
+        t.name = free_name(teammates, &t.workspace, name, Some(&t.id))?;
+    }
+    if let Some(role) = &req.role {
+        t.role = checked_role(role)?.to_string();
+    }
+    if let Some(text) = &req.instructions {
+        t.instructions = text.trim().to_string();
+    }
+    if let Some(color) = req.color {
+        t.color = color;
+    }
+    if req.model.is_some() {
+        t.model = req.model;
+    }
+    if req.effort.is_some() {
+        t.effort = req.effort;
+    }
+    if req.mode.is_some() {
+        t.mode = req.mode;
+    }
+    if let Some(ids) = req.project_ids {
+        t.project_ids = ids;
+    }
+    if let Some(all) = req.all_projects {
+        t.all_projects = all;
+    }
+    if let Some(paused) = req.paused {
+        t.paused = paused;
+    }
+    if let Some(on) = req.board_changes {
+        t.board_changes = on;
+    }
+    if let Some(on) = req.approves_sessions {
+        t.approves_sessions = on;
+    }
+    if let Some(on) = req.edits_team {
+        t.edits_team = on;
+    }
+    if req.chat_mode.is_some() {
+        t.chat_mode = req.chat_mode;
+    }
+    if let Some(dirs) = req.write_dirs {
+        t.write_dirs = dirs;
+    }
+    if let Some(names) = req.connectors {
+        t.connectors = connectors(names)?;
+    }
+    if let Some(boss) = req.reports_to {
+        t.reports_to = if boss.is_empty() { None } else { Some(boss) };
+        reports_without_a_circle(teammates, &t)?;
+    }
+    if let Some(given) = req.routines {
+        let now = crate::paths::now_ms();
+        let mut made = *made_before;
+        t.routines = crate::routines::clean(given, &t.routines, now, || {
+            made += 1;
+            format!("r{made}")
+        })?;
+        *made_before = made;
+    }
+    if let Some(n) = req.max_sessions {
+        if n > MAX_SESSIONS_CAP {
+            bail!("{MAX_SESSIONS_CAP} sessions at once at most");
+        }
+        t.max_sessions = (n > 0).then_some(n);
+    }
+    if let Some(usd) = req.spend_per_day {
+        t.spend_per_day = Some(dollars(usd)?).filter(|usd| *usd > 0.0);
+    }
+    Ok(t)
 }
 
 /// What a teammate's running chat on this host does when the team read

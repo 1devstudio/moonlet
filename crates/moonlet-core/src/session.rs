@@ -1887,9 +1887,11 @@ impl SessionManager {
     }
 
     pub fn hire_teammate(&self, req: TeamHire) -> Result<Teammate> {
-        self.team_changes_here(&req.workspace)?;
         crate::chat::check_mode(req.mode.as_deref())?;
         self.check_team_projects(&req.workspace, &req.project_ids)?;
+        if self.team.is_synced(&req.workspace) {
+            return self.hire_synced(req);
+        }
         let t = self.team.hire(req, new_id(), now_ms())?;
         self.emit_team();
         Ok(t)
@@ -1903,12 +1905,14 @@ impl SessionManager {
         }
         let relaunch = req.chat_mode.is_some() || req.write_dirs.is_some() || req.connectors.is_some() || req.edits_team.is_some();
         let now = self.team.get(&req.id).with_context(|| format!("no teammate {}", req.id))?;
-        self.team_changes_here(&now.workspace)?;
-        if let Some(dirs) = req.write_dirs.take() {
-            req.write_dirs = Some(self.checked_write_dirs(dirs, &now.write_dirs)?);
-        }
         if let Some(ids) = &req.project_ids {
             self.check_team_projects(&now.workspace, ids)?;
+        }
+        if self.team.is_synced(&now.workspace) {
+            return self.update_synced(now, req, relaunch, bin);
+        }
+        if let Some(dirs) = req.write_dirs.take() {
+            req.write_dirs = Some(self.checked_write_dirs(dirs, &now.write_dirs)?);
         }
         // A running chat must be able to take new rules before they are
         // saved: a connector taken away in the settings alone would stay
@@ -2323,8 +2327,11 @@ impl SessionManager {
 
     /// Lets a teammate go and ends its chat. The sessions it started stay.
     pub fn let_go_teammate(&self, id: &str) -> Result<()> {
-        if let Some(t) = self.team.get(id) {
-            self.team_changes_here(&t.workspace)?;
+        if self.team.get(id).is_some_and(|t| self.team.is_synced(&t.workspace)) {
+            // Final on every host; its chat ends where it runs (X127).
+            self.let_go_on_log(id)?;
+            self.sync_team();
+            return Ok(());
         }
         let chats = self.team.get(id).map(|t| self.chats_of(&t)).unwrap_or_default();
         let t = self.team.let_go(id)?;
