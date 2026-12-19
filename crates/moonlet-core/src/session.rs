@@ -2192,7 +2192,8 @@ impl SessionManager {
     /// Returns how many were asked.
     pub fn run_nightly(&self, now: u64, offset_s: i64) -> usize {
         let mut asked = 0;
-        let team = self.team.list();
+        // Only the teammates this host runs (X127): another's night is its home's.
+        let team: Vec<Teammate> = self.team.list().into_iter().filter(|t| self.runs_here(t).is_ok()).collect();
         let workspaces: BTreeSet<&str> = team.iter().map(|t| t.workspace.as_str()).collect();
         for ws in workspaces {
             let Some(today) = crate::team_memory::night_due(now, offset_s, self.team.night_done(ws).as_deref()) else { continue };
@@ -2366,6 +2367,8 @@ impl SessionManager {
         static STARTING: Mutex<()> = Mutex::new(());
         let _one = STARTING.lock().unwrap_or_else(|e| e.into_inner());
         let t = self.team.get(id).with_context(|| format!("no teammate {id}"))?;
+        // With team sync on, only its home runs it (X127).
+        self.runs_here(&t)?;
         if let Some(chat) = t.chat {
             if self.terminals.list().iter().any(|i| i.id == chat && i.chat) {
                 return Ok(chat);
@@ -2603,6 +2606,10 @@ impl SessionManager {
         for id in self.team.list().into_iter().filter(|t| !t.queue.is_empty()).map(|t| t.id) {
             // As it is now: an earlier teammate's session took a while to start.
             let Some(t) = self.team.get(&id) else { continue };
+            // Only its home starts its sessions (X127).
+            if self.runs_here(&t).is_err() {
+                continue;
+            }
             // A start cut off by the daemon stopping: when its session was
             // saved all the same, the request is done, and never made twice.
             if let Some((waited, _, Some(at))) = self.team.next_queued(&t.id) {
@@ -2714,7 +2721,8 @@ impl SessionManager {
     /// started when it has none. A paused teammate runs nothing; one at
     /// its limit skips the run, which is named among today's skipped.
     fn run_routine(&self, t: &Teammate, r: &moonlet_proto::types::Routine, cause: &str, now: u64) -> Result<bool> {
-        if t.paused {
+        // Its home runs it (X127): another host's is not missed, only not here.
+        if t.paused || self.runs_here(t).is_err() {
             return Ok(false);
         }
         if t.at_limit {
@@ -2834,6 +2842,11 @@ impl SessionManager {
     /// chat gets the question, started when it has none (X131).
     pub fn team_ask(&self, t: TerminalId, token: &str, to: &str, text: &str, bin: &Path) -> Result<moonlet_proto::types::TeamAsk> {
         let me = self.teammate_proven(t, token)?;
+        // One its home runs, not this host, is refused before the ask is kept (X127).
+        let name = to.trim().to_lowercase();
+        if let Some(asked) = self.team.list().into_iter().find(|o| o.workspace == me.workspace && o.name.to_lowercase() == name) {
+            self.runs_here(&asked)?;
+        }
         let ask = self.team.ask(&me.id, to, text, crate::paths::now_ms())?;
         let chat = self.teammate_chat(&ask.to, bin)?;
         let chats = self.chats.get().context("no chat runtime")?;

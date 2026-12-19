@@ -299,4 +299,141 @@ mod tests {
         assert_eq!(projects(&h.air), (vec![], false));
         assert_eq!(h.air.team_on_log().teammates[0].access.projects.len(), 1, "the key stays on the log");
     }
+
+    /// X127: what stays on each host stays when the team is read from the
+    /// log again: the teammate's token, its write folders, its chat, when
+    /// each routine last ran and what it spent today. Other hosts have
+    /// none of it.
+    #[tokio::test]
+    async fn the_roster_from_the_log_keeps_what_stays_on_each_host() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        let mira = hire(&h.mini, "Mira");
+        let notes = tempfile::tempdir().unwrap();
+        let dir = notes.path().canonicalize().unwrap().display().to_string();
+        let routines = Some(vec![routine("Stand-up", "9:00")]);
+        h.mini.update_teammate(TeamUpdate { id: mira.id.clone(), write_dirs: Some(vec![dir.clone()]), routines, ..Default::default() }, bin).unwrap();
+        let chat = h.mini.teammate_chat(&mira.id, bin).unwrap();
+        let token = h.mini.team.token(&mira.id).unwrap();
+        h.mini.team.routine_ran(&mira.id, "r1", 1_234).unwrap();
+        h.mini.team.spend_read(&mira.id, &crate::team::today(), &[("chat".into(), 2.5)]).unwrap();
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let edit = serde_json::json!({ "instructions": "Review every PR." });
+        h.air.update_teammate_on_log(&mira.id, edit.as_object().unwrap()).unwrap();
+        h.sync();
+        let on_mini = h.mini.list_team().remove(0);
+        assert_eq!(on_mini.instructions, "Review every PR.");
+        assert_eq!((on_mini.write_dirs, on_mini.chat, on_mini.routines[0].last_ran, on_mini.spent_today), (vec![dir], Some(chat), Some(1_234), 2.5));
+        assert!(h.mini.team.holds_token(&mira.id, &token));
+        let on_book = h.book.list_team().remove(0);
+        assert_eq!(on_book.instructions, "Review every PR.");
+        assert_eq!((on_book.write_dirs, on_book.chat, on_book.routines[0].last_ran, on_book.spent_today), (vec![], None, None, 0.0));
+        assert!(!h.book.team.holds_token(&mira.id, &token));
+    }
+
+    /// X131, X127: two hosts that each set whom a teammate reports to can
+    /// make a circle, both edits kept. Every host breaks it the same way:
+    /// the older teammate of the circle reports to the user.
+    #[tokio::test]
+    async fn a_circle_of_reports_made_on_two_hosts_is_broken_at_its_oldest_teammate() {
+        let h = hosts().await;
+        let mira = hire(&h.mini, "Mira");
+        let noa = hire(&h.book, "Noa");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let boss = |id: &str| serde_json::json!({ "reports_to": id }).as_object().unwrap().clone();
+        h.mini.update_teammate_on_log(&mira.id, &boss(&noa.id)).unwrap();
+        h.book.update_teammate_on_log(&noa.id, &boss(&mira.id)).unwrap();
+        h.sync();
+        let listed = h.air.list_team();
+        let (older, younger) = (&listed[0], &listed[1]);
+        for m in h.all() {
+            let reports: Vec<(String, Option<String>)> = m.list_team().into_iter().map(|t| (t.id, t.reports_to)).collect();
+            assert_eq!(reports, [(older.id.clone(), None), (younger.id.clone(), Some(older.id.clone()))]);
+        }
+    }
+
+    /// Teammate `id`'s day log of `day` on host `m`, as its agent writes it.
+    fn logged(m: &SessionManager, id: &str, day: &str, text: &str) {
+        m.team_memory(id).unwrap();
+        std::fs::write(m.team_root().join(id).join("memory/log").join(format!("{day}.md")), text).unwrap();
+    }
+
+    /// X127: with team sync on, a teammate runs only on its home. Another
+    /// host lists it, but starts no chat for it, runs none of its routines
+    /// and no nightly pass, and refuses a teammate's ask to it, saying where
+    /// it runs.
+    #[tokio::test]
+    async fn a_host_that_is_not_the_home_starts_no_chat_runs_no_routine_or_night_and_refuses_an_ask() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        for m in h.all() {
+            m.set_cli(bin);
+        }
+        let mira = hire(&h.mini, "Mira");
+        h.mini.update_teammate(TeamUpdate { id: mira.id.clone(), routines: Some(vec![routine("Stand-up", "9:00")]), ..Default::default() }, bin).unwrap();
+        let noa = hire(&h.book, "Noa");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+
+        assert_eq!(h.book.teammate_chat(&mira.id, bin).unwrap_err().to_string(), "Mira runs on Studio mini");
+        assert_eq!(h.book.list_team()[0].chat, None);
+
+        // 9:00 and 3:00 three days on, in UTC.
+        let day = (now_ms() / 86_400_000 + 3) * 86_400_000;
+        let (nine, three) = (day + 9 * 3_600_000, day + 3 * 3_600_000);
+        assert_eq!(h.book.run_due_routines(nine, 0), 0);
+        assert_eq!(h.mini.run_due_routines(nine, 0), 1);
+
+        let (today, yesterday) = (crate::routines::day(three, 0), crate::routines::day(three - 86_400_000, 0));
+        for m in [&h.mini, &h.book] {
+            logged(m, &mira.id, &yesterday, "Shipped ACME-187.\nTEAM: Staging is staging.acme.test\n");
+        }
+        assert_eq!(h.book.run_nightly(three, 0), 0);
+        assert!(!h.book.team_root().join(&mira.id).join("memory/history").join(&today).exists(), "no night copy where it does not run");
+        assert_eq!(h.book.team_memory_read(&noa.id, "TEAM.md").unwrap(), "", "nor its TEAM: lines");
+        assert_eq!(h.mini.run_nightly(three, 0), 1);
+
+        let from = h.book.teammate_chat(&noa.id, bin).unwrap();
+        let token = h.book.team.token(&noa.id).unwrap();
+        assert_eq!(h.book.team_ask(from, &token, "Mira", "Review ACME-187", bin).unwrap_err().to_string(), "Mira runs on Studio mini");
+        assert_eq!(h.book.team_asks(), []);
+    }
+
+    /// A change host `m` writes into its own log by itself, not through a
+    /// setter, as a member that breaks the rules would.
+    fn written_by_itself(m: &SessionManager, kind: &str, id: &str, field: &str, value: serde_json::Value) {
+        let (name, count) = m.own_log().unwrap();
+        m.apply_account(vec![Change {
+            stamp: moonlet_proto::types::Stamp { ms: now_ms(), n: 0, member: name },
+            seq: count + 1,
+            kind: kind.into(),
+            id: id.into(),
+            op: moonlet_proto::types::ChangeOp::Set { field: field.into(), value },
+        }]);
+    }
+
+    /// X127: a teammate whose first home two members claim has none until
+    /// the central host names one, and runs nowhere meanwhile, the host
+    /// that hired it included.
+    #[tokio::test]
+    async fn a_teammate_with_no_home_runs_nowhere() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        let mira = hire(&h.book, "Mira");
+        h.book.update_teammate(TeamUpdate { id: mira.id.clone(), routines: Some(vec![routine("Stand-up", "9:00")]), ..Default::default() }, bin).unwrap();
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        written_by_itself(&h.air, "teammate_access", &mira.id, "home", serde_json::json!("air"));
+        h.sync();
+        let nine = (now_ms() / 86_400_000 + 3) * 86_400_000 + 9 * 3_600_000;
+        for m in h.all() {
+            m.set_cli(bin);
+            let t = m.list_team().remove(0);
+            assert_eq!((t.home, t.home_name), (None, None));
+            assert_eq!(m.teammate_chat(&mira.id, bin).unwrap_err().to_string(), "Mira has no home: ask the central host to name one");
+            assert_eq!(m.run_due_routines(nine, 0), 0);
+        }
+    }
 }
