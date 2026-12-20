@@ -1430,6 +1430,11 @@ pub struct SettingsAsk {
     /// lines, such as instructions, as "Instructions of Mira:\n<Markdown>".
     pub lines: Vec<String>,
     pub at: u64,
+    /// With team sync on, the name of the host that runs the teammate
+    /// changed, when that is another Mac (X127): what only its home or the
+    /// central host may change is allowed there. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_name: Option<String>,
 }
 
 /// A session a teammate asked for at its sessions limit (X138).

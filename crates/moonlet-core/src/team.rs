@@ -1610,14 +1610,17 @@ pub struct SettingsAsks {
 }
 
 impl SettingsAsks {
-    /// A new ask in workspace `workspace`, by `by`, for `change`.
-    pub fn ask(&self, workspace: &str, by: &str, change: ProfileChange, lines: Vec<String>, title: &str, now: u64) -> moonlet_proto::types::SettingsAsk {
+    /// A new ask in workspace `workspace`, by `by`, for `change`, of a
+    /// teammate whose home is the host called `home_name` when that is
+    /// another Mac (X127).
+    #[allow(clippy::too_many_arguments)]
+    pub fn ask(&self, workspace: &str, by: &str, change: ProfileChange, lines: Vec<String>, title: &str, home_name: Option<String>, now: u64) -> moonlet_proto::types::SettingsAsk {
         let n = self.made.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         let teammate = match &change {
             ProfileChange::Update(u) => u.id.clone(),
             ProfileChange::Hire(_) => String::new(),
         };
-        let ask = moonlet_proto::types::SettingsAsk { id: format!("s{n}"), teammate, workspace: workspace.to_string(), title: title.to_string(), by: by.to_string(), lines, at: now };
+        let ask = moonlet_proto::types::SettingsAsk { id: format!("s{n}"), teammate, workspace: workspace.to_string(), title: title.to_string(), by: by.to_string(), lines, at: now, home_name };
         self.waiting.lock().unwrap().push((ask.clone(), change));
         ask
     }
@@ -2121,10 +2124,10 @@ mod tests {
     #[test]
     fn a_profile_change_is_answered_once() {
         let asks = SettingsAsks::default();
-        let a = asks.ask("w1", "Billing export", ProfileChange::Update(TeamUpdate { id: "t1".into(), board_changes: Some(true), ..Default::default() }), vec!["Board changes: off → on".into()], "Billing export asks to change Mira's profile", 5);
+        let a = asks.ask("w1", "Billing export", ProfileChange::Update(TeamUpdate { id: "t1".into(), board_changes: Some(true), ..Default::default() }), vec!["Board changes: off → on".into()], "Billing export asks to change Mira's profile", None, 5);
         assert_eq!((a.id.as_str(), a.teammate.as_str(), a.by.as_str(), a.at), ("s1", "t1", "Billing export", 5));
-        let b = asks.ask("w1", "Mira", ProfileChange::Update(TeamUpdate { id: "t2".into(), ..Default::default() }), vec![], "Mira asks to change Quinn's profile", 6);
-        let hire = asks.ask("w1", "Mira", ProfileChange::Hire(TeamHire { workspace: "w1".into(), name: "Rhea".into(), role: "QA".into(), ..Default::default() }), vec![], "Mira asks to hire Rhea", 7);
+        let b = asks.ask("w1", "Mira", ProfileChange::Update(TeamUpdate { id: "t2".into(), ..Default::default() }), vec![], "Mira asks to change Quinn's profile", None, 6);
+        let hire = asks.ask("w1", "Mira", ProfileChange::Hire(TeamHire { workspace: "w1".into(), name: "Rhea".into(), role: "QA".into(), ..Default::default() }), vec![], "Mira asks to hire Rhea", None, 7);
         assert_eq!(hire.teammate, "");
         assert_eq!(asks.list(), [a.clone(), b.clone(), hire.clone()]);
         assert!(matches!(asks.take("s1"), Some((ask, ProfileChange::Update(u))) if ask == a && u.board_changes == Some(true)));
