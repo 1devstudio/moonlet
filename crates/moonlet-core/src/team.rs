@@ -486,7 +486,7 @@ impl Team {
     pub fn would_update(&self, mut req: TeamUpdate) -> Result<Teammate> {
         let saved = self.saved.lock().unwrap();
         let t = saved.teammates[position(&saved.teammates, &req.id)?].clone();
-        req.routines = None;
+        (req.routines, req.routine, req.delete_routine) = (None, None, None);
         if let Some(usd) = req.raise_today.take() {
             if dollars(usd)? == 0.0 {
                 bail!("a limit is a number of dollars");
