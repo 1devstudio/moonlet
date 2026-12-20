@@ -585,6 +585,26 @@ mod tests {
         assert_eq!(h.book.team_memory(&noa.id).unwrap().not_synced, [".claude/", "memory/log/2020-01-01.md", "notes/caf\u{e9}.md"]);
     }
 
+    /// X127: with team sync on, a teammate whose `MEMORY.md` starts with
+    /// the sync's marker line is listed with a version set aside, on every
+    /// host that has the line, until the line is deleted.
+    #[tokio::test]
+    async fn a_teammate_whose_memory_md_has_a_version_set_aside_is_listed_so() {
+        let h = hosts().await;
+        let noa = hire(&h.book, "Noa");
+        let memory = h.book.team_root().join(&noa.id).join("memory/MEMORY.md");
+        std::fs::create_dir_all(memory.parent().unwrap()).unwrap();
+        let marked = "> **Changed on two hosts.** The other version is in `conflicts/0123456789abcdef.md` in this teammate's folder. Keep what you want from it here, then delete this line.\nDeploys go out on Tuesdays.\n";
+        std::fs::write(&memory, marked).unwrap();
+        let listed = |m: &SessionManager| m.list_team().into_iter().find(|t| t.id == noa.id).unwrap().memory_set_aside;
+        assert!(!listed(&h.book), "team sync off: nothing is set aside by the sync");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        assert!(listed(&h.book));
+        std::fs::write(&memory, "Deploys go out on Tuesdays.\n").unwrap();
+        assert!(!listed(&h.book));
+    }
+
     fn routine(name: &str, at: &str) -> moonlet_proto::types::Routine {
         moonlet_proto::types::Routine {
             id: String::new(),

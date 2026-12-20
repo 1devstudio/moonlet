@@ -2142,6 +2142,13 @@ pub fn prompt_section(dir: &Path, wiki: Option<&Path>, today: &str, yesterday: &
     out
 }
 
+/// Whether the teammate's `MEMORY.md` in `dir` starts with the sync's
+/// marker line (X127): a version changed on another host at once is set
+/// aside for it to merge.
+pub fn memory_set_aside(dir: &Path) -> bool {
+    set_aside(dir).is_some()
+}
+
 /// The copies set aside that the teammate's `MEMORY.md` in `dir` starts
 /// marked by, each as its path from the memory folder; none when it has
 /// no marker line at its top.

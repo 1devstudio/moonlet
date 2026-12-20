@@ -1167,6 +1167,11 @@ pub struct Teammate {
     /// of, so it cannot reach them here (X127). Not in `project_ids`.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub projects_elsewhere: u32,
+    /// With team sync on: its `MEMORY.md` on this host starts with the
+    /// sync's marker line, so a version changed on another host at once is
+    /// set aside for it to merge (X127).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub memory_set_aside: bool,
 }
 
 fn is_zero_u32(n: &u32) -> bool {
