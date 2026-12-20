@@ -15,10 +15,14 @@ use serde_json::{Value, json};
 
 const BOOK: &str = "7d3f1c2a-5b8e-4e61-9a0f-2c4d6e8b1f37";
 const AIR: &str = "0b9e4f61-2a7c-4d3e-8f15-6c2a9d0e7b48";
-const FAST: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "200"), ("MOONLET_TEST_WIKI_EVERY_MS", "200"), ("MOONLET_TEST_WIKI_GAP_MS", "0")];
+/// Speeds up the team watch and the folder rounds to every 200 ms.
+const ROUNDS_EVERY_200_MS: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "200"), ("MOONLET_TEST_WIKI_EVERY_MS", "200"), ("MOONLET_TEST_WIKI_GAP_MS", "0")];
 const SLOW: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "600000"), ("MOONLET_TEST_WIKI_EVERY_MS", "600000"), ("MOONLET_TEST_WIKI_GAP_MS", "0")];
-const LONG: Duration = Duration::from_secs(30);
-const PAST_TWO_CHECKS: Duration = Duration::from_millis(3_000);
+/// The most a change may take to go round every host.
+const GOES_ROUND_WITHIN: Duration = Duration::from_secs(30);
+/// Long enough for the next rounds and team watches, each every 200 ms,
+/// to have run: the wait before checking that something did not happen.
+const PAST_THE_NEXT_ROUNDS: Duration = Duration::from_millis(3_000);
 
 async fn mac(id: &str, name: &str, timers: &[(&'static str, &'static str)]) -> Daemon {
     let home = tempfile::tempdir().unwrap();
@@ -43,7 +47,7 @@ async fn account(timers: &[(&'static str, &'static str)]) -> (Daemon, Daemon, Da
     link(&book, &mini, &addr, "Alex's MacBook Pro").await;
     link(&air, &mini, &addr, "Alex's MacBook Air").await;
     for d in [&mini, &book, &air] {
-        within(LONG, "every member known", || async {
+        within(GOES_ROUND_WITHIN, "every member known", || async {
             let rows: Vec<Value> = d.call("worker.settings", json!({})).await;
             rows.len() == 3
         })
@@ -52,7 +56,7 @@ async fn account(timers: &[(&'static str, &'static str)]) -> (Daemon, Daemon, Da
     let ws: Vec<Value> = mini.call("workspace.list", json!({})).await;
     let ws = ws[0]["id"].as_str().unwrap().to_string();
     for d in [&book, &air] {
-        within(LONG, "the workspace on every member", || async {
+        within(GOES_ROUND_WITHIN, "the workspace on every member", || async {
             let all: Vec<Value> = d.call("workspace.list", json!({})).await;
             all.iter().any(|w| w["id"] == json!(ws))
         })
@@ -61,7 +65,7 @@ async fn account(timers: &[(&'static str, &'static str)]) -> (Daemon, Daemon, Da
     let _: Value = mini.call("team.set_sync", json!({ "workspace": ws, "enabled": true })).await;
     let mira: Teammate = book.call("team.hire", json!({ "workspace": ws, "name": "Mira", "role": "Reviewer", "instructions": "" })).await;
     for d in [&mini, &air] {
-        within(LONG, "Mira listed with her home", || async {
+        within(GOES_ROUND_WITHIN, "Mira listed with her home", || async {
             let team: Vec<Teammate> = d.call("team.list", json!({})).await;
             team.iter().any(|t| t.id == mira.id && t.home.as_deref() == Some(BOOK))
         })
@@ -110,17 +114,17 @@ fn marker(copy: &str) -> String {
 /// and her Memory tab there lists it as not synced.
 #[tokio::test]
 async fn a_teammates_memory_and_notes_go_round_and_nothing_off_its_list_leaves_its_mac() {
-    let (mini, book, air, mira) = account(FAST).await;
+    let (mini, book, air, mira) = account(ROUNDS_EVERY_200_MS).await;
     put(&book, &mira, ".claude/settings.json", "{\"permissions\":{\"allow\":[\"Bash\"]}}\n");
     put(&book, &mira, "memory/MEMORY.md", "- Prefers short PRs.\n");
     put(&book, &mira, "notes/releases.md", "# Releases\nTag on Fridays.\n");
     for (d, host) in [(&mini, "the central host"), (&air, "the Air")] {
-        within(LONG, &format!("MEMORY.md and the note on {host}"), || async {
+        within(GOES_ROUND_WITHIN, &format!("MEMORY.md and the note on {host}"), || async {
             text(d, &mira, "memory/MEMORY.md").as_deref() == Some("- Prefers short PRs.\n") && text(d, &mira, "notes/releases.md").as_deref() == Some("# Releases\nTag on Fridays.\n")
         })
         .await;
     }
-    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    tokio::time::sleep(PAST_THE_NEXT_ROUNDS).await;
     for d in [&mini, &air] {
         assert!(!folder(d, &mira).join(".claude").exists(), "nothing of .claude/ left the MacBook");
     }
@@ -139,31 +143,31 @@ async fn a_teammates_memory_and_notes_go_round_and_nothing_off_its_list_leaves_i
 async fn a_mac_asleep_through_changes_catches_up_on_wake_and_memory_md_changed_on_two_is_set_aside() {
     let (mini, book, mut air, mira) = account(SLOW).await;
     put(&book, &mira, "memory/MEMORY.md", "- Prefers short PRs.\n");
-    within(LONG, "MEMORY.md on the Air", || async { text(&air, &mira, "memory/MEMORY.md").is_some() }).await;
+    within(GOES_ROUND_WITHIN, "MEMORY.md on the Air", || async { text(&air, &mira, "memory/MEMORY.md").is_some() }).await;
 
     air.stop();
     let (from_book, from_air) = ("- Prefers short PRs.\n- Reviews before noon.\n", "- Prefers short PRs.\n- Asks before merging.\n");
     put(&book, &mira, "notes/releases.md", "# Releases\nTag on Fridays.\n");
     put(&book, &mira, "memory/MEMORY.md", from_book);
-    within(LONG, "the MacBook's changes on the central host", || async {
+    within(GOES_ROUND_WITHIN, "the MacBook's changes on the central host", || async {
         text(&mini, &mira, "memory/MEMORY.md").as_deref() == Some(from_book) && text(&mini, &mira, "notes/releases.md").is_some()
     })
     .await;
     put(&air, &mira, "memory/MEMORY.md", from_air);
 
     air.restart().await;
-    within(LONG, "the note on the Air after its wake", || async { text(&air, &mira, "notes/releases.md").as_deref() == Some("# Releases\nTag on Fridays.\n") }).await;
+    within(GOES_ROUND_WITHIN, "the note on the Air after its wake", || async { text(&air, &mira, "notes/releases.md").as_deref() == Some("# Releases\nTag on Fridays.\n") }).await;
     // The MacBook's next round, which its ten-minute timer would start,
     // started here by a change of its own.
     put(&book, &mira, "notes/after.md", "# After\n");
-    within(LONG, "the MacBook's next round on the central host", || async { text(&mini, &mira, "notes/after.md").is_some() }).await;
+    within(GOES_ROUND_WITHIN, "the MacBook's next round on the central host", || async { text(&mini, &mira, "notes/after.md").is_some() }).await;
     let hosts = [&mini, &book, &air];
     let settled = || {
         let copies: Vec<Vec<String>> = hosts.iter().map(|d| set_asides(d, &mira)).collect();
         let texts: Vec<Option<String>> = hosts.iter().map(|d| text(d, &mira, "memory/MEMORY.md")).collect();
         (copies, texts)
     };
-    within(LONG, "one copy and one marked MEMORY.md on every host", || async {
+    within(GOES_ROUND_WITHIN, "one copy and one marked MEMORY.md on every host", || async {
         let (copies, texts) = settled();
         copies.iter().all(|c| c.len() == 1 && *c == copies[0]) && texts.iter().all(|t| t.is_some() && *t == texts[0] && t.as_deref().unwrap().starts_with(&marker(&copies[0][0])))
     })
@@ -198,11 +202,11 @@ fn tz_at(at_s: i64) -> (String, i64) {
 #[tokio::test]
 async fn the_central_hosts_night_rebuilds_team_md_from_both_members_logs_and_it_reaches_both() {
     let afternoon: &'static str = Box::leak(tz_at(15 * 3600).0.into_boxed_str());
-    let timers: Vec<(&'static str, &'static str)> = FAST.iter().copied().chain([("TZ", afternoon)]).collect();
+    let timers: Vec<(&'static str, &'static str)> = ROUNDS_EVERY_200_MS.iter().copied().chain([("TZ", afternoon)]).collect();
     let (mut mini, book, air, mira) = account(&timers).await;
     let ws = mira.workspace.clone();
     let ava: Teammate = air.call("team.hire", json!({ "workspace": ws, "name": "Ava", "role": "Writer", "instructions": "" })).await;
-    within(LONG, "Ava listed with her home on the central host", || async {
+    within(GOES_ROUND_WITHIN, "Ava listed with her home on the central host", || async {
         let team: Vec<Teammate> = mini.call("team.list", json!({})).await;
         team.iter().any(|t| t.id == ava.id && t.home.as_deref() == Some(AIR))
     })
@@ -214,7 +218,7 @@ async fn the_central_hosts_night_rebuilds_team_md_from_both_members_logs_and_it_
     put(&book, &mira, "memory/MEMORY.md", "- Prefers short PRs.\n");
     put(&book, &mira, &format!("memory/log/{yesterday}.md"), "Shipped ACME-187.\nTEAM: Staging is staging.acme.test\n");
     put(&air, &ava, &format!("memory/log/{yesterday}.md"), "TEAM: Deploys need two reviews\n");
-    within(LONG, "both logs on the central host", || async {
+    within(GOES_ROUND_WITHIN, "both logs on the central host", || async {
         text(&mini, &mira, &format!("memory/log/{yesterday}.md")).is_some() && text(&mini, &ava, &format!("memory/log/{yesterday}.md")).is_some()
     })
     .await;
@@ -224,7 +228,7 @@ async fn the_central_hosts_night_rebuilds_team_md_from_both_members_logs_and_it_
     let team_md = |d: &Daemon| std::fs::read_to_string(d.home.path().join("team/.shared").join(&ws).join("TEAM.md")).ok();
     let want = "- Staging is staging.acme.test (from Mira)\n- Deploys need two reviews (from Ava)\n";
     for (d, host) in [(&book, "the MacBook"), (&air, "the Air")] {
-        within(LONG, &format!("the night's TEAM.md and Mira's night copy on {host}"), || async {
+        within(GOES_ROUND_WITHIN, &format!("the night's TEAM.md and Mira's night copy on {host}"), || async {
             team_md(d).as_deref() == Some(want) && text(d, &mira, &format!("memory/history/{today}/MEMORY.md")).as_deref() == Some("- Prefers short PRs.\n")
         })
         .await;
@@ -241,7 +245,7 @@ async fn the_central_hosts_night_rebuilds_team_md_from_both_members_logs_and_it_
 async fn a_host_that_turned_team_sync_on_alone_makes_no_central_night_once_linked_to_a_central_host_it_cannot_reach() {
     let (tz, east) = tz_at(3 * 3600 - 20);
     let tz: &'static str = Box::leak(tz.into_boxed_str());
-    let timers: Vec<(&'static str, &'static str)> = FAST.iter().copied().chain([("TZ", tz)]).collect();
+    let timers: Vec<(&'static str, &'static str)> = ROUNDS_EVERY_200_MS.iter().copied().chain([("TZ", tz)]).collect();
     let started = now_ms();
     let book = mac(BOOK, "Alex's MacBook Pro", &timers).await;
     let ws: Vec<Value> = book.call("workspace.list", json!({})).await;
@@ -260,7 +264,7 @@ async fn a_host_that_turned_team_sync_on_alone_makes_no_central_night_once_linke
     let refused = book.try_call("team.set_sync", json!({ "workspace": lab["id"], "enabled": true })).await.unwrap_err();
     assert!(refused.contains("only the central host turns team sync on or off"), "{refused}");
     assert!(now_ms() < night_at, "set up before three");
-    tokio::time::sleep(Duration::from_millis(night_at - now_ms()) + PAST_TWO_CHECKS).await;
+    tokio::time::sleep(Duration::from_millis(night_at - now_ms()) + PAST_THE_NEXT_ROUNDS).await;
     assert_eq!(std::fs::read_to_string(shared.join("TEAM.md")).unwrap(), "# Team\n", "no TEAM.md rebuilt");
     assert!(!shared.join("history").join(&today).join("TEAM.md").exists(), "no TEAM.md night kept");
     assert!(!folder(&book, &mira).join("memory/history").join(&today).exists(), "no MEMORY.md night kept");
