@@ -251,11 +251,26 @@ impl Channels {
             }
         }
         let text = format!("{} traded {RUNAWAY_REPLIES} replies without you. Paused.", and_list(&who));
-        let dir = self.dir(&h.channel);
+        self.system(h, text, Some(ChannelPause::Runaway), now).map(Some)
+    }
+
+    /// Posts `text` in channel `id` as moonlet: a notice, which wakes
+    /// nobody.
+    pub fn notice(&self, id: &str, text: &str, now: u64) -> Result<Post> {
+        let mut held = self.held.lock().unwrap();
+        let h = held.iter_mut().find(|h| h.channel.id == id).with_context(|| format!("no channel {id}"))?;
+        taking_posts(&h.channel)?;
+        self.system(h, text.to_string(), h.channel.paused, now)
+    }
+
+    /// Adds system post `text` by moonlet to `h`, leaving its pause as
+    /// `paused`.
+    fn system(&self, h: &mut Held, text: String, paused: Option<ChannelPause>, now: u64) -> Result<Post> {
+        let seq = h.channel.last_seq + 1;
         let post = Post {
-            id: format!("{}-pause-{}", h.channel.id, h.channel.last_seq + 1),
-            channel: id.to_string(),
-            seq: h.channel.last_seq + 1,
+            id: format!("{}-system-{seq}", h.channel.id),
+            channel: h.channel.id.clone(),
+            seq,
             author: Author::Moonlet,
             kind: PostKind::System,
             text,
@@ -268,14 +283,14 @@ impl Channels {
             files: Vec::new(),
             at: now,
         };
-        append_line(&dir.join(POSTS_FILE), &serde_json::to_vec(&Line::Post(post.clone()))?)?;
+        append_line(&self.dir(&h.channel).join(POSTS_FILE), &serde_json::to_vec(&Line::Post(post.clone()))?)?;
         let mut changed = h.channel.clone();
-        changed.last_seq = post.seq;
-        changed.paused = Some(ChannelPause::Runaway);
+        changed.last_seq = seq;
+        changed.paused = paused;
         self.save(&changed)?;
         h.channel = changed;
         h.posts.push(post.clone());
-        Ok(Some(post))
+        Ok(post)
     }
 
     /// The user stops channel `id`: it wakes nobody until the user posts.

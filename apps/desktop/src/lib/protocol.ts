@@ -811,6 +811,8 @@ export interface Session {
   spawned_by?: string | null;
   /** The teammate whose chat started this one (X127). */
   teammate?: string | null;
+  /** The channel whose channel chat started it, or whose session did (X145). */
+  channel?: string | null;
   /** The teammate the user took this session over from (X131). */
   taken_from?: string | null;
   /** The tracker issue linked by hand or started from (X46). */

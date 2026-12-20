@@ -728,6 +728,10 @@ pub struct Session {
     /// The teammate whose chat started this one (X127).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub teammate: Option<String>,
+    /// The channel whose channel chat started this one, or the session
+    /// that did (X145).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
     /// The teammate the user took this session over from (X131): it is
     /// the user's own, and that teammate reaches it no more.
     #[serde(default, skip_serializing_if = "Option::is_none")]

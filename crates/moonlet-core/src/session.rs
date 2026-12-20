@@ -960,7 +960,7 @@ impl SessionManager {
         if c.paused.is_some() {
             return;
         }
-        let woken = crate::channels::wakes(post, &c.teammates, &|_| None);
+        let woken = crate::channels::wakes(post, &c.teammates, &|key| self.task_owner(&c.id, key));
         for id in woken {
             let Some(t) = self.team.get(&id).filter(|t| !t.paused && !t.at_limit) else { continue };
             // A chat it starts reads the post among the recent ones.
@@ -1118,6 +1118,25 @@ impl SessionManager {
             bail!("{} is not in #{}", me.name, c.slug);
         }
         Ok(c)
+    }
+
+    /// Posts `text` in channel `id` as moonlet, for every app to show; a
+    /// channel that takes no posts gets none.
+    fn channel_notice(&self, id: &str, text: &str) {
+        let Ok(c) = self.channel(id) else { return };
+        match self.channels.notice(id, text, now_ms()) {
+            Ok(post) => self.emit_post(&c, &post),
+            Err(e) => tracing::debug!("no notice in #{}: {e:#}", c.slug),
+        }
+    }
+
+    /// The teammate whose channel chat started a session on task `key` in
+    /// channel `channel` (X145), for the wakes of a post naming it.
+    fn task_owner(&self, channel: &str, key: &str) -> Option<String> {
+        self.list_sessions()
+            .into_iter()
+            .find(|s| !s.archived && s.channel.as_deref() == Some(channel) && s.task.as_ref().is_some_and(|t| t.key == key))
+            .and_then(|s| s.teammate)
     }
 
     /// Wakes the teammate that asked answered Ask or Blocker `post`, unless
@@ -3634,6 +3653,10 @@ impl SessionManager {
             let started_by = parent.as_ref()?.session_id.as_deref().and_then(|id| self.session(id).ok())?.teammate?;
             self.team.get(&started_by)
         });
+        // The channel whose chat asks, or whose session does (X145).
+        let channel = parent.as_ref().and_then(|p| {
+            self.chat_channel(p.id).or_else(|| p.session_id.as_deref().and_then(|id| self.session(id).ok())?.channel)
+        });
         if let (None, Some((parent_mode, _, _))) = (&from_chat, &parent_run) {
             req.mode = Some(crate::chat::spawned_mode(req.mode.as_deref(), parent_mode.as_deref())?);
         }
@@ -3777,6 +3800,7 @@ impl SessionManager {
             pr_unlinked: Vec::new(),
             spawned_by: parent.as_ref().and_then(|p| p.session_id.clone()),
             teammate: teammate.as_ref().map(|t| t.id.clone()),
+            channel: channel.clone(),
             taken_from: None,
             task: req.task.clone(),
             task_unlinked: false,
@@ -3824,6 +3848,9 @@ impl SessionManager {
         if let Some(t) = &teammate {
             self.note_team(&t.id, &format!("started {} in {}", ws.name, repo.name));
             self.emit_team();
+        }
+        if let (Some(id), Some(t)) = (&channel, &teammate) {
+            self.channel_notice(id, &format!("{} started the session {}.", t.name, ws.name));
         }
         let _ = tokio::spawn(on_saved(ws.clone())).await;
         // It shows once saved: archived or removed meanwhile, its terminals
@@ -7727,6 +7754,7 @@ done
             pr_unlinked: Vec::new(),
             spawned_by: None,
             teammate: None,
+            channel: None,
             taken_from: None,
             task: None,
             task_unlinked: false,
@@ -8611,6 +8639,41 @@ done
         user("@Bob carry on");
         assert_eq!(paused(), None);
         assert!(got(bobs, "> @Bob carry on"));
+    }
+
+    /// X145: a session a channel chat starts belongs to the channel, and so
+    /// do the sessions it starts; each posts a notice in the channel. A
+    /// post naming such a session's task wakes the teammate that started it.
+    #[tokio::test]
+    async fn a_session_from_a_channel_chat_belongs_to_the_channel() {
+        use moonlet_proto::types::{Author, PostKind, TaskRef};
+        let (repo, _home, mgr, chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        let bob = mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: "Bob".into(), role: "Senior engineer".into(), ..Default::default() }).unwrap();
+        let made = methods::ChannelCreate { workspace: ws.clone(), name: "Board search".into(), projects: vec![r.id.clone()], goal: String::new(), teammates: vec![bob.id.clone()], task: None };
+        let c = mgr.channel_create(made).unwrap();
+        let user = |text: &str| mgr.channel_post(methods::ChannelPost { id: c.id.clone(), text: text.into(), kind: None, to: vec![], options: vec![], files: vec![] }, bin).unwrap();
+        user("@Bob build the search API");
+        let chat = mgr.terminals.list().into_iter().find(|i| i.chat).unwrap().id;
+
+        let mut req = spawn_req(&r.id, "Search API", None, Some(chat));
+        req.task = Some(TaskRef { connection: "linear".into(), key: "SAN-7".into(), url: "https://linear.app/x/issue/SAN-7".into() });
+        let s = mgr.create_session(req).await.unwrap();
+        assert_eq!(s.channel.as_deref(), Some(c.id.as_str()));
+        let last = mgr.channel_read(methods::ChannelRead { id: c.id.clone(), before: None, kinds: vec![], limit: Some(1) }).unwrap().remove(0);
+        assert_eq!((last.author, last.kind, last.text.as_str()), (Author::Moonlet, PostKind::System, "Bob started the session Search API."));
+        // A session it starts is the channel's too; one from Bob's own chat is not.
+        let deeper = mgr.create_session(spawn_req(&r.id, "Search API tests", None, Some(s.terminals[0]))).await.unwrap();
+        assert_eq!(deeper.channel.as_deref(), Some(c.id.as_str()));
+        let own = mgr.teammate_chat(&bob.id, bin).unwrap();
+        assert_eq!(mgr.create_session(spawn_req(&r.id, "Elsewhere", None, Some(own))).await.unwrap().channel, None);
+
+        // Naming SAN-7 wakes Bob, who started a session on it here.
+        user("Is SAN-7 ready for review?");
+        let st = chats.state(chat).unwrap();
+        assert!(st.items.iter().any(|i| i.text.contains("> Is SAN-7 ready for review?")) || st.queued.iter().any(|q| q.text.contains("> Is SAN-7 ready for review?")));
     }
 
     /// X131: a session the user took over is the user's own, and the
