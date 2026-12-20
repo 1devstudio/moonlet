@@ -23,6 +23,7 @@ pub fn is_team_path(path: &str) -> bool {
         ["TEAM.md"] => true,
         ["history", day, "TEAM.md"] => crate::team_memory::is_day(day),
         ["conflicts", copy] => is_copy(copy),
+        ["gone", id] => is_teammate_part(id),
         [id, rest @ ..] if is_teammate_part(id) => match rest {
             ["memory", "MEMORY.md"] => true,
             ["memory", "log", log] => log.strip_suffix(".md").is_some_and(crate::team_memory::is_day),
@@ -53,7 +54,21 @@ pub fn is_plain_name(name: &str) -> bool {
 /// teammate's folder: a teammate id, but never a name the shared folder's
 /// own files use.
 fn is_teammate_part(part: &str) -> bool {
-    crate::team::is_team_id(part) && part != "history" && part != "conflicts"
+    crate::team::is_team_id(part) && !["history", "conflicts", "gone"].contains(&part)
+}
+
+/// The path that says, in the central host's head, that teammate `id` was
+/// let go (X127): `gone/<id>`. The central host alone writes it, and no
+/// host writes it to disk. A member that takes a head holding it keeps the
+/// teammate's files on its disk, though its own log has not heard of the
+/// let-go yet.
+pub fn gone_path(id: &str) -> Option<String> {
+    is_teammate_part(id).then(|| format!("gone/{id}"))
+}
+
+/// Whether `path` is a [`gone_path`].
+fn is_gone(path: &str) -> bool {
+    path.strip_prefix("gone/").is_some_and(is_teammate_part)
 }
 
 /// Whether `name` is a copy set aside's: `<16 hex>.md`.
@@ -236,11 +251,11 @@ impl crate::synced_disk::FolderDisk for TeamDisk<'_> {
     }
 
     fn knows(&self, path: &str) -> bool {
-        is_known_team_file(path, self.ids) && in_window(path, self.now_ms) && self.fits(path)
+        is_known_team_file(path, self.ids) && !is_gone(path) && in_window(path, self.now_ms) && self.fits(path)
     }
 
     fn kept_back(&self, path: &str) -> bool {
-        is_team_path(path) && !in_window(path, self.now_ms)
+        is_team_path(path) && (!in_window(path, self.now_ms) || is_gone(path))
     }
 
     fn files(&self, same: &dyn Fn(&str, crate::team_memory::PageStat) -> bool) -> anyhow::Result<std::collections::BTreeMap<String, (crate::team_memory::PageStat, Option<Vec<u8>>)>> {
@@ -442,6 +457,7 @@ mod tests {
             "5f2a9c1e7b3d/notes/todo.txt",
             "5f2a9c1e7b3d/plans/v2_rollout-1.md",
             "5f2a9c1e7b3d/conflicts/fedcba9876543210.md",
+            "gone/5f2a9c1e7b3d",
         ] {
             assert!(is_team_path(path), "{path}");
         }
@@ -487,6 +503,9 @@ mod tests {
             // No teammate's folder.
             "Mira/notes/a.md",
             "history/notes/a.md",
+            "gone/history",
+            "gone/5f2a9c1e7b3d/notes/a.md",
+            "gone/notes/a.md",
             "../5f2a9c1e7b3d/notes/a.md",
             "5f2a9c1e7b3d//notes/a.md",
             "",
@@ -506,6 +525,7 @@ mod tests {
         assert_eq!(writer("5f2a9c1e7b3d/notes/a.md"), Writer::Home(ID));
         assert_eq!(writer("5f2a9c1e7b3d/plans/a.md"), Writer::Home(ID));
         assert_eq!(writer("5f2a9c1e7b3d/conflicts/0123456789abcdef.md"), Writer::Any);
+        assert_eq!(writer("gone/5f2a9c1e7b3d"), Writer::Central);
     }
 
     #[test]
@@ -981,15 +1001,49 @@ mod tests {
             book.write(&a, "after the let-go\n");
             book.round_at(&mut c, at + 2).unwrap();
             air.round_at(&mut c, at + 3).unwrap();
-            assert_eq!(c.paths(), ["TEAM.md"]);
+            assert_eq!(c.paths(), ["TEAM.md".to_string(), format!("gone/{ID}")]);
             assert_eq!((book.read(&a).as_deref(), book.read(&memory).as_deref()), (Some("after the let-go\n"), Some("# Mira\n")));
             assert_eq!((air.read(&a).as_deref(), air.read(&memory).as_deref()), (Some("a note\n"), Some("# Mira\n")));
             // An offer of her files from a host that has not heard: left out,
             // not refused.
             let late = bundle("book.bbbbbb", &[(&a, b"late\n"), (&memory, b"# Mira again\n")]);
             c.receive("book.bbbbbb", &late).unwrap();
-            assert_eq!(c.paths(), ["TEAM.md"]);
+            assert_eq!(c.paths(), ["TEAM.md".to_string(), format!("gone/{ID}")]);
             assert_eq!(air.read(&a).as_deref(), Some("a note\n"));
+        }
+
+        #[test]
+        fn a_member_that_takes_the_head_before_it_hears_of_a_let_go_keeps_the_teammates_files() {
+            let (mut c, at) = (Central::new(), now());
+            let mut book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+            let mut air = Host::new("air.cccccc", authors("air", "book", &["book"]));
+            let (a, memory) = (note("a.md"), format!("{ID}/memory/MEMORY.md"));
+            book.write(&a, "a note\n");
+            book.write(&memory, "# Mira\n");
+            book.round_at(&mut c, at).unwrap();
+            air.round_at(&mut c, at + 1).unwrap();
+            // The central host hears of the let-go first; the members' logs
+            // have not, so they still list Mira.
+            c.authors.gone.insert(ID.to_string());
+            book.round_at(&mut c, at + 2).unwrap();
+            air.round_at(&mut c, at + 3).unwrap();
+            for host in [&book, &air] {
+                assert_eq!((host.read(&a).as_deref(), host.read(&memory).as_deref()), (Some("a note\n"), Some("# Mira\n")));
+            }
+            // Again, and once their logs hear of it: still there, and
+            // nothing of the let-go is written to a disk.
+            air.round_at(&mut c, at + 4).unwrap();
+            for host in [&mut book, &mut air] {
+                host.authors.gone.insert(ID.to_string());
+                host.ids.clear();
+            }
+            book.round_at(&mut c, at + 5).unwrap();
+            air.round_at(&mut c, at + 6).unwrap();
+            for host in [&book, &air] {
+                assert_eq!((host.read(&a).as_deref(), host.read(&memory).as_deref()), (Some("a note\n"), Some("# Mira\n")));
+                assert!(!host.root().join(".shared/ws-1/gone").exists());
+            }
+            assert_eq!(c.paths(), [format!("gone/{ID}")]);
         }
 
         /// The MacBook, Mira's old home, has not heard that her home moved

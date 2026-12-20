@@ -48,6 +48,10 @@ pub struct FolderKind {
     /// The teammate whose folder a path is in, if the kind holds
     /// teammates' folders: one let go no longer syncs (X127).
     pub teammate_of: fn(&str) -> Option<&str>,
+    /// The path that says in the central host's head that a teammate, by
+    /// id, was let go, if the kind has one: a member keeps that teammate's
+    /// files left out of the head on its disk (X127).
+    pub gone_path: fn(&str) -> Option<String>,
     /// Whether a path is past what the folder keeps at `now_ms`, in ms: the
     /// central host drops it from its head, and each host keeps its own
     /// file of it.
@@ -143,6 +147,7 @@ pub const WIKI: FolderKind = FolderKind {
     shape: crate::synced_folder::PLAIN,
     writer: |_| Writer::Any,
     teammate_of: |_| None,
+    gone_path: |_| None,
     expired: |_, _| false,
 };
 
@@ -161,6 +166,7 @@ pub const TEAM: FolderKind = FolderKind {
     shape: crate::synced_folder::Shape { max_depth: 5, max_files: crate::synced_folder::MAX_FILES, aside_dir: crate::team_folder::aside_dir, folds_case: true },
     writer: crate::team_folder::writer,
     teammate_of: crate::team_folder::teammate_of,
+    gone_path: crate::team_folder::gone_path,
     expired: crate::team_folder::expired,
 };
 

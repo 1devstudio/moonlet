@@ -175,6 +175,15 @@ pub fn receive(store: &Store, head: &mut Head, folder: &Folder, from: &str, byte
         Some(blob)
     };
     let merged = offer_merging(&mut taken, &sent, &kind.shape, from, folder.members, clock, now_ms, &mut merge)?;
+    // Each teammate let go is said in the head (X127), so a member that
+    // takes it before its log hears of the let-go keeps the files.
+    for gone in folder.authors.gone.iter().filter_map(|id| (kind.gone_path)(id)) {
+        if !taken.files.contains_key(&gone) {
+            let blob = Blob(sha2::Sha256::digest(b"").into());
+            joined.insert(blob, Vec::new());
+            taken.files.insert(gone, Version { stamp: clock.stamp_now(now_ms), blob: Some(blob), base: None, of: None });
+        }
+    }
     // Each blob once: a merge can come out as a text the offer carries.
     let needed: BTreeSet<Blob> = needed.into_iter().chain(joined.keys().copied().filter(|b| store.len(b).is_none())).collect();
     // The live files and the copies set aside, each blob once.
@@ -470,12 +479,19 @@ pub fn write_taken(store: &Store, place: &dyn FolderDisk, disk: &Disk, taken: &T
         }
     }
     seen.shown.extend(shown);
-    for path in taken.left_out.iter().filter(|p| known(p) && as_read(p)) {
+    for path in taken.left_out.iter().filter(|p| known(p) && !stays(store.kind(), taken, p) && as_read(p)) {
         if place.remove(path).is_err() {
             skipped.insert(path.clone());
         }
     }
     Ok(skipped)
+}
+
+/// Whether file `path`, left out of `taken`, stays on this host's disk as
+/// it is: a file of a teammate the head says was let go (X127), whatever
+/// this host's own log says yet.
+fn stays(kind: &FolderKind, taken: &Taken, path: &str) -> bool {
+    (kind.teammate_of)(path).and_then(kind.gone_path).is_some_and(|gone| taken.files.contains_key(&gone))
 }
 
 /// Why a round stopped: a purge reaches a page that cannot be removed
@@ -937,6 +953,14 @@ fn write_out(m: &mut Member, disk: &Disk, base: &Manifest, mut taken: crate::syn
             Some(v) => taken.files.insert(path.clone(), v.clone()),
             None => taken.files.remove(path),
         };
+    }
+    // A let-go teammate's file kept on disk stays at the version it holds,
+    // so it is not offered again as new.
+    let kept: Vec<String> = taken.left_out.iter().filter(|p| stays(m.store.kind(), &taken, p)).cloned().collect();
+    for path in kept {
+        if let Some(v) = base.get(&path) {
+            taken.files.insert(path, v.clone());
+        }
     }
     // What the disk has of a page this host does not write is what it had
     // when the page first went on without it (X142 10d).
