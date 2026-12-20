@@ -590,9 +590,10 @@ fn set_changed_team(now_log: &Log, log: &mut Log, now: u64, kind: RecordKind, id
 }
 
 /// Refuses access field `field` of teammate `t` from host `me` unless it
-/// is the teammate's home or the central host of `log` (X127).
+/// is the teammate's home or the central host of `log` (X127): its referee,
+/// the one named before while a member linked anew waits for its new one.
 fn may_change_access(log: &Log, me: &str, t: &TeammateOnLog, field: &str) -> Result<()> {
-    let central = log.account().or_else(|| log_owner(log.member())).unwrap_or_default();
+    let central = referee_of(log).unwrap_or_default();
     if t.home.as_deref() == Some(me) || central == me {
         return Ok(());
     }
@@ -1592,7 +1593,7 @@ impl SessionManager {
             let a = account.as_mut().context("team sync is kept in the account")?;
             let me = log_owner(a.log.member()).context("this Mac is in no account")?;
             // Also while a link to a central host waits for it to name this one.
-            if !self.central_here() || a.log.account().is_some_and(|central| central != me) {
+            if !self.central_here() || referee_of(&a.log) != Some(me) {
                 bail!("only the central host turns team sync on or off");
             }
             if team_sync_enabled_in(&a.log, workspace) == enabled {
@@ -1697,7 +1698,7 @@ impl SessionManager {
     pub fn folder_authors(&self) -> crate::synced_store::Authors {
         self.with_log(|log| {
             let me = log_owner(log.member()).unwrap_or_default().to_string();
-            let central = log.account().map(str::to_string).unwrap_or_else(|| me.clone());
+            let central = referee_of(log).map_or_else(|| me.clone(), str::to_string);
             let referee = permission_gate(log).map(|(_, referee)| referee);
             let home = teammate_homes(log, referee).into_iter().map(|(id, (host, _))| (id, host)).collect();
             let mut ever: Map<String, BTreeSet<String>> = Map::new();
@@ -1721,7 +1722,7 @@ impl SessionManager {
     /// named its centre. A host linked to a central host that has not named
     /// it yet is none.
     pub fn is_central_host(&self) -> bool {
-        self.central_here() && self.with_log(|log| log_owner(log.member()).is_some_and(|me| log.account().is_none_or(|central| central == me)))
+        self.central_here() && self.with_log(|log| log_owner(log.member()).is_some_and(|me| referee_of(log) == Some(me)))
     }
 
     /// The account's logs, each a member of a synced folder, and this
@@ -2218,11 +2219,12 @@ impl SessionManager {
     /// The archive fields this member's app asked of its central host that
     /// it has not made its own yet (X55, X127), each with the value asked
     /// last: the app shows them as waiting. None on the central host, and
-    /// without one.
+    /// without one; a member linked anew waits on the central host named
+    /// before until its new one answers.
     pub fn git_asked(&self) -> Map<String, Value> {
         let account = self.account.lock().unwrap();
         let Some(a) = account.as_ref() else { return Map::new() };
-        let Some(referee) = a.log.account() else { return Map::new() };
+        let Some(referee) = referee_of(&a.log).filter(|r| log_owner(a.log.member()) != Some(*r)) else { return Map::new() };
         let me = a.log.member();
         let mut latest: Map<String, ((u64, u32), Value)> = Map::new();
         for r in a.log.asks().iter().filter(|r| r.member == me) {
@@ -5162,6 +5164,22 @@ mod tests {
         for m in [&book, &air] {
             assert_eq!(home_of(m, "t1"), (Some("book".into()), 1));
         }
+    }
+
+    /// X127, X55: a member linked anew, while its new central host has not
+    /// answered, keeps the central host before for every kind that counts
+    /// from it alone: only it or the teammate's home changes the teammate's
+    /// access, it is the central host of the synced folders, and the
+    /// archive fields the member asked of it still wait.
+    #[tokio::test]
+    async fn a_member_linked_anew_keeps_the_central_host_before_for_access_folders_and_archive_asks() {
+        let (_homes, _mini, _book, air) = moved_account().await;
+        air.set_git_account(&git_fields(serde_json::json!({ "archive_branch": "always" }))).unwrap();
+        linked_anew(&air);
+        let e = air.update_teammate_on_log("t1", &fields(serde_json::json!({ "spend_per_day": 99.0 }))).unwrap_err();
+        assert_eq!(e.to_string(), "only book, Mira's home, or the central host mini changes its spend_per_day");
+        assert_eq!(air.folder_authors().central, "mini");
+        assert_eq!(serde_json::to_value(air.git_asked()).unwrap(), serde_json::json!({ "archive_branch": "always" }));
     }
 
     /// X127: a claim the central host held before the teammate's hire
