@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { heavyHostChoices, heavyHostLabel } from "./heavyHost";
+import { heavyHostChoices, heavyHostLabel, runOnChoices } from "./heavyHost";
 
 // worker.settings as a central host answers it, itself first (X89).
 const settings = [
@@ -37,5 +37,18 @@ describe("heavyHostLabel (X144)", () => {
 
   it("keeps a host chosen before that no longer takes heavy commands, saying so", () => {
     expect(heavyHostLabel("w-air", choices)).toBe("w-air (does not take heavy commands now)");
+  });
+});
+
+describe("runOnChoices (X144)", () => {
+  it("offers a waiting job the other hosts only", () => {
+    expect(runOnChoices(heavyHostChoices(settings, "Alex's MacBook Pro"))).toEqual([
+      { value: "w-mini", label: "studio-mini" },
+      { value: "w-dev", label: "devbox" },
+    ]);
+  });
+
+  it("offers nothing on a host no other one helps", () => {
+    expect(runOnChoices(heavyHostChoices(null, "studio-mini"))).toEqual([]);
   });
 });

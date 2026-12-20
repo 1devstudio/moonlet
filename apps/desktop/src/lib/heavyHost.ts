@@ -30,3 +30,9 @@ export function heavyHostLabel(value: string | null | undefined, choices: HeavyH
   const hit = choices.find((c) => c.value !== null && (c.value === value || same(c.label, value)));
   return hit ? hit.label : `${value} (does not take heavy commands now)`;
 }
+
+/** The hosts a job waiting for a slot can move to (X144): the other hosts
+ *  only, since **Run on <host> now** covers the session's own. */
+export function runOnChoices(choices: HeavyHostChoice[]): { value: string; label: string }[] {
+  return choices.flatMap((c) => (c.value !== null && c.value !== "this" ? [{ value: c.value, label: c.label }] : []));
+}

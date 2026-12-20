@@ -10,7 +10,7 @@ import { loadOutput, useJobs, useSessionStayed } from "../lib/jobsStore";
 import { startupCard, type StartupCard } from "../lib/cloudMachines";
 import { useCloud } from "../lib/cloudStore";
 import { M, type Job, type JobStayed, type Session, type WorkerSettingsEntry } from "../lib/protocol";
-import { heavyHostChoices, heavyHostLabel, type HeavyHostChoice } from "../lib/heavyHost";
+import { heavyHostChoices, heavyHostLabel, runOnChoices, type HeavyHostChoice } from "../lib/heavyHost";
 import { clock } from "../lib/subagents";
 import { useNow } from "../lib/useNow";
 import { errorToast, useStore } from "../lib/store";
@@ -249,7 +249,8 @@ function JobDetail({ host, ws, job, now, choices }: { host: string; ws: Session;
   const runOn = (to: string) => void rpc(host, M.jobRunOn, { job: job.id, host: to }).catch(errorToast);
   // A job waiting for a slot can move to another host (X144); one waiting
   // for a cloud machine cannot.
-  const movable = job.state.kind === "waiting" && job.state.slot;
+  const others = runOnChoices(choices);
+  const movable = job.state.kind === "waiting" && job.state.slot && others.length > 0;
   const waitingFor = job.state.kind === "waiting" ? job.state.for : null;
   const machine = useCloud((s) => (waitingFor && s.host === host ? s.machines?.machines.find((m) => m.name === waitingFor) : undefined));
   return (
@@ -327,13 +328,11 @@ function JobDetail({ host, ws, job, now, choices }: { host: string; ws: Session;
               onChange={(e) => e.target.value && runOn(e.target.value)}
             >
               <option value="">Run on…</option>
-              {choices
-                .filter((c) => c.value !== null && c.value !== "this")
-                .map((c) => (
-                  <option key={c.value} value={c.value!}>
-                    {c.label}
-                  </option>
-                ))}
+              {others.map((c) => (
+                <option key={c.value} value={c.value}>
+                  {c.label}
+                </option>
+              ))}
             </select>
           )}
           <button className="text-muted hover:text-fg" onClick={() => stopJob(host, job.id)}>
