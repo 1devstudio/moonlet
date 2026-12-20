@@ -137,8 +137,10 @@ pub fn receive(store: &Store, head: &mut Head, folder: &Folder, from: &str, byte
     // stray, but it is never kept.
     let (mut kept, purged) = unpurged(bundle.manifest, folder);
     // A file past what the kind keeps (a day log older than the days that
-    // sync) is left out, as the head drops it below: never set aside.
-    kept.retain(|path, _| !(kind.expired)(path, now_ms));
+    // sync), or of a teammate let go (X127), is left out, as the head drops
+    // it below: never set aside, never refused.
+    let dropped = |path: &str| (kind.expired)(path, now_ms) || folder.authors.let_go(kind, path);
+    kept.retain(|path, _| !dropped(path));
     let sent = check_shaped(kept, &kind.shape, folder.is_file)?;
     // Each version new to the head is one its author may write (X127): a
     // teammate's folder its home's, the history the central host's. One
@@ -155,7 +157,7 @@ pub fn receive(store: &Store, head: &mut Head, folder: &Folder, from: &str, byte
         return Err(Refused::MissingBlob);
     }
     let mut taken = head.clone();
-    taken.files.retain(|path, _| !(kind.expired)(path, now_ms));
+    taken.files.retain(|path, _| !dropped(path));
     // `index.md` met at once keeps the lines both sides added (X142 7b,
     // U1); a merge past a page's 1 MiB sets the lost text aside instead.
     let mut joined: BTreeMap<Blob, Vec<u8>> = BTreeMap::new();

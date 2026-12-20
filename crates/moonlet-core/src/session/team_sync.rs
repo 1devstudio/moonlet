@@ -446,6 +446,24 @@ mod tests {
         assert_eq!(counts(&h), before);
     }
 
+    /// X127: a teammate let go on any host is gone from the team folder's
+    /// authors on every host, so its folder stops syncing, and stays on
+    /// each host's disk.
+    #[tokio::test]
+    async fn a_teammate_let_go_on_a_member_is_one_whose_folder_no_longer_syncs_on_every_host() {
+        let h = hosts().await;
+        let noa = hire(&h.book, "Noa");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        h.book.team_memory(&noa.id).unwrap();
+        h.air.let_go_teammate(&noa.id).unwrap();
+        h.sync();
+        for m in h.all() {
+            assert_eq!(m.folder_authors().gone, BTreeSet::from([noa.id.clone()]));
+        }
+        assert!(h.book.team_root().join(&noa.id).join("memory/MEMORY.md").exists(), "its folder stays");
+    }
+
     /// X127: with team sync on, a teammate's memory listed on a host that
     /// is not its home makes its folders there but no empty `MEMORY.md`:
     /// the sync would offer it as an edit over its home's. Its home makes

@@ -45,6 +45,9 @@ pub struct FolderKind {
     /// Who may write a new version of a path (X127): any member, the
     /// central host alone, or a teammate's home.
     pub writer: fn(&str) -> Writer<'_>,
+    /// The teammate whose folder a path is in, if the kind holds
+    /// teammates' folders: one let go no longer syncs (X127).
+    pub teammate_of: fn(&str) -> Option<&str>,
     /// Whether a path is past what the folder keeps at `now_ms`, in ms: the
     /// central host drops it from its head, and each host keeps its own
     /// file of it.
@@ -81,10 +84,12 @@ pub struct Authors {
     pub central: String,
     pub home: std::collections::BTreeMap<String, String>,
     pub ever: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// The teammates let go: their folders no longer sync (X127).
+    pub gone: std::collections::BTreeSet<String>,
 }
 
 /// No author known: enough for a folder every member writes.
-pub static NO_AUTHORS: Authors = Authors { me: String::new(), central: String::new(), home: std::collections::BTreeMap::new(), ever: std::collections::BTreeMap::new() };
+pub static NO_AUTHORS: Authors = Authors { me: String::new(), central: String::new(), home: std::collections::BTreeMap::new(), ever: std::collections::BTreeMap::new(), gone: std::collections::BTreeSet::new() };
 
 impl Authors {
     /// Whether `author`, a worker id, may offer a new version of `path` of
@@ -103,6 +108,12 @@ impl Authors {
     /// merges and copies set aside are.
     pub fn may_hold(&self, kind: &FolderKind, path: &str, author: Option<&str>) -> bool {
         author.is_some_and(|a| !a.is_empty() && a == self.central) || self.may_offer(kind, path, author)
+    }
+
+    /// Whether `path` of a folder of `kind` is in the folder of a teammate
+    /// let go: it no longer syncs, and stays on each host as it is.
+    pub fn let_go(&self, kind: &FolderKind, path: &str) -> bool {
+        (kind.teammate_of)(path).is_some_and(|id| self.gone.contains(id))
     }
 
     /// Whether this host offers what it has of `path`: it is the path's
@@ -131,6 +142,7 @@ pub const WIKI: FolderKind = FolderKind {
     called: |_| "this wiki",
     shape: crate::synced_folder::PLAIN,
     writer: |_| Writer::Any,
+    teammate_of: |_| None,
     expired: |_, _| false,
 };
 
@@ -148,6 +160,7 @@ pub const TEAM: FolderKind = FolderKind {
     called: crate::team_folder::called,
     shape: crate::synced_folder::Shape { max_depth: 5, max_files: crate::synced_folder::MAX_FILES, aside_dir: crate::team_folder::aside_dir, folds_case: true },
     writer: crate::team_folder::writer,
+    teammate_of: crate::team_folder::teammate_of,
     expired: crate::team_folder::expired,
 };
 
