@@ -537,6 +537,22 @@ fn taking_posts(c: &Channel) -> Result<()> {
     Ok(())
 }
 
+/// The most characters of a name a notice quotes.
+const NAME_SHOWN: usize = 80;
+
+/// A name someone else chose (a session's, say), as a notice by moonlet
+/// shows it: on one line, without control characters, at most
+/// [`NAME_SHOWN`] characters and quoted, so it never reads as moonlet's
+/// own words.
+pub fn shown_name(name: &str) -> String {
+    let flat: String = one_line(name).chars().filter(|c| !c.is_control()).collect();
+    let mut cut: String = flat.chars().take(NAME_SHOWN).collect();
+    if flat.chars().count() > NAME_SHOWN {
+        cut.push('…');
+    }
+    format!("\"{}\"", cut.replace('"', "'"))
+}
+
 /// `names` as one phrase: "Bob", "Bob and Noa", "Bob, Noa and Marvin".
 fn and_list(names: &[&str]) -> String {
     match names {
