@@ -283,6 +283,17 @@ impl SessionManager {
         self.team.get(id).with_context(|| format!("no teammate {id}"))
     }
 
+    /// Takes which members the central host does not reach now (X127), as
+    /// it pushes them, or as the central host itself knows them: a
+    /// teammate whose home is one of them is listed as away on every
+    /// other host, and a message to it is refused there with since when.
+    /// Kept in memory only.
+    pub fn set_members_away(&self, away: BTreeMap<String, moonlet_proto::types::Away>) {
+        if self.team.set_away(away) {
+            self.emit_team();
+        }
+    }
+
     /// The identity keys of this host's projects `ids`, as a synced
     /// teammate's projects go on the log (X127). A project without a first
     /// commit has none, so it is refused, with what to do.
@@ -303,13 +314,17 @@ impl SessionManager {
     /// (X127): with team sync on, its chat, its routines and its nightly
     /// pass run only there. One whose home the central host has not
     /// confirmed runs nowhere, and a home it moved to waits for the user's
-    /// confirmation on that Mac.
+    /// confirmation on that Mac. A home away says since when.
     pub fn runs_here(&self, t: &Teammate) -> Result<()> {
         if !self.team.is_synced(&t.workspace) {
             return Ok(());
         }
         let me = self.own_log().and_then(|(name, _)| crate::account::log_owner(&name).map(String::from));
         match (&t.home, t.home_wait) {
+            (Some(h), Some(HomeWait::Away { since, asleep })) if Some(h) != me.as_ref() => {
+                let how = if asleep { "asleep" } else { "offline" };
+                bail!("{} runs on {}, {how} since {}", t.name, t.home_name.as_deref().unwrap_or(h), crate::team::clock(since))
+            }
             (Some(h), _) if Some(h) != me.as_ref() => bail!("{} runs on {}", t.name, t.home_name.as_deref().unwrap_or(h)),
             (Some(_), Some(HomeWait::Confirm)) => bail!("{} waits for your confirmation on this Mac", t.name),
             (Some(_), _) => Ok(()),
@@ -1007,6 +1022,45 @@ mod tests {
         let t = h.book.confirm_teammate_home(&mira.id, 3).unwrap();
         assert_eq!((t.home_wait, t.runs_here, t.write_dirs.len()), (None, true, 0));
         assert!(h.book.teammate_chat(&mira.id, bin).is_ok());
+    }
+
+    /// X127 (6b): another host lists a teammate whose home the central
+    /// host does not reach as away, since when and whether it said it is
+    /// going to sleep, from what the central host pushes; a message to it
+    /// there is refused with that wording. Its home is not affected, nor is
+    /// a teammate whose home is not away, and it is back once its home is.
+    #[tokio::test]
+    async fn a_teammate_whose_home_is_away_says_since_when_and_a_message_to_it_is_refused() {
+        use moonlet_proto::types::Away;
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let mira = hire(&h.book, "Mira");
+        let ivy = hire(&h.mini, "Ivy");
+        h.sync();
+        // 14:02 on this host's clock, on 18 December 2025.
+        let day = 20_440 * 86_400_000u64;
+        let since = (day as i64 + (14 * 3_600 + 2 * 60) * 1_000 - crate::team::local_offset_s(day) * 1_000) as u64;
+        let away = |asleep| BTreeMap::from([("book".to_string(), Away { since, asleep })]);
+        let listed = |m: &SessionManager, id: &str| m.list_team().into_iter().find(|t| t.id == id).unwrap();
+
+        h.air.set_members_away(away(false));
+        let t = listed(&h.air, &mira.id);
+        assert_eq!((t.home_wait, t.runs_here), (Some(HomeWait::Away { since, asleep: false }), false));
+        assert_eq!(h.air.teammate_chat(&mira.id, bin).unwrap_err().to_string(), "Mira runs on MacBook, offline since 14:02");
+        assert_eq!(listed(&h.air, &ivy.id).home_wait, None, "its home is not away");
+        h.air.set_members_away(away(true));
+        assert_eq!(h.air.teammate_chat(&mira.id, bin).unwrap_err().to_string(), "Mira runs on MacBook, asleep since 14:02");
+
+        h.book.set_members_away(away(false));
+        let t = listed(&h.book, &mira.id);
+        assert_eq!((t.home_wait, t.runs_here), (None, true), "its home runs it");
+
+        h.air.set_members_away(BTreeMap::new());
+        let t = listed(&h.air, &mira.id);
+        assert_eq!((t.home_wait, t.runs_here), (None, false));
+        assert_eq!(h.air.teammate_chat(&mira.id, bin).unwrap_err().to_string(), "Mira runs on MacBook");
     }
 
     /// X127, X141: an ask card for a change to a teammate whose home is

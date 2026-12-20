@@ -1182,6 +1182,19 @@ pub enum HomeWait {
     /// Its home moved to this host: it waits for the user to confirm, on
     /// this Mac, what it may reach here.
     Confirm,
+    /// Its home is another member that the central host does not reach
+    /// now: since when, and whether it said it is going to sleep. It runs
+    /// nowhere until that member is back.
+    Away { since: u64, asleep: bool },
+}
+
+/// A member of the account that the central host does not reach now
+/// (X127, X73): since when (ms), and whether it said it is going to sleep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Away {
+    pub since: u64,
+    #[serde(default)]
+    pub asleep: bool,
 }
 
 /// A file of a teammate's memory (X133), by its path in the memory folder.
