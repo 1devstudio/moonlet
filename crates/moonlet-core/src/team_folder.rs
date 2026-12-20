@@ -186,6 +186,21 @@ pub fn touches(rel: &str) -> bool {
 /// The most entries a teammate's folder is walked for: as the wiki's.
 const MOST_ENTRIES: usize = 5_000;
 
+/// The names of the team folder this host holds back from its offer
+/// (X127): of `names`, every one whose ASCII lower case another shares,
+/// such as `notes/Plan.md` and `notes/plan.md`. The central host refuses
+/// an offer holding both, and either may be taken for the other, so
+/// neither goes; both stay on disk untouched, listed as not synced. A
+/// Mac's default disk cannot hold both names, so the hold-back is tested
+/// only through this function.
+pub fn case_pairs<'a>(names: impl IntoIterator<Item = &'a str>) -> std::collections::BTreeSet<String> {
+    let mut by_lower: std::collections::BTreeMap<String, Vec<&str>> = std::collections::BTreeMap::new();
+    for name in names {
+        by_lower.entry(name.to_ascii_lowercase()).or_default().push(name);
+    }
+    by_lower.into_values().filter(|same| same.len() > 1).flatten().map(str::to_string).collect()
+}
+
 /// A workspace's team folder on this host (X127): its shared files in
 /// `root/.shared/<workspace>/`, and each teammate's in `root/<id>/`, the
 /// team folder `root` being `~/.moonlet/team`. `ids` are the workspace's
@@ -195,9 +210,20 @@ pub struct TeamDisk<'a> {
     pub workspace: &'a str,
     pub ids: &'a [String],
     pub now_ms: u64,
+    /// The [names held back](case_pairs) for their letter case, read once.
+    case_pairs: std::sync::OnceLock<std::collections::BTreeSet<String>>,
 }
 
-impl TeamDisk<'_> {
+impl<'a> TeamDisk<'a> {
+    pub fn new(root: &'a std::path::Path, workspace: &'a str, ids: &'a [String], now_ms: u64) -> Self {
+        TeamDisk { root, workspace, ids, now_ms, case_pairs: std::sync::OnceLock::new() }
+    }
+
+    /// Whether `path` is held back as one of two names one letter case
+    /// apart on this host's disk ([`case_pairs`]).
+    fn held_for_case(&self, path: &str) -> bool {
+        self.case_pairs.get_or_init(|| case_pairs(self.candidates().iter().map(String::as_str))).contains(path)
+    }
     /// Where file `path` of the folder is, below the team folder.
     fn rel(&self, path: &str) -> String {
         match teammate_of(path) {
@@ -251,7 +277,7 @@ impl crate::synced_disk::FolderDisk for TeamDisk<'_> {
     }
 
     fn knows(&self, path: &str) -> bool {
-        is_known_team_file(path, self.ids) && !is_gone(path) && in_window(path, self.now_ms) && self.fits(path)
+        is_known_team_file(path, self.ids) && !is_gone(path) && in_window(path, self.now_ms) && self.fits(path) && !self.held_for_case(path)
     }
 
     fn kept_back(&self, path: &str) -> bool {
@@ -388,7 +414,7 @@ pub fn not_synced(root: &std::path::Path, id: &str, now_ms: u64) -> Vec<String> 
         return Vec::new();
     }
     let ids = [id.to_string()];
-    let disk = TeamDisk { root, workspace: "", ids: &ids, now_ms };
+    let disk = TeamDisk::new(root, "", &ids, now_ms);
     let fine = |path: &str| use_synced(&disk, path);
     let (mut out, mut seen, mut stack) = (Vec::new(), 0, vec![String::new()]);
     'walk: while let Some(rel) = stack.pop() {
@@ -442,6 +468,32 @@ mod tests {
     use super::*;
 
     const ID: &str = "5f2a9c1e7b3d";
+
+    #[test]
+    fn names_one_letter_case_apart_are_held_back_all_of_them_and_no_other() {
+        let names = [
+            "TEAM.md",
+            "5f2a9c1e7b3d/notes/Plan.md",
+            "5f2a9c1e7b3d/notes/plan.md",
+            "5f2a9c1e7b3d/notes/PLAN.md",
+            "5f2a9c1e7b3d/plans/plan.md",
+            "5f2a9c1e7b3d/notes/a.md",
+            "5f2a9c1e7b3d/memory/notes/Ideas.md",
+            "5f2a9c1e7b3d/memory/notes/ideas.md",
+        ];
+        let held: Vec<String> = case_pairs(names).into_iter().collect();
+        assert_eq!(
+            held,
+            [
+                "5f2a9c1e7b3d/memory/notes/Ideas.md",
+                "5f2a9c1e7b3d/memory/notes/ideas.md",
+                "5f2a9c1e7b3d/notes/PLAN.md",
+                "5f2a9c1e7b3d/notes/Plan.md",
+                "5f2a9c1e7b3d/notes/plan.md",
+            ]
+        );
+        assert!(case_pairs(["5f2a9c1e7b3d/notes/a.md", "5f2a9c1e7b3d/notes/b.md"]).is_empty());
+    }
 
     #[test]
     fn the_allow_list_takes_the_shared_files_and_a_teammates_memory_notes_and_plans() {
@@ -702,7 +754,7 @@ mod tests {
             fn round_at(&mut self, c: &mut Central, at: u64) -> anyhow::Result<Received> {
                 let ids = self.ids.clone();
                 let team = self.team.path().to_path_buf();
-                let disk = TeamDisk { root: &team, workspace: WS, ids: &ids, now_ms: at };
+                let disk = TeamDisk::new(&team, WS, &ids, at);
                 let mut member = Member { store: &mut self.store, place: &disk, seen: &mut self.seen };
                 let folder = Folder { kind: "team", workspace: WS, is_file: &TEAM.is_file, members: &c.members, purges: &c.purges, live_cap: LIVE_CAP, store_cap: STORE_CAP, authors: &self.authors };
                 let offer = offer_round(&mut member, &mut self.mine, &folder, &mut self.clock, at, false)?;
@@ -724,7 +776,7 @@ mod tests {
             fn take(&mut self, fetched: &[u8]) -> anyhow::Result<()> {
                 let (ids, at) = (self.ids.clone(), now());
                 let team = self.team.path().to_path_buf();
-                let disk = TeamDisk { root: &team, workspace: WS, ids: &ids, now_ms: at };
+                let disk = TeamDisk::new(&team, WS, &ids, at);
                 let mut member = Member { store: &mut self.store, place: &disk, seen: &mut self.seen };
                 let (members, purges) = (BTreeSet::new(), Purges::default());
                 let folder = Folder { kind: "team", workspace: WS, is_file: &TEAM.is_file, members: &members, purges: &purges, live_cap: LIVE_CAP, store_cap: STORE_CAP, authors: &self.authors };
