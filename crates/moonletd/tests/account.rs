@@ -2158,6 +2158,30 @@ async fn ask_pack(s: &mut tokio::net::TcpStream, id: u64, method: &str, params: 
     }
 }
 
+/// X127: a workspace's team folder goes by its own switch, team sync, and
+/// its wiki by its team files: each turns on its own kind only. With a
+/// workspace's team files on and its team sync off, an offer of its team
+/// folder is refused before any byte of it; another workspace with team
+/// sync on and team files off has its team folder's offer waited for and
+/// its wiki's refused.
+#[tokio::test]
+async fn a_team_folder_offer_is_refused_while_team_sync_is_off_though_the_wiki_is_on() {
+    let (mut mini, addr) = central().await;
+    let ws = mini.workspaces().await[0].id.clone();
+    let lab: Value = mini.call("workspace.create", json!({ "name": "Lab", "color": "blue" })).await;
+    let lab = lab["id"].as_str().unwrap().to_string();
+    write_into_own_log(&mut mini, "team_files", &ws, "enabled", json!(true)).await;
+    write_into_own_log(&mut mini, "team_sync", &lab, "enabled", json!(true)).await;
+    listening_again(&mini, &addr).await;
+    let offer = |kind: &str, ws: &str, transfer: u32| json!({ "kind": kind, "workspace": ws, "size": 100, "transfer": transfer });
+    let mut book = member(&mini, &addr, BOOK, "Alex's MacBook Pro").await;
+    ask(&mut book, 2, "account.sync", json!({ "version": {}, "changes": [renamed(&format!("{BOOK}.k3x9q2"), 1, &ws, "Home")] })).await;
+    assert_eq!(refused(&ask(&mut book, 3, "folder.offer", offer("team", &ws, 1)).await), Some("forbidden"));
+    assert_eq!(refused(&ask(&mut book, 4, "folder.offer", offer("wiki", &ws, 2)).await), None, "its wiki's offer is waited for");
+    assert_eq!(refused(&ask(&mut book, 5, "folder.offer", offer("team", &lab, 3)).await), None, "the Lab's team folder's offer is waited for");
+    assert_eq!(refused(&ask(&mut book, 6, "folder.offer", offer("wiki", &lab, 4)).await), Some("forbidden"));
+}
+
 /// X142 6c: a member's synced folder reaches its central host only over
 /// its worker link, for a workspace whose team files are on, declared
 /// whole before any byte of it arrives and held to that size. The page is

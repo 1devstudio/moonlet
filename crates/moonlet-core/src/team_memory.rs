@@ -34,7 +34,7 @@ const READ_MOST: u64 = 1024 * 1024;
 /// and neither `root` nor any folder or file on the way is a link. The
 /// teammate writes in its own folder, so a link there is the teammate's,
 /// and the daemon, which reads and writes as the user, follows none.
-fn confined(root: &Path, rel: &str) -> Result<PathBuf> {
+pub(crate) fn confined(root: &Path, rel: &str) -> Result<PathBuf> {
     let named = !rel.is_empty() && !rel.starts_with('/') && rel.split('/').all(|part| !part.is_empty() && part != "." && part != ".." && !part.contains('\\'));
     if !named {
         bail!("{rel} is no memory file");
@@ -64,7 +64,7 @@ fn read_in(root: &Path, rel: &str) -> Option<String> {
 
 /// Why a file was not read, said with no path: the app shows it.
 #[derive(Debug, PartialEq, Eq)]
-enum Unread {
+pub(crate) enum Unread {
     Missing,
     /// Not UTF-8 text; how many bytes were read of it.
     NotText(u64),
@@ -73,7 +73,7 @@ enum Unread {
 }
 
 /// `root/rel` opened for reading when it is a file, and when it changed (ms).
-fn open_file(root: &Path, rel: &str) -> std::result::Result<(std::fs::File, u64), Unread> {
+pub(crate) fn open_file(root: &Path, rel: &str) -> std::result::Result<(std::fs::File, u64), Unread> {
     use std::os::unix::fs::OpenOptionsExt;
     let file = confined(root, rel).map_err(|_| Unread::Refused)?;
     // The last part is not followed either, whatever happened since the
@@ -153,7 +153,7 @@ fn write_mode(root: &Path, rel: &str, text: &str, mode: u32) -> Result<()> {
 }
 
 /// [`write_mode`] of any bytes.
-fn write_bytes(root: &Path, rel: &str, bytes: &[u8], mode: u32) -> Result<()> {
+pub(crate) fn write_bytes(root: &Path, rel: &str, bytes: &[u8], mode: u32) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let file = confined(root, rel)?;
@@ -175,7 +175,7 @@ fn write_bytes(root: &Path, rel: &str, bytes: &[u8], mode: u32) -> Result<()> {
 /// Makes the folders of `root/rel` that are missing, only the user's
 /// (0700), folder by folder below the root, each looked at before the next
 /// is made, so none is made through a link.
-fn make_folders(root: &Path, rel: &str) -> Result<()> {
+pub(crate) fn make_folders(root: &Path, rel: &str) -> Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     confined(root, rel)?;
     std::fs::create_dir_all(root)?;
@@ -1441,7 +1441,7 @@ fn wiki_paths(shared: &Path, projects: &[String]) -> (PathBuf, String, Vec<Strin
 /// never the change time.
 pub type PageStat = (u64, i64, u64);
 
-fn page_stat(meta: &std::fs::Metadata) -> PageStat {
+pub(crate) fn page_stat(meta: &std::fs::Metadata) -> PageStat {
     use std::os::unix::fs::MetadataExt;
     let ctime_ns = meta.ctime().saturating_mul(1_000_000_000).saturating_add(meta.ctime_nsec());
     (meta.len(), ctime_ns, meta.ino())

@@ -19,6 +19,24 @@ pub trait FolderDisk {
     /// [`is_known_file`]: crate::synced_store::FolderKind::is_known_file
     fn keys(&self) -> &[String];
 
+    /// Whether this host reads and writes file `path` of the folder: one
+    /// the kind carries, named by what this host knows. One it does not is
+    /// left as it is on its disk, and offered as the host last held it.
+    fn knows(&self, path: &str) -> bool;
+
+    /// Whether this host keeps file `path` to itself for good, not only
+    /// until it knows it: nothing is held for it beside its disk.
+    fn kept_back(&self, _path: &str) -> bool {
+        false
+    }
+
+    /// Keeps `bytes`, what this host's disk has of file `path` and may not
+    /// offer, aside where no sync reaches, before the head's version is
+    /// written over it (X127).
+    fn keep_unsent(&self, _path: &str, _bytes: &[u8]) -> Result<()> {
+        anyhow::bail!("this folder keeps no text it may not offer")
+    }
+
     /// Every file of the folder, its stat and its bytes. A file `same` says
     /// is unchanged since its stat is not read (its bytes are none).
     /// Refused whole, naming no file, when a file or the files together are
@@ -75,6 +93,10 @@ pub struct WikiDisk<'a> {
 impl FolderDisk for WikiDisk<'_> {
     fn keys(&self) -> &[String] {
         self.projects
+    }
+
+    fn knows(&self, path: &str) -> bool {
+        crate::team_memory::is_synced_wiki_file(path, self.projects)
     }
 
     fn files(&self, same: &dyn Fn(&str, PageStat) -> bool) -> Result<BTreeMap<String, (PageStat, Option<Vec<u8>>)>> {
