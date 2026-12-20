@@ -52,6 +52,7 @@ pub mod tasks;
 pub mod ssh;
 pub mod seams;
 pub mod sync;
+pub mod synced_disk;
 pub mod synced_folder;
 pub mod synced_store;
 pub mod synced_transfer;
