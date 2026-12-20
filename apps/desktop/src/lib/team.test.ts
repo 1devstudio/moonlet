@@ -432,6 +432,21 @@ describe("routines", () => {
     expect(routineSwitched(t, "r2", true).routines).toEqual([standUp, refine]);
     expect(withoutRoutine(t, "r1").routines).toEqual([{ ...refine, on: false }]);
   });
+
+  it("changes a synced teammate's routines one at a time, so one made on another host stays (X127)", () => {
+    const t = mate({ routines: [standUp, { ...refine, on: false }], home: "w-book", home_name: "MacBook" });
+    expect(withRoutine(t, { ...refine, text: "Split it.", on: true })).toEqual({ id: "t1", routine: { ...refine, text: "Split it.", on: false } });
+    expect(withRoutine(t, { ...standUp, id: "" })).toEqual({ id: "t1", routine: { ...standUp, id: "" } });
+    expect(routineSwitched(t, "r2", true)).toEqual({ id: "t1", routine: refine });
+    expect(withoutRoutine(t, "r1")).toEqual({ id: "t1", delete_routine: "r1" });
+    // One that waits for the central host is synced too.
+    expect(withoutRoutine(mate({ routines: [standUp], home_wait: "central" }), "r1")).toEqual({ id: "t1", delete_routine: "r1" });
+    // Shown at once: a change in place, a delete gone; the others as listed.
+    const retro = { ...refine, id: "r3", name: "Retro" };
+    const now = mate({ routines: [standUp, retro], home: "w-book" });
+    expect(patched([now], { id: "t1", routine: { ...standUp, text: "Post it." } })[0].routines).toEqual([{ ...standUp, text: "Post it." }, retro]);
+    expect(patched([now], { id: "t1", delete_routine: "r1" })[0].routines).toEqual([retro]);
+  });
 });
 
 describe("limits", () => {
