@@ -65,6 +65,11 @@ struct Saved {
     /// turned on again (X127).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     gone: std::collections::BTreeMap<String, String>,
+    /// The home numbers the user confirmed on this Mac, by teammate id
+    /// (X127): a home the central host moved here runs only once the user
+    /// confirmed what the teammate may reach here. Never on the log.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    confirmed: std::collections::BTreeMap<String, u64>,
 }
 
 /// What a channel cost on the last day it was read, and on the one before
@@ -799,10 +804,17 @@ impl Team {
             })
             .collect();
         for mut t in from_log.into_iter().filter(|t| synced.contains(&t.workspace)) {
-            t.runs_here = t.home.as_deref() == Some(me);
+            let home = t.home.as_deref() == Some(me);
+            // A home moved here waits for the user's confirmation on this
+            // Mac, with no write folders: a grant starts empty.
+            let waits = home && !confirmed_here(&saved.confirmed, &t);
+            if waits {
+                t.home_wait = Some(moonlet_proto::types::HomeWait::Confirm);
+            }
+            t.runs_here = home && !waits;
             if let Some(kept) = old.iter().find(|o| o.id == t.id) {
-                t.write_dirs = kept.write_dirs.clone();
-                t.chat = if t.home.as_deref() == Some(me) { kept.chat } else { None };
+                t.write_dirs = if waits { Vec::new() } else { kept.write_dirs.clone() };
+                t.chat = if t.runs_here { kept.chat } else { None };
                 for r in &mut t.routines {
                     r.last_ran = kept.routines.iter().find(|k| k.id == r.id).and_then(|k| k.last_ran);
                 }
@@ -817,6 +829,7 @@ impl Team {
             saved.asks.retain(|a| a.from != gone.id && a.to != gone.id);
             saved.spend.remove(&gone.id);
             saved.queue.retain(|w| w.teammate != gone.id);
+            saved.confirmed.remove(&gone.id);
         }
         saved.gone.retain(|_, ws| !synced.contains(ws));
         saved.synced = synced;
@@ -828,6 +841,14 @@ impl Team {
         Ok(changed)
     }
 
+    /// Keeps on this Mac that the user confirmed teammate `id`'s home here
+    /// at number `epoch` (X127). The caller checks that it is its home.
+    pub fn confirm_home(&self, id: &str, epoch: u64) -> Result<()> {
+        let mut saved = self.saved.lock().unwrap();
+        saved.confirmed.insert(id.to_string(), epoch);
+        self.save(&saved)
+    }
+
     fn save(&self, saved: &Saved) -> Result<()> {
         if let Some(dir) = self.file.parent() {
             std::fs::create_dir_all(dir)?;
@@ -835,6 +856,14 @@ impl Team {
         crate::paths::write_whole(&self.file, &serde_json::to_vec_pretty(saved)?, 0o600)?;
         Ok(())
     }
+}
+
+/// Whether synced teammate `t`, whose home is this host, runs here as far
+/// as the user's word goes (X127): a first home (number 1) is the host
+/// that hired it, and needs none; a home the central host moved here needs
+/// the user's confirmation of that number on this Mac, in `confirmed`.
+fn confirmed_here(confirmed: &std::collections::BTreeMap<String, u64>, t: &Teammate) -> bool {
+    t.home_epoch <= 1 || confirmed.get(&t.id) == Some(&t.home_epoch)
 }
 
 /// Whether routine id `id` is one counted on this host alone, `r<n>`, as
@@ -1078,7 +1107,7 @@ pub enum Relaunch {
 /// Its name, role, instructions, model and effort are taken by its next
 /// chat; its limits are read at each use.
 pub fn follow(was: &Teammate, now: Option<&Teammate>, me: &str) -> Follow {
-    let Some(now) = now.filter(|n| n.home.as_deref() == Some(me)) else {
+    let Some(now) = now.filter(|n| n.home.as_deref() == Some(me) && n.runs_here) else {
         return Follow { end: true, ..Default::default() };
     };
     let rank = |m: &Option<String>| CHAT_MODES.iter().position(|c| Some(*c) == m.as_deref()).unwrap_or(0);

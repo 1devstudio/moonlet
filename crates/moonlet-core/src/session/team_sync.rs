@@ -243,6 +243,34 @@ impl SessionManager {
         self.team.get(&now.id).with_context(|| format!("no teammate {}", now.id))
     }
 
+    /// The user confirms, on this Mac, what synced teammate `id` may reach
+    /// here, its home the central host moved here at number `epoch` (X127):
+    /// from then on its chat, its routines and its night run here. Kept on
+    /// this Mac alone, never on the log. Refused for a teammate whose home
+    /// is another host, and, as [`crate::team::StaleHome`], for a number
+    /// that is no longer its home's. One that waits for nothing is as it
+    /// is.
+    pub fn confirm_teammate_home(&self, id: &str, epoch: u64) -> Result<Teammate> {
+        let t = self.team.get(id).with_context(|| format!("no teammate {id}"))?;
+        if !self.team.is_synced(&t.workspace) {
+            bail!("{}'s team is not synced, so it runs here", t.name);
+        }
+        let me = self.own_log().and_then(|(name, _)| crate::account::log_owner(&name).map(String::from));
+        match &t.home {
+            Some(h) if Some(h) != me.as_ref() => bail!("{} runs on {}", t.name, t.home_name.as_deref().unwrap_or(h)),
+            None => self.runs_here(&t).map(|_| ())?,
+            Some(_) => {}
+        }
+        if t.home_epoch != epoch {
+            return Err(crate::team::StaleHome(t.name.clone()).into());
+        }
+        if t.home_wait == Some(HomeWait::Confirm) {
+            self.team.confirm_home(id, epoch)?;
+            self.sync_team();
+        }
+        self.team.get(id).with_context(|| format!("no teammate {id}"))
+    }
+
     /// The identity keys of this host's projects `ids`, as a synced
     /// teammate's projects go on the log (X127). A project without a first
     /// commit has none, so it is refused, with what to do.
@@ -897,6 +925,53 @@ mod tests {
         let t = h.book.list_team().remove(0);
         assert_eq!((t.home.as_deref(), t.chat, t.write_dirs), (Some("air"), None, vec![dir]));
         assert!(h.book.team.holds_token(&mira.id, &token));
+    }
+
+    /// X127 (decisions 5 and 7): a home the central host moved to a host
+    /// waits there for the user's confirmation on that Mac: its chat, its
+    /// routines and its night wait, and it says so. The folders it may
+    /// write to start empty there, even on a host that had some for it
+    /// when it was its home before. The confirmation is of that home's
+    /// number and stays on that Mac: nothing goes on the log. A stale
+    /// number, or a host that is not its home, is refused.
+    #[tokio::test]
+    async fn a_moved_home_waits_for_the_users_confirmation_on_that_mac_with_no_write_folders() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let mira = hire(&h.book, "Mira");
+        h.sync();
+        let notes = tempfile::tempdir().unwrap();
+        let dir = notes.path().canonicalize().unwrap().display().to_string();
+        h.book.update_teammate(TeamUpdate { id: mira.id.clone(), write_dirs: Some(vec![dir.clone()]), routines: Some(vec![routine("Stand-up", "9:00")]), ..Default::default() }, bin).unwrap();
+        h.sync();
+        let nine = (now_ms() / 86_400_000 + 3) * 86_400_000 + 9 * 3_600_000;
+
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        h.sync();
+        h.air.set_cli(bin);
+        let t = h.air.list_team().remove(0);
+        assert_eq!((t.home.as_deref(), t.home_epoch, t.home_wait, t.runs_here, t.write_dirs.len()), (Some("air"), 2, Some(HomeWait::Confirm), false, 0));
+        assert_eq!(h.air.teammate_chat(&mira.id, bin).unwrap_err().to_string(), "Mira waits for your confirmation on this Mac");
+        assert_eq!(h.air.run_due_routines(nine, 0), 0);
+        let logged = h.air.own_log().unwrap().1;
+        let t = h.air.confirm_teammate_home(&mira.id, 2).unwrap();
+        assert_eq!((t.home_wait, t.runs_here), (None, true));
+        assert_eq!(h.air.own_log().unwrap().1, logged, "the confirmation is this Mac's alone");
+        assert_eq!(h.air.run_due_routines(nine, 0), 1);
+
+        h.mini.move_home(&mira.id, "book", 2).unwrap();
+        h.sync();
+        h.book.set_cli(bin);
+        let t = h.book.list_team().remove(0);
+        assert_eq!((t.home_epoch, t.home_wait, t.runs_here, t.write_dirs.len()), (3, Some(HomeWait::Confirm), false, 0), "its old write folders are not given back");
+        let stale = h.book.confirm_teammate_home(&mira.id, 2).unwrap_err();
+        assert!(stale.is::<crate::team::StaleHome>(), "{stale}");
+        assert_eq!(h.air.confirm_teammate_home(&mira.id, 3).unwrap_err().to_string(), "Mira runs on MacBook");
+        let t = h.book.confirm_teammate_home(&mira.id, 3).unwrap();
+        assert_eq!((t.home_wait, t.runs_here, t.write_dirs.len()), (None, true, 0));
+        assert!(h.book.teammate_chat(&mira.id, bin).is_ok());
     }
 
     /// X127: a connector taken away on the central host ends the running
