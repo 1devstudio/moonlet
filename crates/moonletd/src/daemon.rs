@@ -17,7 +17,7 @@ use moonlet_core::session::SessionManager;
 use moonlet_core::terminal::TerminalManager;
 use moonlet_core::terminal_read::{self, TerminalReads};
 use moonlet_core::tasks::{TaskRelay, TaskSnapshots};
-use moonlet_core::synced_store::WIKI;
+use moonlet_core::synced_store::{TEAM, WIKI};
 use moonlet_core::{file_actions, fs, git, git_settings, tasks};
 use moonlet_proto::methods as m;
 use moonlet_proto::types::DaemonInfo;
@@ -4229,7 +4229,31 @@ impl Daemon {
             workspaces: self.sessions.list_workspaces().into_iter().map(|w| w.id).collect(),
             purges: self.sessions.folder_purges(),
             clock: self.sessions.clock_fork().ok_or_else(|| RpcError::new("no_account", "this host shares no account"))?,
+            authors: self.sessions.folder_authors(),
         })
+    }
+
+    /// Where workspace `ws`'s team folder is on this host (X127): the team
+    /// folder and the workspace's teammates it lists.
+    fn team_spot(&self, ws: &str) -> crate::team_files::Spot {
+        let ids = self.sessions.list_team().into_iter().filter(|t| t.workspace == ws && moonlet_core::team::is_team_id(&t.id)).map(|t| t.id).collect();
+        crate::team_files::Spot::Team { root: self.sessions.team_root(), ids }
+    }
+
+    /// Makes the folders of workspace `ws`'s team folder before a round
+    /// writes there (X127): folders only. Gives where they are, or none
+    /// when a link is on the way.
+    fn team_folders_made(&self, ws: &str) -> Option<crate::team_files::Spot> {
+        let spot = self.team_spot(ws);
+        let crate::team_files::Spot::Team { root, ids } = &spot else { return None };
+        match moonlet_core::team_folder::ensure_folders(root, ws, ids) {
+            Ok(()) => Some(spot),
+            Err(e) => {
+                // A workspace's id says no file.
+                tracing::info!(workspace = %ws, "a team folder's folders cannot be made: {e:#}");
+                None
+            }
+        }
     }
 
     /// Whether `worker`, a linked worker's id, is one of this host's own:
@@ -6140,9 +6164,11 @@ impl Daemon {
                     && name == m::EV_FS_CHANGED
                     && let Ok(changed) = serde_json::from_value::<m::FsChanged>(data)
                     && changed.paths.iter().any(|p| {
-                        std::path::Path::new(p)
-                            .strip_prefix(&changed.root)
-                            .is_ok_and(|rel| moonlet_core::team_memory::touches_wiki(&rel.to_string_lossy()))
+                        std::path::Path::new(p).strip_prefix(&changed.root).is_ok_and(|rel| {
+                            let rel = rel.to_string_lossy();
+                            // The wiki below `.shared/`, and the team folders (X127).
+                            rel.strip_prefix(".shared/").is_some_and(moonlet_core::team_memory::touches_wiki) || moonlet_core::team_folder::touches(&rel)
+                        })
                     })
                 {
                     kick.notify_one();
@@ -6167,9 +6193,9 @@ impl Daemon {
         });
         let d = self.clone();
         tokio::spawn(async move {
-            // Every workspace's wiki is under one folder: watched once it
-            // is there, looked for every 2 s until then.
-            let shared = d.sessions.team_root().join(".shared");
+            // Every workspace's wiki and team folder is under one folder:
+            // watched once it is there, looked for every 2 s until then.
+            let shared = d.sessions.team_root();
             let mut watching = false;
             // The Mac's steady clock: a wall clock set back never holds
             // the next full read off.
@@ -6246,12 +6272,13 @@ impl Daemon {
             let out = if self.link.info().central.is_some() {
                 let Some(clock) = self.sessions.clock_fork() else { continue };
                 let leftovers = index_dir.join("sync-leftovers");
-                let place = crate::team_files::Place { leftovers, team: self.sessions.team_root(), workspaces: workspaces.clone(), shared, projects, index_dir, index_name, purges: purges.clone(), clock };
+                let spot = crate::team_files::Spot::Wiki { shared, projects, index_dir, index_name };
+                let place = crate::team_files::Place { leftovers, team: self.sessions.team_root(), workspaces: workspaces.clone(), spot, authors: Default::default(), purges: purges.clone(), clock };
                 let (out, clock) = self.member_folders.purge_alone(&WIKI, ws, place).await;
                 self.sessions.clock_join(&clock);
                 out.map_err(|e| (e.is::<moonlet_core::synced_transfer::PurgeStopped>(), format!("{e:#}")))
             } else {
-                let place = crate::team_files::OwnPlace { shared, projects, index_dir, index_name };
+                let place = crate::team_files::OwnPlace { spot: crate::team_files::Spot::Wiki { shared, projects, index_dir, index_name } };
                 let join = |clock: &moonlet_core::account::Log| self.sessions.clock_join(clock);
                 let out = self.team_folders.purge_alone(&WIKI, ws, || self.folder_account(), join, place).await;
                 out.map_err(|e| (e.code == crate::team_files::PURGE_STOPPED, e.message))
@@ -6299,18 +6326,16 @@ impl Daemon {
                 let (index_dir, index_name) = self.sessions.wiki_index_place(ws);
                 let leftovers = index_dir.join("sync-leftovers");
                 let day_records = index_dir.join(format!("wiki-days/{ws}.json"));
+                let days_place = (shared.clone(), projects.clone());
                 let place = crate::team_files::Place {
                     leftovers,
                     team: self.sessions.team_root(),
                     workspaces: workspaces.clone(),
-                    shared,
-                    projects,
-                    index_dir,
-                    index_name,
+                    spot: crate::team_files::Spot::Wiki { shared, projects, index_dir, index_name },
+                    authors: Default::default(),
                     purges: self.sessions.folder_purges(),
                     clock,
                 };
-                let days_place = (place.shared.clone(), place.projects.clone());
                 let (out, clock) = self.member_folders.round(&WIKI, ws, place, host.clone()).await;
                 self.sessions.clock_join(&clock);
                 self.wiki_purged(ws, out.as_ref().ok().map(|round| round.purged));
@@ -6335,6 +6360,21 @@ impl Daemon {
                     tracing::info!("the wiki's days did not catch up: {e:#}");
                 }
             }
+            // Each workspace's team folder with team sync on (X127).
+            for ws in workspaces.iter().filter(|ws| self.sessions.folder_on(&TEAM, ws)) {
+                let Some(spot) = self.team_folders_made(ws) else { continue };
+                let Some(clock) = self.sessions.clock_fork() else { continue };
+                let leftovers = self.sessions.wiki_index_place(ws).0.join("sync-leftovers");
+                let place = crate::team_files::Place { leftovers, team: self.sessions.team_root(), workspaces: workspaces.clone(), spot, authors: self.sessions.folder_authors(), purges: self.sessions.folder_purges(), clock };
+                let (out, clock) = self.member_folders.round(&TEAM, ws, place, host.clone()).await;
+                self.sessions.clock_join(&clock);
+                match out {
+                    Ok(round) if round.skipped > 0 => tracing::warn!(skipped = round.skipped, "a team folder round could not write some files"),
+                    Ok(_) => {}
+                    // A workspace's id says no file; the error names none.
+                    Err(e) => tracing::info!(workspace = %ws, "a team folder round did not complete: {e:#}"),
+                }
+            }
         }
         // The central host's own wiki, its teammates' pages, in the head
         // it holds for the members (X142 6c-central).
@@ -6348,7 +6388,7 @@ impl Daemon {
                     let (shared, purges, days, ws) = (shared.clone(), self.sessions.folder_purges(), self.wiki_days.clone(), ws.clone());
                     let _ = tokio::task::spawn_blocking(move || days.apply_purges(&ws, &shared, &purges)).await;
                 }
-                let place = crate::team_files::OwnPlace { shared, projects, index_dir, index_name };
+                let place = crate::team_files::OwnPlace { spot: crate::team_files::Spot::Wiki { shared, projects, index_dir, index_name } };
                 let join = |clock: &moonlet_core::account::Log| self.sessions.clock_join(clock);
                 let out = self.team_folders.own_round(&WIKI, &ws, || self.folder_account(), join, place, members, me).await;
                 self.wiki_purged(&ws, out.as_ref().ok().map(|round| round.purged));
@@ -6361,6 +6401,18 @@ impl Daemon {
                     // A workspace name says no page; the error names none.
                     Err(e) if e.code == crate::team_files::PURGE_STOPPED => self.warn_of_stopped_wiki(&ws, &e.message),
                     Err(e) => tracing::info!("the central host's own wiki round did not complete: {}", e.message),
+                }
+            }
+            // Its own team folders, in the heads it holds for the members (X127).
+            for ws in self.sessions.list_workspaces().into_iter().map(|w| w.id).filter(|ws| self.sessions.folder_on(&TEAM, ws)) {
+                let Some(spot) = self.team_folders_made(&ws) else { continue };
+                let Some((members, me)) = self.sessions.folder_logs() else { continue };
+                let join = |clock: &moonlet_core::account::Log| self.sessions.clock_join(clock);
+                let out = self.team_folders.own_round(&TEAM, &ws, || self.folder_account(), join, crate::team_files::OwnPlace { spot }, members, me).await;
+                match out {
+                    Ok(round) if round.skipped > 0 => tracing::warn!(skipped = round.skipped, "a team folder round could not write some files"),
+                    Ok(_) => {}
+                    Err(e) => tracing::info!(workspace = %ws, "the central host's own team folder round did not complete: {}", e.message),
                 }
             }
         }

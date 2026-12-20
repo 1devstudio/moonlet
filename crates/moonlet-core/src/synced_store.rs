@@ -39,6 +39,16 @@ pub struct FolderKind {
     /// What the folder is called in the line that marks a file changed on
     /// two hosts ("this wiki").
     pub called: &'static str,
+    /// How deep its paths go, how many files it holds, where a lost
+    /// version is set aside and whether letter case folds.
+    pub shape: crate::synced_folder::Shape,
+    /// Who may write a new version of a path (X127): any member, the
+    /// central host alone, or a teammate's home.
+    pub writer: fn(&str) -> Writer<'_>,
+    /// Whether a path is past what the folder keeps at `now_ms`, in ms: the
+    /// central host drops it from its head, and each host keeps its own
+    /// file of it.
+    pub expired: fn(&str, u64) -> bool,
 }
 
 /// The central-only record that turns a kind of synced folder on for a
@@ -47,6 +57,65 @@ pub struct FolderKind {
 pub enum Switch {
     /// `team_files` (X142).
     TeamFiles,
+    /// `team_sync` (X127).
+    TeamSync,
+}
+
+/// Who may write a new version of a path of a synced folder (X127).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Writer<'a> {
+    /// Every member.
+    Any,
+    /// The central host alone: the history.
+    Central,
+    /// The home of the teammate with this id.
+    Home(&'a str),
+}
+
+/// Who writes what in an account's synced folders (X127): this host, the
+/// central host, and by teammate id its home now and every host the
+/// central host ever named its home. All worker ids.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Authors {
+    pub me: String,
+    pub central: String,
+    pub home: std::collections::BTreeMap<String, String>,
+    pub ever: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+}
+
+/// No author known: enough for a folder every member writes.
+pub static NO_AUTHORS: Authors = Authors { me: String::new(), central: String::new(), home: std::collections::BTreeMap::new(), ever: std::collections::BTreeMap::new() };
+
+impl Authors {
+    /// Whether `author`, a worker id, may offer a new version of `path` of
+    /// a folder of `kind`: its writer, and for a teammate's path any host
+    /// ever its home, so a version it sent before a move still counts.
+    pub fn may_offer(&self, kind: &FolderKind, path: &str, author: Option<&str>) -> bool {
+        match (kind.writer)(path) {
+            Writer::Any => true,
+            Writer::Central => author.is_some_and(|a| !a.is_empty() && a == self.central),
+            Writer::Home(id) => author.is_some_and(|a| self.ever.get(id).is_some_and(|e| e.contains(a))),
+        }
+    }
+
+    /// Whether a version of `path` by `author` may be in the central
+    /// host's head: one it may offer, or the central host's own, as its
+    /// merges and copies set aside are.
+    pub fn may_hold(&self, kind: &FolderKind, path: &str, author: Option<&str>) -> bool {
+        author.is_some_and(|a| !a.is_empty() && a == self.central) || self.may_offer(kind, path, author)
+    }
+
+    /// Whether this host offers what it has of `path`: it is the path's
+    /// writer now. A host that was a teammate's home before keeps back
+    /// what it has, and takes the head's version.
+    pub fn offers(&self, kind: &FolderKind, path: &str) -> bool {
+        let me = Some(self.me.as_str()).filter(|m| !m.is_empty());
+        match (kind.writer)(path) {
+            Writer::Any => true,
+            Writer::Central => me.is_some_and(|m| m == self.central),
+            Writer::Home(id) => me.is_some_and(|m| self.home.get(id).is_some_and(|h| h == m)),
+        }
+    }
 }
 
 /// The wiki of X142.
@@ -60,10 +129,30 @@ pub const WIKI: FolderKind = FolderKind {
     merges_lines: |path| path == "index.md",
     keeps_days: true,
     called: "this wiki",
+    shape: crate::synced_folder::PLAIN,
+    writer: |_| Writer::Any,
+    expired: |_, _| false,
+};
+
+/// The team folder of a workspace (X127): its `TEAM.md` and each of its
+/// teammates' folders, by the allow list of [`crate::team_folder`].
+pub const TEAM: FolderKind = FolderKind {
+    name: "team",
+    is_file: crate::team_folder::is_team_path,
+    is_known_file: crate::team_folder::is_known_team_file,
+    key_of: crate::team_folder::teammate_of,
+    content_cap: TEAM_CAP,
+    switch: Switch::TeamSync,
+    merges_lines: |_| false,
+    keeps_days: false,
+    called: "this teammate's folder",
+    shape: crate::synced_folder::Shape { max_depth: 5, max_files: crate::synced_folder::MAX_FILES, aside_dir: crate::team_folder::aside_dir, folds_case: true },
+    writer: crate::team_folder::writer,
+    expired: crate::team_folder::expired,
 };
 
 /// The kinds of synced folder.
-pub const KINDS: &[&FolderKind] = &[&WIKI];
+pub const KINDS: &[&FolderKind] = &[&WIKI, &TEAM];
 
 /// The kind named `name`, if there is one.
 pub fn kind(name: &str) -> Option<&'static FolderKind> {
@@ -79,6 +168,9 @@ pub const MARK_ROOM: u64 = 64 * 1024;
 /// The most a wiki's pages may hold together, and so the most one bundle
 /// carries (Kevin a44 A3): above it the wiki is shown as over size.
 pub const WIKI_CAP: u64 = 64 * 1024 * 1024;
+
+/// The most a team folder's files may hold together (X127): as the wiki's.
+pub const TEAM_CAP: u64 = WIKI_CAP;
 
 /// The most a folder's store may hold for its live files, set-aside copies
 /// included: twice [`WIKI_CAP`], so set-asides and history fit beside a
@@ -861,7 +953,8 @@ mod tests {
     #[test]
     fn a_kind_is_found_by_its_exact_name() {
         assert_eq!(kind("wiki").map(|k| k.name), Some("wiki"));
-        for name in ["team", "", "Wiki", "wiki ", "wiki/"] {
+        assert_eq!(kind("team").map(|k| k.name), Some("team"));
+        for name in ["", "Wiki", "wiki ", "wiki/", "Team", "teams"] {
             assert!(kind(name).is_none(), "{name:?}");
         }
     }

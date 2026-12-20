@@ -41,12 +41,13 @@ pub struct Aside {
 }
 
 /// Where the version of `page` stamped `stamp` is set aside: named by its
-/// page and stamp, so the same lost version gets the same name.
-fn set_aside_path(page: &str, stamp: &Stamp) -> String {
+/// page and stamp, so the same lost version gets the same name, in the
+/// `conflicts/` folder the folder's `shape` gives the page.
+fn set_aside_path(shape: &Shape, page: &str, stamp: &Stamp) -> String {
     use sha2::{Digest, Sha256};
     let id = Sha256::digest(format!("{page}\0{}\0{}\0{}", stamp.ms, stamp.n, stamp.member));
     let hex: String = id[..8].iter().map(|b| format!("{b:02x}")).collect();
-    format!("conflicts/{hex}.md")
+    format!("{}conflicts/{hex}.md", (shape.aside_dir)(page))
 }
 
 /// Whether `path` is where a copy set aside is kept (X142 7a): exactly
@@ -56,6 +57,34 @@ pub fn is_set_aside(path: &str) -> bool {
         .and_then(|p| p.strip_suffix(".md"))
         .is_some_and(|id| id.len() == 16 && id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)))
 }
+
+/// Whether `path` is where a folder of `shape` keeps a copy set aside:
+/// [a copy's name](is_set_aside) in the folder the shape gives it.
+pub fn is_set_aside_in(shape: &Shape, path: &str) -> bool {
+    path.strip_prefix((shape.aside_dir)(path)).is_some_and(is_set_aside)
+}
+
+/// What a kind of folder's paths may be, beside its own rule for each
+/// (X142): how deep, how many, where a page's lost version is set aside,
+/// and whether two names one letter case apart are one file.
+#[derive(Debug, Clone, Copy)]
+pub struct Shape {
+    /// The most parts a path has.
+    pub max_depth: usize,
+    /// The most files the folder holds, deletes and copies set aside
+    /// included.
+    pub max_files: usize,
+    /// The folder, ending in `/` or empty for the folder's own, whose
+    /// `conflicts/` keeps the lost versions of page `path`.
+    pub aside_dir: fn(&str) -> &str,
+    /// Whether two paths equal in ASCII lower case are refused as one
+    /// file: the Mac's disk takes either for the other.
+    pub folds_case: bool,
+}
+
+/// The wiki's shape: `projects/<project>/<page>` at most, every copy set
+/// aside in `conflicts/`.
+pub const PLAIN: Shape = Shape { max_depth: MAX_DEPTH, max_files: MAX_FILES, aside_dir: |_| "", folds_case: false };
 
 /// Two texts of one file merged by line (X142 7b, U1): `kept` as it is,
 /// each line ending in a newline, and each line only `lost` has put after
@@ -133,6 +162,13 @@ pub enum Refused {
     TooDeep,
     /// A path twice, or out of order.
     NotCanonical,
+    /// Two paths one letter case apart, in a folder whose disk takes them
+    /// as one file.
+    Folded,
+    /// A version new to the head of a path its author may not write: a
+    /// host that is not a teammate's home, or not the central host,
+    /// writing that teammate's folder or the history.
+    NotAllowed,
     /// A path the folder's check refuses, a delete's included.
     NotAFile,
     /// A blob whose bytes are not what its id says.
@@ -256,9 +292,16 @@ impl Checked {
     }
 }
 
-/// Checks the whole tree of `m` with the folder's own rule, `is_file`.
+/// Checks the whole tree of `m` with the folder's own rule, `is_file`, as
+/// the wiki's [shape](PLAIN).
 pub fn check(m: Manifest, is_file: impl Fn(&str) -> bool) -> Result<Checked, Refused> {
-    if m.len() > MAX_FILES {
+    check_shaped(m, &PLAIN, is_file)
+}
+
+/// Checks the whole tree of `m` with the folder's own rule, `is_file`, and
+/// its `shape`.
+pub fn check_shaped(m: Manifest, shape: &Shape, is_file: impl Fn(&str) -> bool) -> Result<Checked, Refused> {
+    if m.len() > shape.max_files {
         return Err(Refused::TooMany);
     }
     let named = |s: &Stamp| !s.member.is_empty() && s.member.len() <= MAX_MEMBER;
@@ -269,18 +312,26 @@ pub fn check(m: Manifest, is_file: impl Fn(&str) -> bool) -> Result<Checked, Ref
         if path.is_empty() || path.len() > MAX_PATH {
             return Err(Refused::TooLong);
         }
-        if path.split('/').count() > MAX_DEPTH {
+        if path.split('/').count() > shape.max_depth {
             return Err(Refused::TooDeep);
         }
         if !is_file(path) {
             return Err(Refused::NotAFile);
         }
     }
-    // A copy set aside is of a page the folder holds, never of another
-    // copy; nothing else names a page.
-    let of_a_page = |path: &str, of: &str| is_set_aside(path) && !is_set_aside(of) && of.len() <= MAX_PATH && is_file(of);
+    // A copy set aside is of a page the folder holds, in the folder that
+    // page's copies are kept in, never of another copy; nothing else names
+    // a page.
+    let aside = |p: &str| is_set_aside_in(shape, p);
+    let of_a_page = |path: &str, of: &str| aside(path) && !aside(of) && of.len() <= MAX_PATH && is_file(of) && (shape.aside_dir)(path) == (shape.aside_dir)(of);
     if !m.iter().all(|(path, v)| v.of.as_ref().is_none_or(|a| of_a_page(path, &a.page))) {
         return Err(Refused::NotAFile);
+    }
+    if shape.folds_case {
+        let mut folded = BTreeSet::new();
+        if !m.keys().all(|path| folded.insert(path.to_ascii_lowercase())) {
+            return Err(Refused::Folded);
+        }
     }
     Ok(Checked(m))
 }
@@ -433,33 +484,35 @@ pub fn missing_in_offer(head: &Head, offered: &Checked, from: &str, members: &BT
 /// `from` is the member offering, `members` the account's members, the
 /// central host included.
 pub fn offer(head: &mut Head, offered: &Checked, from: &str, members: &BTreeSet<String>, clock: &mut Log, now_ms: u64) -> Result<Merged, Refused> {
-    offer_merging(head, offered, from, members, clock, now_ms, &mut |_, _, _| None)
+    offer_merging(head, offered, &PLAIN, from, members, clock, now_ms, &mut |_, _, _| None)
 }
 
 /// [`offer`], where two changes of a path met at once may be merged
 /// instead: `merge(path, kept, lost)` gives the blob of the two merged, or
 /// `None` to set the lost one aside as usual. A merged version is the
-/// central host's, stamped by its clock on top of the one kept.
-pub fn offer_merging(head: &mut Head, offered: &Checked, from: &str, members: &BTreeSet<String>, clock: &mut Log, now_ms: u64, merge: &mut dyn FnMut(&str, &Version, &Version) -> Option<Blob>) -> Result<Merged, Refused> {
+/// central host's, stamped by its clock on top of the one kept. The head
+/// is held to the folder's `shape`.
+#[allow(clippy::too_many_arguments)]
+pub fn offer_merging(head: &mut Head, offered: &Checked, shape: &Shape, from: &str, members: &BTreeSet<String>, clock: &mut Log, now_ms: u64, merge: &mut dyn FnMut(&str, &Version, &Version) -> Option<Blob>) -> Result<Merged, Refused> {
     let dropped = screen(head, offered, from, members, now_ms)?;
     // Each limit holds for the head an offer makes, not only for the two
     // apart: a full head takes no new path, so it can still be written.
     let added = offered.0.iter().filter(|(path, v)| !dropped.contains(*path) && !head.files.contains_key(*path) && !head.seen.contains(&v.stamp)).count();
-    if head.files.len() + added > MAX_FILES {
+    if head.files.len() + added > shape.max_files {
         return Err(Refused::TooMany);
     }
     // The copies set aside count too: an offer whose copies would take the
     // head past the limit leaves it as it was.
     let before = head.clone();
-    let merged = take_offer(head, offered, &dropped, clock, now_ms, merge);
-    if head.files.len() > MAX_FILES {
+    let merged = take_offer(head, offered, shape, &dropped, clock, now_ms, merge);
+    if head.files.len() > shape.max_files {
         *head = before;
         return Err(Refused::TooMany);
     }
     Ok(merged)
 }
 
-fn take_offer(head: &mut Head, offered: &Checked, dropped: &BTreeSet<String>, clock: &mut Log, now_ms: u64, merge: &mut dyn FnMut(&str, &Version, &Version) -> Option<Blob>) -> Merged {
+fn take_offer(head: &mut Head, offered: &Checked, shape: &Shape, dropped: &BTreeSet<String>, clock: &mut Log, now_ms: u64, merge: &mut dyn FnMut(&str, &Version, &Version) -> Option<Blob>) -> Merged {
     let mut merged = Merged::default();
     for (path, o) in &offered.0 {
         if dropped.contains(path) {
@@ -486,7 +539,7 @@ fn take_offer(head: &mut Head, offered: &Checked, dropped: &BTreeSet<String>, cl
         // A copy set aside is the central host's to make: a member only
         // clears its mark, on top of what the head holds, keeping its
         // text. Anything else there is not taken, nor set aside.
-        if is_set_aside(path) {
+        if is_set_aside_in(shape, path) {
             let cleared = |v: &Version| v.of.as_ref().map(|a| Aside { cleared: true, ..a.clone() });
             let clears = current.is_some_and(|h| h.of.as_ref().is_some_and(|a| !a.cleared) && o.of == cleared(h) && o.blob == h.blob && o.base.as_ref() == Some(&h.stamp));
             if clears {
@@ -537,7 +590,7 @@ fn take_offer(head: &mut Head, offered: &Checked, dropped: &BTreeSet<String>, cl
             // Seen, as every version the head takes: a member offering it
             // back after the head moved on offers old news.
             head.seen.insert(copy.stamp.clone());
-            head.files.insert(set_aside_path(path, &l.stamp), copy);
+            head.files.insert(set_aside_path(shape, path, &l.stamp), copy);
             merged.aside.push((path.clone(), l));
         }
         if let Some(w) = winner {
@@ -685,7 +738,7 @@ impl Purges {
 
 /// The start of day `day` (`YYYY-MM-DD`) anywhere: its midnight at UTC+14,
 /// in ms.
-fn day_start_ms(day: &str) -> Option<u64> {
+pub(crate) fn day_start_ms(day: &str) -> Option<u64> {
     let (y, rest) = day.split_once('-')?;
     let (m, d) = rest.split_once('-')?;
     let (y, m, d): (i64, i64, i64) = (y.parse().ok()?, m.parse().ok()?, d.parse().ok()?);

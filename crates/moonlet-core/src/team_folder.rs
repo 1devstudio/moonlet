@@ -1,0 +1,952 @@
+//! The team folder of a workspace (X127 Step 2): the folder kind `team`,
+//! which carries the workspace's `TEAM.md` and each of its teammates'
+//! folders between the account's Macs. A teammate's folder is a Claude
+//! chat's working folder, so what goes is an allow list of paths, never a
+//! list of agent files kept out: a file not on it stays on its host and is
+//! listed as not synced.
+
+/// Whether `path`, in a workspace's team folder, is a file the folder
+/// carries: the allow list, by its shape alone.
+///
+/// - `TEAM.md`, `history/<day>/TEAM.md` and `conflicts/<16 hex>.md`, in
+///   the workspace's shared folder;
+/// - per teammate `<id>/`: `memory/MEMORY.md`, `memory/log/<day>.md`,
+///   `memory/notes/<name>`, `memory/history/<day>/MEMORY.md`,
+///   `notes/<name>`, `plans/<name>` and `conflicts/<16 hex>.md`.
+///
+/// Every fixed part is exact, letter case included. `<id>` is a teammate
+/// id, never `history` or `conflicts`; `<name>` is a [plain
+/// name](is_plain_name).
+pub fn is_team_path(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    match parts.as_slice() {
+        ["TEAM.md"] => true,
+        ["history", day, "TEAM.md"] => crate::team_memory::is_day(day),
+        ["conflicts", copy] => is_copy(copy),
+        [id, rest @ ..] if is_teammate_part(id) => match rest {
+            ["memory", "MEMORY.md"] => true,
+            ["memory", "log", log] => log.strip_suffix(".md").is_some_and(crate::team_memory::is_day),
+            ["memory", "notes", name] | ["notes", name] | ["plans", name] => is_plain_name(name),
+            ["memory", "history", day, "MEMORY.md"] => crate::team_memory::is_day(day),
+            ["conflicts", copy] => is_copy(copy),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Whether `name` is a name a teammate's notes and plans may sync under:
+/// ASCII letters, digits, `_` and `-` first, then those, `.` and spaces, at
+/// most 64 bytes, ending `.md` or `.txt`, and no file an agent reads its
+/// rules from in any letter case. Only ASCII, so no two Unicode forms of
+/// one name can differ: a name with any other character stays on its host.
+pub fn is_plain_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    let first = b.first().is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-');
+    let rest = b.iter().all(|c| c.is_ascii_alphanumeric() || b"._ -".contains(c));
+    let text = name.ends_with(".md") || name.ends_with(".txt");
+    let agent_file = crate::team::AGENT_FILES.iter().chain(&crate::team::OTHER_AGENT_FILES).any(|f| f.eq_ignore_ascii_case(name));
+    b.len() <= 64 && first && rest && text && !agent_file
+}
+
+/// Whether `part`, the first part of a path in the team folder, names a
+/// teammate's folder: a teammate id, but never a name the shared folder's
+/// own files use.
+fn is_teammate_part(part: &str) -> bool {
+    crate::team::is_team_id(part) && part != "history" && part != "conflicts"
+}
+
+/// Whether `name` is a copy set aside's: `<16 hex>.md`.
+fn is_copy(name: &str) -> bool {
+    crate::synced_folder::is_set_aside(&format!("conflicts/{name}"))
+}
+
+/// The teammate whose folder `path` is in; none for the shared folder's
+/// files.
+pub fn teammate_of(path: &str) -> Option<&str> {
+    path.split_once('/').map(|(id, _)| id).filter(|id| is_teammate_part(id))
+}
+
+/// Whether `path` is a file of the team folder that this host knows, its
+/// teammates being `ids`: a file of the [allow list](is_team_path), of the
+/// shared folder or of one of them.
+pub fn is_known_team_file(path: &str, ids: &[String]) -> bool {
+    is_team_path(path) && teammate_of(path).is_none_or(|id| ids.iter().any(|i| i == id))
+}
+
+/// The folder, ending in `/`, whose `conflicts/` keeps a lost version of
+/// `path`: the teammate's own, so it reads it from its folder, or the
+/// shared folder's for `TEAM.md` (the user's answer 3, 2026-12-20).
+pub fn aside_dir(path: &str) -> &str {
+    match teammate_of(path) {
+        Some(id) => &path[..id.len() + 1],
+        None => "",
+    }
+}
+
+/// Who may write a new version of `path` (X127): the history only the
+/// central host; `TEAM.md`, a teammate's `MEMORY.md` and the copies set
+/// aside every member; the rest of a teammate's folder only its home.
+pub fn writer(path: &str) -> crate::synced_store::Writer<'_> {
+    use crate::synced_store::Writer;
+    let parts: Vec<&str> = path.split('/').collect();
+    match parts.as_slice() {
+        ["TEAM.md"] | ["conflicts", _] => Writer::Any,
+        [id, "memory", "MEMORY.md"] | [id, "conflicts", _] if is_teammate_part(id) => Writer::Any,
+        [id, "memory", "history", ..] if is_teammate_part(id) => Writer::Central,
+        [id, _, ..] if is_teammate_part(id) => Writer::Home(teammate_of(path).unwrap_or_default()),
+        // The history, and anything off the list.
+        _ => Writer::Central,
+    }
+}
+
+/// How many days of a teammate's day logs sync (the user's answer 4,
+/// 2026-12-20): an older log stays on its host, listed as not synced.
+pub const LOG_DAYS: u64 = 90;
+
+/// The day log `path` is of, when it is one: `<id>/memory/log/<day>.md`.
+fn log_day(path: &str) -> Option<&str> {
+    let parts: Vec<&str> = path.split('/').collect();
+    match parts.as_slice() {
+        [id, "memory", "log", log] if is_teammate_part(id) => log.strip_suffix(".md").filter(|d| crate::team_memory::is_day(d)),
+        _ => None,
+    }
+}
+
+/// How many whole days before `now_ms` day `day` began, in UTC.
+fn age_days(day: &str, now_ms: u64) -> Option<u64> {
+    const DAY_MS: u64 = 86_400_000;
+    // Its start anywhere is its midnight at UTC+14.
+    let start = crate::synced_folder::day_start_ms(day)? + 14 * 3_600_000;
+    Some(now_ms.saturating_sub(start) / DAY_MS)
+}
+
+/// Whether `path` is synced at `now_ms`: every file of the list but a day
+/// log older than [`LOG_DAYS`].
+pub fn in_window(path: &str, now_ms: u64) -> bool {
+    log_day(path).is_none_or(|day| age_days(day, now_ms).is_some_and(|age| age <= LOG_DAYS))
+}
+
+/// Whether the central host drops `path` from its head at `now_ms`: a day
+/// log a day past the window, so a host whose clock is a little behind
+/// does not offer it again.
+pub fn expired(path: &str, now_ms: u64) -> bool {
+    log_day(path).is_some_and(|day| age_days(day, now_ms).is_none_or(|age| age > LOG_DAYS + 1))
+}
+
+/// Whether a change at `rel`, a path under the team folder
+/// `~/.moonlet/team`, can change what a team folder round sends (X127): a
+/// file or folder of a workspace's shared `TEAM.md` or history, or of a
+/// teammate's memory, notes, plans or copies set aside, never a dot name
+/// such as `.DS_Store` or an editor's.
+pub fn touches(rel: &str) -> bool {
+    let parts: Vec<&str> = rel.split('/').collect();
+    let named = parts.iter().all(|p| !p.is_empty() && !p.starts_with('.') || *p == ".shared");
+    let at = match parts.as_slice() {
+        [".shared", ws, "TEAM.md"] | [".shared", ws, "history", ..] | [".shared", ws, "conflicts", ..] => !ws.starts_with('.'),
+        [id, "memory" | "notes" | "plans" | "conflicts", ..] => is_teammate_part(id),
+        _ => false,
+    };
+    named && at
+}
+
+/// The most entries a teammate's folder is walked for: as the wiki's.
+const MOST_ENTRIES: usize = 5_000;
+
+/// A workspace's team folder on this host (X127): its shared files in
+/// `root/.shared/<workspace>/`, and each teammate's in `root/<id>/`, the
+/// team folder `root` being `~/.moonlet/team`. `ids` are the workspace's
+/// teammates this host lists; `now_ms` says which day logs sync.
+pub struct TeamDisk<'a> {
+    pub root: &'a std::path::Path,
+    pub workspace: &'a str,
+    pub ids: &'a [String],
+    pub now_ms: u64,
+}
+
+impl TeamDisk<'_> {
+    /// Where file `path` of the folder is, below the team folder.
+    fn rel(&self, path: &str) -> String {
+        match teammate_of(path) {
+            Some(_) => path.to_string(),
+            None => format!(".shared/{}/{path}", self.workspace),
+        }
+    }
+
+    /// Whether what is at `path` on disk may sync: nothing yet, or a file
+    /// with no link on the way, no executable bit, at most a page's size
+    /// with its marker lines.
+    fn fits(&self, path: &str) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        let Ok(at) = crate::team_memory::confined(self.root, &self.rel(path)) else { return false };
+        match std::fs::symlink_metadata(at) {
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            Ok(m) => m.is_file() && m.permissions().mode() & 0o111 == 0 && m.len() <= crate::synced_store::BLOB_CAP + crate::synced_store::MARK_ROOM,
+        }
+    }
+
+    /// The names in folder `rel` below the team folder, when it is a real
+    /// folder.
+    fn names(&self, rel: &str) -> Vec<String> {
+        let dir = crate::team_memory::confined(self.root, rel).ok().filter(|d| std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir()));
+        let entries = dir.and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten().take(MOST_ENTRIES + 1);
+        entries.filter_map(|e| e.file_name().to_str().map(str::to_string)).collect()
+    }
+
+    /// Every path of the allow list there is something at on this host,
+    /// known or not: the shared files and each listed teammate's.
+    fn candidates(&self) -> Vec<String> {
+        let shared = format!(".shared/{}", self.workspace);
+        let mut out = vec!["TEAM.md".to_string()];
+        out.extend(self.names(&format!("{shared}/history")).into_iter().map(|d| format!("history/{d}/TEAM.md")));
+        out.extend(self.names(&format!("{shared}/conflicts")).into_iter().map(|n| format!("conflicts/{n}")));
+        for id in self.ids.iter().filter(|id| is_teammate_part(id)) {
+            out.push(format!("{id}/memory/MEMORY.md"));
+            for folder in ["memory/log", "memory/notes", "notes", "plans", "conflicts"] {
+                out.extend(self.names(&format!("{id}/{folder}")).into_iter().map(|n| format!("{id}/{folder}/{n}")));
+            }
+            out.extend(self.names(&format!("{id}/memory/history")).into_iter().map(|d| format!("{id}/memory/history/{d}/MEMORY.md")));
+        }
+        out.retain(|p| is_team_path(p));
+        out
+    }
+}
+
+impl crate::synced_disk::FolderDisk for TeamDisk<'_> {
+    fn keys(&self) -> &[String] {
+        self.ids
+    }
+
+    fn knows(&self, path: &str) -> bool {
+        is_known_team_file(path, self.ids) && in_window(path, self.now_ms) && self.fits(path)
+    }
+
+    fn kept_back(&self, path: &str) -> bool {
+        is_team_path(path) && !in_window(path, self.now_ms)
+    }
+
+    fn files(&self, same: &dyn Fn(&str, crate::team_memory::PageStat) -> bool) -> anyhow::Result<std::collections::BTreeMap<String, (crate::team_memory::PageStat, Option<Vec<u8>>)>> {
+        use crate::synced_store::{BLOB_CAP, MARK_ROOM, TEAM};
+        use std::io::Read;
+        let paths: Vec<String> = self.candidates().into_iter().filter(|p| self.knows(p)).collect();
+        if paths.len() > TEAM.shape.max_files {
+            anyhow::bail!("the team folder holds more than {} files", TEAM.shape.max_files);
+        }
+        let (mut out, mut total) = (std::collections::BTreeMap::new(), 0u64);
+        for path in paths {
+            let rel = self.rel(&path);
+            let stat = crate::team_memory::confined(self.root, &rel).ok().and_then(|f| std::fs::symlink_metadata(f).ok()).filter(|m| m.is_file()).map(|m| crate::team_memory::page_stat(&m));
+            let (stat, bytes) = match stat.filter(|s| same(&path, *s)) {
+                Some(stat) => (stat, None),
+                None => {
+                    let f = match crate::team_memory::open_file(self.root, &rel) {
+                        Ok((f, _)) => f,
+                        // Gone, or made a link since it was looked at: not
+                        // read, and so not offered this round.
+                        Err(_) => continue,
+                    };
+                    let stat = crate::team_memory::page_stat(&f.metadata()?);
+                    let mut bytes = Vec::new();
+                    f.take(BLOB_CAP + MARK_ROOM + 1).read_to_end(&mut bytes)?;
+                    if bytes.len() as u64 > BLOB_CAP + MARK_ROOM {
+                        continue;
+                    }
+                    (stat, Some(bytes))
+                }
+            };
+            total += bytes.as_ref().map_or(stat.0, |b| b.len() as u64);
+            if total > TEAM.content_cap {
+                anyhow::bail!("the team folder is past 64 MiB");
+            }
+            out.insert(path, (stat, bytes));
+        }
+        Ok(out)
+    }
+
+    fn bytes(&self, path: &str) -> Option<Vec<u8>> {
+        use std::io::Read;
+        if !is_known_team_file(path, self.ids) {
+            return None;
+        }
+        let (f, _) = crate::team_memory::open_file(self.root, &self.rel(path)).ok()?;
+        let most = crate::synced_store::BLOB_CAP + crate::synced_store::MARK_ROOM;
+        let mut bytes = Vec::new();
+        f.take(most + 1).read_to_end(&mut bytes).ok()?;
+        (bytes.len() as u64 <= most).then_some(bytes)
+    }
+
+    fn put(&self, path: &str, bytes: &[u8]) -> anyhow::Result<()> {
+        // Checked again on the host that writes it (X127).
+        if !self.knows(path) {
+            anyhow::bail!("not a file of the team folder");
+        }
+        crate::team_memory::write_bytes(self.root, &self.rel(path), bytes, 0o600).map_err(|_| anyhow::anyhow!("a file of the team folder cannot be written"))
+    }
+
+    fn remove(&self, path: &str) -> anyhow::Result<()> {
+        let refused = || anyhow::anyhow!("a file of the team folder cannot be removed");
+        if !is_team_path(path) {
+            return Err(refused());
+        }
+        let file = crate::team_memory::confined(self.root, &self.rel(path)).map_err(|_| refused())?;
+        match std::fs::symlink_metadata(&file) {
+            Ok(m) if m.is_file() => std::fs::remove_file(&file).map_err(|_| refused()),
+            _ => Ok(()),
+        }
+    }
+
+    fn by_shape(&self) -> anyhow::Result<Vec<String>> {
+        Ok(self.candidates())
+    }
+
+    fn changed_ms(&self, path: &str) -> Option<u64> {
+        let file = crate::team_memory::confined(self.root, &self.rel(path)).ok()?;
+        let meta = std::fs::symlink_metadata(file).ok().filter(|m| m.is_file())?;
+        Some(u64::try_from(crate::team_memory::page_stat(&meta).1 / 1_000_000).unwrap_or(0))
+    }
+
+    fn hold_days(&self) -> anyhow::Result<Option<crate::team_memory::HeldDays>> {
+        anyhow::bail!("a team folder keeps no days' copies")
+    }
+
+    fn forget(&self, _gone: &[String]) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    /// In `sync-leftovers/` of the teammate's folder, or of the shared
+    /// folder for the history, which no sync carries (the user's answer 5,
+    /// 2026-12-20).
+    fn keep_unsent(&self, path: &str, bytes: &[u8]) -> anyhow::Result<()> {
+        let rel = match teammate_of(path) {
+            Some(id) => format!("{id}/sync-leftovers/{}", &path[id.len() + 1..]),
+            None => format!(".shared/{}/sync-leftovers/{path}", self.workspace),
+        };
+        crate::team_memory::write_bytes(self.root, &rel, bytes, 0o600)
+    }
+}
+
+/// Makes the folders of workspace `ws`'s team folder in the team folder
+/// `root` that are missing, before its first round writes there: the
+/// shared folder's `history/` and `conflicts/`, and each of `ids`'
+/// `memory/{log,notes,history}`, `notes/`, `plans/` and `conflicts/`.
+/// Folders only, never a file: an empty `MEMORY.md` made here would be
+/// offered as an edit. None is made through a link.
+pub fn ensure_folders(root: &std::path::Path, ws: &str, ids: &[String]) -> anyhow::Result<()> {
+    let mut folders = vec![format!(".shared/{ws}/history"), format!(".shared/{ws}/conflicts")];
+    for id in ids.iter().filter(|id| is_teammate_part(id)) {
+        folders.extend(["memory/log", "memory/notes", "memory/history", "notes", "plans", "conflicts"].map(|f| format!("{id}/{f}")));
+    }
+    for folder in folders {
+        crate::team_memory::make_folders(root, &folder)?;
+    }
+    Ok(())
+}
+
+/// What teammate `id`'s folder in the team folder `root` keeps on this
+/// host and does not sync (X127), by its path in the teammate's folder:
+/// whatever is not on the allow list (a name outside it, a dot name, a
+/// name that is not ASCII, a folder deeper than it goes), a link, a file
+/// with an executable bit or past 1 MiB, and a day log older than
+/// [`LOG_DAYS`] at `now_ms`. Each folder off the list is named once, with a
+/// `/`, and not looked into. Not listed: the teammate's copy of `TEAM.md`,
+/// which each host makes, its leftovers, and `.DS_Store`.
+pub fn not_synced(root: &std::path::Path, id: &str, now_ms: u64) -> Vec<String> {
+    if !is_teammate_part(id) {
+        return Vec::new();
+    }
+    let ids = [id.to_string()];
+    let disk = TeamDisk { root, workspace: "", ids: &ids, now_ms };
+    let fine = |path: &str| use_synced(&disk, path);
+    let (mut out, mut seen, mut stack) = (Vec::new(), 0, vec![String::new()]);
+    'walk: while let Some(rel) = stack.pop() {
+        let at = if rel.is_empty() { id.to_string() } else { format!("{id}/{rel}") };
+        for name in disk.names(&at) {
+            seen += 1;
+            if seen > MOST_ENTRIES {
+                break 'walk;
+            }
+            let inner = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+            if name == ".DS_Store" || inner == "memory/TEAM.md" || inner == "sync-leftovers" {
+                continue;
+            }
+            let path = format!("{id}/{inner}");
+            let is_dir = crate::team_memory::confined(root, &path).ok().and_then(|p| std::fs::symlink_metadata(p).ok()).is_some_and(|m| m.is_dir());
+            if is_dir {
+                // A folder of the list is looked into; any other is named.
+                if goes_into(&inner) {
+                    stack.push(inner);
+                } else {
+                    out.push(format!("{inner}/"));
+                }
+            } else if !fine(&path) {
+                out.push(inner);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Whether file `path` of the team folder syncs from `disk`.
+fn use_synced(disk: &TeamDisk, path: &str) -> bool {
+    use crate::synced_disk::FolderDisk;
+    disk.knows(path)
+}
+
+/// Whether `inner`, a folder in a teammate's folder, holds files of the
+/// allow list.
+fn goes_into(inner: &str) -> bool {
+    let parts: Vec<&str> = inner.split('/').collect();
+    match parts.as_slice() {
+        ["memory"] | ["memory", "log" | "notes" | "history"] | ["notes"] | ["plans"] | ["conflicts"] => true,
+        ["memory", "history", day] => crate::team_memory::is_day(day),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID: &str = "5f2a9c1e7b3d";
+
+    #[test]
+    fn the_allow_list_takes_the_shared_files_and_a_teammates_memory_notes_and_plans() {
+        for path in [
+            "TEAM.md",
+            "history/2026-12-19/TEAM.md",
+            "conflicts/0123456789abcdef.md",
+            "5f2a9c1e7b3d/memory/MEMORY.md",
+            "5f2a9c1e7b3d/memory/log/2026-12-19.md",
+            "5f2a9c1e7b3d/memory/notes/release-steps.md",
+            "5f2a9c1e7b3d/memory/history/2026-12-19/MEMORY.md",
+            "5f2a9c1e7b3d/notes/Plan for Q1.md",
+            "5f2a9c1e7b3d/notes/todo.txt",
+            "5f2a9c1e7b3d/plans/v2_rollout-1.md",
+            "5f2a9c1e7b3d/conflicts/fedcba9876543210.md",
+        ] {
+            assert!(is_team_path(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn the_allow_list_refuses_agent_files_their_letter_case_dot_names_other_text_and_depth() {
+        for path in [
+            // Agent files, at the top and in a teammate's folder.
+            ".claude/skills/x/SKILL.md",
+            "5f2a9c1e7b3d/.claude/skills/x/SKILL.md",
+            "5f2a9c1e7b3d/.claude/settings.json",
+            "CLAUDE.local.md",
+            "5f2a9c1e7b3d/CLAUDE.local.md",
+            "5f2a9c1e7b3d/notes/CLAUDE.local.md",
+            "5f2a9c1e7b3d/.mcp.json",
+            // A letter-case variant of each, and of the list's own parts.
+            ".Claude/skills/x/SKILL.md",
+            "5f2a9c1e7b3d/.Claude/skills/x/SKILL.md",
+            "claude.local.md",
+            "5f2a9c1e7b3d/notes/claude.LOCAL.md",
+            "5f2a9c1e7b3d/notes/agents.md",
+            "5f2a9c1e7b3d/Memory/MEMORY.md",
+            "5f2a9c1e7b3d/memory/memory.md",
+            "team.md",
+            // A decomposed-Unicode name: e and a combining acute accent.
+            "5f2a9c1e7b3d/notes/cafe\u{301}.md",
+            "5f2a9c1e7b3d/notes/caf\u{e9}.md",
+            // Dot names at any depth.
+            "5f2a9c1e7b3d/notes/.hidden.md",
+            "5f2a9c1e7b3d/memory/notes/.DS_Store",
+            ".shared/ws/TEAM.md",
+            // Not text, or no name of the list.
+            "5f2a9c1e7b3d/notes/run.sh",
+            "5f2a9c1e7b3d/notes/x.MD",
+            "5f2a9c1e7b3d/memory/TEAM.md",
+            "5f2a9c1e7b3d/memory/log/yesterday.md",
+            "5f2a9c1e7b3d/chats/1.json",
+            "5f2a9c1e7b3d/conflicts/note.md",
+            // Deeper than the list.
+            "5f2a9c1e7b3d/notes/drafts/a.md",
+            "5f2a9c1e7b3d/memory/history/2026-12-19/old/MEMORY.md",
+            // No teammate's folder.
+            "Mira/notes/a.md",
+            "history/notes/a.md",
+            "../5f2a9c1e7b3d/notes/a.md",
+            "5f2a9c1e7b3d//notes/a.md",
+            "",
+        ] {
+            assert!(!is_team_path(path), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn a_teammates_files_are_its_homes_but_memory_md_and_the_history_is_the_central_hosts() {
+        use crate::synced_store::Writer;
+        assert_eq!(writer("TEAM.md"), Writer::Any);
+        assert_eq!(writer("history/2026-12-19/TEAM.md"), Writer::Central);
+        assert_eq!(writer("5f2a9c1e7b3d/memory/MEMORY.md"), Writer::Any);
+        assert_eq!(writer("5f2a9c1e7b3d/memory/history/2026-12-19/MEMORY.md"), Writer::Central);
+        assert_eq!(writer("5f2a9c1e7b3d/memory/log/2026-12-19.md"), Writer::Home(ID));
+        assert_eq!(writer("5f2a9c1e7b3d/notes/a.md"), Writer::Home(ID));
+        assert_eq!(writer("5f2a9c1e7b3d/plans/a.md"), Writer::Home(ID));
+        assert_eq!(writer("5f2a9c1e7b3d/conflicts/0123456789abcdef.md"), Writer::Any);
+    }
+
+    #[test]
+    fn a_change_in_a_teammates_memory_notes_or_plans_or_to_team_md_starts_a_round_and_no_other() {
+        for rel in [".shared/ws-1/TEAM.md", ".shared/ws-1/history/2026-12-19/TEAM.md", "5f2a9c1e7b3d/memory/MEMORY.md", "5f2a9c1e7b3d/memory/log", "5f2a9c1e7b3d/notes/a.md", "5f2a9c1e7b3d/plans/v2.md"] {
+            assert!(touches(rel), "{rel}");
+        }
+        for rel in [".shared/ws-1/wiki/index.md", ".store/team/ws-1/head.json", "5f2a9c1e7b3d/notes/.DS_Store", "5f2a9c1e7b3d/.claude/settings.json", "5f2a9c1e7b3d/chats", "5f2a9c1e7b3d", "Mira/notes/a.md", ".shared/ws-1/.TEAM.md.tmp"] {
+            assert!(!touches(rel), "{rel}");
+        }
+    }
+
+    #[test]
+    fn a_copy_set_aside_is_kept_in_its_teammates_folder_and_team_mds_in_the_shared_one() {
+        assert_eq!(aside_dir("5f2a9c1e7b3d/memory/MEMORY.md"), "5f2a9c1e7b3d/");
+        assert_eq!(aside_dir("TEAM.md"), "");
+        assert_eq!(aside_dir("conflicts/0123456789abcdef.md"), "");
+    }
+
+    #[test]
+    fn day_logs_sync_for_ninety_days_and_the_central_host_drops_them_a_day_later() {
+        // 2026-12-20 12:00 UTC.
+        let now = 1_797_768_000_000;
+        let log = |day: &str| format!("{ID}/memory/log/{day}.md");
+        assert!(in_window(&log("2026-12-20"), now));
+        assert!(in_window(&log("2026-09-21"), now), "90 days before");
+        assert!(!in_window(&log("2026-09-20"), now), "91 days before");
+        assert!(!expired(&log("2026-09-20"), now));
+        assert!(expired(&log("2026-09-19"), now), "92 days before");
+        assert!(in_window(&format!("{ID}/memory/MEMORY.md"), now));
+        assert!(!expired(&format!("{ID}/memory/history/2020-01-01/MEMORY.md"), now));
+    }
+
+    /// Rounds of a workspace's team folder between a central host `mini`
+    /// and members `book` and `air`, as their daemons run them (X127).
+    /// Teammate [`ID`]'s home is `book` unless a test moves it.
+    mod rounds {
+        use super::*;
+        use crate::account::Log;
+        use crate::synced_folder::{Blob, Head, Manifest, Purges, Refused, Shape, Version, check_shaped};
+        use crate::synced_store::{Authors, LIVE_CAP, STORE_CAP, Store, TEAM};
+        use crate::synced_transfer::{Folder, Member, Received, Seen, bundle_head, encode_bundle, offer_round, receive, take_round};
+        use moonlet_proto::types::Stamp;
+        use std::collections::{BTreeMap, BTreeSet};
+        use std::path::Path;
+
+        const WS: &str = "ws-1";
+        const DAY: u64 = 86_400_000;
+
+        fn now() -> u64 {
+            crate::account::now_ms()
+        }
+
+        fn sha(bytes: &[u8]) -> Blob {
+            use sha2::{Digest, Sha256};
+            Blob(Sha256::digest(bytes).into())
+        }
+
+        /// The day `n` days before `at`, in UTC.
+        fn day_ago(at: u64, n: u64) -> String {
+            // Howard Hinnant's civil_from_days.
+            let z = ((at - n * DAY) / DAY) as i64 + 719_468;
+            let era = z.div_euclid(146_097);
+            let doe = z - era * 146_097;
+            let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+            let mp = (5 * doy + 2) / 153;
+            let d = doy - (153 * mp + 2) / 5 + 1;
+            let m = if mp < 10 { mp + 3 } else { mp - 9 };
+            let y = yoe + era * 400 + i64::from(m <= 2);
+            format!("{y:04}-{m:02}-{d:02}")
+        }
+
+        #[test]
+        fn a_day_is_named_in_utc() {
+            // 2026-12-20 12:00 UTC.
+            assert_eq!(day_ago(1_797_768_000_000, 0), "2026-12-20");
+            assert_eq!(day_ago(1_797_768_000_000, 91), "2026-09-20");
+        }
+
+        /// Who writes what, as host `me` knows it: `mini` the central host,
+        /// [`ID`]'s home `home`, and every host ever its home `ever`.
+        fn authors(me: &str, home: &str, ever: &[&str]) -> Authors {
+            Authors {
+                me: me.into(),
+                central: "mini".into(),
+                home: BTreeMap::from([(ID.to_string(), home.to_string())]),
+                ever: BTreeMap::from([(ID.to_string(), ever.iter().map(|h| h.to_string()).collect())]),
+            }
+        }
+
+        /// A bundle of `files`, each stamped now by `member`, held to no
+        /// rule: what a host on another moonlet, or a forged one, may send.
+        fn bundle(member: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
+            let at = now();
+            let (mut m, mut blobs) = (Manifest::new(), BTreeMap::new());
+            for (n, (path, bytes)) in files.iter().enumerate() {
+                let blob = sha(bytes);
+                m.insert(path.to_string(), Version { stamp: Stamp { ms: at, n: n as u32, member: member.into() }, blob: Some(blob), base: None, of: None });
+                blobs.insert(blob, bytes.to_vec());
+            }
+            let any = Shape { max_depth: 99, max_files: 99_999, aside_dir: |_| "", folds_case: false };
+            encode_bundle(&check_shaped(m, &any, |_| true).unwrap(), &blobs)
+        }
+
+        struct Central {
+            _team: tempfile::TempDir,
+            store: Store,
+            head: Head,
+            clock: Log,
+            members: BTreeSet<String>,
+            purges: Purges,
+            authors: Authors,
+        }
+
+        impl Central {
+            fn new() -> Central {
+                let team = tempfile::tempdir().unwrap();
+                let store = Store::open(team.path(), "team", WS, &[WS.to_string()]).unwrap();
+                let members = ["mini.aaaaaa", "book.bbbbbb", "air.cccccc"].map(String::from).into();
+                Central { _team: team, store, head: Head::default(), clock: Log::new("mini.aaaaaa"), members, purges: Purges::default(), authors: authors("mini", "book", &["book"]) }
+            }
+
+            fn receive_at(&mut self, from: &str, bytes: &[u8], at: u64) -> Result<Received, Refused> {
+                let folder = Folder { kind: "team", workspace: WS, is_file: &TEAM.is_file, members: &self.members, purges: &self.purges, live_cap: LIVE_CAP, store_cap: STORE_CAP, authors: &self.authors };
+                receive(&self.store, &mut self.head, &folder, from, bytes, &mut self.clock, at)
+            }
+
+            fn receive(&mut self, from: &str, bytes: &[u8]) -> Result<Received, Refused> {
+                self.receive_at(from, bytes, now())
+            }
+
+            fn paths(&self) -> Vec<String> {
+                self.head.files.keys().cloned().collect()
+            }
+        }
+
+        /// A member host, its team folder `team`, holding teammate [`ID`].
+        struct Host {
+            team: tempfile::TempDir,
+            store: Store,
+            mine: Manifest,
+            seen: Seen,
+            clock: Log,
+            authors: Authors,
+        }
+
+        impl Host {
+            fn new(log: &str, authors: Authors) -> Host {
+                let team = tempfile::tempdir().unwrap();
+                let store = Store::open(team.path(), "team", WS, &[WS.to_string()]).unwrap();
+                ensure_folders(team.path(), WS, &[ID.to_string()]).unwrap();
+                Host { team, store, mine: Manifest::new(), seen: Seen::new(), clock: Log::new(log), authors }
+            }
+
+            fn root(&self) -> &Path {
+                self.team.path()
+            }
+
+            fn write(&self, rel: &str, text: &str) {
+                let file = self.root().join(rel);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, text).unwrap();
+            }
+
+            fn read(&self, rel: &str) -> Option<String> {
+                std::fs::read_to_string(self.root().join(rel)).ok()
+            }
+
+            /// One round with `c` at `at`: offer, put, fetch, take.
+            fn round_at(&mut self, c: &mut Central, at: u64) -> anyhow::Result<Received> {
+                let ids = [ID.to_string()];
+                let team = self.team.path().to_path_buf();
+                let disk = TeamDisk { root: &team, workspace: WS, ids: &ids, now_ms: at };
+                let mut member = Member { store: &mut self.store, place: &disk, seen: &mut self.seen };
+                let folder = Folder { kind: "team", workspace: WS, is_file: &TEAM.is_file, members: &c.members, purges: &c.purges, live_cap: LIVE_CAP, store_cap: STORE_CAP, authors: &self.authors };
+                let offer = offer_round(&mut member, &mut self.mine, &folder, &mut self.clock, at, false)?;
+                let got = {
+                    let folder = Folder { authors: &c.authors, ..folder };
+                    receive(&c.store, &mut c.head, &folder, self.clock.member(), &offer.bundle, &mut c.clock, at).map_err(|e| anyhow::anyhow!("{e:?}"))?
+                };
+                let fetched = bundle_head(&c.store, &c.head, &offer.have, &TEAM.is_file)?;
+                let (mine, _) = take_round(&mut member, &offer, &fetched, &folder, &mut self.clock, at)?;
+                self.mine = mine;
+                Ok(got)
+            }
+
+            fn round(&mut self, c: &mut Central) -> anyhow::Result<Received> {
+                self.round_at(c, now())
+            }
+
+            /// Takes `fetched` as its central host's head, after its offer.
+            fn take(&mut self, fetched: &[u8]) -> anyhow::Result<()> {
+                let (ids, at) = ([ID.to_string()], now());
+                let team = self.team.path().to_path_buf();
+                let disk = TeamDisk { root: &team, workspace: WS, ids: &ids, now_ms: at };
+                let mut member = Member { store: &mut self.store, place: &disk, seen: &mut self.seen };
+                let (members, purges) = (BTreeSet::new(), Purges::default());
+                let folder = Folder { kind: "team", workspace: WS, is_file: &TEAM.is_file, members: &members, purges: &purges, live_cap: LIVE_CAP, store_cap: STORE_CAP, authors: &self.authors };
+                let offer = offer_round(&mut member, &mut self.mine, &folder, &mut self.clock, at, false)?;
+                self.mine = take_round(&mut member, &offer, fetched, &folder, &mut self.clock, at)?.0;
+                Ok(())
+            }
+        }
+
+        fn note(name: &str) -> String {
+            format!("{ID}/notes/{name}")
+        }
+
+        /// Files offered, each a path and its bytes.
+        type Files = Vec<(String, Vec<u8>)>;
+
+        /// The paths the plan names as refused, each with why: on the wire a
+        /// link or an executable bit cannot be said, so those are the disk's
+        /// (below).
+        fn forbidden() -> Vec<(Files, Refused)> {
+            let one = |path: &str| vec![(path.to_string(), b"x\n".to_vec())];
+            vec![
+                (one(".claude/skills/x/SKILL.md"), Refused::NotAFile),
+                (one("5f2a9c1e7b3d/.claude/skills/x/SKILL.md"), Refused::NotAFile),
+                (one("CLAUDE.local.md"), Refused::NotAFile),
+                (one("5f2a9c1e7b3d/CLAUDE.local.md"), Refused::NotAFile),
+                (one("5f2a9c1e7b3d/notes/CLAUDE.local.md"), Refused::NotAFile),
+                (one(".Claude/skills/x/SKILL.md"), Refused::NotAFile),
+                (one("5f2a9c1e7b3d/.CLAUDE/skills/x/SKILL.md"), Refused::NotAFile),
+                (one("claude.local.md"), Refused::NotAFile),
+                (one("5f2a9c1e7b3d/notes/Claude.Local.md"), Refused::NotAFile),
+                (one("5f2a9c1e7b3d/notes/cafe\u{301}.md"), Refused::NotAFile),
+                (one("5f2a9c1e7b3d/notes/.git/config.md"), Refused::NotAFile),
+                (one("5f2a9c1e7b3d/memory/history/2026-12-19/old/MEMORY.md"), Refused::TooDeep),
+                (vec![(note("Plan.md"), b"a\n".to_vec()), (note("plan.md"), b"b\n".to_vec())], Refused::Folded),
+                (vec![(note("big.md"), vec![b'x'; 1024 * 1024 + 1])], Refused::TooBig),
+            ]
+        }
+
+        #[test]
+        fn the_central_host_refuses_a_whole_offer_holding_a_path_off_the_allow_list() {
+            let mut c = Central::new();
+            for (files, why) in forbidden() {
+                let mut all: Vec<(&str, &[u8])> = files.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+                let fine = note("a.md");
+                all.push((&fine, b"fine\n"));
+                assert_eq!(c.receive("book.bbbbbb", &bundle("book.bbbbbb", &all)), Err(why), "{:?}", files.iter().map(|(p, _)| p).collect::<Vec<_>>());
+            }
+            assert_eq!(c.head, Head::default(), "nothing of any offer was taken");
+        }
+
+        #[test]
+        fn a_member_refuses_a_whole_head_holding_a_path_off_the_allow_list_and_writes_none_of_it() {
+            for (files, why) in forbidden() {
+                let mut air = Host::new("air.cccccc", authors("air", "book", &["book"]));
+                let mut all: Vec<(&str, &[u8])> = files.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+                let fine = note("a.md");
+                all.push((&fine, b"fine\n"));
+                let e = air.take(&bundle("mini.aaaaaa", &all)).unwrap_err();
+                assert!(format!("{e:#}").contains(&format!("{why:?}")), "{e:#}");
+                assert_eq!(air.read(&fine), None, "nothing of the head was written");
+            }
+        }
+
+        #[test]
+        fn a_history_write_from_a_member_is_refused_whole_at_the_central_host_and_at_a_member() {
+            let mut c = Central::new();
+            let shared = "history/2026-12-19/TEAM.md".to_string();
+            let own = format!("{ID}/memory/history/2026-12-19/MEMORY.md");
+            for path in [&shared, &own] {
+                // From the teammate's home too: the history is the central host's.
+                let offer = bundle("book.bbbbbb", &[(path, b"old\n"), ("TEAM.md", b"# Team\n")]);
+                assert_eq!(c.receive("book.bbbbbb", &offer), Err(Refused::NotAllowed), "{path}");
+                let mut air = Host::new("air.cccccc", authors("air", "book", &["book"]));
+                let e = air.take(&bundle("book.bbbbbb", &[(path, b"old\n"), ("TEAM.md", b"# Team\n")])).unwrap_err();
+                assert!(format!("{e:#}").contains("NotAllowed"), "{e:#}");
+                assert_eq!(air.read(".shared/ws-1/TEAM.md"), None);
+            }
+            assert_eq!(c.head, Head::default());
+            // The central host's own copy is every member's to take.
+            let mut air = Host::new("air.cccccc", authors("air", "book", &["book"]));
+            air.take(&bundle("mini.aaaaaa", &[(&shared, b"old\n"), (&own, b"# Mira\n")])).unwrap();
+            assert_eq!(air.read(".shared/ws-1/history/2026-12-19/TEAM.md").as_deref(), Some("old\n"));
+            assert_eq!(air.read(&own).as_deref(), Some("# Mira\n"));
+        }
+
+        #[test]
+        fn an_offer_of_another_hosts_teammate_folder_is_refused_but_memory_md_and_team_md_are_taken() {
+            let mut c = Central::new();
+            let log = format!("{ID}/memory/log/2026-12-19.md");
+            for path in [note("a.md"), format!("{ID}/plans/v2.md"), log.clone(), format!("{ID}/memory/notes/x.md")] {
+                let offer = bundle("air.cccccc", &[(&path, b"air's\n")]);
+                assert_eq!(c.receive("air.cccccc", &offer), Err(Refused::NotAllowed), "{path}");
+            }
+            let memory = format!("{ID}/memory/MEMORY.md");
+            c.receive("air.cccccc", &bundle("air.cccccc", &[(&memory, b"# Mira\n"), ("TEAM.md", b"# Team\n")])).unwrap();
+            assert_eq!(c.paths(), [memory.clone(), "TEAM.md".to_string()]);
+            // Its home's are taken.
+            c.receive("book.bbbbbb", &bundle("book.bbbbbb", &[(&note("a.md"), b"book's\n")])).unwrap();
+            assert!(c.head.files.contains_key(&note("a.md")));
+        }
+
+        #[test]
+        fn a_host_that_is_not_the_home_offers_none_of_the_teammates_own_files_and_its_round_goes_through() {
+            let mut c = Central::new();
+            let mut air = Host::new("air.cccccc", authors("air", "book", &["book"]));
+            air.write(&note("a.md"), "air's\n");
+            air.write(&format!("{ID}/memory/MEMORY.md"), "# Mira\n");
+            air.round(&mut c).unwrap();
+            assert_eq!(c.paths(), [format!("{ID}/memory/MEMORY.md")]);
+            assert_eq!(air.read(&note("a.md")).as_deref(), Some("air's\n"), "it stays on its host");
+        }
+
+        #[test]
+        fn after_a_home_move_the_old_homes_unsent_edit_is_kept_in_sync_leftovers_and_the_new_homes_written() {
+            let mut c = Central::new();
+            let mut book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+            let mut air = Host::new("air.cccccc", authors("air", "book", &["book"]));
+            let a = note("a.md");
+            book.write(&a, "one\n");
+            book.round(&mut c).unwrap();
+            air.round(&mut c).unwrap();
+            assert_eq!(air.read(&a).as_deref(), Some("one\n"));
+            // The central host moves the home to the Air; the MacBook edits
+            // before its next round.
+            c.authors = authors("mini", "air", &["book", "air"]);
+            book.authors = authors("book", "air", &["book", "air"]);
+            air.authors = authors("air", "air", &["book", "air"]);
+            book.write(&a, "two, not sent\n");
+            air.write(&a, "three\n");
+            air.round(&mut c).unwrap();
+            book.round(&mut c).unwrap();
+            assert_eq!(c.head.files[&a].blob, Some(sha(b"three\n")));
+            assert_eq!(book.read(&a).as_deref(), Some("three\n"));
+            assert_eq!(book.read(&format!("{ID}/sync-leftovers/notes/a.md")).as_deref(), Some("two, not sent\n"));
+            // Kept once: the next round has nothing more to keep.
+            book.round(&mut c).unwrap();
+            assert_eq!(book.read(&a).as_deref(), Some("three\n"));
+        }
+
+        #[test]
+        fn a_day_log_past_ninety_days_and_a_name_not_in_ascii_stay_on_their_host_listed_as_not_synced() {
+            let (mut c, at) = (Central::new(), now());
+            let mut book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+            let (old, new) = (day_ago(at, 91), day_ago(at, 1));
+            book.write(&format!("{ID}/memory/log/{old}.md"), "old\n");
+            book.write(&format!("{ID}/memory/log/{new}.md"), "new\n");
+            book.write(&note("caf\u{e9}.md"), "x\n");
+            book.write(&note("plan.md"), "y\n");
+            book.round_at(&mut c, at).unwrap();
+            assert_eq!(c.paths(), [format!("{ID}/memory/log/{new}.md"), note("plan.md")]);
+            assert_eq!(not_synced(book.root(), ID, at), [format!("memory/log/{old}.md"), "notes/caf\u{e9}.md".to_string()]);
+            assert_eq!(book.read(&format!("{ID}/memory/log/{old}.md")).as_deref(), Some("old\n"));
+        }
+
+        #[test]
+        fn a_day_log_that_passes_ninety_days_leaves_the_head_and_stays_on_every_host() {
+            let (mut c, at) = (Central::new(), now());
+            let mut book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+            let mut air = Host::new("air.cccccc", authors("air", "book", &["book"]));
+            let log = format!("{ID}/memory/log/{}.md", day_ago(at, 1));
+            book.write(&log, "a line\n");
+            book.round_at(&mut c, at).unwrap();
+            air.round_at(&mut c, at).unwrap();
+            assert_eq!(air.read(&log).as_deref(), Some("a line\n"));
+            let later = at + 92 * DAY;
+            book.round_at(&mut c, later).unwrap();
+            air.round_at(&mut c, later).unwrap();
+            assert_eq!(c.paths(), Vec::<String>::new(), "no copy set aside either");
+            assert_eq!((book.read(&log).as_deref(), air.read(&log).as_deref()), (Some("a line\n"), Some("a line\n")));
+            assert_eq!(not_synced(air.root(), ID, later), [log.strip_prefix(&format!("{ID}/")).unwrap().to_string()]);
+        }
+
+        #[test]
+        fn a_link_and_an_executable_file_are_never_offered_nor_written_through() {
+            use std::os::unix::fs::PermissionsExt;
+            let mut c = Central::new();
+            let outside = tempfile::tempdir().unwrap();
+            let secret = outside.path().join("secret.md");
+            std::fs::write(&secret, "secret\n").unwrap();
+            let mut book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+            book.write(&note("run.md"), "#!/bin/sh\n");
+            std::fs::set_permissions(book.root().join(note("run.md")), std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::os::unix::fs::symlink(&secret, book.root().join(note("link.md"))).unwrap();
+            book.write(&note("a.md"), "from book\n");
+            book.round(&mut c).unwrap();
+            assert_eq!(c.paths(), [note("a.md")]);
+            assert_eq!(not_synced(book.root(), ID, now()), ["notes/link.md", "notes/run.md"]);
+            // A member with a link where the head's file goes writes
+            // nothing through it.
+            let mut air = Host::new("air.cccccc", authors("air", "book", &["book"]));
+            std::os::unix::fs::symlink(&secret, air.root().join(note("a.md"))).unwrap();
+            air.round(&mut c).unwrap();
+            assert_eq!(std::fs::read_to_string(&secret).unwrap(), "secret\n");
+            assert!(std::fs::symlink_metadata(air.root().join(note("a.md"))).unwrap().is_symlink());
+            // A file it writes is the user's alone, never executable.
+            let mut mini = Host::new("mini.aaaaaa", authors("mini", "book", &["book"]));
+            mini.round(&mut c).unwrap();
+            let mode = std::fs::metadata(mini.root().join(note("a.md"))).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+
+        #[test]
+        fn memory_md_edited_on_two_hosts_is_set_aside_in_the_teammates_conflicts_and_marked_on_both() {
+            let (mut c, at) = (Central::new(), now());
+            let mut book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+            let mut air = Host::new("air.cccccc", authors("air", "book", &["book"]));
+            let memory = format!("{ID}/memory/MEMORY.md");
+            book.write(&memory, "# Mira\n");
+            book.round_at(&mut c, at).unwrap();
+            air.round_at(&mut c, at + 1).unwrap();
+            book.write(&memory, "# Mira\nbook's line\n");
+            air.write(&memory, "# Mira\nair's line\n");
+            book.round_at(&mut c, at + 2).unwrap();
+            air.round_at(&mut c, at + 3).unwrap();
+            book.round_at(&mut c, at + 4).unwrap();
+            let copies: Vec<&String> = c.head.files.keys().filter(|p| p.starts_with(&format!("{ID}/conflicts/"))).collect();
+            assert_eq!(copies.len(), 1, "{:?}", c.paths());
+            let id = copies[0].strip_prefix(&format!("{ID}/conflicts/")).unwrap().strip_suffix(".md").unwrap();
+            let marker = format!("> **Changed on two hosts.** The other version is in `conflicts/{id}.md` in this teammate's folder. Keep what you want from it here, then delete this line.\n");
+            for host in [&book, &air] {
+                assert_eq!(host.read(&memory), Some(format!("{marker}# Mira\nair's line\n")));
+                assert_eq!(host.read(copies[0]).as_deref(), Some("# Mira\nbook's line\n"));
+            }
+        }
+
+        #[test]
+        fn the_folders_step_makes_every_folder_of_the_list_and_no_file() {
+            let team = tempfile::tempdir().unwrap();
+            ensure_folders(team.path(), WS, &[ID.to_string()]).unwrap();
+            let mut found = vec![];
+            let mut stack = vec![team.path().to_path_buf()];
+            while let Some(dir) = stack.pop() {
+                for e in std::fs::read_dir(dir).unwrap().flatten() {
+                    let rel = e.path().strip_prefix(team.path()).unwrap().display().to_string();
+                    assert!(e.file_type().unwrap().is_dir(), "{rel} is no folder");
+                    found.push(rel);
+                    stack.push(e.path());
+                }
+            }
+            found.sort();
+            let want = [
+                ".shared",
+                ".shared/ws-1",
+                ".shared/ws-1/conflicts",
+                ".shared/ws-1/history",
+                "5f2a9c1e7b3d",
+                "5f2a9c1e7b3d/conflicts",
+                "5f2a9c1e7b3d/memory",
+                "5f2a9c1e7b3d/memory/history",
+                "5f2a9c1e7b3d/memory/log",
+                "5f2a9c1e7b3d/memory/notes",
+                "5f2a9c1e7b3d/notes",
+                "5f2a9c1e7b3d/plans",
+            ];
+            assert_eq!(found, want);
+            // A link where a folder goes is not made through.
+            let other = tempfile::tempdir().unwrap();
+            let team = tempfile::tempdir().unwrap();
+            std::fs::create_dir(team.path().join(ID)).unwrap();
+            std::os::unix::fs::symlink(other.path(), team.path().join(ID).join("notes")).unwrap();
+            assert!(ensure_folders(team.path(), WS, &[ID.to_string()]).is_err());
+            assert_eq!(std::fs::read_dir(other.path()).unwrap().count(), 0);
+        }
+    }
+}

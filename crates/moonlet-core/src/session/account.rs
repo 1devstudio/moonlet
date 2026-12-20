@@ -1523,6 +1523,7 @@ impl SessionManager {
     pub fn folder_on(&self, kind: &crate::synced_store::FolderKind, workspace: &str) -> bool {
         match kind.switch {
             crate::synced_store::Switch::TeamFiles => self.team_files_enabled(workspace),
+            crate::synced_store::Switch::TeamSync => self.team_sync_enabled(workspace),
         }
     }
 
@@ -1531,6 +1532,7 @@ impl SessionManager {
     pub fn folder_turned_off(&self, kind: &crate::synced_store::FolderKind, workspace: &str) -> bool {
         match kind.switch {
             crate::synced_store::Switch::TeamFiles => self.team_files_turned_off(workspace),
+            crate::synced_store::Switch::TeamSync => self.with_log(|log| permission_records(log, TEAM_SYNC).get(workspace).and_then(|r| r.get("enabled")) == Some(&Value::Bool(false))),
         }
     }
 
@@ -1602,6 +1604,11 @@ impl SessionManager {
         if crate::synced_store::kind(kind).is_none() || workspace.is_empty() {
             bail!("no synced folder {kind} in workspace {workspace:?}");
         }
+        // A team folder's purge, of one file or of all, is not made yet: a
+        // teammate let go keeps its folder on every host (X127).
+        if kind != crate::synced_store::WIKI.name {
+            bail!("only the wiki is purged");
+        }
         if let Some(path) = path
             && !crate::team_memory::is_wiki_path(path)
         {
@@ -1656,6 +1663,31 @@ impl SessionManager {
                 .map(|(_, name)| name)?;
             let members = version.into_keys().chain([log.member().to_string()]).collect();
             Some((members, from))
+        })
+    }
+
+    /// Who writes what in the account's synced folders (X127), as this
+    /// host knows it: itself, the central host, and each teammate's home
+    /// now and every host the central host ever named its home, a move's
+    /// old home included. No home is known before the central host
+    /// referees.
+    pub fn folder_authors(&self) -> crate::synced_store::Authors {
+        self.with_log(|log| {
+            let me = log_owner(log.member()).unwrap_or_default().to_string();
+            let central = log.account().map(str::to_string).unwrap_or_else(|| me.clone());
+            let referee = permission_gate(log).map(|(_, referee)| referee);
+            let home = teammate_homes(log, referee).into_iter().map(|(id, (host, _))| (id, host)).collect();
+            let mut ever: Map<String, BTreeSet<String>> = Map::new();
+            let members = members_in(log);
+            for c in log.changes_of(TEAMMATE_HOME).filter(|c| referee.is_some() && log_owner(&c.stamp.member) == referee) {
+                if let ChangeOp::Set { field, value } = &c.op
+                    && field == "host"
+                    && let Some(host) = value.as_str().filter(|h| members.contains(*h))
+                {
+                    ever.entry(c.id.clone()).or_default().insert(host.to_string());
+                }
+            }
+            crate::synced_store::Authors { me, central, home, ever }
         })
     }
 

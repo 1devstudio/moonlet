@@ -10,8 +10,9 @@ use std::sync::Arc;
 
 use moonlet_core::account::Log;
 use moonlet_core::synced_folder::{Blob, Head, Manifest, Purges};
-use moonlet_core::synced_disk::WikiDisk;
-use moonlet_core::synced_store::{FolderKind, LIVE_CAP, STORE_CAP, Store, WIKI};
+use moonlet_core::synced_disk::{FolderDisk, WikiDisk};
+use moonlet_core::synced_store::{Authors, FolderKind, LIVE_CAP, STORE_CAP, Store, WIKI};
+use moonlet_core::team_folder::TeamDisk;
 use moonlet_core::synced_transfer::{Alone, Folder, Member, Offer, OwnRound, PurgeStopped, Seen, adopt_round, bundle_head, load_mine, offer_round, own_round, purge_alone, receive, take_round};
 use moonlet_proto::RpcError;
 
@@ -31,12 +32,29 @@ struct Held {
     own_seen: Seen,
 }
 
-/// Where this host's own wiki of a workspace is.
+/// Where a synced folder's files are on this host, by its kind.
+pub enum Spot {
+    /// A workspace's wiki: the folder its teammates share, holding `wiki/`,
+    /// the projects this host knows, and where its index is kept.
+    Wiki { shared: PathBuf, projects: Vec<String>, index_dir: PathBuf, index_name: String },
+    /// A workspace's team folder (X127): the team folder
+    /// `~/.moonlet/team`, and the workspace's teammates this host lists.
+    Team { root: PathBuf, ids: Vec<String> },
+}
+
+impl Spot {
+    /// Runs `f` with the folder's disk for workspace `ws` at `now_ms`.
+    fn with_disk<R>(&self, ws: &str, now_ms: u64, f: impl FnOnce(&dyn FolderDisk) -> R) -> R {
+        match self {
+            Spot::Wiki { shared, projects, index_dir, index_name } => f(&WikiDisk { shared, projects, index: Some((index_dir.as_path(), index_name.as_str())) }),
+            Spot::Team { root, ids } => f(&TeamDisk { root, workspace: ws, ids, now_ms }),
+        }
+    }
+}
+
+/// Where this host's own copy of a folder of a workspace is.
 pub struct OwnPlace {
-    pub shared: PathBuf,
-    pub projects: Vec<String>,
-    pub index_dir: PathBuf,
-    pub index_name: String,
+    pub spot: Spot,
 }
 
 /// What the central host needs of the account for one request.
@@ -48,6 +66,8 @@ pub struct Account {
     pub purges: Arc<Purges>,
     /// A fork of the account's clock, taken back once the request is done.
     pub clock: Log,
+    /// Who writes what (X127).
+    pub authors: Authors,
 }
 
 #[derive(Default)]
@@ -83,12 +103,15 @@ impl TeamFolders {
     /// back to `join`, both while it holds the folders.
     pub async fn put(&self, kind: &str, workspace: &str, account: impl FnOnce() -> Result<Account, RpcError>, join: impl FnOnce(&Log), from: String, members: BTreeSet<String>, pack: Vec<u8>) -> Result<(), RpcError> {
         self.with_folder(kind, workspace, account, join, move |held, a, now| {
-            let folder = Folder { kind: held.kind.name, workspace: &held.workspace, is_file: &held.kind.is_file, members: &members, purges: &a.purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
+            let folder = Folder { kind: held.kind.name, workspace: &held.workspace, is_file: &held.kind.is_file, members: &members, purges: &a.purges, live_cap: LIVE_CAP, store_cap: STORE_CAP, authors: &a.authors };
             let got = receive(&held.store, &mut held.head, &folder, &from, &pack, &mut a.clock, now).map_err(|e| match e {
                 // A code of its own: the member then sends every page's text.
                 moonlet_core::synced_folder::Refused::MissingBlob => RpcError::new(LOST_TEXT, "the offer names a page's text this host does not hold"),
                 e => RpcError::new("invalid_params", format!("the offer was refused: {e:?}")),
             })?;
+            if !got.merged.aside.is_empty() {
+                tracing::info!(kind = folder.kind, set_aside = got.merged.aside.len(), "an offer met changes made at once; the lost versions are set aside");
+            }
             if !got.purged.is_empty() || !got.merged.dropped.is_empty() {
                 tracing::info!(kind = folder.kind, "an offer held versions purged or too old, left out");
             }
@@ -118,11 +141,12 @@ impl TeamFolders {
         self.with_folder(kind.name, workspace, account, join, move |held, a, now| {
             let Held { workspace, store, head, own, own_seen, .. } = held;
             let own = own.get_or_insert_with(|| own_files(store, own_seen));
-            let OwnPlace { shared, projects, index_dir, index_name } = &place;
-            let folder = Folder { kind: kind.name, workspace, is_file: &kind.is_file, members: &members, purges: &a.purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
-            let wiki = WikiDisk { shared, projects, index: Some((index_dir.as_path(), index_name.as_str())) };
-            let mut member = Member { store, place: &wiki, seen: own_seen };
-            let round = own_round(&mut member, own, head, &folder, &me, &mut a.clock, now).map_err(own_error)?;
+            let folder = Folder { kind: kind.name, workspace, is_file: &kind.is_file, members: &members, purges: &a.purges, live_cap: LIVE_CAP, store_cap: STORE_CAP, authors: &a.authors };
+            let round = place.spot.with_disk(workspace, now, |disk| {
+                let mut member = Member { store, place: disk, seen: own_seen };
+                own_round(&mut member, own, head, &folder, &me, &mut a.clock, now)
+            });
+            let round = round.map_err(own_error)?;
             moonlet_core::synced_folder::prune(head, now);
             store.save_head(head, now).map_err(internal)?;
             Ok(round)
@@ -138,10 +162,11 @@ impl TeamFolders {
         let place = Arc::new(place);
         let carry_out = |store: &mut Store, own: &mut Manifest, seen: &mut Seen, workspace: &str, purges: &Purges, place: &OwnPlace| {
             let no_members = BTreeSet::new();
-            let folder = Folder { kind: kind.name, workspace, is_file: &kind.is_file, members: &no_members, purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
-            let wiki = WikiDisk { shared: &place.shared, projects: &place.projects, index: Some((place.index_dir.as_path(), place.index_name.as_str())) };
-            let mut member = Member { store, place: &wiki, seen };
-            purge_alone(&mut member, Alone::Central(own), &folder).map_err(own_error)
+            let folder = Folder { kind: kind.name, workspace, is_file: &kind.is_file, members: &no_members, purges, live_cap: LIVE_CAP, store_cap: STORE_CAP, authors: &moonlet_core::synced_store::NO_AUTHORS };
+            place.spot.with_disk(workspace, moonlet_core::account::now_ms(), |disk| {
+                let mut member = Member { store, place: disk, seen };
+                purge_alone(&mut member, Alone::Central(own), &folder).map_err(own_error)
+            })
         };
         let at = place.clone();
         let out = self
@@ -328,15 +353,14 @@ impl Mine {
     }
 }
 
-/// Where a member's wiki of one workspace lives on this host.
+/// Where a member's folder of one workspace lives on this host.
 pub struct Place {
     pub team: PathBuf,
     pub workspaces: Vec<String>,
-    /// The workspace's shared folder, holding `wiki/`.
-    pub shared: PathBuf,
-    pub projects: Vec<String>,
-    pub index_dir: PathBuf,
-    pub index_name: String,
+    /// Where its files are.
+    pub spot: Spot,
+    /// Who writes what (X127).
+    pub authors: Authors,
     pub purges: Arc<Purges>,
     /// A fork of the account's clock, taken back once the round is done.
     pub clock: Log,
@@ -401,13 +425,14 @@ impl MemberFolders {
                 return (Some(m), Ok(None), p);
             }
             let offer = {
-                let Place { shared, projects, index_dir, index_name, purges, clock, .. } = &mut p;
-                let wiki = WikiDisk { shared, projects, index: Some((index_dir.as_path(), index_name.as_str())) };
-                let mut member = Member { store: &mut m.store, place: &wiki, seen: &mut m.seen };
+                let Place { spot, authors, purges, clock, .. } = &mut p;
                 let no_members = BTreeSet::new();
                 // The caps and members are the central host's to hold an offer to.
-                let folder = Folder { kind: kind.name, workspace: &ws_owned, is_file: &kind.is_file, members: &no_members, purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
-                offer_round(&mut member, &mut m.mine, &folder, clock, now, m.every_blob)
+                let folder = Folder { kind: kind.name, workspace: &ws_owned, is_file: &kind.is_file, members: &no_members, purges, live_cap: LIVE_CAP, store_cap: STORE_CAP, authors };
+                spot.with_disk(&ws_owned, now, |disk| {
+                    let mut member = Member { store: &mut m.store, place: disk, seen: &mut m.seen };
+                    offer_round(&mut member, &mut m.mine, &folder, clock, now, m.every_blob)
+                })
             };
             (Some(m), offer.map(Some), p)
         })
@@ -448,18 +473,19 @@ impl MemberFolders {
         let second = tokio::task::spawn_blocking(move || {
             let now = moonlet_core::account::now_ms();
             let out = {
-                let Place { shared, projects, index_dir, index_name, purges, clock, leftovers, .. } = &mut p;
-                let wiki = WikiDisk { shared, projects, index: Some((index_dir.as_path(), index_name.as_str())) };
-                let mut member = Member { store: &mut m.store, place: &wiki, seen: &mut m.seen };
-                match &offer {
-                    Some(o) => take_round(&mut member, o, &fetched, &kind.is_file, clock, now).map(|(mine, skipped)| (mine, skipped, !o.purged.is_empty())),
-                    None => {
-                        let folder = || crate::sync::make_leftovers_folder(leftovers, &format!("{}-{ws_owned}", kind.name));
-                        let no_members = BTreeSet::new();
-                        let synced = Folder { kind: kind.name, workspace: &ws_owned, is_file: &kind.is_file, members: &no_members, purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
-                        adopt_round(&mut member, &fetched, &synced, clock, now, &folder)
+                let Place { spot, authors, purges, clock, leftovers, .. } = &mut p;
+                let no_members = BTreeSet::new();
+                let synced = Folder { kind: kind.name, workspace: &ws_owned, is_file: &kind.is_file, members: &no_members, purges, live_cap: LIVE_CAP, store_cap: STORE_CAP, authors };
+                spot.with_disk(&ws_owned, now, |disk| {
+                    let mut member = Member { store: &mut m.store, place: disk, seen: &mut m.seen };
+                    match &offer {
+                        Some(o) => take_round(&mut member, o, &fetched, &synced, clock, now).map(|(mine, skipped)| (mine, skipped, !o.purged.is_empty())),
+                        None => {
+                            let folder = || crate::sync::make_leftovers_folder(leftovers, &format!("{}-{ws_owned}", kind.name));
+                            adopt_round(&mut member, &fetched, &synced, clock, now, &folder)
+                        }
                     }
-                }
+                })
             };
             let round = out.map(|(mine, skipped, purged)| {
                 m.mine = mine;
@@ -499,11 +525,12 @@ impl MemberFolders {
                 Err(e) => return (None, Err(e), p.clock),
             };
             let no_members = BTreeSet::new();
-            let folder = Folder { kind: kind.name, workspace: &ws_owned, is_file: &kind.is_file, members: &no_members, purges: &p.purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
-            let wiki = WikiDisk { shared: &p.shared, projects: &p.projects, index: Some((p.index_dir.as_path(), p.index_name.as_str())) };
-            let mut member = Member { store: &mut m.store, place: &wiki, seen: &mut m.seen };
-            let of = if m.adopt { Alone::Unread } else { Alone::Member(&mut m.mine) };
-            let out = purge_alone(&mut member, of, &folder);
+            let folder = Folder { kind: kind.name, workspace: &ws_owned, is_file: &kind.is_file, members: &no_members, purges: &p.purges, live_cap: LIVE_CAP, store_cap: STORE_CAP, authors: &p.authors };
+            let out = p.spot.with_disk(&ws_owned, moonlet_core::account::now_ms(), |disk| {
+                let mut member = Member { store: &mut m.store, place: disk, seen: &mut m.seen };
+                let of = if m.adopt { Alone::Unread } else { Alone::Member(&mut m.mine) };
+                purge_alone(&mut member, of, &folder)
+            });
             (Some(m), out, p.clock)
         })
         .await;
@@ -1043,7 +1070,7 @@ mod tests {
     async fn a_failed_request_keeps_the_head_an_earlier_put_left_waiting() {
         let team = tempfile::tempdir().unwrap();
         let now = moonlet_core::account::now_ms();
-        let account = || Ok(Account { team: team.path().to_path_buf(), workspaces: vec!["ws-1".into()], purges: Arc::new(Purges::default()), clock: Log::new("central") });
+        let account = || Ok(Account { team: team.path().to_path_buf(), workspaces: vec!["ws-1".into()], purges: Arc::new(Purges::default()), clock: Log::new("central"), authors: Default::default() });
         let members = BTreeSet::from(["lap".to_string()]);
         let folders = TeamFolders::default();
         folders.put("wiki", "ws-1", account, |_| {}, "lap".into(), members.clone(), page("team/a.md", "first", now, "lap")).await.unwrap();
@@ -1067,7 +1094,7 @@ mod tests {
         let now = moonlet_core::account::now_ms();
         let account = |purges: Purges| {
             let team = team.path().to_path_buf();
-            move || Ok(Account { team, workspaces: vec!["ws-1".into()], purges: Arc::new(purges), clock: Log::new("central") })
+            move || Ok(Account { team, workspaces: vec!["ws-1".into()], purges: Arc::new(purges), clock: Log::new("central"), authors: Default::default() })
         };
         let members = BTreeSet::from(["lap".to_string()]);
         let folders = TeamFolders::default();
@@ -1094,7 +1121,7 @@ mod tests {
         let team = tempfile::tempdir().unwrap();
         let account = |workspaces: Vec<String>| {
             let team = team.path().to_path_buf();
-            move || Ok(Account { team, workspaces, purges: Arc::new(Purges::default()), clock: Log::new("central") })
+            move || Ok(Account { team, workspaces, purges: Arc::new(Purges::default()), clock: Log::new("central"), authors: Default::default() })
         };
         let folders = TeamFolders::default();
         let unknown = folders.fetch("wiki", "ws-1", account(vec![]), |_| {}, BTreeSet::new()).await.unwrap_err();
@@ -1122,7 +1149,7 @@ mod tests {
         let mut store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
         store.save_head(&Head { files, ..Head::default() }, now).unwrap();
         let account = || {
-            Ok(Account { team: team.path().to_path_buf(), workspaces: vec!["ws-1".into()], purges: Arc::new(Purges::default()), clock: Log::new("central") })
+            Ok(Account { team: team.path().to_path_buf(), workspaces: vec!["ws-1".into()], purges: Arc::new(Purges::default()), clock: Log::new("central"), authors: Default::default() })
         };
         let members = BTreeSet::from(["lap".to_string()]);
         let folders = TeamFolders::default();
@@ -1168,6 +1195,7 @@ mod tests {
                 workspaces: vec!["ws-1".into()],
                 purges: Arc::new(Purges::default()),
                 clock: clock.lock().unwrap().clock_fork(),
+                authors: Default::default(),
             })
         };
         let join = |fork: &Log| clock.lock().unwrap().clock_join(fork);
