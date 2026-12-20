@@ -88,7 +88,9 @@ impl SessionManager {
             if now.is_none() {
                 self.settings_asks.forget_teammate(&was.id);
             }
-            let Some(chat) = was.chat.filter(|_| was.home.as_deref() == Some(me)) else { continue };
+            // Its home here, or, as team sync turns on, this host's own.
+            let ran_here = was.home.as_deref() == Some(me) || (was.home.is_none() && was.home_wait.is_none() && was.runs_here);
+            let Some(chat) = was.chat.filter(|_| ran_here) else { continue };
             // Team sync turned off: its home keeps it, as its own.
             if now.is_some_and(|t| !self.team.is_synced(&t.workspace)) {
                 continue;
@@ -853,6 +855,29 @@ mod tests {
         let chats = h.book.chats.get().unwrap().clone();
         wait_until("its agent starts", || starts(&h.book, &mira.id).len() == 1).await;
         (h, mira, chat, chats)
+    }
+
+    /// X127 (decision 6): as team sync turns on, a chat running on a
+    /// member for its own teammate stops while the central host has not
+    /// confirmed that member's claim, and none is left running unlisted;
+    /// once confirmed, its chat starts again there.
+    #[tokio::test]
+    async fn a_chat_running_as_team_sync_turns_on_stops_until_its_home_is_confirmed() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        let mira = hire(&h.book, "Mira");
+        let chat = h.book.teammate_chat(&mira.id, bin).unwrap();
+        wait_until("its agent starts", || starts(&h.book, &mira.id).len() == 1).await;
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.book.apply_account(h.mini.account_changes_for(&h.book.account_version()));
+        let t = h.book.list_team().remove(0);
+        assert_eq!((t.home_wait, t.runs_here, t.chat), (Some(HomeWait::Central), false, None));
+        assert!(!h.book.terminals.list().iter().any(|i| i.id == chat), "its chat stopped, not left running unlisted");
+        h.sync();
+        assert!(h.book.list_team().remove(0).runs_here);
+        let again = h.book.teammate_chat(&mira.id, bin).unwrap();
+        assert_ne!(again, chat);
+        assert_eq!(h.book.terminals.list().iter().filter(|i| h.book.teammate_of(i.id).is_some()).count(), 1, "one chat for it");
     }
 
     /// X127: a teammate let go on another host ends its chat on its home,
