@@ -7,8 +7,9 @@ import { cx } from "../lib/cx";
 import { rpc } from "../lib/daemon";
 import { memoryKey, memorySaving, useFileWatch, useKeptPlace } from "../lib/memoryWatch";
 import type { MemoryHit, Teammate } from "../lib/protocol";
-import { useStore } from "../lib/store";
-import { MEMORY_LIMIT, type Editor, afterSave, baseOfSave, bringBackMine, changedLine, charCount, dayOf, editable, editorOf, type FileRead, fileNote, fits, mayEdit, type MemoryRow, memoryRows, nightDiff, onDisk, savedAs, takeNewVersion, takesClick } from "../lib/teamMemory";
+import { askConfirm } from "../lib/confirm";
+import { errorToast, toast, useStore } from "../lib/store";
+import { MEMORY_LIMIT, type Editor, afterSave, baseOfSave, bringBackMine, changedLine, charCount, dayOf, editable, editorOf, type FileRead, fileNote, fits, mayEdit, type MemoryRow, memoryRows, nightDiff, onDisk, savedAs, takeNewVersion, takesClick, teamFilePurge } from "../lib/teamMemory";
 import { loadMemory, openWiki, readMemory, restoreMemory, saveMemory, searchMemory, teamOf, useTeam } from "../lib/teamStore";
 import { listWiki, pageCount } from "../lib/teamWiki";
 import { Card, Row, Section } from "./settings/controls";
@@ -139,6 +140,7 @@ export function MemoryDialog({ host, teammate, path }: { host: string; teammate:
   const close = () => useStore.setState({ dialog: null });
   const t = useTeam((s) => teamOf(s, host).find((m) => m.id === teammate));
   const nights = useTeam((s) => s.memory[teammate]?.nights);
+  const account = useStore((s) => s.accounts[host]);
   const edits = editable(path);
   const [file, setFile] = useState<FileRead>({ state: "reading" });
   // The editor of MEMORY.md or TEAM.md, once it was read (X133).
@@ -221,6 +223,18 @@ export function MemoryDialog({ host, teammate, path }: { host: string; teammate:
       setEditor(takeNewVersion(editor));
     } else save(editor);
   };
+  // A file of a synced teammate's folder leaves every host: the central host's alone (X127).
+  const purge = teamFilePurge(t, account, path);
+  const onPurge = async () => {
+    if (!purge || !(await askConfirm(purge.ask))) return;
+    try {
+      await rpc(host, "team.purge_folder", purge.params);
+      toast(`Purged ${path}; every host removes it in its next round`);
+      close();
+    } catch (e) {
+      errorToast(e);
+    }
+  };
   const onLine = () => {
     if (!editor) return;
     hold();
@@ -236,6 +250,11 @@ export function MemoryDialog({ host, teammate, path }: { host: string; teammate:
       onClose={close}
       footer={
         <>
+          {purge && (
+            <Button variant="danger" onClick={() => void onPurge()}>
+              Purge…
+            </Button>
+          )}
           {history.length > 0 && (
             <select aria-label="Version" className={selectCls} style={{ width: 230 }} value={night} onChange={(e) => setNight(e.target.value)}>
               <option value="">Now</option>

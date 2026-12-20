@@ -1140,6 +1140,16 @@ export interface MemoryHit {
   text: string;
 }
 
+/** `team.purge_folder` (X142 9b): a page of the workspace's wiki, or with
+ *  none the whole wiki; with `kind: "team"` a file of its team folder,
+ *  always named, such as `<teammate id>/memory/log/<day>.md` (X127). */
+export interface TeamPurgeFolder {
+  /** `wiki` when absent. */
+  kind?: "wiki" | "team";
+  workspace: string;
+  path?: string;
+}
+
 /** The team's wiki of a workspace (X142): `team.wiki`. */
 export interface WikiList {
   /** False when the wiki is given to no chat; `reason` says why. */

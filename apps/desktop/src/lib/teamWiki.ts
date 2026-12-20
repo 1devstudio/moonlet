@@ -1,6 +1,6 @@
 // The team wiki's page (X142 phase 4): grouping, titles, dates and search
 // hits. No desktop-only imports, so the phone can use it through @desktop.
-import type { AccountInfo, WikiHits, WikiList, WikiPage, WikiSetAside, WikiText } from "./protocol";
+import type { AccountInfo, TeamPurgeFolder, WikiHits, WikiList, WikiPage, WikiSetAside, WikiText } from "./protocol";
 
 export interface WikiGroup {
   /** "index", "team" or `project:<name>`. */
@@ -677,7 +677,7 @@ export const purgeButtons = (p: Purge, running: boolean) => (running ? { action:
 /** Whether a purge may go: the whole wiki's only once the workspace's name is typed. */
 export const purgeConfirmed = (p: Purge, workspace: string, typed: string) => p.kind !== "wiki" || (typed.trim() !== "" && typed.trim() === workspace.trim());
 
-export const purgeWiki = (call: WikiCall, workspace: string, p: Purge) => call<true>("team.purge_folder", p.kind === "wiki" ? { workspace } : { workspace, path: p.path });
+export const purgeWiki = (call: WikiCall, workspace: string, p: Purge) => call<true>("team.purge_folder", (p.kind === "wiki" ? { workspace } : { workspace, path: p.path }) satisfies TeamPurgeFolder);
 
 /** A purge the daemon took, at `at`: of a path, or with null of the whole wiki. */
 export interface Purged {
