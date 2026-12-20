@@ -673,7 +673,8 @@ impl WorkerLink {
         });
         self.store.lock().unwrap().set_at(req, own, revision)?;
         // Only the central host writes, or referees, the permissions that
-        // count from it alone (X89).
+        // count from it alone (X89), and is its account's central host
+        // (X127): a host linked to one that has not named it yet is none.
         self.sessions.set_central_here(self.info().central.is_none());
         // The account keeps every member's worker settings, so any app
         // shows and changes them (X89). Without an account, link.json

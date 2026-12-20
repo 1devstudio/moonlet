@@ -366,6 +366,7 @@ mod tests {
         let (c, air, _) = host("air").await;
         book.set_central_account(Some("mini".into()));
         air.set_central_account(Some("mini".into()));
+        mini.set_central_here(true);
         mini.referee_permissions(None);
         mini.name_member("Studio mini");
         book.name_member("MacBook");
