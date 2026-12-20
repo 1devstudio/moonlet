@@ -2,7 +2,7 @@
 // page and its tabs. What a row, a Work line or a limit says comes from the
 // desktop's `lib/team`; this adds what only the phone decides.
 import type { AgentState, BoardAsk, Teammate } from "@desktop/lib/protocol";
-import { type TeamRow, teamRows } from "@desktop/lib/team";
+import { type TeamRow, homeWaitTitle, isSynced, teamRows } from "@desktop/lib/team";
 import { type WorkspaceRef, isShown } from "@desktop/lib/workspaces";
 
 export type TeammateTab = "chat" | "work" | "routines" | "memory";
@@ -28,13 +28,33 @@ interface HostTeam {
 
 /** The Team section: the teammates of the workspace shown, or of every
  *  one, on connected hosts, each host's in the order hired. A teammate
- *  lives on one host, so a workspace on several members lists them all. */
+ *  lives on one host, so a workspace on several members lists them all.
+ *  A synced one (X127) is listed by every member of its account: it is
+ *  shown once, from the host that runs it, else the first that lists it. */
 export function shownTeam(hosts: Readonly<Record<string, HostTeam>>, shown: WorkspaceRef | null): PhoneTeammate[] {
-  return Object.entries(hosts).flatMap(([host, h]) => {
+  const all = Object.entries(hosts).flatMap(([host, h]) => {
     if (h.status !== "connected") return [];
     const workspaces = [...new Set(h.team.map((t) => t.workspace))].filter((id) => !shown || isShown(shown, host, id, h.account));
-    return workspaces.flatMap((id) => teamRows(h.team, id, h.states, h.boardAsks).map((row) => ({ host, row })));
+    return workspaces.flatMap((id) =>
+      teamRows(h.team, id, h.states, h.boardAsks).map((row) => {
+        const t = h.team.find((m) => m.id === row.id);
+        return { host, row, synced: !!t && isSynced(t) && h.account !== undefined ? `${h.account}/${row.id}` : null, here: t?.runs_here !== false };
+      }),
+    );
   });
+  const keep = (e: (typeof all)[number]) => {
+    if (e.synced === null) return true;
+    const same = all.filter((o) => o.synced === e.synced);
+    return e === (same.find((o) => o.here) ?? same[0]);
+  };
+  return all.filter(keep).map(({ host, row }) => ({ host, row }));
+}
+
+/** What the chat's place says while there is no chat to show: paused,
+ *  where it runs or what its home waits for (X127), else that it starts. */
+export function chatWaitLine(t: Teammate): string {
+  if (t.paused) return `${t.name} is paused. Resume to chat.`;
+  return homeWaitTitle(t) ?? `Starting ${t.name}'s chat…`;
 }
 
 /** The line under a teammate's name on its page. */

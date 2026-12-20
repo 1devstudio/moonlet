@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Teammate } from "@desktop/lib/protocol";
-import { TEAMMATE_TABS, hireProjectPicks, hireProjectsNote, pickHireProject, rowEnd, shownTeam, teammateLine, waited } from "./teamView";
+import { TEAMMATE_TABS, chatWaitLine, hireProjectPicks, hireProjectsNote, pickHireProject, rowEnd, shownTeam, teammateLine, waited } from "./teamView";
 
 const mate = (over: Partial<Teammate>): Teammate => ({ id: "t1", workspace: "w1", name: "Mira", role: "CTO", instructions: "", color: "violet", project_ids: [], all_projects: true, paused: false, hired_at: 1, ...over });
 
@@ -26,6 +26,26 @@ describe("shownTeam", () => {
     expect(shownTeam(hosts, null).map((t) => t.row.name)).toEqual(["Mira", "Quinn", "Bo", "Dez"]);
   });
 
+  it("lists a synced teammate once, from the host that runs it, though every member lists it (X127)", () => {
+    const synced = (runs_here: boolean) => mate({ id: "s1", name: "Noa", home: "w-mac", home_name: "mac", runs_here });
+    const both = {
+      mac: { status: "connected", account: "acct", team: [mira, synced(true)], boardAsks: [], states: {} },
+      studio: { status: "connected", account: "acct", team: [synced(false)], boardAsks: [], states: {} },
+    };
+    expect(shownTeam(both, null).map((t) => [t.host, t.row.name])).toEqual([
+      ["mac", "Mira"],
+      ["mac", "Noa"],
+    ]);
+    const first = { studio: both.studio, mac: both.mac };
+    expect(shownTeam(first, null).map((t) => [t.host, t.row.name])).toEqual([
+      ["mac", "Mira"],
+      ["mac", "Noa"],
+    ]);
+    // Of another account, it is another teammate.
+    const apart = { ...both, studio: { ...both.studio, account: "else" } };
+    expect(shownTeam(apart, null).map((t) => t.host)).toEqual(["mac", "mac", "studio"]);
+  });
+
   it("keeps a host of another account out", () => {
     const other = { ...hosts, studio: { ...hosts.studio, account: "else" } };
     expect(shownTeam(other, { host: "mac", id: "w1", account: "acct" }).map((t) => t.row.name)).toEqual(["Mira", "Quinn"]);
@@ -38,6 +58,13 @@ describe("a teammate's page", () => {
     expect(teammateLine({ role: "QA", reports_to: "t1" }, team)).toBe("QA · reports to Mira");
     expect(teammateLine({ role: "CTO", reports_to: null }, team)).toBe("CTO · reports to you");
     expect(teammateLine({ role: "QA", reports_to: "gone" }, team)).toBe("QA · reports to you");
+  });
+
+  it("says where a teammate runs, or what its home waits for, where its chat would start (X127)", () => {
+    expect(chatWaitLine(mate({ paused: true, runs_here: false, home_name: "Air" }))).toBe("Mira is paused. Resume to chat.");
+    expect(chatWaitLine(mate({ home: "w-air", home_name: "Air", runs_here: false }))).toBe("Runs on Air");
+    expect(chatWaitLine(mate({ home_wait: "central", runs_here: false }))).toBe("Waiting for the central host");
+    expect(chatWaitLine(mate({}))).toBe("Starting Mira's chat…");
   });
 
   it("has four tabs", () => {
