@@ -29,7 +29,7 @@ use crate::terminal::{TerminalManager, expand_home};
 
 mod account;
 mod team_sync;
-pub use account::{AccessOnLog, RoutineOnLog, TeamOnLog, TeammateOnLog, WorkerSettings, account_git_field, new_routine_id};
+pub use account::{AccessOnLog, RoutineOnLog, RoutinesEdit, TeamOnLog, TeammateOnLog, WorkerSettings, account_git_field, new_routine_id};
 
 const STATE_VERSION: u32 = 3;
 /// How many sessions' PRs are looked up on GitHub at once, whichever app or
@@ -3006,7 +3006,8 @@ impl SessionManager {
     pub fn team_set(&self, t: TerminalId, req: methods::TeamSet, bin: &Path) -> Result<methods::TeamSetDone> {
         let (ws, by) = self.team_editor(t, &req.token)?;
         let mate = self.teammate_named(&ws, &req.teammate)?;
-        let mut change = req.changes;
+        // One routine by its id is shown and split as the whole list it makes.
+        let mut change = crate::team::with_whole_routines(req.changes, &mate)?;
         change.id = mate.id.clone();
         // Projects and the teammate it reports to, by name.
         if let Some(given) = change.project_ids.take() {

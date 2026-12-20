@@ -231,7 +231,13 @@ impl SessionManager {
             keys.extend(on_log.into_iter().filter(|k| !known.contains(k) && !keys.contains(k)).collect::<Vec<_>>());
             fields.insert("projects".into(), json!(keys));
         }
-        self.update_on_log(&now.id, &fields, req.paused, req.routines.clone())?;
+        let routines = match (req.routines.clone(), req.routine.clone(), req.delete_routine.clone()) {
+            (Some(_), Some(_), _) | (Some(_), _, Some(_)) => bail!("routines are changed one at a time or as a whole list, not both"),
+            (Some(all), None, None) => Some(RoutinesEdit::Whole(all)),
+            (None, None, None) => None,
+            (None, set, delete) => Some(RoutinesEdit::One { set, delete }),
+        };
+        self.update_on_log(&now.id, &fields, req.paused, routines)?;
         if req.write_dirs.is_some() || req.raise_today.is_some() {
             self.team.update(TeamUpdate { id: now.id.clone(), write_dirs: req.write_dirs.clone(), raise_today: req.raise_today, ..Default::default() })?;
         }

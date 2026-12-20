@@ -189,6 +189,45 @@ async fn a_synced_team_is_the_same_on_every_host_and_its_access_is_its_homes() {
     assert!(e.contains(&format!("Mira runs on {BOOK_NAME}")), "{e}");
 }
 
+/// X127: the app changes a synced teammate's routines one at a time, by
+/// id. A routine made on another host after the app read the list is not
+/// deleted by an edit of a different routine, as a whole list from that
+/// view would.
+#[tokio::test]
+async fn a_routine_made_on_another_host_after_the_app_loaded_is_not_deleted_by_an_edit_of_another() {
+    let (mini, book, air, ws) = account().await;
+    let _: Value = mini.call("team.set_sync", json!({ "workspace": ws, "enabled": true })).await;
+    within(LONG, "team sync on the MacBook", || async {
+        let wiki: Value = book.call("team.wiki", json!({ "workspace": ws })).await;
+        wiki["team_sync"] == json!(true)
+    })
+    .await;
+    let mira = hire(&book, &ws, "Mira", "").await;
+    let routine = |id: &str, name: &str, at: &str| json!({ "id": id, "name": name, "on": true, "when": { "kind": "schedule", "at": at }, "text": "Post the board.", "working_days": false });
+    // The MacBook's app adds a stand-up, and its view is that list.
+    let view: Teammate = book.call("team.update", json!({ "id": mira.id, "routine": routine("", "Stand-up", "9:00") })).await;
+    let standup = view.routines[0].id.clone();
+    listed_when(&air, &mira.id, "the stand-up on the Air", |t| t.routines.len() == 1).await;
+    // The Air makes a retro after that, which reaches the MacBook's daemon.
+    let _: Teammate = air.call("team.update", json!({ "id": mira.id, "routine": routine("", "Retro", "16:00") })).await;
+    listed_when(&book, &mira.id, "the retro on the MacBook", |t| t.routines.len() == 2).await;
+    // The MacBook's app, from its old view, changes the stand-up.
+    let _: Teammate = book.call("team.update", json!({ "id": mira.id, "routine": routine(&standup, "Stand-up", "10:00") })).await;
+    for d in [&mini, &book, &air] {
+        let t = listed_when(d, &mira.id, "both routines, the stand-up at 10:00", |t| {
+            let got: Vec<(String, String)> = t.routines.iter().map(|r| (r.name.clone(), serde_json::to_value(&r.when).unwrap()["at"].as_str().unwrap_or_default().to_string())).collect();
+            got == [("Stand-up".to_string(), "10:00".to_string()), ("Retro".to_string(), "16:00".to_string())]
+        })
+        .await;
+        assert_eq!(t.routines[0].id, standup);
+    }
+    // A delete by id takes that one routine only.
+    let _: Teammate = air.call("team.update", json!({ "id": mira.id, "delete_routine": standup })).await;
+    for d in [&mini, &book, &air] {
+        listed_when(d, &mira.id, "the retro alone", |t| t.routines.iter().map(|r| r.name.as_str()).collect::<Vec<_>>() == ["Retro"]).await;
+    }
+}
+
 /// X127, X132: routines edited on two members are both kept; a pause from
 /// the Air stops the teammate's running chat on the MacBook, its home; a
 /// resume is its home's; a let-go from the Air removes it everywhere and

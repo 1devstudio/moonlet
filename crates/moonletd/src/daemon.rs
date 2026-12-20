@@ -845,7 +845,7 @@ pub(crate) const PHONE_METHODS: &[&str] = &[
 /// teammate's chat and of its sessions, the folders it writes in, its
 /// connectors, its projects once hired, and who it is.
 const PHONE_TEAM_HIRE: &[&str] = &["workspace", "name", "role", "instructions", "color", "project_ids", "all_projects"];
-const PHONE_TEAM_UPDATE: &[&str] = &["id", "paused", "routines", "max_sessions", "spend_per_day", "raise_today", "board_changes", "reports_to"];
+const PHONE_TEAM_UPDATE: &[&str] = &["id", "paused", "routines", "routine", "delete_routine", "max_sessions", "spend_per_day", "raise_today", "board_changes", "reports_to"];
 /// What a phone's `channel.update` carries (X147): not the channel's
 /// projects, nor a field added later.
 const PHONE_CHANNEL_UPDATE: &[&str] = &["id", "name", "goal", "teammates"];

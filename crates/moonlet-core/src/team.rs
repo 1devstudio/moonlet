@@ -486,7 +486,7 @@ impl Team {
     pub fn would_update(&self, mut req: TeamUpdate) -> Result<Teammate> {
         let saved = self.saved.lock().unwrap();
         let t = saved.teammates[position(&saved.teammates, &req.id)?].clone();
-        req.routines = None;
+        (req.routines, req.routine, req.delete_routine) = (None, None, None);
         if let Some(usd) = req.raise_today.take() {
             if dollars(usd)? == 0.0 {
                 bail!("a limit is a number of dollars");
@@ -1076,7 +1076,13 @@ fn changed(teammates: &[Teammate], mut t: Teammate, req: TeamUpdate, made_before
         t.reports_to = if boss.is_empty() { None } else { Some(boss) };
         reports_without_a_circle(teammates, &t)?;
     }
-    if let Some(given) = req.routines {
+    let routines = match (req.routines, req.routine, req.delete_routine) {
+        (Some(_), Some(_), _) | (Some(_), _, Some(_)) => bail!("routines are changed one at a time or as a whole list, not both"),
+        (Some(all), None, None) => Some(all),
+        (None, None, None) => None,
+        (None, set, delete) => Some(crate::routines::edited(&t.routines, set, delete.as_deref())?),
+    };
+    if let Some(given) = routines {
         let now = crate::paths::now_ms();
         let mut made = *made_before;
         t.routines = crate::routines::clean(given, &t.routines, now, || {
@@ -1448,6 +1454,22 @@ pub fn split_update(mut u: TeamUpdate, t: &Teammate) -> (TeamUpdate, Option<Team
         _ => true,
     };
     (now, left.then_some(u))
+}
+
+/// `u` with one routine added, changed or deleted by its id (`routine`,
+/// `delete_routine`) made the whole list it gives on teammate `t` (X127,
+/// X141): an agent's change is shown to the user, and split, as a whole
+/// list, so no routine change goes unseen on an ask card.
+pub fn with_whole_routines(mut u: TeamUpdate, t: &Teammate) -> Result<TeamUpdate> {
+    let (set, delete) = (u.routine.take(), u.delete_routine.take());
+    if set.is_none() && delete.is_none() {
+        return Ok(u);
+    }
+    if u.routines.is_some() {
+        bail!("routines are changed one at a time or as a whole list, not both");
+    }
+    u.routines = Some(crate::routines::edited(&t.routines, set, delete.as_deref())?);
+    Ok(u)
 }
 
 /// The fields `u` changes, by name, in a fixed order.
@@ -2056,6 +2078,24 @@ mod tests {
         );
     }
 
+    /// X127, X141: an agent's change of one routine by its id is asked of
+    /// the user as the whole list it makes, with the routine's text, so
+    /// none goes unseen on the card.
+    #[test]
+    fn an_agents_change_of_one_routine_is_shown_on_the_ask_card() {
+        let team = Team::load(tempfile::tempdir().unwrap().path().join("team.json"));
+        let t = team.hire(mira(), "t1".into(), 1).unwrap();
+        let standup = Routine { id: String::new(), name: "Standup".into(), on: true, when: moonlet_proto::types::RoutineWhen::Schedule { at: "9:00".into() }, text: "Post the board".into(), working_days: true, since: 0, last_ran: None };
+        let t = team.update(TeamUpdate { id: t.id, routines: Some(vec![standup.clone()]), chat_mode: Some("auto".into()), ..Default::default() }).unwrap();
+        let retro = Routine { name: "Retro".into(), text: "Run the retro".into(), ..standup };
+        let u = with_whole_routines(TeamUpdate { id: "t1".into(), routine: Some(retro), ..Default::default() }, &t).unwrap();
+        let (_, later) = split_update(u, &t);
+        assert_eq!(ask_lines(&t, &later.expect("a strong teammate's routines wait"), &|id: &str| id.to_string()), ["Routines: Standup → Standup, Retro", "Routine Retro:\nRun the retro"]);
+        let u = with_whole_routines(TeamUpdate { id: "t1".into(), delete_routine: Some("r1".into()), ..Default::default() }, &t).unwrap();
+        let (_, later) = split_update(u, &t);
+        assert_eq!(ask_lines(&t, &later.unwrap(), &|id: &str| id.to_string()), ["Routines: Standup → none"]);
+    }
+
     /// X141: on a teammate that already does much unasked, what steers it
     /// (its instructions, its routines, being woken from a pause) waits for
     /// the user too; on any other it changes at once.
@@ -2294,6 +2334,29 @@ mod tests {
         team.routine_skipped("t1", "r1", &day, 7_000).unwrap();
         let t = team.get("t1").unwrap();
         assert_eq!((t.skipped_today, t.routines[0].last_ran), (vec!["Morning stand-up".to_string()], Some(7_000)));
+    }
+
+    /// X127: one routine is added, changed or deleted by its id, and the
+    /// others stay as the team holds them, not as the app last read them.
+    #[test]
+    fn one_routine_is_added_changed_or_deleted_by_its_id_and_the_others_stay() {
+        use moonlet_proto::types::{Routine, RoutineWhen};
+        let (_dir, team) = team();
+        team.hire(mira(), "t1".into(), 1_000).unwrap();
+        let routine = |id: &str, name: &str, at: &str| Routine { id: id.into(), name: name.into(), on: true, when: RoutineWhen::Schedule { at: at.into() }, text: "Post the board.".into(), working_days: false, since: 0, last_ran: None };
+        let t = team.update(TeamUpdate { id: "t1".into(), routine: Some(routine("", "Stand-up", "9:00")), ..Default::default() }).unwrap();
+        assert_eq!(t.routines.iter().map(|r| (r.id.as_str(), r.name.as_str())).collect::<Vec<_>>(), [("r1", "Stand-up")]);
+        team.update(TeamUpdate { id: "t1".into(), routine: Some(routine("", "Retro", "16:00")), ..Default::default() }).unwrap();
+        let t = team.update(TeamUpdate { id: "t1".into(), routine: Some(routine("r1", "Stand-up", "10:00")), ..Default::default() }).unwrap();
+        let shown = |t: &Teammate| t.routines.iter().map(|r| (r.id.clone(), r.name.clone(), serde_json::to_value(&r.when).unwrap()["at"].as_str().unwrap().to_string())).collect::<Vec<_>>();
+        assert_eq!(shown(&t), [("r1".into(), "Stand-up".into(), "10:00".into()), ("r2".into(), "Retro".into(), "16:00".into())]);
+        let t = team.update(TeamUpdate { id: "t1".into(), delete_routine: Some("r1".into()), ..Default::default() }).unwrap();
+        assert_eq!(shown(&t), [("r2".into(), "Retro".into(), "16:00".into())]);
+        // A routine deleted meanwhile is not made again by a change of it.
+        let e = team.update(TeamUpdate { id: "t1".into(), routine: Some(routine("r1", "Stand-up", "11:00")), ..Default::default() }).unwrap_err();
+        assert_eq!(e.to_string(), "that routine is no longer there");
+        let e = team.update(TeamUpdate { id: "t1".into(), routines: Some(vec![]), delete_routine: Some("r2".into()), ..Default::default() }).unwrap_err();
+        assert_eq!(e.to_string(), "routines are changed one at a time or as a whole list, not both");
     }
 
     #[test]

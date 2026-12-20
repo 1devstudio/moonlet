@@ -2753,6 +2753,14 @@ pub struct TeamUpdate {
     /// Its routines, as a whole (X132).
     #[serde(default)]
     pub routines: Option<Vec<crate::types::Routine>>,
+    /// One routine added, with an empty id, or changed, by its id (X127):
+    /// the others stay as the daemon holds them, so a routine made on
+    /// another host after the app read the list is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine: Option<crate::types::Routine>,
+    /// One routine deleted, by its id (X127); the others stay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_routine: Option<String>,
     /// Its limits (X132): 0 is no limit.
     #[serde(default)]
     pub max_sessions: Option<u32>,

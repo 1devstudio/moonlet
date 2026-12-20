@@ -717,12 +717,23 @@ fn resumed_now(now_log: &Log, log: &mut Log, me: &str, id: &str) -> Result<Vec<C
     Ok(vec![log.set(at, TEAMMATE_ACCESS, id, "resumed_at", json!(at))])
 }
 
+/// How one edit of an app changes a teammate's routines (X127, X132).
+#[derive(Debug, Clone, PartialEq)]
+pub enum RoutinesEdit {
+    /// The whole list, as the app listed it: a routine left out is
+    /// deleted, so it fits only a list read just now.
+    Whole(Vec<moonlet_proto::types::Routine>),
+    /// One routine added (an empty id) or changed by its id, and one
+    /// deleted by its id: every other routine stays as the log holds it.
+    One { set: Option<moonlet_proto::types::Routine>, delete: Option<String> },
+}
+
 /// Teammate `id`'s routines `given`, the whole list as the app sends it,
 /// set in `log` against those it has in `now_log` (X132): checked and
 /// numbered as [`crate::routines::clean`] does, with [`new_routine_id`]
 /// for a new one. A new routine is made, a kept one gets the fields that
 /// differ, and one not given is deleted.
-fn routines_changed(now_log: &Log, log: &mut Log, id: &str, given: Vec<moonlet_proto::types::Routine>) -> Result<Vec<Change>> {
+fn routines_changed(now_log: &Log, log: &mut Log, id: &str, edit: RoutinesEdit) -> Result<Vec<Change>> {
     let team = team_in(now_log);
     let t = team.teammates.iter().find(|t| t.id == id).with_context(|| format!("no teammate {id}"))?;
     let kept: Vec<moonlet_proto::types::Routine> = t
@@ -730,6 +741,10 @@ fn routines_changed(now_log: &Log, log: &mut Log, id: &str, given: Vec<moonlet_p
         .iter()
         .map(|r| moonlet_proto::types::Routine { id: r.id.clone(), name: r.name.clone(), on: r.on, when: r.when.clone(), text: r.text.clone(), working_days: r.working_days, since: r.since, last_ran: None })
         .collect();
+    let given = match edit {
+        RoutinesEdit::Whole(all) => all,
+        RoutinesEdit::One { set, delete } => crate::routines::edited(&kept, set, delete.as_deref())?,
+    };
     let now = now_ms();
     let wanted = crate::routines::clean(given, &kept, now, new_routine_id)?;
     let mut changes = Vec::new();
@@ -1919,13 +1934,15 @@ impl SessionManager {
     /// (X127, X132), in one batch: its `fields` as
     /// [`Self::update_teammate_on_log`] sets them, a pause or a resume as
     /// [`Self::pause_on_log`] and [`Self::resume_on_log`] do, and its
-    /// `routines`, the whole list as the app sends it, against those the
-    /// log holds: a new one (an empty id, or one the log does not hold for
-    /// it) gets [`new_routine_id`], a changed one gets the fields that
-    /// changed, and one left out is deleted. Its `since` moves as
+    /// `routines`: the whole list as an app sends it, or one routine
+    /// edited by its id ([`RoutinesEdit`]) against those the log holds
+    /// then. Either goes on the log as a diff against those the log holds:
+    /// a new one (an empty id, or one the log does not hold for it) gets
+    /// [`new_routine_id`], a changed one gets the fields that changed, and
+    /// one left out is deleted. Its `since` moves as
     /// [`crate::routines::clean`] moves it. When one part is refused,
     /// nothing is set.
-    pub fn update_on_log(&self, id: &str, fields: &serde_json::Map<String, Value>, paused: Option<bool>, routines: Option<Vec<moonlet_proto::types::Routine>>) -> Result<()> {
+    pub fn update_on_log(&self, id: &str, fields: &serde_json::Map<String, Value>, paused: Option<bool>, routines: Option<RoutinesEdit>) -> Result<()> {
         if fields.contains_key("workspace") {
             bail!("a teammate's workspace is fixed at its hire");
         }
@@ -5449,7 +5466,7 @@ mod tests {
         hire(&book, "t1", "ws", "Mira", serde_json::json!({}));
         let none = fields(serde_json::json!({}));
         let list = vec![app_routine("", "Standup", "9:00", "Post the board"), app_routine("", "Retro", "16:00", "Run the retro")];
-        book.update_on_log("t1", &none, None, Some(list)).unwrap();
+        book.update_on_log("t1", &none, None, Some(super::RoutinesEdit::Whole(list))).unwrap();
         sync_all(&mini, &book, &air);
         let made = on_log(&air, "t1").unwrap().routines;
         let ids: Vec<&str> = made.iter().map(|r| r.id.as_str()).collect();
@@ -5459,7 +5476,7 @@ mod tests {
 
         let before = air.own_log().unwrap().1;
         let list = vec![app_routine(&standup, "Standup", "9:00", "Post the board in #eng"), app_routine("", "Demo", "15:00", "Demo the week")];
-        air.update_on_log("t1", &none, None, Some(list)).unwrap();
+        air.update_on_log("t1", &none, None, Some(super::RoutinesEdit::Whole(list))).unwrap();
         assert_eq!(written_since(&air, before, &standup), ["text"]);
         assert_eq!(written_since(&air, before, &retro), ["deleted"]);
         sync_all(&mini, &book, &air);
@@ -5472,6 +5489,35 @@ mod tests {
         }
     }
 
+    /// X127: one routine added, changed or deleted by its id goes on the
+    /// log against the routines the log holds then, so a routine another
+    /// Mac made meanwhile is kept, and a change of one deleted meanwhile is
+    /// refused rather than made again.
+    #[tokio::test]
+    async fn one_routine_changed_by_its_id_keeps_the_routines_another_mac_made() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        hire(&book, "t1", "ws", "Mira", serde_json::json!({}));
+        let none = fields(serde_json::json!({}));
+        let one = |set: Option<moonlet_proto::types::Routine>, delete: Option<&str>| Some(super::RoutinesEdit::One { set, delete: delete.map(String::from) });
+        book.update_on_log("t1", &none, None, one(Some(app_routine("", "Standup", "9:00", "Post the board")), None)).unwrap();
+        sync_all(&mini, &book, &air);
+        let standup = on_log(&air, "t1").unwrap().routines[0].id.clone();
+        air.update_on_log("t1", &none, None, one(Some(app_routine("", "Retro", "16:00", "Run the retro")), None)).unwrap();
+        sync_all(&mini, &book, &air);
+        book.update_on_log("t1", &none, None, one(Some(app_routine(&standup, "Standup", "9:00", "Post the board in #eng")), None)).unwrap();
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            let got: Vec<(String, String)> = on_log(m, "t1").unwrap().routines.iter().map(|r| (r.name.clone(), r.text.clone())).collect();
+            assert_eq!(got, [("Standup".to_string(), "Post the board in #eng".to_string()), ("Retro".to_string(), "Run the retro".to_string())]);
+        }
+        air.update_on_log("t1", &none, None, one(None, Some(&standup))).unwrap();
+        sync_all(&mini, &book, &air);
+        let names: Vec<String> = on_log(&book, "t1").unwrap().routines.iter().map(|r| r.name.clone()).collect();
+        assert_eq!(names, ["Retro"]);
+        let e = book.update_on_log("t1", &none, None, one(Some(app_routine(&standup, "Standup", "10:00", "Post the board")), None)).unwrap_err();
+        assert_eq!(e.to_string(), "that routine is no longer there");
+    }
+
     /// X127: a change of fields, a pause and routines goes on the log in one
     /// batch, so one refused part writes none of it.
     #[tokio::test]
@@ -5480,7 +5526,7 @@ mod tests {
         hire(&book, "t1", "ws", "Mira", serde_json::json!({}));
         sync_all(&mini, &book, &air);
         let before = air.own_log().unwrap().1;
-        let routines = Some(vec![app_routine("", "Standup", "9:00", "Post the board")]);
+        let routines = Some(super::RoutinesEdit::Whole(vec![app_routine("", "Standup", "9:00", "Post the board")]));
         let e = air.update_on_log("t1", &fields(serde_json::json!({ "role": "Lead", "spend_per_day": 5 })), Some(true), routines).unwrap_err();
         assert_eq!(e.to_string(), "only book, Mira's home, or the central host mini changes its spend_per_day");
         assert_eq!(air.own_log().unwrap().1, before);
