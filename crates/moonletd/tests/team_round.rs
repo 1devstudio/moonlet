@@ -261,3 +261,55 @@ async fn a_mac_asleep_through_a_hire_and_an_edit_catches_up_on_wake() {
     listed_when(&air, &noa.id, "the hire on the Air after its wake", |t| t.home.as_deref() == Some(BOOK)).await;
     listed_when(&air, &mira.id, "the edit on the Air after its wake", |t| t.instructions == "Review every PR.").await;
 }
+
+/// X127 (decisions 1, 4, 5 and 7): the central host moves a teammate's
+/// home at the user's choice while its old home is offline (its daemon
+/// stopped, its chat left running). A stale home number is refused. The
+/// move's answer says the old Mac may still run the teammate until it next
+/// links; the new home waits for the user's confirmation on that Mac, with
+/// no write folders. As the old home links again, its chat there stops at
+/// once, and it lists the teammate as running on the new home.
+#[tokio::test]
+async fn a_home_moved_while_its_old_home_is_offline_stops_there_as_it_links_again() {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+    let (mini, book, air, ws) = account().await;
+    let _: Value = mini.call("team.set_sync", json!({ "workspace": ws, "enabled": true })).await;
+    within(LONG, "team sync on the MacBook", || async {
+        let wiki: Value = book.call("team.wiki", json!({ "workspace": ws })).await;
+        wiki["team_sync"] == json!(true)
+    })
+    .await;
+    let mira = hire(&book, &ws, "Mira", "run a command").await;
+    listed_when(&book, &mira.id, "Mira's home confirmed on the MacBook", |t| t.runs_here && t.home_epoch == 1).await;
+    listed_when(&mini, &mira.id, "Mira on the central host", |t| t.home.as_deref() == Some(BOOK)).await;
+    let chat: Value = book.call("team.chat", json!({ "id": mira.id })).await;
+    let chat = chat["chat"].as_u64().unwrap() as u32;
+    within(LONG, "the chat asks", || async { chat_state(&book, chat).await.is_some_and(|s| s["pending"].as_array().is_some_and(|p| p.len() == 1)) }).await;
+
+    let pid = Pid::from_raw(book.child.id() as i32);
+    kill(pid, Signal::SIGSTOP).unwrap();
+    within(LONG, "the MacBook offline on the central host", || async {
+        let linked: Vec<Value> = mini.call("worker.list", json!({})).await;
+        !linked.iter().any(|w| w["id"] == json!(BOOK))
+    })
+    .await;
+    let e = mini.try_call("team.move_home", json!({ "teammate": mira.id, "to": AIR, "epoch": 0 })).await.unwrap_err();
+    assert!(e.starts_with("stale") && e.contains("Mira's home moved meanwhile"), "{e}");
+    let moved: moonlet_proto::methods::TeamMoved = mini.call("team.move_home", json!({ "teammate": mira.id, "to": AIR, "epoch": 1 })).await;
+    assert_eq!((moved.teammate.home.as_deref(), moved.teammate.home_epoch), (Some(AIR), 2));
+    assert_eq!(moved.note.as_deref(), Some("Alex's MacBook Pro is offline: it may still run Mira until it next links."));
+
+    let t = listed_when(&air, &mira.id, "the move on the Air", |t| t.home.as_deref() == Some(AIR)).await;
+    assert_eq!((t.home_wait, t.runs_here, t.write_dirs.len()), (Some(moonlet_proto::types::HomeWait::Confirm), false, 0));
+    let e = air.try_call("team.chat", json!({ "id": mira.id })).await.unwrap_err();
+    assert!(e.contains("Mira waits for your confirmation on this Mac"), "{e}");
+
+    kill(pid, Signal::SIGCONT).unwrap();
+    within(LONG, "its chat on the MacBook stops as it links again", || async { chat_state(&book, chat).await.is_none() }).await;
+    let t = listed_when(&book, &mira.id, "the new home on the MacBook", |t| t.home.as_deref() == Some(AIR)).await;
+    assert_eq!((t.runs_here, t.home_name.as_deref()), (false, Some(AIR_NAME)));
+
+    let t: Teammate = air.call("team.confirm_home", json!({ "id": mira.id, "epoch": 2 })).await;
+    assert_eq!((t.home_wait, t.runs_here), (None, true));
+}

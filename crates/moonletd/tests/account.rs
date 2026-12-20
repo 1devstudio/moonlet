@@ -2567,6 +2567,53 @@ async fn team_sync_is_the_moonlet_apps_alone() {
     assert_eq!(mini.try_call("team.set_sync", json!({ "workspace": ws, "enabled": false })).await.err(), None, "from the app");
 }
 
+/// X127 (decision 1): moving a teammate's home is the central host's, at
+/// the user's choice: from the moonlet app on it or a paired Mac's app,
+/// never the CLI or a teammate's chat, a phone, or a Mac's daemon over its
+/// worker link.
+#[tokio::test]
+async fn moving_a_teammates_home_is_the_moonlet_apps_alone() {
+    let (mini, addr) = central().await;
+    let move_it = json!({ "teammate": "t-none", "to": AIR, "epoch": 0 });
+    let mut cli = Client::connect(&mini.socket, "moonlet-cli").await.unwrap();
+    let e = cli.request::<_, Value>("team.move_home", move_it.clone()).await.unwrap_err();
+    assert!(e.to_string().contains("forbidden"), "from the CLI: {e}");
+    let phone = pair(&mini, &addr, "iPhone", DeviceKind::Phone).await;
+    let mut phone = raw(&addr, &phone, "moonlet-mobile").await;
+    assert_eq!(refused(&ask(&mut phone, 40, "team.move_home", move_it.clone()).await), Some("forbidden"), "from a phone");
+    let mut worker = member(&mini, &addr, AIR, "Alex's MacBook Air").await;
+    assert_eq!(refused(&ask(&mut worker, 40, "team.move_home", move_it.clone()).await), Some("forbidden"), "over a worker link");
+    let mac = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
+    let mut mac_app = raw(&addr, &mac, "moonlet-app").await;
+    let from_mac = ask(&mut mac_app, 40, "team.move_home", move_it.clone()).await;
+    assert!(refused(&from_mac).is_some_and(|c| c != "forbidden"), "from a paired Mac's app, only no such teammate: {from_mac:?}");
+    let e = mini.try_call("team.move_home", move_it).await.unwrap_err();
+    assert!(!e.contains("forbidden") && e.contains("no teammate t-none"), "from the app: {e}");
+}
+
+/// X127 (decision 7): confirming what a teammate may reach on its new
+/// home is the user's word on that Mac: the moonlet app on it alone, never
+/// a paired Mac's app, a phone, the CLI or a teammate's chat, or a Mac's
+/// daemon over its worker link.
+#[tokio::test]
+async fn confirming_a_moved_home_is_the_moonlet_app_on_that_mac_alone() {
+    let (mini, addr) = central().await;
+    let confirm = json!({ "id": "t-none", "epoch": 2 });
+    let mut cli = Client::connect(&mini.socket, "moonlet-cli").await.unwrap();
+    let e = cli.request::<_, Value>("team.confirm_home", confirm.clone()).await.unwrap_err();
+    assert!(e.to_string().contains("forbidden"), "from the CLI: {e}");
+    let phone = pair(&mini, &addr, "iPhone", DeviceKind::Phone).await;
+    let mut phone = raw(&addr, &phone, "moonlet-mobile").await;
+    assert_eq!(refused(&ask(&mut phone, 40, "team.confirm_home", confirm.clone()).await), Some("forbidden"), "from a phone");
+    let mut worker = member(&mini, &addr, AIR, "Alex's MacBook Air").await;
+    assert_eq!(refused(&ask(&mut worker, 40, "team.confirm_home", confirm.clone()).await), Some("forbidden"), "over a worker link");
+    let mac = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
+    let mut mac_app = raw(&addr, &mac, "moonlet-app").await;
+    assert_eq!(refused(&ask(&mut mac_app, 40, "team.confirm_home", confirm.clone()).await), Some("forbidden"), "from a paired Mac's app");
+    let e = mini.try_call("team.confirm_home", confirm).await.unwrap_err();
+    assert!(!e.contains("forbidden") && e.contains("no teammate t-none"), "from the app: {e}");
+}
+
 /// X142 9b (Kevin a500 item 1): turning team files on and purging a page
 /// are the moonlet app's alone, on the central host or from a paired
 /// Mac's app: never the CLI or a teammate's chat (both the local CLI),

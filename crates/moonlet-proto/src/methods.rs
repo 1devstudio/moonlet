@@ -137,6 +137,16 @@ pub const TEAM_SET_FILES: &str = "team.set_files";
 /// its team the same on every host of the account (X127, Step 2). The
 /// central host's alone, from the moonlet app on it or a paired Mac's app.
 pub const TEAM_SET_SYNC: &str = "team.set_sync";
+/// [`TeamMoveHome`] → [`TeamMoved`]: moves a synced teammate's home to
+/// another member Mac at the user's choice (X127, Step 2), from the home
+/// number the user saw; a stale one is refused as `stale`. The central
+/// host's alone, from the moonlet app on it or a paired Mac's app.
+pub const TEAM_MOVE_HOME: &str = "team.move_home";
+/// [`TeamConfirmHome`] → [`crate::types::Teammate`]: the user confirms, on
+/// the Mac that is now a teammate's home, what it may reach there, so it
+/// runs there (X127, Step 2). The moonlet app on that Mac alone, never a
+/// paired Mac's app.
+pub const TEAM_CONFIRM_HOME: &str = "team.confirm_home";
 /// [`TeamPurgeFolder`] → `true`: removes a page of a workspace's wiki, or
 /// the whole wiki, from moonlet's folders on every host for good (X142
 /// 9b). The central host's alone, from the moonlet app on it or a paired
@@ -2848,6 +2858,34 @@ pub struct TeamSetFiles {
 pub struct TeamSetSync {
     pub workspace: String,
     pub enabled: bool,
+}
+
+/// `team.move_home`: the teammate, the worker id of the member Mac that
+/// becomes its home, and the home number the user saw (`home_epoch`, 0
+/// with none).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamMoveHome {
+    pub teammate: String,
+    pub to: String,
+    pub epoch: u64,
+}
+
+/// `team.move_home`'s answer: the teammate as the central host lists it
+/// after the move, and, when its old home is offline, what that means.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TeamMoved {
+    pub teammate: crate::types::Teammate,
+    /// "<old home> is offline: it may still run <name> until it next
+    /// links." Absent while the old home is linked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// `team.confirm_home`: the teammate, and the home number confirmed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamConfirmHome {
+    pub id: String,
+    pub epoch: u64,
 }
 
 /// `team.purge_folder`: the workspace, and the page's path in its wiki

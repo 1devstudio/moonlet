@@ -243,6 +243,16 @@ impl SessionManager {
         self.team.get(&now.id).with_context(|| format!("no teammate {}", now.id))
     }
 
+    /// Moves synced teammate `id`'s home to member `to`, from home number
+    /// `epoch` (X127, [`Self::move_home`]), as this host, the central host,
+    /// does at the user's choice, and lists the team again. Gives the
+    /// teammate as this host lists it then.
+    pub fn move_teammate_home(&self, id: &str, to: &str, epoch: u64) -> Result<Teammate> {
+        self.move_home(id, to, epoch)?;
+        self.sync_team();
+        self.team.get(id).with_context(|| format!("no teammate {id} on this host"))
+    }
+
     /// The user confirms, on this Mac, what synced teammate `id` may reach
     /// here, its home the central host moved here at number `epoch` (X127):
     /// from then on its chat, its routines and its night run here. Kept on

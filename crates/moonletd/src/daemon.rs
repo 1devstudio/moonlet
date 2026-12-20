@@ -1205,7 +1205,7 @@ fn store_error(e: anyhow::Error) -> RpcError {
     {
         return RpcError::new("invalid_params", e.to_string());
     }
-    if e.is::<pages::Stale>() || e.is::<moonlet_core::team_memory::Stale>() {
+    if e.is::<pages::Stale>() || e.is::<moonlet_core::team_memory::Stale>() || e.is::<moonlet_core::team::StaleHome>() {
         return RpcError::new("stale", e.to_string());
     }
     // Said plainly, with no path: the canvas's did-not-load bar shows it,
@@ -1694,6 +1694,20 @@ impl Daemon {
             return app_only(conn, what);
         }
         Ok(())
+    }
+
+    /// After `teammate` moved to its home from `old` (X127), what
+    /// the user is told when the old home is a member this central host
+    /// does not reach now, or that said it is going to sleep: it hears of
+    /// the move only when it next links, and may run the teammate until
+    /// then.
+    fn old_home_offline(&self, old: Option<&str>, teammate: &moonlet_proto::types::Teammate) -> Option<String> {
+        let old = old.filter(|o| teammate.home.as_deref() != Some(*o) && *o != self.link.info().worker.id)?;
+        if self.workers.conn(old).is_some() && self.workers.said_asleep_at(old).is_none() {
+            return None;
+        }
+        let name = self.sessions.member_names().get(old).cloned().unwrap_or_else(|| old.to_string());
+        Some(format!("{name} is offline: it may still run {} until it next links.", teammate.name))
     }
 
     /// Refuses all but those who may change the worker link: the Mac's app,
@@ -3422,6 +3436,27 @@ impl Daemon {
                 let sessions = self.sessions.clone();
                 blocking(move || sessions.set_team_sync(&r.workspace, r.enabled)).await?;
                 ok(true)
+            }
+            // Where a teammate runs (X127): the central host's, at the
+            // user's choice in the moonlet app, never a cloud machine's.
+            m::TEAM_MOVE_HOME => {
+                self.app_or_paired_mac(conn, "where a teammate runs")?;
+                if conn.cloud.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err(RpcError::new("forbidden", "only the moonlet app moves a teammate's home"));
+                }
+                let r: m::TeamMoveHome = params(p)?;
+                let old = self.sessions.team_on_log().teammates.into_iter().find(|t| t.id == r.teammate).and_then(|t| t.home);
+                let sessions = self.sessions.clone();
+                let teammate = blocking(move || sessions.move_teammate_home(&r.teammate, &r.to, r.epoch)).await?;
+                ok(m::TeamMoved { note: self.old_home_offline(old.as_deref(), &teammate), teammate })
+            }
+            // What a teammate may reach on its new home (X127): the word
+            // of the user on that Mac, so its own app alone.
+            m::TEAM_CONFIRM_HOME => {
+                app_only(conn, "what a teammate may reach on this Mac")?;
+                let r: m::TeamConfirmHome = params(p)?;
+                let sessions = self.sessions.clone();
+                ok(blocking(move || sessions.confirm_teammate_home(&r.id, r.epoch)).await?)
             }
             m::HEAVY_APPROVE => {
                 self.app_or_paired_mac(conn, "heavy commands")?;
