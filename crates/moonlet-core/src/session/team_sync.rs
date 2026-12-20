@@ -446,6 +446,79 @@ mod tests {
         assert_eq!(counts(&h), before);
     }
 
+    /// Three at night three days on, in UTC, with its day and the day before.
+    fn night() -> (u64, String, String) {
+        let three = (crate::account::now_ms() / 86_400_000 + 3) * 86_400_000 + 3 * 3_600_000;
+        (three, crate::routines::day(three, 0), crate::routines::day(three - 86_400_000, 0))
+    }
+
+    fn put(m: &SessionManager, rel: &str, text: &str) {
+        let file = m.team_root().join(rel);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+
+    fn read(m: &SessionManager, rel: &str) -> Option<String> {
+        std::fs::read_to_string(m.team_root().join(rel)).ok()
+    }
+
+    /// X127: with team sync on, the night's `TEAM.md` and copies are the
+    /// central host's: it rebuilds `TEAM.md` from every teammate's synced
+    /// log of the day before, homes elsewhere included, keeps the night's
+    /// copy of `TEAM.md` and of each `MEMORY.md` it has, and asks no
+    /// teammate to update its notes: that is each home's.
+    #[tokio::test]
+    async fn with_team_sync_on_the_central_host_rebuilds_team_md_from_every_members_logs_and_keeps_the_copies() {
+        let h = hosts().await;
+        h.mini.set_cli(Path::new("/opt/moonlet"));
+        let (noa, ava) = (hire(&h.book, "Noa"), hire(&h.air, "Ava"));
+        let ws = ws(&h.mini);
+        h.mini.set_team_sync(&ws, true).unwrap();
+        h.sync();
+        let (three, today, yesterday) = night();
+        // As the team folder brought them from each home.
+        put(&h.mini, &format!(".shared/{ws}/TEAM.md"), "# Team\n");
+        put(&h.mini, &format!("{}/memory/MEMORY.md", noa.id), "Noa's notes.\n");
+        put(&h.mini, &format!("{}/memory/log/{yesterday}.md", noa.id), "Shipped ACME-187.\nTEAM: Staging is staging.acme.test\n");
+        put(&h.mini, &format!("{}/memory/log/{yesterday}.md", ava.id), "TEAM: Deploys need two reviews\n");
+        assert_eq!(h.mini.run_nightly(three, 0), 0, "no teammate runs here");
+        assert_eq!(read(&h.mini, &format!(".shared/{ws}/TEAM.md")).as_deref(), Some("# Team\n- Staging is staging.acme.test (from Noa)\n- Deploys need two reviews (from Ava)\n"));
+        assert_eq!(read(&h.mini, &format!(".shared/{ws}/history/{today}/TEAM.md")).as_deref(), Some("# Team\n"));
+        assert_eq!(read(&h.mini, &format!("{}/memory/history/{today}/MEMORY.md", noa.id)).as_deref(), Some("Noa's notes.\n"));
+        assert_eq!(read(&h.mini, &format!("{}/memory/MEMORY.md", ava.id)), None, "no MEMORY.md made for a teammate homed elsewhere");
+        assert_eq!(read(&h.mini, &format!("{}/memory/history/{today}/MEMORY.md", ava.id)), None, "nor a copy of none");
+        assert_eq!(h.mini.team.get(&noa.id).unwrap().chat, None);
+    }
+
+    /// X127: with team sync on, a member keeps no history and rebuilds no
+    /// `TEAM.md`, at night or on an edit or a night put back; the home
+    /// still asks its teammate to update its notes from its log.
+    #[tokio::test]
+    async fn with_team_sync_on_a_member_makes_no_history_and_its_teammate_is_still_asked_for_its_notes() {
+        let h = hosts().await;
+        h.book.set_cli(Path::new("/opt/moonlet"));
+        let noa = hire(&h.book, "Noa");
+        let ws = ws(&h.book);
+        h.mini.set_team_sync(&ws, true).unwrap();
+        h.sync();
+        let (three, today, yesterday) = night();
+        put(&h.book, &format!(".shared/{ws}/TEAM.md"), "# Team\n");
+        put(&h.book, &format!("{}/memory/MEMORY.md", noa.id), "Noa's notes.\n");
+        put(&h.book, &format!("{}/memory/log/{yesterday}.md", noa.id), "TEAM: Staging is staging.acme.test\n");
+        assert_eq!(h.book.run_nightly(three, 0), 1, "Noa is asked on its home");
+        assert!(h.book.team.get(&noa.id).unwrap().chat.is_some());
+        assert_eq!(read(&h.book, &format!(".shared/{ws}/TEAM.md")).as_deref(), Some("# Team\n"), "TEAM.md is the central host's to rebuild");
+        assert_eq!(read(&h.book, &format!("{}/memory/history/{today}/MEMORY.md", noa.id)), None);
+        // The user's edit of TEAM.md, and a night put back, keep no copy.
+        h.book.team_memory_write(&noa.id, "TEAM.md", "# Team\n- Mine (from you)\n", None).unwrap();
+        put(&h.book, &format!("{}/memory/history/2026-12-01/MEMORY.md", noa.id), "Older notes.\n");
+        h.book.team_memory_restore(&noa.id, "2026-12-01").unwrap();
+        assert_eq!(read(&h.book, &format!("{}/memory/MEMORY.md", noa.id)).as_deref(), Some("Older notes.\n"));
+        let history = |rel: &str| std::fs::read_dir(h.book.team_root().join(rel)).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(history(&format!(".shared/{ws}/history")), Vec::<String>::new());
+        assert_eq!(history(&format!("{}/memory/history", noa.id)), ["2026-12-01"]);
+    }
+
     /// X127: a teammate let go on any host is gone from the team folder's
     /// authors on every host, so its folder stops syncing, and stays on
     /// each host's disk.
