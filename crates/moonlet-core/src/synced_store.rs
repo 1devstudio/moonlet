@@ -97,21 +97,28 @@ pub static NO_AUTHORS: Authors = Authors { me: String::new(), central: String::n
 
 impl Authors {
     /// Whether `author`, a worker id, may offer a new version of `path` of
-    /// a folder of `kind`: its writer, and for a teammate's path any host
-    /// ever its home, so a version it sent before a move still counts.
+    /// a folder of `kind`: its writer, and for a teammate's path only its
+    /// home now. A former home's offer after a move is refused; it keeps
+    /// such edits back once it hears of the move ([`Authors::offers`]).
     pub fn may_offer(&self, kind: &FolderKind, path: &str, author: Option<&str>) -> bool {
         match (kind.writer)(path) {
             Writer::Any => true,
             Writer::Central => author.is_some_and(|a| !a.is_empty() && a == self.central),
-            Writer::Home(id) => author.is_some_and(|a| self.ever.get(id).is_some_and(|e| e.contains(a))),
+            Writer::Home(id) => author.is_some_and(|a| !a.is_empty() && self.home.get(id).is_some_and(|h| h == a)),
         }
     }
 
     /// Whether a version of `path` by `author` may be in the central
-    /// host's head: one it may offer, or the central host's own, as its
-    /// merges and copies set aside are.
+    /// host's head: one it may offer, the central host's own, as its
+    /// merges and copies set aside are, or for a teammate's path one by
+    /// any host ever its home, so a version sent before a move still
+    /// counts.
     pub fn may_hold(&self, kind: &FolderKind, path: &str, author: Option<&str>) -> bool {
-        author.is_some_and(|a| !a.is_empty() && a == self.central) || self.may_offer(kind, path, author)
+        let former_home = match (kind.writer)(path) {
+            Writer::Home(id) => author.is_some_and(|a| self.ever.get(id).is_some_and(|e| e.contains(a))),
+            _ => false,
+        };
+        author.is_some_and(|a| !a.is_empty() && a == self.central) || self.may_offer(kind, path, author) || former_home
     }
 
     /// Whether `path` of a folder of `kind` is in the folder of a teammate

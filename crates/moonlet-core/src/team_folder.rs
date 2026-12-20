@@ -866,6 +866,37 @@ mod tests {
         }
 
         #[test]
+        fn after_a_home_move_the_old_homes_offer_of_a_note_is_refused_the_new_homes_taken_and_its_older_version_still_reads() {
+            let mut c = Central::new();
+            let mut book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+            let (a, b) = (note("a.md"), note("b.md"));
+            book.write(&a, "before the move\n");
+            book.round(&mut c).unwrap();
+            // The central host moves the home to the Air. The MacBook has not
+            // heard, and offers a note: refused whole.
+            c.authors = authors("mini", "air", &["book", "air"]);
+            book.write(&b, "book's, after the move\n");
+            let e = book.round(&mut c).unwrap_err();
+            assert!(format!("{e:#}").contains("NotAllowed"), "{e:#}");
+            assert_eq!(c.paths(), [a.clone()]);
+            assert_eq!(c.receive("book.bbbbbb", &bundle("book.bbbbbb", &[(&b, b"book's\n")])), Err(Refused::NotAllowed));
+            // The Air's is taken.
+            let mut air = Host::new("air.cccccc", authors("air", "air", &["book", "air"]));
+            air.write(&b, "air's\n");
+            air.round(&mut c).unwrap();
+            assert_eq!(c.head.files[&b].blob, Some(sha(b"air's\n")));
+            // The MacBook's version from before the move reads on every
+            // member, the MacBook too once it hears of the move.
+            book.authors = authors("book", "air", &["book", "air"]);
+            let mut mini = Host::new("mini.aaaaaa", authors("mini", "air", &["book", "air"]));
+            for host in [&mut book, &mut air, &mut mini] {
+                host.round(&mut c).unwrap();
+                assert_eq!(host.read(&a).as_deref(), Some("before the move\n"));
+                assert_eq!(host.read(&b).as_deref(), Some("air's\n"));
+            }
+        }
+
+        #[test]
         fn a_day_log_past_ninety_days_and_a_name_not_in_ascii_stay_on_their_host_listed_as_not_synced() {
             let (mut c, at) = (Central::new(), now());
             let mut book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
@@ -1046,30 +1077,39 @@ mod tests {
             assert_eq!(c.paths(), [format!("gone/{ID}")]);
         }
 
-        /// The MacBook, Mira's old home, has not heard that her home moved
-        /// to the Air: both write her day log before either round.
-        fn moved_home_with_a_log(log: &str, first: &str) -> (Central, Host, Host, u64) {
+        /// Mira's day log `first`, written on the MacBook, her home, and
+        /// taken by the Air.
+        fn a_log_on_two_hosts(log: &str, first: &str) -> (Central, Host, Host, u64) {
             let (mut c, at) = (Central::new(), now());
             let mut book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
             book.write(log, first);
             book.round_at(&mut c, at).unwrap();
-            let mut air = Host::new("air.cccccc", authors("air", "air", &["book", "air"]));
+            let mut air = Host::new("air.cccccc", authors("air", "book", &["book"]));
             air.round_at(&mut c, at + 1).unwrap();
             assert_eq!(air.read(log).as_deref(), Some(first));
-            c.authors = authors("mini", "air", &["book", "air"]);
             (c, book, air, at)
+        }
+
+        /// Both edit the log. The MacBook's edit, the later, reaches the
+        /// central host first; then her home moves to the Air, whose edit
+        /// of the older version arrives after.
+        fn edit_then_move(c: &mut Central, book: &mut Host, air: &mut Host, at: u64) {
+            book.round_at(c, at + 3).unwrap();
+            c.authors = authors("mini", "air", &["book", "air"]);
+            book.authors = authors("book", "air", &["book", "air"]);
+            air.authors = authors("air", "air", &["book", "air"]);
+            air.round_at(c, at + 2).unwrap();
         }
 
         #[test]
         fn a_day_log_written_on_two_hosts_keeps_the_lines_of_both_and_a_line_removed_on_one_comes_back() {
             let log = format!("{ID}/memory/log/{}.md", day_ago(now(), 0));
-            let (mut c, mut book, mut air, at) = moved_home_with_a_log(&log, "- 09:00 started\n- 09:30 secret: hunter2\n");
+            let (mut c, mut book, mut air, at) = a_log_on_two_hosts(&log, "- 09:00 started\n- 09:30 secret: hunter2\n");
             // The MacBook removes a line and adds one; the Air adds its own.
             book.write(&log, "- 09:00 started\n- 10:00 book's line\n");
             air.write(&log, "- 09:00 started\n- 09:30 secret: hunter2\n- 11:00 air's line\n");
-            air.round_at(&mut c, at + 2).unwrap();
-            book.round_at(&mut c, at + 3).unwrap();
-            air.round_at(&mut c, at + 4).unwrap();
+            edit_then_move(&mut c, &mut book, &mut air, at);
+            book.round_at(&mut c, at + 4).unwrap();
             // Merged into the MacBook's edit, the later: each line only the
             // Air has goes after the line it followed there.
             let both = "- 09:00 started\n- 09:30 secret: hunter2\n- 11:00 air's line\n- 10:00 book's line\n";
@@ -1082,11 +1122,10 @@ mod tests {
         fn a_day_log_past_the_merges_line_cap_is_set_aside_not_merged() {
             let log = format!("{ID}/memory/log/{}.md", day_ago(now(), 0));
             let long: String = (0..5_001).map(|n| format!("- line {n}\n")).collect();
-            let (mut c, mut book, mut air, at) = moved_home_with_a_log(&log, &long);
+            let (mut c, mut book, mut air, at) = a_log_on_two_hosts(&log, &long);
             book.write(&log, &format!("{long}- book's line\n"));
             air.write(&log, &format!("{long}- air's line\n"));
-            air.round_at(&mut c, at + 2).unwrap();
-            book.round_at(&mut c, at + 3).unwrap();
+            edit_then_move(&mut c, &mut book, &mut air, at);
             let copies: Vec<String> = c.paths().into_iter().filter(|p| p.starts_with(&format!("{ID}/conflicts/"))).collect();
             assert_eq!(copies.len(), 1, "{:?}", c.paths());
             assert_eq!(c.head.files[&log].blob, Some(sha(format!("{long}- book's line\n").as_bytes())), "the later edit is kept whole");
