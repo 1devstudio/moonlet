@@ -169,6 +169,9 @@ pub struct Host {
     /// its workers every 10 s, so a long silence means it is gone even
     /// while the connection looks open (X89).
     heard: Mutex<std::time::Instant>,
+    /// When the daemon last answered one of this Mac's requests, or the
+    /// link connected: a link carrying bytes but no answers is stuck.
+    answered: Mutex<std::time::Instant>,
     batch: Mutex<Vec<u8>>,
     stop: watch::Sender<bool>,
     /// Kicks the reconnect loop to retry immediately.
@@ -237,6 +240,7 @@ impl Host {
             next_named: AtomicU32::new(1),
             connections: AtomicU64::new(0),
             heard: Mutex::new(std::time::Instant::now()),
+            answered: Mutex::new(std::time::Instant::now()),
             batch: Mutex::new(Vec::new()),
             stop,
             retry: tokio::sync::Notify::new(),
@@ -299,6 +303,12 @@ impl Host {
     /// How long since the daemon last sent anything on the link.
     pub fn silent_for(&self) -> Duration {
         self.heard.lock().unwrap().elapsed()
+    }
+
+    /// How long since the daemon last answered one of this Mac's requests,
+    /// or since the link connected if it answered none yet.
+    pub fn unanswered_for(&self) -> Duration {
+        self.answered.lock().unwrap().elapsed()
     }
 
     /// What answers the daemon's requests from now on (X41).
@@ -663,6 +673,7 @@ async fn run_link(
     *host.packs.lock().unwrap() = PackAssembler::default();
     *host.link.lock().unwrap() = Some(Link { tx, urgent });
     *host.heard.lock().unwrap() = std::time::Instant::now();
+    *host.answered.lock().unwrap() = std::time::Instant::now();
     host.connections.fetch_add(1, Ordering::SeqCst);
     // Fetch home for path display; ignore failures.
     let h2 = host.clone();
@@ -788,6 +799,7 @@ fn dispatch(host: &Arc<Host>, frame: Frame) -> Result<(), moonlet_proto::PackErr
             mut result,
             error,
         }) => {
+            *host.answered.lock().unwrap() = std::time::Instant::now();
             // Attach snapshots travel on the output stream, flagged as a reset,
             // so the webview sees them strictly before the live output after them.
             let attached = host.attaching.lock().unwrap().remove(&id).and_then(|sid| {

@@ -1283,11 +1283,27 @@ struct Network {
     /// Until when studio-mini's side carries nothing to the MacBook; what
     /// it sends meanwhile arrives after.
     held: std::sync::Arc<std::sync::Mutex<Option<tokio::time::Instant>>>,
+    /// Whether studio-mini's answers to the MacBook's requests are dropped,
+    /// all else it sends carried on; only on a network made by
+    /// [`Network::framed_to`], which reads what it carries frame by frame.
+    answers_lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// How many connections the MacBook made through it.
+    links: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Network {
     /// A network that carries each connection made to it on to `addr`.
     async fn to(addr: &str) -> Network {
+        Network::carrying(addr, false).await
+    }
+
+    /// [`Network::to`], reading what studio-mini sends frame by frame, so
+    /// that [`Network::lose_answers`] can drop its answers alone.
+    async fn framed_to(addr: &str) -> Network {
+        Network::carrying(addr, true).await
+    }
+
+    async fn carrying(addr: &str, framed: bool) -> Network {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let network = Network {
             addr: listener.local_addr().unwrap().to_string(),
@@ -1299,7 +1315,10 @@ impl Network {
             before: Default::default(),
             slow: Default::default(),
             held: Default::default(),
+            answers_lost: Default::default(),
+            links: Default::default(),
         };
+        let (answers_lost, links) = (network.answers_lost.clone(), network.links.clone());
         let (addr, cut, which, after, lose, dropped, before, slow, held) = (
             addr.to_string(),
             network.cut.clone(),
@@ -1313,8 +1332,10 @@ impl Network {
         );
         tokio::spawn(async move {
             while let Ok((member, _)) = listener.accept().await {
+                links.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if let Ok(central) = tokio::net::TcpStream::connect(&addr).await {
-                    tokio::spawn(carry(member, central, cut.clone(), which.clone(), after.clone(), lose.clone(), dropped.clone(), before.clone(), slow.clone(), held.clone()));
+                    let answers_lost = framed.then(|| answers_lost.clone());
+                    tokio::spawn(carry(member, central, cut.clone(), which.clone(), after.clone(), lose.clone(), dropped.clone(), before.clone(), slow.clone(), held.clone(), answers_lost));
                 }
             }
         });
@@ -1362,6 +1383,18 @@ impl Network {
         *self.held.lock().unwrap() = Some(tokio::time::Instant::now() + long);
     }
 
+    /// From now on, drops studio-mini's answers to the MacBook's requests
+    /// and carries all else it sends, its pings too: a link that keeps
+    /// talking but never answers.
+    fn lose_answers(&self) {
+        self.answers_lost.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// How many connections the MacBook made through it so far.
+    fn links(&self) -> u64 {
+        self.links.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Back up, the same network.
     fn cut_back(&self) {
         self.cut(false);
@@ -1387,6 +1420,7 @@ async fn carry(
     before: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
     slow: std::sync::Arc<std::sync::atomic::AtomicU64>,
     held: std::sync::Arc<std::sync::Mutex<Option<tokio::time::Instant>>>,
+    answers_lost: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) {
     use std::sync::atomic::Ordering::SeqCst;
     let has = |bytes: &[u8], w: &[u8]| bytes.windows(w.len()).any(|x| x == w);
@@ -1397,6 +1431,8 @@ async fn carry(
     let (mut from_central, mut to_central) = central.into_split();
     let (mut a, mut b) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
     let mut central_closed = false;
+    // Framed: what studio-mini sends, read whole frames at a time.
+    let mut frames = moonlet_proto::FrameDecoder::new();
     loop {
         tokio::select! {
             n = from_member.read(&mut a) => {
@@ -1424,6 +1460,23 @@ async fn carry(
             }
             n = from_central.read(&mut b), if !central_closed => match n {
                 Ok(n) if n > 0 => {
+                    let framed;
+                    let b: &[u8] = match &answers_lost {
+                        None => &b[..n],
+                        Some(lost) => {
+                            frames.push(&b[..n]);
+                            let mut out = Vec::new();
+                            while let Ok(Some(frame)) = frames.next_frame() {
+                                let answer = matches!(&frame, moonlet_proto::Frame::Json(moonlet_proto::Message::Response { id, .. }) if *id != 0);
+                                if !(answer && lost.load(SeqCst)) {
+                                    out.extend(moonlet_proto::encode_frame(&frame).unwrap());
+                                }
+                            }
+                            framed = out;
+                            &framed
+                        }
+                    };
+                    let n = b.len();
                     {
                         let mut before = before.lock().unwrap();
                         if before.as_ref().is_some_and(|w| has(&b[..n], w)) {
@@ -1445,7 +1498,8 @@ async fn carry(
                         }
                         // Slowed, a piece at a time with a pause after each.
                         let rate = slow.load(SeqCst);
-                        let piece = if rate == 0 { n } else { 8 * 1024 };
+                        // Framed, a read can leave nothing to carry yet.
+                        let piece = if rate == 0 { n.max(1) } else { 8 * 1024 };
                         for part in b[..n].chunks(piece) {
                             if to_member.write_all(part).await.is_err() {
                                 return;
@@ -5557,6 +5611,46 @@ async fn a_link_that_stays_silent_after_the_wake_is_made_again_before_agents_go_
     // The MacBook wakes on another network: the link from before the sleep
     // still looks up, but nothing it sends gets an answer, nor is it closed.
     taken_while_asleep_then_woken(Network::back_as_another).await;
+}
+
+#[tokio::test]
+async fn a_link_that_keeps_sending_but_answers_nothing_for_30_s_is_made_again() {
+    let origin = Origin::new();
+    // studio-mini pings every second, so the link never goes 2 s without
+    // bytes; the MacBook's wake waits up to 45 s for its answer.
+    let ping = [("MOONLET_WORKER_PING_MS", "1000")];
+    let wait = [("MOONLET_TEST_UNREACHABLE_MS", "45000")];
+    let (mini, addr, book) = agents_not_linked_as(&origin, false, None, &ping, &wait).await;
+    let network = Network::framed_to(&addr).await;
+    link_through(&book, &mini, &addr, &network.addr).await;
+    within(Duration::from_secs(30), "the MacBook linked", || async {
+        let info: Value = book.call("link.get", json!({})).await;
+        info["state"]["kind"] == json!("connected")
+    })
+    .await;
+    let _: Value = book.call("power.simulate", json!({ "event": "sleep" })).await;
+
+    // From now on studio-mini answers nothing, but its pings keep coming.
+    let before = network.links();
+    network.lose_answers();
+    let lost = std::time::Instant::now();
+    let made_again = async {
+        loop {
+            if network.links() > before {
+                return Some(lost.elapsed());
+            }
+            if lost.elapsed() > Duration::from_secs(50) {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let (_, took): (Value, _) = tokio::join!(book.call("power.simulate", json!({ "event": "wake" })), made_again);
+    let took = took.expect("the link was not made again within 50 s");
+    // Not at the first unanswered check 2 s in, as the pings show the link
+    // alive, but once 30 s passed since the last answer, which came during
+    // the sleep, before the answers were lost; plus up to one check of 2 s.
+    assert!(took >= Duration::from_secs(20) && took < Duration::from_secs(40), "made again after {took:?}");
 }
 
 /// The MacBook sleeps with its session's turn over, so it hands nothing
