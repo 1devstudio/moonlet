@@ -114,6 +114,12 @@ pub fn today() -> String {
     crate::routines::day(now, local_offset_s(now))
 }
 
+/// `HH:MM` of `ms` on this host's clock, as the app says a time today.
+pub fn clock(ms: u64) -> String {
+    let minute = ((ms / 1000) as i64 + local_offset_s(ms)).rem_euclid(86_400) / 60;
+    format!("{:02}:{:02}", minute / 60, minute % 60)
+}
+
 /// How many seconds east of UTC this host's time is at `now_ms`.
 pub fn local_offset_s(now_ms: u64) -> i64 {
     let t = (now_ms / 1000) as libc::time_t;
@@ -210,6 +216,10 @@ pub const GREET: &str = "Say hello in one line, then wait for the first request.
 pub struct Team {
     file: PathBuf,
     saved: Mutex<Saved>,
+    /// The members the central host does not reach now (X127), by worker
+    /// id: a teammate whose home is one runs nowhere until it is back. In
+    /// memory only, never in `team.json`.
+    away: Mutex<std::collections::BTreeMap<String, moonlet_proto::types::Away>>,
 }
 
 impl Team {
@@ -222,6 +232,7 @@ impl Team {
         Team {
             file,
             saved: Mutex::new(saved),
+            away: Mutex::default(),
         }
     }
 
@@ -230,18 +241,32 @@ impl Team {
         self.list_on(&today())
     }
 
-    /// [`Team::list`] for the day `today`.
+    /// [`Team::list`] for the day `today`. A synced teammate whose home is
+    /// another member that is away now says so (X127).
     pub fn list_on(&self, today: &str) -> Vec<Teammate> {
         let saved = self.saved.lock().unwrap();
+        let away = self.away.lock().unwrap();
         saved
             .teammates
             .iter()
             .map(|t| {
                 let mut t = with_spend(t.clone(), saved.spend.get(&t.id), today);
                 t.queue = saved.queue.iter().filter(|w| w.teammate == t.id).map(|w| w.shown.clone()).collect();
+                if let Some(a) = t.home.as_ref().and_then(|h| away.get(h)).filter(|_| !t.runs_here && t.home_wait.is_none()) {
+                    t.home_wait = Some(moonlet_proto::types::HomeWait::Away { since: a.since, asleep: a.asleep });
+                }
                 t
             })
             .collect()
+    }
+
+    /// Takes the members the central host does not reach now (X127).
+    /// Returns whether that changed.
+    pub fn set_away(&self, away: std::collections::BTreeMap<String, moonlet_proto::types::Away>) -> bool {
+        let mut was = self.away.lock().unwrap();
+        let changed = *was != away;
+        *was = away;
+        changed
     }
 
     /// Puts a session teammate `id` asked for at its limit in its queue
