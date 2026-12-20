@@ -251,3 +251,37 @@ async fn the_central_hosts_night_rebuilds_team_md_from_both_members_logs_and_it_
     }
     assert_eq!(team_md(&mini).as_deref(), Some(want));
 }
+
+/// X127: the central host is the one whose link names no central host.
+/// The MacBook, on its own, turns team sync on and hires Mira; then it is
+/// linked to a central host it cannot reach, so no central host has named
+/// it yet. Its night, twenty seconds later, rebuilds no `TEAM.md` and keeps
+/// no history, and it cannot turn team sync on for another workspace.
+#[tokio::test]
+async fn a_host_that_turned_team_sync_on_alone_makes_no_central_night_once_linked_to_a_central_host_it_cannot_reach() {
+    let (tz, east) = tz_at(3 * 3600 - 20);
+    let tz: &'static str = Box::leak(tz.into_boxed_str());
+    let timers: Vec<(&'static str, &'static str)> = FAST.iter().copied().chain([("TZ", tz)]).collect();
+    let started = now_ms();
+    let book = mac(BOOK, "Alex's MacBook Pro", &timers).await;
+    let ws: Vec<Value> = book.call("workspace.list", json!({})).await;
+    let ws = ws[0]["id"].as_str().unwrap().to_string();
+    let _: Value = book.call("team.set_sync", json!({ "workspace": ws, "enabled": true })).await;
+    let mira: Teammate = book.call("team.hire", json!({ "workspace": ws, "name": "Mira", "role": "Reviewer", "instructions": "" })).await;
+    let night_at = started + 20_000;
+    let (today, yesterday) = (moonlet_core::routines::day(night_at, east), moonlet_core::routines::day(night_at - 86_400_000, east));
+    let shared = book.home.path().join("team/.shared").join(&ws);
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::write(shared.join("TEAM.md"), "# Team\n").unwrap();
+    put(&book, &mira, &format!("memory/log/{yesterday}.md"), "TEAM: Staging is staging.acme.test\n");
+    let nowhere = format!("127.0.0.1:{}", free_port());
+    let _: Value = book.call("link.set", json!({ "central": { "name": "studio-mini", "addrs": [nowhere], "token": "0".repeat(64) } })).await;
+    let lab: Value = book.call("workspace.create", json!({ "name": "Lab", "color": "blue" })).await;
+    let refused = book.try_call("team.set_sync", json!({ "workspace": lab["id"], "enabled": true })).await.unwrap_err();
+    assert!(refused.contains("only the central host turns team sync on or off"), "{refused}");
+    assert!(now_ms() < night_at, "set up before three");
+    tokio::time::sleep(Duration::from_millis(night_at - now_ms()) + PAST_TWO_CHECKS).await;
+    assert_eq!(std::fs::read_to_string(shared.join("TEAM.md")).unwrap(), "# Team\n", "no TEAM.md rebuilt");
+    assert!(!shared.join("history").join(&today).join("TEAM.md").exists(), "no TEAM.md night kept");
+    assert!(!folder(&book, &mira).join("memory/history").join(&today).exists(), "no MEMORY.md night kept");
+}

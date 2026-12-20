@@ -1639,7 +1639,8 @@ impl SessionManager {
             let mut account = self.account.lock().unwrap();
             let a = account.as_mut().context("team sync is kept in the account")?;
             let me = log_owner(a.log.member()).context("this Mac is in no account")?;
-            if a.log.account().is_some_and(|central| central != me) {
+            // Also while a link to a central host waits for it to name this one.
+            if !self.central_here() || a.log.account().is_some_and(|central| central != me) {
                 bail!("only the central host turns team sync on or off");
             }
             if team_sync_enabled_in(&a.log, workspace) == enabled {
@@ -1763,11 +1764,12 @@ impl SessionManager {
         })
     }
 
-    /// Whether this host is its account's central host (X127): it shares
-    /// an account, and no other host is named its centre. As the switches
-    /// count it.
+    /// Whether this host is its account's central host (X127): its link
+    /// names no central host, it shares an account, and no other host is
+    /// named its centre. A host linked to a central host that has not named
+    /// it yet is none.
     pub fn is_central_host(&self) -> bool {
-        self.with_log(|log| log_owner(log.member()).is_some_and(|me| log.account().is_none_or(|central| central == me)))
+        self.central_here() && self.with_log(|log| log_owner(log.member()).is_some_and(|me| log.account().is_none_or(|central| central == me)))
     }
 
     /// The account's logs, each a member of a synced folder, and this
@@ -4068,6 +4070,7 @@ mod tests {
             expect(m);
         }
         // The central host updates, and a new member joins afterwards.
+        mini.set_central_here(true);
         mini.referee_permissions(None);
         let (_d, studio) = member("studio").await;
         studio.set_central_account(Some("mini".into()));
@@ -4095,6 +4098,7 @@ mod tests {
         air.referee_permissions(None);
         book.set_central_account(Some("mini".into()));
         air.set_central_account(Some("mini".into()));
+        mini.set_central_here(true);
         mini.referee_permissions(None);
         sync(&mini, &book);
         sync(&mini, &air);
@@ -5271,6 +5275,7 @@ mod tests {
         book.apply_account(vec![team_files_by_itself(&book, true)]);
         sync(&book, &mini);
         assert!(!mini.team_files_enabled("ws-1"));
+        mini.set_central_here(true);
         mini.referee_permissions(None);
         sync(&mini, &book);
         assert!(!mini.team_files_enabled("ws-1"));
@@ -5306,6 +5311,7 @@ mod tests {
         // Nothing referees yet: a setup approval counts from nobody.
         assert!(!mini.setup_approved(&shop(), "pnpm install"));
         // Refereeing makes nobody's setup approval its own...
+        mini.set_central_here(true);
         mini.referee_permissions(None);
         assert!(!mini.setup_approved(&shop(), "pnpm install"));
         // ...but the MacBook still asks, and taking it over counts.
@@ -5349,6 +5355,7 @@ mod tests {
         drop(mini);
         // studio-mini's link.json was made again, with a new worker id.
         let mini = reload(homes[0].path(), "mini2");
+        mini.set_central_here(true);
         mini.referee_permissions(None);
         assert!(mini.permissions_refereed());
         assert_eq!(mini.worker_settings().get("air"), None);
@@ -5676,6 +5683,7 @@ mod tests {
         for m in [&mini, &book] {
             assert_eq!(m.git_settings_over(Default::default()), Default::default());
         }
+        mini.set_central_here(true);
         mini.referee_permissions(None);
         sync(&mini, &book);
         for m in [&mini, &book] {
@@ -6035,6 +6043,7 @@ mod tests {
             let t = on_log(m, "t1").unwrap();
             assert_eq!((t.home, t.access.max_sessions, t.access.spend_per_day, t.access.edits_team), (None, Some(4), Some(20.0), false));
         }
+        mini.set_central_here(true);
         mini.referee_permissions(None);
         sync_all(&mini, &book, &air);
         for m in [&mini, &book, &air] {
@@ -6057,6 +6066,7 @@ mod tests {
         hired_by_hand(&book, t, "t1", "ws", "Mira");
         put(&air, t + 1, "teammate_access", "t1", "spend_per_day", serde_json::json!(500.0));
         sync_all(&mini, &book, &air);
+        mini.set_central_here(true);
         mini.referee_permissions(None);
         sync_all(&mini, &book, &air);
         assert!(mini.permissions_refereed());
@@ -7257,6 +7267,7 @@ mod tests {
         // Its clock is right again, and it starts refereeing: it makes the
         // approval its own, with the stamp it had, and its referee record
         // then stamps that copy again.
+        mini.set_central_here(true);
         mini.referee_permissions(None);
         let sent = sent.lock().unwrap().clone();
         let [batch] = sent.as_slice() else { panic!("one batch: {sent:?}") };
