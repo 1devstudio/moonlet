@@ -32,8 +32,10 @@ export interface MemoryRow {
 const ALWAYS: Record<string, string> = { "MEMORY.md": "own notes", "TEAM.md": "shared by team" };
 const base = (path: string) => path.slice(path.lastIndexOf("/") + 1).replace(/\.md$/, "");
 
-/** The Memory tab's sections. `today` and `yesterday` are days as `dayOf` writes them. */
-export function memoryRows(o: MemoryOverview, today: string, yesterday: string): { always: MemoryRow[]; logs: MemoryRow[]; notes: MemoryRow[] } {
+/** The Memory tab's sections. `today` and `yesterday` are days as `dayOf`
+ *  writes them. `notSynced` is what the teammate's folder keeps on this host
+ *  and never sends, shown as plain text. */
+export function memoryRows(o: MemoryOverview, today: string, yesterday: string): { always: MemoryRow[]; logs: MemoryRow[]; notes: MemoryRow[]; notSynced: string[] } {
   return {
     always: o.files.map((f) => ({ path: f.path, label: f.path, sub: `${ALWAYS[f.path] ?? ""} · ${sizeLabel(f)}` })),
     logs: o.logs.map((f) => {
@@ -41,6 +43,7 @@ export function memoryRows(o: MemoryOverview, today: string, yesterday: string):
       return { path: f.path, label: day === today ? "Today" : day === yesterday ? "Yesterday" : day, sub: `${sizeLabel(f)} characters` };
     }),
     notes: o.notes.map((f) => ({ path: f.path, label: base(f.path), sub: `${sizeLabel(f)} characters` })),
+    notSynced: o.not_synced ?? [],
   };
 }
 

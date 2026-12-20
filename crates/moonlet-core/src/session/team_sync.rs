@@ -464,6 +464,29 @@ mod tests {
         assert_eq!(std::fs::read_to_string(memory(&h.book)).unwrap(), "");
     }
 
+    /// X127: with team sync on, a teammate's Memory tab lists what its
+    /// folder keeps on this host and does not sync: a name that is not
+    /// ASCII, a day log past 90 days, an agent's folder.
+    #[tokio::test]
+    async fn a_teammates_memory_lists_the_files_its_folder_keeps_on_this_host() {
+        let h = hosts().await;
+        let noa = hire(&h.book, "Noa");
+        let dir = h.book.team_root().join(&noa.id);
+        let write = |rel: &str| {
+            let file = dir.join(rel);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "x\n").unwrap();
+        };
+        write("notes/caf\u{e9}.md");
+        write("notes/plan.md");
+        write("memory/log/2020-01-01.md");
+        write(".claude/settings.json");
+        assert_eq!(h.book.team_memory(&noa.id).unwrap().not_synced, Vec::<String>::new(), "team sync off: no file goes, none is listed");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        assert_eq!(h.book.team_memory(&noa.id).unwrap().not_synced, [".claude/", "memory/log/2020-01-01.md", "notes/caf\u{e9}.md"]);
+    }
+
     fn routine(name: &str, at: &str) -> moonlet_proto::types::Routine {
         moonlet_proto::types::Routine {
             id: String::new(),
