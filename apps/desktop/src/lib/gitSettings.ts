@@ -4,6 +4,7 @@
 
 import type { GitSettings, HostInfo, PullRequest, UnpushedWork } from "./protocol";
 import { tildePath } from "./profiles";
+import { withoutBidi } from "./teamWiki";
 
 export const DEFAULT_GIT_SETTINGS: GitSettings = {
   branch_prefix: "moonlet/",
@@ -31,6 +32,24 @@ export function gitSettingsOf(all: Record<string, GitSettings | null | undefined
 export function gitHosts(hosts: Record<string, HostInfo>): { id: string; label: string }[] {
   const remote = Object.values(hosts).filter((h) => h.remote && h.status === "connected");
   return [{ id: "local", label: "This Mac" }, ...remote.map((h) => ({ id: h.id, label: h.label || h.id }))];
+}
+
+/** The page's heading (X55): on a host in an account the branch prefix and
+ *  the archive settings are the account's (X127, Step 2). */
+export const gitHeading = (inAccount: boolean) =>
+  inAccount
+    ? "Branches, worktrees and archiving. The branch prefix is the same on every Mac of the account, and the archive settings are set by the central host. The rest each host keeps its own, so sessions an agent opens follow them too."
+    : "Branches, worktrees and archiving. Each host keeps its own, so sessions an agent opens follow them too.";
+
+/** What the page shows of `g` on a member (X127): an archive field asked of
+ *  the central host shows the value asked, and waits until the central
+ *  host takes it over. `central` is its name, null when not known. */
+export function gitShown(g: GitSettings, central: string | null): { values: GitSettings; waiting: (field: keyof GitSettings) => string | null } {
+  const asked = g.asked ?? {};
+  return {
+    values: { ...g, ...(asked as Partial<GitSettings>) },
+    waiting: (field) => (field in asked ? `Waiting for ${(central && withoutBidi(central).trim()) || "the central host"} to take this change.` : null),
+  };
 }
 
 export const tooOldText = (host: string) => `${host}'s moonletd is too old for Git settings. Reinstall the helper from Hosts.`;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { branchPreview, defaultStartLabel, fetchLabel, fetchOptions, gitHosts, gitSettingsOf, prefixError, tooOldText, unpushedParams, worktreesFolder, worktreesText } from "./gitSettings";
+import { branchPreview, defaultStartLabel, fetchLabel, fetchOptions, gitHeading, gitHosts, gitSettingsOf, gitShown, prefixError, tooOldText, unpushedParams, worktreesFolder, worktreesText } from "./gitSettings";
 import type { HostInfo } from "./protocol";
 
 const host = (id: string, label: string, remote: boolean, status: HostInfo["status"] = "connected"): HostInfo => ({
@@ -108,5 +108,22 @@ describe("unpushedParams", () => {
     const pr = { number: 328, url: "https://github.com/1devstudio/moonlet/pull/328", state: "merged", title: "feat: check for updates", checks: [], review_decision: null, head_oid: "cd463af7f84581530cb97eafa5ccbc70c9be2646" };
     expect(unpushedParams(ws, pr)).toEqual({ path: "/Users/ana/.moonlet/worktrees/shop/search", branch: "moonlet/search", merged_head: "cd463af7f84581530cb97eafa5ccbc70c9be2646" });
     expect(unpushedParams(ws, { ...pr, state: "open" })).toEqual({ path: "/Users/ana/.moonlet/worktrees/shop/search", branch: "moonlet/search" });
+  });
+});
+
+describe("the account's Git settings (X55, X127)", () => {
+  it("says which fields are the account's, on a host in an account", () => {
+    expect(gitHeading(true)).toBe("Branches, worktrees and archiving. The branch prefix is the same on every Mac of the account, and the archive settings are set by the central host. The rest each host keeps its own, so sessions an agent opens follow them too.");
+    expect(gitHeading(false)).toBe("Branches, worktrees and archiving. Each host keeps its own, so sessions an agent opens follow them too.");
+  });
+
+  it("shows an archive field asked of the central host as asked, waiting until it is taken over", () => {
+    const g = { ...gitSettingsOf({}, "local"), asked: { delete_remote_branch: true, archive_branch: "always" } };
+    const shown = gitShown(g, "studio-mini");
+    expect([shown.values.delete_remote_branch, shown.values.archive_branch, shown.values.warn_unpushed]).toEqual([true, "always", true]);
+    expect(shown.waiting("delete_remote_branch")).toBe("Waiting for studio-mini to take this change.");
+    expect(shown.waiting("warn_unpushed")).toBeNull();
+    expect(gitShown(g, null).waiting("archive_branch")).toBe("Waiting for the central host to take this change.");
+    expect(gitShown(gitSettingsOf({}, "local"), "studio-mini").waiting("archive_branch")).toBeNull();
   });
 });

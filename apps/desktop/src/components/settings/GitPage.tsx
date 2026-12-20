@@ -5,7 +5,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Folder, GitBranch } from "lucide-react";
 import { rpc } from "../../lib/daemon";
-import { ARCHIVE_BRANCHES, branchPreview, fetchOptions, gitHosts, gitSettingsOf, prefixError, tooOldText, worktreesFolder, worktreesText } from "../../lib/gitSettings";
+import { ARCHIVE_BRANCHES, branchPreview, fetchOptions, gitHeading, gitHosts, gitSettingsOf, gitShown, prefixError, tooOldText, worktreesFolder, worktreesText } from "../../lib/gitSettings";
 import { M, type DaemonInfo, type GitSettings } from "../../lib/protocol";
 import { errorToast, setGitSettings, useStore } from "../../lib/store";
 import { Button, cx, selectCls } from "../ui";
@@ -159,7 +159,11 @@ export function GitPage() {
   const host = connected ? picked : "local";
   const stored = useStore((s) => s.gitSettings[host]);
   const label = useStore((s) => (host === "local" ? "This Mac" : (s.hosts[host]?.label ?? host)));
+  const account = useStore((s) => s.accounts[host]);
   const g = gitSettingsOf({ [host]: stored }, host);
+  // On a member, an archive field asked of the central host waits for it (X127).
+  const shown = gitShown(g, account?.central ?? null);
+  const a = shown.values;
   const tooOld = stored === null;
   const set = (patch: Parameters<typeof setGitSettings>[1]) => void setGitSettings(host, patch);
   const fetchId = useId();
@@ -167,7 +171,7 @@ export function GitPage() {
   return (
     <>
       <PageHeading title="Git" aside={<HostSwitch host={host} onChange={setPicked} />}>
-        Branches, worktrees and archiving. Each host keeps its own, so sessions an agent opens follow them too.
+        {gitHeading(!!account)}
       </PageHeading>
       {tooOld && <p className="m-0 rounded-md border border-[#4a3b17] bg-[#2a2210] px-3 py-2 ui-text-12.5 text-blocked">{tooOldText(label)}</p>}
       <Section title="New sessions">
@@ -179,11 +183,11 @@ export function GitPage() {
       </Section>
       <Section title="Archiving a session">
         <Card>
-          <Row setting="git-archive-worktree" label="Worktree folder" labelId={worktreeId} hint="Kept folders stay on disk; unarchiving reuses them.">
-            <Segmented value={g.archive_worktree} options={WORKTREE} onChange={(v) => !tooOld && set({ archive_worktree: v })} labelledBy={worktreeId} />
+          <Row setting="git-archive-worktree" label="Worktree folder" labelId={worktreeId} hint={shown.waiting("archive_worktree") ?? "Kept folders stay on disk; unarchiving reuses them."}>
+            <Segmented value={a.archive_worktree} options={WORKTREE} onChange={(v) => !tooOld && set({ archive_worktree: v })} labelledBy={worktreeId} />
           </Row>
-          <Row setting="git-archive-branch" label="Local branch" htmlFor="git-archive-branch" hint={ARCHIVE_BRANCHES.find((b) => b.id === g.archive_branch)?.hint}>
-            <select id="git-archive-branch" className={cx(selectCls, "w-[220px] shrink-0")} disabled={tooOld} value={g.archive_branch} onChange={(e) => set({ archive_branch: e.target.value as GitSettings["archive_branch"] })}>
+          <Row setting="git-archive-branch" label="Local branch" htmlFor="git-archive-branch" hint={shown.waiting("archive_branch") ?? ARCHIVE_BRANCHES.find((b) => b.id === a.archive_branch)?.hint}>
+            <select id="git-archive-branch" className={cx(selectCls, "w-[220px] shrink-0")} disabled={tooOld} value={a.archive_branch} onChange={(e) => set({ archive_branch: e.target.value as GitSettings["archive_branch"] })}>
               {ARCHIVE_BRANCHES.map((b) => (
                 <option key={b.id} value={b.id}>
                   {b.label}
@@ -194,24 +198,24 @@ export function GitPage() {
           <SwitchRow
             setting="git-delete-remote"
             label="Also delete the branch on origin"
-            hint="Only when its PR merged. Skip if GitHub already deletes head branches for the repository."
-            on={g.delete_remote_branch}
+            hint={shown.waiting("delete_remote_branch") ?? "Only when its PR merged. Skip if GitHub already deletes head branches for the repository."}
+            on={a.delete_remote_branch}
             disabled={tooOld}
             onChange={(on) => set({ delete_remote_branch: on })}
           />
           <SwitchRow
             setting="git-warn-unpushed"
             label="Warn before losing unpushed work"
-            hint="Lists uncommitted files and commits not on origin before the folder or branch goes."
-            on={g.warn_unpushed}
+            hint={shown.waiting("warn_unpushed") ?? "Lists uncommitted files and commits not on origin before the folder or branch goes."}
+            on={a.warn_unpushed}
             disabled={tooOld}
             onChange={(on) => set({ warn_unpushed: on })}
           />
           <SwitchRow
             setting="git-archive-on-merge"
             label="Archive when its pull request merges"
-            hint="Archives a session, as Archive does, once its pull request merges. Sessions with uncommitted files or commits not on origin are left alone."
-            on={g.archive_on_merge}
+            hint={shown.waiting("archive_on_merge") ?? "Archives a session, as Archive does, once its pull request merges. Sessions with uncommitted files or commits not on origin are left alone."}
+            on={a.archive_on_merge}
             disabled={tooOld}
             onChange={(on) => set({ archive_on_merge: on })}
           />
@@ -219,9 +223,9 @@ export function GitPage() {
             <SwitchRow
               setting="git-archive-on-close"
               label="Also when its pull request is closed without merging"
-              hint="A closed pull request can be reopened. Its branch and commits stay unless the settings above delete them."
-              on={g.archive_on_close}
-              disabled={tooOld || !g.archive_on_merge}
+              hint={shown.waiting("archive_on_close") ?? "A closed pull request can be reopened. Its branch and commits stay unless the settings above delete them."}
+              on={a.archive_on_close}
+              disabled={tooOld || !a.archive_on_merge}
               onChange={(on) => set({ archive_on_close: on })}
             />
           </div>

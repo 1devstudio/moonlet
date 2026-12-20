@@ -480,6 +480,8 @@ export interface GitSettings {
   archive_on_close: boolean;
   /** Send failed checks and reviews of PRs opened from now on to the session's Claude (X117). */
   auto_fix_prs: boolean;
+  /** On a member, the account's archive fields its app asked of the central host that it has not taken yet, with the value asked (X55, X127); absent with none, and from a daemon before it. */
+  asked?: Partial<Record<keyof GitSettings, unknown>>;
 }
 
 export interface ProjectConfig {
