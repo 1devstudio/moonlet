@@ -1698,6 +1698,13 @@ impl SessionManager {
         })
     }
 
+    /// Whether this host is its account's central host (X127): it shares
+    /// an account, and no other host is named its centre. As the switches
+    /// count it.
+    pub fn is_central_host(&self) -> bool {
+        self.with_log(|log| log_owner(log.member()).is_some_and(|me| log.account().is_none_or(|central| central == me)))
+    }
+
     /// The account's logs, each a member of a synced folder, and this
     /// host's own, under which its own wiki is offered (X142 6c-central).
     pub fn folder_logs(&self) -> Option<(BTreeSet<String>, String)> {

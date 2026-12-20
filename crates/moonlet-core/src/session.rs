@@ -2083,7 +2083,8 @@ impl SessionManager {
             }
             "TEAM.md" => {
                 crate::team_memory::team_still_at(&shared, base)?;
-                crate::team_memory::write_team(&shared, text, &crate::team::today())?;
+                let night = self.keeps_history(&t.workspace).then(crate::team::today);
+                crate::team_memory::write_team_keeping(&shared, text, night.as_deref())?;
                 self.share_team_file(&t.workspace);
             }
             _ => bail!("{path} is not edited here"),
@@ -2105,8 +2106,16 @@ impl SessionManager {
     /// Puts night `day`'s `MEMORY.md` of teammate `id` back.
     pub fn team_memory_restore(&self, id: &str, day: &str) -> Result<moonlet_proto::types::MemoryOverview> {
         let t = self.team.get(id).with_context(|| format!("no teammate {id}"))?;
-        crate::team_memory::restore(&self.teammate_dirs(&t)?.0, day, &crate::team::today())?;
+        crate::team_memory::restore_keeping(&self.teammate_dirs(&t)?.0, day, &crate::team::today(), self.keeps_history(&t.workspace))?;
         self.team_memory(id)
+    }
+
+    /// Whether this host keeps workspace `ws`'s history, the nights of
+    /// `TEAM.md` and of each `MEMORY.md`, and rebuilds `TEAM.md` at night:
+    /// with team sync on only the central host does (X127), and each other
+    /// host takes what it wrote.
+    fn keeps_history(&self, ws: &str) -> bool {
+        !self.team.is_synced(ws) || self.is_central_host()
     }
 
     pub fn team_memory_search(&self, id: &str, query: &str) -> Result<Vec<moonlet_proto::types::MemoryHit>> {
@@ -2217,27 +2226,41 @@ impl SessionManager {
     /// workspace: each `MEMORY.md` is kept as the night's, what the logs of
     /// the day before note for the team goes into `TEAM.md`, and each
     /// teammate that wrote a log is asked to update its notes from it.
-    /// Returns how many were asked.
+    /// With team sync on (X127) the copies and `TEAM.md` are the central
+    /// host's, for every teammate of the workspace from its synced logs,
+    /// and the asking is each teammate's home's. Returns how many were
+    /// asked.
     pub fn run_nightly(&self, now: u64, offset_s: i64) -> usize {
         let mut asked = 0;
-        // Only the teammates this host runs (X127): another's night is its home's.
-        let team: Vec<Teammate> = self.team.list().into_iter().filter(|t| self.runs_here(t).is_ok()).collect();
-        let workspaces: BTreeSet<&str> = team.iter().map(|t| t.workspace.as_str()).collect();
+        let all = self.team.list();
+        // The teammates this host runs; another's night is its home's.
+        let runs: BTreeSet<String> = all.iter().filter(|t| self.runs_here(t).is_ok()).map(|t| t.id.clone()).collect();
+        let workspaces: BTreeSet<&str> = all.iter().filter(|t| runs.contains(&t.id) || (self.team.is_synced(&t.workspace) && self.keeps_history(&t.workspace))).map(|t| t.workspace.as_str()).collect();
         for ws in workspaces {
             let Some(today) = crate::team_memory::night_due(now, offset_s, self.team.night_done(ws).as_deref()) else { continue };
             let yesterday = crate::routines::day(now.saturating_sub(86_400_000), offset_s);
-            let mates: Vec<(&Teammate, PathBuf, PathBuf)> = team.iter().filter(|t| t.workspace == ws).filter_map(|t| self.teammate_dirs(t).ok().map(|(d, s)| (t, d, s))).collect();
+            let keeps = self.keeps_history(ws);
+            let synced = self.team.is_synced(ws);
+            let mates: Vec<(&Teammate, PathBuf, PathBuf)> = all.iter().filter(|t| t.workspace == ws && (keeps || runs.contains(&t.id))).filter_map(|t| self.teammate_dirs(t).ok().map(|(d, s)| (t, d, s))).collect();
             let mut facts = Vec::new();
             let mut unkept = BTreeSet::new();
-            for (t, dir, shared) in &mates {
-                let kept = crate::team_memory::ensure(dir, shared).and_then(|_| crate::team_memory::snapshot(dir, &today));
+            for (t, dir, shared) in mates.iter().filter(|_| keeps) {
+                let home = self.is_home_of(t);
+                // A teammate homed elsewhere whose `MEMORY.md` has not come
+                // yet has no night to keep.
+                let kept = crate::team_memory::ensure_on(dir, shared, home).and_then(|_| if home || dir.join("memory/MEMORY.md").exists() { crate::team_memory::snapshot(dir, &today) } else { Ok(()) });
                 if let Err(e) = kept {
                     tracing::warn!("memory of {}: {e:#}; no copy was kept, so it is not asked to update its notes tonight", t.name);
                     unkept.insert(t.id.clone());
                 }
                 facts.extend(crate::team_memory::team_facts(&crate::team_memory::log_of(dir, &yesterday)).into_iter().map(|f| (t.name.clone(), f)));
             }
-            if let Some((_, _, shared)) = mates.first() {
+            if let Some((_, _, shared)) = mates.first().filter(|_| keeps) {
+                // With team sync on, the night's copy is kept each night,
+                // not only before an edit.
+                if synced && let Err(e) = crate::team_memory::keep_team_night(shared, &today) {
+                    tracing::warn!("the team's file of {ws} has no copy tonight: {e:#}");
+                }
                 match crate::team_memory::team_text(shared) {
                     Ok(before) => {
                         let rebuilt = crate::team_memory::rebuild_team(&before, &facts);
@@ -2253,7 +2276,7 @@ impl SessionManager {
             }
             let _ = self.team.set_night(ws, &today);
             let (Some(bin), Some(chats)) = (self.cli.get(), self.chats.get()) else { continue };
-            for (t, dir, _) in &mates {
+            for (t, dir, _) in mates.iter().filter(|(t, _, _)| runs.contains(&t.id)) {
                 if t.paused || t.at_limit || unkept.contains(&t.id) || !crate::team_memory::logged(dir, &yesterday) {
                     continue;
                 }

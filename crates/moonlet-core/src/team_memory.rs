@@ -1936,10 +1936,16 @@ pub fn snapshot(dir: &Path, day: &str) -> Result<()> {
 /// present file and today's copy are all read first: one that cannot be
 /// read is an error, and nothing is written.
 pub fn restore(dir: &Path, day: &str, today: &str) -> Result<()> {
+    restore_keeping(dir, day, today, true)
+}
+
+/// [`restore`], keeping today's night first or not: with team sync on, the
+/// nights are the central host's alone to keep (X127).
+pub fn restore_keeping(dir: &Path, day: &str, today: &str, keeps: bool) -> Result<()> {
     let m = memory(dir);
     let kept = text_or_none(&m, &format!("history/{day}/{OWN}"))?.with_context(|| format!("no night {day}"))?;
     text_or_none(&m, OWN)?;
-    if text_or_none(&m, &format!("history/{today}/{OWN}"))?.is_none() {
+    if keeps && text_or_none(&m, &format!("history/{today}/{OWN}"))?.is_none() {
         snapshot(dir, today)?;
     }
     write(&m, OWN, &kept)
@@ -1981,13 +1987,28 @@ pub fn rebuild_team(current: &str, facts: &[(String, String)]) -> String {
 /// The team's shared `TEAM.md` in `shared`, saved as `text`, its file of
 /// before kept as night `day`'s. The user's edit is held to [`LIMIT`].
 pub fn write_team(shared: &Path, text: &str, day: &str) -> Result<()> {
+    write_team_keeping(shared, text, Some(day))
+}
+
+/// [`write_team`], its file of before kept as night `night`'s, or not
+/// kept: with team sync on, the history is the central host's alone (X127).
+pub fn write_team_keeping(shared: &Path, text: &str, night: Option<&str>) -> Result<()> {
     short_enough(text)?;
+    if let Some(day) = night {
+        keep_team_night(shared, day)?;
+    }
+    write_shared(shared, TEAM, text)
+}
+
+/// Keeps the team's `TEAM.md` in `shared` as night `day`'s, unless that
+/// night has one: the file as it is then. None is kept of no file.
+pub fn keep_team_night(shared: &Path, day: &str) -> Result<()> {
     let night = format!("history/{day}/{TEAM}");
     let (before, copy) = (shared_text_or_none(shared, TEAM)?, shared_text_or_none(shared, &night)?);
     if let (Some(before), None) = (before, copy) {
         write_shared(shared, &night, &before)?;
     }
-    write_shared(shared, TEAM, text)
+    Ok(())
 }
 
 /// The team's shared `TEAM.md`.
