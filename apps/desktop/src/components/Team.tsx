@@ -9,7 +9,7 @@ import { cx } from "../lib/cx";
 import { rpc } from "../lib/daemon";
 import { M, type AgentState, type Session, type SettingsAsk, type Teammate, type WorkspaceColor } from "../lib/protocol";
 import { errorMessage, selectSession, shownWorkspace, useStore } from "../lib/store";
-import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, type WorkLine, END_LABEL, teamDay, teamOverview, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, connectorSwitches, noConnectors, toggleConnector, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, limitCard, reportsOptions, sessionMode, teammateNotice, teammateWork, queueHint, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects, profileAsks, askLine } from "../lib/team";
+import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, type WorkLine, END_LABEL, teamDay, teamOverview, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, connectorSwitches, noConnectors, toggleConnector, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, limitCard, reportsOptions, sessionMode, teammateNotice, teammateWork, queueHint, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects, profileAsks, askLine, homeWaitTitle, askHome } from "../lib/team";
 import { activityOf, answerBoardAsk, answerSettingsAsk, cancelQueued, asksOf, boardAsksOf, settingsAsksOf, hire, letGo, openOverview, openTeammate, setPaused, startChat, stopAll, takeOver, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
 import { AgentView, Markdown } from "./AgentView";
 import { Memory } from "./TeamMemory";
@@ -162,7 +162,8 @@ function TeammateChat({ host, t }: { host: string; t: Teammate }) {
     );
   }
   if (t.paused) return <Empty title={`${t.name} is paused`}>Resume {t.name} to start the chat.</Empty>;
-  if (t.runs_here === false) return <Empty title={`Runs on ${t.home_name ?? "another host"}`} />;
+  const away = homeWaitTitle(t);
+  if (away) return <Empty title={away} />;
   return <Empty title={`Starting ${t.name}…`} />;
 }
 
@@ -342,6 +343,7 @@ function ProfileAskCard({ host, ask }: { host: string; ask: SettingsAsk }) {
   return (
     <div role="group" aria-label={ask.teammate ? "Profile change" : "Hire"} className="flex max-h-[calc(30vh-2rem)] shrink-0 flex-col gap-2 rounded-[10px] border border-border bg-panel p-3">
       <span className="shrink-0 ui-text-13 font-medium text-fg">{ask.title}</span>
+      {askHome(ask) && <span className="shrink-0 ui-text-12 text-muted">{askHome(ask)}</span>}
       {/* Long instructions scroll here, so Allow and Deny stay in view. */}
       <ul aria-label="Changes" className="flex min-h-0 flex-col gap-1 overflow-y-auto ui-text-12 text-muted">
         {ask.lines.map((l) => {

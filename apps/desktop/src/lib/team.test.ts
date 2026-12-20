@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Routine, Session, SettingsAsk, TeamAsk, Teammate } from "./protocol";
-import { approvalLine, approvalPatch, approvalPicks, CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, dollars, emptyRoutine, limitCard, limitPicks, reportsOptions, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, timeOfDay, withRoutine, withoutRoutine, teamRows, teammateMeta, teammateWork, queueHint, taskMates, teamDay, teamOverview, toggleProject, withTemplate, workspaceProjects, profileAsks, askLine } from "./team";
+import { approvalLine, approvalPatch, approvalPicks, CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, dollars, emptyRoutine, limitCard, limitPicks, reportsOptions, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, timeOfDay, withRoutine, withoutRoutine, teamRows, teammateMeta, teammateWork, queueHint, taskMates, teamDay, teamOverview, toggleProject, withTemplate, workspaceProjects, profileAsks, askLine, homeWaitTitle, askHome } from "./team";
 
 const mate = (over: Partial<Teammate>): Teammate => ({
   id: "t1",
@@ -96,6 +96,23 @@ describe("a teammate's chat", () => {
   it("is not started on a host that is not the teammate's home (X127)", () => {
     expect(chatToStart(mate({ chat: null, runs_here: false, home_name: "MacBook" }), false)).toBe(false);
     expect(chatToStart(mate({ chat: null, runs_here: true }), false)).toBe(true);
+  });
+
+  it("says where it runs, or what its home waits for, where the chat would start (X127)", () => {
+    expect(homeWaitTitle(mate({ runs_here: false, home_name: "MacBook" }))).toBe("Runs on MacBook");
+    expect(homeWaitTitle(mate({ runs_here: false, home_wait: "central" }))).toBe("Waiting for the central host");
+    expect(homeWaitTitle(mate({ runs_here: false, home_wait: "claims" }))).toBe("Two hosts claim Mira: choose its home on the central host");
+    expect(homeWaitTitle(mate({ runs_here: false, home: "w-air", home_name: "Air", home_wait: "confirm" }))).toBe("Waiting for your confirmation on this Mac");
+    expect(homeWaitTitle(mate({ runs_here: true }))).toBe(null);
+    expect(homeWaitTitle(mate({}))).toBe(null);
+  });
+});
+
+describe("an ask card (X141)", () => {
+  const ask = (over: Partial<SettingsAsk>): SettingsAsk => ({ id: "s1", teammate: "t2", workspace: "w1", title: "Mira asks to change Quinn's profile", by: "Mira", lines: [], at: 1, ...over });
+  it("names the home of a teammate that runs on another Mac (X127)", () => {
+    expect(askHome(ask({ home_name: "Studio mini" }))).toBe("Runs on Studio mini: what only its home or the central host changes is allowed there");
+    expect(askHome(ask({}))).toBe(null);
   });
 });
 

@@ -322,6 +322,20 @@ export function withTemplate(f: HireForm, role: string): HireForm {
  *  paused, or it runs on another host (X127). */
 export const chatToStart = (t: Teammate, known: boolean): boolean => !t.paused && t.runs_here !== false && !(t.chat != null && known);
 
+/** What the chat's place says when this host does not run the teammate
+ *  (X127): where it runs, or what its home waits for; null where it runs. */
+export function homeWaitTitle(t: Teammate): string | null {
+  if (t.home_wait === "central") return "Waiting for the central host";
+  if (t.home_wait === "claims") return `Two hosts claim ${t.name}: choose its home on the central host`;
+  if (t.home_wait === "confirm") return "Waiting for your confirmation on this Mac";
+  if (t.runs_here === false) return `Runs on ${t.home_name ?? "another host"}`;
+  return null;
+}
+
+/** The line an ask card adds for a teammate whose home is another Mac
+ *  (X127, X141); null for one that runs here, and for a hire. */
+export const askHome = (ask: SettingsAsk): string | null => (ask.home_name ? `Runs on ${ask.home_name}: what only its home or the central host changes is allowed there` : null);
+
 /** A change `team.update` takes. */
 export type TeamPatch = { id: string } & Partial<Pick<Teammate, "name" | "role" | "instructions" | "mode" | "project_ids" | "all_projects" | "paused" | "board_changes" | "approves_sessions" | "edits_team" | "chat_mode" | "write_dirs" | "connectors" | "reports_to" | "routines" | "max_sessions" | "spend_per_day">> & { raise_today?: number };
 
