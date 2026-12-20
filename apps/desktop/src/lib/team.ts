@@ -336,6 +336,27 @@ export function homeWaitTitle(t: Teammate): string | null {
   return null;
 }
 
+/** The card on a teammate's new home (X127): what it may reach on this
+ *  Mac, of `projects` (this host's), for the user to confirm with its home
+ *  number. Only while its home moved here and waits for that, and only in
+ *  that Mac's own app (`onThisMac`): no other app may confirm it. */
+export function confirmCard(t: Teammate, projects: readonly { id: string; name: string }[], onThisMac: boolean): { title: string; lines: string[]; epoch: number } | null {
+  if (t.home_wait !== "confirm" || !onThisMac) return null;
+  const here = t.project_ids.flatMap((id) => projects.find((p) => p.id === id)?.name ?? []);
+  const elsewhere = t.projects_elsewhere ?? 0;
+  const connectors = t.connectors ?? [];
+  return {
+    title: `Confirm what ${t.name} may reach on this Mac`,
+    lines: [
+      t.all_projects ? "Projects: every project of its workspace" : `Projects here: ${here.length > 0 ? here.join(", ") : "none"}`,
+      ...(elsewhere > 0 ? [`${elsewhere} ${elsewhere === 1 ? "project is" : "projects are"} not on this Mac`] : []),
+      `Connectors: ${connectors.length > 0 ? connectors.join(", ") : "none"}`,
+      "Write folders: none. They start empty on a new home.",
+    ],
+    epoch: t.home_epoch ?? 0,
+  };
+}
+
 /** The line an ask card adds for a teammate whose home is another Mac
  *  (X127, X141); null for one that runs here, and for a hire. */
 export const askHome = (ask: SettingsAsk): string | null => (ask.home_name ? `Runs on ${ask.home_name}. Its access is changed there or on the central host.` : null);

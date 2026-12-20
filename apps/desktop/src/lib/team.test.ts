@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Routine, Session, SettingsAsk, TeamAsk, Teammate } from "./protocol";
-import { approvalLine, approvalPatch, approvalPicks, CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, dollars, emptyRoutine, limitCard, limitPicks, reportsOptions, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, timeOfDay, withRoutine, withoutRoutine, teamRows, teammateMeta, teammateWork, queueHint, taskMates, teamDay, teamOverview, toggleProject, withTemplate, workspaceProjects, profileAsks, askLine, homeWaitTitle, askHome } from "./team";
+import { approvalLine, approvalPatch, approvalPicks, CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, dollars, emptyRoutine, limitCard, limitPicks, reportsOptions, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, timeOfDay, withRoutine, withoutRoutine, teamRows, teammateMeta, teammateWork, queueHint, taskMates, teamDay, teamOverview, toggleProject, withTemplate, workspaceProjects, profileAsks, askLine, homeWaitTitle, askHome, confirmCard } from "./team";
 
 const mate = (over: Partial<Teammate>): Teammate => ({
   id: "t1",
@@ -111,6 +111,30 @@ describe("a teammate's chat", () => {
     const since = new Date(2026, 11, 18, 14, 2).getTime();
     expect(homeWaitTitle(mate({ runs_here: false, home: "w-book", home_name: "MacBook", home_wait: { away: { since, asleep: false } } }))).toBe("Runs on MacBook, offline since 14:02");
     expect(homeWaitTitle(mate({ runs_here: false, home: "w-book", home_name: "MacBook", home_wait: { away: { since, asleep: true } } }))).toBe("Runs on MacBook, asleep since 14:02");
+  });
+});
+
+describe("the confirm card on a teammate's new home (X127)", () => {
+  const projects = [
+    { id: "p1", name: "shop" },
+    { id: "p2", name: "docs" },
+  ];
+  const moved = (over: Partial<Teammate>) => mate({ runs_here: false, home: "w-air", home_name: "Air", home_epoch: 2, home_wait: "confirm", all_projects: false, ...over });
+
+  it("lists its projects here, those it cannot reach here, its connectors and no write folders", () => {
+    expect(confirmCard(moved({ project_ids: ["p2", "p1"], projects_elsewhere: 2, connectors: ["linear", "sentry"] }), projects, true)).toEqual({
+      title: "Confirm what Mira may reach on this Mac",
+      lines: ["Projects here: docs, shop", "2 projects are not on this Mac", "Connectors: linear, sentry", "Write folders: none. They start empty on a new home."],
+      epoch: 2,
+    });
+    expect(confirmCard(moved({ project_ids: [], projects_elsewhere: 1 }), projects, true)?.lines).toEqual(["Projects here: none", "1 project is not on this Mac", "Connectors: none", "Write folders: none. They start empty on a new home."]);
+    expect(confirmCard(moved({ all_projects: true }), projects, true)?.lines[0]).toBe("Projects: every project of its workspace");
+  });
+
+  it("is shown only where its home waits for the user, in that Mac's own app", () => {
+    expect(confirmCard(moved({}), projects, false)).toBe(null);
+    expect(confirmCard(mate({ runs_here: true, home: "w-air", home_epoch: 2 }), projects, true)).toBe(null);
+    expect(confirmCard(mate({ runs_here: false, home: "w-book", home_name: "MacBook", home_epoch: 2 }), projects, true)).toBe(null);
   });
 });
 
