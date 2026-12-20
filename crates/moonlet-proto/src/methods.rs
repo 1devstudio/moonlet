@@ -158,6 +158,12 @@ pub const CHANNEL_CREATE: &str = "channel.create";
 pub const CHANNEL_READ: &str = "channel.read";
 /// [`ChannelPost`] → `Post`: the user posts in a channel (X145).
 pub const CHANNEL_POST: &str = "channel.post";
+/// [`ChannelTeammatePost`] → `Post`: a teammate's chat posts in a channel
+/// it is in (X145).
+pub const CHANNEL_TEAMMATE_POST: &str = "channel.teammate_post";
+/// [`ChannelTeammateAnswer`] → `Post`: a teammate's chat answers an Ask or a
+/// Blocker addressed to it (X145).
+pub const CHANNEL_TEAMMATE_ANSWER: &str = "channel.teammate_answer";
 /// [`ChannelAnswer`] → `Post`: the user answers an Ask or a Blocker (X145).
 pub const CHANNEL_ANSWER: &str = "channel.answer";
 /// [`ChannelDecide`] → `Post`: the user approves or rejects a teammate's
@@ -2477,6 +2483,41 @@ pub struct ChannelAnswer {
 pub struct ChannelMarkRead {
     pub id: String,
     pub seq: u64,
+}
+
+/// A teammate's chat posts in a channel (X145); `token` proves the chat.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelTeammatePost {
+    pub terminal: TerminalId,
+    #[serde(default)]
+    pub token: String,
+    /// The channel's slug, without the `#`.
+    pub channel: String,
+    pub text: String,
+    /// None is a message, or side talk when addressed to a teammate.
+    #[serde(default)]
+    pub kind: Option<crate::types::PostKind>,
+    /// Teammates of the channel, by name.
+    #[serde(default)]
+    pub to: Vec<String>,
+    #[serde(default)]
+    pub options: Vec<String>,
+}
+
+/// A teammate's chat answers an Ask or a Blocker addressed to it (X145).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelTeammateAnswer {
+    pub terminal: TerminalId,
+    #[serde(default)]
+    pub token: String,
+    /// The channel's slug, without the `#`.
+    pub channel: String,
+    /// The post's id.
+    pub post: String,
+    #[serde(default)]
+    pub option: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

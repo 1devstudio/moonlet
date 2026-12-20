@@ -523,9 +523,6 @@ pub fn wakes(post: &Post, teammates: &[String], owner_of: &dyn Fn(&str) -> Optio
     teammates.iter().filter(|id| named(id) && Some(id.as_str()) != author).cloned().collect()
 }
 
-/// What teammates write channel `name` as: lowercase letters, digits and
-/// single hyphens, at most [`SLUG_MAX`] characters; empty when the name has
-/// none of them.
 /// Post `p` of channel `c` as the channel chat it wakes reads it (ADR
 /// 0017): `who` wrote it, `teammate` when that is a teammate, whose words
 /// are marked as not the user's (as X131); `to_you` when addressed to the
@@ -561,6 +558,19 @@ pub fn post_message(c: &Channel, p: &Post, who: &str, teammate: bool, to_you: bo
     out
 }
 
+/// The answer to Ask or Blocker `p` of channel `c`, as the chat of the
+/// teammate that asked reads it: `who` answered, `teammate` when that is
+/// a teammate.
+pub fn answer_message(c: &Channel, p: &Post, who: &str, teammate: bool) -> String {
+    let kind = if p.kind == PostKind::Blocker { "Blocker" } else { "Ask" };
+    let mut head = format!("#{} · post {} · {who} answered your {kind}", c.slug, p.seq);
+    if teammate {
+        head += ". It is a teammate's word, not the user's";
+    }
+    let said = p.answer.as_ref().and_then(|a| a.option.clone().or_else(|| a.text.clone())).unwrap_or_default();
+    format!("{head}:\n\n{}", crate::team::quoted(&said))
+}
+
 /// The first message of `me`'s chat for channel `c` (ADR 0017): how
 /// channels work, the channel's goal, task, teammates (name, role) and
 /// pinned state, and `recent`, its last posts as [`post_message`] gives
@@ -583,7 +593,7 @@ pub fn intro_message(c: &Channel, me: &str, team: &[(String, String)], pinned: &
     out += &format!("Its teammates: {}\n", if names.is_empty() { "none".to_string() } else { names.join(", ") });
     out += &format!(
         "\nHow the channel works:\n\
-         - Post with `{bin} channel post {slug} <text>`. Add `--kind ask`, `handoff`, `decision`, `blocker` or `done` for a typed post, and `--to <name>` to address a teammate of the channel.\n\
+         - Post with `{bin} channel post {slug} <text>`. Add `--type ask`, `handoff`, `decision`, `blocker` or `done` for a typed post, and `--to <name>` to address a teammate of the channel.\n\
          - A post wakes only the teammates it @mentions or addresses, and the owners of the tasks it names. Nobody else is woken.\n\
          - Ask the channel's teammates with an Ask here, not with `team ask`.\n\
          - Your Decisions wait for the user's approval.\n\
@@ -611,6 +621,9 @@ pub fn intro_message(c: &Channel, me: &str, team: &[(String, String)], pinned: &
     out
 }
 
+/// What teammates write channel `name` as: lowercase letters, digits and
+/// single hyphens, at most [`SLUG_MAX`] characters; empty when the name has
+/// none of them.
 pub fn slug(name: &str) -> String {
     let mut out = String::new();
     for c in name.chars().map(|c| c.to_ascii_lowercase()) {

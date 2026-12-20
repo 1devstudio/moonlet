@@ -156,6 +156,12 @@ enum Cmd {
         #[command(subcommand)]
         action: TeamAction,
     },
+    /// From a teammate's chat: post in a channel it is in, and answer an
+    /// Ask or a Blocker addressed to it (X145).
+    Channel {
+        #[command(subcommand)]
+        action: ChannelAction,
+    },
     /// Design systems built from a project's code (X64), and designs made on them (X65).
     Design {
         #[command(subcommand)]
@@ -177,6 +183,36 @@ enum Cmd {
     Worker {
         #[command(subcommand)]
         action: WorkerAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum ChannelAction {
+    /// Post in a channel, by its name without the `#`. Only the teammates
+    /// it @mentions or addresses with --to wake.
+    Post {
+        channel: String,
+        /// ask, handoff, decision, blocker or done; none is a message, or
+        /// side talk when addressed to a teammate.
+        #[arg(long = "type")]
+        kind: Option<String>,
+        /// A teammate of the channel the post is addressed to, by name.
+        #[arg(long)]
+        to: Vec<String>,
+        /// An option of an Ask, for a one-tap answer.
+        #[arg(long)]
+        option: Vec<String>,
+        #[arg(required = true)]
+        text: Vec<String>,
+    },
+    /// Answer an Ask or a Blocker addressed to you, by its post id, with
+    /// one of its options (--option) or text.
+    Answer {
+        channel: String,
+        post: String,
+        #[arg(long)]
+        option: Option<String>,
+        text: Vec<String>,
     },
 }
 
@@ -1237,6 +1273,27 @@ async fn run(cmd: Cmd, socket: PathBuf) -> Result<()> {
             };
             let result: serde_json::Value = c.request(methods::TEAM_TASK_REQUEST, request).await.map_err(plain)?;
             println!("{}", serde_json::to_string_pretty(&result)?);
+        }
+        Cmd::Channel { action } => {
+            let Some(terminal) = terminal_from_env() else {
+                bail!("moonlet channel runs inside a teammate's chat");
+            };
+            let mut c = connect(&socket).await?;
+            let token = std::env::var(moonlet_core::team::TOKEN_ENV).unwrap_or_default();
+            match action {
+                ChannelAction::Post { channel, kind, to, option, text } => {
+                    let kind = kind.map(|k| serde_json::from_value::<moonlet_proto::types::PostKind>(serde_json::Value::String(k.trim().to_lowercase()))).transpose().map_err(|_| anyhow::anyhow!("--type is ask, handoff, decision, blocker or done"))?;
+                    let req = methods::ChannelTeammatePost { terminal, token, channel, text: text.join(" "), kind, to, options: option };
+                    let post: moonlet_proto::types::Post = c.request(methods::CHANNEL_TEAMMATE_POST, req).await.map_err(plain)?;
+                    println!("Posted (post {}, id {}).", post.seq, post.id);
+                }
+                ChannelAction::Answer { channel, post, option, text } => {
+                    let text = Some(text.join(" ")).filter(|t| !t.trim().is_empty());
+                    let req = methods::ChannelTeammateAnswer { terminal, token, channel, post, option, text };
+                    let done: moonlet_proto::types::Post = c.request(methods::CHANNEL_TEAMMATE_ANSWER, req).await.map_err(plain)?;
+                    println!("Answered post {}.", done.seq);
+                }
+            }
         }
         Cmd::Team { action } => {
             let Some(terminal) = terminal_from_env() else {

@@ -87,7 +87,7 @@ A channel is a workspace-level conversation about one feature, between the user 
 
 **Teammates' commands**
 
-- [ ] `moonlet channel post <#slug> [--type ask|handoff|decision|blocker|done] [--to <name>] [--option <text>]… [--file <path>]… "<text>"`, `moonlet channel read <#slug> [--since <n>]` and `moonlet channel create --name --projects --goal --teammates [--task]` work only for a teammate's own processes (as `moonlet team ask`), in its workspace. A post without `--type` from a teammate to a teammate is side talk. (`cli.rs` › `a_teammate_posts_with_the_cli`, `another_process_cannot_post_as_a_teammate`)
+- [ ] `moonlet channel post <#slug> [--type ask|handoff|decision|blocker|done] [--to <name>] [--option <text>]… [--file <path>]… "<text>"`, `moonlet channel read <#slug> [--since <n>]` and `moonlet channel create --name --projects --goal --teammates [--task]` work only for a teammate's own processes (as `moonlet team ask`), in its workspace. A post without `--type` from a teammate to a teammate is side talk. `moonlet channel answer <#slug> <post id> [--option <text>] "<text>"` answers an Ask or a Blocker addressed to the teammate, and the teammate that asked wakes with the answer; so does the user's answer. (`a_teammate_posts_and_answers_from_its_channel_chat`, `another_process_cannot_post_as_the_user`)
 - [ ] A channel a teammate creates puts "<name> created #<slug> for you" with **Open** in the user's one-to-one chat with it. A teammate may create one at any time. (`a_teammates_channel_is_announced_in_its_chat`)
 - [ ] A channel chat's instructions say how channels work: the post types, `--to`, Asks to other teammates in the channel rather than `team ask`, side talk only when needed, and that only named teammates wake.
 
@@ -110,8 +110,10 @@ X146 (Mac) and X147 (phone).
 | `channel.pinned {id}` | app, phone | pinned state |
 | `channel.create {workspace, name, projects, goal, teammates, task?}` | app, phone, teammate | the channel |
 | `channel.update {id, name?, goal?, teammates?}` | app, phone | a phone may not change projects |
-| `channel.post {id, text, kind?, to?, options?, files?: [{sha256, name}]}` | app, phone, teammate | the post |
-| `channel.answer {post, option? \| text?}` | app, phone, teammate (when addressed) | |
+| `channel.post {id, text, kind?, to?, options?, files?: [{sha256, name}]}` | app, phone | the post |
+| `channel.answer {post, option? \| text?}` | app, phone | |
+| `channel.teammate_post {terminal, token, channel, text, kind?, to?, options?}` | teammate's chat (`moonlet channel post <slug>`) | the post; `channel` is the slug, `to` names |
+| `channel.teammate_answer {terminal, token, channel, post, option? \| text?}` | teammate's chat, when addressed (`moonlet channel answer`) | the post |
 | `channel.decide {post, approve}` | app, phone | |
 | `channel.mark_read {id, seq}` | app, phone | |
 | `channel.upload_begin {workspace, name, size, sha256}` | app, phone | `{upload?, have}` |
