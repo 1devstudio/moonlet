@@ -884,8 +884,22 @@ impl SessionManager {
     }
 
     /// The channels of workspace `ws`, or of every one (X145).
-    pub fn channel_list(&self, ws: Option<&str>) -> Vec<moonlet_proto::types::Channel> {
-        self.channels.list(ws)
+    pub fn channel_list(&self, ws: Option<&str>) -> Vec<moonlet_proto::types::ChannelRow> {
+        self.channels.rows(ws)
+    }
+
+    /// What a channel keeps pinned (X145).
+    pub fn channel_pinned(&self, id: &str) -> Result<moonlet_proto::types::ChannelPinned> {
+        self.channels.pinned(id)
+    }
+
+    /// The user read a channel up to a post (X145): every app updates its
+    /// count.
+    pub fn channel_mark_read(&self, req: methods::ChannelMarkRead) -> Result<()> {
+        let c = self.channel(&req.id)?;
+        self.channels.mark_read(&c.id, req.seq)?;
+        self.emit_channel(&c);
+        Ok(())
     }
 
     /// The user makes a channel (X145): its projects must be the

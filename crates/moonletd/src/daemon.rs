@@ -10517,6 +10517,15 @@ impl Daemon {
                 let r: m::ChannelDecide = params(p)?;
                 ok(w.channel_decide(r).map_err(internal)?)
             }
+            m::CHANNEL_PINNED => {
+                let r: m::IdRef = params(p)?;
+                ok(w.channel_pinned(&r.id).map_err(internal)?)
+            }
+            m::CHANNEL_MARK_READ => {
+                let r: m::ChannelMarkRead = params(p)?;
+                w.channel_mark_read(r).map_err(internal)?;
+                ok(serde_json::json!({}))
+            }
             m::TEAM_ACTIVITY => ok(w.team_activity()),
             m::TEAM_QUEUE_CANCEL => {
                 let r: m::IdRef = params(p)?;

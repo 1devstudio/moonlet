@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
 use moonlet_proto::methods::{ChannelCreate, ChannelPost};
-use moonlet_proto::types::{Answer, Author, Channel, ChannelState, DecisionState, Post, PostKind};
+use moonlet_proto::types::{Answer, Author, Channel, ChannelPinned, ChannelRow, ChannelState, ChannelStateWord, DecisionState, Post, PostKind};
 
 /// The most bytes of a post's text.
 pub const POST_MAX: usize = 16 * 1024;
@@ -18,6 +18,9 @@ pub const NAME_MAX: usize = 60;
 struct Held {
     channel: Channel,
     posts: Vec<Post>,
+    /// The user's read position: the last post read. Phase 3 moves it into
+    /// account state (ADR 0016).
+    read: u64,
 }
 
 /// Every channel of this host, each in `<root>/<workspace>/<id>/` as
@@ -39,7 +42,8 @@ impl Channels {
                 let posts = read_posts(&dir.join(POSTS_FILE));
                 let mut channel = channel;
                 channel.last_seq = posts.last().map_or(0, |p| p.seq);
-                held.push(Held { channel, posts });
+                let read = std::fs::read(dir.join(READ_FILE)).ok().and_then(|b| serde_json::from_slice::<Read>(&b).ok()).map_or(0, |r| r.seq);
+                held.push(Held { channel, posts, read });
             }
         }
         held.sort_by(|a, b| (a.channel.created_at, &a.channel.id).cmp(&(b.channel.created_at, &b.channel.id)));
@@ -79,7 +83,7 @@ impl Channels {
             last_seq: 0,
         };
         self.save(&channel)?;
-        held.push(Held { channel: channel.clone(), posts: Vec::new() });
+        held.push(Held { channel: channel.clone(), posts: Vec::new(), read: 0 });
         Ok(channel)
     }
 
@@ -129,6 +133,11 @@ impl Channels {
         h.channel.last_seq = post.seq;
         h.posts.push(post.clone());
         self.save(&h.channel)?;
+        // The user read what came before their own post.
+        if post.author == Author::User {
+            h.read = post.seq;
+            write_read(&dir, post.seq)?;
+        }
         Ok(post)
     }
 
@@ -193,6 +202,51 @@ impl Channels {
         Ok(changed)
     }
 
+    /// The rows of the channels of workspace `ws`, or of every one.
+    pub fn rows(&self, ws: Option<&str>) -> Vec<ChannelRow> {
+        let held = self.held.lock().unwrap();
+        held.iter()
+            .filter(|h| ws.is_none_or(|ws| h.channel.workspace == ws))
+            .map(|h| {
+                let needs_you = h.posts.iter().any(waits_for_the_user);
+                let state_word = match h.channel.state {
+                    ChannelState::Archived { .. } => Some(ChannelStateWord::Done),
+                    ChannelState::Active if needs_you => Some(ChannelStateWord::WaitingOnYou),
+                    ChannelState::Active => None,
+                };
+                let unread = h.posts.iter().filter(|p| p.seq > h.read && p.author != Author::User).count() as u64;
+                ChannelRow { channel: h.channel.clone(), state_word, needs_you, unread }
+            })
+            .collect()
+    }
+
+    /// The user read channel `id` up to sequence number `seq`; a position
+    /// before the one kept changes nothing.
+    pub fn mark_read(&self, id: &str, seq: u64) -> Result<()> {
+        let mut held = self.held.lock().unwrap();
+        let h = held.iter_mut().find(|h| h.channel.id == id).with_context(|| format!("no channel {id}"))?;
+        let seq = seq.min(h.channel.last_seq);
+        if seq > h.read {
+            write_read(&self.dir(&h.channel), seq)?;
+            h.read = seq;
+        }
+        Ok(())
+    }
+
+    /// What channel `id` keeps pinned.
+    pub fn pinned(&self, id: &str) -> Result<ChannelPinned> {
+        let held = self.held.lock().unwrap();
+        let h = held.iter().find(|h| h.channel.id == id).with_context(|| format!("no channel {id}"))?;
+        let recorded = |p: &&Post| matches!(p.decision, Some(DecisionState::Recorded { .. }));
+        let open = |p: &&Post| matches!(p.kind, PostKind::Ask | PostKind::Blocker) && p.answer.is_none();
+        Ok(ChannelPinned {
+            goal: h.channel.goal.clone(),
+            task: h.channel.task.clone(),
+            decisions: h.posts.iter().filter(recorded).cloned().collect(),
+            open: h.posts.iter().filter(open).cloned().collect(),
+        })
+    }
+
     /// Up to `limit` posts of channel `id` before sequence number `before`
     /// (from the newest when none), of `kinds` (every kind when empty),
     /// oldest first.
@@ -235,6 +289,25 @@ enum Line {
     Decision { post: String, decision: DecisionState },
 }
 
+/// Whether post `p` waits for the user: an Ask or a Blocker addressed to
+/// nobody and not answered, or a proposed Decision.
+fn waits_for_the_user(p: &Post) -> bool {
+    let unanswered = matches!(p.kind, PostKind::Ask | PostKind::Blocker) && p.to.is_empty() && p.answer.is_none() && p.author != Author::User;
+    unanswered || p.decision == Some(DecisionState::Proposed)
+}
+
+/// `read.json`: the user's read position in a channel.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Read {
+    seq: u64,
+}
+
+fn write_read(dir: &std::path::Path, seq: u64) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec(&Read { seq }).map_err(std::io::Error::other)?;
+    crate::paths::write_whole(&dir.join(READ_FILE), &bytes, 0o600)
+}
+
+const READ_FILE: &str = "read.json";
 const CHANNEL_FILE: &str = "channel.json";
 const POSTS_FILE: &str = "posts.jsonl";
 
@@ -629,6 +702,71 @@ mod tests {
         // A teammate outside the channel is not woken.
         assert_eq!(wakes_of(posted(Author::User, PostKind::Message, "@Dieter tables are in", &[])), Vec::<String>::new());
         assert_eq!(wakes_of(posted(Author::User, PostKind::System, "@Bob", &[])), Vec::<String>::new());
+    }
+
+    fn row(c: &Channels) -> (Option<ChannelStateWord>, bool, u64) {
+        let r = c.rows(Some("ws1")).remove(0);
+        (r.state_word, r.needs_you, r.unread)
+    }
+
+    #[test]
+    fn a_rows_state_word_and_unread_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let channels = Channels::load(dir.path().to_path_buf());
+        channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
+        assert_eq!(row(&channels), (None, false, 0));
+
+        channels.post("c1", bob(), said("Search API is up.", None), &[], "p1".into(), 2).unwrap();
+        channels.post("c1", bob(), ChannelPost { to: vec!["noa".into()], ..said("Please test it.", Some(PostKind::Ask)) }, &[], "p2".into(), 3).unwrap();
+        // An Ask to a teammate is not the user's to answer.
+        assert_eq!(row(&channels), (None, false, 2));
+
+        channels.post("c1", bob(), said("Should search include archived tasks?", Some(PostKind::Ask)), &[], "p3".into(), 4).unwrap();
+        assert_eq!(row(&channels), (Some(ChannelStateWord::WaitingOnYou), true, 3));
+        channels.mark_read("c1", 2).unwrap();
+        assert_eq!(row(&channels), (Some(ChannelStateWord::WaitingOnYou), true, 1));
+        // A position before the one kept changes nothing.
+        channels.mark_read("c1", 1).unwrap();
+        assert_eq!(row(&channels).2, 1);
+
+        channels.answer("c1", "p3", Author::User, None, Some("Active only.".into()), 5).unwrap();
+        assert_eq!(row(&channels), (None, false, 1));
+        channels.post("c1", bob(), said("Titles first.", Some(PostKind::Decision)), &[], "p4".into(), 6).unwrap();
+        assert_eq!(row(&channels), (Some(ChannelStateWord::WaitingOnYou), true, 2));
+        // Posting reads the channel up to the user's post.
+        channels.post("c1", Author::User, said("Approving now.", None), &[], "p5".into(), 7).unwrap();
+        assert_eq!(row(&channels), (Some(ChannelStateWord::WaitingOnYou), true, 0));
+        channels.decide("c1", "p4", true, 8).unwrap();
+        assert_eq!(row(&channels), (None, false, 0));
+
+        channels.post("c1", bob(), said("Done.", Some(PostKind::Done)), &[], "p6".into(), 9).unwrap();
+        // The read position outlives the daemon.
+        assert_eq!(row(&Channels::load(dir.path().to_path_buf())), (None, false, 1));
+        assert_eq!(channels.mark_read("c9", 1).unwrap_err().to_string(), "no channel c9");
+    }
+
+    #[test]
+    fn the_pinned_state_is_worked_out_from_the_feed() {
+        let dir = tempfile::tempdir().unwrap();
+        let channels = Channels::load(dir.path().to_path_buf());
+        channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
+        channels.post("c1", Author::User, said("Search runs on the host.", Some(PostKind::Decision)), &[], "d1".into(), 2).unwrap();
+        channels.post("c1", bob(), said("No fuzzy matching.", Some(PostKind::Decision)), &[], "d2".into(), 3).unwrap();
+        channels.post("c1", bob(), said("Fuzzy after all.", Some(PostKind::Decision)), &[], "d3".into(), 4).unwrap();
+        channels.post("c1", bob(), said("Titles above descriptions.", Some(PostKind::Decision)), &[], "d4".into(), 5).unwrap();
+        channels.decide("c1", "d2", true, 6).unwrap();
+        channels.decide("c1", "d3", false, 7).unwrap();
+        channels.post("c1", bob(), said("Archived tasks too?", Some(PostKind::Ask)), &[], "a1".into(), 8).unwrap();
+        channels.post("c1", bob(), ChannelPost { to: vec!["noa".into()], ..said("Who reviews pages?", Some(PostKind::Ask)) }, &[], "a2".into(), 9).unwrap();
+        channels.post("c1", bob(), said("Staging is asleep.", Some(PostKind::Blocker)), &[], "b1".into(), 10).unwrap();
+        channels.answer("c1", "b1", Author::User, None, Some("Woke it.".into()), 11).unwrap();
+
+        let pinned = channels.pinned("c1").unwrap();
+        let ids = |posts: &[Post]| posts.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+        assert_eq!((pinned.goal.as_str(), pinned.task.as_deref()), ("Filter board search by state and owner.", Some("SAN-3")));
+        // Recorded ones only: the proposed d4 and the rejected d3 are not.
+        assert_eq!(ids(&pinned.decisions), ["d1", "d2"]);
+        assert_eq!(ids(&pinned.open), ["a1", "a2"]);
     }
 
     #[test]

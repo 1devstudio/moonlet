@@ -1499,6 +1499,44 @@ pub struct Post {
     pub at: u64,
 }
 
+/// The word a channel's row shows (X145).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelStateWord {
+    /// One of its teammates' channel chats works.
+    Active,
+    /// An Ask or a Blocker waits for the user's answer, or a Decision for
+    /// the user's approval.
+    WaitingOnYou,
+    /// It is archived.
+    Done,
+}
+
+/// A channel as its row in a sidebar shows it (X145).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelRow {
+    #[serde(flatten)]
+    pub channel: Channel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_word: Option<ChannelStateWord>,
+    pub needs_you: bool,
+    /// Teammates' posts after the user's read position.
+    pub unread: u64,
+}
+
+/// What a channel keeps pinned, worked out from its feed (X145). The linked
+/// task's board state comes from the app's own task snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelPinned {
+    pub goal: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    /// Recorded Decisions, oldest first.
+    pub decisions: Vec<Post>,
+    /// Asks and Blockers not answered yet, to the user or to a teammate.
+    pub open: Vec<Post>,
+}
+
 /// How an Ask or a Blocker was answered (X145): one of its options, or text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Answer {

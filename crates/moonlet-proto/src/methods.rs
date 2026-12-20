@@ -149,8 +149,8 @@ pub const TEAM_BOARD_ASKS: &str = "team.board_asks";
 pub const TEAM_BOARD_ANSWER: &str = "team.board_answer";
 /// `{}` → [`TeamAsk`]s of this host, oldest first (X131).
 pub const TEAM_ASKS: &str = "team.asks";
-/// [`ChannelList`] → `Channel[]`: the channels of a workspace, or of every
-/// one, in the order made (X145).
+/// [`ChannelList`] → `ChannelRow[]`: the channels of a workspace, or of
+/// every one, in the order made, as their rows show them (X145).
 pub const CHANNEL_LIST: &str = "channel.list";
 /// [`ChannelCreate`] → `Channel` (X145).
 pub const CHANNEL_CREATE: &str = "channel.create";
@@ -163,6 +163,10 @@ pub const CHANNEL_ANSWER: &str = "channel.answer";
 /// [`ChannelDecide`] → `Post`: the user approves or rejects a teammate's
 /// proposed Decision (X145).
 pub const CHANNEL_DECIDE: &str = "channel.decide";
+/// `{id}` → `ChannelPinned` (X145).
+pub const CHANNEL_PINNED: &str = "channel.pinned";
+/// [`ChannelMarkRead`] → `{}`: the user read a channel up to a post (X145).
+pub const CHANNEL_MARK_READ: &str = "channel.mark_read";
 /// A teammate's chat allows or refuses a permission request of one of its
 /// sessions (X137): `TeamPermission` → `{}`. The teammate's own chat only.
 pub const TEAM_PERMISSION: &str = "team.permission";
@@ -2397,6 +2401,12 @@ pub struct ChannelAnswer {
     pub option: Option<String>,
     #[serde(default)]
     pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelMarkRead {
+    pub id: String,
+    pub seq: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

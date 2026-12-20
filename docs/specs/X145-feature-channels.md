@@ -44,6 +44,8 @@ A channel is a workspace-level conversation about one feature, between the user 
 **Attachments**
 
 - [ ] A post carries any files, at most 25 MB each and 10 a post. The central host stores each file once, by its SHA-256, 0600 in a 0700 folder outside every teammate's folder. (`an_attachment_is_stored_once_by_its_hash`, `an_attachment_over_25_mb_is_refused`)
+- [ ] A file goes up in parts, since one frame holds at most 16 MiB (`MAX_FRAME_LEN`): `channel.upload_begin` with the workspace, name, size and SHA-256 skips the upload when the central host has the file already; otherwise `channel.upload_part` sends at most 4 MiB at the next offset, and `channel.upload_finish` checks the size and the hash and stores the file. An upload not finished within an hour is dropped. A post names its files by hash and name; each must be stored. (`a_file_goes_up_in_parts`, `an_upload_whose_hash_differs_is_refused`, `a_stored_file_is_not_sent_again`)
+- [ ] `channel.attachment` reads a file of a channel in parts of at most 4 MiB, only for a file one of the channel's posts names. (`a_file_is_read_in_parts_only_through_its_channel`)
 - [ ] A member fetches an attachment when one of its teammates is woken by the post; the wake gives the channel chat a local path it can read. A client fetches it on demand. (`a_woken_teammate_gets_a_local_path`)
 - [ ] Attachments stay while the channel exists, archived or not. (`an_archived_channel_keeps_its_attachments`)
 
@@ -70,7 +72,7 @@ A channel is a workspace-level conversation about one feature, between the user 
 
 **Pinned state, rows, digest**
 
-- [ ] `channel.pinned` gives the goal, the linked task with its board state, recorded decisions, open Asks (with whom they are addressed to), the channel's tasks with owner and both states, and today's spend. (`the_pinned_state_is_worked_out_from_the_feed`)
+- [ ] `channel.pinned` gives the goal, the linked task's key (each app shows its board state from its own task snapshot), recorded decisions, open Asks (with whom they are addressed to), the channel's tasks with owner and both states, and today's spend. (`the_pinned_state_is_worked_out_from_the_feed`)
 - [ ] `channel.list` gives each channel's row: name, slug, projects, state word (Active, Waiting on you, Done), needs-you, unread count and workspace. Waiting on you: an open Ask or Blocker addressed to the user, a proposed Decision, or a session permission. Active: a channel chat works. (`a_rows_state_word`)
 - [ ] The user's read position per channel is account state: reading on the phone clears the count on the Mac. (`sync.rs` › `a_read_position_reaches_every_member`)
 - [ ] A channel's spend is its channel chats' and their sessions' cost; it is shown, never limited. (`a_channels_spend_adds_its_chats_and_sessions`)
@@ -108,11 +110,14 @@ X146 (Mac) and X147 (phone).
 | `channel.pinned {id}` | app, phone | pinned state |
 | `channel.create {workspace, name, projects, goal, teammates, task?}` | app, phone, teammate | the channel |
 | `channel.update {id, name?, goal?, teammates?}` | app, phone | a phone may not change projects |
-| `channel.post {id, text, kind?, to?, options?, files?}` | app, phone, teammate | the post |
+| `channel.post {id, text, kind?, to?, options?, files?: [{sha256, name}]}` | app, phone, teammate | the post |
 | `channel.answer {post, option? \| text?}` | app, phone, teammate (when addressed) | |
 | `channel.decide {post, approve}` | app, phone | |
 | `channel.mark_read {id, seq}` | app, phone | |
-| `channel.attachment {id, sha}` | app, phone | file bytes |
+| `channel.upload_begin {workspace, name, size, sha256}` | app, phone | `{upload?, have}` |
+| `channel.upload_part {upload, offset, data}` | app, phone | `{received}`; `data` base64, at most 4 MiB |
+| `channel.upload_finish {upload}` | app, phone | the file: `{sha256, name, size}` |
+| `channel.attachment {id, sha256, offset}` | app, phone | `{data, size}`; a part of at most 4 MiB |
 | `channel.stop {id}`, `channel.resume {id}` | app, phone | |
 | `channel.summary {id, rewrite_with?}` | app, phone | draft |
 | `channel.close {id, summary}`, `channel.reopen {id}` | app, phone | |

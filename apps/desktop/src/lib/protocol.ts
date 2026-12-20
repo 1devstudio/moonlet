@@ -1288,6 +1288,27 @@ export interface Post {
   at: number;
 }
 
+/** The word a channel's row shows (X145). */
+export type ChannelStateWord = "active" | "waiting_on_you" | "done";
+
+/** A channel as its row in a sidebar shows it (X145). */
+export interface ChannelRow extends Channel {
+  state_word?: ChannelStateWord | null;
+  needs_you: boolean;
+  /** Teammates' posts after the user's read position. */
+  unread: number;
+}
+
+/** What a channel keeps pinned (X145). The linked task's board state comes from the app's task snapshot. */
+export interface ChannelPinned {
+  goal: string;
+  task?: string | null;
+  /** Recorded Decisions, oldest first. */
+  decisions: Post[];
+  /** Asks and Blockers not answered yet, to the user or to a teammate. */
+  open: Post[];
+}
+
 /** How an Ask or a Blocker was answered (X145): one of its options, or text. */
 export interface Answer {
   by: Author;
@@ -2042,6 +2063,8 @@ export const M = {
   channelPost: "channel.post",
   channelAnswer: "channel.answer",
   channelDecide: "channel.decide",
+  channelPinned: "channel.pinned",
+  channelMarkRead: "channel.mark_read",
   teamActivity: "team.activity",
   teamQueueCancel: "team.queue_cancel",
   teamMemory: "team.memory",

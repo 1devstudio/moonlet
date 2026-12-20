@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use common::Daemon;
 use moonlet_proto::methods;
-use moonlet_proto::types::{Channel, Post, Project, Teammate, Workspace};
+use moonlet_proto::types::{Channel, ChannelPinned, ChannelRow, Post, Project, Teammate, Workspace};
 use moonlet_proto::{Frame, Message};
 use serde_json::{Value, json};
 
@@ -86,8 +86,8 @@ async fn a_channel_is_made_posted_in_and_read_and_outlives_a_restart() {
     assert!(err.contains("Noa is not in #board-search"), "{err}");
 
     d.restart().await;
-    let list: Vec<Channel> = d.call(methods::CHANNEL_LIST, json!({"workspace": ws[0].id})).await;
-    assert_eq!(list.iter().map(|c| (c.slug.as_str(), c.last_seq)).collect::<Vec<_>>(), [("board-search", 1)]);
+    let list: Vec<ChannelRow> = d.call(methods::CHANNEL_LIST, json!({"workspace": ws[0].id})).await;
+    assert_eq!(list.iter().map(|r| (r.channel.slug.as_str(), r.channel.last_seq, r.unread)).collect::<Vec<_>>(), [("board-search", 1, 0)]);
     let posts: Vec<Post> = d.call(methods::CHANNEL_READ, json!({"id": c.id})).await;
     assert_eq!(posts.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), ["@Bob build the search API"]);
 }
@@ -152,4 +152,40 @@ async fn a_post_keeps_its_mentions_and_the_users_decision_is_recorded() {
     for want in [&post.id, &mine.id, &ask.id] {
         assert_eq!(&hears(&mut app, methods::EV_CHANNEL_POST).await["post"]["id"], &json!(want));
     }
+}
+
+#[tokio::test]
+async fn a_channels_row_and_pinned_state_follow_its_feed() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("jaunt");
+    repo(&dir);
+    let d = Daemon::start(home, &[]).await;
+    let ws: Vec<Workspace> = d.call(methods::WORKSPACE_LIST, json!({})).await;
+    let jaunt: Project = d.call(methods::PROJECT_ADD, json!({"path": dir})).await;
+    let c: Channel = d
+        .call(methods::CHANNEL_CREATE, json!({"workspace": ws[0].id, "name": "Board search", "projects": [jaunt.id], "goal": "Filter board search.", "task": "SAN-3"}))
+        .await;
+    let mut app = d.app().await;
+
+    let decision: Post = d.call(methods::CHANNEL_POST, json!({"id": c.id, "text": "Search runs on the host.", "kind": "decision"})).await;
+    let pinned: ChannelPinned = d.call(methods::CHANNEL_PINNED, json!({"id": c.id})).await;
+    assert_eq!((pinned.goal.as_str(), pinned.task.as_deref()), ("Filter board search.", Some("SAN-3")));
+    assert_eq!(pinned.decisions.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), [decision.id.as_str()]);
+    assert!(pinned.open.is_empty());
+
+    let rows: Vec<ChannelRow> = d.call(methods::CHANNEL_LIST, json!({})).await;
+    assert_eq!((rows[0].state_word, rows[0].needs_you, rows[0].unread), (None, false, 0));
+    let row = serde_json::to_value(&rows[0]).unwrap();
+    assert_eq!((row["slug"].clone(), row["needs_you"].clone()), (json!("board-search"), json!(false)));
+
+    let _: Value = d.call(methods::CHANNEL_MARK_READ, json!({"id": c.id, "seq": 1})).await;
+    let heard = loop {
+        let e = hears(&mut app, methods::EV_CHANNEL_CHANGED).await;
+        if e["id"] == json!(c.id) {
+            break e;
+        }
+    };
+    assert_eq!(heard["workspace"], json!(ws[0].id));
+    let err = d.try_call(methods::CHANNEL_PINNED, json!({"id": "nope"})).await.unwrap_err();
+    assert!(err.contains("no channel nope"), "{err}");
 }
