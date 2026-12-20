@@ -6,6 +6,7 @@
 - **Related ADRs:** [0009](../adr/0009-central-host-workers-live-copies.md) (routing), [0014](../adr/0014-one-account-across-hosts.md) (one account across hosts), [0015](../adr/0015-sessions-follow-the-user.md) (sessions follow the user), [0012](../adr/0012-cloud-workers.md) (cloud workers)
 - **Depends on:** [X62](X62-routed-commands.md) (routed commands), [X90](X90-heavy-commands-in-practice.md) (the project's list, background calls), [X68](X68-account-state.md) (the account state), [X72](X72-session-copies-on-the-central-host.md) (the central host passes requests between members), [X63](X63-cloud-workers.md) (cloud machines)
 - **Changes:** X62's "Only Bash calls of Claude Code agents in sessions on the central host are routed", its per-worker approval, and X41/X61's "the central host's row has no switch". Slots and the heavy-commands switch move from each host's `link.json` into the account state.
+- **Changed by:** [X144](X144-pick-the-host-for-heavy-commands.md) (draft: the order of candidates; an overloaded session host gives way by load, and a command or session names its host)
 
 ## Summary
 
@@ -105,7 +106,7 @@ The worker settings, a project's approval and its copied files (X74) act as perm
 
   | Machines | Runs on |
   |---|---|
-  | MacBook 21.3/10 (0 of 2), studio-mini 2.6/10 on (0 of 2) | MacBook (the session's host has room, whatever its load) |
+  | MacBook 21.3/10 (0 of 2), studio-mini 2.6/10 on (0 of 2) | studio-mini (since [X144](X144-pick-the-host-for-heavy-commands.md): the MacBook, at 2.13 per core, gives way to 0.26) |
   | MacBook (2 of 2), studio-mini on (0 of 2) | studio-mini |
   | MacBook (2 of 2), studio-mini **off** | waits for a slot on the MacBook |
   | MacBook (2 of 2), studio-mini on (2 of 2), devbox 1.0/16 on (0 of 4) | devbox |

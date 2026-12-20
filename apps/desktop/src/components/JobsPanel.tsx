@@ -4,12 +4,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, Check, ChevronLeft, Circle, Cloud, Copy, Cpu, Laptop, LoaderCircle, RotateCw, Server } from "lucide-react";
 import { copyJobOutput, openJobTab, stopJob } from "../lib/actions";
-import { rpc } from "../lib/daemon";
+import { onDaemonEvent, rpc } from "../lib/daemon";
 import { type JobIcon, type JobTone, type OutputLine, chipFromJob, going, jobRowLine, jobStateLine, jobWaitNote, jobsSummary, dur, LINES_SHOWN, lineKey, outputCount, outputEnd, outputShown, phaseList, stayedLine, stderrCount, workerLine } from "../lib/jobs";
 import { loadOutput, useJobs, useSessionStayed } from "../lib/jobsStore";
 import { startupCard, type StartupCard } from "../lib/cloudMachines";
 import { useCloud } from "../lib/cloudStore";
-import { M, type Job, type JobStayed, type Session } from "../lib/protocol";
+import { EV, M, type Job, type JobStayed, type Session, type WorkerSettingsEntry } from "../lib/protocol";
+import { heavyHostChoices, heavyHostLabel, runOnChoices, type HeavyHostChoice } from "../lib/heavyHost";
 import { clock } from "../lib/subagents";
 import { useNow } from "../lib/useNow";
 import { errorToast, useStore } from "../lib/store";
@@ -89,19 +90,24 @@ export function JobsPanel({ host, ws, jobs }: { host: string; ws: Session; jobs:
   const detail = useStore((s) => s.jobDetail);
   const now = useNow(jobs.some(going));
   const stayed = useSessionStayed(host, ws.id);
+  const choices = useHeavyHosts(host);
   const open = jobs.find((j) => j.id === detail);
-  if (open) return <JobDetail host={host} ws={ws} job={open} now={now} />;
+  if (open) return <JobDetail host={host} ws={ws} job={open} now={now} choices={choices} />;
   if (!jobs.length && !stayed.length) {
     return (
-      <Empty icon={<Cpu size={20} />} title="No jobs yet">
-        Heavy commands this session's agents run through moonlet show here.
-      </Empty>
+      <div className="flex h-full flex-col">
+        <HeavyHostBar host={host} ws={ws} choices={choices} />
+        <Empty icon={<Cpu size={20} />} title="No jobs yet">
+          Heavy commands this session's agents run through moonlet show here.
+        </Empty>
+      </div>
     );
   }
   const live = jobs.filter(going);
   const stopAll = () => void rpc(host, M.jobStopAll, { session: ws.id }).catch(errorToast);
   return (
     <div className="flex flex-col">
+      <HeavyHostBar host={host} ws={ws} choices={choices} />
       <div className="flex h-10 shrink-0 items-center border-b border-border px-4 ui-text-12 text-muted">
         <span className="tabular-nums">{jobsSummary(jobs, now)}</span>
         {live.length > 0 && (
@@ -137,6 +143,57 @@ export function JobsPanel({ host, ws, jobs }: { host: string; ws: Session; jobs:
       ))}
       <p className="px-4 py-4 ui-text-12 text-faint">Heavy commands this session's agents ran through moonlet. Click one for its output.</p>
     </div>
+  );
+}
+
+/** The hosts the session's heavy commands can go to (X144), from the
+ *  session's host's `worker.settings`. */
+function useHeavyHosts(host: string): HeavyHostChoice[] {
+  const own = useStore((s) => s.hosts[host]?.label) ?? "this Mac";
+  const [settings, setSettings] = useState<WorkerSettingsEntry[] | null>(null);
+  useEffect(() => {
+    // Answers from a host switched away from are dropped.
+    let live = true;
+    setSettings(null);
+    const read = () =>
+      void rpc<WorkerSettingsEntry[]>(host, M.workerSettings).then(
+        (s) => live && setSettings(s),
+        () => live && setSettings(null),
+      );
+    read();
+    const off = onDaemonEvent((e) => {
+      if (e.host === host && e.name === EV.workerSettingsChanged) read();
+    });
+    return () => {
+      live = false;
+      void off.then((f) => f());
+    };
+  }, [host]);
+  return useMemo(() => heavyHostChoices(settings, own), [settings, own]);
+}
+
+/** "Heavy commands run on [host ▾]": the session's host for heavy commands (X144). */
+function HeavyHostBar({ host, ws, choices }: { host: string; ws: Session; choices: HeavyHostChoice[] }) {
+  const set = (value: string) => void rpc(host, M.sessionSetHeavyHost, { session: ws.id, host: value || null }).catch(errorToast);
+  const chosen = ws.heavy_host ?? "";
+  const known = choices.some((c) => (c.value ?? "") === chosen);
+  return (
+    <label className="flex h-10 shrink-0 items-center gap-1.5 border-b border-border px-4 ui-text-12 text-muted">
+      Heavy commands run on
+      <select
+        aria-label="Heavy commands run on"
+        className="min-w-0 rounded border border-border bg-panel px-1 py-0.5 text-fg"
+        value={chosen}
+        onChange={(e) => set(e.target.value)}
+      >
+        {choices.map((c) => (
+          <option key={c.value ?? ""} value={c.value ?? ""}>
+            {c.label}
+          </option>
+        ))}
+        {!known && <option value={chosen}>{heavyHostLabel(chosen, choices)}</option>}
+      </select>
+    </label>
   );
 }
 
@@ -194,7 +251,7 @@ function MachineCard({ card }: { card: StartupCard }) {
   );
 }
 
-function JobDetail({ host, ws, job, now }: { host: string; ws: Session; job: Job; now: number }) {
+function JobDetail({ host, ws, job, now, choices }: { host: string; ws: Session; job: Job; now: number; choices: HeavyHostChoice[] }) {
   const state = jobStateLine(job, now, ws.name);
   const lines = useJobLines(host, job.id);
   const count = useJobCount(job.id);
@@ -204,6 +261,11 @@ function JobDetail({ host, ws, job, now }: { host: string; ws: Session; job: Job
   const central = useStore((s) => s.hosts[host]?.label) ?? "this Mac";
   const chip = chipFromJob(job);
   const runHere = () => void rpc(host, M.jobRunHere, { job: job.id }).catch(errorToast);
+  const runOn = (to: string) => void rpc(host, M.jobRunOn, { job: job.id, host: to }).catch(errorToast);
+  // A job waiting for a slot can move to another host (X144); one waiting
+  // for a cloud machine cannot.
+  const others = runOnChoices(choices);
+  const movable = job.state.kind === "waiting" && job.state.slot && others.length > 0;
   const waitingFor = job.state.kind === "waiting" ? job.state.for : null;
   const machine = useCloud((s) => (waitingFor && s.host === host ? s.machines?.machines.find((m) => m.name === waitingFor) : undefined));
   return (
@@ -273,6 +335,21 @@ function JobDetail({ host, ws, job, now }: { host: string; ws: Session; job: Job
           <button className="text-accent hover:text-accent-2" onClick={runHere}>
             Run on {central} now
           </button>
+          {movable && (
+            <select
+              aria-label="Run on"
+              className="rounded border border-border bg-panel px-1 py-0.5 text-muted"
+              value=""
+              onChange={(e) => e.target.value && runOn(e.target.value)}
+            >
+              <option value="">Run on…</option>
+              {others.map((c) => (
+                <option key={c.value} value={c.value}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
+          )}
           <button className="text-muted hover:text-fg" onClick={() => stopJob(host, job.id)}>
             Stop
           </button>

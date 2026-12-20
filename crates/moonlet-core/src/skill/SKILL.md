@@ -1,6 +1,6 @@
 ---
 name: moonlet
-description: "Read the output of the user's terminal tabs in this moonlet session (a failed command, a test run, a server log), hand off work in another project to a new moonlet session, save a plan you write as an artifact, use a plan or design made in another session, and change or hire the workspace's teammates. Use when the user mentions a terminal, a command that failed, or output you cannot see; when the task needs changes in a repository other than the current one; to follow or archive a session you opened; when the user asks for a plan or an implementation plan, in Plan mode or not; when the user points you at a plan or design from another session; or when the user asks to change a teammate's settings or profile, or to hire a teammate. Requires MOONLET_SOCK."
+description: "Read the output of the user's terminal tabs in this moonlet session (a failed command, a test run, a server log), hand off work in another project to a new moonlet session, save a plan you write as an artifact, use a plan or design made in another session, change or hire the workspace's teammates, and run a heavy command on a given machine. Use when the user mentions a terminal, a command that failed, or output you cannot see; when the task needs changes in a repository other than the current one; to follow or archive a session you opened; when the user asks for a plan or an implementation plan, in Plan mode or not; when the user points you at a plan or design from another session; when the user asks to change a teammate's settings or profile, or to hire a teammate; or when the user asks to run a test suite, a build or another heavy command on a given machine. Requires MOONLET_SOCK."
 ---
 
 <!-- Installed by moonlet (`moonlet hooks install`); reinstalling overwrites this file. -->
@@ -122,3 +122,16 @@ Teammates are the workspace's long-lived agents (a CTO, a QA…). When the user 
 ```
 
 `team set --help` lists every setting; each one given replaces the old value (`--routines` takes the whole JSON array `team show` prints). The color, model, effort, reports-to and pausing change at once. The name, role, instructions, routines and resuming change at once too, unless the teammate already does much unasked (Auto modes, write folders, connectors and the like): then they wait for the user. A change that widens what a teammate may reach or spend (its projects, modes, write folders, connectors, Board changes, approving its sessions, limits, changing teammates) waits for the user to allow it in moonlet, and so does every hire. The command prints what waits: tell the user it waits for them in moonlet, and do not run it again.
+
+## Run a heavy command on a given machine
+
+A project's approved heavy commands (its `.moonlet/config.toml` `[heavy] commands`) already run on whichever machine has a free slot: the session's own one, unless it is overloaded and another is clearly less loaded. The first output line names the machine: `moonlet: running on <host>`.
+
+To run one on a given machine, because the user asked or because you have a reason, put `MOONLET_HOST=<name>` before the command:
+
+```bash
+MOONLET_HOST=studio-mini pnpm check > check.log 2>&1
+MOONLET_HOST="Alex's MacBook Pro" cargo test
+```
+
+The name is the host's name as moonlet's Workers page shows it, in any case. The command never sees the variable. When that host cannot take the command, a `moonlet:` line says why and the command runs on another machine: a name no host has lists the names that work. Tell the user which machine it ran on. Do not put `MOONLET_HOST` on commands that are not heavy commands: it does nothing there.

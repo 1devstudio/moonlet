@@ -784,6 +784,9 @@ export interface Session {
   name: string;
   /** Its heavy commands go to the project's cloud machine first (X63). */
   cloud?: boolean;
+  /** The host its heavy commands go to first, by name or worker id, or
+   *  `this` for its own (X144). */
+  heavy_host?: string;
   branch: string;
   base: string;
   path: string;
@@ -2096,6 +2099,8 @@ export const M = {
   jobStop: "job.stop",
   jobStopAll: "job.stop_all",
   jobRunHere: "job.run_here",
+  jobRunOn: "job.run_on",
+  sessionSetHeavyHost: "session.set_heavy_host",
   designSystems: "design.systems",
   designSystemCreate: "design.system.create",
   designSystemSync: "design.system.sync",

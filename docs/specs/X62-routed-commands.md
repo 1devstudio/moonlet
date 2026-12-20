@@ -5,7 +5,7 @@
 - **PRD refs:** none (new scope)
 - **Related ADRs:** [0009](../adr/0009-central-host-workers-live-copies.md) (routing, fences), [0011](../adr/0011-machines-connect-over-the-tailnet.md) (transport), [0012](../adr/0012-cloud-workers.md) (cloud workers)
 - **Depends on:** [X41](X41-worker-link-and-project-identity.md) (the worker link, `worker.list`, project identity), [X61](X61-remote-hosts-for-heavy-commands.md) (remote hosts as workers) and [X60](X60-keep-in-sync.md) (snapshots, packs, offer and update rounds, setup approval).
-- **Changed by:** [Picking a worker](#picking-a-worker) (2026-11-19: a free slot is room, whatever the load; the session's host first; a line of commands that wait up to a minute), [Lines moonlet routes](#lines-moonlet-routes) (2026-11-16: `cd`, variables, `timeout`, redirections and filters around a heavy command), [X90](X90-heavy-commands-in-practice.md) (the main checkout's list, background calls, the output file), [X89](X89-every-host-runs-heavy-commands.md) (every member routes and runs heavy commands, approval and worker settings in the account state)
+- **Changed by:** [Picking a worker](#picking-a-worker) (2026-11-19: a free slot is room, whatever the load; the session's host first; a line of commands that wait up to a minute), [Lines moonlet routes](#lines-moonlet-routes) (2026-11-16: `cd`, variables, `timeout`, redirections and filters around a heavy command), [X90](X90-heavy-commands-in-practice.md) (the main checkout's list, background calls, the output file), [X89](X89-every-host-runs-heavy-commands.md) (every member routes and runs heavy commands, approval and worker settings in the account state), [X144](X144-pick-the-host-for-heavy-commands.md) (draft: an overloaded session host gives way by load; a command or session names its host)
 
 ## Summary
 
@@ -187,9 +187,9 @@ Until 2026-11-19 a machine was **busy** when its 1-minute load average was at le
   | Machines | Runs on |
   |---|---|
   | studio-mini 0.5/10 (0), MacBook 1.0/10 (0) | studio-mini (the session's host has room) |
-  | studio-mini 31.0/10 (1), MacBook 0.4/10 (0) | studio-mini (a free slot, whatever the load) |
+  | studio-mini 31.0/10 (1), MacBook 0.4/10 (0) | MacBook (since [X144](X144-pick-the-host-for-heavy-commands.md): studio-mini, at 3.1 per core, gives way to 0.04) |
   | studio-mini 4.3/10 (2), MacBook 7.2/10 (0) | MacBook |
-  | studio-mini 0.1/10 (2), MacBook A 0.2/10 (1), MacBook B 6.0/8 (0) | B (0 of 2 before 1 of 2) |
+  | studio-mini 0.1/10 (2), MacBook A 0.2/10 (1), MacBook B 6.0/8 (0) | A (since [X144](X144-pick-the-host-for-heavy-commands.md): 0.02 per core before 0.75) |
   | studio-mini 9.0/10 (2), MacBook 1.0/10 (2), a ready cloud machine (0) | the cloud machine |
   | studio-mini 9.0/10 (2), MacBook 1.0/10 (2), no cloud machine | waits for a slot |
 

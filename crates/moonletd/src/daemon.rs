@@ -765,6 +765,9 @@ pub(crate) const PHONE_METHODS: &[&str] = &[
     m::JOB_STOP,
     m::JOB_STOP_ALL,
     m::JOB_RUN_HERE,
+    // X144: moving a waiting job, and a session's host for heavy commands.
+    m::JOB_RUN_ON,
+    m::SESSION_SET_HEAVY_HOST,
     // Setup approvals (X40's setup approvers, X60, X62).
     m::EXEC_SETUPS,
     m::SYNC_RUN_SETUP,
@@ -3321,6 +3324,13 @@ impl Daemon {
                     session_name: session.as_ref().map(|s| s.name.clone()).unwrap_or_default(),
                     cloud: session.as_ref().is_some_and(|s| s.cloud),
                     tool_use_id: r.tool_use_id.clone(),
+                    // A line's host wins over the session's; `any` names
+                    // none, as a line without one (X144).
+                    on: r
+                        .on
+                        .clone()
+                        .filter(|v| moonlet_core::heavy::chosen_host(v).is_some())
+                        .or_else(|| session.as_ref().and_then(|s| s.heavy_host.clone())),
                     argv: r.argv.clone(),
                     cwd_rel: checked.cwd_rel,
                     env: checked.env,
@@ -3335,6 +3345,7 @@ impl Daemon {
                         .and_then(|s| self.sessions.list_projects().into_iter().find(|p| p.id == s.project_id))
                         .map(|p| p.identity),
                     host: me.name,
+                    host_id: me.id,
                     slots: me.slots,
                 };
                 ok(self.runs.start(conn.clone(), plan, self.workers.clone(), self.sync.clone()))
@@ -3648,6 +3659,19 @@ impl Daemon {
                 jobs_reader(conn)?;
                 let r: m::JobRef = params(p)?;
                 ok(self.runs.run_here(&r.job)?)
+            }
+            m::JOB_RUN_ON => {
+                jobs_reader(conn)?;
+                let r: m::JobRunOn = params(p)?;
+                ok(self.runs.run_on(&r.job, &r.host)?)
+            }
+            m::SESSION_SET_HEAVY_HOST => {
+                jobs_reader(conn)?;
+                let r: m::SessionSetHeavyHost = params(p)?;
+                self.sessions
+                    .set_heavy_host(&r.session, r.host)
+                    .map_err(|e| RpcError::new("not_found", format!("{e:#}")))?;
+                ok(true)
             }
             m::EXEC_ROUTE => {
                 let r: m::ExecRoute = params(p)?;
@@ -6867,6 +6891,7 @@ impl Daemon {
                 task: None,
                 task_unlinked: false,
                 cloud: false,
+                heavy_host: None,
                 terminals: Vec::new(),
                 layout: Value::Null,
                 restore: Vec::new(),
@@ -7265,6 +7290,7 @@ impl Daemon {
                 task: None,
                 task_unlinked: false,
                 cloud: false,
+                heavy_host: None,
                 terminals: Vec::new(),
                 layout: Value::Null,
                 restore: Vec::new(),
@@ -9664,6 +9690,7 @@ impl Daemon {
                     task: None,
                     task_unlinked: false,
                     cloud: false,
+                    heavy_host: None,
                     terminals: Vec::new(),
                     layout: Value::Null,
                     restore: Vec::new(),

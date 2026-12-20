@@ -295,6 +295,12 @@ async fn a_wrapped_line_routes_with_what_runs_around_its_command() {
         ),
         // The command alone keeps the hook's rewrite of X62: no line.
         ("pnpm test", json!({ "route": true, "reason": null })),
+        // X144: `MOONLET_HOST` names the host, needs no [heavy] env entry
+        // and never reaches the command.
+        (
+            "MOONLET_HOST=\"Alex's MacBook Pro\" CI=1 pnpm test",
+            json!({ "route": true, "reason": null, "line": { "before": "", "args": "--on='Alex'\\''s MacBook Pro' --env CI=1 ", "command": "pnpm test", "after": "" } }),
+        ),
     ];
     for (command, want) in rows {
         assert_eq!(c.route_line(command, &top).await, want, "{command}");
@@ -1791,6 +1797,152 @@ async fn a_worker_runs_what_the_account_approved_without_approving_itself() {
         ran_on(&c.run(&["sh", "run.sh"]).await),
         "Alex's MacBook Pro"
     );
+}
+
+impl Central {
+    /// [`Central::run`] with `exec.run`'s `on`: the host the command names
+    /// (X144).
+    async fn run_on(&self, on: &str, argv: &[&str]) -> Ran {
+        let (c, run) = self.start_on(on, argv).await;
+        collect(c, run).await
+    }
+
+    /// [`Central::start`] in the worktree, with `exec.run`'s `on`.
+    async fn start_on(&self, on: &str, argv: &[&str]) -> (Client, u32) {
+        let mut c = self.daemon.app().await;
+        let started: ExecRunStarted = c
+            .request(
+                "exec.run",
+                json!({ "session": self.session, "argv": argv, "cwd": self.worktree, "env": {}, "on": on }),
+            )
+            .await
+            .unwrap();
+        (c, started.run)
+    }
+}
+
+/// X144: a command that names a host runs there, though the session's
+/// host has room; a name no host has runs it where it would have run,
+/// saying so first.
+#[tokio::test]
+async fn a_named_host_runs_the_command() {
+    let (c, _mac) = linked_on(RUN_CONFIG, &[("MOONLET_TEST_SLOT_WAIT_MS", "0")], &[], true, None, false).await;
+    assert_eq!(ran_on(&c.run(&["sh", "run.sh"]).await), "studio-mini");
+    assert_eq!(
+        ran_on(&c.run_on("alex's  macbook pro", &["sh", "run.sh"]).await),
+        "Alex's MacBook Pro"
+    );
+    let ran = c.run_on("Mac mini", &["sh", "run.sh"]).await;
+    assert_eq!(ran_on(&ran), "studio-mini");
+    assert!(
+        ran.stderr.contains(
+            "moonlet: no host named Mac mini takes heavy commands for shop (studio-mini, Alex's MacBook Pro do). Picking one by load.\n"
+        ),
+        "{}",
+        ran.stderr
+    );
+    assert_eq!(ran_on(&c.run_on("any", &["sh", "run.sh"]).await), "studio-mini");
+}
+
+/// X144: a named host with no free slot keeps the command waiting for it,
+/// up to the time a command waits (none here), then picks one by load.
+#[tokio::test]
+async fn a_named_host_that_is_full_waits_then_picks_by_load() {
+    let (c, _mac) = linked().await;
+    let ran = c.run_on("studio-mini", &["sh", "run.sh"]).await;
+    assert_eq!(ran_on(&ran), "Alex's MacBook Pro");
+    assert!(
+        ran.stderr.contains("moonlet: studio-mini had no free slot for 0:00. Picking one by load.\n"),
+        "{}",
+        ran.stderr
+    );
+}
+
+/// X144: a named host that refuses the command is named in a line, and
+/// the command runs where it would have run.
+#[tokio::test]
+async fn a_named_host_that_refuses_is_named_in_a_line_and_the_command_runs_elsewhere() {
+    let (c, _mac) = linked_with(RUN_CONFIG, &[], false).await;
+    let ran = c.run_on("Alex's MacBook Pro", &["sh", "run.sh"]).await;
+    assert_eq!(ran_on(&ran), "studio-mini");
+    assert!(
+        ran.stderr.contains("moonlet: Alex's MacBook Pro refused it ("),
+        "{}",
+        ran.stderr
+    );
+    assert!(ran.stderr.contains("). Picking one by load.\n"), "{}", ran.stderr);
+}
+
+/// X144: a session's host for heavy commands takes the commands that name
+/// none; a line's own host wins; `null` clears it.
+#[tokio::test]
+async fn a_sessions_host_takes_its_commands() {
+    let (c, _mac) = linked_on(RUN_CONFIG, &[("MOONLET_TEST_SLOT_WAIT_MS", "0")], &[], true, None, false).await;
+    let set = |host: Value| {
+        let c = &c;
+        async move {
+            let _: Value = c
+                .daemon
+                .call("session.set_heavy_host", json!({ "session": c.session, "host": host }))
+                .await;
+        }
+    };
+    set(json!("Alex's MacBook Pro")).await;
+    let sessions: Value = c.daemon.call("session.list", json!({})).await;
+    let me = sessions.as_array().unwrap().iter().find(|s| s["id"] == json!(c.session)).unwrap();
+    assert_eq!(me["heavy_host"], json!("Alex's MacBook Pro"));
+    assert_eq!(ran_on(&c.run(&["sh", "run.sh"]).await), "Alex's MacBook Pro");
+    assert_eq!(ran_on(&c.run_on("this", &["sh", "run.sh"]).await), "studio-mini");
+    // `any` names no host, as a line without `MOONLET_HOST`.
+    assert_eq!(ran_on(&c.run_on("any", &["sh", "run.sh"]).await), "Alex's MacBook Pro");
+    set(Value::Null).await;
+    assert_eq!(ran_on(&c.run(&["sh", "run.sh"]).await), "studio-mini");
+}
+
+/// X144: only the app, a paired desktop or a phone chooses a session's
+/// host: an agent names one per command, where the user sees it.
+#[tokio::test]
+async fn only_an_app_sets_a_sessions_heavy_host() {
+    let c = central().await;
+    let mut cli = Client::connect(&c.daemon.socket, "moonlet-cli").await.unwrap();
+    let e = cli
+        .request::<_, Value>("session.set_heavy_host", json!({ "session": c.session, "host": "devbox" }))
+        .await
+        .unwrap_err();
+    assert_eq!(e.to_string(), "forbidden: only the moonlet app does that");
+}
+
+/// X144: a waiting job moved to another host starts there.
+#[tokio::test]
+async fn a_waiting_job_moved_to_another_host_starts_there() {
+    let (c, _mac) = linked_on(
+        RUN_CONFIG,
+        &[("MOONLET_TEST_OWN_SLOTS_USED", "2"), ("MOONLET_TEST_SLOT_WAIT_MS", "20000")],
+        &[],
+        true,
+        None,
+        false,
+    )
+    .await;
+    let (client, run) = c.start_on("studio-mini", &["sh", "run.sh"]).await;
+    let mut id = None;
+    for _ in 0..100 {
+        let j = c.job_of(&c.session, "sh run.sh").await;
+        if j["state"]["kind"] == json!("waiting") {
+            id = j["id"].as_str().map(String::from);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let id = id.expect("the job never waited");
+    let moved: bool = c
+        .daemon
+        .call("job.run_on", json!({ "job": id, "host": "Alex's MacBook Pro" }))
+        .await;
+    assert!(moved);
+    let ran = collect(client, run).await;
+    assert_eq!(ran_on(&ran), "Alex's MacBook Pro");
+    assert_eq!(ran.status, 0);
 }
 
 #[tokio::test]

@@ -74,6 +74,10 @@ enum Cmd {
         /// assignments, which never reach `moonlet exec` itself.
         #[arg(long = "env", value_name = "NAME=VALUE", value_parser = parse_assignment)]
         env: Vec<(String, String)>,
+        /// The host to run it on, by name or worker id: a routed line's
+        /// `MOONLET_HOST` (X144).
+        #[arg(long, value_name = "HOST")]
+        on: Option<String>,
         /// The command and its arguments, after `--`.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
         command: Vec<String>,
@@ -733,11 +737,11 @@ fn main() {
         .enable_all()
         .build()
         .expect("runtime");
-    if let Cmd::Exec { command, tool_use, env } = &cli.cmd {
+    if let Cmd::Exec { command, tool_use, env, on } = &cli.cmd {
         // In a session, the session's daemon runs it (X62); anything it
         // refuses, or no daemon at all, runs here as without moonlet.
         if let Ok(session) = std::env::var("MOONLET_SESSION") {
-            if let Some(status) = rt.block_on(exec::routed(&socket, &session, command, env, tool_use.clone())) {
+            if let Some(status) = rt.block_on(exec::routed(&socket, &session, command, env, tool_use.clone(), on.clone())) {
                 std::process::exit(status);
             }
         }

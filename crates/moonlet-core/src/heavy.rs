@@ -72,6 +72,9 @@ pub struct Line {
     pub cd: Option<String>,
     /// `NAME=value` before the command, from `env` too.
     pub assigns: Vec<(String, String)>,
+    /// The host `MOONLET_HOST=<host>` names (X144), as written. moonlet
+    /// reads it and never passes it to the command.
+    pub host: Option<String>,
     /// The duration of `timeout <duration>`.
     pub timeout: Option<String>,
     /// The command's words.
@@ -102,6 +105,7 @@ impl Line {
     pub fn is_bare(&self) -> bool {
         self.cd.is_none()
             && self.assigns.is_empty()
+            && self.host.is_none()
             && self.timeout.is_none()
             && self.redirects.is_empty()
             && self.filters.is_empty()
@@ -127,13 +131,17 @@ impl Line {
     }
 
     /// `moonlet exec`'s options before `--`, ending in a space when there
-    /// is any: the line's variables, which reach the command only, never
-    /// `timeout` or `moonlet exec` itself.
+    /// is any: the host the line names (X144), then the line's variables,
+    /// which reach the command only, never `timeout` or `moonlet exec`
+    /// itself.
     pub fn exec_args(&self) -> String {
-        self.assigns
+        // `--on=`, so a value that starts with `-` stays the value.
+        let on = self.host.iter().map(|h| format!("--on={} ", quote(h)));
+        let env = self
+            .assigns
             .iter()
-            .map(|(name, value)| format!("--env {} ", quote(&format!("{name}={value}"))))
-            .collect()
+            .map(|(name, value)| format!("--env {} ", quote(&format!("{name}={value}"))));
+        on.chain(env).collect()
     }
 
     /// The command, each word quoted as it was parsed.
@@ -486,7 +494,7 @@ fn command(part: Vec<Item>, out: &mut Line) -> Result<(), Refusal> {
     };
     let is_word = |item: Option<&Item>, w: &str| matches!(item, Some(Item::Word { text, .. }) if text == w);
     while let Some(a) = assign(items.peek()) {
-        out.assigns.push(a);
+        out.assign(a);
         items.next();
     }
     // `env NAME=value` and `timeout <duration>` wrap the command; in any
@@ -497,7 +505,7 @@ fn command(part: Vec<Item>, out: &mut Line) -> Result<(), Refusal> {
     if is_word(items.peek(), "env") && next_is(&items, &|i| assign(Some(i)).is_some()) {
         items.next();
         while let Some(a) = assign(items.peek()) {
-            out.assigns.push(a);
+            out.assign(a);
             items.next();
         }
     }
@@ -527,6 +535,36 @@ fn command(part: Vec<Item>, out: &mut Line) -> Result<(), Refusal> {
         }
     }
     Ok(())
+}
+
+/// The variable that names the host a line's command runs on (X144).
+pub const HOST_VAR: &str = "MOONLET_HOST";
+
+impl Line {
+    /// Keeps `NAME=value` before the command: `MOONLET_HOST` as the host,
+    /// any other as a variable for the command.
+    fn assign(&mut self, (name, value): (String, String)) {
+        if name == HOST_VAR {
+            self.host = Some(value);
+        } else {
+            self.assigns.push((name, value));
+        }
+    }
+}
+
+/// What a line's `MOONLET_HOST` asks for (X144): `None` for no host, as
+/// an empty value or `any` asks; the value, trimmed, otherwise.
+pub fn chosen_host(value: &str) -> Option<&str> {
+    let v = value.trim();
+    (!v.is_empty() && !v.eq_ignore_ascii_case("any")).then_some(v)
+}
+
+/// Whether `value` names the host called `name` with worker id `id`
+/// (X144): by either, in any case and with any runs of spaces.
+pub fn names_host(value: &str, name: &str, id: &str) -> bool {
+    let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let v = norm(value);
+    v == norm(name) || v == norm(id)
 }
 
 /// `600`, `1.5m`: a duration `timeout` reads.
@@ -1032,9 +1070,10 @@ pub struct Candidate {
     /// `macos` or `linux`.
     pub os: String,
     pub cores: u32,
-    /// The 1-minute load average, as the host last said. Shown in the job,
-    /// never a reason to skip a host: agent sessions keep it high.
-    pub load: f64,
+    /// The 1-minute load average, as the host last said. Never a reason to
+    /// skip a host, since agent sessions keep it high; it only orders hosts
+    /// that have a free slot (X144). `None` when it has not said.
+    pub load: Option<f64>,
     /// How many routed commands it runs at once.
     pub slots: u32,
     /// How many it runs or prepares now, for any host.
@@ -1046,6 +1085,11 @@ impl Candidate {
     /// It has a free slot.
     pub fn has_room(&self) -> bool {
         self.used < self.slots
+    }
+
+    /// Its load per core (X144).
+    fn per_core(&self) -> Option<f64> {
+        self.load.map(|l| l / f64::from(self.cores.max(1)))
     }
 
     /// The share of its slots in use.
@@ -1066,11 +1110,22 @@ impl Candidate {
 /// before it runs on the session's host anyway (X62).
 pub const SLOT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// The load per core at or above which the session's host is overloaded,
+/// and under which another host may take its command (X144). Provisional.
+const OVERLOADED: f64 = 1.0;
+
 /// `candidates` that can run a command for `os`, in the order a command
-/// tries them, whether they have room or not: cloud machines first when
-/// the session asked for the cloud; then the session's own host; then
-/// other hosts, by the lowest share of their slots in use, then the
+/// tries them, whether they have room or not (X62, X144): cloud machines
+/// first when the session asked for the cloud; then the session's own
+/// host, unless it gives way by load; then other hosts, by the lowest load
+/// per core, then the lowest share of their slots in use, then the
 /// shortest round trip, then id; then cloud machines, the same way.
+///
+/// The session's own host gives way when its load per core is
+/// [`OVERLOADED`] or more and another host with a free slot is under half
+/// of its load per core and under [`OVERLOADED`]. It then comes after the
+/// other hosts with a free slot, so it still takes the command when every
+/// other host is full.
 pub fn ranked(candidates: &[Candidate], os: HeavyOs, cloud_first: bool) -> Vec<&Candidate> {
     let rank = |c: &Candidate| match (c.kind, cloud_first) {
         (Kind::Cloud, true) => 0,
@@ -1082,6 +1137,14 @@ pub fn ranked(candidates: &[Candidate], os: HeavyOs, cloud_first: bool) -> Vec<&
     out.sort_by(|a, b| {
         rank(a)
             .cmp(&rank(b))
+            .then_with(|| match (a.kind, b.kind) {
+                // A load not known yet counts as the highest.
+                (Kind::Linked, Kind::Linked) => a
+                    .per_core()
+                    .unwrap_or(f64::INFINITY)
+                    .total_cmp(&b.per_core().unwrap_or(f64::INFINITY)),
+                _ => std::cmp::Ordering::Equal,
+            })
             .then(a.share().total_cmp(&b.share()))
             // A round trip not measured yet counts as the longest.
             .then(
@@ -1091,6 +1154,21 @@ pub fn ranked(candidates: &[Candidate], os: HeavyOs, cloud_first: bool) -> Vec<&
             )
             .then(a.id.cmp(&b.id))
     });
+    if let Some(own) = out.iter().position(|c| c.kind == Kind::Own) {
+        let mine = out[own].per_core().unwrap_or(0.0);
+        let lighter = |c: &&Candidate| {
+            c.kind == Kind::Linked
+                && c.has_room()
+                && c.per_core().is_some_and(|l| l < mine / 2.0 && l < OVERLOADED)
+        };
+        if mine >= OVERLOADED && out.iter().any(lighter) {
+            let host = out.remove(own);
+            // After the last lighter host, so a host whose load is not
+            // known still comes after the session's.
+            let at = out.iter().rposition(lighter).map_or(own, |i| i + 1);
+            out.insert(at, host);
+        }
+    }
     out
 }
 
@@ -1302,7 +1380,7 @@ mod tests {
     #[test]
     fn wrapped_lines_parse_into_the_command_and_what_runs_around_it() {
         let ok = |s: &str| Ok::<String, String>(s.to_string());
-        let rows: [(&str, Result<String, String>); 27] = [
+        let rows: [(&str, Result<String, String>); 32] = [
             ("pnpm test", ok("M -- pnpm test")),
             ("cd web && pnpm test", ok("cd ./web && M -- pnpm test")),
             ("cd /w/shop/web && pnpm test", ok("cd /w/shop/web && M -- pnpm test")),
@@ -1340,6 +1418,20 @@ mod tests {
             ("env", ok("M -- env")),
             ("env -i CI=1 pnpm test", ok("M -- env -i CI=1 pnpm test")),
             ("timeout -s KILL 5 pnpm test", ok("M -- timeout -s KILL 5 pnpm test")),
+            // X144: `MOONLET_HOST` names the host; moonlet reads it and
+            // never passes it to the command.
+            ("MOONLET_HOST=devbox pnpm test", ok("M --on=devbox -- pnpm test")),
+            ("env MOONLET_HOST=devbox pnpm test", ok("M --on=devbox -- pnpm test")),
+            (
+                "CI=1 MOONLET_HOST=\"Alex's MacBook Pro\" pnpm test 2>&1 | tail -5",
+                ok("M --on='Alex'\\''s MacBook Pro' --env CI=1 -- pnpm test 2>&1 | tail -5"),
+            ),
+            // A value that starts with `-` stays the value.
+            ("MOONLET_HOST=--help pnpm test", ok("M --on=--help -- pnpm test")),
+            (
+                "cd web && MOONLET_HOST=studio-mini timeout 600 pnpm test",
+                ok("cd ./web && timeout 600 M --on=studio-mini -- pnpm test"),
+            ),
         ];
         for (line, want) in rows {
             assert_eq!(reads(line), want, "{line}");
@@ -1637,7 +1729,7 @@ mod tests {
             kind: Kind::Linked,
             os: "macos".into(),
             cores,
-            load,
+            load: Some(load),
             slots: 2,
             used,
             rtt_ms: Some(6),
@@ -1677,7 +1769,9 @@ mod tests {
         };
         let shop = || cloud("moonlet-shop-7k2q", 0.1, 8, 0);
         let rows: [(Vec<Candidate>, Option<&str>); 7] = [
-            (vec![host(0), mini(0)], Some("macbook")),
+            // X144: the MacBook, at 2.13 per core, gives way to
+            // studio-mini at 0.26.
+            (vec![host(0), mini(0)], Some("studio-mini")),
             (vec![host(2), mini(0)], Some("studio-mini")),
             // studio-mini's switch is off: it is no candidate.
             (vec![host(2)], None),
@@ -1706,9 +1800,11 @@ mod tests {
                 vec![mac("macbook", 1.0, 10, 0), central(0.5, 10, 0)],
                 Some("studio-mini"),
             ),
+            // X144: studio-mini, at 3.1 per core, gives way to the
+            // MacBook at 0.04.
             (
                 vec![mac("macbook", 0.4, 10, 0), central(31.0, 10, 1)],
-                Some("studio-mini"),
+                Some("macbook"),
             ),
             (
                 vec![mac("macbook", 7.2, 10, 0), central(4.3, 10, 2)],
@@ -1720,7 +1816,8 @@ mod tests {
                     mac("b", 6.0, 8, 0),
                     central(0.1, 10, 2),
                 ],
-                Some("b"),
+                // X144: the lower load per core first, 0.02 before 0.75.
+                Some("a"),
             ),
             (
                 vec![
@@ -1800,6 +1897,74 @@ mod tests {
     }
 
     const S: std::time::Duration = std::time::Duration::from_secs(1);
+
+    /// X144's load table, for a session on the MacBook: load / cores,
+    /// slots used of 2.
+    #[test]
+    fn picks_as_in_the_load_table() {
+        let book = |load: f64, used: u32| Candidate {
+            kind: Kind::Own,
+            rtt_ms: None,
+            ..mac("macbook", load, 10, used)
+        };
+        let mini = |load: f64, used: u32| mac("studio-mini", load, 10, used);
+        let devbox = |load: f64, used: u32| Candidate {
+            os: "linux".into(),
+            ..mac("devbox", load, 8, used)
+        };
+        let rows: [(Vec<Candidate>, &str); 9] = [
+            (vec![book(31.0, 1), mini(2.0, 0)], "studio-mini"),
+            (vec![book(3.0, 0), mini(0.5, 0)], "macbook"),
+            (vec![book(8.0, 0), mini(6.0, 0)], "macbook"),
+            (vec![book(31.0, 0), mini(12.0, 0)], "macbook"),
+            (vec![book(12.0, 0), mini(7.0, 0)], "macbook"),
+            (vec![book(31.0, 0), mini(2.0, 2), devbox(1.0, 0)], "devbox"),
+            (vec![book(31.0, 0), mini(0.4, 1), devbox(0.2, 0)], "devbox"),
+            (vec![book(31.0, 2), mini(20.0, 0)], "studio-mini"),
+            (vec![book(31.0, 1), mini(20.0, 2), devbox(15.0, 2)], "macbook"),
+        ];
+        for (i, (candidates, want)) in rows.into_iter().enumerate() {
+            assert_eq!(
+                pick(&candidates, HeavyOs::Any, false).map(|c| c.id.as_str()),
+                Some(want),
+                "row {}",
+                i + 1
+            );
+        }
+    }
+
+    /// X144: a host that has not said its load never takes the session's
+    /// host's command by load, and ranks after hosts that have.
+    #[test]
+    fn a_host_with_no_known_load_never_takes_the_session_hosts_command() {
+        let book = Candidate {
+            kind: Kind::Own,
+            rtt_ms: None,
+            ..mac("macbook", 31.0, 10, 1)
+        };
+        let quiet = |id: &str| Candidate {
+            load: None,
+            ..mac(id, 0.0, 10, 0)
+        };
+        assert_eq!(
+            pick(&[book.clone(), quiet("studio-mini")], HeavyOs::Any, false).map(|c| c.id.as_str()),
+            Some("macbook")
+        );
+        // Placed with a command ahead that takes the lighter host's one
+        // free slot: the session's host, which has room, takes it, not a
+        // host whose load is not known.
+        let one = Candidate { slots: 1, ..mac("light", 0.2, 10, 0) };
+        let hosts = [book.clone(), one, quiet("quiet")];
+        assert_eq!(
+            place(&hosts, HeavyOs::Any, false, &[vec!["light".to_string()]], S, S * 60),
+            Placement::Run(&hosts[0])
+        );
+        let full = Candidate { used: 2, ..book };
+        assert_eq!(
+            pick(&[full, quiet("a"), mac("b", 9.0, 10, 0)], HeavyOs::Any, false).map(|c| c.id.as_str()),
+            Some("b")
+        );
+    }
 
     /// The line's order: a slot that frees goes to the command that waited
     /// longest, from any session, among those that could run there.

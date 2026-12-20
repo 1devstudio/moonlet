@@ -147,6 +147,9 @@ pub struct Runs {
     /// Runs waiting for a cloud machine that the Jobs panel asked to run on
     /// the central host now (X63).
     here_now: Mutex<HashSet<u32>>,
+    /// Waiting runs the Jobs panel moved to a host, by name or worker id
+    /// (X144).
+    on_now: Mutex<HashMap<u32, String>>,
     /// Routing copies a run is using on this worker.
     copies_in_use: Mutex<HashSet<String>>,
     /// What this host runs for other hosts, by connection and run (X89).
@@ -187,8 +190,12 @@ pub struct Plan {
     pub outputs: Vec<String>,
     /// This machine's name.
     pub host: String,
+    /// This machine's worker id, which a command may name it by (X144).
+    pub host_id: String,
     pub slots: u32,
     pub tool_use_id: Option<String>,
+    /// The host the command names, as written (X144).
+    pub on: Option<String>,
     /// The project's name, for the Workers page's skip reasons.
     pub project: String,
     /// The project's id.
@@ -301,12 +308,23 @@ fn full_line(candidates: &[Candidate], workers: &Workers, linked: &[(Candidate, 
         .join(", ")
 }
 
+/// A host name as the agent wrote it, for a line of output: without
+/// control characters and at most 64 characters long (X144).
+fn shown(value: &str) -> String {
+    value.chars().filter(|c| !c.is_control()).take(64).collect()
+}
+
 /// Where the line's placement went.
 enum Decided {
     Run(Candidate),
     /// Every machine is full, as said.
     Wait(String),
     Anyway(String),
+    /// The host the command named had no free slot for the time a
+    /// command waits (X144).
+    ChosenFull,
+    /// The Jobs panel moved the waiting command to this host (X144).
+    Moved(String),
 }
 
 /// A run's place in its host's line, given up when it ends however it
@@ -346,6 +364,7 @@ impl Runs {
             stops: Mutex::default(),
             lost: Mutex::default(),
             here_now: Mutex::default(),
+            on_now: Mutex::default(),
             copies_in_use: Mutex::default(),
             serving: Mutex::default(),
             cancelled_early: Mutex::default(),
@@ -499,6 +518,16 @@ impl Runs {
         // A member's own central host, and the other members reached
         // through it, when they take the member's heavy commands (X89).
         let mut linked = self.link_candidates(sync, plan).await;
+        // The host the command names, as a candidate's id (X144).
+        let mut chosen_host = None;
+        if let Some(on) = plan.on.as_deref().and_then(heavy::chosen_host) {
+            match self.named(on, plan, workers, &linked) {
+                Ok(id) => chosen_host = Some(id),
+                Err(line) => {
+                    say(line);
+                }
+            }
+        }
         // A session that asked for the cloud waits for its machine (X63).
         let mut wait_note = None;
         // A member's session takes its central host's ready machine (X89).
@@ -506,6 +535,7 @@ impl Runs {
         // A member's session that asked for the cloud waits for its central
         // host's machine of the project (X89).
         if plan.cloud
+            && chosen_host.is_none()
             && !cloud_ready
             && let (Some(central @ Peer::Link(_)), Some(identity)) = (sync.central_peer(), plan.identity.clone())
         {
@@ -515,6 +545,7 @@ impl Runs {
                 CloudWait::Here(note) => wait_note = Some(note),
             }
         } else if plan.cloud
+            && chosen_host.is_none()
             && !cloud_ready
             && let Some(m) = self.machines()
             && m.workers_for(&plan.project_id).is_empty()
@@ -534,7 +565,7 @@ impl Runs {
             // keeps its place across refusals (X62).
             let _spot = InLine { runs: self, run };
             let bound = slot_wait();
-            let entered = std::time::Instant::now();
+            let mut entered = std::time::Instant::now();
             // Machines that refused it for want of a slot, until when.
             let mut held: HashMap<String, std::time::Instant> = HashMap::new();
             // Since when it waits, and the last time it said so.
@@ -557,16 +588,32 @@ impl Runs {
                     break;
                 }
                 held.retain(|_, until| std::time::Instant::now() < *until);
-                let decided = {
+                let decided = 'pick: {
                     // Picked and claimed at once, so two runs never both take
                     // a machine's last slot, nor its copy of the session; the
                     // routed lock also keeps other hosts' starts here out
                     // meanwhile.
                     let mut claims = self.claims.lock().unwrap();
+                    // Moved from the Jobs panel (X144), under the lock that
+                    // `run_on` takes, so a move it accepts is never missed.
+                    if waiting.is_some() && let Some(on) = self.on_now.lock().unwrap().remove(&run) {
+                        break 'pick Decided::Moved(on);
+                    }
                     let routed = self.routed.lock().unwrap();
                     let own_used = (routed.len() + self.running.lock().unwrap().len()) as u32 + own_used_in_tests();
                     let mut candidates = self.candidates(plan, workers, &skipped, &claims, &linked, own_used);
+                    // The named host's slots, for a line while it waits.
+                    let named_slots = chosen_host.as_ref().map(|id| {
+                        let it: Vec<Candidate> = candidates.iter().filter(|c| &c.id == id).cloned().collect();
+                        let line = full_line(&it, workers, &linked);
+                        if line.is_empty() { self.name_by_id(id, workers, &linked, plan) } else { line }
+                    });
                     candidates.retain(|c| !held.contains_key(&c.id));
+                    // A named host is the only one tried until it had no
+                    // slot for the time a command waits (X144).
+                    if let Some(id) = &chosen_host {
+                        candidates.retain(|c| &c.id == id);
+                    }
                     let could: Vec<String> = heavy::ranked(&candidates, plan.os, plan.cloud)
                         .into_iter()
                         .map(|c| c.id.clone())
@@ -585,17 +632,51 @@ impl Runs {
                             Decided::Run(c)
                         }
                         heavy::Placement::Wait => Decided::Wait(full_line(&candidates, workers, &linked)),
+                        // A named host out of the list for now (refused for
+                        // want of a slot, or its copy busy with another of
+                        // the session's commands) is waited for while the
+                        // command may wait.
+                        heavy::Placement::Anyway if chosen_host.is_some() && candidates.is_empty() && entered.elapsed() < bound => {
+                            Decided::Wait(named_slots.clone().unwrap_or_default())
+                        }
+                        heavy::Placement::Anyway if chosen_host.is_some() => Decided::ChosenFull,
                         heavy::Placement::Anyway => Decided::Anyway(full_line(&candidates, workers, &linked)),
                     }
                 };
                 // With every machine full, the session's host too, a project
                 // that allows it gets a cloud machine (X63), once.
-                if !matches!(decided, Decided::Run(_)) && !overflowed {
+                // Not while a named host is waited for (X144).
+                if !matches!(decided, Decided::Run(_)) && chosen_host.is_none() && !overflowed {
                     overflowed = true;
                     self.overflow(plan, sync);
                 }
                 let chosen = match decided {
                     Decided::Run(c) => c,
+                    // It waits for that host from now.
+                    Decided::Moved(on) => {
+                        match self.named(&on, plan, workers, &linked) {
+                            Ok(id) => {
+                                held.remove(&id);
+                                skipped.remove(&id);
+                                chosen_host = Some(id);
+                                entered = std::time::Instant::now();
+                                say(format!("moved to {}, as asked from the Jobs panel", shown(&on)));
+                            }
+                            Err(line) => {
+                                say(line);
+                            }
+                        }
+                        continue;
+                    }
+                    Decided::ChosenFull => {
+                        let id = chosen_host.take().unwrap_or_default();
+                        let name = self.name_by_id(&id, workers, &linked, plan);
+                        say(format!(
+                            "{name} had no free slot for {}. Picking one by load.",
+                            clock(entered.elapsed().as_secs())
+                        ));
+                        continue;
+                    }
                     // No machine for the project's `os` at all: it runs
                     // here, as it always did.
                     Decided::Anyway(full) if full.is_empty() => break,
@@ -616,6 +697,7 @@ impl Runs {
                         break;
                     }
                     Decided::Wait(full) => {
+                        let named = chosen_host.is_some();
                         let now = std::time::Instant::now();
                         match &mut waiting {
                             None => {
@@ -625,10 +707,16 @@ impl Runs {
                                         r#for: "a free slot".into(),
                                         slot: true,
                                     };
-                                    event(j, "Waiting for a free slot".into(), Some(format!("Every host is full: {full}.")));
+                                    let detail = if named { format!("{full} in use.") } else { format!("Every host is full: {full}.") };
+                                    event(j, "Waiting for a free slot".into(), Some(detail));
                                 });
+                                let what = if named {
+                                    format!("{full} in use")
+                                } else {
+                                    format!("every host is full ({full})")
+                                };
                                 say(format!(
-                                    "every host is full ({full}). Waiting for a free slot, up to {} (0:00)",
+                                    "{what}. Waiting for a free slot, up to {} (0:00)",
                                     clock(bound.as_secs())
                                 ));
                             }
@@ -734,6 +822,12 @@ impl Runs {
                     }
                     Err(Fail::Refused(why, detail)) => {
                         tracing::debug!(worker = %name, "a worker refused a routed command: {why}: {detail}");
+                        // A named host out of slots is waited for (held
+                        // below); any other refusal gives the choice up.
+                        if why != "busy" && chosen_host.as_deref() == Some(chosen.id.as_str()) {
+                            chosen_host = None;
+                            say(format!("{name} refused it ({detail}). Picking one by load."));
+                        }
                         self.jobs.update(job, |j| event(j, format!("{name} refused it: {detail}"), None));
                         // Out of slots, it may have one again soon: it is
                         // left out a while, the others are tried meanwhile.
@@ -865,18 +959,55 @@ impl Runs {
         }
     }
 
+    /// The id of the candidate `on` names (X144), or the line that says
+    /// none does, naming those that would take the command.
+    fn named(&self, on: &str, plan: &Plan, workers: &Workers, linked: &[(Candidate, String)]) -> Result<String, String> {
+        // Whether a host could take it at all: a copy busy with another of
+        // the session's commands only makes it wait.
+        let candidates = self.candidates(plan, workers, &HashSet::new(), &HashMap::new(), linked, 0);
+        let mut fits = heavy::ranked(&candidates, plan.os, false);
+        // The session's host first, where the line names them.
+        fits.sort_by_key(|c| c.kind != Kind::Own);
+        let named = fits.iter().find(|c| {
+            (c.kind == Kind::Own && (on.eq_ignore_ascii_case("this") || heavy::names_host(on, &plan.host, &plan.host_id)))
+                || heavy::names_host(on, &self.name_of(c, workers, linked, plan), &c.id)
+        });
+        match named {
+            Some(c) => Ok(c.id.clone()),
+            None => {
+                let names: Vec<String> = fits.iter().map(|c| self.name_of(c, workers, linked, plan)).collect();
+                Err(format!(
+                    "no host named {} takes heavy commands for {} ({} do). Picking one by load.",
+                    shown(on),
+                    plan.project,
+                    names.join(", ")
+                ))
+            }
+        }
+    }
+
     /// A candidate's name, for what the agent and the job hear.
     fn name_of(&self, c: &Candidate, workers: &Workers, linked: &[(Candidate, String)], plan: &Plan) -> String {
         if c.kind == Kind::Own {
             return plan.host.clone();
         }
+        self.name_by_id(&c.id, workers, linked, plan)
+    }
+
+    /// The name of the machine with id `id`: this host's own, a linked
+    /// worker's, or one reached through the central host; the id itself
+    /// when none is known.
+    fn name_by_id(&self, id: &str, workers: &Workers, linked: &[(Candidate, String)], plan: &Plan) -> String {
+        if id == plan.host {
+            return plan.host.clone();
+        }
         workers
             .list()
             .into_iter()
-            .find(|w| w.worker.id == c.id)
+            .find(|w| w.worker.id == id)
             .map(|w| w.worker.name)
-            .or_else(|| linked.iter().find(|(l, _)| l.id == c.id).map(|(_, n)| n.clone()))
-            .unwrap_or_else(|| c.id.clone())
+            .or_else(|| linked.iter().find(|(l, _)| l.id == id).map(|(_, n)| n.clone()))
+            .unwrap_or_else(|| id.to_string())
     }
 
     /// Waits for the project's cloud machine, starting one if none is on
@@ -1057,6 +1188,33 @@ impl Runs {
         }
     }
 
+    /// `job.run_on`: job `job`, waiting for a slot, goes to `host` (X144).
+    pub fn run_on(&self, job: &str, host: &str) -> Result<bool, RpcError> {
+        // The lock the run's placement holds: a run placed meanwhile is in
+        // `claims` or `running`, and is no longer moved.
+        let claims = self.claims.lock().unwrap();
+        let waiting = self
+            .jobs
+            .get(job)
+            .is_some_and(|j| matches!(j.state, JobState::Waiting { slot: true, .. }));
+        let run = self
+            .going
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, g)| g.job == job)
+            .map(|(run, _)| *run);
+        let placed = |run: u32| claims.contains_key(&run) || self.running.lock().unwrap().contains_key(&run);
+        match (waiting, run) {
+            (true, Some(run)) if !placed(run) => {
+                self.on_now.lock().unwrap().insert(run, host.to_string());
+                Ok(true)
+            }
+            _ if self.jobs.get(job).is_none() => Err(RpcError::new("not_found", "no such job")),
+            _ => Err(RpcError::new("not_waiting", "the job is not waiting for a slot")),
+        }
+    }
+
     /// This member's central host, and the other members it reaches
     /// through it (`worker.peers`), as candidates with their names (X89):
     /// those that take other hosts' heavy commands. None on a central host,
@@ -1106,7 +1264,7 @@ impl Runs {
                     kind: if s.cloud { Kind::Cloud } else { Kind::Linked },
                     os: s.os,
                     cores: s.cores,
-                    load: s.load,
+                    load: Some(s.load),
                     slots: s.slots,
                     used: s.used,
                     rtt_ms: s.rtt_ms,
@@ -1180,7 +1338,7 @@ impl Runs {
                 id: w.worker.id,
                 os: w.worker.os,
                 cores: w.worker.cores,
-                load: w.load.unwrap_or(0.0),
+                load: w.load,
                 slots: w.worker.slots,
                 rtt_ms: w.rtt_ms,
             })
@@ -1198,7 +1356,7 @@ impl Runs {
             kind: Kind::Own,
             os: crate::link::os().into(),
             cores: cores(),
-            load: crate::link::load().unwrap_or(0.0),
+            load: crate::link::load(),
             slots: plan.slots,
             used: own_used,
             rtt_ms: None,
@@ -1369,7 +1527,7 @@ impl Runs {
             j.worker = Some(JobWorker {
                 name: name.to_string(),
                 kind: kind.into(),
-                load: chosen.load,
+                load: chosen.load.unwrap_or(0.0),
                 cores: chosen.cores,
                 slot: chosen.used + 1,
                 slots: chosen.slots,
