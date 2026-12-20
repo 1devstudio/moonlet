@@ -41,6 +41,11 @@ describe("memoryRows", () => {
     expect(memoryRows(kept, "2026-12-04", "2026-12-03").notSynced).toEqual([".claude/", "memory/log/2020-01-01.md", "notes/café.md"]);
     expect(memoryRows(overview, "2026-12-04", "2026-12-03").notSynced).toEqual([]);
   });
+
+  it("shows a name not synced for being outside ASCII with its hidden characters written out (X127)", () => {
+    const kept = { ...overview, not_synced: ["notes/a\u202egnp.md", "notes/zero\u200bwidth.md", "notes/caf\u00e9.md"] };
+    expect(memoryRows(kept, "2026-12-04", "2026-12-03").notSynced).toEqual(["notes/a\\u{202e}gnp.md", "notes/zero\\u{200b}width.md", "notes/caf\u00e9.md"]);
+  });
 });
 
 describe("sizes", () => {
