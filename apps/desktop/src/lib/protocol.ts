@@ -1072,7 +1072,16 @@ export interface Teammate {
   runs_here?: boolean;
   /** With team sync on, the name of the host that runs it (X127). */
   home_name?: string | null;
+  /** With team sync on, the worker id of the host that runs it (X127). */
+  home?: string | null;
+  /** With team sync on, its home's number, which only goes up (X127); absent with none. */
+  home_epoch?: number;
+  /** With team sync on, why it runs nowhere yet, or not here although this is its home (X127). */
+  home_wait?: HomeWait | null;
 }
+
+/** Why a synced teammate does not run yet (X127): its first home waits for the central host, two hosts claimed it at once, or its home moved here and waits for the user's confirmation on this Mac. */
+export type HomeWait = "central" | "claims" | "confirm";
 
 export type RoutineWhen = { kind: "schedule"; at: string } | { kind: "task"; board: string; column: string } | { kind: "session"; change: "pr_ready" | "pr_merged" };
 
@@ -1215,6 +1224,8 @@ export interface SettingsAsk {
    *  several lines, such as instructions, as "Instructions of Mira:\n<Markdown>" (`askLine`). */
   lines: string[];
   at: number;
+  /** With team sync on, the name of the host that runs the teammate changed, when that is another Mac (X127). */
+  home_name?: string | null;
 }
 
 /** A session a teammate asked for at its sessions limit (X138). */
