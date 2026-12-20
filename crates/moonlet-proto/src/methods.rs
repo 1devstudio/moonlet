@@ -2899,10 +2899,15 @@ pub struct TeamConfirmHome {
     pub epoch: u64,
 }
 
-/// `team.purge_folder`: the workspace, and the page's path in its wiki
-/// (`team/naming.md`); none purges the whole wiki.
+/// `team.purge_folder`: the folder's kind, the workspace, and the file's
+/// path in the folder: a page of its wiki (`team/naming.md`), none purging
+/// the whole wiki; or with `kind: "team"` a file of its team folder
+/// (`<teammate id>/memory/log/<day>.md`, X127), always named.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TeamPurgeFolder {
+    /// `wiki` when none is given.
+    #[serde(default)]
+    pub kind: Option<String>,
     pub workspace: String,
     #[serde(default)]
     pub path: Option<String>,

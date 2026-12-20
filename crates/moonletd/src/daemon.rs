@@ -3433,7 +3433,7 @@ impl Daemon {
                     blocking(move || {
                         // Refuses a workspace this host does not have.
                         sessions.wiki_shared(&r.workspace)?;
-                        sessions.purge_folder("wiki", &r.workspace, r.path.as_deref(), through)
+                        sessions.purge_folder(r.kind.as_deref().unwrap_or(WIKI.name), &r.workspace, r.path.as_deref(), through)
                     })
                     .await?;
                 }

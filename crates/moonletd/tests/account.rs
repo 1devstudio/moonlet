@@ -2638,6 +2638,31 @@ async fn confirming_a_moved_home_is_the_moonlet_app_on_that_mac_alone() {
     assert!(!e.contains("forbidden") && e.contains("no teammate t-none"), "from the app: {e}");
 }
 
+/// X127: the central host's app purges a file of a team folder, by
+/// `kind: "team"`, while the workspace's team sync is on: a path on the
+/// team folder's list, never a whole team folder, and never over a
+/// member's worker link. With no kind it is the wiki's, as before.
+#[tokio::test]
+async fn a_team_folders_file_is_purged_from_the_central_hosts_app_while_team_sync_is_on() {
+    let (mut mini, addr) = central().await;
+    let ws = mini.workspaces().await[0].id.clone();
+    let log = "5f2a9c1e7b3d/memory/log/2026-12-19.md";
+    let purge = json!({ "kind": "team", "workspace": ws, "path": log });
+    let off = mini.try_call("team.purge_folder", purge.clone()).await.unwrap_err();
+    assert!(off.contains("Purge works only while team sync is on"), "{off}");
+    write_into_own_log(&mut mini, "team_sync", &ws, "enabled", json!(true)).await;
+    listening_again(&mini, &addr).await;
+    let mut worker = member(&mini, &addr, AIR, "Alex's MacBook Air").await;
+    assert_eq!(refused(&ask(&mut worker, 40, "team.purge_folder", purge.clone()).await), Some("forbidden"), "over a worker link");
+    let whole = mini.try_call("team.purge_folder", json!({ "kind": "team", "workspace": ws })).await.unwrap_err();
+    assert!(whole.contains("a team folder is purged a file at a time"), "{whole}");
+    let agent = mini.try_call("team.purge_folder", json!({ "kind": "team", "workspace": ws, "path": "5f2a9c1e7b3d/.claude/Private-Name.json" })).await.unwrap_err();
+    assert!(agent.contains("that is no file of the team folder") && !agent.contains("Private-Name"), "{agent}");
+    let _: Value = mini.call("team.purge_folder", purge).await;
+    let wiki = mini.try_call("team.purge_folder", json!({ "workspace": ws, "path": "team/a.md" })).await.unwrap_err();
+    assert!(wiki.contains("Purge works only while wiki sync is on"), "no kind is the wiki's: {wiki}");
+}
+
 /// X142 9b (Kevin a500 item 1): turning team files on and purging a page
 /// are the moonlet app's alone, on the central host or from a paired
 /// Mac's app: never the CLI or a teammate's chat (both the local CLI),

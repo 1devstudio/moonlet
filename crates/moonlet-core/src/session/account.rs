@@ -1598,22 +1598,26 @@ impl SessionManager {
     /// host does, and only of a path the folder may hold, exactly as it
     /// holds it. The record is never deleted; a later purge of the same
     /// path replaces it only when it reaches further. Refused while the
-    /// workspace's team files are off (X142 12): a purge is of what went to
-    /// other hosts.
+    /// folder's switch is off (X142 12): a purge is of what went to other
+    /// hosts. A team folder (X127) is purged a file at a time.
     pub fn purge_folder(&self, kind: &str, workspace: &str, path: Option<&str>, through: Stamp) -> Result<()> {
-        if crate::synced_store::kind(kind).is_none() || workspace.is_empty() {
+        let Some(folder) = crate::synced_store::kind(kind).filter(|_| !workspace.is_empty()) else {
             bail!("no synced folder {kind} in workspace {workspace:?}");
+        };
+        let team = folder.switch == crate::synced_store::Switch::TeamSync;
+        // A teammate let go keeps its folder on every host (X127): a team
+        // folder goes a file at a time, such as a secret in a day log.
+        if team && path.is_none() {
+            bail!("a team folder is purged a file at a time");
         }
-        // A team folder's purge, of one file or of all, is not made yet: a
-        // teammate let go keeps its folder on every host (X127).
-        if kind != crate::synced_store::WIKI.name {
-            bail!("only the wiki is purged");
-        }
+        // The wiki's pages, never its copies set aside; any file of a team
+        // folder's list, its copies set aside included.
+        let held = |path: &str| if team { (folder.is_file)(path) } else { crate::team_memory::is_wiki_path(path) };
         if let Some(path) = path
-            && !crate::team_memory::is_wiki_path(path)
+            && !held(path)
         {
             // No path in the words: a refusal is logged (purge logs carry the hash only).
-            bail!("that is no page of the wiki");
+            bail!("{}", if team { "that is no file of the team folder" } else { "that is no page of the wiki" });
         }
         let purge = match path {
             Some(path) => Purge::new(kind, workspace, path, through),
@@ -1628,8 +1632,9 @@ impl SessionManager {
             }
             // The app's words for it too. Never "turn it on first": that
             // would send the page to every host before it is purged.
-            if !team_files_enabled_in(&a.log, workspace) {
-                bail!("Purge works only while wiki sync is on");
+            let on = if team { team_sync_enabled_in(&a.log, workspace) } else { team_files_enabled_in(&a.log, workspace) };
+            if !on {
+                bail!("Purge works only while {} sync is on", if team { "team" } else { "wiki" });
             }
             let id = crate::hash::hex(&purge.hash);
             let reached = folder_purges_in(&a.log).into_iter().any(|p| p.hash == purge.hash && p.through >= purge.through);
@@ -4273,6 +4278,44 @@ mod tests {
         book.referee_permissions(None);
         book.set_team_files("ws-1", true).unwrap();
         assert!(book.team_files_enabled("ws-1"));
+    }
+
+    /// X127: a file of a team folder is purged by the central host alone,
+    /// of a path on the team folder's list, while the workspace's team
+    /// sync is on: a secret in a day log goes only so. A member's purge is
+    /// refused, and so is a whole team folder's: a teammate let go keeps
+    /// its folder on every host.
+    #[tokio::test]
+    async fn a_team_folder_file_is_purged_by_the_central_host_alone_while_team_sync_is_on() {
+        use crate::synced_folder::{Blob, Version};
+        let (_homes, mini, book, air) = refereed_account().await;
+        let at = |n| moonlet_proto::types::Stamp { ms: 1_000, n, member: "lap.aaaaaa".into() };
+        let version = |n| Version { stamp: at(n), blob: Some(Blob([1; 32])), base: None, of: None };
+        let log = "5f2a9c1e7b3d/memory/log/2026-12-19.md";
+        // Team sync off: refused, in the switch's own words.
+        mini.set_team_files("ws-1", true).unwrap();
+        let off = mini.purge_folder("team", "ws-1", Some(log), at(5)).unwrap_err();
+        assert_eq!(off.to_string(), "Purge works only while team sync is on");
+        mini.set_team_sync("ws-1", true).unwrap();
+        sync(&mini, &book);
+        sync(&mini, &air);
+        let member = book.purge_folder("team", "ws-1", Some(log), at(5)).unwrap_err();
+        assert_eq!(member.to_string(), "only the central host purges a synced folder");
+        for bad in ["5f2a9c1e7b3d/.claude/settings.json", "5f2a9c1e7b3d/memory/TEAM.md", "team/a.md", "5f2a9c1e7b3d/Memory/MEMORY.md"] {
+            assert!(mini.purge_folder("team", "ws-1", Some(bad), at(5)).is_err(), "{bad}");
+        }
+        let whole = mini.purge_folder("team", "ws-1", None, at(5)).unwrap_err();
+        assert_eq!(whole.to_string(), "a team folder is purged a file at a time");
+        assert!(mini.folder_purges().is_empty());
+        mini.purge_folder("team", "ws-1", Some(log), at(5)).unwrap();
+        sync(&mini, &book);
+        sync(&mini, &air);
+        for m in [&mini, &book, &air] {
+            let purges = m.folder_purges();
+            assert!(purges.covering("team", "ws-1", log, &version(5)).is_some());
+            assert_eq!(purges.covering("team", "ws-1", log, &version(6)), None);
+            assert_eq!(purges.covering("wiki", "ws-1", log, &version(5)), None);
+        }
     }
 
     /// A synced folder's offer is the linked worker's, under the name of
