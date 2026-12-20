@@ -678,7 +678,9 @@ impl WorkerLink {
                 c.central = None;
                 c.central_version = None;
             });
-            let before = self.sessions.central_account();
+            // Linked anew before, the account named before that still
+            // referees here until a central host names one (X89).
+            let before = self.sessions.central_account().or_else(|| self.sessions.former_central_account());
             if self.sessions.set_central_account(None) {
                 (self.emit)(Message::event(m::EV_ACCOUNT_INFO, self.account_info()));
             }

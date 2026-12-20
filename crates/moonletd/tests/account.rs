@@ -2525,20 +2525,18 @@ async fn team_files_and_purges_are_the_moonlet_apps_alone() {
     assert!(!e.contains("Private-Name"), "{e}");
 }
 
-/// X89: a Mac linked anew, to a central host that has not answered yet,
-/// keeps the central host before as its referee: another member's default
-/// mode counts no more than it did, and the team files that central host
-/// turned on still count, across a restart too. It turns team files on or
-/// off, or purges, no more than any member.
-#[tokio::test]
-async fn while_a_new_central_host_has_not_answered_the_one_before_still_referees() {
+/// studio-mini, the central host, with team files on in workspace `ws`
+/// and Plan as the default mode; the Air, whose daemon wrote Auto into
+/// its own log later; and the MacBook, linked from its first start, so
+/// never a central host, linked anew to an address where nothing
+/// answers. The MacBook's default as it was before.
+async fn linked_anew_in_a_refereed_account() -> (Daemon, Daemon, Daemon, String, Value) {
     let (mini, addr) = central().await;
-    // The MacBook was linked from its first start: never a central host.
     let token = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
     let home = tempfile::tempdir().unwrap();
     let central = json!({ "name": "studio-mini", "addrs": [addr], "token": token });
     std::fs::write(home.path().join("link.json"), json!({ "central": central, "worker": { "id": BOOK, "name": "Alex's MacBook Pro", "enabled": false } }).to_string()).unwrap();
-    let mut book = Daemon::start(home, &[("MOONLET_MOBILE_ADDRS", "127.0.0.2")]).await;
+    let book = Daemon::start(home, &[("MOONLET_MOBILE_ADDRS", "127.0.0.2")]).await;
     let mut air = mac(AIR, "Alex's MacBook Air").await;
     link(&air, &mini, &addr, "Alex's MacBook Air").await;
     within(Duration::from_secs(10), "every Personal on the MacBook", || async { book.names().await.len() == 3 }).await;
@@ -2549,26 +2547,52 @@ async fn while_a_new_central_host_has_not_answered_the_one_before_still_referees
     // says when both reached the MacBook.
     write_into_own_log(&mut air, "claude_defaults", "new_session", "mode", json!("auto")).await;
     write_into_own_log(&mut air, "claude_defaults", "new_session", "model", json!("haiku")).await;
-    let team_files = async |d: &Daemon| d.call::<Value>("team.wiki", json!({ "workspace": ws })).await["team_files"].clone();
     within(Duration::from_secs(15), "the model and team files on the MacBook", || async {
-        book.call::<Value>("claude.defaults", json!({})).await["model"] == "haiku" && team_files(&book).await == json!(true)
+        book.call::<Value>("claude.defaults", json!({})).await["model"] == "haiku" && team_files(&book, &ws).await == json!(true)
     })
     .await;
     let as_before = json!({ "model": "haiku", "mode": "plan" });
     assert_eq!(book.call::<Value>("claude.defaults", json!({})).await, as_before);
-
-    // Linked anew, to an address where nothing answers.
     let nowhere = format!("127.0.0.1:{}", free_port());
     let _: Value = book.call("link.set", json!({ "central": { "name": "studio-max", "addrs": [nowhere], "token": "0".repeat(64) } })).await;
-    // And it writes none of the central host's permissions meanwhile.
+    (mini, air, book, ws, as_before)
+}
+
+/// Whether workspace `ws`'s team files are on, as `d`'s wiki list says.
+async fn team_files(d: &Daemon, ws: &str) -> Value {
+    d.call::<Value>("team.wiki", json!({ "workspace": ws })).await["team_files"].clone()
+}
+
+/// X89: a Mac linked anew, to a central host that has not answered yet,
+/// keeps the central host before as its referee: another member's default
+/// mode counts no more than it did, and the team files that central host
+/// turned on still count, across a restart too. It turns team files on or
+/// off, or purges, no more than any member.
+#[tokio::test]
+async fn while_a_new_central_host_has_not_answered_the_one_before_still_referees() {
+    let (_mini, _air, mut book, ws, as_before) = linked_anew_in_a_refereed_account().await;
     for (method, params) in [("team.set_files", json!({ "workspace": ws, "enabled": false })), ("team.purge_folder", json!({ "workspace": ws, "path": "team/a.md" }))] {
         let e = book.try_call(method, params).await.unwrap_err();
         assert!(e.contains("only the central host"), "{method}: {e}");
     }
     for _ in 0..2 {
         assert_eq!(book.call::<Value>("claude.defaults", json!({})).await, as_before);
-        assert_eq!(team_files(&book).await, json!(true));
+        assert_eq!(team_files(&book, &ws).await, json!(true));
         book.stop();
         book.restart().await;
     }
+}
+
+/// X89: a Mac made the central host while a new central host has not
+/// answered keeps what counted under the one before, as one made the
+/// central host straight from being a member does.
+#[tokio::test]
+async fn a_mac_made_the_central_host_before_its_new_one_answered_keeps_what_the_one_before_counted() {
+    let (_mini, _air, book, ws, as_before) = linked_anew_in_a_refereed_account().await;
+    let _: Value = book.call("link.set", json!({ "central": null })).await;
+    assert_eq!(book.call::<Value>("claude.defaults", json!({})).await, as_before);
+    assert_eq!(team_files(&book, &ws).await, json!(true));
+    // And it is the central host: it turns them off.
+    let _: Value = book.call("team.set_files", json!({ "workspace": ws, "enabled": false })).await;
+    assert_eq!(team_files(&book, &ws).await, json!(false));
 }

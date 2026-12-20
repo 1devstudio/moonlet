@@ -491,6 +491,12 @@ impl SessionManager {
         self.with_log(|log| log.account().map(String::from))
     }
 
+    /// The account named before this member was linked anew, while its new
+    /// central host has named none (X89).
+    pub fn former_central_account(&self) -> Option<String> {
+        self.with_log(|log| log.former_account().map(String::from))
+    }
+
     /// Says whether this host is its account's central host: its link
     /// names no central host (X89). Only the central host writes the
     /// permissions that count from it alone, or acts as their referee.
@@ -2957,12 +2963,20 @@ mod tests {
         mini.set_team_files("ws-1", true).unwrap();
         sync(&mini, &book);
         linked_anew(&book);
-        // studio, the central host of an account of its own, answers.
+        // studio, the central host of an account of its own, answers: its
+        // changes may be taken in before it names its account (the link
+        // applies a sync's changes first, and an `account.changed` names
+        // none), and they do not count by the rule before.
         let (_d, studio) = member("studio").await;
         studio.referee_permissions(None);
         studio.set_claude_defaults(&mode("manual")).unwrap();
-        book.set_central_account(Some("studio".into()));
+        studio.set_team_files("ws-1", true).unwrap();
+        studio.set_team_files("ws-1", false).unwrap();
         sync(&studio, &book);
+        assert_eq!(book.claude_defaults().mode.as_deref(), Some("plan"));
+        assert!(book.setup_approved(&shop(), "pnpm install"));
+        assert!(book.team_files_enabled("ws-1"));
+        book.set_central_account(Some("studio".into()));
         assert_eq!(book.claude_defaults().mode.as_deref(), Some("manual"));
         assert!(!book.setup_approved(&shop(), "pnpm install"));
         assert!(!book.team_files_enabled("ws-1"));
