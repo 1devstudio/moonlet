@@ -236,9 +236,11 @@ fn home_claims(log: &Log) -> Map<&str, BTreeSet<&str>> {
 /// teammate it held before counts as first: one held before the hire
 /// reached it proves nothing. Claims that reach it together confirm none:
 /// the teammate waits for the user's choice. Each is confirmed as epoch
-/// 1. A teammate let go is left alone.
-fn confirm_homes(before: &Log, log: &mut Log, now: u64) -> Vec<Change> {
-    let Some(me) = log_owner(log.member()).map(str::to_string).filter(|_| log.account().is_none()) else {
+/// 1. A teammate let go is left alone. Only while this host is the
+/// referee of `log` and `central_here`, its link naming no central host:
+/// one linked anew confirms none, even while it referees itself.
+fn confirm_homes(before: &Log, log: &mut Log, central_here: bool, now: u64) -> Vec<Change> {
+    let Some(me) = log_owner(log.member()).filter(|me| central_here && referee_of(log) == Some(*me)).map(str::to_string) else {
         return Vec::new();
     };
     if !refereed_by(log, &me) {
@@ -1970,14 +1972,16 @@ impl SessionManager {
     /// never reads as a first one. What the teammate may reach and spend,
     /// as it counts now, goes with the move as this host's own changes:
     /// from then on only the new home's and this host's count, so what the
-    /// old home set is kept. Refused off the central host, before it
+    /// old home set is kept. Refused off the central host (on one linked
+    /// anew too, while its new central host has not answered), before it
     /// referees, for a team not synced, for a worker that owns no log in
     /// the account (a cloud machine never does, X63), and, as
     /// [`crate::team::StaleHome`], from a number that is no longer its
     /// home's. A move to its home is nothing.
     pub fn move_home(&self, id: &str, to: &str, epoch: u64) -> Result<()> {
+        let here = self.central_here();
         self.change_team(|now_log, log, me| {
-            if now_log.account().is_some_and(|central| central != me) {
+            if !here || referee_of(now_log) != Some(me) {
                 bail!("only the central host moves a teammate's home");
             }
             if !refereed_by(now_log, me) {
@@ -2193,7 +2197,7 @@ impl SessionManager {
             let mut log = a.log.clone();
             let mut changes = make(&a.log, &mut log, &me)?;
             // On the central host, its own hire is confirmed with it.
-            changes.extend(confirm_homes(&a.log, &mut log, now_ms()));
+            changes.extend(confirm_homes(&a.log, &mut log, self.central_here(), now_ms()));
             if changes.is_empty() {
                 return Ok(());
             }
@@ -2539,7 +2543,7 @@ impl SessionManager {
             }
             let now = now_ms();
             changes.push(log.set(now, REFEREE, &me, "since", json!(now)));
-            changes.extend(confirm_homes(&a.log, &mut log, now));
+            changes.extend(confirm_homes(&a.log, &mut log, self.central_here(), now));
             if let Err(e) = write_private(&a.path, &log) {
                 tracing::warn!("cannot referee the account's permissions: {e:#}");
                 return;
@@ -2944,7 +2948,7 @@ impl SessionManager {
             // another workspace: their records follow (X72).
             let mut own = session_changes(&next, &mut log, now_ms(), &[]);
             own.extend(name_makers(&a.log, &mut log, now_ms()));
-            own.extend(confirm_homes(&a.log, &mut log, now_ms()));
+            own.extend(confirm_homes(&a.log, &mut log, self.central_here(), now_ms()));
             match write_private(&a.path, &log).and_then(|()| self.save(&next)) {
                 Ok(()) => {
                     a.log = log;
@@ -5130,6 +5134,32 @@ mod tests {
         assert_eq!(mini.move_home("t1", "air", 1).unwrap_err().to_string(), "Mira's team is not synced, so it runs on the host that has it");
         sync_all(&mini, &book, &air);
         for m in [&mini, &book, &air] {
+            assert_eq!(home_of(m, "t1"), (Some("book".into()), 1));
+        }
+    }
+
+    /// X127: the central host linked anew, to a central host that has not
+    /// answered yet, is no central host: it confirms no teammate's first
+    /// home and moves none. Made the central host again, it finds no home
+    /// from the time between.
+    #[tokio::test]
+    async fn a_central_host_linked_anew_confirms_and_moves_no_home_and_none_from_then_counts_once_it_is_central_again() {
+        let (_homes, mini, book, air) = moved_account().await;
+        linked_anew(&mini);
+        hired_by_hand(&book, now_ms(), "t2", "ws", "Noa");
+        sync(&book, &mini);
+        assert_eq!(home_of(&mini, "t2"), (None, 0), "no claim confirmed");
+        let e = mini.move_home("t1", "air", 1).unwrap_err();
+        assert_eq!(e.to_string(), "only the central host moves a teammate's home");
+        // The user makes the mini the central host again, as `link.set` does.
+        mini.set_central_here(true);
+        mini.set_central_account(None);
+        mini.referee_permissions(None);
+        assert_eq!(home_of(&mini, "t1"), (Some("book".into()), 1));
+        assert_eq!(home_of(&mini, "t2"), (None, 0));
+        sync(&mini, &book);
+        sync(&mini, &air);
+        for m in [&book, &air] {
             assert_eq!(home_of(m, "t1"), (Some("book".into()), 1));
         }
     }
