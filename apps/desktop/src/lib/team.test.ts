@@ -106,6 +106,12 @@ describe("a teammate's chat", () => {
     expect(homeWaitTitle(mate({ runs_here: true }))).toBe(null);
     expect(homeWaitTitle(mate({}))).toBe(null);
   });
+
+  it("says since when its home is offline or asleep (X127)", () => {
+    const since = new Date(2026, 11, 18, 14, 2).getTime();
+    expect(homeWaitTitle(mate({ runs_here: false, home: "w-book", home_name: "MacBook", home_wait: { away: { since, asleep: false } } }))).toBe("Runs on MacBook, offline since 14:02");
+    expect(homeWaitTitle(mate({ runs_here: false, home: "w-book", home_name: "MacBook", home_wait: { away: { since, asleep: true } } }))).toBe("Runs on MacBook, asleep since 14:02");
+  });
 });
 
 describe("an ask card (X141)", () => {

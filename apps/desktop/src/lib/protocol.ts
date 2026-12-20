@@ -1080,8 +1080,8 @@ export interface Teammate {
   home_wait?: HomeWait | null;
 }
 
-/** Why a synced teammate does not run yet (X127): its first home waits for the central host, two hosts claimed it at once, or its home moved here and waits for the user's confirmation on this Mac. */
-export type HomeWait = "central" | "claims" | "confirm";
+/** Why a synced teammate does not run yet (X127): its first home waits for the central host, two hosts claimed it at once, its home moved here and waits for the user's confirmation on this Mac, or its home is another member the central host does not reach now (since when, and whether it said it is going to sleep). */
+export type HomeWait = "central" | "claims" | "confirm" | { away: { since: number; asleep: boolean } };
 
 export type RoutineWhen = { kind: "schedule"; at: string } | { kind: "task"; board: string; column: string } | { kind: "session"; change: "pr_ready" | "pr_merged" };
 
