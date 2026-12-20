@@ -386,6 +386,11 @@ pub struct SessionManager {
     /// The account state this member shares (X68), once the daemon has
     /// attached it; tests without it keep the state to themselves.
     account: Mutex<Option<account::Account>>,
+    /// Whether this host is its account's central host: its link names no
+    /// central host (X89). The daemon sets it at start, before the account
+    /// is attached, and on every `link.set`; true until then, as for a host
+    /// with no link.
+    central_here: std::sync::atomic::AtomicBool,
     /// The design store (X101), once the daemon has set it.
     design: std::sync::OnceLock<crate::design::store::Store>,
     refs: std::sync::OnceLock<Arc<crate::artifact::refs::Refs>>,
@@ -693,6 +698,7 @@ impl SessionManager {
             lifecycles: Mutex::new(HashMap::new()),
             kept_listed: Mutex::new(std::collections::BTreeSet::new()),
             account: Mutex::new(None),
+            central_here: std::sync::atomic::AtomicBool::new(true),
             design: std::sync::OnceLock::new(),
             refs: std::sync::OnceLock::new(),
         });

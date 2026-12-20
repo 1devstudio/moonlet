@@ -2524,3 +2524,45 @@ async fn team_files_and_purges_are_the_moonlet_apps_alone() {
     let e = mini.try_call("team.purge_folder", json!({ "workspace": ws, "path": "team/Private-Name.md" })).await.unwrap_err();
     assert!(!e.contains("Private-Name"), "{e}");
 }
+
+/// X89: a Mac linked anew, to a central host that has not answered yet,
+/// keeps the central host before as its referee: another member's default
+/// mode counts no more than it did, and the setups and team files that
+/// central host approved still count, across a restart too.
+#[tokio::test]
+async fn while_a_new_central_host_has_not_answered_the_one_before_still_referees() {
+    let (mini, addr) = central().await;
+    // The MacBook was linked from its first start: never a central host.
+    let token = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
+    let home = tempfile::tempdir().unwrap();
+    let central = json!({ "name": "studio-mini", "addrs": [addr], "token": token });
+    std::fs::write(home.path().join("link.json"), json!({ "central": central, "worker": { "id": BOOK, "name": "Alex's MacBook Pro", "enabled": false } }).to_string()).unwrap();
+    let mut book = Daemon::start(home, &[("MOONLET_MOBILE_ADDRS", "127.0.0.2")]).await;
+    let mut air = mac(AIR, "Alex's MacBook Air").await;
+    link(&air, &mini, &addr, "Alex's MacBook Air").await;
+    within(Duration::from_secs(10), "every Personal on the MacBook", || async { book.names().await.len() == 3 }).await;
+    let ws = mini.workspaces().await[0].id.clone();
+    let _: Value = mini.call("team.set_files", json!({ "workspace": ws, "enabled": true })).await;
+    let _: Value = mini.call("claude.set_defaults", json!({ "mode": "plan" })).await;
+    // The Air's daemon writes a mode of its own, later; the model after it
+    // says when both reached the MacBook.
+    write_into_own_log(&mut air, "claude_defaults", "new_session", "mode", json!("auto")).await;
+    write_into_own_log(&mut air, "claude_defaults", "new_session", "model", json!("haiku")).await;
+    let team_files = async |d: &Daemon| d.call::<Value>("team.wiki", json!({ "workspace": ws })).await["team_files"].clone();
+    within(Duration::from_secs(15), "the model and team files on the MacBook", || async {
+        book.call::<Value>("claude.defaults", json!({})).await["model"] == "haiku" && team_files(&book).await == json!(true)
+    })
+    .await;
+    let as_before = json!({ "model": "haiku", "mode": "plan" });
+    assert_eq!(book.call::<Value>("claude.defaults", json!({})).await, as_before);
+
+    // Linked anew, to an address where nothing answers.
+    let nowhere = format!("127.0.0.1:{}", free_port());
+    let _: Value = book.call("link.set", json!({ "central": { "name": "studio-max", "addrs": [nowhere], "token": "0".repeat(64) } })).await;
+    for _ in 0..2 {
+        assert_eq!(book.call::<Value>("claude.defaults", json!({})).await, as_before);
+        assert_eq!(team_files(&book).await, json!(true));
+        book.stop();
+        book.restart().await;
+    }
+}

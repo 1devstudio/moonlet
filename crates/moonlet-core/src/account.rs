@@ -130,6 +130,10 @@ pub struct LogFile {
     /// The account this member shares, as its central host named it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The account named before this member was linked anew, while its new
+    /// central host has named none: its referee until then (X89).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub former_account: Option<String>,
     /// This member's own changes, made for its app, that it asks its
     /// central host to make its own (X89, X74).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -167,6 +171,8 @@ pub struct Log {
     former: Vec<String>,
     /// The account it shares, as its central host named it.
     account: Option<String>,
+    /// The account named before it was linked anew ([`LogFile::former_account`]).
+    former_account: Option<String>,
     /// Its own changes, made for its app, it asks its central host to make
     /// its own ([`LogFile::asks`]).
     asks: Vec<ChangeRef>,
@@ -196,6 +202,7 @@ impl Log {
             changes: BTreeMap::new(),
             former: Vec::new(),
             account: None,
+            former_account: None,
             asks: Vec::new(),
             rev: next_rev(),
         }
@@ -220,6 +227,7 @@ impl Log {
         log.apply(file.changes);
         log.former = file.former;
         log.account = file.account;
+        log.former_account = file.former_account;
         log.asks = file.asks;
         log
     }
@@ -231,6 +239,17 @@ impl Log {
 
     pub fn set_account(&mut self, account: Option<String>) {
         self.account = account;
+        self.rev = next_rev();
+    }
+
+    /// The account named before this member was linked anew, while its
+    /// new central host has named none ([`LogFile::former_account`]).
+    pub fn former_account(&self) -> Option<&str> {
+        self.former_account.as_deref()
+    }
+
+    pub fn set_former_account(&mut self, account: Option<String>) {
+        self.former_account = account;
         self.rev = next_rev();
     }
 
@@ -277,6 +296,7 @@ impl Log {
             changes: self.changes.values().cloned().collect(),
             former: self.former.clone(),
             account: self.account.clone(),
+            former_account: self.former_account.clone(),
             asks: self.asks.clone(),
         }
     }

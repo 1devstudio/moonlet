@@ -644,6 +644,9 @@ impl WorkerLink {
             slots: w.slots,
         });
         self.store.lock().unwrap().set_at(req, own, revision)?;
+        // Only the central host writes, or referees, the permissions that
+        // count from it alone (X89).
+        self.sessions.set_central_here(self.info().central.is_none());
         // The account keeps every member's worker settings, so any app
         // shows and changes them (X89). Without an account, link.json
         // alone keeps them.
@@ -1916,6 +1919,8 @@ pub fn attach_account(daemon: &Arc<crate::daemon::Daemon>) {
     if worker.cloud {
         return;
     }
+    // Before the account is there, so no write gets by in between (X89).
+    daemon.sessions.set_central_here(daemon.link.info().central.is_none());
     if let Err(e) = daemon.sessions.attach_account(moonlet_core::paths::home().join("account.json"), &worker.id) {
         tracing::warn!("cannot share workspaces with the account: {e:#}");
         return;

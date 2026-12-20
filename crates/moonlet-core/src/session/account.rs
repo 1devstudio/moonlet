@@ -89,9 +89,11 @@ const ASKED: [RecordKind; 4] = [HEAVY_APPROVAL, PROJECT_FILES, SETUP_APPROVAL, C
 /// Who refereeing permissions in `log` counts as: this member, and the
 /// central host that referees them; `None` while the central host wrote no
 /// [`REFEREE`] record of its own, when every member's change counts, as
-/// before X89's records had an author rule.
+/// before X89's records had an author rule. While a member linked anew
+/// waits for its new central host to name its account, the account named
+/// before still referees.
 fn permission_gate(log: &Log) -> Option<(Option<&str>, &str)> {
-    let referee = log.account().or_else(|| log_owner(log.member()))?;
+    let referee = log.account().or(log.former_account()).or_else(|| log_owner(log.member()))?;
     refereed_by(log, referee).then(|| (log_owner(log.member()), referee))
 }
 
@@ -483,23 +485,43 @@ impl SessionManager {
         self.with_log(|log| log.account().map(String::from))
     }
 
+    /// Says whether this host is its account's central host: its link
+    /// names no central host (X89). Only the central host writes the
+    /// permissions that count from it alone, or acts as their referee.
+    pub fn set_central_here(&self, here: bool) {
+        self.central_here.store(here, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn central_here(&self) -> bool {
+        self.central_here.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Keeps the account its central host names, or none once it has no
-    /// central host; true when that changed.
+    /// central host; true when that changed. A member linked anew keeps the
+    /// account named before as its referee until its new central host
+    /// names one (X89); the central host referees itself.
     pub fn set_central_account(&self, account: Option<String>) -> bool {
+        let here = self.central_here();
         let mut guard = self.account.lock().unwrap();
         let Some(a) = guard.as_mut() else {
             return false;
         };
-        if a.log.account() == account.as_deref() {
+        let former = match &account {
+            None if !here => a.log.account().or(a.log.former_account()).map(String::from),
+            _ => None,
+        };
+        let changed = a.log.account() != account.as_deref();
+        if !changed && a.log.former_account() == former.as_deref() {
             return false;
         }
         let mut log = a.log.clone();
         log.set_account(account);
+        log.set_former_account(former);
         if let Err(e) = write_private(&a.path, &log) {
             tracing::warn!("cannot save the account's name: {e:#}");
         }
         a.log = log;
-        true
+        changed
     }
 
     /// Gives this member's name to the account, as the Mac calls itself,
@@ -2855,6 +2877,80 @@ mod tests {
         let purges = book.folder_purges();
         assert_eq!(purges.covering("wiki", "ws-1", "team/b.md", &version(8)).map(|h| h.to_vec()), Some(folder));
         assert_eq!(purges.covering("wiki", "ws-2", "team/b.md", &version(8)), None);
+    }
+
+    /// `m` linked anew, to a central host, or to the same one at new
+    /// addresses or with a new token, that has not answered yet: as
+    /// `link.set` leaves it.
+    fn linked_anew(m: &SessionManager) {
+        m.set_central_here(false);
+        m.set_central_account(None);
+    }
+
+    fn mode(m: &str) -> moonlet_proto::types::ClaudeDefaults {
+        moonlet_proto::types::ClaudeDefaults { mode: Some(m.into()), ..Default::default() }
+    }
+
+    #[tokio::test]
+    async fn while_a_new_central_host_has_not_answered_another_members_default_mode_counts_nowhere() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        mini.set_claude_defaults(&mode("plan")).unwrap();
+        sync(&mini, &air);
+        // The Air's daemon writes a mode of its own, later.
+        air.set_claude_defaults(&mode("auto")).unwrap();
+        sync(&air, &mini);
+        sync(&mini, &book);
+        assert_eq!(book.claude_defaults().mode.as_deref(), Some("plan"));
+        linked_anew(&book);
+        assert_eq!(book.claude_defaults().mode.as_deref(), Some("plan"));
+    }
+
+    #[tokio::test]
+    async fn while_a_new_central_host_has_not_answered_the_setups_and_team_files_the_one_before_approved_still_count() {
+        let (_homes, mini, book, _air) = refereed_account().await;
+        book.approve_setup(&shop(), "pnpm install").unwrap();
+        let asks = book.permission_asks();
+        sync(&book, &mini);
+        assert_eq!(mini.take_over("book", &asks), 1);
+        mini.set_team_files("ws-1", true).unwrap();
+        sync(&mini, &book);
+        linked_anew(&book);
+        assert!(book.setup_approved(&shop(), "pnpm install"));
+        assert!(book.team_files_enabled("ws-1"));
+    }
+
+    #[tokio::test]
+    async fn once_the_new_central_host_names_its_account_its_word_counts_and_the_ones_before_no_more() {
+        let (_homes, mini, book, _air) = refereed_account().await;
+        mini.set_claude_defaults(&mode("plan")).unwrap();
+        book.approve_setup(&shop(), "pnpm install").unwrap();
+        let asks = book.permission_asks();
+        sync(&book, &mini);
+        assert_eq!(mini.take_over("book", &asks), 1);
+        mini.set_team_files("ws-1", true).unwrap();
+        sync(&mini, &book);
+        linked_anew(&book);
+        // studio, the central host of an account of its own, answers.
+        let (_d, studio) = member("studio").await;
+        studio.referee_permissions(None);
+        studio.set_claude_defaults(&mode("manual")).unwrap();
+        book.set_central_account(Some("studio".into()));
+        sync(&studio, &book);
+        assert_eq!(book.claude_defaults().mode.as_deref(), Some("manual"));
+        assert!(!book.setup_approved(&shop(), "pnpm install"));
+        assert!(!book.team_files_enabled("ws-1"));
+    }
+
+    #[tokio::test]
+    async fn a_member_linked_anew_to_no_central_host_referees_itself_at_once() {
+        let (_homes, _mini, book, _air) = refereed_account().await;
+        linked_anew(&book);
+        // The user makes the MacBook a central host, as `link.set` does.
+        book.set_central_here(true);
+        book.set_central_account(None);
+        book.referee_permissions(None);
+        book.set_team_files("ws-1", true).unwrap();
+        assert!(book.team_files_enabled("ws-1"));
     }
 
     /// A synced folder's offer is the linked worker's, under the name of
