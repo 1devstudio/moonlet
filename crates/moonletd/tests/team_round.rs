@@ -42,28 +42,40 @@ while IFS= read -r line; do
 done
 "#;
 
-/// A Mac called `name`, not linked yet. With `claude`, its chats find the
-/// stand-in first on their PATH, and its HOME is its own folder, so no
-/// real Claude is ever started.
-async fn mac(id: &str, name: &str, claude: bool) -> Daemon {
+/// Puts the stand-in `claude` in `dir/bin`, first on the PATH of a login
+/// shell whose HOME is `dir`: gives the HOME and PATH a daemon starts its
+/// chats with, so no real Claude is ever started. Each start is a line in
+/// `dir/claude-starts`.
+fn stand_in(dir: &std::path::Path) -> Vec<(String, String)> {
     use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("claude"), CLAUDE).unwrap();
+    std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let first = format!("PATH=\"{}:$PATH\"; export PATH\n", bin.display());
+    for rc in [".profile", ".zshenv", ".zprofile", ".zshrc", ".bash_profile"] {
+        std::fs::write(dir.join(rc), &first).unwrap();
+    }
+    vec![("HOME".into(), dir.display().to_string()), ("PATH".into(), format!("{}:/usr/bin:/bin", bin.display()))]
+}
+
+/// A Mac called `name`, not linked yet, with `extra` in its environment.
+/// With `claude`, its chats find the stand-in, in its own home.
+async fn mac(id: &str, name: &str, claude: bool, extra: &[(&str, &str)]) -> Daemon {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("link.json"), json!({ "central": null, "worker": { "id": id, "name": name, "enabled": false } }).to_string()).unwrap();
     let mut env: Vec<(String, String)> = vec![("MOONLET_MOBILE_ADDRS".into(), "127.0.0.2".into()), ("MOONLET_TEST_LOAD".into(), "0.5".into())];
+    env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     if claude {
-        let bin = home.path().join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        std::fs::write(bin.join("claude"), CLAUDE).unwrap();
-        std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        let first = format!("PATH=\"{}:$PATH\"; export PATH\n", bin.display());
-        for rc in [".profile", ".zshenv", ".zprofile", ".zshrc", ".bash_profile"] {
-            std::fs::write(home.path().join(rc), &first).unwrap();
-        }
-        env.push(("HOME".into(), home.path().display().to_string()));
-        env.push(("PATH".into(), format!("{}:/usr/bin:/bin", bin.display())));
+        env.extend(stand_in(home.path()));
     }
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     Daemon::start(home, &env).await
+}
+
+/// How many times the stand-in `claude` started with HOME `home`.
+fn claude_starts(home: &std::path::Path) -> usize {
+    std::fs::read_to_string(home.join("claude-starts")).map_or(0, |s| s.lines().count())
 }
 
 /// Makes the central host at `addr` the Mac's, as **Make central host** does.
@@ -74,11 +86,25 @@ async fn link(mac: &Daemon, central: &Daemon, addr: &str, name: &str) {
 }
 
 /// The central host and two Macs in one account, and its workspace, held
-/// by all three.
+/// by all three. The MacBook has the stand-in `claude`.
 async fn account() -> (Daemon, Daemon, Daemon, String) {
-    let (mini, addr) = central(&[("MOONLET_TEST_LOAD", "0.5")]).await;
-    let book = mac(BOOK, BOOK_NAME, true).await;
-    let air = mac(AIR, AIR_NAME, false).await;
+    account_with(&[], false).await
+}
+
+/// [`account`], with `extra` in every daemon's environment, and with
+/// `everywhere` the stand-in `claude` on the central host and the Air too,
+/// the central host's in a folder of its own.
+async fn account_with(extra: &[(&str, &str)], everywhere: bool) -> (Daemon, Daemon, Daemon, String) {
+    let elsewhere = tempfile::tempdir().unwrap();
+    let mut env: Vec<(String, String)> = [("MOONLET_TEST_LOAD", "0.5")].iter().chain(extra).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    if everywhere {
+        env.extend(stand_in(elsewhere.path()));
+    }
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let (mut mini, addr) = central(&env).await;
+    mini.also.push(std::sync::Arc::new(elsewhere));
+    let book = mac(BOOK, BOOK_NAME, true, extra).await;
+    let air = mac(AIR, AIR_NAME, everywhere, extra).await;
     link(&book, &mini, &addr, BOOK_NAME).await;
     link(&air, &mini, &addr, AIR_NAME).await;
     for d in [&mini, &book, &air] {
@@ -373,4 +399,82 @@ async fn a_member_sees_another_member_away_and_back() {
 /// Milliseconds since the epoch, as the daemon stamps them.
 fn epoch_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64
+}
+
+/// X127, the switch from per-host rosters: before team sync each host has
+/// its own teammates, and the MacBook and the Air each hired a Mira. Once
+/// it is on, all three list all four, each with the host that had it as
+/// its home, none lost, and the two Miras are marked as a pair; nothing is
+/// renamed.
+#[tokio::test]
+async fn the_switch_from_per_host_rosters_lists_the_union_on_every_host_and_marks_a_same_name_pair() {
+    let (mini, book, air, ws) = account().await;
+    let ivy = hire(&mini, &ws, "Ivy", "").await;
+    let mira_book = hire(&book, &ws, "Mira", "").await;
+    let mira_air = hire(&air, &ws, "Mira", "").await;
+    let otto = hire(&air, &ws, "Otto", "").await;
+    let _: Value = mini.call("team.set_sync", json!({ "workspace": ws, "enabled": true })).await;
+    let want = [
+        (ivy.id.as_str(), "Ivy", MINI, None),
+        (mira_book.id.as_str(), "Mira", BOOK, Some(mira_air.id.as_str())),
+        (mira_air.id.as_str(), "Mira", AIR, Some(mira_book.id.as_str())),
+        (otto.id.as_str(), "Otto", AIR, None),
+    ];
+    for (d, host) in [(&mini, "the central host"), (&book, "the MacBook"), (&air, "the Air")] {
+        let listed = within_value(SYNCS_WITHIN, &format!("all four with their homes on {host}"), || async {
+            let all = team(d).await;
+            (all.len() == 4 && all.iter().all(|t| t.home.is_some())).then_some(all)
+        })
+        .await;
+        for (id, name, home, pair) in want {
+            let t = listed.iter().find(|t| t.id == id).unwrap_or_else(|| panic!("{name} {id} lost on {host}"));
+            assert_eq!((t.name.as_str(), t.home.as_deref(), t.same_name.as_deref()), (name, Some(home), pair), "{name} {id} on {host}");
+        }
+    }
+}
+
+/// X127, the home host away: the MacBook, Mira's home, stops before her
+/// stand-up is due. The central host and the Air, each with a `claude` of
+/// its own, start neither her chat nor the stand-up, and a message to her
+/// from either is refused with the reason. Back within the hour, the
+/// MacBook runs the stand-up itself. Every clock says 08:59:30 as the
+/// daemons start.
+#[tokio::test]
+async fn while_its_home_is_away_no_other_host_starts_a_teammates_chat_or_routine() {
+    let (tz, east) = tz_at(9 * 3600 - 30);
+    let tz: &'static str = Box::leak(tz.into_boxed_str());
+    let (mini, mut book, air, ws) = account_with(&[("TZ", tz), ("MOONLET_TEST_TEAM_WATCH_MS", "200")], true).await;
+    let _: Value = mini.call("team.set_sync", json!({ "workspace": ws, "enabled": true })).await;
+    within(SYNCS_WITHIN, "team sync on the MacBook", || async {
+        let wiki: Value = book.call("team.wiki", json!({ "workspace": ws })).await;
+        wiki["team_sync"] == json!(true)
+    })
+    .await;
+    let mira = hire(&book, &ws, "Mira", "").await;
+    // The stand-up at the next minute on every clock, fifteen seconds off at least.
+    let minute = ((now_ms() / 1000) as i64 + east + 15) / 60 + 1;
+    let due = ((minute * 60 - east) * 1000) as u64;
+    let at = format!("{}:{:02}", minute / 60 % 24, minute % 60);
+    let standup = json!({ "id": "", "name": "Stand-up", "on": true, "when": { "kind": "schedule", "at": at }, "text": "Post the board.", "working_days": false });
+    let _: Teammate = book.call("team.update", json!({ "id": mira.id, "routine": standup })).await;
+    for d in [&mini, &air] {
+        listed_when(d, &mira.id, "the stand-up, Mira at home on the MacBook", |t| t.routines.len() == 1 && t.home.as_deref() == Some(BOOK) && t.home_wait.is_none()).await;
+    }
+
+    book.stop();
+    assert!(now_ms() < due, "the MacBook stopped before the stand-up was due");
+    for d in [&mini, &air] {
+        listed_when(d, &mira.id, "the MacBook away", |t| matches!(t.home_wait, Some(moonlet_proto::types::HomeWait::Away { .. }))).await;
+        let e = d.try_call("team.chat", json!({ "id": mira.id })).await.unwrap_err();
+        assert!(e.contains("Mira runs on Alex's MacBook Pro, offline since "), "{e}");
+    }
+    within(Duration::from_secs(90), "the stand-up due, and a second of checks past it", || async { now_ms() > due + 1_000 }).await;
+
+    book.restart().await;
+    within(SYNCS_WITHIN, "the stand-up run on the MacBook, back within the hour", || async { claude_starts(book.home.path()) == 1 }).await;
+    for (d, home, host) in [(&mini, mini.also[0].path(), "the central host"), (&air, air.home.path(), "the Air")] {
+        assert_eq!(claude_starts(home), 0, "no chat started on {host}");
+        let t = team(d).await.into_iter().find(|t| t.id == mira.id).unwrap();
+        assert_eq!((t.chat, t.routines[0].last_ran), (None, None), "{host}");
+    }
 }

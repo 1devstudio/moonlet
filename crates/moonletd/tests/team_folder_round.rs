@@ -182,17 +182,6 @@ async fn a_mac_asleep_through_changes_catches_up_on_wake_and_memory_md_changed_o
     }
 }
 
-/// A `TZ` that puts this moment at `at_s` seconds past local midnight,
-/// with how far east of UTC it is: what moves a daemon's night hour, as
-/// the wiki's tests have no hook for it.
-fn tz_at(at_s: i64) -> (String, i64) {
-    let now_s = (now_ms() / 1000) as i64;
-    let east = (at_s - now_s.rem_euclid(86_400) + 43_200).rem_euclid(86_400) - 43_200;
-    // POSIX counts west of UTC.
-    let (sign, west) = if east > 0 { ('-', east) } else { ('+', -east) };
-    (format!("MLT{sign}{}:{:02}:{:02}", west / 3600, west / 60 % 60, west % 60), east)
-}
-
 /// X127 7c: the central host's night rebuilds the workspace's `TEAM.md`
 /// from the `TEAM:` lines of Mira's and Ava's logs of the day before,
 /// written on their homes, the MacBook and the Air, and keeps the night's
@@ -268,4 +257,115 @@ async fn a_host_that_turned_team_sync_on_alone_makes_no_central_night_once_linke
     assert_eq!(std::fs::read_to_string(shared.join("TEAM.md")).unwrap(), "# Team\n", "no TEAM.md rebuilt");
     assert!(!shared.join("history").join(&today).join("TEAM.md").exists(), "no TEAM.md night kept");
     assert!(!folder(&book, &mira).join("memory/history").join(&today).exists(), "no MEMORY.md night kept");
+}
+
+/// The workspace's `TEAM.md` on `d`.
+fn team_md(d: &Daemon, ws: &str) -> Option<String> {
+    std::fs::read_to_string(d.home.path().join("team/.shared").join(ws).join("TEAM.md")).ok()
+}
+
+/// X127, a let-go on one member: Mira, whose home is the MacBook, is let
+/// go on the Air. She is gone on all three, her folder no longer syncs,
+/// and her files stay on every disk: a note changed on the MacBook after
+/// stays there, while `TEAM.md`, changed with it, still goes round.
+#[tokio::test]
+async fn a_let_go_on_one_member_stops_the_teammates_folder_syncing_and_leaves_its_files_on_every_disk() {
+    let (mini, book, air, mira) = account(ROUNDS_EVERY_200_MS).await;
+    put(&book, &mira, "memory/MEMORY.md", "- Prefers short PRs.\n");
+    put(&book, &mira, "notes/releases.md", "# Releases\n");
+    for (d, host) in [(&mini, "the central host"), (&air, "the Air")] {
+        within(GOES_ROUND_WITHIN, &format!("her files on {host}"), || async { text(d, &mira, "memory/MEMORY.md").is_some() && text(d, &mira, "notes/releases.md").is_some() }).await;
+    }
+    let _: Value = air.call("team.let_go", json!({ "id": mira.id })).await;
+    for (d, host) in [(&mini, "the central host"), (&book, "the MacBook"), (&air, "the Air")] {
+        within(GOES_ROUND_WITHIN, &format!("Mira gone on {host}"), || async {
+            let team: Vec<Teammate> = d.call("team.list", json!({})).await;
+            team.iter().all(|t| t.id != mira.id)
+        })
+        .await;
+    }
+    put(&book, &mira, "notes/releases.md", "# Releases\nAfter the let-go.\n");
+    let shared = book.home.path().join("team/.shared").join(&mira.workspace);
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::write(shared.join("TEAM.md"), "# Team\n").unwrap();
+    for (d, host) in [(&mini, "the central host"), (&air, "the Air")] {
+        within(GOES_ROUND_WITHIN, &format!("TEAM.md on {host}"), || async { team_md(d, &mira.workspace).as_deref() == Some("# Team\n") }).await;
+    }
+    for (d, note) in [(&mini, "# Releases\n"), (&air, "# Releases\n"), (&book, "# Releases\nAfter the let-go.\n")] {
+        assert_eq!(text(d, &mira, "notes/releases.md").as_deref(), Some(note));
+        assert_eq!(text(d, &mira, "memory/MEMORY.md").as_deref(), Some("- Prefers short PRs.\n"));
+    }
+}
+
+/// X127 (Marvin a1289): the Air has no teammate in workspace Lab, and has
+/// received only one file of its team folder, `TEAM.md` written on the
+/// MacBook. It shows Lab's team as synced and available, with the shared
+/// folder's own folders made.
+#[tokio::test]
+async fn a_host_with_no_teammate_that_received_one_team_file_shows_the_kind_available() {
+    let (mini, book, air, _) = account(ROUNDS_EVERY_200_MS).await;
+    let lab: Value = mini.call("workspace.create", json!({ "name": "Lab", "color": "blue" })).await;
+    let lab = lab["id"].as_str().unwrap().to_string();
+    let _: Value = mini.call("team.set_sync", json!({ "workspace": lab, "enabled": true })).await;
+    for d in [&book, &air] {
+        within(GOES_ROUND_WITHIN, "team sync on for Lab", || async {
+            let wiki: Value = d.call("team.wiki", json!({ "workspace": lab })).await;
+            wiki["team_sync"] == json!(true)
+        })
+        .await;
+    }
+    let shared = book.home.path().join("team/.shared").join(&lab);
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::write(shared.join("TEAM.md"), "# Lab\n").unwrap();
+    within(GOES_ROUND_WITHIN, "Lab's TEAM.md on the Air", || async { team_md(&air, &lab).as_deref() == Some("# Lab\n") }).await;
+    let team: Vec<Teammate> = air.call("team.list", json!({})).await;
+    assert!(team.iter().all(|t| t.workspace != lab), "no teammate in Lab");
+    let wiki: Value = air.call("team.wiki", json!({ "workspace": lab })).await;
+    assert_eq!((&wiki["available"], &wiki["reason"], &wiki["team_sync"]), (&json!(true), &Value::Null, &json!(true)));
+    let on_air = air.home.path().join("team/.shared").join(&lab);
+    for folder in ["history", "conflicts"] {
+        assert!(std::fs::symlink_metadata(on_air.join(folder)).is_ok_and(|m| m.is_dir()), "{folder}/ on the Air");
+    }
+}
+
+/// X127, the central host away and back: while it is stopped, the MacBook
+/// writes a note in Mira's folder, and the Air changes her `MEMORY.md` and
+/// her instructions. Once it is back, all of it meets on all three. Its
+/// night waits for it: it comes back in the hour of the night, every
+/// member's clock in the afternoon, and rebuilds `TEAM.md` from Mira's log
+/// of the day before, which reaches both members.
+#[tokio::test]
+async fn the_central_host_away_and_back_meets_the_members_changes_and_its_night_waits_for_it() {
+    let afternoon: &'static str = Box::leak(tz_at(15 * 3600).0.into_boxed_str());
+    let timers: Vec<(&'static str, &'static str)> = ROUNDS_EVERY_200_MS.iter().copied().chain([("TZ", afternoon)]).collect();
+    let (mut mini, book, air, mira) = account(&timers).await;
+    let ws = mira.workspace.clone();
+    // On the central host's clock after its restart below, three o'clock
+    // comes five seconds from now: about when it is back.
+    let (night, east) = tz_at(3 * 3600 - 5);
+    let yesterday = moonlet_core::routines::day(now_ms() - 86_400_000 + 10_000, east);
+    put(&book, &mira, &format!("memory/log/{yesterday}.md"), "TEAM: Staging is staging.acme.test\n");
+    within(GOES_ROUND_WITHIN, "the log on the central host", || async { text(&mini, &mira, &format!("memory/log/{yesterday}.md")).is_some() }).await;
+
+    mini.stop();
+    put(&book, &mira, "notes/away.md", "# Written while the central host was away\n");
+    put(&air, &mira, "memory/MEMORY.md", "- Asks before merging.\n");
+    let _: Teammate = air.call("team.update", json!({ "id": mira.id, "instructions": "Review every PR." })).await;
+    mini.env.retain(|(k, _)| k != "TZ");
+    mini.env.push(("TZ".into(), night));
+    mini.restart().await;
+
+    for (d, host) in [(&mini, "the central host"), (&book, "the MacBook"), (&air, "the Air")] {
+        within(GOES_ROUND_WITHIN, &format!("every change made while away on {host}"), || async {
+            let team: Vec<Teammate> = d.call("team.list", json!({})).await;
+            text(d, &mira, "notes/away.md").is_some()
+                && text(d, &mira, "memory/MEMORY.md").as_deref() == Some("- Asks before merging.\n")
+                && team.iter().any(|t| t.id == mira.id && t.instructions == "Review every PR.")
+        })
+        .await;
+    }
+    let want = "- Staging is staging.acme.test (from Mira)\n";
+    for (d, host) in [(&mini, "the central host"), (&book, "the MacBook"), (&air, "the Air")] {
+        within(GOES_ROUND_WITHIN, &format!("the night's TEAM.md on {host}"), || async { team_md(d, &ws).as_deref() == Some(want) }).await;
+    }
 }

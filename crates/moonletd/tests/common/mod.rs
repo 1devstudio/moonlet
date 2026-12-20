@@ -288,6 +288,17 @@ pub fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
+/// A `TZ` that puts this moment at `at_s` seconds past local midnight,
+/// with how far east of UTC it is: what moves a daemon's night hour and
+/// its routines' times, as no test hook does.
+pub fn tz_at(at_s: i64) -> (String, i64) {
+    let now_s = (now_ms() / 1000) as i64;
+    let east = (at_s - now_s.rem_euclid(86_400) + 43_200).rem_euclid(86_400) - 43_200;
+    // POSIX counts west of UTC.
+    let (sign, west) = if east > 0 { ('-', east) } else { ('+', -east) };
+    (format!("MLT{sign}{}:{:02}:{:02}", west / 3600, west / 60 % 60, west % 60), east)
+}
+
 /// Waits up to `limit` for `get` to give a value; returns it.
 pub async fn within_value<T, F, Fut>(limit: Duration, what: &str, mut get: F) -> T
 where
