@@ -29,6 +29,8 @@ pub struct FolderKind {
     /// The most its files may hold together, and so the most a fetch of
     /// its head carries.
     pub content_cap: u64,
+    /// Which central-only switch turns the folder on for a workspace.
+    pub switch: Switch,
     /// Whether a file met on two hosts at once keeps the lines of both
     /// (X142 7b) instead of setting one version aside.
     pub merges_lines: fn(&str) -> bool,
@@ -39,6 +41,14 @@ pub struct FolderKind {
     pub called: &'static str,
 }
 
+/// The central-only record that turns a kind of synced folder on for a
+/// workspace: each kind has its own, and one never turns another on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Switch {
+    /// `team_files` (X142).
+    TeamFiles,
+}
+
 /// The wiki of X142.
 pub const WIKI: FolderKind = FolderKind {
     name: "wiki",
@@ -46,6 +56,7 @@ pub const WIKI: FolderKind = FolderKind {
     is_known_file: crate::team_memory::is_synced_wiki_file,
     key_of: crate::team_memory::project_of,
     content_cap: WIKI_CAP,
+    switch: Switch::TeamFiles,
     merges_lines: |path| path == "index.md",
     keeps_days: true,
     called: "this wiki",
