@@ -610,6 +610,11 @@ impl Runs {
                     let routed = self.routed.lock().unwrap();
                     let own_used = (routed.len() + self.running.lock().unwrap().len()) as u32 + own_used_in_tests();
                     let mut candidates = self.candidates(plan, workers, &skipped, &claims, &linked, own_used);
+                    // The named host's slots, for a line while it is held.
+                    let named_slots = chosen_host.as_ref().map(|id| {
+                        let it: Vec<Candidate> = candidates.iter().filter(|c| &c.id == id).cloned().collect();
+                        full_line(&it, workers, &linked)
+                    });
                     candidates.retain(|c| !held.contains_key(&c.id));
                     // A named host is the only one tried until it had no
                     // slot for the time a command waits (X144).
@@ -634,6 +639,14 @@ impl Runs {
                             Decided::Run(c)
                         }
                         heavy::Placement::Wait => Decided::Wait(full_line(&candidates, workers, &linked)),
+                        // A named host that refused for want of a slot
+                        // is waited for while the command may wait.
+                        heavy::Placement::Anyway
+                            if chosen_host.as_ref().is_some_and(|id| held.contains_key(id))
+                                && entered.elapsed() < bound =>
+                        {
+                            Decided::Wait(named_slots.clone().unwrap_or_default())
+                        }
                         heavy::Placement::Anyway if chosen_host.is_some() => Decided::ChosenFull,
                         heavy::Placement::Anyway => Decided::Anyway(full_line(&candidates, workers, &linked)),
                     }
@@ -649,12 +662,7 @@ impl Runs {
                     Decided::Run(c) => c,
                     Decided::ChosenFull => {
                         let id = chosen_host.take().unwrap_or_default();
-                        let name = linked
-                            .iter()
-                            .find(|(c, _)| c.id == id)
-                            .map(|(_, n)| n.clone())
-                            .or_else(|| workers.list().into_iter().find(|w| w.worker.id == id).map(|w| w.worker.name))
-                            .unwrap_or(id);
+                        let name = self.name_by_id(&id, workers, &linked, plan);
                         say(format!(
                             "{name} had no free slot for {}. Picking one by load.",
                             clock(entered.elapsed().as_secs())
@@ -681,6 +689,7 @@ impl Runs {
                         break;
                     }
                     Decided::Wait(full) => {
+                        let named = chosen_host.is_some();
                         let now = std::time::Instant::now();
                         match &mut waiting {
                             None => {
@@ -690,9 +699,10 @@ impl Runs {
                                         r#for: "a free slot".into(),
                                         slot: true,
                                     };
-                                    event(j, "Waiting for a free slot".into(), Some(format!("Every host is full: {full}.")));
+                                    let detail = if named { format!("{full} in use.") } else { format!("Every host is full: {full}.") };
+                                    event(j, "Waiting for a free slot".into(), Some(detail));
                                 });
-                                let what = if chosen_host.is_some() {
+                                let what = if named {
                                     format!("{full} in use")
                                 } else {
                                     format!("every host is full ({full})")
@@ -804,7 +814,9 @@ impl Runs {
                     }
                     Err(Fail::Refused(why, detail)) => {
                         tracing::debug!(worker = %name, "a worker refused a routed command: {why}: {detail}");
-                        if chosen_host.as_deref() == Some(chosen.id.as_str()) {
+                        // A named host out of slots is waited for (held
+                        // below); any other refusal gives the choice up.
+                        if why != "busy" && chosen_host.as_deref() == Some(chosen.id.as_str()) {
                             chosen_host = None;
                             say(format!("{name} refused it ({detail}). Picking one by load."));
                         }
@@ -972,13 +984,23 @@ impl Runs {
         if c.kind == Kind::Own {
             return plan.host.clone();
         }
+        self.name_by_id(&c.id, workers, linked, plan)
+    }
+
+    /// The name of the machine with id `id`: this host's own, a linked
+    /// worker's, or one reached through the central host; the id itself
+    /// when none is known.
+    fn name_by_id(&self, id: &str, workers: &Workers, linked: &[(Candidate, String)], plan: &Plan) -> String {
+        if id == plan.host {
+            return plan.host.clone();
+        }
         workers
             .list()
             .into_iter()
-            .find(|w| w.worker.id == c.id)
+            .find(|w| w.worker.id == id)
             .map(|w| w.worker.name)
-            .or_else(|| linked.iter().find(|(l, _)| l.id == c.id).map(|(_, n)| n.clone()))
-            .unwrap_or_else(|| c.id.clone())
+            .or_else(|| linked.iter().find(|(l, _)| l.id == id).map(|(_, n)| n.clone()))
+            .unwrap_or_else(|| id.to_string())
     }
 
     /// Waits for the project's cloud machine, starting one if none is on

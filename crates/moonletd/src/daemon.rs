@@ -3324,8 +3324,13 @@ impl Daemon {
                     session_name: session.as_ref().map(|s| s.name.clone()).unwrap_or_default(),
                     cloud: session.as_ref().is_some_and(|s| s.cloud),
                     tool_use_id: r.tool_use_id.clone(),
-                    // A line's host wins over the session's (X144).
-                    on: r.on.clone().or_else(|| session.as_ref().and_then(|s| s.heavy_host.clone())),
+                    // A line's host wins over the session's; `any` names
+                    // none, as a line without one (X144).
+                    on: r
+                        .on
+                        .clone()
+                        .filter(|v| moonlet_core::heavy::chosen_host(v).is_some())
+                        .or_else(|| session.as_ref().and_then(|s| s.heavy_host.clone())),
                     argv: r.argv.clone(),
                     cwd_rel: checked.cwd_rel,
                     env: checked.env,

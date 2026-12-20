@@ -58,7 +58,8 @@ The account has the central host `studio-mini` (10 cores), `Alex's MacBook Pro` 
   | MacBook 31/10 (1), studio-mini 20/10 (2), devbox 15/8 (2) | MacBook | every other host full |
 
   (core `picks_as_in_the_load_table`. The daemon tests run every host on one machine at one load, so they cannot set loads apart; the daemon passes each host's load to this order unchanged.)
-- [ ] A linked worker that has not pinged yet, or whose last ping is older than 30 s, has no known load. It ranks after every host with a known load in step 4, and never makes the session's host give way in step 3. (core `a_host_with_no_known_load_never_takes_the_session_hosts_command`)
+- [x] A host that has not said its load ranks after every host with a known load in step 4, and never makes the session's host give way in step 3. (core `a_host_with_no_known_load_never_takes_the_session_hosts_command`)
+- [ ] A linked worker whose last ping is older than 30 s counts as having no known load.
 - [ ] When the session's host gives way, the job keeps why: "less loaded than Alex's MacBook Pro (0.2 vs 3.1 per core)". The Jobs tab shows it under the job's host, and `moonlet exec`'s first line stays `moonlet: running on studio-mini`. (`a_job_sent_away_by_load_says_why`)
 
 ### Naming the host in the command
@@ -68,12 +69,13 @@ The account has the central host `studio-mini` (10 cores), `Alex's MacBook Pro` 
 - [x] A command alone with `MOONLET_HOST=…` before it is routed as a line. `exec.route` answers with `--on <VALUE>` in `line.args`, the value as written, and `moonlet exec --on <VALUE>` sends it in `exec.run` as `on`. The session's host matches it to a host when the run starts. (`a_wrapped_line_routes_with_what_runs_around_its_command`, `a_named_host_runs_the_command`)
 - [x] A line that is not routed for another reason (not heavy, not approved, a deny rule, its form) runs as before, `MOONLET_HOST` and all: the shell sets a variable nothing reads. When the line has an approved heavy command and stays here because of its form, X62's note is unchanged.
 - [x] **A named host that can take the command** is tried first, before the cloud and the session's host. With a free slot it runs the command, making its routing copy first when it has none, as any host does. (`a_named_host_runs_the_command`)
-- [x] **A named host that is full** keeps the command waiting for its own free slot, "moonlet: devbox 2 of 2 in use. Waiting for a free slot, up to 1:00 (0:00)", up to X62's one minute. Then the command is placed as if no host were named, with "moonlet: devbox had no free slot for 1:00. Picking one by load.", and a command placed that way after its minute runs on the session's host at once when no other host has room. (`a_named_host_that_is_full_waits_then_picks_by_load`)
+- [x] **A named host that is full** — as its last ping says, or because it refused the start with `busy` — keeps the command waiting for its own free slot, "moonlet: devbox 2 of 2 in use. Waiting for a free slot, up to 1:00 (0:00)", up to X62's one minute. Then the command is placed as if no host were named, with "moonlet: devbox had no free slot for 1:00. Picking one by load.", and a command placed that way after its minute runs on the session's host at once when no other host has room. (`a_named_host_that_is_full_waits_then_picks_by_load`)
 - [x] **A named host that cannot take the command** does not get it, and the command is placed as if no host were named, with one line first saying why:
   - a value that names no candidate (no such host, or one that does not take other hosts' heavy commands, runs another `os` or cannot be reached): `moonlet: no host named <VALUE> takes heavy commands for shop (<the names of those that do, the session's host first> do). Picking one by load.`;
   - a host that refuses it when the start comes: `moonlet: devbox refused it (<X62's refusal text>). Picking one by load.`
 
   The agent reads the line in the output and can tell the user. (`a_named_host_runs_the_command`, `a_named_host_that_refuses_is_named_in_a_line_and_the_command_runs_elsewhere`)
+- [ ] Later: a session that asked for the cloud (X63), whose named host gave way, waits for its cloud machine as a command naming no host does. For now it is placed by load, ready cloud machines first.
 - [x] A named host that goes away mid-run follows X62: rerun only for `rerun` entries, and then by the order without a named host.
 - [ ] The job keeps the choice: "the agent chose it" for a line's `MOONLET_HOST`, "the session runs heavy commands on studio-mini" for the session's choice, "you moved it" for **Run on**. (`a_named_host_runs_the_command`)
 

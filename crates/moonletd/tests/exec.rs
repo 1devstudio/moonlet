@@ -1893,6 +1893,8 @@ async fn a_sessions_host_takes_its_commands() {
     assert_eq!(me["heavy_host"], json!("Alex's MacBook Pro"));
     assert_eq!(ran_on(&c.run(&["sh", "run.sh"]).await), "Alex's MacBook Pro");
     assert_eq!(ran_on(&c.run_on("this", &["sh", "run.sh"]).await), "studio-mini");
+    // `any` names no host, as a line without `MOONLET_HOST`.
+    assert_eq!(ran_on(&c.run_on("any", &["sh", "run.sh"]).await), "Alex's MacBook Pro");
     set(Value::Null).await;
     assert_eq!(ran_on(&c.run(&["sh", "run.sh"]).await), "studio-mini");
 }
