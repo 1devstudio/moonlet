@@ -3321,6 +3321,7 @@ impl Daemon {
                     session_name: session.as_ref().map(|s| s.name.clone()).unwrap_or_default(),
                     cloud: session.as_ref().is_some_and(|s| s.cloud),
                     tool_use_id: r.tool_use_id.clone(),
+                    on: r.on.clone(),
                     argv: r.argv.clone(),
                     cwd_rel: checked.cwd_rel,
                     env: checked.env,

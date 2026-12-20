@@ -18,6 +18,7 @@ pub async fn routed(
     argv: &[String],
     env: &[(String, String)],
     tool_use_id: Option<String>,
+    on: Option<String>,
 ) -> Option<i32> {
     let mut c = Client::connect(socket, "moonlet-cli").await.ok()?;
     // Before the command starts, so it never runs here as well.
@@ -29,6 +30,7 @@ pub async fn routed(
         cwd: std::env::current_dir().ok()?.display().to_string(),
         env: std::env::vars().chain(env.iter().cloned()).collect(),
         tool_use_id,
+        on,
     };
     let started: ExecRunStarted = c.request(methods::EXEC_RUN, run).await.ok()?;
     let early = std::mem::take(&mut c.backlog);

@@ -4700,6 +4700,10 @@ pub struct ExecRun {
     pub env: BTreeMap<String, String>,
     #[serde(default)]
     pub tool_use_id: Option<String>,
+    /// The host the command names, by name or worker id, as written
+    /// (X144). An older daemon ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
 }
 
 /// `exec.run`'s answer.

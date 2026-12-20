@@ -189,6 +189,8 @@ pub struct Plan {
     pub host: String,
     pub slots: u32,
     pub tool_use_id: Option<String>,
+    /// The host the command names, as written (X144).
+    pub on: Option<String>,
     /// The project's name, for the Workers page's skip reasons.
     pub project: String,
     /// The project's id.
@@ -301,12 +303,21 @@ fn full_line(candidates: &[Candidate], workers: &Workers, linked: &[(Candidate, 
         .join(", ")
 }
 
+/// A host name as the agent wrote it, for a line of output: without
+/// control characters and at most 64 characters long (X144).
+fn shown(value: &str) -> String {
+    value.chars().filter(|c| !c.is_control()).take(64).collect()
+}
+
 /// Where the line's placement went.
 enum Decided {
     Run(Candidate),
     /// Every machine is full, as said.
     Wait(String),
     Anyway(String),
+    /// The host the command named had no free slot for the time a
+    /// command waits (X144).
+    ChosenFull,
 }
 
 /// A run's place in its host's line, given up when it ends however it
@@ -499,6 +510,33 @@ impl Runs {
         // A member's own central host, and the other members reached
         // through it, when they take the member's heavy commands (X89).
         let mut linked = self.link_candidates(sync, plan).await;
+        // The host the command names, as a candidate's id (X144).
+        let mut chosen_host = None;
+        if let Some(on) = plan.on.as_deref().and_then(heavy::chosen_host) {
+            let candidates = {
+                let claims = self.claims.lock().unwrap();
+                self.candidates(plan, workers, &HashSet::new(), &claims, &linked, 0)
+            };
+            let mut fits = heavy::ranked(&candidates, plan.os, false);
+            // The session's host first, where the line names them.
+            fits.sort_by_key(|c| c.kind != Kind::Own);
+            let named = fits.iter().find(|c| {
+                (c.kind == Kind::Own && on.eq_ignore_ascii_case("this"))
+                    || heavy::names_host(on, &self.name_of(c, workers, &linked, plan), &c.id)
+            });
+            match named {
+                Some(c) => chosen_host = Some(c.id.clone()),
+                None => {
+                    let names: Vec<String> = fits.iter().map(|c| self.name_of(c, workers, &linked, plan)).collect();
+                    say(format!(
+                        "no host named {} takes heavy commands for {} ({} do). Picking one by load.",
+                        shown(on),
+                        plan.project,
+                        names.join(", ")
+                    ));
+                }
+            }
+        }
         // A session that asked for the cloud waits for its machine (X63).
         let mut wait_note = None;
         // A member's session takes its central host's ready machine (X89).
@@ -506,6 +544,7 @@ impl Runs {
         // A member's session that asked for the cloud waits for its central
         // host's machine of the project (X89).
         if plan.cloud
+            && chosen_host.is_none()
             && !cloud_ready
             && let (Some(central @ Peer::Link(_)), Some(identity)) = (sync.central_peer(), plan.identity.clone())
         {
@@ -515,6 +554,7 @@ impl Runs {
                 CloudWait::Here(note) => wait_note = Some(note),
             }
         } else if plan.cloud
+            && chosen_host.is_none()
             && !cloud_ready
             && let Some(m) = self.machines()
             && m.workers_for(&plan.project_id).is_empty()
@@ -567,6 +607,11 @@ impl Runs {
                     let own_used = (routed.len() + self.running.lock().unwrap().len()) as u32 + own_used_in_tests();
                     let mut candidates = self.candidates(plan, workers, &skipped, &claims, &linked, own_used);
                     candidates.retain(|c| !held.contains_key(&c.id));
+                    // A named host is the only one tried until it had no
+                    // slot for the time a command waits (X144).
+                    if let Some(id) = &chosen_host {
+                        candidates.retain(|c| &c.id == id);
+                    }
                     let could: Vec<String> = heavy::ranked(&candidates, plan.os, plan.cloud)
                         .into_iter()
                         .map(|c| c.id.clone())
@@ -585,17 +630,33 @@ impl Runs {
                             Decided::Run(c)
                         }
                         heavy::Placement::Wait => Decided::Wait(full_line(&candidates, workers, &linked)),
+                        heavy::Placement::Anyway if chosen_host.is_some() => Decided::ChosenFull,
                         heavy::Placement::Anyway => Decided::Anyway(full_line(&candidates, workers, &linked)),
                     }
                 };
                 // With every machine full, the session's host too, a project
                 // that allows it gets a cloud machine (X63), once.
-                if !matches!(decided, Decided::Run(_)) && !overflowed {
+                // Not while a named host is waited for (X144).
+                if !matches!(decided, Decided::Run(_)) && chosen_host.is_none() && !overflowed {
                     overflowed = true;
                     self.overflow(plan, sync);
                 }
                 let chosen = match decided {
                     Decided::Run(c) => c,
+                    Decided::ChosenFull => {
+                        let id = chosen_host.take().unwrap_or_default();
+                        let name = linked
+                            .iter()
+                            .find(|(c, _)| c.id == id)
+                            .map(|(_, n)| n.clone())
+                            .or_else(|| workers.list().into_iter().find(|w| w.worker.id == id).map(|w| w.worker.name))
+                            .unwrap_or(id);
+                        say(format!(
+                            "{name} had no free slot for {}. Picking one by load.",
+                            clock(entered.elapsed().as_secs())
+                        ));
+                        continue;
+                    }
                     // No machine for the project's `os` at all: it runs
                     // here, as it always did.
                     Decided::Anyway(full) if full.is_empty() => break,
@@ -627,8 +688,13 @@ impl Runs {
                                     };
                                     event(j, "Waiting for a free slot".into(), Some(format!("Every host is full: {full}.")));
                                 });
+                                let what = if chosen_host.is_some() {
+                                    format!("{full} in use")
+                                } else {
+                                    format!("every host is full ({full})")
+                                };
                                 say(format!(
-                                    "every host is full ({full}). Waiting for a free slot, up to {} (0:00)",
+                                    "{what}. Waiting for a free slot, up to {} (0:00)",
                                     clock(bound.as_secs())
                                 ));
                             }
@@ -734,6 +800,10 @@ impl Runs {
                     }
                     Err(Fail::Refused(why, detail)) => {
                         tracing::debug!(worker = %name, "a worker refused a routed command: {why}: {detail}");
+                        if chosen_host.as_deref() == Some(chosen.id.as_str()) {
+                            chosen_host = None;
+                            say(format!("{name} refused it ({detail}). Picking one by load."));
+                        }
                         self.jobs.update(job, |j| event(j, format!("{name} refused it: {detail}"), None));
                         // Out of slots, it may have one again soon: it is
                         // left out a while, the others are tried meanwhile.
@@ -1106,7 +1176,7 @@ impl Runs {
                     kind: if s.cloud { Kind::Cloud } else { Kind::Linked },
                     os: s.os,
                     cores: s.cores,
-                    load: s.load,
+                    load: Some(s.load),
                     slots: s.slots,
                     used: s.used,
                     rtt_ms: s.rtt_ms,
@@ -1180,7 +1250,7 @@ impl Runs {
                 id: w.worker.id,
                 os: w.worker.os,
                 cores: w.worker.cores,
-                load: w.load.unwrap_or(0.0),
+                load: w.load,
                 slots: w.worker.slots,
                 rtt_ms: w.rtt_ms,
             })
@@ -1198,7 +1268,7 @@ impl Runs {
             kind: Kind::Own,
             os: crate::link::os().into(),
             cores: cores(),
-            load: crate::link::load().unwrap_or(0.0),
+            load: crate::link::load(),
             slots: plan.slots,
             used: own_used,
             rtt_ms: None,
@@ -1369,7 +1439,7 @@ impl Runs {
             j.worker = Some(JobWorker {
                 name: name.to_string(),
                 kind: kind.into(),
-                load: chosen.load,
+                load: chosen.load.unwrap_or(0.0),
                 cores: chosen.cores,
                 slot: chosen.used + 1,
                 slots: chosen.slots,

@@ -295,6 +295,12 @@ async fn a_wrapped_line_routes_with_what_runs_around_its_command() {
         ),
         // The command alone keeps the hook's rewrite of X62: no line.
         ("pnpm test", json!({ "route": true, "reason": null })),
+        // X144: `MOONLET_HOST` names the host, needs no [heavy] env entry
+        // and never reaches the command.
+        (
+            "MOONLET_HOST=\"Alex's MacBook Pro\" CI=1 pnpm test",
+            json!({ "route": true, "reason": null, "line": { "before": "", "args": "--on 'Alex'\\''s MacBook Pro' --env CI=1 ", "command": "pnpm test", "after": "" } }),
+        ),
     ];
     for (command, want) in rows {
         assert_eq!(c.route_line(command, &top).await, want, "{command}");
@@ -1791,6 +1797,74 @@ async fn a_worker_runs_what_the_account_approved_without_approving_itself() {
         ran_on(&c.run(&["sh", "run.sh"]).await),
         "Alex's MacBook Pro"
     );
+}
+
+impl Central {
+    /// [`Central::run`] with `exec.run`'s `on`: the host the command names
+    /// (X144).
+    async fn run_on(&self, on: &str, argv: &[&str]) -> Ran {
+        let mut c = self.daemon.app().await;
+        let started: ExecRunStarted = c
+            .request(
+                "exec.run",
+                json!({ "session": self.session, "argv": argv, "cwd": self.worktree, "env": {}, "on": on }),
+            )
+            .await
+            .unwrap();
+        collect(c, started.run).await
+    }
+}
+
+/// X144: a command that names a host runs there, though the session's
+/// host has room; a name no host has runs it where it would have run,
+/// saying so first.
+#[tokio::test]
+async fn a_named_host_runs_the_command() {
+    let (c, _mac) = linked_on(RUN_CONFIG, &[("MOONLET_TEST_SLOT_WAIT_MS", "0")], &[], true, None, false).await;
+    assert_eq!(ran_on(&c.run(&["sh", "run.sh"]).await), "studio-mini");
+    assert_eq!(
+        ran_on(&c.run_on("alex's  macbook pro", &["sh", "run.sh"]).await),
+        "Alex's MacBook Pro"
+    );
+    let ran = c.run_on("Mac mini", &["sh", "run.sh"]).await;
+    assert_eq!(ran_on(&ran), "studio-mini");
+    assert!(
+        ran.stderr.contains(
+            "moonlet: no host named Mac mini takes heavy commands for shop (studio-mini, Alex's MacBook Pro do). Picking one by load.\n"
+        ),
+        "{}",
+        ran.stderr
+    );
+    assert_eq!(ran_on(&c.run_on("any", &["sh", "run.sh"]).await), "studio-mini");
+}
+
+/// X144: a named host with no free slot keeps the command waiting for it,
+/// up to the time a command waits (none here), then picks one by load.
+#[tokio::test]
+async fn a_named_host_that_is_full_waits_then_picks_by_load() {
+    let (c, _mac) = linked().await;
+    let ran = c.run_on("studio-mini", &["sh", "run.sh"]).await;
+    assert_eq!(ran_on(&ran), "Alex's MacBook Pro");
+    assert!(
+        ran.stderr.contains("moonlet: studio-mini had no free slot for 0:00. Picking one by load.\n"),
+        "{}",
+        ran.stderr
+    );
+}
+
+/// X144: a named host that refuses the command is named in a line, and
+/// the command runs where it would have run.
+#[tokio::test]
+async fn a_named_host_that_refuses_is_named_in_a_line_and_the_command_runs_elsewhere() {
+    let (c, _mac) = linked_with(RUN_CONFIG, &[], false).await;
+    let ran = c.run_on("Alex's MacBook Pro", &["sh", "run.sh"]).await;
+    assert_eq!(ran_on(&ran), "studio-mini");
+    assert!(
+        ran.stderr.contains("moonlet: Alex's MacBook Pro refused it ("),
+        "{}",
+        ran.stderr
+    );
+    assert!(ran.stderr.contains("). Picking one by load.\n"), "{}", ran.stderr);
 }
 
 #[tokio::test]
