@@ -968,6 +968,7 @@ pub fn from_log(t: &crate::session::TeammateOnLog, projects: &std::collections::
         runs_here: false,
         home_epoch: t.home_epoch,
         projects_elsewhere: a.projects.iter().filter(|k| !projects.contains_key(*k)).count() as u32,
+        memory_set_aside: false,
         home_wait: match () {
             _ if t.home.is_some() => None,
             _ if t.claims.len() > 1 => Some(moonlet_proto::types::HomeWait::Claims),
@@ -1018,6 +1019,7 @@ fn hired(teammates: &[Teammate], req: TeamHire, id: String, now: u64) -> Result<
         home_epoch: 0,
         home_wait: None,
         projects_elsewhere: 0,
+        memory_set_aside: false,
     })
 }
 

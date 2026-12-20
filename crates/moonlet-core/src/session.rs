@@ -897,8 +897,15 @@ impl SessionManager {
     }
 
     /// This host's teammates, in the order hired (X127).
+    /// The team as the app lists it: a synced teammate whose `MEMORY.md`
+    /// has a version set aside is marked so (X127).
     pub fn list_team(&self) -> Vec<Teammate> {
-        self.team.list()
+        let root = self.team_root();
+        let mut team = self.team.list();
+        for t in team.iter_mut().filter(|t| crate::team::is_team_id(&t.id) && self.team.is_synced(&t.workspace)) {
+            t.memory_set_aside = crate::team_memory::memory_set_aside(&root.join(&t.id));
+        }
+        team
     }
 
     pub fn emit_team(&self) {
