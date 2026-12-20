@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use moonlet_proto::types::{MemoryFile, MemoryHit, MemoryOverview, WikiHit, WikiHits, WikiList, WikiPage, WikiText};
 
 /// The most characters of `MEMORY.md` and of `TEAM.md`: kept short on
@@ -1756,16 +1756,26 @@ fn ensure_wiki(shared: &Path) -> Result<()> {
 /// be given. A link or a file where a folder belongs is an error, and is
 /// left as it is. No `index.md` is made here: on a host that has not pulled yet,
 /// an empty one would be a local edit nobody made, racing the real index.
+/// Safe to call from several places at once: a folder another caller made
+/// meanwhile is taken as made.
 pub fn ensure_wiki_folders(shared: &Path) -> Result<()> {
+    use std::io::ErrorKind;
     let (home, ws) = in_team(shared, "")?;
     std::fs::create_dir_all(&home)?;
     // Folder by folder from the team folder, each looked at before the next.
     for sub in [".shared".to_string(), ws.clone()].into_iter().chain(WIKI_FOLDERS.map(|w| format!("{ws}/{w}"))) {
-        let folder = confined(&home, &sub)?;
+        // The subs are fixed names, so a link on the way is the only cause.
+        let folder = confined(&home, &sub).map_err(|_| anyhow!("{sub} is not a folder"))?;
         match std::fs::symlink_metadata(&folder) {
             Ok(m) if m.is_dir() => {}
-            Ok(_) => bail!("{sub} is no folder"),
-            Err(_) => std::fs::create_dir(&folder)?,
+            Ok(_) => bail!("{sub} is not a folder"),
+            Err(e) if e.kind() == ErrorKind::NotFound => match std::fs::create_dir(&folder) {
+                Ok(()) => {}
+                // Made by another caller since: fine only if it is a real folder.
+                Err(e) if e.kind() == ErrorKind::AlreadyExists && std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir()) => {}
+                Err(e) => return Err(e.into()),
+            },
+            Err(e) => return Err(e.into()),
         }
     }
     Ok(())
@@ -3111,6 +3121,57 @@ mod tests {
             assert!(ensure_wiki_folders(&shared).is_err(), "{at}");
             assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine\n", "{at}");
             assert_eq!(wiki_list(&shared, &[], &WikiIndex::default()).reason.as_deref(), Some("folders"), "{at}");
+        }
+    }
+
+    /// The daemon's folder loop, a sync round and a teammate's write can all
+    /// make the folders at once: none of them gets an error for a folder
+    /// another made meanwhile.
+    #[test]
+    fn the_wiki_folders_made_from_many_threads_at_once_are_made_without_an_error() {
+        for round in 0..50 {
+            let root = tempfile::tempdir().unwrap();
+            let shared = root.path().join("team/.shared/w1");
+            let start = std::sync::Barrier::new(8);
+            let results: Vec<_> = std::thread::scope(|s| {
+                let calls: Vec<_> = (0..8)
+                    .map(|_| {
+                        s.spawn(|| {
+                            start.wait();
+                            ensure_wiki_folders(&shared).map_err(|e| format!("{e:#}"))
+                        })
+                    })
+                    .collect();
+                calls.into_iter().map(|c| c.join().unwrap()).collect()
+            });
+            for r in &results {
+                assert_eq!(r, &Ok(()), "round {round}");
+            }
+            for folder in ["wiki", "wiki/team", "wiki/projects"] {
+                let meta = std::fs::symlink_metadata(shared.join(folder)).unwrap();
+                assert!(meta.is_dir() && !meta.is_symlink(), "round {round}: {folder}");
+            }
+        }
+    }
+
+    /// A link or a file at a wiki folder is named as no folder, not as a
+    /// memory file.
+    #[test]
+    fn a_link_at_a_wiki_folder_is_named_as_no_folder() {
+        for as_link in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let shared = root.path().join("team/.shared/w1");
+            let at = shared.join("wiki/projects");
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            if as_link {
+                let outside = root.path().join("outside");
+                std::fs::create_dir_all(&outside).unwrap();
+                std::os::unix::fs::symlink(&outside, &at).unwrap();
+            } else {
+                std::fs::write(&at, "mine\n").unwrap();
+            }
+            let err = ensure_wiki_folders(&shared).unwrap_err();
+            assert!(format!("{err:#}").ends_with("wiki/projects is not a folder"), "link {as_link}: {err:#}");
         }
     }
 
