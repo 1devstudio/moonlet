@@ -84,6 +84,16 @@ pub fn aside_dir(path: &str) -> &str {
     }
 }
 
+/// What the folder that keeps `path`'s copies set aside is called in its
+/// marker line: a teammate's file's own folder, or for `TEAM.md` the team
+/// folder's shared one.
+pub fn called(path: &str) -> &'static str {
+    match teammate_of(path) {
+        Some(_) => "this teammate's folder",
+        None => "the team folder",
+    }
+}
+
 /// Who may write a new version of `path` (X127): the history only the
 /// central host; `TEAM.md`, a teammate's `MEMORY.md` and the copies set
 /// aside every member; the rest of a teammate's folder only its home.
@@ -916,6 +926,35 @@ mod tests {
                 assert_eq!(host.read(&memory), Some(format!("{marker}# Mira\nair's line\n")));
                 assert_eq!(host.read(copies[0]).as_deref(), Some("# Mira\nbook's line\n"));
             }
+        }
+
+        #[test]
+        fn team_md_edited_on_two_hosts_is_set_aside_in_the_shared_folder_and_its_marker_says_the_team_folder() {
+            let (mut c, at) = (Central::new(), now());
+            let mut book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+            let mut air = Host::new("air.cccccc", authors("air", "book", &["book"]));
+            let team = ".shared/ws-1/TEAM.md";
+            book.write(team, "# Team\n");
+            book.round_at(&mut c, at).unwrap();
+            air.round_at(&mut c, at + 1).unwrap();
+            book.write(team, "# Team\n- book's line\n");
+            air.write(team, "# Team\n- air's line\n");
+            book.round_at(&mut c, at + 2).unwrap();
+            air.round_at(&mut c, at + 3).unwrap();
+            book.round_at(&mut c, at + 4).unwrap();
+            let copies: Vec<String> = c.paths().into_iter().filter(|p| p.starts_with("conflicts/")).collect();
+            assert_eq!(copies.len(), 1, "{:?}", c.paths());
+            let id = copies[0].strip_prefix("conflicts/").unwrap().strip_suffix(".md").unwrap();
+            let marker = format!("> **Changed on two hosts.** The other version is in `conflicts/{id}.md` in the team folder. Keep what you want from it here, then delete this line.\n");
+            for host in [&book, &air] {
+                assert_eq!(host.read(team), Some(format!("{marker}# Team\n- air's line\n")));
+                assert_eq!(host.read(&format!(".shared/ws-1/{}", copies[0])).as_deref(), Some("# Team\n- book's line\n"));
+            }
+            // The line deleted on the MacBook clears the mark on both.
+            book.write(team, "# Team\n- air's line\n");
+            book.round_at(&mut c, at + 5).unwrap();
+            air.round_at(&mut c, at + 6).unwrap();
+            assert_eq!(air.read(team).as_deref(), Some("# Team\n- air's line\n"));
         }
 
         /// The MacBook, Mira's old home, has not heard that her home moved
