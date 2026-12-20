@@ -3349,6 +3349,7 @@ impl SessionManager {
             task: req.task.clone(),
             task_unlinked: false,
             cloud: req.cloud,
+            heavy_host: None,
             terminals: vec![],
             layout: serde_json::Value::Null,
             restore: vec![],
@@ -3886,6 +3887,23 @@ impl SessionManager {
                 return Ok(false);
             }
             w.auto_archive = record;
+            Ok(true)
+        })?;
+        if changed {
+            self.emit_sessions();
+        }
+        Ok(())
+    }
+
+    /// Sets the host session `id`'s heavy commands go to first (X144).
+    pub fn set_heavy_host(&self, id: &str, host: Option<String>) -> Result<()> {
+        let host = host.map(|h| h.trim().to_string()).filter(|h| !h.is_empty());
+        let changed = self.mutate(|st| {
+            let w = st.sessions.iter_mut().find(|w| w.id == id).context("no such session")?;
+            if w.heavy_host == host {
+                return Ok(false);
+            }
+            w.heavy_host = host;
             Ok(true)
         })?;
         if changed {
@@ -7273,6 +7291,7 @@ done
             task: None,
             task_unlinked: false,
             cloud: false,
+            heavy_host: None,
             terminals: vec![],
             layout: serde_json::Value::Null,
             restore: vec![],

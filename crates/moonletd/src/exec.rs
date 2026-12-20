@@ -147,6 +147,9 @@ pub struct Runs {
     /// Runs waiting for a cloud machine that the Jobs panel asked to run on
     /// the central host now (X63).
     here_now: Mutex<HashSet<u32>>,
+    /// Waiting runs the Jobs panel moved to a host, by name or worker id
+    /// (X144).
+    on_now: Mutex<HashMap<u32, String>>,
     /// Routing copies a run is using on this worker.
     copies_in_use: Mutex<HashSet<String>>,
     /// What this host runs for other hosts, by connection and run (X89).
@@ -357,6 +360,7 @@ impl Runs {
             stops: Mutex::default(),
             lost: Mutex::default(),
             here_now: Mutex::default(),
+            on_now: Mutex::default(),
             copies_in_use: Mutex::default(),
             serving: Mutex::default(),
             cancelled_early: Mutex::default(),
@@ -513,27 +517,10 @@ impl Runs {
         // The host the command names, as a candidate's id (X144).
         let mut chosen_host = None;
         if let Some(on) = plan.on.as_deref().and_then(heavy::chosen_host) {
-            let candidates = {
-                let claims = self.claims.lock().unwrap();
-                self.candidates(plan, workers, &HashSet::new(), &claims, &linked, 0)
-            };
-            let mut fits = heavy::ranked(&candidates, plan.os, false);
-            // The session's host first, where the line names them.
-            fits.sort_by_key(|c| c.kind != Kind::Own);
-            let named = fits.iter().find(|c| {
-                (c.kind == Kind::Own && on.eq_ignore_ascii_case("this"))
-                    || heavy::names_host(on, &self.name_of(c, workers, &linked, plan), &c.id)
-            });
-            match named {
-                Some(c) => chosen_host = Some(c.id.clone()),
-                None => {
-                    let names: Vec<String> = fits.iter().map(|c| self.name_of(c, workers, &linked, plan)).collect();
-                    say(format!(
-                        "no host named {} takes heavy commands for {} ({} do). Picking one by load.",
-                        shown(on),
-                        plan.project,
-                        names.join(", ")
-                    ));
+            match self.named(on, plan, workers, &linked) {
+                Ok(id) => chosen_host = Some(id),
+                Err(line) => {
+                    say(line);
                 }
             }
         }
@@ -574,7 +561,7 @@ impl Runs {
             // keeps its place across refusals (X62).
             let _spot = InLine { runs: self, run };
             let bound = slot_wait();
-            let entered = std::time::Instant::now();
+            let mut entered = std::time::Instant::now();
             // Machines that refused it for want of a slot, until when.
             let mut held: HashMap<String, std::time::Instant> = HashMap::new();
             // Since when it waits, and the last time it said so.
@@ -595,6 +582,23 @@ impl Runs {
                         None,
                     ));
                     break;
+                }
+                // Moved to a host from the Jobs panel (X144): it waits for
+                // that host from now.
+                let moved = if waiting.is_some() { self.on_now.lock().unwrap().remove(&run) } else { None };
+                if let Some(on) = moved {
+                    match self.named(&on, plan, workers, &linked) {
+                        Ok(id) => {
+                            held.remove(&id);
+                            skipped.remove(&id);
+                            chosen_host = Some(id);
+                            entered = std::time::Instant::now();
+                            say(format!("moved to {}, as asked from the Jobs panel", shown(&on)));
+                        }
+                        Err(line) => {
+                            say(line);
+                        }
+                    }
                 }
                 held.retain(|_, until| std::time::Instant::now() < *until);
                 let decided = {
@@ -935,6 +939,34 @@ impl Runs {
         }
     }
 
+    /// The id of the candidate `on` names (X144), or the line that says
+    /// none does, naming those that would take the command.
+    fn named(&self, on: &str, plan: &Plan, workers: &Workers, linked: &[(Candidate, String)]) -> Result<String, String> {
+        let candidates = {
+            let claims = self.claims.lock().unwrap();
+            self.candidates(plan, workers, &HashSet::new(), &claims, linked, 0)
+        };
+        let mut fits = heavy::ranked(&candidates, plan.os, false);
+        // The session's host first, where the line names them.
+        fits.sort_by_key(|c| c.kind != Kind::Own);
+        let named = fits.iter().find(|c| {
+            (c.kind == Kind::Own && on.eq_ignore_ascii_case("this"))
+                || heavy::names_host(on, &self.name_of(c, workers, linked, plan), &c.id)
+        });
+        match named {
+            Some(c) => Ok(c.id.clone()),
+            None => {
+                let names: Vec<String> = fits.iter().map(|c| self.name_of(c, workers, linked, plan)).collect();
+                Err(format!(
+                    "no host named {} takes heavy commands for {} ({} do). Picking one by load.",
+                    shown(on),
+                    plan.project,
+                    names.join(", ")
+                ))
+            }
+        }
+    }
+
     /// A candidate's name, for what the agent and the job hear.
     fn name_of(&self, c: &Candidate, workers: &Workers, linked: &[(Candidate, String)], plan: &Plan) -> String {
         if c.kind == Kind::Own {
@@ -1124,6 +1156,29 @@ impl Runs {
                 "not_waiting",
                 "the job is not waiting for a machine",
             )),
+        }
+    }
+
+    /// `job.run_on`: job `job`, waiting for a slot, goes to `host` (X144).
+    pub fn run_on(&self, job: &str, host: &str) -> Result<bool, RpcError> {
+        let waiting = self
+            .jobs
+            .get(job)
+            .is_some_and(|j| matches!(j.state, JobState::Waiting { slot: true, .. }));
+        let run = self
+            .going
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, g)| g.job == job)
+            .map(|(run, _)| *run);
+        match (waiting, run) {
+            (true, Some(run)) => {
+                self.on_now.lock().unwrap().insert(run, host.to_string());
+                Ok(true)
+            }
+            _ if self.jobs.get(job).is_none() => Err(RpcError::new("not_found", "no such job")),
+            _ => Err(RpcError::new("not_waiting", "the job is not waiting for a slot")),
         }
     }
 

@@ -920,6 +920,10 @@ pub const JOB_STOP_ALL: &str = "job.stop_all";
 /// [`JobRef`] → `true`: a job waiting for a cloud machine runs on the
 /// central host now (X63); `not_waiting` otherwise.
 pub const JOB_RUN_HERE: &str = "job.run_here";
+/// A waiting job goes to this host (X144).
+pub const JOB_RUN_ON: &str = "job.run_on";
+/// The host a session's heavy commands go to first (X144).
+pub const SESSION_SET_HEAVY_HOST: &str = "session.set_heavy_host";
 /// [`JobList`] → `[JobStayed]`: lines with a heavy command that ran on the
 /// session's host instead of through moonlet, newest first, and why (X62).
 pub const JOB_STAYED: &str = "job.stayed";
@@ -4712,6 +4716,23 @@ pub struct ExecRunStarted {
     pub run: u32,
     /// The machine the command runs on.
     pub host: String,
+}
+
+/// `job.run_on` params (X144).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JobRunOn {
+    pub job: String,
+    /// By name or worker id, or `this` for the session's host.
+    pub host: String,
+}
+
+/// `session.set_heavy_host` params (X144): `host` by name or worker id,
+/// `this` for the session's own, `null` for none.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionSetHeavyHost {
+    pub session: String,
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 /// `exec.cancel` params.

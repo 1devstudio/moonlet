@@ -744,6 +744,10 @@ pub struct Session {
     /// Its heavy commands go to the project's cloud machine first (X63).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cloud: bool,
+    /// The host its heavy commands go to first, by name or worker id, or
+    /// `this` for its own (X144).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heavy_host: Option<String>,
     #[serde(default, alias = "sessions")]
     pub terminals: Vec<TerminalId>,
     /// Opaque UI layout (tabs, splits), owned by the client.

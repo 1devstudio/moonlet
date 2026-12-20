@@ -79,15 +79,16 @@ The account has the central host `studio-mini` (10 cores), `Alex's MacBook Pro` 
 
 ### Choosing the host for a session
 
-- [ ] A session has an optional **host for heavy commands**, a worker id, `null` by default. It is set in the composer (**Heavy commands run on**, next to **Run heavy commands in the cloud**) and in the Jobs tab's header, with `session.set_heavy_host {session, host}`. (`a_sessions_host_takes_its_commands`)
-- [ ] A session's host for heavy commands is the chosen host for each of its routed commands that names none. A line's `MOONLET_HOST` wins over it, so the agent can still send one command elsewhere. It is tried, waits and falls back exactly as a named host. (`a_lines_host_wins_over_the_sessions`)
-- [ ] The picker lists the hosts that could take the session's project's commands now, the session's own host first. A host chosen earlier that no longer can stays listed, marked "does not take heavy commands now", and commands fall back as above. (Vitest `heavyHost.test.ts` "lists the hosts that take the project's commands, the session's host first")
-- [ ] Only the app, a paired desktop and the phone set it: each is the user. The `moonlet` CLI is refused with `forbidden`, so an agent chooses per command, in the line, where the user sees it in the chat. (`only_an_app_sets_a_sessions_heavy_host`)
-- [ ] The choice is kept with the session in `state.json` and moves with it to another member (X73). A session made from a session (fork, follow-up) takes its choice.
+- [x] A session has an optional **host for heavy commands**, `null` by default: a worker id, a host's name, or `this` for the session's own. It is set in the Jobs tab's header (**Heavy commands run on**) with `session.set_heavy_host {session, host}`, and `session.list` shows it as `heavy_host`. (`a_sessions_host_takes_its_commands`)
+- [x] A session's host for heavy commands is the chosen host for each of its routed commands that names none. A line's `MOONLET_HOST` wins over it, so the agent can still send one command elsewhere. It is tried, waits and falls back exactly as a named host. (`a_sessions_host_takes_its_commands`)
+- [x] The picker lists "Any free host", the session's own host, then the members that take other hosts' heavy commands, from the session's host's `worker.settings`. A host chosen earlier that no longer takes them stays shown, marked "does not take heavy commands now", and commands fall back as above. Whether a listed host approved the project or runs its `os` is checked when a command runs. (Vitest `heavyHost.test.ts`)
+- [x] Only the app, a paired desktop and the phone set it: each is the user. The `moonlet` CLI is refused with `forbidden`, so an agent chooses per command, in the line, where the user sees it in the chat. (`only_an_app_sets_a_sessions_heavy_host`)
+- [x] The choice is kept with the session in `state.json`. A session that moves to another member (X73), and a session made from another, start with none, as they do for **Run heavy commands in the cloud**: `this` would name another host there.
+- [ ] Later: the same picker in the composer, for a new session.
 
 ### Moving a waiting job
 
-- [ ] A waiting job offers **Run on ▾** next to **Run on <session host> now**, listing the hosts that could take it. `job.run_on {job, host}` makes the job's chosen host that host and places it again: it starts there when the host has a free slot, and otherwise waits for that host. Callers are those `job.run_here` allows. (`a_waiting_job_moved_to_another_host_starts_there`)
+- [x] A job waiting for a slot offers **Run on…** next to **Run on <session host> now**, listing the other hosts of the picker. `job.run_on {job, host}` makes the job's chosen host that host and places it again, waiting up to a minute from then: it starts there when the host has a free slot, and otherwise waits for that host. Its output says "moonlet: moved to <host>, as asked from the Jobs panel". A job waiting for a cloud machine (X63) is not moved. Callers are those `job.run_here` allows. (`a_waiting_job_moved_to_another_host_starts_there`)
 
 ### Telling agents
 
@@ -95,10 +96,10 @@ The account has the central host `studio-mini` (10 cores), `Alex's MacBook Pro` 
 
 ## UI
 
-- **Composer:** **Heavy commands run on [Any free host ▾]** under **Run heavy commands in the cloud**, shown only when the project has an approved heavy list. The menu lists "Any free host" and the hosts that take the project's commands, each with its load per core and slots in use ("studio-mini · 0.2 per core · 0 of 2").
-- **Jobs tab header:** "Heavy commands run on studio-mini ▾" when the session chose one, "Heavy commands run on any free host ▾" otherwise.
+- **Jobs tab header:** "Heavy commands run on [Any free host ▾]", in the empty tab too. The menu lists "Any free host", the session's host and the members that take other hosts' heavy commands.
+- **Composer (later):** the same menu under **Run heavy commands in the cloud**.
 - **Job row and detail:** where it ran and why: "less loaded than …", "the agent chose it", "the session runs heavy commands on …", "you moved it", "devbox had no free slot for a minute, so picked by load".
-- **Waiting job:** **Run on ▾** beside **Run on <session host> now** and **Stop**.
+- **Waiting job:** **Run on…** beside **Run on <session host> now** and **Stop**, for a job waiting for a slot.
 - Screenshot the composer and the Jobs tab with `apps/desktop/e2e/snap.ts` before this is done.
 
 ## Protocol and RPCs
