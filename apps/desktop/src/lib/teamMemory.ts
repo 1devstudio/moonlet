@@ -1,6 +1,7 @@
 // A teammate's Memory tab (X133): its rows, the sizes they show, and what
 // the last night changed.
 import type { MemoryFile, MemoryOverview } from "./protocol";
+import { visibleName } from "./teamWiki";
 
 /** The most characters of `MEMORY.md` and `TEAM.md`. */
 export const MEMORY_LIMIT = 2500;
@@ -34,7 +35,8 @@ const base = (path: string) => path.slice(path.lastIndexOf("/") + 1).replace(/\.
 
 /** The Memory tab's sections. `today` and `yesterday` are days as `dayOf`
  *  writes them. `notSynced` is what the teammate's folder keeps on this host
- *  and never sends, shown as plain text. */
+ *  and never sends, shown as plain text with the characters that hide or
+ *  turn text around written out, as a name not in ASCII may hold them. */
 export function memoryRows(o: MemoryOverview, today: string, yesterday: string): { always: MemoryRow[]; logs: MemoryRow[]; notes: MemoryRow[]; notSynced: string[] } {
   return {
     always: o.files.map((f) => ({ path: f.path, label: f.path, sub: `${ALWAYS[f.path] ?? ""} · ${sizeLabel(f)}` })),
@@ -43,7 +45,7 @@ export function memoryRows(o: MemoryOverview, today: string, yesterday: string):
       return { path: f.path, label: day === today ? "Today" : day === yesterday ? "Yesterday" : day, sub: `${sizeLabel(f)} characters` };
     }),
     notes: o.notes.map((f) => ({ path: f.path, label: base(f.path), sub: `${sizeLabel(f)} characters` })),
-    notSynced: o.not_synced ?? [],
+    notSynced: (o.not_synced ?? []).map(visibleName),
   };
 }
 
