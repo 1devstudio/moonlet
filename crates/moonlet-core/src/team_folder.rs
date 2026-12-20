@@ -594,6 +594,7 @@ mod tests {
                 central: "mini".into(),
                 home: BTreeMap::from([(ID.to_string(), home.to_string())]),
                 ever: BTreeMap::from([(ID.to_string(), ever.iter().map(|h| h.to_string()).collect())]),
+                gone: BTreeSet::new(),
             }
         }
 
@@ -651,6 +652,8 @@ mod tests {
             seen: Seen,
             clock: Log,
             authors: Authors,
+            /// The workspace's teammates it lists.
+            ids: Vec<String>,
         }
 
         impl Host {
@@ -658,7 +661,7 @@ mod tests {
                 let team = tempfile::tempdir().unwrap();
                 let store = Store::open(team.path(), "team", WS, &[WS.to_string()]).unwrap();
                 ensure_folders(team.path(), WS, &[ID.to_string()]).unwrap();
-                Host { team, store, mine: Manifest::new(), seen: Seen::new(), clock: Log::new(log), authors }
+                Host { team, store, mine: Manifest::new(), seen: Seen::new(), clock: Log::new(log), authors, ids: vec![ID.to_string()] }
             }
 
             fn root(&self) -> &Path {
@@ -677,7 +680,7 @@ mod tests {
 
             /// One round with `c` at `at`: offer, put, fetch, take.
             fn round_at(&mut self, c: &mut Central, at: u64) -> anyhow::Result<Received> {
-                let ids = [ID.to_string()];
+                let ids = self.ids.clone();
                 let team = self.team.path().to_path_buf();
                 let disk = TeamDisk { root: &team, workspace: WS, ids: &ids, now_ms: at };
                 let mut member = Member { store: &mut self.store, place: &disk, seen: &mut self.seen };
@@ -699,7 +702,7 @@ mod tests {
 
             /// Takes `fetched` as its central host's head, after its offer.
             fn take(&mut self, fetched: &[u8]) -> anyhow::Result<()> {
-                let (ids, at) = ([ID.to_string()], now());
+                let (ids, at) = (self.ids.clone(), now());
                 let team = self.team.path().to_path_buf();
                 let disk = TeamDisk { root: &team, workspace: WS, ids: &ids, now_ms: at };
                 let mut member = Member { store: &mut self.store, place: &disk, seen: &mut self.seen };
@@ -955,6 +958,38 @@ mod tests {
             book.round_at(&mut c, at + 5).unwrap();
             air.round_at(&mut c, at + 6).unwrap();
             assert_eq!(air.read(team).as_deref(), Some("# Team\n- air's line\n"));
+        }
+
+        #[test]
+        fn a_teammate_let_go_leaves_the_head_its_folder_stays_on_every_host_and_no_later_offer_brings_it_back() {
+            let (mut c, at) = (Central::new(), now());
+            let mut book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+            let mut air = Host::new("air.cccccc", authors("air", "book", &["book"]));
+            let (a, memory) = (note("a.md"), format!("{ID}/memory/MEMORY.md"));
+            book.write(&a, "a note\n");
+            book.write(&memory, "# Mira\n");
+            book.write(".shared/ws-1/TEAM.md", "# Team\n");
+            book.round_at(&mut c, at).unwrap();
+            air.round_at(&mut c, at + 1).unwrap();
+            assert_eq!(air.read(&a).as_deref(), Some("a note\n"));
+            // Mira is let go: a delete on the log, heard by every host.
+            c.authors.gone.insert(ID.to_string());
+            for host in [&mut book, &mut air] {
+                host.authors.gone.insert(ID.to_string());
+                host.ids.clear();
+            }
+            book.write(&a, "after the let-go\n");
+            book.round_at(&mut c, at + 2).unwrap();
+            air.round_at(&mut c, at + 3).unwrap();
+            assert_eq!(c.paths(), ["TEAM.md"]);
+            assert_eq!((book.read(&a).as_deref(), book.read(&memory).as_deref()), (Some("after the let-go\n"), Some("# Mira\n")));
+            assert_eq!((air.read(&a).as_deref(), air.read(&memory).as_deref()), (Some("a note\n"), Some("# Mira\n")));
+            // An offer of her files from a host that has not heard: left out,
+            // not refused.
+            let late = bundle("book.bbbbbb", &[(&a, b"late\n"), (&memory, b"# Mira again\n")]);
+            c.receive("book.bbbbbb", &late).unwrap();
+            assert_eq!(c.paths(), ["TEAM.md"]);
+            assert_eq!(air.read(&a).as_deref(), Some("a note\n"));
         }
 
         /// The MacBook, Mira's old home, has not heard that her home moved

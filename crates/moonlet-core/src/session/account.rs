@@ -1669,8 +1669,8 @@ impl SessionManager {
     /// Who writes what in the account's synced folders (X127), as this
     /// host knows it: itself, the central host, and each teammate's home
     /// now and every host the central host ever named its home, a move's
-    /// old home included. No home is known before the central host
-    /// referees.
+    /// old home included, and the teammates let go. No home is known
+    /// before the central host referees.
     pub fn folder_authors(&self) -> crate::synced_store::Authors {
         self.with_log(|log| {
             let me = log_owner(log.member()).unwrap_or_default().to_string();
@@ -1687,7 +1687,9 @@ impl SessionManager {
                     ever.entry(c.id.clone()).or_default().insert(host.to_string());
                 }
             }
-            crate::synced_store::Authors { me, central, home, ever }
+            // A let-go is a delete, final on every host (X127).
+            let gone = log.changes_of(TEAMMATE).filter(|c| c.op == ChangeOp::Delete).map(|c| c.id.clone()).collect();
+            crate::synced_store::Authors { me, central, home, ever, gone }
         })
     }
 
