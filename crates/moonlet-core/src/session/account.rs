@@ -86,12 +86,20 @@ fn central_only(kind: &str) -> bool {
 /// worker settings are its own and the central host's to change.
 const ASKED: [RecordKind; 4] = [HEAVY_APPROVAL, PROJECT_FILES, SETUP_APPROVAL, CLAUDE_DEFAULTS];
 
+/// The worker id of the referee in `log` (X73, X89): the central host whose
+/// account it shares, or this member itself when it has none. While a
+/// member linked anew waits for its new central host to name its account,
+/// the account named before still referees.
+fn referee_of(log: &Log) -> Option<&str> {
+    log.account().or(log.former_account()).or_else(|| log_owner(log.member()))
+}
+
 /// Who refereeing permissions in `log` counts as: this member, and the
 /// central host that referees them; `None` while the central host wrote no
 /// [`REFEREE`] record of its own, when every member's change counts, as
 /// before X89's records had an author rule.
 fn permission_gate(log: &Log) -> Option<(Option<&str>, &str)> {
-    let referee = log.account().or_else(|| log_owner(log.member()))?;
+    let referee = referee_of(log)?;
     refereed_by(log, referee).then(|| (log_owner(log.member()), referee))
 }
 
@@ -483,23 +491,49 @@ impl SessionManager {
         self.with_log(|log| log.account().map(String::from))
     }
 
+    /// The account named before this member was linked anew, while its new
+    /// central host has named none (X89).
+    pub fn former_central_account(&self) -> Option<String> {
+        self.with_log(|log| log.former_account().map(String::from))
+    }
+
+    /// Says whether this host is its account's central host: its link
+    /// names no central host (X89). Only the central host writes the
+    /// permissions that count from it alone, or acts as their referee.
+    pub fn set_central_here(&self, here: bool) {
+        self.central_here.store(here, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn central_here(&self) -> bool {
+        self.central_here.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Keeps the account its central host names, or none once it has no
-    /// central host; true when that changed.
+    /// central host; true when that changed. A member linked anew keeps the
+    /// account named before as its referee until its new central host
+    /// names one (X89); the central host referees itself.
     pub fn set_central_account(&self, account: Option<String>) -> bool {
+        let here = self.central_here();
         let mut guard = self.account.lock().unwrap();
         let Some(a) = guard.as_mut() else {
             return false;
         };
-        if a.log.account() == account.as_deref() {
+        let former = match &account {
+            None if !here => a.log.account().or(a.log.former_account()).map(String::from),
+            _ => None,
+        };
+        let changed = a.log.account() != account.as_deref();
+        if !changed && a.log.former_account() == former.as_deref() {
             return false;
         }
         let mut log = a.log.clone();
         log.set_account(account);
+        log.set_former_account(former);
         if let Err(e) = write_private(&a.path, &log) {
             tracing::warn!("cannot save the account's name: {e:#}");
         }
         a.log = log;
-        true
+        changed
     }
 
     /// Gives this member's name to the account, as the Mac calls itself,
@@ -779,8 +813,8 @@ impl SessionManager {
         let changes = {
             let mut account = self.account.lock().unwrap();
             let a = account.as_mut().context("team files are kept in the account")?;
-            let me = log_owner(a.log.member()).context("this Mac is in no account")?;
-            if a.log.account().is_some_and(|central| central != me) {
+            log_owner(a.log.member()).context("this Mac is in no account")?;
+            if !self.central_here() {
                 bail!("only the central host turns team files on or off");
             }
             if team_files_enabled_in(&a.log, workspace) == enabled {
@@ -821,8 +855,8 @@ impl SessionManager {
         let changes = {
             let mut account = self.account.lock().unwrap();
             let a = account.as_mut().context("purges are kept in the account")?;
-            let me = log_owner(a.log.member()).context("this Mac is in no account")?;
-            if a.log.account().is_some_and(|central| central != me) {
+            log_owner(a.log.member()).context("this Mac is in no account")?;
+            if !self.central_here() {
                 bail!("only the central host purges a synced folder");
             }
             // The app's words for it too. Never "turn it on first": that
@@ -1175,7 +1209,7 @@ impl SessionManager {
                 .map(String::from);
             let previous = previous.map(String::from).or(former);
             let again = previous.as_deref().is_some_and(|p| p != me);
-            if a.log.account().is_some_and(|x| x != me) || (refereed_by(&a.log, &me) && !again) {
+            if !self.central_here() || (refereed_by(&a.log, &me) && !again) {
                 return;
             }
             let before = previous.as_deref().filter(|p| refereed_by(&a.log, p));
@@ -1263,7 +1297,7 @@ impl SessionManager {
             let mut account = self.account.lock().unwrap();
             let Some(a) = account.as_mut() else { return 0 };
             let Some(me) = log_owner(a.log.member()).map(String::from) else { return 0 };
-            if a.log.account().is_some_and(|x| x != me) {
+            if !self.central_here() {
                 return 0;
             }
             let mut log = a.log.clone();
@@ -1345,8 +1379,7 @@ impl SessionManager {
             let Some(me) = log_owner(log.member()) else {
                 return BTreeSet::new();
             };
-            let referee = log.account().unwrap_or(me);
-            session_claims(log, Some(referee))
+            session_claims(log, referee_of(log))
                 .into_iter()
                 .filter(|(_, claims)| claims.contains(me))
                 .map(|(id, _)| id.to_string())
@@ -1358,8 +1391,8 @@ impl SessionManager {
     /// (ms): when it last moved (X73). None for a session it never named.
     pub fn session_moved_at(&self, id: &str) -> Option<u64> {
         self.with_log(|log| {
-            let me = log_owner(log.member())?;
-            let referee = log.account().unwrap_or(me);
+            log_owner(log.member())?;
+            let referee = referee_of(log)?;
             log.changes_of(SESSION)
                 .filter(|c| c.id == id && log_owner(&c.stamp.member) == Some(referee))
                 .filter(|c| matches!(&c.op, moonlet_proto::types::ChangeOp::Set { field, .. } if field == "owner"))
@@ -1833,7 +1866,7 @@ fn diff(old: &State, new: &State, log: &mut Log, now: u64) -> Vec<Change> {
 /// member that owns the session now. Another member's delete is left out.
 fn session_view(log: &Log) -> (Map<String, Record>, BTreeSet<String>) {
     use moonlet_proto::types::{ChangeOp, Stamp};
-    let referee = log.account().or_else(|| log_owner(log.member()));
+    let referee = referee_of(log);
     fn author(c: &Change) -> Option<&str> {
         log_owner(&c.stamp.member)
     }
@@ -1935,7 +1968,7 @@ fn session_claims<'a>(log: &'a Log, referee: Option<&str>) -> Map<&'a str, BTree
 /// it, so that is the member that made it, whatever stamps the others give
 /// theirs. From then on its word counts, and no claim does.
 fn name_makers(before: &Log, log: &mut Log, now: u64) -> Vec<Change> {
-    let Some(me) = log_owner(log.member()).map(str::to_string).filter(|_| log.account().is_none()) else {
+    let Some(me) = log_owner(log.member()).filter(|me| referee_of(log) == Some(*me)).map(str::to_string) else {
         return Vec::new();
     };
     let named: BTreeSet<String> = log
@@ -2553,8 +2586,10 @@ mod tests {
         let (a, mini) = member("mini").await;
         let (b, book) = member("book").await;
         let (c, air) = member("air").await;
-        book.set_central_account(Some("mini".into()));
-        air.set_central_account(Some("mini".into()));
+        for m in [&book, &air] {
+            m.set_central_here(false);
+            m.set_central_account(Some("mini".into()));
+        }
         mini.referee_permissions(None);
         sync(&mini, &book);
         sync(&mini, &air);
@@ -2855,6 +2890,108 @@ mod tests {
         let purges = book.folder_purges();
         assert_eq!(purges.covering("wiki", "ws-1", "team/b.md", &version(8)).map(|h| h.to_vec()), Some(folder));
         assert_eq!(purges.covering("wiki", "ws-2", "team/b.md", &version(8)), None);
+    }
+
+    /// `m` linked anew, to a central host, or to the same one at new
+    /// addresses or with a new token, that has not answered yet: as
+    /// `link.set` leaves it.
+    fn linked_anew(m: &SessionManager) {
+        m.set_central_here(false);
+        m.set_central_account(None);
+    }
+
+    fn mode(m: &str) -> moonlet_proto::types::ClaudeDefaults {
+        moonlet_proto::types::ClaudeDefaults { mode: Some(m.into()), ..Default::default() }
+    }
+
+    #[tokio::test]
+    async fn while_a_new_central_host_has_not_answered_another_members_default_mode_counts_nowhere() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        mini.set_claude_defaults(&mode("plan")).unwrap();
+        sync(&mini, &air);
+        // The Air's daemon writes a mode of its own, later.
+        air.set_claude_defaults(&mode("auto")).unwrap();
+        sync(&air, &mini);
+        sync(&mini, &book);
+        assert_eq!(book.claude_defaults().mode.as_deref(), Some("plan"));
+        linked_anew(&book);
+        assert_eq!(book.claude_defaults().mode.as_deref(), Some("plan"));
+    }
+
+    #[tokio::test]
+    async fn while_a_new_central_host_has_not_answered_the_setups_and_team_files_the_one_before_approved_still_count() {
+        let (_homes, mini, book, _air) = refereed_account().await;
+        book.approve_setup(&shop(), "pnpm install").unwrap();
+        let asks = book.permission_asks();
+        sync(&book, &mini);
+        assert_eq!(mini.take_over("book", &asks), 1);
+        mini.set_team_files("ws-1", true).unwrap();
+        sync(&mini, &book);
+        linked_anew(&book);
+        assert!(book.setup_approved(&shop(), "pnpm install"));
+        assert!(book.team_files_enabled("ws-1"));
+    }
+
+    #[tokio::test]
+    async fn while_a_new_central_host_has_not_answered_a_member_writes_none_of_the_central_hosts_permissions() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        mini.set_team_files("ws-1", true).unwrap();
+        air.set_heavy_approval(&shop(), &words(&["pnpm check"]), &[]).unwrap();
+        let asks = air.permission_asks();
+        sync(&air, &mini);
+        sync(&mini, &book);
+        linked_anew(&book);
+        let at = moonlet_proto::types::Stamp { ms: 1_000, n: 5, member: "lap.aaaaaa".into() };
+        let e = book.set_team_files("ws-1", false).unwrap_err();
+        assert_eq!(e.to_string(), "only the central host turns team files on or off");
+        let e = book.purge_folder("wiki", "ws-1", Some("team/a.md"), at).unwrap_err();
+        assert_eq!(e.to_string(), "only the central host purges a synced folder");
+        assert_eq!(book.take_over("air", &asks), 0);
+        assert!(book.team_files_enabled("ws-1"));
+        assert!(book.folder_purges().is_empty());
+        assert_eq!(book.heavy_approval(&shop()), None);
+    }
+
+    #[tokio::test]
+    async fn once_the_new_central_host_names_its_account_its_word_counts_and_the_ones_before_no_more() {
+        let (_homes, mini, book, _air) = refereed_account().await;
+        mini.set_claude_defaults(&mode("plan")).unwrap();
+        book.approve_setup(&shop(), "pnpm install").unwrap();
+        let asks = book.permission_asks();
+        sync(&book, &mini);
+        assert_eq!(mini.take_over("book", &asks), 1);
+        mini.set_team_files("ws-1", true).unwrap();
+        sync(&mini, &book);
+        linked_anew(&book);
+        // studio, the central host of an account of its own, answers: its
+        // changes may be taken in before it names its account (the link
+        // applies a sync's changes first, and an `account.changed` names
+        // none), and they do not count by the rule before.
+        let (_d, studio) = member("studio").await;
+        studio.referee_permissions(None);
+        studio.set_claude_defaults(&mode("manual")).unwrap();
+        studio.set_team_files("ws-1", true).unwrap();
+        studio.set_team_files("ws-1", false).unwrap();
+        sync(&studio, &book);
+        assert_eq!(book.claude_defaults().mode.as_deref(), Some("plan"));
+        assert!(book.setup_approved(&shop(), "pnpm install"));
+        assert!(book.team_files_enabled("ws-1"));
+        book.set_central_account(Some("studio".into()));
+        assert_eq!(book.claude_defaults().mode.as_deref(), Some("manual"));
+        assert!(!book.setup_approved(&shop(), "pnpm install"));
+        assert!(!book.team_files_enabled("ws-1"));
+    }
+
+    #[tokio::test]
+    async fn a_member_linked_anew_to_no_central_host_referees_itself_at_once() {
+        let (_homes, _mini, book, _air) = refereed_account().await;
+        linked_anew(&book);
+        // The user makes the MacBook a central host, as `link.set` does.
+        book.set_central_here(true);
+        book.set_central_account(None);
+        book.referee_permissions(None);
+        book.set_team_files("ws-1", true).unwrap();
+        assert!(book.team_files_enabled("ws-1"));
     }
 
     /// A synced folder's offer is the linked worker's, under the name of
@@ -4626,6 +4763,46 @@ mod tests {
             .unwrap();
         sync(&book, &mini);
         assert_eq!(mini.session_records()[&session.id]["name"], serde_json::json!("Fix cart"));
+    }
+
+    #[tokio::test]
+    async fn a_session_handed_to_the_central_host_stays_the_central_hosts_while_a_new_one_has_not_answered() {
+        let shop = repo_named("shop").await;
+        let (_h1, book) = member("book").await;
+        let (_h2, mini) = member("mini").await;
+        let (_h3, air) = member("air").await;
+        let mine = book.list_sections()[0].clone();
+        let p = book.section_add_project(&mine.id, &shop.path().display().to_string()).await.unwrap();
+        let session = book
+            .create_session(SessionCreate { name: Some("Fix cart".into()), agent: Some("none".into()), cols: 80, rows: 24, ..SessionCreate::new(&p.id) })
+            .await
+            .unwrap();
+        for m in [&book, &air] {
+            m.set_central_here(false);
+            m.set_central_account(Some("mini".into()));
+        }
+        sync(&book, &mini);
+        assert!(mini.set_session_owner(&session.id, "mini", 2, None));
+        sync(&mini, &book);
+        let moved = book.session_moved_at(&session.id);
+        assert!(moved.is_some());
+        linked_anew(&book);
+        let r = &book.session_records()[&session.id];
+        assert_eq!((&r["owner"], &r["epoch"]), (&serde_json::json!("mini"), &serde_json::json!(2)));
+        assert!(book.sessions_made_here().contains(&session.id));
+        assert_eq!(book.session_moved_at(&session.id), moved);
+        // Nor does it name the maker of a session the Air says it made: that
+        // is the referee's to do.
+        let (air_log, count) = air.own_log().unwrap();
+        let (_, before) = book.own_log().unwrap();
+        book.apply_account(vec![Change {
+            stamp: moonlet_proto::types::Stamp { ms: now_ms(), n: 0, member: air_log },
+            seq: count + 1,
+            kind: "session".into(),
+            id: "0a1b2c3d4e5f".into(),
+            op: moonlet_proto::types::ChangeOp::Set { field: "owner".into(), value: serde_json::json!("air") },
+        }]);
+        assert_eq!(book.own_log().unwrap().1, before);
     }
 
     #[tokio::test]
