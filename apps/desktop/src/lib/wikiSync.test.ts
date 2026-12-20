@@ -137,3 +137,35 @@ describe("the questions of the switch (12)", () => {
     expect(switchFailed(false, "no link")).toBe("Couldn't turn off wiki sync: no link");
   });
 });
+
+describe("the row and questions of team sync (X127)", () => {
+  const row = (list: Parameters<typeof syncRow>[0]["list"], account: Parameters<typeof syncRow>[0]["account"], others: number | null = 2) => syncRow({ list, account, host: "air", others }, "team");
+
+  it("reads team_sync, not team files, and is the central host's to switch", () => {
+    expect(row({ team_files: true, team_sync: false }, central)).toEqual({ on: false, disabled: false, hint: "Off. Each host keeps its own teammates.", central: null });
+    expect(row({ team_files: false, team_sync: true }, central)).toEqual({ on: true, disabled: false, hint: "On. Teammates are the same on every linked host of this account.", central: null });
+    expect(row({ team_sync: true }, central, 0).hint).toBe("On. No other host is linked yet.");
+    expect(row({ team_sync: true }, member)).toEqual({ on: true, disabled: true, hint: "On. Only the central host, studio-mini, can change this.", central: "studio-mini" });
+    expect(row({ team_files: true }, central)).toEqual({ on: false, disabled: true, hint: "Update moonlet on air to sync the team.", central: null });
+  });
+
+  it("asks before it turns on, and says that what a teammate wrote, secrets included, reaches every Mac", () => {
+    expect(switchQuestion(true, "Personal", {}, "team")).toEqual({
+      title: "Sync the team of Personal?",
+      message:
+        "Each host's teammates of Personal, with their profiles, routines and memory, become the same on every linked host of this account, including hosts you link later. Each teammate still runs on one host, its home.\n\nWhat a teammate wrote into its folder, pasted secrets included, then reaches every Mac. Cloud machines don't get it.",
+      action: "Turn on sync",
+      start: "cancel",
+    });
+  });
+
+  it("asks before it turns off, and says what each host keeps", () => {
+    expect(switchQuestion(false, "Personal", { offline_hosts: [{ host: "air", since: 0 }] }, "team")).toEqual({
+      title: "Stop syncing the team of Personal?",
+      message: "Each host keeps the teammates it runs, as its own. The others are no longer listed there, and their folders stay on disk.",
+      action: "Turn off sync",
+      start: "cancel",
+    });
+    expect(switchFailed(true, "no link", "team")).toBe("Couldn't turn on team sync: no link");
+  });
+});

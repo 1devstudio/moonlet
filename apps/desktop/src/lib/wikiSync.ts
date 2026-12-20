@@ -1,6 +1,6 @@
-// The switch that syncs a workspace's wiki between the account's hosts (X142
-// 12), in the desktop app's workspace settings: what its row says and who may
-// use it. The daemon refuses everyone else.
+// The switches that sync a workspace's wiki (X142 12) and its team (X127)
+// between the account's hosts, in the desktop app's workspace settings: what
+// their rows say and who may use them. The daemon refuses everyone else.
 import type { ConfirmOptions } from "./confirmOptions";
 import type { AccountInfo, WikiList } from "./protocol";
 import { withoutBidi } from "./teamWiki";
@@ -15,18 +15,24 @@ export interface SyncRow {
   central: string | null;
 }
 
+/** What a switch syncs: the wiki (team files), or the team itself (team sync, X127). */
+export type SyncKind = "wiki" | "team";
+
+const switchOf = (l: Pick<WikiList, "team_files" | "team_sync">, kind: SyncKind) => (kind === "team" ? l.team_sync : l.team_files);
+
 /** `host` is the host's label, `others` how many other hosts the account has, null when not known. */
-export function syncRow(o: { list: Pick<WikiList, "team_files" | "sync"> | null; account: Pick<AccountInfo, "central"> | undefined; host: string; others: number | null }): SyncRow {
+export function syncRow(o: { list: Pick<WikiList, "team_files" | "team_sync" | "sync"> | null; account: Pick<AccountInfo, "central"> | undefined; host: string; others: number | null }, kind: SyncKind = "wiki"): SyncRow {
   const { list, account } = o;
-  if (list && list.team_files === undefined) return { on: false, disabled: true, hint: `Update moonlet on ${named(o.host)} to sync the wiki.`, central: null };
-  if (!list || !account) return { on: list?.team_files ?? false, disabled: true, hint: null, central: null };
-  const on = list.team_files === true;
+  if (list && switchOf(list, kind) === undefined) return { on: false, disabled: true, hint: `Update moonlet on ${named(o.host)} to sync the ${kind}.`, central: null };
+  if (!list || !account) return { on: (list && switchOf(list, kind)) ?? false, disabled: true, hint: null, central: null };
+  const on = switchOf(list, kind) === true;
   if (account.central !== null) {
     const central = named(account.central);
     const state = !on ? "Off" : list.sync?.state === "offline" ? "On when last linked" : "On";
     return { on, disabled: true, hint: `${state}. Only the central host, ${central}, can change this.`, central };
   }
-  const hint = !on ? "Off. Each host keeps its own wiki." : o.others === 0 ? "On. No other host is linked yet." : "On. Pages go to every linked host of this account.";
+  const spread = kind === "team" ? "On. Teammates are the same on every linked host of this account." : "On. Pages go to every linked host of this account.";
+  const hint = !on ? `Off. Each host keeps its own ${kind === "team" ? "teammates" : "wiki"}.` : o.others === 0 ? "On. No other host is linked yet." : spread;
   return { on, disabled: false, hint, central: null };
 }
 
@@ -64,8 +70,9 @@ export function sameWiki(wiki: { host: string; workspace: string } | null, row: 
   return wiki.host === row.host || (account !== undefined && accounts[wiki.host]?.account === account);
 }
 
-/** What is asked before the wiki of `workspace` starts (`on`) or stops syncing; plain text, as names are typed by people. Only a central host asks, so the hosts away are its members. */
-export function switchQuestion(on: boolean, workspace: string, l: Pick<WikiList, "offline_hosts">): ConfirmOptions {
+/** What is asked before the wiki, or the team, of `workspace` starts (`on`) or stops syncing; plain text, as names are typed by people. Only a central host asks, so the hosts away are its members. */
+export function switchQuestion(on: boolean, workspace: string, l: Pick<WikiList, "offline_hosts">, kind: SyncKind = "wiki"): ConfirmOptions {
+  if (kind === "team") return teamQuestion(on, workspace);
   if (on) {
     return {
       title: `Sync the wiki of ${workspace}?`,
@@ -96,5 +103,23 @@ export function switchQuestion(on: boolean, workspace: string, l: Pick<WikiList,
   };
 }
 
+/** Team sync's questions (X127): on, what a teammate wrote, pasted secrets included, then reaches every Mac. */
+function teamQuestion(on: boolean, workspace: string): ConfirmOptions {
+  if (on) {
+    return {
+      title: `Sync the team of ${workspace}?`,
+      message: `Each host's teammates of ${workspace}, with their profiles, routines and memory, become the same on every linked host of this account, including hosts you link later. Each teammate still runs on one host, its home.\n\nWhat a teammate wrote into its folder, pasted secrets included, then reaches every Mac. Cloud machines don't get it.`,
+      action: "Turn on sync",
+      start: "cancel",
+    };
+  }
+  return {
+    title: `Stop syncing the team of ${workspace}?`,
+    message: "Each host keeps the teammates it runs, as its own. The others are no longer listed there, and their folders stay on disk.",
+    action: "Turn off sync",
+    start: "cancel",
+  };
+}
+
 /** The toast when the daemon did not take the switch. */
-export const switchFailed = (on: boolean, reason: string) => `Couldn't turn ${on ? "on" : "off"} wiki sync: ${reason}`;
+export const switchFailed = (on: boolean, reason: string, kind: SyncKind = "wiki") => `Couldn't turn ${on ? "on" : "off"} ${kind} sync: ${reason}`;

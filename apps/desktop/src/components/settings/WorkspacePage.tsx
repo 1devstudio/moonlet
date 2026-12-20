@@ -269,7 +269,7 @@ export function WorkspacePage({ host, id }: { host: string; id: string }) {
             )}
           </Card>
         </Section>
-        <Section title="Team wiki">
+        <Section title="Team">
           <Card>
             {/* Anew for each workspace and host: a switch still running is never shown as another's. */}
             <WikiSyncRow key={`${host}/${ws.id}`} host={host} id={ws.id} workspace={ws.name} />
