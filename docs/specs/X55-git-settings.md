@@ -23,7 +23,7 @@ Settings gains a **Git** page under App: how new sessions name and start their b
 ### Page and storage
 
 - [x] The nav's App group lists **Git** after Agents, with a branch icon. The breadcrumb reads `Settings › Git`.
-- [x] The heading reads "Git" with "Branches, worktrees and archiving. Each host keeps its own, so sessions an agent opens follow them too."
+- [x] The heading reads "Git" with "Branches, worktrees and archiving. Each host keeps its own, so sessions an agent opens follow them too." On a host in an account it reads "Branches, worktrees and archiving. The branch prefix is the same on every Mac of the account, and the archive settings are set by the central host. The rest each host keeps its own, so sessions an agent opens follow them too." (`says which fields are the account's, on a host in an account` in `gitSettings.test.ts`. Screenshot pending.)
 - [x] A Host switch lists This Mac and each connected remote host by its label; it is hidden when there is no remote host. Picking one shows that host's settings.
 - [x] Settings save as soon as they change, through the host's daemon (`git.set_settings`), and survive an app restart and a daemon restart.
 - [x] A daemon that does not know `git.settings` (older than this change) shows "<host>'s moonletd is too old for Git settings. Reinstall the helper from Hosts." and the defaults are used for that host.
@@ -77,13 +77,15 @@ Decided by the user on 2026-12-19, with how they count set by security review: t
 - [x] Per-host fields stay per host: a change to `auto_fix_prs` on one Mac never reaches another. (`a_per_host_git_setting_never_reaches_another_mac`, `account_git_settings_set_in_a_members_app_reach_the_central_host`)
 - [x] The upgrade (the user's decision, 2026-12-19): at each start, for a field the account holds no value of yet, a host brings its own `git.toml` value when it is not the default. The central host writes both records' fields, so on the first start after the upgrade, and never again over what the account holds by then. A member writes only `branch_prefix`, stamped as old as can be, so the central host's value, even one brought at the same time while apart, and every later change win over it. A member never writes `git_archive`: its own non-default archive value stays in force on that Mac until the account sets the field, and then the account's counts. The daemon logs one info line per such field saying so. (`the_central_host_brings_its_own_git_settings_once`, `a_member_brings_its_own_branch_prefix_only_when_the_account_has_none`, `a_members_own_archive_setting_stays_its_own_until_the_account_sets_it`)
 
+- [ ] **Waiting for the central host.** On a member, `git.settings` also gives `asked`: the archive fields its app asked of the central host that it has not made its own yet, with the value asked last. The page shows the value asked, with "Waiting for <central host> to take this change." as the field's hint, until the central host takes it over. `asked` is never kept in `git.toml`. (`a_member_sees_the_archive_settings_it_asked_until_the_central_host_takes_them` in `session/account.rs`; `account_git_settings_set_in_a_members_app_reach_the_central_host` in `moonletd/tests/account.rs`; `shows an archive field asked of the central host as asked, waiting until it is taken over` in `gitSettings.test.ts`. Screenshot of the page on a member pending.)
+
 ## UI
 
 As the design (`Settings · Git` and `Archive prompt · unpushed work`): page heading with the host switch on the right; four sections of cards. The prefix row is a two-column grid (label and hint, input with preview); "Start new branches from" is two radio cards; the rest are rows with a segmented control, a select or a switch.
 
 ## Protocol and RPCs
 
-- `git.settings` `{}` → `GitSettings`.
+- `git.settings` `{}` → `GitSettings`; on a member also `asked` (Step 2), the archive fields waiting for the central host.
 - `git.set_settings` `{ ...partial GitSettings }` → `GitSettings` (the whole, after the change). Refuses an invalid branch prefix.
 - Event `git.settings_changed`: the whole `GitSettings` after a change, to every client (a change made with the CLI reaches the app).
 - `git.unpushed` `{ path, branch?, merged_head? }` → `{ files: [{ status, path }], commits, upstream }`. `branch` is the session's branch (absent: the checked-out one); `merged_head` the head commit of its merged PR. `upstream` is `branch`'s.
