@@ -15,31 +15,10 @@ use serde_json::{Value, json};
 
 const BOOK: &str = "7d3f1c2a-5b8e-4e61-9a0f-2c4d6e8b1f37";
 const AIR: &str = "0b9e4f61-2a7c-4d3e-8f15-6c2a9d0e7b48";
-const MINI: &str = "0f6c2a9e-9d2b-4f5e-8f1a-2b3c4d5e6f70";
 const FAST: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "200"), ("MOONLET_TEST_WIKI_EVERY_MS", "200"), ("MOONLET_TEST_WIKI_GAP_MS", "0")];
 const SLOW: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "600000"), ("MOONLET_TEST_WIKI_EVERY_MS", "600000"), ("MOONLET_TEST_WIKI_GAP_MS", "0")];
 const LONG: Duration = Duration::from_secs(30);
 const PAST_TWO_CHECKS: Duration = Duration::from_millis(3_000);
-
-async fn central(timers: &[(&'static str, &'static str)]) -> (Daemon, String) {
-    for _ in 0..5 {
-        let home = tempfile::tempdir().unwrap();
-        let port = free_port();
-        std::fs::write(home.path().join("mobile.json"), format!(r#"{{ "enabled": true, "port": {port} }}"#)).unwrap();
-        std::fs::write(home.path().join("link.json"), json!({ "central": null, "worker": { "id": MINI, "name": "studio-mini", "enabled": false } }).to_string()).unwrap();
-        let env: Vec<(&str, &str)> = [("MOONLET_MOBILE_ADDRS", "127.0.0.1"), ("MOONLET_WORKER_PING_MS", "200"), ("MOONLET_TEST_LOAD", "0.5")].into_iter().chain(timers.iter().copied()).collect();
-        let d = Daemon::start(home, &env).await;
-        let addr = format!("127.0.0.1:{port}");
-        for _ in 0..40 {
-            let st: Value = d.call("mobile.status", json!({})).await;
-            if st["listening"].as_array().is_some_and(|l| l.contains(&json!(addr))) {
-                return (d, addr);
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    }
-    panic!("the central host never listened");
-}
 
 async fn mac(id: &str, name: &str, timers: &[(&'static str, &'static str)]) -> Daemon {
     let home = tempfile::tempdir().unwrap();
@@ -57,7 +36,8 @@ async fn link(mac: &Daemon, central: &Daemon, addr: &str, name: &str) {
 /// The central host and two Macs in one account with team sync on, and
 /// teammate Mira hired on the MacBook, its home, listed on all three.
 async fn account(timers: &[(&'static str, &'static str)]) -> (Daemon, Daemon, Daemon, Teammate) {
-    let (mini, addr) = central(timers).await;
+    let env: Vec<(&str, &str)> = [("MOONLET_TEST_LOAD", "0.5")].into_iter().chain(timers.iter().copied()).collect();
+    let (mini, addr) = central(&env).await;
     let book = mac(BOOK, "Alex's MacBook Pro", timers).await;
     let air = mac(AIR, "Alex's MacBook Air", timers).await;
     link(&book, &mini, &addr, "Alex's MacBook Pro").await;

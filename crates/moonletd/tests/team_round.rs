@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 const BOOK: &str = "7d3f1c2a-5b8e-4e61-9a0f-2c4d6e8b1f37";
 const AIR: &str = "0b9e4f61-2a7c-4d3e-8f15-6c2a9d0e7b48";
-const MINI: &str = "0f6c2a9e-9d2b-4f5e-8f1a-2b3c4d5e6f70";
+const MINI: &str = CENTRAL_ID;
 const BOOK_NAME: &str = "Alex's MacBook Pro";
 const AIR_NAME: &str = "Alex's MacBook Air";
 const LONG: Duration = Duration::from_secs(20);
@@ -40,26 +40,6 @@ while IFS= read -r line; do
   esac
 done
 "#;
-
-/// The central host, listening on 127.0.0.1.
-async fn central() -> (Daemon, String) {
-    for _ in 0..5 {
-        let home = tempfile::tempdir().unwrap();
-        let port = free_port();
-        std::fs::write(home.path().join("mobile.json"), format!(r#"{{ "enabled": true, "port": {port} }}"#)).unwrap();
-        std::fs::write(home.path().join("link.json"), json!({ "central": null, "worker": { "id": MINI, "name": "studio-mini", "enabled": false } }).to_string()).unwrap();
-        let d = Daemon::start(home, &[("MOONLET_MOBILE_ADDRS", "127.0.0.1"), ("MOONLET_WORKER_PING_MS", "200"), ("MOONLET_TEST_LOAD", "0.5")]).await;
-        let addr = format!("127.0.0.1:{port}");
-        for _ in 0..40 {
-            let st: Value = d.call("mobile.status", json!({})).await;
-            if st["listening"].as_array().is_some_and(|l| l.contains(&json!(addr))) {
-                return (d, addr);
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    }
-    panic!("the central host never listened");
-}
 
 /// A Mac called `name`, not linked yet. With `claude`, its chats find the
 /// stand-in first on their PATH, and its HOME is its own folder, so no
@@ -95,7 +75,7 @@ async fn link(mac: &Daemon, central: &Daemon, addr: &str, name: &str) {
 /// The central host and two Macs in one account, and its workspace, held
 /// by all three.
 async fn account() -> (Daemon, Daemon, Daemon, String) {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[("MOONLET_TEST_LOAD", "0.5")]).await;
     let book = mac(BOOK, BOOK_NAME, true).await;
     let air = mac(AIR, AIR_NAME, false).await;
     link(&book, &mini, &addr, BOOK_NAME).await;
