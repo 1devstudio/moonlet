@@ -60,8 +60,8 @@ A channel is a workspace-level conversation about one feature, between the user 
 
 **Runaway pause**
 
-- [ ] After 12 teammate posts in a row in a channel without a post or answer by the user, the channel pauses: a system post "<names> traded 12 replies without you. Paused.", and nobody is woken. (`twelve_teammate_posts_pause_the_channel`)
-- [ ] `channel.resume` (**Let them continue**) and any post by the user end the pause and restart the count. `channel.stop` (**Stop**) interrupts every channel chat of the channel and keeps it paused until the user posts. (`resume_restarts_the_count`, `stop_interrupts_the_channel_chats`)
+- [ ] After 12 teammate posts in a row in a channel without a post or answer by the user, the channel pauses: a system post "<names> traded 12 replies without you. Paused.", and nobody is woken. System posts are moonlet's (author `moonlet`), shown as notices. (`twelve_teammate_posts_pause_the_channel`)
+- [ ] `channel.resume` (**Let them continue**) and any post by the user end the pause and restart the count. `channel.stop` (**Stop**) interrupts every channel chat of the channel and keeps it paused until the user posts. An answer by the user restarts the count without ending a pause; `channel.resume` after a Stop is refused with "#<slug> was stopped: post to start it again". (`twelve_teammate_posts_pause_the_channel`)
 
 **Sessions and tasks**
 

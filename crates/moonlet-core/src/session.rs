@@ -954,6 +954,12 @@ impl SessionManager {
     /// stands whatever a wake meets: a paused teammate, or one at its daily
     /// limit (X132), is not woken.
     fn wake(&self, c: &moonlet_proto::types::Channel, post: &moonlet_proto::types::Post, bin: &Path) {
+        // As it is now: the post may have ended a pause, or a pause begun.
+        let Ok(c) = self.channel(&c.id) else { return };
+        let c = &c;
+        if c.paused.is_some() {
+            return;
+        }
         let woken = crate::channels::wakes(post, &c.teammates, &|_| None);
         for id in woken {
             let Some(t) = self.team.get(&id).filter(|t| !t.paused && !t.at_limit) else { continue };
@@ -1015,6 +1021,7 @@ impl SessionManager {
                 Some(m) => (format!("your teammate {} ({})", m.name, m.role), true),
                 None => (format!("a former teammate ({id})"), true),
             },
+            moonlet_proto::types::Author::Moonlet => ("moonlet".to_string(), false),
         }
     }
 
@@ -1033,6 +1040,7 @@ impl SessionManager {
         let who = |a: &moonlet_proto::types::Author| match a {
             moonlet_proto::types::Author::User => "the user".to_string(),
             moonlet_proto::types::Author::Teammate { id } => self.team.get(id).map_or_else(|| id.clone(), |m| m.name),
+            moonlet_proto::types::Author::Moonlet => "moonlet".to_string(),
         };
         Ok(crate::channels::intro_message(c, &t.name, &team, &pinned, &recent, &who, bin))
     }
@@ -1081,7 +1089,13 @@ impl SessionManager {
         let said = methods::ChannelPost { id: c.id.clone(), text: req.text, kind, to, options: req.options, files: vec![] };
         let post = self.channels.post(&c.id, moonlet_proto::types::Author::Teammate { id: me.id.clone() }, said, &names, vec![], new_id(), now_ms())?;
         self.emit_post(&c, &post);
-        self.wake(&c, &post, bin);
+        // The 12th post in a row without the user pauses the channel, and
+        // wakes nobody.
+        match self.channels.pause_if_runaway(&c.id, &names, now_ms()) {
+            Ok(Some(pause)) => self.emit_post(&c, &pause),
+            Ok(None) => self.wake(&c, &post, bin),
+            Err(e) => tracing::warn!("#{} was not checked for a runaway: {e:#}", c.slug),
+        }
         Ok(post)
     }
 
@@ -1106,8 +1120,12 @@ impl SessionManager {
         Ok(c)
     }
 
-    /// Wakes the teammate that asked answered Ask or Blocker `post`.
+    /// Wakes the teammate that asked answered Ask or Blocker `post`, unless
+    /// the channel is paused.
     fn wake_asker(&self, c: &moonlet_proto::types::Channel, post: &moonlet_proto::types::Post, bin: &Path) {
+        if self.channel(&c.id).map_or(true, |c| c.paused.is_some()) {
+            return;
+        }
         let moonlet_proto::types::Author::Teammate { id } = &post.author else { return };
         let Some(answer) = &post.answer else { return };
         let Some(t) = self.team.get(id).filter(|t| !t.paused && !t.at_limit && c.teammates.contains(&t.id)) else { return };
@@ -1132,6 +1150,7 @@ impl SessionManager {
         let name = |a: &moonlet_proto::types::Author| match a {
             moonlet_proto::types::Author::User => "you".to_string(),
             moonlet_proto::types::Author::Teammate { id } => self.team.get(id).map_or_else(|| id.clone(), |m| m.name),
+            moonlet_proto::types::Author::Moonlet => "moonlet".to_string(),
         };
         self.channels.summary(id, &name, &|at| crate::routines::day(at, offset))
     }
@@ -1167,6 +1186,31 @@ impl SessionManager {
         self.emit_channel(&channel);
         self.emit_team();
         Ok(methods::ChannelClosed { channel, pages, skipped })
+    }
+
+    /// The user stops a channel (X145): every channel chat of it is
+    /// interrupted, what waited for them is dropped, and nobody is woken
+    /// until the user posts.
+    pub fn channel_stop(&self, id: &str) -> Result<moonlet_proto::types::Channel> {
+        let c = self.channels.stop(id)?;
+        if let Some(chats) = self.chats.get() {
+            for k in self.team.channel_chats().into_iter().filter(|k| k.channel == c.id) {
+                for waiting in chats.state(k.chat).map(|st| st.queued).unwrap_or_default() {
+                    let _ = chats.unqueue(k.chat, &waiting.id);
+                }
+                let _ = chats.interrupt(k.chat);
+            }
+        }
+        self.emit_channel(&c);
+        Ok(c)
+    }
+
+    /// The user lets a channel's teammates continue after a runaway pause
+    /// (X145).
+    pub fn channel_resume(&self, id: &str) -> Result<moonlet_proto::types::Channel> {
+        let c = self.channels.resume(id)?;
+        self.emit_channel(&c);
+        Ok(c)
     }
 
     /// The user makes an archived channel active again (X145).
@@ -8481,6 +8525,92 @@ done
         let q = mgr.channel_teammate_post(noas, &noa_token, to_user, bin).unwrap();
         mgr.channel_answer(methods::ChannelAnswer { id: c.id.clone(), post: q.id.clone(), option: None, text: Some("Yes, off by default.".into()) }, bin).unwrap();
         assert!(said(noas, &format!("#board-search · post {} · the user answered your Ask:\n\n> Yes, off by default.", q.seq)));
+    }
+
+    /// X145: a teammate posts at most 30 times an hour across its
+    /// workspace's channels.
+    #[tokio::test]
+    async fn a_teammate_posts_at_most_30_times_an_hour() {
+        let (repo, _home, mgr, _chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        let bob = mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: "Bob".into(), role: "Senior engineer".into(), ..Default::default() }).unwrap();
+        let made = |name: &str| mgr.channel_create(methods::ChannelCreate { workspace: ws.clone(), name: name.into(), projects: vec![r.id.clone()], goal: String::new(), teammates: vec![bob.id.clone()], task: None }).unwrap();
+        let (one, _two) = (made("Board search"), made("Onboarding copy"));
+        mgr.channel_post(methods::ChannelPost { id: one.id.clone(), text: "@Bob go".into(), kind: None, to: vec![], options: vec![], files: vec![] }, bin).unwrap();
+        let chat = mgr.terminals.list().into_iter().find(|i| i.chat).unwrap().id;
+        let token = mgr.team.token(&bob.id).unwrap();
+        let post = |channel: &str, n: usize| {
+            let req = methods::ChannelTeammatePost { terminal: chat, token: String::new(), channel: channel.into(), text: format!("Update {n}"), kind: None, to: vec![], options: vec![] };
+            mgr.channel_teammate_post(chat, &token, req, bin)
+        };
+        // Bob is in both channels; the count is the workspace's.
+        for n in 0..30 {
+            post(if n % 2 == 0 { "board-search" } else { "onboarding-copy" }, n).unwrap();
+        }
+        assert_eq!(post("onboarding-copy", 30).unwrap_err().to_string(), "Bob posted 30 times this hour");
+    }
+
+    /// X145: 12 teammate posts in a row without the user pause the channel
+    /// with a post from moonlet, and nobody is woken until the user lets
+    /// them continue or posts; Stop keeps it paused until the user posts.
+    #[tokio::test]
+    async fn twelve_teammate_posts_pause_the_channel() {
+        use moonlet_proto::types::{Author, ChannelPause, PostKind};
+        let (repo, _home, mgr, chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        let hire = |name: &str, role: &str| mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: name.into(), role: role.into(), ..Default::default() }).unwrap();
+        let (bob, noa) = (hire("Bob", "Senior engineer"), hire("Noa", "QA"));
+        let made = methods::ChannelCreate { workspace: ws.clone(), name: "Board search".into(), projects: vec![r.id.clone()], goal: String::new(), teammates: vec![bob.id.clone(), noa.id.clone()], task: None };
+        let c = mgr.channel_create(made).unwrap();
+        let user = |text: &str| mgr.channel_post(methods::ChannelPost { id: c.id.clone(), text: text.into(), kind: None, to: vec![], options: vec![], files: vec![] }, bin).unwrap();
+        user("@Bob @Noa sort out the search API between you");
+        let chat_of = |title: &str| mgr.terminals.list().into_iter().find(|i| i.chat && i.title == title).unwrap().id;
+        let (bobs, noas) = (chat_of("Bob · #board-search"), chat_of("Noa · #board-search"));
+        let (bob_token, noa_token) = (mgr.team.token(&bob.id).unwrap(), mgr.team.token(&noa.id).unwrap());
+        let say = |who: &str, text: &str| {
+            let (chat, token) = if who == "Bob" { (bobs, &bob_token) } else { (noas, &noa_token) };
+            let req = methods::ChannelTeammatePost { terminal: chat, token: String::new(), channel: "board-search".into(), text: text.into(), kind: None, to: vec![], options: vec![] };
+            mgr.channel_teammate_post(chat, token, req, bin).unwrap()
+        };
+        let got = |chat: TerminalId, text: &str| {
+            let st = chats.state(chat).unwrap();
+            st.items.iter().any(|i| i.kind == "user" && i.text.contains(text)) || st.queued.iter().any(|q| q.text.contains(text))
+        };
+        let paused = || mgr.channel_list(None)[0].channel.paused.clone();
+
+        for n in 1..=11 {
+            let (who, other) = if n % 2 == 1 { ("Bob", "Noa") } else { ("Noa", "Bob") };
+            say(who, &format!("@{other} reply {n}"));
+        }
+        assert_eq!(paused(), None);
+        say("Noa", "@Bob reply 12");
+        assert_eq!(paused(), Some(ChannelPause::Runaway));
+        let last = mgr.channel_read(methods::ChannelRead { id: c.id.clone(), before: None, kinds: vec![], limit: Some(1) }).unwrap().remove(0);
+        assert_eq!((last.author, last.kind, last.text.as_str()), (Author::Moonlet, PostKind::System, "Bob and Noa traded 12 replies without you. Paused."));
+        // The 12th post and those after it wake nobody.
+        assert!(!got(bobs, "> @Bob reply 12"));
+        say("Bob", "@Noa still there?");
+        assert!(!got(noas, "> @Noa still there?"));
+
+        // Let them continue: the count starts again.
+        mgr.channel_resume(&c.id).unwrap();
+        assert_eq!(paused(), None);
+        say("Bob", "@Noa back to it");
+        assert!(got(noas, "> @Noa back to it"));
+
+        // Stop interrupts them and holds until the user posts.
+        mgr.channel_stop(&c.id).unwrap();
+        assert_eq!(paused(), Some(ChannelPause::Stopped));
+        assert_eq!(mgr.channel_resume(&c.id).unwrap_err().to_string(), "#board-search was stopped: post to start it again");
+        say("Noa", "@Bob one more");
+        assert!(!got(bobs, "> @Bob one more"));
+        user("@Bob carry on");
+        assert_eq!(paused(), None);
+        assert!(got(bobs, "> @Bob carry on"));
     }
 
     /// X131: a session the user took over is the user's own, and the

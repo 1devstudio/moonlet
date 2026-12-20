@@ -176,6 +176,12 @@ pub const CHANNEL_SUMMARY: &str = "channel.summary";
 pub const CHANNEL_CLOSE: &str = "channel.close";
 /// `{id}` → `Channel`: the user makes an archived channel active again (X145).
 pub const CHANNEL_REOPEN: &str = "channel.reopen";
+/// `{id}` → `Channel`: the user stops a channel; it wakes nobody until the
+/// user posts (X145).
+pub const CHANNEL_STOP: &str = "channel.stop";
+/// `{id}` → `Channel`: the user lets a channel's teammates continue after a
+/// runaway pause (X145).
+pub const CHANNEL_RESUME: &str = "channel.resume";
 /// `{id}` → `ChannelPinned` (X145).
 pub const CHANNEL_PINNED: &str = "channel.pinned";
 /// [`ChannelMarkRead`] → `{}`: the user read a channel up to a post (X145).

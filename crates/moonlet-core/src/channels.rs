@@ -6,13 +6,21 @@ use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
 use moonlet_proto::methods::{ChannelCreate, ChannelPost};
-use moonlet_proto::types::{Answer, Author, Channel, ChannelFile, ChannelPinned, ChannelRow, ChannelState, ChannelStateWord, DecisionState, Post, PostKind};
+use moonlet_proto::types::{Answer, Author, Channel, ChannelFile, ChannelPause, ChannelPinned, ChannelRow, ChannelState, ChannelStateWord, DecisionState, Post, PostKind};
 
 /// The most files of a post.
 pub const FILES_PER_POST: usize = 10;
 
 /// The most bytes of a post's text.
 pub const POST_MAX: usize = 16 * 1024;
+
+/// The most posts a teammate makes in an hour across its workspace's
+/// channels (X145).
+pub const POSTS_PER_HOUR: usize = 30;
+
+/// Teammate posts in a row without the user that pause a channel (X145).
+pub const RUNAWAY_REPLIES: usize = 12;
+const HOUR_MS: u64 = 3_600_000;
 
 /// The most characters of a channel's name.
 pub const NAME_MAX: usize = 60;
@@ -84,6 +92,8 @@ impl Channels {
             created_at: now,
             state: ChannelState::Active,
             last_seq: 0,
+            paused: None,
+            run_from: 0,
         };
         self.save(&channel)?;
         held.push(Held { channel: channel.clone(), posts: Vec::new(), read: 0 });
@@ -111,12 +121,28 @@ impl Channels {
         if author == Author::User && matches!(kind, PostKind::SideTalk | PostKind::System) {
             bail!("the user does not post that kind");
         }
+        if author == Author::Moonlet {
+            bail!("moonlet posts only system posts");
+        }
         let mut held = self.held.lock().unwrap();
+        if let Author::Teammate { id: me } = &author {
+            let ws = held.iter().find(|h| h.channel.id == id).map(|h| h.channel.workspace.clone()).unwrap_or_default();
+            let lately = held
+                .iter()
+                .filter(|h| h.channel.workspace == ws)
+                .flat_map(|h| &h.posts)
+                .filter(|p| p.author == author && p.at + HOUR_MS > now)
+                .count();
+            if lately >= POSTS_PER_HOUR {
+                let name = names.iter().find(|(i, _)| i == me).map_or(me.as_str(), |(_, n)| n.as_str());
+                bail!("{name} posted {POSTS_PER_HOUR} times this hour");
+            }
+        }
         let h = held.iter_mut().find(|h| h.channel.id == id).with_context(|| format!("no channel {id}"))?;
         taking_posts(&h.channel)?;
         let decision = (kind == PostKind::Decision).then(|| match author {
             Author::User => DecisionState::Recorded { by: Author::User, at: now },
-            Author::Teammate { .. } => DecisionState::Proposed,
+            Author::Teammate { .. } | Author::Moonlet => DecisionState::Proposed,
         });
         let post = Post {
             id: post_id,
@@ -140,6 +166,11 @@ impl Channels {
         append_line(&dir.join(POSTS_FILE), &serde_json::to_vec(&Line::Post(post.clone()))?)?;
         h.channel.last_seq = post.seq;
         h.posts.push(post.clone());
+        // The user's post ends a pause and starts the runaway count again.
+        if post.author == Author::User {
+            h.channel.paused = None;
+            h.channel.run_from = post.seq;
+        }
         self.save(&h.channel)?;
         // The user read what came before their own post.
         if post.author == Author::User {
@@ -153,7 +184,8 @@ impl Channels {
     /// its options or with text. Only whom it was addressed to answers it:
     /// the user when it was addressed to nobody.
     pub fn answer(&self, id: &str, post_id: &str, by: Author, option: Option<String>, text: Option<String>, now: u64) -> Result<Post> {
-        self.change(id, post_id, |p| {
+        let by_user = by == Author::User;
+        let post = self.change(id, post_id, |p| {
             if !matches!(p.kind, PostKind::Ask | PostKind::Blocker) {
                 bail!("only an Ask or a Blocker is answered");
             }
@@ -163,6 +195,7 @@ impl Channels {
             let asked = match &by {
                 Author::User => p.to.is_empty(),
                 Author::Teammate { id } => p.to.contains(id),
+                Author::Moonlet => false,
             };
             if !asked {
                 bail!("it was not asked of you");
@@ -178,7 +211,105 @@ impl Channels {
             let answer = Answer { by, option, text, at: now };
             p.answer = Some(answer.clone());
             Ok(Line::Answer { post: p.id.clone(), answer })
+        })?;
+        // The user's answer starts the runaway count again.
+        if by_user {
+            self.set_pause(id, |c| {
+                c.run_from = c.last_seq;
+                Ok(())
+            })?;
+        }
+        Ok(post)
+    }
+
+    /// Pauses channel `id` when its teammates posted [`RUNAWAY_REPLIES`]
+    /// times in a row without the user, with a post from moonlet naming
+    /// them (`names`: id and name); returns that post.
+    pub fn pause_if_runaway(&self, id: &str, names: &[(String, String)], now: u64) -> Result<Option<Post>> {
+        let mut held = self.held.lock().unwrap();
+        let h = held.iter_mut().find(|h| h.channel.id == id).with_context(|| format!("no channel {id}"))?;
+        if h.channel.paused.is_some() || matches!(h.channel.state, ChannelState::Archived { .. }) {
+            return Ok(None);
+        }
+        let run: Vec<&str> = h
+            .posts
+            .iter()
+            .filter(|p| p.seq > h.channel.run_from)
+            .filter_map(|p| match &p.author {
+                Author::Teammate { id } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        if run.len() < RUNAWAY_REPLIES {
+            return Ok(None);
+        }
+        let mut who: Vec<&str> = Vec::new();
+        for id in run {
+            let name = names.iter().find(|(i, _)| i == id).map_or(id, |(_, n)| n.as_str());
+            if !who.contains(&name) {
+                who.push(name);
+            }
+        }
+        let text = format!("{} traded {RUNAWAY_REPLIES} replies without you. Paused.", and_list(&who));
+        let dir = self.dir(&h.channel);
+        let post = Post {
+            id: format!("{}-pause-{}", h.channel.id, h.channel.last_seq + 1),
+            channel: id.to_string(),
+            seq: h.channel.last_seq + 1,
+            author: Author::Moonlet,
+            kind: PostKind::System,
+            text,
+            to: Vec::new(),
+            options: Vec::new(),
+            mentions: Vec::new(),
+            task_keys: Vec::new(),
+            answer: None,
+            decision: None,
+            files: Vec::new(),
+            at: now,
+        };
+        append_line(&dir.join(POSTS_FILE), &serde_json::to_vec(&Line::Post(post.clone()))?)?;
+        let mut changed = h.channel.clone();
+        changed.last_seq = post.seq;
+        changed.paused = Some(ChannelPause::Runaway);
+        self.save(&changed)?;
+        h.channel = changed;
+        h.posts.push(post.clone());
+        Ok(Some(post))
+    }
+
+    /// The user stops channel `id`: it wakes nobody until the user posts.
+    pub fn stop(&self, id: &str) -> Result<Channel> {
+        self.set_pause(id, |c| {
+            taking_posts(c)?;
+            c.paused = Some(ChannelPause::Stopped);
+            Ok(())
         })
+    }
+
+    /// The user lets channel `id`'s teammates continue after a runaway
+    /// pause; the count starts again.
+    pub fn resume(&self, id: &str) -> Result<Channel> {
+        self.set_pause(id, |c| {
+            match c.paused {
+                Some(ChannelPause::Stopped) => bail!("#{} was stopped: post to start it again", c.slug),
+                Some(ChannelPause::Runaway) => {}
+                None => bail!("#{} is not paused", c.slug),
+            }
+            c.paused = None;
+            c.run_from = c.last_seq;
+            Ok(())
+        })
+    }
+
+    fn set_pause(&self, id: &str, f: impl FnOnce(&mut Channel) -> Result<()>) -> Result<Channel> {
+        let mut held = self.held.lock().unwrap();
+        let h = held.iter_mut().find(|h| h.channel.id == id).with_context(|| format!("no channel {id}"))?;
+        let mut changed = h.channel.clone();
+        f(&mut changed)?;
+        self.save(&changed)?;
+        h.channel = changed.clone();
+        Ok(changed)
     }
 
     /// The user approves (records) or rejects proposed Decision `post_id`.
@@ -391,6 +522,15 @@ fn taking_posts(c: &Channel) -> Result<()> {
     Ok(())
 }
 
+/// `names` as one phrase: "Bob", "Bob and Noa", "Bob, Noa and Marvin".
+fn and_list(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 /// Text on one line, for a list item.
 fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -514,7 +654,7 @@ pub fn wakes(post: &Post, teammates: &[String], owner_of: &dyn Fn(&str) -> Optio
     }
     let author = match &post.author {
         Author::Teammate { id } => Some(id.as_str()),
-        Author::User => None,
+        Author::User | Author::Moonlet => None,
     };
     let owners: Vec<String> = post.task_keys.iter().filter_map(|k| owner_of(k)).collect();
     let named = |id: &String| post.mentions.contains(id) || post.to.contains(id) || owners.contains(id);
@@ -671,6 +811,8 @@ mod tests {
             created_at: 1_000,
             state: ChannelState::Active,
             last_seq: 0,
+            paused: None,
+            run_from: 0,
         };
         assert_eq!(c, want);
         // It outlives the daemon.
@@ -1016,6 +1158,7 @@ mod tests {
         let name = |a: &Author| match a {
             Author::User => "you".to_string(),
             Author::Teammate { id } => id[..1].to_uppercase() + &id[1..],
+            Author::Moonlet => "moonlet".to_string(),
         };
         let day = |at: u64| format!("day {at}");
         let draft = channels.summary("c1", &name, &day).unwrap();

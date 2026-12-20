@@ -10533,6 +10533,14 @@ impl Daemon {
                 let bin = moonlet_cli_path().map_err(internal)?;
                 ok(w.channel_teammate_answer(r.terminal, token, r.clone(), &bin).map_err(|e| RpcError::new("forbidden", e.to_string()))?)
             }
+            m::CHANNEL_STOP => {
+                let r: m::IdRef = params(p)?;
+                ok(w.channel_stop(&r.id).map_err(internal)?)
+            }
+            m::CHANNEL_RESUME => {
+                let r: m::IdRef = params(p)?;
+                ok(w.channel_resume(&r.id).map_err(internal)?)
+            }
             m::CHANNEL_SUMMARY => {
                 let r: m::IdRef = params(p)?;
                 ok(w.channel_summary(&r.id).map_err(internal)?)

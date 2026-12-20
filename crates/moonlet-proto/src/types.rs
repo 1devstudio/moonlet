@@ -1417,6 +1417,19 @@ pub struct TeamAsk {
 pub enum Author {
     User,
     Teammate { id: String },
+    /// moonlet itself, for system posts: shown as a notice, not as words.
+    Moonlet,
+}
+
+/// Why a channel wakes nobody for now (X145).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelPause {
+    /// Its teammates traded 12 replies without the user; **Let them
+    /// continue** or a post by the user ends it.
+    Runaway,
+    /// The user pressed **Stop**; a post by the user ends it.
+    Stopped,
 }
 
 /// Whether a channel still takes posts (X145).
@@ -1451,6 +1464,12 @@ pub struct Channel {
     /// The sequence number of its last post; 0 with none.
     #[serde(default)]
     pub last_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<ChannelPause>,
+    /// The sequence number the runaway count starts after: the user's last
+    /// post, answer or **Let them continue**.
+    #[serde(default)]
+    pub run_from: u64,
 }
 
 /// What a post is (X145). A post without a type from a teammate to a

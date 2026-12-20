@@ -1238,7 +1238,11 @@ export interface TeamAsk {
 }
 
 /** Who wrote a post or made a channel (X145). */
-export type Author = { kind: "user" } | { kind: "teammate"; id: string };
+/** Who wrote a post (X145); moonlet writes system posts, shown as notices. */
+export type Author = { kind: "user" } | { kind: "teammate"; id: string } | { kind: "moonlet" };
+
+/** Why a channel wakes nobody for now (X145): a runaway pause, or the user's Stop. */
+export type ChannelPause = "runaway" | "stopped";
 
 /** A workspace-level conversation about one feature (X145). */
 export interface Channel {
@@ -1261,6 +1265,9 @@ export interface Channel {
   at?: number;
   /** The sequence number of its last post; 0 with none. */
   last_seq: number;
+  paused?: ChannelPause | null;
+  /** The sequence number the runaway count starts after. */
+  run_from: number;
 }
 
 export type PostKind = "message" | "ask" | "handoff" | "decision" | "blocker" | "done" | "side_talk" | "system";
@@ -2082,6 +2089,8 @@ export const M = {
   channelAnswer: "channel.answer",
   channelDecide: "channel.decide",
   channelPinned: "channel.pinned",
+  channelStop: "channel.stop",
+  channelResume: "channel.resume",
   channelSummary: "channel.summary",
   channelClose: "channel.close",
   channelReopen: "channel.reopen",
