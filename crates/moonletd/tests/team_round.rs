@@ -17,7 +17,8 @@ const AIR: &str = "0b9e4f61-2a7c-4d3e-8f15-6c2a9d0e7b48";
 const MINI: &str = CENTRAL_ID;
 const BOOK_NAME: &str = "Alex's MacBook Pro";
 const AIR_NAME: &str = "Alex's MacBook Air";
-const LONG: Duration = Duration::from_secs(20);
+/// The most a change may take to reach every host.
+const SYNCS_WITHIN: Duration = Duration::from_secs(20);
 
 /// A stand-in for `claude`, enough of stream-json for a teammate's chat:
 /// told to run a command it asks first, so its turn stays open, until it
@@ -81,7 +82,7 @@ async fn account() -> (Daemon, Daemon, Daemon, String) {
     link(&book, &mini, &addr, BOOK_NAME).await;
     link(&air, &mini, &addr, AIR_NAME).await;
     for d in [&mini, &book, &air] {
-        within(LONG, "every member known", || async {
+        within(SYNCS_WITHIN, "every member known", || async {
             let rows: Vec<Value> = d.call("worker.settings", json!({})).await;
             rows.len() == 3
         })
@@ -90,7 +91,7 @@ async fn account() -> (Daemon, Daemon, Daemon, String) {
     let ws: Vec<Value> = mini.call("workspace.list", json!({})).await;
     let ws = ws[0]["id"].as_str().unwrap().to_string();
     for d in [&book, &air] {
-        within(LONG, "the workspace on every member", || async {
+        within(SYNCS_WITHIN, "the workspace on every member", || async {
             let all: Vec<Value> = d.call("workspace.list", json!({})).await;
             all.iter().any(|w| w["id"] == json!(ws))
         })
@@ -105,7 +106,7 @@ async fn team(d: &Daemon) -> Vec<Teammate> {
 
 /// Teammate `id` as host `d` lists it, once `ok` holds for it there.
 async fn listed_when(d: &Daemon, id: &str, what: &str, ok: impl Fn(&Teammate) -> bool) -> Teammate {
-    within_value(LONG, what, || async { team(d).await.into_iter().find(|t| t.id == id).filter(|t| ok(t)) }).await
+    within_value(SYNCS_WITHIN, what, || async { team(d).await.into_iter().find(|t| t.id == id).filter(|t| ok(t)) }).await
 }
 
 async fn hire(d: &Daemon, ws: &str, name: &str, instructions: &str) -> Teammate {
@@ -177,7 +178,7 @@ async fn a_synced_team_is_the_same_on_every_host_and_its_access_is_its_homes() {
 async fn a_routine_made_on_another_host_after_the_app_loaded_is_not_deleted_by_an_edit_of_another() {
     let (mini, book, air, ws) = account().await;
     let _: Value = mini.call("team.set_sync", json!({ "workspace": ws, "enabled": true })).await;
-    within(LONG, "team sync on the MacBook", || async {
+    within(SYNCS_WITHIN, "team sync on the MacBook", || async {
         let wiki: Value = book.call("team.wiki", json!({ "workspace": ws })).await;
         wiki["team_sync"] == json!(true)
     })
@@ -216,7 +217,7 @@ async fn a_routine_made_on_another_host_after_the_app_loaded_is_not_deleted_by_a
 async fn a_running_chat_on_its_home_follows_changes_made_on_another_host() {
     let (mini, book, air, ws) = account().await;
     let _: Value = mini.call("team.set_sync", json!({ "workspace": ws, "enabled": true })).await;
-    within(LONG, "team sync on the MacBook", || async {
+    within(SYNCS_WITHIN, "team sync on the MacBook", || async {
         let wiki: Value = book.call("team.wiki", json!({ "workspace": ws })).await;
         wiki["team_sync"] == json!(true)
     })
@@ -242,11 +243,11 @@ async fn a_running_chat_on_its_home_follows_changes_made_on_another_host() {
 
     let chat: Value = book.call("team.chat", json!({ "id": mira.id })).await;
     let chat = chat["chat"].as_u64().unwrap() as u32;
-    within(LONG, "the chat asks", || async { chat_state(&book, chat).await.is_some_and(|s| s["pending"].as_array().is_some_and(|p| p.len() == 1)) }).await;
+    within(SYNCS_WITHIN, "the chat asks", || async { chat_state(&book, chat).await.is_some_and(|s| s["pending"].as_array().is_some_and(|p| p.len() == 1)) }).await;
 
     // 7. A pause from the Air stops the chat on the MacBook.
     let _: Teammate = air.call("team.update", json!({ "id": mira.id, "paused": true })).await;
-    within(LONG, "the turn stops on the MacBook", || async {
+    within(SYNCS_WITHIN, "the turn stops on the MacBook", || async {
         chat_state(&book, chat).await.is_some_and(|s| s["pending"].as_array().is_none_or(Vec::is_empty) && s["status"] != json!("working") && s["status"] != json!("blocked"))
     })
     .await;
@@ -258,9 +259,9 @@ async fn a_running_chat_on_its_home_follows_changes_made_on_another_host() {
     // 6. A let-go from the Air: gone everywhere, its chat ended on the MacBook.
     let _: Value = air.call("team.let_go", json!({ "id": mira.id })).await;
     for d in [&mini, &book, &air] {
-        within(LONG, "gone everywhere", || async { team(d).await.is_empty() }).await;
+        within(SYNCS_WITHIN, "gone everywhere", || async { team(d).await.is_empty() }).await;
     }
-    within(LONG, "its chat ended on the MacBook", || async { chat_state(&book, chat).await.is_none() }).await;
+    within(SYNCS_WITHIN, "its chat ended on the MacBook", || async { chat_state(&book, chat).await.is_none() }).await;
 }
 
 /// X127: a Mac asleep while a teammate is hired and another edited
@@ -294,7 +295,7 @@ async fn a_home_moved_while_its_old_home_is_offline_stops_there_as_it_links_agai
     use nix::unistd::Pid;
     let (mini, book, air, ws) = account().await;
     let _: Value = mini.call("team.set_sync", json!({ "workspace": ws, "enabled": true })).await;
-    within(LONG, "team sync on the MacBook", || async {
+    within(SYNCS_WITHIN, "team sync on the MacBook", || async {
         let wiki: Value = book.call("team.wiki", json!({ "workspace": ws })).await;
         wiki["team_sync"] == json!(true)
     })
@@ -304,11 +305,11 @@ async fn a_home_moved_while_its_old_home_is_offline_stops_there_as_it_links_agai
     listed_when(&mini, &mira.id, "Mira on the central host", |t| t.home.as_deref() == Some(BOOK)).await;
     let chat: Value = book.call("team.chat", json!({ "id": mira.id })).await;
     let chat = chat["chat"].as_u64().unwrap() as u32;
-    within(LONG, "the chat asks", || async { chat_state(&book, chat).await.is_some_and(|s| s["pending"].as_array().is_some_and(|p| p.len() == 1)) }).await;
+    within(SYNCS_WITHIN, "the chat asks", || async { chat_state(&book, chat).await.is_some_and(|s| s["pending"].as_array().is_some_and(|p| p.len() == 1)) }).await;
 
     let pid = Pid::from_raw(book.child.id() as i32);
     kill(pid, Signal::SIGSTOP).unwrap();
-    within(LONG, "the MacBook offline on the central host", || async {
+    within(SYNCS_WITHIN, "the MacBook offline on the central host", || async {
         let linked: Vec<Value> = mini.call("worker.list", json!({})).await;
         !linked.iter().any(|w| w["id"] == json!(BOOK))
     })
@@ -325,7 +326,7 @@ async fn a_home_moved_while_its_old_home_is_offline_stops_there_as_it_links_agai
     assert!(e.contains("Mira waits for your confirmation on this Mac"), "{e}");
 
     kill(pid, Signal::SIGCONT).unwrap();
-    within(LONG, "its chat on the MacBook stops as it links again", || async { chat_state(&book, chat).await.is_none() }).await;
+    within(SYNCS_WITHIN, "its chat on the MacBook stops as it links again", || async { chat_state(&book, chat).await.is_none() }).await;
     let t = listed_when(&book, &mira.id, "the new home on the MacBook", |t| t.home.as_deref() == Some(AIR)).await;
     assert_eq!((t.runs_here, t.home_name.as_deref()), (false, Some(AIR_NAME)));
 
@@ -343,7 +344,7 @@ async fn a_member_sees_another_member_away_and_back() {
     use moonlet_proto::types::HomeWait;
     let (mini, mut book, air, ws) = account().await;
     let _: Value = mini.call("team.set_sync", json!({ "workspace": ws, "enabled": true })).await;
-    within(LONG, "team sync on the MacBook", || async {
+    within(SYNCS_WITHIN, "team sync on the MacBook", || async {
         let wiki: Value = book.call("team.wiki", json!({ "workspace": ws })).await;
         wiki["team_sync"] == json!(true)
     })
