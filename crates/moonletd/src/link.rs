@@ -425,6 +425,8 @@ pub struct WorkerLink {
     state: Mutex<LinkState>,
     /// Since when the link has been down, while it is (X73).
     down_since: Mutex<Option<u64>>,
+    /// The members the central host said last it does not reach (X127).
+    members_away: Mutex<std::collections::BTreeMap<String, moonlet_proto::types::Away>>,
     host: Mutex<Option<Arc<Host>>>,
     /// Which host is current: a stopped host's late news carries an older
     /// number and is ignored.
@@ -491,6 +493,7 @@ impl WorkerLink {
             store: Mutex::new(store),
             state: Mutex::new(LinkState::Off),
             down_since: Mutex::new(None),
+            members_away: Mutex::default(),
             host: Mutex::new(None),
             generation: AtomicU64::new(0),
             told_asleep: Mutex::new(None),
@@ -626,6 +629,28 @@ impl WorkerLink {
             *s = state;
         }
         self.changed();
+        self.tell_away();
+    }
+
+    /// Whether member `id` is away as the central host said last (X127):
+    /// since when, and whether it said it is going to sleep.
+    pub fn member_away(&self, id: &str) -> Option<moonlet_proto::types::Away> {
+        self.members_away.lock().unwrap().get(id).copied()
+    }
+
+    /// Tells this host's team which members are away (X127): those the
+    /// central host said last, and the central host itself while this
+    /// Mac's link to it is down. None without a central host.
+    fn tell_away(&self) {
+        let info = self.info();
+        let mut away = std::collections::BTreeMap::new();
+        if info.central.is_some() {
+            away = self.members_away.lock().unwrap().clone();
+            if let (Some(since), Some(central)) = (info.unreachable_since, self.sessions.central_account()) {
+                away.insert(central, moonlet_proto::types::Away { since, asleep: false });
+            }
+        }
+        self.sessions.set_members_away(away);
     }
 
     /// `link.set`: stores the settings, then opens, moves or closes the link.
@@ -1683,6 +1708,14 @@ impl Events for LinkEvents {
             let current = self.1 == link.generation.load(Ordering::SeqCst);
             if !ignore && current && let Ok(c) = serde_json::from_value::<m::AccountChanged>(data) {
                 link.sessions.apply_account(c.changes);
+            }
+            return;
+        }
+        // Which members the central host does not reach now (X127).
+        if name == m::EV_MEMBERS_AWAY {
+            if self.1 == link.generation.load(Ordering::SeqCst) && let Ok(a) = serde_json::from_value::<m::MembersAway>(data) {
+                *link.members_away.lock().unwrap() = a.away;
+                link.tell_away();
             }
             return;
         }
