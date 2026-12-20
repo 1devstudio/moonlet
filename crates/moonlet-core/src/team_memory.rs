@@ -2103,7 +2103,15 @@ pub fn prompt_section(dir: &Path, wiki: Option<&Path>, today: &str, yesterday: &
         Err(Unread::Missing) => String::new(),
         Err(_) => "cannot be read as text: leave it as it is and tell the user".to_string(),
     };
-    block("MEMORY.md:", own(OWN), "");
+    // Marked by the sync as changed on two hosts (X127): where the other
+    // version is, to merge.
+    let merge = set_aside(dir).map_or_else(String::new, |copies| {
+        format!(
+            "\nYour `{OWN}` was changed on two hosts at once, and the other version is set aside in {copies} from your memory folder: \
+             merge what you want from it into `{OWN}`, then delete the line at its top that says so.\n"
+        )
+    });
+    block("MEMORY.md:", own(OWN), &merge);
     block("TEAM.md:", own(TEAM), "");
     if let Some(wiki) = wiki {
         block(INDEX_START, clipped(&read_or_empty(wiki, "index.md"), INDEX_SHOWN), &format!("{INDEX_END}\n"));
@@ -2111,6 +2119,16 @@ pub fn prompt_section(dir: &Path, wiki: Option<&Path>, today: &str, yesterday: &
     block(&format!("log/{yesterday}.md:"), clipped(&read_or_empty(&m, &format!("log/{yesterday}.md")), LOG_SHOWN), "");
     block(&format!("log/{today}.md:"), clipped(&read_or_empty(&m, &format!("log/{today}.md")), LOG_SHOWN), "");
     out
+}
+
+/// The copies set aside that the teammate's `MEMORY.md` in `dir` starts
+/// marked by, each as its path from the memory folder; none when it has
+/// no marker line at its top.
+fn set_aside(dir: &Path) -> Option<String> {
+    let id = dir.file_name()?.to_str()?;
+    let (text, _, _) = read_text(&memory(dir), OWN).ok()?;
+    let ids = crate::synced_transfer::marked_by(&crate::synced_store::TEAM, &format!("{id}/memory/{OWN}"), text.as_bytes());
+    (!ids.is_empty()).then(|| ids.iter().map(|id| format!("`../conflicts/{id}.md`")).collect::<Vec<_>>().join(", "))
 }
 
 /// Whether the teammate wrote a log on `day`.
@@ -2916,6 +2934,25 @@ mod tests {
             told.ends_with("\nMEMORY.md:\n> Deploys go out on Tuesdays.\n\nTEAM.md:\n> - Ship small PRs (from you)\n\nlog/2026-12-03.md:\n> Started ACME-187.\n"),
             "{told}"
         );
+    }
+
+    /// X127: a `MEMORY.md` changed on two hosts at once starts with the
+    /// sync's marker line on every host; the next chat is told where the
+    /// other version is and to merge it, and not when there is no marker.
+    #[test]
+    fn a_new_chat_is_told_of_a_memory_md_version_set_aside_to_merge() {
+        let (_root, dir, shared) = folders();
+        let sentence = "\nYour `MEMORY.md` was changed on two hosts at once, and the other version is set aside in `../conflicts/0123456789abcdef.md` from your memory folder: merge what you want from it into `MEMORY.md`, then delete the line at its top that says so.\n";
+        write_own(&dir, "Deploys go out on Tuesdays.\n").unwrap();
+        let plain = prompt_section(&dir, Some(&shared.join("wiki")), "2026-12-04", "2026-12-03");
+        assert!(!plain.contains("set aside"), "{plain}");
+        put(&dir, OWN, "> **Changed on two hosts.** The other version is in `conflicts/0123456789abcdef.md` in this teammate's folder. Keep what you want from it here, then delete this line.\nDeploys go out on Tuesdays.\n");
+        let told = prompt_section(&dir, Some(&shared.join("wiki")), "2026-12-04", "2026-12-03");
+        assert!(told.contains(&format!("> Deploys go out on Tuesdays.\n{sentence}")), "{told}");
+        // A line that only looks like it, further down, is none.
+        put(&dir, OWN, "Deploys go out on Tuesdays.\n> **Changed on two hosts.** The other version is in `conflicts/0123456789abcdef.md` in this teammate's folder. Keep what you want from it here, then delete this line.\n");
+        let later = prompt_section(&dir, Some(&shared.join("wiki")), "2026-12-04", "2026-12-03");
+        assert!(!later.contains("set aside"), "{later}");
     }
 
     /// X142: a new chat is told how to keep the team's wiki, and what its

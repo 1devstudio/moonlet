@@ -294,6 +294,13 @@ fn marker_id(kind: &FolderKind, page: &str, line: &[u8]) -> Option<String> {
     (crate::synced_folder::is_set_aside(&format!("conflicts/{id}.md")) && line == marker(kind, page, id)).then(|| id.to_string())
 }
 
+/// The copies set aside that `bytes`, page `page` of a folder of `kind`
+/// as a host's disk has it, is marked by: the ids of its leading marker
+/// lines, in order.
+pub fn marked_by(kind: &FolderKind, page: &str, bytes: &[u8]) -> Vec<String> {
+    leading_marks(kind, page, bytes).into_iter().map(|(id, _)| id).collect()
+}
+
 /// The leading marker lines of `bytes`: each one's id and where it ends.
 fn leading_marks(kind: &FolderKind, page: &str, bytes: &[u8]) -> Vec<(String, usize)> {
     let mut out = vec![];
