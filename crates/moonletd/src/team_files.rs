@@ -47,7 +47,7 @@ impl Spot {
     fn with_disk<R>(&self, ws: &str, now_ms: u64, f: impl FnOnce(&dyn FolderDisk) -> R) -> R {
         match self {
             Spot::Wiki { shared, projects, index_dir, index_name } => f(&WikiDisk { shared, projects, index: Some((index_dir.as_path(), index_name.as_str())) }),
-            Spot::Team { root, ids } => f(&TeamDisk { root, workspace: ws, ids, now_ms }),
+            Spot::Team { root, ids } => f(&TeamDisk::new(root, ws, ids, now_ms)),
         }
     }
 }
