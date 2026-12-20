@@ -1283,10 +1283,11 @@ struct Network {
     /// Until when studio-mini's side carries nothing to the MacBook; what
     /// it sends meanwhile arrives after.
     held: std::sync::Arc<std::sync::Mutex<Option<tokio::time::Instant>>>,
-    /// Whether studio-mini's answers to the MacBook's requests are dropped,
-    /// all else it sends carried on; only on a network made by
-    /// [`Network::framed_to`], which reads what it carries frame by frame.
-    answers_lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// How late studio-mini's answers to the MacBook's requests arrive, in
+    /// ms, all else it sends carried on at once: 0 on time, `u64::MAX`
+    /// never. Only on a network made by [`Network::framed_to`], which reads
+    /// what it carries frame by frame.
+    answers_late: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// How many connections the MacBook made through it.
     links: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
@@ -1315,10 +1316,10 @@ impl Network {
             before: Default::default(),
             slow: Default::default(),
             held: Default::default(),
-            answers_lost: Default::default(),
+            answers_late: Default::default(),
             links: Default::default(),
         };
-        let (answers_lost, links) = (network.answers_lost.clone(), network.links.clone());
+        let (answers_late, links) = (network.answers_late.clone(), network.links.clone());
         let (addr, cut, which, after, lose, dropped, before, slow, held) = (
             addr.to_string(),
             network.cut.clone(),
@@ -1334,8 +1335,8 @@ impl Network {
             while let Ok((member, _)) = listener.accept().await {
                 links.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if let Ok(central) = tokio::net::TcpStream::connect(&addr).await {
-                    let answers_lost = framed.then(|| answers_lost.clone());
-                    tokio::spawn(carry(member, central, cut.clone(), which.clone(), after.clone(), lose.clone(), dropped.clone(), before.clone(), slow.clone(), held.clone(), answers_lost));
+                    let answers_late = framed.then(|| answers_late.clone());
+                    tokio::spawn(carry(member, central, cut.clone(), which.clone(), after.clone(), lose.clone(), dropped.clone(), before.clone(), slow.clone(), held.clone(), answers_late));
                 }
             }
         });
@@ -1387,7 +1388,13 @@ impl Network {
     /// and carries all else it sends, its pings too: a link that keeps
     /// talking but never answers.
     fn lose_answers(&self) {
-        self.answers_lost.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.answers_late.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// From now on, carries studio-mini's answers to the MacBook's requests
+    /// `long` after they were sent, and all else at once, its pings too.
+    fn answer_late(&self, long: Duration) {
+        self.answers_late.store(long.as_millis() as u64, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// How many connections the MacBook made through it so far.
@@ -1420,7 +1427,7 @@ async fn carry(
     before: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
     slow: std::sync::Arc<std::sync::atomic::AtomicU64>,
     held: std::sync::Arc<std::sync::Mutex<Option<tokio::time::Instant>>>,
-    answers_lost: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    answers_late: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
 ) {
     use std::sync::atomic::Ordering::SeqCst;
     let has = |bytes: &[u8], w: &[u8]| bytes.windows(w.len()).any(|x| x == w);
@@ -1433,8 +1440,19 @@ async fn carry(
     let mut central_closed = false;
     // Framed: what studio-mini sends, read whole frames at a time.
     let mut frames = moonlet_proto::FrameDecoder::new();
+    // Answers held back, each with when it is due.
+    let mut late: std::collections::VecDeque<(tokio::time::Instant, Vec<u8>)> = Default::default();
     loop {
+        let next_late = late.front().map(|(due, _)| *due);
         tokio::select! {
+            () = tokio::time::sleep_until(next_late.unwrap_or_else(tokio::time::Instant::now)), if next_late.is_some() => {
+                while late.front().is_some_and(|(due, _)| *due <= tokio::time::Instant::now()) {
+                    let (_, bytes) = late.pop_front().unwrap();
+                    if !down() && to_member.write_all(&bytes).await.is_err() {
+                        return;
+                    }
+                }
+            }
             n = from_member.read(&mut a) => {
                 let n = n.unwrap_or(0);
                 // What reaches a connection the central host closed while
@@ -1461,15 +1479,18 @@ async fn carry(
             n = from_central.read(&mut b), if !central_closed => match n {
                 Ok(n) if n > 0 => {
                     let framed;
-                    let b: &[u8] = match &answers_lost {
+                    let b: &[u8] = match &answers_late {
                         None => &b[..n],
-                        Some(lost) => {
+                        Some(answers_late) => {
                             frames.push(&b[..n]);
                             let mut out = Vec::new();
                             while let Ok(Some(frame)) = frames.next_frame() {
                                 let answer = matches!(&frame, moonlet_proto::Frame::Json(moonlet_proto::Message::Response { id, .. }) if *id != 0);
-                                if !(answer && lost.load(SeqCst)) {
-                                    out.extend(moonlet_proto::encode_frame(&frame).unwrap());
+                                let bytes = moonlet_proto::encode_frame(&frame).unwrap();
+                                match answers_late.load(SeqCst) {
+                                    ms if answer && ms == u64::MAX => {}
+                                    ms if answer && ms > 0 => late.push_back((tokio::time::Instant::now() + Duration::from_millis(ms), bytes)),
+                                    _ => out.extend(bytes),
                                 }
                             }
                             framed = out;
@@ -5648,9 +5669,38 @@ async fn a_link_that_keeps_sending_but_answers_nothing_for_30_s_is_made_again() 
     let (_, took): (Value, _) = tokio::join!(book.call("power.simulate", json!({ "event": "wake" })), made_again);
     let took = took.expect("the link was not made again within 50 s");
     // Not at the first unanswered check 2 s in, as the pings show the link
-    // alive, but once 30 s passed since the last answer, which came during
-    // the sleep, before the answers were lost; plus up to one check of 2 s.
+    // alive, but once the wake's first check, sent as the answers were
+    // lost, has waited 30 s with no answer; plus up to one check of 2 s.
     assert!(took >= Duration::from_secs(20) && took < Duration::from_secs(40), "made again after {took:?}");
+}
+
+#[tokio::test]
+async fn a_link_idle_for_long_whose_next_answer_comes_late_is_not_made_again() {
+    let origin = Origin::new();
+    // studio-mini pings every half second, so bytes keep coming, even in
+    // the wake's last check, cut to what is left of its 5 s; the MacBook
+    // asks nothing by itself for 10 minutes.
+    let ping = [("MOONLET_WORKER_PING_MS", "500")];
+    let quiet = [("MOONLET_ACCOUNT_RESYNC_MS", "600000")];
+    let (mini, addr, book) = agents_not_linked_as(&origin, false, None, &ping, &quiet).await;
+    let network = Network::framed_to(&addr).await;
+    link_through(&book, &mini, &addr, &network.addr).await;
+    within(Duration::from_secs(30), "the MacBook linked", || async {
+        let info: Value = book.call("link.get", json!({})).await;
+        info["state"]["kind"] == json!("connected")
+    })
+    .await;
+    let _: Value = book.call("power.simulate", json!({ "event": "sleep" })).await;
+    let before = network.links();
+
+    // Idle for 35 s, with no request waiting, however long since the last
+    // answer. Then the wake's checks are each answered 3 s late, past their
+    // 2 s, while the pings show the link alive: it is not made again.
+    tokio::time::sleep(Duration::from_secs(35)).await;
+    network.answer_late(Duration::from_secs(3));
+    let _: Value = book.call("power.simulate", json!({ "event": "wake" })).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(network.links(), before, "the link was made again");
 }
 
 /// The MacBook sleeps with its session's turn over, so it hands nothing

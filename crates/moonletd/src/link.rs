@@ -349,7 +349,7 @@ pub fn should_link(central: bool, needs: LinkNeeds) -> bool {
 /// makes it again.
 const ANSWER_BEFORE_RELINKING: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// A link answering nothing this long is made again: the central host's wait for an unreachable member, as `BRING_SILENCE`.
+/// A request waiting this long with no answer gets the link made again: the central host's wait for an unreachable member, as `BRING_SILENCE`.
 const NO_ANSWER_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How often a member catches up with its central host's account, in case
@@ -1486,7 +1486,7 @@ impl WorkerLink {
     /// it proves itself first with a round trip, and one that gives no
     /// answer within [`ANSWER_BEFORE_RELINKING`], and carried nothing
     /// meanwhile, is made again, once; one still carrying data is asked
-    /// again, unless it answered nothing for [`NO_ANSWER_LIMIT`].
+    /// again, unless a request has waited [`NO_ANSWER_LIMIT`] with no answer.
     pub async fn sync_now(self: &Arc<Self>, wait: std::time::Duration, awake: bool) -> bool {
         if self.central_name().is_none() || !self.sessions.has_account() || self.is_cloud() {
             return false;
@@ -1544,7 +1544,8 @@ impl WorkerLink {
                     // A link busy delivering packs is alive, as in the
                     // central host's pings (X73): the answer waits behind
                     // them. Only one silent for the whole check is made
-                    // again, or one that answered nothing for NO_ANSWER_LIMIT.
+                    // again, or one where a request has waited
+                    // NO_ANSWER_LIMIT with no answer since.
                     Err(_) if !made_again && (host.silent_for() >= probed.elapsed() || host.unanswered_for() >= NO_ANSWER_LIMIT) => {
                         made_again = true;
                         host.reconnect();

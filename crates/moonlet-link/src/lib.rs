@@ -136,6 +136,44 @@ pub trait Requests: Send + Sync + 'static {
 }
 
 type Pending = HashMap<u64, oneshot::Sender<Result<Value, RpcError>>>;
+
+/// Since when a request of this Mac's has waited with no answer of any kind
+/// (X73). A request a caller stopped waiting for, as a check cut off by its
+/// own timeout, stays pending until it is answered or the link ends, so it
+/// keeps the clock going.
+#[derive(Debug, Default)]
+struct Waiting(Option<std::time::Instant>);
+
+impl Waiting {
+    /// A request went out at `now`: the clock starts, unless it runs.
+    fn sent(&mut self, now: std::time::Instant) {
+        self.0.get_or_insert(now);
+    }
+
+    /// An answer came at `now`: the clock starts again from it while
+    /// requests still wait (`left`), and stops otherwise.
+    fn answered(&mut self, left: bool, now: std::time::Instant) {
+        self.0 = left.then_some(now);
+    }
+
+    /// A request was given up after its own timeout: the clock stops when
+    /// none is left waiting.
+    fn given_up(&mut self, left: bool) {
+        if !left {
+            self.0 = None;
+        }
+    }
+
+    /// The link connected or ended: no request waits.
+    fn cleared(&mut self) {
+        self.0 = None;
+    }
+
+    /// How long the clock has run at `now`; zero while stopped.
+    fn waited(&self, now: std::time::Instant) -> Duration {
+        self.0.map_or(Duration::ZERO, |t| now.saturating_duration_since(t))
+    }
+}
 type OutputSink = Box<dyn Fn(Vec<u8>) + Send + Sync>;
 
 struct Link {
@@ -169,9 +207,9 @@ pub struct Host {
     /// its workers every 10 s, so a long silence means it is gone even
     /// while the connection looks open (X89).
     heard: Mutex<std::time::Instant>,
-    /// When the daemon last answered one of this Mac's requests, or the
-    /// link connected: a link carrying bytes but no answers is stuck.
-    answered: Mutex<std::time::Instant>,
+    /// Since when a request of this Mac's has waited with no answer of any
+    /// kind: a link carrying bytes but no answers is stuck.
+    waiting: Mutex<Waiting>,
     batch: Mutex<Vec<u8>>,
     stop: watch::Sender<bool>,
     /// Kicks the reconnect loop to retry immediately.
@@ -240,7 +278,7 @@ impl Host {
             next_named: AtomicU32::new(1),
             connections: AtomicU64::new(0),
             heard: Mutex::new(std::time::Instant::now()),
-            answered: Mutex::new(std::time::Instant::now()),
+            waiting: Mutex::new(Waiting::default()),
             batch: Mutex::new(Vec::new()),
             stop,
             retry: tokio::sync::Notify::new(),
@@ -305,10 +343,10 @@ impl Host {
         self.heard.lock().unwrap().elapsed()
     }
 
-    /// How long since the daemon last answered one of this Mac's requests,
-    /// or since the link connected if it answered none yet.
+    /// How long a request of this Mac's has waited with no answer of any
+    /// kind since; zero while none waits.
     pub fn unanswered_for(&self) -> Duration {
-        self.answered.lock().unwrap().elapsed()
+        self.waiting.lock().unwrap().waited(std::time::Instant::now())
     }
 
     /// What answers the daemon's requests from now on (X41).
@@ -335,7 +373,11 @@ impl Host {
                     format!("{} is not connected", self.id),
                 ));
             };
-            self.pending.lock().unwrap().insert(id, tx);
+            {
+                let mut pending = self.pending.lock().unwrap();
+                pending.insert(id, tx);
+                self.waiting.lock().unwrap().sent(std::time::Instant::now());
+            }
             if method == moonlet_proto::methods::TERMINAL_ATTACH
                 && let Some(sid) = params.get("id").and_then(Value::as_u64)
             {
@@ -381,7 +423,11 @@ impl Host {
     /// Drops a request that will get no reply, including an attach's
     /// pending snapshot routing.
     fn forget_request(&self, id: u64) {
-        self.pending.lock().unwrap().remove(&id);
+        {
+            let mut pending = self.pending.lock().unwrap();
+            pending.remove(&id);
+            self.waiting.lock().unwrap().given_up(!pending.is_empty());
+        }
         self.attaching.lock().unwrap().remove(&id);
     }
 
@@ -511,9 +557,11 @@ impl Host {
     }
 
     fn fail_pending(&self, why: &str) {
-        for (_, tx) in self.pending.lock().unwrap().drain() {
+        let mut pending = self.pending.lock().unwrap();
+        for (_, tx) in pending.drain() {
             let _ = tx.send(Err(RpcError::new("disconnected", why)));
         }
+        self.waiting.lock().unwrap().cleared();
     }
 }
 
@@ -673,7 +721,7 @@ async fn run_link(
     *host.packs.lock().unwrap() = PackAssembler::default();
     *host.link.lock().unwrap() = Some(Link { tx, urgent });
     *host.heard.lock().unwrap() = std::time::Instant::now();
-    *host.answered.lock().unwrap() = std::time::Instant::now();
+    host.waiting.lock().unwrap().cleared();
     host.connections.fetch_add(1, Ordering::SeqCst);
     // Fetch home for path display; ignore failures.
     let h2 = host.clone();
@@ -799,7 +847,6 @@ fn dispatch(host: &Arc<Host>, frame: Frame) -> Result<(), moonlet_proto::PackErr
             mut result,
             error,
         }) => {
-            *host.answered.lock().unwrap() = std::time::Instant::now();
             // Attach snapshots travel on the output stream, flagged as a reset,
             // so the webview sees them strictly before the live output after them.
             let attached = host.attaching.lock().unwrap().remove(&id).and_then(|sid| {
@@ -822,7 +869,13 @@ fn dispatch(host: &Arc<Host>, frame: Frame) -> Result<(), moonlet_proto::PackErr
                     snapshot.as_str().unwrap_or("").as_bytes(),
                 );
             }
-            if let Some(tx) = host.pending.lock().unwrap().remove(&id) {
+            let tx = {
+                let mut pending = host.pending.lock().unwrap();
+                let tx = pending.remove(&id);
+                host.waiting.lock().unwrap().answered(!pending.is_empty(), std::time::Instant::now());
+                tx
+            };
+            if let Some(tx) = tx {
                 let _ = tx.send(match error {
                     Some(e) => Err(e),
                     None => Ok(result.unwrap_or(Value::Null)),
@@ -922,6 +975,44 @@ fn request_timeout(method: &str) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_idle_link_has_no_request_waiting_however_long_since_the_last_answer() {
+        let t0 = std::time::Instant::now();
+        let mut w = Waiting::default();
+        w.sent(t0);
+        w.answered(false, t0 + Duration::from_secs(1));
+        assert_eq!(w.waited(t0 + Duration::from_secs(60)), Duration::ZERO);
+    }
+
+    #[test]
+    fn a_request_waits_from_when_it_was_sent_until_an_answer() {
+        let t0 = std::time::Instant::now();
+        let mut w = Waiting::default();
+        w.sent(t0);
+        // A second request does not move the clock back.
+        w.sent(t0 + Duration::from_secs(5));
+        assert_eq!(w.waited(t0 + Duration::from_secs(31)), Duration::from_secs(31));
+        // An answer to one while another still waits starts it again.
+        w.answered(true, t0 + Duration::from_secs(10));
+        assert_eq!(w.waited(t0 + Duration::from_secs(31)), Duration::from_secs(21));
+        w.answered(false, t0 + Duration::from_secs(12));
+        assert_eq!(w.waited(t0 + Duration::from_secs(31)), Duration::ZERO);
+    }
+
+    #[test]
+    fn a_request_given_up_stops_the_clock_only_when_none_is_left() {
+        let t0 = std::time::Instant::now();
+        let mut w = Waiting::default();
+        w.sent(t0);
+        w.given_up(true);
+        assert_eq!(w.waited(t0 + Duration::from_secs(40)), Duration::from_secs(40));
+        w.given_up(false);
+        assert_eq!(w.waited(t0 + Duration::from_secs(40)), Duration::ZERO);
+        w.sent(t0 + Duration::from_secs(41));
+        w.cleared();
+        assert_eq!(w.waited(t0 + Duration::from_secs(90)), Duration::ZERO);
+    }
 
     #[tokio::test]
     async fn a_pings_reply_never_waits_behind_a_pack_queued_before_it() {
