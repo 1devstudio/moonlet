@@ -1078,6 +1078,8 @@ export interface Teammate {
   home_epoch?: number;
   /** With team sync on, why it runs nowhere yet, or not here although this is its home (X127). */
   home_wait?: HomeWait | null;
+  /** With team sync on, how many of its projects this host has no copy of, so it cannot reach them here (X127). */
+  projects_elsewhere?: number;
 }
 
 /** Why a synced teammate does not run yet (X127): its first home waits for the central host, two hosts claimed it at once, its home moved here and waits for the user's confirmation on this Mac, or its home is another member the central host does not reach now (since when, and whether it said it is going to sleep). */
@@ -2162,6 +2164,7 @@ export const M = {
   teamUpdate: "team.update",
   teamLetGo: "team.let_go",
   teamChat: "team.chat",
+  teamConfirmHome: "team.confirm_home",
   teamAsks: "team.asks",
   channelList: "channel.list",
   channelCreate: "channel.create",

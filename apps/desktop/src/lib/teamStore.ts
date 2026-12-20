@@ -160,6 +160,17 @@ export function stopAll(host: string, t: Teammate) {
   for (const id of stopTargets(t, st.sessions[host] ?? [], (id) => !!terminals[id]?.chat)) void rpc(host, M.chatInterrupt, { id }).catch(() => {});
 }
 
+/** The user confirms, in this Mac's app, what teammate `t` may reach on
+ *  its new home here, at the home number the card showed (X127). */
+export async function confirmHome(host: string, t: Pick<Teammate, "id">, epoch: number) {
+  try {
+    await rpc(host, M.teamConfirmHome, { id: t.id, epoch });
+  } catch (e) {
+    errorToast(e);
+  }
+  await loadTeam(host);
+}
+
 /** Starts the teammate's chat when it has none, and returns its terminal. */
 export async function startChat(host: string, id: string): Promise<number> {
   const { chat } = await rpc<{ chat: number }>(host, M.teamChat, { id });
