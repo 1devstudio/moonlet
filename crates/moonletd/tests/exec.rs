@@ -299,7 +299,7 @@ async fn a_wrapped_line_routes_with_what_runs_around_its_command() {
         // and never reaches the command.
         (
             "MOONLET_HOST=\"Alex's MacBook Pro\" CI=1 pnpm test",
-            json!({ "route": true, "reason": null, "line": { "before": "", "args": "--on 'Alex'\\''s MacBook Pro' --env CI=1 ", "command": "pnpm test", "after": "" } }),
+            json!({ "route": true, "reason": null, "line": { "before": "", "args": "--on='Alex'\\''s MacBook Pro' --env CI=1 ", "command": "pnpm test", "after": "" } }),
         ),
     ];
     for (command, want) in rows {

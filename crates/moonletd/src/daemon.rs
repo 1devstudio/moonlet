@@ -3345,6 +3345,7 @@ impl Daemon {
                         .and_then(|s| self.sessions.list_projects().into_iter().find(|p| p.id == s.project_id))
                         .map(|p| p.identity),
                     host: me.name,
+                    host_id: me.id,
                     slots: me.slots,
                 };
                 ok(self.runs.start(conn.clone(), plan, self.workers.clone(), self.sync.clone()))

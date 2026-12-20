@@ -190,6 +190,8 @@ pub struct Plan {
     pub outputs: Vec<String>,
     /// This machine's name.
     pub host: String,
+    /// This machine's worker id, which a command may name it by (X144).
+    pub host_id: String,
     pub slots: u32,
     pub tool_use_id: Option<String>,
     /// The host the command names, as written (X144).
@@ -321,6 +323,8 @@ enum Decided {
     /// The host the command named had no free slot for the time a
     /// command waits (X144).
     ChosenFull,
+    /// The Jobs panel moved the waiting command to this host (X144).
+    Moved(String),
 }
 
 /// A run's place in its host's line, given up when it ends however it
@@ -583,37 +587,26 @@ impl Runs {
                     ));
                     break;
                 }
-                // Moved to a host from the Jobs panel (X144): it waits for
-                // that host from now.
-                let moved = if waiting.is_some() { self.on_now.lock().unwrap().remove(&run) } else { None };
-                if let Some(on) = moved {
-                    match self.named(&on, plan, workers, &linked) {
-                        Ok(id) => {
-                            held.remove(&id);
-                            skipped.remove(&id);
-                            chosen_host = Some(id);
-                            entered = std::time::Instant::now();
-                            say(format!("moved to {}, as asked from the Jobs panel", shown(&on)));
-                        }
-                        Err(line) => {
-                            say(line);
-                        }
-                    }
-                }
                 held.retain(|_, until| std::time::Instant::now() < *until);
-                let decided = {
+                let decided = 'pick: {
                     // Picked and claimed at once, so two runs never both take
                     // a machine's last slot, nor its copy of the session; the
                     // routed lock also keeps other hosts' starts here out
                     // meanwhile.
                     let mut claims = self.claims.lock().unwrap();
+                    // Moved from the Jobs panel (X144), under the lock that
+                    // `run_on` takes, so a move it accepts is never missed.
+                    if waiting.is_some() && let Some(on) = self.on_now.lock().unwrap().remove(&run) {
+                        break 'pick Decided::Moved(on);
+                    }
                     let routed = self.routed.lock().unwrap();
                     let own_used = (routed.len() + self.running.lock().unwrap().len()) as u32 + own_used_in_tests();
                     let mut candidates = self.candidates(plan, workers, &skipped, &claims, &linked, own_used);
-                    // The named host's slots, for a line while it is held.
+                    // The named host's slots, for a line while it waits.
                     let named_slots = chosen_host.as_ref().map(|id| {
                         let it: Vec<Candidate> = candidates.iter().filter(|c| &c.id == id).cloned().collect();
-                        full_line(&it, workers, &linked)
+                        let line = full_line(&it, workers, &linked);
+                        if line.is_empty() { self.name_by_id(id, workers, &linked, plan) } else { line }
                     });
                     candidates.retain(|c| !held.contains_key(&c.id));
                     // A named host is the only one tried until it had no
@@ -639,12 +632,11 @@ impl Runs {
                             Decided::Run(c)
                         }
                         heavy::Placement::Wait => Decided::Wait(full_line(&candidates, workers, &linked)),
-                        // A named host that refused for want of a slot
-                        // is waited for while the command may wait.
-                        heavy::Placement::Anyway
-                            if chosen_host.as_ref().is_some_and(|id| held.contains_key(id))
-                                && entered.elapsed() < bound =>
-                        {
+                        // A named host out of the list for now (refused for
+                        // want of a slot, or its copy busy with another of
+                        // the session's commands) is waited for while the
+                        // command may wait.
+                        heavy::Placement::Anyway if chosen_host.is_some() && candidates.is_empty() && entered.elapsed() < bound => {
                             Decided::Wait(named_slots.clone().unwrap_or_default())
                         }
                         heavy::Placement::Anyway if chosen_host.is_some() => Decided::ChosenFull,
@@ -660,6 +652,22 @@ impl Runs {
                 }
                 let chosen = match decided {
                     Decided::Run(c) => c,
+                    // It waits for that host from now.
+                    Decided::Moved(on) => {
+                        match self.named(&on, plan, workers, &linked) {
+                            Ok(id) => {
+                                held.remove(&id);
+                                skipped.remove(&id);
+                                chosen_host = Some(id);
+                                entered = std::time::Instant::now();
+                                say(format!("moved to {}, as asked from the Jobs panel", shown(&on)));
+                            }
+                            Err(line) => {
+                                say(line);
+                            }
+                        }
+                        continue;
+                    }
                     Decided::ChosenFull => {
                         let id = chosen_host.take().unwrap_or_default();
                         let name = self.name_by_id(&id, workers, &linked, plan);
@@ -954,15 +962,14 @@ impl Runs {
     /// The id of the candidate `on` names (X144), or the line that says
     /// none does, naming those that would take the command.
     fn named(&self, on: &str, plan: &Plan, workers: &Workers, linked: &[(Candidate, String)]) -> Result<String, String> {
-        let candidates = {
-            let claims = self.claims.lock().unwrap();
-            self.candidates(plan, workers, &HashSet::new(), &claims, linked, 0)
-        };
+        // Whether a host could take it at all: a copy busy with another of
+        // the session's commands only makes it wait.
+        let candidates = self.candidates(plan, workers, &HashSet::new(), &HashMap::new(), linked, 0);
         let mut fits = heavy::ranked(&candidates, plan.os, false);
         // The session's host first, where the line names them.
         fits.sort_by_key(|c| c.kind != Kind::Own);
         let named = fits.iter().find(|c| {
-            (c.kind == Kind::Own && on.eq_ignore_ascii_case("this"))
+            (c.kind == Kind::Own && (on.eq_ignore_ascii_case("this") || heavy::names_host(on, &plan.host, &plan.host_id)))
                 || heavy::names_host(on, &self.name_of(c, workers, linked, plan), &c.id)
         });
         match named {
@@ -1183,6 +1190,9 @@ impl Runs {
 
     /// `job.run_on`: job `job`, waiting for a slot, goes to `host` (X144).
     pub fn run_on(&self, job: &str, host: &str) -> Result<bool, RpcError> {
+        // The lock the run's placement holds: a run placed meanwhile is in
+        // `claims` or `running`, and is no longer moved.
+        let claims = self.claims.lock().unwrap();
         let waiting = self
             .jobs
             .get(job)
@@ -1194,8 +1204,9 @@ impl Runs {
             .iter()
             .find(|(_, g)| g.job == job)
             .map(|(run, _)| *run);
+        let placed = |run: u32| claims.contains_key(&run) || self.running.lock().unwrap().contains_key(&run);
         match (waiting, run) {
-            (true, Some(run)) => {
+            (true, Some(run)) if !placed(run) => {
                 self.on_now.lock().unwrap().insert(run, host.to_string());
                 Ok(true)
             }

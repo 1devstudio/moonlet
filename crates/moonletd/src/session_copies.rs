@@ -332,6 +332,12 @@ pub fn scope(
                 return Err(refused());
             }
         }
+        // X144: the host for the session's own heavy commands.
+        m::SESSION_SET_HEAVY_HOST => {
+            if params.get("session").and_then(Value::as_str) != Some(session) {
+                return Err(refused());
+            }
+        }
         _ => return Err(refused()),
     }
     Ok(Value::Object(params))
@@ -3208,6 +3214,17 @@ mod tests {
         );
         assert_eq!(
             ok(m::SESSION_ARCHIVE, serde_json::json!({ "id": "s2" }))
+                .unwrap_err()
+                .code,
+            "forbidden"
+        );
+        // X144: the session's own host for heavy commands, and no other's.
+        assert_eq!(
+            ok(m::SESSION_SET_HEAVY_HOST, serde_json::json!({ "session": "s1", "host": "studio-mini" })).unwrap(),
+            serde_json::json!({ "session": "s1", "host": "studio-mini" })
+        );
+        assert_eq!(
+            ok(m::SESSION_SET_HEAVY_HOST, serde_json::json!({ "session": "s2", "host": "studio-mini" }))
                 .unwrap_err()
                 .code,
             "forbidden"

@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { heavyHostChoices, heavyHostLabel, runOnChoices } from "./heavyHost";
 
-// worker.settings as a central host answers it, itself first (X89).
+// worker.settings as the session's host answers it: itself first (X89).
 const settings = [
-  { worker: "w-mini", name: "studio-mini", heavy: true, slots: 2 },
   { worker: "w-book", name: "Alex's MacBook Pro", heavy: true, slots: 2 },
+  { worker: "w-mini", name: "studio-mini", heavy: true, slots: 2 },
   { worker: "w-air", name: "Alex's MacBook Air", heavy: false, slots: 2 },
   { worker: "w-dev", name: "devbox", heavy: true, slots: 4 },
 ];
@@ -19,7 +19,16 @@ describe("heavyHostChoices (X144)", () => {
     ]);
   });
 
-  it("offers the session's own host alone when its central host knows no worker settings", () => {
+  it("leaves out the session's host by its place in the list, whatever the app calls it", () => {
+    expect(heavyHostChoices(settings, "This Mac")).toEqual([
+      { value: null, label: "Any free host" },
+      { value: "this", label: "This Mac" },
+      { value: "w-mini", label: "studio-mini" },
+      { value: "w-dev", label: "devbox" },
+    ]);
+  });
+
+  it("offers the session's own host alone when its host knows no worker settings", () => {
     expect(heavyHostChoices(null, "studio-mini")).toEqual([
       { value: null, label: "Any free host" },
       { value: "this", label: "studio-mini" },
@@ -42,7 +51,7 @@ describe("heavyHostLabel (X144)", () => {
 
 describe("runOnChoices (X144)", () => {
   it("offers a waiting job the other hosts only", () => {
-    expect(runOnChoices(heavyHostChoices(settings, "Alex's MacBook Pro"))).toEqual([
+    expect(runOnChoices(heavyHostChoices(settings, "This Mac"))).toEqual([
       { value: "w-mini", label: "studio-mini" },
       { value: "w-dev", label: "devbox" },
     ]);

@@ -135,7 +135,8 @@ impl Line {
     /// which reach the command only, never `timeout` or `moonlet exec`
     /// itself.
     pub fn exec_args(&self) -> String {
-        let on = self.host.iter().map(|h| format!("--on {} ", quote(h)));
+        // `--on=`, so a value that starts with `-` stays the value.
+        let on = self.host.iter().map(|h| format!("--on={} ", quote(h)));
         let env = self
             .assigns
             .iter()
@@ -1162,11 +1163,9 @@ pub fn ranked(candidates: &[Candidate], os: HeavyOs, cloud_first: bool) -> Vec<&
         };
         if mine >= OVERLOADED && out.iter().any(lighter) {
             let host = out.remove(own);
-            // After the last other host with a free slot.
-            let at = out
-                .iter()
-                .rposition(|c| c.kind == Kind::Linked && c.has_room())
-                .map_or(own, |i| i + 1);
+            // After the last lighter host, so a host whose load is not
+            // known still comes after the session's.
+            let at = out.iter().rposition(lighter).map_or(own, |i| i + 1);
             out.insert(at, host);
         }
     }
@@ -1381,7 +1380,7 @@ mod tests {
     #[test]
     fn wrapped_lines_parse_into_the_command_and_what_runs_around_it() {
         let ok = |s: &str| Ok::<String, String>(s.to_string());
-        let rows: [(&str, Result<String, String>); 31] = [
+        let rows: [(&str, Result<String, String>); 32] = [
             ("pnpm test", ok("M -- pnpm test")),
             ("cd web && pnpm test", ok("cd ./web && M -- pnpm test")),
             ("cd /w/shop/web && pnpm test", ok("cd /w/shop/web && M -- pnpm test")),
@@ -1421,15 +1420,17 @@ mod tests {
             ("timeout -s KILL 5 pnpm test", ok("M -- timeout -s KILL 5 pnpm test")),
             // X144: `MOONLET_HOST` names the host; moonlet reads it and
             // never passes it to the command.
-            ("MOONLET_HOST=devbox pnpm test", ok("M --on devbox -- pnpm test")),
-            ("env MOONLET_HOST=devbox pnpm test", ok("M --on devbox -- pnpm test")),
+            ("MOONLET_HOST=devbox pnpm test", ok("M --on=devbox -- pnpm test")),
+            ("env MOONLET_HOST=devbox pnpm test", ok("M --on=devbox -- pnpm test")),
             (
                 "CI=1 MOONLET_HOST=\"Alex's MacBook Pro\" pnpm test 2>&1 | tail -5",
-                ok("M --on 'Alex'\\''s MacBook Pro' --env CI=1 -- pnpm test 2>&1 | tail -5"),
+                ok("M --on='Alex'\\''s MacBook Pro' --env CI=1 -- pnpm test 2>&1 | tail -5"),
             ),
+            // A value that starts with `-` stays the value.
+            ("MOONLET_HOST=--help pnpm test", ok("M --on=--help -- pnpm test")),
             (
                 "cd web && MOONLET_HOST=studio-mini timeout 600 pnpm test",
-                ok("cd ./web && timeout 600 M --on studio-mini -- pnpm test"),
+                ok("cd ./web && timeout 600 M --on=studio-mini -- pnpm test"),
             ),
         ];
         for (line, want) in rows {
@@ -1948,6 +1949,15 @@ mod tests {
         assert_eq!(
             pick(&[book.clone(), quiet("studio-mini")], HeavyOs::Any, false).map(|c| c.id.as_str()),
             Some("macbook")
+        );
+        // Placed with a command ahead that takes the lighter host's one
+        // free slot: the session's host, which has room, takes it, not a
+        // host whose load is not known.
+        let one = Candidate { slots: 1, ..mac("light", 0.2, 10, 0) };
+        let hosts = [book.clone(), one, quiet("quiet")];
+        assert_eq!(
+            place(&hosts, HeavyOs::Any, false, &[vec!["light".to_string()]], S, S * 60),
+            Placement::Run(&hosts[0])
         );
         let full = Candidate { used: 2, ..book };
         assert_eq!(

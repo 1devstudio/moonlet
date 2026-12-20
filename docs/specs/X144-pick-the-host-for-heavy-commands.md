@@ -60,6 +60,7 @@ The account has the central host `studio-mini` (10 cores), `Alex's MacBook Pro` 
   (core `picks_as_in_the_load_table`. The daemon tests run every host on one machine at one load, so they cannot set loads apart; the daemon passes each host's load to this order unchanged.)
 - [x] A host that has not said its load ranks after every host with a known load in step 4, and never makes the session's host give way in step 3. (core `a_host_with_no_known_load_never_takes_the_session_hosts_command`)
 - [ ] A linked worker whose last ping is older than 30 s counts as having no known load.
+- [ ] Later: a member reached through the central host (`worker.peers`) that has not said its load yet arrives as load 0, since `WorkerStatus.load` has no "unknown"; carrying the unknown needs a protocol change that older hosts can read.
 - [ ] When the session's host gives way, the job keeps why: "less loaded than Alex's MacBook Pro (0.2 vs 3.1 per core)". The Jobs tab shows it under the job's host, and `moonlet exec`'s first line stays `moonlet: running on studio-mini`. (`a_job_sent_away_by_load_says_why`)
 
 ### Naming the host in the command
@@ -81,7 +82,7 @@ The account has the central host `studio-mini` (10 cores), `Alex's MacBook Pro` 
 
 ### Choosing the host for a session
 
-- [x] A session has an optional **host for heavy commands**, `null` by default: a worker id, a host's name, or `this` for the session's own. It is set in the Jobs tab's header (**Heavy commands run on**) with `session.set_heavy_host {session, host}`, and `session.list` shows it as `heavy_host`. (`a_sessions_host_takes_its_commands`)
+- [x] A session has an optional **host for heavy commands**, `null` by default: a worker id, a host's name, or `this` for the session's own. It is set in the Jobs tab's header (**Heavy commands run on**) with `session.set_heavy_host {session, host}`, and `session.list` shows it as `heavy_host`. The Jobs tab shows once the session has a job; before that, the composer's picker (later) is where it is chosen. For a session on another member, the call is passed on to that member, for that session only (X72). (`a_sessions_host_takes_its_commands`, `a_request_passed_on_reaches_only_its_sessions_chats_and_worktree`)
 - [x] A session's host for heavy commands is the chosen host for each of its routed commands that names none. A line's `MOONLET_HOST` wins over it, so the agent can still send one command elsewhere. It is tried, waits and falls back exactly as a named host. (`a_sessions_host_takes_its_commands`)
 - [x] The picker lists "Any free host", the session's own host, then the members that take other hosts' heavy commands, from the session's host's `worker.settings`. A host chosen earlier that no longer takes them stays shown, marked "does not take heavy commands now", and commands fall back as above. Whether a listed host approved the project or runs its `os` is checked when a command runs. (Vitest `heavyHost.test.ts`)
 - [x] Only the app, a paired desktop and the phone set it: each is the user. The `moonlet` CLI is refused with `forbidden`, so an agent chooses per command, in the line, where the user sees it in the chat. (`only_an_app_sets_a_sessions_heavy_host`)
@@ -98,7 +99,7 @@ The account has the central host `studio-mini` (10 cores), `Alex's MacBook Pro` 
 
 ## UI
 
-- **Jobs tab header:** "Heavy commands run on [Any free host ▾]", in the empty tab too. The menu lists "Any free host", the session's host and the members that take other hosts' heavy commands.
+- **Jobs tab header:** "Heavy commands run on [Any free host ▾]", above the session's jobs. The menu lists "Any free host", the session's host and the members that take other hosts' heavy commands.
 - **Composer (later):** the same menu under **Run heavy commands in the cloud**.
 - **Job row and detail:** where it ran and why: "less loaded than …", "the agent chose it", "the session runs heavy commands on …", "you moved it", "devbox had no free slot for a minute, so picked by load".
 - **Waiting job:** **Run on…** beside **Run on <session host> now** and **Stop**, for a job waiting for a slot.

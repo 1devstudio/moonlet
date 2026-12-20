@@ -4,12 +4,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, Check, ChevronLeft, Circle, Cloud, Copy, Cpu, Laptop, LoaderCircle, RotateCw, Server } from "lucide-react";
 import { copyJobOutput, openJobTab, stopJob } from "../lib/actions";
-import { rpc } from "../lib/daemon";
+import { onDaemonEvent, rpc } from "../lib/daemon";
 import { type JobIcon, type JobTone, type OutputLine, chipFromJob, going, jobRowLine, jobStateLine, jobWaitNote, jobsSummary, dur, LINES_SHOWN, lineKey, outputCount, outputEnd, outputShown, phaseList, stayedLine, stderrCount, workerLine } from "../lib/jobs";
 import { loadOutput, useJobs, useSessionStayed } from "../lib/jobsStore";
 import { startupCard, type StartupCard } from "../lib/cloudMachines";
 import { useCloud } from "../lib/cloudStore";
-import { M, type Job, type JobStayed, type Session, type WorkerSettingsEntry } from "../lib/protocol";
+import { EV, M, type Job, type JobStayed, type Session, type WorkerSettingsEntry } from "../lib/protocol";
 import { heavyHostChoices, heavyHostLabel, runOnChoices, type HeavyHostChoice } from "../lib/heavyHost";
 import { clock } from "../lib/subagents";
 import { useNow } from "../lib/useNow";
@@ -152,7 +152,22 @@ function useHeavyHosts(host: string): HeavyHostChoice[] {
   const own = useStore((s) => s.hosts[host]?.label) ?? "this Mac";
   const [settings, setSettings] = useState<WorkerSettingsEntry[] | null>(null);
   useEffect(() => {
-    void rpc<WorkerSettingsEntry[]>(host, M.workerSettings).then(setSettings, () => setSettings(null));
+    // Answers from a host switched away from are dropped.
+    let live = true;
+    setSettings(null);
+    const read = () =>
+      void rpc<WorkerSettingsEntry[]>(host, M.workerSettings).then(
+        (s) => live && setSettings(s),
+        () => live && setSettings(null),
+      );
+    read();
+    const off = onDaemonEvent((e) => {
+      if (e.host === host && e.name === EV.workerSettingsChanged) read();
+    });
+    return () => {
+      live = false;
+      void off.then((f) => f());
+    };
   }, [host]);
   return useMemo(() => heavyHostChoices(settings, own), [settings, own]);
 }

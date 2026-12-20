@@ -13,12 +13,14 @@ export interface HeavyHostChoice {
 
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
-/** "Any free host", the session's own host (`own`, by name), then the other
- *  members that take other hosts' heavy commands, from `worker.settings`;
+/** "Any free host", the session's own host (`own`, as the app names it),
+ *  then the other members that take other hosts' heavy commands, from the
+ *  session's host's `worker.settings`, which lists that host first (X89);
  *  `null` from a host that knows no such method. */
 export function heavyHostChoices(settings: WorkerSettingsEntry[] | null, own: string): HeavyHostChoice[] {
   const others = (settings ?? [])
-    .filter((w) => w.heavy && !same(w.name, own))
+    .slice(1)
+    .filter((w) => w.heavy)
     .map((w) => ({ value: w.worker, label: w.name }));
   return [{ value: null, label: "Any free host" }, { value: "this", label: own }, ...others];
 }
