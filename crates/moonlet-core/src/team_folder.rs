@@ -113,6 +113,14 @@ fn log_day(path: &str) -> Option<&str> {
     }
 }
 
+/// Whether `path` is a teammate's day log, `<id>/memory/log/<day>.md`:
+/// met on two hosts at once, it keeps the lines of both (X127). A line
+/// removed on one host comes back from the other, so a secret written
+/// into a log goes only with a purge.
+pub fn is_day_log(path: &str) -> bool {
+    log_day(path).is_some()
+}
+
 /// How many whole days before `now_ms` day `day` began, in UTC.
 fn age_days(day: &str, now_ms: u64) -> Option<u64> {
     const DAY_MS: u64 = 86_400_000;
@@ -908,6 +916,52 @@ mod tests {
                 assert_eq!(host.read(&memory), Some(format!("{marker}# Mira\nair's line\n")));
                 assert_eq!(host.read(copies[0]).as_deref(), Some("# Mira\nbook's line\n"));
             }
+        }
+
+        /// The MacBook, Mira's old home, has not heard that her home moved
+        /// to the Air: both write her day log before either round.
+        fn moved_home_with_a_log(log: &str, first: &str) -> (Central, Host, Host, u64) {
+            let (mut c, at) = (Central::new(), now());
+            let mut book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+            book.write(log, first);
+            book.round_at(&mut c, at).unwrap();
+            let mut air = Host::new("air.cccccc", authors("air", "air", &["book", "air"]));
+            air.round_at(&mut c, at + 1).unwrap();
+            assert_eq!(air.read(log).as_deref(), Some(first));
+            c.authors = authors("mini", "air", &["book", "air"]);
+            (c, book, air, at)
+        }
+
+        #[test]
+        fn a_day_log_written_on_two_hosts_keeps_the_lines_of_both_and_a_line_removed_on_one_comes_back() {
+            let log = format!("{ID}/memory/log/{}.md", day_ago(now(), 0));
+            let (mut c, mut book, mut air, at) = moved_home_with_a_log(&log, "- 09:00 started\n- 09:30 secret: hunter2\n");
+            // The MacBook removes a line and adds one; the Air adds its own.
+            book.write(&log, "- 09:00 started\n- 10:00 book's line\n");
+            air.write(&log, "- 09:00 started\n- 09:30 secret: hunter2\n- 11:00 air's line\n");
+            air.round_at(&mut c, at + 2).unwrap();
+            book.round_at(&mut c, at + 3).unwrap();
+            air.round_at(&mut c, at + 4).unwrap();
+            // Merged into the MacBook's edit, the later: each line only the
+            // Air has goes after the line it followed there.
+            let both = "- 09:00 started\n- 09:30 secret: hunter2\n- 11:00 air's line\n- 10:00 book's line\n";
+            assert_eq!(book.read(&log).as_deref(), Some(both));
+            assert_eq!(air.read(&log).as_deref(), Some(both));
+            assert!(c.paths().iter().all(|p| !p.contains("/conflicts/")), "nothing set aside: {:?}", c.paths());
+        }
+
+        #[test]
+        fn a_day_log_past_the_merges_line_cap_is_set_aside_not_merged() {
+            let log = format!("{ID}/memory/log/{}.md", day_ago(now(), 0));
+            let long: String = (0..5_001).map(|n| format!("- line {n}\n")).collect();
+            let (mut c, mut book, mut air, at) = moved_home_with_a_log(&log, &long);
+            book.write(&log, &format!("{long}- book's line\n"));
+            air.write(&log, &format!("{long}- air's line\n"));
+            air.round_at(&mut c, at + 2).unwrap();
+            book.round_at(&mut c, at + 3).unwrap();
+            let copies: Vec<String> = c.paths().into_iter().filter(|p| p.starts_with(&format!("{ID}/conflicts/"))).collect();
+            assert_eq!(copies.len(), 1, "{:?}", c.paths());
+            assert_eq!(c.head.files[&log].blob, Some(sha(format!("{long}- book's line\n").as_bytes())), "the later edit is kept whole");
         }
 
         #[test]

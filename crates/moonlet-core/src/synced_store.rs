@@ -143,7 +143,7 @@ pub const TEAM: FolderKind = FolderKind {
     key_of: crate::team_folder::teammate_of,
     content_cap: TEAM_CAP,
     switch: Switch::TeamSync,
-    merges_lines: |_| false,
+    merges_lines: crate::team_folder::is_day_log,
     keeps_days: false,
     called: "this teammate's folder",
     shape: crate::synced_folder::Shape { max_depth: 5, max_files: crate::synced_folder::MAX_FILES, aside_dir: crate::team_folder::aside_dir, folds_case: true },
