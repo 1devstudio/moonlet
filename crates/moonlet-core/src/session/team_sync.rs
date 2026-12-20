@@ -446,6 +446,24 @@ mod tests {
         assert_eq!(counts(&h), before);
     }
 
+    /// X127: with team sync on, a teammate's memory listed on a host that
+    /// is not its home makes its folders there but no empty `MEMORY.md`:
+    /// the sync would offer it as an edit over its home's. Its home makes
+    /// one.
+    #[tokio::test]
+    async fn a_host_that_is_not_a_teammates_home_makes_no_empty_memory_md() {
+        let h = hosts().await;
+        let noa = hire(&h.book, "Noa");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let memory = |m: &SessionManager| m.team_root().join(&noa.id).join("memory/MEMORY.md");
+        h.air.team_memory(&noa.id).unwrap();
+        assert!(h.air.team_root().join(&noa.id).join("memory/log").is_dir());
+        assert!(!memory(&h.air).exists(), "no MEMORY.md on the Air");
+        h.book.team_memory(&noa.id).unwrap();
+        assert_eq!(std::fs::read_to_string(memory(&h.book)).unwrap(), "");
+    }
+
     fn routine(name: &str, at: &str) -> moonlet_proto::types::Routine {
         moonlet_proto::types::Routine {
             id: String::new(),
