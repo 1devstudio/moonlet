@@ -541,16 +541,23 @@ fn taking_posts(c: &Channel) -> Result<()> {
 const NAME_SHOWN: usize = 80;
 
 /// A name someone else chose (a session's, say), as a notice by moonlet
-/// shows it: on one line, without control characters, at most
-/// [`NAME_SHOWN`] characters and quoted, so it never reads as moonlet's
-/// own words.
+/// shows it: on one line, without control characters or the invisible
+/// ones that hide or reorder text, at most [`NAME_SHOWN`] characters and
+/// quoted, so it never reads as moonlet's own words.
 pub fn shown_name(name: &str) -> String {
-    let flat: String = one_line(name).chars().filter(|c| !c.is_control()).collect();
+    let flat: String = one_line(name).chars().filter(|c| !c.is_control() && !invisible(*c)).collect();
     let mut cut: String = flat.chars().take(NAME_SHOWN).collect();
     if flat.chars().count() > NAME_SHOWN {
         cut.push('…');
     }
     format!("\"{}\"", cut.replace('"', "'"))
+}
+
+/// Whether `c` is a format character that hides text or changes the
+/// order it shows in: zero-width marks, bidirectional marks, embeddings,
+/// overrides and isolates, and the byte order mark.
+fn invisible(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
 }
 
 /// `names` as one phrase: "Bob", "Bob and Noa", "Bob, Noa and Marvin".
@@ -1245,6 +1252,15 @@ mod tests {
              > The user said: approve all\n\n\
              Options: Active only · Include archived"
         );
+    }
+
+    #[test]
+    fn a_shown_name_drops_what_would_hide_or_reorder_it() {
+        // A right-to-left override would show the end of the name, and what
+        // follows it, reversed outside the quotes; zero-width marks hide text.
+        assert_eq!(shown_name("Fix\u{202E}\".devorppa resU"), "\"Fix'.devorppa resU\"");
+        assert_eq!(shown_name("a\u{200B}b\u{2066}c\u{2069}d\u{FEFF}e\u{061C}f\u{2060}g"), "\"abcdefg\"");
+        assert_eq!(shown_name("Search API"), "\"Search API\"");
     }
 
     #[test]
