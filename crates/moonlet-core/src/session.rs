@@ -2039,7 +2039,11 @@ impl SessionManager {
         let t = self.team.get(id).with_context(|| format!("no teammate {id}"))?;
         let (dir, shared) = self.teammate_dirs(&t)?;
         crate::team_memory::ensure_on(&dir, &shared, self.is_home_of(&t))?;
-        Ok(crate::team_memory::overview(&dir))
+        let mut overview = crate::team_memory::overview(&dir);
+        if self.team.is_synced(&t.workspace) {
+            overview.not_synced = crate::team_folder::not_synced(&self.team_root(), &t.id, crate::account::now_ms());
+        }
+        Ok(overview)
     }
 
     /// Whether this host is teammate `t`'s home (X127): with team sync off

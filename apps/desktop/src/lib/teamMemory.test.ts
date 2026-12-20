@@ -35,6 +35,12 @@ describe("memoryRows", () => {
   it("lists topic notes by their name", () => {
     expect(memoryRows(overview, "2026-12-04", "2026-12-03").notes).toEqual([{ path: "notes/releases.md", label: "releases", sub: "640 characters" }]);
   });
+
+  it("lists what the teammate's folder keeps on this host, by path, and nothing when the daemon names none", () => {
+    const kept = { ...overview, not_synced: [".claude/", "memory/log/2020-01-01.md", "notes/café.md"] };
+    expect(memoryRows(kept, "2026-12-04", "2026-12-03").notSynced).toEqual([".claude/", "memory/log/2020-01-01.md", "notes/café.md"]);
+    expect(memoryRows(overview, "2026-12-04", "2026-12-03").notSynced).toEqual([]);
+  });
 });
 
 describe("sizes", () => {

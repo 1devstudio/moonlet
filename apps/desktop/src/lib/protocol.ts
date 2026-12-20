@@ -1122,6 +1122,10 @@ export interface MemoryOverview {
   nights: string[];
   /** `MEMORY.md` as it was before the last night. */
   last_night?: string | null;
+  /** With team sync on: what the teammate's folder keeps on this host and
+   *  never sends (off the allow list, a name not in ASCII, a day log past 90
+   *  days), by path in the folder; a folder ends in `/`. */
+  not_synced?: string[];
 }
 
 export interface MemoryHit {

@@ -119,6 +119,15 @@ export function Memory({ host, t }: { host: string; t: Teammate }) {
             <Section title="Topic notes" hint={`Longer notes ${t.name} reads when a task needs them.`}>
               <Files rows={rows.notes} onOpen={open} none="No notes yet" />
             </Section>
+            {rows.notSynced.length > 0 && (
+              <Section title="Not synced" hint={`Kept on this Mac only: other hosts never get these files of ${t.name}'s folder.`}>
+                <Card>
+                  {rows.notSynced.map((path) => (
+                    <Row key={path} label={path} />
+                  ))}
+                </Card>
+              </Section>
+            )}
           </>
         )
       )}

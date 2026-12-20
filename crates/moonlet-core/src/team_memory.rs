@@ -1867,6 +1867,7 @@ pub fn overview(dir: &Path) -> MemoryOverview {
         notes: md_files(&m, "notes").into_iter().map(|(n, c)| file(format!("notes/{n}"), c, None)).collect(),
         last_night: nights.first().map(|day| read_or_empty(&m, &format!("history/{day}/{OWN}"))),
         nights,
+        not_synced: Vec::new(),
     }
 }
 

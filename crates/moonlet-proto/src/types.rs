@@ -1228,6 +1228,11 @@ pub struct MemoryOverview {
     /// `MEMORY.md` as it was before the last night.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_night: Option<String>,
+    /// With team sync on (X127), what the teammate's folder keeps on this
+    /// host and does not sync, by its path in the folder; a folder ends in
+    /// `/`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_synced: Vec<String>,
 }
 
 /// A line of a teammate's memory that a search found (X133).
