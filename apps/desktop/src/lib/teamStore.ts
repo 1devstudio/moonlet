@@ -3,10 +3,10 @@
 
 import { create } from "zustand";
 import { onDaemonEvent, rpc } from "./daemon";
-import { EV, M, type BoardAsk, type SettingsAsk, type MemoryHit, type MemoryOverview, type Session, type TeamAsk, type TeamEvent, type TeamHire, type Teammate } from "./protocol";
+import { EV, M, type LinkInfo, type TeamMoved, type BoardAsk, type SettingsAsk, type MemoryHit, type MemoryOverview, type Session, type TeamAsk, type TeamEvent, type TeamHire, type Teammate } from "./protocol";
 import type { FileRead } from "./teamMemory";
 import { errorToast, toast, useStore } from "./store";
-import { type TeamPatch, patched, stopTargets } from "./team";
+import { type TeamPatch, moveFailed, patched, stopTargets } from "./team";
 
 interface TeamState {
   /** Teammates per host, in the order hired. */
@@ -169,6 +169,21 @@ export async function confirmHome(host: string, t: Pick<Teammate, "id">, epoch: 
     errorToast(e);
   }
   await loadTeam(host);
+}
+
+/** Moves teammate `t`, as `host` lists it, to `host`'s Mac (X127): asked
+ *  of the central host `central` with the home number the app saw. Says
+ *  the answer's note (the old home offline) as given; a home that changed
+ *  meanwhile is read again and said so. */
+export async function moveTeammateHere(host: string, central: string, t: Pick<Teammate, "id" | "name" | "home_epoch">) {
+  try {
+    const link = await rpc<LinkInfo>(host, M.linkGet);
+    const moved = await rpc<TeamMoved>(central, M.teamMoveHome, { teammate: t.id, to: link.worker.id, epoch: t.home_epoch ?? 0 });
+    if (moved.note) toast(moved.note);
+  } catch (e) {
+    toast(moveFailed(e, t.name), "error");
+  }
+  await Promise.all([...new Set([host, central])].map(loadTeam));
 }
 
 /** Starts the teammate's chat when it has none, and returns its terminal. */
