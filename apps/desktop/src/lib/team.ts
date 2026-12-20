@@ -382,8 +382,14 @@ export function moveFailed(e: unknown, name: string): string {
  *  (X127, X141); null for one that runs here, and for a hire. */
 export const askHome = (ask: SettingsAsk): string | null => (ask.home_name ? `Runs on ${ask.home_name}. Its access is changed there or on the central host.` : null);
 
-/** A change `team.update` takes. */
-export type TeamPatch = { id: string } & Partial<Pick<Teammate, "name" | "role" | "instructions" | "mode" | "project_ids" | "all_projects" | "paused" | "board_changes" | "approves_sessions" | "edits_team" | "chat_mode" | "write_dirs" | "connectors" | "reports_to" | "routines" | "max_sessions" | "spend_per_day">> & { raise_today?: number };
+/** A change `team.update` takes. `routine` adds (an empty id) or changes
+ *  one routine by its id, and `delete_routine` deletes one: a synced
+ *  teammate's routines change one at a time (X127). */
+export type TeamPatch = { id: string } & Partial<Pick<Teammate, "name" | "role" | "instructions" | "mode" | "project_ids" | "all_projects" | "paused" | "board_changes" | "approves_sessions" | "edits_team" | "chat_mode" | "write_dirs" | "connectors" | "reports_to" | "routines" | "max_sessions" | "spend_per_day">> & { raise_today?: number; routine?: Routine; delete_routine?: string };
+
+/** Whether teammate `t` is of a workspace whose team is the same on every
+ *  host (X127): only then does it have a home, or wait for one. */
+export const isSynced = (t: Pick<Teammate, "home" | "home_wait">): boolean => t.home != null || t.home_wait != null;
 
 /** Who approves what the teammate's sessions ask (X137): the user, or the
  *  teammate's own chat. */
@@ -412,8 +418,6 @@ export function projectSwitches(t: Teammate, projects: readonly { id: string; na
   });
 }
 
-/** The team with `patch` applied to its teammate: the app shows a change
- *  before the daemon confirms it, so two quick changes do not undo each other. */
 /** Dollars as the user reads them: `$20`, or `$4.12` when there are cents. */
 export const dollars = (usd: number): string => (Number.isInteger(usd) ? `$${usd}` : `$${usd.toFixed(2)}`);
 
@@ -480,14 +484,25 @@ export function routineOf(f: RoutineForm, on = true): Routine | null {
   return { id: f.id, name: f.name.trim(), on, when, text: f.text.trim(), working_days: f.workingDays };
 }
 
-/** The teammate's routines with `r` added, or put in place of the one it edits. */
+/** The teammate's routines with `r` added, or put in place of the one it
+ *  edits. A synced teammate's goes alone, by its id (X127): the whole list
+ *  as this app last read it would delete one another host made since. */
 export function withRoutine(t: Teammate, r: Routine): TeamPatch {
   const all = t.routines ?? [];
-  return { id: t.id, routines: r.id && all.some((o) => o.id === r.id) ? all.map((o) => (o.id === r.id ? { ...r, on: o.on } : o)) : [...all, r] };
+  const was = r.id ? all.find((o) => o.id === r.id) : undefined;
+  const made = was ? { ...r, on: was.on } : r;
+  if (isSynced(t)) return { id: t.id, routine: made };
+  return { id: t.id, routines: was ? all.map((o) => (o.id === r.id ? made : o)) : [...all, r] };
 }
 
-export const withoutRoutine = (t: Teammate, id: string): TeamPatch => ({ id: t.id, routines: (t.routines ?? []).filter((r) => r.id !== id) });
-export const routineSwitched = (t: Teammate, id: string, on: boolean): TeamPatch => ({ id: t.id, routines: (t.routines ?? []).map((r) => (r.id === id ? { ...r, on } : r)) });
+export const withoutRoutine = (t: Teammate, id: string): TeamPatch => (isSynced(t) ? { id: t.id, delete_routine: id } : { id: t.id, routines: (t.routines ?? []).filter((r) => r.id !== id) });
+
+export function routineSwitched(t: Teammate, id: string, on: boolean): TeamPatch {
+  const all = t.routines ?? [];
+  const r = all.find((o) => o.id === id);
+  if (isSynced(t) && r) return { id: t.id, routine: { ...r, on } };
+  return { id: t.id, routines: all.map((o) => (o.id === id ? { ...o, on } : o)) };
+}
 
 /** The picks of a limit: the design's two, the teammate's own when it is
  *  neither, and No limit (0). */
@@ -520,7 +535,20 @@ export function teammateNotice(t: Teammate): string | null {
   return null;
 }
 
-export const patched = (team: readonly Teammate[], patch: TeamPatch): Teammate[] => team.map((t) => (t.id === patch.id ? { ...t, ...patch } : t));
+/** The team with `patch` applied to its teammate: the app shows a change
+ *  before the daemon confirms it, so two quick changes do not undo each
+ *  other. One routine changes in place, or goes; one added waits for the
+ *  daemon's id. */
+export function patched(team: readonly Teammate[], patch: TeamPatch): Teammate[] {
+  const { routine, delete_routine, raise_today: _, ...fields } = patch;
+  return team.map((t) => {
+    if (t.id !== patch.id) return t;
+    let routines = fields.routines ?? t.routines;
+    if (delete_routine !== undefined) routines = (routines ?? []).filter((r) => r.id !== delete_routine);
+    if (routine?.id) routines = (routines ?? []).map((r) => (r.id === routine.id ? routine : r));
+    return { ...t, ...fields, ...(routines !== undefined && { routines }) };
+  });
+}
 
 /** The mode the Profile shows: a teammate hired with none has its sessions
  *  run in Manual at most. */
