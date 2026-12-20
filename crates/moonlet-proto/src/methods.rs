@@ -167,6 +167,16 @@ pub const CHANNEL_DECIDE: &str = "channel.decide";
 pub const CHANNEL_PINNED: &str = "channel.pinned";
 /// [`ChannelMarkRead`] → `{}`: the user read a channel up to a post (X145).
 pub const CHANNEL_MARK_READ: &str = "channel.mark_read";
+/// [`ChannelUploadBegin`] → [`ChannelUploadBegun`]: starts sending a file
+/// to attach, or says it is stored already (X145).
+pub const CHANNEL_UPLOAD_BEGIN: &str = "channel.upload_begin";
+/// [`ChannelUploadPart`] → `{received}`.
+pub const CHANNEL_UPLOAD_PART: &str = "channel.upload_part";
+/// [`ChannelUploadId`] → `ChannelFile`: checks the size and the hash.
+pub const CHANNEL_UPLOAD_FINISH: &str = "channel.upload_finish";
+/// [`ChannelAttachment`] → [`ChannelAttachmentPart`]: a part of a file one
+/// of the channel's posts names (X145).
+pub const CHANNEL_ATTACHMENT: &str = "channel.attachment";
 /// A teammate's chat allows or refuses a permission request of one of its
 /// sessions (X137): `TeamPermission` → `{}`. The teammate's own chat only.
 pub const TEAM_PERMISSION: &str = "team.permission";
@@ -2389,6 +2399,59 @@ pub struct ChannelPost {
     pub to: Vec<String>,
     #[serde(default)]
     pub options: Vec<String>,
+    /// Stored files, by hash, with the name the post shows.
+    #[serde(default)]
+    pub files: Vec<ChannelFileRef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelFileRef {
+    pub sha256: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelUploadBegin {
+    pub workspace: String,
+    pub name: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelUploadBegun {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload: Option<String>,
+    pub have: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelUploadPart {
+    pub upload: String,
+    pub offset: u64,
+    /// Base64, at most 4 MiB once decoded.
+    pub data: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelUploadId {
+    pub upload: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelAttachment {
+    /// The channel's id.
+    pub id: String,
+    pub sha256: String,
+    #[serde(default)]
+    pub offset: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelAttachmentPart {
+    /// Base64, at most 4 MiB once decoded.
+    pub data: String,
+    pub size: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

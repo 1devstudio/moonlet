@@ -6,7 +6,10 @@ use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
 use moonlet_proto::methods::{ChannelCreate, ChannelPost};
-use moonlet_proto::types::{Answer, Author, Channel, ChannelPinned, ChannelRow, ChannelState, ChannelStateWord, DecisionState, Post, PostKind};
+use moonlet_proto::types::{Answer, Author, Channel, ChannelFile, ChannelPinned, ChannelRow, ChannelState, ChannelStateWord, DecisionState, Post, PostKind};
+
+/// The most files of a post.
+pub const FILES_PER_POST: usize = 10;
 
 /// The most bytes of a post's text.
 pub const POST_MAX: usize = 16 * 1024;
@@ -94,12 +97,15 @@ impl Channels {
     }
 
     /// Adds a post to channel `id` and gives it the next sequence number.
-    pub fn post(&self, id: &str, author: Author, req: ChannelPost, names: &[(String, String)], post_id: String, now: u64) -> Result<Post> {
+    pub fn post(&self, id: &str, author: Author, req: ChannelPost, names: &[(String, String)], files: Vec<ChannelFile>, post_id: String, now: u64) -> Result<Post> {
         if req.text.len() > POST_MAX {
             bail!("a post is at most 16 KiB");
         }
-        if req.text.trim().is_empty() {
+        if req.text.trim().is_empty() && files.is_empty() {
             bail!("a post needs text");
+        }
+        if files.len() > FILES_PER_POST {
+            bail!("a post has at most {FILES_PER_POST} files");
         }
         let kind = req.kind.unwrap_or(PostKind::Message);
         if author == Author::User && matches!(kind, PostKind::SideTalk | PostKind::System) {
@@ -124,6 +130,7 @@ impl Channels {
             options: req.options,
             answer: None,
             decision,
+            files,
             at: now,
         };
         // The post first: a crash before the channel's file is written
@@ -247,6 +254,12 @@ impl Channels {
         })
     }
 
+    /// Whether one of channel `id`'s posts names file `sha256`.
+    pub fn names_file(&self, id: &str, sha256: &str) -> bool {
+        let held = self.held.lock().unwrap();
+        held.iter().any(|h| h.channel.id == id && h.posts.iter().any(|p| p.files.iter().any(|f| f.sha256 == sha256)))
+    }
+
     /// Up to `limit` posts of channel `id` before sequence number `before`
     /// (from the newest when none), of `kinds` (every kind when empty),
     /// oldest first.
@@ -312,9 +325,15 @@ const CHANNEL_FILE: &str = "channel.json";
 const POSTS_FILE: &str = "posts.jsonl";
 
 /// The folders in `dir`, none when it cannot be read.
+/// The folders in `dir` but those whose name starts with a dot, such as the
+/// files' store; none when it cannot be read.
 fn read_dirs(dir: &std::path::Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-    entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect()
+    entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && !e.file_name().to_string_lossy().starts_with('.'))
+        .map(|e| e.path())
+        .collect()
 }
 
 /// The posts in `file`, oldest first. A line that cannot be read is left
@@ -494,7 +513,7 @@ mod tests {
     }
 
     fn said(text: &str, kind: Option<PostKind>) -> ChannelPost {
-        ChannelPost { id: "c1".into(), text: text.into(), kind, to: vec![], options: vec![] }
+        ChannelPost { id: "c1".into(), text: text.into(), kind, to: vec![], options: vec![], files: vec![] }
     }
 
     #[test]
@@ -502,7 +521,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let channels = Channels::load(dir.path().to_path_buf());
         channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
-        let first = channels.post("c1", Author::User, said("@Bob build the search API", None), &[], "p1".into(), 10).unwrap();
+        let first = channels.post("c1", Author::User, said("@Bob build the search API", None), &[], vec![], "p1".into(), 10).unwrap();
         assert_eq!(
             first,
             Post {
@@ -518,12 +537,13 @@ mod tests {
                 task_keys: vec![],
                 answer: None,
                 decision: None,
+                files: vec![],
                 at: 10
             }
         );
         let ask = ChannelPost { options: vec!["Active tasks only".into(), "Include archived".into()], to: vec!["bob".into()], ..said("Should search include archived tasks?", Some(PostKind::Ask)) };
-        assert_eq!(channels.post("c1", Author::User, ask, &[], "p2".into(), 11).unwrap().seq, 2);
-        channels.post("c1", Author::User, said("Search runs on the host.", Some(PostKind::Decision)), &[], "p3".into(), 12).unwrap();
+        assert_eq!(channels.post("c1", Author::User, ask, &[], vec![], "p2".into(), 11).unwrap().seq, 2);
+        channels.post("c1", Author::User, said("Search runs on the host.", Some(PostKind::Decision)), &[], vec![], "p3".into(), 12).unwrap();
         assert_eq!(channels.list(None)[0].last_seq, 3);
 
         let seqs = |posts: Vec<Post>| posts.iter().map(|p| p.seq).collect::<Vec<_>>();
@@ -546,9 +566,9 @@ mod tests {
         let channels = Channels::load(dir.path().to_path_buf());
         channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
         let err = |r: Result<Post>| r.unwrap_err().to_string();
-        assert_eq!(err(channels.post("c1", Author::User, said(&"a".repeat(16 * 1024 + 1), None), &[], "p1".into(), 2)), "a post is at most 16 KiB");
-        assert_eq!(err(channels.post("c1", Author::User, said("  ", None), &[], "p1".into(), 2)), "a post needs text");
-        channels.post("c1", Author::User, said(&"a".repeat(16 * 1024), None), &[], "p1".into(), 2).unwrap();
+        assert_eq!(err(channels.post("c1", Author::User, said(&"a".repeat(16 * 1024 + 1), None), &[], vec![], "p1".into(), 2)), "a post is at most 16 KiB");
+        assert_eq!(err(channels.post("c1", Author::User, said("  ", None), &[], vec![], "p1".into(), 2)), "a post needs text");
+        channels.post("c1", Author::User, said(&"a".repeat(16 * 1024), None), &[], vec![], "p1".into(), 2).unwrap();
     }
 
     #[test]
@@ -557,7 +577,7 @@ mod tests {
         let channels = Channels::load(dir.path().to_path_buf());
         channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
         for kind in [PostKind::SideTalk, PostKind::System] {
-            let err = channels.post("c1", Author::User, said("hi", Some(kind)), &[], "p1".into(), 2).unwrap_err();
+            let err = channels.post("c1", Author::User, said("hi", Some(kind)), &[], vec![], "p1".into(), 2).unwrap_err();
             assert_eq!(err.to_string(), "the user does not post that kind");
         }
     }
@@ -567,7 +587,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let channels = Channels::load(dir.path().to_path_buf());
         channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
-        channels.post("c1", Author::User, said("one", None), &[], "p1".into(), 2).unwrap();
+        channels.post("c1", Author::User, said("one", None), &[], vec![], "p1".into(), 2).unwrap();
         // A crash in the middle of the next post's line.
         let file = dir.path().join("ws1/c1/posts.jsonl");
         let mut torn = std::fs::read(&file).unwrap();
@@ -575,7 +595,7 @@ mod tests {
         std::fs::write(&file, torn).unwrap();
 
         let again = Channels::load(dir.path().to_path_buf());
-        assert_eq!(again.post("c1", Author::User, said("two", None), &[], "p3".into(), 3).unwrap().seq, 2);
+        assert_eq!(again.post("c1", Author::User, said("two", None), &[], vec![], "p3".into(), 3).unwrap().seq, 2);
         let texts = |c: &Channels| c.read("c1", None, &[], 50).unwrap().into_iter().map(|p| p.text).collect::<Vec<_>>();
         assert_eq!(texts(&Channels::load(dir.path().to_path_buf())), ["one", "two"]);
     }
@@ -590,7 +610,7 @@ mod tests {
         let channels = Channels::load(dir.path().to_path_buf());
         channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
         let ask = ChannelPost { options: vec!["Active tasks only".into(), "Include archived".into()], ..said("Should search include archived tasks?", Some(PostKind::Ask)) };
-        channels.post("c1", bob(), ask, &[], "p1".into(), 2).unwrap();
+        channels.post("c1", bob(), ask, &[], vec![], "p1".into(), 2).unwrap();
         let err = |r: Result<Post>| r.unwrap_err().to_string();
 
         assert_eq!(err(channels.answer("c1", "p1", Author::User, Some("Everything".into()), None, 3)), "Everything is not one of its options");
@@ -614,8 +634,8 @@ mod tests {
         let channels = Channels::load(dir.path().to_path_buf());
         channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
         let to_noa = ChannelPost { to: vec!["noa".into()], ..said("Can you test empty results?", Some(PostKind::Ask)) };
-        channels.post("c1", bob(), to_noa, &[], "p1".into(), 2).unwrap();
-        channels.post("c1", Author::User, said("Ship it", None), &[], "p2".into(), 3).unwrap();
+        channels.post("c1", bob(), to_noa, &[], vec![], "p1".into(), 2).unwrap();
+        channels.post("c1", Author::User, said("Ship it", None), &[], vec![], "p2".into(), 3).unwrap();
         let err = |r: Result<Post>| r.unwrap_err().to_string();
         assert_eq!(err(channels.answer("c1", "p1", Author::User, None, Some("yes".into()), 4)), "it was not asked of you");
         assert_eq!(err(channels.answer("c1", "p2", Author::User, None, Some("yes".into()), 4)), "only an Ask or a Blocker is answered");
@@ -629,9 +649,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let channels = Channels::load(dir.path().to_path_buf());
         channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
-        let proposed = channels.post("c1", bob(), said("Annual plan at 2 months free.", Some(PostKind::Decision)), &[], "p1".into(), 2).unwrap();
+        let proposed = channels.post("c1", bob(), said("Annual plan at 2 months free.", Some(PostKind::Decision)), &[], vec![], "p1".into(), 2).unwrap();
         assert_eq!(proposed.decision, Some(DecisionState::Proposed));
-        channels.post("c1", bob(), said("Titles rank above descriptions.", Some(PostKind::Decision)), &[], "p2".into(), 3).unwrap();
+        channels.post("c1", bob(), said("Titles rank above descriptions.", Some(PostKind::Decision)), &[], vec![], "p2".into(), 3).unwrap();
 
         let recorded = channels.decide("c1", "p1", true, 4).unwrap();
         assert_eq!(recorded.decision, Some(DecisionState::Recorded { by: Author::User, at: 4 }));
@@ -648,9 +668,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let channels = Channels::load(dir.path().to_path_buf());
         channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
-        let mine = channels.post("c1", Author::User, said("One screen, not three.", Some(PostKind::Decision)), &[], "p1".into(), 2).unwrap();
+        let mine = channels.post("c1", Author::User, said("One screen, not three.", Some(PostKind::Decision)), &[], vec![], "p1".into(), 2).unwrap();
         assert_eq!(mine.decision, Some(DecisionState::Recorded { by: Author::User, at: 2 }));
-        assert_eq!(channels.post("c1", Author::User, said("hi", None), &[], "p2".into(), 3).unwrap().decision, None);
+        assert_eq!(channels.post("c1", Author::User, said("hi", None), &[], vec![], "p2".into(), 3).unwrap().decision, None);
     }
 
     fn team() -> Vec<(String, String)> {
@@ -681,6 +701,7 @@ mod tests {
             options: vec![],
             answer: None,
             decision: None,
+            files: vec![],
             at: 1,
         }
     }
@@ -716,12 +737,12 @@ mod tests {
         channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
         assert_eq!(row(&channels), (None, false, 0));
 
-        channels.post("c1", bob(), said("Search API is up.", None), &[], "p1".into(), 2).unwrap();
-        channels.post("c1", bob(), ChannelPost { to: vec!["noa".into()], ..said("Please test it.", Some(PostKind::Ask)) }, &[], "p2".into(), 3).unwrap();
+        channels.post("c1", bob(), said("Search API is up.", None), &[], vec![], "p1".into(), 2).unwrap();
+        channels.post("c1", bob(), ChannelPost { to: vec!["noa".into()], ..said("Please test it.", Some(PostKind::Ask)) }, &[], vec![], "p2".into(), 3).unwrap();
         // An Ask to a teammate is not the user's to answer.
         assert_eq!(row(&channels), (None, false, 2));
 
-        channels.post("c1", bob(), said("Should search include archived tasks?", Some(PostKind::Ask)), &[], "p3".into(), 4).unwrap();
+        channels.post("c1", bob(), said("Should search include archived tasks?", Some(PostKind::Ask)), &[], vec![], "p3".into(), 4).unwrap();
         assert_eq!(row(&channels), (Some(ChannelStateWord::WaitingOnYou), true, 3));
         channels.mark_read("c1", 2).unwrap();
         assert_eq!(row(&channels), (Some(ChannelStateWord::WaitingOnYou), true, 1));
@@ -731,15 +752,15 @@ mod tests {
 
         channels.answer("c1", "p3", Author::User, None, Some("Active only.".into()), 5).unwrap();
         assert_eq!(row(&channels), (None, false, 1));
-        channels.post("c1", bob(), said("Titles first.", Some(PostKind::Decision)), &[], "p4".into(), 6).unwrap();
+        channels.post("c1", bob(), said("Titles first.", Some(PostKind::Decision)), &[], vec![], "p4".into(), 6).unwrap();
         assert_eq!(row(&channels), (Some(ChannelStateWord::WaitingOnYou), true, 2));
         // Posting reads the channel up to the user's post.
-        channels.post("c1", Author::User, said("Approving now.", None), &[], "p5".into(), 7).unwrap();
+        channels.post("c1", Author::User, said("Approving now.", None), &[], vec![], "p5".into(), 7).unwrap();
         assert_eq!(row(&channels), (Some(ChannelStateWord::WaitingOnYou), true, 0));
         channels.decide("c1", "p4", true, 8).unwrap();
         assert_eq!(row(&channels), (None, false, 0));
 
-        channels.post("c1", bob(), said("Done.", Some(PostKind::Done)), &[], "p6".into(), 9).unwrap();
+        channels.post("c1", bob(), said("Done.", Some(PostKind::Done)), &[], vec![], "p6".into(), 9).unwrap();
         // The read position outlives the daemon.
         assert_eq!(row(&Channels::load(dir.path().to_path_buf())), (None, false, 1));
         assert_eq!(channels.mark_read("c9", 1).unwrap_err().to_string(), "no channel c9");
@@ -750,15 +771,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let channels = Channels::load(dir.path().to_path_buf());
         channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
-        channels.post("c1", Author::User, said("Search runs on the host.", Some(PostKind::Decision)), &[], "d1".into(), 2).unwrap();
-        channels.post("c1", bob(), said("No fuzzy matching.", Some(PostKind::Decision)), &[], "d2".into(), 3).unwrap();
-        channels.post("c1", bob(), said("Fuzzy after all.", Some(PostKind::Decision)), &[], "d3".into(), 4).unwrap();
-        channels.post("c1", bob(), said("Titles above descriptions.", Some(PostKind::Decision)), &[], "d4".into(), 5).unwrap();
+        channels.post("c1", Author::User, said("Search runs on the host.", Some(PostKind::Decision)), &[], vec![], "d1".into(), 2).unwrap();
+        channels.post("c1", bob(), said("No fuzzy matching.", Some(PostKind::Decision)), &[], vec![], "d2".into(), 3).unwrap();
+        channels.post("c1", bob(), said("Fuzzy after all.", Some(PostKind::Decision)), &[], vec![], "d3".into(), 4).unwrap();
+        channels.post("c1", bob(), said("Titles above descriptions.", Some(PostKind::Decision)), &[], vec![], "d4".into(), 5).unwrap();
         channels.decide("c1", "d2", true, 6).unwrap();
         channels.decide("c1", "d3", false, 7).unwrap();
-        channels.post("c1", bob(), said("Archived tasks too?", Some(PostKind::Ask)), &[], "a1".into(), 8).unwrap();
-        channels.post("c1", bob(), ChannelPost { to: vec!["noa".into()], ..said("Who reviews pages?", Some(PostKind::Ask)) }, &[], "a2".into(), 9).unwrap();
-        channels.post("c1", bob(), said("Staging is asleep.", Some(PostKind::Blocker)), &[], "b1".into(), 10).unwrap();
+        channels.post("c1", bob(), said("Archived tasks too?", Some(PostKind::Ask)), &[], vec![], "a1".into(), 8).unwrap();
+        channels.post("c1", bob(), ChannelPost { to: vec!["noa".into()], ..said("Who reviews pages?", Some(PostKind::Ask)) }, &[], vec![], "a2".into(), 9).unwrap();
+        channels.post("c1", bob(), said("Staging is asleep.", Some(PostKind::Blocker)), &[], vec![], "b1".into(), 10).unwrap();
         channels.answer("c1", "b1", Author::User, None, Some("Woke it.".into()), 11).unwrap();
 
         let pinned = channels.pinned("c1").unwrap();
@@ -767,6 +788,24 @@ mod tests {
         // Recorded ones only: the proposed d4 and the rejected d3 are not.
         assert_eq!(ids(&pinned.decisions), ["d1", "d2"]);
         assert_eq!(ids(&pinned.open), ["a1", "a2"]);
+    }
+
+    #[test]
+    fn a_post_carries_at_most_10_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let channels = Channels::load(dir.path().to_path_buf());
+        channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
+        let file = |n: usize| ChannelFile { sha256: format!("{n:064x}"), name: format!("shot-{n}.png"), size: 10 };
+        // Files alone make a post.
+        let p = channels.post("c1", Author::User, said("", None), &[], vec![file(1)], "p1".into(), 2).unwrap();
+        assert_eq!(p.files, vec![file(1)]);
+        let err = channels.post("c1", Author::User, said("lots", None), &[], (0..11).map(file).collect(), "p2".into(), 3).unwrap_err();
+        assert_eq!(err.to_string(), "a post has at most 10 files");
+        assert!(channels.names_file("c1", &file(1).sha256));
+        assert!(!channels.names_file("c1", &file(2).sha256));
+        // A store of files beside the channels is not read as a workspace.
+        std::fs::create_dir_all(dir.path().join(".files/ab")).unwrap();
+        assert_eq!(Channels::load(dir.path().to_path_buf()).read("c1", None, &[], 50).unwrap()[0].files, vec![file(1)]);
     }
 
     #[test]

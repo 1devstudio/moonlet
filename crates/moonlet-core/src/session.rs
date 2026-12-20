@@ -419,6 +419,8 @@ pub struct SessionManager {
     team: crate::team::Team,
     /// This host's feature channels (X145).
     channels: crate::channels::Channels,
+    /// The files attached to channel posts (X145).
+    channel_files: crate::channel_files::Files,
     /// Held while the user's edit of a memory file is checked and saved
     /// (X133), so two saves never both pass the check of what the file holds.
     memory_saves: Mutex<()>,
@@ -682,6 +684,7 @@ impl SessionManager {
         let prs = crate::pr_cache::PrCache::load(file.with_file_name("prs.json"));
         let team = crate::team::Team::load(file.with_file_name("team.json"));
         let channels = crate::channels::Channels::load(file.with_file_name("team").join(".channels"));
+        let channel_files = crate::channel_files::Files::new(file.with_file_name("team").join(".channels").join(".files"));
         let mgr = Arc::new(Self {
             state: Mutex::new(state),
             prs,
@@ -694,6 +697,7 @@ impl SessionManager {
             handed: Default::default(),
             team,
             channels,
+            channel_files,
             memory_saves: Mutex::new(()),
             file,
             worktrees_root,
@@ -935,7 +939,8 @@ impl SessionManager {
             }
         }
         let names = self.channel_names(&c);
-        let post = self.channels.post(&c.id, moonlet_proto::types::Author::User, req, &names, new_id(), now_ms())?;
+        let files = self.stored_files(&req.files)?;
+        let post = self.channels.post(&c.id, moonlet_proto::types::Author::User, req, &names, files, new_id(), now_ms())?;
         self.emit_post(&c, &post);
         Ok(post)
     }
@@ -954,6 +959,46 @@ impl SessionManager {
         let post = self.channels.decide(&c.id, &req.post, req.approve, now_ms())?;
         self.emit_post(&c, &post);
         Ok(post)
+    }
+
+    /// The files a post names, each stored, with its size.
+    fn stored_files(&self, refs: &[methods::ChannelFileRef]) -> Result<Vec<moonlet_proto::types::ChannelFile>> {
+        refs.iter()
+            .map(|r| {
+                let size = self.channel_files.size(&r.sha256).with_context(|| format!("no file {}; send it first", r.sha256))?;
+                Ok(moonlet_proto::types::ChannelFile { sha256: r.sha256.clone(), name: r.name.clone(), size })
+            })
+            .collect()
+    }
+
+    /// Starts sending a file to attach to a post (X145).
+    pub fn channel_upload_begin(&self, req: methods::ChannelUploadBegin) -> Result<methods::ChannelUploadBegun> {
+        self.check_team_projects(&req.workspace, &[])?;
+        let b = self.channel_files.begin(&req.name, req.size, &req.sha256, new_id(), now_ms())?;
+        Ok(methods::ChannelUploadBegun { upload: b.upload, have: b.have })
+    }
+
+    /// One part of a file being sent; returns the bytes it has (X145).
+    pub fn channel_upload_part(&self, req: methods::ChannelUploadPart) -> Result<u64> {
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(req.data.as_bytes()).context("a part's data is not base64")?;
+        self.channel_files.part(&req.upload, req.offset, &bytes, now_ms())
+    }
+
+    /// Checks a sent file's size and hash and stores it (X145).
+    pub fn channel_upload_finish(&self, upload: &str) -> Result<moonlet_proto::types::ChannelFile> {
+        self.channel_files.finish(upload, now_ms())
+    }
+
+    /// A part of a file that one of a channel's posts names (X145).
+    pub fn channel_attachment(&self, req: methods::ChannelAttachment) -> Result<methods::ChannelAttachmentPart> {
+        use base64::Engine;
+        let c = self.channel(&req.id)?;
+        if !self.channels.names_file(&c.id, &req.sha256) {
+            bail!("no file {} in #{}", req.sha256, c.slug);
+        }
+        let (bytes, size) = self.channel_files.read(&req.sha256, req.offset)?;
+        Ok(methods::ChannelAttachmentPart { data: base64::engine::general_purpose::STANDARD.encode(bytes), size })
     }
 
     fn channel(&self, id: &str) -> Result<moonlet_proto::types::Channel> {

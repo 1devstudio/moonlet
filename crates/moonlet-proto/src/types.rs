@@ -1468,6 +1468,14 @@ pub enum PostKind {
     System,
 }
 
+/// A file attached to a post, stored once by its SHA-256 (X145).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelFile {
+    pub sha256: String,
+    pub name: String,
+    pub size: u64,
+}
+
 /// One entry in a channel's feed (X145). Never edited or deleted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Post {
@@ -1496,6 +1504,9 @@ pub struct Post {
     /// Where a Decision stands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<DecisionState>,
+    /// The files attached to it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<ChannelFile>,
     pub at: u64,
 }
 

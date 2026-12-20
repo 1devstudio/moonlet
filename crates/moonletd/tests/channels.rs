@@ -189,3 +189,56 @@ async fn a_channels_row_and_pinned_state_follow_its_feed() {
     let err = d.try_call(methods::CHANNEL_PINNED, json!({"id": "nope"})).await.unwrap_err();
     assert!(err.contains("no channel nope"), "{err}");
 }
+
+#[tokio::test]
+async fn a_file_goes_up_in_parts_and_is_read_only_through_its_channel() {
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("jaunt");
+    repo(&dir);
+    let d = Daemon::start(home, &[]).await;
+    let ws: Vec<Workspace> = d.call(methods::WORKSPACE_LIST, json!({})).await;
+    let jaunt: Project = d.call(methods::PROJECT_ADD, json!({"path": dir})).await;
+    let made = |name: &str| json!({"workspace": ws[0].id, "name": name, "projects": [jaunt.id]});
+    let c: Channel = d.call(methods::CHANNEL_CREATE, made("Board search")).await;
+    let other: Channel = d.call(methods::CHANNEL_CREATE, made("Wiki sync")).await;
+
+    let bytes: Vec<u8> = (0..5_000_000u32).map(|i| (i % 253) as u8).collect();
+    let sha = moonlet_core::hash::sha256_hex(&bytes);
+    let begun: Value = d.call(methods::CHANNEL_UPLOAD_BEGIN, json!({"workspace": ws[0].id, "name": "empty.png", "size": bytes.len(), "sha256": sha})).await;
+    assert_eq!(begun["have"], json!(false));
+    let upload = begun["upload"].as_str().unwrap().to_string();
+    let mut sent = 0;
+    for part in bytes.chunks(4 * 1024 * 1024) {
+        let got: Value = d.call(methods::CHANNEL_UPLOAD_PART, json!({"upload": upload, "offset": sent, "data": b64.encode(part)})).await;
+        sent += part.len();
+        assert_eq!(got["received"], json!(sent));
+    }
+    let file: Value = d.call(methods::CHANNEL_UPLOAD_FINISH, json!({"upload": upload})).await;
+    assert_eq!(file, json!({"sha256": sha, "name": "empty.png", "size": 5_000_000}));
+    // Sent once: the next begin says it is there.
+    let again: Value = d.call(methods::CHANNEL_UPLOAD_BEGIN, json!({"workspace": ws[0].id, "name": "copy.png", "size": bytes.len(), "sha256": sha})).await;
+    assert_eq!(again, json!({"have": true}));
+
+    let post: Post = d.call(methods::CHANNEL_POST, json!({"id": c.id, "text": "Empty result:", "files": [{"sha256": sha, "name": "empty.png"}]})).await;
+    assert_eq!(post.files[0].size, 5_000_000);
+    let mut back = Vec::new();
+    loop {
+        let part: Value = d.call(methods::CHANNEL_ATTACHMENT, json!({"id": c.id, "sha256": sha, "offset": back.len()})).await;
+        let data = b64.decode(part["data"].as_str().unwrap()).unwrap();
+        if data.is_empty() {
+            break;
+        }
+        assert!(data.len() <= 4 * 1024 * 1024);
+        back.extend(data);
+    }
+    assert_eq!(back, bytes);
+
+    // Only through a channel whose post names it.
+    let err = d.try_call(methods::CHANNEL_ATTACHMENT, json!({"id": other.id, "sha256": sha})).await.unwrap_err();
+    assert!(err.contains(&format!("no file {sha} in #wiki-sync")), "{err}");
+    let unknown = "0".repeat(64);
+    let err = d.try_call(methods::CHANNEL_POST, json!({"id": other.id, "text": "see", "files": [{"sha256": unknown, "name": "x.png"}]})).await.unwrap_err();
+    assert!(err.contains("send it first"), "{err}");
+}

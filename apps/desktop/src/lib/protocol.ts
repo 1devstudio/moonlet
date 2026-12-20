@@ -1285,7 +1285,16 @@ export interface Post {
   answer?: Answer | null;
   /** Where a Decision stands. */
   decision?: DecisionState | null;
+  /** The files attached to it. */
+  files?: ChannelFile[];
   at: number;
+}
+
+/** A file attached to a post, stored once by its SHA-256 (X145). */
+export interface ChannelFile {
+  sha256: string;
+  name: string;
+  size: number;
 }
 
 /** The word a channel's row shows (X145). */
@@ -2065,6 +2074,10 @@ export const M = {
   channelDecide: "channel.decide",
   channelPinned: "channel.pinned",
   channelMarkRead: "channel.mark_read",
+  channelUploadBegin: "channel.upload_begin",
+  channelUploadPart: "channel.upload_part",
+  channelUploadFinish: "channel.upload_finish",
+  channelAttachment: "channel.attachment",
   teamActivity: "team.activity",
   teamQueueCancel: "team.queue_cancel",
   teamMemory: "team.memory",

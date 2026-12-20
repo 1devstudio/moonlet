@@ -10521,6 +10521,22 @@ impl Daemon {
                 let r: m::IdRef = params(p)?;
                 ok(w.channel_pinned(&r.id).map_err(internal)?)
             }
+            m::CHANNEL_UPLOAD_BEGIN => {
+                let r: m::ChannelUploadBegin = params(p)?;
+                ok(w.channel_upload_begin(r).map_err(internal)?)
+            }
+            m::CHANNEL_UPLOAD_PART => {
+                let r: m::ChannelUploadPart = params(p)?;
+                ok(serde_json::json!({ "received": w.channel_upload_part(r).map_err(internal)? }))
+            }
+            m::CHANNEL_UPLOAD_FINISH => {
+                let r: m::ChannelUploadId = params(p)?;
+                ok(w.channel_upload_finish(&r.upload).map_err(internal)?)
+            }
+            m::CHANNEL_ATTACHMENT => {
+                let r: m::ChannelAttachment = params(p)?;
+                ok(w.channel_attachment(r).map_err(internal)?)
+            }
             m::CHANNEL_MARK_READ => {
                 let r: m::ChannelMarkRead = params(p)?;
                 w.channel_mark_read(r).map_err(internal)?;
