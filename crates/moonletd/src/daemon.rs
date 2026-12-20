@@ -6028,6 +6028,7 @@ impl Daemon {
             let workspaces: Vec<String> = self.sessions.list_workspaces().into_iter().map(|w| w.id).collect();
             for ws in workspaces.iter().filter(|ws| self.sessions.team_files_enabled(ws)) {
                 let Ok((shared, projects)) = self.sessions.wiki_shared(ws) else { continue };
+                ensure_wiki_folders(&shared).await;
                 // Test builds only: the first member round panics once, with
                 // the message given (X142 10c).
                 #[cfg(debug_assertions)]
@@ -6083,6 +6084,7 @@ impl Daemon {
         if self.link.info().central.is_none() && !cloud && self.sessions.has_account() {
             for ws in self.sessions.list_workspaces().into_iter().map(|w| w.id).filter(|ws| self.sessions.team_files_enabled(ws)) {
                 let Ok((shared, projects)) = self.sessions.wiki_shared(&ws) else { continue };
+                ensure_wiki_folders(&shared).await;
                 let Some((members, me)) = self.sessions.folder_logs() else { continue };
                 let (index_dir, index_name) = self.sessions.wiki_index_place(&ws);
                 {
@@ -10657,6 +10659,19 @@ impl Daemon {
                 format!("unknown method {other}"),
             )),
         }
+    }
+}
+
+/// Makes the wiki's folders in `shared` on every host whose team files are
+/// on, a host where no teammate has worked included: without them its wiki
+/// is unavailable. A folder that cannot be made is warned of, and the round
+/// goes on.
+async fn ensure_wiki_folders(shared: &std::path::Path) {
+    let shared = shared.to_path_buf();
+    match tokio::task::spawn_blocking(move || moonlet_core::team_memory::ensure_wiki_folders(&shared).map_err(|e| format!("the wiki's folders in {}: {e:#}", shared.display()))).await {
+        Ok(Err(e)) => tracing::warn!("{e}"),
+        Err(e) => tracing::warn!("the wiki's folders were not made: {e}"),
+        Ok(Ok(())) => {}
     }
 }
 
