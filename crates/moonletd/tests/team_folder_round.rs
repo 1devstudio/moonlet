@@ -197,3 +197,57 @@ async fn a_mac_asleep_through_changes_catches_up_on_wake_and_memory_md_changed_o
         assert_eq!(std::fs::read_to_string(folder(d, &mira).join("conflicts").join(copy)).unwrap(), lost);
     }
 }
+
+/// A `TZ` that puts this moment at `at_s` seconds past local midnight,
+/// with how far east of UTC it is: what moves a daemon's night hour, as
+/// the wiki's tests have no hook for it.
+fn tz_at(at_s: i64) -> (String, i64) {
+    let now_s = (now_ms() / 1000) as i64;
+    let east = (at_s - now_s.rem_euclid(86_400) + 43_200).rem_euclid(86_400) - 43_200;
+    // POSIX counts west of UTC.
+    let (sign, west) = if east > 0 { ('-', east) } else { ('+', -east) };
+    (format!("MLT{sign}{}:{:02}:{:02}", west / 3600, west / 60 % 60, west % 60), east)
+}
+
+/// X127 7c: the central host's night rebuilds the workspace's `TEAM.md`
+/// from the `TEAM:` lines of Mira's and Ava's logs of the day before,
+/// written on their homes, the MacBook and the Air, and keeps the night's
+/// copy of Mira's `MEMORY.md`. Both reach both members. The night hour is
+/// moved by restarting the central host with a `TZ` that puts it just past
+/// three; until then every daemon's is the afternoon.
+#[tokio::test]
+async fn the_central_hosts_night_rebuilds_team_md_from_both_members_logs_and_it_reaches_both() {
+    let afternoon: &'static str = Box::leak(tz_at(15 * 3600).0.into_boxed_str());
+    let timers: Vec<(&'static str, &'static str)> = FAST.iter().copied().chain([("TZ", afternoon)]).collect();
+    let (mut mini, book, air, mira) = account(&timers).await;
+    let ws = mira.workspace.clone();
+    let ava: Teammate = air.call("team.hire", json!({ "workspace": ws, "name": "Ava", "role": "Writer", "instructions": "" })).await;
+    within(LONG, "Ava listed with her home on the central host", || async {
+        let team: Vec<Teammate> = mini.call("team.list", json!({})).await;
+        team.iter().any(|t| t.id == ava.id && t.home.as_deref() == Some(AIR))
+    })
+    .await;
+    // Three o'clock is a few seconds after the restart below.
+    let (night, east) = tz_at(3 * 3600 + 5);
+    let now = now_ms();
+    let (today, yesterday) = (moonlet_core::routines::day(now, east), moonlet_core::routines::day(now - 86_400_000, east));
+    put(&book, &mira, "memory/MEMORY.md", "- Prefers short PRs.\n");
+    put(&book, &mira, &format!("memory/log/{yesterday}.md"), "Shipped ACME-187.\nTEAM: Staging is staging.acme.test\n");
+    put(&air, &ava, &format!("memory/log/{yesterday}.md"), "TEAM: Deploys need two reviews\n");
+    within(LONG, "both logs on the central host", || async {
+        text(&mini, &mira, &format!("memory/log/{yesterday}.md")).is_some() && text(&mini, &ava, &format!("memory/log/{yesterday}.md")).is_some()
+    })
+    .await;
+    mini.env.retain(|(k, _)| k != "TZ");
+    mini.env.push(("TZ".into(), night));
+    mini.restart().await;
+    let team_md = |d: &Daemon| std::fs::read_to_string(d.home.path().join("team/.shared").join(&ws).join("TEAM.md")).ok();
+    let want = "- Staging is staging.acme.test (from Mira)\n- Deploys need two reviews (from Ava)\n";
+    for (d, host) in [(&book, "the MacBook"), (&air, "the Air")] {
+        within(LONG, &format!("the night's TEAM.md and Mira's night copy on {host}"), || async {
+            team_md(d).as_deref() == Some(want) && text(d, &mira, &format!("memory/history/{today}/MEMORY.md")).as_deref() == Some("- Prefers short PRs.\n")
+        })
+        .await;
+    }
+    assert_eq!(team_md(&mini).as_deref(), Some(want));
+}
