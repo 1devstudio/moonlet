@@ -79,6 +79,25 @@ async fn link(mac: &Daemon, central: &Daemon, addr: &str, name: &str) {
         .await;
 }
 
+/// Waits up to 5 s for event `name` on `app` whose data `pred` takes,
+/// passing over every other frame; gives its data.
+async fn next_event(app: &mut Client, name: &str, pred: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let frame = tokio::time::timeout_at(deadline.into(), app.next_frame())
+            .await
+            .unwrap_or_else(|_| panic!("no {name} that fits within 5 s"))
+            .unwrap()
+            .unwrap();
+        if let Frame::Json(Message::Event { name: heard, data }) = frame
+            && heard == name
+            && pred(&data)
+        {
+            return data;
+        }
+    }
+}
+
 /// A change by log `member` that names workspace `id` `name`, stamped now.
 fn renamed(member: &str, seq: u64, id: &str, name: &str) -> Value {
     json!({ "stamp": { "ms": now_ms(), "n": 0, "member": member }, "seq": seq, "kind": "workspace", "id": id, "op": { "set": { "field": "name", "value": name } } })
@@ -197,20 +216,7 @@ async fn another_members_change_says_workspaces_changed_to_this_macs_app() {
     let mut app = Client::connect_app(&air.socket, air.home.path()).await.unwrap();
     let books = book.workspaces().await[0].clone();
     rename(&book, &books.id, "Home").await;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let frame = tokio::time::timeout_at(deadline.into(), app.next_frame())
-            .await
-            .expect("no workspaces.changed with Home")
-            .unwrap()
-            .unwrap();
-        if let Frame::Json(Message::Event { name, data }) = frame
-            && name == "workspaces.changed"
-            && data.as_array().unwrap().iter().any(|w| w["name"] == "Home")
-        {
-            break;
-        }
-    }
+    next_event(&mut app, "workspaces.changed", |data| data.as_array().unwrap().iter().any(|w| w["name"] == "Home")).await;
 }
 
 /// X122: the model, effort and mode a new Claude session starts with are
@@ -232,21 +238,8 @@ async fn claude_defaults_set_in_one_macs_app_reach_the_other_macs_app() {
     assert_eq!(set, all);
     // The MacBook's own app, another window of it, hears it at once; the
     // Air's once the change came through the central host.
-    for (app, whose) in [(&mut own, "the MacBook's"), (&mut app, "the Air's")] {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let frame = tokio::time::timeout_at(deadline.into(), app.next_frame())
-                .await
-                .unwrap_or_else(|_| panic!("no claude.defaults_changed in {whose} app"))
-                .unwrap()
-                .unwrap();
-            if let Frame::Json(Message::Event { name, data }) = frame
-                && name == "claude.defaults_changed"
-                && data == all
-            {
-                break;
-            }
-        }
+    for app in [&mut own, &mut app] {
+        next_event(app, "claude.defaults_changed", |data| *data == all).await;
     }
     assert_eq!(air.call::<Value>("claude.defaults", json!({})).await, all);
     assert_eq!(mini.call::<Value>("claude.defaults", json!({})).await, all);
@@ -326,16 +319,7 @@ async fn account_git_settings_set_in_a_members_app_reach_the_central_host() {
     // An app's `asked` is no setting of its own.
     let _: Value = book.call("git.set_settings", json!({ "asked": { "warn_unpushed": false } })).await;
     assert!(std::fs::read_to_string(book.home.path().join("git.toml")).is_ok_and(|t| !t.contains("asked")));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let frame = tokio::time::timeout_at(deadline.into(), minis_app.next_frame()).await.expect("no git.settings_changed").unwrap().unwrap();
-        if let Frame::Json(Message::Event { name, data }) = frame
-            && name == "git.settings_changed"
-            && data["delete_remote_branch"] == true
-        {
-            break;
-        }
-    }
+    next_event(&mut minis_app, "git.settings_changed", |data| data["delete_remote_branch"] == true).await;
 }
 
 #[tokio::test]
