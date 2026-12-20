@@ -1714,6 +1714,13 @@ pub fn wiki_search(shared: &Path, projects: &[String], query: &str) -> Result<Wi
 /// empty `MEMORY.md` when it has none and the team's `TEAM.md` as `shared`
 /// has it.
 pub fn ensure(dir: &Path, shared: &Path) -> Result<()> {
+    ensure_on(dir, shared, true)
+}
+
+/// [`ensure`] on a host that is the teammate's `home` or not (X127): one
+/// that is not makes no `MEMORY.md`, which its team folder would offer as
+/// an edit over the home's; it takes the home's.
+pub fn ensure_on(dir: &Path, shared: &Path, home: bool) -> Result<()> {
     let m = memory(dir);
     std::fs::create_dir_all(dir)?;
     for sub in ["log", "notes", "history"] {
@@ -1726,7 +1733,9 @@ pub fn ensure(dir: &Path, shared: &Path) -> Result<()> {
             std::fs::create_dir(&folder)?;
         }
     }
-    make_if_absent(&m, OWN)?;
+    if home {
+        make_if_absent(&m, OWN)?;
+    }
     // A team file that cannot be read leaves the teammate's copy as it is.
     match shared_text_or_none(shared, TEAM) {
         Ok(text) => write(&m, TEAM, &text.unwrap_or_default())?,

@@ -2038,8 +2038,15 @@ impl SessionManager {
     pub fn team_memory(&self, id: &str) -> Result<moonlet_proto::types::MemoryOverview> {
         let t = self.team.get(id).with_context(|| format!("no teammate {id}"))?;
         let (dir, shared) = self.teammate_dirs(&t)?;
-        crate::team_memory::ensure(&dir, &shared)?;
+        crate::team_memory::ensure_on(&dir, &shared, self.is_home_of(&t))?;
         Ok(crate::team_memory::overview(&dir))
+    }
+
+    /// Whether this host is teammate `t`'s home (X127): with team sync off
+    /// every host is its own teammates'.
+    fn is_home_of(&self, t: &Teammate) -> bool {
+        let me = self.own_log().and_then(|(name, _)| crate::account::log_owner(&name).map(String::from));
+        !self.team.is_synced(&t.workspace) || (t.home.is_some() && t.home == me)
     }
 
     /// A file of teammate `id`'s memory. `TEAM.md` is the team's file itself,
@@ -2084,7 +2091,7 @@ impl SessionManager {
     fn share_team_file(&self, workspace: &str) {
         for mate in self.team.list().into_iter().filter(|m| m.workspace == workspace) {
             if let Ok((dir, shared)) = self.teammate_dirs(&mate) {
-                if let Err(e) = crate::team_memory::ensure(&dir, &shared) {
+                if let Err(e) = crate::team_memory::ensure_on(&dir, &shared, self.is_home_of(&mate)) {
                     tracing::warn!("memory of {}: {e:#}", mate.name);
                 }
             }
@@ -2301,7 +2308,7 @@ impl SessionManager {
     fn teammate_launch(&self, t: &Teammate, bin: &Path) -> Result<crate::design::agent::Launch> {
         self.set_cli(bin);
         let (dir, shared) = self.teammate_dirs(t)?;
-        crate::team_memory::ensure(&dir, &shared)?;
+        crate::team_memory::ensure_on(&dir, &shared, self.is_home_of(t))?;
         let projects: Vec<String> = self.projects_for_teammate(t).into_iter().map(|p| p.name).collect();
         let wiki = crate::team_memory::wiki_ready(&shared);
         let wiki_projects = self.workspace_project_names(&t.workspace);
