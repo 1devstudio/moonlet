@@ -17,6 +17,7 @@ use moonlet_core::session::SessionManager;
 use moonlet_core::terminal::TerminalManager;
 use moonlet_core::terminal_read::{self, TerminalReads};
 use moonlet_core::tasks::{TaskRelay, TaskSnapshots};
+use moonlet_core::synced_store::WIKI;
 use moonlet_core::{file_actions, fs, git, git_settings, tasks};
 use moonlet_proto::methods as m;
 use moonlet_proto::types::DaemonInfo;
@@ -4268,8 +4269,9 @@ impl Daemon {
         let Some(kind) = moonlet_core::synced_store::kind(&folder.kind) else {
             return Err(RpcError::new("invalid_params", "no synced folder of that kind"));
         };
-        // An unknown workspace has its team files off too.
-        if !self.sessions.team_files_enabled(&folder.workspace) {
+        // An unknown workspace has its team files off too. Each kind goes
+        // by its own switch.
+        if !self.sessions.folder_on(kind, &folder.workspace) {
             return Err(RpcError::new("forbidden", "team files are off for that workspace"));
         }
         // Stamped on a fork of the account's clock: an account gone since
@@ -4377,15 +4379,15 @@ impl Daemon {
     /// Whether the app is shown the sync of workspace `ws`'s wiki (X142
     /// 10a): its team files are on, and this is no cloud machine.
     fn shows_wiki_sync(&self, ws: &str) -> bool {
-        self.sessions.has_account() && self.sessions.team_files_enabled(ws) && !self.link.info().worker.cloud
+        self.sessions.has_account() && self.sessions.folder_on(&WIKI, ws) && !self.link.info().worker.cloud
     }
 
     /// The manifest this host holds of workspace `ws`'s wiki: a member's
     /// after its last round, or the central host's head.
     fn wiki_manifest(&self, ws: &str) -> moonlet_core::synced_folder::Manifest {
         match self.link.info().central.is_some() {
-            true => self.member_folders.view(ws).unwrap_or_default().files,
-            false => self.team_folders.view(ws).unwrap_or_default(),
+            true => self.member_folders.view(WIKI.name, ws).unwrap_or_default().files,
+            false => self.team_folders.view(WIKI.name, ws).unwrap_or_default(),
         }
     }
 
@@ -4424,7 +4426,7 @@ impl Daemon {
         }
         let names = self.sessions.member_names();
         if let Some(central) = self.link.info().central {
-            let view = self.member_folders.view(ws).unwrap_or_default();
+            let view = self.member_folders.view(WIKI.name, ws).unwrap_or_default();
             // Linked to a central host that keeps no folders (before 6c):
             // no sync to speak of, not offline.
             let state = match (self.link.connected(), self.link.folders_host().is_some()) {
@@ -6081,7 +6083,7 @@ impl Daemon {
                 // A member's wiki of a workspace with team files on takes
                 // its days from its central host, not from its own copy (X142 9a).
                 let from_central: std::collections::HashSet<String> = if d.link.folders_host().is_some() && !d.link.info().worker.cloud && sessions.has_account() {
-                    sessions.list_workspaces().into_iter().map(|w| w.id).filter(|ws| sessions.team_files_enabled(ws)).collect()
+                    sessions.list_workspaces().into_iter().map(|w| w.id).filter(|ws| sessions.folder_on(&WIKI, ws)).collect()
                 } else {
                     Default::default()
                 };
@@ -6236,7 +6238,7 @@ impl Daemon {
             return;
         }
         let workspaces: Vec<String> = self.sessions.list_workspaces().into_iter().map(|w| w.id).collect();
-        for ws in workspaces.iter().filter(|ws| self.sessions.team_files_turned_off(ws)) {
+        for ws in workspaces.iter().filter(|ws| self.sessions.folder_turned_off(&WIKI, ws)) {
             let Ok((shared, projects)) = self.sessions.wiki_shared(ws) else { continue };
             let (index_dir, index_name) = self.sessions.wiki_index_place(ws);
             let days_of = shared.clone();
@@ -6245,13 +6247,13 @@ impl Daemon {
                 let Some(clock) = self.sessions.clock_fork() else { continue };
                 let leftovers = index_dir.join("sync-leftovers");
                 let place = crate::team_files::Place { leftovers, team: self.sessions.team_root(), workspaces: workspaces.clone(), shared, projects, index_dir, index_name, purges: purges.clone(), clock };
-                let (out, clock) = self.member_folders.purge_alone(ws, place).await;
+                let (out, clock) = self.member_folders.purge_alone(&WIKI, ws, place).await;
                 self.sessions.clock_join(&clock);
                 out.map_err(|e| (e.is::<moonlet_core::synced_transfer::PurgeStopped>(), format!("{e:#}")))
             } else {
                 let place = crate::team_files::OwnPlace { shared, projects, index_dir, index_name };
                 let join = |clock: &moonlet_core::account::Log| self.sessions.clock_join(clock);
-                let out = self.team_folders.purge_alone(ws, || self.folder_account(), join, place).await;
+                let out = self.team_folders.purge_alone(&WIKI, ws, || self.folder_account(), join, place).await;
                 out.map_err(|e| (e.code == crate::team_files::PURGE_STOPPED, e.message))
             };
             self.wiki_purged(ws, out.as_ref().ok().copied());
@@ -6281,7 +6283,7 @@ impl Daemon {
         let cloud = self.link.info().worker.cloud;
         if let Some(host) = self.link.folders_host().filter(|_| !cloud && self.sessions.has_account()) {
             let workspaces: Vec<String> = self.sessions.list_workspaces().into_iter().map(|w| w.id).collect();
-            for ws in workspaces.iter().filter(|ws| self.sessions.team_files_enabled(ws)) {
+            for ws in workspaces.iter().filter(|ws| self.sessions.folder_on(&WIKI, ws)) {
                 let Ok((shared, projects)) = self.sessions.wiki_shared(ws) else { continue };
                 ensure_wiki_folders(&shared).await;
                 // Test builds only: the first member round panics once, with
@@ -6309,7 +6311,7 @@ impl Daemon {
                     clock,
                 };
                 let days_place = (place.shared.clone(), place.projects.clone());
-                let (out, clock) = self.member_folders.round(ws, place, host.clone()).await;
+                let (out, clock) = self.member_folders.round(&WIKI, ws, place, host.clone()).await;
                 self.sessions.clock_join(&clock);
                 self.wiki_purged(ws, out.as_ref().ok().map(|round| round.purged));
                 match out {
@@ -6337,7 +6339,7 @@ impl Daemon {
         // The central host's own wiki, its teammates' pages, in the head
         // it holds for the members (X142 6c-central).
         if self.link.info().central.is_none() && !cloud && self.sessions.has_account() {
-            for ws in self.sessions.list_workspaces().into_iter().map(|w| w.id).filter(|ws| self.sessions.team_files_enabled(ws)) {
+            for ws in self.sessions.list_workspaces().into_iter().map(|w| w.id).filter(|ws| self.sessions.folder_on(&WIKI, ws)) {
                 let Ok((shared, projects)) = self.sessions.wiki_shared(&ws) else { continue };
                 ensure_wiki_folders(&shared).await;
                 let Some((members, me)) = self.sessions.folder_logs() else { continue };
@@ -6348,7 +6350,7 @@ impl Daemon {
                 }
                 let place = crate::team_files::OwnPlace { shared, projects, index_dir, index_name };
                 let join = |clock: &moonlet_core::account::Log| self.sessions.clock_join(clock);
-                let out = self.team_folders.own_round(&ws, || self.folder_account(), join, place, members, me).await;
+                let out = self.team_folders.own_round(&WIKI, &ws, || self.folder_account(), join, place, members, me).await;
                 self.wiki_purged(&ws, out.as_ref().ok().map(|round| round.purged));
                 match out {
                     Ok(round) => {

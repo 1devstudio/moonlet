@@ -1518,6 +1518,22 @@ impl SessionManager {
         self.with_log(|log| permission_records(log, TEAM_FILES).get(workspace).and_then(|r| r.get("enabled")) == Some(&Value::Bool(false)))
     }
 
+    /// Whether synced folders of `kind` go between the account's Macs for
+    /// workspace `workspace`: as the central host set the kind's own switch.
+    pub fn folder_on(&self, kind: &crate::synced_store::FolderKind, workspace: &str) -> bool {
+        match kind.switch {
+            crate::synced_store::Switch::TeamFiles => self.team_files_enabled(workspace),
+        }
+    }
+
+    /// Whether the central host turned the switch of `kind` off for
+    /// workspace `workspace` after it was on (X142 12).
+    pub fn folder_turned_off(&self, kind: &crate::synced_store::FolderKind, workspace: &str) -> bool {
+        match kind.switch {
+            crate::synced_store::Switch::TeamFiles => self.team_files_turned_off(workspace),
+        }
+    }
+
     /// Turns workspace `workspace`'s team files on or off for the whole
     /// account (X142). Only the central host does: off is `enabled: false`,
     /// never a delete, so it can be turned on again.

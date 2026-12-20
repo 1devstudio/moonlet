@@ -53,20 +53,21 @@ pub struct Account {
 #[derive(Default)]
 pub struct TeamFolders {
     held: tokio::sync::Mutex<HashMap<(String, String), Held>>,
-    /// Each wiki's head as its last request left it, for the app's list:
-    /// a list never waits for a member's put or fetch (X142 10a).
-    views: std::sync::Mutex<HashMap<String, Manifest>>,
-    /// What each wiki whose head cannot be read had purged on its own
-    /// ([`TeamFolders::purge_alone`]).
-    unread: tokio::sync::Mutex<HashMap<String, Seen>>,
+    /// Each folder's head as its last request left it, by kind and
+    /// workspace, for the app's list: a list never waits for a member's put
+    /// or fetch (X142 10a).
+    views: std::sync::Mutex<HashMap<(String, String), Manifest>>,
+    /// What each folder whose head cannot be read had purged on its own
+    /// ([`TeamFolders::purge_alone`]), by kind and workspace.
+    unread: tokio::sync::Mutex<HashMap<(String, String), Seen>>,
     unread_warned: OncePerPurges,
 }
 
 impl TeamFolders {
-    /// The head this host holds of workspace `ws`'s wiki, for the app's
-    /// list (X142 10a).
-    pub fn view(&self, ws: &str) -> Option<Manifest> {
-        self.views.lock().unwrap().get(ws).cloned()
+    /// The head this host holds of workspace `ws`'s folder of `kind`, for
+    /// the app's list (X142 10a).
+    pub fn view(&self, kind: &str, ws: &str) -> Option<Manifest> {
+        self.views.lock().unwrap().get(&(kind.to_string(), ws.to_string())).cloned()
     }
 
     /// Reads every page of this host's own wiki again at its next round.
@@ -113,12 +114,12 @@ impl TeamFolders {
     /// for every member as the offer of `me`, its own log, with `members`
     /// the account's logs; then the head written out there. One request
     /// at a time with the members' puts and fetches.
-    pub async fn own_round(&self, workspace: &str, account: impl FnOnce() -> Result<Account, RpcError>, join: impl FnOnce(&Log), place: OwnPlace, members: BTreeSet<String>, me: String) -> Result<OwnRound, RpcError> {
-        self.with_folder(WIKI.name, workspace, account, join, move |held, a, now| {
+    pub async fn own_round(&self, kind: &'static FolderKind, workspace: &str, account: impl FnOnce() -> Result<Account, RpcError>, join: impl FnOnce(&Log), place: OwnPlace, members: BTreeSet<String>, me: String) -> Result<OwnRound, RpcError> {
+        self.with_folder(kind.name, workspace, account, join, move |held, a, now| {
             let Held { workspace, store, head, own, own_seen, .. } = held;
             let own = own.get_or_insert_with(|| own_files(store, own_seen));
             let OwnPlace { shared, projects, index_dir, index_name } = &place;
-            let folder = Folder { kind: WIKI.name, workspace, is_file: &WIKI.is_file, members: &members, purges: &a.purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
+            let folder = Folder { kind: kind.name, workspace, is_file: &kind.is_file, members: &members, purges: &a.purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
             let wiki = WikiDisk { shared, projects, index: Some((index_dir.as_path(), index_name.as_str())) };
             let mut member = Member { store, place: &wiki, seen: own_seen };
             let round = own_round(&mut member, own, head, &folder, &me, &mut a.clock, now).map_err(own_error)?;
@@ -133,18 +134,18 @@ impl TeamFolders {
     /// round (X142 12): its team files are off. A head that cannot be read
     /// stays as it is; its pages then go by this host's own record. Gives
     /// whether a page went, so the wiki index changed.
-    pub async fn purge_alone(&self, workspace: &str, account: impl Fn() -> Result<Account, RpcError>, join: impl FnOnce(&Log), place: OwnPlace) -> Result<bool, RpcError> {
+    pub async fn purge_alone(&self, kind: &'static FolderKind, workspace: &str, account: impl Fn() -> Result<Account, RpcError>, join: impl FnOnce(&Log), place: OwnPlace) -> Result<bool, RpcError> {
         let place = Arc::new(place);
         let carry_out = |store: &mut Store, own: &mut Manifest, seen: &mut Seen, workspace: &str, purges: &Purges, place: &OwnPlace| {
             let no_members = BTreeSet::new();
-            let folder = Folder { kind: WIKI.name, workspace, is_file: &WIKI.is_file, members: &no_members, purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
+            let folder = Folder { kind: kind.name, workspace, is_file: &kind.is_file, members: &no_members, purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
             let wiki = WikiDisk { shared: &place.shared, projects: &place.projects, index: Some((place.index_dir.as_path(), place.index_name.as_str())) };
             let mut member = Member { store, place: &wiki, seen };
             purge_alone(&mut member, Alone::Central(own), &folder).map_err(own_error)
         };
         let at = place.clone();
         let out = self
-            .with_folder(WIKI.name, workspace, &account, join, move |held, a, _| {
+            .with_folder(kind.name, workspace, &account, join, move |held, a, _| {
                 let Held { workspace, store, own, own_seen, .. } = held;
                 let own = own.get_or_insert_with(|| own_files(store, own_seen));
                 carry_out(store, own, own_seen, workspace, &a.purges, &at)
@@ -154,13 +155,14 @@ impl TeamFolders {
             return out;
         }
         let mut unread = self.unread.lock().await;
-        let seen = unread.remove(workspace);
+        let key = (kind.name.to_string(), workspace.to_string());
+        let seen = unread.remove(&key);
         let (a, ws) = (account()?, workspace.to_string());
-        if self.unread_warned.first(workspace, &a.purges) {
+        if self.unread_warned.first(&format!("{}\0{workspace}", kind.name), &a.purges) {
             tracing::warn!(workspace = %workspace, "a purge goes by this host's own record of a wiki whose head cannot be read: its store may still hold a purged page's text");
         }
         let run = tokio::task::spawn_blocking(move || {
-            let mut store = Store::open(&a.team, WIKI.name, &ws, &a.workspaces).map_err(internal)?;
+            let mut store = Store::open(&a.team, kind.name, &ws, &a.workspaces).map_err(internal)?;
             let mut read = Seen::new();
             let mut own = own_files(&store, &mut read);
             let mut seen = seen.unwrap_or(read);
@@ -168,7 +170,7 @@ impl TeamFolders {
             Ok::<_, RpcError>((seen, out))
         });
         let (seen, out) = run.await.map_err(|_| internal(stopped_early()))??;
-        unread.insert(workspace.to_string(), seen);
+        unread.insert(key, seen);
         out
     }
 
@@ -228,9 +230,7 @@ impl TeamFolders {
             Ok((h, out, clock)) => {
                 join(&clock);
                 if let Some(h) = h {
-                    if h.kind.name == WIKI.name {
-                        self.views.lock().unwrap().insert(h.workspace.clone(), h.head.files.clone());
-                    }
+                    self.views.lock().unwrap().insert((h.kind.name.to_string(), h.workspace.clone()), h.head.files.clone());
                     held.insert(key, h);
                 }
                 out
@@ -277,10 +277,11 @@ fn nightly(store: &Store, head: &Head, last: &mut Option<String>, day: &str) {
 /// This host's own copy of each workspace's wiki, as a member (X142 6c).
 #[derive(Default)]
 pub struct MemberFolders {
-    held: tokio::sync::Mutex<HashMap<String, Mine>>,
+    /// By kind and workspace.
+    held: tokio::sync::Mutex<HashMap<(String, String), Mine>>,
     /// What the app is shown of each, kept apart so a list never waits
     /// for a round (X142 10a).
-    views: std::sync::Mutex<HashMap<String, View>>,
+    views: std::sync::Mutex<HashMap<(String, String), View>>,
 }
 
 /// What the app is shown of a member's wiki (X142 10a): the manifest its
@@ -311,9 +312,9 @@ struct Mine {
 }
 
 impl Mine {
-    /// Workspace `ws`'s folder as its files have it.
-    fn load(ws: &str, p: &mut Place, now: u64) -> anyhow::Result<Mine> {
-        let store = Store::open(&p.team, WIKI.name, ws, &p.workspaces)?;
+    /// Workspace `ws`'s folder of `kind` as its files have it.
+    fn load(kind: &FolderKind, ws: &str, p: &mut Place, now: u64) -> anyhow::Result<Mine> {
+        let store = Store::open(&p.team, kind.name, ws, &p.workspaces)?;
         match load_mine(&store, &mut p.clock, now) {
             Ok((mine, seen)) => Ok(Mine { store, mine, night: None, seen, adopt: false, every_blob: false }),
             // Only a head and nights that are lost: any other error is
@@ -354,9 +355,9 @@ pub struct Round {
 }
 
 impl MemberFolders {
-    /// What the app is shown of workspace `ws`'s wiki.
-    pub fn view(&self, ws: &str) -> Option<View> {
-        self.views.lock().unwrap().get(ws).cloned()
+    /// What the app is shown of workspace `ws`'s folder of `kind`.
+    pub fn view(&self, kind: &str, ws: &str) -> Option<View> {
+        self.views.lock().unwrap().get(&(kind.to_string(), ws.to_string())).cloned()
     }
 
     /// The link to the central host came back: each wiki catches up.
@@ -366,10 +367,11 @@ impl MemberFolders {
         }
     }
 
-    /// Notes how a round of `ws` ended: in step with `files`, or not.
-    fn note(&self, ws: &str, files: Option<&Manifest>) {
+    /// Notes how a round of folder `key` ended: in step with `files`, or
+    /// not.
+    fn note(&self, key: &(String, String), files: Option<&Manifest>) {
         let mut views = self.views.lock().unwrap();
-        let v = views.entry(ws.to_string()).or_default();
+        let v = views.entry(key.clone()).or_default();
         v.in_step = files.is_some();
         if let Some(f) = files {
             v.files = f.clone();
@@ -382,15 +384,16 @@ impl MemberFolders {
     /// fetched and written out; or, for a folder whose head could not be
     /// read, only the head fetched and taken as its tree. One round at a
     /// time; the folder is kept whatever happens. Gives back the clock.
-    pub async fn round(&self, ws: &str, p: Place, host: Arc<moonlet_link::Host>) -> (anyhow::Result<Round>, Log) {
+    pub async fn round(&self, kind: &'static FolderKind, ws: &str, p: Place, host: Arc<moonlet_link::Host>) -> (anyhow::Result<Round>, Log) {
         let mut held = self.held.lock().await;
-        let taken = held.remove(ws);
+        let key = (kind.name.to_string(), ws.to_string());
+        let taken = held.remove(&key);
         let ws_owned = ws.to_string();
         // First half, off the async threads.
         let first = tokio::task::spawn_blocking(move || {
             let mut p = p;
             let now = moonlet_core::account::now_ms();
-            let mut m = match taken.map_or_else(|| Mine::load(&ws_owned, &mut p, now), Ok) {
+            let mut m = match taken.map_or_else(|| Mine::load(kind, &ws_owned, &mut p, now), Ok) {
                 Ok(m) => m,
                 Err(e) => return (None, Err(e), p),
             };
@@ -403,7 +406,7 @@ impl MemberFolders {
                 let mut member = Member { store: &mut m.store, place: &wiki, seen: &mut m.seen };
                 let no_members = BTreeSet::new();
                 // The caps and members are the central host's to hold an offer to.
-                let folder = Folder { kind: WIKI.name, workspace: &ws_owned, is_file: &WIKI.is_file, members: &no_members, purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
+                let folder = Folder { kind: kind.name, workspace: &ws_owned, is_file: &kind.is_file, members: &no_members, purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
                 offer_round(&mut member, &mut m.mine, &folder, clock, now, m.every_blob)
             };
             (Some(m), offer.map(Some), p)
@@ -414,20 +417,20 @@ impl MemberFolders {
             Err(_) => return (Err(stopped_early()), Log::new("")),
         };
         let Some(mut m) = m else {
-            self.note(ws, None);
+            self.note(&key, None);
             return (offer.map(|_| Round::default()), p.clock);
         };
         let offer = match offer {
             Ok(o) => o,
             Err(e) => {
-                held.insert(ws.to_string(), m);
-                self.note(ws, None);
+                held.insert(key.clone(), m);
+                self.note(&key, None);
                 return (Err(e), p.clock);
             }
         };
         let fetched = match &offer {
-            Some(o) => exchange(ws, o, &host).await,
-            None => fetch(ws, BTreeSet::new(), &host).await,
+            Some(o) => exchange(kind, ws, o, &host).await,
+            None => fetch(kind, ws, BTreeSet::new(), &host).await,
         };
         let fetched = match fetched {
             Ok(f) => f,
@@ -435,8 +438,8 @@ impl MemberFolders {
                 // Kept until a round goes through: a link lost on the way
                 // to the next offer leaves it set.
                 m.every_blob |= e.is::<LostText>();
-                held.insert(ws.to_string(), m);
-                self.note(ws, None);
+                held.insert(key.clone(), m);
+                self.note(&key, None);
                 return (Err(e), p.clock);
             }
         };
@@ -449,12 +452,12 @@ impl MemberFolders {
                 let wiki = WikiDisk { shared, projects, index: Some((index_dir.as_path(), index_name.as_str())) };
                 let mut member = Member { store: &mut m.store, place: &wiki, seen: &mut m.seen };
                 match &offer {
-                    Some(o) => take_round(&mut member, o, &fetched, &WIKI.is_file, clock, now).map(|(mine, skipped)| (mine, skipped, !o.purged.is_empty())),
+                    Some(o) => take_round(&mut member, o, &fetched, &kind.is_file, clock, now).map(|(mine, skipped)| (mine, skipped, !o.purged.is_empty())),
                     None => {
-                        let folder = || crate::sync::make_leftovers_folder(leftovers, &format!("wiki-{ws_owned}"));
+                        let folder = || crate::sync::make_leftovers_folder(leftovers, &format!("{}-{ws_owned}", kind.name));
                         let no_members = BTreeSet::new();
-                        let wiki = Folder { kind: WIKI.name, workspace: &ws_owned, is_file: &WIKI.is_file, members: &no_members, purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
-                        adopt_round(&mut member, &fetched, &wiki, clock, now, &folder)
+                        let synced = Folder { kind: kind.name, workspace: &ws_owned, is_file: &kind.is_file, members: &no_members, purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
+                        adopt_round(&mut member, &fetched, &synced, clock, now, &folder)
                     }
                 }
             };
@@ -469,13 +472,13 @@ impl MemberFolders {
         .await;
         match second {
             Ok((m, round, clock)) => {
-                self.note(ws, round.is_ok().then_some(&m.mine));
-                held.insert(ws.to_string(), m);
+                self.note(&key, round.is_ok().then_some(&m.mine));
+                held.insert(key, m);
                 (round, clock)
             }
             // Only a panic: the folder is loaded again from its files.
             Err(_) => {
-                self.note(ws, None);
+                self.note(&key, None);
                 (Err(stopped_early()), Log::new(""))
             }
         }
@@ -484,18 +487,19 @@ impl MemberFolders {
     /// Carries the purges out on workspace `ws`'s wiki here, with no round
     /// (X142 12): its team files are off. Gives whether a page went, so
     /// the wiki index changed, and the clock back.
-    pub async fn purge_alone(&self, ws: &str, p: Place) -> (anyhow::Result<bool>, Log) {
+    pub async fn purge_alone(&self, kind: &'static FolderKind, ws: &str, p: Place) -> (anyhow::Result<bool>, Log) {
         let mut held = self.held.lock().await;
-        let taken = held.remove(ws);
+        let key = (kind.name.to_string(), ws.to_string());
+        let taken = held.remove(&key);
         let ws_owned = ws.to_string();
         let run = tokio::task::spawn_blocking(move || {
             let mut p = p;
-            let mut m = match taken.map_or_else(|| Mine::load(&ws_owned, &mut p, moonlet_core::account::now_ms()), Ok) {
+            let mut m = match taken.map_or_else(|| Mine::load(kind, &ws_owned, &mut p, moonlet_core::account::now_ms()), Ok) {
                 Ok(m) => m,
                 Err(e) => return (None, Err(e), p.clock),
             };
             let no_members = BTreeSet::new();
-            let folder = Folder { kind: WIKI.name, workspace: &ws_owned, is_file: &WIKI.is_file, members: &no_members, purges: &p.purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
+            let folder = Folder { kind: kind.name, workspace: &ws_owned, is_file: &kind.is_file, members: &no_members, purges: &p.purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
             let wiki = WikiDisk { shared: &p.shared, projects: &p.projects, index: Some((p.index_dir.as_path(), p.index_name.as_str())) };
             let mut member = Member { store: &mut m.store, place: &wiki, seen: &mut m.seen };
             let of = if m.adopt { Alone::Unread } else { Alone::Member(&mut m.mine) };
@@ -506,10 +510,10 @@ impl MemberFolders {
         let Ok((m, out, clock)) = run else { return (Err(stopped_early()), Log::new("")) };
         if let Some(m) = m {
             // What the app lists once they are on again names no page gone.
-            if let Some(v) = self.views.lock().unwrap().get_mut(ws) {
+            if let Some(v) = self.views.lock().unwrap().get_mut(&key) {
                 v.files = m.mine.clone();
             }
-            held.insert(ws.to_string(), m);
+            held.insert(key, m);
         }
         (out, clock)
     }
@@ -903,9 +907,9 @@ fn kept_here(pages: std::collections::BTreeMap<String, String>, listed: String, 
 
 /// The round's talk with the central host: the offer declared, its pack
 /// sent and put, then the head fetched with what this host holds left out.
-async fn exchange(ws: &str, offer: &Offer, host: &moonlet_link::Host) -> anyhow::Result<Vec<u8>> {
+async fn exchange(kind: &FolderKind, ws: &str, offer: &Offer, host: &moonlet_link::Host) -> anyhow::Result<Vec<u8>> {
     use moonlet_proto::methods as m;
-    let folder = m::FolderRef { kind: WIKI.name.into(), workspace: ws.into() };
+    let folder = m::FolderRef { kind: kind.name.into(), workspace: ws.into() };
     let transfer = host.reserve_transfer();
     let size = offer.bundle.len() as u64;
     host.request(m::FOLDER_OFFER, serde_json::to_value(m::FolderOffer { folder: folder.clone(), size, transfer })?).await.map_err(rpc)?;
@@ -913,14 +917,14 @@ async fn exchange(ws: &str, offer: &Offer, host: &moonlet_link::Host) -> anyhow:
     host.request(m::FOLDER_PUT, serde_json::to_value(m::FolderPut { folder, transfer })?)
         .await
         .map_err(|e| if e.code == LOST_TEXT { anyhow::Error::new(LostText) } else { rpc(e) })?;
-    fetch(ws, offer.have.clone(), host).await
+    fetch(kind, ws, offer.have.clone(), host).await
 }
 
-/// The central host's head of workspace `ws`'s wiki, with the blobs of
-/// `have` left out.
-async fn fetch(ws: &str, have: BTreeSet<Blob>, host: &moonlet_link::Host) -> anyhow::Result<Vec<u8>> {
+/// The central host's head of workspace `ws`'s folder of `kind`, with the
+/// blobs of `have` left out.
+async fn fetch(kind: &FolderKind, ws: &str, have: BTreeSet<Blob>, host: &moonlet_link::Host) -> anyhow::Result<Vec<u8>> {
     use moonlet_proto::methods as m;
-    let folder = m::FolderRef { kind: WIKI.name.into(), workspace: ws.into() };
+    let folder = m::FolderRef { kind: kind.name.into(), workspace: ws.into() };
     let have = have.iter().map(|b| moonlet_core::hash::hex(&b.0)).collect();
     // Named here and held to the cap from its first byte.
     let cap = moonlet_core::synced_transfer::FOLDER_BUNDLE_CAP as usize;
@@ -1139,7 +1143,7 @@ mod tests {
         assert!(load().is_err_and(|e| moonlet_core::synced_store::needs_resync(&e)));
         let folders = MemberFolders::default();
         let mine = Mine { store, mine: Manifest::new(), night: None, seen: Seen::new(), adopt: true, every_blob: false };
-        folders.held.lock().await.insert("ws-1".into(), mine);
+        folders.held.lock().await.insert(("wiki".into(), "ws-1".into()), mine);
         folders.tick(Some("2026-12-12")).await;
         assert!(load().is_err_and(|e| moonlet_core::synced_store::needs_resync(&e)), "still lost");
     }
