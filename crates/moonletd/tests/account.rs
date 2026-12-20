@@ -372,10 +372,16 @@ async fn account_git_settings_set_in_a_members_app_reach_the_central_host() {
     // Set in the MacBook's app: asked of studio-mini, which makes it its
     // own, and then every Mac's. studio-mini's app hears it.
     let mut minis_app = Client::connect_app(&mini.socket, mini.home.path()).await.unwrap();
-    let _: Value = book.call("git.set_settings", json!({ "delete_remote_branch": true })).await;
+    // X127: until studio-mini takes it, the MacBook's app sees it asked.
+    let asked: Value = book.call("git.set_settings", json!({ "delete_remote_branch": true })).await;
+    assert_eq!((&asked["delete_remote_branch"], &asked["asked"]), (&json!(false), &json!({ "delete_remote_branch": true })));
     for d in [&mini, &book] {
         within(Duration::from_secs(15), "the switch once studio-mini took it", || async { git(d).await["delete_remote_branch"] == true }).await;
     }
+    within(Duration::from_secs(15), "nothing asked on the MacBook once taken", || async { git(&book).await.get("asked").is_none() }).await;
+    // An app's `asked` is no setting of its own.
+    let _: Value = book.call("git.set_settings", json!({ "asked": { "warn_unpushed": false } })).await;
+    assert!(std::fs::read_to_string(book.home.path().join("git.toml")).is_ok_and(|t| !t.contains("asked")));
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let frame = tokio::time::timeout_at(deadline.into(), minis_app.next_frame()).await.expect("no git.settings_changed").unwrap().unwrap();

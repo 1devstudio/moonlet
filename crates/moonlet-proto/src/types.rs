@@ -455,6 +455,12 @@ pub struct GitSettings {
     /// Send failed checks and reviews of PRs opened from now on to the
     /// session's Claude (X117).
     pub auto_fix_prs: bool,
+    /// On a member, the account's archive fields its app asked of the
+    /// central host that it has not made its own yet, with the value asked
+    /// (X55, X127): the app shows them as waiting. Never kept in
+    /// `git.toml`.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub asked: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for GitSettings {
@@ -473,6 +479,7 @@ impl Default for GitSettings {
             archive_on_merge: false,
             archive_on_close: false,
             auto_fix_prs: false,
+            asked: Default::default(),
         }
     }
 }

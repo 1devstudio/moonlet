@@ -2211,6 +2211,30 @@ impl SessionManager {
         git_over(own, self.with_log(git_account_in))
     }
 
+    /// The archive fields this member's app asked of its central host that
+    /// it has not made its own yet (X55, X127), each with the value asked
+    /// last: the app shows them as waiting. None on the central host, and
+    /// without one.
+    pub fn git_asked(&self) -> Map<String, Value> {
+        let account = self.account.lock().unwrap();
+        let Some(a) = account.as_ref() else { return Map::new() };
+        let Some(referee) = a.log.account() else { return Map::new() };
+        let me = a.log.member();
+        let mut latest: Map<String, ((u64, u32), Value)> = Map::new();
+        for r in a.log.asks().iter().filter(|r| r.member == me) {
+            let Some(c) = a.log.get(&r.member, r.seq) else { continue };
+            let ChangeOp::Set { field, value } = &c.op else { continue };
+            if c.kind != GIT_ARCHIVE.as_str() || c.id != GIT || taken_over(&a.log, c, referee) {
+                continue;
+            }
+            let at = (c.stamp.ms, c.stamp.n);
+            if latest.get(field).is_none_or(|(was, _)| *was < at) {
+                latest.insert(field.clone(), (at, value.clone()));
+            }
+        }
+        latest.into_iter().map(|(f, (_, v))| (f, v)).collect()
+    }
+
     /// Brings this host's own account-wide Git settings, `own` from its
     /// `git.toml`, into the account at a start (X55), for those the
     /// account holds none of yet and that are not the defaults. The
@@ -4793,6 +4817,27 @@ mod tests {
         mini.set_git_account(&git_fields(serde_json::json!({ "delete_remote_branch": false }))).unwrap();
         sync(&mini, &air);
         assert!(!air.git_settings_over(Default::default()).delete_remote_branch);
+    }
+
+    /// X55, X127: a member's app sees which archive fields it asked of the
+    /// central host and with what value, until the central host makes them
+    /// its own; the branch prefix and the central host's own changes are
+    /// never waited for.
+    #[tokio::test]
+    async fn a_member_sees_the_archive_settings_it_asked_until_the_central_host_takes_them() {
+        let (_homes, mini, book, _air) = refereed_account().await;
+        book.set_git_account(&git_fields(serde_json::json!({ "delete_remote_branch": true, "archive_branch": "always", "branch_prefix": "mz/" }))).unwrap();
+        assert_eq!(serde_json::to_value(book.git_asked()).unwrap(), serde_json::json!({ "archive_branch": "always", "delete_remote_branch": true }));
+        // Asked again with another value: the latest is what waits.
+        book.set_git_account(&git_fields(serde_json::json!({ "archive_branch": "keep" }))).unwrap();
+        assert_eq!(serde_json::to_value(book.git_asked()).unwrap(), serde_json::json!({ "archive_branch": "keep", "delete_remote_branch": true }));
+        let asks = book.permission_asks();
+        sync(&book, &mini);
+        mini.take_over("book", &asks);
+        sync(&mini, &book);
+        assert_eq!(serde_json::to_value(book.git_asked()).unwrap(), serde_json::json!({}));
+        mini.set_git_account(&git_fields(serde_json::json!({ "warn_unpushed": false }))).unwrap();
+        assert_eq!(serde_json::to_value(mini.git_asked()).unwrap(), serde_json::json!({}));
     }
 
     /// The archive fields count from the central host alone also before it

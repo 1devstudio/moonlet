@@ -1770,8 +1770,12 @@ impl Daemon {
 
     /// This host's Git settings as they hold here (X55): its own
     /// `git.toml`, with the account's fields on top where it has them.
+    /// On a member, with the archive fields its app asked of the central
+    /// host and that wait for it.
     pub fn git_settings(&self) -> moonlet_proto::types::GitSettings {
-        self.sessions.git_settings_over(git_settings::load(&git_settings::path()))
+        let mut s = self.sessions.git_settings_over(git_settings::load(&git_settings::path()));
+        s.asked = self.sessions.git_asked().into_iter().collect();
+        s
     }
 
     /// Every member's worker settings, this host's first (X89): off and 2
@@ -10918,7 +10922,9 @@ impl Daemon {
                 // The whole is checked first, so nothing is saved when any
                 // of it is wrong.
                 git_settings::patched(&self.git_settings(), &p).map_err(internal)?;
-                let fields = p.as_object().cloned().unwrap_or_default();
+                let mut fields = p.as_object().cloned().unwrap_or_default();
+                // What waits for the central host is the daemon's to say.
+                fields.remove("asked");
                 let (account, own): (serde_json::Map<_, _>, serde_json::Map<_, _>) =
                     fields.into_iter().partition(|(f, _)| moonlet_core::session::account_git_field(f));
                 if !account.is_empty() {
