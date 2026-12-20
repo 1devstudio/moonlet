@@ -780,7 +780,7 @@ impl Team {
             .cloned()
             .map(|mut t| {
                 if was.contains(&t.workspace) {
-                    (t.home, t.home_name, t.same_name, t.runs_here) = (None, None, None, true);
+                    (t.home, t.home_name, t.same_name, t.runs_here, t.home_epoch, t.home_wait) = (None, None, None, true, 0, None);
                 }
                 t
             })
@@ -898,6 +898,12 @@ pub fn from_log(t: &crate::session::TeammateOnLog, projects: &std::collections::
         home: t.home.clone(),
         same_name,
         runs_here: false,
+        home_epoch: t.home_epoch,
+        home_wait: match () {
+            _ if t.home.is_some() => None,
+            _ if t.claims.len() > 1 => Some(moonlet_proto::types::HomeWait::Claims),
+            _ => Some(moonlet_proto::types::HomeWait::Central),
+        },
     }
 }
 
@@ -940,6 +946,8 @@ fn hired(teammates: &[Teammate], req: TeamHire, id: String, now: u64) -> Result<
         home_name: None,
         same_name: None,
         runs_here: true,
+        home_epoch: 0,
+        home_wait: None,
     })
 }
 

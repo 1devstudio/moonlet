@@ -95,6 +95,11 @@ pub enum RecordKind {
     /// 2), by workspace id: `enabled`. Only the central host's changes
     /// count. It is not the wiki's switch ([`RecordKind::TeamFiles`]).
     TeamSync,
+    /// The host that runs a teammate (X127, Step 2), by teammate id:
+    /// `host`, a member's worker id, and `epoch`, its number, which only
+    /// goes up. Only the central host writes it: it confirms the first
+    /// home a host claims (epoch 1), and moves it at the user's choice.
+    TeammateHome,
 }
 
 impl RecordKind {
@@ -122,6 +127,7 @@ impl RecordKind {
             RecordKind::TeammateAccess => "teammate_access",
             RecordKind::Routine => "routine",
             RecordKind::TeamSync => "team_sync",
+            RecordKind::TeammateHome => "teammate_home",
         }
     }
 }

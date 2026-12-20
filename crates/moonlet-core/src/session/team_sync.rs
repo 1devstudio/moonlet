@@ -2,12 +2,13 @@
 //! is the account log's, the same on every host.
 
 use super::*;
+use moonlet_proto::types::HomeWait;
 use serde_json::json;
 
 /// The record kinds whose changes can change the team as team sync reads
 /// it: the team's own, the switch, the referee that makes access count,
-/// and the workspaces a teammate belongs to.
-pub(super) const TEAM_KINDS: [&str; 6] = ["teammate", "teammate_access", "routine", "team_sync", "referee", "workspace"];
+/// the workspaces a teammate belongs to, and where each runs.
+pub(super) const TEAM_KINDS: [&str; 7] = ["teammate", "teammate_access", "routine", "team_sync", "referee", "workspace", "teammate_home"];
 
 impl SessionManager {
     /// Brings this host's team in step with the account log (X127): for
@@ -260,16 +261,20 @@ impl SessionManager {
 
     /// Refuses to run teammate `t` here unless this host is its home
     /// (X127): with team sync on, its chat, its routines and its nightly
-    /// pass run only there. One with no home runs nowhere.
+    /// pass run only there. One whose home the central host has not
+    /// confirmed runs nowhere, and a home it moved to waits for the user's
+    /// confirmation on that Mac.
     pub fn runs_here(&self, t: &Teammate) -> Result<()> {
         if !self.team.is_synced(&t.workspace) {
             return Ok(());
         }
         let me = self.own_log().and_then(|(name, _)| crate::account::log_owner(&name).map(String::from));
-        match &t.home {
-            Some(h) if Some(h) == me.as_ref() => Ok(()),
-            Some(h) => bail!("{} runs on {}", t.name, t.home_name.as_deref().unwrap_or(h)),
-            None => bail!("{} has no home: ask the central host to name one", t.name),
+        match (&t.home, t.home_wait) {
+            (Some(h), _) if Some(h) != me.as_ref() => bail!("{} runs on {}", t.name, t.home_name.as_deref().unwrap_or(h)),
+            (Some(_), Some(HomeWait::Confirm)) => bail!("{} waits for your confirmation on this Mac", t.name),
+            (Some(_), _) => Ok(()),
+            (None, Some(HomeWait::Claims)) => bail!("two hosts claim {}: choose its home on the central host", t.name),
+            (None, _) => bail!("{} waits for the central host to confirm its home", t.name),
         }
     }
 }
@@ -277,7 +282,7 @@ impl SessionManager {
 #[cfg(test)]
 mod tests {
     use super::super::*;
-    use moonlet_proto::types::Change;
+    use moonlet_proto::types::{Change, HomeWait};
 
     /// A host of the account called `name`, with a chat runtime whose
     /// Claude is a fake one.
@@ -340,11 +345,13 @@ mod tests {
         m.hire_teammate(TeamHire { workspace: ws(m), name: name.into(), role: "Reviewer".into(), ..Default::default() }).unwrap()
     }
 
-    /// The changes to record `id` that host `m` knows, by the worker that
-    /// made each.
-    fn authors(m: &SessionManager, id: &str) -> BTreeSet<String> {
+    /// The changes of `kind` to record `id` that host `m` knows, by the
+    /// worker that made each; of every kind but `teammate_home`, the
+    /// central host's word, with none.
+    fn authors(m: &SessionManager, id: &str, kind: Option<&str>) -> BTreeSet<String> {
         let all: Vec<Change> = m.account_changes_for(&Default::default());
-        all.iter().filter(|c| c.id == id).filter_map(|c| crate::account::log_owner(&c.stamp.member).map(String::from)).collect()
+        let of_kind = |c: &&Change| kind.map_or(c.kind != "teammate_home", |k| c.kind == k);
+        all.iter().filter(|c| c.id == id).filter(of_kind).filter_map(|c| crate::account::log_owner(&c.stamp.member).map(String::from)).collect()
     }
 
     /// X127: when the central host turns team sync on, each host writes its
@@ -369,9 +376,11 @@ mod tests {
             assert_eq!(team[0].hired_at, mira.hired_at, "its hire's time is kept");
             assert_eq!((team[0].same_name.as_deref(), team[2].same_name.as_deref(), team[1].same_name.as_deref()), (Some(other_mira.id.as_str()), Some(mira.id.as_str()), None));
         }
-        // Each teammate's records come from its own host alone.
-        assert_eq!(authors(&h.air, &mira.id), BTreeSet::from(["mini".to_string()]));
-        assert_eq!(authors(&h.air, &noa.id), BTreeSet::from(["book".to_string()]));
+        // Each teammate's records come from its own host alone; its home
+        // is the central host's confirmation of that host's claim.
+        assert_eq!(authors(&h.air, &mira.id, None), BTreeSet::from(["mini".to_string()]));
+        assert_eq!(authors(&h.air, &noa.id, None), BTreeSet::from(["book".to_string()]));
+        assert_eq!(authors(&h.air, &noa.id, Some("teammate_home")), BTreeSet::from(["mini".to_string()]));
         // Once: a start, or the switch heard again, writes nothing more.
         let counts = |h: &Hosts| h.all().map(|m| m.own_log().unwrap().1);
         let before = counts(&h);
@@ -572,26 +581,50 @@ mod tests {
         }]);
     }
 
-    /// X127: a teammate whose first home two members claim has none until
-    /// the central host names one, and runs nowhere meanwhile, the host
-    /// that hired it included.
+    /// X127: a teammate hired on a member runs nowhere, that member
+    /// included, until the central host confirms its home: its chat and
+    /// its routines wait, and it says it waits for the central host. Once
+    /// confirmed, it runs on the host that hired it.
     #[tokio::test]
-    async fn a_teammate_with_no_home_runs_nowhere() {
+    async fn a_teammate_runs_nowhere_until_the_central_host_confirms_its_home() {
         let h = hosts().await;
         let bin = Path::new("/opt/moonlet");
-        let mira = hire(&h.book, "Mira");
-        h.book.update_teammate(TeamUpdate { id: mira.id.clone(), routines: Some(vec![routine("Stand-up", "9:00")]), ..Default::default() }, bin).unwrap();
         h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
         h.sync();
-        written_by_itself(&h.air, "teammate_access", &mira.id, "home", serde_json::json!("air"));
-        h.sync();
+        let mira = hire(&h.book, "Mira");
+        h.book.update_teammate(TeamUpdate { id: mira.id.clone(), routines: Some(vec![routine("Stand-up", "9:00")]), ..Default::default() }, bin).unwrap();
+        h.book.set_cli(bin);
+        let t = h.book.list_team().remove(0);
+        assert_eq!((t.home, t.home_wait, t.runs_here), (None, Some(HomeWait::Central), false));
+        assert_eq!(h.book.teammate_chat(&mira.id, bin).unwrap_err().to_string(), "Mira waits for the central host to confirm its home");
         let nine = (now_ms() / 86_400_000 + 3) * 86_400_000 + 9 * 3_600_000;
+        assert_eq!(h.book.run_due_routines(nine, 0), 0);
+        h.sync();
+        let t = h.book.list_team().remove(0);
+        assert_eq!((t.home.as_deref(), t.home_epoch, t.home_wait, t.runs_here), (Some("book"), 1, None, true));
+        assert_eq!(h.book.run_due_routines(nine, 0), 1);
+    }
+
+    /// X127: two claims to a teammate's first home that reach the central
+    /// host together confirm neither; every host says two hosts claim it,
+    /// and it runs nowhere.
+    #[tokio::test]
+    async fn a_teammate_two_hosts_claim_at_once_runs_nowhere_and_says_so() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let mira = hire(&h.book, "Mira");
+        written_by_itself(&h.air, "teammate_access", &mira.id, "home", serde_json::json!("air"));
+        let mut both = h.book.account_changes_for(&h.mini.account_version());
+        both.extend(h.air.account_changes_for(&h.mini.account_version()));
+        h.mini.apply_account(both);
+        h.sync();
         for m in h.all() {
             m.set_cli(bin);
             let t = m.list_team().remove(0);
-            assert_eq!((t.home, t.home_name), (None, None));
-            assert_eq!(m.teammate_chat(&mira.id, bin).unwrap_err().to_string(), "Mira has no home: ask the central host to name one");
-            assert_eq!(m.run_due_routines(nine, 0), 0);
+            assert_eq!((t.home, t.home_wait, t.runs_here), (None, Some(HomeWait::Claims), false));
+            assert_eq!(m.teammate_chat(&mira.id, bin).unwrap_err().to_string(), "two hosts claim Mira: choose its home on the central host");
         }
     }
 
@@ -607,7 +640,7 @@ mod tests {
         h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
         h.sync();
         let mira = hire(&h.book, "Mira");
-        assert_eq!(mira.home.as_deref(), Some("book"));
+        assert_eq!((mira.home, mira.home_wait), (None, Some(HomeWait::Central)), "until the central host confirms it");
         h.sync();
         for m in h.all() {
             let listed: Vec<(String, Option<String>, Option<String>, bool)> = m.list_team().into_iter().map(|t| (t.id, t.home, t.home_name, t.runs_here)).collect();
@@ -857,7 +890,8 @@ mod tests {
         let dir = notes.path().canonicalize().unwrap().display().to_string();
         h.book.team.update(TeamUpdate { id: mira.id.clone(), write_dirs: Some(vec![dir.clone()]), ..Default::default() }).unwrap();
         let token = h.book.team.token(&mira.id).unwrap();
-        written_by_itself(&h.mini, "teammate_access", &mira.id, "home", serde_json::json!("air"));
+        written_by_itself(&h.mini, "teammate_home", &mira.id, "host", serde_json::json!("air"));
+        written_by_itself(&h.mini, "teammate_home", &mira.id, "epoch", serde_json::json!(2));
         h.sync();
         assert!(!h.book.terminals.list().iter().any(|i| i.id == chat), "its chat is gone");
         let t = h.book.list_team().remove(0);
