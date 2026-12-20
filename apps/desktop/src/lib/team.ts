@@ -194,6 +194,10 @@ export interface OverviewRow {
   name: string;
   color: WorkspaceColor;
   meta: string;
+  /** Where it runs when not here, or what its home waits for (X127). */
+  runs: string | null;
+  /** What the user should look at: a same-name pair, a memory version set aside (X127). */
+  marks: string[];
   state: string;
   needs: boolean;
   sessions: string;
@@ -227,6 +231,8 @@ export function teamOverview(
       name: t.name,
       color: t.color,
       meta: `${t.role} · reports to ${boss ?? "you"}`,
+      runs: homeWaitTitle(t),
+      marks: teammateMarks(t),
       state: END_LABEL[ends[i].end],
       needs: ends[i].end === "ask",
       sessions: live ? `${live} running` : own.length ? `${own.length} idle` : "none",
@@ -323,6 +329,13 @@ export function withTemplate(f: HireForm, role: string): HireForm {
  *  none, or the one recorded is no terminal any more (`known`), unless
  *  paused, or it runs on another host (X127). */
 export const chatToStart = (t: Teammate, known: boolean): boolean => !t.paused && t.runs_here !== false && !(t.chat != null && known);
+
+/** What a synced teammate's row marks for the user (X127): two of one
+ *  name hired on two hosts while apart, of which one should go, and a
+ *  `MEMORY.md` changed on two hosts at once. */
+export function teammateMarks(t: Pick<Teammate, "name" | "same_name" | "memory_set_aside">): string[] {
+  return [...(t.same_name ? [`Two teammates are called ${t.name}: let one go`] : []), ...(t.memory_set_aside ? ["MEMORY.md was changed on two hosts: the other version waits to be merged"] : [])];
+}
 
 /** What the chat's place says when this host does not run the teammate
  *  (X127): where it runs, and since when its home is away, or what its

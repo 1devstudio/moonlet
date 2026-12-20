@@ -1080,6 +1080,10 @@ export interface Teammate {
   home_wait?: HomeWait | null;
   /** With team sync on, how many of its projects this host has no copy of, so it cannot reach them here (X127). */
   projects_elsewhere?: number;
+  /** With team sync on, the id of another teammate of its workspace with the same name, hired on another host while apart (X127): the app asks the user to let one go. */
+  same_name?: string | null;
+  /** With team sync on, its `MEMORY.md` here starts with the sync's marker line: a version changed on another host at once is set aside to merge (X127). */
+  memory_set_aside?: boolean;
 }
 
 /** `team.move_home`'s answer (X127): the teammate as the central host lists it after the move, and, when its old home is offline, what that means. */

@@ -2,7 +2,7 @@
 // chat, the Hire dialog, and the line saying who started a session.
 import { createdCards } from "../lib/channels";
 import { channelsOf, openChannel, useChannels } from "../lib/channelStore";
-import { ChevronDown, ChevronRight, CircleDollarSign, Hash, MessageCircleQuestion, MoreHorizontal, Pause, Plus, Users } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleAlert, CircleDollarSign, Hash, MessageCircleQuestion, MoreHorizontal, Pause, Plus, Users } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { chatKey, useChat } from "../lib/chat";
 import { cx } from "../lib/cx";
@@ -243,7 +243,13 @@ export function TeamOverview({ host, workspace }: { host: string; workspace: str
                       <WorkspaceMark name={r.name} color={r.color} size={22} />
                       <span className="flex min-w-0 flex-col">
                         <span className="truncate font-medium text-fg">{r.name}</span>
-                        <span className="truncate ui-text-12 text-muted">{r.meta}</span>
+                        <span className="truncate ui-text-12 text-muted">{r.runs ? `${r.meta} · ${r.runs}` : r.meta}</span>
+                        {r.marks.map((m) => (
+                          <span key={m} className="flex min-w-0 items-center gap-1 ui-text-12 text-blocked">
+                            <CircleAlert size={12} aria-hidden className="shrink-0" />
+                            <span className="truncate">{m}</span>
+                          </span>
+                        ))}
                       </span>
                     </span>
                   </td>
