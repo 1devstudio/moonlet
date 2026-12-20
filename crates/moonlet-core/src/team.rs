@@ -922,7 +922,8 @@ fn without_circles(rows: &mut [Teammate]) {
 
 /// Teammate `t` as the account log holds it (X127), as this host lists it:
 /// its projects named by identity key become this host's projects with
-/// that key in `projects` (a key it has none for is dropped), its home's
+/// that key in `projects` (a key it has none for is dropped, and counted
+/// in `projects_elsewhere`), its home's
 /// name from `names`, and the teammate it shares its name with,
 /// `same_name`. What stays on each host is left empty.
 pub fn from_log(t: &crate::session::TeammateOnLog, projects: &std::collections::BTreeMap<String, Vec<String>>, names: &std::collections::BTreeMap<String, String>, same_name: Option<String>) -> Teammate {
@@ -966,6 +967,7 @@ pub fn from_log(t: &crate::session::TeammateOnLog, projects: &std::collections::
         same_name,
         runs_here: false,
         home_epoch: t.home_epoch,
+        projects_elsewhere: a.projects.iter().filter(|k| !projects.contains_key(*k)).count() as u32,
         home_wait: match () {
             _ if t.home.is_some() => None,
             _ if t.claims.len() > 1 => Some(moonlet_proto::types::HomeWait::Claims),
@@ -1015,6 +1017,7 @@ fn hired(teammates: &[Teammate], req: TeamHire, id: String, now: u64) -> Result<
         runs_here: true,
         home_epoch: 0,
         home_wait: None,
+        projects_elsewhere: 0,
     })
 }
 

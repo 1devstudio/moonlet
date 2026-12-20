@@ -1163,6 +1163,14 @@ pub struct Teammate {
     /// on the other hosts of a teammate that has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home_wait: Option<HomeWait>,
+    /// With team sync on: how many of its projects this host has no copy
+    /// of, so it cannot reach them here (X127). Not in `project_ids`.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub projects_elsewhere: u32,
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
 }
 
 fn runs_here() -> bool {

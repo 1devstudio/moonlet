@@ -489,7 +489,8 @@ mod tests {
 
     /// X127: a teammate's projects go on the log by identity key and come
     /// back as each host's own project with that key; a key a host has no
-    /// project for is dropped there. A project without a first commit has
+    /// project for is dropped there, and counted as a project it cannot
+    /// reach there (`projects_elsewhere`, 6b). A project without a first commit has
     /// no key, so the first write drops it, on its own host too.
     #[tokio::test]
     async fn projects_go_by_identity_key_and_come_back_as_each_hosts_own() {
@@ -514,11 +515,11 @@ mod tests {
         h.sync();
         let projects = |m: &SessionManager| {
             let t = m.list_team().into_iter().find(|t| t.id == mira.id).unwrap();
-            (t.project_ids, t.all_projects)
+            (t.project_ids, t.all_projects, t.projects_elsewhere)
         };
-        assert_eq!(projects(&h.mini), (vec![on_mini.id.clone()], false));
-        assert_eq!(projects(&h.book), (vec![on_book.id.clone()], false));
-        assert_eq!(projects(&h.air), (vec![], false));
+        assert_eq!(projects(&h.mini), (vec![on_mini.id.clone()], false, 0));
+        assert_eq!(projects(&h.book), (vec![on_book.id.clone()], false, 0));
+        assert_eq!(projects(&h.air), (vec![], false, 1), "the Air says it has one of them not");
         assert_eq!(h.air.team_on_log().teammates[0].access.projects.len(), 1, "the key stays on the log");
     }
 
