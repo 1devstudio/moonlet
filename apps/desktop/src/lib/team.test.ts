@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { offlineSince } from "./follow";
 import type { Routine, Session, SettingsAsk, TeamAsk, Teammate } from "./protocol";
 import { approvalLine, approvalPatch, approvalPicks, CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, dollars, emptyRoutine, limitCard, limitPicks, reportsOptions, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, timeOfDay, withRoutine, withoutRoutine, teamRows, teammateMeta, teammateWork, queueHint, taskMates, teamDay, teamOverview, toggleProject, withTemplate, workspaceProjects, profileAsks, askLine, homeWaitTitle, askHome, confirmCard, moveHere, moveFailed } from "./team";
 
@@ -543,10 +544,27 @@ describe("the team overview (X134)", () => {
 
   it("lists each teammate with its state, its sessions and what it spent", () => {
     expect(teamOverview(team, "w1", "Personal", sessions, states, [{ teammate: "t2" }]).rows).toEqual([
-      { id: "t1", name: "Mira", color: "violet", meta: "CTO · reports to you", state: "Working", needs: false, sessions: "2 running", today: "$4.12 / $20" },
-      { id: "t2", name: "Quinn", color: "sand", meta: "QA · reports to Mira", state: "Needs input", needs: true, sessions: "1 idle", today: "$0.84 / $20" },
-      { id: "t3", name: "Dez", color: "blue", meta: "Designer · reports to Mira", state: "Paused", needs: false, sessions: "none", today: "$0 / $20" },
-      { id: "t4", name: "Bo", color: "grey", meta: "Backend · reports to Mira", state: "At the daily limit", needs: false, sessions: "none", today: "$20 / $20" },
+      { id: "t1", name: "Mira", color: "violet", meta: "CTO · reports to you", runs: null, marks: [], state: "Working", needs: false, sessions: "2 running", today: "$4.12 / $20" },
+      { id: "t2", name: "Quinn", color: "sand", meta: "QA · reports to Mira", runs: null, marks: [], state: "Needs input", needs: true, sessions: "1 idle", today: "$0.84 / $20" },
+      { id: "t3", name: "Dez", color: "blue", meta: "Designer · reports to Mira", runs: null, marks: [], state: "Paused", needs: false, sessions: "none", today: "$0 / $20" },
+      { id: "t4", name: "Bo", color: "grey", meta: "Backend · reports to Mira", runs: null, marks: [], state: "At the daily limit", needs: false, sessions: "none", today: "$20 / $20" },
+    ]);
+  });
+
+  it("lists every host's teammates with where each runs, and marks a same-name pair and a memory set aside (X127)", () => {
+    const away = { away: { since: new Date(2026, 11, 4, 9, 12).getTime(), asleep: false } };
+    const synced = [
+      mate({ home: "w-air", home_name: "Air" }),
+      mate({ id: "t2", name: "Quinn", home: "w-book", home_name: "MacBook", runs_here: false, same_name: "t3" }),
+      mate({ id: "t3", name: "quinn", home: "w-air", home_name: "Air", runs_here: false, home_wait: away, same_name: "t2", memory_set_aside: true }),
+      mate({ id: "t4", name: "Bo", home_wait: "central", runs_here: false }),
+    ];
+    const rows = teamOverview(synced, "w1", "Personal", [], {}, []).rows.map((r) => [r.name, r.runs, r.marks]);
+    expect(rows).toEqual([
+      ["Mira", null, []],
+      ["Quinn", "Runs on MacBook", ["Two teammates are called Quinn: let one go"]],
+      ["quinn", `Runs on Air, offline since ${offlineSince(away.away.since)}`, ["Two teammates are called quinn: let one go", "MEMORY.md was changed on two hosts: the other version waits to be merged"]],
+      ["Bo", "Waiting for the central host", []],
     ]);
   });
 
