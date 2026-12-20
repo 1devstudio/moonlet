@@ -1153,10 +1153,35 @@ pub struct Teammate {
     /// off, and from a daemon before it.
     #[serde(default = "runs_here")]
     pub runs_here: bool,
+    /// With team sync on: its home's number, which only goes up (X127): 1
+    /// for the first home the central host confirmed, more after each
+    /// move. Absent with none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub home_epoch: u64,
+    /// With team sync on: why it runs nowhere yet, or not on this host
+    /// although it is its home (X127). None once it runs on its home, and
+    /// on the other hosts of a teammate that has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_wait: Option<HomeWait>,
 }
 
 fn runs_here() -> bool {
     true
+}
+
+/// Why a synced teammate does not run yet (X127).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HomeWait {
+    /// The host that hired it claimed to be its home; the central host has
+    /// not confirmed it yet.
+    Central,
+    /// Two hosts claimed to be its first home and reached the central host
+    /// together: it waits for the user to choose its home there.
+    Claims,
+    /// Its home moved to this host: it waits for the user to confirm, on
+    /// this Mac, what it may reach here.
+    Confirm,
 }
 
 /// A file of a teammate's memory (X133), by its path in the memory folder.

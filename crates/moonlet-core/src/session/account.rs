@@ -72,6 +72,8 @@ const TEAMMATE_ACCESS: RecordKind = RecordKind::TeammateAccess;
 const ROUTINE: RecordKind = RecordKind::Routine;
 /// Whether a workspace's team is the same on every host (X127).
 const TEAM_SYNC: RecordKind = RecordKind::TeamSync;
+/// Where a teammate runs (X127): the central host's word alone.
+const TEAMMATE_HOME: RecordKind = RecordKind::TeammateHome;
 /// A project's setup on one member, as that member reports it, and the
 /// answers apps on other members give it (X60, X62).
 const SETUP: RecordKind = RecordKind::Setup;
@@ -92,13 +94,15 @@ const SETUP_REPORT: [&str; 6] = ["state", "project", "identity", "command", "exi
 /// central host's alone, asked for by a member's app. So is what a
 /// teammate may reach and spend (X127): its home host's and the central
 /// host's, never asked for. So is whether a workspace's team is the same
-/// on every host (X127): the central host's alone, never asked for.
-const PERMISSIONS: [RecordKind; 10] =
-    [WORKER, HEAVY_APPROVAL, PROJECT_FILES, SETUP_APPROVAL, CLAUDE_DEFAULTS, TEAM_FILES, FOLDER_PURGE, GIT_ARCHIVE, TEAMMATE_ACCESS, TEAM_SYNC];
+/// on every host (X127): the central host's alone, never asked for. So is
+/// where a teammate runs (X127): the central host confirms its first home
+/// and moves it, never asked for through the log.
+const PERMISSIONS: [RecordKind; 11] =
+    [WORKER, HEAVY_APPROVAL, PROJECT_FILES, SETUP_APPROVAL, CLAUDE_DEFAULTS, TEAM_FILES, FOLDER_PURGE, GIT_ARCHIVE, TEAMMATE_ACCESS, TEAM_SYNC, TEAMMATE_HOME];
 /// The permissions that count from the central host alone, never from
 /// every member, not even before it referees them.
 fn central_only(kind: &str) -> bool {
-    [SETUP_APPROVAL, TEAM_FILES, FOLDER_PURGE, GIT_ARCHIVE, TEAM_SYNC].iter().any(|k| k.as_str() == kind)
+    [SETUP_APPROVAL, TEAM_FILES, FOLDER_PURGE, GIT_ARCHIVE, TEAM_SYNC, TEAMMATE_HOME].iter().any(|k| k.as_str() == kind)
 }
 /// The permissions a member asks its central host to make its own, once
 /// its app made one: those of a project, for the whole account. A host's
@@ -154,67 +158,94 @@ fn permission_counts(c: &Change, me: Option<&str>, referee: &str, homes: &Homes)
     }
 }
 
-/// Each listed teammate's home, by teammate id: the worker id of the host
-/// that runs its chat (X127).
-type Homes = Map<String, String>;
+/// Each teammate's home, by teammate id: the worker id of the host that
+/// runs its chat, and its number (X127, [`teammate_homes`]).
+type Homes = Map<String, (String, u64)>;
 
 /// Whether change `c` to a teammate's access comes from that teammate's
-/// home in `homes`, and is not to its `home`, which only the central host
-/// moves ([`teammate_homes`]).
+/// home in `homes`, and is not a claim to be its home, which counts only
+/// through the central host ([`confirm_homes`]).
 fn by_home(c: &Change, homes: &Homes) -> bool {
     let to_home = matches!(&c.op, ChangeOp::Set { field, .. } if field == HOME);
-    !to_home && log_owner(&c.stamp.member).is_some_and(|author| homes.get(&c.id).is_some_and(|h| h == author))
+    !to_home && log_owner(&c.stamp.member).is_some_and(|author| homes.get(&c.id).is_some_and(|(h, _)| h == author))
+}
+
+/// The worker ids that own a log in `log`: the account's members. A cloud
+/// machine never does (X63).
+fn members_in(log: &Log) -> BTreeSet<String> {
+    log.version().keys().filter_map(|n| log_owner(n)).map(String::from).collect()
 }
 
 /// Each teammate's home in `log` (X127), whose central host is `referee`
-/// once it referees permissions. The first home is the `home` that names
-/// its own author: the host that hired the teammate. A stamp is its
-/// author's word, so the oldest of two such claims proves nothing: a first
-/// home two hosts claim counts for neither. After that, a `home` counts
-/// only from the central host, and the later stamp wins. A home names a
-/// member, a worker id that owns a log in the account: a cloud machine
-/// never does (X63), so it is never a home.
+/// once it referees permissions: the [`TEAMMATE_HOME`] the central host
+/// wrote, its latest `host` with its `epoch`. Nothing else makes a home: a
+/// host's claim only asks the central host to confirm it, and before the
+/// central host referees, no teammate has one. A home names a member, a
+/// worker id that owns a log in the account: a cloud machine never does
+/// (X63), so it is never a home.
 fn teammate_homes(log: &Log, referee: Option<&str>) -> Homes {
-    let members: BTreeSet<String> = log.version().keys().filter_map(|n| log_owner(n)).map(String::from).collect();
-    let mut first: Map<&str, &Change> = Map::new();
-    let mut claimed_twice: BTreeSet<&str> = BTreeSet::new();
-    let mut moved: Map<&str, &Change> = Map::new();
-    for c in log.changes_of(TEAMMATE_ACCESS) {
-        let ChangeOp::Set { field, value } = &c.op else { continue };
-        let (Some(to), Some(author)) = (value.as_str(), log_owner(&c.stamp.member)) else { continue };
-        if field != HOME || !members.contains(to) {
-            continue;
-        }
-        if author == to {
-            let slot = first.entry(c.id.as_str()).or_insert(c);
-            if log_owner(&slot.stamp.member) != Some(author) {
-                claimed_twice.insert(c.id.as_str());
-            } else if c.stamp < slot.stamp {
-                *slot = c;
-            }
-        }
-        if Some(author) == referee {
-            let slot = moved.entry(c.id.as_str()).or_insert(c);
-            if c.stamp > slot.stamp {
-                *slot = c;
-            }
-        }
-    }
-    first.retain(|id, _| !claimed_twice.contains(id));
-    let mut latest = first;
-    for (id, c) in moved {
-        let slot = latest.entry(id).or_insert(c);
-        if c.stamp > slot.stamp {
-            *slot = c;
-        }
-    }
-    latest
-        .into_iter()
-        .filter_map(|(id, c)| match &c.op {
-            ChangeOp::Set { value, .. } => Some((id.to_string(), value.as_str()?.to_string())),
-            ChangeOp::Delete => None,
+    let Some(referee) = referee else { return Homes::new() };
+    let members = members_in(log);
+    let (latest, _) = latest_where(log, TEAMMATE_HOME, |c| log_owner(&c.stamp.member) == Some(referee));
+    let value = |id: &str, field: &str| match &latest.get(&(id.to_string(), field.to_string()))?.op {
+        ChangeOp::Set { value, .. } => Some(value.clone()),
+        ChangeOp::Delete => None,
+    };
+    let ids: BTreeSet<&String> = latest.keys().map(|(id, _)| id).collect();
+    ids.into_iter()
+        .filter_map(|id| {
+            let host = value(id, "host")?.as_str().filter(|h| members.contains(*h))?.to_string();
+            let epoch = value(id, "epoch")?.as_u64().filter(|e| *e >= 1)?;
+            Some((id.clone(), (host, epoch)))
         })
         .collect()
+}
+
+/// The members that claim, in a change of their own, to be each
+/// teammate's first home in `log` (X127): a `home` naming its own author,
+/// a member. A claim naming another host is none.
+fn home_claims(log: &Log) -> Map<&str, BTreeSet<&str>> {
+    let members = members_in(log);
+    let mut out: Map<&str, BTreeSet<&str>> = Map::new();
+    for c in log.changes_of(TEAMMATE_ACCESS) {
+        let ChangeOp::Set { field, value } = &c.op else { continue };
+        let Some(author) = log_owner(&c.stamp.member).filter(|a| members.contains(*a)) else { continue };
+        if field == HOME && value.as_str() == Some(author) {
+            out.entry(c.id.as_str()).or_default().insert(author);
+        }
+    }
+    out
+}
+
+/// On the central host, once it referees, confirms the first home of each
+/// teammate in `log` that has none yet (X127), `before` being its log
+/// before the changes just taken: the one member that claims it, or,
+/// when several do, the one whose claim it held first. The central host
+/// takes each member's changes as they come, so that claim reached it
+/// first, whatever stamps the others give theirs. Claims that reach it
+/// together confirm none: the teammate waits for the user's choice. Each
+/// is confirmed as epoch 1. A teammate let go is left alone.
+fn confirm_homes(before: &Log, log: &mut Log, now: u64) -> Vec<Change> {
+    let Some(me) = log_owner(log.member()).map(str::to_string).filter(|_| log.account().is_none()) else {
+        return Vec::new();
+    };
+    if !refereed_by(log, &me) {
+        return Vec::new();
+    }
+    let homes = teammate_homes(log, Some(&me));
+    let had = home_claims(before);
+    let sole = |claims: Option<&BTreeSet<&str>>| claims.filter(|c| c.len() == 1).and_then(|c| c.first()).map(|m| m.to_string());
+    let confirmed: Vec<(String, String)> = home_claims(log)
+        .into_iter()
+        .filter(|(id, _)| !homes.contains_key(*id) && log.first_change(TEAMMATE, id).is_some() && !log.is_deleted(TEAMMATE, id))
+        .filter_map(|(id, claims)| Some((id.to_string(), sole(Some(&claims)).or_else(|| sole(had.get(id)))?)))
+        .collect();
+    let mut out = Vec::new();
+    for (id, host) in confirmed {
+        out.push(log.set(now, TEAMMATE_HOME, &id, "host", json!(host)));
+        out.push(log.set(now, TEAMMATE_HOME, &id, "epoch", json!(1)));
+    }
+    out
 }
 
 /// The records of permission `kind` in `log`, counting only the changes
@@ -740,8 +771,15 @@ pub struct TeammateOnLog {
     pub hired_at: u64,
     /// Paused later than its home or the central host resumed it.
     pub paused: bool,
-    /// The worker id of the host that runs its chat.
+    /// The worker id of the host that runs its chat: the one the central
+    /// host confirmed or moved it to.
     pub home: Option<String>,
+    /// Its home's number, which only goes up: 1 for the first home the
+    /// central host confirmed, more after each move; 0 with no home.
+    pub home_epoch: u64,
+    /// The hosts that claim to be its first home, by worker id: more than
+    /// one, and none confirmed, waits for the user's choice.
+    pub claims: Vec<String>,
     pub access: AccessOnLog,
     /// Its routines, oldest first.
     pub routines: Vec<RoutineOnLog>,
@@ -788,6 +826,7 @@ pub struct RoutineOnLog {
 fn team_in(log: &Log) -> TeamOnLog {
     use moonlet_proto::types::WorkspaceColor;
     let homes = teammate_homes(log, permission_gate(log).map(|(_, referee)| referee));
+    let claims = home_claims(log);
     let access = permission_records(log, TEAMMATE_ACCESS);
     let pauses = latest_pauses(log);
     let workspaces = first_values(log, TEAMMATE, "workspace");
@@ -820,7 +859,9 @@ fn team_in(log: &Log) -> TeamOnLog {
             reports_to: text(TEAMMATE, r, "reports_to").filter(|b| !b.is_empty()),
             hired_at: number(TEAMMATE, r, "hired_at").unwrap_or(0),
             paused: pauses.get(id.as_str()).copied().unwrap_or(0) > resumed,
-            home: homes.get(id).cloned(),
+            home: homes.get(id).map(|(h, _)| h.clone()),
+            home_epoch: homes.get(id).map_or(0, |(_, e)| *e),
+            claims: claims.get(id.as_str()).map(|c| c.iter().map(|m| m.to_string()).collect()).unwrap_or_default(),
             access: AccessOnLog {
                 mode: text(TEAMMATE_ACCESS, a, "mode"),
                 chat_mode: text(TEAMMATE_ACCESS, a, "chat_mode"),
@@ -1994,7 +2035,9 @@ impl SessionManager {
             let a = account.as_mut().context("the team is kept in the account")?;
             let me = log_owner(a.log.member()).context("this host has no worker id")?.to_string();
             let mut log = a.log.clone();
-            let changes = make(&a.log, &mut log, &me)?;
+            let mut changes = make(&a.log, &mut log, &me)?;
+            // On the central host, its own hire is confirmed with it.
+            changes.extend(confirm_homes(&a.log, &mut log, now_ms()));
             if changes.is_empty() {
                 return Ok(());
             }
@@ -2281,9 +2324,12 @@ impl SessionManager {
             }
             let before = previous.as_deref().filter(|p| refereed_by(&a.log, p));
             // A teammate's access counts from its home before and after,
-            // so no member's change to it is made this host's own.
+            // so no member's change to it is made this host's own. The
+            // homes the central host before confirmed carry over, made
+            // this host's own below; with none before, no home counts yet,
+            // and this host confirms the claims once it referees.
             let homes_before = teammate_homes(&a.log, before);
-            let homes_after = teammate_homes(&a.log, Some(&me));
+            let homes_after = if before.is_some() { homes_before.clone() } else { teammate_homes(&a.log, Some(&me)) };
             let mut log = a.log.clone();
             let mut changes = Vec::new();
             for kind in PERMISSIONS {
@@ -2313,6 +2359,7 @@ impl SessionManager {
             }
             let now = now_ms();
             changes.push(log.set(now, REFEREE, &me, "since", json!(now)));
+            changes.extend(confirm_homes(&a.log, &mut log, now));
             if let Err(e) = write_private(&a.path, &log) {
                 tracing::warn!("cannot referee the account's permissions: {e:#}");
                 return;
@@ -2717,6 +2764,7 @@ impl SessionManager {
             // another workspace: their records follow (X72).
             let mut own = session_changes(&next, &mut log, now_ms(), &[]);
             own.extend(name_makers(&a.log, &mut log, now_ms()));
+            own.extend(confirm_homes(&a.log, &mut log, now_ms()));
             match write_private(&a.path, &log).and_then(|()| self.save(&next)) {
                 Ok(()) => {
                     a.log = log;
@@ -4716,13 +4764,21 @@ mod tests {
         m.team_on_log().teammates.into_iter().find(|t| t.id == id)
     }
 
-    /// X127: a teammate's first home is the host that hired it, named by
-    /// itself; a first home naming another host never counts. After the
-    /// hire, a member's home change never makes it the home: a second
-    /// claim leaves the teammate with none. The central host's counts
-    /// everywhere.
+    /// Teammate `id`'s home and its number as member `m` lists it.
+    fn home_of(m: &SessionManager, id: &str) -> (Option<String>, u64) {
+        let t = on_log(m, id).unwrap();
+        (t.home, t.home_epoch)
+    }
+
+    /// X127: the host that hires a teammate only claims to be its home;
+    /// the central host confirms the claim, as epoch 1, and then every
+    /// host lists that home. A claim naming another host never counts.
+    /// After that, another member's claim changes nothing, and neither
+    /// does a home a member writes into its own log, the central host's
+    /// claim naming another host included: the home moves only by the
+    /// central host's move.
     #[tokio::test]
-    async fn a_teammates_home_is_the_host_that_hired_it_and_only_the_central_host_moves_it() {
+    async fn a_teammates_first_home_is_the_claim_the_central_host_confirms_and_a_later_claim_changes_nothing() {
         let (_homes, mini, book, air) = refereed_account().await;
         let t = now_ms();
         for (f, v) in [("workspace", "ws"), ("name", "Mira"), ("role", "Reviewer")] {
@@ -4730,20 +4786,39 @@ mod tests {
         }
         put(&air, t, "teammate_access", "t1", "home", serde_json::json!("book"));
         hired_by_hand(&book, t + 1, "t2", "ws", "Noa");
+        let waiting = on_log(&book, "t2").unwrap();
+        assert_eq!((waiting.home, waiting.home_epoch, waiting.claims), (None, 0, vec!["book".to_string()]), "not confirmed yet");
         sync_all(&mini, &book, &air);
         for m in [&mini, &book, &air] {
-            assert_eq!(on_log(m, "t1").unwrap().home, None);
-            assert_eq!(on_log(m, "t2").unwrap().home.as_deref(), Some("book"));
+            assert_eq!(home_of(m, "t1"), (None, 0));
+            assert_eq!(home_of(m, "t2"), (Some("book".into()), 1));
         }
         put(&air, t + 2, "teammate_access", "t2", "home", serde_json::json!("air"));
-        sync_all(&mini, &book, &air);
-        for m in [&mini, &book, &air] {
-            assert_eq!(on_log(m, "t2").unwrap().home, None);
-        }
         put(&mini, t + 3, "teammate_access", "t2", "home", serde_json::json!("air"));
+        put(&book, t + 4, "teammate_home", "t2", "host", serde_json::json!("air"));
+        put(&book, t + 4, "teammate_home", "t2", "epoch", serde_json::json!(9));
         sync_all(&mini, &book, &air);
         for m in [&mini, &book, &air] {
-            assert_eq!(on_log(m, "t2").unwrap().home.as_deref(), Some("air"));
+            assert_eq!(home_of(m, "t2"), (Some("book".into()), 1));
+        }
+    }
+
+    /// X127: two hosts' claims to one teammate's first home that reach the
+    /// central host together confirm neither: no stamp decides, so the
+    /// teammate waits for the user's choice, with both claims listed.
+    #[tokio::test]
+    async fn two_claims_the_central_host_takes_in_one_batch_confirm_neither() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        let t = now_ms();
+        hired_by_hand(&book, t, "t1", "ws", "Mira");
+        put(&air, t + 1, "teammate_access", "t1", "home", serde_json::json!("air"));
+        let mut both = book.account_changes_for(&mini.account_version());
+        both.extend(air.account_changes_for(&mini.account_version()));
+        mini.apply_account(both);
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            let t = on_log(m, "t1").unwrap();
+            assert_eq!((t.home, t.home_epoch, t.claims), (None, 0, vec!["air".to_string(), "book".to_string()]));
         }
     }
 
@@ -4755,7 +4830,9 @@ mod tests {
         let (_homes, mini, book, air) = refereed_account().await;
         let t = now_ms();
         hired_by_hand(&book, t, "t1", "ws", "Mira");
-        put(&mini, t + 1, "teammate_access", "t1", "home", serde_json::json!("cloud-1"));
+        sync_all(&mini, &book, &air);
+        put(&mini, t + 1, "teammate_home", "t1", "host", serde_json::json!("cloud-1"));
+        put(&mini, t + 1, "teammate_home", "t1", "epoch", serde_json::json!(2));
         sync_all(&mini, &book, &air);
         for m in [&mini, &book, &air] {
             assert_eq!(on_log(m, "t1").unwrap().home.as_deref(), Some("book"));
@@ -4787,11 +4864,13 @@ mod tests {
         }
     }
 
-    /// Before the central host writes its referee record, a teammate's
-    /// access counts from its home alone, not from every member as older
-    /// permissions did.
+    /// Before the central host writes its referee record, no home is
+    /// confirmed, so no host's access change counts, not from every member
+    /// as older permissions did, and not from the host that hired it. As
+    /// it starts to referee, the central host confirms that host's claim,
+    /// and from then on its access changes count.
     #[tokio::test]
-    async fn before_the_central_host_referees_only_the_home_hosts_access_changes_count() {
+    async fn before_the_central_host_referees_no_home_is_confirmed_so_no_hosts_access_change_counts() {
         let (_a, mini) = member("mini").await;
         let (_b, book) = member("book").await;
         let (_c, air) = member("air").await;
@@ -4804,8 +4883,14 @@ mod tests {
         put(&air, t + 2, "teammate_access", "t1", "edits_team", serde_json::json!(true));
         sync_all(&mini, &book, &air);
         for m in [&mini, &book, &air] {
-            let a = on_log(m, "t1").unwrap().access;
-            assert_eq!((a.max_sessions, a.spend_per_day, a.edits_team), (Some(7), Some(20.0), false));
+            let t = on_log(m, "t1").unwrap();
+            assert_eq!((t.home, t.access.max_sessions, t.access.spend_per_day, t.access.edits_team), (None, Some(4), Some(20.0), false));
+        }
+        mini.referee_permissions(None);
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            let t = on_log(m, "t1").unwrap();
+            assert_eq!((t.home.as_deref(), t.home_epoch, t.access.max_sessions, t.access.spend_per_day, t.access.edits_team), (Some("book"), 1, Some(7), Some(20.0), false));
         }
     }
 
@@ -4910,8 +4995,10 @@ mod tests {
             assert_eq!((a.max_sessions, a.spend_per_day), (Some(2), Some(12.5)));
         }
         // A hire without limits or projects gets the hire's: 4 sessions,
-        // $20 a day, every project.
+        // $20 a day, every project, once the central host confirmed its
+        // home.
         hire(&air, "t2", "ws", "Noa", serde_json::json!({}));
+        sync_all(&mini, &book, &air);
         let a = on_log(&air, "t2").unwrap().access;
         assert_eq!((a.max_sessions, a.spend_per_day, a.all_projects), (Some(4), Some(20.0), true));
         assert!(book.hire_on_log("t1", &teammate, &access).is_err(), "an id is hired once");
@@ -5206,12 +5293,13 @@ mod tests {
         assert_eq!(on_log(&mini, "boss").unwrap().reports_to, None);
     }
 
-    /// X127: a stamp is its author's word. A member that writes a home
-    /// naming itself, dated before the hire, does not become the home: a
-    /// first home two hosts claim counts for neither, and the teammate's
-    /// access counts only from the central host until it names a home.
+    /// X127: a stamp is its author's word, and once the central host
+    /// referees, no stamp decides a home. A member that writes a home
+    /// naming itself, dated before the hire, after the central host
+    /// confirmed the hiring host's claim, proves nothing: the home stays,
+    /// and that member's access change counts nowhere.
     #[tokio::test]
-    async fn a_home_a_member_claims_with_an_older_stamp_makes_it_no_home() {
+    async fn a_back_dated_claim_after_the_central_host_confirmed_a_home_proves_nothing() {
         let (_homes, mini, book, air) = refereed_account().await;
         hire(&book, "t1", "ws", "Mira", serde_json::json!({}));
         sync_all(&mini, &book, &air);
@@ -5220,12 +5308,7 @@ mod tests {
         sync_all(&mini, &book, &air);
         for m in [&mini, &book, &air] {
             let t = on_log(m, "t1").unwrap();
-            assert_eq!((t.home, t.access.spend_per_day), (None, Some(20.0)));
-        }
-        put(&mini, now_ms() + 2_000, "teammate_access", "t1", "home", serde_json::json!("book"));
-        sync_all(&mini, &book, &air);
-        for m in [&mini, &book, &air] {
-            assert_eq!(on_log(m, "t1").unwrap().home.as_deref(), Some("book"));
+            assert_eq!((t.home.as_deref(), t.home_epoch, t.access.spend_per_day), (Some("book"), 1, Some(20.0)));
         }
     }
 
