@@ -863,7 +863,9 @@ fn team_in(log: &Log) -> TeamOnLog {
     let names = |r: Option<&Record>, f: &str| get(TEAMMATE_ACCESS, r, f).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
 
     let mut teammates = Vec::new();
-    for (id, r) in &log.records(TEAMMATE) {
+    // An id names a folder on every host: one that could name another is
+    // never listed.
+    for (id, r) in log.records(TEAMMATE).iter().filter(|(id, _)| crate::team::is_team_id(id)) {
         let r = Some(r);
         let workspace = workspaces.get(id.as_str()).and_then(|(_, v)| team_value(TEAMMATE, "workspace", v));
         let (Some(workspace), Some(name), Some(role)) =
@@ -918,7 +920,7 @@ fn team_in(log: &Log) -> TeamOnLog {
     let owners = first_values(log, ROUTINE, "teammate");
     let named = first_values(log, ROUTINE, "name");
     let mut routines: Map<String, Vec<(&Stamp, RoutineOnLog)>> = Map::new();
-    for (id, r) in &log.records(ROUTINE) {
+    for (id, r) in log.records(ROUTINE).iter().filter(|(id, _)| crate::team::is_team_id(id)) {
         let r = Some(r);
         let teammate = owners.get(id.as_str()).and_then(|(_, v)| team_value(ROUTINE, "teammate", v));
         let (Some(teammate), Some(name), Some(when), Some(text), Some((first, _))) = (
@@ -5106,6 +5108,35 @@ mod tests {
             let t1 = &team.teammates[0];
             assert_eq!(t1.access.max_sessions, Some(4));
             assert_eq!(t1.routines.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["r3"]);
+        }
+    }
+
+    /// X127: a teammate or routine id from the account names a folder on
+    /// every host, so one that is not `[a-z0-9][a-z0-9-]{0,63}` is not
+    /// listed: `..` and an id with a `/` written into a member's log are
+    /// left out on every host, with what they hold.
+    #[tokio::test]
+    async fn a_teammate_or_routine_id_that_could_name_another_folder_is_not_listed() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        let t = now_ms();
+        hired_by_hand(&book, t, "t1", "ws", "Mira");
+        hired_by_hand(&air, t, "..", "ws", "Dot");
+        hired_by_hand(&air, t, "a/b", "ws", "Slash");
+        hired_by_hand(&air, t, "Upper", "ws", "Upper");
+        let routine = |m: &SessionManager, id: &str| {
+            put(m, t + 1, "routine", id, "teammate", serde_json::json!("t1"));
+            put(m, t + 1, "routine", id, "name", serde_json::json!("Standup"));
+            put(m, t + 1, "routine", id, "when", serde_json::json!({ "kind": "schedule", "at": "9:00" }));
+            put(m, t + 1, "routine", id, "text", serde_json::json!("Post the board"));
+        };
+        routine(&book, "r1");
+        routine(&air, "..");
+        routine(&air, "r/1");
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            let team = m.team_on_log();
+            assert_eq!(team.teammates.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["t1"]);
+            assert_eq!(team.teammates[0].routines.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["r1"]);
         }
     }
 

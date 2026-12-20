@@ -2022,6 +2022,10 @@ impl SessionManager {
     /// The folder of teammate `id`, made when missing, and the folder its
     /// workspace's teammates share (X133).
     fn teammate_dirs(&self, t: &Teammate) -> Result<(PathBuf, PathBuf)> {
+        // Never a folder outside `team/<id>/`, whichever reader let it in.
+        if !crate::team::is_team_id(&t.id) {
+            bail!("no teammate {}", t.id);
+        }
         let root = self.file.with_file_name("team");
         let dir = root.join(&t.id);
         std::fs::create_dir_all(&dir)?;
@@ -10072,6 +10076,23 @@ done
         let st = chats.state(chat).unwrap();
         assert!(st.items.iter().any(|i| i.text == note) || st.queued.iter().any(|q| q.text == note));
         assert_eq!(mgr.take_over_session(&s.id).unwrap_err().to_string(), "no teammate started this session");
+    }
+
+    /// X127: a teammate whose id could name another folder (`..`, one with a
+    /// `/`) gets no folder, even when it reached this host's team past the
+    /// account's reader: its memory is refused and nothing is made outside
+    /// `team/<id>/`.
+    #[tokio::test]
+    async fn a_teammate_id_that_could_name_another_folder_gets_no_folder() {
+        let (_repo, home, mgr, _chats) = structured().await;
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let hire = |id: &str, name: &str| mgr.team.hire(TeamHire { workspace: ws.clone(), name: name.into(), role: "CTO".into(), ..Default::default() }, id.into(), 1).unwrap();
+        hire("..", "Dot");
+        hire("a/b", "Slash");
+        assert!(mgr.team_memory("..").is_err());
+        assert!(mgr.team_memory("a/b").is_err());
+        assert!(!home.path().join("memory").exists());
+        assert!(!home.path().join("team/a").exists());
     }
 
     /// X133: a new chat starts with what the teammate's memory holds, the

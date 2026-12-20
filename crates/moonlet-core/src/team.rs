@@ -1716,6 +1716,15 @@ fn connector_rule(name: &str) -> String {
 /// Claude loads `CLAUDE.md` from its added folders when this is set (X142).
 pub const ADDED_DIRS_CLAUDE_MD: &str = "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD";
 
+/// Whether `id` may be a teammate's or a routine's id: `[a-z0-9][a-z0-9-]{0,63}`
+/// (X127). A teammate's id names its folder `team/<id>/` on every host,
+/// and ids come from every member of the account, so one that could name
+/// another folder (`..`, `.shared`, one with a `/`) is never taken.
+pub fn is_team_id(id: &str) -> bool {
+    let b = id.as_bytes();
+    (1..=64).contains(&b.len()) && b[0] != b'-' && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
+
 /// The files Claude reads its settings, memory and MCP servers from.
 pub(crate) const AGENT_FILES: [&str; 4] = [".claude/**", "CLAUDE.md", "CLAUDE.local.md", ".mcp.json"];
 
