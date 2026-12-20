@@ -86,14 +86,20 @@ fn central_only(kind: &str) -> bool {
 /// worker settings are its own and the central host's to change.
 const ASKED: [RecordKind; 4] = [HEAVY_APPROVAL, PROJECT_FILES, SETUP_APPROVAL, CLAUDE_DEFAULTS];
 
+/// The worker id of the referee in `log` (X73, X89): the central host whose
+/// account it shares, or this member itself when it has none. While a
+/// member linked anew waits for its new central host to name its account,
+/// the account named before still referees.
+fn referee_of(log: &Log) -> Option<&str> {
+    log.account().or(log.former_account()).or_else(|| log_owner(log.member()))
+}
+
 /// Who refereeing permissions in `log` counts as: this member, and the
 /// central host that referees them; `None` while the central host wrote no
 /// [`REFEREE`] record of its own, when every member's change counts, as
-/// before X89's records had an author rule. While a member linked anew
-/// waits for its new central host to name its account, the account named
-/// before still referees.
+/// before X89's records had an author rule.
 fn permission_gate(log: &Log) -> Option<(Option<&str>, &str)> {
-    let referee = log.account().or(log.former_account()).or_else(|| log_owner(log.member()))?;
+    let referee = referee_of(log)?;
     refereed_by(log, referee).then(|| (log_owner(log.member()), referee))
 }
 
@@ -1367,8 +1373,7 @@ impl SessionManager {
             let Some(me) = log_owner(log.member()) else {
                 return BTreeSet::new();
             };
-            let referee = log.account().unwrap_or(me);
-            session_claims(log, Some(referee))
+            session_claims(log, referee_of(log))
                 .into_iter()
                 .filter(|(_, claims)| claims.contains(me))
                 .map(|(id, _)| id.to_string())
@@ -1380,8 +1385,8 @@ impl SessionManager {
     /// (ms): when it last moved (X73). None for a session it never named.
     pub fn session_moved_at(&self, id: &str) -> Option<u64> {
         self.with_log(|log| {
-            let me = log_owner(log.member())?;
-            let referee = log.account().unwrap_or(me);
+            log_owner(log.member())?;
+            let referee = referee_of(log)?;
             log.changes_of(SESSION)
                 .filter(|c| c.id == id && log_owner(&c.stamp.member) == Some(referee))
                 .filter(|c| matches!(&c.op, moonlet_proto::types::ChangeOp::Set { field, .. } if field == "owner"))
@@ -1855,7 +1860,7 @@ fn diff(old: &State, new: &State, log: &mut Log, now: u64) -> Vec<Change> {
 /// member that owns the session now. Another member's delete is left out.
 fn session_view(log: &Log) -> (Map<String, Record>, BTreeSet<String>) {
     use moonlet_proto::types::{ChangeOp, Stamp};
-    let referee = log.account().or_else(|| log_owner(log.member()));
+    let referee = referee_of(log);
     fn author(c: &Change) -> Option<&str> {
         log_owner(&c.stamp.member)
     }
@@ -1957,7 +1962,7 @@ fn session_claims<'a>(log: &'a Log, referee: Option<&str>) -> Map<&'a str, BTree
 /// it, so that is the member that made it, whatever stamps the others give
 /// theirs. From then on its word counts, and no claim does.
 fn name_makers(before: &Log, log: &mut Log, now: u64) -> Vec<Change> {
-    let Some(me) = log_owner(log.member()).map(str::to_string).filter(|_| log.account().is_none()) else {
+    let Some(me) = log_owner(log.member()).filter(|me| referee_of(log) == Some(*me)).map(str::to_string) else {
         return Vec::new();
     };
     let named: BTreeSet<String> = log
@@ -4744,6 +4749,46 @@ mod tests {
             .unwrap();
         sync(&book, &mini);
         assert_eq!(mini.session_records()[&session.id]["name"], serde_json::json!("Fix cart"));
+    }
+
+    #[tokio::test]
+    async fn a_session_handed_to_the_central_host_stays_the_central_hosts_while_a_new_one_has_not_answered() {
+        let shop = repo_named("shop").await;
+        let (_h1, book) = member("book").await;
+        let (_h2, mini) = member("mini").await;
+        let (_h3, air) = member("air").await;
+        let mine = book.list_sections()[0].clone();
+        let p = book.section_add_project(&mine.id, &shop.path().display().to_string()).await.unwrap();
+        let session = book
+            .create_session(SessionCreate { name: Some("Fix cart".into()), agent: Some("none".into()), cols: 80, rows: 24, ..SessionCreate::new(&p.id) })
+            .await
+            .unwrap();
+        for m in [&book, &air] {
+            m.set_central_here(false);
+            m.set_central_account(Some("mini".into()));
+        }
+        sync(&book, &mini);
+        assert!(mini.set_session_owner(&session.id, "mini", 2, None));
+        sync(&mini, &book);
+        let moved = book.session_moved_at(&session.id);
+        assert!(moved.is_some());
+        linked_anew(&book);
+        let r = &book.session_records()[&session.id];
+        assert_eq!((&r["owner"], &r["epoch"]), (&serde_json::json!("mini"), &serde_json::json!(2)));
+        assert!(book.sessions_made_here().contains(&session.id));
+        assert_eq!(book.session_moved_at(&session.id), moved);
+        // Nor does it name the maker of a session the Air says it made: that
+        // is the referee's to do.
+        let (air_log, count) = air.own_log().unwrap();
+        let (_, before) = book.own_log().unwrap();
+        book.apply_account(vec![Change {
+            stamp: moonlet_proto::types::Stamp { ms: now_ms(), n: 0, member: air_log },
+            seq: count + 1,
+            kind: "session".into(),
+            id: "0a1b2c3d4e5f".into(),
+            op: moonlet_proto::types::ChangeOp::Set { field: "owner".into(), value: serde_json::json!("air") },
+        }]);
+        assert_eq!(book.own_log().unwrap().1, before);
     }
 
     #[tokio::test]
