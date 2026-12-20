@@ -338,7 +338,7 @@ export function homeWaitTitle(t: Teammate): string | null {
 
 /** The line an ask card adds for a teammate whose home is another Mac
  *  (X127, X141); null for one that runs here, and for a hire. */
-export const askHome = (ask: SettingsAsk): string | null => (ask.home_name ? `Runs on ${ask.home_name}: what only its home or the central host changes is allowed there` : null);
+export const askHome = (ask: SettingsAsk): string | null => (ask.home_name ? `Runs on ${ask.home_name}. Its access is changed there or on the central host.` : null);
 
 /** A change `team.update` takes. */
 export type TeamPatch = { id: string } & Partial<Pick<Teammate, "name" | "role" | "instructions" | "mode" | "project_ids" | "all_projects" | "paused" | "board_changes" | "approves_sessions" | "edits_team" | "chat_mode" | "write_dirs" | "connectors" | "reports_to" | "routines" | "max_sessions" | "spend_per_day">> & { raise_today?: number };

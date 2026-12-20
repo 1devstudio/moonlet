@@ -117,7 +117,7 @@ describe("a teammate's chat", () => {
 describe("an ask card (X141)", () => {
   const ask = (over: Partial<SettingsAsk>): SettingsAsk => ({ id: "s1", teammate: "t2", workspace: "w1", title: "Mira asks to change Quinn's profile", by: "Mira", lines: [], at: 1, ...over });
   it("names the home of a teammate that runs on another Mac (X127)", () => {
-    expect(askHome(ask({ home_name: "Studio mini" }))).toBe("Runs on Studio mini: what only its home or the central host changes is allowed there");
+    expect(askHome(ask({ home_name: "Studio mini" }))).toBe("Runs on Studio mini. Its access is changed there or on the central host.");
     expect(askHome(ask({}))).toBe(null);
   });
 });
