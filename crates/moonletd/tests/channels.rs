@@ -117,3 +117,39 @@ async fn another_process_cannot_post_as_the_user() {
     let posts: Vec<Post> = d.call(methods::CHANNEL_READ, json!({"id": c.id})).await;
     assert!(posts.is_empty());
 }
+
+#[tokio::test]
+async fn a_post_keeps_its_mentions_and_the_users_decision_is_recorded() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("jaunt");
+    repo(&dir);
+    let d = Daemon::start(home, &[]).await;
+    let ws: Vec<Workspace> = d.call(methods::WORKSPACE_LIST, json!({})).await;
+    let jaunt: Project = d.call(methods::PROJECT_ADD, json!({"path": dir})).await;
+    let bob: Teammate = d.call(methods::TEAM_HIRE, json!({"workspace": ws[0].id, "name": "Bob", "role": "Senior engineer"})).await;
+    let noa: Teammate = d.call(methods::TEAM_HIRE, json!({"workspace": ws[0].id, "name": "Noa", "role": "QA"})).await;
+    let c: Channel = d
+        .call(methods::CHANNEL_CREATE, json!({"workspace": ws[0].id, "name": "Board search", "projects": [jaunt.id], "teammates": [bob.id, noa.id]}))
+        .await;
+    let mut app = d.app().await;
+
+    let post: Post = d.call(methods::CHANNEL_POST, json!({"id": c.id, "text": "@Noa re-run the smoke test once @bob pushes SAN-15"})).await;
+    assert_eq!((post.mentions.clone(), post.task_keys.clone()), (vec![noa.id.clone(), bob.id.clone()], vec!["SAN-15".to_string()]));
+
+    let mine: Post = d.call(methods::CHANNEL_POST, json!({"id": c.id, "text": "One screen, not three.", "kind": "decision"})).await;
+    assert_eq!(serde_json::to_value(&mine.decision).unwrap()["state"], json!("recorded"));
+    let err = d.try_call(methods::CHANNEL_DECIDE, json!({"id": c.id, "post": mine.id, "approve": false})).await.unwrap_err();
+    assert!(err.contains("it is not a proposed decision"), "{err}");
+
+    // An Ask the user addressed to Bob is Bob's to answer.
+    let ask: Post = d.call(methods::CHANNEL_POST, json!({"id": c.id, "text": "Can you take SAN-15?", "kind": "ask", "to": [bob.id]})).await;
+    let err = d.try_call(methods::CHANNEL_ANSWER, json!({"id": c.id, "post": ask.id, "text": "yes"})).await.unwrap_err();
+    assert!(err.contains("it was not asked of you"), "{err}");
+    let err = d.try_call(methods::CHANNEL_ANSWER, json!({"id": c.id, "post": "nope", "text": "yes"})).await.unwrap_err();
+    assert!(err.contains("no post nope in #board-search"), "{err}");
+
+    // Each post was heard.
+    for want in [&post.id, &mine.id, &ask.id] {
+        assert_eq!(&hears(&mut app, methods::EV_CHANNEL_POST).await["post"]["id"], &json!(want));
+    }
+}

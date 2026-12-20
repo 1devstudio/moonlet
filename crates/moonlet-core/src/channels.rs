@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
 use moonlet_proto::methods::{ChannelCreate, ChannelPost};
-use moonlet_proto::types::{Author, Channel, ChannelState, Post, PostKind};
+use moonlet_proto::types::{Answer, Author, Channel, ChannelState, DecisionState, Post, PostKind};
 
 /// The most bytes of a post's text.
 pub const POST_MAX: usize = 16 * 1024;
@@ -90,7 +90,7 @@ impl Channels {
     }
 
     /// Adds a post to channel `id` and gives it the next sequence number.
-    pub fn post(&self, id: &str, author: Author, req: ChannelPost, post_id: String, now: u64) -> Result<Post> {
+    pub fn post(&self, id: &str, author: Author, req: ChannelPost, names: &[(String, String)], post_id: String, now: u64) -> Result<Post> {
         if req.text.len() > POST_MAX {
             bail!("a post is at most 16 KiB");
         }
@@ -103,15 +103,94 @@ impl Channels {
         }
         let mut held = self.held.lock().unwrap();
         let h = held.iter_mut().find(|h| h.channel.id == id).with_context(|| format!("no channel {id}"))?;
-        let post = Post { id: post_id, channel: id.to_string(), seq: h.channel.last_seq + 1, author, kind, text: req.text, to: req.to, options: req.options, at: now };
+        let decision = (kind == PostKind::Decision).then(|| match author {
+            Author::User => DecisionState::Recorded { by: Author::User, at: now },
+            Author::Teammate { .. } => DecisionState::Proposed,
+        });
+        let post = Post {
+            id: post_id,
+            channel: id.to_string(),
+            seq: h.channel.last_seq + 1,
+            author,
+            kind,
+            mentions: mentions(&req.text, names),
+            task_keys: task_keys(&req.text),
+            text: req.text,
+            to: req.to,
+            options: req.options,
+            answer: None,
+            decision,
+            at: now,
+        };
         // The post first: a crash before the channel's file is written
         // leaves `last_seq` behind, and the load takes it from the posts.
         let dir = self.dir(&h.channel);
-        append_line(&dir.join(POSTS_FILE), &serde_json::to_vec(&post)?)?;
+        append_line(&dir.join(POSTS_FILE), &serde_json::to_vec(&Line::Post(post.clone()))?)?;
         h.channel.last_seq = post.seq;
         h.posts.push(post.clone());
         self.save(&h.channel)?;
         Ok(post)
+    }
+
+    /// Answers Ask or Blocker `post_id` of channel `id` as `by`, with one of
+    /// its options or with text. Only whom it was addressed to answers it:
+    /// the user when it was addressed to nobody.
+    pub fn answer(&self, id: &str, post_id: &str, by: Author, option: Option<String>, text: Option<String>, now: u64) -> Result<Post> {
+        self.change(id, post_id, |p| {
+            if !matches!(p.kind, PostKind::Ask | PostKind::Blocker) {
+                bail!("only an Ask or a Blocker is answered");
+            }
+            if p.answer.is_some() {
+                bail!("it was answered already");
+            }
+            let asked = match &by {
+                Author::User => p.to.is_empty(),
+                Author::Teammate { id } => p.to.contains(id),
+            };
+            if !asked {
+                bail!("it was not asked of you");
+            }
+            let option = option.map(|o| o.trim().to_string()).filter(|o| !o.is_empty());
+            let text = text.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+            if option.is_some() == text.is_some() {
+                bail!("an answer is one of its options or text");
+            }
+            if let Some(o) = option.as_ref().filter(|o| !p.options.contains(o)) {
+                bail!("{o} is not one of its options");
+            }
+            let answer = Answer { by, option, text, at: now };
+            p.answer = Some(answer.clone());
+            Ok(Line::Answer { post: p.id.clone(), answer })
+        })
+    }
+
+    /// The user approves (records) or rejects proposed Decision `post_id`.
+    pub fn decide(&self, id: &str, post_id: &str, approve: bool, now: u64) -> Result<Post> {
+        self.change(id, post_id, |p| {
+            if p.decision != Some(DecisionState::Proposed) {
+                bail!("it is not a proposed decision");
+            }
+            let decision = if approve { DecisionState::Recorded { by: Author::User, at: now } } else { DecisionState::Rejected { by: Author::User, at: now } };
+            p.decision = Some(decision.clone());
+            Ok(Line::Decision { post: p.id.clone(), decision })
+        })
+    }
+
+    /// Changes post `post_id` of channel `id` by `f`, which returns the
+    /// line that records the change, and adds that line to the file.
+    fn change(&self, id: &str, post_id: &str, f: impl FnOnce(&mut Post) -> Result<Line>) -> Result<Post> {
+        let mut held = self.held.lock().unwrap();
+        let h = held.iter_mut().find(|h| h.channel.id == id).with_context(|| format!("no channel {id}"))?;
+        let dir = self.dir(&h.channel);
+        let slug = h.channel.slug.clone();
+        let p = h.posts.iter_mut().find(|p| p.id == post_id).with_context(|| format!("no post {post_id} in #{slug}"))?;
+        // Changed on a copy: a refused change, or one the disk did not
+        // take, leaves the post as it was.
+        let mut changed = p.clone();
+        let line = f(&mut changed)?;
+        append_line(&dir.join(POSTS_FILE), &serde_json::to_vec(&line)?)?;
+        *p = changed.clone();
+        Ok(changed)
     }
 
     /// Up to `limit` posts of channel `id` before sequence number `before`
@@ -147,6 +226,15 @@ impl Channels {
     }
 }
 
+/// One line of `posts.jsonl`: a post, or what later happened to one.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Line {
+    Post(Post),
+    Answer { post: String, answer: Answer },
+    Decision { post: String, decision: DecisionState },
+}
+
 const CHANNEL_FILE: &str = "channel.json";
 const POSTS_FILE: &str = "posts.jsonl";
 
@@ -167,7 +255,23 @@ fn read_posts(file: &std::path::Path) -> Vec<Post> {
             let _ = f.set_len(whole as u64).and_then(|_| f.sync_all());
         }
     }
-    String::from_utf8_lossy(&bytes[..whole]).lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+    let mut posts: Vec<Post> = Vec::new();
+    for line in String::from_utf8_lossy(&bytes[..whole]).lines().filter_map(|l| serde_json::from_str::<Line>(l).ok()) {
+        match line {
+            Line::Post(p) => posts.push(p),
+            Line::Answer { post, answer } => {
+                if let Some(p) = posts.iter_mut().find(|p| p.id == post) {
+                    p.answer = Some(answer);
+                }
+            }
+            Line::Decision { post, decision } => {
+                if let Some(p) = posts.iter_mut().find(|p| p.id == post) {
+                    p.decision = Some(decision);
+                }
+            }
+        }
+    }
+    posts
 }
 
 /// Adds `line` and a newline to the end of `file` (made 0600, never through
@@ -180,6 +284,57 @@ fn append_line(file: &std::path::Path, line: &[u8]) -> std::io::Result<()> {
     bytes.push(b'\n');
     f.write_all(&bytes)?;
     f.sync_data()
+}
+
+/// The ids of the teammates in `names` (id, name) that `text` @mentions:
+/// `@Name`, any case, not inside a word or an address, each once.
+pub fn mentions(text: &str, names: &[(String, String)]) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for (at, _) in text.match_indices('@') {
+        let before = text[..at].chars().next_back();
+        if before.is_some_and(|c| c.is_alphanumeric() || c == '.' || c == '@' || c == '_') {
+            continue;
+        }
+        let rest = &text[at + 1..];
+        for (id, name) in names {
+            let Some(head) = rest.get(..name.len()) else { continue };
+            let ends = rest[name.len()..].chars().next().is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+            if head.eq_ignore_ascii_case(name) && ends && !found.contains(id) {
+                found.push(id.clone());
+            }
+        }
+    }
+    found
+}
+
+/// The task keys `text` names, such as `SAN-15`, each once.
+pub fn task_keys(text: &str) -> Vec<String> {
+    static KEY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\b[A-Z][A-Z0-9]*-[0-9]+\b").unwrap());
+    let mut keys: Vec<String> = Vec::new();
+    for m in KEY.find_iter(text) {
+        if !keys.iter().any(|k| k == m.as_str()) {
+            keys.push(m.as_str().to_string());
+        }
+    }
+    keys
+}
+
+/// Whom post `post` of a channel with `teammates` wakes (X145): those it
+/// @mentions, those it is addressed to, and the owner of each task it
+/// names, by `owner_of`; never its author, and nobody for a system post.
+pub fn wakes(post: &Post, teammates: &[String], owner_of: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
+    if post.kind == PostKind::System {
+        return Vec::new();
+    }
+    let author = match &post.author {
+        Author::Teammate { id } => Some(id.as_str()),
+        Author::User => None,
+    };
+    let owners: Vec<String> = post.task_keys.iter().filter_map(|k| owner_of(k)).collect();
+    let named = |id: &String| post.mentions.contains(id) || post.to.contains(id) || owners.contains(id);
+    // In the channel's order, so the line under the composer reads the same
+    // for one message however it is written.
+    teammates.iter().filter(|id| named(id) && Some(id.as_str()) != author).cloned().collect()
 }
 
 /// What teammates write channel `name` as: lowercase letters, digits and
@@ -274,14 +429,28 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let channels = Channels::load(dir.path().to_path_buf());
         channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
-        let first = channels.post("c1", Author::User, said("@Bob build the search API", None), "p1".into(), 10).unwrap();
+        let first = channels.post("c1", Author::User, said("@Bob build the search API", None), &[], "p1".into(), 10).unwrap();
         assert_eq!(
             first,
-            Post { id: "p1".into(), channel: "c1".into(), seq: 1, author: Author::User, kind: PostKind::Message, text: "@Bob build the search API".into(), to: vec![], options: vec![], at: 10 }
+            Post {
+                id: "p1".into(),
+                channel: "c1".into(),
+                seq: 1,
+                author: Author::User,
+                kind: PostKind::Message,
+                text: "@Bob build the search API".into(),
+                to: vec![],
+                options: vec![],
+                mentions: vec![],
+                task_keys: vec![],
+                answer: None,
+                decision: None,
+                at: 10
+            }
         );
         let ask = ChannelPost { options: vec!["Active tasks only".into(), "Include archived".into()], to: vec!["bob".into()], ..said("Should search include archived tasks?", Some(PostKind::Ask)) };
-        assert_eq!(channels.post("c1", Author::User, ask, "p2".into(), 11).unwrap().seq, 2);
-        channels.post("c1", Author::User, said("Search runs on the host.", Some(PostKind::Decision)), "p3".into(), 12).unwrap();
+        assert_eq!(channels.post("c1", Author::User, ask, &[], "p2".into(), 11).unwrap().seq, 2);
+        channels.post("c1", Author::User, said("Search runs on the host.", Some(PostKind::Decision)), &[], "p3".into(), 12).unwrap();
         assert_eq!(channels.list(None)[0].last_seq, 3);
 
         let seqs = |posts: Vec<Post>| posts.iter().map(|p| p.seq).collect::<Vec<_>>();
@@ -304,9 +473,9 @@ mod tests {
         let channels = Channels::load(dir.path().to_path_buf());
         channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
         let err = |r: Result<Post>| r.unwrap_err().to_string();
-        assert_eq!(err(channels.post("c1", Author::User, said(&"a".repeat(16 * 1024 + 1), None), "p1".into(), 2)), "a post is at most 16 KiB");
-        assert_eq!(err(channels.post("c1", Author::User, said("  ", None), "p1".into(), 2)), "a post needs text");
-        channels.post("c1", Author::User, said(&"a".repeat(16 * 1024), None), "p1".into(), 2).unwrap();
+        assert_eq!(err(channels.post("c1", Author::User, said(&"a".repeat(16 * 1024 + 1), None), &[], "p1".into(), 2)), "a post is at most 16 KiB");
+        assert_eq!(err(channels.post("c1", Author::User, said("  ", None), &[], "p1".into(), 2)), "a post needs text");
+        channels.post("c1", Author::User, said(&"a".repeat(16 * 1024), None), &[], "p1".into(), 2).unwrap();
     }
 
     #[test]
@@ -315,7 +484,7 @@ mod tests {
         let channels = Channels::load(dir.path().to_path_buf());
         channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
         for kind in [PostKind::SideTalk, PostKind::System] {
-            let err = channels.post("c1", Author::User, said("hi", Some(kind)), "p1".into(), 2).unwrap_err();
+            let err = channels.post("c1", Author::User, said("hi", Some(kind)), &[], "p1".into(), 2).unwrap_err();
             assert_eq!(err.to_string(), "the user does not post that kind");
         }
     }
@@ -325,7 +494,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let channels = Channels::load(dir.path().to_path_buf());
         channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
-        channels.post("c1", Author::User, said("one", None), "p1".into(), 2).unwrap();
+        channels.post("c1", Author::User, said("one", None), &[], "p1".into(), 2).unwrap();
         // A crash in the middle of the next post's line.
         let file = dir.path().join("ws1/c1/posts.jsonl");
         let mut torn = std::fs::read(&file).unwrap();
@@ -333,9 +502,133 @@ mod tests {
         std::fs::write(&file, torn).unwrap();
 
         let again = Channels::load(dir.path().to_path_buf());
-        assert_eq!(again.post("c1", Author::User, said("two", None), "p3".into(), 3).unwrap().seq, 2);
+        assert_eq!(again.post("c1", Author::User, said("two", None), &[], "p3".into(), 3).unwrap().seq, 2);
         let texts = |c: &Channels| c.read("c1", None, &[], 50).unwrap().into_iter().map(|p| p.text).collect::<Vec<_>>();
         assert_eq!(texts(&Channels::load(dir.path().to_path_buf())), ["one", "two"]);
+    }
+
+    fn bob() -> Author {
+        Author::Teammate { id: "bob".into() }
+    }
+
+    #[test]
+    fn an_answer_closes_an_ask() {
+        let dir = tempfile::tempdir().unwrap();
+        let channels = Channels::load(dir.path().to_path_buf());
+        channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
+        let ask = ChannelPost { options: vec!["Active tasks only".into(), "Include archived".into()], ..said("Should search include archived tasks?", Some(PostKind::Ask)) };
+        channels.post("c1", bob(), ask, &[], "p1".into(), 2).unwrap();
+        let err = |r: Result<Post>| r.unwrap_err().to_string();
+
+        assert_eq!(err(channels.answer("c1", "p1", Author::User, Some("Everything".into()), None, 3)), "Everything is not one of its options");
+        assert_eq!(err(channels.answer("c1", "p1", Author::User, None, Some(" ".into()), 3)), "an answer is one of its options or text");
+        assert_eq!(err(channels.answer("c1", "p1", Author::User, Some("Active tasks only".into()), Some("and".into()), 3)), "an answer is one of its options or text");
+        // Addressed to nobody, it is the user's to answer.
+        assert_eq!(err(channels.answer("c1", "p1", Author::Teammate { id: "noa".into() }, None, Some("yes".into()), 3)), "it was not asked of you");
+
+        let answered = channels.answer("c1", "p1", Author::User, Some("Active tasks only".into()), None, 4).unwrap();
+        assert_eq!(answered.answer, Some(Answer { by: Author::User, option: Some("Active tasks only".into()), text: None, at: 4 }));
+        assert_eq!(err(channels.answer("c1", "p1", Author::User, None, Some("again".into()), 5)), "it was answered already");
+        // The answer outlives the daemon, and the post keeps its place.
+        let again = Channels::load(dir.path().to_path_buf());
+        assert_eq!(again.read("c1", None, &[], 50).unwrap(), vec![answered]);
+        assert_eq!(again.list(None)[0].last_seq, 1);
+    }
+
+    #[test]
+    fn only_whom_an_ask_was_addressed_to_answers_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let channels = Channels::load(dir.path().to_path_buf());
+        channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
+        let to_noa = ChannelPost { to: vec!["noa".into()], ..said("Can you test empty results?", Some(PostKind::Ask)) };
+        channels.post("c1", bob(), to_noa, &[], "p1".into(), 2).unwrap();
+        channels.post("c1", Author::User, said("Ship it", None), &[], "p2".into(), 3).unwrap();
+        let err = |r: Result<Post>| r.unwrap_err().to_string();
+        assert_eq!(err(channels.answer("c1", "p1", Author::User, None, Some("yes".into()), 4)), "it was not asked of you");
+        assert_eq!(err(channels.answer("c1", "p2", Author::User, None, Some("yes".into()), 4)), "only an Ask or a Blocker is answered");
+        assert_eq!(err(channels.answer("c1", "p9", Author::User, None, Some("yes".into()), 4)), "no post p9 in #board-search");
+        let answered = channels.answer("c1", "p1", Author::Teammate { id: "noa".into() }, None, Some("On it.".into()), 5).unwrap();
+        assert_eq!(answered.answer.unwrap().text.as_deref(), Some("On it."));
+    }
+
+    #[test]
+    fn a_teammates_decision_waits_for_the_user() {
+        let dir = tempfile::tempdir().unwrap();
+        let channels = Channels::load(dir.path().to_path_buf());
+        channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
+        let proposed = channels.post("c1", bob(), said("Annual plan at 2 months free.", Some(PostKind::Decision)), &[], "p1".into(), 2).unwrap();
+        assert_eq!(proposed.decision, Some(DecisionState::Proposed));
+        channels.post("c1", bob(), said("Titles rank above descriptions.", Some(PostKind::Decision)), &[], "p2".into(), 3).unwrap();
+
+        let recorded = channels.decide("c1", "p1", true, 4).unwrap();
+        assert_eq!(recorded.decision, Some(DecisionState::Recorded { by: Author::User, at: 4 }));
+        let rejected = channels.decide("c1", "p2", false, 5).unwrap();
+        assert_eq!(rejected.decision, Some(DecisionState::Rejected { by: Author::User, at: 5 }));
+        assert_eq!(channels.decide("c1", "p1", false, 6).unwrap_err().to_string(), "it is not a proposed decision");
+        let again = Channels::load(dir.path().to_path_buf());
+        let states: Vec<_> = again.read("c1", None, &[], 50).unwrap().into_iter().map(|p| p.decision).collect();
+        assert_eq!(states, [Some(DecisionState::Recorded { by: Author::User, at: 4 }), Some(DecisionState::Rejected { by: Author::User, at: 5 })]);
+    }
+
+    #[test]
+    fn the_users_decision_is_recorded_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let channels = Channels::load(dir.path().to_path_buf());
+        channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
+        let mine = channels.post("c1", Author::User, said("One screen, not three.", Some(PostKind::Decision)), &[], "p1".into(), 2).unwrap();
+        assert_eq!(mine.decision, Some(DecisionState::Recorded { by: Author::User, at: 2 }));
+        assert_eq!(channels.post("c1", Author::User, said("hi", None), &[], "p2".into(), 3).unwrap().decision, None);
+    }
+
+    fn team() -> Vec<(String, String)> {
+        [("marvin", "Marvin"), ("bob", "Bob"), ("noa", "Noa"), ("dieter", "Dieter")].iter().map(|(i, n)| (i.to_string(), n.to_string())).collect()
+    }
+
+    #[test]
+    fn mentions_and_task_keys_are_found_in_the_text() {
+        assert_eq!(mentions("@Bob build the search API, @Noa test it", &team()), ["bob", "noa"]);
+        assert_eq!(mentions("@noa re-run it once @Bob pushes, @noa", &team()), ["noa", "bob"]);
+        assert_eq!(mentions("mail bob@Bob.dev, ask @Bobby or @Zed", &team()), Vec::<String>::new());
+        assert_eq!(mentions("(@Dieter) can you draw the empty result?", &team()), ["dieter"]);
+        assert_eq!(task_keys("@Noa re-run the smoke test once @Bob pushes SAN-15, then SAN-15 and ab-3 and SAN-"), ["SAN-15"]);
+        assert_eq!(task_keys("SAN-14 and ACME2-187."), ["SAN-14", "ACME2-187"]);
+    }
+
+    fn posted(author: Author, kind: PostKind, text: &str, to: &[&str]) -> Post {
+        Post {
+            id: "p".into(),
+            channel: "c1".into(),
+            seq: 1,
+            author,
+            kind,
+            mentions: mentions(text, &team()),
+            task_keys: task_keys(text),
+            text: text.into(),
+            to: to.iter().map(|t| t.to_string()).collect(),
+            options: vec![],
+            answer: None,
+            decision: None,
+            at: 1,
+        }
+    }
+
+    #[test]
+    fn wakes_only_whom_a_post_names() {
+        // The design's #team-wiki: Marvin, Bob and Noa are in it; Dieter is not.
+        let members: Vec<String> = ["marvin", "bob", "noa"].iter().map(|s| s.to_string()).collect();
+        let owner = |key: &str| (key == "SAN-15").then(|| "bob".to_string());
+        let wakes_of = |p: Post| wakes(&p, &members, &owner);
+
+        assert_eq!(wakes_of(posted(Author::User, PostKind::Message, "@Bob build the search API, @Noa test it", &[])), ["bob", "noa"]);
+        assert_eq!(wakes_of(posted(Author::User, PostKind::Message, "Nice.", &[])), Vec::<String>::new());
+        // A task key wakes its owner, once.
+        assert_eq!(wakes_of(posted(Author::User, PostKind::Message, "@Noa re-run the smoke test once SAN-15 is pushed", &[])), ["bob", "noa"]);
+        assert_eq!(wakes_of(posted(Author::User, PostKind::Message, "@Bob what about SAN-15?", &[])), ["bob"]);
+        // A handoff wakes whom it is addressed to, never its author.
+        assert_eq!(wakes_of(posted(bob(), PostKind::Handoff, "Search API is up. @Bob out.", &["noa"])), ["noa"]);
+        // A teammate outside the channel is not woken.
+        assert_eq!(wakes_of(posted(Author::User, PostKind::Message, "@Dieter tables are in", &[])), Vec::<String>::new());
+        assert_eq!(wakes_of(posted(Author::User, PostKind::System, "@Bob", &[])), Vec::<String>::new());
     }
 
     #[test]

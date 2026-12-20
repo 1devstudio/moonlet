@@ -1277,8 +1277,30 @@ export interface Post {
   to?: string[];
   /** An Ask's choices. */
   options?: string[];
+  /** The channel's teammates it @mentions, by id. */
+  mentions?: string[];
+  /** The task keys it names, such as `SAN-15`. */
+  task_keys?: string[];
+  /** An Ask's or a Blocker's answer, once given. */
+  answer?: Answer | null;
+  /** Where a Decision stands. */
+  decision?: DecisionState | null;
   at: number;
 }
+
+/** How an Ask or a Blocker was answered (X145): one of its options, or text. */
+export interface Answer {
+  by: Author;
+  option?: string | null;
+  text?: string | null;
+  at: number;
+}
+
+/** A teammate's Decision is proposed until the user records or rejects it (X145). */
+export type DecisionState =
+  | { state: "proposed" }
+  | { state: "recorded"; by: Author; at: number }
+  | { state: "rejected"; by: Author; at: number };
 
 /** `team.hire`. */
 export interface TeamHire {
@@ -2018,6 +2040,8 @@ export const M = {
   channelCreate: "channel.create",
   channelRead: "channel.read",
   channelPost: "channel.post",
+  channelAnswer: "channel.answer",
+  channelDecide: "channel.decide",
   teamActivity: "team.activity",
   teamQueueCancel: "team.queue_cancel",
   teamMemory: "team.memory",

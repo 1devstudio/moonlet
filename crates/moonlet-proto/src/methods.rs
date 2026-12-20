@@ -158,6 +158,11 @@ pub const CHANNEL_CREATE: &str = "channel.create";
 pub const CHANNEL_READ: &str = "channel.read";
 /// [`ChannelPost`] → `Post`: the user posts in a channel (X145).
 pub const CHANNEL_POST: &str = "channel.post";
+/// [`ChannelAnswer`] → `Post`: the user answers an Ask or a Blocker (X145).
+pub const CHANNEL_ANSWER: &str = "channel.answer";
+/// [`ChannelDecide`] → `Post`: the user approves or rejects a teammate's
+/// proposed Decision (X145).
+pub const CHANNEL_DECIDE: &str = "channel.decide";
 /// A teammate's chat allows or refuses a permission request of one of its
 /// sessions (X137): `TeamPermission` → `{}`. The teammate's own chat only.
 pub const TEAM_PERMISSION: &str = "team.permission";
@@ -978,7 +983,8 @@ pub const EV_SESSIONS_CHANGED: &str = "sessions.changed";
 pub const EV_TEAM_CHANGED: &str = "team.changed";
 /// `{workspace, id}`: a channel was made or changed (X145).
 pub const EV_CHANNEL_CHANGED: &str = "channel.changed";
-/// `{post}`: a post was added to a channel (X145).
+/// `{post}`: a post was added to a channel, or answered or decided; a
+/// client replaces the post with the same id (X145).
 pub const EV_CHANNEL_POST: &str = "channel.post";
 pub const EV_WORKSPACES_CHANGED: &str = "workspaces.changed";
 pub const EV_SECTIONS_CHANGED: &str = "sections.changed";
@@ -2379,6 +2385,27 @@ pub struct ChannelPost {
     pub to: Vec<String>,
     #[serde(default)]
     pub options: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelAnswer {
+    /// The channel's id.
+    pub id: String,
+    /// The post's id.
+    pub post: String,
+    #[serde(default)]
+    pub option: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelDecide {
+    /// The channel's id.
+    pub id: String,
+    /// The post's id.
+    pub post: String,
+    pub approve: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

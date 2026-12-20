@@ -10509,6 +10509,14 @@ impl Daemon {
                 let r: m::ChannelPost = params(p)?;
                 ok(w.channel_post(r).map_err(internal)?)
             }
+            m::CHANNEL_ANSWER => {
+                let r: m::ChannelAnswer = params(p)?;
+                ok(w.channel_answer(r).map_err(internal)?)
+            }
+            m::CHANNEL_DECIDE => {
+                let r: m::ChannelDecide = params(p)?;
+                ok(w.channel_decide(r).map_err(internal)?)
+            }
             m::TEAM_ACTIVITY => ok(w.team_activity()),
             m::TEAM_QUEUE_CANCEL => {
                 let r: m::IdRef = params(p)?;

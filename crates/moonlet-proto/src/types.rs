@@ -1484,7 +1484,40 @@ pub struct Post {
     /// An Ask's choices.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
+    /// The channel's teammates it @mentions, by id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<String>,
+    /// The task keys it names, such as `SAN-15`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub task_keys: Vec<String>,
+    /// An Ask's or a Blocker's answer, once given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<Answer>,
+    /// Where a Decision stands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<DecisionState>,
     pub at: u64,
+}
+
+/// How an Ask or a Blocker was answered (X145): one of its options, or text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Answer {
+    pub by: Author,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    pub at: u64,
+}
+
+/// A teammate's Decision is proposed until the user approves it, which
+/// records it, or rejects it; the user's own is recorded at once (X145).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum DecisionState {
+    Proposed,
+    Recorded { by: Author, at: u64 },
+    Rejected { by: Author, at: u64 },
 }
 
 /// A teammate as another teammate sees it (X131).

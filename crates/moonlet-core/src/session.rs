@@ -913,17 +913,47 @@ impl SessionManager {
     /// The user posts in a channel (X145); it may address only the
     /// channel's teammates.
     pub fn channel_post(&self, req: methods::ChannelPost) -> Result<moonlet_proto::types::Post> {
-        let c = self.channels.list(None).into_iter().find(|c| c.id == req.id).with_context(|| format!("no channel {}", req.id))?;
+        let c = self.channel(&req.id)?;
         for id in &req.to {
             if !c.teammates.contains(id) {
                 let name = self.team.get(id).map_or_else(|| id.clone(), |m| m.name);
                 bail!("{name} is not in #{}", c.slug);
             }
         }
-        let post = self.channels.post(&c.id, moonlet_proto::types::Author::User, req, new_id(), now_ms())?;
-        self.terminals.emit(Message::event(methods::EV_CHANNEL_POST, serde_json::json!({ "post": post })));
-        self.emit_channel(&c);
+        let names = self.channel_names(&c);
+        let post = self.channels.post(&c.id, moonlet_proto::types::Author::User, req, &names, new_id(), now_ms())?;
+        self.emit_post(&c, &post);
         Ok(post)
+    }
+
+    /// The user answers an Ask or a Blocker addressed to the user (X145).
+    pub fn channel_answer(&self, req: methods::ChannelAnswer) -> Result<moonlet_proto::types::Post> {
+        let c = self.channel(&req.id)?;
+        let post = self.channels.answer(&c.id, &req.post, moonlet_proto::types::Author::User, req.option, req.text, now_ms())?;
+        self.emit_post(&c, &post);
+        Ok(post)
+    }
+
+    /// The user records or rejects a teammate's proposed Decision (X145).
+    pub fn channel_decide(&self, req: methods::ChannelDecide) -> Result<moonlet_proto::types::Post> {
+        let c = self.channel(&req.id)?;
+        let post = self.channels.decide(&c.id, &req.post, req.approve, now_ms())?;
+        self.emit_post(&c, &post);
+        Ok(post)
+    }
+
+    fn channel(&self, id: &str) -> Result<moonlet_proto::types::Channel> {
+        self.channels.list(None).into_iter().find(|c| c.id == id).with_context(|| format!("no channel {id}"))
+    }
+
+    /// The channel's teammates as (id, name), to find @mentions.
+    fn channel_names(&self, c: &moonlet_proto::types::Channel) -> Vec<(String, String)> {
+        c.teammates.iter().filter_map(|id| self.team.get(id).map(|m| (m.id, m.name))).collect()
+    }
+
+    fn emit_post(&self, c: &moonlet_proto::types::Channel, post: &moonlet_proto::types::Post) {
+        self.terminals.emit(Message::event(methods::EV_CHANNEL_POST, serde_json::json!({ "post": post })));
+        self.emit_channel(c);
     }
 
     fn emit_channel(&self, c: &moonlet_proto::types::Channel) {
