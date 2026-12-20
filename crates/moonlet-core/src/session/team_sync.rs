@@ -615,6 +615,7 @@ mod tests {
         h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
         h.sync();
         let mira = hire(&h.book, "Mira");
+        written_by_itself(&h.air, "teammate", &mira.id, "hired_at", serde_json::json!(now_ms()));
         written_by_itself(&h.air, "teammate_access", &mira.id, "home", serde_json::json!("air"));
         let mut both = h.book.account_changes_for(&h.mini.account_version());
         both.extend(h.air.account_changes_for(&h.mini.account_version()));
@@ -890,8 +891,7 @@ mod tests {
         let dir = notes.path().canonicalize().unwrap().display().to_string();
         h.book.team.update(TeamUpdate { id: mira.id.clone(), write_dirs: Some(vec![dir.clone()]), ..Default::default() }).unwrap();
         let token = h.book.team.token(&mira.id).unwrap();
-        written_by_itself(&h.mini, "teammate_home", &mira.id, "host", serde_json::json!("air"));
-        written_by_itself(&h.mini, "teammate_home", &mira.id, "epoch", serde_json::json!(2));
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
         h.sync();
         assert!(!h.book.terminals.list().iter().any(|i| i.id == chat), "its chat is gone");
         let t = h.book.list_team().remove(0);

@@ -177,6 +177,19 @@ impl std::fmt::Display for Queued {
 }
 
 impl std::error::Error for Queued {}
+
+/// A move of a teammate's home from a number that is no longer its home's
+/// (X127): it moved meanwhile, so the user's choice was of an older one.
+#[derive(Debug)]
+pub struct StaleHome(pub String);
+
+impl std::fmt::Display for StaleHome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}'s home moved meanwhile", self.0)
+    }
+}
+
+impl std::error::Error for StaleHome {}
 /// The most characters of a line of the activity.
 const ACTIVITY_LINE: usize = 160;
 const ASKS_AN_HOUR: usize = 30;
