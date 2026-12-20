@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use moonlet_core::account::Log;
 use moonlet_core::synced_folder::{Blob, Head, Manifest, Purges};
+use moonlet_core::synced_disk::WikiDisk;
 use moonlet_core::synced_store::{FolderKind, LIVE_CAP, STORE_CAP, Store, WIKI};
 use moonlet_core::synced_transfer::{Alone, Folder, Member, Offer, OwnRound, PurgeStopped, Seen, adopt_round, bundle_head, load_mine, offer_round, own_round, purge_alone, receive, take_round};
 use moonlet_proto::RpcError;
@@ -118,7 +119,8 @@ impl TeamFolders {
             let own = own.get_or_insert_with(|| own_files(store, own_seen));
             let OwnPlace { shared, projects, index_dir, index_name } = &place;
             let folder = Folder { kind: WIKI.name, workspace, is_file: &WIKI.is_file, members: &members, purges: &a.purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
-            let mut member = Member { store, shared, projects, index_dir, index_name, seen: own_seen };
+            let wiki = WikiDisk { shared, projects, index: Some((index_dir.as_path(), index_name.as_str())) };
+            let mut member = Member { store, place: &wiki, seen: own_seen };
             let round = own_round(&mut member, own, head, &folder, &me, &mut a.clock, now).map_err(own_error)?;
             moonlet_core::synced_folder::prune(head, now);
             store.save_head(head, now).map_err(internal)?;
@@ -136,7 +138,8 @@ impl TeamFolders {
         let carry_out = |store: &mut Store, own: &mut Manifest, seen: &mut Seen, workspace: &str, purges: &Purges, place: &OwnPlace| {
             let no_members = BTreeSet::new();
             let folder = Folder { kind: WIKI.name, workspace, is_file: &WIKI.is_file, members: &no_members, purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
-            let mut member = Member { store, shared: &place.shared, projects: &place.projects, index_dir: &place.index_dir, index_name: &place.index_name, seen };
+            let wiki = WikiDisk { shared: &place.shared, projects: &place.projects, index: Some((place.index_dir.as_path(), place.index_name.as_str())) };
+            let mut member = Member { store, place: &wiki, seen };
             purge_alone(&mut member, Alone::Central(own), &folder).map_err(own_error)
         };
         let at = place.clone();
@@ -396,7 +399,8 @@ impl MemberFolders {
             }
             let offer = {
                 let Place { shared, projects, index_dir, index_name, purges, clock, .. } = &mut p;
-                let mut member = Member { store: &mut m.store, shared, projects, index_dir, index_name, seen: &mut m.seen };
+                let wiki = WikiDisk { shared, projects, index: Some((index_dir.as_path(), index_name.as_str())) };
+                let mut member = Member { store: &mut m.store, place: &wiki, seen: &mut m.seen };
                 let no_members = BTreeSet::new();
                 // The caps and members are the central host's to hold an offer to.
                 let folder = Folder { kind: WIKI.name, workspace: &ws_owned, is_file: &WIKI.is_file, members: &no_members, purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
@@ -442,7 +446,8 @@ impl MemberFolders {
             let now = moonlet_core::account::now_ms();
             let out = {
                 let Place { shared, projects, index_dir, index_name, purges, clock, leftovers, .. } = &mut p;
-                let mut member = Member { store: &mut m.store, shared, projects, index_dir, index_name, seen: &mut m.seen };
+                let wiki = WikiDisk { shared, projects, index: Some((index_dir.as_path(), index_name.as_str())) };
+                let mut member = Member { store: &mut m.store, place: &wiki, seen: &mut m.seen };
                 match &offer {
                     Some(o) => take_round(&mut member, o, &fetched, &WIKI.is_file, clock, now).map(|(mine, skipped)| (mine, skipped, !o.purged.is_empty())),
                     None => {
@@ -491,7 +496,8 @@ impl MemberFolders {
             };
             let no_members = BTreeSet::new();
             let folder = Folder { kind: WIKI.name, workspace: &ws_owned, is_file: &WIKI.is_file, members: &no_members, purges: &p.purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
-            let mut member = Member { store: &mut m.store, shared: &p.shared, projects: &p.projects, index_dir: &p.index_dir, index_name: &p.index_name, seen: &mut m.seen };
+            let wiki = WikiDisk { shared: &p.shared, projects: &p.projects, index: Some((p.index_dir.as_path(), p.index_name.as_str())) };
+            let mut member = Member { store: &mut m.store, place: &wiki, seen: &mut m.seen };
             let of = if m.adopt { Alone::Unread } else { Alone::Member(&mut m.mine) };
             let out = purge_alone(&mut member, of, &folder);
             (Some(m), out, p.clock)

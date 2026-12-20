@@ -20,8 +20,15 @@ pub struct FolderKind {
     /// Whether a relative path is a file this kind carries, its set-aside
     /// copies included, without knowing the workspace's projects.
     pub is_file: fn(&str) -> bool,
-    /// The same, knowing the workspace's projects.
+    /// The same, knowing what this host knows that names the folder's files
+    /// (its [keys](crate::synced_disk::FolderDisk::keys)).
     pub is_known_file: fn(&str, &[String]) -> bool,
+    /// The key a file's path names, if any: a file whose key this host did
+    /// not know at its last round starts from what its disk has (X142 10d).
+    pub key_of: fn(&str) -> Option<&str>,
+    /// The most its files may hold together, and so the most a fetch of
+    /// its head carries.
+    pub content_cap: u64,
     /// Whether a file met on two hosts at once keeps the lines of both
     /// (X142 7b) instead of setting one version aside.
     pub merges_lines: fn(&str) -> bool,
@@ -37,6 +44,8 @@ pub const WIKI: FolderKind = FolderKind {
     name: "wiki",
     is_file: crate::team_memory::is_synced_wiki_path,
     is_known_file: crate::team_memory::is_synced_wiki_file,
+    key_of: crate::team_memory::project_of,
+    content_cap: WIKI_CAP,
     merges_lines: |path| path == "index.md",
     keeps_days: true,
     called: "this wiki",
