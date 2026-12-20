@@ -1082,6 +1082,12 @@ export interface Teammate {
   projects_elsewhere?: number;
 }
 
+/** `team.move_home`'s answer (X127): the teammate as the central host lists it after the move, and, when its old home is offline, what that means. */
+export interface TeamMoved {
+  teammate: Teammate;
+  note?: string;
+}
+
 /** Why a synced teammate does not run yet (X127): its first home waits for the central host, two hosts claimed it at once, its home moved here and waits for the user's confirmation on this Mac, or its home is another member the central host does not reach now (since when, and whether it said it is going to sleep). */
 export type HomeWait = "central" | "claims" | "confirm" | { away: { since: number; asleep: boolean } };
 
@@ -2165,6 +2171,7 @@ export const M = {
   teamLetGo: "team.let_go",
   teamChat: "team.chat",
   teamConfirmHome: "team.confirm_home",
+  teamMoveHome: "team.move_home",
   teamAsks: "team.asks",
   channelList: "channel.list",
   channelCreate: "channel.create",

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Routine, Session, SettingsAsk, TeamAsk, Teammate } from "./protocol";
-import { approvalLine, approvalPatch, approvalPicks, CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, dollars, emptyRoutine, limitCard, limitPicks, reportsOptions, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, timeOfDay, withRoutine, withoutRoutine, teamRows, teammateMeta, teammateWork, queueHint, taskMates, teamDay, teamOverview, toggleProject, withTemplate, workspaceProjects, profileAsks, askLine, homeWaitTitle, askHome, confirmCard } from "./team";
+import { approvalLine, approvalPatch, approvalPicks, CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, dollars, emptyRoutine, limitCard, limitPicks, reportsOptions, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, timeOfDay, withRoutine, withoutRoutine, teamRows, teammateMeta, teammateWork, queueHint, taskMates, teamDay, teamOverview, toggleProject, withTemplate, workspaceProjects, profileAsks, askLine, homeWaitTitle, askHome, confirmCard, moveHere, moveFailed } from "./team";
 
 const mate = (over: Partial<Teammate>): Teammate => ({
   id: "t1",
@@ -135,6 +135,34 @@ describe("the confirm card on a teammate's new home (X127)", () => {
     expect(confirmCard(moved({}), projects, false)).toBe(null);
     expect(confirmCard(mate({ runs_here: true, home: "w-air", home_epoch: 2 }), projects, true)).toBe(null);
     expect(confirmCard(mate({ runs_here: false, home: "w-book", home_name: "MacBook", home_epoch: 2 }), projects, true)).toBe(null);
+  });
+});
+
+describe("Move here (X127)", () => {
+  const away = mate({ runs_here: false, home: "w-book", home_name: "MacBook", home_epoch: 1 });
+  const state = (over: { hosts?: Record<string, { status: string }>; accounts?: Record<string, { account: string; central: string | null }> }) => ({
+    hosts: { local: { status: "connected" }, mini: { status: "connected" }, ...over.hosts },
+    accounts: { local: { account: "w-mini", central: "studio-mini" }, mini: { account: "w-mini", central: null }, ...over.accounts },
+    workspaces: { local: [{ id: "w1" }], mini: [{ id: "w1" }] },
+  });
+
+  it("goes to the central host: this host when it is, else the one the app reaches", () => {
+    expect(moveHere(away, "local", state({}))).toBe("mini");
+    expect(moveHere(away, "mini", state({}))).toBe("mini");
+    expect(moveHere(mate({ runs_here: false, home_wait: "claims" }), "local", state({}))).toBe("mini");
+  });
+
+  it("is not offered where the app does not reach the central host, nor for a teammate that runs here or waits for something else", () => {
+    expect(moveHere(away, "local", state({ hosts: { mini: { status: "disconnected" } } }))).toBe(null);
+    expect(moveHere(mate({ runs_here: true, home: "w-air", home_epoch: 1 }), "local", state({}))).toBe(null);
+    expect(moveHere(mate({ runs_here: false, home: "w-air", home_epoch: 2, home_wait: "confirm" }), "local", state({}))).toBe(null);
+    expect(moveHere(mate({ runs_here: false, home_wait: "central" }), "local", state({}))).toBe(null);
+    expect(moveHere(mate({}), "local", state({}))).toBe(null);
+  });
+
+  it("says the home changed meanwhile when the central host finds the number stale", () => {
+    expect(moveFailed({ code: "stale", message: "Mira's home moved meanwhile" }, "Mira")).toBe("Mira's home changed meanwhile");
+    expect(moveFailed({ code: "invalid", message: "no member w-air" }, "Mira")).toBe("Mira did not move: no member w-air");
   });
 });
 

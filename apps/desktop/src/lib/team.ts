@@ -2,6 +2,7 @@
 // dialog's checks, and who started a session.
 import { offlineSince } from "./follow";
 import { ago } from "./mobile";
+import { centralHere } from "./wikiSync";
 import { markdownHidesWords } from "./markdown";
 import type { AgentState, BoardAsk, Routine, SettingsAsk, RoutineWhen, Session, TeamAsk, TeamEvent, TeamHire, Teammate, WorkspaceColor } from "./protocol";
 
@@ -355,6 +356,26 @@ export function confirmCard(t: Teammate, projects: readonly { id: string; name: 
     ],
     epoch: t.home_epoch ?? 0,
   };
+}
+
+/** Where the app sends Move here for teammate `t` as `host` lists it
+ *  (X127): the central host, which alone moves a home, as this app reaches
+ *  it: `host` itself when it is the central host, else another host of
+ *  the same account the app is connected to ({@link centralHere}). Offered
+ *  for a teammate whose home is another host, or that two hosts claimed;
+ *  null otherwise, and where the app reaches no central host. */
+export function moveHere(t: Teammate, host: string, s: Parameters<typeof centralHere>[2]): string | null {
+  const elsewhere = t.home_wait === "claims" || (t.runs_here === false && t.home != null && t.home_wait !== "confirm" && t.home_wait !== "central");
+  if (!elsewhere) return null;
+  return s.accounts[host]?.central === null ? host : centralHere(host, t.workspace, s);
+}
+
+/** What the app says when Move here failed (X127): a home that moved since
+ *  the app read it (`stale`), or the central host's reason. */
+export function moveFailed(e: unknown, name: string): string {
+  const code = e && typeof e === "object" && "code" in e ? String(e.code) : null;
+  if (code === "stale") return `${name}'s home changed meanwhile`;
+  return `${name} did not move: ${e && typeof e === "object" && "message" in e ? String(e.message) : String(e)}`;
 }
 
 /** The line an ask card adds for a teammate whose home is another Mac

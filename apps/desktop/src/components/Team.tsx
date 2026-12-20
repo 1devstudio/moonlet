@@ -9,8 +9,8 @@ import { cx } from "../lib/cx";
 import { rpc } from "../lib/daemon";
 import { M, type AgentState, type Session, type SettingsAsk, type Teammate, type WorkspaceColor } from "../lib/protocol";
 import { errorMessage, selectSession, shownWorkspace, useStore } from "../lib/store";
-import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, type WorkLine, END_LABEL, teamDay, teamOverview, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, connectorSwitches, noConnectors, toggleConnector, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, limitCard, reportsOptions, sessionMode, teammateNotice, teammateWork, queueHint, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects, profileAsks, askLine, homeWaitTitle, askHome, confirmCard } from "../lib/team";
-import { activityOf, answerBoardAsk, answerSettingsAsk, cancelQueued, asksOf, boardAsksOf, settingsAsksOf, confirmHome, hire, letGo, openOverview, openTeammate, setPaused, startChat, stopAll, takeOver, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
+import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, type WorkLine, END_LABEL, teamDay, teamOverview, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, connectorSwitches, noConnectors, toggleConnector, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, limitCard, reportsOptions, sessionMode, teammateNotice, teammateWork, queueHint, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects, profileAsks, askLine, homeWaitTitle, askHome, confirmCard, moveHere } from "../lib/team";
+import { activityOf, answerBoardAsk, answerSettingsAsk, cancelQueued, asksOf, boardAsksOf, settingsAsksOf, confirmHome, hire, letGo, moveTeammateHere, openOverview, openTeammate, setPaused, startChat, stopAll, takeOver, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
 import { AgentView, Markdown } from "./AgentView";
 import { Memory } from "./TeamMemory";
 import { Routines } from "./TeamRoutines";
@@ -145,6 +145,8 @@ function TeammateChat({ host, t }: { host: string; t: Teammate }) {
   const [tries, setTries] = useState(0);
   const known = useStore((s) => t.chat != null && !!s.terminals[host]?.[t.chat]);
   const waits = chatToStart(t, known);
+  const central = useStore((s) => moveHere(t, host, s));
+  const [moving, setMoving] = useState(false);
   useEffect(() => {
     if (!waits) return;
     setError(null);
@@ -163,7 +165,17 @@ function TeammateChat({ host, t }: { host: string; t: Teammate }) {
   }
   if (t.paused) return <Empty title={`${t.name} is paused`}>Resume {t.name} to start the chat.</Empty>;
   const away = homeWaitTitle(t);
-  if (away) return <Empty title={away} />;
+  if (away) {
+    return (
+      <Empty title={away}>
+        {central && (
+          <Button size="sm" disabled={moving} onClick={() => (setMoving(true), void moveTeammateHere(host, central, t).finally(() => setMoving(false)))}>
+            Move here
+          </Button>
+        )}
+      </Empty>
+    );
+  }
   return <Empty title={`Starting ${t.name}…`} />;
 }
 
