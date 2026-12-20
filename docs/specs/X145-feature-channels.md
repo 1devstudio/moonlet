@@ -53,7 +53,7 @@ A channel is a workspace-level conversation about one feature, between the user 
 
 - [ ] A post wakes exactly: the teammates it @mentions, the teammates it is addressed to, and the owner of each task key it names (the teammate whose channel chat made the task or started a session on it). Nothing else wakes anyone; there is no @everyone. (`wakes_only_whom_a_post_names`, from the design's examples)
 - [ ] Answering an Ask wakes its author. Approving or rejecting a Decision wakes its author. (`an_answer_wakes_the_asker`)
-- [ ] A wake goes to the teammate's channel chat for that channel, started at its first wake with the channel's goal, pinned state and last 50 posts; a busy chat gets it as a queued message. (`the_first_wake_starts_a_channel_chat`)
+- [ ] A wake goes to the teammate's channel chat for that channel, started at its first wake with the channel's goal, pinned state and last 50 posts; a busy chat gets it as a queued message. A paused teammate, or one at its daily limit, is not woken; the post stands. A channel chat is its teammate's for every rule a teammate's chat keeps to, and its cost counts toward the teammate's daily limit. (`the_first_wake_starts_a_channel_chat`, `a_channel_chats_cost_counts_toward_its_teammates_limit`)
 - [ ] Posts reach a channel chat quoted and marked with their author and channel; a teammate's text is marked as a teammate's words, not the user's (as X131). (`a_teammates_post_is_quoted_as_its_words`)
 - [ ] A paused teammate, or one at its daily limit (X132), is not woken; its wakes wait and become one catch-up message when it may work again. (`wakes_wait_for_a_teammate_at_its_limit`)
 - [ ] At the daily limit the channel gets one system post "<name> is at its daily limit" with **Raise today's limit** (`team.update` `raise_today`). (`the_limit_is_posted_once_a_day`)
@@ -83,7 +83,7 @@ A channel is a workspace-level conversation about one feature, between the user 
 - [ ] `channel.summary` drafts the summary: goal, recorded decisions with who and when, shipped tasks with their merged PRs (X140), tasks left with their board state, attachment names, and "<n> teammates posted <n> times · $<spent> spent". (`the_summary_draft_lists_the_record`)
 - [ ] **Rewrite with <teammate>** sends the draft to that teammate's channel chat and returns its prose. (`a_teammate_rewrites_the_summary`)
 - [ ] `channel.close` takes the user's text (at most 64 KiB), writes `projects/<project>/<slug>.md` into the wiki of each of the channel's projects, ends every channel chat, and archives the channel; an archived channel takes no posts, answers or decisions. A project whose name cannot be a wiki folder's gets no page, and the result names it for the close dialog. Only the user closes and reopens. (`closing_writes_each_projects_wiki_and_archives_the_channel`, `an_archived_channel_takes_no_posts_until_it_is_reopened`, `another_process_cannot_post_as_the_user`)
-- [ ] `channel.reopen` makes the channel active again; its next wakes start new channel chats. (`reopen_starts_new_channel_chats`)
+- [ ] `channel.reopen` makes the channel active again; its next wakes start new channel chats. Pausing a teammate stops its channel chats, and letting it go ends them. (`a_channel_chat_ends_with_its_channel_and_its_teammate`)
 
 **Teammates' commands**
 

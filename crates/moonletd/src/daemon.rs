@@ -10507,7 +10507,8 @@ impl Daemon {
             }
             m::CHANNEL_POST => {
                 let r: m::ChannelPost = params(p)?;
-                ok(w.channel_post(r).map_err(internal)?)
+                let bin = moonlet_cli_path().map_err(internal)?;
+                ok(w.channel_post(r, &bin).map_err(internal)?)
             }
             m::CHANNEL_ANSWER => {
                 let r: m::ChannelAnswer = params(p)?;

@@ -46,6 +46,18 @@ struct Saved {
     /// The last night each workspace's memory was gone through (X133).
     #[serde(default)]
     nights: std::collections::BTreeMap<String, String>,
+    /// Each teammate's chat for a channel (ADR 0017).
+    #[serde(default)]
+    channel_chats: Vec<ChannelChat>,
+}
+
+/// A teammate's chat for one channel (ADR 0017): its one-to-one chat is
+/// another.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelChat {
+    pub teammate: String,
+    pub channel: String,
+    pub chat: u32,
 }
 
 /// The most sessions at once a limit may name.
@@ -488,6 +500,32 @@ impl Team {
         Ok(t)
     }
 
+    /// Every teammate's channel chats.
+    pub fn channel_chats(&self) -> Vec<ChannelChat> {
+        self.saved.lock().unwrap().channel_chats.clone()
+    }
+
+    /// Records teammate `teammate`'s chat for channel `channel`, in place
+    /// of the one it had.
+    pub fn set_channel_chat(&self, teammate: &str, channel: &str, chat: u32) -> Result<()> {
+        let mut saved = self.saved.lock().unwrap();
+        position(&saved.teammates, teammate)?;
+        saved.channel_chats.retain(|c| !(c.teammate == teammate && c.channel == channel));
+        saved.channel_chats.push(ChannelChat { teammate: teammate.to_string(), channel: channel.to_string(), chat });
+        self.save(&saved)
+    }
+
+    /// Forgets the channel chats `ended` picks, and returns them.
+    pub fn end_channel_chats(&self, ended: impl Fn(&ChannelChat) -> bool) -> Result<Vec<ChannelChat>> {
+        let mut saved = self.saved.lock().unwrap();
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut saved.channel_chats).into_iter().partition(|c| ended(c));
+        saved.channel_chats = kept;
+        if !gone.is_empty() {
+            self.save(&saved)?;
+        }
+        Ok(gone)
+    }
+
     /// Records that teammate `from` asks the teammate of its workspace
     /// called `to`. Refused for itself, a name not on its team, a paused
     /// teammate, an empty question and too many asks in the last hour.
@@ -595,6 +633,7 @@ impl Team {
         saved.asks.retain(|a| a.from != id && a.to != id);
         saved.spend.remove(id);
         saved.queue.retain(|w| w.teammate != id);
+        saved.channel_chats.retain(|c| c.teammate != id);
         self.save(&saved)?;
         Ok(t)
     }
@@ -610,6 +649,7 @@ impl Team {
         for t in &gone {
             saved.tokens.remove(&t.id);
             saved.queue.retain(|w| w.teammate != t.id);
+            saved.channel_chats.retain(|c| c.teammate != t.id);
         }
         if !gone.is_empty() {
             self.save(&saved)?;
