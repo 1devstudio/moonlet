@@ -3115,7 +3115,9 @@ impl SessionManager {
             let of = one.0.as_ref().map(|r| r.id.clone()).or(one.1.clone());
             let was = of.and_then(|id| mate.routines.iter().find(|r| r.id == id).cloned());
             let change = crate::team::ProfileChange::waiting(as_asked(later), was);
-            let ask = self.settings_asks.ask(&ws, &by, change, lines, &title, crate::paths::now_ms());
+            // A teammate whose home is another Mac is changed there (X127).
+            let home_name = current.home.clone().filter(|_| !current.runs_here).map(|h| current.home_name.clone().unwrap_or(h));
+            let ask = self.settings_asks.ask(&ws, &by, change, lines, &title, home_name, crate::paths::now_ms());
             self.note_team(&mate.id, &format!("a profile change {by} asked for waits for you"));
             self.emit_team();
             ask
@@ -3140,7 +3142,7 @@ impl SessionManager {
         hire.project_ids = self.workspace_projects(&ws, std::mem::take(&mut hire.project_ids))?;
         let lines = crate::team::hire_lines(&hire, &|id| self.project_name(id));
         let title = crate::team::ask_line(&format!("{by} asks to hire {}", hire.name));
-        let ask = self.settings_asks.ask(&ws, &by, crate::team::ProfileChange::Hire(hire), lines, &title, crate::paths::now_ms());
+        let ask = self.settings_asks.ask(&ws, &by, crate::team::ProfileChange::Hire(hire), lines, &title, None, crate::paths::now_ms());
         self.emit_team();
         Ok(ask)
     }

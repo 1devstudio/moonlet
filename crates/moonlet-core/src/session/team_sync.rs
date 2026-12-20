@@ -984,6 +984,29 @@ mod tests {
         assert!(h.book.teammate_chat(&mira.id, bin).is_ok());
     }
 
+    /// X127, X141: an ask card for a change to a teammate whose home is
+    /// another Mac names that home, where what only its home or the
+    /// central host may change is allowed; one for a teammate that runs
+    /// here, or a hire, names none.
+    #[tokio::test]
+    async fn an_ask_card_names_the_home_of_a_teammate_that_runs_on_another_mac() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        h.book.set_cli(bin);
+        let mira = hire(&h.mini, "Mira");
+        let noa = hire(&h.book, "Noa");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        h.book.update_teammate(TeamUpdate { id: noa.id.clone(), edits_team: Some(true), ..Default::default() }, bin).unwrap();
+        let chat = h.book.teammate_chat(&noa.id, bin).unwrap();
+        let token = h.book.team.token(&noa.id).unwrap();
+        let wider = |name: &str| methods::TeamSet { terminal: chat, token: token.clone(), teammate: name.into(), changes: TeamUpdate { connectors: Some(vec!["linear".into()]), ..Default::default() } };
+        let there = h.book.team_set(chat, wider("Mira"), bin).unwrap().ask.unwrap();
+        assert_eq!((there.teammate.as_str(), there.home_name.as_deref()), (mira.id.as_str(), Some("Studio mini")));
+        let here = h.book.team_set(chat, wider("Noa"), bin).unwrap().ask.unwrap();
+        assert_eq!(here.home_name, None);
+    }
+
     /// X127: a connector taken away on the central host ends the running
     /// agent on the home at once, so it does nothing more with it, and the
     /// next message starts it without; one given starts it again with it
