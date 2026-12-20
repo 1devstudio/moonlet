@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MemoryOverview } from "./protocol";
-import { afterSave, baseOfSave, bringBackMine, changedLine, charCount, dayOf, editable, editorOf, fileNote, fits, mayEdit, memoryRows, nightDiff, onDisk, relabelled, saveErrorUnder, savedAs, sizeLabel, takesClick, takesClickOn, takeNewVersion } from "./teamMemory";
+import { afterSave, baseOfSave, bringBackMine, changedLine, charCount, dayOf, editable, editorOf, fileNote, fits, mayEdit, memoryRows, nightDiff, onDisk, relabelled, saveErrorUnder, savedAs, sizeLabel, takesClick, takesClickOn, takeNewVersion, teamFilePurge } from "./teamMemory";
 
 const overview: MemoryOverview = {
   files: [
@@ -250,5 +250,36 @@ describe("saveErrorUnder (X133)", () => {
     expect(saveErrorUnder(failed, "TEAM.md")).toBeNull();
     expect(saveErrorUnder(failed, "MEMORY.md")).toBe("disk full");
     expect(saveErrorUnder(null, "MEMORY.md")).toBeNull();
+  });
+});
+
+describe("purging a file of a teammate's synced folder (X127)", () => {
+  const synced = { id: "5f2a9c1e7b3d", name: "Mira", workspace: "w1", home: "w-book", home_wait: null };
+  const central = { central: null };
+
+  it("is offered on the central host alone, for a synced teammate", () => {
+    expect(teamFilePurge(synced, { central: "studio-mini" }, "MEMORY.md")).toBeNull();
+    expect(teamFilePurge(synced, undefined, "MEMORY.md")).toBeNull();
+    expect(teamFilePurge({ ...synced, home: null }, central, "MEMORY.md")).toBeNull();
+    expect(teamFilePurge({ ...synced, home: null, home_wait: "central" }, central, "MEMORY.md")?.params.path).toBe("5f2a9c1e7b3d/memory/MEMORY.md");
+  });
+
+  it("names the file by its path in the team folder, with kind team", () => {
+    expect(teamFilePurge(synced, central, "log/2026-12-03.md")?.params).toEqual({ kind: "team", workspace: "w1", path: "5f2a9c1e7b3d/memory/log/2026-12-03.md" });
+    expect(teamFilePurge(synced, central, "TEAM.md")?.params).toEqual({ kind: "team", workspace: "w1", path: "TEAM.md" });
+  });
+
+  it("says what goes, and that a line deleted from a day log comes back", () => {
+    expect(teamFilePurge(synced, central, "log/2026-12-03.md")?.ask).toEqual({
+      title: "Purge log/2026-12-03.md of Mira?",
+      message:
+        "This removes the file from Mira's folder on every host, along with its set-aside copies. Changes to it that other hosts haven't synced yet are removed too, and no copy is kept. It can't be undone.\n\nA line deleted from a day log comes back from the other hosts: purge the day to remove a secret written in it.",
+      action: "Purge file",
+      variant: "danger",
+      start: "cancel",
+    });
+    expect(teamFilePurge(synced, central, "TEAM.md")?.ask.message).toBe(
+      "This removes TEAM.md from the team folder on every host, along with its set-aside copies. Changes to it that other hosts haven't synced yet are removed too, and no copy is kept. It can't be undone.",
+    );
   });
 });
