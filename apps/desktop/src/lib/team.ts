@@ -1,5 +1,6 @@
 // Teammates (X127): the rows of the sidebar's Team section, the Hire
 // dialog's checks, and who started a session.
+import { offlineSince } from "./follow";
 import { ago } from "./mobile";
 import { markdownHidesWords } from "./markdown";
 import type { AgentState, BoardAsk, Routine, SettingsAsk, RoutineWhen, Session, TeamAsk, TeamEvent, TeamHire, Teammate, WorkspaceColor } from "./protocol";
@@ -323,12 +324,15 @@ export function withTemplate(f: HireForm, role: string): HireForm {
 export const chatToStart = (t: Teammate, known: boolean): boolean => !t.paused && t.runs_here !== false && !(t.chat != null && known);
 
 /** What the chat's place says when this host does not run the teammate
- *  (X127): where it runs, or what its home waits for; null where it runs. */
+ *  (X127): where it runs, and since when its home is away, or what its
+ *  home waits for; null where it runs. */
 export function homeWaitTitle(t: Teammate): string | null {
   if (t.home_wait === "central") return "Waiting for the central host";
   if (t.home_wait === "claims") return `Two hosts claim ${t.name}: choose its home on the central host`;
   if (t.home_wait === "confirm") return "Waiting for your confirmation on this Mac";
-  if (t.runs_here === false) return `Runs on ${t.home_name ?? "another host"}`;
+  const home = t.home_name ?? "another host";
+  if (typeof t.home_wait === "object" && t.home_wait) return `Runs on ${home}, ${t.home_wait.away.asleep ? "asleep" : "offline"} since ${offlineSince(t.home_wait.away.since)}`;
+  if (t.runs_here === false) return `Runs on ${home}`;
   return null;
 }
 
