@@ -897,6 +897,26 @@ mod tests {
         }
 
         #[test]
+        fn a_members_own_file_in_conflicts_never_reaches_the_head_nor_another_member() {
+            let mut c = Central::new();
+            let (mine, shared) = (format!("{ID}/conflicts/0123456789abcdef.md"), "conflicts/fedcba9876543210.md".to_string());
+            // Sent as is, by its home and by another member.
+            for from in ["book.bbbbbb", "air.cccccc"] {
+                c.receive(from, &bundle(from, &[(&mine, b"planted\n"), (&shared, b"planted\n"), ("TEAM.md", b"# Team\n")])).unwrap();
+                assert_eq!(c.paths(), ["TEAM.md".to_string()], "{from}");
+            }
+            // Written on its home's disk.
+            let mut book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+            book.write(&mine, "planted on disk\n");
+            book.write(&format!(".shared/{WS}/{shared}"), "planted on disk\n");
+            book.round(&mut c).unwrap();
+            assert_eq!(c.paths(), ["TEAM.md".to_string()]);
+            let mut air = Host::new("air.cccccc", authors("air", "book", &["book"]));
+            air.round(&mut c).unwrap();
+            assert_eq!((air.read(&mine), air.read(&format!(".shared/{WS}/{shared}"))), (None, None));
+        }
+
+        #[test]
         fn a_day_log_past_ninety_days_and_a_name_not_in_ascii_stay_on_their_host_listed_as_not_synced() {
             let (mut c, at) = (Central::new(), now());
             let mut book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
