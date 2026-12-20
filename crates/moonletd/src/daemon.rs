@@ -9885,6 +9885,7 @@ impl Daemon {
         let me = link.worker.id.clone();
         let central = self.link.account_info().account;
         let central_up = matches!(link.state, m::LinkState::Connected { .. });
+        let central_here = link.central.is_none();
         let names = self.sessions.member_names();
         let projects = self.sessions.list_projects();
         self.sessions
@@ -9951,10 +9952,10 @@ impl Daemon {
                         } else {
                             // A member that said it is going to sleep is
                             // asleep from then on, though its link may stay
-                            // up, silent, for 30 s (X73).
-                            let asleep_at = self.workers.said_asleep_at(&owner);
-                            let gone = self.workers.unreachable_since(&owner);
-                            (self.workers.conn(&owner).is_some() && asleep_at.is_none(), asleep_at.or(gone), asleep_at.is_some())
+                            // up, silent, for 30 s (X73). On a member, as
+                            // the central host said last (X127).
+                            let away = if central_here { self.workers.away_of(&owner) } else { self.link.member_away(&owner) };
+                            (away.is_none(), away.map(|a| a.since), away.is_some_and(|a| a.asleep))
                         };
                         SessionOwner {
                             name: names.get(&owner).cloned().unwrap_or_else(|| owner.clone()),

@@ -353,6 +353,38 @@ async fn a_session_whose_member_is_gone_says_since_when() {
     assert!(since >= before && since <= epoch_ms(), "{since} not after {before}");
 }
 
+/// X127 (6b), X73: a member lists another member's session as reachable
+/// while the central host reaches that member, from what the central host
+/// pushes, and as unreachable since it went away once it stops.
+#[tokio::test]
+async fn a_member_lists_another_members_session_as_reachable_while_the_central_host_reaches_it() {
+    let (mini, addr) = central().await;
+    let book = mac(BOOK, "MacBook").await;
+    let air = mac(AIR, "MacBook Air").await;
+    link(&book, &mini, &addr).await;
+    link(&air, &mini, &addr).await;
+    let project = shop(&book).await;
+    let made = new_session(&book, &project, "fix-cart").await;
+    let owner_on_air = |reachable: bool| {
+        let (air, made) = (&air, &made);
+        within_value(Duration::from_secs(20), if reachable { "fix-cart reachable on the Air" } else { "fix-cart unreachable on the Air" }, move || async move {
+            with_copies(air)
+                .await
+                .into_iter()
+                .find(|s| s["id"] == made["id"] && s["owner"]["reachable"] == json!(reachable))
+                .map(|s| s["owner"].clone())
+        })
+    };
+    let owner = owner_on_air(true).await;
+    assert!(owner.get("unreachable_since").is_none(), "{owner}");
+
+    let before = epoch_ms();
+    drop(book);
+    let owner = owner_on_air(false).await;
+    let since = owner["unreachable_since"].as_u64().unwrap_or_else(|| panic!("{owner}"));
+    assert!(since >= before && since <= epoch_ms(), "{since} not after {before}");
+}
+
 #[tokio::test]
 async fn a_member_that_stops_answering_pings_is_unreachable_since_its_last_answer() {
     let (mini, addr) = central().await;
