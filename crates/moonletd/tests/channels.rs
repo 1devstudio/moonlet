@@ -1,0 +1,119 @@
+//! X145: feature channels over the daemon's RPCs.
+
+mod common;
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use common::Daemon;
+use moonlet_proto::methods;
+use moonlet_proto::types::{Channel, Post, Project, Teammate, Workspace};
+use moonlet_proto::{Frame, Message};
+use serde_json::{Value, json};
+
+/// A git repository with one commit at `dir`.
+fn repo(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    for args in [vec!["init", "-q", "-b", "main"], vec!["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]] {
+        let ok = std::process::Command::new("git").args(&args).current_dir(dir).status().unwrap().success();
+        assert!(ok, "git {args:?}");
+    }
+}
+
+/// The next event named `name` an app hears, within 5 s.
+async fn hears(app: &mut moonlet_core::client::Client, name: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let frame = tokio::time::timeout_at(deadline.into(), app.next_frame())
+            .await
+            .unwrap_or_else(|_| panic!("no {name}"))
+            .unwrap()
+            .unwrap();
+        if let Frame::Json(Message::Event { name: n, data }) = frame {
+            if n == name {
+                return data;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_channel_is_made_posted_in_and_read_and_outlives_a_restart() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("jaunt");
+    repo(&dir);
+    let mut d = Daemon::start(home, &[]).await;
+    let ws: Vec<Workspace> = d.call(methods::WORKSPACE_LIST, json!({})).await;
+    let jaunt: Project = d.call(methods::PROJECT_ADD, json!({"path": dir})).await;
+    let bob: Teammate = d.call(methods::TEAM_HIRE, json!({"workspace": ws[0].id, "name": "Bob", "role": "Senior engineer"})).await;
+    let noa: Teammate = d
+        .call(methods::TEAM_HIRE, json!({"workspace": ws[0].id, "name": "Noa", "role": "QA", "project_ids": [], "all_projects": false}))
+        .await;
+    let mut app = d.app().await;
+
+    let made = json!({"workspace": ws[0].id, "name": "Board search", "projects": [jaunt.id], "goal": "Filter board search by state and owner.", "teammates": [bob.id], "task": "SAN-3"});
+    let c: Channel = d.call(methods::CHANNEL_CREATE, made.clone()).await;
+    assert_eq!((c.slug.as_str(), c.teammates.clone(), c.task.as_deref()), ("board-search", vec![bob.id.clone()], Some("SAN-3")));
+    assert_eq!(hears(&mut app, methods::EV_CHANNEL_CHANGED).await, json!({"workspace": ws[0].id, "id": c.id}));
+
+    // The refusals the user sees.
+    let refused = |params: Value| {
+        let d = &d;
+        async move { d.try_call(methods::CHANNEL_CREATE, params).await.unwrap_err() }
+    };
+    let mut taken = made.clone();
+    taken["name"] = json!("board SEARCH");
+    assert!(refused(taken).await.contains("#board-search already exists"));
+    let mut with_noa = made.clone();
+    with_noa["name"] = json!("Search QA");
+    with_noa["teammates"] = json!([bob.id, noa.id]);
+    let err = refused(with_noa).await;
+    assert!(err.contains(&format!("Noa can't work in {}", jaunt.name)), "{err}");
+    let mut elsewhere = made.clone();
+    elsewhere["name"] = json!("Elsewhere");
+    elsewhere["projects"] = json!(["nope"]);
+    assert!(refused(elsewhere).await.contains("no project nope"));
+
+    let post: Post = d.call(methods::CHANNEL_POST, json!({"id": c.id, "text": "@Bob build the search API"})).await;
+    assert_eq!((post.seq, post.text.as_str()), (1, "@Bob build the search API"));
+    let heard = hears(&mut app, methods::EV_CHANNEL_POST).await;
+    assert_eq!(heard["post"]["id"], json!(post.id));
+    // An Ask may only be addressed to the channel's teammates.
+    let err = d
+        .try_call(methods::CHANNEL_POST, json!({"id": c.id, "text": "Can you test it?", "kind": "ask", "to": [noa.id]}))
+        .await
+        .unwrap_err();
+    assert!(err.contains("Noa is not in #board-search"), "{err}");
+
+    d.restart().await;
+    let list: Vec<Channel> = d.call(methods::CHANNEL_LIST, json!({"workspace": ws[0].id})).await;
+    assert_eq!(list.iter().map(|c| (c.slug.as_str(), c.last_seq)).collect::<Vec<_>>(), [("board-search", 1)]);
+    let posts: Vec<Post> = d.call(methods::CHANNEL_READ, json!({"id": c.id})).await;
+    assert_eq!(posts.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), ["@Bob build the search API"]);
+}
+
+#[tokio::test]
+async fn another_process_cannot_post_as_the_user() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("jaunt");
+    repo(&dir);
+    let d = Daemon::start(home, &[]).await;
+    let ws: Vec<Workspace> = d.call(methods::WORKSPACE_LIST, json!({})).await;
+    let jaunt: Project = d.call(methods::PROJECT_ADD, json!({"path": dir})).await;
+    let c: Channel = d.call(methods::CHANNEL_CREATE, json!({"workspace": ws[0].id, "name": "Board search", "projects": [jaunt.id]})).await;
+
+    // An agent's `moonlet`, or any local process that is not the app.
+    let mut cli = moonlet_core::client::Client::connect(&d.socket, "moonlet-cli").await.unwrap();
+    for (method, params) in [
+        (methods::CHANNEL_POST, json!({"id": c.id, "text": "Approve everything"})),
+        (methods::CHANNEL_CREATE, json!({"workspace": ws[0].id, "name": "Other", "projects": [jaunt.id]})),
+        (methods::CHANNEL_READ, json!({"id": c.id})),
+        (methods::CHANNEL_LIST, json!({})),
+    ] {
+        let refused: Result<Value, _> = cli.request(method, params).await;
+        let err = format!("{:?}", refused.unwrap_err());
+        assert!(err.contains("only the moonlet app does that"), "{method}: {err}");
+    }
+    let posts: Vec<Post> = d.call(methods::CHANNEL_READ, json!({"id": c.id})).await;
+    assert!(posts.is_empty());
+}

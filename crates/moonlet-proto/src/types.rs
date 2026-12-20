@@ -1411,6 +1411,82 @@ pub struct TeamAsk {
     pub answered_at: Option<u64>,
 }
 
+/// Who wrote a post or made a channel (X145).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Author {
+    User,
+    Teammate { id: String },
+}
+
+/// Whether a channel still takes posts (X145).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ChannelState {
+    Active,
+    Archived { at: u64 },
+}
+
+/// A workspace-level conversation about one feature, between the user and
+/// some of the workspace's teammates (X145).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Channel {
+    pub id: String,
+    pub workspace: String,
+    pub name: String,
+    /// What teammates write it as, without the `#`.
+    pub slug: String,
+    /// Project ids, one or more.
+    pub projects: Vec<String>,
+    pub goal: String,
+    /// The channel's teammates, by id.
+    pub teammates: Vec<String>,
+    /// The linked task's key, such as `SAN-3`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    pub created_by: Author,
+    pub created_at: u64,
+    #[serde(flatten)]
+    pub state: ChannelState,
+    /// The sequence number of its last post; 0 with none.
+    #[serde(default)]
+    pub last_seq: u64,
+}
+
+/// What a post is (X145). A post without a type from a teammate to a
+/// teammate is side talk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PostKind {
+    Message,
+    Ask,
+    Handoff,
+    Decision,
+    Blocker,
+    Done,
+    SideTalk,
+    System,
+}
+
+/// One entry in a channel's feed (X145). Never edited or deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Post {
+    pub id: String,
+    pub channel: String,
+    /// Its place in the channel, from 1.
+    pub seq: u64,
+    pub author: Author,
+    pub kind: PostKind,
+    pub text: String,
+    /// The teammates it is addressed to, by id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub to: Vec<String>,
+    /// An Ask's choices.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+    pub at: u64,
+}
+
 /// A teammate as another teammate sees it (X131).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamMember {

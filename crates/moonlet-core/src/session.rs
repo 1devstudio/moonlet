@@ -417,10 +417,17 @@ pub struct SessionManager {
     handed: Mutex<Vec<HandedAsk>>,
     /// This host's teammates (X127).
     team: crate::team::Team,
+    /// This host's feature channels (X145).
+    channels: crate::channels::Channels,
     /// Held while the user's edit of a memory file is checked and saved
     /// (X133), so two saves never both pass the check of what the file holds.
     memory_saves: Mutex<()>,
 }
+
+/// How many posts a page of a channel has, unless asked for fewer, and the
+/// most it may have (X145).
+const CHANNEL_PAGE: usize = 50;
+const CHANNEL_PAGE_MAX: usize = 200;
 
 /// `path` with its links followed, as far as it exists yet.
 fn real_path(path: &Path) -> PathBuf {
@@ -674,6 +681,7 @@ impl SessionManager {
         };
         let prs = crate::pr_cache::PrCache::load(file.with_file_name("prs.json"));
         let team = crate::team::Team::load(file.with_file_name("team.json"));
+        let channels = crate::channels::Channels::load(file.with_file_name("team").join(".channels"));
         let mgr = Arc::new(Self {
             state: Mutex::new(state),
             prs,
@@ -685,6 +693,7 @@ impl SessionManager {
             starting_queued: Default::default(),
             handed: Default::default(),
             team,
+            channels,
             memory_saves: Mutex::new(()),
             file,
             worktrees_root,
@@ -872,6 +881,59 @@ impl SessionManager {
 
     pub fn emit_team(&self) {
         self.terminals.emit(Message::event(methods::EV_TEAM_CHANGED, serde_json::json!({})));
+    }
+
+    /// The channels of workspace `ws`, or of every one (X145).
+    pub fn channel_list(&self, ws: Option<&str>) -> Vec<moonlet_proto::types::Channel> {
+        self.channels.list(ws)
+    }
+
+    /// The user makes a channel (X145): its projects must be the
+    /// workspace's, and each of its teammates must be the workspace's and
+    /// may work in one of them.
+    pub fn channel_create(&self, req: methods::ChannelCreate) -> Result<moonlet_proto::types::Channel> {
+        self.check_team_projects(&req.workspace, &req.projects)?;
+        for id in &req.teammates {
+            let mate = self.team.get(id).filter(|m| m.workspace == req.workspace).with_context(|| format!("no teammate {id} in this workspace"))?;
+            if !mate.all_projects && !req.projects.iter().any(|p| mate.project_ids.contains(p)) {
+                bail!("{} can't work in {}", mate.name, self.project_names(&req.projects).join(" or "));
+            }
+        }
+        let c = self.channels.create(req, moonlet_proto::types::Author::User, new_id(), now_ms())?;
+        self.emit_channel(&c);
+        Ok(c)
+    }
+
+    /// A page of a channel's posts, oldest first (X145).
+    pub fn channel_read(&self, req: methods::ChannelRead) -> Result<Vec<moonlet_proto::types::Post>> {
+        let limit = req.limit.unwrap_or(CHANNEL_PAGE).clamp(1, CHANNEL_PAGE_MAX);
+        self.channels.read(&req.id, req.before, &req.kinds, limit)
+    }
+
+    /// The user posts in a channel (X145); it may address only the
+    /// channel's teammates.
+    pub fn channel_post(&self, req: methods::ChannelPost) -> Result<moonlet_proto::types::Post> {
+        let c = self.channels.list(None).into_iter().find(|c| c.id == req.id).with_context(|| format!("no channel {}", req.id))?;
+        for id in &req.to {
+            if !c.teammates.contains(id) {
+                let name = self.team.get(id).map_or_else(|| id.clone(), |m| m.name);
+                bail!("{name} is not in #{}", c.slug);
+            }
+        }
+        let post = self.channels.post(&c.id, moonlet_proto::types::Author::User, req, new_id(), now_ms())?;
+        self.terminals.emit(Message::event(methods::EV_CHANNEL_POST, serde_json::json!({ "post": post })));
+        self.emit_channel(&c);
+        Ok(post)
+    }
+
+    fn emit_channel(&self, c: &moonlet_proto::types::Channel) {
+        self.terminals.emit(Message::event(methods::EV_CHANNEL_CHANGED, serde_json::json!({ "workspace": c.workspace, "id": c.id })));
+    }
+
+    /// The names of projects `ids`, an id where there is no such project.
+    fn project_names(&self, ids: &[String]) -> Vec<String> {
+        let st = self.state.lock().unwrap();
+        ids.iter().map(|id| st.projects.iter().find(|p| &p.id == id).map_or_else(|| id.clone(), |p| p.name.clone())).collect()
     }
 
     /// The teammate whose chat terminal `t` is.

@@ -1471,6 +1471,50 @@ async fn phones_do_not_hear_design_changes() {
     }
 }
 
+/// Channels are the Mac's app's until X147 opens them to phones: a paired
+/// phone hears nothing of a channel's posts, which `channel.read` would
+/// refuse it, while the Mac's own app does (X145).
+#[tokio::test]
+async fn phones_do_not_hear_channels_yet() {
+    let mac = Mac::start(None).await;
+    let addr = mac.allow_phones().await;
+    let token = mac.pair(&addr).await;
+    let (mut phone, _) = auth(&addr, json!({ "token": token })).await;
+    hello(&mut phone, "moonlet-mobile").await;
+    let mut app = mac.app().await;
+
+    let repo = mac.home.path().join("jaunt");
+    std::fs::create_dir_all(&repo).unwrap();
+    for args in [vec!["init", "-q", "-b", "main"], vec!["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]] {
+        assert!(std::process::Command::new("git").args(&args).current_dir(&repo).status().unwrap().success());
+    }
+    let ws: Vec<Value> = app.request("workspace.list", json!({})).await.unwrap();
+    let project: Value = app.request("project.add", json!({ "path": repo })).await.unwrap();
+    let channel: Value = app
+        .request("channel.create", json!({ "workspace": ws[0]["id"], "name": "Board search", "projects": [project["id"]] }))
+        .await
+        .unwrap();
+    let _: Value = app.request("channel.post", json!({ "id": channel["id"], "text": "The secret plan" })).await.unwrap();
+
+    // The app hears the post.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let f = tokio::time::timeout_at(deadline, app.next_frame()).await.expect("the app heard no channel.post").unwrap().unwrap();
+        if let Frame::Json(Message::Event { name, .. }) = f
+            && name == "channel.post"
+        {
+            break;
+        }
+    }
+    // The phone hears neither event, within the next few seconds.
+    let until = tokio::time::Instant::now() + Duration::from_secs(3);
+    while let Ok(Some(m)) = tokio::time::timeout_at(until, next_json(&mut phone)).await {
+        if let Message::Event { name, .. } = &m {
+            assert!(!name.starts_with("channel."), "a phone heard {name}");
+        }
+    }
+}
+
 /// Designs stay on the Mac (X65): a paired phone does not hear `design.open`,
 /// with the design's workspace, name and agent, while the Mac's own app does.
 #[tokio::test]

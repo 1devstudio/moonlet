@@ -149,6 +149,15 @@ pub const TEAM_BOARD_ASKS: &str = "team.board_asks";
 pub const TEAM_BOARD_ANSWER: &str = "team.board_answer";
 /// `{}` → [`TeamAsk`]s of this host, oldest first (X131).
 pub const TEAM_ASKS: &str = "team.asks";
+/// [`ChannelList`] → `Channel[]`: the channels of a workspace, or of every
+/// one, in the order made (X145).
+pub const CHANNEL_LIST: &str = "channel.list";
+/// [`ChannelCreate`] → `Channel` (X145).
+pub const CHANNEL_CREATE: &str = "channel.create";
+/// [`ChannelRead`] → `Post[]`: a page of a channel's posts, oldest first.
+pub const CHANNEL_READ: &str = "channel.read";
+/// [`ChannelPost`] → `Post`: the user posts in a channel (X145).
+pub const CHANNEL_POST: &str = "channel.post";
 /// A teammate's chat allows or refuses a permission request of one of its
 /// sessions (X137): `TeamPermission` → `{}`. The teammate's own chat only.
 pub const TEAM_PERMISSION: &str = "team.permission";
@@ -967,6 +976,10 @@ pub const EV_PROJECTS_CHANGED: &str = "projects.changed";
 pub const EV_SESSIONS_CHANGED: &str = "sessions.changed";
 /// A teammate was hired, changed or let go (X127).
 pub const EV_TEAM_CHANGED: &str = "team.changed";
+/// `{workspace, id}`: a channel was made or changed (X145).
+pub const EV_CHANNEL_CHANGED: &str = "channel.changed";
+/// `{post}`: a post was added to a channel (X145).
+pub const EV_CHANNEL_POST: &str = "channel.post";
 pub const EV_WORKSPACES_CHANGED: &str = "workspaces.changed";
 pub const EV_SECTIONS_CHANGED: &str = "sections.changed";
 pub const EV_PROFILES_CHANGED: &str = "profiles.changed";
@@ -2318,6 +2331,54 @@ pub struct SessionUpdate {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionFork {
     pub id: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ChannelList {
+    #[serde(default)]
+    pub workspace: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ChannelCreate {
+    pub workspace: String,
+    pub name: String,
+    /// Project ids.
+    pub projects: Vec<String>,
+    #[serde(default)]
+    pub goal: String,
+    /// Teammate ids.
+    #[serde(default)]
+    pub teammates: Vec<String>,
+    #[serde(default)]
+    pub task: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelRead {
+    pub id: String,
+    /// Posts before this sequence number; none is from the newest.
+    #[serde(default)]
+    pub before: Option<u64>,
+    /// Only these kinds; none is every kind.
+    #[serde(default)]
+    pub kinds: Vec<crate::types::PostKind>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelPost {
+    pub id: String,
+    pub text: String,
+    /// None is a message.
+    #[serde(default)]
+    pub kind: Option<crate::types::PostKind>,
+    /// Teammate ids.
+    #[serde(default)]
+    pub to: Vec<String>,
+    #[serde(default)]
+    pub options: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

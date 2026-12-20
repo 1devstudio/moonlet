@@ -505,6 +505,12 @@ where
                     if (no_jobs || not_app || phone)
                         && (name == moonlet_proto::methods::EV_FILES_KEPT
                             || name == moonlet_proto::methods::EV_SIGNIN_RUNNING) => {}
+                // A channel's posts go where `channel.read` is allowed: this
+                // Mac's app, until X147 opens channels to phones (X145).
+                Ok(Message::Event { name, .. })
+                    if (no_jobs || not_app || phone)
+                        && (name == moonlet_proto::methods::EV_CHANNEL_POST
+                            || name == moonlet_proto::methods::EV_CHANNEL_CHANGED) => {}
                 // Design systems and designs stay on the Mac (X64, X65): a
                 // paired device hears none of the Mac-only events.
                 Ok(Message::Event { name, .. }) if phone && MAC_ONLY_EVENTS.contains(&name.as_str()) => {}

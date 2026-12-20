@@ -10493,6 +10493,22 @@ impl Daemon {
                 ok(serde_json::json!({}))
             }
             m::TEAM_ASKS => ok(w.team_asks()),
+            m::CHANNEL_LIST => {
+                let r: m::ChannelList = params(p)?;
+                ok(w.channel_list(r.workspace.as_deref()))
+            }
+            m::CHANNEL_CREATE => {
+                let r: m::ChannelCreate = params(p)?;
+                ok(w.channel_create(r).map_err(internal)?)
+            }
+            m::CHANNEL_READ => {
+                let r: m::ChannelRead = params(p)?;
+                ok(w.channel_read(r).map_err(internal)?)
+            }
+            m::CHANNEL_POST => {
+                let r: m::ChannelPost = params(p)?;
+                ok(w.channel_post(r).map_err(internal)?)
+            }
             m::TEAM_ACTIVITY => ok(w.team_activity()),
             m::TEAM_QUEUE_CANCEL => {
                 let r: m::IdRef = params(p)?;

@@ -118,7 +118,7 @@ X146 (Mac) and X147 (phone).
 | `channel.close {id, summary}`, `channel.reopen {id}` | app, phone | |
 | `channel.digest {workspace}` | app, phone | latest digest |
 
-Events: `channel.changed {workspace, id}` and `channel.post {post}`, sent to phones. Member link: `channel.relay` (a member's write to the central host) and `channel.wake` (the central host to a member). `PHONE_METHODS` gains the phone's methods, and X40's "What a phone may call" lists them.
+Events: `channel.changed {workspace, id}` and `channel.post {post}`, heard only where `channel.read` is allowed: the Mac's app, and phones once X147 adds them (`server.rs` drops them for other connections; `mobile.rs` › `phones_do_not_hear_channels_yet`). Member link: `channel.relay` (a member's write to the central host) and `channel.wake` (the central host to a member). `PHONE_METHODS` gains the phone's methods, and X40's "What a phone may call" lists them.
 
 ## Data and config
 

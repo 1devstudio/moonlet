@@ -1237,6 +1237,49 @@ export interface TeamAsk {
   answered_at?: number | null;
 }
 
+/** Who wrote a post or made a channel (X145). */
+export type Author = { kind: "user" } | { kind: "teammate"; id: string };
+
+/** A workspace-level conversation about one feature (X145). */
+export interface Channel {
+  id: string;
+  workspace: string;
+  name: string;
+  /** What teammates write it as, without the `#`. */
+  slug: string;
+  /** Project ids, one or more. */
+  projects: string[];
+  goal: string;
+  /** The channel's teammates, by id. */
+  teammates: string[];
+  /** The linked task's key, such as `SAN-3`. */
+  task?: string | null;
+  created_by: Author;
+  created_at: number;
+  state: "active" | "archived";
+  /** When it was archived. */
+  at?: number;
+  /** The sequence number of its last post; 0 with none. */
+  last_seq: number;
+}
+
+export type PostKind = "message" | "ask" | "handoff" | "decision" | "blocker" | "done" | "side_talk" | "system";
+
+/** One entry in a channel's feed (X145). */
+export interface Post {
+  id: string;
+  channel: string;
+  seq: number;
+  author: Author;
+  kind: PostKind;
+  text: string;
+  /** The teammates it is addressed to, by id. */
+  to?: string[];
+  /** An Ask's choices. */
+  options?: string[];
+  at: number;
+}
+
 /** `team.hire`. */
 export interface TeamHire {
   workspace: string;
@@ -1971,6 +2014,10 @@ export const M = {
   teamLetGo: "team.let_go",
   teamChat: "team.chat",
   teamAsks: "team.asks",
+  channelList: "channel.list",
+  channelCreate: "channel.create",
+  channelRead: "channel.read",
+  channelPost: "channel.post",
   teamActivity: "team.activity",
   teamQueueCancel: "team.queue_cancel",
   teamMemory: "team.memory",
@@ -2156,6 +2203,8 @@ export const EV = {
   sessionsChanged: "sessions.changed",
   workspacesChanged: "workspaces.changed",
   teamChanged: "team.changed",
+  channelChanged: "channel.changed",
+  channelPost: "channel.post",
   accountInfo: "account.info",
   sectionsChanged: "sections.changed",
   profilesChanged: "profiles.changed",
