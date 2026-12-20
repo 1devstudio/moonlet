@@ -36,9 +36,9 @@ pub struct FolderKind {
     pub merges_lines: fn(&str) -> bool,
     /// Whether the central host keeps copies of it by day (X142 9a).
     pub keeps_days: bool,
-    /// What the folder is called in the line that marks a file changed on
-    /// two hosts ("this wiki").
-    pub called: &'static str,
+    /// What the folder that holds a file's copies set aside is called in
+    /// the line that marks it changed on two hosts ("this wiki").
+    pub called: fn(&str) -> &'static str,
     /// How deep its paths go, how many files it holds, where a lost
     /// version is set aside and whether letter case folds.
     pub shape: crate::synced_folder::Shape,
@@ -128,7 +128,7 @@ pub const WIKI: FolderKind = FolderKind {
     switch: Switch::TeamFiles,
     merges_lines: |path| path == "index.md",
     keeps_days: true,
-    called: "this wiki",
+    called: |_| "this wiki",
     shape: crate::synced_folder::PLAIN,
     writer: |_| Writer::Any,
     expired: |_, _| false,
@@ -145,7 +145,7 @@ pub const TEAM: FolderKind = FolderKind {
     switch: Switch::TeamSync,
     merges_lines: crate::team_folder::is_day_log,
     keeps_days: false,
-    called: "this teammate's folder",
+    called: crate::team_folder::called,
     shape: crate::synced_folder::Shape { max_depth: 5, max_files: crate::synced_folder::MAX_FILES, aside_dir: crate::team_folder::aside_dir, folds_case: true },
     writer: crate::team_folder::writer,
     expired: crate::team_folder::expired,
@@ -992,6 +992,6 @@ mod tests {
     #[test]
     fn the_wiki_keeps_days_and_is_called_this_wiki() {
         assert!(WIKI.keeps_days);
-        assert_eq!(WIKI.called, "this wiki");
+        assert_eq!((WIKI.called)("index.md"), "this wiki");
     }
 }

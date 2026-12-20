@@ -282,26 +282,26 @@ pub fn marks(m: &Manifest) -> Marks {
 /// The line a page marked by copy `id` starts with on each host's disk,
 /// written by that host only (X142 7a, option a′): the page the head
 /// holds never has it.
-pub fn marker(kind: &FolderKind, id: &str) -> String {
-    format!("> **Changed on two hosts.** The other version is in `conflicts/{id}.md` in {}. Keep what you want from it here, then delete this line.", kind.called)
+pub fn marker(kind: &FolderKind, page: &str, id: &str) -> String {
+    format!("> **Changed on two hosts.** The other version is in `conflicts/{id}.md` in {}. Keep what you want from it here, then delete this line.", (kind.called)(page))
 }
 
 /// The id of the marker line `line` is, trailing spaces, tabs and a
 /// carriage return aside.
-fn marker_id(kind: &FolderKind, line: &[u8]) -> Option<String> {
+fn marker_id(kind: &FolderKind, page: &str, line: &[u8]) -> Option<String> {
     let line = std::str::from_utf8(line).ok()?.trim_end_matches([' ', '\t', '\r']);
     let id = line.strip_prefix("> **Changed on two hosts.** The other version is in `conflicts/")?.get(..16)?;
-    (crate::synced_folder::is_set_aside(&format!("conflicts/{id}.md")) && line == marker(kind, id)).then(|| id.to_string())
+    (crate::synced_folder::is_set_aside(&format!("conflicts/{id}.md")) && line == marker(kind, page, id)).then(|| id.to_string())
 }
 
 /// The leading marker lines of `bytes`: each one's id and where it ends.
-fn leading_marks(kind: &FolderKind, bytes: &[u8]) -> Vec<(String, usize)> {
+fn leading_marks(kind: &FolderKind, page: &str, bytes: &[u8]) -> Vec<(String, usize)> {
     let mut out = vec![];
     let mut at = 0;
     while at < bytes.len() {
         let end = bytes[at..].iter().position(|b| *b == b'\n').map_or(bytes.len(), |i| at + i + 1);
         let line = bytes[at..end].strip_suffix(b"\n").unwrap_or(&bytes[at..end]);
-        let Some(id) = marker_id(kind, line) else { break };
+        let Some(id) = marker_id(kind, page, line) else { break };
         out.push((id, end));
         at = end;
     }
@@ -311,8 +311,8 @@ fn leading_marks(kind: &FolderKind, bytes: &[u8]) -> Vec<(String, usize)> {
 /// A page's bytes as the head holds it: the leading marker lines of the
 /// marks in `strip` taken off. Gives too the marks whose line it starts
 /// with.
-fn unmark<'b>(kind: &FolderKind, bytes: &'b [u8], strip: Option<&BTreeSet<String>>) -> (BTreeSet<String>, &'b [u8]) {
-    let lines = leading_marks(kind, bytes);
+fn unmark<'b>(kind: &FolderKind, page: &str, bytes: &'b [u8], strip: Option<&BTreeSet<String>>) -> (BTreeSet<String>, &'b [u8]) {
+    let lines = leading_marks(kind, page, bytes);
     let on_disk = lines.iter().map(|(id, _)| id.clone()).collect();
     let cut = lines.iter().take_while(|(id, _)| strip.is_some_and(|s| s.contains(id))).last().map_or(0, |(_, end)| *end);
     (on_disk, &bytes[cut..])
@@ -321,10 +321,10 @@ fn unmark<'b>(kind: &FolderKind, bytes: &'b [u8], strip: Option<&BTreeSet<String
 /// `text` with the marker lines of `marks` before it, as many as fit in
 /// [`crate::synced_store::MARK_ROOM`]; and the marks whose line it holds.
 /// A mark left out is written once one before it is cleared.
-fn with_marks(kind: &FolderKind, marks: Option<&BTreeSet<String>>, text: &[u8]) -> (Vec<u8>, BTreeSet<String>) {
+fn with_marks(kind: &FolderKind, page: &str, marks: Option<&BTreeSet<String>>, text: &[u8]) -> (Vec<u8>, BTreeSet<String>) {
     let (mut out, mut written) = (Vec::new(), BTreeSet::new());
     for id in marks.into_iter().flatten() {
-        let line = format!("{}\n", marker(kind, id));
+        let line = format!("{}\n", marker(kind, page, id));
         if (out.len() + line.len()) as u64 > crate::synced_store::MARK_ROOM {
             break;
         }
@@ -349,7 +349,7 @@ pub fn snapshot(store: &Store, place: &dyn FolderDisk, seen: &mut Seen, marks: &
     for (path, (stat, bytes)) in files {
         let (blob, on_disk) = match bytes {
             Some(bytes) => {
-                let (on_disk, clean) = unmark(store.kind(), &bytes, marks.get(&path));
+                let (on_disk, clean) = unmark(store.kind(), &path, &bytes, marks.get(&path));
                 if clean.len() as u64 > crate::synced_store::BLOB_CAP {
                     anyhow::bail!("a page of the wiki is past 1 MiB");
                 }
@@ -410,7 +410,7 @@ pub fn write_taken(store: &Store, place: &dyn FolderDisk, disk: &Disk, taken: &T
     // A page changed since the round read it keeps the change: it is the
     // next round's to offer.
     let as_read = |path: &str| {
-        let now = place.bytes(path).map(|b| Blob(Sha256::digest(unmark(store.kind(), &b, read.get(path)).1).into()));
+        let now = place.bytes(path).map(|b| Blob(Sha256::digest(unmark(store.kind(), path, &b, read.get(path)).1).into()));
         now.as_ref() == disk.get(path)
     };
     // Each host writes the marks the head holds on its own disk (X142 7a).
@@ -437,15 +437,15 @@ pub fn write_taken(store: &Store, place: &dyn FolderDisk, disk: &Disk, taken: &T
         let lines = want.get(path);
         let done = match v.blob {
             Some(b) if disk.get(path) != Some(&b) && as_read(path) => blob(&b).and_then(|bytes| {
-                let (page, written) = with_marks(store.kind(), lines, &bytes);
+                let (page, written) = with_marks(store.kind(), path, lines, &bytes);
                 place.put(path, &page).map(|()| Some(written))
             }),
             // The page as it was, its marks changed: its lines only.
-            Some(_) if disk.contains_key(path) && lines_on_disk(path) != with_marks(store.kind(), lines, b"").1 && as_read(path) => {
+            Some(_) if disk.contains_key(path) && lines_on_disk(path) != with_marks(store.kind(), path, lines, b"").1 && as_read(path) => {
                 let now = place.bytes(path).ok_or_else(|| anyhow::anyhow!("a page of the wiki cannot be read"));
                 now.and_then(|now| {
-                    let text = &now[leading_marks(store.kind(), &now).last().map_or(0, |(_, end)| *end)..];
-                    let (page, written) = with_marks(store.kind(), lines, text);
+                    let text = &now[leading_marks(store.kind(), path, &now).last().map_or(0, |(_, end)| *end)..];
+                    let (page, written) = with_marks(store.kind(), path, lines, text);
                     place.put(path, &page).map(|()| Some(written))
                 })
             }
@@ -756,7 +756,7 @@ fn offered(m: &mut Member, mine: &Manifest, folder: &Folder, clock: &mut Log, no
     read.retain(|page, _| known(page));
     for path in m.seen.behind.keys().filter(|path| known(path)) {
         // The lines of its marks then, cleared since or not.
-        let lines = m.place.bytes(path).map(|b| leading_marks(m.store.kind(), &b)).unwrap_or_default();
+        let lines = m.place.bytes(path).map(|b| leading_marks(m.store.kind(), path, &b)).unwrap_or_default();
         if !lines.is_empty() {
             read.entry(path.clone()).or_default().extend(lines.into_iter().map(|(id, _)| id));
         }
