@@ -313,3 +313,44 @@ async fn a_home_moved_while_its_old_home_is_offline_stops_there_as_it_links_agai
     let t: Teammate = air.call("team.confirm_home", json!({ "id": mira.id, "epoch": 2 })).await;
     assert_eq!((t.home_wait, t.runs_here), (None, true));
 }
+
+/// X127 (6b): the central host pushes to its members which members it
+/// does not reach now. So the Air lists Mira, whose home is the MacBook,
+/// as away from the moment the MacBook stops, since then, as does the
+/// central host; a message to her from the Air is refused with that
+/// wording. Once the MacBook links again she is back on both.
+#[tokio::test]
+async fn a_member_sees_another_member_away_and_back() {
+    use moonlet_proto::types::HomeWait;
+    let (mini, mut book, air, ws) = account().await;
+    let _: Value = mini.call("team.set_sync", json!({ "workspace": ws, "enabled": true })).await;
+    within(LONG, "team sync on the MacBook", || async {
+        let wiki: Value = book.call("team.wiki", json!({ "workspace": ws })).await;
+        wiki["team_sync"] == json!(true)
+    })
+    .await;
+    let mira = hire(&book, &ws, "Mira", "").await;
+    for d in [&mini, &air] {
+        listed_when(d, &mira.id, "Mira at home on the MacBook", |t| t.home.as_deref() == Some(BOOK) && t.home_wait.is_none()).await;
+    }
+
+    let before = epoch_ms();
+    book.stop();
+    for d in [&mini, &air] {
+        let t = listed_when(d, &mira.id, "the MacBook away", |t| matches!(t.home_wait, Some(HomeWait::Away { .. }))).await;
+        let Some(HomeWait::Away { since, asleep }) = t.home_wait else { unreachable!() };
+        assert!(!asleep && since >= before && since <= epoch_ms(), "{since} not after {before}");
+    }
+    let e = air.try_call("team.chat", json!({ "id": mira.id })).await.unwrap_err();
+    assert!(e.contains("Mira runs on Alex's MacBook Pro, offline since "), "{e}");
+
+    book.restart().await;
+    for d in [&mini, &air] {
+        listed_when(d, &mira.id, "the MacBook back", |t| t.home_wait.is_none()).await;
+    }
+}
+
+/// Milliseconds since the epoch, as the daemon stamps them.
+fn epoch_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64
+}

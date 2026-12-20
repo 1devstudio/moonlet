@@ -817,6 +817,10 @@ pub const EV_WORKERS_CHANGED: &str = "workers.changed";
 pub const ACCOUNT_SYNC: &str = "account.sync";
 /// X68: the central host passes on account changes to its members.
 pub const EV_ACCOUNT_CHANGED: &str = "account.changed";
+/// X127: the central host tells its members which members it does not
+/// reach now, [`MembersAway`], each time that changes and as a member
+/// links.
+pub const EV_MEMBERS_AWAY: &str = "members.away";
 /// X68: which account this host shares: [`AccountInfo`].
 pub const ACCOUNT_GET: &str = "account.get";
 /// X68: [`AccountInfo`], when the account this host shares changes.
@@ -2879,6 +2883,13 @@ pub struct TeamMoved {
     /// links." Absent while the old home is linked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+}
+
+/// [`EV_MEMBERS_AWAY`]: the members the central host does not reach now,
+/// by worker id. One missing is linked and awake.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MembersAway {
+    pub away: std::collections::BTreeMap<String, crate::types::Away>,
 }
 
 /// `team.confirm_home`: the teammate, and the home number confirmed.

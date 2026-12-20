@@ -1441,6 +1441,21 @@ impl Daemon {
                 }
             });
         }
+        {
+            // The central host's team knows which members are away as its
+            // workers say (X127); a member's, as its central host pushes.
+            let (l, w, s) = (Arc::downgrade(&link), Arc::downgrade(&workers), sessions.clone());
+            let tell = move || {
+                if let (Some(l), Some(w)) = (l.upgrade(), w.upgrade())
+                    && l.info().central.is_none()
+                {
+                    s.set_members_away(w.away_members());
+                }
+            };
+            // Members not linked since this host started are away since then.
+            tell();
+            workers.on_changed(tell);
+        }
         let emitter = terminals.clone();
         let sync = crate::sync::LiveCopies::new(
             moonlet_core::paths::home(),
