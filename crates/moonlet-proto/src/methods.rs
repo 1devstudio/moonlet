@@ -163,6 +163,13 @@ pub const CHANNEL_ANSWER: &str = "channel.answer";
 /// [`ChannelDecide`] → `Post`: the user approves or rejects a teammate's
 /// proposed Decision (X145).
 pub const CHANNEL_DECIDE: &str = "channel.decide";
+/// `{id}` → the summary closing a channel would save, as a draft (X145).
+pub const CHANNEL_SUMMARY: &str = "channel.summary";
+/// [`ChannelClose`] → [`ChannelClosed`]: the user saves a channel's summary
+/// to its projects' wikis and archives it (X145).
+pub const CHANNEL_CLOSE: &str = "channel.close";
+/// `{id}` → `Channel`: the user makes an archived channel active again (X145).
+pub const CHANNEL_REOPEN: &str = "channel.reopen";
 /// `{id}` → `ChannelPinned` (X145).
 pub const CHANNEL_PINNED: &str = "channel.pinned";
 /// [`ChannelMarkRead`] → `{}`: the user read a channel up to a post (X145).
@@ -2470,6 +2477,23 @@ pub struct ChannelAnswer {
 pub struct ChannelMarkRead {
     pub id: String,
     pub seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelClose {
+    pub id: String,
+    /// The summary as the user left it, Markdown.
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelClosed {
+    pub channel: crate::types::Channel,
+    /// The wiki pages written, such as `projects/jaunt/board-search.md`.
+    pub pages: Vec<String>,
+    /// The channel's projects whose name cannot be a wiki folder's, so
+    /// whose wiki got no page.
+    pub skipped: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

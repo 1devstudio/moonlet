@@ -1318,6 +1318,15 @@ export interface ChannelPinned {
   open: Post[];
 }
 
+/** What `channel.close` returns (X145). */
+export interface ChannelClosed {
+  channel: Channel;
+  /** The wiki pages written, such as `projects/jaunt/board-search.md`. */
+  pages: string[];
+  /** The channel's projects whose name cannot be a wiki folder's: their wiki got no page. */
+  skipped: string[];
+}
+
 /** How an Ask or a Blocker was answered (X145): one of its options, or text. */
 export interface Answer {
   by: Author;
@@ -2073,6 +2082,9 @@ export const M = {
   channelAnswer: "channel.answer",
   channelDecide: "channel.decide",
   channelPinned: "channel.pinned",
+  channelSummary: "channel.summary",
+  channelClose: "channel.close",
+  channelReopen: "channel.reopen",
   channelMarkRead: "channel.mark_read",
   channelUploadBegin: "channel.upload_begin",
   channelUploadPart: "channel.upload_part",

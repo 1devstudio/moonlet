@@ -109,6 +109,8 @@ async fn another_process_cannot_post_as_the_user() {
         (methods::CHANNEL_CREATE, json!({"workspace": ws[0].id, "name": "Other", "projects": [jaunt.id]})),
         (methods::CHANNEL_READ, json!({"id": c.id})),
         (methods::CHANNEL_LIST, json!({})),
+        (methods::CHANNEL_CLOSE, json!({"id": c.id, "summary": "Done."})),
+        (methods::CHANNEL_REOPEN, json!({"id": c.id})),
     ] {
         let refused: Result<Value, _> = cli.request(method, params).await;
         let err = format!("{:?}", refused.unwrap_err());
@@ -241,4 +243,44 @@ async fn a_file_goes_up_in_parts_and_is_read_only_through_its_channel() {
     let unknown = "0".repeat(64);
     let err = d.try_call(methods::CHANNEL_POST, json!({"id": other.id, "text": "see", "files": [{"sha256": unknown, "name": "x.png"}]})).await.unwrap_err();
     assert!(err.contains("send it first"), "{err}");
+}
+
+#[tokio::test]
+async fn closing_writes_each_projects_wiki_and_archives_the_channel() {
+    let home = tempfile::tempdir().unwrap();
+    let (dir, other) = (home.path().join("jaunt"), home.path().join("Web App"));
+    repo(&dir);
+    repo(&other);
+    let mut d = Daemon::start(home, &[]).await;
+    let ws: Vec<Workspace> = d.call(methods::WORKSPACE_LIST, json!({})).await;
+    let jaunt: Project = d.call(methods::PROJECT_ADD, json!({"path": dir})).await;
+    let web: Project = d.call(methods::PROJECT_ADD, json!({"path": other})).await;
+    assert_eq!(web.name, "Web App");
+    let made = json!({"workspace": ws[0].id, "name": "Board search", "projects": [jaunt.id, web.id], "goal": "Filter board search by state and owner."});
+    let c: Channel = d.call(methods::CHANNEL_CREATE, made).await;
+    let _: Post = d.call(methods::CHANNEL_POST, json!({"id": c.id, "text": "Active tasks only.", "kind": "decision"})).await;
+    let mut app = d.app().await;
+
+    let draft: String = d.call(methods::CHANNEL_SUMMARY, json!({"id": c.id})).await;
+    assert!(draft.starts_with("# #board-search\n\n**Goal.** Filter board search by state and owner.\n\n## Decisions\n\n- Active tasks only. (you, "), "{draft}");
+
+    let closed: Value = d.call(methods::CHANNEL_CLOSE, json!({"id": c.id, "summary": "# Board search\n\nShipped.\n"})).await;
+    assert_eq!(closed["pages"], json!(["projects/jaunt/board-search.md"]));
+    // A project whose name is no wiki folder's gets no page, and the app names it.
+    assert_eq!(closed["skipped"], json!(["Web App"]));
+    assert_eq!(closed["channel"]["state"], json!("archived"));
+    assert_eq!(hears(&mut app, methods::EV_CHANNEL_CHANGED).await, json!({"workspace": ws[0].id, "id": c.id}));
+    let page = d.home.path().join("team/.shared").join(&ws[0].id).join("wiki/projects/jaunt/board-search.md");
+    assert_eq!(std::fs::read_to_string(&page).unwrap(), "# Board search\n\nShipped.\n");
+
+    let err = d.try_call(methods::CHANNEL_POST, json!({"id": c.id, "text": "One more thing"})).await.unwrap_err();
+    assert!(err.contains("#board-search is archived"), "{err}");
+    let err = d.try_call(methods::CHANNEL_CLOSE, json!({"id": c.id, "summary": "Again"})).await.unwrap_err();
+    assert!(err.contains("#board-search is archived already"), "{err}");
+    let rows: Vec<ChannelRow> = d.call(methods::CHANNEL_LIST, json!({})).await;
+    assert_eq!(rows[0].state_word, Some(moonlet_proto::types::ChannelStateWord::Done));
+
+    let back: Channel = d.call(methods::CHANNEL_REOPEN, json!({"id": c.id})).await;
+    assert_eq!(back.state, moonlet_proto::types::ChannelState::Active);
+    let _: Post = d.call(methods::CHANNEL_POST, json!({"id": c.id, "text": "One more thing"})).await;
 }

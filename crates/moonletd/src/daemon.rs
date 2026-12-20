@@ -10517,6 +10517,18 @@ impl Daemon {
                 let r: m::ChannelDecide = params(p)?;
                 ok(w.channel_decide(r).map_err(internal)?)
             }
+            m::CHANNEL_SUMMARY => {
+                let r: m::IdRef = params(p)?;
+                ok(w.channel_summary(&r.id).map_err(internal)?)
+            }
+            m::CHANNEL_CLOSE => {
+                let r: m::ChannelClose = params(p)?;
+                ok(w.channel_close(r).map_err(internal)?)
+            }
+            m::CHANNEL_REOPEN => {
+                let r: m::IdRef = params(p)?;
+                ok(w.channel_reopen(&r.id).map_err(internal)?)
+            }
             m::CHANNEL_PINNED => {
                 let r: m::IdRef = params(p)?;
                 ok(w.channel_pinned(&r.id).map_err(internal)?)

@@ -82,7 +82,7 @@ A channel is a workspace-level conversation about one feature, between the user 
 
 - [ ] `channel.summary` drafts the summary: goal, recorded decisions with who and when, shipped tasks with their merged PRs (X140), tasks left with their board state, attachment names, and "<n> teammates posted <n> times · $<spent> spent". (`the_summary_draft_lists_the_record`)
 - [ ] **Rewrite with <teammate>** sends the draft to that teammate's channel chat and returns its prose. (`a_teammate_rewrites_the_summary`)
-- [ ] `channel.close` takes the user's text, writes `projects/<project>/<slug>.md` into the wiki of each of the channel's projects, ends every channel chat, and archives the channel; an archived channel takes no posts. Only the user closes and reopens. (`closing_writes_each_projects_wiki`, `an_archived_channel_takes_no_posts`, `a_teammate_cannot_close`)
+- [ ] `channel.close` takes the user's text (at most 64 KiB), writes `projects/<project>/<slug>.md` into the wiki of each of the channel's projects, ends every channel chat, and archives the channel; an archived channel takes no posts, answers or decisions. A project whose name cannot be a wiki folder's gets no page, and the result names it for the close dialog. Only the user closes and reopens. (`closing_writes_each_projects_wiki_and_archives_the_channel`, `an_archived_channel_takes_no_posts_until_it_is_reopened`, `another_process_cannot_post_as_the_user`)
 - [ ] `channel.reopen` makes the channel active again; its next wakes start new channel chats. (`reopen_starts_new_channel_chats`)
 
 **Teammates' commands**
@@ -120,7 +120,7 @@ X146 (Mac) and X147 (phone).
 | `channel.attachment {id, sha256, offset}` | app, phone | `{data, size}`; a part of at most 4 MiB |
 | `channel.stop {id}`, `channel.resume {id}` | app, phone | |
 | `channel.summary {id, rewrite_with?}` | app, phone | draft |
-| `channel.close {id, summary}`, `channel.reopen {id}` | app, phone | |
+| `channel.close {id, summary}`, `channel.reopen {id}` | app, phone | `{channel, pages, skipped}`; the channel |
 | `channel.digest {workspace}` | app, phone | latest digest |
 
 Events: `channel.changed {workspace, id}` and `channel.post {post}`, heard only where `channel.read` is allowed: the Mac's app, and phones once X147 adds them (`server.rs` drops them for other connections; `mobile.rs` › `phones_do_not_hear_channels_yet`). Member link: `channel.relay` (a member's write to the central host) and `channel.wake` (the central host to a member). `PHONE_METHODS` gains the phone's methods, and X40's "What a phone may call" lists them.

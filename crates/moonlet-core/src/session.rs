@@ -430,6 +430,8 @@ pub struct SessionManager {
 /// most it may have (X145).
 const CHANNEL_PAGE: usize = 50;
 const CHANNEL_PAGE_MAX: usize = 200;
+/// The most bytes of the summary closing a channel saves (X145).
+const CHANNEL_SUMMARY_MAX: usize = 64 * 1024;
 
 /// `path` with its links followed, as far as it exists yet.
 fn real_path(path: &Path) -> PathBuf {
@@ -959,6 +961,51 @@ impl SessionManager {
         let post = self.channels.decide(&c.id, &req.post, req.approve, now_ms())?;
         self.emit_post(&c, &post);
         Ok(post)
+    }
+
+    /// The summary closing a channel would save, as a draft (X145).
+    pub fn channel_summary(&self, id: &str) -> Result<String> {
+        let offset = crate::team::local_offset_s(now_ms());
+        let name = |a: &moonlet_proto::types::Author| match a {
+            moonlet_proto::types::Author::User => "you".to_string(),
+            moonlet_proto::types::Author::Teammate { id } => self.team.get(id).map_or_else(|| id.clone(), |m| m.name),
+        };
+        self.channels.summary(id, &name, &|at| crate::routines::day(at, offset))
+    }
+
+    /// The user closes a channel (X145): `summary` goes to
+    /// `projects/<project>/<slug>.md` in the workspace's wiki for each of
+    /// its projects whose name is a wiki folder's, then the channel is
+    /// archived. A page that cannot be written leaves it active.
+    pub fn channel_close(&self, req: methods::ChannelClose) -> Result<methods::ChannelClosed> {
+        if req.summary.len() > CHANNEL_SUMMARY_MAX {
+            bail!("a summary is at most 64 KiB");
+        }
+        let c = self.channel(&req.id)?;
+        if matches!(c.state, moonlet_proto::types::ChannelState::Archived { .. }) {
+            bail!("#{} is archived already", c.slug);
+        }
+        let (shared, known) = self.wiki_shared(&c.workspace)?;
+        let (mut pages, mut skipped) = (Vec::new(), Vec::new());
+        for project in self.project_names(&c.projects) {
+            let page = format!("projects/{project}/{}.md", c.slug);
+            if !crate::team_memory::is_wiki_page(&page, &known) {
+                skipped.push(project);
+                continue;
+            }
+            crate::team_memory::wiki_put(&shared, &page, req.summary.as_bytes(), &known)?;
+            pages.push(page);
+        }
+        let channel = self.channels.close(&c.id, now_ms())?;
+        self.emit_channel(&channel);
+        Ok(methods::ChannelClosed { channel, pages, skipped })
+    }
+
+    /// The user makes an archived channel active again (X145).
+    pub fn channel_reopen(&self, id: &str) -> Result<moonlet_proto::types::Channel> {
+        let c = self.channels.reopen(id)?;
+        self.emit_channel(&c);
+        Ok(c)
     }
 
     /// The files a post names, each stored, with its size.

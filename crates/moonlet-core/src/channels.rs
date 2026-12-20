@@ -113,6 +113,7 @@ impl Channels {
         }
         let mut held = self.held.lock().unwrap();
         let h = held.iter_mut().find(|h| h.channel.id == id).with_context(|| format!("no channel {id}"))?;
+        taking_posts(&h.channel)?;
         let decision = (kind == PostKind::Decision).then(|| match author {
             Author::User => DecisionState::Recorded { by: Author::User, at: now },
             Author::Teammate { .. } => DecisionState::Proposed,
@@ -197,6 +198,7 @@ impl Channels {
     fn change(&self, id: &str, post_id: &str, f: impl FnOnce(&mut Post) -> Result<Line>) -> Result<Post> {
         let mut held = self.held.lock().unwrap();
         let h = held.iter_mut().find(|h| h.channel.id == id).with_context(|| format!("no channel {id}"))?;
+        taking_posts(&h.channel)?;
         let dir = self.dir(&h.channel);
         let slug = h.channel.slug.clone();
         let p = h.posts.iter_mut().find(|p| p.id == post_id).with_context(|| format!("no post {post_id} in #{slug}"))?;
@@ -254,6 +256,85 @@ impl Channels {
         })
     }
 
+    /// The summary of channel `id` that closing it saves, as a draft the
+    /// user edits: its goal, recorded decisions with who and on which day,
+    /// the files posted, and how much its teammates posted. `name` names a
+    /// post's author; `day` turns a time into its day.
+    pub fn summary(&self, id: &str, name: &dyn Fn(&Author) -> String, day: &dyn Fn(u64) -> String) -> Result<String> {
+        let held = self.held.lock().unwrap();
+        let h = held.iter().find(|h| h.channel.id == id).with_context(|| format!("no channel {id}"))?;
+        let c = &h.channel;
+        let mut out = format!("# #{}\n\n", c.slug);
+        if !c.goal.is_empty() {
+            out += &format!("**Goal.** {}\n\n", c.goal);
+        }
+        if let Some(task) = &c.task {
+            out += &format!("**Task.** {task}\n\n");
+        }
+        let decisions: Vec<&Post> = h.posts.iter().filter(|p| matches!(p.decision, Some(DecisionState::Recorded { .. }))).collect();
+        if !decisions.is_empty() {
+            out += "## Decisions\n\n";
+            for p in decisions {
+                out += &format!("- {} ({}, {})\n", one_line(&p.text), name(&p.author), day(p.at));
+            }
+            out += "\n";
+        }
+        let mut files: Vec<&str> = Vec::new();
+        for f in h.posts.iter().flat_map(|p| &p.files) {
+            if !files.contains(&f.name.as_str()) {
+                files.push(&f.name);
+            }
+        }
+        if !files.is_empty() {
+            out += "## Files\n\n";
+            for f in files {
+                out += &format!("- {f}\n");
+            }
+            out += "\n";
+        }
+        let mut who: Vec<&str> = Vec::new();
+        let mut times = 0;
+        for p in &h.posts {
+            if let Author::Teammate { id } = &p.author {
+                times += 1;
+                if !who.contains(&id.as_str()) {
+                    who.push(id);
+                }
+            }
+        }
+        out += &match (who.len(), times) {
+            (0, _) => "No teammate posted.\n".to_string(),
+            (n, t) => format!("{n} {} posted {t} {}.\n", if n == 1 { "teammate" } else { "teammates" }, if t == 1 { "time" } else { "times" }),
+        };
+        Ok(out)
+    }
+
+    /// Archives channel `id`: it takes no more posts, answers or decisions.
+    pub fn close(&self, id: &str, now: u64) -> Result<Channel> {
+        self.set_state(id, |c| match c.state {
+            ChannelState::Archived { .. } => bail!("#{} is archived already", c.slug),
+            ChannelState::Active => Ok(ChannelState::Archived { at: now }),
+        })
+    }
+
+    /// Makes archived channel `id` active again.
+    pub fn reopen(&self, id: &str) -> Result<Channel> {
+        self.set_state(id, |c| match c.state {
+            ChannelState::Archived { .. } => Ok(ChannelState::Active),
+            ChannelState::Active => bail!("#{} is not archived", c.slug),
+        })
+    }
+
+    fn set_state(&self, id: &str, f: impl FnOnce(&Channel) -> Result<ChannelState>) -> Result<Channel> {
+        let mut held = self.held.lock().unwrap();
+        let h = held.iter_mut().find(|h| h.channel.id == id).with_context(|| format!("no channel {id}"))?;
+        let mut changed = h.channel.clone();
+        changed.state = f(&changed)?;
+        self.save(&changed)?;
+        h.channel = changed.clone();
+        Ok(changed)
+    }
+
     /// Whether one of channel `id`'s posts names file `sha256`.
     pub fn names_file(&self, id: &str, sha256: &str) -> bool {
         let held = self.held.lock().unwrap();
@@ -300,6 +381,19 @@ enum Line {
     Post(Post),
     Answer { post: String, answer: Answer },
     Decision { post: String, decision: DecisionState },
+}
+
+/// Refuses when channel `c` is archived.
+fn taking_posts(c: &Channel) -> Result<()> {
+    if matches!(c.state, ChannelState::Archived { .. }) {
+        bail!("#{} is archived", c.slug);
+    }
+    Ok(())
+}
+
+/// Text on one line, for a list item.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Whether post `p` waits for the user: an Ask or a Blocker addressed to
@@ -806,6 +900,61 @@ mod tests {
         // A store of files beside the channels is not read as a workspace.
         std::fs::create_dir_all(dir.path().join(".files/ab")).unwrap();
         assert_eq!(Channels::load(dir.path().to_path_buf()).read("c1", None, &[], 50).unwrap()[0].files, vec![file(1)]);
+    }
+
+    #[test]
+    fn the_summary_draft_lists_the_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let channels = Channels::load(dir.path().to_path_buf());
+        channels.create(made("Onboarding copy"), Author::User, "c1".into(), 1).unwrap();
+        channels.post("c1", Author::User, said("One screen, not three.", Some(PostKind::Decision)), &[], vec![], "d1".into(), 2).unwrap();
+        channels.post("c1", bob(), said("No \"agent\" in the first sentence.", Some(PostKind::Decision)), &[], vec![], "d2".into(), 3).unwrap();
+        channels.post("c1", bob(), said("Three screens after all.", Some(PostKind::Decision)), &[], vec![], "d3".into(), 4).unwrap();
+        channels.decide("c1", "d2", true, 5).unwrap();
+        let shot = ChannelFile { sha256: "a".repeat(64), name: "welcome.png".into(), size: 3 };
+        channels.post("c1", Author::Teammate { id: "dieter".into() }, said("Welcome screen merged.", Some(PostKind::Done)), &[], vec![shot], "p1".into(), 6).unwrap();
+        channels.post("c1", bob(), said("Empty Sessions copy merged.", Some(PostKind::Done)), &[], vec![], "p2".into(), 7).unwrap();
+
+        let name = |a: &Author| match a {
+            Author::User => "you".to_string(),
+            Author::Teammate { id } => id[..1].to_uppercase() + &id[1..],
+        };
+        let day = |at: u64| format!("day {at}");
+        let draft = channels.summary("c1", &name, &day).unwrap();
+        assert_eq!(
+            draft,
+            "# #onboarding-copy\n\n\
+             **Goal.** Filter board search by state and owner.\n\n\
+             **Task.** SAN-3\n\n\
+             ## Decisions\n\n\
+             - One screen, not three. (you, day 2)\n\
+             - No \"agent\" in the first sentence. (Bob, day 3)\n\n\
+             ## Files\n\n\
+             - welcome.png\n\n\
+             2 teammates posted 4 times.\n"
+        );
+    }
+
+    #[test]
+    fn an_archived_channel_takes_no_posts_until_it_is_reopened() {
+        let dir = tempfile::tempdir().unwrap();
+        let channels = Channels::load(dir.path().to_path_buf());
+        channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
+        channels.post("c1", bob(), said("Archived tasks too?", Some(PostKind::Ask)), &[], vec![], "a1".into(), 2).unwrap();
+        let closed = channels.close("c1", 10).unwrap();
+        assert_eq!(closed.state, ChannelState::Archived { at: 10 });
+        assert_eq!(channels.rows(None)[0].state_word, Some(ChannelStateWord::Done));
+        let err = |r: Result<Post>| r.unwrap_err().to_string();
+        assert_eq!(err(channels.post("c1", Author::User, said("hi", None), &[], vec![], "p1".into(), 11)), "#board-search is archived");
+        assert_eq!(err(channels.answer("c1", "a1", Author::User, None, Some("no".into()), 11)), "#board-search is archived");
+        assert_eq!(channels.close("c1", 12).unwrap_err().to_string(), "#board-search is archived already");
+        // It stays archived across a restart.
+        let again = Channels::load(dir.path().to_path_buf());
+        assert_eq!(again.list(None)[0].state, ChannelState::Archived { at: 10 });
+
+        assert_eq!(again.reopen("c1").unwrap().state, ChannelState::Active);
+        assert_eq!(again.reopen("c1").unwrap_err().to_string(), "#board-search is not archived");
+        again.post("c1", Author::User, said("Back to it.", None), &[], vec![], "p2".into(), 13).unwrap();
     }
 
     #[test]
