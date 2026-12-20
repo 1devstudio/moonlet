@@ -2527,8 +2527,9 @@ async fn team_files_and_purges_are_the_moonlet_apps_alone() {
 
 /// X89: a Mac linked anew, to a central host that has not answered yet,
 /// keeps the central host before as its referee: another member's default
-/// mode counts no more than it did, and the setups and team files that
-/// central host approved still count, across a restart too.
+/// mode counts no more than it did, and the team files that central host
+/// turned on still count, across a restart too. It turns team files on or
+/// off, or purges, no more than any member.
 #[tokio::test]
 async fn while_a_new_central_host_has_not_answered_the_one_before_still_referees() {
     let (mini, addr) = central().await;
@@ -2559,6 +2560,11 @@ async fn while_a_new_central_host_has_not_answered_the_one_before_still_referees
     // Linked anew, to an address where nothing answers.
     let nowhere = format!("127.0.0.1:{}", free_port());
     let _: Value = book.call("link.set", json!({ "central": { "name": "studio-max", "addrs": [nowhere], "token": "0".repeat(64) } })).await;
+    // And it writes none of the central host's permissions meanwhile.
+    for (method, params) in [("team.set_files", json!({ "workspace": ws, "enabled": false })), ("team.purge_folder", json!({ "workspace": ws, "path": "team/a.md" }))] {
+        let e = book.try_call(method, params).await.unwrap_err();
+        assert!(e.contains("only the central host"), "{method}: {e}");
+    }
     for _ in 0..2 {
         assert_eq!(book.call::<Value>("claude.defaults", json!({})).await, as_before);
         assert_eq!(team_files(&book).await, json!(true));

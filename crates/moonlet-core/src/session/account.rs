@@ -801,8 +801,8 @@ impl SessionManager {
         let changes = {
             let mut account = self.account.lock().unwrap();
             let a = account.as_mut().context("team files are kept in the account")?;
-            let me = log_owner(a.log.member()).context("this Mac is in no account")?;
-            if a.log.account().is_some_and(|central| central != me) {
+            log_owner(a.log.member()).context("this Mac is in no account")?;
+            if !self.central_here() {
                 bail!("only the central host turns team files on or off");
             }
             if team_files_enabled_in(&a.log, workspace) == enabled {
@@ -843,8 +843,8 @@ impl SessionManager {
         let changes = {
             let mut account = self.account.lock().unwrap();
             let a = account.as_mut().context("purges are kept in the account")?;
-            let me = log_owner(a.log.member()).context("this Mac is in no account")?;
-            if a.log.account().is_some_and(|central| central != me) {
+            log_owner(a.log.member()).context("this Mac is in no account")?;
+            if !self.central_here() {
                 bail!("only the central host purges a synced folder");
             }
             // The app's words for it too. Never "turn it on first": that
@@ -1197,7 +1197,7 @@ impl SessionManager {
                 .map(String::from);
             let previous = previous.map(String::from).or(former);
             let again = previous.as_deref().is_some_and(|p| p != me);
-            if a.log.account().is_some_and(|x| x != me) || (refereed_by(&a.log, &me) && !again) {
+            if !self.central_here() || (refereed_by(&a.log, &me) && !again) {
                 return;
             }
             let before = previous.as_deref().filter(|p| refereed_by(&a.log, p));
@@ -1285,7 +1285,7 @@ impl SessionManager {
             let mut account = self.account.lock().unwrap();
             let Some(a) = account.as_mut() else { return 0 };
             let Some(me) = log_owner(a.log.member()).map(String::from) else { return 0 };
-            if a.log.account().is_some_and(|x| x != me) {
+            if !self.central_here() {
                 return 0;
             }
             let mut log = a.log.clone();
@@ -2575,8 +2575,10 @@ mod tests {
         let (a, mini) = member("mini").await;
         let (b, book) = member("book").await;
         let (c, air) = member("air").await;
-        book.set_central_account(Some("mini".into()));
-        air.set_central_account(Some("mini".into()));
+        for m in [&book, &air] {
+            m.set_central_here(false);
+            m.set_central_account(Some("mini".into()));
+        }
         mini.referee_permissions(None);
         sync(&mini, &book);
         sync(&mini, &air);
@@ -2917,6 +2919,26 @@ mod tests {
         linked_anew(&book);
         assert!(book.setup_approved(&shop(), "pnpm install"));
         assert!(book.team_files_enabled("ws-1"));
+    }
+
+    #[tokio::test]
+    async fn while_a_new_central_host_has_not_answered_a_member_writes_none_of_the_central_hosts_permissions() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        mini.set_team_files("ws-1", true).unwrap();
+        air.set_heavy_approval(&shop(), &words(&["pnpm check"]), &[]).unwrap();
+        let asks = air.permission_asks();
+        sync(&air, &mini);
+        sync(&mini, &book);
+        linked_anew(&book);
+        let at = moonlet_proto::types::Stamp { ms: 1_000, n: 5, member: "lap.aaaaaa".into() };
+        let e = book.set_team_files("ws-1", false).unwrap_err();
+        assert_eq!(e.to_string(), "only the central host turns team files on or off");
+        let e = book.purge_folder("wiki", "ws-1", Some("team/a.md"), at).unwrap_err();
+        assert_eq!(e.to_string(), "only the central host purges a synced folder");
+        assert_eq!(book.take_over("air", &asks), 0);
+        assert!(book.team_files_enabled("ws-1"));
+        assert!(book.folder_purges().is_empty());
+        assert_eq!(book.heavy_approval(&shop()), None);
     }
 
     #[tokio::test]
