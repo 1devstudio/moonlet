@@ -154,6 +154,32 @@ export async function setTeammates(host: string, id: string, teammates: string[]
   await rpc(host, M.channelUpdate, { id, teammates }).catch(errorToast);
 }
 
+/** The summary closing channel `id` would save: moonlet's draft, or `rewriteWith`'s rewrite of it; null on an error, which it shows. */
+export async function summaryDraft(host: string, id: string, rewriteWith?: string): Promise<string | null> {
+  try {
+    return await rpc<string>(host, M.channelSummary, { id, rewrite_with: rewriteWith ?? null });
+  } catch (e) {
+    errorToast(e);
+    return null;
+  }
+}
+
+/** Saves the summary to the channel's projects' wikis and archives it; whether it did. */
+export async function closeChannel(host: string, id: string, summary: string): Promise<boolean> {
+  try {
+    await rpc(host, M.channelClose, { id, summary });
+    return true;
+  } catch (e) {
+    errorToast(e);
+    return false;
+  }
+}
+
+/** Makes an archived channel active again. */
+export async function reopenChannel(host: string, id: string) {
+  await rpc(host, M.channelReopen, { id }).catch(errorToast);
+}
+
 /** Creates a channel and opens it; whether it was made. */
 export async function createChannel(host: string, params: { workspace: string; name: string; projects: string[]; goal: string; teammates: string[]; task: string | null }): Promise<boolean> {
   try {

@@ -98,3 +98,19 @@ export function channelSessions(sessions: readonly Session[], channel: string, p
   const mates = new Set(mine.flatMap((s) => s.teammate ?? [])).size;
   return { summary: `${count(mine.length, "session")} in ${count(groups.length, "project")} · ${count(mates, "teammate")}`, groups };
 }
+
+/** The wiki page each of a channel's projects gets its summary in, as the daemon writes it. */
+const summaryPaths = (c: Pick<Channel, "slug" | "projects">, known: Pick<Project, "id" | "name">[]) => c.projects.flatMap((id) => known.find((p) => p.id === id)?.name ?? []).map((name) => `projects/${name}/${c.slug}.md`);
+
+/** The Close channel dialog: where the summary goes, and the teammates that may rewrite it now (in it, not paused, not at their limit). */
+export function closeView(c: Pick<Channel, "slug" | "projects" | "teammates">, known: Pick<Project, "id" | "name">[], team: readonly Teammate[]): { paths: string[]; rewriters: { id: string; name: string }[] } {
+  const rewriters = team.filter((t) => c.teammates.includes(t.id) && !t.paused && !t.at_limit).map((t) => ({ id: t.id, name: t.name }));
+  return { paths: summaryPaths(c, known), rewriters };
+}
+
+/** An archived channel's bar, "Archived 21 December · Summary in …", or null while it is active. */
+export function archivedLine(c: Channel, known: Pick<Project, "id" | "name">[], date: (ms: number) => string): string | null {
+  if (c.state !== "archived") return null;
+  const paths = summaryPaths(c, known);
+  return [`Archived ${date(c.at ?? 0)}`, paths.length ? `Summary in ${paths.join(", ")}` : null].filter(Boolean).join(" · ");
+}

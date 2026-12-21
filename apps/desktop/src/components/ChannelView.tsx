@@ -3,18 +3,18 @@
 import { CheckCircle2, ChevronDown, ChevronRight, CircleAlert, Hash, HelpCircle, MessageSquare, Moon, Pencil, Send, ArrowRightLeft, Gavel } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import { type FeedFilter, feedItems, filterNote, foldLabel, postActions, postOutcome } from "../lib/channelFeed";
-import { channelsOf, answerPost, decidePost, pinnedOf, postsOf, sendPost, setGoal, setTeammates, useChannels } from "../lib/channelStore";
+import { channelsOf, answerPost, decidePost, pinnedOf, postsOf, reopenChannel, sendPost, setGoal, setTeammates, useChannels } from "../lib/channelStore";
 import { pinnedGroups } from "../lib/channelPinned";
 import { wakeLine } from "../lib/channelWakes";
 import { cx } from "../lib/cx";
 import type { Post, PostKind } from "../lib/protocol";
 import { selectSession, sessionState, useStore } from "../lib/store";
-import { channelSessions, inviteMenu, type ChannelSessionRow } from "../lib/channels";
+import { archivedLine, channelSessions, closeView, inviteMenu, type ChannelSessionRow } from "../lib/channels";
 import { Menu } from "./Menu";
 import type { Session } from "../lib/protocol";
 import { useShallow } from "zustand/react/shallow";
 import { END_LABEL, teamRows } from "../lib/team";
-import { teamOf, useTeam } from "../lib/teamStore";
+import { openWiki, teamOf, useTeam } from "../lib/teamStore";
 import { Markdown } from "./AgentView";
 import { WorkspaceMark } from "./WorkspaceSwitcher";
 import { Button, IconButton } from "./ui";
@@ -57,6 +57,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
   const items = useMemo(() => feedItems(posts, filter, day), [posts, filter]);
   if (!c) return null;
   const archived = c.state === "archived";
+  const summaryPage = closeView(c, projects, team).paths[0];
   const states = Object.fromEntries(Object.values(terminals ?? {}).map((t) => [t.id, t.agent_state]));
   const members = teamRows(team, c.workspace, states).filter((r) => c.teammates.includes(r.id));
   const pairs: [string, string][] = members.map((m) => [m.id, m.name]);
@@ -98,6 +99,11 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
               </Button>
             )}
           />
+        )}
+        {!archived && (
+          <Button size="sm" variant="ghost" className="no-drag" onClick={() => useStore.setState({ dialog: { kind: "close-channel", host, id } })}>
+            Close channel
+          </Button>
         )}
         <Button size="sm" variant="ghost" aria-pressed={panel} className="no-drag" onClick={() => setPanel(!panel)}>
           Panel
@@ -243,7 +249,19 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
               </div>
             </div>
           )}
-          {archived && <div className="shrink-0 border-t border-border px-4 py-2 ui-text-12 text-muted">Archived · read only</div>}
+          {archived && (
+            <div role="status" aria-label="Archived" className="flex shrink-0 items-center gap-2 border-t border-border px-4 py-2">
+              <span className="min-w-0 flex-1 truncate ui-text-12 text-muted">{archivedLine(c, projects, (ms) => new Date(ms).toLocaleDateString([], { day: "numeric", month: "long" }))}</span>
+              {summaryPage && (
+                <Button size="sm" variant="ghost" onClick={() => openWiki(host, c.workspace, { page: summaryPage })}>
+                  Open summary
+                </Button>
+              )}
+              <Button size="sm" onClick={() => void reopenChannel(host, id)}>
+                Reopen
+              </Button>
+            </div>
+          )}
         </div>
         {panel && pinned && <ChannelPanel host={host} id={id} pinned={pinned} nameOf={nameOf} archived={archived} />}
       </div>

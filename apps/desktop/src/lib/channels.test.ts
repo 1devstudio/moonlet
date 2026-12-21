@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { channelRowView, channelSessionMark, channelSessions, createParams, inviteMenu, inviteOptions, sidebarChannels } from "./channels";
+import { archivedLine, channelRowView, closeView, channelSessionMark, channelSessions, createParams, inviteMenu, inviteOptions, sidebarChannels } from "./channels";
 import type { AgentState, ChannelRow, Project, Session, Teammate } from "./protocol";
 
 const p = (id: string, name: string): Project => ({ id, name, path: `/${name}`, base_branch: "main" });
@@ -120,5 +120,26 @@ describe("Invite (X146)", () => {
       ["Noa", true, null],
       ["Ida", false, "Can't work in jaunt or reblnc"],
     ]);
+  });
+});
+
+describe("Close channel (X146)", () => {
+  const projects = [p("a", "jaunt"), p("b", "reblnc")];
+  const mate = (id: string, name: string, paused = false, at_limit = false) => ({ id, name, workspace: "personal", paused, at_limit }) as unknown as Teammate;
+
+  it("where the summary goes and who may rewrite it", () => {
+    const c = row("c1", "board-search", { projects: ["a", "b"], teammates: ["bob", "noa", "ida"] });
+    const team = [mate("bob", "Bob"), mate("noa", "Noa", true), mate("ida", "Ida", false, true), mate("zed", "Zed")];
+    expect(closeView(c, projects, team)).toEqual({
+      paths: ["projects/jaunt/board-search.md", "projects/reblnc/board-search.md"],
+      rewriters: [{ id: "bob", name: "Bob" }],
+    });
+  });
+
+  it("an archived channel's bar", () => {
+    const at = new Date(2026, 11, 21, 15, 0).getTime();
+    const c = row("c1", "board-search", { projects: ["a"], state: "archived", at } as Partial<ChannelRow>);
+    expect(archivedLine(c, projects, (t) => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "long" }))).toBe("Archived 21 December · Summary in projects/jaunt/board-search.md");
+    expect(archivedLine(row("c2", "x"), projects, () => "")).toBeNull();
   });
 });

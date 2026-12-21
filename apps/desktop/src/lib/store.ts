@@ -299,6 +299,7 @@ interface State extends UiPersist {
     | { kind: "hire"; host: string; workspace: string; role?: string }
     /** New channel in a workspace (X146). */
     | { kind: "new-channel"; host: string; workspace: string }
+    | { kind: "close-channel"; host: string; id: string }
     /** Add a routine to a teammate, or edit one (X132). */
     | { kind: "routine"; host: string; teammate: string; routine?: string }
     /** A file of a teammate's memory (X133). */

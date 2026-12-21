@@ -1,9 +1,9 @@
 // Channels (X146): the sidebar's Channels section, between Team and the
 // workspace's sections.
 import { ChevronDown, ChevronRight, Hash, Pencil, CheckCheck, Plus } from "lucide-react";
-import { useMemo, useState } from "react";
-import { type ChannelForm, channelRowView, createParams, inviteOptions, sidebarChannels } from "../lib/channels";
-import { channelsOf, createChannel, markChannelRead, openChannel, renameChannel, useChannels } from "../lib/channelStore";
+import { useEffect, useMemo, useState } from "react";
+import { type ChannelForm, channelRowView, closeView, createParams, inviteOptions, sidebarChannels } from "../lib/channels";
+import { channelsOf, closeChannel, createChannel, summaryDraft, markChannelRead, openChannel, renameChannel, useChannels } from "../lib/channelStore";
 import { cx } from "../lib/cx";
 import type { ChannelRow } from "../lib/protocol";
 import { shownWorkspace, useStore } from "../lib/store";
@@ -203,6 +203,66 @@ export function NewChannelDialog({ host, workspace }: { host: string; workspace:
         />
         <span className="mt-1 block ui-text-11 text-faint">Only teammates that may work in the channel's projects.</span>
       </div>
+    </Dialog>
+  );
+}
+
+/** Close channel (X146): the summary moonlet drafted, editable or rewritten by a teammate, saved to each project's wiki before the channel is archived. */
+export function CloseChannelDialog({ host, id }: { host: string; id: string }) {
+  const close = () => useStore.setState({ dialog: null });
+  const c = useChannels((s) => channelsOf(s, host).find((r) => r.id === id));
+  const projects = useStore((s) => s.projects[host]) ?? [];
+  const team = useTeam((s) => teamOf(s, host));
+  const [summary, setSummary] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>("Drafting the summary…");
+  useEffect(() => {
+    void summaryDraft(host, id).then((d) => {
+      setSummary(d ?? "");
+      setBusy(null);
+    });
+  }, [host, id]);
+  if (!c) return null;
+  const view = closeView(c, projects, team);
+  const rewrite = async (mate: { id: string; name: string }) => {
+    setBusy(`${mate.name} is rewriting it…`);
+    const d = await summaryDraft(host, id, mate.id);
+    if (d !== null) setSummary(d);
+    setBusy(null);
+  };
+  const save = async () => {
+    if (summary === null || busy) return;
+    setBusy("Saving…");
+    if (await closeChannel(host, id, summary)) close();
+    else setBusy(null);
+  };
+  return (
+    <Dialog
+      title={`Close #${c.slug}`}
+      width={600}
+      onClose={close}
+      footer={
+        <>
+          {busy && <span className="mr-auto ui-text-12 text-faint">{busy}</span>}
+          <Button variant="ghost" onClick={close}>
+            Cancel
+          </Button>
+          <Button variant="primary" disabled={summary === null || busy !== null} onClick={() => void save()}>
+            Save and archive
+          </Button>
+        </>
+      }
+    >
+      <p className="mb-2 ui-text-12 text-muted">{view.paths.length ? <>The summary is saved to {view.paths.map((path, i) => <span key={path}>{i > 0 && ", "}<code className="text-fg">{path}</code></span>)}.</> : "No project wiki takes the summary."} Then the channel is archived: its teammates' channel chats end and nobody is woken.</p>
+      <textarea aria-label="Summary" rows={14} className={cx(inputCls, "resize-none font-mono ui-text-12")} value={summary ?? ""} disabled={summary === null || busy !== null} onChange={(e) => setSummary(e.target.value)} />
+      {view.rewriters.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {view.rewriters.map((m) => (
+            <Button key={m.id} size="sm" variant="ghost" disabled={busy !== null} onClick={() => void rewrite(m)}>
+              Rewrite with {m.name}
+            </Button>
+          ))}
+        </div>
+      )}
     </Dialog>
   );
 }
