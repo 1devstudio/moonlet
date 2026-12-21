@@ -639,6 +639,9 @@ enum SessionAction {
     Ls {
         #[arg(long)]
         json: bool,
+        /// List archived sessions instead, for `moonlet session restore`.
+        #[arg(long)]
+        archived: bool,
     },
     /// Wait until the session's agent stops working; prints its status.
     Wait {
@@ -656,6 +659,9 @@ enum SessionAction {
     /// session, one whose agent is working, and one with work that is only
     /// in its folder.
     Archive { id: String },
+    /// Restore an archived session as Restore in moonlet does: its folder,
+    /// branch and tabs come back and its agents continue.
+    Restore { id: String },
 }
 
 #[derive(Subcommand)]
@@ -1358,13 +1364,13 @@ async fn run(cmd: Cmd, socket: PathBuf) -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&created)?);
         }
         Cmd::Session {
-            action: SessionAction::Ls { json },
+            action: SessionAction::Ls { json, archived },
         } => {
             let mut c = connect(&socket).await?;
             let sessions: Vec<Session> = c.request(methods::SESSION_LIST, ()).await?;
             let projects: Vec<Project> = c.request(methods::PROJECT_LIST, ()).await?;
             let mut rows = Vec::new();
-            for s in sessions.into_iter().filter(|s| !s.archived) {
+            for s in sessions.into_iter().filter(|s| s.archived == archived) {
                 // A session whose state cannot be fetched has no status; the others are still listed.
                 let status = match session_agent(&mut c, &s.id).await {
                     Ok(t) => chat_state(&mut c, t).await.ok().map(|st| st.status),
@@ -1428,6 +1434,13 @@ async fn run(cmd: Cmd, socket: PathBuf) -> Result<()> {
             let mut c = connect(&socket).await?;
             let _: serde_json::Value = c.request(methods::SESSION_ARCHIVE, serde_json::json!({ "id": id })).await?;
             println!("archived {id}");
+        }
+        Cmd::Session {
+            action: SessionAction::Restore { id },
+        } => {
+            let mut c = connect(&socket).await?;
+            let _: serde_json::Value = c.request(methods::SESSION_UNARCHIVE, serde_json::json!({ "id": id })).await?;
+            println!("restored {id}");
         }
         Cmd::Session {
             action: SessionAction::Send { id, text },

@@ -49,6 +49,14 @@ An agent working in one project sometimes needs a change in another project. Unt
 - [ ] A session another Mac runs (a copy, X72) is refused: `… runs on another Mac; archive it there`. Implemented, no test yet (needs two linked hosts).
 - [x] The app and phones archive as before: the checks apply only to unproven local callers (A6), and the app's branch flags are still followed (`daemon.rs` › `archiving_can_delete_the_branch_on_origin_too`).
 
+### Restoring it (`moonlet session restore`, 2026-12-21)
+
+- [x] `moonlet session ls --archived` lists archived sessions only, in the same columns as `session ls`. (`session_e2e.rs` › `an_agent_restores_an_archived_session`)
+- [x] `moonlet session restore <session>` restores an archived session as Restore in moonlet does (X86): its folder is made again on its branch, its tabs come back and its agents continue. It prints `restored <id>`. (`an_agent_restores_an_archived_session`)
+- [x] A session that is not archived is refused (`… is not archived`), so a restore never opens a stray tab in a live session. (`an_agent_restores_an_archived_session`)
+- [x] A teammate's processes restore only sessions of its projects (X127, `a_teammate_reaches_only_its_workspace_and_the_sessions_of_its_projects`).
+- [ ] A session another Mac runs (a copy, X72) is refused: `… runs on another Mac; restore it there`. Implemented, no test yet (needs two linked hosts).
+
 ### Environment and skill
 
 - [x] Every terminal and structured agent moonlet starts gets `MOONLET_SOCK` and `MOONLET_BIN` (the `moonlet` CLI next to `moonletd`) in its environment. Structured agents get `MOONLET_TERMINAL_ID` and `MOONLET_SESSION` as before.
@@ -69,7 +77,7 @@ An agent working in one project sometimes needs a change in another project. Unt
 
 - `session.create` takes an optional `spawned_by: TerminalId`.
 - `Session` gets an optional `spawned_by: String` (the parent session id). Old state files load with `None`.
-- No new methods: `moonlet session ls/wait/read/send` use `session.list`, `terminal.list`, `chat.state` and `chat.send`. `moonlet session archive` uses `session.archive`, which unproven local callers reach since 2026-12-11.
+- No new methods: `moonlet session ls/wait/read/send` use `session.list`, `terminal.list`, `chat.state` and `chat.send`. `moonlet session archive` uses `session.archive`, which unproven local callers reach since 2026-12-11. `moonlet session restore` uses `session.unarchive`, which they reach since 2026-12-21.
 
 ## Data and config
 
