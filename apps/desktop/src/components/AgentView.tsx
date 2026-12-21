@@ -135,6 +135,9 @@ export function rel(text: string, cwd: string): string {
 /** Where a file link in a message opens (X30): the main window's editor tabs, under the agent's worktree. */
 export const FileLinks = createContext<{ host: string; wsId: string; cwd: string; exists: (path: string) => boolean } | null>(null);
 
+/** The workspace whose Claude profile the chat's agent signs in with (X33), for an error's Sign in…. */
+const ProfileWorkspace = createContext<{ host: string; wsId: string } | null>(null);
+
 /**
  * Whether a project-relative path is a file in `root` (X30), from the
  * daemon's list of non-ignored files. Nothing exists until the list loads;
@@ -492,7 +495,7 @@ function TurnFooter({ turn, text }: { turn: TurnTime; text: string }) {
 
 /** An agent's error. A failed login offers Sign in… for the workspace's Claude profile (X33). */
 function ErrorItem({ item }: { item: ChatItem }) {
-  const where = useContext(FileLinks);
+  const where = useContext(ProfileWorkspace);
   const host = where?.host ?? "";
   const ws = useStore((s) => s.workspaces[host]?.find((w) => w.id === where?.wsId));
   const profiles = useStore((s) => s.profiles[host]);
@@ -1471,7 +1474,9 @@ async function openInTerminal(host: string, info: TerminalInfo, st: ChatState) {
  *  shown after a tool call's group, such as a session's "Design view
  *  opened" after its agent made a session design (X65); `designSlash`: in
  *  a session's chat, /moonlet-design's forms in the slash menu, with the
- *  design system it will use once known (X65). */
+ *  design system it will use once known (X65); `profileWsId`: the workspace
+ *  whose Claude profile the agent uses when it has no session, such as a
+ *  teammate's chat (X127), for Sign in… on a failed login (X33). */
 export function AgentView({
   host,
   id,
@@ -1484,6 +1489,7 @@ export function AgentView({
   sendText,
   toolNote,
   designSlash = null,
+  profileWsId,
 }: {
   host: string;
   id: number;
@@ -1496,6 +1502,7 @@ export function AgentView({
   sendText?: (text: string, images: ChatImage[]) => Promise<unknown>;
   toolNote?: (tool: ChatItem) => ReactNode | null;
   designSlash?: { footer: string | null } | null;
+  profileWsId?: string;
 }) {
   const info = useStore((s) => s.terminals[host]?.[id]);
   // A copy whose member is away is read only (X88).
@@ -1517,6 +1524,8 @@ export function AgentView({
   const working = turnRunning(st?.status);
   const exists = useProjectFiles(host, cwd, working);
   const fileLinks = useMemo(() => (wsId ? { host, wsId, cwd, exists } : null), [host, wsId, cwd, exists]);
+  const profileWs = wsId || profileWsId;
+  const profileWorkspace = useMemo(() => (profileWs ? { host, wsId: profileWs } : null), [host, profileWs]);
   const now = useNow(working && visible);
   // Subagents (X42): their launch cards, notes and asks.
   const agentNow = useNow(visible && hasRunningAgents(st?.subagents));
@@ -1835,99 +1844,101 @@ export function AgentView({
         }}
       >
         <FileLinks.Provider value={fileLinks}>
-          <div data-transcript className="flex flex-col gap-0.5 px-[28px] py-[24px]">
-            {lead}
-            {!st ? (
-              <div className="py-10 text-center ui-text-13 text-faint">Loading conversation…</div>
-            ) : chatIsNew(st) ? (
-              <NewChat host={host} sessionId={wsId} self={id} cwd={cwd} visible={visible} onMention={(m) => editor.current?.mention(m)} />
-            ) : (
-              [
-                ...(leftOut ? [<div key="left-out" className="self-center px-2 py-1 ui-text-12.5 text-faint">{leftOut}</div>] : []),
-                ...(earlier > 0
-                  ? [<ShowEarlier key="show-earlier" earlier={earlier} onClick={showEarlier} className="self-center px-2 py-1 ui-text-12.5" />]
-                  : placed.lead.map((n, i) => <AgentNoteView key={`lead-${i}`} note={n} />)),
-                ...renderedBlocks.map((b) => {
-                  const own = b.kind === "item" && b.item.kind === "user" ? (userView?.(b.item.text) ?? null) : null;
-                  // A message sent with artifacts shows them as chips before its text (X114).
-                  const sent = !own && b.kind === "item" && b.item.kind === "user" ? sentArtifacts(b.item.text) : null;
-                  const view =
-                    b.kind === "agents" ? (
-                      <LaunchedCard key={b.id} tools={b.tools} rows={agentRowsHere} />
-                    ) : b.kind === "tools" ? (
-                      <ToolGroup key={b.id} tools={b.tools} cwd={info?.cwd ?? ""} />
-                    ) : own ? (
-                      <Fragment key={b.item.id}>{own}</Fragment>
-                    ) : sent ? (
-                      <Fragment key={b.item.id}>
-                        <SentArtifactsView sent={sent} />
-                        {sent.rest.trim() && <ChatItemView item={{ ...itemShown(b.item, userText, b.item.id === firstUser), text: sent.rest }} cwd={info?.cwd ?? ""} />}
-                      </Fragment>
-                    ) : (
-                      <ChatItemView key={b.item.id} item={itemShown(b.item, userText, b.item.id === firstUser)} cwd={info?.cwd ?? ""} />
-                    );
-                  const ids = b.kind === "item" ? [b.item.id] : b.tools.map((t) => t.id);
-                  const hasPlan = plan?.itemId && ids.includes(plan.itemId);
-                  const after = (placed.after[b.kind === "item" ? b.item.id : b.id] ?? []).map((n, i) => <AgentNoteView key={`${b.kind === "item" ? b.item.id : b.id}-note-${i}`} note={n} />);
-                  const notes = b.kind === "item" || !toolNote ? [] : b.tools.flatMap((t) => {
-                    const note = toolNote(t);
-                    return note ? [<Fragment key={`${t.id}-tool-note`}>{note}</Fragment>] : [];
-                  });
-                  const divider = b.kind === "item" ? (dividers.get(b.item.id) ?? null) : null;
-                  // The command Send now would stop is ringed while it is pointed at (X49).
-                  const shown = divider ? (
-                    <InterruptedDivider key={ids[0]} line={divider} />
-                  ) : running && ids.includes(running.id) ? (
-                    <div key={`ring-${ids[0]}`} className={cx("rounded-lg border transition-colors", ring ? "border-[rgba(242,201,76,0.45)]" : "border-transparent")}>
-                      {view}
-                    </div>
-                  ) : (
-                    view
-                  );
-                  return [shown, ...notes, ...(hasPlan ? [planCard] : []), ...after];
-                }),
-              ]
-            )}
-            {/* A plan that waits shows here when its row is among the earlier blocks (X81). */}
-            {planCardBelow(plan, renderedIds) && planCard}
-            {queued.length > 0 && (
-              <QueuedArea
-                queued={queued}
-                running={running}
-                onSendNow={() => {
-                  stick.current = true;
-                  void call(M.chatSendNow, sendNowParams(queued));
-                }}
-                onAside={asideLast}
-                onRing={setRing}
-              />
-            )}
-            {aside && <AsideCard aside={aside} onRequeue={requeueAside} onClose={() => setAside(null)} />}
-            {st?.pending.map((ask) => {
-              if (planOf(ask)) return null;
-              return isQuestion(ask) ? (
-                <QuestionCard
-                  key={ask.id}
-                  ask={ask}
-                  onAnswer={(decision, answers) => {
-                    stick.current = true;
-                    void call(M.chatPermission, { ask: ask.id, decision, answers, message: answers ? undefined : "The user declined to answer the questions." });
-                  }}
-                />
+          <ProfileWorkspace.Provider value={profileWorkspace}>
+            <div data-transcript className="flex flex-col gap-0.5 px-[28px] py-[24px]">
+              {lead}
+              {!st ? (
+                <div className="py-10 text-center ui-text-13 text-faint">Loading conversation…</div>
+              ) : chatIsNew(st) ? (
+                <NewChat host={host} sessionId={wsId} self={id} cwd={cwd} visible={visible} onMention={(m) => editor.current?.mention(m)} />
               ) : (
-                <PermissionCard
-                  key={ask.id}
-                  ask={ask}
-                  cwd={info?.cwd ?? ""}
-                  agent={askerName(ask, st.subagents ?? [])}
-                  onAnswer={(decision) => {
+                [
+                  ...(leftOut ? [<div key="left-out" className="self-center px-2 py-1 ui-text-12.5 text-faint">{leftOut}</div>] : []),
+                  ...(earlier > 0
+                    ? [<ShowEarlier key="show-earlier" earlier={earlier} onClick={showEarlier} className="self-center px-2 py-1 ui-text-12.5" />]
+                    : placed.lead.map((n, i) => <AgentNoteView key={`lead-${i}`} note={n} />)),
+                  ...renderedBlocks.map((b) => {
+                    const own = b.kind === "item" && b.item.kind === "user" ? (userView?.(b.item.text) ?? null) : null;
+                    // A message sent with artifacts shows them as chips before its text (X114).
+                    const sent = !own && b.kind === "item" && b.item.kind === "user" ? sentArtifacts(b.item.text) : null;
+                    const view =
+                      b.kind === "agents" ? (
+                        <LaunchedCard key={b.id} tools={b.tools} rows={agentRowsHere} />
+                      ) : b.kind === "tools" ? (
+                        <ToolGroup key={b.id} tools={b.tools} cwd={info?.cwd ?? ""} />
+                      ) : own ? (
+                        <Fragment key={b.item.id}>{own}</Fragment>
+                      ) : sent ? (
+                        <Fragment key={b.item.id}>
+                          <SentArtifactsView sent={sent} />
+                          {sent.rest.trim() && <ChatItemView item={{ ...itemShown(b.item, userText, b.item.id === firstUser), text: sent.rest }} cwd={info?.cwd ?? ""} />}
+                        </Fragment>
+                      ) : (
+                        <ChatItemView key={b.item.id} item={itemShown(b.item, userText, b.item.id === firstUser)} cwd={info?.cwd ?? ""} />
+                      );
+                    const ids = b.kind === "item" ? [b.item.id] : b.tools.map((t) => t.id);
+                    const hasPlan = plan?.itemId && ids.includes(plan.itemId);
+                    const after = (placed.after[b.kind === "item" ? b.item.id : b.id] ?? []).map((n, i) => <AgentNoteView key={`${b.kind === "item" ? b.item.id : b.id}-note-${i}`} note={n} />);
+                    const notes = b.kind === "item" || !toolNote ? [] : b.tools.flatMap((t) => {
+                      const note = toolNote(t);
+                      return note ? [<Fragment key={`${t.id}-tool-note`}>{note}</Fragment>] : [];
+                    });
+                    const divider = b.kind === "item" ? (dividers.get(b.item.id) ?? null) : null;
+                    // The command Send now would stop is ringed while it is pointed at (X49).
+                    const shown = divider ? (
+                      <InterruptedDivider key={ids[0]} line={divider} />
+                    ) : running && ids.includes(running.id) ? (
+                      <div key={`ring-${ids[0]}`} className={cx("rounded-lg border transition-colors", ring ? "border-[rgba(242,201,76,0.45)]" : "border-transparent")}>
+                        {view}
+                      </div>
+                    ) : (
+                      view
+                    );
+                    return [shown, ...notes, ...(hasPlan ? [planCard] : []), ...after];
+                  }),
+                ]
+              )}
+              {/* A plan that waits shows here when its row is among the earlier blocks (X81). */}
+              {planCardBelow(plan, renderedIds) && planCard}
+              {queued.length > 0 && (
+                <QueuedArea
+                  queued={queued}
+                  running={running}
+                  onSendNow={() => {
                     stick.current = true;
-                    void call(M.chatPermission, { ask: ask.id, decision });
+                    void call(M.chatSendNow, sendNowParams(queued));
                   }}
+                  onAside={asideLast}
+                  onRing={setRing}
                 />
-              );
-            })}
-          </div>
+              )}
+              {aside && <AsideCard aside={aside} onRequeue={requeueAside} onClose={() => setAside(null)} />}
+              {st?.pending.map((ask) => {
+                if (planOf(ask)) return null;
+                return isQuestion(ask) ? (
+                  <QuestionCard
+                    key={ask.id}
+                    ask={ask}
+                    onAnswer={(decision, answers) => {
+                      stick.current = true;
+                      void call(M.chatPermission, { ask: ask.id, decision, answers, message: answers ? undefined : "The user declined to answer the questions." });
+                    }}
+                  />
+                ) : (
+                  <PermissionCard
+                    key={ask.id}
+                    ask={ask}
+                    cwd={info?.cwd ?? ""}
+                    agent={askerName(ask, st.subagents ?? [])}
+                    onAnswer={(decision) => {
+                      stick.current = true;
+                      void call(M.chatPermission, { ask: ask.id, decision });
+                    }}
+                  />
+                );
+              })}
+            </div>
+          </ProfileWorkspace.Provider>
         </FileLinks.Provider>
       </ScrollArea>
       {/* 4 px above the composer, 14 below (X94). */}
