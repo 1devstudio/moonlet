@@ -10,7 +10,10 @@ import { attachable, fileSize } from "../lib/channelAttach";
 import { wakeLine } from "../lib/channelWakes";
 import { cx } from "../lib/cx";
 import type { Post, PostKind } from "../lib/protocol";
-import { selectSession, sessionState, useStore } from "../lib/store";
+import { selectSession, sesKey, sessionState, useStore } from "../lib/store";
+import { channelAgents, channelChanges, diffText, taskChip } from "../lib/channelPanel";
+import { setMode } from "../lib/mode";
+import { placedTasks, useTasks } from "../lib/tasksStore";
 import { archivedLine, channelBars, channelSessions, closeView, inviteMenu, type ChannelSessionRow } from "../lib/channels";
 import { Menu } from "./Menu";
 import type { Session } from "../lib/protocol";
@@ -67,8 +70,10 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
   const pinned = useChannels((s) => pinnedOf(s, host, id));
   const nameOf = (tid: string) => team.find((t) => t.id === tid)?.name ?? "A former teammate";
   const items = useMemo(() => feedItems(posts, filter, day), [posts, filter]);
+  const tasks = useTasks((t) => (c ? t.data[`${host}/${c.workspace}`] : undefined));
   if (!c) return null;
   const archived = c.state === "archived";
+  const chip = c.task ? taskChip(c.task, tasks ? [...placedTasks(tasks), ...(tasks.linked ?? [])] : []) : null;
   const summaryPage = closeView(c, projects, team).paths[0];
   const states = Object.fromEntries(Object.values(terminals ?? {}).map((t) => [t.id, t.agent_state]));
   const members = teamRows(team, c.workspace, states).filter((r) => c.teammates.includes(r.id));
@@ -120,7 +125,20 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
           <h1 className="truncate ui-text-14 font-semibold leading-tight text-fg">{c.slug}</h1>
           <span className="truncate ui-text-12 leading-tight text-muted">{c.projects.flatMap((p) => projects.find((x) => x.id === p)?.name ?? []).join(" · ")}</span>
         </div>
-        {c.task && <span className="no-drag shrink-0 rounded-md border border-border px-2 py-0.5 ui-text-12 text-muted">Task {c.task}</span>}
+        {chip && <span className="no-drag shrink-0 rounded-md border border-border px-2 py-0.5 ui-text-12 text-muted">{chip.text}</span>}
+        {chip?.id && (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="no-drag"
+            onClick={() => {
+              useTasks.setState({ selected: chip.id });
+              setMode("tasks");
+            }}
+          >
+            Open on board
+          </Button>
+        )}
         <span className="flex shrink-0 gap-0.5">
           {members.map((m) => (
             <span key={m.id} title={m.name} className="flex">
@@ -428,12 +446,17 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
 /** The right panel's Channel tab: the goal, which the user edits, the recorded Decisions and the open questions. */
 function ChannelPanel({ host, id, pinned, nameOf, archived }: { host: string; id: string; pinned: import("../lib/protocol").ChannelPinned; nameOf: (id: string) => string; archived: boolean }) {
   const [editing, setEditing] = useState<string | null>(null);
-  const [tab, setTab] = useState<"channel" | "sessions">("channel");
+  const [tab, setTab] = useState<"channel" | "sessions" | "agents" | "changes">("channel");
   const all = useStore((s) => s.sessions[host]) ?? NO_SESSIONS;
   const projects = useStore((s) => s.projects[host]) ?? [];
   const states = useStore(useShallow((s) => Object.fromEntries(all.map((x) => [x.id, sessionState(s, host, x.id)]))));
   const sessions = channelSessions(all, id, projects, nameOf, (sid) => states[sid] ?? null);
   const g = pinnedGroups(pinned, nameOf, time);
+  const gits = useStore(useShallow((s) => Object.fromEntries(all.filter((x) => x.channel === id).map((x) => [x.id, s.git[sesKey(host, x.id)]]))));
+  const team = useTeam((s) => teamOf(s, host));
+  const members = useChannels((s) => channelsOf(s, host).find((r) => r.id === id)?.teammates) ?? [];
+  const changes = channelChanges(all, id, projects, (sid) => gits[sid]);
+  const agents = channelAgents(team, members, all, id, (sid) => states[sid] ?? null);
   const heading = (text: string, extra?: ReactNode) => (
     <div className="flex items-center gap-1 pb-1 ui-text-12 font-semibold text-muted">
       <span className="flex-1">{text}</span>
@@ -443,14 +466,37 @@ function ChannelPanel({ host, id, pinned, nameOf, archived }: { host: string; id
   return (
     <aside aria-label="Channel panel" className="flex w-[320px] shrink-0 flex-col gap-5 overflow-y-auto border-l border-border px-4 py-3">
       <div role="tablist" aria-label="Channel panel" className="flex gap-1">
-        {(["channel", "sessions"] as const).map((t) => (
+        {(["channel", "sessions", "agents", "changes"] as const).map((t) => (
           <button key={t} role="tab" aria-selected={tab === t} className={cx("rounded-md px-2 py-0.5 ui-text-12", tab === t ? "bg-hover text-fg" : "text-muted hover:text-fg")} onClick={() => setTab(t)}>
-            {t === "channel" ? "Channel" : `Sessions${sessions.summary === "No sessions yet" ? "" : ` (${sessions.groups.reduce((n, g) => n + g.rows.length, 0)})`}`}
+            {t !== "sessions" ? { channel: "Channel", agents: "Agents", changes: "Changes" }[t] : `Sessions${sessions.summary === "No sessions yet" ? "" : ` (${sessions.groups.reduce((n, g) => n + g.rows.length, 0)})`}`}
           </button>
         ))}
       </div>
       {tab === "sessions" ? (
-        <SessionsTab host={host} groups={sessions.groups} summary={sessions.summary} />
+        <SessionsTab host={host} groups={sessions.groups} summary={sessions.summary} diff={(sid) => (gits[sid] ? diffText(gits[sid]) : "")} />
+      ) : tab === "changes" ? (
+        <div className="flex flex-col gap-3">
+          <p className="ui-text-12 text-muted">{changes.summary}</p>
+          {changes.rows.map((r) => (
+            <PanelSession key={r.id} host={host} id={r.id} name={r.name} end={<span className="shrink-0 font-mono ui-text-11.5 text-muted">{r.diff}</span>} line={[r.project, r.files].filter(Boolean).join(" · ")} />
+          ))}
+        </div>
+      ) : tab === "agents" ? (
+        <div className="flex flex-col gap-4">
+          {agents.length === 0 && <p className="ui-text-12 text-faint">No teammates in this channel.</p>}
+          {agents.map((a) => (
+            <section key={a.id} aria-label={a.name}>
+              <div className="flex items-baseline gap-2 pb-1">
+                <span className="ui-text-13 font-medium text-fg">{a.name}</span>
+                <span className="min-w-0 flex-1 truncate ui-text-12 text-faint">{a.role}</span>
+                <span className={cx("shrink-0 ui-text-12", a.state === "needs you" ? "text-blocked" : "text-muted")}>{a.state}</span>
+              </div>
+              {a.sessions.map((s) => (
+                <PanelSession key={s.id} host={host} id={s.id} name={s.name} line={s.state} />
+              ))}
+            </section>
+          ))}
+        </div>
       ) : (
         <>
       <section aria-label="Goal">
@@ -531,7 +577,7 @@ function ChannelPanel({ host, id, pinned, nameOf, archived }: { host: string; id
 const NO_SESSIONS: Session[] = [];
 
 /** The Sessions tab: the channel's sessions by project; opening one leaves the channel. */
-function SessionsTab({ host, groups, summary }: { host: string; groups: { project: string; rows: ChannelSessionRow[] }[]; summary: string }) {
+function SessionsTab({ host, groups, summary, diff }: { diff: (session: string) => string; host: string; groups: { project: string; rows: ChannelSessionRow[] }[]; summary: string }) {
   return (
     <div className="flex flex-col gap-4">
       <p className="ui-text-12 text-muted">{summary}</p>
@@ -542,7 +588,7 @@ function SessionsTab({ host, groups, summary }: { host: string; groups: { projec
             <button key={r.id} className="flex w-full flex-col items-start gap-0.5 rounded-md px-2 py-1.5 text-left hover:bg-tab-hover" onClick={() => selectSession(host, r.id)}>
               <span className="flex w-full items-center gap-2 ui-text-13 text-fg">
                 <span className="min-w-0 flex-1 truncate">{r.name}</span>
-                {r.needsYou && <span className="shrink-0 ui-text-11.5 text-blocked">needs you</span>}
+                {r.needsYou ? <span className="shrink-0 ui-text-11.5 text-blocked">needs you</span> : <span className="shrink-0 font-mono ui-text-11.5 text-muted">{diff(r.id)}</span>}
               </span>
               <span className="ui-text-12 text-faint">{[r.who, r.agent, r.task].filter(Boolean).join(" · ")}</span>
             </button>
@@ -550,5 +596,18 @@ function SessionsTab({ host, groups, summary }: { host: string; groups: { projec
         </section>
       ))}
     </div>
+  );
+}
+
+/** A session's row in the panel; opening it leaves the channel. */
+function PanelSession({ host, id, name, line, end }: { host: string; id: string; name: string; line: string; end?: ReactNode }) {
+  return (
+    <button className="flex w-full flex-col items-start gap-0.5 rounded-md px-2 py-1.5 text-left hover:bg-tab-hover" onClick={() => selectSession(host, id)}>
+      <span className="flex w-full items-center gap-2 ui-text-13 text-fg">
+        <span className="min-w-0 flex-1 truncate">{name}</span>
+        {end}
+      </span>
+      <span className="ui-text-12 text-faint">{line}</span>
+    </button>
   );
 }

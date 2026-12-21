@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { archivedLine, createdCards, channelBars, channelRowView, closeView, channelSessionMark, channelSessions, createParams, inviteMenu, inviteOptions, sidebarChannels } from "./channels";
+import { archivedLine, createdCards, channelBars, channelRowView, closeView, channelSessionMark, channelSessions, createParams, channelSlug, inviteMenu, inviteOptions, sidebarChannels } from "./channels";
 import type { AgentState, ChannelRow, Project, Session, Teammate } from "./protocol";
 
 const p = (id: string, name: string): Project => ({ id, name, path: `/${name}`, base_branch: "main" });
@@ -176,5 +176,12 @@ describe("a channel a teammate made (X146)", () => {
     const card = { id: "c1", title: "Bob created #wiki-sync for you", projects: "jaunt", teammates: "Bob, Noa", goal: "Keep the wiki in sync." };
     expect(createdCards(rows, "bob", team, [p("a", "jaunt")], 86_400_999)).toEqual([card]);
     expect(createdCards(rows, "bob", team, [p("a", "jaunt")], 86_401_000)).toEqual([]);
+  });
+});
+
+describe("the slug preview (X146)", () => {
+  // The daemon's own examples (channels.rs, a_slug_is_made_from_any_name).
+  it("is what the daemon makes of the name", () => {
+    expect(["board search", "  Wiki: sync!  ", "v2 -- import CSV", "Zażółć gęślą", "!!!", "a".repeat(50), `${"a".repeat(39)} b`].map(channelSlug)).toEqual(["board-search", "wiki-sync", "v2-import-csv", "za-g-l", "", "a".repeat(40), "a".repeat(39)]);
   });
 });

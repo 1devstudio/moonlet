@@ -144,3 +144,10 @@ export function createdCards(rows: readonly ChannelRow[], mate: string, team: re
       goal: c.goal,
     }));
 }
+
+/** What teammates write a channel called `name` as, as the daemon's `slug`: at most 40 lowercase letters, digits and single hyphens. */
+export function channelSlug(name: string): string {
+  // Only A to Z is lowered, as the daemon does: "K" (Kelvin) is no letter here.
+  const words = name.replace(/[A-Z]/g, (c) => c.toLowerCase()).replace(/[^a-z0-9]+/g, "-");
+  return words.replace(/^-/, "").slice(0, 40).replace(/-$/, "");
+}

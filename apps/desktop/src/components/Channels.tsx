@@ -1,8 +1,8 @@
 // Channels (X146): the sidebar's Channels section, between Team and the
 // workspace's sections.
-import { ChevronDown, ChevronRight, Hash, Pencil, CheckCheck, Plus } from "lucide-react";
+import { ArrowLeft, ChevronDown, ChevronRight, Hash, Pencil, CheckCheck, Plus } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { type ChannelForm, channelRowView, channelSessionMark, closeView, createParams, inviteOptions, sidebarChannels } from "../lib/channels";
+import { type ChannelForm, channelRowView, channelSessionMark, channelSlug, closeView, createParams, inviteMenu, sidebarChannels } from "../lib/channels";
 import { channelsOf, closeChannel, createChannel, summaryDraft, markChannelRead, openChannel, renameChannel, useChannels } from "../lib/channelStore";
 import { cx } from "../lib/cx";
 import type { ChannelRow, Session } from "../lib/protocol";
@@ -135,7 +135,7 @@ export function NewChannelDialog({ host, workspace }: { host: string; workspace:
   const [form, setForm] = useState<ChannelForm>({ name: "", projects: projects.length === 1 ? [projects[0].id] : [], task: "", goal: "", teammates: [] });
   const [busy, setBusy] = useState(false);
   const made = createParams(workspace, form, team);
-  const options = inviteOptions(team, workspace, form.projects);
+  const options = form.projects.length ? inviteMenu(team, workspace, form.projects, projects, form.teammates) : [];
   const toggle = (list: string[], id: string) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
   const submit = async () => {
     if (!made.ok || busy) return;
@@ -182,6 +182,7 @@ export function NewChannelDialog({ host, workspace }: { host: string; workspace:
       </div>
       <Field label="Name">
         <input autoFocus aria-label="Name" className={inputCls} value={form.name} placeholder="board search" onChange={(e) => setForm({ ...form, name: e.target.value })} onKeyDown={(e) => e.key === "Enter" && void submit()} />
+        {channelSlug(form.name) && <span className="mt-1 block ui-text-11 text-faint">Teammates see it as #{channelSlug(form.name)}</span>}
       </Field>
       <Field label="Goal">
         <textarea aria-label="Goal" rows={3} className={cx(inputCls, "resize-none")} value={form.goal} placeholder="What the channel is for" onChange={(e) => setForm({ ...form, goal: e.target.value })} />
@@ -192,8 +193,8 @@ export function NewChannelDialog({ host, workspace }: { host: string; workspace:
           width={260}
           items={
             options.length
-              ? options.map((t) => ({ label: t.name, checked: form.teammates.includes(t.id), onSelect: () => setForm({ ...form, teammates: toggle(form.teammates, t.id) }) }))
-              : [{ kind: "label" as const, label: form.projects.length ? "No teammate may work in these projects" : "Pick a project first" }]
+              ? options.map((t) => ({ label: t.name, checked: t.checked, disabled: t.why ?? undefined, onSelect: () => setForm({ ...form, teammates: toggle(form.teammates, t.id) }) }))
+              : [{ kind: "label" as const, label: form.projects.length ? "No teammates in this workspace" : "Pick a project first" }]
           }
           trigger={(open) => (
             <button type="button" aria-label="Invite teammates" aria-haspopup="menu" className={cx(selectCls, "text-left")} onClick={open}>
@@ -275,5 +276,18 @@ export function ChannelMark({ host, s }: { host: string; s: Session }) {
     <span title={title} aria-label={title} className="flex shrink-0 text-faint">
       <Hash size={13} />
     </span>
+  );
+}
+
+/** Under a session's tabs when a channel started it: the way back to that channel (X146). */
+export function ChannelBar({ host, s }: { host: string; s: Session }) {
+  const c = useChannels((st) => channelsOf(st, host).find((r) => r.id === s.channel));
+  if (!c) return null;
+  return (
+    <div aria-label={`In #${c.slug}`} className="flex h-ui-34 shrink-0 items-center border-b border-border px-3 ui-text-12 text-muted">
+      <Button size="sm" variant="ghost" onClick={() => void openChannel(host, c.id)}>
+        <ArrowLeft size={13} /> Back to #{c.slug}
+      </Button>
+    </div>
   );
 }
