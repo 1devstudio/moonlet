@@ -994,10 +994,12 @@ pub struct OwnRound {
 /// what it last wrote to or read from its own disk, kept apart from the
 /// `head` it holds for every member, so a member's page it wrote out is
 /// not detected as its edit. What changed is taken into `head` as `me`'s
-/// offer, by the same rule as a member's, then the head is written out.
-/// The caller applied the account's purges to `head` and the store
-/// already; they are applied to its own pages here. `own` is kept in the
-/// store's own record.
+/// offer, by the same rule as a member's; the head is then kept on the
+/// store's disk, before it is written out and before `own` is kept, so
+/// `own` never names a version the head on the disk lacks. The caller
+/// applied the account's purges to `head` and the store already; they
+/// are applied to its own pages here. `own` is kept in the store's own
+/// record.
 pub fn own_round(m: &mut Member, own: &mut Manifest, head: &mut Head, folder: &Folder, me: &str, clock: &mut Log, now_ms: u64) -> anyhow::Result<OwnRound> {
     let due = m.seen.purged != *folder.purges;
     let purged = purge_pages(m, own, folder)?;
@@ -1010,7 +1012,16 @@ pub fn own_round(m: &mut Member, own: &mut Manifest, head: &mut Head, folder: &F
     }
     let (disk, sent, bundle, read, held_back) = offered(m, own, folder, clock, now_ms, false)?;
     let kind = m.store.kind().name;
+    let before = head.clone();
     let received = receive(m.store, head, folder, me, &bundle, clock, now_ms).map_err(|e| anyhow::anyhow!("the central host's own {kind} folder was refused: {e:?}"))?;
+    // On the disk before anything is written out or kept from it: a head
+    // that cannot be written takes nothing. One unchanged is there already.
+    if *head != before
+        && let Err(e) = m.store.keep_head(head)
+    {
+        *head = before;
+        return Err(e);
+    }
     let taken = crate::synced_folder::take(clock, now_ms, &sent, &sent, &head.files);
     keep_unsent(m.place, &disk, &sent, &taken, &held_back)?;
     let (files, skipped) = write_out(m, &disk, &sent, taken, &read)?;
@@ -2926,6 +2937,37 @@ mod tests {
             std::fs::set_permissions(&shop, std::fs::Permissions::from_mode(0o700)).unwrap();
             assert_eq!(format!("{err:#}"), "a purge cannot remove a page, so this wiki stops syncing until it can: a page of the wiki cannot be removed", "known: {known}");
         }
+    }
+
+    /// The central host's own round writes the head on its disk before its
+    /// own record: a host stopped right after the round never starts again
+    /// with a record that names a version its head lacks.
+    #[test]
+    fn the_central_hosts_own_round_writes_its_head_before_its_own_record() {
+        let mut c = Central::new();
+        c.write("team/naming.md", "kebab-case");
+        c.own_round(T0);
+        let own = c.store.load_own();
+        assert_eq!(own.files.keys().map(String::as_str).collect::<Vec<_>>(), ["team/naming.md"]);
+        let on_disk = c.store.load(&mut Log::new("again"), T0, &Purges::default()).unwrap();
+        assert_eq!(on_disk.files, own.files);
+    }
+
+    /// The central host's own round whose head cannot be written fails and
+    /// takes nothing: the head it holds for the members and its own record
+    /// stay as they were.
+    #[test]
+    fn an_own_round_whose_head_cannot_be_written_takes_nothing() {
+        let mut c = Central::new();
+        c.write("team/naming.md", "kebab-case");
+        c.own_round(T0);
+        let head_file = c.store.dir().join("head.json");
+        std::fs::remove_file(&head_file).unwrap();
+        std::fs::create_dir_all(head_file.join("x")).unwrap();
+        c.write("team/later.md", "not kept");
+        assert!(c.try_own_round(T0 + 1).is_err());
+        assert_eq!(c.head.files.keys().map(String::as_str).collect::<Vec<_>>(), ["team/naming.md"]);
+        assert_eq!(c.store.load_own().files.keys().map(String::as_str).collect::<Vec<_>>(), ["team/naming.md"]);
     }
 
     /// The central host's own round that its head refuses names the kind

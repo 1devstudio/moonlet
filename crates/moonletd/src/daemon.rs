@@ -4331,11 +4331,6 @@ impl Daemon {
                 if out.is_ok() {
                     self.wiki_kick.notify_one();
                 }
-                let folders = self.team_folders.clone();
-                tokio::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
-                    folders.flush().await;
-                });
                 out?;
                 ok(true)
             }
@@ -6426,7 +6421,6 @@ impl Daemon {
         let now = now_ms();
         let night = moonlet_core::team_memory::wiki_copy_due(now, moonlet_core::team::local_offset_s(now));
         self.member_folders.tick(night.as_deref()).await;
-        self.team_folders.flush().await;
         if let Some(day) = night {
             self.team_folders.night(&day).await;
         }
