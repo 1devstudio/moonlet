@@ -906,17 +906,29 @@ impl SessionManager {
             r.needs_you = true;
             r.state_word = Some(moonlet_proto::types::ChannelStateWord::WaitingOnYou);
         }
+        let working = self.working_channels();
+        for r in rows.iter_mut().filter(|r| r.state_word.is_none() && working.contains(&r.channel.id)) {
+            r.state_word = Some(moonlet_proto::types::ChannelStateWord::Active);
+        }
         rows
     }
 
+    /// The channels one of whose channel chats works (X145).
+    fn working_channels(&self) -> BTreeSet<String> {
+        let Some(chats) = self.chats.get() else { return BTreeSet::new() };
+        self.team.channel_chats().into_iter().filter(|k| chats.state(k.chat).is_ok_and(|st| st.status == "working")).map(|k| k.channel).collect()
+    }
+
     /// Tells the apps that a channel changed as a request of one of its
-    /// sessions comes or is answered (X145).
+    /// sessions comes or is answered, and as its chats start or stop working
+    /// (X145).
     pub fn watch_channel_asks(self: &Arc<Self>) {
         let mut events = self.terminals.subscribe_events();
         let mgr = Arc::downgrade(self);
         tokio::spawn(async move {
-            // Each chat's requests, and each channel's.
-            let mut chats: HashMap<TerminalId, Vec<String>> = HashMap::new();
+            // Each chat's requests and whether it works, and each channel's.
+            let mut chats: HashMap<TerminalId, (Vec<String>, bool)> = HashMap::new();
+            let mut working: BTreeSet<String> = BTreeSet::new();
             let mut channels: BTreeMap<String, Vec<(TerminalId, String)>> = BTreeMap::new();
             loop {
                 let look = match events.recv().await {
@@ -925,10 +937,11 @@ impl SessionManager {
                         methods::EV_CHAT_STATE => {
                             let Some(id) = data["id"].as_u64().and_then(|id| TerminalId::try_from(id).ok()) else { continue };
                             let asks: Vec<String> = data["state"]["pending"].as_array().into_iter().flatten().filter_map(|a| Some(a["id"].as_str()?.to_string())).collect();
-                            chats.insert(id, asks.clone()).unwrap_or_default() != asks
+                            let is = (asks, data["state"]["status"] == "working");
+                            chats.insert(id, is.clone()).unwrap_or_default() != is
                         }
                         // One that is gone, or whose session is archived, asks no more.
-                        methods::EV_TERMINAL_REMOVED | methods::EV_SESSIONS_CHANGED => !channels.is_empty(),
+                        methods::EV_TERMINAL_REMOVED | methods::EV_SESSIONS_CHANGED => !channels.is_empty() || !working.is_empty(),
                         _ => false,
                     },
                     Ok(_) => false,
@@ -943,14 +956,16 @@ impl SessionManager {
                 for (channel, p) in mgr.channel_permissions() {
                     now.entry(channel).or_default().push((p.terminal, p.ask.id));
                 }
-                for id in now.keys().chain(channels.keys()).collect::<BTreeSet<_>>() {
-                    if now.get(id) != channels.get(id)
+                let works = mgr.working_channels();
+                for id in now.keys().chain(channels.keys()).chain(&works).chain(&working).collect::<BTreeSet<_>>() {
+                    if (now.get(id) != channels.get(id) || works.contains(id) != working.contains(id))
                         && let Ok(c) = mgr.channel(id)
                     {
                         mgr.emit_channel(&c);
                     }
                 }
                 channels = now;
+                working = works;
             }
         });
     }
@@ -9308,6 +9323,44 @@ done
         chats.permission(p.terminal, &p.ask.id, "deny", None, None, None).unwrap();
         assert_eq!(shown()[0], ("board-search".to_string(), None, false, 0));
         told().await;
+    }
+
+    /// X145: a channel is Active while a channel chat works, and the apps are
+    /// told as the work starts and ends; waiting on the user goes first.
+    #[tokio::test]
+    async fn a_channel_is_active_while_its_chat_works() {
+        use moonlet_proto::types::ChannelStateWord;
+        let (repo, _home, mgr, chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        let bob = mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: "Bob".into(), role: "Senior engineer".into(), ..Default::default() }).unwrap();
+        let made = |name: &str| methods::ChannelCreate { workspace: ws.clone(), name: name.into(), projects: vec![r.id.clone()], goal: String::new(), teammates: vec![bob.id.clone()], task: None };
+        let c = mgr.channel_create(made("Board search")).unwrap();
+        mgr.channel_create(made("Wiki sync")).unwrap();
+        let word = |slug: &str| mgr.channel_list(None).into_iter().find(|r| r.channel.slug == slug).unwrap().state_word;
+        assert_eq!(word("board-search"), None);
+        mgr.watch_channel_asks();
+        // The fake agent answers "queue this" with nothing: its turn goes on.
+        mgr.channel_post(methods::ChannelPost { id: c.id.clone(), text: "@Bob queue this".into(), kind: None, to: vec![], options: vec![], files: vec![] }, bin).unwrap();
+        let chat = mgr.terminals.list().into_iter().find(|i| i.chat).unwrap().id;
+        wait_until("the chat never worked", || word("board-search") == Some(ChannelStateWord::Active)).await;
+        assert_eq!(word("wiki-sync"), None);
+
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let mut events = mgr.terminals.subscribe_events();
+        chats.send(chat, "end the turn", &[]).unwrap();
+        let told = async {
+            loop {
+                if let Ok(Message::Event { name, data }) = events.recv().await
+                    && name == "channel.changed"
+                {
+                    return data["id"].as_str().unwrap().to_string();
+                }
+            }
+        };
+        assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(5), told).await.expect("no app was told"), c.id);
+        assert_eq!(word("board-search"), None);
     }
 
     /// X145: a session a channel chat starts belongs to the channel, and so
