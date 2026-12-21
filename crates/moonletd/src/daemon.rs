@@ -5808,7 +5808,7 @@ impl Daemon {
     /// session of this host, as the app's Restore does. A live session is
     /// refused, since restoring one would open a new tab in it, and so is a
     /// copy another Mac runs.
-    fn agent_unarchive(&self, id: &str) -> Result<(), RpcError> {
+    fn agent_may_unarchive(&self, id: &str) -> Result<(), RpcError> {
         let s = self.sessions.session(id).map_err(|e| RpcError::new("not_found", format!("{e:#}")))?;
         if !s.archived {
             return Err(RpcError::new("invalid_params", format!("{} is not archived", s.name)));
@@ -10172,7 +10172,7 @@ impl Daemon {
             m::SESSION_UNARCHIVE => {
                 let r: m::IdRef = params(p)?;
                 if unproven_local(conn) {
-                    self.agent_unarchive(&r.id)?;
+                    self.agent_may_unarchive(&r.id)?;
                 }
                 ok(w.unarchive(&r.id).await.map_err(internal)?)
             }
