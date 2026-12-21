@@ -899,7 +899,89 @@ impl SessionManager {
 
     /// The channels of workspace `ws`, or of every one (X145).
     pub fn channel_list(&self, ws: Option<&str>) -> Vec<moonlet_proto::types::ChannelRow> {
-        self.channels.rows(ws)
+        let mut rows = self.channels.rows(ws);
+        for (channel, asked) in self.channel_permissions() {
+            let Some(r) = rows.iter_mut().find(|r| r.channel.id == channel && r.channel.state == moonlet_proto::types::ChannelState::Active) else { continue };
+            r.permissions.push(asked);
+            r.needs_you = true;
+            r.state_word = Some(moonlet_proto::types::ChannelStateWord::WaitingOnYou);
+        }
+        rows
+    }
+
+    /// Tells the apps that a channel changed as a request of one of its
+    /// sessions comes or is answered (X145).
+    pub fn watch_channel_asks(self: &Arc<Self>) {
+        let mut events = self.terminals.subscribe_events();
+        let mgr = Arc::downgrade(self);
+        tokio::spawn(async move {
+            // Each chat's requests, and each channel's.
+            let mut chats: HashMap<TerminalId, Vec<String>> = HashMap::new();
+            let mut channels: BTreeMap<String, Vec<(TerminalId, String)>> = BTreeMap::new();
+            loop {
+                let look = match events.recv().await {
+                    Ok(Message::Event { name, data }) => match name.as_str() {
+                        // A chat's state comes often, its requests seldom change.
+                        methods::EV_CHAT_STATE => {
+                            let Some(id) = data["id"].as_u64().and_then(|id| TerminalId::try_from(id).ok()) else { continue };
+                            let asks: Vec<String> = data["state"]["pending"].as_array().into_iter().flatten().filter_map(|a| Some(a["id"].as_str()?.to_string())).collect();
+                            chats.insert(id, asks.clone()).unwrap_or_default() != asks
+                        }
+                        // One that is gone, or whose session is archived, asks no more.
+                        methods::EV_TERMINAL_REMOVED | methods::EV_SESSIONS_CHANGED => !channels.is_empty(),
+                        _ => false,
+                    },
+                    Ok(_) => false,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                };
+                if !look {
+                    continue;
+                }
+                let Some(mgr) = mgr.upgrade() else { return };
+                let mut now: BTreeMap<String, Vec<(TerminalId, String)>> = BTreeMap::new();
+                for (channel, p) in mgr.channel_permissions() {
+                    now.entry(channel).or_default().push((p.terminal, p.ask.id));
+                }
+                for id in now.keys().chain(channels.keys()).collect::<BTreeSet<_>>() {
+                    if now.get(id) != channels.get(id)
+                        && let Ok(c) = mgr.channel(id)
+                    {
+                        mgr.emit_channel(&c);
+                    }
+                }
+                channels = now;
+            }
+        });
+    }
+
+    /// What the sessions of channels wait for the user to allow, oldest
+    /// first, each with its channel (X145). A question and a plan to approve
+    /// are answered in the session.
+    fn channel_permissions(&self) -> Vec<(String, moonlet_proto::types::ChannelPermission)> {
+        let Some(chats) = self.chats.get() else { return vec![] };
+        let mut all = Vec::new();
+        for s in self.list_sessions().into_iter().filter(|s| !s.archived) {
+            let Some(channel) = &s.channel else { continue };
+            for terminal in s.terminals.iter().copied() {
+                for ask in chats.pending(terminal).unwrap_or_default() {
+                    if matches!(ask.tool.as_str(), "AskUserQuestion" | "ExitPlanMode") {
+                        continue;
+                    }
+                    let asked = moonlet_proto::types::ChannelPermission {
+                        session: s.id.clone(),
+                        session_name: s.name.clone(),
+                        teammate: s.teammate.clone(),
+                        task: s.task.as_ref().map(|t| t.key.clone()),
+                        terminal,
+                        ask,
+                    };
+                    all.push((channel.clone(), asked));
+                }
+            }
+        }
+        all.sort_by_key(|(_, p)| p.ask.asked_at);
+        all
     }
 
     /// What a channel keeps pinned (X145).
@@ -8938,6 +9020,73 @@ done
         user("@Bob carry on");
         assert_eq!(paused(), None);
         assert!(got(bobs, "> @Bob carry on"));
+    }
+
+    /// X145: what a channel's session asks to use shows on its channel, which
+    /// then waits on the user, until it is answered; it is answered once.
+    #[tokio::test]
+    async fn a_sessions_permission_shows_as_a_blocker() {
+        use moonlet_proto::types::{ChannelStateWord, TaskRef};
+        let (repo, _home, mgr, chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        let bob = mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: "Bob".into(), role: "Senior engineer".into(), ..Default::default() }).unwrap();
+        let made = |name: &str| methods::ChannelCreate { workspace: ws.clone(), name: name.into(), projects: vec![r.id.clone()], goal: String::new(), teammates: vec![bob.id.clone()], task: None };
+        let c = mgr.channel_create(made("Board search")).unwrap();
+        mgr.channel_create(made("Wiki sync")).unwrap();
+        mgr.channel_post(methods::ChannelPost { id: c.id.clone(), text: "@Bob build it".into(), kind: None, to: vec![], options: vec![], files: vec![] }, bin).unwrap();
+        let chat = mgr.terminals.list().into_iter().find(|i| i.chat).unwrap().id;
+        mgr.watch_channel_asks();
+        let start = |name: &str, prompt: &str, by: Option<TerminalId>| {
+            let mut req = spawn_req(&r.id, name, None, by);
+            req.agent = Some("claude".into());
+            req.prompt = Some(prompt.into());
+            req.task = by.map(|_| TaskRef { connection: "linear".into(), key: "SAN-7".into(), url: "https://linear.app/x/issue/SAN-7".into() });
+            req
+        };
+        let s = mgr.create_session(start("Search API", "hi", Some(chat))).await.unwrap();
+        // The user's own session asks too, and so does a plan: neither is the channel's to allow.
+        let own = mgr.create_session(start("By hand", "run a command", None)).await.unwrap();
+        let plan = mgr.create_session(start("Theme", "propose a plan", Some(chat))).await.unwrap();
+        for t in [own.terminals[0], plan.terminals[0]] {
+            wait_until("the session asks", || chats.state(t).unwrap().pending.len() == 1).await;
+        }
+        wait_until("the first turn never ended", || chats.state(s.terminals[0]).is_ok_and(|st| st.status == "done")).await;
+        // From here the channel changes only as the request comes and goes.
+        let events = mgr.terminals.subscribe_events();
+        chats.send(s.terminals[0], "run a command", &[]).unwrap();
+        // Each app is told as a request comes and as it is answered.
+        let events = std::cell::RefCell::new(events);
+        let told = async || {
+            let next = async {
+                loop {
+                    if let Ok(Message::Event { name, data }) = events.borrow_mut().recv().await
+                        && name == "channel.changed"
+                    {
+                        return data["id"].as_str().unwrap().to_string();
+                    }
+                }
+            };
+            let id = tokio::time::timeout(std::time::Duration::from_secs(5), next).await.expect("no app was told");
+            assert_eq!(id, c.id);
+        };
+        told().await;
+        let rows = || {
+            let mut rows = mgr.channel_list(Some(&ws));
+            rows.sort_by(|a, b| a.channel.slug.cmp(&b.channel.slug));
+            rows
+        };
+        let shown = || rows().into_iter().map(|r| (r.channel.slug, r.state_word, r.needs_you, r.permissions.len())).collect::<Vec<_>>();
+        assert_eq!(shown(), [("board-search".to_string(), Some(ChannelStateWord::WaitingOnYou), true, 1), ("wiki-sync".to_string(), None, false, 0)]);
+        let p = rows().remove(0).permissions.remove(0);
+        assert_eq!((p.session.as_str(), p.session_name.as_str(), p.teammate.as_deref(), p.task.as_deref()), (s.id.as_str(), "Search API", Some(bob.id.as_str()), Some("SAN-7")));
+        assert_eq!((p.ask.tool.as_str(), p.ask.input["command"].as_str()), ("Bash", Some("npm test")));
+
+        chats.permission(p.terminal, &p.ask.id, "allow", None, None, None).unwrap();
+        chats.permission(p.terminal, &p.ask.id, "deny", None, None, None).unwrap();
+        assert_eq!(shown()[0], ("board-search".to_string(), None, false, 0));
+        told().await;
     }
 
     /// X145: a session a channel chat starts belongs to the channel, and so

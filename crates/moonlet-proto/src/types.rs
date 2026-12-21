@@ -1546,8 +1546,25 @@ pub enum ChannelStateWord {
     Done,
 }
 
+/// A request to use a tool that a channel's session waits on the user for
+/// (X145). Answered as any chat's request is, with `chat.permission`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChannelPermission {
+    pub session: String,
+    pub session_name: String,
+    /// The teammate that started the session; `None` once the user took it over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teammate: Option<String>,
+    /// The key of the session's task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    /// The chat that asks.
+    pub terminal: TerminalId,
+    pub ask: PermissionAsk,
+}
+
 /// A channel as its row in a sidebar shows it (X145).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChannelRow {
     #[serde(flatten)]
     pub channel: Channel,
@@ -1556,6 +1573,9 @@ pub struct ChannelRow {
     pub needs_you: bool,
     /// Teammates' posts after the user's read position.
     pub unread: u64,
+    /// What its sessions wait for the user to allow, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permissions: Vec<ChannelPermission>,
 }
 
 /// A workspace's daily digest of its channels (X145), made at 8:00.
