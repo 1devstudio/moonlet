@@ -81,7 +81,7 @@ A channel is a workspace-level conversation about one feature, between the user 
 **Close and reopen**
 
 - [ ] `channel.summary` drafts the summary: goal, recorded decisions with who and when, shipped tasks with their merged PRs (X140), tasks left with their board state, attachment names, and "<n> teammates posted <n> times · $<spent> spent". (`the_summary_draft_lists_the_record`)
-- [ ] **Rewrite with <teammate>** sends the draft to that teammate's channel chat and returns its prose. (`a_teammate_rewrites_the_summary`)
+- [ ] **Rewrite with <teammate>** (`channel.summary {id, rewrite_with}`) asks that teammate's chat in the channel, aside (X49: a fork without tools, the chat left as it was), to rewrite the draft, and returns its prose for the user to edit. Refused for a teammate not in the channel, paused, at its daily limit, or with no chat in it yet. (`a_teammate_rewrites_the_summary`)
 - [ ] `channel.close` takes the user's text (at most 64 KiB), writes `projects/<project>/<slug>.md` into the wiki of each of the channel's projects, ends every channel chat, and archives the channel; an archived channel takes no posts, answers or decisions. A project whose name cannot be a wiki folder's gets no page, and the result names it for the close dialog. Only the user closes and reopens. (`closing_writes_each_projects_wiki_and_archives_the_channel`, `an_archived_channel_takes_no_posts_until_it_is_reopened`, `another_process_cannot_post_as_the_user`)
 - [ ] `channel.reopen` makes the channel active again; its next wakes start new channel chats. Pausing a teammate stops its channel chats, and letting it go ends them. (`a_channel_chat_ends_with_its_channel_and_its_teammate`)
 

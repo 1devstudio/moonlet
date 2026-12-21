@@ -1163,15 +1163,44 @@ impl SessionManager {
         Ok(post)
     }
 
-    /// The summary closing a channel would save, as a draft (X145).
-    pub fn channel_summary(&self, id: &str) -> Result<String> {
+    /// The summary closing a channel would save, as a draft (X145); with
+    /// `rewrite_with`, a teammate of the channel, as that teammate's chat in
+    /// the channel rewrites it, asked aside: without tools, and leaving the
+    /// chat as it was.
+    pub async fn channel_summary(&self, id: &str, rewrite_with: Option<&str>) -> Result<String> {
         let offset = crate::team::local_offset_s(now_ms());
         let name = |a: &moonlet_proto::types::Author| match a {
             moonlet_proto::types::Author::User => "you".to_string(),
             moonlet_proto::types::Author::Teammate { id } => self.team.get(id).map_or_else(|| id.clone(), |m| m.name),
             moonlet_proto::types::Author::Moonlet => "moonlet".to_string(),
         };
-        self.channels.summary(id, &name, &|at| crate::routines::day(at, offset))
+        let draft = self.channels.summary(id, &name, &|at| crate::routines::day(at, offset))?;
+        let Some(mate) = rewrite_with else { return Ok(draft) };
+        let c = self.channel(id)?;
+        let t = self.team.get(mate).with_context(|| format!("no teammate {mate}"))?;
+        if !c.teammates.contains(&t.id) {
+            bail!("{} is not in #{}", t.name, c.slug);
+        }
+        if t.paused {
+            bail!("{} is paused", t.name);
+        }
+        if t.at_limit {
+            bail!("{} reached its daily limit", t.name);
+        }
+        let chat = self
+            .team
+            .channel_chats()
+            .into_iter()
+            .find(|k| k.teammate == t.id && k.channel == c.id)
+            .map(|k| k.chat)
+            .filter(|chat| self.terminals.list().iter().any(|i| i.id == *chat && i.chat))
+            .with_context(|| format!("{} has no chat in #{} yet: @mention {} first", t.name, c.slug, t.name))?;
+        let chats = self.chats.get().context("no chat runtime")?;
+        let ask = format!(
+            "Rewrite this summary of #{} for the team's wiki as clear Markdown prose. Keep every decision with who made it and when, the tasks and the files; add nothing that did not happen. Reply with the summary only.\n\n{draft}",
+            c.slug
+        );
+        Ok(chats.aside(chat, &ask).await?.text)
     }
 
     /// The user closes a channel (X145): `summary` goes to
@@ -8714,6 +8743,32 @@ done
         let posts = last(&with_bob.id);
         assert_eq!((posts[0].author.clone(), posts[0].text.as_str()), (Author::Moonlet, "Bob was let go and left the channel."));
         assert!(last(&without.id).is_empty());
+    }
+
+    /// X145: Rewrite with a teammate asks the teammate's chat in the
+    /// channel, aside and without tools, to rewrite the summary draft, and
+    /// returns its prose; the chat itself is left as it was.
+    #[tokio::test]
+    async fn a_teammate_rewrites_the_summary() {
+        let (repo, _home, mgr, chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        let hire = |name: &str| mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: name.into(), role: "Engineer".into(), ..Default::default() }).unwrap();
+        let (bob, noa, marvin) = (hire("Bob"), hire("Noa"), hire("Marvin"));
+        let made = methods::ChannelCreate { workspace: ws.clone(), name: "Board search".into(), projects: vec![r.id.clone()], goal: "Filter board search.".into(), teammates: vec![bob.id.clone(), noa.id.clone()], task: None };
+        let c = mgr.channel_create(made).unwrap();
+        mgr.channel_post(methods::ChannelPost { id: c.id.clone(), text: "@Bob build it".into(), kind: None, to: vec![], options: vec![], files: vec![] }, bin).unwrap();
+        let chat = mgr.terminals.list().into_iter().find(|i| i.chat).unwrap().id;
+        wait_until("Bob's first turn never ended", || chats.state(chat).is_ok_and(|st| st.status == "done")).await;
+        let before = chats.state(chat).unwrap();
+
+        // The fake Claude answers every aside with "Port 4000.".
+        assert_eq!(mgr.channel_summary(&c.id, Some(&bob.id)).await.unwrap(), "Port 4000.");
+        assert_eq!(chats.state(chat).unwrap(), before);
+        assert_eq!(mgr.channel_summary(&c.id, Some(&marvin.id)).await.unwrap_err().to_string(), "Marvin is not in #board-search");
+        assert_eq!(mgr.channel_summary(&c.id, Some(&noa.id)).await.unwrap_err().to_string(), "Noa has no chat in #board-search yet: @mention Noa first");
+        assert!(mgr.channel_summary(&c.id, None).await.unwrap().starts_with("# #board-search\n\n**Goal.** Filter board search.\n"));
     }
 
     /// X131: a session the user took over is the user's own, and the

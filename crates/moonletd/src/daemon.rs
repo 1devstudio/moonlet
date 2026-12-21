@@ -10545,8 +10545,8 @@ impl Daemon {
                 ok(w.channel_resume(&r.id).map_err(internal)?)
             }
             m::CHANNEL_SUMMARY => {
-                let r: m::IdRef = params(p)?;
-                ok(w.channel_summary(&r.id).map_err(internal)?)
+                let r: m::ChannelSummary = params(p)?;
+                ok(w.channel_summary(&r.id, r.rewrite_with.as_deref()).await.map_err(internal)?)
             }
             m::CHANNEL_CLOSE => {
                 let r: m::ChannelClose = params(p)?;

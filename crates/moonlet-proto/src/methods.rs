@@ -169,7 +169,8 @@ pub const CHANNEL_ANSWER: &str = "channel.answer";
 /// [`ChannelDecide`] → `Post`: the user approves or rejects a teammate's
 /// proposed Decision (X145).
 pub const CHANNEL_DECIDE: &str = "channel.decide";
-/// `{id}` → the summary closing a channel would save, as a draft (X145).
+/// [`ChannelSummary`] → the summary closing a channel would save, as a
+/// draft, or as a teammate of it rewrote it (X145).
 pub const CHANNEL_SUMMARY: &str = "channel.summary";
 /// [`ChannelClose`] → [`ChannelClosed`]: the user saves a channel's summary
 /// to its projects' wikis and archives it (X145).
@@ -2524,6 +2525,14 @@ pub struct ChannelTeammateAnswer {
     pub option: Option<String>,
     #[serde(default)]
     pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelSummary {
+    pub id: String,
+    /// A teammate of the channel, by id, whose chat in it rewrites the draft.
+    #[serde(default)]
+    pub rewrite_with: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
