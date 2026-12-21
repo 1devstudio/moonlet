@@ -5,12 +5,6 @@ use super::*;
 use moonlet_proto::types::HomeWait;
 use serde_json::json;
 
-/// Held while the team is taken from the log, one at a time, and by a
-/// hire made here from its check of team sync to its write: a switch that
-/// reaches this host during a hire waits for it, so the switch's first
-/// write takes the new teammate too (X127).
-pub(super) static TEAM_SWITCH: Mutex<()> = Mutex::new(());
-
 /// The record kinds whose changes can change the team as team sync reads
 /// it: the team's own, the switch, the referee that makes access count,
 /// the workspaces a teammate belongs to, and where each runs.
@@ -35,7 +29,7 @@ impl SessionManager {
     /// Takes the team from the log as [`Self::sync_team`] says. Returns the
     /// team as it was before, and this host's worker id, when it changed.
     fn team_from_log(&self) -> Option<(Vec<Teammate>, String)> {
-        let _one = TEAM_SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = self.team_switch.lock().unwrap_or_else(|e| e.into_inner());
         let (on, me) = self.team_sync_on()?;
         let live: BTreeSet<String> = self.list_workspaces().into_iter().map(|w| w.id).collect();
         let mut synced: BTreeSet<String> = on.intersection(&live).cloned().collect();
