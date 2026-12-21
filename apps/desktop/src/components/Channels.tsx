@@ -2,10 +2,10 @@
 // workspace's sections.
 import { ChevronDown, ChevronRight, Hash, Pencil, CheckCheck, Plus } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { type ChannelForm, channelRowView, closeView, createParams, inviteOptions, sidebarChannels } from "../lib/channels";
+import { type ChannelForm, channelRowView, channelSessionMark, closeView, createParams, inviteOptions, sidebarChannels } from "../lib/channels";
 import { channelsOf, closeChannel, createChannel, summaryDraft, markChannelRead, openChannel, renameChannel, useChannels } from "../lib/channelStore";
 import { cx } from "../lib/cx";
-import type { ChannelRow } from "../lib/protocol";
+import type { ChannelRow, Session } from "../lib/protocol";
 import { shownWorkspace, useStore } from "../lib/store";
 import { workspaceProjects } from "../lib/team";
 import { teamOf, useTeam } from "../lib/teamStore";
@@ -264,5 +264,16 @@ export function CloseChannelDialog({ host, id }: { host: string; id: string }) {
         </div>
       )}
     </Dialog>
+  );
+}
+
+/** The `#` on a session's sidebar row when a channel started it (X146). */
+export function ChannelMark({ host, s }: { host: string; s: Session }) {
+  const title = useChannels((c) => channelSessionMark(s, channelsOf(c, host)));
+  if (!title) return null;
+  return (
+    <span title={title} aria-label={title} className="flex shrink-0 text-faint">
+      <Hash size={13} />
+    </span>
   );
 }

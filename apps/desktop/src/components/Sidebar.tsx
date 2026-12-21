@@ -30,7 +30,7 @@ import { spawnedFrom } from "../lib/spawned";
 import { Menu, MenuItems, type MenuItem } from "./Menu";
 import { WorkspaceMark, WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { StartedByMark, TeamSection } from "./Team";
-import { ChannelsSection } from "./Channels";
+import { ChannelMark, ChannelsSection } from "./Channels";
 import { InboxRow } from "./ChannelInbox";
 import { ModeSwitch, TasksSidebar, useWorkspaceBoard } from "./tasks/TasksMode";
 import { BADGE_TONE, cellOf, ProjectMarkView, RowGlyph, RowView, TaskGroupList } from "./SessionRowView";
@@ -385,6 +385,7 @@ function SessionRow({ host, s, onMenu, cell, nested, on }: { host: string; s: Se
               </span>
             )}
             <StartedByMark host={host} s={s} />
+            <ChannelMark host={host} s={s} />
             <SyncMark host={host} s={s} />
           </>
         )
