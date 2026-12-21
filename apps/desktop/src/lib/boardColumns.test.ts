@@ -62,7 +62,7 @@ describe("a card's note line (X50 Cards)", () => {
 
   it("says a merged PR waits for the next column as expected, on a board with several In review columns", () => {
     const cols = view([jira("OPS-476", "10020")], [session("Status API limits", "ops-476-limits", { pr: pr(301, "merged") })]);
-    expect(note(cols, "OPS-476")).toBe("Merged · waiting for Ready for Release, as expected");
+    expect(note(cols, "OPS-476")).toBe("Merged · waiting for Ready For Release, as expected");
     // Only when every session's PR is merged.
     const mixed = view([jira("OPS-476", "10020")], [session("Status API limits", "ops-476-limits", { pr: pr(301, "merged") }), session("Status API docs", "ops-476-docs", { pr: pr(302, "open") })]);
     expect(note(mixed, "OPS-476")).toBe(null);
@@ -141,6 +141,17 @@ describe("boardView (X50 Board)", () => {
     it("moves a merged PR in To Do to the next column, a later category", () => {
       const cols = view([jira("OPS-512", "10001")], [session("Rotate keys", "ops-512-rotate", { pr: pr(330, "merged") })]);
       expect(drift(cols, "OPS-512")).toEqual(["#330 merged", "Move to In Progress"]);
+    });
+
+    it("names the fix's column in Title Case, and moves to it by the tracker's name", () => {
+      const shouting: BoardColumn[] = [
+        { name: "TO DO", statuses: ["10001"], category: "todo" },
+        { name: "IN PROGRESS", statuses: ["3"], category: "in_progress" },
+      ];
+      const cols = boardView(shouting, { tasks: [jira("OPS-512", "10001")], sessions: [session("Rotate keys", "ops-512-rotate", { state: "working" })], worktrees: [], sessionStartRule: "auto" });
+      const card = cols[0].cards.find((c) => c.task.key === "OPS-512");
+      expect(card?.drift?.fix).toBe("Move to In Progress");
+      expect(card?.drift?.to?.column).toBe("IN PROGRESS");
     });
 
     it("has no fix when the next column is not a later category", () => {

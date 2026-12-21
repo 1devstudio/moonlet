@@ -3,7 +3,7 @@
 
 import { ChevronDown } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { BoardColumn, BoardConfig } from "../../lib/boards";
+import { type BoardColumn, type BoardConfig, statusLabel } from "../../lib/boards";
 import { canSubmit, type NewIssue as Draft, fitDraft, isJira, jiraProjectUrl, jiraProjects, labelProblem, needsPlace, needsType, newIssueDraft, projectRepos, withAccess } from "../../lib/newIssue";
 import { trackerName } from "../../lib/tasks";
 import { wsKey } from "../../lib/workspaces";
@@ -68,7 +68,7 @@ export function NewIssue({ host, workspaceId, board, column, title = "", onClose
   const has = (name: string) => draft.labels.some((l) => l.toLowerCase() === name.toLowerCase());
   return (
     <Dialog
-      title={`New issue in ${column.name}`}
+      title={`New issue in ${statusLabel(column.name)}`}
       onClose={onClose}
       width={560}
       footer={

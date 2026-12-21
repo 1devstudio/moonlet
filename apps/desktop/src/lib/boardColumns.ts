@@ -1,7 +1,7 @@
 // A board's columns as the tracker has them (X50): each task in the column
 // that holds its status, folded and hidden columns, and WIP.
 
-import { type BoardColumn, type BoardConfig, type Category, originKey, originLabel, syncedColumns } from "./boards";
+import { type BoardColumn, type BoardConfig, type Category, originKey, originLabel, statusLabel, syncedColumns } from "./boards";
 import type { BoardData } from "./tasksStore";
 import type { AgentState } from "./protocol";
 import { type Column, type Task, trackerName, trackerOf } from "./tasks";
@@ -107,7 +107,7 @@ export function boardView(columns: BoardColumn[], input: BoardInput): ColumnView
 function noteOf(card: Card, columns: BoardColumn[], i: number, shape: ReturnType<typeof boardShape>): string | null {
   if (isDimmed(card) && !card.orphans.length && card.task.assignees[0]) return `Assigned to ${card.task.assignees[0]}`;
   const next = columns.slice(i + 1).find((c) => c.show !== "hide");
-  if (mergedAsExpected(columns, i, shape, card.drift) && next) return `Merged · waiting for ${next.name}, as expected`;
+  if (mergedAsExpected(columns, i, shape, card.drift) && next) return `Merged · waiting for ${statusLabel(next.name)}, as expected`;
   for (const { session } of card.rows) {
     const { failing } = checkCounts(session.pr?.checks ?? []);
     const agent = session.agents?.find((a) => a.state === "working");
@@ -143,7 +143,7 @@ function onBoard(columns: BoardColumn[], i: number, shape: ReturnType<typeof boa
   if (drift.kind === "started" && !shape.has.has("in_progress")) return null;
   const next = columns.slice(i + 1).find((c) => c.show !== "hide");
   if (!next || RANK[next.category] <= RANK[columns[i].category]) return { ...drift, fix: "" };
-  return { ...drift, fix: `Move to ${next.name}`, to: { column: next.name, category: next.category, statuses: next.statuses } };
+  return { ...drift, fix: `Move to ${statusLabel(next.name)}`, to: { column: next.name, category: next.category, statuses: next.statuses } };
 }
 
 const day = (ms: number) => new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric" });

@@ -2,7 +2,7 @@ import { type ReactNode, type RefObject, useEffect, useId, useRef, useState } fr
 import { createPortal } from "react-dom";
 import { Check, ChartNoAxesColumnIncreasing, ChevronRight, GitPullRequest, LayoutGrid, List, ListFilter, Plus, RotateCw, SlidersHorizontal, SquareMinus, SquareTerminal, Tag, UserRound, X } from "lucide-react";
 import { cardChoices } from "../../lib/addBoard";
-import { type BoardColumn, type BoardConfig, cardFields, type CardField } from "../../lib/boards";
+import { type BoardColumn, type BoardConfig, cardFields, type CardField, statusLabel } from "../../lib/boards";
 import { columnCounts } from "../../lib/boardScreen";
 import { trackerOf } from "../../lib/tasks";
 import { setBoardCards, setColumnShow, setDisplay, setFilters, setLayout, resetDisplay, useTasks } from "../../lib/tasksStore";
@@ -274,7 +274,7 @@ function DisplayOptions({ board, columns, estimate }: { board: BoardConfig; colu
             width={220}
             items={columns.map((c) => ({
               kind: "submenu" as const,
-              label: c.name,
+              label: statusLabel(c.name),
               items: (["show", "fold", "hide"] as const).map((v) => ({ label: v === "show" ? "Show" : v === "fold" ? "Fold" : "Hide", checked: show(c) === v, onSelect: () => setColumnShow(board.id, c.name, v) })),
             }))}
             trigger={(open) => (

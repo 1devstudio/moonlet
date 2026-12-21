@@ -53,6 +53,8 @@ describe("searchBoard (X93 On this board)", () => {
     expect(on.map((r) => r.key.pre + r.key.mid + r.key.post)).toEqual(["MOON-149", "MOON-142"]);
     expect(on[0]).toMatchObject({ id: "linear:acme MOON-149", column: "Todo", category: "todo", title: { pre: "Show remote host health in the ", mid: "sidebar", post: " footer" }, key: { pre: "MOON-149", mid: "", post: "" } });
     expect(on[1]).toMatchObject({ column: "In Progress", category: "in_progress", title: { pre: "Remote hosts ", mid: "sidebar", post: "" } });
+    // A column as the tracker writes it, in Title Case as the board shows it.
+    expect(searchBoard("sidebar", [column("READY FOR QA", "in_review", [card(task("MOON-150", "Sidebar polish"))])]).on[0].column).toBe("Ready For QA");
     expect(searchBoard("moon-14", MOONLET).on.map((r) => r.key)).toEqual([
       { pre: "", mid: "MOON-14", post: "9" },
       { pre: "", mid: "MOON-14", post: "2" },
@@ -121,6 +123,9 @@ describe("searchBoard (X93 Not on this board)", () => {
     const jira = task("OPS-4", "Host alerts", { connection: "jira:acme.atlassian.net", tracker: { id: "10004", state: "To Do", source: "OPS" } });
     const { off } = searchBoard("host", [], [], [{ connection: "github:github.com", tasks: [gh, closed] }, { connection: "jira:acme.atlassian.net", tasks: [jira] }]);
     expect(off.map((r) => r.where)).toEqual(["GitHub · Open", "GitHub · Closed", "Jira · To Do"]);
+    // A state as the tracker writes it, in Title Case as the board shows it.
+    const shouting = task("OPS-5", "Host alarms", { connection: "jira:acme.atlassian.net", tracker: { id: "10005", state: "IN PROGRESS", source: "OPS" } });
+    expect(searchBoard("host", MOONLET, [], [{ connection: "jira:acme.atlassian.net", tasks: [shouting] }]).off[0]).toMatchObject({ where: "Jira · In Progress", state: "In Progress" });
     expect(off.map((r) => r.glyph)).toEqual(["todo", "done", "todo"]);
   });
 });

@@ -53,7 +53,7 @@ import { modeOf, setMode } from "../../lib/mode";
 import { useNow } from "../../lib/useNow";
 import { TaskComments } from "./TaskComments";
 import { parseWsKey, wsKey, type WorkspaceRef } from "../../lib/workspaces";
-import { assigneeOf, type BoardColumn, type BoardConfig, type Category, CATEGORY_BAR, CATEGORY_LABEL, type CardField, cardFields, footerTracker, NO_STATUS, projectMoveLock, syncedColumns } from "../../lib/boards";
+import { assigneeOf, type BoardColumn, type BoardConfig, type Category, CATEGORY_BAR, CATEGORY_LABEL, type CardField, cardFields, footerTracker, NO_STATUS, projectMoveLock, statusLabel, syncedColumns } from "../../lib/boards";
 import { type ColumnView, switcherGroups } from "../../lib/boardColumns";
 import { revealFound } from "../../lib/boardSearch";
 import { FindTask } from "./BoardSearch";
@@ -683,13 +683,13 @@ export function TasksMode() {
                 <section key={v.name} aria-label={v.name} {...dropOn(v.name)} className={cx("group/column flex w-[228px] shrink-0 flex-col gap-2 rounded-[10px]", over === v.name && "outline outline-2 outline-offset-2 outline-accent/60")}>
                   <div className="flex flex-col gap-[3px] px-1">
                     <div className="flex h-[22px] items-center gap-2 ui-text-12.5 font-semibold text-fg">
-                      <span className="min-w-0 truncate">{v.name}</span>
+                      <span className="min-w-0 truncate">{statusLabel(v.name)}</span>
                       <span className="font-mono ui-text-11.5 font-normal text-faint">{v.cards.length}</span>
                       {plusFor(v.name) && (
                         // Shown on hover, keyboard focus, and always on a touch screen.
                         // A locked + stays in the tab order, so its reason can be reached.
                         <IconButton
-                          title={createLocked ?? `New issue in ${v.name}`}
+                          title={createLocked ?? `New issue in ${statusLabel(v.name)}`}
                           aria-disabled={!!createLocked || undefined}
                           onClick={() => {
                             if (createLocked) return;
@@ -712,7 +712,7 @@ export function TasksMode() {
                             { label: "Board settings…", onSelect: () => openAddBoard(ws.host, ws.id, { board: shown.board.id }) },
                           ]}
                           trigger={(open) => (
-                            <IconButton title={`${v.name} options`} onClick={open}>
+                            <IconButton title={`${statusLabel(v.name)} options`} onClick={open}>
                               <MoreHorizontal size={13} />
                             </IconButton>
                           )}
@@ -769,14 +769,14 @@ function FoldedColumn({ boardId, view, over, ...drop }: { boardId: string; view:
   return (
     <button
       aria-label={`${view.name}: ${n} ${n === 1 ? "task" : "tasks"}${cleanUp ? `, ${cleanUp} needs clean-up` : ""}`}
-      title={`Unfold ${view.name}`}
+      title={`Unfold ${statusLabel(view.name)}`}
       onClick={() => setColumnShow(boardId, view.name, "show")}
       // A card dropped on the strip moves there, without unfolding it (X53).
       {...drop}
       className={cx("flex w-[40px] shrink-0 flex-col items-center gap-2.5 self-stretch rounded-[10px] border bg-panel py-2.5 text-muted hover:text-fg", over ? "border-accent/60" : "border-border")}
     >
       <TaskGlyph column={view.category} size={12} />
-      <span className="whitespace-nowrap ui-text-12.5 font-semibold text-fg [writing-mode:vertical-rl]">{view.name}</span>
+      <span className="whitespace-nowrap ui-text-12.5 font-semibold text-fg [writing-mode:vertical-rl]">{statusLabel(view.name)}</span>
       <span className="font-mono ui-text-11.5">{n}</span>
       {cleanUp > 0 && <span className="rounded-full bg-error/20 px-1.5 font-mono ui-text-10.5 text-error">{cleanUp}</span>}
     </button>
@@ -913,7 +913,7 @@ function TasksList({ host, workspaceId, views, unlinked, found }: { host: string
         <section key={g.name} aria-label={g.name} className="mb-4">
           <div className="flex items-center gap-2 border-b border-border pb-1.5 ui-text-13 text-fg">
             <TaskGlyph column={g.column} />
-            {g.name}
+            {statusLabel(g.name)}
             <span className="font-mono ui-text-12 text-faint">{g.cards.length}</span>
             {g.note && <span className={cx("ml-auto ui-text-12", NOTE_TONE[g.noteTone])}>{g.note}</span>}
             {reveal[g.name] && <span className={cx("ui-text-12 text-accent", !g.note && "ml-auto")}>{reveal[g.name]}</span>}
@@ -1133,7 +1133,7 @@ export function StateMenu({ host, workspaceId, task, chip }: { host: string; wor
     );
   }
   // A Project's item before its board's columns are known: no Open/Closed to fall back on.
-  if (task.github?.project) return chip ? <StatePill column={chip} label={task.github.project.status ?? NO_STATUS} /> : <span className="ui-text-12.5 text-muted">{task.github.project.status ?? NO_STATUS}</span>;
+  if (task.github?.project) return chip ? <StatePill column={chip} label={statusLabel(task.github.project.status ?? NO_STATUS)} /> : <span className="ui-text-12.5 text-muted">{statusLabel(task.github.project.status ?? NO_STATUS)}</span>;
   const options = stateOptions(task);
   const current = options.findIndex((o) => o.current);
   const select = (

@@ -236,10 +236,12 @@ describe("Add a board, step 3 statuses (X50)", () => {
     expect(statusNames({ known: { "6": "Closed" } })).toEqual({ "6": "Closed" });
     // A JQL board's status that no issue is in today takes the site's name.
     expect(statusNames({ issues: [issue("3", "In Progress")], site: { "3": "Doing", "10030": "Acceptance Testing" } })).toEqual({ "3": "In Progress", "10030": "Acceptance Testing" });
-    expect(WEB.map((c) => statusText(c, names))).toEqual(["10000", "Selected for Development", "In Progress", "10030", "Done"]);
+    expect(WEB.map((c) => statusText(c, names))).toEqual(["10000", "Selected For Development", "In Progress", "10030", "Done"]);
     expect(statusText({ name: "Empty", statuses: [], category: "todo" }, names)).toBe("no status");
     // Linear and ClickUp columns list their states by name already.
     expect(statusText({ name: "Todo", statuses: ["Todo", "Backlog"], category: "todo" }, {})).toBe("Todo · Backlog");
+    // Each status in Title Case, as the board's columns show them.
+    expect(statusText({ name: "Doing", statuses: ["3", "10040"], category: "in_progress" }, { "3": "IN PROGRESS", "10040": "ready for QA" })).toBe("In Progress · Ready For QA");
   });
 });
 

@@ -1,7 +1,7 @@
 // Add a board (X50): the wizard's four steps as data, what each waits for,
 // the tracker's defaults, and the board it makes.
 
-import { type BoardColumn, type BoardConfig, boardId, type CardField, cardFields, type ColumnShow, DEFAULT_CARDS, type Origin, originKey, type StartRule } from "./boards";
+import { type BoardColumn, type BoardConfig, boardId, type CardField, cardFields, type ColumnShow, DEFAULT_CARDS, type Origin, originKey, type StartRule, statusLabel } from "./boards";
 import { type Column, mentionsKey, type Task, type TrackerKind, trackerOf } from "./tasks";
 
 export type Step = 1 | 2 | 3 | 4;
@@ -314,7 +314,7 @@ export function statusNames(from: { setup?: Record<string, string>; issues?: Tas
 
 /** A column's statuses as step 3 lists them, by name where known: `Open · In Progress`. */
 export function statusText(column: BoardColumn, names: Record<string, string>): string {
-  return column.statuses.length ? column.statuses.map((s) => statusName(names, s)).join(" · ") : "no status";
+  return column.statuses.length ? column.statuses.map((s) => statusLabel(statusName(names, s))).join(" · ") : "no status";
 }
 
 /** The gh scope a daemon error says is missing (X50 GitHub Projects), or null. */
