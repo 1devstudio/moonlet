@@ -297,6 +297,31 @@ async fn a_let_go_on_one_member_stops_the_teammates_folder_syncing_and_leaves_it
     }
 }
 
+/// X142 11 for the team folder: the central host purges one of Mira's
+/// notes. It leaves all three hosts, and the folder keeps syncing: a note
+/// written on the MacBook after the purge reaches the central host and the
+/// Air, and the central host never asks its team folder for days' copies
+/// it does not keep.
+#[tokio::test]
+async fn a_team_purge_of_one_file_leaves_every_host_and_the_team_folder_keeps_syncing() {
+    let (mini, book, air, mira) = account(ROUNDS_EVERY_200_MS).await;
+    put(&book, &mira, "notes/secret.md", "# A secret\n");
+    for (d, host) in [(&mini, "the central host"), (&air, "the Air")] {
+        within(GOES_ROUND_WITHIN, &format!("the note on {host}"), || async { text(d, &mira, "notes/secret.md").is_some() }).await;
+    }
+    let path = format!("{}/notes/secret.md", mira.id);
+    let _: Value = mini.call("team.purge_folder", json!({ "kind": "team", "workspace": mira.workspace, "path": path })).await;
+    for (d, host) in [(&mini, "the central host"), (&book, "the MacBook"), (&air, "the Air")] {
+        within(GOES_ROUND_WITHIN, &format!("the note gone from {host}"), || async { text(d, &mira, "notes/secret.md").is_none() }).await;
+    }
+    put(&book, &mira, "notes/after.md", "# After the purge\n");
+    for (d, host) in [(&mini, "the central host"), (&air, "the Air")] {
+        within(GOES_ROUND_WITHIN, &format!("the note written after the purge on {host}"), || async { text(d, &mira, "notes/after.md").as_deref() == Some("# After the purge\n") }).await;
+    }
+    let log = std::fs::read_to_string(mini.home.path().join("logs/moonletd.log")).unwrap();
+    assert!(!log.contains("keeps no days' copies"), "the central host's team round failed on a purge");
+}
+
 /// X127 (Marvin a1289): the Air has no teammate in workspace Lab, and has
 /// received only one file of its team folder, `TEAM.md` written on the
 /// MacBook. It shows Lab's team as synced and available, with the shared

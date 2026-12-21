@@ -1203,6 +1203,49 @@ mod tests {
             assert_eq!(c.head.files[&log].blob, Some(sha(format!("{long}- book's line\n").as_bytes())), "the later edit is kept whole");
         }
 
+        /// A purge of `path` through its version in the central host's head,
+        /// carried out on the head and store as the central host does.
+        fn purge(c: &mut Central, path: &str) {
+            let through = c.head.files[path].stamp.clone();
+            c.purges = Purges::new([crate::synced_folder::Purge::new("team", WS, path, through)]);
+            c.store.purge(&mut c.head, &c.purges, &BTreeSet::new()).unwrap();
+        }
+
+        /// A team folder keeps no days' copies, so a purge has none to take
+        /// the file out of: the file leaves the home's disk, the round goes
+        /// through, and the next note reaches the central host.
+        #[test]
+        fn a_purge_removes_the_file_from_a_team_folder_and_its_round_goes_through() {
+            let mut c = Central::new();
+            let mut book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+            let secret = note("secret.md");
+            book.write(&secret, "a secret\n");
+            book.round(&mut c).unwrap();
+            purge(&mut c, &secret);
+            book.round(&mut c).unwrap();
+            assert_eq!(book.read(&secret), None);
+            book.write(&note("after.md"), "after\n");
+            book.round(&mut c).unwrap();
+            assert_eq!(c.paths(), [note("after.md")]);
+        }
+
+        /// A file a purge reaches that this host's record names no version
+        /// of, such as one put back from a backup, leaves the team folder
+        /// too, and the round goes through.
+        #[test]
+        fn a_purge_removes_a_team_file_no_version_is_known_of_and_its_round_goes_through() {
+            let mut c = Central::new();
+            let mut air = Host::new("air.cccccc", authors("air", "book", &["book"]));
+            let mut book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+            let secret = note("secret.md");
+            air.write(&secret, "a secret\n");
+            book.write(&secret, "a secret\n");
+            book.round(&mut c).unwrap();
+            purge(&mut c, &secret);
+            air.round(&mut c).unwrap();
+            assert_eq!(air.read(&secret), None);
+        }
+
         #[test]
         fn the_folders_step_makes_every_folder_of_the_list_and_no_file() {
             let team = tempfile::tempdir().unwrap();
