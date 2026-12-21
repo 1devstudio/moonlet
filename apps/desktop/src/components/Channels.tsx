@@ -1,13 +1,16 @@
 // Channels (X146): the sidebar's Channels section, between Team and the
 // workspace's sections.
-import { ChevronDown, ChevronRight, Hash, Pencil, CheckCheck } from "lucide-react";
-import { useState } from "react";
-import { channelRowView, sidebarChannels } from "../lib/channels";
-import { channelsOf, markChannelRead, openChannel, renameChannel, useChannels } from "../lib/channelStore";
+import { ChevronDown, ChevronRight, Hash, Pencil, CheckCheck, Plus } from "lucide-react";
+import { useMemo, useState } from "react";
+import { type ChannelForm, channelRowView, createParams, inviteOptions, sidebarChannels } from "../lib/channels";
+import { channelsOf, createChannel, markChannelRead, openChannel, renameChannel, useChannels } from "../lib/channelStore";
 import { cx } from "../lib/cx";
 import type { ChannelRow } from "../lib/protocol";
 import { shownWorkspace, useStore } from "../lib/store";
-import { ContextMenu } from "./Menu";
+import { workspaceProjects } from "../lib/team";
+import { teamOf, useTeam } from "../lib/teamStore";
+import { ContextMenu, Menu } from "./Menu";
+import { Button, Dialog, Field, IconButton, inputCls, selectCls } from "./ui";
 import { InlineInput } from "./Sidebar";
 
 /** The Channels section: the shown workspace's channels, archived ones
@@ -22,6 +25,7 @@ export function ChannelsSection() {
   const [renaming, setRenaming] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ at: { x: number; y: number }; row: ChannelRow } | null>(null);
   if (!shown) return null;
+  const newChannel = () => useStore.setState({ dialog: { kind: "new-channel", host: shown.host, workspace: shown.id } });
   const now = Date.now();
   const { inPlace, archived } = sidebarChannels(
     all.filter((c) => c.workspace === shown.id),
@@ -79,10 +83,20 @@ export function ChannelsSection() {
           <span className="truncate ui-text-14 font-semibold text-muted group-hover:text-fg">Channels</span>
           {collapsed ? <ChevronRight size={13} className="text-faint" /> : <ChevronDown size={13} className="text-faint opacity-0 group-hover:opacity-100" />}
         </button>
+        <IconButton title="New channel" className="h-7 w-7" onClick={newChannel}>
+          <Plus size={16} />
+        </IconButton>
       </div>
       {!collapsed && (
         <div className="pt-1">
-          {inPlace.length === 0 && archived.length === 0 && <div className="mx-2 px-2 py-1.5 ui-text-13 text-faint">No channels yet.</div>}
+          {inPlace.length === 0 && archived.length === 0 && (
+            <div className="mx-2 flex items-center gap-2 px-2 py-1.5 ui-text-13 text-faint">
+              <span className="flex-1">No channels yet.</span>
+              <Button size="sm" variant="ghost" onClick={newChannel}>
+                New channel
+              </Button>
+            </div>
+          )}
           {inPlace.map(rowOf)}
           {archived.length > 0 && (
             <>
@@ -107,5 +121,88 @@ export function ChannelsSection() {
         />
       )}
     </section>
+  );
+}
+
+/** New channel (X146): projects, an optional task, the name, the goal and the teammates to invite. */
+export function NewChannelDialog({ host, workspace }: { host: string; workspace: string }) {
+  const close = () => useStore.setState({ dialog: null });
+  const ws = useStore((s) => s.workspaces[host]?.find((w) => w.id === workspace));
+  const sections = useStore((s) => s.sections[host]);
+  const allProjects = useStore((s) => s.projects[host]);
+  const team = useTeam((s) => teamOf(s, host));
+  const projects = useMemo(() => (ws ? workspaceProjects(ws, sections ?? [], allProjects ?? []) : []), [ws, sections, allProjects]);
+  const [form, setForm] = useState<ChannelForm>({ name: "", projects: projects.length === 1 ? [projects[0].id] : [], task: "", goal: "", teammates: [] });
+  const [busy, setBusy] = useState(false);
+  const made = createParams(workspace, form, team);
+  const options = inviteOptions(team, workspace, form.projects);
+  const toggle = (list: string[], id: string) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
+  const submit = async () => {
+    if (!made.ok || busy) return;
+    setBusy(true);
+    const ok = await createChannel(host, made.params);
+    setBusy(false);
+    if (ok) close();
+  };
+  const pickedProjects = form.projects.flatMap((id) => projects.find((p) => p.id === id)?.name ?? []);
+  const invited = form.teammates.flatMap((id) => options.find((t) => t.id === id)?.name ?? []);
+  return (
+    <Dialog
+      title="New channel"
+      width={560}
+      onClose={close}
+      footer={
+        <>
+          {!made.ok && <span className="mr-auto ui-text-12 text-faint">{made.why}</span>}
+          <Button variant="ghost" onClick={close}>
+            Cancel
+          </Button>
+          <Button variant="primary" disabled={!made.ok || busy} onClick={() => void submit()}>
+            Create channel
+          </Button>
+        </>
+      }
+    >
+      <div className="grid grid-cols-2 gap-3">
+        <div className="mb-3">
+          <span className="mb-1 block ui-text-11.5 font-medium text-muted">Projects</span>
+          <Menu
+            width={260}
+            items={projects.map((p) => ({ label: p.name, checked: form.projects.includes(p.id), onSelect: () => setForm({ ...form, projects: toggle(form.projects, p.id) }) }))}
+            trigger={(open) => (
+              <button type="button" aria-label="Projects" aria-haspopup="menu" className={cx(selectCls, "text-left")} onClick={open}>
+                {pickedProjects.length ? pickedProjects.join(", ") : "Pick projects"}
+              </button>
+            )}
+          />
+        </div>
+        <Field label="Link a task (optional)">
+          <input aria-label="Task" className={inputCls} value={form.task} placeholder="SAN-3" onChange={(e) => setForm({ ...form, task: e.target.value })} />
+        </Field>
+      </div>
+      <Field label="Name">
+        <input autoFocus aria-label="Name" className={inputCls} value={form.name} placeholder="board search" onChange={(e) => setForm({ ...form, name: e.target.value })} onKeyDown={(e) => e.key === "Enter" && void submit()} />
+      </Field>
+      <Field label="Goal">
+        <textarea aria-label="Goal" rows={3} className={cx(inputCls, "resize-none")} value={form.goal} placeholder="What the channel is for" onChange={(e) => setForm({ ...form, goal: e.target.value })} />
+      </Field>
+      <div className="mb-1">
+        <span className="mb-1 block ui-text-11.5 font-medium text-muted">Invite teammates</span>
+        <Menu
+          width={260}
+          items={
+            options.length
+              ? options.map((t) => ({ label: t.name, checked: form.teammates.includes(t.id), onSelect: () => setForm({ ...form, teammates: toggle(form.teammates, t.id) }) }))
+              : [{ kind: "label" as const, label: form.projects.length ? "No teammate may work in these projects" : "Pick a project first" }]
+          }
+          trigger={(open) => (
+            <button type="button" aria-label="Invite teammates" aria-haspopup="menu" className={cx(selectCls, "text-left")} onClick={open}>
+              {invited.length ? invited.join(", ") : "Nobody yet"}
+            </button>
+          )}
+        />
+        <span className="mt-1 block ui-text-11 text-faint">Only teammates that may work in the channel's projects.</span>
+      </div>
+    </Dialog>
   );
 }

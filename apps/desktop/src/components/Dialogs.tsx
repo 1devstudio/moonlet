@@ -1,3 +1,4 @@
+import { NewChannelDialog } from "./Channels";
 import { HireDialog } from "./Team";
 import { MemoryDialog } from "./TeamMemory";
 import { RoutineDialog } from "./TeamRoutines";
@@ -215,6 +216,8 @@ export function Dialogs() {
       return <MemoryDialog key={`${dialog.host}/${dialog.teammate}/${dialog.path}`} host={dialog.host} teammate={dialog.teammate} path={dialog.path} />;
     case "routine":
       return <RoutineDialog key={`${dialog.teammate}/${dialog.routine ?? ""}`} host={dialog.host} teammate={dialog.teammate} routine={dialog.routine} />;
+    case "new-channel":
+      return <NewChannelDialog key={`${dialog.host}/${dialog.workspace}`} host={dialog.host} workspace={dialog.workspace} />;
     case "hire":
       return <HireDialog key={`${dialog.host}/${dialog.workspace}/${dialog.role ?? ""}`} host={dialog.host} workspace={dialog.workspace} role={dialog.role} />;
     case "new-session":

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { rpc } from "./daemon";
 import { errorToast } from "./store";
-import { answerPost, channelsOf, decidePost, markChannelRead, openChannel, pinnedOf, postsOf, renameChannel, sendPost, setGoal, startChannels, useChannels } from "./channelStore";
+import { answerPost, channelsOf, createChannel, decidePost, markChannelRead, openChannel, pinnedOf, postsOf, renameChannel, sendPost, setGoal, startChannels, useChannels } from "./channelStore";
 
 /** What the daemon answers, by method. */
 const answers = vi.hoisted(() => ({}) as Record<string, (params: unknown) => unknown>);
@@ -161,5 +161,18 @@ describe("the channels the app keeps (X146)", () => {
     events.handler!({ host: "local", name: "channel.changed", data: { workspace: "d9a5ed8a3914", id: "c1" } });
     await settle();
     expect(pinnedOf(useChannels.getState(), "local", "c1")?.goal).toBe("Find tasks by key.");
+  });
+
+  it("creates a channel and opens it; a refusal leaves the dialog open", async () => {
+    const params = { workspace: "d9a5ed8a3914", name: "Board search", projects: ["7e887a1546bc"], goal: "", teammates: [], task: null };
+    answers["channel.create"] = (p) => ({ ...row("c7", "board-search"), sent: p });
+    answers["channel.read"] = () => [];
+    expect(await createChannel("local", params)).toBe(true);
+    expect(useChannels.getState().open).toEqual({ host: "local", id: "c7" });
+    answers["channel.create"] = () => {
+      throw new Error("#board-search already exists");
+    };
+    expect(await createChannel("local", params)).toBe(false);
+    expect(vi.mocked(errorToast)).toHaveBeenCalledWith(new Error("#board-search already exists"));
   });
 });

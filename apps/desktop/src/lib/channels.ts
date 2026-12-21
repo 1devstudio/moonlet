@@ -1,4 +1,4 @@
-import type { Channel, ChannelRow, Project, Session } from "./protocol";
+import type { Channel, ChannelRow, Project, Session, Teammate } from "./protocol";
 
 /** What a channel's row in the sidebar shows (X146). */
 export interface ChannelRowView {
@@ -38,4 +38,29 @@ export function sidebarChannels(rows: ChannelRow[], now: number): { inPlace: Cha
 export function channelSessionMark(session: Pick<Session, "channel">, channels: Pick<Channel, "id" | "slug">[]): string | null {
   const c = session.channel ? channels.find((c) => c.id === session.channel) : undefined;
   return c ? `in #${c.slug}` : null;
+}
+
+/** The New channel dialog's fields. */
+export interface ChannelForm {
+  name: string;
+  projects: string[];
+  task: string;
+  goal: string;
+  teammates: string[];
+}
+
+/** The teammates of workspace `ws` a channel in `projects` may have (X145): those that may work in one of them. */
+export function inviteOptions(team: readonly Teammate[], ws: string, projects: string[]): Teammate[] {
+  if (projects.length === 0) return [];
+  return team.filter((t) => t.workspace === ws && (t.all_projects || projects.some((p) => t.project_ids.includes(p))));
+}
+
+/** What `channel.create` gets from form `f`, or why it cannot be sent yet. */
+export function createParams(ws: string, f: ChannelForm, team: readonly Teammate[]): { ok: true; params: { workspace: string; name: string; projects: string[]; goal: string; teammates: string[]; task: string | null } } | { ok: false; why: string } {
+  const name = f.name.trim();
+  // As the daemon's slug: only ASCII letters and digits count.
+  if (!/[a-z0-9]/i.test(name)) return { ok: false, why: "A channel's name needs a letter or a digit" };
+  if (f.projects.length === 0) return { ok: false, why: "Pick a project" };
+  const allowed = new Set(inviteOptions(team, ws, f.projects).map((t) => t.id));
+  return { ok: true, params: { workspace: ws, name, projects: f.projects, goal: f.goal.trim(), teammates: f.teammates.filter((id) => allowed.has(id)), task: f.task.trim() || null } };
 }

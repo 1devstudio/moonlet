@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { channelRowView, channelSessionMark, sidebarChannels } from "./channels";
-import type { ChannelRow, Project } from "./protocol";
+import { channelRowView, channelSessionMark, createParams, inviteOptions, sidebarChannels } from "./channels";
+import type { ChannelRow, Project, Teammate } from "./protocol";
 
 const p = (id: string, name: string): Project => ({ id, name, path: `/${name}`, base_branch: "main" });
 const row = (id: string, slug: string, extra: Partial<ChannelRow> = {}): ChannelRow => ({
@@ -55,5 +55,21 @@ describe("channels in the sidebar (X146)", () => {
     expect(channelSessionMark({}, rows)).toBeNull();
     // A channel this Mac has not listed yet marks nothing.
     expect(channelSessionMark({ channel: "c9" }, rows)).toBeNull();
+  });
+
+  it("New channel: whom it may invite, and what it sends", () => {
+    const mate = (id: string, name: string, all: boolean, ids: string[] = [], workspace = "personal") => ({ id, name, workspace, all_projects: all, project_ids: ids }) as unknown as Teammate;
+    const team = [mate("bob", "Bob", true), mate("noa", "Noa", false, ["b"]), mate("ida", "Ida", false, ["a"]), mate("zed", "Zed", true, [], "other")];
+    // Only this workspace's teammates that may work in one of the picked projects.
+    expect(inviteOptions(team, "personal", ["a"]).map((t) => t.name)).toEqual(["Bob", "Ida"]);
+    expect(inviteOptions(team, "personal", ["a", "b"]).map((t) => t.name)).toEqual(["Bob", "Noa", "Ida"]);
+    expect(inviteOptions(team, "personal", []).map((t) => t.name)).toEqual([]);
+
+    const form = { name: "  Board search ", projects: ["a"], task: " SAN-3 ", goal: " Filter board search. ", teammates: ["bob", "noa"] };
+    // An invited teammate no longer allowed by the projects is dropped.
+    expect(createParams("personal", form, team)).toEqual({ ok: true, params: { workspace: "personal", name: "Board search", projects: ["a"], goal: "Filter board search.", teammates: ["bob"], task: "SAN-3" } });
+    expect(createParams("personal", { ...form, task: "  " }, team)).toEqual({ ok: true, params: { workspace: "personal", name: "Board search", projects: ["a"], goal: "Filter board search.", teammates: ["bob"], task: null } });
+    expect(createParams("personal", { ...form, name: " ?! " }, team)).toEqual({ ok: false, why: "A channel's name needs a letter or a digit" });
+    expect(createParams("personal", { ...form, projects: [] }, team)).toEqual({ ok: false, why: "Pick a project" });
   });
 });

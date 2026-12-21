@@ -148,3 +148,16 @@ async function loadPinned(host: string, id: string) {
 export async function setGoal(host: string, id: string, goal: string) {
   await rpc(host, M.channelUpdate, { id, goal: goal.trim() }).catch(errorToast);
 }
+
+/** Creates a channel and opens it; whether it was made. */
+export async function createChannel(host: string, params: { workspace: string; name: string; projects: string[]; goal: string; teammates: string[]; task: string | null }): Promise<boolean> {
+  try {
+    const c = await rpc<ChannelRow>(host, M.channelCreate, params);
+    await loadChannels(host);
+    await openChannel(host, c.id);
+    return true;
+  } catch (e) {
+    errorToast(e);
+    return false;
+  }
+}
