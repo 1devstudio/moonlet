@@ -151,6 +151,13 @@ impl Files {
     }
 }
 
+/// What a sender sends of file `bytes`: each part's offset and its bytes in
+/// base64, at most [`PART_MAX`] bytes each.
+pub fn send_parts(bytes: &[u8]) -> Vec<(u64, String)> {
+    use base64::Engine;
+    bytes.chunks(PART_MAX).enumerate().map(|(i, part)| ((i * PART_MAX) as u64, base64::engine::general_purpose::STANDARD.encode(part))).collect()
+}
+
 fn is_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
@@ -185,6 +192,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let f = Files::new(dir.path().join(".files"));
         (dir, f)
+    }
+
+    #[test]
+    fn a_sender_cuts_a_file_into_parts_of_4_mib() {
+        let bytes = vec![b'a'; PART_MAX + 3];
+        let cut = send_parts(&bytes);
+        assert_eq!(cut.iter().map(|(offset, data)| (*offset, data.len())).collect::<Vec<_>>(), [(0, 5_592_408), (4_194_304, 4)]);
+        assert_eq!(cut[1].1, "YWFh");
+        assert!(send_parts(b"").is_empty());
     }
 
     #[test]

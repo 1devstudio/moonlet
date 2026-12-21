@@ -170,6 +170,13 @@ pub const CHANNEL_TEAMMATE_CREATE: &str = "channel.teammate_create";
 /// [`ChannelTeammateAnswer`] → `Post`: a teammate's chat answers an Ask or a
 /// Blocker addressed to it (X145).
 pub const CHANNEL_TEAMMATE_ANSWER: &str = "channel.teammate_answer";
+/// [`ChannelTeammateUpload`] → [`ChannelUploadBegun`]: a teammate's chat
+/// starts sending a file to attach to a post in a channel it is in (X145).
+pub const CHANNEL_TEAMMATE_UPLOAD_BEGIN: &str = "channel.teammate_upload_begin";
+/// [`ChannelTeammateUploadPart`] → `{received}`.
+pub const CHANNEL_TEAMMATE_UPLOAD_PART: &str = "channel.teammate_upload_part";
+/// [`ChannelTeammateUploadId`] → `ChannelFile`: checks the size and the hash.
+pub const CHANNEL_TEAMMATE_UPLOAD_FINISH: &str = "channel.teammate_upload_finish";
 /// [`ChannelAnswer`] → `Post`: the user answers an Ask or a Blocker (X145).
 pub const CHANNEL_ANSWER: &str = "channel.answer";
 /// [`ChannelDecide`] → `Post`: the user approves or rejects a teammate's
@@ -2518,6 +2525,42 @@ pub struct ChannelTeammatePost {
     pub to: Vec<String>,
     #[serde(default)]
     pub options: Vec<String>,
+    /// Files sent first with `channel.teammate_upload_*`, by hash.
+    #[serde(default)]
+    pub files: Vec<ChannelFileRef>,
+}
+
+/// A teammate's chat starts sending a file for a post in a channel (X145).
+/// The teammate's process reads the file; the daemon never opens a path.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelTeammateUpload {
+    pub terminal: TerminalId,
+    #[serde(default)]
+    pub token: String,
+    /// The channel's slug, with or without the `#`.
+    pub channel: String,
+    pub name: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelTeammateUploadPart {
+    pub terminal: TerminalId,
+    #[serde(default)]
+    pub token: String,
+    pub upload: String,
+    pub offset: u64,
+    /// Base64, at most 4 MiB once decoded.
+    pub data: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelTeammateUploadId {
+    pub terminal: TerminalId,
+    #[serde(default)]
+    pub token: String,
+    pub upload: String,
 }
 
 /// A teammate's chat reads a channel it is in (X145).

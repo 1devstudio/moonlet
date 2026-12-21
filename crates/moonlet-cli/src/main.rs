@@ -202,6 +202,9 @@ enum ChannelAction {
         /// An option of an Ask, for a one-tap answer.
         #[arg(long)]
         option: Vec<String>,
+        /// A file to attach, at most 25 MB; up to 10.
+        #[arg(long)]
+        file: Vec<std::path::PathBuf>,
         #[arg(required = true)]
         text: Vec<String>,
     },
@@ -1304,9 +1307,10 @@ async fn run(cmd: Cmd, socket: PathBuf) -> Result<()> {
             let mut c = connect(&socket).await?;
             let token = std::env::var(moonlet_core::team::TOKEN_ENV).unwrap_or_default();
             match action {
-                ChannelAction::Post { channel, kind, to, option, text } => {
+                ChannelAction::Post { channel, kind, to, option, file, text } => {
                     let kind = kind.map(|k| serde_json::from_value::<moonlet_proto::types::PostKind>(serde_json::Value::String(k.trim().to_lowercase()))).transpose().map_err(|_| anyhow::anyhow!("--type is ask, handoff, decision, blocker or done"))?;
-                    let req = methods::ChannelTeammatePost { terminal, token, channel, text: text.join(" "), kind, to, options: option };
+                    let req = methods::ChannelTeammatePost { terminal, token, channel, text: text.join(" "), kind, to, options: option, files: vec![] };
+                    let req = methods::ChannelTeammatePost { files: send_files(&mut c, terminal, &req.token, &req.channel, &file).await?, ..req };
                     let post: moonlet_proto::types::Post = c.request(methods::CHANNEL_TEAMMATE_POST, req).await.map_err(plain)?;
                     println!("Posted (post {}, id {}).", post.seq, post.id);
                 }
@@ -1559,6 +1563,38 @@ async fn run(cmd: Cmd, socket: PathBuf) -> Result<()> {
 }
 
 /// The session's agent: its first structured agent terminal.
+/// Sends files `paths` for a post in channel `channel` from a teammate's
+/// chat (X145), in parts: this process reads them, never the daemon.
+async fn send_files(c: &mut Client, terminal: TerminalId, token: &str, channel: &str, paths: &[PathBuf]) -> Result<Vec<methods::ChannelFileRef>> {
+    use moonlet_core::channel_files::{FILE_MAX, send_parts};
+    if paths.len() > moonlet_core::channels::FILES_PER_POST {
+        bail!("a post has at most {} files", moonlet_core::channels::FILES_PER_POST);
+    }
+    let mut refs = Vec::new();
+    for path in paths {
+        let size = std::fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?.len();
+        if size > FILE_MAX {
+            bail!("{} is over 25 MB", path.display());
+        }
+        let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).with_context(|| format!("{} has no file name", path.display()))?;
+        let sha256 = moonlet_core::hash::sha256_hex(&bytes);
+        let token = token.to_string();
+        let req = methods::ChannelTeammateUpload { terminal, token: token.clone(), channel: channel.to_string(), name: name.clone(), size: bytes.len() as u64, sha256: sha256.clone() };
+        let begun: methods::ChannelUploadBegun = c.request(methods::CHANNEL_TEAMMATE_UPLOAD_BEGIN, req).await.map_err(plain)?;
+        if let Some(upload) = begun.upload {
+            for (offset, data) in send_parts(&bytes) {
+                let part = methods::ChannelTeammateUploadPart { terminal, token: token.clone(), upload: upload.clone(), offset, data };
+                let _: serde_json::Value = c.request(methods::CHANNEL_TEAMMATE_UPLOAD_PART, part).await.map_err(plain)?;
+            }
+            let done = methods::ChannelTeammateUploadId { terminal, token, upload };
+            let _: moonlet_proto::types::ChannelFile = c.request(methods::CHANNEL_TEAMMATE_UPLOAD_FINISH, done).await.map_err(plain)?;
+        }
+        refs.push(methods::ChannelFileRef { sha256, name });
+    }
+    Ok(refs)
+}
+
 async fn session_agent(c: &mut Client, id: &str) -> Result<TerminalId> {
     let sessions: Vec<Session> = c.request(methods::SESSION_LIST, ()).await?;
     let s = sessions

@@ -636,6 +636,9 @@ const LOCAL_METHODS: &[&str] = &[
     m::CHANNEL_TEAMMATE_ANSWER,
     m::CHANNEL_TEAMMATE_READ,
     m::CHANNEL_TEAMMATE_CREATE,
+    m::CHANNEL_TEAMMATE_UPLOAD_BEGIN,
+    m::CHANNEL_TEAMMATE_UPLOAD_PART,
+    m::CHANNEL_TEAMMATE_UPLOAD_FINISH,
     // `moonlet team allow|deny` from the chat of a teammate that approves
     // what its sessions ask (X137).
     m::TEAM_PERMISSION,
@@ -10549,6 +10552,21 @@ impl Daemon {
                 let r: m::ChannelTeammateCreate = params(p)?;
                 let token = self.chat_agents_token(conn, r.terminal, &r.token).await;
                 ok(w.channel_teammate_create(r.terminal, token, r.clone()).map_err(|e| RpcError::new("forbidden", e.to_string()))?)
+            }
+            m::CHANNEL_TEAMMATE_UPLOAD_BEGIN => {
+                let r: m::ChannelTeammateUpload = params(p)?;
+                let token = self.chat_agents_token(conn, r.terminal, &r.token).await;
+                ok(w.channel_teammate_upload_begin(r.terminal, token, r.clone()).map_err(|e| RpcError::new("forbidden", e.to_string()))?)
+            }
+            m::CHANNEL_TEAMMATE_UPLOAD_PART => {
+                let r: m::ChannelTeammateUploadPart = params(p)?;
+                let token = self.chat_agents_token(conn, r.terminal, &r.token).await;
+                ok(serde_json::json!({ "received": w.channel_teammate_upload_part(r.terminal, token, r.clone()).map_err(|e| RpcError::new("forbidden", e.to_string()))? }))
+            }
+            m::CHANNEL_TEAMMATE_UPLOAD_FINISH => {
+                let r: m::ChannelTeammateUploadId = params(p)?;
+                let token = self.chat_agents_token(conn, r.terminal, &r.token).await;
+                ok(w.channel_teammate_upload_finish(r.terminal, token, r.clone()).map_err(|e| RpcError::new("forbidden", e.to_string()))?)
             }
             m::CHANNEL_STOP => {
                 let r: m::IdRef = params(p)?;
