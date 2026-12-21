@@ -12,7 +12,7 @@ The daemon's end-to-end tests (`crates/moonletd/tests/`, and the CLI's in `crate
 
 ## User journey
 
-1. A pull request's `check` job fails on `central_copies.rs › a_central_host_started_with_a_truncated_account_log_keeps_its_copies`.
+1. A pull request's `rust (n/4)` job fails on `central_copies.rs › a_central_host_started_with_a_truncated_account_log_keeps_its_copies`.
 2. The job's log shows the panic, then "logs of its daemons kept in …/target/tmp/test-logs/moonletd/central_copies/a_central_host_…/ (studio-mini, MacBook)" and the last 200 lines of both daemons' logs, in time order, each line tagged with its daemon.
 3. For more, the developer downloads the failing shard's `test-logs-<shard>-attempt-1` artifact (shards 1 to 4): one folder per failing test (under its package and test file), with `studio-mini.log`, `MacBook.log` and `all.log`.
 4. Locally, the same folder is under the worktree's `target/tmp/test-logs/`.

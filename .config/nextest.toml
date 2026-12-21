@@ -2,13 +2,15 @@
 # every test file side by side; CI splits them across runners with it
 # (.github/workflows/test.yml). `cargo test` works as before.
 
-[profile.ci]
-# Every failure in one run, not just the first.
-fail-fast = false
-
+# Overrides of the default profile apply to every profile, `ci` too.
+#
 # sync.rs times these two against one second and, under `cargo test`, holds
 # every other test of its file off meanwhile (its GATE). A lock in one
 # process holds nothing off under nextest, so they take every slot instead.
 [[profile.default.overrides]]
 filter = 'binary_id(moonletd::sync) & test(/_within_a_second$/)'
 threads-required = "num-test-threads"
+
+[profile.ci]
+# Every failure in one run, not just the first.
+fail-fast = false

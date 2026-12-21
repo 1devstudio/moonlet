@@ -1,6 +1,6 @@
 # Typechecks and runs the Rust and Vitest suites on every pull request and
-# on main (what `pnpm check` runs locally), and tests the Linux install
-# script on Ubuntu (X58). The e2e suite needs a desktop session and stays
+# on main (the steps of `pnpm check`, with cargo-nextest in place of
+# `cargo test`), and tests the Linux install script on Ubuntu (X58). The e2e suite needs a desktop session and stays
 # local (`pnpm e2e`).
 #
 # The Rust tests are split across four runners by cargo-nextest, test by
@@ -54,6 +54,8 @@ jobs:
         shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # Node 24 on PATH, as when one job ran every suite; the Rust tests
+      # need no packages installed.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
