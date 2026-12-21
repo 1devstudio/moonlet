@@ -1719,7 +1719,9 @@ pub fn ensure(dir: &Path, shared: &Path) -> Result<()> {
 
 /// [`ensure`] on a host that is the teammate's `home` or not (X127): one
 /// that is not makes no `MEMORY.md`, which its team folder would offer as
-/// an edit over the home's; it takes the home's.
+/// an edit over the home's; it takes the home's. Safe to call while a
+/// team folder round makes the same folders: one made meanwhile is taken
+/// as made.
 pub fn ensure_on(dir: &Path, shared: &Path, home: bool) -> Result<()> {
     let m = memory(dir);
     std::fs::create_dir_all(dir)?;
@@ -1728,9 +1730,9 @@ pub fn ensure_on(dir: &Path, shared: &Path, home: bool) -> Result<()> {
         let folder = confined(&m, sub)?;
         if !folder.is_dir() {
             if std::fs::symlink_metadata(&m).is_err() {
-                std::fs::create_dir(&m)?;
+                make_folder(&m)?;
             }
-            std::fs::create_dir(&folder)?;
+            make_folder(&folder)?;
         }
     }
     if home {
@@ -1778,16 +1780,21 @@ pub fn ensure_wiki_folders(shared: &Path) -> Result<()> {
         match std::fs::symlink_metadata(&folder) {
             Ok(m) if m.is_dir() => {}
             Ok(_) => bail!("{sub} is not a folder"),
-            Err(e) if e.kind() == ErrorKind::NotFound => match std::fs::create_dir(&folder) {
-                Ok(()) => {}
-                // Made by another caller since: fine only if it is a real folder.
-                Err(e) if e.kind() == ErrorKind::AlreadyExists && std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir()) => {}
-                Err(e) => return Err(e.into()),
-            },
+            Err(e) if e.kind() == ErrorKind::NotFound => make_folder(&folder)?,
             Err(e) => return Err(e.into()),
         }
     }
     Ok(())
+}
+
+/// Makes the folder `folder`. One another caller made since it was looked
+/// at is taken as made, but only when it is a real folder: a link or a file
+/// there is an error, as is any other.
+fn make_folder(folder: &Path) -> std::io::Result<()> {
+    match std::fs::create_dir(folder) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && std::fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir()) => Ok(()),
+        made => made,
+    }
 }
 
 /// Makes an empty `root/rel` only where no file is at all: one that cannot
@@ -3224,6 +3231,37 @@ mod tests {
             }
             for folder in ["wiki", "wiki/team", "wiki/projects"] {
                 let meta = std::fs::symlink_metadata(shared.join(folder)).unwrap();
+                assert!(meta.is_dir() && !meta.is_symlink(), "round {round}: {folder}");
+            }
+        }
+    }
+
+    /// A teammate's memory folders made from several places at once, as a
+    /// chat starts while a team folder round makes them, are made without
+    /// an error.
+    #[test]
+    fn a_teammates_memory_made_from_many_threads_at_once_is_made_without_an_error() {
+        for round in 0..50 {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path().join("team/5f2a9c1e7b3d");
+            let shared = root.path().join("team/.shared/w1");
+            let start = std::sync::Barrier::new(8);
+            let results: Vec<_> = std::thread::scope(|s| {
+                let calls: Vec<_> = (0..8)
+                    .map(|_| {
+                        s.spawn(|| {
+                            start.wait();
+                            ensure_on(&dir, &shared, true).map_err(|e| format!("{e:#}"))
+                        })
+                    })
+                    .collect();
+                calls.into_iter().map(|c| c.join().unwrap()).collect()
+            });
+            for r in &results {
+                assert_eq!(r, &Ok(()), "round {round}");
+            }
+            for folder in ["memory", "memory/log", "memory/notes", "memory/history"] {
+                let meta = std::fs::symlink_metadata(dir.join(folder)).unwrap();
                 assert!(meta.is_dir() && !meta.is_symlink(), "round {round}: {folder}");
             }
         }
