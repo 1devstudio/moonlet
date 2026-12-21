@@ -414,9 +414,13 @@ fn clears(kind: &FolderKind, seen: &mut Seen, mine: &Manifest, marks: &Marks, cl
 /// written from `store` to `place`, through no link; each page it deletes,
 /// and each it [left out](crate::synced_folder::Taken::left_out), is
 /// removed, so the next detect does not offer it again as new (Kevin a112,
-/// B6). A page changed on disk since `disk` was read is left as it is; a
-/// page that cannot be written is skipped. Gives the paths skipped, for the round to
-/// keep at the version on disk (the log says only how many).
+/// B6). A page changed on disk since `disk` was read is left as it is, and
+/// skipped where the head changes it: kept at the version the round read,
+/// the next round offers the change on top of that, and it meets the
+/// head's as two edits do, one set aside. Never recorded at the head's
+/// version, which would make it an edit on top of the head's and lose that.
+/// A page that cannot be written is skipped too. Gives the paths skipped,
+/// for the round to keep at the version on disk (the log says only how many).
 pub fn write_taken(store: &Store, place: &dyn FolderDisk, disk: &Disk, taken: &Taken, read: &Marks, seen: &mut Seen) -> anyhow::Result<BTreeSet<String>> {
     use sha2::{Digest, Sha256};
     // A host where no teammate has worked has no wiki folders: without
@@ -468,6 +472,9 @@ pub fn write_taken(store: &Store, place: &dyn FolderDisk, disk: &Disk, taken: &T
                 })
             }
             None if disk.contains_key(path) && as_read(path) => place.remove(path).map(|()| None),
+            // Changed since the round read it, where the head changes it.
+            Some(b) if disk.get(path) != Some(&b) => Err(anyhow::anyhow!("changed since it was read")),
+            None if disk.contains_key(path) => Err(anyhow::anyhow!("changed since it was read")),
             _ => Ok(None),
         };
         match done {
