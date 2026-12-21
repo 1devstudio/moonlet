@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { rpc } from "./daemon";
 import { errorToast } from "./store";
-import { channelsOf, renameChannel, startChannels, useChannels } from "./channelStore";
+import { channelsOf, markChannelRead, renameChannel, startChannels, useChannels } from "./channelStore";
 
 /** What the daemon answers, by method. */
 const answers = vi.hoisted(() => ({}) as Record<string, (params: unknown) => unknown>);
@@ -71,5 +71,12 @@ describe("the channels the app keeps (X146)", () => {
     // An empty name sends nothing.
     await renameChannel("local", "c1", "   ");
     expect(vi.mocked(rpc).mock.calls.filter((c) => c[1] === "channel.update")).toHaveLength(1);
+  });
+
+  it("marks a channel read up to its last post", async () => {
+    const sent: unknown[] = [];
+    answers["channel.mark_read"] = (params) => sent.push(params);
+    await markChannelRead("local", { id: "c1", last_seq: 14 });
+    expect(sent).toEqual([{ id: "c1", seq: 14 }]);
   });
 });

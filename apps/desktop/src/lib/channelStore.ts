@@ -9,9 +9,15 @@ import { errorToast, useStore } from "./store";
 interface ChannelsState {
   /** Channel rows per host, in the order made. */
   rows: Record<string, ChannelRow[]>;
+  /** The channel the main area shows. */
+  open: { host: string; id: string } | null;
 }
 
-export const useChannels = create<ChannelsState>(() => ({ rows: {} }));
+export const useChannels = create<ChannelsState>(() => ({ rows: {}, open: null }));
+
+export function openChannel(host: string, id: string) {
+  useChannels.setState({ open: { host, id } });
+}
 
 const NONE: ChannelRow[] = [];
 export const channelsOf = (s: ChannelsState, host: string | undefined): ChannelRow[] => (host ? s.rows[host] : undefined) ?? NONE;
@@ -47,4 +53,9 @@ export async function renameChannel(host: string, id: string, name: string) {
   } catch (e) {
     errorToast(e);
   }
+}
+
+/** Marks channel `c` read up to its last post. */
+export async function markChannelRead(host: string, c: { id: string; last_seq: number }) {
+  await rpc(host, M.channelMarkRead, { id: c.id, seq: c.last_seq }).catch(errorToast);
 }

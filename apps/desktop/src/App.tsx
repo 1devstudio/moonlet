@@ -39,6 +39,7 @@ import { BundleWatcher } from "./components/BundleWatcher";
 import { TeamOverview, TeammateView } from "./components/Team";
 import { TeamWiki } from "./components/TeamWiki";
 import { startTeam, useTeam } from "./lib/teamStore";
+import { startChannels } from "./lib/channelStore";
 
 function FindBar({ onClose }: { onClose: () => void }) {
   const [q, setQ] = useState("");
@@ -195,6 +196,7 @@ export default function App() {
     startJobs();
     startCloud();
     startTeam();
+    startChannels();
     // Whether the central host could continue each session here (X73).
     const readiness = startReadiness();
     // Sign-ins open where the user is (X75).

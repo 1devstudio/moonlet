@@ -30,6 +30,7 @@ import { spawnedFrom } from "../lib/spawned";
 import { Menu, MenuItems, type MenuItem } from "./Menu";
 import { WorkspaceMark, WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { StartedByMark, TeamSection } from "./Team";
+import { ChannelsSection } from "./Channels";
 import { ModeSwitch, TasksSidebar, useWorkspaceBoard } from "./tasks/TasksMode";
 import { BADGE_TONE, cellOf, ProjectMarkView, RowGlyph, RowView, TaskGroupList } from "./SessionRowView";
 import { sessionTaskLines, type SessionTaskLine } from "../lib/tasksView";
@@ -75,7 +76,7 @@ export function ProjectMark({ host, projectId }: { host: string; projectId: stri
   return <ProjectMarkView src={src} />;
 }
 
-function InlineInput({ initial, placeholder, onDone }: { initial: string; placeholder?: string; onDone: (value: string | null) => void }) {
+export function InlineInput({ initial, placeholder, onDone }: { initial: string; placeholder?: string; onDone: (value: string | null) => void }) {
   const [v, setV] = useState(initial);
   const done = useRef(false);
   const ref = useRef<HTMLInputElement>(null);
@@ -1233,6 +1234,8 @@ export function Sidebar() {
             ))}
             {/* The workspace's teammates, above its sections (X127). */}
             <TeamSection />
+            {/* The workspace's channels, between Team and Work (X146). */}
+            <ChannelsSection />
             {/* Each section once, from every host holding it (X68). */}
             {shownSections(
               shown,
