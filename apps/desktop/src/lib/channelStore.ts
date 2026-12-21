@@ -105,3 +105,27 @@ export async function renameChannel(host: string, id: string, name: string) {
 export async function markChannelRead(host: string, c: { id: string; last_seq: number }) {
   await rpc(host, M.channelMarkRead, { id: c.id, seq: c.last_seq }).catch(errorToast);
 }
+
+/** Posts message `text` in channel `id`; whether it was sent. */
+export async function sendPost(host: string, id: string, text: string): Promise<boolean> {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  try {
+    await rpc(host, M.channelPost, { id, text: trimmed });
+    return true;
+  } catch (e) {
+    errorToast(e);
+    return false;
+  }
+}
+
+/** Answers an Ask or a Blocker with one of its options or text. */
+export async function answerPost(host: string, id: string, post: string, answer: { option: string } | { text: string }) {
+  const said = "option" in answer ? { option: answer.option } : { text: answer.text.trim() };
+  await rpc(host, M.channelAnswer, { id, post, ...said }).catch(errorToast);
+}
+
+/** Approves or rejects a proposed Decision. */
+export async function decidePost(host: string, id: string, post: string, approve: boolean) {
+  await rpc(host, M.channelDecide, { id, post, approve }).catch(errorToast);
+}

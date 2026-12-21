@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { rpc } from "./daemon";
 import { errorToast } from "./store";
-import { channelsOf, markChannelRead, openChannel, postsOf, renameChannel, startChannels, useChannels } from "./channelStore";
+import { answerPost, channelsOf, decidePost, markChannelRead, openChannel, postsOf, renameChannel, sendPost, startChannels, useChannels } from "./channelStore";
 
 /** What the daemon answers, by method. */
 const answers = vi.hoisted(() => ({}) as Record<string, (params: unknown) => unknown>);
@@ -122,5 +122,26 @@ describe("the channels the app keeps (X146)", () => {
     team.state.open = null;
     (await import("./teamStore")).useTeam.setState({ open: { host: "local", id: "t1" } });
     expect(useChannels.getState().open).toBeNull();
+  });
+
+  it("sends a message, an answer and a decision", async () => {
+    const sent: [string, unknown][] = [];
+    for (const m of ["channel.post", "channel.answer", "channel.decide"]) answers[m] = (params) => sent.push([m, params]);
+    expect(await sendPost("local", "c1", "  @Bob build it \n")).toBe(true);
+    expect(await sendPost("local", "c1", "   ")).toBe(false);
+    await answerPost("local", "c1", "p7", { option: "Keep history in git" });
+    await answerPost("local", "c1", "p8", { text: " Staging is up. " });
+    await decidePost("local", "c1", "p9", false);
+    expect(sent).toEqual([
+      ["channel.post", { id: "c1", text: "@Bob build it" }],
+      ["channel.answer", { id: "c1", post: "p7", option: "Keep history in git" }],
+      ["channel.answer", { id: "c1", post: "p8", text: "Staging is up." }],
+      ["channel.decide", { id: "c1", post: "p9", approve: false }],
+    ]);
+    // A refused post keeps the text: it says it was not sent.
+    answers["channel.post"] = () => {
+      throw new Error("#board-search is archived");
+    };
+    expect(await sendPost("local", "c1", "hello")).toBe(false);
   });
 });

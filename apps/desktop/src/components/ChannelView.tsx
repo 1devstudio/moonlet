@@ -1,0 +1,222 @@
+// A channel in the main area (X146): its header, its feed with typed posts
+// and folded side talk, the Agents strip and the composer.
+import { CheckCircle2, ChevronDown, ChevronRight, CircleAlert, Hash, HelpCircle, MessageSquare, Moon, Send, ArrowRightLeft, Gavel } from "lucide-react";
+import { useMemo, useState, type ReactNode } from "react";
+import { type FeedFilter, feedItems, filterNote, foldLabel, postActions, postOutcome } from "../lib/channelFeed";
+import { channelsOf, answerPost, decidePost, postsOf, sendPost, useChannels } from "../lib/channelStore";
+import { wakeLine } from "../lib/channelWakes";
+import { cx } from "../lib/cx";
+import type { Post, PostKind } from "../lib/protocol";
+import { useStore } from "../lib/store";
+import { END_LABEL, teamRows } from "../lib/team";
+import { teamOf, useTeam } from "../lib/teamStore";
+import { Markdown } from "./AgentView";
+import { WorkspaceMark } from "./WorkspaceSwitcher";
+import { Button } from "./ui";
+
+/** A post's type as text and icon, never colour alone. */
+const KIND: Partial<Record<PostKind, { label: string; icon: ReactNode }>> = {
+  ask: { label: "Ask", icon: <HelpCircle size={13} /> },
+  handoff: { label: "Handoff", icon: <ArrowRightLeft size={13} /> },
+  decision: { label: "Decision", icon: <Gavel size={13} /> },
+  blocker: { label: "Blocker", icon: <CircleAlert size={13} /> },
+  done: { label: "Done", icon: <CheckCircle2 size={13} /> },
+};
+
+const FILTERS: [FeedFilter, string][] = [
+  ["all", "All"],
+  ["decisions", "Decisions"],
+  ["asks", "Asks"],
+  ["blockers", "Blockers"],
+];
+
+const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const day = (at: number) => {
+  const d = new Date(at);
+  const today = new Date();
+  return d.toDateString() === today.toDateString() ? "Today" : d.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
+};
+
+export function ChannelView({ host, id }: { host: string; id: string }) {
+  const c = useChannels((s) => channelsOf(s, host).find((r) => r.id === id));
+  const posts = useChannels((s) => postsOf(s, host, id));
+  const team = useTeam((s) => teamOf(s, host));
+  const projects = useStore((s) => s.projects[host]) ?? [];
+  const terminals = useStore((s) => s.terminals[host]);
+  const [filter, setFilter] = useState<FeedFilter>("all");
+  const [text, setText] = useState("");
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  const nameOf = (tid: string) => team.find((t) => t.id === tid)?.name ?? "A former teammate";
+  const items = useMemo(() => feedItems(posts, filter, day), [posts, filter]);
+  if (!c) return null;
+  const archived = c.state === "archived";
+  const states = Object.fromEntries(Object.values(terminals ?? {}).map((t) => [t.id, t.agent_state]));
+  const members = teamRows(team, c.workspace, states).filter((r) => c.teammates.includes(r.id));
+  const pairs: [string, string][] = members.map((m) => [m.id, m.name]);
+  const wakes = wakeLine(text, [], pairs, () => undefined, (tid) => {
+    const end = members.find((m) => m.id === tid)?.end;
+    return end === "paused" ? "paused" : end === "limit" ? "limit" : null;
+  });
+  const author = (p: Post) => (p.author.kind === "user" ? "You" : p.author.kind === "moonlet" ? "moonlet" : nameOf(p.author.id));
+  const send = async () => {
+    if (await sendPost(host, id, text)) setText("");
+  };
+  return (
+    <div className="flex h-full min-w-0 flex-col">
+      <header data-tauri-drag-region="deep" aria-label="Channel" className="drag flex h-ui-44 shrink-0 items-center gap-3 pl-3 pr-[6px]">
+        <Hash size={18} className="shrink-0 text-faint" />
+        <div className="flex min-w-0 flex-1 flex-col">
+          <h1 className="truncate ui-text-14 font-semibold leading-tight text-fg">{c.slug}</h1>
+          <span className="truncate ui-text-12 leading-tight text-muted">{c.projects.flatMap((p) => projects.find((x) => x.id === p)?.name ?? []).join(" · ")}</span>
+        </div>
+        {c.task && <span className="no-drag shrink-0 rounded-md border border-border px-2 py-0.5 ui-text-12 text-muted">Task {c.task}</span>}
+        <span className="flex shrink-0 -space-x-1">
+          {members.map((m) => (
+            <span key={m.id} title={m.name} className="rounded-full ring-2 ring-bg">
+              <WorkspaceMark name={m.name} color={m.color} size={20} />
+            </span>
+          ))}
+        </span>
+      </header>
+      <div role="toolbar" aria-label="Filter the feed" className="flex shrink-0 items-center gap-1.5 border-b border-border px-4 pb-2">
+        {FILTERS.map(([f, label]) => (
+          <button key={f} aria-pressed={filter === f} className={cx("rounded-full px-2.5 py-0.5 ui-text-12", filter === f ? "bg-hover text-fg" : "text-muted hover:text-fg")} onClick={() => setFilter(f)}>
+            {label}
+          </button>
+        ))}
+        {filterNote(filter) && <span className="ml-2 ui-text-12 text-faint">{filterNote(filter)}</span>}
+      </div>
+      <div aria-label="Feed" className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto flex max-w-[760px] flex-col gap-3 px-4 py-4">
+          {items.length === 0 && <div className="py-10 text-center ui-text-13 text-faint">No posts yet.</div>}
+          {items.map((item, i) => {
+            if (item.kind === "day")
+              return (
+                <div key={`d${i}`} className="flex items-center gap-3 ui-text-12 text-faint">
+                  <span className="h-px flex-1 bg-border" />
+                  {item.label}
+                  <span className="h-px flex-1 bg-border" />
+                </div>
+              );
+            if (item.kind === "fold") {
+              const key = item.posts[0].id;
+              return (
+                <div key={key} className="rounded-lg border border-border">
+                  <button className="flex w-full items-center gap-2 px-3 py-2 text-left ui-text-12 text-muted hover:text-fg" aria-expanded={!!open[key]} onClick={() => setOpen({ ...open, [key]: !open[key] })}>
+                    {open[key] ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                    <MessageSquare size={13} />
+                    {foldLabel(item, nameOf)}
+                    <span className="text-faint">
+                      {time(item.from)}–{time(item.to)}
+                    </span>
+                  </button>
+                  {open[key] && (
+                    <div className="flex flex-col gap-2 border-t border-border px-3 py-2">
+                      {item.posts.map((p) => (
+                        <div key={p.id} className="ui-text-13 text-muted">
+                          <span className="font-medium text-fg">{author(p)}</span> <span className="text-faint">{time(p.at)}</span>
+                          <Markdown text={p.text} />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            }
+            const p = item.post;
+            if (p.kind === "system")
+              return (
+                <div key={p.id} className="flex items-start gap-2 ui-text-12 text-muted">
+                  <Moon size={13} className="mt-0.5 shrink-0 text-faint" />
+                  <span className="min-w-0 flex-1">{p.text}</span>
+                  <span className="shrink-0 text-faint">{time(p.at)}</span>
+                </div>
+              );
+            const kind = KIND[p.kind];
+            const acts = postActions(p, archived);
+            const outcome = postOutcome(p, nameOf, time);
+            return (
+              <article key={p.id} aria-label={`${kind?.label ?? "Message"} from ${author(p)}`} className={cx("flex flex-col gap-1", kind && "rounded-lg border border-border px-3 py-2")}>
+                <div className="flex items-center gap-2 ui-text-12">
+                  <span className="font-semibold text-fg">{author(p)}</span>
+                  {kind && (
+                    <span className="flex items-center gap-1 text-muted">
+                      {kind.icon}
+                      {kind.label}
+                    </span>
+                  )}
+                  <span className="text-faint">{time(p.at)}</span>
+                </div>
+                <div className="ui-text-14 text-fg">
+                  <Markdown text={p.text} />
+                </div>
+                {(p.files ?? []).length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {(p.files ?? []).map((f) => (
+                      <span key={f.sha256} title="Opens with the default app" className="rounded-md border border-border px-2 py-0.5 ui-text-12 text-muted">
+                        {f.name} · {Math.max(1, Math.round(f.size / 1024))} KB
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {(acts.options.length > 0 || acts.decide) && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {acts.options.map((o) => (
+                      <Button key={o} size="sm" onClick={() => void answerPost(host, id, p.id, { option: o })}>
+                        {o}
+                      </Button>
+                    ))}
+                    {acts.decide && (
+                      <>
+                        <Button size="sm" variant="primary" onClick={() => void decidePost(host, id, p.id, true)}>
+                          Approve
+                        </Button>
+                        <Button size="sm" onClick={() => void decidePost(host, id, p.id, false)}>
+                          Reject
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                )}
+                {outcome && <div className="ui-text-12 text-muted">{outcome}</div>}
+              </article>
+            );
+          })}
+        </div>
+      </div>
+      {!archived && (
+        <div className="mx-auto w-full max-w-[760px] shrink-0 px-4 pb-4">
+          {members.length > 0 && (
+            <div aria-label="Agents" className="mb-1.5 truncate ui-text-12 text-muted">
+              {members.map((m) => `${m.name} · ${END_LABEL[m.end].toLowerCase()}`).join("   ")}
+            </div>
+          )}
+          <div className="flex items-end gap-2 rounded-[10px] border border-border bg-panel-2 px-3 py-2">
+            <textarea
+              aria-label="Message"
+              rows={2}
+              value={text}
+              placeholder={`Message #${c.slug}`}
+              className="min-h-0 flex-1 resize-none bg-transparent ui-text-14 text-fg outline-none placeholder:text-faint"
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  void send();
+                }
+              }}
+            />
+            <Button size="sm" variant="primary" disabled={!text.trim()} title="Send" onClick={() => void send()}>
+              <Send size={14} />
+            </Button>
+          </div>
+          <div className="mt-1 ui-text-12 text-faint">
+            {wakes.text}
+            {wakes.hint && <span> · {wakes.hint}</span>}
+          </div>
+        </div>
+      )}
+      {archived && <div className="shrink-0 border-t border-border px-4 py-2 ui-text-12 text-muted">Archived · read only</div>}
+    </div>
+  );
+}
