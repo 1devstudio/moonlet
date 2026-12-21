@@ -148,7 +148,7 @@ function TeammateChat({ host, t }: { host: string; t: Teammate }) {
     setError(null);
     startChat(host, t.id).catch((e) => setError(errorMessage(e)));
   }, [host, t.id, waits, tries]);
-  if (t.chat != null && known) return <AgentView host={host} id={t.chat} wsId="" focused visible />;
+  if (t.chat != null && known) return <AgentView host={host} id={t.chat} wsId="" profileWsId={t.workspace} focused visible />;
   if (error) {
     return (
       <Empty title={`${t.name}'s chat did not start`}>
