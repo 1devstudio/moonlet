@@ -50,7 +50,7 @@ describe("a channel's feed (X146)", () => {
     // Nor does the user answer its own Ask.
     expect(postActions({ ...ask, author: { kind: "user" } }, false)).toEqual({ options: [], answer: false, decide: false });
     const blocker: Post = { ...post(8, "blocker", "noa", 100), options: ["Wake staging", "Skip e2e today"] };
-    expect(postActions(blocker, false)).toEqual({ options: ["Wake staging", "Skip e2e today"], answer: false, decide: false });
+    expect(postActions(blocker, false)).toEqual({ options: ["Wake staging", "Skip e2e today"], answer: true, decide: false });
     const proposed: Post = { ...post(9, "decision", "bob", 100), decision: { state: "proposed" } };
     expect(postActions(proposed, false)).toEqual({ options: [], answer: false, decide: true });
 

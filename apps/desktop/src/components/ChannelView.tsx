@@ -21,7 +21,7 @@ import { WorkspaceMark } from "./WorkspaceSwitcher";
 import { Button, IconButton, inputCls } from "./ui";
 
 /** A post's type as text and icon, never colour alone. */
-const KIND: Partial<Record<PostKind, { label: string; icon: ReactNode }>> = {
+export const KIND: Partial<Record<PostKind, { label: string; icon: ReactNode }>> = {
   ask: { label: "Ask", icon: <HelpCircle size={13} /> },
   handoff: { label: "Handoff", icon: <ArrowRightLeft size={13} /> },
   decision: { label: "Decision", icon: <Gavel size={13} /> },
@@ -36,7 +36,7 @@ const FILTERS: [FeedFilter, string][] = [
   ["blockers", "Blockers"],
 ];
 
-const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+export const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 const day = (at: number) => {
   const d = new Date(at);
   const today = new Date();

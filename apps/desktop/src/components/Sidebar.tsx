@@ -31,6 +31,7 @@ import { Menu, MenuItems, type MenuItem } from "./Menu";
 import { WorkspaceMark, WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { StartedByMark, TeamSection } from "./Team";
 import { ChannelsSection } from "./Channels";
+import { InboxRow } from "./ChannelInbox";
 import { ModeSwitch, TasksSidebar, useWorkspaceBoard } from "./tasks/TasksMode";
 import { BADGE_TONE, cellOf, ProjectMarkView, RowGlyph, RowView, TaskGroupList } from "./SessionRowView";
 import { sessionTaskLines, type SessionTaskLine } from "../lib/tasksView";
@@ -1127,7 +1128,7 @@ function HostNotice({ host }: { host: HostInfo }) {
   );
 }
 
-function NavRow({ icon, label, active, onClick, hint, ...rest }: { icon: ReactNode; label: string; active?: boolean; onClick: () => void; hint?: string } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "onClick" | "className" | "aria-current">) {
+export function NavRow({ icon, label, active, onClick, hint, count, ...rest }: { icon: ReactNode; label: string; active?: boolean; onClick: () => void; hint?: string; count?: number } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "onClick" | "className" | "aria-current">) {
   return (
     <button
       {...rest}
@@ -1143,6 +1144,7 @@ function NavRow({ icon, label, active, onClick, hint, ...rest }: { icon: ReactNo
       <span className="flex w-4 justify-center">{icon}</span>
       {/* One line, cut short, whatever the font size (X94). */}
       <span className="min-w-0 flex-1 truncate">{label}</span>
+      {!!count && <span className="shrink-0 rounded-full bg-hover px-1.5 ui-text-11.5 tabular-nums text-fg">{count}</span>}
       {hint && (
         <span className="shrink-0">
           <Kbd>{hint}</Kbd>
@@ -1213,6 +1215,7 @@ export function Sidebar() {
       <CentralOffline />
       <AccountLines />
       <nav className="px-2 pb-3">
+        {shown && <InboxRow host={shown.host} workspace={shown.id} />}
         <NavRow icon={<Plus size={15} strokeWidth={1.75} />} label="New session" hint="⇧⌘N" onClick={() => useStore.setState({ dialog: { kind: "new-session", host: shown?.host, workspace: shown?.id } })} />
         <NavRow icon={<Command size={15} strokeWidth={1.75} />} label="Run action" hint="⌘K" onClick={() => useStore.setState({ dialog: { kind: "palette" } })} />
         {/* A workspace's plans and designs (X114). */}

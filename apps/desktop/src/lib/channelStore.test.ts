@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { rpc } from "./daemon";
 import { errorToast } from "./store";
-import { answerPost, channelsOf, createChannel, decidePost, markChannelRead, openChannel, pinnedOf, postsOf, renameChannel, sendPost, setGoal, startChannels, useChannels } from "./channelStore";
+import { answerPost, channelsOf, createChannel, decidePost, loadChannels, markChannelRead, openChannel, openInbox, pinnedOf, postsOf, renameChannel, sendPost, setGoal, startChannels, useChannels } from "./channelStore";
 
 /** What the daemon answers, by method. */
 const answers = vi.hoisted(() => ({}) as Record<string, (params: unknown) => unknown>);
@@ -177,5 +177,26 @@ describe("the channels the app keeps (X146)", () => {
     };
     expect(await createChannel("local", params)).toBe(false);
     expect(vi.mocked(errorToast)).toHaveBeenCalledWith(new Error("#board-search already exists"));
+  });
+
+  it("reads the posts of the channels that need the user, and the Inbox's digest", async () => {
+    const asked: string[] = [];
+    answers["channel.list"] = () => [{ ...row("c7", "team-wiki"), needs_you: true }, row("c8", "wiki-sync")];
+    answers["channel.read"] = (params) => {
+      asked.push((params as { id: string }).id);
+      return [{ id: "p1", channel: "c7", seq: 1, author: { kind: "teammate", id: "bob" }, kind: "ask", text: "Keep history?", at: 5 }];
+    };
+    answers["channel.digest"] = () => ({ workspace: "d9a5ed8a3914", day: "2026-12-21", at: 9, lines: [] });
+    await loadChannels("inbox-host");
+    await settle();
+    expect(asked).toEqual(["c7"]);
+    expect(postsOf(useChannels.getState(), "inbox-host", "c7").map((p) => p.text)).toEqual(["Keep history?"]);
+    await openInbox("inbox-host", "d9a5ed8a3914");
+    expect(useChannels.getState().inbox).toEqual({ host: "inbox-host", workspace: "d9a5ed8a3914" });
+    expect(useChannels.getState().digests["inbox-host:d9a5ed8a3914"]).toEqual({ workspace: "d9a5ed8a3914", day: "2026-12-21", at: 9, lines: [] });
+    // Opening a channel leaves the Inbox.
+    answers["channel.pinned"] = () => ({ goal: "", task: null, decisions: [], open: [] });
+    await openChannel("inbox-host", "c7");
+    expect(useChannels.getState().inbox).toBeNull();
   });
 });

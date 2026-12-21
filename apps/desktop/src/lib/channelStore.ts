@@ -4,7 +4,7 @@
 import { create } from "zustand";
 import { uploadParts } from "./channelAttach";
 import { onDaemonEvent, rpc } from "./daemon";
-import { EV, M, type ChannelPinned, type ChannelRow, type Post } from "./protocol";
+import { EV, M, type ChannelDigest, type ChannelPinned, type ChannelRow, type Post } from "./protocol";
 import { errorToast, useStore } from "./store";
 import { useTeam } from "./teamStore";
 
@@ -17,11 +17,15 @@ interface ChannelsState {
   posts: Record<string, Post[]>;
   /** The pinned state of each channel opened, by `host:id`. */
   pinned: Record<string, ChannelPinned>;
+  /** The Inbox, when the main area shows it in place of a channel. */
+  inbox: { host: string; workspace: string } | null;
+  /** The latest digest of each workspace, by `host:workspace`. */
+  digests: Record<string, ChannelDigest | null>;
 }
 
 // One store per page, as `store.ts`'s: a hot-reloaded copy would be empty.
 const g = globalThis as { __moonletChannels?: ReturnType<typeof makeChannels> };
-const makeChannels = () => create<ChannelsState>(() => ({ rows: {}, open: null, posts: {}, pinned: {} }));
+const makeChannels = () => create<ChannelsState>(() => ({ rows: {}, open: null, posts: {}, pinned: {}, inbox: null, digests: {} }));
 export const useChannels = (g.__moonletChannels ??= makeChannels());
 
 /** How many posts opening a channel reads. */
@@ -33,7 +37,7 @@ export const postsOf = (s: ChannelsState, host: string, id: string): Post[] => s
 /** Shows channel `id` in the main area, in place of a team page, with its last posts, and marks it read. */
 export async function openChannel(host: string, id: string) {
   useTeam.setState({ open: null, overview: null, wiki: null });
-  useChannels.setState({ open: { host, id } });
+  useChannels.setState({ open: { host, id }, inbox: null });
   void loadPinned(host, id);
   try {
     const posts = await rpc<Post[]>(host, M.channelRead, { id, limit: PAGE });
@@ -66,6 +70,23 @@ export async function loadChannels(host: string) {
   // A daemon from before X145 has no channels.
   const rows = await rpc<ChannelRow[]>(host, M.channelList, {}).catch(() => NONE);
   useChannels.setState((s) => ({ rows: { ...s.rows, [host]: rows } }));
+  // The Inbox counts what waits in the channels that need the user, so
+  // their posts are read before it opens; events keep them current.
+  const have = useChannels.getState().posts;
+  for (const r of rows) if (r.needs_you && !have[`${host}:${r.id}`]) void loadPosts(host, r.id);
+}
+
+async function loadPosts(host: string, id: string) {
+  const posts = await rpc<Post[]>(host, M.channelRead, { id, limit: PAGE }).catch(() => null);
+  if (posts) useChannels.setState((s) => ({ posts: { ...s.posts, [`${host}:${id}`]: posts } }));
+}
+
+/** Shows the Inbox of workspace `workspace` in the main area, with its latest digest. */
+export async function openInbox(host: string, workspace: string) {
+  useTeam.setState({ open: null, overview: null, wiki: null });
+  useChannels.setState({ open: null, inbox: { host, workspace } });
+  const digest = await rpc<ChannelDigest | null>(host, M.channelDigest, { workspace }).catch(() => null);
+  useChannels.setState((s) => ({ digests: { ...s.digests, [`${host}:${workspace}`]: digest } }));
 }
 
 let started = false;
@@ -86,12 +107,14 @@ export function startChannels() {
   });
   // Opening a session, or another workspace, leaves the channel.
   useStore.subscribe((s, p) => {
-    if ((s.selected !== p.selected || s.workspace !== p.workspace) && useChannels.getState().open) useChannels.setState({ open: null });
+    const c = useChannels.getState();
+    if ((s.selected !== p.selected || s.workspace !== p.workspace) && (c.open || c.inbox)) useChannels.setState({ open: null, inbox: null });
   });
   // So does a team page.
   useTeam.subscribe((s, p) => {
     const page = s.open || s.overview || s.wiki;
-    if (page && !(p.open || p.overview || p.wiki) && useChannels.getState().open) useChannels.setState({ open: null });
+    const c = useChannels.getState();
+    if (page && !(p.open || p.overview || p.wiki) && (c.open || c.inbox)) useChannels.setState({ open: null, inbox: null });
   });
   // As the team does: the hosts the store keeps, connected now or later.
   useStore.subscribe((s, p) => {

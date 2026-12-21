@@ -62,7 +62,7 @@ export function postActions(p: Post, archived: boolean): { options: string[]; an
   if (archived) return none;
   // The user answers only what is asked of nobody in particular, as the daemon does.
   if ((p.kind === "ask" || p.kind === "blocker") && !p.answer && !(p.to ?? []).length && p.author.kind !== "user") {
-    return { options: p.options ?? [], answer: p.kind === "ask", decide: false };
+    return { options: p.options ?? [], answer: true, decide: false };
   }
   if (p.kind === "decision" && p.decision?.state === "proposed") return { ...none, decide: true };
   return none;
