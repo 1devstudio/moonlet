@@ -1271,6 +1271,48 @@ mod tests {
             }
         }
 
+        /// The chat-start race: the home makes an empty `MEMORY.md` the head
+        /// never saw, stamped after another host's text of it. The empty
+        /// file is no file at all, not an edit: it is not offered, and the
+        /// text is written over it with nothing set aside and no mark.
+        #[test]
+        fn an_empty_memory_md_the_head_never_saw_is_no_edit_and_the_incoming_text_is_written_over_it() {
+            let memory = format!("{ID}/memory/MEMORY.md");
+            let mut c = Central::new();
+            let mut air = Host::new("air.cccccc", authors("air", "book", &["book"]));
+            let mut book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+            let at = now();
+            air.write(&memory, "- Prefers short PRs.\n");
+            air.round_at(&mut c, at).unwrap();
+            book.write(&memory, "");
+            book.round_at(&mut c, at + 1_000).unwrap();
+            assert_eq!(c.paths(), [memory.clone()]);
+            assert_eq!(book.read(&memory).as_deref(), Some("- Prefers short PRs.\n"));
+        }
+
+        /// A `MEMORY.md` the head has seen with text, cleared on the home
+        /// after an edit on another host: the clear is an edit, the later
+        /// stamp wins, and the other host's edit is set aside as ever.
+        #[test]
+        fn a_memory_md_the_head_saw_cleared_after_an_edit_elsewhere_wins_and_the_edit_is_set_aside() {
+            let memory = format!("{ID}/memory/MEMORY.md");
+            let mut c = Central::new();
+            let mut air = Host::new("air.cccccc", authors("air", "book", &["book"]));
+            let mut book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+            let at = now();
+            book.write(&memory, "- Prefers short PRs.\n");
+            book.round_at(&mut c, at).unwrap();
+            air.round_at(&mut c, at).unwrap();
+            air.write(&memory, "- air's edit\n");
+            air.round_at(&mut c, at + 1_000).unwrap();
+            book.write(&memory, "");
+            book.round_at(&mut c, at + 2_000).unwrap();
+            assert_eq!(c.head.files[&memory].blob, Some(sha(b"")));
+            let copies: Vec<Option<Blob>> = c.head.files.iter().filter(|(p, _)| p.starts_with(&format!("{ID}/conflicts/"))).map(|(_, v)| v.blob).collect();
+            assert_eq!(copies, [Some(sha(b"- air's edit\n"))]);
+            assert!(book.read(&memory).unwrap().starts_with("> **Changed on two hosts.**"), "{:?}", book.read(&memory));
+        }
+
         /// A file a purge reaches that cannot be removed stops the round,
         /// and the error names the team folder, not the wiki.
         #[test]
