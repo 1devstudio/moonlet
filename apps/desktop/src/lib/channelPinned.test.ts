@@ -23,6 +23,7 @@ describe("a channel's pinned state (X146)", () => {
       task: "SAN-3",
       decisions: [post("d1", "decision", "bob", "Keep the index in Postgres.", { decision: { state: "recorded", by: { kind: "user" }, at: 39_720_000 } }), post("d2", "decision", null, "Ship behind a flag.", { decision: { state: "recorded", by: { kind: "user" }, at: 39_720_000 } })],
       open: [post("a1", "ask", "bob", "Include archived tasks?"), post("b1", "blocker", "noa", "Staging is down.", { to: ["bob"] })],
+      spent_today: 4.125,
     };
     expect(pinnedGroups(pinned, nameOf, time)).toEqual({
       goal: "Filter board search by state and owner.",
@@ -34,8 +35,9 @@ describe("a channel's pinned state (X146)", () => {
         { id: "a1", kind: "Ask", text: "Include archived tasks?", line: "Bob asked you", yours: true },
         { id: "b1", kind: "Blocker", text: "Staging is down.", line: "Noa asked Bob", yours: false },
       ],
+      spend: "$4.13 today",
     });
-    expect(pinnedGroups({ ...pinned, goal: "", decisions: [], open: [] }, nameOf, time)).toEqual({ goal: "No goal yet.", decisions: [], open: [] });
+    expect(pinnedGroups({ ...pinned, goal: "", decisions: [], open: [], spent_today: 0 }, nameOf, time)).toEqual({ goal: "No goal yet.", decisions: [], open: [], spend: "Nothing today" });
     // The user's own question is not the user's to answer.
     expect(pinnedGroups({ ...pinned, open: [post("a2", "ask", null, "Who owns the empty state?"), post("a3", "ask", null, "Ready?", { to: ["noa"] })] }, nameOf, time).open).toEqual([
       { id: "a2", kind: "Ask", text: "Who owns the empty state?", line: "You asked", yours: false },

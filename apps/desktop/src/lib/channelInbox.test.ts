@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { digestLines, inboxGroups } from "./channelInbox";
+import { digestLines, digestSpend, inboxGroups } from "./channelInbox";
 import type { ChannelRow, Post, Project } from "./protocol";
 
 const p = (id: string, name: string): Project => ({ id, name, path: `/${name}`, base_branch: "main" });
@@ -43,6 +43,15 @@ describe("the Inbox (X146)", () => {
         { channel: "c1", slug: "team-wiki", projects: "jaunt", items: [ask], permissions: [] },
       ],
     });
+  });
+
+  it("the digest says what yesterday cost", () => {
+    const digest = { workspace: "personal", day: "2026-12-22", at: 1, lines: [] };
+    expect(digestSpend({ ...digest, spent: 12, spent_in: 3 })).toBe("Spend · $12 across 3 channels yesterday");
+    expect(digestSpend({ ...digest, spent: 0.25, spent_in: 1 })).toBe("Spend · $0.25 in 1 channel yesterday");
+    expect(digestSpend({ ...digest, spent: 0, spent_in: 0 })).toBeNull();
+    // One from a daemon that did not count it.
+    expect(digestSpend(digest)).toBeNull();
   });
 
   it("the digest's lines say where", () => {

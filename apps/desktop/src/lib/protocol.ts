@@ -1339,6 +1339,27 @@ export interface ChannelPinned {
   decisions: Post[];
   /** Asks and Blockers not answered yet, to the user or to a teammate. */
   open: Post[];
+  /** What its chats and sessions cost today, in dollars. */
+  spent_today?: number;
+  /** The linked task, then those its teammates made or work on. */
+  tasks?: ChannelTaskRow[];
+}
+
+/** Where the work on a channel's task is (X145), beside its board state. */
+export type WorkState = "waiting" | "ready" | "claimed" | "blocked" | "completed" | "failed" | "canceled";
+
+export interface ChannelTaskRow {
+  /** Its connection and key, or the key alone when no board has it. */
+  id: string;
+  key: string;
+  title: string;
+  /** The teammate that works on it, else the one that made it. */
+  owner?: string | null;
+  /** The tasks it waits for, by id. */
+  after?: string[];
+  state: WorkState;
+  /** The channel's session on it. */
+  session?: string | null;
 }
 
 /** A workspace's daily digest of its channels (X145), made at 8:00. */
@@ -1349,6 +1370,9 @@ export interface ChannelDigest {
   at: number;
   /** One per channel active, created or closed since the last digest. */
   lines: { channel: string; slug: string; text: string }[];
+  /** What its channels cost the day before, in dollars, and how many of them cost anything. */
+  spent?: number;
+  spent_in?: number;
 }
 
 /** What `channel.close` returns (X145). */

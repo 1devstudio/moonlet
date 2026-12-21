@@ -4,7 +4,7 @@
 import { Inbox } from "lucide-react";
 import { useState } from "react";
 import { postActions } from "../lib/channelFeed";
-import { digestLines, inboxGroups } from "../lib/channelInbox";
+import { digestLines, digestSpend, inboxGroups } from "../lib/channelInbox";
 import { answerPost, channelsOf, decidePost, openChannel, openInbox, useChannels } from "../lib/channelStore";
 import type { ChannelRow, Post } from "../lib/protocol";
 import { useStore } from "../lib/store";
@@ -40,6 +40,7 @@ export function ChannelInbox({ host, workspace }: { host: string; workspace: str
   const team = useTeam((s) => teamOf(s, host));
   const nameOf = (id: string) => team.find((t) => t.id === id)?.name ?? "A former teammate";
   const lines = digest ? digestLines(digest, rows, projects) : [];
+  const spend = digest ? digestSpend(digest) : null;
   return (
     <div className="flex h-full flex-col overflow-hidden rounded-[10px] bg-bg">
       <header data-tauri-drag-region="deep" aria-label="Inbox" className="drag flex h-ui-44 shrink-0 items-baseline gap-3 px-4 pt-3">
@@ -48,7 +49,7 @@ export function ChannelInbox({ host, workspace }: { host: string; workspace: str
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex max-w-[760px] flex-col gap-5 px-4 py-4">
-          {digest && lines.length > 0 && (
+          {digest && (lines.length > 0 || spend) && (
             <section aria-label="Digest" className="rounded-[10px] border border-border bg-panel p-3">
               <div className="pb-2 ui-text-12 text-muted">
                 Digest · {new Date(digest.at).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })} · {time(digest.at)}
@@ -67,6 +68,7 @@ export function ChannelInbox({ host, workspace }: { host: string; workspace: str
                   </li>
                 ))}
               </ul>
+              {spend && <div className="pt-2 ui-text-12 text-muted">{spend}</div>}
             </section>
           )}
           {groups.length === 0 && <div className="py-10 text-center ui-text-13 text-faint">Nothing waits for you.</div>}

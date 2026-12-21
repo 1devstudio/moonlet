@@ -1,4 +1,5 @@
 import type { ChannelDigest, ChannelPermission, ChannelRow, Post, Project } from "./protocol";
+import { dollars } from "./team";
 
 /** What waits for the user, as the daemon's needs-you: an unanswered Ask or Blocker a teammate put to nobody in particular, or a proposed Decision. */
 const waitsForYou = (p: Post) => ((p.kind === "ask" || p.kind === "blocker") && !(p.to ?? []).length && !p.answer && p.author.kind !== "user") || p.decision?.state === "proposed";
@@ -14,6 +15,13 @@ export function inboxGroups(rows: readonly ChannelRow[], posts: Record<string, r
     .filter((g) => g.items.length + g.permissions.length > 0)
     .sort((a, b) => latest(b) - latest(a));
   return { count: groups.reduce((n, g) => n + g.items.length + g.permissions.length, 0), groups };
+}
+
+/** What the digest says yesterday cost, or null when nothing did. */
+export function digestSpend(d: ChannelDigest): string | null {
+  if (!d.spent) return null;
+  const n = d.spent_in ?? 1;
+  return `Spend · ${dollars(d.spent)} ${n === 1 ? "in 1 channel" : `across ${n} channels`} yesterday`;
 }
 
 /** The digest's lines with where each is: "jaunt, reblnc · #team-wiki"; a channel this Mac no longer lists keeps its slug and opens nothing. */

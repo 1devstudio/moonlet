@@ -12,6 +12,7 @@ import { cx } from "../lib/cx";
 import type { ChannelPermission, Post, PostKind } from "../lib/protocol";
 import { selectSession, sesKey, sessionState, useStore } from "../lib/store";
 import { channelAgents, channelChanges, diffText, taskChip } from "../lib/channelPanel";
+import { channelTaskDetail, channelTaskList, type LinkedTask } from "../lib/channelTasks";
 import { setMode } from "../lib/mode";
 import { placedTasks, useTasks } from "../lib/tasksStore";
 import { archivedLine, channelBars, channelSessions, closeView, inviteMenu, type ChannelSessionRow } from "../lib/channels";
@@ -81,6 +82,8 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
   const [text, setText] = useState("");
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [panel, setPanel] = useState(true);
+  const [tab, setTab] = useState<PanelTab>("channel");
+  const [task, setTask] = useState<string | null>(null);
   const [held, setHeld] = useState<File[]>([]);
   const [refused, setRefused] = useState<{ file: File; why: string }[]>([]);
   const [sending, setSending] = useState(false);
@@ -466,16 +469,22 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
             </div>
           )}
         </div>
-        {panel && pinned && <ChannelPanel host={host} id={id} pinned={pinned} nameOf={nameOf} archived={archived} />}
+        {panel && pinned && <ChannelPanel host={host} id={id} pinned={pinned} nameOf={nameOf} archived={archived} tab={tab} setTab={setTab} task={task} setTask={setTask} />}
       </div>
     </div>
   );
 }
 
+type PanelTab = "channel" | "sessions" | "agents" | "changes";
+
 /** The right panel's Channel tab: the goal, which the user edits, the recorded Decisions and the open questions. */
-function ChannelPanel({ host, id, pinned, nameOf, archived }: { host: string; id: string; pinned: import("../lib/protocol").ChannelPinned; nameOf: (id: string) => string; archived: boolean }) {
+function ChannelPanel({ host, id, pinned, nameOf, archived, tab, setTab, task, setTask }: { tab: PanelTab; setTab: (t: PanelTab) => void; task: string | null; setTask: (id: string | null) => void; host: string; id: string; pinned: import("../lib/protocol").ChannelPinned; nameOf: (id: string) => string; archived: boolean }) {
   const [editing, setEditing] = useState<string | null>(null);
-  const [tab, setTab] = useState<"channel" | "sessions" | "agents" | "changes">("channel");
+  const row = useChannels((s) => channelsOf(s, host).find((r) => r.id === id));
+  const data = useTasks((s) => (row ? s.data[`${host}/${row.workspace}`] : undefined));
+  const known = data ? [...placedTasks(data), ...(data.linked ?? [])] : [];
+  const list = channelTaskList(pinned.tasks ?? [], known, nameOf);
+  const detail = task ? channelTaskDetail(task, pinned.tasks ?? [], known, nameOf) : null;
   const all = useStore((s) => s.sessions[host]) ?? NO_SESSIONS;
   const projects = useStore((s) => s.projects[host]) ?? [];
   const states = useStore(useShallow((s) => Object.fromEntries(all.map((x) => [x.id, sessionState(s, host, x.id)]))));
@@ -492,6 +501,78 @@ function ChannelPanel({ host, id, pinned, nameOf, archived }: { host: string; id
       {extra}
     </div>
   );
+  if (task && detail) {
+    const asks = (row?.permissions ?? []).filter((p) => p.session === detail.session);
+    const links = (label: string, all: LinkedTask[]) =>
+      all.length > 0 && (
+        <section aria-label={label}>
+          {heading(label)}
+          {all.map((l) => (
+            <button key={l.id} disabled={!l.open} className="flex w-full flex-col items-start rounded-md px-2 py-1.5 text-left enabled:hover:bg-tab-hover" onClick={() => setTask(l.id)}>
+              <span className="ui-text-13 text-fg">
+                {l.key} {l.title}
+              </span>
+              <span className="ui-text-12 text-faint">{l.state}</span>
+            </button>
+          ))}
+        </section>
+      );
+    return (
+      <aside aria-label={`Task ${detail.key}`} className="flex w-[320px] shrink-0 flex-col gap-5 overflow-y-auto border-l border-border px-4 py-3">
+        <div className="flex items-center gap-1.5">
+          <Button size="sm" variant="ghost" onClick={() => setTask(null)}>
+            Back
+          </Button>
+          {detail.onBoard && (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="ml-auto"
+              onClick={() => {
+                useTasks.setState({ selected: task });
+                setMode("tasks");
+              }}
+            >
+              Open on board
+            </Button>
+          )}
+        </div>
+        <div>
+          <div className="ui-text-12 text-muted">
+            {detail.key} · from #{row?.slug}
+          </div>
+          <h2 className="ui-text-14 font-semibold text-fg">{detail.title}</h2>
+        </div>
+        <dl className="grid grid-cols-[72px_1fr] gap-y-1 ui-text-13">
+          <dt className="text-muted">Work</dt>
+          <dd className={detail.work === "Blocked" ? "text-blocked" : "text-fg"}>{detail.work}</dd>
+          {detail.board && (
+            <>
+              <dt className="text-muted">Board</dt>
+              <dd className="text-fg">{detail.board}</dd>
+            </>
+          )}
+          {detail.owner && (
+            <>
+              <dt className="text-muted">Owner</dt>
+              <dd className="text-fg">{detail.owner}</dd>
+            </>
+          )}
+        </dl>
+        {asks.map((p) => (
+          <ChannelAsk key={`${p.terminal}:${p.ask.id}`} host={host} p={p} author={p.teammate ? nameOf(p.teammate) : "Your session"} />
+        ))}
+        {links("Depends on", detail.dependsOn)}
+        {links("Blocks", detail.blocks)}
+        {detail.description && (
+          <section aria-label="Description">
+            {heading("Description")}
+            <Markdown text={detail.description} kind="task" />
+          </section>
+        )}
+      </aside>
+    );
+  }
   return (
     <aside aria-label="Channel panel" className="flex w-[320px] shrink-0 flex-col gap-5 overflow-y-auto border-l border-border px-4 py-3">
       <div role="tablist" aria-label="Channel panel" className="flex gap-1">
@@ -596,6 +677,27 @@ function ChannelPanel({ host, id, pinned, nameOf, archived }: { host: string; id
             </div>
           );
         })}
+      </section>
+      {list.rows.length > 0 && (
+        <section aria-label="Tasks">
+          {heading(`Tasks · ${list.summary}`)}
+          {list.rows.map((t) => (
+            <button key={t.id} className="flex w-full flex-col items-start gap-0.5 rounded-md px-2 py-1.5 text-left hover:bg-tab-hover" onClick={() => setTask(t.id)}>
+              <span className="ui-text-13 text-fg">
+                <span className="text-muted">{t.key}</span> {t.title}
+              </span>
+              <span className="ui-text-12 text-faint">
+                {t.owner && `${t.owner} · `}
+                <span className={t.needsYou ? "text-blocked" : ""}>{t.work}</span>
+                {t.board && ` · ${t.board}`}
+              </span>
+            </button>
+          ))}
+        </section>
+      )}
+      <section aria-label="Spend">
+        {heading("Spend")}
+        <p className="ui-text-13 text-muted">{g.spend}</p>
       </section>
         </>
       )}
