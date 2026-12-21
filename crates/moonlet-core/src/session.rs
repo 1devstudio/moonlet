@@ -913,6 +913,10 @@ impl SessionManager {
     /// workspace's, and each of its teammates must be the workspace's and
     /// may work in one of them.
     pub fn channel_create(&self, req: methods::ChannelCreate) -> Result<moonlet_proto::types::Channel> {
+        self.create_channel(req, moonlet_proto::types::Author::User)
+    }
+
+    fn create_channel(&self, req: methods::ChannelCreate, by: moonlet_proto::types::Author) -> Result<moonlet_proto::types::Channel> {
         self.check_team_projects(&req.workspace, &req.projects)?;
         for id in &req.teammates {
             let mate = self.team.get(id).filter(|m| m.workspace == req.workspace).with_context(|| format!("no teammate {id} in this workspace"))?;
@@ -920,7 +924,7 @@ impl SessionManager {
                 bail!("{} can't work in {}", mate.name, self.project_names(&req.projects).join(" or "));
             }
         }
-        let c = self.channels.create(req, moonlet_proto::types::Author::User, new_id(), now_ms())?;
+        let c = self.channels.create(req, by, new_id(), now_ms())?;
         self.emit_channel(&c);
         Ok(c)
     }
@@ -1108,6 +1112,46 @@ impl SessionManager {
         self.emit_post(&c, &post);
         self.wake_asker(&c, &post, bin);
         Ok(post)
+    }
+
+    /// The chat of teammate `t` reads channel `req.channel` (X145): the
+    /// posts after `req.since`, or the last 50, as its channel chat would
+    /// read them.
+    pub fn channel_teammate_read(&self, t: TerminalId, token: &str, req: methods::ChannelTeammateRead) -> Result<Vec<String>> {
+        let me = self.teammate_proven(t, token)?;
+        let c = self.teammate_channel(&me, &req.channel)?;
+        let posts = match req.since {
+            Some(n) => self.channels.read(&c.id, None, &[], CHANNEL_PAGE_MAX)?.into_iter().filter(|p| p.seq > n).collect(),
+            None => self.channels.read(&c.id, None, &[], CHANNEL_PAGE)?,
+        };
+        Ok(posts.iter().map(|p| self.post_message(&c, p, &me.id)).collect())
+    }
+
+    /// The chat of teammate `t` creates a channel in its workspace (X145),
+    /// with itself in it: of projects it may work in and teammates of its
+    /// workspace, both by name.
+    pub fn channel_teammate_create(&self, t: TerminalId, token: &str, req: methods::ChannelTeammateCreate) -> Result<moonlet_proto::types::Channel> {
+        let me = self.teammate_proven(t, token)?;
+        let mine = self.projects_for_teammate(&me);
+        let held = self.workspace_project_names(&me.workspace);
+        let mut projects = Vec::new();
+        for name in &req.projects {
+            let name = name.trim();
+            match mine.iter().find(|p| p.name.eq_ignore_ascii_case(name)) {
+                Some(p) => projects.push(p.id.clone()),
+                None if held.iter().any(|h| h.eq_ignore_ascii_case(name)) => bail!("{} may not work in {name}", me.name),
+                None => bail!("no project {name} in this workspace"),
+            }
+        }
+        let mut teammates = vec![me.id.clone()];
+        for name in &req.teammates {
+            let m = self.teammate_named(&me.workspace, name.trim())?;
+            if !teammates.contains(&m.id) {
+                teammates.push(m.id);
+            }
+        }
+        let made = methods::ChannelCreate { workspace: me.workspace.clone(), name: req.name, projects, goal: req.goal, teammates, task: req.task };
+        self.create_channel(made, moonlet_proto::types::Author::Teammate { id: me.id })
     }
 
     /// Channel `slug` of `me`'s workspace, refused unless `me` is in it.
@@ -8825,6 +8869,47 @@ done
         assert_eq!(d.lines.iter().map(|l| (l.slug.as_str(), l.text.as_str())).collect::<Vec<_>>(), [("board-search", "created by you")]);
         assert_eq!(mgr.make_digests(now + 60_000, nine), 0, "once a day");
         assert_eq!(mgr.channel_digest("nope").unwrap_err().to_string(), "no such workspace");
+    }
+
+    /// X145: from its chat a teammate reads the channels it is in, as its
+    /// channel chat would read the posts, and creates channels in its own
+    /// workspace and projects, with itself in them.
+    #[tokio::test]
+    async fn a_teammate_reads_and_creates_channels_from_its_chat() {
+        use moonlet_proto::types::Author;
+        let (repo, _home, mgr, _chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        let hire = |name: &str, role: &str| mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: name.into(), role: role.into(), ..Default::default() }).unwrap();
+        let (bob, noa, marvin) = (hire("Bob", "Senior engineer"), hire("Noa", "QA"), hire("Marvin", "Designer"));
+        let c = mgr.channel_create(methods::ChannelCreate { workspace: ws.clone(), name: "Board search".into(), projects: vec![r.id.clone()], goal: String::new(), teammates: vec![bob.id.clone()], task: None }).unwrap();
+        for text in ["First", "@Bob second"] {
+            mgr.channel_post(methods::ChannelPost { id: c.id.clone(), text: text.into(), kind: None, to: vec![], options: vec![], files: vec![] }, bin).unwrap();
+        }
+        let bobs = mgr.terminals.list().into_iter().find(|i| i.chat).unwrap().id;
+        let token = mgr.team.token(&bob.id).unwrap();
+
+        let read = |t: TerminalId, token: &str, since: Option<u64>| mgr.channel_teammate_read(t, token, methods::ChannelTeammateRead { terminal: t, token: String::new(), channel: "#board-search".into(), since });
+        assert_eq!(read(bobs, &token, Some(1)).unwrap(), ["#board-search · post 2 · the user:\n\n> @Bob second"]);
+        assert_eq!(read(bobs, &token, None).unwrap().len(), 2);
+        assert_eq!(read(bobs, "guess", None).unwrap_err().to_string(), "this is not Bob's chat");
+        let marvins = mgr.teammate_chat(&marvin.id, bin).unwrap();
+        assert_eq!(read(marvins, &mgr.team.token(&marvin.id).unwrap(), None).unwrap_err().to_string(), "Marvin is not in #board-search");
+
+        let create = |name: &str, projects: &[&str], teammates: &[&str]| methods::ChannelTeammateCreate {
+            terminal: bobs,
+            token: String::new(),
+            name: name.into(),
+            projects: projects.iter().map(|p| p.to_string()).collect(),
+            goal: "Test board search end to end.".into(),
+            teammates: teammates.iter().map(|t| t.to_string()).collect(),
+            task: Some("SAN-9".into()),
+        };
+        let made = mgr.channel_teammate_create(bobs, &token, create("Search QA", &[&r.name], &["Noa"])).unwrap();
+        assert_eq!((made.slug.as_str(), made.created_by.clone(), made.teammates.clone()), ("search-qa", Author::Teammate { id: bob.id.clone() }, vec![bob.id.clone(), noa.id.clone()]));
+        assert_eq!(mgr.channel_teammate_create(bobs, &token, create("Elsewhere", &["nope"], &[])).unwrap_err().to_string(), "no project nope in this workspace");
+        assert_eq!(mgr.channel_teammate_create(bobs, &token, create("Search QA", &[&r.name], &[])).unwrap_err().to_string(), "#search-qa already exists");
     }
 
     /// X131: a session the user took over is the user's own, and the

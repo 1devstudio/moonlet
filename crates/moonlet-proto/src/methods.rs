@@ -161,6 +161,12 @@ pub const CHANNEL_POST: &str = "channel.post";
 /// [`ChannelTeammatePost`] → `Post`: a teammate's chat posts in a channel
 /// it is in (X145).
 pub const CHANNEL_TEAMMATE_POST: &str = "channel.teammate_post";
+/// [`ChannelTeammateRead`] → the posts as text: a teammate's chat reads a
+/// channel it is in (X145).
+pub const CHANNEL_TEAMMATE_READ: &str = "channel.teammate_read";
+/// [`ChannelTeammateCreate`] → `Channel`: a teammate's chat creates a
+/// channel in its workspace, with itself in it (X145).
+pub const CHANNEL_TEAMMATE_CREATE: &str = "channel.teammate_create";
 /// [`ChannelTeammateAnswer`] → `Post`: a teammate's chat answers an Ask or a
 /// Blocker addressed to it (X145).
 pub const CHANNEL_TEAMMATE_ANSWER: &str = "channel.teammate_answer";
@@ -2512,6 +2518,37 @@ pub struct ChannelTeammatePost {
     pub to: Vec<String>,
     #[serde(default)]
     pub options: Vec<String>,
+}
+
+/// A teammate's chat reads a channel it is in (X145).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelTeammateRead {
+    pub terminal: TerminalId,
+    #[serde(default)]
+    pub token: String,
+    /// The channel's slug, with or without the `#`.
+    pub channel: String,
+    /// Only the posts after this sequence number; the last 50 without it.
+    #[serde(default)]
+    pub since: Option<u64>,
+}
+
+/// A teammate's chat creates a channel (X145).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelTeammateCreate {
+    pub terminal: TerminalId,
+    #[serde(default)]
+    pub token: String,
+    pub name: String,
+    /// Projects of the workspace it may work in, by name.
+    pub projects: Vec<String>,
+    #[serde(default)]
+    pub goal: String,
+    /// Other teammates of the workspace, by name; the creator is added.
+    #[serde(default)]
+    pub teammates: Vec<String>,
+    #[serde(default)]
+    pub task: Option<String>,
 }
 
 /// A teammate's chat answers an Ask or a Blocker addressed to it (X145).

@@ -214,6 +214,29 @@ enum ChannelAction {
         option: Option<String>,
         text: Vec<String>,
     },
+    /// Read a channel you are in: the last 50 posts, or those after --since.
+    Read {
+        channel: String,
+        /// A post number; only the posts after it.
+        #[arg(long)]
+        since: Option<u64>,
+    },
+    /// Create a channel; you are its first teammate.
+    Create {
+        #[arg(long)]
+        name: String,
+        /// Projects of the workspace you may work in, comma separated.
+        #[arg(long, value_delimiter = ',', required = true)]
+        projects: Vec<String>,
+        #[arg(long, default_value = "")]
+        goal: String,
+        /// Other teammates to invite, by name, comma separated.
+        #[arg(long, value_delimiter = ',')]
+        teammates: Vec<String>,
+        /// The task this channel is for.
+        #[arg(long)]
+        task: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1292,6 +1315,22 @@ async fn run(cmd: Cmd, socket: PathBuf) -> Result<()> {
                     let req = methods::ChannelTeammateAnswer { terminal, token, channel, post, option, text };
                     let done: moonlet_proto::types::Post = c.request(methods::CHANNEL_TEAMMATE_ANSWER, req).await.map_err(plain)?;
                     println!("Answered post {}.", done.seq);
+                }
+                ChannelAction::Read { channel, since } => {
+                    let req = methods::ChannelTeammateRead { terminal, token, channel, since };
+                    let posts: Vec<String> = c.request(methods::CHANNEL_TEAMMATE_READ, req).await.map_err(plain)?;
+                    if posts.is_empty() {
+                        println!("No posts.");
+                    } else {
+                        println!("{}", posts.join("\n\n"));
+                    }
+                }
+                ChannelAction::Create { name, projects, goal, teammates, task } => {
+                    let projects = projects.into_iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+                    let teammates = teammates.into_iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+                    let req = methods::ChannelTeammateCreate { terminal, token, name, projects, goal, teammates, task };
+                    let made: moonlet_proto::types::Channel = c.request(methods::CHANNEL_TEAMMATE_CREATE, req).await.map_err(plain)?;
+                    println!("Created #{}.", made.slug);
                 }
             }
         }

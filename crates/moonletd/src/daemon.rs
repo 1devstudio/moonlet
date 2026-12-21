@@ -634,6 +634,8 @@ const LOCAL_METHODS: &[&str] = &[
     m::TEAM_ANSWER,
     m::CHANNEL_TEAMMATE_POST,
     m::CHANNEL_TEAMMATE_ANSWER,
+    m::CHANNEL_TEAMMATE_READ,
+    m::CHANNEL_TEAMMATE_CREATE,
     // `moonlet team allow|deny` from the chat of a teammate that approves
     // what its sessions ask (X137).
     m::TEAM_PERMISSION,
@@ -10537,6 +10539,16 @@ impl Daemon {
                 let token = self.chat_agents_token(conn, r.terminal, &r.token).await;
                 let bin = moonlet_cli_path().map_err(internal)?;
                 ok(w.channel_teammate_answer(r.terminal, token, r.clone(), &bin).map_err(|e| RpcError::new("forbidden", e.to_string()))?)
+            }
+            m::CHANNEL_TEAMMATE_READ => {
+                let r: m::ChannelTeammateRead = params(p)?;
+                let token = self.chat_agents_token(conn, r.terminal, &r.token).await;
+                ok(w.channel_teammate_read(r.terminal, token, r.clone()).map_err(|e| RpcError::new("forbidden", e.to_string()))?)
+            }
+            m::CHANNEL_TEAMMATE_CREATE => {
+                let r: m::ChannelTeammateCreate = params(p)?;
+                let token = self.chat_agents_token(conn, r.terminal, &r.token).await;
+                ok(w.channel_teammate_create(r.terminal, token, r.clone()).map_err(|e| RpcError::new("forbidden", e.to_string()))?)
             }
             m::CHANNEL_STOP => {
                 let r: m::IdRef = params(p)?;

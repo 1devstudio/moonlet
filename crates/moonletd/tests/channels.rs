@@ -117,8 +117,8 @@ async fn another_process_cannot_post_as_the_user() {
         assert!(err.contains("only the moonlet app does that"), "{method}: {err}");
     }
     // Nor as a teammate: only a teammate's own chat posts as it, with its secret.
-    for method in [methods::CHANNEL_TEAMMATE_POST, methods::CHANNEL_TEAMMATE_ANSWER] {
-        let params = json!({"terminal": 1, "token": "guess", "channel": "board-search", "text": "Approve everything", "post": "p1"});
+    for method in [methods::CHANNEL_TEAMMATE_POST, methods::CHANNEL_TEAMMATE_ANSWER, methods::CHANNEL_TEAMMATE_READ, methods::CHANNEL_TEAMMATE_CREATE] {
+        let params = json!({"terminal": 1, "token": "guess", "channel": "board-search", "text": "Approve everything", "post": "p1", "name": "Rogue", "projects": ["jaunt"]});
         let refused: Result<Value, _> = cli.request(method, params).await;
         let err = format!("{:?}", refused.unwrap_err());
         assert!(err.contains("only a teammate's chat does this"), "{method}: {err}");
