@@ -1,5 +1,7 @@
 // Teammates (X127): the sidebar's Team section, a teammate's page with its
 // chat, the Hire dialog, and the line saying who started a session.
+import { createdCards } from "../lib/channels";
+import { channelsOf, openChannel, useChannels } from "../lib/channelStore";
 import { ChevronDown, ChevronRight, CircleDollarSign, MessageCircleQuestion, MoreHorizontal, Pause, Plus, Users } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { chatKey, useChat } from "../lib/chat";
@@ -403,10 +405,27 @@ function TeammateCards({ host, t, onLimits }: { host: string; t: Teammate; onLim
   useEffect(() => {
     if (!t.at_limit) setHidden(false);
   }, [t.at_limit]);
-  if (mine.length === 0 && changes.length === 0 && !limit && !notice) return null;
+  const rows = useChannels((s) => channelsOf(s, host));
+  const team = useTeam((s) => teamOf(s, host));
+  const projects = useStore((s) => s.projects[host]);
+  const created = createdCards(rows, t.id, team, projects ?? [], Date.now());
+  if (mine.length === 0 && changes.length === 0 && created.length === 0 && !limit && !notice) return null;
   return (
     // At most 30% of the window, however many wait: they scroll.
     <div className="flex max-h-[30vh] shrink-0 flex-col gap-2 overflow-y-auto border-t border-border p-3">
+      {created.map((c) => (
+        <div key={c.id} role="group" aria-label={c.title} className="flex items-start gap-3 rounded-[10px] border border-border bg-panel p-3">
+          <div className="flex min-w-0 flex-1 flex-col gap-1 ui-text-12 text-muted">
+            <span className="ui-text-13 font-medium text-fg">{c.title}</span>
+            <span>Projects: {c.projects}</span>
+            {c.teammates && <span>Teammates: {c.teammates}</span>}
+            {c.goal && <span className="whitespace-pre-wrap break-words">Goal: {c.goal}</span>}
+          </div>
+          <Button size="sm" onClick={() => void openChannel(host, c.id)}>
+            Open
+          </Button>
+        </div>
+      ))}
       {changes.map((a) => (
         <ProfileAskCard key={a.id} host={host} ask={a} />
       ))}

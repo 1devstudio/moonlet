@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { archivedLine, channelBars, channelRowView, closeView, channelSessionMark, channelSessions, createParams, inviteMenu, inviteOptions, sidebarChannels } from "./channels";
+import { archivedLine, createdCards, channelBars, channelRowView, closeView, channelSessionMark, channelSessions, createParams, inviteMenu, inviteOptions, sidebarChannels } from "./channels";
 import type { AgentState, ChannelRow, Project, Session, Teammate } from "./protocol";
 
 const p = (id: string, name: string): Project => ({ id, name, path: `/${name}`, base_branch: "main" });
@@ -160,5 +160,21 @@ describe("a channel's bars (X146)", () => {
     expect(channelBars(c, team)).toEqual([{ kind: "limit", teammate: "bob", text: "Bob is at its daily limit · $20 of $20 spent today", raise: "Raise to $50 for today", raiseTo: 50 }]);
     // An archived channel wakes nobody: no bars.
     expect(channelBars({ ...c, state: "archived", paused: "runaway" }, team)).toEqual([]);
+  });
+});
+
+describe("a channel a teammate made (X146)", () => {
+  it("shows in its chat for a day, with projects, teammates and goal", () => {
+    const team = [{ id: "bob", name: "Bob" }, { id: "noa", name: "Noa" }] as unknown as Teammate[];
+    const by = { created_by: { kind: "teammate" as const, id: "bob" }, created_at: 1_000 };
+    const rows = [
+      row("c1", "wiki-sync", { ...by, teammates: ["bob", "noa"], goal: "Keep the wiki in sync." }),
+      row("c2", "mine"),
+      row("c3", "noas", { ...by, created_by: { kind: "teammate", id: "noa" } }),
+      row("c4", "closed", { ...by, state: "archived" }),
+    ];
+    const card = { id: "c1", title: "Bob created #wiki-sync for you", projects: "jaunt", teammates: "Bob, Noa", goal: "Keep the wiki in sync." };
+    expect(createdCards(rows, "bob", team, [p("a", "jaunt")], 86_400_999)).toEqual([card]);
+    expect(createdCards(rows, "bob", team, [p("a", "jaunt")], 86_401_000)).toEqual([]);
   });
 });

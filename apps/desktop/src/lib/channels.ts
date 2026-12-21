@@ -128,3 +128,19 @@ export function channelBars(c: Channel, team: readonly Teammate[]): ChannelBar[]
   });
   return [...pause, ...limits];
 }
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** The cards under teammate `mate`'s chat for the active channels it made in the last day: "Bob created #wiki-sync for you". */
+export function createdCards(rows: readonly ChannelRow[], mate: string, team: readonly Teammate[], known: Pick<Project, "id" | "name">[], now: number): { id: string; title: string; projects: string; teammates: string; goal: string }[] {
+  const nameOf = (id: string) => team.find((t) => t.id === id)?.name ?? [];
+  return rows
+    .filter((c) => c.state === "active" && c.created_by.kind === "teammate" && c.created_by.id === mate && now - c.created_at < DAY_MS)
+    .map((c) => ({
+      id: c.id,
+      title: `${team.find((t) => t.id === mate)?.name ?? "A teammate"} created #${c.slug} for you`,
+      projects: c.projects.flatMap((id) => known.find((p) => p.id === id)?.name ?? []).join(", "),
+      teammates: c.teammates.flatMap(nameOf).join(", "),
+      goal: c.goal,
+    }));
+}
