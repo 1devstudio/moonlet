@@ -815,6 +815,27 @@ pub(crate) const PHONE_METHODS: &[&str] = &[
     m::TEAM_WIKI,
     m::TEAM_WIKI_READ,
     m::TEAM_WIKI_SEARCH,
+    // Channels (X147), as the user on the Mac's app: never the
+    // `channel.teammate_*` methods, which are a teammate's chat's.
+    m::CHANNEL_LIST,
+    m::CHANNEL_READ,
+    m::CHANNEL_PINNED,
+    m::CHANNEL_CREATE,
+    m::CHANNEL_UPDATE,
+    m::CHANNEL_POST,
+    m::CHANNEL_ANSWER,
+    m::CHANNEL_DECIDE,
+    m::CHANNEL_MARK_READ,
+    m::CHANNEL_ATTACHMENT,
+    m::CHANNEL_UPLOAD_BEGIN,
+    m::CHANNEL_UPLOAD_PART,
+    m::CHANNEL_UPLOAD_FINISH,
+    m::CHANNEL_STOP,
+    m::CHANNEL_RESUME,
+    m::CHANNEL_SUMMARY,
+    m::CHANNEL_CLOSE,
+    m::CHANNEL_REOPEN,
+    m::CHANNEL_DIGEST,
 ];
 
 /// What a phone's `team.hire` and `team.update` carry (X134): what the
@@ -824,13 +845,17 @@ pub(crate) const PHONE_METHODS: &[&str] = &[
 /// connectors, its projects once hired, and who it is.
 const PHONE_TEAM_HIRE: &[&str] = &["workspace", "name", "role", "instructions", "color", "project_ids", "all_projects"];
 const PHONE_TEAM_UPDATE: &[&str] = &["id", "paused", "routines", "max_sessions", "spend_per_day", "raise_today", "board_changes", "reports_to"];
+/// What a phone's `channel.update` carries (X147): not the channel's
+/// projects, nor a field added later.
+const PHONE_CHANNEL_UPDATE: &[&str] = &["id", "name", "goal", "teammates"];
 
-/// A phone's `team.hire` or `team.update` cut down to what a phone sets;
-/// any other request as it is.
-pub(crate) fn phone_team_params(method: &str, mut p: Value) -> Value {
+/// A phone's `team.hire`, `team.update` or `channel.update` cut down to what
+/// a phone sets; any other request as it is.
+pub(crate) fn phone_params(method: &str, mut p: Value) -> Value {
     let kept = match method {
         m::TEAM_HIRE => PHONE_TEAM_HIRE,
         m::TEAM_UPDATE => PHONE_TEAM_UPDATE,
+        m::CHANNEL_UPDATE => PHONE_CHANNEL_UPDATE,
         _ => return p,
     };
     if let Some(o) = p.as_object_mut() {
@@ -2381,7 +2406,7 @@ impl Daemon {
         if phone_caller(conn) && !PHONE_METHODS.contains(&method) {
             return Err(RpcError::new("forbidden", PHONE_REFUSED));
         }
-        let p = if phone_caller(conn) { phone_team_params(method, p) } else { p };
+        let p = if phone_caller(conn) { phone_params(method, p) } else { p };
         if let Some(r) = self.artifact_call(conn, method, &p) {
             return r;
         }

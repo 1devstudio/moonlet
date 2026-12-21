@@ -62,7 +62,7 @@ The phone shows the channels of X145 with the same abilities as the Mac (X146), 
 
 **What a phone may call**
 
-- [ ] A phone may call `channel.list`, `channel.read`, `channel.pinned`, `channel.create`, `channel.update`, `channel.post`, `channel.answer`, `channel.decide`, `channel.mark_read`, `channel.attachment`, `channel.stop`, `channel.resume`, `channel.summary`, `channel.close`, `channel.reopen`, `channel.digest`. A phone's `channel.update` carries only `name`, `goal` and `teammates`; the daemon drops any other field. (`daemon.rs` › phone allowlist test)
+- [ ] A phone may call `channel.list`, `channel.read`, `channel.pinned`, `channel.create`, `channel.update`, `channel.post`, `channel.answer`, `channel.decide`, `channel.mark_read`, `channel.attachment`, `channel.upload_begin`, `channel.upload_part`, `channel.upload_finish`, `channel.stop`, `channel.resume`, `channel.summary`, `channel.close`, `channel.reopen`, `channel.digest`. A phone's `channel.update` carries only `name`, `goal` and `teammates`; the daemon drops any other field. It hears `channel.changed` and `channel.post`; a paired Mac does not. (`mobile.rs` › `a_phone_reaches_only_what_the_phone_app_sends`, `a_phone_takes_part_in_channels_but_does_not_move_them`)
 
 **The demo**
 
