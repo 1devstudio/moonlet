@@ -429,8 +429,8 @@ pub type Behind = BTreeMap<String, Option<Version>>;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Merged {
     /// The versions that lost to a later change of their path, to be set
-    /// aside by the caller. A delete that loses leaves nothing to set
-    /// aside.
+    /// aside by the caller. A delete or an empty text that loses leaves
+    /// nothing to set aside.
     pub aside: Vec<(String, Version)>,
     /// The paths whose offered stamp was too far ahead, with that stamp:
     /// for the log only. The head keeps the stamp it was taken as.
@@ -584,7 +584,13 @@ fn take_offer(head: &mut Head, offered: &Checked, shape: &Shape, dropped: &BTree
             head.files.insert(path.clone(), v);
             continue;
         }
-        if let Some(l) = loser.filter(|l| l.blob.is_some()) {
+        // An empty text that loses holds nothing to keep: such as the
+        // empty file a chat start makes as another host's text comes in.
+        let empty = || {
+            use sha2::{Digest, Sha256};
+            Blob(Sha256::digest(b"").into())
+        };
+        if let Some(l) = loser.filter(|l| l.blob.is_some() && l.blob != Some(empty())) {
             let of = Aside { page: path.clone(), lost: l.stamp.clone(), cleared: false };
             let copy = Version { stamp: clock.stamp_now(now_ms), blob: l.blob, base: None, of: Some(of) };
             // Seen, as every version the head takes: a member offering it
