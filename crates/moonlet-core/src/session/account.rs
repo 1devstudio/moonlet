@@ -589,18 +589,26 @@ fn set_changed_team(now_log: &Log, log: &mut Log, now: u64, kind: RecordKind, id
         .collect()
 }
 
+/// Each member's name in `log` as it calls itself, by worker id (X71).
+fn names_in(log: &Log) -> Map<String, String> {
+    log.records(MEMBER).into_iter().filter_map(|(name, r)| Some((log_owner(&name)?.to_string(), r.get("name")?.as_str()?.to_string()))).collect()
+}
+
 /// Refuses access field `field` of teammate `t` from host `me` unless it
 /// is the teammate's home or the central host of `log` (X127): its referee,
 /// the one named before while a member linked anew waits for its new one.
 /// Host `me` changes it as that central host only while it is the central
 /// host, `central_here`: linked anew, it is not until it is made so again.
+/// The refusal names each host as the account calls it, else by its id.
 fn may_change_access(log: &Log, me: &str, central_here: bool, t: &TeammateOnLog, field: &str) -> Result<()> {
     let central = referee_of(log).unwrap_or_default();
     if t.home.as_deref() == Some(me) || (central == me && central_here) {
         return Ok(());
     }
-    let home = t.home.as_deref().map_or("no host".to_string(), |h| format!("{h}, {}'s home,", t.name));
-    bail!("only {home} or the central host {central} changes its {field}")
+    let names = names_in(log);
+    let name = |id: &str| names.get(id).cloned().unwrap_or_else(|| id.to_string());
+    let home = t.home.as_deref().map_or("no host".to_string(), |h| format!("{}, {}'s home,", name(h), t.name));
+    bail!("only {home} or the central host {} changes its {field}", name(central))
 }
 
 /// Refuses `boss`, as whom teammate `id` of `workspace` reports to, unless
@@ -2642,12 +2650,7 @@ impl SessionManager {
 
     /// Each member's name as it calls itself, by worker id (X71).
     pub fn member_names(&self) -> Map<String, String> {
-        self.with_log(|log| {
-            log.records(MEMBER)
-                .into_iter()
-                .filter_map(|(name, r)| Some((log_owner(&name)?.to_string(), r.get("name")?.as_str()?.to_string())))
-                .collect()
-        })
+        self.with_log(names_in)
     }
 
     /// Called with the changes this member takes from the others, after
@@ -5169,6 +5172,23 @@ mod tests {
         for m in [&book, &air] {
             assert_eq!(home_of(m, "t1"), (Some("book".into()), 1));
         }
+    }
+
+    /// X127: an access refusal names each host by the name the account
+    /// knows for it, as a teammate's home is shown, and by its worker id
+    /// while the account knows no name for it.
+    #[tokio::test]
+    async fn an_access_refusal_names_the_home_and_the_central_host_by_their_names() {
+        let (_homes, mini, book, air) = moved_account().await;
+        book.name_member("Alex's MacBook Pro");
+        sync_all(&mini, &book, &air);
+        let spend = fields(serde_json::json!({ "spend_per_day": 99.0 }));
+        let e = air.update_teammate_on_log("t1", &spend).unwrap_err();
+        assert_eq!(e.to_string(), "only Alex's MacBook Pro, Mira's home, or the central host mini changes its spend_per_day");
+        mini.name_member("studio-mini");
+        sync_all(&mini, &book, &air);
+        let e = air.update_teammate_on_log("t1", &spend).unwrap_err();
+        assert_eq!(e.to_string(), "only Alex's MacBook Pro, Mira's home, or the central host studio-mini changes its spend_per_day");
     }
 
     /// X127: the central host linked anew, to a central host that has not

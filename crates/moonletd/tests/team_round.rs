@@ -180,7 +180,7 @@ async fn a_synced_team_is_the_same_on_every_host_and_its_access_is_its_homes() {
 
     // 4. What it may spend is its home's and the central host's.
     let e = air.try_call("team.update", json!({ "id": mira.id, "spend_per_day": 5.0 })).await.unwrap_err();
-    assert!(e.contains(&format!("only {BOOK}, Mira's home, or the central host {MINI} changes its spend_per_day")), "{e}");
+    assert!(e.contains(&format!("only {BOOK_NAME}, Mira's home, or the central host studio-mini changes its spend_per_day")), "{e}");
     let e = air.try_call("team.update", json!({ "id": mira.id, "write_dirs": ["/tmp"] })).await.unwrap_err();
     assert!(e.contains(&format!("Mira's write folders are set on its home, {BOOK_NAME}")), "{e}");
     write_into_own_log(&mut air, "teammate_access", &mira.id, "spend_per_day", json!(1)).await;
@@ -278,7 +278,7 @@ async fn a_running_chat_on_its_home_follows_changes_made_on_another_host() {
     })
     .await;
     let e = air.try_call("team.update", json!({ "id": mira.id, "paused": false })).await.unwrap_err();
-    assert!(e.contains(&format!("only {BOOK}, Mira's home, or the central host {MINI} changes its resumed_at")), "{e}");
+    assert!(e.contains(&format!("only {BOOK_NAME}, Mira's home, or the central host studio-mini changes its resumed_at")), "{e}");
     let _: Teammate = book.call("team.update", json!({ "id": mira.id, "paused": false })).await;
     listed_when(&air, &mira.id, "resumed on the Air", |t| !t.paused).await;
 
