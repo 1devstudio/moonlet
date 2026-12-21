@@ -592,9 +592,11 @@ fn set_changed_team(now_log: &Log, log: &mut Log, now: u64, kind: RecordKind, id
 /// Refuses access field `field` of teammate `t` from host `me` unless it
 /// is the teammate's home or the central host of `log` (X127): its referee,
 /// the one named before while a member linked anew waits for its new one.
-fn may_change_access(log: &Log, me: &str, t: &TeammateOnLog, field: &str) -> Result<()> {
+/// Host `me` changes it as that central host only while it is the central
+/// host, `central_here`: linked anew, it is not until it is made so again.
+fn may_change_access(log: &Log, me: &str, central_here: bool, t: &TeammateOnLog, field: &str) -> Result<()> {
     let central = referee_of(log).unwrap_or_default();
-    if t.home.as_deref() == Some(me) || central == me {
+    if t.home.as_deref() == Some(me) || (central == me && central_here) {
         return Ok(());
     }
     let home = t.home.as_deref().map_or("no host".to_string(), |h| format!("{h}, {}'s home,", t.name));
@@ -675,13 +677,13 @@ fn fitting(kind: RecordKind, who: &str, fields: impl IntoIterator<Item = (&'stat
 /// The changes host `me` sets in `log` for teammate `id`'s `fields`,
 /// `(plain, access)` as [`team_changes`] gave them: each that differs from
 /// what counts in `now_log`. Refused, whole, for an access field from a
-/// host that is neither its home nor the central host, or a manager not
-/// on its team.
-fn fields_changed(now_log: &Log, log: &mut Log, me: &str, id: &str, (plain, reach): (Vec<(String, Value)>, Vec<(String, Value)>)) -> Result<Vec<Change>> {
+/// host that is neither its home nor the central host, `central_here`, or
+/// a manager not on its team.
+fn fields_changed(now_log: &Log, log: &mut Log, me: &str, central_here: bool, id: &str, (plain, reach): (Vec<(String, Value)>, Vec<(String, Value)>)) -> Result<Vec<Change>> {
     let team = team_in(now_log);
     let t = team.teammates.iter().find(|t| t.id == id).with_context(|| format!("no teammate {id}"))?;
     if let Some(f) = reach.first().map(|(f, _)| f) {
-        may_change_access(now_log, me, t, f)?;
+        may_change_access(now_log, me, central_here, t, f)?;
     }
     if let Some((_, boss)) = plain.iter().find(|(k, _)| k == "reports_to") {
         check_manager(&team, id, &t.workspace, boss)?;
@@ -708,10 +710,11 @@ fn paused_now(now_log: &Log, log: &mut Log, id: &str) -> Result<Vec<Change>> {
 
 /// The resume of teammate `id` host `me` sets in `log` (X127), none when it
 /// is not paused in `now_log`. It turns spending back on, so it is refused
-/// from a host that is neither its home nor the central host.
-fn resumed_now(now_log: &Log, log: &mut Log, me: &str, id: &str) -> Result<Vec<Change>> {
+/// from a host that is neither its home nor the central host,
+/// `central_here`.
+fn resumed_now(now_log: &Log, log: &mut Log, me: &str, central_here: bool, id: &str) -> Result<Vec<Change>> {
     let t = team_in(now_log).teammates.into_iter().find(|t| t.id == id).with_context(|| format!("no teammate {id}"))?;
-    may_change_access(now_log, me, &t, "resumed_at")?;
+    may_change_access(now_log, me, central_here, &t, "resumed_at")?;
     if !t.paused {
         return Ok(Vec::new());
     }
@@ -1953,11 +1956,12 @@ impl SessionManager {
         let (plain, reach): (serde_json::Map<String, Value>, serde_json::Map<String, Value>) =
             fields.clone().into_iter().partition(|(f, _)| TEAMMATE_FIELDS.contains(&f.as_str()));
         let fields = (team_changes(TEAMMATE, &plain, &fixed)?, team_changes(TEAMMATE_ACCESS, &reach, &fixed)?);
+        let here = self.central_here();
         self.change_team(|now_log, log, me| {
-            let mut changes = fields_changed(now_log, log, me, id, fields)?;
+            let mut changes = fields_changed(now_log, log, me, here, id, fields)?;
             match paused {
                 Some(true) => changes.extend(paused_now(now_log, log, id)?),
-                Some(false) => changes.extend(resumed_now(now_log, log, me, id)?),
+                Some(false) => changes.extend(resumed_now(now_log, log, me, here, id)?),
                 None => {}
             }
             if let Some(given) = routines {
@@ -2024,7 +2028,8 @@ impl SessionManager {
     /// Resumes teammate `id` on the account log (X127). That turns its
     /// spending back on, so only its home and the central host do.
     pub fn resume_on_log(&self, id: &str) -> Result<()> {
-        self.change_team(|now_log, log, me| resumed_now(now_log, log, me, id))
+        let here = self.central_here();
+        self.change_team(|now_log, log, me| resumed_now(now_log, log, me, here, id))
     }
 
     /// Lets teammate `id` go on the account log (X127): a delete, final on
@@ -5163,6 +5168,29 @@ mod tests {
         sync(&mini, &air);
         for m in [&book, &air] {
             assert_eq!(home_of(m, "t1"), (Some("book".into()), 1));
+        }
+    }
+
+    /// X127: the central host linked anew, to a central host that has not
+    /// answered yet, is no central host: it changes no access of a
+    /// teammate homed elsewhere, while the teammate's home still does.
+    /// Made the central host again, it does.
+    #[tokio::test]
+    async fn a_central_host_linked_anew_changes_no_access_of_a_teammate_homed_elsewhere_until_it_is_central_again() {
+        let (_homes, mini, book, air) = moved_account().await;
+        linked_anew(&mini);
+        let e = mini.update_teammate_on_log("t1", &fields(serde_json::json!({ "spend_per_day": 99.0 }))).unwrap_err();
+        assert_eq!(e.to_string(), "only book, Mira's home, or the central host mini changes its spend_per_day");
+        book.update_teammate_on_log("t1", &fields(serde_json::json!({ "spend_per_day": 20.0 }))).unwrap();
+        // The user makes the mini the central host again, as `link.set` does.
+        mini.set_central_here(true);
+        mini.set_central_account(None);
+        mini.referee_permissions(None);
+        sync(&book, &mini);
+        mini.update_teammate_on_log("t1", &fields(serde_json::json!({ "spend_per_day": 30.0 }))).unwrap();
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            assert_eq!(on_log(m, "t1").unwrap().access.spend_per_day, Some(30.0));
         }
     }
 
