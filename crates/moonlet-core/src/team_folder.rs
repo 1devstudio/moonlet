@@ -1246,6 +1246,24 @@ mod tests {
             assert_eq!(air.read(&secret), None);
         }
 
+        /// A file a purge reaches that cannot be removed stops the round,
+        /// and the error names the team folder, not the wiki.
+        #[test]
+        fn a_purge_that_cannot_remove_a_team_file_says_it_stops_the_team_folder() {
+            use std::os::unix::fs::PermissionsExt;
+            let mut c = Central::new();
+            let mut book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+            let secret = note("secret.md");
+            book.write(&secret, "a secret\n");
+            book.round(&mut c).unwrap();
+            purge(&mut c, &secret);
+            let notes = book.root().join(ID).join("notes");
+            std::fs::set_permissions(&notes, std::fs::Permissions::from_mode(0o500)).unwrap();
+            let err = book.round(&mut c).unwrap_err();
+            std::fs::set_permissions(&notes, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(format!("{err:#}"), "a purge cannot remove a page, so this team folder stops syncing until it can: a file of the team folder cannot be removed");
+        }
+
         #[test]
         fn the_folders_step_makes_every_folder_of_the_list_and_no_file() {
             let team = tempfile::tempdir().unwrap();

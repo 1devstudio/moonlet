@@ -1340,7 +1340,7 @@ async fn the_log_warns_once_of_a_purge_that_stops_a_wiki() {
     mode(0o500);
     let warnings = |d: &Daemon| {
         let log = std::fs::read_to_string(d.home.path().join("logs/moonletd.log")).unwrap();
-        let said: Vec<&str> = log.lines().filter(|l| l.contains("WARN") && l.contains("this wiki stops syncing until it can")).collect();
+        let said: Vec<&str> = log.lines().filter(|l| l.contains("WARN") && l.contains("this wiki folder stops syncing until it can")).collect();
         assert!(said.iter().all(|l| l.contains(&format!("workspace={ws}")) && !l.contains(".md")), "{said:?}");
         said.len()
     };
