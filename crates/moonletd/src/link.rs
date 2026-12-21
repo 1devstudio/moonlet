@@ -349,6 +349,9 @@ pub fn should_link(central: bool, needs: LinkNeeds) -> bool {
 /// makes it again.
 const ANSWER_BEFORE_RELINKING: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// A request waiting this long with no answer gets the link made again: the central host's wait for an unreachable member, as `BRING_SILENCE`.
+const NO_ANSWER_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// How often a member catches up with its central host's account, in case
 /// an `account.changed` went missing (X68). `MOONLET_ACCOUNT_RESYNC_MS`
 /// shortens it in tests.
@@ -1481,7 +1484,9 @@ impl WorkerLink {
     /// owns each; any other caller leaves that word to the wake. The link's state is not taken at its word, as a link from
     /// before a sleep can look up long after the central host dropped it:
     /// it proves itself first with a round trip, and one that gives no
-    /// answer within [`ANSWER_BEFORE_RELINKING`] is made again, once.
+    /// answer within [`ANSWER_BEFORE_RELINKING`], and carried nothing
+    /// meanwhile, is made again, once; one still carrying data is asked
+    /// again, unless a request has waited [`NO_ANSWER_LIMIT`] with no answer.
     pub async fn sync_now(self: &Arc<Self>, wait: std::time::Duration, awake: bool) -> bool {
         if self.central_name().is_none() || !self.sessions.has_account() || self.is_cloud() {
             return false;
@@ -1495,6 +1500,7 @@ impl WorkerLink {
             }
             let up = matches!(*self.state.lock().unwrap(), LinkState::Connected { .. });
             if let Some(host) = self.host().filter(|_| up) {
+                let probed = std::time::Instant::now();
                 let proved = tokio::time::timeout(left.min(ANSWER_BEFORE_RELINKING), host.request(m::DAEMON_INFO, Value::Null)).await;
                 match proved {
                     // A link that answers has the rest of the time, however
@@ -1535,7 +1541,12 @@ impl WorkerLink {
                     }
                     // Lost: the link is made again by itself.
                     Ok(Err(_)) => {}
-                    Err(_) if !made_again => {
+                    // A link busy delivering packs is alive, as in the
+                    // central host's pings (X73): the answer waits behind
+                    // them. Only one silent for the whole check is made
+                    // again, or one where a request has waited
+                    // NO_ANSWER_LIMIT with no answer since.
+                    Err(_) if !made_again && (host.silent_for() >= probed.elapsed() || host.unanswered_for() >= NO_ANSWER_LIMIT) => {
                         made_again = true;
                         host.reconnect();
                     }

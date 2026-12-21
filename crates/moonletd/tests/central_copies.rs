@@ -1260,6 +1260,9 @@ async fn agents_not_linked_as(
 /// there. Back up, a MacBook writing on a connection studio-mini closed
 /// meanwhile has it closed, as studio-mini's reset would; or, back on
 /// another network, the connections from before carry nothing ever again.
+/// Back up on the same network, a connection that lost bytes while down
+/// is closed: TCP delivers what it sent late or breaks, and never goes on
+/// without it.
 struct Network {
     addr: String,
     cut: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -1277,11 +1280,37 @@ struct Network {
     /// Goes down as studio-mini sends this, which never reaches the
     /// MacBook, as a lid closing just as a request leaves would make it.
     before: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+    /// How many bytes a second studio-mini's side carries to the MacBook;
+    /// 0 for as fast as it can.
+    slow: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Until when studio-mini's side carries nothing to the MacBook; what
+    /// it sends meanwhile arrives after.
+    held: std::sync::Arc<std::sync::Mutex<Option<tokio::time::Instant>>>,
+    /// How late studio-mini's answers to the MacBook's requests arrive, in
+    /// ms, all else it sends carried on at once: 0 on time, `u64::MAX`
+    /// never. Only on a network made by [`Network::framed_to`], which reads
+    /// what it carries frame by frame.
+    answers_late: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// How many connections the MacBook made through it.
+    links: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Loses what studio-mini sends with this in it, as a network down
+    /// just as it passes and back at once.
+    lose_once: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
 }
 
 impl Network {
     /// A network that carries each connection made to it on to `addr`.
     async fn to(addr: &str) -> Network {
+        Network::carrying(addr, false).await
+    }
+
+    /// [`Network::to`], reading what studio-mini sends frame by frame, so
+    /// that [`Network::lose_answers`] can drop its answers alone.
+    async fn framed_to(addr: &str) -> Network {
+        Network::carrying(addr, true).await
+    }
+
+    async fn carrying(addr: &str, framed: bool) -> Network {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let network = Network {
             addr: listener.local_addr().unwrap().to_string(),
@@ -1291,8 +1320,15 @@ impl Network {
             lose: Default::default(),
             dropped: Default::default(),
             before: Default::default(),
+            slow: Default::default(),
+            held: Default::default(),
+            answers_late: Default::default(),
+            links: Default::default(),
+            lose_once: Default::default(),
         };
-        let (addr, cut, which, after, lose, dropped, before) = (
+        let lose_once = network.lose_once.clone();
+        let (answers_late, links) = (network.answers_late.clone(), network.links.clone());
+        let (addr, cut, which, after, lose, dropped, before, slow, held) = (
             addr.to_string(),
             network.cut.clone(),
             network.which.clone(),
@@ -1300,11 +1336,15 @@ impl Network {
             network.lose.clone(),
             network.dropped.clone(),
             network.before.clone(),
+            network.slow.clone(),
+            network.held.clone(),
         );
         tokio::spawn(async move {
             while let Ok((member, _)) = listener.accept().await {
+                links.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if let Ok(central) = tokio::net::TcpStream::connect(&addr).await {
-                    tokio::spawn(carry(member, central, cut.clone(), which.clone(), after.clone(), lose.clone(), dropped.clone(), before.clone()));
+                    let answers_late = framed.then(|| answers_late.clone());
+                    tokio::spawn(carry(member, central, cut.clone(), which.clone(), after.clone(), lose.clone(), dropped.clone(), before.clone(), slow.clone(), held.clone(), answers_late, lose_once.clone()));
                 }
             }
         });
@@ -1340,6 +1380,42 @@ impl Network {
         dropped.windows(what.len()).any(|x| x == what.as_bytes())
     }
 
+    /// Carries what studio-mini sends at `bytes_per_sec` from now on, a
+    /// slow link that keeps delivering.
+    fn slow_to_the_mac(&self, bytes_per_sec: u64) {
+        self.slow.store(bytes_per_sec, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Carries nothing from studio-mini to the MacBook for `long`, then
+    /// all it sent meanwhile: a link silent that long, not down.
+    fn hold_to_the_mac(&self, long: Duration) {
+        *self.held.lock().unwrap() = Some(tokio::time::Instant::now() + long);
+    }
+
+    /// From now on, drops studio-mini's answers to the MacBook's requests
+    /// and carries all else it sends, its pings too: a link that keeps
+    /// talking but never answers.
+    fn lose_answers(&self) {
+        self.answers_late.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// From now on, carries studio-mini's answers to the MacBook's requests
+    /// `long` after they were sent, and all else at once, its pings too.
+    fn answer_late(&self, long: Duration) {
+        self.answers_late.store(long.as_millis() as u64, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Loses the next thing studio-mini sends with `what` in it, as the
+    /// network down just as it passes and back at once.
+    fn lose_once(&self, what: &str) {
+        *self.lose_once.lock().unwrap() = Some(what.as_bytes().to_vec());
+    }
+
+    /// How many connections the MacBook made through it so far.
+    fn links(&self) -> u64 {
+        self.links.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Back up, the same network.
     fn cut_back(&self) {
         self.cut(false);
@@ -1363,6 +1439,10 @@ async fn carry(
     lose: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
     dropped: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
     before: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+    slow: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    held: std::sync::Arc<std::sync::Mutex<Option<tokio::time::Instant>>>,
+    answers_late: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
+    lose_once: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
 ) {
     use std::sync::atomic::Ordering::SeqCst;
     let has = |bytes: &[u8], w: &[u8]| bytes.windows(w.len()).any(|x| x == w);
@@ -1373,8 +1453,31 @@ async fn carry(
     let (mut from_central, mut to_central) = central.into_split();
     let (mut a, mut b) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
     let mut central_closed = false;
+    // Framed: what studio-mini sends, read whole frames at a time.
+    let mut frames = moonlet_proto::FrameDecoder::new();
+    // Answers held back, each with when it is due.
+    let mut late: std::collections::VecDeque<(tokio::time::Instant, Vec<u8>)> = Default::default();
+    // Whether bytes either way were lost, the network down.
+    let mut lost = false;
     loop {
+        // Back up on the same network, a connection that lost bytes closes.
+        if lost && !down() {
+            return;
+        }
+        let next_late = late.front().map(|(due, _)| *due);
         tokio::select! {
+            // Wakes the check above while nothing else comes.
+            () = tokio::time::sleep(Duration::from_millis(20)), if lost => {}
+            () = tokio::time::sleep_until(next_late.unwrap_or_else(tokio::time::Instant::now)), if next_late.is_some() => {
+                while late.front().is_some_and(|(due, _)| *due <= tokio::time::Instant::now()) {
+                    let (_, bytes) = late.pop_front().unwrap();
+                    if down() {
+                        lost = true;
+                    } else if to_member.write_all(&bytes).await.is_err() {
+                        return;
+                    }
+                }
+            }
             n = from_member.read(&mut a) => {
                 let n = n.unwrap_or(0);
                 // What reaches a connection the central host closed while
@@ -1389,7 +1492,9 @@ async fn carry(
                         return;
                     }
                 }
-                if !down() && to_central.write_all(&a[..n]).await.is_err() {
+                if down() {
+                    lost = true;
+                } else if to_central.write_all(&a[..n]).await.is_err() {
                     return;
                 }
                 let mut after = after.lock().unwrap();
@@ -1400,6 +1505,35 @@ async fn carry(
             }
             n = from_central.read(&mut b), if !central_closed => match n {
                 Ok(n) if n > 0 => {
+                    let framed;
+                    let b: &[u8] = match &answers_late {
+                        None => &b[..n],
+                        Some(answers_late) => {
+                            frames.push(&b[..n]);
+                            let mut out = Vec::new();
+                            while let Ok(Some(frame)) = frames.next_frame() {
+                                let answer = matches!(&frame, moonlet_proto::Frame::Json(moonlet_proto::Message::Response { id, .. }) if *id != 0);
+                                let bytes = moonlet_proto::encode_frame(&frame).unwrap();
+                                match answers_late.load(SeqCst) {
+                                    ms if answer && ms == u64::MAX => {}
+                                    ms if answer && ms > 0 => late.push_back((tokio::time::Instant::now() + Duration::from_millis(ms), bytes)),
+                                    _ => out.extend(bytes),
+                                }
+                            }
+                            framed = out;
+                            &framed
+                        }
+                    };
+                    let n = b.len();
+                    {
+                        let mut once = lose_once.lock().unwrap();
+                        if once.as_ref().is_some_and(|w| has(&b[..n], w)) {
+                            *once = None;
+                            dropped.lock().unwrap().extend_from_slice(&b[..n]);
+                            lost = true;
+                            continue;
+                        }
+                    }
                     {
                         let mut before = before.lock().unwrap();
                         if before.as_ref().is_some_and(|w| has(&b[..n], w)) {
@@ -1408,14 +1542,30 @@ async fn carry(
                         }
                     }
                     if down() {
+                        lost = true;
                         let mut dropped = dropped.lock().unwrap();
                         // The latest only: enough to find an answer in.
                         if dropped.len() > 1 << 20 {
                             dropped.clear();
                         }
                         dropped.extend_from_slice(&b[..n]);
-                    } else if to_member.write_all(&b[..n]).await.is_err() {
-                        return;
+                    } else {
+                        let until = *held.lock().unwrap();
+                        if let Some(until) = until {
+                            tokio::time::sleep_until(until).await;
+                        }
+                        // Slowed, a piece at a time with a pause after each.
+                        let rate = slow.load(SeqCst);
+                        // Framed, a read can leave nothing to carry yet.
+                        let piece = if rate == 0 { n.max(1) } else { 8 * 1024 };
+                        for part in b[..n].chunks(piece) {
+                            if to_member.write_all(part).await.is_err() {
+                                return;
+                            }
+                            if rate > 0 {
+                                tokio::time::sleep(Duration::from_micros(part.len() as u64 * 1_000_000 / rate)).await;
+                            }
+                        }
                     }
                 }
                 _ => {
@@ -5521,6 +5671,75 @@ async fn a_link_that_stays_silent_after_the_wake_is_made_again_before_agents_go_
     taken_while_asleep_then_woken(Network::back_as_another).await;
 }
 
+#[tokio::test]
+async fn a_link_that_keeps_sending_but_answers_nothing_for_30_s_is_made_again() {
+    let origin = Origin::new();
+    // studio-mini pings every second, so the link never goes 2 s without
+    // bytes; the MacBook's wake waits up to 45 s for its answer.
+    let ping = [("MOONLET_WORKER_PING_MS", "1000")];
+    let wait = [("MOONLET_TEST_UNREACHABLE_MS", "45000")];
+    let (mini, addr, book) = agents_not_linked_as(&origin, false, None, &ping, &wait).await;
+    let network = Network::framed_to(&addr).await;
+    link_through(&book, &mini, &addr, &network.addr).await;
+    within(Duration::from_secs(30), "the MacBook linked", || async {
+        let info: Value = book.call("link.get", json!({})).await;
+        info["state"]["kind"] == json!("connected")
+    })
+    .await;
+    let _: Value = book.call("power.simulate", json!({ "event": "sleep" })).await;
+
+    // From now on studio-mini answers nothing, but its pings keep coming.
+    let before = network.links();
+    network.lose_answers();
+    let lost = std::time::Instant::now();
+    let made_again = async {
+        loop {
+            if network.links() > before {
+                return Some(lost.elapsed());
+            }
+            if lost.elapsed() > Duration::from_secs(50) {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let (_, took): (Value, _) = tokio::join!(book.call("power.simulate", json!({ "event": "wake" })), made_again);
+    let took = took.expect("the link was not made again within 50 s");
+    // Not at the first unanswered check 2 s in, as the pings show the link
+    // alive, but once the wake's first check, sent as the answers were
+    // lost, has waited 30 s with no answer; plus up to one check of 2 s.
+    assert!(took >= Duration::from_secs(20) && took < Duration::from_secs(40), "made again after {took:?}");
+}
+
+#[tokio::test]
+async fn a_link_idle_for_long_whose_next_answer_comes_late_is_not_made_again() {
+    let origin = Origin::new();
+    // studio-mini pings every half second, so bytes keep coming, even in
+    // the wake's last check, cut to what is left of its 5 s; the MacBook
+    // asks nothing by itself for 10 minutes.
+    let ping = [("MOONLET_WORKER_PING_MS", "500")];
+    let quiet = [("MOONLET_ACCOUNT_RESYNC_MS", "600000")];
+    let (mini, addr, book) = agents_not_linked_as(&origin, false, None, &ping, &quiet).await;
+    let network = Network::framed_to(&addr).await;
+    link_through(&book, &mini, &addr, &network.addr).await;
+    within(Duration::from_secs(30), "the MacBook linked", || async {
+        let info: Value = book.call("link.get", json!({})).await;
+        info["state"]["kind"] == json!("connected")
+    })
+    .await;
+    let _: Value = book.call("power.simulate", json!({ "event": "sleep" })).await;
+    let before = network.links();
+
+    // Idle for 35 s, with no request waiting, however long since the last
+    // answer. Then the wake's checks are each answered 3 s late, past their
+    // 2 s, while the pings show the link alive: it is not made again.
+    tokio::time::sleep(Duration::from_secs(35)).await;
+    network.answer_late(Duration::from_secs(3));
+    let _: Value = book.call("power.simulate", json!({ "event": "wake" })).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(network.links(), before, "the link was made again");
+}
+
 /// The MacBook sleeps with its session's turn over, so it hands nothing
 /// over. The network goes down, studio-mini takes the session as from the
 /// phone, the network comes back as `back` makes it, and the MacBook
@@ -7769,6 +7988,56 @@ async fn a_session_with_a_chat_too_long_for_one_frame_can_be_brought_to_the_mac(
     assert_eq!(runs_whole_and_answers(&mini, &book, &made).await, BOOK);
 }
 
+/// A link slow enough that the answer to the MacBook's check of it waits
+/// over 2 s behind the session's chat, though data keeps arriving all the
+/// while: the MacBook keeps the link and the bring completes (X73).
+#[tokio::test]
+async fn a_session_with_a_chat_too_long_for_one_frame_can_be_brought_over_a_slow_link() {
+    let origin = Origin::new();
+    let (mini, book, made, network) = long_session_on_mini(&origin).await;
+    // About 1.5 MB a second: the chat's 18 MB take some 12 s to come.
+    network.slow_to_the_mac(1_500_000);
+    let brought = book.try_call("session.bring", json!({ "session": made["id"] })).await;
+    assert!(brought.is_ok(), "the bring answered {brought:?}");
+    network.slow_to_the_mac(0);
+    assert_eq!(runs_whole_and_answers(&mini, &book, &made).await, BOOK);
+}
+
+/// The central host silent for longer than the MacBook's check of its link
+/// (2 s) while it answers the take, as one busy building that answer: the
+/// take is still under way, so the MacBook does not check the link for it,
+/// and the bring completes (X73). The hold is longer than the MacBook's
+/// look at its takes every 5 s plus the check's 2 s, so one such look
+/// falls inside it whenever the bring starts.
+#[tokio::test]
+async fn a_session_with_a_chat_too_long_for_one_frame_can_be_brought_while_the_central_host_is_silent() {
+    let origin = Origin::new();
+    let (mini, book, made, network) = long_session_on_mini(&origin).await;
+    network.hold_to_the_mac(Duration::from_secs(8));
+    let brought = book.try_call("session.bring", json!({ "session": made["id"] })).await;
+    assert!(brought.is_ok(), "the bring answered {brought:?}");
+    assert_eq!(runs_whole_and_answers(&mini, &book, &made).await, BOOK);
+}
+
+/// The central host gone for good as it gets the take: the network goes
+/// down and passes no close on. The MacBook's link has carried nothing for
+/// 30 s, so it is checked and made again, and the bring ends with an error
+/// then, rather than wait for ever (X73).
+#[tokio::test]
+async fn a_bring_whose_central_host_goes_silent_for_good_ends_after_30_s() {
+    let origin = Origin::new();
+    let (_mini, book, made, network) = long_session_on_mini(&origin).await;
+    network.cut_after("session.take");
+    let asked = std::time::Instant::now();
+    let brought = tokio::time::timeout(Duration::from_secs(60), book.try_call("session.bring", json!({ "session": made["id"] }))).await;
+    let took = asked.elapsed();
+    assert!(matches!(brought, Ok(Err(_))), "the bring answered {brought:?} after {took:?}");
+    // The 30 s count from the last byte the MacBook heard, which can be a
+    // ping some seconds before the bring was asked: at least 15 s only
+    // shows the bring was not cut off at the 2 s check of the link.
+    assert!(took >= Duration::from_secs(15) && took < Duration::from_secs(45), "the bring ended after {took:?}");
+}
+
 #[tokio::test]
 async fn a_busy_session_with_a_chat_too_long_for_one_frame_comes_back_by_itself_after_a_sleep() {
     let origin = Origin::new();
@@ -7886,6 +8155,33 @@ async fn long_session_taken_and_cut_off(restart: Option<&str>) {
 #[tokio::test]
 async fn a_session_with_a_chat_too_long_for_one_frame_is_not_lost_when_the_answer_to_its_take_is() {
     long_session_taken_and_cut_off(None).await;
+}
+
+/// An update of the session's copy lost on the way to the MacBook as it
+/// brings the session, the network down for just that moment: the link
+/// breaks, as TCP's would, and the session goes on whole on the central
+/// host rather than wait for that update; the next bring brings it (X73).
+#[tokio::test]
+async fn a_session_whose_copy_update_is_lost_during_its_bring_goes_on_on_the_central_host_and_comes_later() {
+    let origin = Origin::new();
+    let (mini, book, made, network) = long_session_on_mini(&origin).await;
+    network.lose_once("sync.update");
+    let mut app = book.app().await;
+    let session = made["id"].clone();
+    let bring = tokio::spawn(async move { app.request::<Value, Value>("session.bring", json!({ "session": session })).await });
+    within(Duration::from_secs(60), "studio-mini giving the session up", || async {
+        session_on(&mini, &made).await.is_null()
+    })
+    .await;
+    assert_eq!(runs_whole_and_answers(&mini, &book, &made).await, MINI);
+    assert!(network.dropped("sync.update"), "no update of the copy was lost");
+    bring.abort();
+
+    let there = session_on(&mini, &made).await;
+    turn_over(&mini, &there["terminals"][0]).await;
+    let brought = book.try_call("session.bring", json!({ "session": made["id"] })).await;
+    assert!(brought.is_ok(), "the next bring answered {brought:?}");
+    assert_eq!(runs_whole_and_answers(&mini, &book, &made).await, BOOK);
 }
 
 #[tokio::test]
