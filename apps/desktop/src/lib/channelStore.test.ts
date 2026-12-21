@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { rpc } from "./daemon";
 import { errorToast } from "./store";
-import { answerPost, channelsOf, createChannel, decidePost, loadChannels, markChannelRead, openChannel, openInbox, pinnedOf, postsOf, renameChannel, sendPost, setGoal, startChannels, useChannels } from "./channelStore";
+import { answerPermission, answerPost, channelsOf, createChannel, decidePost, loadChannels, markChannelRead, openChannel, openInbox, pinnedOf, postsOf, renameChannel, sendPost, setGoal, startChannels, useChannels } from "./channelStore";
 
 /** What the daemon answers, by method. */
 const answers = vi.hoisted(() => ({}) as Record<string, (params: unknown) => unknown>);
@@ -177,6 +177,17 @@ describe("the channels the app keeps (X146)", () => {
     };
     expect(await createChannel("local", params)).toBe(false);
     expect(vi.mocked(errorToast)).toHaveBeenCalledWith(new Error("#board-search already exists"));
+  });
+
+  it("answers what a channel's session asks to use in the session's own chat", async () => {
+    const said: unknown[] = [];
+    answers["chat.permission"] = (params) => void said.push(params);
+    await answerPermission("local", 7, "b1", true);
+    await answerPermission("local", 7, "b2", false);
+    expect(said).toEqual([
+      { id: 7, ask: "b1", decision: "allow" },
+      { id: 7, ask: "b2", decision: "deny" },
+    ]);
   });
 
   it("reads the posts of the channels that need the user, and the Inbox's digest", async () => {

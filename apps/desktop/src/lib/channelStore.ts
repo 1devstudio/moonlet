@@ -189,6 +189,11 @@ export async function decidePost(host: string, id: string, post: string, approve
   await rpc(host, M.channelDecide, { id, post, approve }).catch(errorToast);
 }
 
+/** Allows or refuses what a channel's session asks to use, in the chat that asks. */
+export async function answerPermission(host: string, terminal: number, ask: string, approve: boolean) {
+  await rpc(host, M.chatPermission, { id: terminal, ask, decision: approve ? "allow" : "deny" }).catch(errorToast);
+}
+
 export const pinnedOf = (s: ChannelsState, host: string, id: string): ChannelPinned | undefined => s.pinned[`${host}:${id}`];
 
 async function loadPinned(host: string, id: string) {

@@ -3,13 +3,13 @@
 import { CheckCircle2, ChevronDown, ChevronRight, CircleAlert, Hash, HelpCircle, MessageSquare, Paperclip, X, Moon, Pencil, Send, ArrowRightLeft, Gavel } from "lucide-react";
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { type FeedFilter, feedItems, filterNote, foldLabel, postActions, postOutcome } from "../lib/channelFeed";
-import { channelsOf, answerPost, decidePost, pinnedOf, postsOf, reopenChannel, resumeChannel, sendPost, stopChannel, uploadFile, setGoal, setTeammates, useChannels } from "../lib/channelStore";
+import { channelsOf, answerPermission, answerPost, decidePost, pinnedOf, postsOf, reopenChannel, resumeChannel, sendPost, stopChannel, uploadFile, setGoal, setTeammates, useChannels } from "../lib/channelStore";
 import { pinnedGroups } from "../lib/channelPinned";
 import { insertMention, mentionAt, mentionRows } from "../lib/channelMention";
 import { attachable, fileSize } from "../lib/channelAttach";
 import { wakeLine } from "../lib/channelWakes";
 import { cx } from "../lib/cx";
-import type { Post, PostKind } from "../lib/protocol";
+import type { ChannelPermission, Post, PostKind } from "../lib/protocol";
 import { selectSession, sesKey, sessionState, useStore } from "../lib/store";
 import { channelAgents, channelChanges, diffText, taskChip } from "../lib/channelPanel";
 import { setMode } from "../lib/mode";
@@ -20,7 +20,7 @@ import type { Session } from "../lib/protocol";
 import { useShallow } from "zustand/react/shallow";
 import { END_LABEL, teamRows } from "../lib/team";
 import { openWiki, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
-import { Markdown } from "./AgentView";
+import { Markdown, PermissionCard } from "./AgentView";
 import { WorkspaceMark } from "./WorkspaceSwitcher";
 import { Button, IconButton, inputCls } from "./ui";
 
@@ -32,6 +32,30 @@ export const KIND: Partial<Record<PostKind, { label: string; icon: ReactNode }>>
   blocker: { label: "Blocker", icon: <CircleAlert size={13} /> },
   done: { label: "Done", icon: <CheckCircle2 size={13} /> },
 };
+
+/** A Blocker for what a channel's session asks to use, answered in the session's own chat. */
+export function ChannelAsk({ host, p, author }: { host: string; p: ChannelPermission; author: string }) {
+  return (
+    <article aria-label={`Blocker from ${author}`} className="flex flex-col gap-1 rounded-lg border border-border px-3 py-2">
+      <div className="flex items-center gap-2 ui-text-12">
+        <span className="font-semibold text-fg">{author}</span>
+        <span className="flex items-center gap-1 text-muted">
+          {KIND.blocker!.icon}
+          {KIND.blocker!.label}
+        </span>
+        {p.ask.asked_at && <span className="text-faint">{time(p.ask.asked_at)}</span>}
+        <Button size="sm" variant="ghost" className="ml-auto" onClick={() => selectSession(host, p.session)}>
+          Open session
+        </Button>
+      </div>
+      <div className="ui-text-14 text-fg">
+        {p.task && `${p.task} · `}
+        {p.session_name}: awaiting your approval
+      </div>
+      <PermissionCard ask={p.ask} cwd="" approval onAnswer={(d) => void answerPermission(host, p.terminal, p.ask.id, d === "allow")} />
+    </article>
+  );
+}
 
 const FILTERS: [FeedFilter, string][] = [
   ["all", "All"],
@@ -99,6 +123,8 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
     }
     setSending(false);
   };
+  // They wait now, whenever they were asked: after the posts.
+  const asks = filter === "all" || filter === "blockers" ? (c.permissions ?? []) : [];
   const typed = menuShut ? null : mentionAt(text, caret);
   const mates = typed ? mentionRows(typed.query, members.map((m) => ({ id: m.id, name: m.name, role: team.find((t) => t.id === m.id)?.role ?? "", paused: m.end === "paused", atLimit: m.end === "limit" })), working) : [];
   const mention = (name: string) => {
@@ -182,7 +208,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
           </div>
           <div aria-label="Feed" className="min-h-0 flex-1 overflow-y-auto">
             <div className="mx-auto flex max-w-[760px] flex-col gap-3 px-4 py-4">
-              {items.length === 0 && <div className="py-10 text-center ui-text-13 text-faint">No posts yet.</div>}
+              {items.length === 0 && !asks.length && <div className="py-10 text-center ui-text-13 text-faint">No posts yet.</div>}
               {items.map((item, i) => {
                 if (item.kind === "day")
                   return (
@@ -296,6 +322,9 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                   </article>
                 );
               })}
+              {asks.map((p) => (
+                <ChannelAsk key={`${p.terminal}:${p.ask.id}`} host={host} p={p} author={p.teammate ? nameOf(p.teammate) : "Your session"} />
+              ))}
             </div>
           </div>
           {!archived && (

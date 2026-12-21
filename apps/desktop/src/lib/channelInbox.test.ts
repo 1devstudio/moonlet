@@ -26,8 +26,21 @@ describe("the Inbox (X146)", () => {
     expect(inboxGroups(rows, posts, projects)).toEqual({
       count: 3,
       groups: [
-        { channel: "c2", slug: "wiki-sync", projects: "jaunt", items: [posts.c2[0]] },
-        { channel: "c1", slug: "team-wiki", projects: "jaunt · reblnc", items: [posts.c1[0], posts.c1[4]] },
+        { channel: "c2", slug: "wiki-sync", projects: "jaunt", items: [posts.c2[0]], permissions: [] },
+        { channel: "c1", slug: "team-wiki", projects: "jaunt · reblnc", items: [posts.c1[0], posts.c1[4]], permissions: [] },
+      ],
+    });
+  });
+
+  it("what a channel's sessions ask to use counts and waits with its posts", () => {
+    const push = { session: "s1", session_name: "Wiki remote", teammate: "bob", task: "SAN-15", terminal: 7, ask: { id: "b1", tool: "Bash", summary: "git push", input: { command: "git push" }, can_always: false, asked_at: 30 } };
+    const rows = [row("c1", "team-wiki", ["a"]), { ...row("c2", "wiki-sync", ["a"]), permissions: [push] }];
+    const ask = post("ask", "c1", "ask", 10);
+    expect(inboxGroups(rows, { c1: [ask] }, projects)).toEqual({
+      count: 2,
+      groups: [
+        { channel: "c2", slug: "wiki-sync", projects: "jaunt", items: [], permissions: [push] },
+        { channel: "c1", slug: "team-wiki", projects: "jaunt", items: [ask], permissions: [] },
       ],
     });
   });

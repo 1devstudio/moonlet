@@ -554,8 +554,8 @@ export const ChatItemView = memo(function Item({ item, cwd }: { item: ChatItem; 
 /** An AskUserQuestion with questions we can render; anything else gets the plain card. */
 const isQuestion = (ask: PermissionAsk) => ask.tool === "AskUserQuestion" && askQuestions(ask.input).length > 0;
 
-/** `agent` names the subagent that asks (X42), on a line of its own. */
-export function PermissionCard({ ask, cwd, agent, onAnswer }: { ask: PermissionAsk; cwd: string; agent?: string | null; onAnswer: (decision: "allow" | "always" | "deny") => void }) {
+/** `agent` names the subagent that asks (X42), on a line of its own. In a channel (`approval`) it is approved or rejected, never always allowed. */
+export function PermissionCard({ ask, cwd, agent, approval, onAnswer }: { ask: PermissionAsk; cwd: string; agent?: string | null; approval?: boolean; onAnswer: (decision: "allow" | "always" | "deny") => void }) {
   const Icon = toolIcon(ask.tool);
   const detail = ask.diff || ["Bash", "Write", "Edit", "MultiEdit", "Read"].includes(ask.tool) ? null : JSON.stringify(ask.input, null, 2);
   return (
@@ -584,11 +584,11 @@ export function PermissionCard({ ask, cwd, agent, onAnswer }: { ask: PermissionA
       {ask.reason && !ask.summary.endsWith(ask.reason) && <div className="mb-2 ui-text-12.5 text-muted">{ask.reason}</div>}
       <div className="flex gap-1.5">
         <Button variant="primary" onClick={() => onAnswer("allow")}>
-          Allow
+          {approval ? "Approve" : "Allow"}
         </Button>
-        {ask.can_always && <Button onClick={() => onAnswer("always")}>Always allow</Button>}
+        {ask.can_always && !approval && <Button onClick={() => onAnswer("always")}>Always allow</Button>}
         <Button variant="ghost" className="ml-auto" onClick={() => onAnswer("deny")}>
-          Deny
+          {approval ? "Reject" : "Deny"}
         </Button>
       </div>
     </div>

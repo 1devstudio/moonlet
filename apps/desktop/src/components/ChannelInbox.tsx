@@ -10,7 +10,7 @@ import type { ChannelRow, Post } from "../lib/protocol";
 import { useStore } from "../lib/store";
 import { teamOf, useTeam } from "../lib/teamStore";
 import { Markdown } from "./AgentView";
-import { KIND, time } from "./ChannelView";
+import { ChannelAsk, KIND, time } from "./ChannelView";
 import { NavRow } from "./Sidebar";
 import { Button, inputCls } from "./ui";
 import { cx } from "../lib/cx";
@@ -75,13 +75,16 @@ export function ChannelInbox({ host, workspace }: { host: string; workspace: str
               <div className="flex items-baseline gap-2">
                 <span className="ui-text-14 font-semibold text-fg">#{g.slug}</span>
                 <span className="ui-text-12 text-muted">{g.projects}</span>
-                <span className="ui-text-12 text-faint">{g.items.length}</span>
+                <span className="ui-text-12 text-faint">{g.items.length + g.permissions.length}</span>
                 <Button size="sm" variant="ghost" className="ml-auto" onClick={() => void openChannel(host, g.channel)}>
                   Open channel
                 </Button>
               </div>
               {g.items.map((p) => (
                 <InboxItem key={p.id} host={host} channel={g.channel} p={p} author={p.author.kind === "teammate" ? nameOf(p.author.id) : "You"} />
+              ))}
+              {g.permissions.map((p) => (
+                <ChannelAsk key={`${p.terminal}:${p.ask.id}`} host={host} p={p} author={p.teammate ? nameOf(p.teammate) : "Your session"} />
               ))}
             </section>
           ))}

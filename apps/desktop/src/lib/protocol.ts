@@ -1314,6 +1314,21 @@ export interface ChannelRow extends Channel {
   needs_you: boolean;
   /** Teammates' posts after the user's read position. */
   unread: number;
+  /** What its sessions wait for the user to allow, oldest first. */
+  permissions?: ChannelPermission[];
+}
+
+/** A request to use a tool that a channel's session waits on the user for (X145). Answered with `chat.permission`. */
+export interface ChannelPermission {
+  session: string;
+  session_name: string;
+  /** The teammate that started the session; absent once the user took it over. */
+  teammate?: string | null;
+  /** The key of the session's task. */
+  task?: string | null;
+  /** The chat that asks. */
+  terminal: number;
+  ask: PermissionAsk;
 }
 
 /** What a channel keeps pinned (X145). The linked task's board state comes from the app's task snapshot. */

@@ -1,18 +1,19 @@
-import type { ChannelDigest, ChannelRow, Post, Project } from "./protocol";
+import type { ChannelDigest, ChannelPermission, ChannelRow, Post, Project } from "./protocol";
 
 /** What waits for the user, as the daemon's needs-you: an unanswered Ask or Blocker a teammate put to nobody in particular, or a proposed Decision. */
 const waitsForYou = (p: Post) => ((p.kind === "ask" || p.kind === "blocker") && !(p.to ?? []).length && !p.answer && p.author.kind !== "user") || p.decision?.state === "proposed";
 
 const names = (ids: string[], known: Pick<Project, "id" | "name">[]) => ids.flatMap((id) => known.find((p) => p.id === id)?.name ?? []);
 
-/** The Inbox (X146): the channels that need the user, the one with the latest item first, each with its items oldest first. */
-export function inboxGroups(rows: readonly ChannelRow[], posts: Record<string, readonly Post[]>, known: Pick<Project, "id" | "name">[]): { count: number; groups: { channel: string; slug: string; projects: string; items: Post[] }[] } {
+/** The Inbox (X146): the channels that need the user, the one with the latest item first, each with its items oldest first and what its sessions ask to use. */
+export function inboxGroups(rows: readonly ChannelRow[], posts: Record<string, readonly Post[]>, known: Pick<Project, "id" | "name">[]): { count: number; groups: { channel: string; slug: string; projects: string; items: Post[]; permissions: ChannelPermission[] }[] } {
+  const latest = (g: { items: Post[]; permissions: ChannelPermission[] }) => Math.max(0, ...g.items.map((p) => p.at), ...g.permissions.map((p) => p.ask.asked_at ?? 0));
   const groups = rows
     .filter((r) => r.needs_you)
-    .map((r) => ({ channel: r.id, slug: r.slug, projects: names(r.projects, known).join(" · "), items: (posts[r.id] ?? []).filter(waitsForYou) }))
-    .filter((g) => g.items.length > 0)
-    .sort((a, b) => b.items[b.items.length - 1].at - a.items[a.items.length - 1].at);
-  return { count: groups.reduce((n, g) => n + g.items.length, 0), groups };
+    .map((r) => ({ channel: r.id, slug: r.slug, projects: names(r.projects, known).join(" · "), items: (posts[r.id] ?? []).filter(waitsForYou), permissions: r.permissions ?? [] }))
+    .filter((g) => g.items.length + g.permissions.length > 0)
+    .sort((a, b) => latest(b) - latest(a));
+  return { count: groups.reduce((n, g) => n + g.items.length + g.permissions.length, 0), groups };
 }
 
 /** The digest's lines with where each is: "jaunt, reblnc · #team-wiki"; a channel this Mac no longer lists keeps its slug and opens nothing. */
