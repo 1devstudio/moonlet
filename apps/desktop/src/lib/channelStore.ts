@@ -2,6 +2,7 @@
 // `channel.list`, loaded again on `channel.changed` and `channel.post`.
 
 import { create } from "zustand";
+import { uploadParts } from "./channelAttach";
 import { onDaemonEvent, rpc } from "./daemon";
 import { EV, M, type ChannelPinned, type ChannelRow, type Post } from "./protocol";
 import { errorToast, useStore } from "./store";
@@ -117,16 +118,41 @@ export async function markChannelRead(host: string, c: { id: string; last_seq: n
 }
 
 /** Posts message `text` in channel `id`; whether it was sent. */
-export async function sendPost(host: string, id: string, text: string): Promise<boolean> {
+export async function sendPost(host: string, id: string, text: string, files: { sha256: string; name: string }[] = []): Promise<boolean> {
   const trimmed = text.trim();
-  if (!trimmed) return false;
+  if (!trimmed && files.length === 0) return false;
   try {
-    await rpc(host, M.channelPost, { id, text: trimmed });
+    await rpc(host, M.channelPost, { id, text: trimmed, ...(files.length > 0 && { files }) });
     return true;
   } catch (e) {
     errorToast(e);
     return false;
   }
+}
+
+/** Sends `file` to the workspace's channel files, in parts unless the host has it already; what a post names it by, or null on an error, which it shows. */
+export async function uploadFile(host: string, workspace: string, file: File): Promise<{ sha256: string; name: string } | null> {
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const sha256 = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    const begun = await rpc<{ upload?: string | null; have: boolean }>(host, M.channelUploadBegin, { workspace, name: file.name, size: file.size, sha256 });
+    if (!begun.have && begun.upload) {
+      for (const [start, end] of uploadParts(bytes.length)) {
+        await rpc(host, M.channelUploadPart, { upload: begun.upload, offset: start, data: base64(bytes.subarray(start, end)) });
+      }
+      await rpc(host, M.channelUploadFinish, { upload: begun.upload });
+    }
+    return { sha256, name: file.name };
+  } catch (e) {
+    errorToast(e);
+    return null;
+  }
+}
+
+function base64(bytes: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
 }
 
 /** Answers an Ask or a Blocker with one of its options or text. */

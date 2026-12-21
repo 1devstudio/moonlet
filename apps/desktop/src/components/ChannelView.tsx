@@ -1,10 +1,11 @@
 // A channel in the main area (X146): its header, its feed with typed posts
 // and folded side talk, the Agents strip and the composer.
-import { CheckCircle2, ChevronDown, ChevronRight, CircleAlert, Hash, HelpCircle, MessageSquare, Moon, Pencil, Send, ArrowRightLeft, Gavel } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
+import { CheckCircle2, ChevronDown, ChevronRight, CircleAlert, Hash, HelpCircle, MessageSquare, Paperclip, X, Moon, Pencil, Send, ArrowRightLeft, Gavel } from "lucide-react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { type FeedFilter, feedItems, filterNote, foldLabel, postActions, postOutcome } from "../lib/channelFeed";
-import { channelsOf, answerPost, decidePost, pinnedOf, postsOf, reopenChannel, resumeChannel, sendPost, stopChannel, setGoal, setTeammates, useChannels } from "../lib/channelStore";
+import { channelsOf, answerPost, decidePost, pinnedOf, postsOf, reopenChannel, resumeChannel, sendPost, stopChannel, uploadFile, setGoal, setTeammates, useChannels } from "../lib/channelStore";
 import { pinnedGroups } from "../lib/channelPinned";
+import { attachable, fileSize } from "../lib/channelAttach";
 import { wakeLine } from "../lib/channelWakes";
 import { cx } from "../lib/cx";
 import type { Post, PostKind } from "../lib/protocol";
@@ -52,6 +53,10 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
   const [text, setText] = useState("");
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [panel, setPanel] = useState(true);
+  const [held, setHeld] = useState<File[]>([]);
+  const [refused, setRefused] = useState<{ file: File; why: string }[]>([]);
+  const [sending, setSending] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
   const [answering, setAnswering] = useState<{ post: string; text: string } | null>(null);
   const pinned = useChannels((s) => pinnedOf(s, host, id));
   const nameOf = (tid: string) => team.find((t) => t.id === tid)?.name ?? "A former teammate";
@@ -68,7 +73,25 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
   });
   const author = (p: Post) => (p.author.kind === "user" ? "You" : p.author.kind === "moonlet" ? "moonlet" : nameOf(p.author.id));
   const send = async () => {
-    if (await sendPost(host, id, text)) setText("");
+    if (sending || (!text.trim() && held.length === 0)) return;
+    setSending(true);
+    const refs = [];
+    for (const f of held) {
+      const ref = await uploadFile(host, c.workspace, f);
+      if (!ref) return setSending(false);
+      refs.push(ref);
+    }
+    if (await sendPost(host, id, text, refs)) {
+      setText("");
+      setHeld([]);
+      setRefused([]);
+    }
+    setSending(false);
+  };
+  const attach = (picked: File[]) => {
+    const got = attachable(held, picked);
+    setHeld([...held, ...got.take]);
+    setRefused(got.refused);
   };
   return (
     <div className="flex h-full min-w-0 flex-col">
@@ -188,7 +211,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                       <div className="flex flex-wrap gap-1.5">
                         {(p.files ?? []).map((f) => (
                           <span key={f.sha256} title="Opens with the default app" className="rounded-md border border-border px-2 py-0.5 ui-text-12 text-muted">
-                            {f.name} · {Math.max(1, Math.round(f.size / 1024))} KB
+                            {f.name} · {fileSize(f.size)}
                           </span>
                         ))}
                       </div>
@@ -265,7 +288,30 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                   {members.map((m) => `${m.name} ${END_LABEL[m.end].toLowerCase()}`).join(" · ")}
                 </div>
               )}
-              <div className="flex items-end gap-2 rounded-[10px] border border-border bg-panel-2 px-3 py-2">
+              <div className="rounded-[10px] border border-border bg-panel-2 px-3 py-2">
+              {(held.length > 0 || refused.length > 0) && (
+                <div aria-label="Attachments" className="flex flex-wrap gap-1.5 pb-2">
+                  {held.map((f, i) => (
+                    <span key={`${f.name}-${i}`} className="flex items-center gap-1 rounded-md border border-border px-2 py-0.5 ui-text-12 text-fg">
+                      <Paperclip size={12} className="text-faint" />
+                      {f.name} <span className="text-faint">· {fileSize(f.size)}</span>
+                      <button title={`Remove ${f.name}`} className="text-faint hover:text-fg" onClick={() => setHeld(held.filter((_, j) => j !== i))}>
+                        <X size={12} />
+                      </button>
+                    </span>
+                  ))}
+                  {refused.map(({ file, why }, i) => (
+                    <span key={`r-${file.name}-${i}`} className="flex items-center gap-1 rounded-md border border-blocked/50 px-2 py-0.5 ui-text-12 text-muted">
+                      <CircleAlert size={12} className="text-blocked" />
+                      {file.name} <span className="text-faint">· {fileSize(file.size)}</span> <span className="text-blocked">{why}</span>
+                      <button title={`Dismiss ${file.name}`} className="text-faint hover:text-fg" onClick={() => setRefused(refused.filter((_, j) => j !== i))}>
+                        <X size={12} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div className="flex items-end gap-2">
                 <textarea
                   aria-label="Message"
                   rows={2}
@@ -280,9 +326,24 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                     }
                   }}
                 />
-                <Button size="sm" variant="primary" disabled={!text.trim()} title="Send" onClick={() => void send()}>
+                <input
+                  ref={picker}
+                  type="file"
+                  multiple
+                  hidden
+                  aria-label="Files to attach"
+                  onChange={(e) => {
+                    attach([...(e.target.files ?? [])]);
+                    e.target.value = "";
+                  }}
+                />
+                <IconButton title="Attach files (up to 10, 25 MB each)" onClick={() => picker.current?.click()}>
+                  <Paperclip size={14} />
+                </IconButton>
+                <Button size="sm" variant="primary" disabled={sending || (!text.trim() && held.length === 0)} title="Send" onClick={() => void send()}>
                   <Send size={14} />
                 </Button>
+              </div>
               </div>
               <div className="mt-1 ui-text-12 text-faint">
                 {wakes.text}
