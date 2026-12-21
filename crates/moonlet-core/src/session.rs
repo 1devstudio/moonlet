@@ -1011,7 +1011,8 @@ impl SessionManager {
     /// then others its sessions work on.
     fn channel_tasks(&self, c: &moonlet_proto::types::Channel, board: &dyn Fn(&str) -> Option<crate::tasks::OnBoard>) -> Vec<moonlet_proto::types::ChannelTaskRow> {
         use crate::channels::{BoardAt, work_state};
-        let sessions: Vec<Session> = self.list_sessions().into_iter().filter(|s| !s.archived && s.channel.as_deref() == Some(c.id.as_str())).collect();
+        // An archived one, as a merge leaves it, still says what was worked on.
+        let sessions: Vec<Session> = self.list_sessions().into_iter().filter(|s| s.channel.as_deref() == Some(c.id.as_str())).collect();
         let mut ids: Vec<String> = Vec::new();
         let linked = c.task.iter().map(|key| board(key).map_or_else(|| key.clone(), |t| t.id));
         let worked = sessions.iter().filter_map(|s| s.task.as_ref()).map(|t| format!("{} {}", t.connection, t.key));
@@ -1026,13 +1027,14 @@ impl SessionManager {
                 let made = c.tasks.iter().find(|t| t.id == id);
                 let key = id.split_once(' ').map_or(id.as_str(), |(_, key)| key).to_string();
                 // The latest session on it counts: one before it may have failed.
-                let on = sessions.iter().filter(|s| s.task.as_ref().is_some_and(|t| t.key == key)).max_by_key(|s| s.created_at);
+                let of_it = || sessions.iter().filter(|s| s.task.as_ref().is_some_and(|t| t.key == key));
+                let on = of_it().filter(|s| !s.archived).max_by_key(|s| s.created_at);
                 let after = made.map(|t| t.after.clone()).unwrap_or_default();
                 // A task no board shows any more holds nothing up.
                 let waits = after.iter().any(|a| board(a).is_some_and(|t| t.at == BoardAt::Open));
                 moonlet_proto::types::ChannelTaskRow {
                     title: known.as_ref().map(|t| t.title.clone()).filter(|t| !t.is_empty()).or_else(|| made.map(|t| t.title.clone())).unwrap_or_default(),
-                    owner: on.and_then(|s| s.teammate.clone()).or_else(|| made.map(|t| t.owner.clone())),
+                    owner: on.or_else(|| of_it().max_by_key(|s| s.created_at)).and_then(|s| s.teammate.clone()).or_else(|| made.map(|t| t.owner.clone())),
                     state: work_state(known.map_or(BoardAt::Open, |t| t.at), waits, on.map(|s| self.session_doing(s))),
                     session: on.map(|s| s.id.clone()),
                     id,
@@ -1041,6 +1043,19 @@ impl SessionManager {
                 }
             })
             .collect()
+    }
+
+    /// The merged pull requests of channel `channel`'s sessions on task
+    /// `id`, lowest number first, as Markdown links (X140).
+    fn merged_prs(&self, channel: &str, id: &str) -> Vec<String> {
+        let on = |s: &Session| s.channel.as_deref() == Some(channel) && s.task.as_ref().is_some_and(|t| format!("{} {}", t.connection, t.key) == id);
+        let found: BTreeMap<(String, u64), String> = self
+            .list_sessions()
+            .into_iter()
+            .filter(on)
+            .flat_map(|s| s.prs.iter().filter_map(|l| self.prs.merged(&s.project_id, l.number)).map(|pr| ((s.project_id.clone(), pr.number), pr.url)).collect::<Vec<_>>())
+            .collect();
+        found.into_iter().map(|((_, number), url)| format!("[#{number}]({url})")).collect()
     }
 
     /// What session `s`'s agents are doing, for the task it works on.
@@ -1516,7 +1531,9 @@ impl SessionManager {
             .map(|t| {
                 let shipped = t.state == moonlet_proto::types::WorkState::Completed;
                 let state = board(&t.id).map(|b| b.state).filter(|s| !shipped && !s.is_empty()).map(|s| format!(" ({s})")).unwrap_or_default();
-                crate::channels::SummaryTask { line: format!("{} {}{state}", t.key, t.title), shipped }
+                let prs = if shipped { self.merged_prs(id, &t.id) } else { vec![] };
+                let prs = if prs.is_empty() { String::new() } else { format!(" ({})", prs.join(", ")) };
+                crate::channels::SummaryTask { line: format!("{} {}{state}{prs}", t.key, t.title), shipped }
             })
             .collect();
         let draft = self.channels.summary(id, &|a| self.author_name(a), &|at| crate::routines::day(at, offset), &tasks, self.team.channel_total(id))?;
@@ -9361,6 +9378,35 @@ done
         };
         assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(5), told).await.expect("no app was told"), c.id);
         assert_eq!(word("board-search"), None);
+    }
+
+    /// X145: the closing summary names a shipped task's merged pull requests,
+    /// also once merging archived the session that opened them.
+    #[tokio::test]
+    async fn the_summary_names_a_shipped_tasks_merged_prs() {
+        use moonlet_proto::types::TaskRef;
+        let (repo, _home, mgr, _chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bob = mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: "Bob".into(), role: "Senior engineer".into(), ..Default::default() }).unwrap();
+        let c = mgr.channel_create(methods::ChannelCreate { workspace: ws, name: "Board search".into(), projects: vec![r.id.clone()], goal: String::new(), teammates: vec![bob.id], task: None }).unwrap();
+        mgr.channel_post(methods::ChannelPost { id: c.id.clone(), text: "@Bob build it".into(), kind: None, to: vec![], options: vec![], files: vec![] }, Path::new("/opt/moonlet")).unwrap();
+        let chat = mgr.terminals.list().into_iter().find(|i| i.chat).unwrap().id;
+        let mut req = spawn_req(&r.id, "Tables", None, Some(chat));
+        req.task = Some(TaskRef { connection: "linear:acme".into(), key: "SAN-14".into(), url: "https://linear.app/x/issue/SAN-14".into() });
+        let s = mgr.create_session(req).await.unwrap();
+        for (number, state) in [(12, "merged"), (13, "closed"), (14, "merged")] {
+            let url = format!("https://github.com/acme/shop/pull/{number}");
+            mgr.link_pr(Path::new(&s.path), number, &url, PrLink::Created, true).unwrap();
+            mgr.prs.set_merged(&r.id, &serde_json::from_value(serde_json::json!({"number": number, "url": url, "state": state, "title": "Tables"})).unwrap(), 1);
+        }
+        mgr.archive(SessionArchive { id: s.id, remove_worktree: false, delete_branch: false, delete_remote: false }).await.unwrap();
+        let boards = serde_json::json!({"tasks": [{"connection": "linear:acme", "key": "SAN-14", "title": "Render tables", "column": "done"}]});
+        let draft = mgr.channel_summary(&c.id, None, Some(&boards)).await.unwrap();
+        assert!(
+            draft.contains("## Shipped\n\n- SAN-14 Render tables ([#12](https://github.com/acme/shop/pull/12), [#14](https://github.com/acme/shop/pull/14))\n"),
+            "{draft}"
+        );
     }
 
     /// X145: a session a channel chat starts belongs to the channel, and so
