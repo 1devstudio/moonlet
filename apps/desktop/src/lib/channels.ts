@@ -1,4 +1,4 @@
-import type { Channel, ChannelRow, Project, Session, Teammate } from "./protocol";
+import type { AgentState, Channel, ChannelRow, Project, Session, Teammate } from "./protocol";
 
 /** What a channel's row in the sidebar shows (X146). */
 export interface ChannelRowView {
@@ -63,4 +63,31 @@ export function createParams(ws: string, f: ChannelForm, team: readonly Teammate
   if (f.projects.length === 0) return { ok: false, why: "Pick a project" };
   const allowed = new Set(inviteOptions(team, ws, f.projects).map((t) => t.id));
   return { ok: true, params: { workspace: ws, name, projects: f.projects, goal: f.goal.trim(), teammates: f.teammates.filter((id) => allowed.has(id)), task: f.task.trim() || null } };
+}
+
+export interface ChannelSessionRow {
+  id: string;
+  name: string;
+  /** The teammate that works it, or "You". */
+  who: string;
+  /** Agent and model, as "claude · opus". */
+  agent: string;
+  task: string | null;
+  needsYou: boolean;
+}
+
+/** The Sessions tab of channel `channel` (X146): its live sessions, by project, and a summary line. */
+export function channelSessions(sessions: readonly Session[], channel: string, projects: Pick<Project, "id" | "name">[], nameOf: (id: string) => string, state: (session: string) => AgentState | null): { summary: string; groups: { project: string; rows: ChannelSessionRow[] }[] } {
+  const mine = sessions.filter((s) => s.channel === channel && !s.archived);
+  const order = [...new Set(mine.map((s) => s.project_id))].sort((a, b) => projects.findIndex((p) => p.id === a) - projects.findIndex((p) => p.id === b));
+  const groups = order.map((pid) => ({
+    project: projects.find((p) => p.id === pid)?.name ?? pid,
+    rows: mine
+      .filter((s) => s.project_id === pid)
+      .map((s) => ({ id: s.id, name: s.name, who: s.teammate ? nameOf(s.teammate) : "You", agent: [s.agent ?? "terminal", s.model].filter(Boolean).join(" · "), task: s.task?.key ?? null, needsYou: state(s.id) === "blocked" })),
+  }));
+  if (mine.length === 0) return { summary: "No sessions yet", groups };
+  const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+  const mates = new Set(mine.flatMap((s) => s.teammate ?? [])).size;
+  return { summary: `${count(mine.length, "session")} in ${count(groups.length, "project")} · ${count(mates, "teammate")}`, groups };
 }

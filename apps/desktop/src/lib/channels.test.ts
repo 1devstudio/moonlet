@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { channelRowView, channelSessionMark, createParams, inviteOptions, sidebarChannels } from "./channels";
-import type { ChannelRow, Project, Teammate } from "./protocol";
+import { channelRowView, channelSessionMark, channelSessions, createParams, inviteOptions, sidebarChannels } from "./channels";
+import type { AgentState, ChannelRow, Project, Session, Teammate } from "./protocol";
 
 const p = (id: string, name: string): Project => ({ id, name, path: `/${name}`, base_branch: "main" });
 const row = (id: string, slug: string, extra: Partial<ChannelRow> = {}): ChannelRow => ({
@@ -71,5 +71,35 @@ describe("channels in the sidebar (X146)", () => {
     expect(createParams("personal", { ...form, task: "  " }, team)).toEqual({ ok: true, params: { workspace: "personal", name: "Board search", projects: ["a"], goal: "Filter board search.", teammates: ["bob"], task: null } });
     expect(createParams("personal", { ...form, name: " ?! " }, team)).toEqual({ ok: false, why: "A channel's name needs a letter or a digit" });
     expect(createParams("personal", { ...form, projects: [] }, team)).toEqual({ ok: false, why: "Pick a project" });
+  });
+
+  it("the Sessions tab: the channel's sessions by project", () => {
+    const ses = (id: string, project: string, extra: Partial<Session>) =>
+      ({ id, project_id: project, name: id, branch: `moonlet/${id}`, base: "main", path: `/w/${id}`, agent: "claude", archived: false, created_at: 1, terminals: [], layout: null, channel: "c1", ...extra }) as Session;
+    const sessions = [
+      ses("Search API", "a", { teammate: "bob", model: "opus", task: { connection: "gh", key: "SAN-14", url: "" } }),
+      ses("Empty state", "b", { teammate: "noa", model: "sonnet" }),
+      ses("Search UI", "a", { teammate: "bob" }),
+      ses("Old spike", "a", { teammate: "bob", archived: true }),
+      ses("Elsewhere", "a", { channel: "c2" }),
+      ses("Mine", "a", {}),
+    ];
+    const state = (id: string): AgentState | null => (id === "Empty state" ? "blocked" : "working");
+    const names: Record<string, string> = { bob: "Bob", noa: "Noa" };
+    const { summary, groups } = channelSessions(sessions, "c1", projects, (id) => names[id] ?? id, state);
+    expect(summary).toBe("4 sessions in 2 projects · 2 teammates");
+    expect(groups).toEqual([
+      {
+        project: "jaunt",
+        rows: [
+          { id: "Search API", name: "Search API", who: "Bob", agent: "claude · opus", task: "SAN-14", needsYou: false },
+          { id: "Search UI", name: "Search UI", who: "Bob", agent: "claude", task: null, needsYou: false },
+          { id: "Mine", name: "Mine", who: "You", agent: "claude", task: null, needsYou: false },
+        ],
+      },
+      { project: "reblnc", rows: [{ id: "Empty state", name: "Empty state", who: "Noa", agent: "claude · sonnet", task: null, needsYou: true }] },
+    ]);
+    expect(channelSessions([], "c1", projects, (id) => id, state).summary).toBe("No sessions yet");
+    expect(channelSessions([sessions[1]], "c1", projects, (id) => names[id] ?? id, state).summary).toBe("1 session in 1 project · 1 teammate");
   });
 });
