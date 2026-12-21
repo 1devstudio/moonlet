@@ -594,8 +594,8 @@ fn take_offer(head: &mut Head, offered: &Checked, shape: &Shape, dropped: &BTree
             head.files.insert(path.clone(), v);
             continue;
         }
-        // An empty text that loses holds nothing to keep: such as the
-        // empty file a chat start makes as another host's text comes in.
+        // An empty text that loses holds nothing to keep: such as a clear
+        // of a file the head has seen, stamped before a change elsewhere.
         let empty = || {
             use sha2::{Digest, Sha256};
             Blob(Sha256::digest(b"").into())

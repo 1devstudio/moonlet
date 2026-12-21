@@ -1246,27 +1246,30 @@ mod tests {
             assert_eq!(air.read(&secret), None);
         }
 
-        /// A chat start on the home makes an empty `MEMORY.md` as another
-        /// host's text of it comes in, stamped after. The empty one, which
-        /// the head never saw, would be set aside: it holds nothing, so the
-        /// text is taken and nothing is set aside or marked. A local text
-        /// that is not empty is still set aside, as before.
+        /// A `MEMORY.md` the head has seen with text, cleared on the home
+        /// with a stamp before another host's edit, which reaches the
+        /// central host first. The clear loses, and holds nothing to keep:
+        /// the edit is taken and nothing is set aside or marked. A local
+        /// text that is not empty and loses is still set aside, as before.
         #[test]
-        fn an_empty_memory_md_that_meets_a_text_is_not_set_aside() {
+        fn an_empty_text_that_loses_is_not_set_aside() {
             let memory = format!("{ID}/memory/MEMORY.md");
             for (local, aside) in [("", false), ("- book's line\n", true)] {
                 let mut c = Central::new();
                 let mut air = Host::new("air.cccccc", authors("air", "book", &["book"]));
                 let mut book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
                 let at = now();
-                book.write(&memory, local);
-                air.write(&memory, "- Prefers short PRs.\n");
-                air.round_at(&mut c, at + 1_000).unwrap();
+                book.write(&memory, "- Prefers short PRs.\n");
                 book.round_at(&mut c, at).unwrap();
+                air.round_at(&mut c, at).unwrap();
+                book.write(&memory, local);
+                air.write(&memory, "- air's edit\n");
+                air.round_at(&mut c, at + 2_000).unwrap();
+                book.round_at(&mut c, at + 1_000).unwrap();
                 let copies: Vec<String> = c.paths().into_iter().filter(|p| p.starts_with(&format!("{ID}/conflicts/"))).collect();
                 assert_eq!(copies.len(), usize::from(aside), "{local:?}: {:?}", c.paths());
                 let text = book.read(&memory).unwrap();
-                assert!(text.ends_with("- Prefers short PRs.\n"), "{local:?}: {text:?}");
+                assert!(text.ends_with("- air's edit\n"), "{local:?}: {text:?}");
                 assert_eq!(text.contains("Changed on two hosts"), aside, "{local:?}: {text:?}");
             }
         }
