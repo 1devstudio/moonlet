@@ -1,19 +1,19 @@
 import { describe, expect, it, vi } from "vitest";
 import { rpc } from "./daemon";
 import { errorToast } from "./store";
-import { channelsOf, markChannelRead, renameChannel, startChannels, useChannels } from "./channelStore";
+import { channelsOf, markChannelRead, openChannel, postsOf, renameChannel, startChannels, useChannels } from "./channelStore";
 
 /** What the daemon answers, by method. */
 const answers = vi.hoisted(() => ({}) as Record<string, (params: unknown) => unknown>);
 /** The handler the store gave for daemon events. */
-const events = vi.hoisted(() => ({ handler: null as null | ((e: { host: string; name: string; payload: unknown }) => void) }));
+const events = vi.hoisted(() => ({ handler: null as null | ((e: { host: string; name: string; data: unknown }) => void) }));
 
 vi.mock("./daemon", () => ({
   rpc: vi.fn((_host: string, method: string, params: unknown) => {
     const answer = answers[method];
     return answer ? Promise.resolve().then(() => answer(params)) : Promise.reject(new Error(`no ${method}`));
   }),
-  onDaemonEvent: (f: (e: { host: string; name: string; payload: unknown }) => void) => {
+  onDaemonEvent: (f: (e: { host: string; name: string; data: unknown }) => void) => {
     events.handler = f;
     return Promise.resolve(() => {});
   },
@@ -35,6 +35,26 @@ vi.mock("./store", () => ({
   },
 }));
 
+/** The team pages as the team store holds them. */
+const team = vi.hoisted(() => ({
+  state: { open: null as unknown, overview: null as unknown, wiki: null as unknown },
+  listeners: [] as ((s: unknown, p: unknown) => void)[],
+}));
+vi.mock("./teamStore", () => ({
+  useTeam: {
+    getState: () => team.state,
+    setState: (patch: Partial<typeof team.state>) => {
+      const prev = team.state;
+      team.state = { ...team.state, ...patch };
+      for (const f of team.listeners) f(team.state, prev);
+    },
+    subscribe: (cb: (s: unknown, p: unknown) => void) => {
+      team.listeners.push(cb);
+      return () => {};
+    },
+  },
+}));
+
 const settle = () => new Promise((r) => setTimeout(r, 0));
 const row = (id: string, slug: string) => ({ id, workspace: "d9a5ed8a3914", name: slug, slug, projects: ["7e887a1546bc"], goal: "", teammates: [], created_by: { kind: "user" }, created_at: 1, state: "active", last_seq: 0, run_from: 0, needs_you: false, unread: 0 });
 
@@ -47,14 +67,14 @@ describe("the channels the app keeps (X146)", () => {
     expect(channelsOf(useChannels.getState(), "local").map((c) => c.slug)).toEqual(["board-search"]);
 
     answers["channel.list"] = () => [row("c1", "board-search"), row("c2", "wiki-sync")];
-    events.handler!({ host: "local", name: "channel.changed", payload: { workspace: "d9a5ed8a3914", id: "c2" } });
+    events.handler!({ host: "local", name: "channel.changed", data: { workspace: "d9a5ed8a3914", id: "c2" } });
     await settle();
     expect(channelsOf(useChannels.getState(), "local").map((c) => c.slug)).toEqual(["board-search", "wiki-sync"]);
   });
 
   it("a daemon from before channels has none", async () => {
     delete answers["channel.list"];
-    events.handler!({ host: "mini", name: "channel.changed", payload: {} });
+    events.handler!({ host: "mini", name: "channel.changed", data: {} });
     await settle();
     expect(channelsOf(useChannels.getState(), "mini")).toEqual([]);
   });
@@ -78,5 +98,29 @@ describe("the channels the app keeps (X146)", () => {
     answers["channel.mark_read"] = (params) => sent.push(params);
     await markChannelRead("local", { id: "c1", last_seq: 14 });
     expect(sent).toEqual([{ id: "c1", seq: 14 }]);
+  });
+
+  it("opening a channel shows its posts in place of a team page; a session or a team page then leaves it", async () => {
+    const post = (seq: number) => ({ id: `p${seq}`, channel: "c1", seq, author: { kind: "user" }, kind: "message", text: `post ${seq}`, at: seq });
+    answers["channel.read"] = (params) => ((params as { id: string }).id === "c1" ? [post(1), post(2)] : []);
+    team.state = { open: { host: "local", id: "t1" }, overview: null, wiki: null };
+    await openChannel("local", "c1");
+    expect(useChannels.getState().open).toEqual({ host: "local", id: "c1" });
+    expect(team.state.open).toBeNull();
+    expect(postsOf(useChannels.getState(), "local", "c1").map((p) => p.seq)).toEqual([1, 2]);
+
+    // A post the daemon tells of joins the open channel's feed.
+    events.handler!({ host: "local", name: "channel.post", data: { post: post(3) } });
+    await settle();
+    expect(postsOf(useChannels.getState(), "local", "c1").map((p) => p.seq)).toEqual([1, 2, 3]);
+
+    // Opening a session leaves the channel.
+    for (const f of app.listeners) f({ hosts: app.hosts, selected: "s1" }, { hosts: app.hosts, selected: null });
+    expect(useChannels.getState().open).toBeNull();
+    // So does a teammate's page.
+    await openChannel("local", "c1");
+    team.state.open = null;
+    (await import("./teamStore")).useTeam.setState({ open: { host: "local", id: "t1" } });
+    expect(useChannels.getState().open).toBeNull();
   });
 });
