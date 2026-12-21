@@ -176,14 +176,13 @@ pub(crate) fn write_bytes(root: &Path, rel: &str, bytes: &[u8], mode: u32) -> Re
 /// (0700), folder by folder below the root, each looked at before the next
 /// is made, so none is made through a link.
 pub(crate) fn make_folders(root: &Path, rel: &str) -> Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
     confined(root, rel)?;
     std::fs::create_dir_all(root)?;
     let mut at = root.to_path_buf();
     for part in rel.split('/') {
         at.push(part);
         if std::fs::symlink_metadata(&at).is_err() {
-            std::fs::DirBuilder::new().mode(0o700).create(&at)?;
+            make_folder(&at, 0o700)?;
         }
     }
     confined(root, rel).map(|_| ())
@@ -1730,9 +1729,9 @@ pub fn ensure_on(dir: &Path, shared: &Path, home: bool) -> Result<()> {
         let folder = confined(&m, sub)?;
         if !folder.is_dir() {
             if std::fs::symlink_metadata(&m).is_err() {
-                make_folder(&m)?;
+                make_folder(&m, 0o777)?;
             }
-            make_folder(&folder)?;
+            make_folder(&folder, 0o777)?;
         }
     }
     if home {
@@ -1780,18 +1779,19 @@ pub fn ensure_wiki_folders(shared: &Path) -> Result<()> {
         match std::fs::symlink_metadata(&folder) {
             Ok(m) if m.is_dir() => {}
             Ok(_) => bail!("{sub} is not a folder"),
-            Err(e) if e.kind() == ErrorKind::NotFound => make_folder(&folder)?,
+            Err(e) if e.kind() == ErrorKind::NotFound => make_folder(&folder, 0o777)?,
             Err(e) => return Err(e.into()),
         }
     }
     Ok(())
 }
 
-/// Makes the folder `folder`. One another caller made since it was looked
-/// at is taken as made, but only when it is a real folder: a link or a file
-/// there is an error, as is any other.
-fn make_folder(folder: &Path) -> std::io::Result<()> {
-    match std::fs::create_dir(folder) {
+/// Makes the folder `folder` with `mode` (before the umask). One another
+/// caller made since it was looked at is taken as made, but only when it
+/// is a real folder: a link or a file there is an error, as is any other.
+fn make_folder(folder: &Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    match std::fs::DirBuilder::new().mode(mode).create(folder) {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && std::fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir()) => Ok(()),
         made => made,
     }
@@ -3263,6 +3263,39 @@ mod tests {
             for folder in ["memory", "memory/log", "memory/notes", "memory/history"] {
                 let meta = std::fs::symlink_metadata(dir.join(folder)).unwrap();
                 assert!(meta.is_dir() && !meta.is_symlink(), "round {round}: {folder}");
+            }
+        }
+    }
+
+    /// The team folder's folders a round makes from several places at
+    /// once, as two rounds or a round and a chat's start do, are made
+    /// without an error, only the user's.
+    #[test]
+    fn the_team_folders_folders_made_from_many_threads_at_once_are_made_without_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let id = "5f2a9c1e7b3d".to_string();
+        for round in 0..50 {
+            let root = tempfile::tempdir().unwrap();
+            let team = root.path().join("team");
+            let start = std::sync::Barrier::new(8);
+            let results: Vec<_> = std::thread::scope(|s| {
+                let calls: Vec<_> = (0..8)
+                    .map(|_| {
+                        s.spawn(|| {
+                            start.wait();
+                            crate::team_folder::ensure_folders(&team, "w1", std::slice::from_ref(&id)).map_err(|e| format!("{e:#}"))
+                        })
+                    })
+                    .collect();
+                calls.into_iter().map(|c| c.join().unwrap()).collect()
+            });
+            for r in &results {
+                assert_eq!(r, &Ok(()), "round {round}");
+            }
+            for folder in [".shared/w1/history", "5f2a9c1e7b3d/memory/log", "5f2a9c1e7b3d/memory/notes", "5f2a9c1e7b3d/plans"] {
+                let meta = std::fs::symlink_metadata(team.join(folder)).unwrap();
+                assert!(meta.is_dir() && !meta.is_symlink(), "round {round}: {folder}");
+                assert_eq!(meta.permissions().mode() & 0o777, 0o700, "round {round}: {folder}");
             }
         }
     }
