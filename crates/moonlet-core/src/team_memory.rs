@@ -1713,15 +1713,16 @@ pub fn wiki_search(shared: &Path, projects: &[String], query: &str) -> Result<Wi
 /// empty `MEMORY.md` when it has none and the team's `TEAM.md` as `shared`
 /// has it.
 pub fn ensure(dir: &Path, shared: &Path) -> Result<()> {
-    ensure_on(dir, shared, true)
+    ensure_on(dir, shared, false)
 }
 
-/// [`ensure`] on a host that is the teammate's `home` or not (X127): one
-/// that is not makes no `MEMORY.md`, which its team folder would offer as
-/// an edit over the home's; it takes the home's. Safe to call while a
-/// team folder round makes the same folders: one made meanwhile is taken
-/// as made.
-pub fn ensure_on(dir: &Path, shared: &Path, home: bool) -> Result<()> {
+/// [`ensure`] for a teammate whose workspace's team sync is on or not
+/// (X127). With it on, no host makes `MEMORY.md`, its home included: the
+/// teammate writes it when it has something to keep. An empty one made as
+/// a team folder round takes another host's text of it would be offered as
+/// an edit over that text. Safe to call while a team folder round makes the
+/// same folders: one made meanwhile is taken as made.
+pub fn ensure_on(dir: &Path, shared: &Path, synced: bool) -> Result<()> {
     let m = memory(dir);
     std::fs::create_dir_all(dir)?;
     for sub in ["log", "notes", "history"] {
@@ -1734,7 +1735,7 @@ pub fn ensure_on(dir: &Path, shared: &Path, home: bool) -> Result<()> {
             make_folder(&folder, 0o777)?;
         }
     }
-    if home {
+    if !synced {
         make_if_absent(&m, OWN)?;
     }
     // A team file that cannot be read leaves the teammate's copy as it is.
@@ -3251,7 +3252,7 @@ mod tests {
                     .map(|_| {
                         s.spawn(|| {
                             start.wait();
-                            ensure_on(&dir, &shared, true).map_err(|e| format!("{e:#}"))
+                            ensure_on(&dir, &shared, false).map_err(|e| format!("{e:#}"))
                         })
                     })
                     .collect();

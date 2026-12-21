@@ -752,12 +752,19 @@ mod tests {
 
             /// One round with `c` at `at`: offer, put, fetch, take.
             fn round_at(&mut self, c: &mut Central, at: u64) -> anyhow::Result<Received> {
+                self.round_with(c, at, |_| {})
+            }
+
+            /// [`Self::round_at`], with `between` run on its team folder
+            /// after the round read its disk and before it takes the head.
+            fn round_with(&mut self, c: &mut Central, at: u64, between: impl FnOnce(&Path)) -> anyhow::Result<Received> {
                 let ids = self.ids.clone();
                 let team = self.team.path().to_path_buf();
                 let disk = TeamDisk::new(&team, WS, &ids, at);
                 let mut member = Member { store: &mut self.store, place: &disk, seen: &mut self.seen };
                 let folder = Folder { kind: "team", workspace: WS, is_file: &TEAM.is_file, members: &c.members, purges: &c.purges, live_cap: LIVE_CAP, store_cap: STORE_CAP, authors: &self.authors };
                 let offer = offer_round(&mut member, &mut self.mine, &folder, &mut self.clock, at, false)?;
+                between(&team);
                 let got = {
                     let folder = Folder { authors: &c.authors, ..folder };
                     receive(&c.store, &mut c.head, &folder, self.clock.member(), &offer.bundle, &mut c.clock, at).map_err(|e| anyhow::anyhow!("{e:?}"))?
@@ -1291,6 +1298,30 @@ mod tests {
             book.round_at(&mut c, at + 1_000).unwrap();
             assert_eq!(c.paths(), [memory.clone()]);
             assert_eq!(book.read(&memory).as_deref(), Some("- Prefers short PRs.\n"));
+        }
+
+        /// Item 14's race: the Air's `MEMORY.md` is in the head when the
+        /// home's round reads a disk without one, and a chat start on the
+        /// home, with team sync on, runs before that round takes the head.
+        /// The Air's text ends on every host: the chat start makes no empty
+        /// file for the round to keep and then offer over it.
+        #[test]
+        fn a_chat_start_between_the_homes_read_and_its_take_loses_no_memory_md_text() {
+            let memory = format!("{ID}/memory/MEMORY.md");
+            let mut c = Central::new();
+            let mut air = Host::new("air.cccccc", authors("air", "book", &["book"]));
+            let mut book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+            let at = now();
+            air.write(&memory, "- air's text\n");
+            air.round_at(&mut c, at).unwrap();
+            let chat_start = |team: &Path| crate::team_memory::ensure_on(&team.join(ID), &team.join(".shared").join(WS), true).unwrap();
+            book.round_with(&mut c, at + 1_000, chat_start).unwrap();
+            book.round_at(&mut c, at + 2_000).unwrap();
+            air.round_at(&mut c, at + 3_000).unwrap();
+            assert_eq!(c.head.files[&memory].blob, Some(sha(b"- air's text\n")));
+            for host in [&book, &air] {
+                assert_eq!(host.read(&memory).as_deref(), Some("- air's text\n"));
+            }
         }
 
         /// A `MEMORY.md` the head has seen with text, cleared on the home
