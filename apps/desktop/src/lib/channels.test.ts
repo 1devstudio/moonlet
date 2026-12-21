@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { archivedLine, channelRowView, closeView, channelSessionMark, channelSessions, createParams, inviteMenu, inviteOptions, sidebarChannels } from "./channels";
+import { archivedLine, channelBars, channelRowView, closeView, channelSessionMark, channelSessions, createParams, inviteMenu, inviteOptions, sidebarChannels } from "./channels";
 import type { AgentState, ChannelRow, Project, Session, Teammate } from "./protocol";
 
 const p = (id: string, name: string): Project => ({ id, name, path: `/${name}`, base_branch: "main" });
@@ -141,5 +141,24 @@ describe("Close channel (X146)", () => {
     const c = row("c1", "board-search", { projects: ["a"], state: "archived", at } as Partial<ChannelRow>);
     expect(archivedLine(c, projects, (t) => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "long" }))).toBe("Archived 21 December · Summary in projects/jaunt/board-search.md");
     expect(archivedLine(row("c2", "x"), projects, () => "")).toBeNull();
+  });
+});
+
+describe("a channel's bars (X146)", () => {
+  const mate = (id: string, name: string, extra: Partial<Teammate> = {}) => ({ id, name, workspace: "personal", paused: false, ...extra }) as unknown as Teammate;
+  const team = [mate("bob", "Bob", { at_limit: true, spent_today: 20, limit_today: 20 }), mate("noa", "Noa"), mate("zed", "Zed", { at_limit: true, spent_today: 5, limit_today: 5 })];
+
+  it("a runaway pause asks; a Stop says how to start again", () => {
+    const c = row("c1", "board-search", { teammates: ["noa"], paused: "runaway" });
+    expect(channelBars(c, team)).toEqual([{ kind: "runaway", text: "Teammates traded 12 replies without you. Paused." }]);
+    expect(channelBars({ ...c, paused: "stopped" }, team)).toEqual([{ kind: "stopped", text: "Stopped. Post to start it again." }]);
+    expect(channelBars({ ...c, paused: null }, team)).toEqual([]);
+  });
+
+  it("a teammate of the channel at its daily limit, with the raise", () => {
+    const c = row("c1", "board-search", { teammates: ["bob", "noa"] });
+    expect(channelBars(c, team)).toEqual([{ kind: "limit", teammate: "bob", text: "Bob is at its daily limit · $20 of $20 spent today", raise: "Raise to $50 for today", raiseTo: 50 }]);
+    // An archived channel wakes nobody: no bars.
+    expect(channelBars({ ...c, state: "archived", paused: "runaway" }, team)).toEqual([]);
   });
 });

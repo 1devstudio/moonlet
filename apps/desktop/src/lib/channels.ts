@@ -1,4 +1,5 @@
 import type { AgentState, Channel, ChannelRow, Project, Session, Teammate } from "./protocol";
+import { dollars, limitCard } from "./team";
 
 /** What a channel's row in the sidebar shows (X146). */
 export interface ChannelRowView {
@@ -113,4 +114,17 @@ export function archivedLine(c: Channel, known: Pick<Project, "id" | "name">[], 
   if (c.state !== "archived") return null;
   const paths = summaryPaths(c, known);
   return [`Archived ${date(c.at ?? 0)}`, paths.length ? `Summary in ${paths.join(", ")}` : null].filter(Boolean).join(" · ");
+}
+
+export type ChannelBar = { kind: "runaway" | "stopped"; text: string } | { kind: "limit"; teammate: string; text: string; raise: string; raiseTo: number };
+
+/** The bars above a channel's composer (X146): its runaway pause or Stop, and each of its teammates at the daily limit with the raise. None once archived. */
+export function channelBars(c: Channel, team: readonly Teammate[]): ChannelBar[] {
+  if (c.state === "archived") return [];
+  const pause: ChannelBar[] = c.paused === "runaway" ? [{ kind: "runaway", text: "Teammates traded 12 replies without you. Paused." }] : c.paused === "stopped" ? [{ kind: "stopped", text: "Stopped. Post to start it again." }] : [];
+  const limits = team.flatMap((t): ChannelBar[] => {
+    const card = c.teammates.includes(t.id) ? limitCard(t) : null;
+    return card ? [{ kind: "limit", teammate: t.id, text: `${t.name} is at its daily limit · ${dollars(t.spent_today ?? 0)} of ${dollars(t.limit_today ?? 0)} spent today`, raise: card.raise, raiseTo: card.raiseTo }] : [];
+  });
+  return [...pause, ...limits];
 }

@@ -175,6 +175,16 @@ export async function closeChannel(host: string, id: string, summary: string): P
   }
 }
 
+/** Stop: interrupts the channel's chats and keeps it paused until the user posts. */
+export async function stopChannel(host: string, id: string) {
+  await rpc(host, M.channelStop, { id }).catch(errorToast);
+}
+
+/** Let them continue: ends a runaway pause and restarts the count. */
+export async function resumeChannel(host: string, id: string) {
+  await rpc(host, M.channelResume, { id }).catch(errorToast);
+}
+
 /** Makes an archived channel active again. */
 export async function reopenChannel(host: string, id: string) {
   await rpc(host, M.channelReopen, { id }).catch(errorToast);

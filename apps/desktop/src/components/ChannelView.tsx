@@ -3,18 +3,18 @@
 import { CheckCircle2, ChevronDown, ChevronRight, CircleAlert, Hash, HelpCircle, MessageSquare, Moon, Pencil, Send, ArrowRightLeft, Gavel } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import { type FeedFilter, feedItems, filterNote, foldLabel, postActions, postOutcome } from "../lib/channelFeed";
-import { channelsOf, answerPost, decidePost, pinnedOf, postsOf, reopenChannel, sendPost, setGoal, setTeammates, useChannels } from "../lib/channelStore";
+import { channelsOf, answerPost, decidePost, pinnedOf, postsOf, reopenChannel, resumeChannel, sendPost, stopChannel, setGoal, setTeammates, useChannels } from "../lib/channelStore";
 import { pinnedGroups } from "../lib/channelPinned";
 import { wakeLine } from "../lib/channelWakes";
 import { cx } from "../lib/cx";
 import type { Post, PostKind } from "../lib/protocol";
 import { selectSession, sessionState, useStore } from "../lib/store";
-import { archivedLine, channelSessions, closeView, inviteMenu, type ChannelSessionRow } from "../lib/channels";
+import { archivedLine, channelBars, channelSessions, closeView, inviteMenu, type ChannelSessionRow } from "../lib/channels";
 import { Menu } from "./Menu";
 import type { Session } from "../lib/protocol";
 import { useShallow } from "zustand/react/shallow";
 import { END_LABEL, teamRows } from "../lib/team";
-import { openWiki, teamOf, useTeam } from "../lib/teamStore";
+import { openWiki, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
 import { Markdown } from "./AgentView";
 import { WorkspaceMark } from "./WorkspaceSwitcher";
 import { Button, IconButton } from "./ui";
@@ -219,6 +219,26 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
           </div>
           {!archived && (
             <div className="mx-auto w-full max-w-[760px] shrink-0 px-4 pb-4">
+              {channelBars(c, team).map((b) => (
+                <div key={b.kind === "limit" ? b.teammate : b.kind} role="status" aria-label={b.kind === "limit" ? "Daily limit" : "Paused"} className="mb-2 flex items-center gap-2 rounded-[10px] border border-border bg-panel px-3 py-2">
+                  <span className="min-w-0 flex-1 ui-text-12 text-fg">{b.text}</span>
+                  {b.kind === "runaway" && (
+                    <>
+                      <Button size="sm" variant="ghost" onClick={() => void stopChannel(host, id)}>
+                        Stop
+                      </Button>
+                      <Button size="sm" variant="primary" onClick={() => void resumeChannel(host, id)}>
+                        Let them continue
+                      </Button>
+                    </>
+                  )}
+                  {b.kind === "limit" && (
+                    <Button size="sm" variant="primary" onClick={() => updateTeammate(host, { id: b.teammate, raise_today: b.raiseTo })}>
+                      {b.raise}
+                    </Button>
+                  )}
+                </div>
+              ))}
               {members.length > 0 && (
                 <div aria-label="Agents" className="mb-1.5 truncate ui-text-12 text-muted">
                   {members.map((m) => `${m.name} ${END_LABEL[m.end].toLowerCase()}`).join(" · ")}
