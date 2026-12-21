@@ -55,3 +55,26 @@ export function foldLabel(fold: Extract<FeedItem, { kind: "fold" }>, nameOf: (id
 export function filterNote(filter: FeedFilter): string | null {
   return filter === "all" ? null : "Side talk is folded";
 }
+
+/** What post `p` asks of the user: an Ask's or a Blocker's options, an Ask's **Answer…**, a proposed Decision's Approve and Reject. */
+export function postActions(p: Post, archived: boolean): { options: string[]; answer: boolean; decide: boolean } {
+  const none = { options: [], answer: false, decide: false };
+  if (archived) return none;
+  // The user answers only what is asked of nobody in particular, as the daemon does.
+  if ((p.kind === "ask" || p.kind === "blocker") && !p.answer && !(p.to ?? []).length) {
+    return { options: p.options ?? [], answer: p.kind === "ask", decide: false };
+  }
+  if (p.kind === "decision" && p.decision?.state === "proposed") return { ...none, decide: true };
+  return none;
+}
+
+/** The line an answered Ask or Blocker, or a decided Decision, shows. */
+export function postOutcome(p: Post, nameOf: (id: string) => string, time: (at: number) => string): string | null {
+  if (p.answer) {
+    const said = p.answer.option ?? p.answer.text ?? "";
+    return p.answer.by.kind === "teammate" ? `${nameOf(p.answer.by.id)} answered: ${said}` : `Answered: ${said}`;
+  }
+  const d = p.decision;
+  if (d && d.state !== "proposed") return `${d.state === "recorded" ? "Approved" : "Rejected"} by you · ${time(d.at)}`;
+  return null;
+}

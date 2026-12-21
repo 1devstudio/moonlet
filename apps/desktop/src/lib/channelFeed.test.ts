@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { feedItems, filterNote, foldLabel } from "./channelFeed";
+import { feedItems, filterNote, foldLabel, postActions, postOutcome } from "./channelFeed";
 import type { Post } from "./protocol";
 
 const post = (seq: number, kind: Post["kind"], who: string | null, at: number): Post => ({
@@ -38,5 +38,26 @@ describe("a channel's feed (X146)", () => {
     expect(shown("all")).toEqual(["day 0", 1, "fold", 3, "day 1", 4, 5, "day 2", 6]);
     expect(filterNote("decisions")).toBe("Side talk is folded");
     expect(filterNote("all")).toBeNull();
+  });
+
+  it("what a post asks of the user, and how it was answered", () => {
+    const ask: Post = { ...post(7, "ask", "bob", 100), options: ["Keep history in git", "Squash it"] };
+    const time = (at: number) => (at === 39_720_000 ? "11:02" : "?");
+    expect(postActions(ask, false)).toEqual({ options: ["Keep history in git", "Squash it"], answer: true, decide: false });
+    // Asked of a teammate, or in an archived channel, the user has nothing to do.
+    expect(postActions({ ...ask, to: ["noa"] }, false)).toEqual({ options: [], answer: false, decide: false });
+    expect(postActions(ask, true)).toEqual({ options: [], answer: false, decide: false });
+    const blocker: Post = { ...post(8, "blocker", "noa", 100), options: ["Wake staging", "Skip e2e today"] };
+    expect(postActions(blocker, false)).toEqual({ options: ["Wake staging", "Skip e2e today"], answer: false, decide: false });
+    const proposed: Post = { ...post(9, "decision", "bob", 100), decision: { state: "proposed" } };
+    expect(postActions(proposed, false)).toEqual({ options: [], answer: false, decide: true });
+
+    const answered: Post = { ...ask, answer: { by: { kind: "user" }, option: "Keep history in git", at: 39_720_000 } };
+    expect(postActions(answered, false)).toEqual({ options: [], answer: false, decide: false });
+    expect(postOutcome(answered, nameOf, time)).toBe("Answered: Keep history in git");
+    expect(postOutcome({ ...blocker, to: ["bob"], answer: { by: { kind: "teammate", id: "bob" }, text: "Staging is up.", at: 39_720_000 } }, nameOf, time)).toBe("Bob answered: Staging is up.");
+    expect(postOutcome({ ...proposed, decision: { state: "recorded", by: { kind: "user" }, at: 39_720_000 } }, nameOf, time)).toBe("Approved by you · 11:02");
+    expect(postOutcome({ ...proposed, decision: { state: "rejected", by: { kind: "user" }, at: 39_720_000 } }, nameOf, time)).toBe("Rejected by you · 11:02");
+    expect(postOutcome(proposed, nameOf, time)).toBeNull();
   });
 });
