@@ -2,7 +2,7 @@
 // Boards, the header's Columns menu and the detail's State menu.
 
 import { boardSubtitle, boardView, type ColumnView, holds } from "./boardColumns";
-import { type BoardColumn, type BoardConfig, type CardField, type Category, jiraBoardType, syncedColumns } from "./boards";
+import { type BoardColumn, type BoardConfig, type CardField, type Category, jiraBoardType, statusLabel, syncedColumns } from "./boards";
 import type { AgentState } from "./protocol";
 import type { BoardData } from "./tasksStore";
 import { initials } from "./taskDetails";
@@ -58,7 +58,7 @@ export function columnCounts(columns: BoardColumn[]): { shown: number; folded: n
  */
 export function stateChoices(columns: BoardColumn[], task: Task): StateMenu {
   const shown = movesTo(columns);
-  return { choices: shown.map((c) => ({ label: c.name, category: c.category, status: c.statuses[0] })), current: shown.findIndex((c) => holds(c, task)) };
+  return { choices: shown.map((c) => ({ label: statusLabel(c.name), category: c.category, status: c.statuses[0] })), current: shown.findIndex((c) => holds(c, task)) };
 }
 
 /** A State menu's choices and which one holds the task (-1 when none does). */
@@ -91,7 +91,7 @@ function projectStateChoices(states: TrackerState[], task: Task): StateMenu {
   const shown = states.flatMap((s) => (s.column === "hidden" ? [] : [{ name: s.name, category: s.column }]));
   // A stable sort: within a rank, the tracker's order.
   const sorted = [...shown].sort((a, b) => RANK[a.category] - RANK[b.category]);
-  return { choices: sorted.map((s) => ({ label: s.name, category: s.category, status: s.name })), current: sorted.findIndex((s) => s.name === task.tracker?.state) };
+  return { choices: sorted.map((s) => ({ label: statusLabel(s.name), category: s.category, status: s.name })), current: sorted.findIndex((s) => s.name === task.tracker?.state) };
 }
 
 /** The columns a task can move to (X50 State menu, X53 drop): those drawn, shown or folded, with a status. */

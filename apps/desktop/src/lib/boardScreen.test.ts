@@ -85,7 +85,7 @@ describe("stateChoices (X50 the detail's State menu)", () => {
         { label: "To Do", category: "todo", status: "10001" },
         { label: "In Progress", category: "in_progress", status: "3" },
         { label: "QA", category: "in_review", status: "10020" },
-        { label: "Ready for Release", category: "in_review", status: "10021" },
+        { label: "Ready For Release", category: "in_review", status: "10021" },
         { label: "Done", category: "done", status: "10002" },
       ],
     });
@@ -119,6 +119,21 @@ describe("stateMenu and statesSource (X50 the State menu of a task on no board)"
       ],
     });
   });
+  it("labels each state in Title Case while moving to the state as the tracker names it", () => {
+    const shouting = [
+      { name: "to do", column: "todo" as const },
+      { name: "IN PROGRESS", column: "in_progress" as const },
+    ];
+    const started = { ...task("OPS-7", "in_progress"), tracker: { id: "7", state: "IN PROGRESS", statusId: "3", source: "OPS" } };
+    expect(stateMenu([], shouting, started)).toEqual({
+      current: 1,
+      choices: [
+        { label: "To Do", category: "todo", status: "to do" },
+        { label: "In Progress", category: "in_progress", status: "IN PROGRESS" },
+      ],
+    });
+    expect(stateChoices([{ name: "ready for QA", statuses: ["10020"], category: "in_review" }], started).choices[0].label).toBe("Ready For QA");
+  });
   it("offers the four categories until the project's states are read, or when the tracker refused them", () => {
     expect(stateMenu([], null, done)).toBeNull();
     expect(stateMenu([], [], done)).toBeNull();
@@ -126,7 +141,7 @@ describe("stateMenu and statesSource (X50 the State menu of a task on no board)"
   it("keeps a task on a board to the board's columns, even with none it can move to", () => {
     const qa = { ...task("OPS-1", "in_review"), tracker: { id: "1", state: "QA", statusId: "10020", source: "OPS" } };
     expect(statesSource(OPS, qa)).toBeNull();
-    expect(stateMenu(OPS, states, qa)?.choices.map((c) => c.label)).toEqual(["To Do", "In Progress", "QA", "Ready for Release", "Done"]);
+    expect(stateMenu(OPS, states, qa)?.choices.map((c) => c.label)).toEqual(["To Do", "In Progress", "QA", "Ready For Release", "Done"]);
     const hiddenOnly: BoardColumn[] = [{ name: "Backlog", statuses: ["10000"], category: "todo", show: "hide" }];
     expect(stateMenu(hiddenOnly, states, qa)).toEqual({ choices: [], current: -1 });
   });
