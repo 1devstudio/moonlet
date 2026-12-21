@@ -52,11 +52,11 @@ A channel is a workspace-level conversation about one feature, between the user 
 **Wakes**
 
 - [ ] A post wakes exactly: the teammates it @mentions, the teammates it is addressed to, and the owner of each task key it names (the teammate whose channel chat made the task or started a session on it). Nothing else wakes anyone; there is no @everyone. (`wakes_only_whom_a_post_names`, from the design's examples)
-- [ ] Answering an Ask wakes its author. Approving or rejecting a Decision wakes its author. (`an_answer_wakes_the_asker`)
+- [ ] Answering an Ask wakes its author. Approving or rejecting a Decision wakes its author. (`a_teammate_posts_and_answers_from_its_channel_chat`)
 - [ ] A wake goes to the teammate's channel chat for that channel, started at its first wake with the channel's goal, pinned state and last 50 posts; a busy chat gets it as a queued message. A paused teammate, or one at its daily limit, is not woken; the post stands. A channel chat is its teammate's for every rule a teammate's chat keeps to, and its cost counts toward the teammate's daily limit. (`the_first_wake_starts_a_channel_chat`, `a_channel_chats_cost_counts_toward_its_teammates_limit`)
 - [ ] Posts reach a channel chat quoted and marked with their author and channel; a teammate's text is marked as a teammate's words, not the user's (as X131). (`a_teammates_post_is_quoted_as_its_words`)
 - [ ] A paused teammate, or one at its daily limit (X132), is not woken; its wakes wait and become one catch-up message when it may work again. (`wakes_wait_for_a_teammate_at_its_limit`)
-- [ ] At the daily limit the channel gets one system post "<name> is at its daily limit" with **Raise today's limit** (`team.update` `raise_today`). (`the_limit_is_posted_once_a_day`)
+- [ ] At the daily limit the channel gets one system post "<name> is at its daily limit" with **Raise today's limit** (`team.update` `raise_today`). (`wakes_wait_for_a_teammate_at_its_limit`)
 
 **Runaway pause**
 

@@ -962,8 +962,8 @@ impl SessionManager {
 
     /// Wakes the teammates post `post` of channel `c` names, each in its
     /// chat for the channel, started at its first wake (ADR 0017). The post
-    /// stands whatever a wake meets: a paused teammate, or one at its daily
-    /// limit (X132), is not woken.
+    /// stands whatever a wake meets: for a paused teammate, or one at its
+    /// daily limit (X132), the wake waits.
     fn wake(&self, c: &moonlet_proto::types::Channel, post: &moonlet_proto::types::Post, bin: &Path) {
         // As it is now: the post may have ended a pause, or a pause begun.
         let Ok(c) = self.channel(&c.id) else { return };
@@ -973,10 +973,33 @@ impl SessionManager {
         }
         let woken = crate::channels::wakes(post, &c.teammates, &|key| self.task_owner(&c.id, key));
         for id in woken {
-            let Some(t) = self.team.get(&id).filter(|t| !t.paused && !t.at_limit) else { continue };
+            let Some(t) = self.team.get(&id) else { continue };
             // A chat it starts reads the post among the recent ones.
-            if let Err(e) = self.wake_one(&t, c, &self.post_message(c, post, &t.id), true, bin) {
-                tracing::warn!("{} was not woken in #{}: {e:#}", t.name, c.slug);
+            self.wake_or_wait(&t, c, &self.post_message(c, post, &t.id), true, bin);
+        }
+    }
+
+    /// [`Manager::wake_one`], or for a teammate that is paused or at its
+    /// daily limit, keeps the message until [`Manager::catch_up`].
+    fn wake_or_wait(&self, t: &Teammate, c: &moonlet_proto::types::Channel, message: &str, in_feed: bool, bin: &Path) {
+        let done = if t.paused || t.at_limit { self.team.wake_waits(&t.id, &c.id, message) } else { self.wake_one(t, c, message, in_feed, bin) };
+        if let Err(e) = done {
+            tracing::warn!("{} was not woken in #{}: {e:#}", t.name, c.slug);
+        }
+    }
+
+    /// Sends each teammate that may work again what waited for it, as one
+    /// message a channel (X145). What waited for a teammate or a channel
+    /// that is gone, archived or paused since is dropped.
+    pub fn catch_up(&self, bin: &Path) {
+        let able = |id: &str| self.team.get(id).is_none_or(|t| !t.paused && !t.at_limit);
+        for w in self.team.take_waiting_wakes(able).unwrap_or_default() {
+            let (Some(t), Ok(c)) = (self.team.get(&w.teammate), self.channel(&w.channel)) else { continue };
+            if c.paused.is_some() || !c.teammates.contains(&t.id) || matches!(c.state, moonlet_proto::types::ChannelState::Archived { .. }) {
+                continue;
+            }
+            if let Err(e) = self.wake_one(&t, &c, &crate::channels::catch_up_message(&w.messages), false, bin) {
+                tracing::warn!("{} did not catch up in #{}: {e:#}", t.name, c.slug);
             }
         }
     }
@@ -1246,19 +1269,22 @@ impl SessionManager {
         }
         let moonlet_proto::types::Author::Teammate { id } = &post.author else { return };
         let Some(answer) = &post.answer else { return };
-        let Some(t) = self.team.get(id).filter(|t| !t.paused && !t.at_limit && c.teammates.contains(&t.id)) else { return };
+        let Some(t) = self.team.get(id).filter(|t| c.teammates.contains(&t.id)) else { return };
         let (who, teammate) = self.post_author(&answer.by);
-        let message = crate::channels::answer_message(c, post, &who, teammate);
-        if let Err(e) = self.wake_one(&t, c, &message, false, bin) {
-            tracing::warn!("{} was not told of the answer in #{}: {e:#}", t.name, c.slug);
-        }
+        self.wake_or_wait(&t, c, &crate::channels::answer_message(c, post, &who, teammate), false, bin);
     }
 
-    /// The user records or rejects a teammate's proposed Decision (X145).
-    pub fn channel_decide(&self, req: methods::ChannelDecide) -> Result<moonlet_proto::types::Post> {
+    /// The user records or rejects a teammate's proposed Decision, which
+    /// wakes that teammate, unless the channel is paused (X145).
+    pub fn channel_decide(&self, req: methods::ChannelDecide, bin: &Path) -> Result<moonlet_proto::types::Post> {
         let c = self.channel(&req.id)?;
         let post = self.channels.decide(&c.id, &req.post, req.approve, now_ms())?;
         self.emit_post(&c, &post);
+        if let (moonlet_proto::types::Author::Teammate { id }, None) = (&post.author, c.paused) {
+            if let Some(t) = self.team.get(id).filter(|t| c.teammates.contains(&t.id)) {
+                self.wake_or_wait(&t, &c, &crate::channels::decided_message(&c, &post, req.approve), false, bin);
+            }
+        }
         Ok(post)
     }
 
@@ -1649,6 +1675,8 @@ impl SessionManager {
             }
         }
         self.emit_team();
+        // Resumed, or its limit raised.
+        self.catch_up(bin);
         Ok(t)
     }
 
@@ -2380,6 +2408,12 @@ impl SessionManager {
             if reached {
                 for id in &own {
                     let _ = chats.interrupt(*id);
+                }
+                // Once a day, as the stop is (X145).
+                for r in self.channel_list(Some(&t.workspace)) {
+                    if r.channel.teammates.contains(&t.id) && r.channel.state == moonlet_proto::types::ChannelState::Active {
+                        self.channel_notice(&r.channel.id, &format!("{} is at its daily limit.", t.name));
+                    }
                 }
                 stopped.push(t);
             }
@@ -8691,6 +8725,47 @@ done
         assert!(!st.items.iter().any(|i| i.text.contains("owner filter")) && !st.queued.iter().any(|q| q.text.contains("owner filter")));
     }
 
+    /// X145: at its daily limit a teammate is said to be there once in each
+    /// of its channels; what would have woken it waits, and reaches it as
+    /// one message once the limit is raised.
+    #[tokio::test]
+    async fn wakes_wait_for_a_teammate_at_its_limit() {
+        let (repo, _home, mgr, chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        mgr.set_cli(bin);
+        let bob = mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: "Bob".into(), role: "Senior engineer".into(), ..Default::default() }).unwrap();
+        // The fake agent's first turn costs $0.01.
+        mgr.update_teammate(TeamUpdate { id: bob.id.clone(), spend_per_day: Some(0.01), ..Default::default() }, bin).unwrap();
+        let made = |name: &str, teammates: Vec<String>| methods::ChannelCreate { workspace: ws.clone(), name: name.into(), projects: vec![r.id.clone()], goal: String::new(), teammates, task: None };
+        let c = mgr.channel_create(made("Board search", vec![bob.id.clone()])).unwrap();
+        let other = mgr.channel_create(made("Wiki sync", vec![])).unwrap();
+        let post = |text: &str| methods::ChannelPost { id: c.id.clone(), text: text.into(), kind: None, to: vec![], options: vec![], files: vec![] };
+        mgr.channel_post(post("@Bob build it"), bin).unwrap();
+        let chat = mgr.terminals.list().into_iter().find(|i| i.chat).unwrap().id;
+        wait_until("the first turn never ended", || chats.state(chat).is_ok_and(|st| st.status == "done")).await;
+        mgr.sample_team_spend();
+        mgr.sample_team_spend();
+        let notices = |id: &str| mgr.channel_read(methods::ChannelRead { id: id.into(), before: None, limit: None, kinds: vec![] }).unwrap().into_iter().filter(|p| p.text == "Bob is at its daily limit.").count();
+        assert_eq!((notices(&c.id), notices(&other.id)), (1, 0));
+
+        mgr.channel_post(post("@Bob filter by owner"), bin).unwrap();
+        mgr.channel_post(post("@Bob and by state"), bin).unwrap();
+        let got = || {
+            let st = chats.state(chat).unwrap();
+            let items = st.items.into_iter().filter(|i| i.kind == "user").map(|i| i.text);
+            items.chain(st.queued.into_iter().map(|q| q.text)).filter(|t| t.contains("filter by owner") || t.contains("and by state")).collect::<Vec<_>>()
+        };
+        mgr.catch_up(bin);
+        assert_eq!(got(), Vec::<String>::new());
+        mgr.update_teammate(TeamUpdate { id: bob.id.clone(), raise_today: Some(50.0), ..Default::default() }, bin).unwrap();
+        let one = "While you could not work, 2 messages came:\n\n#board-search · post 3 · the user:\n\n> @Bob filter by owner\n\n#board-search · post 4 · the user:\n\n> @Bob and by state";
+        assert_eq!(got(), [one]);
+        mgr.catch_up(bin);
+        assert_eq!(got(), [one]);
+    }
+
     /// X145: a teammate posts from its chat in the channel it is in, and
     /// its post wakes whom it names in their own channel chats, marked as a
     /// teammate's words; the answer wakes the teammate that asked.
@@ -8765,6 +8840,18 @@ done
         let q = mgr.channel_teammate_post(noas, &noa_token, to_user, bin).unwrap();
         mgr.channel_answer(methods::ChannelAnswer { id: c.id.clone(), post: q.id.clone(), option: None, text: Some("Yes, off by default.".into()) }, bin).unwrap();
         assert!(said(noas, &format!("#board-search · post {} · the user answered your Ask:\n\n> Yes, off by default.", q.seq)));
+
+        // The user's word on a proposed Decision wakes who proposed it.
+        let decide = |approve: bool| {
+            let mut d = ask(&[], Some(PostKind::Decision));
+            (d.terminal, d.text, d.options) = (noas, "Index the titles only.".into(), vec![]);
+            let d = mgr.channel_teammate_post(noas, &noa_token, d, bin).unwrap();
+            mgr.channel_decide(methods::ChannelDecide { id: c.id.clone(), post: d.id.clone(), approve }, bin).unwrap();
+            d.seq
+        };
+        let (yes, no) = (decide(true), decide(false));
+        assert!(said(noas, &format!("#board-search · post {yes} · the user approved your Decision:\n\n> Index the titles only.")));
+        assert!(said(noas, &format!("#board-search · post {no} · the user rejected your Decision:\n\n> Index the titles only.")));
     }
 
     /// X145: a teammate posts at most 30 times an hour across its

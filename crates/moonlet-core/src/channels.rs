@@ -855,6 +855,19 @@ pub fn answer_message(c: &Channel, p: &Post, who: &str, teammate: bool) -> Strin
     format!("{head}:\n\n{}", crate::team::quoted(&said))
 }
 
+/// The user's word on Decision `p` of channel `c`, as the chat of the
+/// teammate that proposed it reads it.
+pub fn decided_message(c: &Channel, p: &Post, approved: bool) -> String {
+    let did = if approved { "approved" } else { "rejected" };
+    format!("#{} · post {} · the user {did} your Decision:\n\n{}", c.slug, p.seq, crate::team::quoted(&p.text))
+}
+
+/// The messages that waited for a teammate that could not work, as one.
+pub fn catch_up_message(messages: &[String]) -> String {
+    let came = if messages.len() == 1 { "1 message came".to_string() } else { format!("{} messages came", messages.len()) };
+    format!("While you could not work, {came}:\n\n{}", messages.join("\n\n"))
+}
+
 /// The first message of `me`'s chat for channel `c` (ADR 0017): how
 /// channels work, the channel's goal, task, teammates (name, role) and
 /// pinned state, and `recent`, its last posts as [`post_message`] gives

@@ -49,7 +49,22 @@ struct Saved {
     /// Each teammate's chat for a channel (ADR 0017).
     #[serde(default)]
     channel_chats: Vec<ChannelChat>,
+    /// What waits for teammates that are paused or at their limit (X145).
+    #[serde(default)]
+    waiting_wakes: Vec<WaitingWakes>,
 }
+
+/// The messages waiting for a teammate in a channel, oldest first: the last
+/// [`WAKES_KEPT`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitingWakes {
+    pub teammate: String,
+    pub channel: String,
+    pub messages: Vec<String>,
+}
+
+/// As many as the recent posts a new channel chat reads.
+const WAKES_KEPT: usize = 50;
 
 /// A teammate's chat for one channel (ADR 0017): its one-to-one chat is
 /// another.
@@ -513,6 +528,36 @@ impl Team {
         saved.channel_chats.retain(|c| !(c.teammate == teammate && c.channel == channel));
         saved.channel_chats.push(ChannelChat { teammate: teammate.to_string(), channel: channel.to_string(), chat });
         self.save(&saved)
+    }
+
+    /// Keeps `message` for teammate `teammate` in channel `channel` until it
+    /// may work again.
+    pub fn wake_waits(&self, teammate: &str, channel: &str, message: &str) -> Result<()> {
+        let mut saved = self.saved.lock().unwrap();
+        let at = saved.waiting_wakes.iter().position(|w| w.teammate == teammate && w.channel == channel).unwrap_or_else(|| {
+            saved.waiting_wakes.push(WaitingWakes { teammate: teammate.into(), channel: channel.into(), messages: vec![] });
+            saved.waiting_wakes.len() - 1
+        });
+        let messages = &mut saved.waiting_wakes[at].messages;
+        messages.push(message.into());
+        let over = messages.len().saturating_sub(WAKES_KEPT);
+        messages.drain(..over);
+        self.save(&saved)
+    }
+
+    /// Takes out what waits for the teammates `able` picks.
+    pub fn take_waiting_wakes(&self, able: impl Fn(&str) -> bool) -> Result<Vec<WaitingWakes>> {
+        // `able` reads the team: asked before the lock is held.
+        let waiting: Vec<String> = self.saved.lock().unwrap().waiting_wakes.iter().map(|w| w.teammate.clone()).collect();
+        let ready: Vec<String> = waiting.into_iter().filter(|id| able(id)).collect();
+        if ready.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut saved = self.saved.lock().unwrap();
+        let (taken, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut saved.waiting_wakes).into_iter().partition(|w| ready.contains(&w.teammate));
+        saved.waiting_wakes = kept;
+        self.save(&saved)?;
+        Ok(taken)
     }
 
     /// Forgets the channel chats `ended` picks, and returns them.

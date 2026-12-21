@@ -5905,6 +5905,8 @@ impl Daemon {
                     sessions.index_wikis();
                     // What a teammate's sessions ask goes to the teammate that approves it (X137).
                     if let Ok(bin) = moonlet_cli_path() {
+                        // A new day ends a limit: what waited is sent (X145).
+                        sessions.catch_up(&bin);
                         sessions.hand_session_asks(&bin);
                     }
                 })
@@ -10529,7 +10531,8 @@ impl Daemon {
             }
             m::CHANNEL_DECIDE => {
                 let r: m::ChannelDecide = params(p)?;
-                ok(w.channel_decide(r).map_err(internal)?)
+                let bin = moonlet_cli_path().map_err(internal)?;
+                ok(w.channel_decide(r, &bin).map_err(internal)?)
             }
             m::CHANNEL_TEAMMATE_POST => {
                 let r: m::ChannelTeammatePost = params(p)?;
