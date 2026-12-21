@@ -3801,6 +3801,9 @@ impl SessionManager {
         if started == 0 {
             self.spawn_in(&ws, TerminalCreate::default())?;
         }
+        // Only a started tab tells the app; a session whose chats alone
+        // came back is live too (X22).
+        self.emit_sessions();
         self.session(id)
     }
 

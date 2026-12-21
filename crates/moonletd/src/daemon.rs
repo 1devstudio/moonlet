@@ -587,6 +587,8 @@ const LOCAL_METHODS: &[&str] = &[
     // `moonlet session archive` (X22): another session of this host, its
     // branch kept, never work only in its folder.
     m::SESSION_ARCHIVE,
+    // `moonlet session restore` (X22): an archived session of this host.
+    m::SESSION_UNARCHIVE,
     // `moonlet exec` and the hook that routes heavy commands (X62).
     m::EXEC_RUN,
     m::EXEC_ROUTE,
@@ -654,6 +656,7 @@ const TEAMMATE_SCOPED: &[&str] = &[
     m::SESSION_PROCESSES,
     m::SESSION_KILL_PROCESSES,
     m::SESSION_ARCHIVE,
+    m::SESSION_UNARCHIVE,
     // Heavy commands and cloud machines, by the session or project they run for.
     m::EXEC_RUN,
     m::EXEC_ROUTE,
@@ -5807,6 +5810,21 @@ impl Daemon {
         Ok(m::SessionArchive { id, remove_worktree, delete_branch: false, delete_remote: false })
     }
 
+    /// What `moonlet session restore` may restore (X22): an archived
+    /// session of this host, as the app's Restore does. A live session is
+    /// refused, since restoring one would open a new tab in it, and so is a
+    /// copy another Mac runs.
+    fn agent_may_unarchive(&self, id: &str) -> Result<(), RpcError> {
+        let s = self.sessions.session(id).map_err(|e| RpcError::new("not_found", format!("{e:#}")))?;
+        if !s.archived {
+            return Err(RpcError::new("invalid_params", format!("{} is not archived", s.name)));
+        }
+        if s.owner.is_some() {
+            return Err(RpcError::new("forbidden", format!("{} runs on another Mac; restore it there", s.name)));
+        }
+        Ok(())
+    }
+
     /// Archives a session as `session.archive` does: its copies, routed
     /// commands, reads and designs follow.
     async fn archive_session(&self, r: m::SessionArchive) -> anyhow::Result<moonlet_proto::types::SessionArchived> {
@@ -8947,7 +8965,7 @@ impl Daemon {
         };
         match method {
             m::TERMINAL_CREATE => session(text("session_id")),
-            m::SESSION_PROCESSES | m::SESSION_KILL_PROCESSES | m::SESSION_ARCHIVE => session(text("id")),
+            m::SESSION_PROCESSES | m::SESSION_KILL_PROCESSES | m::SESSION_ARCHIVE | m::SESSION_UNARCHIVE => session(text("id")),
             m::EXEC_RUN | m::EXEC_ROUTE | m::SESSION_PR_CREATED => session(text("session")),
             // A machine is named, not its project: the user's to stop.
             m::CLOUD_DOWN => Err(RpcError::new("forbidden", format!("{} does not stop cloud machines", t.name))),
@@ -10166,6 +10184,9 @@ impl Daemon {
             }
             m::SESSION_UNARCHIVE => {
                 let r: m::IdRef = params(p)?;
+                if unproven_local(conn) {
+                    self.agent_may_unarchive(&r.id)?;
+                }
                 ok(w.unarchive(&r.id).await.map_err(internal)?)
             }
             m::SESSION_HISTORY => {
