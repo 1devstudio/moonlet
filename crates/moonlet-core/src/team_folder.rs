@@ -1324,6 +1324,39 @@ mod tests {
             }
         }
 
+        /// The user saves an edit on the home after its round read the
+        /// disk and before it takes the head, which brings the Air's edit
+        /// of the same text. The round keeps the user's edit, at the version
+        /// it read; the next round offers it on top of that version, so the
+        /// two edits meet as any two do: the later wins and the other is set
+        /// aside. Both texts are on every host.
+        #[test]
+        fn an_edit_saved_between_a_rounds_read_and_its_take_meets_the_incoming_edit_and_neither_is_lost() {
+            let memory = format!("{ID}/memory/MEMORY.md");
+            let mut c = Central::new();
+            let mut air = Host::new("air.cccccc", authors("air", "book", &["book"]));
+            let mut book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+            let at = now();
+            book.write(&memory, "- v0\n");
+            book.round_at(&mut c, at).unwrap();
+            air.round_at(&mut c, at).unwrap();
+            air.write(&memory, "- air's edit\n");
+            air.round_at(&mut c, at + 1_000).unwrap();
+            let save = |team: &Path| std::fs::write(team.join(format!("{ID}/memory/MEMORY.md")), "- book's edit\n").unwrap();
+            book.round_with(&mut c, at + 2_000, save).unwrap();
+            book.round_at(&mut c, at + 3_000).unwrap();
+            air.round_at(&mut c, at + 4_000).unwrap();
+            book.round_at(&mut c, at + 5_000).unwrap();
+            assert_eq!(c.head.files[&memory].blob, Some(sha(b"- book's edit\n")));
+            let copies: Vec<String> = c.paths().into_iter().filter(|p| p.starts_with(&format!("{ID}/conflicts/"))).collect();
+            assert_eq!(copies.len(), 1, "{:?}", c.paths());
+            for host in [&book, &air] {
+                let text = host.read(&memory).unwrap();
+                assert!(text.starts_with("> **Changed on two hosts.**") && text.ends_with("- book's edit\n"), "{text:?}");
+                assert_eq!(host.read(&copies[0]).as_deref(), Some("- air's edit\n"));
+            }
+        }
+
         /// A `MEMORY.md` the head has seen with text, cleared on the home
         /// after an edit on another host: the clear is an edit, the later
         /// stamp wins, and the other host's edit is set aside as ever.
