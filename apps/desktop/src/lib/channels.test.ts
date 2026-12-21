@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { archivedLine, createdCards, channelBars, channelRowView, closeView, channelSessionMark, channelSessions, createParams, channelSlug, inviteMenu, inviteOptions, sidebarChannels } from "./channels";
+import { archivedLine, createdCards, channelBars, channelRowView, closeView, channelSessionMark, channelSessions, createParams, channelSlug, inviteMenu, inviteOptions, runningLine, sidebarChannels } from "./channels";
 import type { AgentState, ChannelRow, Project, Session, Teammate } from "./protocol";
 
 const p = (id: string, name: string): Project => ({ id, name, path: `/${name}`, base_branch: "main" });
@@ -101,6 +101,23 @@ describe("channels in the sidebar (X146)", () => {
     ]);
     expect(channelSessions([], "c1", projects, (id) => id, state).summary).toBe("No sessions yet");
     expect(channelSessions([sessions[1]], "c1", projects, (id) => names[id] ?? id, state).summary).toBe("1 session in 1 project · 1 teammate");
+  });
+});
+
+describe("the sessions running for a channel (X146)", () => {
+  it("counts them and names who runs each; none shows nothing", () => {
+    const s = (id: string, name: string, teammate?: string) => ({ id, name, teammate }) as unknown as Session;
+    const nameOf = (id: string) => ({ bob: "Bob", noa: "Noa" })[id] ?? id;
+    expect(runningLine([s("s1", "Render tables", "bob"), s("s2", "Smoke test", "noa"), s("s3", "By hand")], nameOf)).toEqual({
+      text: "3 sessions running for this channel",
+      rows: [
+        { id: "s1", name: "Render tables", who: "Bob" },
+        { id: "s2", name: "Smoke test", who: "Noa" },
+        { id: "s3", name: "By hand", who: "You" },
+      ],
+    });
+    expect(runningLine([s("s1", "Render tables", "bob")], nameOf)?.text).toBe("1 session running for this channel");
+    expect(runningLine([], nameOf)).toBeNull();
   });
 });
 

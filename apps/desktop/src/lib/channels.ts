@@ -100,6 +100,15 @@ export function channelSessions(sessions: readonly Session[], channel: string, p
   return { summary: `${count(mine.length, "session")} in ${count(groups.length, "project")} · ${count(mates, "teammate")}`, groups };
 }
 
+/** The feed's line on the channel's sessions at work now, given those; null when none is. */
+export function runningLine(working: readonly Pick<Session, "id" | "name" | "teammate">[], nameOf: (id: string) => string): { text: string; rows: { id: string; name: string; who: string }[] } | null {
+  if (working.length === 0) return null;
+  return {
+    text: `${working.length} session${working.length === 1 ? "" : "s"} running for this channel`,
+    rows: working.map((s) => ({ id: s.id, name: s.name, who: s.teammate ? nameOf(s.teammate) : "You" })),
+  };
+}
+
 /** The wiki page each of a channel's projects gets its summary in, as the daemon writes it. */
 const summaryPaths = (c: Pick<Channel, "slug" | "projects">, known: Pick<Project, "id" | "name">[]) => c.projects.flatMap((id) => known.find((p) => p.id === id)?.name ?? []).map((name) => `projects/${name}/${c.slug}.md`);
 

@@ -15,7 +15,7 @@ import { channelAgents, channelChanges, diffText, taskChip } from "../lib/channe
 import { channelTaskDetail, channelTaskList, type LinkedTask } from "../lib/channelTasks";
 import { setMode } from "../lib/mode";
 import { placedTasks, useTasks } from "../lib/tasksStore";
-import { archivedLine, channelBars, channelSessions, closeView, inviteMenu, type ChannelSessionRow } from "../lib/channels";
+import { archivedLine, channelBars, channelSessions, closeView, inviteMenu, runningLine, type ChannelSessionRow } from "../lib/channels";
 import { Menu } from "./Menu";
 import type { Session } from "../lib/protocol";
 import { useShallow } from "zustand/react/shallow";
@@ -97,6 +97,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
   const pinned = useChannels((s) => pinnedOf(s, host, id));
   const nameOf = (tid: string) => team.find((t) => t.id === tid)?.name ?? "A former teammate";
   const items = useMemo(() => feedItems(posts, filter, day), [posts, filter]);
+  const running = filter === "all" ? runningLine(working, nameOf) : null;
   const tasks = useTasks((t) => (c ? t.data[`${host}/${c.workspace}`] : undefined));
   if (!c) return null;
   const archived = c.state === "archived";
@@ -325,6 +326,27 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                   </article>
                 );
               })}
+              {running && (
+                <section aria-label="Sessions running" className="flex flex-col gap-1 rounded-lg border border-border px-3 py-2">
+                  <div className="flex items-center gap-2 ui-text-12 text-muted">
+                    <span className="min-w-0 flex-1">{running.text}</span>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setTask(null);
+                        setTab("sessions");
+                        setPanel(true);
+                      }}
+                    >
+                      Show in panel
+                    </Button>
+                  </div>
+                  {running.rows.map((r) => (
+                    <PanelSession key={r.id} host={host} id={r.id} name={r.name} line={r.who} end={<span className="shrink-0 ui-text-11.5 text-muted">running</span>} />
+                  ))}
+                </section>
+              )}
               {asks.map((p) => (
                 <ChannelAsk key={`${p.terminal}:${p.ask.id}`} host={host} p={p} author={p.teammate ? nameOf(p.teammate) : "Your session"} />
               ))}
