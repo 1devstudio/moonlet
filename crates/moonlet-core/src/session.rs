@@ -1197,6 +1197,12 @@ impl SessionManager {
             crate::team_memory::wiki_put(&shared, &page, req.summary.as_bytes(), &known)?;
             pages.push(page);
         }
+        // Said while it still takes posts.
+        let notice = match pages.as_slice() {
+            [] => format!("You closed #{}.", c.slug),
+            pages => format!("You closed #{}. Its summary is in the wiki: {}.", c.slug, pages.join(", ")),
+        };
+        self.channel_notice(&c.id, &notice);
         let channel = self.channels.close(&c.id, now_ms())?;
         // Its channel chats end; a reopen starts new ones (ADR 0017).
         for k in self.team.end_channel_chats(|k| k.channel == c.id).unwrap_or_default() {
@@ -1235,6 +1241,7 @@ impl SessionManager {
     /// The user makes an archived channel active again (X145).
     pub fn channel_reopen(&self, id: &str) -> Result<moonlet_proto::types::Channel> {
         let c = self.channels.reopen(id)?;
+        self.channel_notice(&c.id, &format!("You reopened #{}.", c.slug));
         self.emit_channel(&c);
         Ok(c)
     }
@@ -1815,7 +1822,13 @@ impl SessionManager {
     /// Lets a teammate go and ends its chat. The sessions it started stay.
     pub fn let_go_teammate(&self, id: &str) -> Result<()> {
         let chats = self.team.get(id).map(|t| self.chats_of(&t)).unwrap_or_default();
-        self.team.let_go(id)?;
+        let t = self.team.let_go(id)?;
+        // Out of its channels, each told (ADR 0017); an archived one just
+        // keeps its record.
+        for c in self.channels.remove_teammate(id).unwrap_or_default() {
+            self.channel_notice(&c.id, &format!("{} was let go and left the channel.", t.name));
+            self.emit_channel(&c);
+        }
         self.settings_asks.forget_teammate(id);
         for chat in chats {
             let _ = self.terminals.kill(chat, true);
@@ -8679,6 +8692,28 @@ done
         user("Is SAN-7 ready for review?");
         let st = chats.state(chat).unwrap();
         assert!(st.items.iter().any(|i| i.text.contains("> Is SAN-7 ready for review?")) || st.queued.iter().any(|q| q.text.contains("> Is SAN-7 ready for review?")));
+    }
+
+    /// ADR 0017: letting a teammate go takes it out of its channels, each of
+    /// which gets a post saying so.
+    #[tokio::test]
+    async fn a_teammate_let_go_leaves_its_channels() {
+        use moonlet_proto::types::Author;
+        let (repo, _home, mgr, _chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let hire = |name: &str| mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: name.into(), role: "Engineer".into(), ..Default::default() }).unwrap();
+        let (bob, noa) = (hire("Bob"), hire("Noa"));
+        let made = |name: &str, who: Vec<String>| mgr.channel_create(methods::ChannelCreate { workspace: ws.clone(), name: name.into(), projects: vec![r.id.clone()], goal: String::new(), teammates: who, task: None }).unwrap();
+        let (with_bob, without) = (made("Board search", vec![bob.id.clone(), noa.id.clone()]), made("Onboarding copy", vec![noa.id.clone()]));
+
+        mgr.let_go_teammate(&bob.id).unwrap();
+        let rows = mgr.channel_list(None);
+        assert_eq!(rows[0].channel.teammates, vec![noa.id.clone()]);
+        let last = |id: &str| mgr.channel_read(methods::ChannelRead { id: id.into(), before: None, kinds: vec![], limit: Some(1) }).unwrap();
+        let posts = last(&with_bob.id);
+        assert_eq!((posts[0].author.clone(), posts[0].text.as_str()), (Author::Moonlet, "Bob was let go and left the channel."));
+        assert!(last(&without.id).is_empty());
     }
 
     /// X131: a session the user took over is the user's own, and the

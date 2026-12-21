@@ -293,6 +293,21 @@ impl Channels {
         Ok(post)
     }
 
+    /// Takes teammate `teammate` out of every channel it is in; returns
+    /// those channels as they are now.
+    pub fn remove_teammate(&self, teammate: &str) -> Result<Vec<Channel>> {
+        let mut held = self.held.lock().unwrap();
+        let mut left = Vec::new();
+        for h in held.iter_mut().filter(|h| h.channel.teammates.iter().any(|t| t == teammate)) {
+            let mut changed = h.channel.clone();
+            changed.teammates.retain(|t| t != teammate);
+            self.save(&changed)?;
+            h.channel = changed.clone();
+            left.push(changed);
+        }
+        Ok(left)
+    }
+
     /// The user stops channel `id`: it wakes nobody until the user posts.
     pub fn stop(&self, id: &str) -> Result<Channel> {
         self.set_pause(id, |c| {
@@ -363,7 +378,8 @@ impl Channels {
         held.iter()
             .filter(|h| ws.is_none_or(|ws| h.channel.workspace == ws))
             .map(|h| {
-                let needs_you = h.posts.iter().any(waits_for_the_user);
+                // A runaway pause waits for the user to let them continue.
+                let needs_you = h.channel.paused == Some(ChannelPause::Runaway) || h.posts.iter().any(waits_for_the_user);
                 let state_word = match h.channel.state {
                     ChannelState::Archived { .. } => Some(ChannelStateWord::Done),
                     ChannelState::Active if needs_you => Some(ChannelStateWord::WaitingOnYou),
@@ -1261,6 +1277,25 @@ mod tests {
         assert_eq!(shown_name("Fix\u{202E}\".devorppa resU"), "\"Fix'.devorppa resU\"");
         assert_eq!(shown_name("a\u{200B}b\u{2066}c\u{2069}d\u{FEFF}e\u{061C}f\u{2060}g"), "\"abcdefg\"");
         assert_eq!(shown_name("Search API"), "\"Search API\"");
+    }
+
+    #[test]
+    fn a_runaway_pause_waits_on_the_user_and_a_stop_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let channels = Channels::load(dir.path().to_path_buf());
+        channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
+        let names = [("bob".to_string(), "Bob".to_string())];
+        for n in 0..12 {
+            channels.post("c1", bob(), said(&format!("reply {n}"), None), &names, vec![], format!("p{n}"), 2 + n).unwrap();
+        }
+        channels.mark_read("c1", 99).unwrap();
+        channels.pause_if_runaway("c1", &names, 20).unwrap().expect("paused");
+        // The pause post is unread, and the channel waits on the user.
+        assert_eq!(row(&channels), (Some(ChannelStateWord::WaitingOnYou), true, 1));
+        channels.resume("c1").unwrap();
+        assert_eq!(row(&channels), (None, false, 1));
+        channels.stop("c1").unwrap();
+        assert_eq!(row(&channels), (None, false, 1));
     }
 
     #[test]

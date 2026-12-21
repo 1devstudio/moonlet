@@ -287,7 +287,15 @@ async fn closing_writes_each_projects_wiki_and_archives_the_channel() {
     let rows: Vec<ChannelRow> = d.call(methods::CHANNEL_LIST, json!({})).await;
     assert_eq!(rows[0].state_word, Some(moonlet_proto::types::ChannelStateWord::Done));
 
+    let last = || async {
+        let posts: Vec<Post> = d.call(methods::CHANNEL_READ, json!({"id": c.id, "limit": 1})).await;
+        (posts[0].author.clone(), posts[0].text.clone())
+    };
+    let moonlet = moonlet_proto::types::Author::Moonlet;
+    assert_eq!(last().await, (moonlet.clone(), "You closed #board-search. Its summary is in the wiki: projects/jaunt/board-search.md.".to_string()));
+
     let back: Channel = d.call(methods::CHANNEL_REOPEN, json!({"id": c.id})).await;
     assert_eq!(back.state, moonlet_proto::types::ChannelState::Active);
+    assert_eq!(last().await, (moonlet, "You reopened #board-search.".to_string()));
     let _: Post = d.call(methods::CHANNEL_POST, json!({"id": c.id, "text": "One more thing"})).await;
 }
