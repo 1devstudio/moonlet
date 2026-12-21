@@ -1009,7 +1009,8 @@ pub fn own_round(m: &mut Member, own: &mut Manifest, head: &mut Head, folder: &F
         m.seen.purged = folder.purges.clone();
     }
     let (disk, sent, bundle, read, held_back) = offered(m, own, folder, clock, now_ms, false)?;
-    let received = receive(m.store, head, folder, me, &bundle, clock, now_ms).map_err(|e| anyhow::anyhow!("the central host's own wiki was refused: {e:?}"))?;
+    let kind = m.store.kind().name;
+    let received = receive(m.store, head, folder, me, &bundle, clock, now_ms).map_err(|e| anyhow::anyhow!("the central host's own {kind} folder was refused: {e:?}"))?;
     let taken = crate::synced_folder::take(clock, now_ms, &sent, &sent, &head.files);
     keep_unsent(m.place, &disk, &sent, &taken, &held_back)?;
     let (files, skipped) = write_out(m, &disk, &sent, taken, &read)?;
@@ -2925,6 +2926,17 @@ mod tests {
             std::fs::set_permissions(&shop, std::fs::Permissions::from_mode(0o700)).unwrap();
             assert_eq!(format!("{err:#}"), "a purge cannot remove a page, so this wiki stops syncing until it can: a page of the wiki cannot be removed", "known: {known}");
         }
+    }
+
+    /// The central host's own round that its head refuses names the kind
+    /// of folder refused, as the daemon logs it for each kind.
+    #[test]
+    fn a_refused_own_round_names_its_folders_kind() {
+        let mut c = Central::new();
+        c.write("team/large.md", "more than the folder takes");
+        c.live_cap = 1;
+        let err = c.try_own_round(T0).unwrap_err();
+        assert_eq!(format!("{err:#}"), "the central host's own wiki folder was refused: Full");
     }
 
     /// X142 12: the central host's round carried a purge out and then
