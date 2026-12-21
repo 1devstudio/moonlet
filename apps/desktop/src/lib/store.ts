@@ -175,6 +175,8 @@ interface UiPersist {
   selected: Selection | null;
   sidebarWidth: number;
   rightWidth: number;
+  /** The design chat's width (X65). */
+  designChatWidth: number;
   rightOpen: boolean;
   sidebarOpen: boolean;
   rightTab: RightTab;
@@ -195,6 +197,7 @@ const uiDefaults: UiPersist = {
   selected: null,
   sidebarWidth: 280,
   rightWidth: 380,
+  designChatWidth: 360,
   rightOpen: true,
   sidebarOpen: true,
   rightTab: "files",
@@ -419,6 +422,7 @@ useStore.subscribe((s, prev) => {
     s.selected !== prev.selected ||
     s.sidebarWidth !== prev.sidebarWidth ||
     s.rightWidth !== prev.rightWidth ||
+    s.designChatWidth !== prev.designChatWidth ||
     s.rightOpen !== prev.rightOpen ||
     s.sidebarOpen !== prev.sidebarOpen ||
     s.rightTab !== prev.rightTab ||
@@ -428,8 +432,8 @@ useStore.subscribe((s, prev) => {
     s.lastSession !== prev.lastSession ||
     s.mode !== prev.mode
   ) {
-    const { selected, sidebarWidth, rightWidth, rightOpen, sidebarOpen, rightTab, collapsed, changesView, workspace, lastSession, mode } = s;
-    saveJson(UI_KEY, { selected, sidebarWidth, rightWidth, rightOpen, sidebarOpen, rightTab, collapsed, changesView, workspace, lastSession, mode });
+    const { selected, sidebarWidth, rightWidth, designChatWidth, rightOpen, sidebarOpen, rightTab, collapsed, changesView, workspace, lastSession, mode } = s;
+    saveJson(UI_KEY, { selected, sidebarWidth, rightWidth, designChatWidth, rightOpen, sidebarOpen, rightTab, collapsed, changesView, workspace, lastSession, mode });
   }
   if (s.settings !== prev.settings) {
     saveJson(SETTINGS_KEY, s.settings);

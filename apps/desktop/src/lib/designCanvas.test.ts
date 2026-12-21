@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { keyId } from "./runActions";
-import { canvasTakesKeys, inTabAfter, breadcrumb, dragEdit, hintLine, pickEdit, dropHint, canvasPage, layerPick, chatAfter, editorStep, onReport, undoOpen, layerStep, modeEntered, canvasStep, changedPages, isTyping, modeHint, keyAct, reloadsPage, writingPage, pageMenu } from "./designCanvas";
+import { canvasTakesKeys, inTabAfter, breadcrumb, dragEdit, hintLine, pickEdit, dropHint, canvasPage, layerPick, chatAfter, editorStep, onReport, undoOpen, layerStep, modeEntered, canvasStep, changedPages, isTyping, modeHint, keyAct, reloadsPage, writingPage, pageMenu, clampDesignChatWidth } from "./designCanvas";
 
 const change = (over: { system?: string | null; design?: string | null; paths: string[] }) => ({ workspace: "w1", system: null, design: null, ...over });
 
@@ -384,5 +384,14 @@ describe("a canvas's keys (X65)", () => {
   it("are none while the page is played full screen over it (X99)", () => {
     expect(canvasTakesKeys(false, false, true)).toBe(false);
     expect(canvasTakesKeys(true, true, true)).toBe(false);
+  });
+});
+
+describe("the design chat's width (X65)", () => {
+  it("is dragged between 300px and 640px", () => {
+    expect(clampDesignChatWidth(200)).toBe(300);
+    expect(clampDesignChatWidth(360)).toBe(360);
+    expect(clampDesignChatWidth(512)).toBe(512);
+    expect(clampDesignChatWidth(900)).toBe(640);
   });
 });
