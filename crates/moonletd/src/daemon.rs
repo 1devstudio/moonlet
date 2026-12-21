@@ -5892,6 +5892,8 @@ impl Daemon {
                     sessions.run_due_routines(now, offset);
                     // Memory is gone through at night (X133).
                     sessions.run_nightly(now, offset);
+                    // Each workspace's channels get a digest at 8:00 (X145).
+                    sessions.make_digests(now, offset);
                     // Each workspace's wiki is copied once a day (X142).
                     sessions.copy_wikis(now, offset, &|ws| from_central.contains(ws));
                     // And its index catches up with its pages (X142 5f).
@@ -10543,6 +10545,10 @@ impl Daemon {
             m::CHANNEL_RESUME => {
                 let r: m::IdRef = params(p)?;
                 ok(w.channel_resume(&r.id).map_err(internal)?)
+            }
+            m::CHANNEL_DIGEST => {
+                let r: m::ChannelDigestRequest = params(p)?;
+                ok(w.channel_digest(&r.workspace).map_err(internal)?)
             }
             m::CHANNEL_SUMMARY => {
                 let r: m::ChannelSummary = params(p)?;

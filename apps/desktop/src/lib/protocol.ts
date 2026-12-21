@@ -1327,6 +1327,16 @@ export interface ChannelPinned {
   open: Post[];
 }
 
+/** A workspace's daily digest of its channels (X145), made at 8:00. */
+export interface ChannelDigest {
+  workspace: string;
+  /** The day it was made for, as `2026-12-21`. */
+  day: string;
+  at: number;
+  /** One per channel active, created or closed since the last digest. */
+  lines: { channel: string; slug: string; text: string }[];
+}
+
 /** What `channel.close` returns (X145). */
 export interface ChannelClosed {
   channel: Channel;
@@ -2093,6 +2103,7 @@ export const M = {
   channelPinned: "channel.pinned",
   channelStop: "channel.stop",
   channelResume: "channel.resume",
+  channelDigest: "channel.digest",
   channelSummary: "channel.summary",
   channelClose: "channel.close",
   channelReopen: "channel.reopen",

@@ -76,7 +76,7 @@ A channel is a workspace-level conversation about one feature, between the user 
 - [ ] `channel.list` gives each channel's row: name, slug, projects, state word (Active, Waiting on you, Done), needs-you, unread count and workspace. Waiting on you: an open Ask or Blocker addressed to the user, a proposed Decision, a runaway pause (not a Stop), or a session permission. Active: a channel chat works. (`a_rows_state_word`, `a_runaway_pause_waits_on_the_user_and_a_stop_does_not`)
 - [ ] The user's read position per channel is account state: reading on the phone clears the count on the Mac. (`sync.rs` › `a_read_position_reaches_every_member`)
 - [ ] A channel's spend is its channel chats' and their sessions' cost; it is shown, never limited. (`a_channels_spend_adds_its_chats_and_sessions`)
-- [ ] At 8:00, the central host's time, the central host makes each workspace's digest: a line per channel active or closed since the last one ("2 tasks done, 1 decision waiting", "created by Bob, 1 ask", "closed; summary in the wiki") and yesterday's spend across channels. `channel.digest` gives the latest. (`the_digest_has_a_line_per_channel`)
+- [ ] At 8:00, the central host's time, the central host makes each workspace's digest: a line per channel active or closed since the last one ("2 tasks done, 1 decision waiting", "created by Bob, 1 ask", "closed; summary in the wiki") and yesterday's spend across channels (to come with channel spend). A channel with nothing new is left out; a workspace without channels gets none. `channel.digest {workspace}` gives the latest. (`the_digest_has_a_line_per_channel`, `the_digest_is_due_once_a_day_from_8`, `a_workspace_gets_its_digest_once_a_day`)
 
 **Close and reopen**
 

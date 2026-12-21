@@ -1163,18 +1163,52 @@ impl SessionManager {
         Ok(post)
     }
 
+    /// Who wrote a post, as the user reads it: "you", a teammate's name, or
+    /// moonlet.
+    fn author_name(&self, a: &moonlet_proto::types::Author) -> String {
+        match a {
+            moonlet_proto::types::Author::User => "you".to_string(),
+            moonlet_proto::types::Author::Teammate { id } => self.team.get(id).map_or_else(|| id.clone(), |m| m.name),
+            moonlet_proto::types::Author::Moonlet => "moonlet".to_string(),
+        }
+    }
+
+    /// Makes each workspace's channel digest that is due at `now`, the
+    /// host's time `offset_s` from UTC (X145): from 8:00, once a day, for a
+    /// workspace with channels. Returns how many were made.
+    pub fn make_digests(&self, now: u64, offset_s: i64) -> usize {
+        let mut made = 0;
+        for ws in self.list_workspaces() {
+            let last = self.channels.latest_digest(&ws.id);
+            let Some(day) = crate::channels::digest_due(now, offset_s, last.as_ref().map(|d| d.day.as_str())) else { continue };
+            if self.channels.list(Some(&ws.id)).is_empty() {
+                continue;
+            }
+            let since = last.map_or(now.saturating_sub(86_400_000), |d| d.at);
+            let d = self.channels.digest(&ws.id, since, now, &day, &|a| self.author_name(a));
+            match self.channels.save_digest(&d) {
+                Ok(()) => made += 1,
+                Err(e) => tracing::warn!("the channel digest of {} was not kept: {e:#}", ws.name),
+            }
+        }
+        made
+    }
+
+    /// Workspace `ws`'s latest channel digest (X145).
+    pub fn channel_digest(&self, ws: &str) -> Result<Option<moonlet_proto::types::ChannelDigest>> {
+        if !self.list_workspaces().iter().any(|w| w.id == ws) {
+            bail!("no such workspace");
+        }
+        Ok(self.channels.latest_digest(ws))
+    }
+
     /// The summary closing a channel would save, as a draft (X145); with
     /// `rewrite_with`, a teammate of the channel, as that teammate's chat in
     /// the channel rewrites it, asked aside: without tools, and leaving the
     /// chat as it was.
     pub async fn channel_summary(&self, id: &str, rewrite_with: Option<&str>) -> Result<String> {
         let offset = crate::team::local_offset_s(now_ms());
-        let name = |a: &moonlet_proto::types::Author| match a {
-            moonlet_proto::types::Author::User => "you".to_string(),
-            moonlet_proto::types::Author::Teammate { id } => self.team.get(id).map_or_else(|| id.clone(), |m| m.name),
-            moonlet_proto::types::Author::Moonlet => "moonlet".to_string(),
-        };
-        let draft = self.channels.summary(id, &name, &|at| crate::routines::day(at, offset))?;
+        let draft = self.channels.summary(id, &|a| self.author_name(a), &|at| crate::routines::day(at, offset))?;
         let Some(mate) = rewrite_with else { return Ok(draft) };
         let c = self.channel(id)?;
         let t = self.team.get(mate).with_context(|| format!("no teammate {mate}"))?;
@@ -8769,6 +8803,28 @@ done
         assert_eq!(mgr.channel_summary(&c.id, Some(&marvin.id)).await.unwrap_err().to_string(), "Marvin is not in #board-search");
         assert_eq!(mgr.channel_summary(&c.id, Some(&noa.id)).await.unwrap_err().to_string(), "Noa has no chat in #board-search yet: @mention Noa first");
         assert!(mgr.channel_summary(&c.id, None).await.unwrap().starts_with("# #board-search\n\n**Goal.** Filter board search.\n"));
+    }
+
+    /// X145: from 8:00 each workspace gets one digest a day, which
+    /// `channel.digest` gives.
+    #[tokio::test]
+    async fn a_workspace_gets_its_digest_once_a_day() {
+        let (repo, _home, mgr, _chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        let c = mgr.channel_create(methods::ChannelCreate { workspace: ws.clone(), name: "Board search".into(), projects: vec![r.id.clone()], goal: String::new(), teammates: vec![], task: None }).unwrap();
+        mgr.channel_post(methods::ChannelPost { id: c.id.clone(), text: "Notes for later".into(), kind: None, to: vec![], options: vec![], files: vec![] }, bin).unwrap();
+        assert_eq!(mgr.channel_digest(&ws).unwrap(), None);
+
+        // An offset that makes it 9:00 here now.
+        let now = now_ms();
+        let nine = 9 * 3600 - ((now / 1000) % 86_400) as i64;
+        assert_eq!(mgr.make_digests(now, nine), 1);
+        let d = mgr.channel_digest(&ws).unwrap().expect("made");
+        assert_eq!(d.lines.iter().map(|l| (l.slug.as_str(), l.text.as_str())).collect::<Vec<_>>(), [("board-search", "created by you")]);
+        assert_eq!(mgr.make_digests(now + 60_000, nine), 0, "once a day");
+        assert_eq!(mgr.channel_digest("nope").unwrap_err().to_string(), "no such workspace");
     }
 
     /// X131: a session the user took over is the user's own, and the

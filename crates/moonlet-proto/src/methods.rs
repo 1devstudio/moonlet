@@ -183,6 +183,9 @@ pub const CHANNEL_STOP: &str = "channel.stop";
 /// `{id}` → `Channel`: the user lets a channel's teammates continue after a
 /// runaway pause (X145).
 pub const CHANNEL_RESUME: &str = "channel.resume";
+/// `{workspace}` → `ChannelDigest` or null: the workspace's latest daily
+/// digest of its channels (X145).
+pub const CHANNEL_DIGEST: &str = "channel.digest";
 /// `{id}` → `ChannelPinned` (X145).
 pub const CHANNEL_PINNED: &str = "channel.pinned";
 /// [`ChannelMarkRead`] → `{}`: the user read a channel up to a post (X145).
@@ -2525,6 +2528,11 @@ pub struct ChannelTeammateAnswer {
     pub option: Option<String>,
     #[serde(default)]
     pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelDigestRequest {
+    pub workspace: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1558,6 +1558,25 @@ pub struct ChannelRow {
     pub unread: u64,
 }
 
+/// A workspace's daily digest of its channels (X145), made at 8:00.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelDigest {
+    pub workspace: String,
+    /// The day it was made for, as `2026-12-21`.
+    pub day: String,
+    pub at: u64,
+    /// One per channel active, created or closed since the last digest.
+    pub lines: Vec<ChannelDigestLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelDigestLine {
+    pub channel: String,
+    pub slug: String,
+    /// Such as "2 tasks done, 1 decision waiting, 1 ask".
+    pub text: String,
+}
+
 /// What a channel keeps pinned, worked out from its feed (X145). The linked
 /// task's board state comes from the app's own task snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

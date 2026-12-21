@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
 use moonlet_proto::methods::{ChannelCreate, ChannelPost};
-use moonlet_proto::types::{Answer, Author, Channel, ChannelFile, ChannelPause, ChannelPinned, ChannelRow, ChannelState, ChannelStateWord, DecisionState, Post, PostKind};
+use moonlet_proto::types::{Answer, Author, Channel, ChannelDigest, ChannelDigestLine, ChannelFile, ChannelPause, ChannelPinned, ChannelRow, ChannelState, ChannelStateWord, DecisionState, Post, PostKind};
 
 /// The most files of a post.
 pub const FILES_PER_POST: usize = 10;
@@ -17,6 +17,10 @@ pub const POST_MAX: usize = 16 * 1024;
 /// The most posts a teammate makes in an hour across its workspace's
 /// channels (X145).
 pub const POSTS_PER_HOUR: usize = 30;
+
+/// The hour, the host's time, a workspace's digest is made at (X145).
+pub const DIGEST_HOUR: i64 = 8;
+const DIGEST_FILE: &str = "digest.json";
 
 /// Teammate posts in a row without the user that pause a channel (X145).
 pub const RUNAWAY_REPLIES: usize = 12;
@@ -308,6 +312,64 @@ impl Channels {
         Ok(left)
     }
 
+    /// Workspace `ws`'s digest for `day`, made at `now`: a line for each
+    /// channel created, closed or posted in after `since`, saying what was
+    /// done and what waits on the user. `name` names an author.
+    pub fn digest(&self, ws: &str, since: u64, now: u64, day: &str, name: &dyn Fn(&Author) -> String) -> ChannelDigest {
+        let held = self.held.lock().unwrap();
+        let mut lines = Vec::new();
+        // In the order made, as the list is after a restart.
+        let mut mine: Vec<&Held> = held.iter().filter(|h| h.channel.workspace == ws).collect();
+        mine.sort_by(|a, b| (a.channel.created_at, &a.channel.id).cmp(&(b.channel.created_at, &b.channel.id)));
+        for h in mine {
+            let c = &h.channel;
+            let lately: Vec<&Post> = h.posts.iter().filter(|p| p.at > since).collect();
+            let text = match c.state {
+                ChannelState::Archived { at } if at > since => "closed; summary in the wiki".to_string(),
+                ChannelState::Archived { .. } => continue,
+                ChannelState::Active => {
+                    let created = c.created_at > since;
+                    if !created && lately.is_empty() {
+                        continue;
+                    }
+                    let mut parts = Vec::new();
+                    if created {
+                        parts.push(format!("created by {}", name(&c.created_by)));
+                    }
+                    let done = lately.iter().filter(|p| p.kind == PostKind::Done).count();
+                    let waiting = h.posts.iter().filter(|p| p.decision == Some(DecisionState::Proposed)).count();
+                    let asks = h.posts.iter().filter(|p| waits_for_the_user(p) && p.decision.is_none()).count();
+                    for (n, one, many) in [(done, "task done", "tasks done"), (waiting, "decision waiting", "decisions waiting"), (asks, "ask", "asks")] {
+                        if n > 0 {
+                            parts.push(format!("{n} {}", if n == 1 { one } else { many }));
+                        }
+                    }
+                    if parts.is_empty() {
+                        parts.push(format!("{} {}", lately.len(), if lately.len() == 1 { "post" } else { "posts" }));
+                    }
+                    parts.join(", ")
+                }
+            };
+            lines.push(ChannelDigestLine { channel: c.id.clone(), slug: c.slug.clone(), text });
+        }
+        ChannelDigest { workspace: ws.to_string(), day: day.to_string(), at: now, lines }
+    }
+
+    /// Keeps `d` as workspace `d.workspace`'s latest digest.
+    pub fn save_digest(&self, d: &ChannelDigest) -> Result<()> {
+        let dir = self.root.join(&d.workspace);
+        for f in [&self.root, &dir] {
+            crate::paths::ensure_private_dir(f)?;
+        }
+        crate::paths::write_whole(&dir.join(DIGEST_FILE), &serde_json::to_vec_pretty(d)?, 0o600)?;
+        Ok(())
+    }
+
+    /// Workspace `ws`'s latest digest, if one was made.
+    pub fn latest_digest(&self, ws: &str) -> Option<ChannelDigest> {
+        std::fs::read(self.root.join(ws).join(DIGEST_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok())
+    }
+
     /// The user stops channel `id`: it wakes nobody until the user posts.
     pub fn stop(&self, id: &str) -> Result<Channel> {
         self.set_pause(id, |c| {
@@ -543,6 +605,14 @@ enum Line {
     Post(Post),
     Answer { post: String, answer: Answer },
     Decision { post: String, decision: DecisionState },
+}
+
+/// The day whose digest is due at `now`, `offset_s` from UTC: from
+/// [`DIGEST_HOUR`] on, once a day; `last` is the day of the last one.
+pub fn digest_due(now: u64, offset_s: i64, last: Option<&str>) -> Option<String> {
+    let hour = ((now / 1000) as i64 + offset_s).rem_euclid(86_400) / 3600;
+    let day = crate::routines::day(now, offset_s);
+    (hour >= DIGEST_HOUR && last != Some(day.as_str())).then_some(day)
 }
 
 /// Refuses when channel `c` is archived.
@@ -1296,6 +1366,51 @@ mod tests {
         assert_eq!(row(&channels), (None, false, 1));
         channels.stop("c1").unwrap();
         assert_eq!(row(&channels), (None, false, 1));
+    }
+
+    #[test]
+    fn the_digest_has_a_line_per_channel() {
+        let dir = tempfile::tempdir().unwrap();
+        let channels = Channels::load(dir.path().to_path_buf());
+        let noa = Author::Teammate { id: "noa".into() };
+        channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
+        channels.post("c1", bob(), said("Search API merged.", Some(PostKind::Done)), &[], vec![], "p1".into(), 10).unwrap();
+        channels.post("c1", bob(), said("Owner filter merged.", Some(PostKind::Done)), &[], vec![], "p2".into(), 11).unwrap();
+        channels.post("c1", bob(), said("Index by owner.", Some(PostKind::Decision)), &[], vec![], "p3".into(), 12).unwrap();
+        channels.post("c1", noa.clone(), said("Archived tasks too?", Some(PostKind::Ask)), &[], vec![], "p4".into(), 13).unwrap();
+        channels.create(made("Onboarding copy"), bob(), "c2".into(), 20).unwrap();
+        channels.post("c2", bob(), said("Three screens or one?", Some(PostKind::Ask)), &[], vec![], "p5".into(), 21).unwrap();
+        channels.create(made("Old thing"), Author::User, "c3".into(), 2).unwrap();
+        channels.close("c3", 30).unwrap();
+        channels.create(made("Quiet one"), Author::User, "c4".into(), 3).unwrap();
+        channels.create(made("Long done"), Author::User, "c5".into(), 2).unwrap();
+        channels.close("c5", 4).unwrap();
+
+        let name = |a: &Author| match a {
+            Author::Teammate { id } => id[..1].to_uppercase() + &id[1..],
+            _ => "you".to_string(),
+        };
+        let d = channels.digest("ws1", 5, 100, "2026-12-21", &name);
+        let lines: Vec<(&str, &str)> = d.lines.iter().map(|l| (l.slug.as_str(), l.text.as_str())).collect();
+        assert_eq!(
+            lines,
+            [
+                ("board-search", "2 tasks done, 1 decision waiting, 1 ask"),
+                ("old-thing", "closed; summary in the wiki"),
+                ("onboarding-copy", "created by Bob, 1 ask"),
+            ]
+        );
+        assert_eq!((d.workspace.as_str(), d.day.as_str(), d.at), ("ws1", "2026-12-21", 100));
+    }
+
+    #[test]
+    fn the_digest_is_due_once_a_day_from_8() {
+        // 2026-12-21 07:59 and 08:00 UTC, at offset 0.
+        let (before, at) = (1_797_839_940_000, 1_797_840_000_000);
+        assert_eq!(digest_due(before, 0, None), None);
+        assert_eq!(digest_due(at, 0, None).as_deref(), Some("2026-12-21"));
+        assert_eq!(digest_due(at, 0, Some("2026-12-21")), None);
+        assert_eq!(digest_due(at, 0, Some("2026-12-20")).as_deref(), Some("2026-12-21"));
     }
 
     #[test]
