@@ -1,0 +1,42 @@
+import { describe, expect, it } from "vitest";
+import { feedItems, filterNote, foldLabel } from "./channelFeed";
+import type { Post } from "./protocol";
+
+const post = (seq: number, kind: Post["kind"], who: string | null, at: number): Post => ({
+  id: `p${seq}`,
+  channel: "c1",
+  seq,
+  author: who ? { kind: "teammate", id: who } : { kind: "user" },
+  kind,
+  text: `post ${seq}`,
+  at,
+});
+const names: Record<string, string> = { bob: "Bob", noa: "Noa", ida: "Ida" };
+const nameOf = (id: string) => names[id] ?? id;
+// Days as the caller formats them: each 1,000 ms is a day here.
+const day = (at: number) => `day ${Math.floor(at / 1000)}`;
+
+describe("a channel's feed (X146)", () => {
+  it("side talk folds into one line", () => {
+    const posts = [post(1, "message", null, 100), post(2, "side_talk", "bob", 110), post(3, "side_talk", "noa", 120), post(4, "side_talk", "bob", 130), post(5, "handoff", "bob", 140), post(6, "side_talk", "noa", 150)];
+    const items = feedItems(posts, "all", day);
+    expect(items.map((i) => (i.kind === "post" ? i.post.seq : i.kind === "fold" ? `fold ${i.posts.map((p) => p.seq).join(",")}` : i.label))).toEqual(["day 0", 1, "fold 2,3,4", 5, "fold 6"]);
+    const fold = items[2];
+    if (fold.kind !== "fold") throw new Error("not a fold");
+    expect(foldLabel(fold, nameOf)).toBe("3 messages between Bob and Noa");
+    expect([fold.from, fold.to]).toEqual([110, 130]);
+    expect(foldLabel({ kind: "fold", posts: [posts[5]], between: ["noa"], from: 150, to: 150 }, nameOf)).toBe("1 message from Noa");
+  });
+
+  it("filters", () => {
+    const posts = [post(1, "ask", "bob", 100), post(2, "side_talk", "bob", 110), post(3, "decision", "noa", 120), post(4, "message", null, 1100), post(5, "blocker", "noa", 1200), post(6, "decision", "bob", 2100)];
+    const shown = (f: Parameters<typeof feedItems>[1]) => feedItems(posts, f, day).map((i) => (i.kind === "post" ? i.post.seq : i.kind === "day" ? i.label : "fold"));
+    // Only that kind, under the days that have one; side talk is not shown.
+    expect(shown("decisions")).toEqual(["day 0", 3, "day 2", 6]);
+    expect(shown("asks")).toEqual(["day 0", 1]);
+    expect(shown("blockers")).toEqual(["day 1", 5]);
+    expect(shown("all")).toEqual(["day 0", 1, "fold", 3, "day 1", 4, 5, "day 2", 6]);
+    expect(filterNote("decisions")).toBe("Side talk is folded");
+    expect(filterNote("all")).toBeNull();
+  });
+});
