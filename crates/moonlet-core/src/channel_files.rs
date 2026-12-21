@@ -45,6 +45,16 @@ impl Files {
 
     /// Starts an upload of file `name`, `size` bytes with SHA-256 `sha256`.
     pub fn begin(&self, name: &str, size: u64, sha256: &str, id: String, now: u64) -> Result<Begun> {
+        self.start(name, size, sha256, id, now, false)
+    }
+
+    /// As [`Files::begin`], but the bytes are always sent, stored or not:
+    /// for a sender that must show it has the file.
+    pub fn begin_proving(&self, name: &str, size: u64, sha256: &str, id: String, now: u64) -> Result<Begun> {
+        self.start(name, size, sha256, id, now, true)
+    }
+
+    fn start(&self, name: &str, size: u64, sha256: &str, id: String, now: u64, prove: bool) -> Result<Begun> {
         if size > FILE_MAX {
             bail!("a file is at most 25 MB");
         }
@@ -52,7 +62,7 @@ impl Files {
             bail!("{sha256} is not a SHA-256");
         }
         let name = file_name(name).context("a file needs a name")?;
-        if self.size(sha256).is_some() {
+        if !prove && self.size(sha256).is_some() {
             return Ok(Begun { upload: None, have: true });
         }
         let mut uploads = self.uploads.lock().unwrap();
@@ -164,7 +174,7 @@ fn is_sha256(s: &str) -> bool {
 
 /// The last part of `name` as a file name, at most 255 characters; none
 /// when nothing is left.
-fn file_name(name: &str) -> Option<String> {
+pub(crate) fn file_name(name: &str) -> Option<String> {
     let last = name.rsplit(['/', '\\']).next().unwrap_or("").trim();
     let last: String = last.chars().filter(|c| !c.is_control()).take(255).collect();
     (!last.is_empty() && last != "." && last != "..").then_some(last)

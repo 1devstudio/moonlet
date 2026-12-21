@@ -421,6 +421,11 @@ pub struct SessionManager {
     channels: crate::channels::Channels,
     /// The files attached to channel posts (X145).
     channel_files: crate::channel_files::Files,
+    /// Teammates' uploads under way, each with its teammate's id, and the
+    /// files each teammate sent (X145): a teammate attaches only a file it
+    /// sent, or one its channel names already.
+    teammate_uploads: Mutex<HashMap<String, String>>,
+    teammate_sent: Mutex<std::collections::HashSet<(String, String)>>,
     /// Held while the user's edit of a memory file is checked and saved
     /// (X133), so two saves never both pass the check of what the file holds.
     memory_saves: Mutex<()>,
@@ -700,6 +705,8 @@ impl SessionManager {
             team,
             channels,
             channel_files,
+            teammate_uploads: Default::default(),
+            teammate_sent: Default::default(),
             memory_saves: Mutex::new(()),
             file,
             worktrees_root,
@@ -1090,6 +1097,12 @@ impl SessionManager {
             k => k,
         };
         let names = self.channel_names(&c);
+        {
+            let sent = self.teammate_sent.lock().unwrap();
+            if let Some(r) = req.files.iter().find(|r| !self.channels.names_file(&c.id, &r.sha256) && !sent.contains(&(me.id.clone(), r.sha256.clone()))) {
+                bail!("no file {}; send it first", r.sha256);
+            }
+        }
         let files = self.stored_files(&req.files)?;
         let said = methods::ChannelPost { id: c.id.clone(), text: req.text, kind, to, options: req.options, files: req.files };
         let post = self.channels.post(&c.id, moonlet_proto::types::Author::Teammate { id: me.id.clone() }, said, &names, files, new_id(), now_ms())?;
@@ -1119,21 +1132,41 @@ impl SessionManager {
     /// in channel `req.channel` (X145).
     pub fn channel_teammate_upload_begin(&self, t: TerminalId, token: &str, req: methods::ChannelTeammateUpload) -> Result<methods::ChannelUploadBegun> {
         let me = self.teammate_proven(t, token)?;
-        self.teammate_channel(&me, &req.channel)?;
-        let b = self.channel_files.begin(&req.name, req.size, &req.sha256, new_id(), now_ms())?;
+        let c = self.teammate_channel(&me, &req.channel)?;
+        if self.channels.names_file(&c.id, &req.sha256) || self.teammate_sent.lock().unwrap().contains(&(me.id.clone(), req.sha256.clone())) {
+            return Ok(methods::ChannelUploadBegun { upload: None, have: true });
+        }
+        // Stored for someone else or not: this teammate sends the bytes.
+        let b = self.channel_files.begin_proving(&req.name, req.size, &req.sha256, new_id(), now_ms())?;
+        if let Some(upload) = &b.upload {
+            self.teammate_uploads.lock().unwrap().insert(upload.clone(), me.id.clone());
+        }
         Ok(methods::ChannelUploadBegun { upload: b.upload, have: b.have })
+    }
+
+    /// Refuses upload `upload` to anyone but the teammate that began it.
+    fn teammates_upload(&self, me: &Teammate, upload: &str) -> Result<()> {
+        if self.teammate_uploads.lock().unwrap().get(upload) != Some(&me.id) {
+            bail!("no upload {upload}");
+        }
+        Ok(())
     }
 
     /// One part of a file the chat of teammate `t` is sending (X145).
     pub fn channel_teammate_upload_part(&self, t: TerminalId, token: &str, req: methods::ChannelTeammateUploadPart) -> Result<u64> {
-        self.teammate_proven(t, token)?;
+        let me = self.teammate_proven(t, token)?;
+        self.teammates_upload(&me, &req.upload)?;
         self.channel_upload_part(methods::ChannelUploadPart { upload: req.upload, offset: req.offset, data: req.data })
     }
 
     /// Checks and stores a file the chat of teammate `t` sent (X145).
     pub fn channel_teammate_upload_finish(&self, t: TerminalId, token: &str, req: methods::ChannelTeammateUploadId) -> Result<moonlet_proto::types::ChannelFile> {
-        self.teammate_proven(t, token)?;
-        self.channel_upload_finish(&req.upload)
+        let me = self.teammate_proven(t, token)?;
+        self.teammates_upload(&me, &req.upload)?;
+        let file = self.channel_upload_finish(&req.upload)?;
+        self.teammate_uploads.lock().unwrap().remove(&req.upload);
+        self.teammate_sent.lock().unwrap().insert((me.id.clone(), file.sha256.clone()));
+        Ok(file)
     }
 
     /// The chat of teammate `t` reads channel `req.channel` (X145): the
@@ -1380,7 +1413,8 @@ impl SessionManager {
         refs.iter()
             .map(|r| {
                 let size = self.channel_files.size(&r.sha256).with_context(|| format!("no file {}; send it first", r.sha256))?;
-                Ok(moonlet_proto::types::ChannelFile { sha256: r.sha256.clone(), name: r.name.clone(), size })
+                let name = crate::channel_files::file_name(&r.name).context("a file needs a name")?;
+                Ok(moonlet_proto::types::ChannelFile { sha256: r.sha256.clone(), name, size })
             })
             .collect()
     }
@@ -8978,7 +9012,30 @@ done
             options: vec![],
             files: vec![methods::ChannelFileRef { sha256: sha.into(), name: "notes.txt".into() }],
         };
-        assert_eq!(mgr.channel_teammate_post(bobs, &token, req, bin).unwrap().files, [notes]);
+        assert_eq!(mgr.channel_teammate_post(bobs, &token, req.clone(), bin).unwrap().files, [notes.clone()]);
+        // The name a post shows is a plain file name.
+        let renamed = methods::ChannelTeammatePost { files: vec![methods::ChannelFileRef { sha256: sha.into(), name: "../../etc/notes.txt".into() }], ..req.clone() };
+        assert_eq!(mgr.channel_teammate_post(bobs, &token, renamed, bin).unwrap().files, [notes]);
+
+        // A file stored for someone else is not the teammate's to attach
+        // until it sends the bytes itself.
+        let secret = "2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b";
+        let upload = mgr.channel_upload_begin(methods::ChannelUploadBegin { workspace: ws.clone(), name: "secret.txt".into(), size: 6, sha256: secret.into() }).unwrap().upload.unwrap();
+        mgr.channel_upload_part(methods::ChannelUploadPart { upload: upload.clone(), offset: 0, data: "c2VjcmV0".into() }).unwrap();
+        mgr.channel_upload_finish(&upload).unwrap();
+        let theirs = methods::ChannelTeammatePost { files: vec![methods::ChannelFileRef { sha256: secret.into(), name: "secret.txt".into() }], ..req };
+        assert_eq!(mgr.channel_teammate_post(bobs, &token, theirs.clone(), bin).unwrap_err().to_string(), format!("no file {secret}; send it first"));
+        let req = methods::ChannelTeammateUpload { terminal: bobs, token: String::new(), channel: "board-search".into(), name: "secret.txt".into(), size: 6, sha256: secret.into() };
+        let begun = mgr.channel_teammate_upload_begin(bobs, &token, req).unwrap();
+        assert!(!begun.have);
+        let upload = begun.upload.unwrap();
+        // Nor may another teammate's chat send into its upload.
+        let part = |t: TerminalId, token: &str| methods::ChannelTeammateUploadPart { terminal: t, token: token.into(), upload: upload.clone(), offset: 0, data: "c2VjcmV0".into() };
+        let marvins_token = mgr.team.token(&marvin.id).unwrap();
+        assert_eq!(mgr.channel_teammate_upload_part(marvins, &marvins_token, part(marvins, "")).unwrap_err().to_string(), format!("no upload {upload}"));
+        assert_eq!(mgr.channel_teammate_upload_part(bobs, &token, part(bobs, "")).unwrap(), 6);
+        mgr.channel_teammate_upload_finish(bobs, &token, methods::ChannelTeammateUploadId { terminal: bobs, token: String::new(), upload: upload.clone() }).unwrap();
+        assert_eq!(mgr.channel_teammate_post(bobs, &token, theirs, bin).unwrap().files.len(), 1);
     }
 
     /// X131: a session the user took over is the user's own, and the
