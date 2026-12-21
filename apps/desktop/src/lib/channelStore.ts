@@ -3,7 +3,7 @@
 
 import { create } from "zustand";
 import { onDaemonEvent, rpc } from "./daemon";
-import { EV, M, type ChannelRow, type Post } from "./protocol";
+import { EV, M, type ChannelPinned, type ChannelRow, type Post } from "./protocol";
 import { errorToast, useStore } from "./store";
 import { useTeam } from "./teamStore";
 
@@ -14,9 +14,11 @@ interface ChannelsState {
   open: { host: string; id: string } | null;
   /** The loaded posts of each channel opened, oldest first, by `host:id`. */
   posts: Record<string, Post[]>;
+  /** The pinned state of each channel opened, by `host:id`. */
+  pinned: Record<string, ChannelPinned>;
 }
 
-export const useChannels = create<ChannelsState>(() => ({ rows: {}, open: null, posts: {} }));
+export const useChannels = create<ChannelsState>(() => ({ rows: {}, open: null, posts: {}, pinned: {} }));
 
 /** How many posts opening a channel reads. */
 const PAGE = 100;
@@ -28,6 +30,7 @@ export const postsOf = (s: ChannelsState, host: string, id: string): Post[] => s
 export async function openChannel(host: string, id: string) {
   useTeam.setState({ open: null, overview: null, wiki: null });
   useChannels.setState({ open: { host, id } });
+  void loadPinned(host, id);
   try {
     const posts = await rpc<Post[]>(host, M.channelRead, { id, limit: PAGE });
     useChannels.setState((s) => ({ posts: { ...s.posts, [`${host}:${id}`]: posts } }));
@@ -71,7 +74,11 @@ export function startChannels() {
       const p = (e.data as { post?: Post } | null)?.post;
       if (p) received(e.host, p);
     }
-    if (e.name === EV.channelChanged || e.name === EV.channelPost) void loadChannels(e.host);
+    if (e.name === EV.channelChanged || e.name === EV.channelPost) {
+      void loadChannels(e.host);
+      const open = useChannels.getState().open;
+      if (open?.host === e.host) void loadPinned(open.host, open.id);
+    }
   });
   // Opening a session, or another workspace, leaves the channel.
   useStore.subscribe((s, p) => {
@@ -128,4 +135,16 @@ export async function answerPost(host: string, id: string, post: string, answer:
 /** Approves or rejects a proposed Decision. */
 export async function decidePost(host: string, id: string, post: string, approve: boolean) {
   await rpc(host, M.channelDecide, { id, post, approve }).catch(errorToast);
+}
+
+export const pinnedOf = (s: ChannelsState, host: string, id: string): ChannelPinned | undefined => s.pinned[`${host}:${id}`];
+
+async function loadPinned(host: string, id: string) {
+  const pinned = await rpc<ChannelPinned>(host, M.channelPinned, { id }).catch(() => null);
+  if (pinned) useChannels.setState((s) => ({ pinned: { ...s.pinned, [`${host}:${id}`]: pinned } }));
+}
+
+/** Sets channel `id`'s goal. */
+export async function setGoal(host: string, id: string, goal: string) {
+  await rpc(host, M.channelUpdate, { id, goal: goal.trim() }).catch(errorToast);
 }

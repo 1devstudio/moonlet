@@ -36,5 +36,10 @@ describe("a channel's pinned state (X146)", () => {
       ],
     });
     expect(pinnedGroups({ ...pinned, goal: "", decisions: [], open: [] }, nameOf, time)).toEqual({ goal: "No goal yet.", decisions: [], open: [] });
+    // The user's own question is not the user's to answer.
+    expect(pinnedGroups({ ...pinned, open: [post("a2", "ask", null, "Who owns the empty state?"), post("a3", "ask", null, "Ready?", { to: ["noa"] })] }, nameOf, time).open).toEqual([
+      { id: "a2", kind: "Ask", text: "Who owns the empty state?", line: "You asked", yours: false },
+      { id: "a3", kind: "Ask", text: "Ready?", line: "You asked Noa", yours: false },
+    ]);
   });
 });

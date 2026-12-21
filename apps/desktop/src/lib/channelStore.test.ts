@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { rpc } from "./daemon";
 import { errorToast } from "./store";
-import { answerPost, channelsOf, decidePost, markChannelRead, openChannel, postsOf, renameChannel, sendPost, startChannels, useChannels } from "./channelStore";
+import { answerPost, channelsOf, decidePost, markChannelRead, openChannel, pinnedOf, postsOf, renameChannel, sendPost, setGoal, startChannels, useChannels } from "./channelStore";
 
 /** What the daemon answers, by method. */
 const answers = vi.hoisted(() => ({}) as Record<string, (params: unknown) => unknown>);
@@ -143,5 +143,23 @@ describe("the channels the app keeps (X146)", () => {
       throw new Error("#board-search is archived");
     };
     expect(await sendPost("local", "c1", "hello")).toBe(false);
+  });
+
+  it("keeps the open channel's pinned state, and edits its goal", async () => {
+    let goal = "Filter board search.";
+    answers["channel.read"] = () => [];
+    answers["channel.pinned"] = () => ({ goal, task: null, decisions: [], open: [] });
+    answers["channel.update"] = (params) => {
+      goal = (params as { goal: string }).goal;
+      return {};
+    };
+    await openChannel("local", "c1");
+    await settle();
+    expect(pinnedOf(useChannels.getState(), "local", "c1")?.goal).toBe("Filter board search.");
+    await setGoal("local", "c1", "  Find tasks by key.  ");
+    // The daemon tells the channel changed; the open channel's pinned state loads again.
+    events.handler!({ host: "local", name: "channel.changed", data: { workspace: "d9a5ed8a3914", id: "c1" } });
+    await settle();
+    expect(pinnedOf(useChannels.getState(), "local", "c1")?.goal).toBe("Find tasks by key.");
   });
 });

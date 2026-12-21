@@ -47,6 +47,8 @@ describe("a channel's feed (X146)", () => {
     // Asked of a teammate, or in an archived channel, the user has nothing to do.
     expect(postActions({ ...ask, to: ["noa"] }, false)).toEqual({ options: [], answer: false, decide: false });
     expect(postActions(ask, true)).toEqual({ options: [], answer: false, decide: false });
+    // Nor does the user answer its own Ask.
+    expect(postActions({ ...ask, author: { kind: "user" } }, false)).toEqual({ options: [], answer: false, decide: false });
     const blocker: Post = { ...post(8, "blocker", "noa", 100), options: ["Wake staging", "Skip e2e today"] };
     expect(postActions(blocker, false)).toEqual({ options: ["Wake staging", "Skip e2e today"], answer: false, decide: false });
     const proposed: Post = { ...post(9, "decision", "bob", 100), decision: { state: "proposed" } };

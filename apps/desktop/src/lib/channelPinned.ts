@@ -21,7 +21,9 @@ export function pinnedGroups(p: ChannelPinned, nameOf: (id: string) => string, t
     }),
     open: p.open.map((q) => {
       const to = q.to ?? [];
-      return { id: q.id, kind: q.kind === "blocker" ? "Blocker" : "Ask", text: q.text, line: `${who(q.author)} asked ${to.length ? to.map(nameOf).join(", ") : "you"}`, yours: to.length === 0 };
+      const mine = q.author.kind === "user";
+      const whom = to.length ? ` ${to.map(nameOf).join(", ")}` : mine ? "" : " you";
+      return { id: q.id, kind: q.kind === "blocker" ? "Blocker" : "Ask", text: q.text, line: `${who(q.author)} asked${whom}`, yours: to.length === 0 && !mine };
     }),
   };
 }
