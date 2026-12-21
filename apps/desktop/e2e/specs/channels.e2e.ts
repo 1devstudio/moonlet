@@ -18,6 +18,11 @@ describe("feature channels", () => {
     rpc(w, "team.hire", { workspace: ws, name: "Bob", role: "Senior engineer" });
   });
 
+  // The specs share one daemon, and its reset between specs keeps teammates.
+  after(() => {
+    for (const t of rpc<{ id: string }[]>(w, "team.list", {})) rpc(w, "team.let_go", { id: t.id });
+  });
+
   it("creates a channel", async () => {
     const add = $('//section[@aria-label="Channels"]//button[@title="New channel"]');
     await expect(add).toBeDisplayed({ wait: 30_000 });
