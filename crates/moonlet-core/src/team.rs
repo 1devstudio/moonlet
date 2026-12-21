@@ -52,6 +52,18 @@ struct Saved {
     /// What waits for teammates that are paused or at their limit (X145).
     #[serde(default)]
     waiting_wakes: Vec<WaitingWakes>,
+    /// What each channel cost (X145), by its id.
+    #[serde(default)]
+    channel_spend: std::collections::BTreeMap<String, ChannelSpend>,
+}
+
+/// What a channel cost on the last day it was read, and on the one before
+/// that it cost anything: the digest at 8:00 tells of yesterday.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct ChannelSpend {
+    now: crate::routines::Spend,
+    #[serde(default)]
+    before: Option<(String, f64)>,
 }
 
 /// The messages waiting for a teammate in a channel, oldest first: the last
@@ -294,6 +306,37 @@ impl Team {
         }
         saved.spend.entry(id.to_string()).or_default().seen.extend(costs);
         self.save(&saved)
+    }
+
+    /// Adds what channel `channel`'s chats and sessions cost since they were
+    /// last read, as [`Team::spend_read`] does for a teammate. Returns
+    /// whether its spend changed.
+    pub fn channel_spend_read(&self, channel: &str, today: &str, costs: &[(String, f64)]) -> Result<bool> {
+        let mut saved = self.saved.lock().unwrap();
+        if costs.is_empty() && !saved.channel_spend.contains_key(channel) {
+            return Ok(false);
+        }
+        let s = saved.channel_spend.entry(channel.to_string()).or_default();
+        if s.now.day != today && s.now.usd > 0.0 {
+            s.before = Some((s.now.day.clone(), s.now.usd));
+        }
+        let was = s.now.spent(today);
+        if !s.now.sample(today, costs) {
+            return Ok(false);
+        }
+        let grew = s.now.spent(today) != was;
+        self.save(&saved)?;
+        Ok(grew)
+    }
+
+    /// What channel `channel` cost on `day`, today or the day before.
+    pub fn channel_spent(&self, channel: &str, day: &str) -> f64 {
+        let saved = self.saved.lock().unwrap();
+        let Some(s) = saved.channel_spend.get(channel) else { return 0.0 };
+        match &s.before {
+            Some((before, usd)) if before == day => *usd,
+            _ => s.now.spent(day),
+        }
     }
 
     /// The last night workspace `workspace`'s memory was gone through.

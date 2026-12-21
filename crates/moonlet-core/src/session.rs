@@ -986,7 +986,9 @@ impl SessionManager {
 
     /// What a channel keeps pinned (X145).
     pub fn channel_pinned(&self, id: &str) -> Result<moonlet_proto::types::ChannelPinned> {
-        self.channels.pinned(id)
+        let mut pinned = self.channels.pinned(id)?;
+        pinned.spent_today = self.team.channel_spent(id, &crate::team::today());
+        Ok(pinned)
     }
 
     /// The user read a channel up to a post (X145): every app updates its
@@ -1392,7 +1394,10 @@ impl SessionManager {
                 continue;
             }
             let since = last.map_or(now.saturating_sub(86_400_000), |d| d.at);
-            let d = self.channels.digest(&ws.id, since, now, &day, &|a| self.author_name(a));
+            let mut d = self.channels.digest(&ws.id, since, now, &day, &|a| self.author_name(a));
+            let yesterday = crate::routines::day(now.saturating_sub(86_400_000), offset_s);
+            let spent: Vec<f64> = self.channels.list(Some(&ws.id)).iter().map(|c| self.team.channel_spent(&c.id, &yesterday)).filter(|usd| *usd > 0.0).collect();
+            (d.spent, d.spent_in) = (spent.iter().sum(), spent.len() as u64);
             match self.channels.save_digest(&d) {
                 Ok(()) => made += 1,
                 Err(e) => tracing::warn!("the channel digest of {} was not kept: {e:#}", ws.name),
@@ -2504,7 +2509,25 @@ impl SessionManager {
         if any {
             self.emit_team();
         }
+        self.sample_channel_spend(chats, &today);
         stopped
+    }
+
+    /// Reads what each channel's chats and sessions cost and adds it to what
+    /// the channel cost today (X145): shown, never limited.
+    fn sample_channel_spend(&self, chats: &crate::chat::runtime::ChatManager, today: &str) {
+        let channel_chats = self.team.channel_chats();
+        let sessions = self.list_sessions();
+        for c in self.channels.list(None) {
+            let own = channel_chats.iter().filter(|k| k.channel == c.id).map(|k| k.chat);
+            let theirs = sessions.iter().filter(|s| !s.archived && s.channel.as_deref() == Some(c.id.as_str())).flat_map(|s| s.terminals.iter().copied());
+            let costs: Vec<(String, f64)> = own.chain(theirs).filter_map(|id| Some((id.to_string(), chats.state(id).ok()?.cost_usd))).collect();
+            match self.team.channel_spend_read(&c.id, today, &costs) {
+                Ok(true) => self.emit_channel(&c),
+                Ok(false) => {}
+                Err(e) => tracing::warn!("what #{} cost was not kept: {e:#}", c.slug),
+            }
+        }
     }
 
     /// Runs routine `r` of teammate `t` as a message in its chat (X132),
@@ -8805,6 +8828,45 @@ done
         mgr.channel_post(post("@Bob and the owner filter"), bin).unwrap();
         let st = chats.state(chat).unwrap();
         assert!(!st.items.iter().any(|i| i.text.contains("owner filter")) && !st.queued.iter().any(|q| q.text.contains("owner filter")));
+    }
+
+    /// X145: a channel's spend is what its chats and its sessions cost, each
+    /// dollar once; the next morning's digest says what the day came to.
+    #[tokio::test]
+    async fn a_channels_spend_adds_its_chats_and_sessions() {
+        let (repo, _home, mgr, chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        let bob = mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: "Bob".into(), role: "Senior engineer".into(), ..Default::default() }).unwrap();
+        let made = |name: &str| methods::ChannelCreate { workspace: ws.clone(), name: name.into(), projects: vec![r.id.clone()], goal: String::new(), teammates: vec![bob.id.clone()], task: None };
+        let c = mgr.channel_create(made("Board search")).unwrap();
+        let other = mgr.channel_create(made("Wiki sync")).unwrap();
+        mgr.channel_post(methods::ChannelPost { id: c.id.clone(), text: "@Bob build it".into(), kind: None, to: vec![], options: vec![], files: vec![] }, bin).unwrap();
+        let chat = mgr.terminals.list().into_iter().find(|i| i.chat).unwrap().id;
+        let start = |name: &str, by: Option<TerminalId>| {
+            let mut req = spawn_req(&r.id, name, None, by);
+            req.agent = Some("claude".into());
+            req.prompt = Some("hi".into());
+            req
+        };
+        let s = mgr.create_session(start("Search API", Some(chat))).await.unwrap();
+        let own = mgr.create_session(start("By hand", None)).await.unwrap();
+        // Each fake agent's turn costs $0.01.
+        for t in [chat, s.terminals[0], own.terminals[0]] {
+            wait_until("the turn never ended", || chats.state(t).is_ok_and(|st| st.status == "done")).await;
+        }
+        mgr.sample_team_spend();
+        mgr.sample_team_spend();
+        let spent = |id: &str| mgr.channel_pinned(id).unwrap().spent_today;
+        assert_eq!((spent(&c.id), spent(&other.id)), (0.02, 0.0));
+
+        let offset = crate::team::local_offset_s(now_ms());
+        let local = now_ms() as i64 + offset * 1000;
+        let tomorrow_at_nine = (local / 86_400_000 + 1) * 86_400_000 + 9 * 3_600_000 - offset * 1000;
+        assert_eq!(mgr.make_digests(tomorrow_at_nine as u64, offset), 1);
+        let d = mgr.channel_digest(&ws).unwrap().unwrap();
+        assert_eq!((d.spent, d.spent_in), (0.02, 1));
     }
 
     /// X145: at its daily limit a teammate is said to be there once in each

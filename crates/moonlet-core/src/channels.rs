@@ -372,7 +372,7 @@ impl Channels {
             };
             lines.push(ChannelDigestLine { channel: c.id.clone(), slug: c.slug.clone(), text });
         }
-        ChannelDigest { workspace: ws.to_string(), day: day.to_string(), at: now, lines }
+        ChannelDigest { workspace: ws.to_string(), day: day.to_string(), at: now, lines, spent: 0.0, spent_in: 0 }
     }
 
     /// Keeps `d` as workspace `d.workspace`'s latest digest.
@@ -497,6 +497,7 @@ impl Channels {
             task: h.channel.task.clone(),
             decisions: h.posts.iter().filter(recorded).cloned().collect(),
             open: h.posts.iter().filter(open).cloned().collect(),
+            spent_today: 0.0,
         })
     }
 

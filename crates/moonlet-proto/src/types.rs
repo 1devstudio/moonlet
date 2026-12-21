@@ -1579,7 +1579,7 @@ pub struct ChannelRow {
 }
 
 /// A workspace's daily digest of its channels (X145), made at 8:00.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChannelDigest {
     pub workspace: String,
     /// The day it was made for, as `2026-12-21`.
@@ -1587,6 +1587,12 @@ pub struct ChannelDigest {
     pub at: u64,
     /// One per channel active, created or closed since the last digest.
     pub lines: Vec<ChannelDigestLine>,
+    /// What its channels cost the day before, in dollars, and how many of
+    /// them cost anything.
+    #[serde(default)]
+    pub spent: f64,
+    #[serde(default)]
+    pub spent_in: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1599,7 +1605,7 @@ pub struct ChannelDigestLine {
 
 /// What a channel keeps pinned, worked out from its feed (X145). The linked
 /// task's board state comes from the app's own task snapshot.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChannelPinned {
     pub goal: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1608,6 +1614,10 @@ pub struct ChannelPinned {
     pub decisions: Vec<Post>,
     /// Asks and Blockers not answered yet, to the user or to a teammate.
     pub open: Vec<Post>,
+    /// What its chats and sessions cost today, in dollars: shown, never
+    /// limited.
+    #[serde(default)]
+    pub spent_today: f64,
 }
 
 /// How an Ask or a Blocker was answered (X145): one of its options, or text.
