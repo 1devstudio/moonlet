@@ -30,7 +30,7 @@ const FILTERS: [FeedFilter, string][] = [
   ["blockers", "Blockers"],
 ];
 
-const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 const day = (at: number) => {
   const d = new Date(at);
   const today = new Date();
@@ -188,7 +188,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
         <div className="mx-auto w-full max-w-[760px] shrink-0 px-4 pb-4">
           {members.length > 0 && (
             <div aria-label="Agents" className="mb-1.5 truncate ui-text-12 text-muted">
-              {members.map((m) => `${m.name} · ${END_LABEL[m.end].toLowerCase()}`).join("   ")}
+              {members.map((m) => `${m.name} ${END_LABEL[m.end].toLowerCase()}`).join(" · ")}
             </div>
           )}
           <div className="flex items-end gap-2 rounded-[10px] border border-border bg-panel-2 px-3 py-2">
