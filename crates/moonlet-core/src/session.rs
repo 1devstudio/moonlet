@@ -984,11 +984,73 @@ impl SessionManager {
         all
     }
 
-    /// What a channel keeps pinned (X145).
-    pub fn channel_pinned(&self, id: &str) -> Result<moonlet_proto::types::ChannelPinned> {
+    /// What a channel keeps pinned (X145). `board` finds a task by its id or key on the workspace's boards.
+    pub fn channel_pinned(&self, id: &str, board: &dyn Fn(&str) -> Option<crate::tasks::OnBoard>) -> Result<moonlet_proto::types::ChannelPinned> {
         let mut pinned = self.channels.pinned(id)?;
         pinned.spent_today = self.team.channel_spent(id, &crate::team::today());
+        pinned.tasks = self.channel_tasks(&self.channel(id)?, board);
         Ok(pinned)
+    }
+
+    /// Channel `c`'s tasks (X145): the linked one, those its teammates made,
+    /// then others its sessions work on.
+    fn channel_tasks(&self, c: &moonlet_proto::types::Channel, board: &dyn Fn(&str) -> Option<crate::tasks::OnBoard>) -> Vec<moonlet_proto::types::ChannelTaskRow> {
+        use crate::channels::{BoardAt, work_state};
+        let sessions: Vec<Session> = self.list_sessions().into_iter().filter(|s| !s.archived && s.channel.as_deref() == Some(c.id.as_str())).collect();
+        let mut ids: Vec<String> = Vec::new();
+        let linked = c.task.iter().map(|key| board(key).map_or_else(|| key.clone(), |t| t.id));
+        let worked = sessions.iter().filter_map(|s| s.task.as_ref()).map(|t| format!("{} {}", t.connection, t.key));
+        for id in linked.chain(c.tasks.iter().map(|t| t.id.clone())).chain(worked) {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        ids.into_iter()
+            .map(|id| {
+                let known = board(&id);
+                let made = c.tasks.iter().find(|t| t.id == id);
+                let key = id.split_once(' ').map_or(id.as_str(), |(_, key)| key).to_string();
+                // The latest session on it counts: one before it may have failed.
+                let on = sessions.iter().filter(|s| s.task.as_ref().is_some_and(|t| t.key == key)).max_by_key(|s| s.created_at);
+                let after = made.map(|t| t.after.clone()).unwrap_or_default();
+                // A task no board shows any more holds nothing up.
+                let waits = after.iter().any(|a| board(a).is_some_and(|t| t.at == BoardAt::Open));
+                moonlet_proto::types::ChannelTaskRow {
+                    title: known.as_ref().map(|t| t.title.clone()).filter(|t| !t.is_empty()).or_else(|| made.map(|t| t.title.clone())).unwrap_or_default(),
+                    owner: on.and_then(|s| s.teammate.clone()).or_else(|| made.map(|t| t.owner.clone())),
+                    state: work_state(known.map_or(BoardAt::Open, |t| t.at), waits, on.map(|s| self.session_doing(s))),
+                    session: on.map(|s| s.id.clone()),
+                    id,
+                    key,
+                    after,
+                }
+            })
+            .collect()
+    }
+
+    /// What session `s`'s agents are doing, for the task it works on.
+    fn session_doing(&self, s: &Session) -> crate::channels::SessionAt {
+        use crate::channels::SessionAt;
+        use moonlet_proto::types::AgentState;
+        let states: Vec<AgentState> = self
+            .terminals
+            .list()
+            .into_iter()
+            .filter(|i| s.terminals.contains(&i.id))
+            .map(|i| match self.chats.get().filter(|_| i.chat).and_then(|c| c.state(i.id).ok()) {
+                Some(st) if !st.pending.is_empty() || st.status == "blocked" => AgentState::Blocked,
+                Some(st) if st.status == "error" => AgentState::Error,
+                Some(_) => AgentState::Working,
+                None => i.agent_state,
+            })
+            .collect();
+        if states.contains(&AgentState::Blocked) {
+            SessionAt::WaitsForTheUser
+        } else if states.contains(&AgentState::Error) {
+            SessionAt::Failed
+        } else {
+            SessionAt::Works
+        }
     }
 
     /// The user read a channel up to a post (X145): every app updates its
@@ -1337,12 +1399,24 @@ impl SessionManager {
     }
 
     /// The teammate whose channel chat started a session on task `key` in
-    /// channel `channel` (X145), for the wakes of a post naming it.
+    /// channel `channel`, else the one that made it there (X145), for the
+    /// wakes of a post naming it.
     fn task_owner(&self, channel: &str, key: &str) -> Option<String> {
         self.list_sessions()
             .into_iter()
             .find(|s| !s.archived && s.channel.as_deref() == Some(channel) && s.task.as_ref().is_some_and(|t| t.key == key))
             .and_then(|s| s.teammate)
+            .or_else(|| self.channel(channel).ok()?.tasks.into_iter().find(|t| t.id.split_once(' ').is_some_and(|(_, k)| k == key)).map(|t| t.owner))
+    }
+
+    /// The teammate whose chat is `t` made task `task`; from its chat in a
+    /// channel, the task joins the channel's (X145).
+    pub fn channel_task_made(&self, t: TerminalId, task: &str, title: &str, after: &[String]) -> Result<()> {
+        let (Some(channel), Some(owner)) = (self.chat_channel(t), self.teammate_of(t)) else { return Ok(()) };
+        let made = moonlet_proto::types::ChannelTask { id: task.into(), title: title.into(), owner: owner.id, after: after.to_vec() };
+        let c = self.channels.add_task(&channel, made)?;
+        self.emit_channel(&c);
+        Ok(())
     }
 
     /// Wakes the teammate that asked answered Ask or Blocker `post`, unless
@@ -1597,7 +1671,7 @@ impl SessionManager {
         Ok(methods::ChannelAttachmentPart { data: base64::engine::general_purpose::STANDARD.encode(bytes), size })
     }
 
-    fn channel(&self, id: &str) -> Result<moonlet_proto::types::Channel> {
+    pub fn channel(&self, id: &str) -> Result<moonlet_proto::types::Channel> {
         self.channels.list(None).into_iter().find(|c| c.id == id).with_context(|| format!("no channel {id}"))
     }
 
@@ -8830,6 +8904,70 @@ done
         assert!(!st.items.iter().any(|i| i.text.contains("owner filter")) && !st.queued.iter().any(|q| q.text.contains("owner filter")));
     }
 
+    /// X145: a task a teammate makes from a channel's chat joins the
+    /// channel's tasks, after the linked one; a post naming it wakes who
+    /// made it, until a session works on it.
+    #[tokio::test]
+    async fn a_task_made_in_a_channel_joins_it() {
+        use moonlet_proto::types::{TaskRef, WorkState};
+        let (repo, _home, mgr, chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        let hire = |name: &str| mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: name.into(), role: "Senior engineer".into(), ..Default::default() }).unwrap();
+        let (bob, noa) = (hire("Bob"), hire("Noa"));
+        let made = methods::ChannelCreate { workspace: ws.clone(), name: "Team wiki".into(), projects: vec![r.id.clone()], goal: String::new(), teammates: vec![bob.id.clone(), noa.id.clone()], task: Some("SAN-3".into()) };
+        let c = mgr.channel_create(made).unwrap();
+        let post = |text: &str| mgr.channel_post(methods::ChannelPost { id: c.id.clone(), text: text.into(), kind: None, to: vec![], options: vec![], files: vec![] }, bin).unwrap();
+        post("@Bob plan it");
+        let bobs = mgr.terminals.list().into_iter().find(|i| i.chat).unwrap().id;
+
+        mgr.channel_task_made(bobs, "linear:acme SAN-14", "Render tables", &[]).unwrap();
+        mgr.channel_task_made(bobs, "linear:acme SAN-17", "Page layout", &["linear:acme SAN-14".to_string()]).unwrap();
+        // One made from the teammate's own chat is no channel's.
+        let own = mgr.teammate_chat(&bob.id, bin).unwrap();
+        mgr.channel_task_made(own, "linear:acme SAN-20", "Elsewhere", &[]).unwrap();
+
+        let done = std::cell::Cell::new(false);
+        let board = |name: &str| {
+            let state = if done.get() { "Done" } else { "Todo" };
+            let column = if done.get() { "done" } else { "todo" };
+            let snapshot = serde_json::json!({"tasks": [
+                {"connection": "linear:acme", "key": "SAN-3", "title": "Team wiki", "column": "in_progress"},
+                {"connection": "linear:acme", "key": "SAN-14", "title": "Render tables", "column": column, "tracker": {"state": state}},
+                {"connection": "linear:acme", "key": "SAN-17", "title": "Page layout", "column": "todo"},
+            ]});
+            crate::tasks::on_board(&snapshot, name)
+        };
+        let rows = || mgr.channel_pinned(&c.id, &board).unwrap().tasks.into_iter().map(|t| (t.key, t.title, t.owner, t.state)).collect::<Vec<_>>();
+        let row = |key: &str, title: &str, owner: Option<&str>, state| (key.to_string(), title.to_string(), owner.map(String::from), state);
+        assert_eq!(rows(), [row("SAN-3", "Team wiki", None, WorkState::Ready), row("SAN-14", "Render tables", Some(&bob.id), WorkState::Ready), row("SAN-17", "Page layout", Some(&bob.id), WorkState::Waiting)]);
+
+        // Noa takes SAN-14: a session of the channel works on it.
+        post("@Noa take SAN-14");
+        let noas = mgr.team.channel_chats().into_iter().find(|k| k.teammate == noa.id).unwrap().chat;
+        let mut req = spawn_req(&r.id, "Tables", None, Some(noas));
+        req.agent = Some("claude".into());
+        req.prompt = Some("run a command".into());
+        req.task = Some(TaskRef { connection: "linear:acme".into(), key: "SAN-14".into(), url: "https://linear.app/x/issue/SAN-14".into() });
+        let s = mgr.create_session(req).await.unwrap();
+        wait_until("the session asks", || chats.state(s.terminals[0]).unwrap().pending.len() == 1).await;
+        assert_eq!(rows()[1], row("SAN-14", "Render tables", Some(&noa.id), WorkState::Blocked));
+        done.set(true);
+        assert_eq!(rows()[1].3, WorkState::Completed);
+        assert_eq!(rows()[2].3, WorkState::Ready);
+
+        // Naming a task wakes its owner.
+        let heard = |chat: TerminalId, text: &str| {
+            let st = chats.state(chat).unwrap();
+            st.items.iter().any(|i| i.kind == "user" && i.text.contains(text)) || st.queued.iter().any(|q| q.text.contains(text))
+        };
+        post("SAN-17 can start");
+        assert!(heard(bobs, "SAN-17 can start") && !heard(noas, "SAN-17 can start"));
+        // It is kept: a new daemon reads the channel's tasks again.
+        assert_eq!(mgr.channel_list(None)[0].channel.tasks.len(), 2);
+    }
+
     /// X145: a channel's spend is what its chats and its sessions cost, each
     /// dollar once; the next morning's digest says what the day came to.
     #[tokio::test]
@@ -8858,7 +8996,7 @@ done
         }
         mgr.sample_team_spend();
         mgr.sample_team_spend();
-        let spent = |id: &str| mgr.channel_pinned(id).unwrap().spent_today;
+        let spent = |id: &str| mgr.channel_pinned(id, &|_| None).unwrap().spent_today;
         assert_eq!((spent(&c.id), spent(&other.id)), (0.02, 0.0));
 
         let offset = crate::team::local_offset_s(now_ms());

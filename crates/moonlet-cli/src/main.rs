@@ -661,6 +661,29 @@ enum TaskAction {
     Comment { key: String, text: Vec<String> },
     /// Print a task's comments.
     Comments { key: String },
+    /// Create a task on a board of the workspace, assigned to nobody. Made
+    /// from a channel's chat, it joins the channel's tasks. Prints its id.
+    Create {
+        title: Vec<String>,
+        /// The description, as Markdown.
+        #[arg(long)]
+        text: Option<String>,
+        /// The board, by name; needed when the workspace has several.
+        #[arg(long)]
+        board: Option<String>,
+        /// The column, by name. Defaults to the board's first.
+        #[arg(long)]
+        column: Option<String>,
+        /// A task it waits for, by key; may be given more than once.
+        #[arg(long)]
+        after: Vec<String>,
+        /// The Jira project or GitHub repository, for a board with several.
+        #[arg(long)]
+        place: Option<String>,
+        /// Jira's issue type, by id.
+        #[arg(long = "type")]
+        kind: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1296,6 +1319,10 @@ async fn run(cmd: Cmd, socket: PathBuf) -> Result<()> {
                 }
                 TaskAction::Comment { key, text } => ask("comment", &key, serde_json::json!({ "body": text.join(" ") }))?,
                 TaskAction::Comments { key } => ask("comments", &key, serde_json::json!({}))?,
+                TaskAction::Create { title, text, board, column, after, place, kind } => {
+                    let action = task::create(&snapshot, task::New { title: title.join(" "), text, board, column, place, kind, after })?;
+                    methods::TeamTaskRequest { terminal, token: std::env::var(moonlet_core::team::TOKEN_ENV).unwrap_or_default(), action }
+                }
             };
             let result: serde_json::Value = c.request(methods::TEAM_TASK_REQUEST, request).await.map_err(plain)?;
             println!("{}", serde_json::to_string_pretty(&result)?);

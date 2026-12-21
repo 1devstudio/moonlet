@@ -10406,7 +10406,16 @@ impl Daemon {
                         Err(_) => return Err(RpcError::new("forbidden", "the user did not answer; ask again later or go on with other work")),
                     }
                 }
-                self.ask_app_for_task(workspace, action).await
+                let title = action["issue"]["title"].as_str().unwrap_or_default().to_string();
+                let result = self.ask_app_for_task(workspace, action).await?;
+                // What it waits for is the channel's to know, not the tracker's (X145).
+                if let (Some(task), "create") = (result["task"].as_str(), kind.as_str()) {
+                    let after: Vec<String> = r.action["after"].as_array().into_iter().flatten().filter_map(|a| Some(a.as_str()?.to_string())).take(20).collect();
+                    if let Err(e) = w.channel_task_made(r.terminal, task, &title, &after) {
+                        tracing::warn!("{task} did not join its channel: {e:#}");
+                    }
+                }
+                Ok(result)
             }
             m::TEAM_MEMORY => {
                 let r: m::TeamId = params(p)?;
@@ -10601,7 +10610,9 @@ impl Daemon {
             }
             m::CHANNEL_PINNED => {
                 let r: m::IdRef = params(p)?;
-                ok(w.channel_pinned(&r.id).map_err(internal)?)
+                let c = w.channel(&r.id).map_err(internal)?;
+                let boards = self.task_snapshots.get(Some(&c.workspace)).into_iter().next().map(|s| s.snapshot);
+                ok(w.channel_pinned(&r.id, &|name| moonlet_core::tasks::on_board(boards.as_ref()?, name)).map_err(internal)?)
             }
             m::CHANNEL_UPLOAD_BEGIN => {
                 let r: m::ChannelUploadBegin = params(p)?;

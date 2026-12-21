@@ -313,6 +313,21 @@ pub fn board_action(action: &Value) -> Result<Value> {
     let (kind, more) = match text(action, &["kind"]) {
         Some("move") => ("move", "column"),
         Some("comment") => ("comment", "body"),
+        // It goes to nobody; the app gives it the board's own labels.
+        Some("create") => {
+            let asked = &action["issue"];
+            let title = one_line(text(asked, &["title"]).unwrap_or_default());
+            if title.is_empty() {
+                bail!("the request names no title");
+            }
+            let mut issue = serde_json::json!({ "title": title, "description": text(asked, &["description"]).unwrap_or_default(), "assignee": "none" });
+            for more in ["place", "issueType"] {
+                if let Some(v) = text(asked, &[more]).map(one_line).filter(|v| !v.is_empty()) {
+                    issue[more] = v.into();
+                }
+            }
+            return Ok(serde_json::json!({ "kind": "create", "board": field("board")?, "column": field("column")?, "issue": issue }));
+        }
         Some("comments") => return Ok(serde_json::json!({ "kind": "comments", "board": field("board")?, "task": field("task")? })),
         other => bail!("a teammate cannot ask for {}", other.unwrap_or("nothing")),
     };
@@ -323,6 +338,19 @@ pub fn board_action(action: &Value) -> Result<Value> {
 /// question, then the task as its tracker knows it and the board, and for
 /// a comment its whole text. `board` is the board's name when known.
 pub fn board_ask_text(action: &Value, board: Option<&str>) -> (String, String) {
+    if text(action, &["kind"]) == Some("create") {
+        let issue = &action["issue"];
+        let title = one_line(text(issue, &["title"]).unwrap_or_default());
+        let mut on = format!("{} on {}", one_line(text(action, &["column"]).unwrap_or_default()), one_line(board.or(text(action, &["board"])).unwrap_or("its board")));
+        if let Some(place) = text(issue, &["place"]) {
+            on.push_str(&format!(" · {}", one_line(place)));
+        }
+        if let Some(kind) = text(issue, &["issueType"]) {
+            on.push_str(&format!(" · type {}", one_line(kind)));
+        }
+        let more = text(issue, &["description"]).filter(|d| !d.is_empty()).map(|d| format!("\n{d}")).unwrap_or_default();
+        return (format!("Create \"{title}\"?"), on + &more);
+    }
     let task = one_line(text(action, &["task"]).unwrap_or_default());
     let key = task.rsplit(' ').next().filter(|k| !k.is_empty()).unwrap_or("a task").to_string();
     let on = format!("{task} on {}", one_line(board.or(text(action, &["board"])).unwrap_or("its board")));
@@ -527,7 +555,22 @@ mod tests {
         assert_eq!(board_action(&comment).unwrap(), json!({"kind": "comment", "board": "b1", "task": "linear:acme ACME-187", "body": "All 14 pass"}));
         assert_eq!(board_action(&json!({"kind": "comments", "board": "b1", "task": "t", "x": 1})).unwrap(), json!({"kind": "comments", "board": "b1", "task": "t"}));
         assert_eq!(board_action(&json!({"kind": "move", "board": "b1", "task": "t"})).unwrap_err().to_string(), "the request names no column");
-        assert_eq!(board_action(&json!({"kind": "create", "board": "b1"})).unwrap_err().to_string(), "a teammate cannot ask for create");
+        assert_eq!(board_action(&json!({"kind": "sync", "board": "b1"})).unwrap_err().to_string(), "a teammate cannot ask for sync");
+    }
+
+    /// X145: a new task goes to nobody, and the user reads all of it first.
+    #[test]
+    fn a_new_task_is_sent_as_the_user_was_shown_it() {
+        let asked = json!({"kind": "create", "board": "b1", "column": "Todo", "after": ["linear:acme SAN-14"], "issue": {"title": "Push wiki\nto the remote", "description": "So other projects read it.", "place": "acme/web", "issueType": "10004", "assignee": "mallory", "labels": ["urgent"]}});
+        let sent = json!({"kind": "create", "board": "b1", "column": "Todo", "issue": {"title": "Push wiki to the remote", "description": "So other projects read it.", "place": "acme/web", "issueType": "10004", "assignee": "none"}});
+        assert_eq!(board_action(&asked).unwrap(), sent);
+        assert_eq!(
+            board_ask_text(&sent, Some("Acme")),
+            ("Create \"Push wiki to the remote\"?".to_string(), "Todo on Acme · acme/web · type 10004\nSo other projects read it.".to_string())
+        );
+        let bare = json!({"kind": "create", "board": "b1", "column": "Todo", "issue": {"title": "Push wiki"}});
+        assert_eq!(board_action(&bare).unwrap()["issue"], json!({"title": "Push wiki", "description": "", "assignee": "none"}));
+        assert_eq!(board_action(&json!({"kind": "create", "board": "b1", "column": "Todo", "issue": {"title": " "}})).unwrap_err().to_string(), "the request names no title");
     }
 
     #[test]

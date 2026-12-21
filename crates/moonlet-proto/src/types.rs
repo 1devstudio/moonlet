@@ -1461,6 +1461,9 @@ pub struct Channel {
     /// The linked task's key, such as `SAN-3`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
+    /// The tasks its teammates made from its chats, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<ChannelTask>,
     pub created_by: Author,
     pub created_at: u64,
     #[serde(flatten)]
@@ -1474,6 +1477,55 @@ pub struct Channel {
     /// post, answer or **Let them continue**.
     #[serde(default)]
     pub run_from: u64,
+}
+
+/// A task a teammate made from its chat in a channel (X145).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelTask {
+    /// Its connection and key: `linear:acme SAN-15`.
+    pub id: String,
+    pub title: String,
+    /// The teammate that made it.
+    pub owner: String,
+    /// The tasks it waits for, by id, as the teammate said. The tracker is
+    /// not told, and not asked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<String>,
+}
+
+/// Where the work on a channel's task is (X145), beside its board state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkState {
+    /// A task it waits for is not done.
+    Waiting,
+    Ready,
+    /// A session of the channel works on it.
+    Claimed,
+    /// That session waits for the user.
+    Blocked,
+    Completed,
+    /// That session's agent ended with an error.
+    Failed,
+    Canceled,
+}
+
+/// A task as a channel's pinned state lists it (X145).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelTaskRow {
+    /// Its connection and key, or the key alone when no board has it.
+    pub id: String,
+    pub key: String,
+    pub title: String,
+    /// The teammate that works on it, else the one that made it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<String>,
+    pub state: WorkState,
+    /// The channel's session on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 /// What a post is (X145). A post without a type from a teammate to a
@@ -1618,6 +1670,9 @@ pub struct ChannelPinned {
     /// limited.
     #[serde(default)]
     pub spent_today: f64,
+    /// The linked task, then those its teammates made or work on.
+    #[serde(default)]
+    pub tasks: Vec<ChannelTaskRow>,
 }
 
 /// How an Ask or a Blocker was answered (X145): one of its options, or text.

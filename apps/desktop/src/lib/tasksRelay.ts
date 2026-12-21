@@ -94,7 +94,8 @@ export function resolveTaskRequest(
         if (!places.some((p) => p.toLowerCase() === a.issue.place!.toLowerCase())) return { error: `${board.name} does not take issues in ${a.issue.place}.` };
       }
       if (needsType(board) && !a.issue.issueType) return { error: "Pick an issue type." };
-      return { kind: "create", board, column, issue: a.issue };
+      // A teammate's task names no labels: the board's own, so the board shows it.
+      return { kind: "create", board, column, issue: { ...a.issue, labels: a.issue.labels ?? board.labels ?? [] } };
     }
     case "started":
       if (!board) return { error: "That board is no longer in moonlet on the Mac." };

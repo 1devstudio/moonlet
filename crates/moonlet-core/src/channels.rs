@@ -85,6 +85,7 @@ impl Channels {
             goal: req.goal.trim().to_string(),
             teammates: req.teammates,
             task: req.task.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
+            tasks: vec![],
             created_by: by,
             created_at: now,
             state: ChannelState::Active,
@@ -121,6 +122,20 @@ impl Channels {
         }
         self.save(&changed)?;
         held[at].channel = changed.clone();
+        Ok(changed)
+    }
+
+    /// Adds a task a teammate made to channel `id`, once.
+    pub fn add_task(&self, id: &str, task: moonlet_proto::types::ChannelTask) -> Result<Channel> {
+        let mut held = self.held.lock().unwrap();
+        let h = held.iter_mut().find(|h| h.channel.id == id).with_context(|| format!("no channel {id}"))?;
+        if h.channel.tasks.iter().any(|t| t.id == task.id) {
+            return Ok(h.channel.clone());
+        }
+        let mut changed = h.channel.clone();
+        changed.tasks.push(task);
+        self.save(&changed)?;
+        h.channel = changed.clone();
         Ok(changed)
     }
 
@@ -498,6 +513,7 @@ impl Channels {
             decisions: h.posts.iter().filter(recorded).cloned().collect(),
             open: h.posts.iter().filter(open).cloned().collect(),
             spent_today: 0.0,
+            tasks: vec![],
         })
     }
 
@@ -869,6 +885,36 @@ pub fn catch_up_message(messages: &[String]) -> String {
     format!("While you could not work, {came}:\n\n{}", messages.join("\n\n"))
 }
 
+/// Where a task is on its board, as far as its work goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoardAt {
+    Open,
+    Done,
+    Canceled,
+}
+
+/// What the channel's session on a task is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionAt {
+    Works,
+    WaitsForTheUser,
+    Failed,
+}
+
+/// A task's work state (X145): `waits` when a task it waits for is not done.
+pub fn work_state(board: BoardAt, waits: bool, session: Option<SessionAt>) -> moonlet_proto::types::WorkState {
+    use moonlet_proto::types::WorkState::*;
+    match (board, session) {
+        (BoardAt::Done, _) => Completed,
+        (BoardAt::Canceled, _) => Canceled,
+        (_, Some(SessionAt::WaitsForTheUser)) => Blocked,
+        (_, Some(SessionAt::Failed)) => Failed,
+        (_, Some(SessionAt::Works)) => Claimed,
+        _ if waits => Waiting,
+        _ => Ready,
+    }
+}
+
 /// The first message of `me`'s chat for channel `c` (ADR 0017): how
 /// channels work, the channel's goal, task, teammates (name, role) and
 /// pinned state, and `recent`, its last posts as [`post_message`] gives
@@ -979,6 +1025,7 @@ mod tests {
             goal: "Filter board search by state and owner.".into(),
             teammates: vec!["bob".into()],
             task: Some("SAN-3".into()),
+            tasks: vec![],
             created_by: Author::User,
             created_at: 1_000,
             state: ChannelState::Active,
@@ -1331,6 +1378,25 @@ mod tests {
         // A store of files beside the channels is not read as a workspace.
         std::fs::create_dir_all(dir.path().join(".files/ab")).unwrap();
         assert_eq!(Channels::load(dir.path().to_path_buf()).read("c1", None, &[], 50).unwrap()[0].files, vec![file(1)]);
+    }
+
+    /// X145: a task's work state, from its board, what it waits for and the
+    /// channel's session on it.
+    #[test]
+    fn work_states_follow_the_sessions() {
+        use moonlet_proto::types::WorkState::*;
+        let at = |board, waits, session| work_state(board, waits, session);
+        let (none, works, asks, failed) = (None, Some(SessionAt::Works), Some(SessionAt::WaitsForTheUser), Some(SessionAt::Failed));
+        assert_eq!(at(BoardAt::Open, true, none), Waiting);
+        assert_eq!(at(BoardAt::Open, false, none), Ready);
+        assert_eq!(at(BoardAt::Open, false, works), Claimed);
+        // Started early, it is no longer waiting.
+        assert_eq!(at(BoardAt::Open, true, works), Claimed);
+        assert_eq!(at(BoardAt::Open, false, asks), Blocked);
+        assert_eq!(at(BoardAt::Open, false, failed), Failed);
+        // The board has the last word on what is over.
+        assert_eq!(at(BoardAt::Done, true, asks), Completed);
+        assert_eq!(at(BoardAt::Canceled, false, works), Canceled);
     }
 
     #[test]
