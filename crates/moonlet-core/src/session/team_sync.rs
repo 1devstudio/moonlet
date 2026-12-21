@@ -868,9 +868,9 @@ mod tests {
         let t = h.air.update_teammate(edit, bin).unwrap();
         assert_eq!((t.instructions.as_str(), t.paused, t.routines.len()), ("Review every PR.", true, 1));
         let e = h.air.update_teammate(TeamUpdate { id: mira.id.clone(), spend_per_day: Some(5.0), ..Default::default() }, bin).unwrap_err();
-        assert_eq!(e.to_string(), "only book, Mira's home, or the central host mini changes its spend_per_day");
+        assert_eq!(e.to_string(), "only MacBook, Mira's home, or the central host Studio mini changes its spend_per_day");
         let e = h.air.update_teammate(TeamUpdate { id: mira.id.clone(), paused: Some(false), ..Default::default() }, bin).unwrap_err();
-        assert_eq!(e.to_string(), "only book, Mira's home, or the central host mini changes its resumed_at");
+        assert_eq!(e.to_string(), "only MacBook, Mira's home, or the central host Studio mini changes its resumed_at");
         h.sync();
         let t = h.book.list_team().remove(0);
         assert_eq!((t.instructions.as_str(), t.paused, t.spend_per_day), ("Review every PR.", true, Some(20.0)));
