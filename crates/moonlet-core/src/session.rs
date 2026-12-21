@@ -1492,9 +1492,19 @@ impl SessionManager {
     /// `rewrite_with`, a teammate of the channel, as that teammate's chat in
     /// the channel rewrites it, asked aside: without tools, and leaving the
     /// chat as it was.
-    pub async fn channel_summary(&self, id: &str, rewrite_with: Option<&str>) -> Result<String> {
+    pub async fn channel_summary(&self, id: &str, rewrite_with: Option<&str>, boards: Option<&serde_json::Value>) -> Result<String> {
         let offset = crate::team::local_offset_s(now_ms());
-        let draft = self.channels.summary(id, &|a| self.author_name(a), &|at| crate::routines::day(at, offset))?;
+        let board = |name: &str| crate::tasks::on_board(boards?, name);
+        let tasks: Vec<crate::channels::SummaryTask> = self
+            .channel_tasks(&self.channel(id)?, &board)
+            .into_iter()
+            .map(|t| {
+                let shipped = t.state == moonlet_proto::types::WorkState::Completed;
+                let state = board(&t.id).map(|b| b.state).filter(|s| !shipped && !s.is_empty()).map(|s| format!(" ({s})")).unwrap_or_default();
+                crate::channels::SummaryTask { line: format!("{} {}{state}", t.key, t.title), shipped }
+            })
+            .collect();
+        let draft = self.channels.summary(id, &|a| self.author_name(a), &|at| crate::routines::day(at, offset), &tasks, self.team.channel_total(id))?;
         let Some(mate) = rewrite_with else { return Ok(draft) };
         let c = self.channel(id)?;
         let t = self.team.get(mate).with_context(|| format!("no teammate {mate}"))?;
@@ -8998,6 +9008,17 @@ done
         mgr.sample_team_spend();
         let spent = |id: &str| mgr.channel_pinned(id, &|_| None).unwrap().spent_today;
         assert_eq!((spent(&c.id), spent(&other.id)), (0.02, 0.0));
+        // Closing it says what it came to, and where its tasks are.
+        mgr.channel_task_made(chat, "linear:acme SAN-14", "Render tables", &[]).unwrap();
+        mgr.channel_task_made(chat, "linear:acme SAN-15", "Push the wiki", &[]).unwrap();
+        let boards = serde_json::json!({"tasks": [
+            {"connection": "linear:acme", "key": "SAN-14", "title": "Render tables", "column": "done", "tracker": {"state": "Shipped"}},
+            {"connection": "linear:acme", "key": "SAN-15", "title": "Push the wiki", "column": "in_progress", "tracker": {"state": "Doing"}},
+        ]});
+        assert_eq!(
+            mgr.channel_summary(&c.id, None, Some(&boards)).await.unwrap(),
+            "# #board-search\n\n## Shipped\n\n- SAN-14 Render tables\n\n## Left\n\n- SAN-15 Push the wiki (Doing)\n\nNo teammate posted · $0.02 spent.\n"
+        );
 
         let offset = crate::team::local_offset_s(now_ms());
         let local = now_ms() as i64 + offset * 1000;
@@ -9423,11 +9444,11 @@ done
         let before = chats.state(chat).unwrap();
 
         // The fake Claude answers every aside with "Port 4000.".
-        assert_eq!(mgr.channel_summary(&c.id, Some(&bob.id)).await.unwrap(), "Port 4000.");
+        assert_eq!(mgr.channel_summary(&c.id, Some(&bob.id), None).await.unwrap(), "Port 4000.");
         assert_eq!(chats.state(chat).unwrap(), before);
-        assert_eq!(mgr.channel_summary(&c.id, Some(&marvin.id)).await.unwrap_err().to_string(), "Marvin is not in #board-search");
-        assert_eq!(mgr.channel_summary(&c.id, Some(&noa.id)).await.unwrap_err().to_string(), "Noa has no chat in #board-search yet: @mention Noa first");
-        assert!(mgr.channel_summary(&c.id, None).await.unwrap().starts_with("# #board-search\n\n**Goal.** Filter board search.\n"));
+        assert_eq!(mgr.channel_summary(&c.id, Some(&marvin.id), None).await.unwrap_err().to_string(), "Marvin is not in #board-search");
+        assert_eq!(mgr.channel_summary(&c.id, Some(&noa.id), None).await.unwrap_err().to_string(), "Noa has no chat in #board-search yet: @mention Noa first");
+        assert!(mgr.channel_summary(&c.id, None, None).await.unwrap().starts_with("# #board-search\n\n**Goal.** Filter board search.\n"));
     }
 
     /// X145: from 8:00 each workspace gets one digest a day, which

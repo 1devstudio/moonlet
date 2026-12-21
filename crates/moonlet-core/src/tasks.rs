@@ -47,6 +47,8 @@ pub struct OnBoard {
     pub id: String,
     pub title: String,
     pub at: crate::channels::BoardAt,
+    /// Its state as the tracker names it, or empty.
+    pub state: String,
 }
 
 /// The task of `snapshot` whose id or key is `name`.
@@ -59,15 +61,16 @@ pub fn on_board(snapshot: &Value, name: &str) -> Option<OnBoard> {
             return None;
         }
         // The app's columns have no canceled one: the tracker's state says.
-        let state = t["tracker"]["state"].as_str().or_else(|| t["github"]["project"]["status"].as_str()).unwrap_or_default().to_lowercase();
-        let at = if state.starts_with("cancel") || matches!(state.as_str(), "won't do" | "won’t do" | "wont do") {
+        let state = t["tracker"]["state"].as_str().or_else(|| t["github"]["project"]["status"].as_str()).unwrap_or_default().to_string();
+        let low = state.to_lowercase();
+        let at = if low.starts_with("cancel") || matches!(low.as_str(), "won't do" | "won’t do" | "wont do") {
             BoardAt::Canceled
         } else if t["column"] == "done" {
             BoardAt::Done
         } else {
             BoardAt::Open
         };
-        Some(OnBoard { id, title: t["title"].as_str().unwrap_or_default().to_string(), at })
+        Some(OnBoard { id, title: t["title"].as_str().unwrap_or_default().to_string(), at, state })
     })
 }
 

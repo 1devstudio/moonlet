@@ -10594,7 +10594,9 @@ impl Daemon {
             }
             m::CHANNEL_SUMMARY => {
                 let r: m::ChannelSummary = params(p)?;
-                ok(w.channel_summary(&r.id, r.rewrite_with.as_deref()).await.map_err(internal)?)
+                let c = w.channel(&r.id).map_err(internal)?;
+                let boards = self.task_snapshots.get(Some(&c.workspace)).into_iter().next().map(|s| s.snapshot);
+                ok(w.channel_summary(&r.id, r.rewrite_with.as_deref(), boards.as_ref()).await.map_err(internal)?)
             }
             m::CHANNEL_CLOSE => {
                 let r: m::ChannelClose = params(p)?;

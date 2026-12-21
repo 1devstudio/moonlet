@@ -521,7 +521,7 @@ impl Channels {
     /// user edits: its goal, recorded decisions with who and on which day,
     /// the files posted, and how much its teammates posted. `name` names a
     /// post's author; `day` turns a time into its day.
-    pub fn summary(&self, id: &str, name: &dyn Fn(&Author) -> String, day: &dyn Fn(u64) -> String) -> Result<String> {
+    pub fn summary(&self, id: &str, name: &dyn Fn(&Author) -> String, day: &dyn Fn(u64) -> String, tasks: &[SummaryTask], spent: f64) -> Result<String> {
         let held = self.held.lock().unwrap();
         let h = held.iter().find(|h| h.channel.id == id).with_context(|| format!("no channel {id}"))?;
         let c = &h.channel;
@@ -539,6 +539,12 @@ impl Channels {
                 out += &format!("- {} ({}, {})\n", one_line(&p.text), name(&p.author), day(p.at));
             }
             out += "\n";
+        }
+        for (heading, shipped) in [("Shipped", true), ("Left", false)] {
+            let lines: Vec<String> = tasks.iter().filter(|t| t.shipped == shipped).map(|t| format!("- {}\n", one_line(&t.line))).collect();
+            if !lines.is_empty() {
+                out += &format!("## {heading}\n\n{}\n", lines.concat());
+            }
         }
         let mut files: Vec<&str> = Vec::new();
         for f in h.posts.iter().flat_map(|p| &p.files) {
@@ -564,9 +570,13 @@ impl Channels {
             }
         }
         out += &match (who.len(), times) {
-            (0, _) => "No teammate posted.\n".to_string(),
-            (n, t) => format!("{n} {} posted {t} {}.\n", if n == 1 { "teammate" } else { "teammates" }, if t == 1 { "time" } else { "times" }),
+            (0, _) => "No teammate posted".to_string(),
+            (n, t) => format!("{n} {} posted {t} {}", if n == 1 { "teammate" } else { "teammates" }, if t == 1 { "time" } else { "times" }),
         };
+        if spent > 0.0 {
+            out += &format!(" · {} spent", crate::routines::dollars(spent));
+        }
+        out += ".\n";
         Ok(out)
     }
 
@@ -883,6 +893,12 @@ pub fn decided_message(c: &Channel, p: &Post, approved: bool) -> String {
 pub fn catch_up_message(messages: &[String]) -> String {
     let came = if messages.len() == 1 { "1 message came".to_string() } else { format!("{} messages came", messages.len()) };
     format!("While you could not work, {came}:\n\n{}", messages.join("\n\n"))
+}
+
+/// A task as the summary lists it.
+pub struct SummaryTask {
+    pub line: String,
+    pub shipped: bool,
 }
 
 /// Where a task is on its board, as far as its work goes.
@@ -1418,7 +1434,9 @@ mod tests {
             Author::Moonlet => "moonlet".to_string(),
         };
         let day = |at: u64| format!("day {at}");
-        let draft = channels.summary("c1", &name, &day).unwrap();
+        let task = |line: &str, shipped| SummaryTask { line: line.into(), shipped };
+        let tasks = [task("SAN-14 Render tables", true), task("SAN-15 Push the wiki (In progress)", false)];
+        let draft = channels.summary("c1", &name, &day, &tasks, 4.5).unwrap();
         assert_eq!(
             draft,
             "# #onboarding-copy\n\n\
@@ -1427,9 +1445,13 @@ mod tests {
              ## Decisions\n\n\
              - One screen, not three. (you, day 2)\n\
              - No \"agent\" in the first sentence. (Bob, day 3)\n\n\
+             ## Shipped\n\n\
+             - SAN-14 Render tables\n\n\
+             ## Left\n\n\
+             - SAN-15 Push the wiki (In progress)\n\n\
              ## Files\n\n\
              - welcome.png\n\n\
-             2 teammates posted 4 times.\n"
+             2 teammates posted 4 times · $4.50 spent.\n"
         );
     }
 

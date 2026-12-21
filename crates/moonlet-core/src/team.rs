@@ -64,6 +64,9 @@ struct ChannelSpend {
     now: crate::routines::Spend,
     #[serde(default)]
     before: Option<(String, f64)>,
+    /// Since it was made.
+    #[serde(default)]
+    total: f64,
 }
 
 /// The messages waiting for a teammate in a channel, oldest first: the last
@@ -325,8 +328,14 @@ impl Team {
             return Ok(false);
         }
         let grew = s.now.spent(today) != was;
+        s.total += s.now.spent(today) - was;
         self.save(&saved)?;
         Ok(grew)
+    }
+
+    /// What channel `channel` cost since it was made.
+    pub fn channel_total(&self, channel: &str) -> f64 {
+        self.saved.lock().unwrap().channel_spend.get(channel).map_or(0.0, |s| s.total)
     }
 
     /// What channel `channel` cost on `day`, today or the day before.
