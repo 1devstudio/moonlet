@@ -434,6 +434,12 @@ pub struct SessionManager {
     /// sent, or one its channel names already.
     teammate_uploads: Mutex<HashMap<String, String>>,
     teammate_sent: Mutex<std::collections::HashSet<(String, String)>>,
+    /// Held while the team is taken from the log, one at a time, and by a
+    /// hire made here from its check of team sync to its write: a switch
+    /// that reaches this host during a hire waits for it, so the switch's
+    /// first write takes the new teammate too (X127). Taken before the
+    /// team's own lock, never inside it.
+    team_switch: Mutex<()>,
     /// Held while the user's edit of a memory file is checked and saved
     /// (X133), so two saves never both pass the check of what the file holds.
     memory_saves: Mutex<()>,
@@ -715,6 +721,7 @@ impl SessionManager {
             channel_files,
             teammate_uploads: Default::default(),
             teammate_sent: Default::default(),
+            team_switch: Mutex::new(()),
             memory_saves: Mutex::new(()),
             file,
             worktrees_root,
@@ -1897,7 +1904,7 @@ impl SessionManager {
         crate::chat::check_mode(req.mode.as_deref())?;
         self.check_team_projects(&req.workspace, &req.project_ids)?;
         // Team sync turned on here meanwhile would miss this hire.
-        let switch = team_sync::TEAM_SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+        let switch = self.team_switch.lock().unwrap_or_else(|e| e.into_inner());
         if self.team.is_synced(&req.workspace) {
             drop(switch);
             return self.hire_synced(req);
