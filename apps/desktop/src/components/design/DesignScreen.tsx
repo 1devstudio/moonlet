@@ -170,7 +170,7 @@ export function DesignScreen({ host, workspace, viewedIn = workspace, design, in
     <div className="flex min-h-0 flex-1">
       {chatOpen ? (
         <>
-        <section ref={chatRef} aria-label={`Design · ${design.name}`} style={{ width: clampDesignChatWidth(chatWidth) }} className="flex shrink-0 flex-col">
+        <section ref={chatRef} aria-label={`Design · ${design.name}`} style={{ width: chatWidth }} className="flex shrink-0 flex-col">
           <header data-tauri-drag-region="deep" className="drag flex h-ui-44 shrink-0 items-center gap-1.5 pr-2" style={{ paddingLeft: inset + 16 }}>
             <div className="min-w-0 flex-1">
               <h1 className="truncate ui-text-14 font-semibold text-fg">{design.name}</h1>

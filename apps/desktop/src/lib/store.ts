@@ -6,6 +6,7 @@ import { useMemo } from "react";
 import { create } from "zustand";
 import type { RowStyle } from "./sessionRows";
 import { clampSidebarWidth } from "./sidebar";
+import { clampDesignChatWidth } from "./designCanvas";
 import { autoArchivedNow } from "./autoArchive";
 import { autoFixNotices } from "./autoFix";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -147,6 +148,7 @@ function loadJson<T>(key: string, fallback: T): T {
     if (v && typeof v === "object" && (v as { sidebarWidth?: number }).sidebarWidth === 264) (v as { sidebarWidth: number }).sidebarWidth = 280;
     // A width saved before the sidebar's minimum went up (X32).
     if (key === UI_KEY && typeof (v as { sidebarWidth?: unknown }).sidebarWidth === "number") (v as { sidebarWidth: number }).sidebarWidth = clampSidebarWidth((v as { sidebarWidth: number }).sidebarWidth);
+    if (key === UI_KEY && typeof (v as { designChatWidth?: unknown }).designChatWidth === "number") (v as { designChatWidth: number }).designChatWidth = clampDesignChatWidth((v as { designChatWidth: number }).designChatWidth);
     // Tasks mode from older versions, a flag per workspace (X45).
     if (v && typeof v === "object" && "tasksMode" in v) {
       const old = v as { tasksMode?: Record<string, boolean>; mode?: Record<string, string> };
