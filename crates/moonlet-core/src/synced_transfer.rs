@@ -496,21 +496,22 @@ fn stays(kind: &FolderKind, taken: &Taken, path: &str) -> bool {
 
 /// Why a round stopped: a purge reaches a page that cannot be removed
 /// (X142 11). In the error's chain, so the daemon can tell it from others.
+/// Names the kind of folder that stops.
 #[derive(Debug)]
-pub struct PurgeStopped;
+pub struct PurgeStopped(String);
 
 impl std::fmt::Display for PurgeStopped {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("a purge cannot remove a page, so this wiki stops syncing until it can")
+        write!(f, "a purge cannot remove a page, so this {} folder stops syncing until it can", self.0)
     }
 }
 
 /// Removes file `path` of the folder in `place` for a purge. One that
 /// cannot be removed stops the round, so nothing of it is offered; the
 /// error the daemon logs says so and names no page (X142 11).
-fn remove_purged(place: &dyn FolderDisk, path: &str) -> anyhow::Result<()> {
+fn remove_purged(place: &dyn FolderDisk, kind: &str, path: &str) -> anyhow::Result<()> {
     use anyhow::Context;
-    place.remove(path).context(PurgeStopped)
+    place.remove(path).with_context(|| PurgeStopped(kind.into()))
 }
 
 /// The days' copies of the folder in `place`, held while a purge takes
@@ -523,7 +524,7 @@ fn days_held(place: &dyn FolderDisk, kind: &str) -> anyhow::Result<Option<crate:
     if crate::synced_store::kind(kind).is_some_and(|k| !k.keeps_days) {
         return Ok(None);
     }
-    let days = place.hold_days().context(PurgeStopped)?;
+    let days = place.hold_days().with_context(|| PurgeStopped(kind.into()))?;
     days.map(Some).context("the wiki is being copied for its day, so a purge is carried out at the next round")
 }
 
@@ -555,12 +556,12 @@ pub fn apply_purges(mine: &mut Manifest, behind: &mut Behind, folder: &Folder, p
         }
         let days = days_held(place, folder.kind);
         for path in &gone {
-            remove_purged(place, path)?;
+            remove_purged(place, folder.kind, path)?;
             went.push(path.clone());
         }
         // The wiki is rid of them whatever the days do.
         let Some(days) = days? else { return Ok(()) };
-        gone.iter().try_for_each(|path| days.remove(path)).context(PurgeStopped)
+        gone.iter().try_for_each(|path| days.remove(path)).with_context(|| PurgeStopped(folder.kind.into()))
     };
     let removed = remove();
     let saved = if went.is_empty() { Ok(()) } else { place.forget(&went) };
@@ -647,10 +648,10 @@ fn purge_unnamed(m: &Member, folder: &Folder, named: &dyn Fn(&str) -> bool) -> a
         if days.is_none() {
             days = Some(days_held(place, folder.kind)?);
         }
-        days.iter().flatten().try_for_each(|d| d.remove(&path)).context(PurgeStopped)?;
+        days.iter().flatten().try_for_each(|d| d.remove(&path)).with_context(|| PurgeStopped(folder.kind.into()))?;
         // Asked just before it is removed: one saved meanwhile stays.
         let Some(hash) = reached() else { return Ok(()) };
-        remove_purged(place, &path)?;
+        remove_purged(place, folder.kind, &path)?;
         went.push(path);
         purged.push(hash);
         Ok(())
@@ -2940,7 +2941,7 @@ mod tests {
             let mut member = Member { store: &mut mini.store, place: &WikiDisk { shared: &shared, projects: &mini.projects, index: Some((&shared, "index.json")) }, seen: &mut mini.seen };
             let err = offer_round(&mut member, &mut mini.mine, &folder, &mut mini.clock, T0 + 3, false).unwrap_err();
             std::fs::set_permissions(&shop, std::fs::Permissions::from_mode(0o700)).unwrap();
-            assert_eq!(format!("{err:#}"), "a purge cannot remove a page, so this wiki stops syncing until it can: a page of the wiki cannot be removed", "known: {known}");
+            assert_eq!(format!("{err:#}"), "a purge cannot remove a page, so this wiki folder stops syncing until it can: a page of the wiki cannot be removed", "known: {known}");
         }
     }
 
@@ -3102,7 +3103,7 @@ mod tests {
             chmod(&folder(&shared), 0o500);
         }
         for err in [c.purge_alone().unwrap_err(), mini.purge_alone(&c).unwrap_err()] {
-            assert_eq!(format!("{err:#}"), "a purge cannot remove a page, so this wiki stops syncing until it can: a page of a day's copy of the wiki cannot be removed");
+            assert_eq!(format!("{err:#}"), "a purge cannot remove a page, so this wiki folder stops syncing until it can: a page of a day's copy of the wiki cannot be removed");
         }
         assert_eq!([c.page(SHOP), mini.page(SHOP)], [None, None]);
         c.restart_own();
