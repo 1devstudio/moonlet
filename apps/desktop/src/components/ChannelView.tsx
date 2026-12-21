@@ -5,6 +5,7 @@ import { useMemo, useRef, useState, type ReactNode } from "react";
 import { type FeedFilter, feedItems, filterNote, foldLabel, postActions, postOutcome } from "../lib/channelFeed";
 import { channelsOf, answerPost, decidePost, pinnedOf, postsOf, reopenChannel, resumeChannel, sendPost, stopChannel, uploadFile, setGoal, setTeammates, useChannels } from "../lib/channelStore";
 import { pinnedGroups } from "../lib/channelPinned";
+import { insertMention, mentionAt, mentionRows } from "../lib/channelMention";
 import { attachable, fileSize } from "../lib/channelAttach";
 import { wakeLine } from "../lib/channelWakes";
 import { cx } from "../lib/cx";
@@ -57,6 +58,11 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
   const [refused, setRefused] = useState<{ file: File; why: string }[]>([]);
   const [sending, setSending] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
+  const box = useRef<HTMLTextAreaElement>(null);
+  const [caret, setCaret] = useState(0);
+  const [picked, setPicked] = useState(0);
+  const [menuShut, setMenuShut] = useState(false);
+  const working = useStore(useShallow((s) => (s.sessions[host] ?? NO_SESSIONS).filter((x) => x.channel === id && !x.archived && sessionState(s, host, x.id) === "working")));
   const [answering, setAnswering] = useState<{ post: string; text: string } | null>(null);
   const pinned = useChannels((s) => pinnedOf(s, host, id));
   const nameOf = (tid: string) => team.find((t) => t.id === tid)?.name ?? "A former teammate";
@@ -87,6 +93,19 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
       setRefused([]);
     }
     setSending(false);
+  };
+  const typed = menuShut ? null : mentionAt(text, caret);
+  const mates = typed ? mentionRows(typed.query, members.map((m) => ({ id: m.id, name: m.name, role: team.find((t) => t.id === m.id)?.role ?? "", paused: m.end === "paused", atLimit: m.end === "limit" })), working) : [];
+  const mention = (name: string) => {
+    if (!typed) return;
+    const put = insertMention(text, caret, typed.at, name);
+    setText(put.text);
+    setCaret(put.caret);
+    setPicked(0);
+    requestAnimationFrame(() => {
+      box.current?.focus();
+      box.current?.setSelectionRange(put.caret, put.caret);
+    });
   };
   const attach = (picked: File[]) => {
     const got = attachable(held, picked);
@@ -288,7 +307,18 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                   {members.map((m) => `${m.name} ${END_LABEL[m.end].toLowerCase()}`).join(" · ")}
                 </div>
               )}
-              <div className="rounded-[10px] border border-border bg-panel-2 px-3 py-2">
+              <div className="relative rounded-[10px] border border-border bg-panel-2 px-3 py-2">
+              {mates.length > 0 && (
+                <div id="channel-mentions" role="listbox" aria-label="Channel members" className="absolute bottom-full left-0 z-10 mb-1 max-h-60 w-full max-w-[460px] overflow-y-auto rounded-[10px] border border-border-strong bg-panel p-1 shadow-2xl">
+                  {mates.map((m, i) => (
+                    <button key={m.id} role="option" aria-selected={i === picked} className={cx("flex w-full items-baseline gap-2 rounded-md px-2 py-1.5 text-left ui-text-13", i === picked && "bg-hover")} onMouseDown={(e) => e.preventDefault()} onMouseEnter={() => setPicked(i)} onClick={() => mention(m.name)}>
+                      <span className="shrink-0 text-fg">@{m.name}</span>
+                      <span className="shrink-0 ui-text-12 text-muted">{m.role}</span>
+                      <span className="ml-auto min-w-0 truncate ui-text-12 text-faint">{m.state}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
               {(held.length > 0 || refused.length > 0) && (
                 <div aria-label="Attachments" className="flex flex-wrap gap-1.5 pb-2">
                   {held.map((f, i) => (
@@ -313,13 +343,37 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
               )}
               <div className="flex items-end gap-2">
                 <textarea
+                  ref={box}
                   aria-label="Message"
+                  aria-expanded={mates.length > 0}
+                  aria-controls="channel-mentions"
+                  onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
                   rows={2}
                   value={text}
                   placeholder={`Message #${c.slug}`}
                   className="min-h-0 flex-1 resize-none bg-transparent ui-text-14 text-fg outline-none placeholder:text-faint"
-                  onChange={(e) => setText(e.target.value)}
+                  onChange={(e) => {
+                    setText(e.target.value);
+                    setCaret(e.target.selectionStart);
+                    setPicked(0);
+                    setMenuShut(false);
+                  }}
                   onKeyDown={(e) => {
+                    if (mates.length > 0) {
+                      const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+                      if (step) {
+                        e.preventDefault();
+                        return setPicked((picked + step + mates.length) % mates.length);
+                      }
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        return setMenuShut(true);
+                      }
+                      if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+                        e.preventDefault();
+                        return mention(mates[Math.min(picked, mates.length - 1)].name);
+                      }
+                    }
                     if (e.key === "Enter" && !e.shiftKey) {
                       e.preventDefault();
                       void send();
