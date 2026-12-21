@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { rpc } from "./daemon";
-import { errorToast } from "./store";
-import { answerPermission, answerPost, channelsOf, createChannel, decidePost, loadChannels, markChannelRead, openChannel, openInbox, pinnedOf, postsOf, renameChannel, sendPost, setGoal, startChannels, useChannels } from "./channelStore";
+import { openAttachedFile, rpc } from "./daemon";
+import { errorToast, toast } from "./store";
+import { answerPermission, answerPost, channelsOf, createChannel, decidePost, loadChannels, markChannelRead, openAttachment, openChannel, openInbox, pinnedOf, postsOf, renameChannel, sendPost, setGoal, startChannels, useChannels } from "./channelStore";
 
 /** What the daemon answers, by method. */
 const answers = vi.hoisted(() => ({}) as Record<string, (params: unknown) => unknown>);
@@ -9,6 +9,7 @@ const answers = vi.hoisted(() => ({}) as Record<string, (params: unknown) => unk
 const events = vi.hoisted(() => ({ handler: null as null | ((e: { host: string; name: string; data: unknown }) => void) }));
 
 vi.mock("./daemon", () => ({
+  openAttachedFile: vi.fn(),
   rpc: vi.fn((_host: string, method: string, params: unknown) => {
     const answer = answers[method];
     return answer ? Promise.resolve().then(() => answer(params)) : Promise.reject(new Error(`no ${method}`));
@@ -177,6 +178,24 @@ describe("the channels the app keeps (X146)", () => {
     };
     expect(await createChannel("local", params)).toBe(false);
     expect(vi.mocked(errorToast)).toHaveBeenCalledWith(new Error("#board-search already exists"));
+  });
+
+  it("opens an attachment once all its parts are here, and says when it is only shown", async () => {
+    const parts: Record<number, string> = { 0: btoa("Hel"), 3: btoa("lo") };
+    answers["channel.attachment"] = (params) => ({ data: parts[(params as { offset: number }).offset], size: 5 });
+    vi.mocked(openAttachedFile).mockResolvedValueOnce("opened").mockResolvedValueOnce("shown");
+    vi.mocked(toast).mockClear();
+    await openAttachment("local", "c1", { sha256: "abc", name: "notes.md", size: 5 });
+    expect(vi.mocked(openAttachedFile).mock.calls[0]).toEqual(["notes.md", "abc", [btoa("Hel"), btoa("lo")]]);
+    expect(vi.mocked(toast)).not.toHaveBeenCalled();
+    await openAttachment("local", "c1", { sha256: "abc", name: "setup.sh", size: 5 });
+    expect(vi.mocked(toast)).toHaveBeenCalledWith("moonlet does not open files like setup.sh: it is in Finder.");
+    // One that stops coming opens nothing.
+    answers["channel.attachment"] = () => ({ data: "", size: 5 });
+    vi.mocked(errorToast).mockClear();
+    await openAttachment("local", "c1", { sha256: "abc", name: "notes.md", size: 5 });
+    expect(vi.mocked(errorToast)).toHaveBeenCalledWith(new Error("notes.md did not arrive whole"));
+    expect(vi.mocked(openAttachedFile)).toHaveBeenCalledTimes(2);
   });
 
   it("answers what a channel's session asks to use in the session's own chat", async () => {

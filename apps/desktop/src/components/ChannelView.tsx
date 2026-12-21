@@ -3,7 +3,7 @@
 import { CheckCircle2, ChevronDown, ChevronRight, CircleAlert, Hash, HelpCircle, MessageSquare, Paperclip, X, Moon, Pencil, Send, ArrowRightLeft, Gavel } from "lucide-react";
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { type FeedFilter, feedItems, filterNote, foldLabel, postActions, postOutcome } from "../lib/channelFeed";
-import { channelsOf, answerPermission, answerPost, decidePost, pinnedOf, postsOf, reopenChannel, resumeChannel, sendPost, stopChannel, uploadFile, setGoal, setTeammates, useChannels } from "../lib/channelStore";
+import { channelsOf, answerPermission, answerPost, decidePost, openAttachment, pinnedOf, postsOf, reopenChannel, resumeChannel, sendPost, stopChannel, uploadFile, setGoal, setTeammates, useChannels } from "../lib/channelStore";
 import { pinnedGroups } from "../lib/channelPinned";
 import { insertMention, mentionAt, mentionRows } from "../lib/channelMention";
 import { attachable, fileSize } from "../lib/channelAttach";
@@ -273,9 +273,9 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                     {(p.files ?? []).length > 0 && (
                       <div className="flex flex-wrap gap-1.5">
                         {(p.files ?? []).map((f) => (
-                          <span key={f.sha256} title="Opens with the default app" className="rounded-md border border-border px-2 py-0.5 ui-text-12 text-muted">
+                          <button key={f.sha256} title={`Open ${f.name}`} className="rounded-md border border-border px-2 py-0.5 ui-text-12 text-muted hover:text-fg" onClick={() => void openAttachment(host, id, f)}>
                             {f.name} · {fileSize(f.size)}
-                          </span>
+                          </button>
                         ))}
                       </div>
                     )}

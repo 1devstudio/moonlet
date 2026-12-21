@@ -3,9 +3,9 @@
 
 import { create } from "zustand";
 import { uploadParts } from "./channelAttach";
-import { onDaemonEvent, rpc } from "./daemon";
+import { onDaemonEvent, openAttachedFile, rpc } from "./daemon";
 import { EV, M, type ChannelDigest, type ChannelPinned, type ChannelRow, type Post } from "./protocol";
-import { errorToast, useStore } from "./store";
+import { errorToast, toast, useStore } from "./store";
 import { useTeam } from "./teamStore";
 
 interface ChannelsState {
@@ -169,6 +169,23 @@ export async function uploadFile(host: string, workspace: string, file: File): P
   } catch (e) {
     errorToast(e);
     return null;
+  }
+}
+
+/** Opens a file one of channel `id`'s posts carries, on the user's click. */
+export async function openAttachment(host: string, id: string, file: { sha256: string; name: string; size: number }) {
+  try {
+    const parts: string[] = [];
+    for (let at = 0; at < file.size; ) {
+      const { data } = await rpc<{ data: string; size: number }>(host, M.channelAttachment, { id, sha256: file.sha256, offset: at });
+      const got = atob(data).length;
+      if (got === 0) throw new Error(`${file.name} did not arrive whole`);
+      parts.push(data);
+      at += got;
+    }
+    if ((await openAttachedFile(file.name, file.sha256, parts)) === "shown") toast(`moonlet does not open files like ${file.name}: it is in Finder.`);
+  } catch (e) {
+    errorToast(e);
   }
 }
 

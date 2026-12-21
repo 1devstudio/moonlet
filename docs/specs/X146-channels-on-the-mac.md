@@ -71,7 +71,7 @@ Sidebar fold state of the Channels section and the archived list, as other secti
 
 ## Security considerations
 
-Post text, names and file names render as text or Markdown, never HTML. An attachment opens with the system's default app only on the user's click.
+Post text, names and file names render as text or Markdown, never HTML. An attachment opens only on the user's click, and only if it is a document, an image, audio, video or text: those open in the system's default app. Any other kind could run something a teammate chose, so it is saved, marked as downloaded, and shown in Finder. (`attachment.rs`: `only_kinds_that_run_nothing_open`, `a_name_never_leaves_its_folder_or_hides_its_kind`)
 
 ## Out of scope
 
