@@ -597,6 +597,41 @@ async fn an_agent_restores_an_archived_session() {
     assert_eq!(String::from_utf8_lossy(&again.stderr), "moonlet: invalid_params: Add a download button is not archived\n");
 }
 
+/// X22: the app hears a session an agent restored come back, also when
+/// only its agent's chat returns and no tab is started for it.
+#[tokio::test]
+async fn the_app_hears_a_session_an_agent_restored() {
+    use moonlet_proto::{Frame, Message};
+    let d = Daemon::with_fake_claude().await;
+    let web = d.home.path().join("code/web");
+    git_repo(&web);
+    let mut c = Client::connect_app(&d.socket, d.home.path()).await.unwrap();
+    let _: Project = c.request(methods::PROJECT_ADD, serde_json::json!({"path": web})).await.unwrap();
+    let s: Session = serde_json::from_str(&stdout(&d.moonlet(None, &["session", "new", "web", "--agent", "claude", "Say hello"]))).unwrap();
+    assert_eq!(stdout(&d.moonlet(None, &["session", "wait", &s.id])), "done\n");
+    stdout(&d.moonlet(None, &["session", "archive", &s.id]));
+
+    let mut app = Client::connect_app(&d.socket, d.home.path()).await.unwrap();
+    assert_eq!(stdout(&d.moonlet(None, &["session", "restore", &s.id])), format!("restored {}\n", s.id));
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let frame = tokio::time::timeout_at(deadline, app.next_frame())
+            .await
+            .expect("the app heard no sessions.changed with the session live")
+            .unwrap()
+            .expect("the daemon closed the connection");
+        if let Frame::Json(Message::Event { name, data }) = frame
+            && name == "sessions.changed"
+        {
+            let list: Vec<Session> = serde_json::from_value(data).unwrap();
+            if list.iter().any(|x| x.id == s.id && !x.archived) {
+                break;
+            }
+        }
+    }
+}
+
 /// X127: `moonlet task ls` prints the boards the app shared for the
 /// caller's workspace, and only a teammate's chat changes a task.
 #[tokio::test]

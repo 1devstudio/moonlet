@@ -53,6 +53,7 @@ An agent working in one project sometimes needs a change in another project. Unt
 
 - [x] `moonlet session ls --archived` lists archived sessions only, in the same columns as `session ls`. (`session_e2e.rs` › `an_agent_restores_an_archived_session`)
 - [x] `moonlet session restore <session>` restores an archived session as Restore in moonlet does (X86): its folder is made again on its branch, its tabs come back and its agents continue. It prints `restored <id>`. (`an_agent_restores_an_archived_session`)
+- [x] The app hears it: `sessions.changed` lists the session live, also when only its agent's chat comes back and no tab starts. (`the_app_hears_a_session_an_agent_restored`)
 - [x] A session that is not archived is refused (`… is not archived`), so a restore never opens a stray tab in a live session. (`an_agent_restores_an_archived_session`)
 - [x] A teammate's processes restore only sessions of its projects (X127, `a_teammate_reaches_only_its_workspace_and_the_sessions_of_its_projects`).
 - [ ] A session another Mac runs (a copy, X72) is refused: `… runs on another Mac; restore it there`. Implemented, no test yet (needs two linked hosts).
