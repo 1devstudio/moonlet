@@ -545,6 +545,25 @@ mod tests {
         assert_eq!(kept.as_deref(), Some("- Prefers short PRs.\n"), "its folder stays");
     }
 
+    /// X133: a teammate with no `MEMORY.md` yet, as with team sync on: its
+    /// Memory tab reads it as empty text and makes no file, a save from
+    /// that empty text makes it, and a missing note is still an error.
+    #[tokio::test]
+    async fn a_missing_memory_md_reads_as_empty_without_a_file_and_a_save_from_empty_makes_it() {
+        let h = hosts().await;
+        let noa = hire(&h.book, "Noa");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let memory = h.book.team_root().join(&noa.id).join("memory/MEMORY.md");
+        h.book.team_memory(&noa.id).unwrap();
+        assert_eq!(h.book.team_memory_read(&noa.id, "MEMORY.md").unwrap(), "");
+        assert!(!memory.exists(), "the read makes no file");
+        let e = h.book.team_memory_read(&noa.id, "notes/missing.md").unwrap_err();
+        assert_eq!(e.to_string(), "no memory file notes/missing.md");
+        h.book.team_memory_write(&noa.id, "MEMORY.md", "- Prefers short PRs.\n", Some("")).unwrap();
+        assert_eq!(std::fs::read_to_string(&memory).unwrap(), "- Prefers short PRs.\n");
+    }
+
     /// X127: with team sync on, a teammate's memory listed on any host,
     /// its home included, makes its folders there but no empty
     /// `MEMORY.md`: one made as a round takes another host's text would be
