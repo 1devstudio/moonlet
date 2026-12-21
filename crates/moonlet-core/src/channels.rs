@@ -68,14 +68,7 @@ impl Channels {
     /// Makes a channel. The caller has checked that the workspace, its
     /// projects and its teammates exist and fit.
     pub fn create(&self, req: ChannelCreate, by: Author, id: String, now: u64) -> Result<Channel> {
-        let name = req.name.trim().to_string();
-        if name.chars().count() > NAME_MAX {
-            bail!("a channel's name is at most {NAME_MAX} characters");
-        }
-        let slug = slug(&name);
-        if slug.is_empty() {
-            bail!("a channel's name needs a letter or a digit");
-        }
+        let (name, slug) = named(&req.name)?;
         if req.projects.is_empty() {
             bail!("a channel needs a project");
         }
@@ -102,6 +95,33 @@ impl Channels {
         self.save(&channel)?;
         held.push(Held { channel: channel.clone(), posts: Vec::new(), read: 0 });
         Ok(channel)
+    }
+
+    /// Renames channel `id`, which changes its slug, sets its goal, and sets
+    /// its teammates; what is none stays.
+    pub fn update(&self, id: &str, name: Option<&str>, goal: Option<&str>, teammates: Option<Vec<String>>) -> Result<Channel> {
+        let named = name.map(named).transpose()?;
+        let mut held = self.held.lock().unwrap();
+        let at = held.iter().position(|h| h.channel.id == id).with_context(|| format!("no channel {id}"))?;
+        let mut changed = held[at].channel.clone();
+        if let Some((name, slug)) = named {
+            if held.iter().any(|h| h.channel.id != id && h.channel.workspace == changed.workspace && h.channel.slug == slug) {
+                bail!("#{slug} already exists");
+            }
+            changed.name = name;
+            changed.slug = slug;
+        }
+        if let Some(goal) = goal {
+            changed.goal = goal.trim().to_string();
+        }
+        if let Some(mut teammates) = teammates {
+            let mut seen = std::collections::HashSet::new();
+            teammates.retain(|t| seen.insert(t.clone()));
+            changed.teammates = teammates;
+        }
+        self.save(&changed)?;
+        held[at].channel = changed.clone();
+        Ok(changed)
     }
 
     /// The channels of workspace `ws`, or of every one, in the order made.
@@ -885,6 +905,20 @@ pub fn intro_message(c: &Channel, me: &str, team: &[(String, String)], pinned: &
     out
 }
 
+/// A channel's name, trimmed, and its slug; refused when too long or
+/// without a letter or a digit.
+fn named(name: &str) -> Result<(String, String)> {
+    let name = name.trim().to_string();
+    if name.chars().count() > NAME_MAX {
+        bail!("a channel's name is at most {NAME_MAX} characters");
+    }
+    let slug = slug(&name);
+    if slug.is_empty() {
+        bail!("a channel's name needs a letter or a digit");
+    }
+    Ok((name, slug))
+}
+
 /// What teammates write channel `name` as: lowercase letters, digits and
 /// single hyphens, at most [`SLUG_MAX`] characters; empty when the name has
 /// none of them.
@@ -956,6 +990,25 @@ mod tests {
         let mut other = made("Board search");
         other.workspace = "ws2".into();
         channels.create(other, Author::User, "c3".into(), 3).unwrap();
+    }
+
+    #[test]
+    fn renaming_changes_the_slug() {
+        let dir = tempfile::tempdir().unwrap();
+        let channels = Channels::load(dir.path().to_path_buf());
+        channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
+        channels.create(made("Wiki sync"), Author::User, "c2".into(), 2).unwrap();
+        let c = channels.update("c1", Some("Board search v2"), None, None).unwrap();
+        assert_eq!((c.name.as_str(), c.slug.as_str(), c.goal.as_str()), ("Board search v2", "board-search-v2", "Filter board search by state and owner."));
+        // The same slug again is the same channel's, not a clash.
+        assert_eq!(channels.update("c1", Some("Board Search V2!"), None, None).unwrap().slug, "board-search-v2");
+        assert_eq!(channels.update("c1", Some("wiki SYNC"), None, None).unwrap_err().to_string(), "#wiki-sync already exists");
+        assert_eq!(channels.update("c1", Some(" !? "), None, None).unwrap_err().to_string(), "a channel's name needs a letter or a digit");
+        let c = channels.update("c1", None, Some("  Find tasks by key.  "), None).unwrap();
+        assert_eq!((c.slug.as_str(), c.goal.as_str()), ("board-search-v2", "Find tasks by key."));
+        // It outlives the daemon.
+        let again = Channels::load(dir.path().to_path_buf());
+        assert_eq!(again.list(Some("ws1"))[0].slug, "board-search-v2");
     }
 
     #[test]

@@ -1400,6 +1400,41 @@ impl SessionManager {
         Ok(c)
     }
 
+    /// The user renames channel `req.id` or edits its goal (X145). A new
+    /// slug is posted in the feed, for its teammates to post by.
+    pub fn channel_update(&self, req: methods::ChannelUpdate) -> Result<moonlet_proto::types::Channel> {
+        let was = self.channel(&req.id)?;
+        if let Some(ids) = &req.teammates {
+            for id in ids.iter().filter(|id| !was.teammates.contains(id)) {
+                let mate = self.team.get(id).filter(|m| m.workspace == was.workspace).with_context(|| format!("no teammate {id} in this workspace"))?;
+                if !mate.all_projects && !was.projects.iter().any(|p| mate.project_ids.contains(p)) {
+                    bail!("{} can't work in {}", mate.name, self.project_names(&was.projects).join(" or "));
+                }
+            }
+        }
+        let c = self.channels.update(&req.id, req.name.as_deref(), req.goal.as_deref(), req.teammates.clone())?;
+        if c.slug != was.slug {
+            self.channel_notice(&c.id, &format!("You renamed #{} to #{}.", was.slug, c.slug));
+        }
+        let name = |id: &str| self.team.get(id).map_or_else(|| id.to_string(), |m| m.name);
+        for id in c.teammates.iter().filter(|id| !was.teammates.contains(id)) {
+            self.channel_notice(&c.id, &format!("{} joined the channel.", name(id)));
+        }
+        let gone: Vec<&String> = was.teammates.iter().filter(|id| !c.teammates.contains(id)).collect();
+        for id in &gone {
+            self.channel_notice(&c.id, &format!("{} left the channel.", name(id)));
+        }
+        // A removed teammate's chat in the channel ends (ADR 0017).
+        if !gone.is_empty() {
+            for k in self.team.end_channel_chats(|k| k.channel == c.id && gone.contains(&&k.teammate)).unwrap_or_default() {
+                let _ = self.terminals.kill(k.chat, true);
+            }
+            self.emit_team();
+        }
+        self.emit_channel(&c);
+        Ok(c)
+    }
+
     /// The user makes an archived channel active again (X145).
     pub fn channel_reopen(&self, id: &str) -> Result<moonlet_proto::types::Channel> {
         let c = self.channels.reopen(id)?;
@@ -8878,6 +8913,59 @@ done
         let posts = last(&with_bob.id);
         assert_eq!((posts[0].author.clone(), posts[0].text.as_str()), (Author::Moonlet, "Bob was let go and left the channel."));
         assert!(last(&without.id).is_empty());
+    }
+
+    /// X145: a renamed channel says so in its feed, and its teammates post
+    /// to it by the new slug.
+    #[tokio::test]
+    async fn a_renamed_channel_says_so_in_its_feed() {
+        use moonlet_proto::types::Author;
+        let (repo, _home, mgr, _chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        let bob = mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: "Bob".into(), role: "Engineer".into(), ..Default::default() }).unwrap();
+        let c = mgr.channel_create(methods::ChannelCreate { workspace: ws.clone(), name: "Board search".into(), projects: vec![r.id.clone()], goal: String::new(), teammates: vec![bob.id.clone()], task: None }).unwrap();
+        let update = |name: Option<&str>, goal: Option<&str>| mgr.channel_update(methods::ChannelUpdate { id: c.id.clone(), name: name.map(Into::into), goal: goal.map(Into::into), teammates: None });
+        let last = || mgr.channel_read(methods::ChannelRead { id: c.id.clone(), before: None, kinds: vec![], limit: Some(1) }).unwrap();
+
+        assert_eq!(update(Some("Board search v2"), None).unwrap().slug, "board-search-v2");
+        let posts = last();
+        assert_eq!((posts[0].author.clone(), posts[0].text.as_str()), (Author::Moonlet, "You renamed #board-search to #board-search-v2."));
+        // A new goal, or the same slug, says nothing.
+        update(Some("Board Search V2"), Some("Find tasks by key.")).unwrap();
+        assert_eq!(last()[0].seq, posts[0].seq);
+
+        let bobs = mgr.teammate_chat(&bob.id, bin).unwrap();
+        let token = mgr.team.token(&bob.id).unwrap();
+        let req = |channel: &str| methods::ChannelTeammatePost { terminal: bobs, token: String::new(), channel: channel.into(), text: "On it.".into(), kind: None, to: vec![], options: vec![], files: vec![] };
+        assert_eq!(mgr.channel_teammate_post(bobs, &token, req("board-search"), bin).unwrap_err().to_string(), "no channel #board-search in this workspace");
+        mgr.channel_teammate_post(bobs, &token, req("board-search-v2"), bin).unwrap();
+    }
+
+    /// X145: the user invites a teammate that may work in the channel's
+    /// projects, and removes one, whose chat in the channel ends.
+    #[tokio::test]
+    async fn the_user_invites_and_removes_teammates() {
+        use moonlet_proto::types::Author;
+        let (repo, _home, mgr, _chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        let hire = |name: &str, all: Option<bool>| mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: name.into(), role: "Engineer".into(), all_projects: all, ..Default::default() }).unwrap();
+        let (bob, noa, ida) = (hire("Bob", None), hire("Noa", None), hire("Ida", Some(false)));
+        let c = mgr.channel_create(methods::ChannelCreate { workspace: ws.clone(), name: "Board search".into(), projects: vec![r.id.clone()], goal: String::new(), teammates: vec![bob.id.clone()], task: None }).unwrap();
+        let members = |ids: &[&str]| mgr.channel_update(methods::ChannelUpdate { id: c.id.clone(), name: None, goal: None, teammates: Some(ids.iter().map(|i| i.to_string()).collect()) });
+        let texts = || mgr.channel_read(methods::ChannelRead { id: c.id.clone(), before: None, kinds: vec![], limit: None }).unwrap().into_iter().filter(|p| p.author == Author::Moonlet).map(|p| p.text).collect::<Vec<_>>();
+
+        assert_eq!(members(&[&bob.id, &ida.id]).unwrap_err().to_string(), format!("Ida can't work in {}", r.name));
+        assert_eq!(members(&[&bob.id, &noa.id]).unwrap().teammates, vec![bob.id.clone(), noa.id.clone()]);
+        // Bob's chat in the channel ends when Bob is removed.
+        mgr.channel_post(methods::ChannelPost { id: c.id.clone(), text: "@Bob look".into(), kind: None, to: vec![], options: vec![], files: vec![] }, bin).unwrap();
+        let bobs = mgr.terminals.list().into_iter().find(|i| i.chat && i.title == "Bob · #board-search").unwrap().id;
+        assert_eq!(members(&[&noa.id]).unwrap().teammates, vec![noa.id.clone()]);
+        assert!(!mgr.terminals.list().iter().any(|i| i.id == bobs));
+        assert_eq!(texts(), ["Noa joined the channel.", "Bob left the channel."]);
     }
 
     /// X145: Rewrite with a teammate asks the teammate's chat in the

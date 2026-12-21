@@ -1239,8 +1239,7 @@ export interface TeamAsk {
   answered_at?: number | null;
 }
 
-/** Who wrote a post or made a channel (X145). */
-/** Who wrote a post (X145); moonlet writes system posts, shown as notices. */
+/** Who wrote a post or made a channel (X145); moonlet writes system posts, shown as notices. */
 export type Author = { kind: "user" } | { kind: "teammate"; id: string } | { kind: "moonlet" };
 
 /** Why a channel wakes nobody for now (X145): a runaway pause, or the user's Stop. */
@@ -2107,6 +2106,7 @@ export const M = {
   channelSummary: "channel.summary",
   channelClose: "channel.close",
   channelReopen: "channel.reopen",
+  channelUpdate: "channel.update",
   channelMarkRead: "channel.mark_read",
   channelUploadBegin: "channel.upload_begin",
   channelUploadPart: "channel.upload_part",

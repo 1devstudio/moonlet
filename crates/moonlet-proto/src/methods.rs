@@ -190,6 +190,9 @@ pub const CHANNEL_SUMMARY: &str = "channel.summary";
 pub const CHANNEL_CLOSE: &str = "channel.close";
 /// `{id}` → `Channel`: the user makes an archived channel active again (X145).
 pub const CHANNEL_REOPEN: &str = "channel.reopen";
+/// [`ChannelUpdate`] → `Channel`: the user renames a channel, which changes
+/// its slug, or edits its goal (X145).
+pub const CHANNEL_UPDATE: &str = "channel.update";
 /// `{id}` → `Channel`: the user stops a channel; it wakes nobody until the
 /// user posts (X145).
 pub const CHANNEL_STOP: &str = "channel.stop";
@@ -2613,6 +2616,19 @@ pub struct ChannelTeammateAnswer {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChannelDigestRequest {
     pub workspace: String,
+}
+
+/// What the user changes of a channel (X145); what is none stays.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelUpdate {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub goal: Option<String>,
+    /// Every teammate the channel has from now on, by id.
+    #[serde(default)]
+    pub teammates: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

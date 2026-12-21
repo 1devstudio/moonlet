@@ -111,6 +111,7 @@ async fn another_process_cannot_post_as_the_user() {
         (methods::CHANNEL_LIST, json!({})),
         (methods::CHANNEL_CLOSE, json!({"id": c.id, "summary": "Done."})),
         (methods::CHANNEL_REOPEN, json!({"id": c.id})),
+        (methods::CHANNEL_UPDATE, json!({"id": c.id, "name": "Taken over"})),
     ] {
         let refused: Result<Value, _> = cli.request(method, params).await;
         let err = format!("{:?}", refused.unwrap_err());

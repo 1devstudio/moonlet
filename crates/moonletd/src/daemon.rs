@@ -10592,6 +10592,10 @@ impl Daemon {
                 let r: m::IdRef = params(p)?;
                 ok(w.channel_reopen(&r.id).map_err(internal)?)
             }
+            m::CHANNEL_UPDATE => {
+                let r: m::ChannelUpdate = params(p)?;
+                ok(w.channel_update(r).map_err(internal)?)
+            }
             m::CHANNEL_PINNED => {
                 let r: m::IdRef = params(p)?;
                 ok(w.channel_pinned(&r.id).map_err(internal)?)
