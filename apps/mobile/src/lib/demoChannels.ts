@@ -1,0 +1,55 @@
+// The demo's channels (X147): one of every kind of post, with an Ask, a
+// Blocker and a Decision that wait, and one a teammate made with none yet.
+import type { Author, Channel, ChannelRow, Post } from "@desktop/lib/protocol";
+
+const MIN = 60_000;
+
+export interface DemoChannels {
+  channels: Channel[];
+  posts: Post[];
+  /** The user's read position in each, by channel id. */
+  read: Record<string, number>;
+}
+
+export const noChannels = (): DemoChannels => ({ channels: [], posts: [], read: {} });
+
+export function demoChannels(now: number, mates: { mira: string; quinn: string }, projects: string[]): DemoChannels {
+  const made = (id: string, slug: string, name: string, created_by: Author, over: Partial<Channel>): Channel => ({ id, workspace: "personal", name, slug, projects, goal: "", teammates: [mates.mira, mates.quinn], created_by, created_at: now - 5 * 60 * MIN, state: "active", last_seq: 0, run_from: 0, ...over });
+  const mira: Author = { kind: "teammate", id: mates.mira };
+  const quinn: Author = { kind: "teammate", id: mates.quinn };
+  let seq = 0;
+  const post = (min: number, author: Author, kind: Post["kind"], text: string, over: Partial<Post> = {}): Post => ({ id: `demo-post-${++seq}`, channel: "demo-board-search", seq, author, kind, text, at: now - min * MIN, ...over });
+  const posts = [
+    post(95, { kind: "user" }, "message", "Let's get board search in this week. @Mira takes the API, @Quinn tests it."),
+    post(88, mira, "decision", "Search runs on the host, not the phone.", { decision: { state: "recorded", by: { kind: "user" }, at: now - 86 * MIN } as Post["decision"] }),
+    post(70, { kind: "moonlet" }, "system", 'Mira started the session "Search API".'),
+    post(52, mira, "handoff", "The search API is up on `mira/board-search`. Please test empty results and a board of 500 tasks.", { to: [mates.quinn] }),
+    post(50, quinn, "side_talk", "Running the 500-task board now."),
+    post(47, mira, "side_talk", "Ranking favours titles over descriptions."),
+    post(43, quinn, "side_talk", "One search returns duplicates."),
+    post(39, mira, "side_talk", "Fixed and pushed."),
+    post(30, quinn, "done", "Empty results and 500 tasks both pass."),
+    post(21, mira, "decision", "Leave archived tasks out of the index.", { id: "demo-decision", decision: { state: "proposed" } }),
+    post(12, quinn, "blocker", "Can't run the browser tests: the staging host is asleep.", { id: "demo-blocker", options: ["Wake staging", "Skip them today"] }),
+    post(4, mira, "ask", "Should search include archived tasks?", { id: "demo-ask", options: ["Active tasks only", "Include archived"] }),
+  ];
+  return {
+    channels: [
+      made("demo-board-search", "board-search", "Board search", { kind: "user" }, { goal: "Find any task on the board by title, state or owner.", task: "SHOP-212", last_seq: seq }),
+      made("demo-wiki-sync", "wiki-sync", "Wiki sync", mira, { goal: "Keep the team wiki in step with merged pull requests.", created_at: now - 35 * MIN }),
+    ],
+    posts,
+    read: { "demo-board-search": 10 },
+  };
+}
+
+const waits = (p: Post) => ((p.kind === "ask" || p.kind === "blocker") && p.author.kind !== "user" && !p.to?.length && !p.answer) || p.decision?.state === "proposed";
+
+/** The rows `channel.list` answers. */
+export function demoRows(d: DemoChannels): ChannelRow[] {
+  return d.channels.map((c) => {
+    const posts = d.posts.filter((p) => p.channel === c.id);
+    const needs_you = posts.some(waits);
+    return { ...c, needs_you, state_word: needs_you ? "waiting_on_you" : null, unread: posts.filter((p) => p.seq > (d.read[c.id] ?? 0) && p.author.kind !== "user").length };
+  });
+}

@@ -185,6 +185,39 @@ describe("the demo Mac (X123)", () => {
     );
   });
 
+  describe("channels (X147)", () => {
+    const rows = () => call<{ id: string; slug: string; needs_you: boolean; unread: number; created_by: { kind: string; id?: string }; task?: string | null }[]>("demo-mac", "channel.list");
+    const read = (id: string) => call<{ id: string; kind: string; text: string; answer?: { option?: string | null } | null; decision?: { state: string } | null }[]>("demo-mac", "channel.read", { id });
+
+    it("has #board-search with every kind of post, and #wiki-sync made by Mira with none", () => {
+      expect(rows().map((r) => [r.slug, r.needs_you, r.unread, r.created_by, r.task ?? null])).toEqual([
+        ["board-search", true, 2, { kind: "user" }, "SHOP-212"],
+        ["wiki-sync", false, 0, { kind: "teammate", id: "demo-mira" }, null],
+      ]);
+      expect([...new Set(read("demo-board-search").map((p) => p.kind))].sort()).toEqual(["ask", "blocker", "decision", "done", "handoff", "message", "side_talk", "system"]);
+      expect(read("demo-wiki-sync")).toEqual([]);
+      // The build box has channels too, and none made.
+      expect(call("demo-build-box", "channel.list")).toEqual([]);
+    });
+
+    it("answering, approving and reading leave nothing waiting", () => {
+      call("demo-mac", "channel.answer", { id: "demo-board-search", post: "demo-ask", option: "Active tasks only" });
+      call("demo-mac", "channel.answer", { id: "demo-board-search", post: "demo-blocker", text: "Skip them today" });
+      expect(rows()[0].needs_you).toBe(true);
+      call("demo-mac", "channel.decide", { id: "demo-board-search", post: "demo-decision", approve: true });
+      call("demo-mac", "channel.mark_read", { id: "demo-board-search", seq: 99 });
+      expect([rows()[0].needs_you, rows()[0].unread]).toEqual([false, 0]);
+      const post = read("demo-board-search").find((p) => p.id === "demo-ask")!;
+      expect(post.answer?.option).toBe("Active tasks only");
+      expect(events.filter((e) => e.name === "channel.post")).toHaveLength(3);
+    });
+
+    it("a message the user writes joins the feed", () => {
+      call("demo-mac", "channel.post", { id: "demo-wiki-sync", text: "@Mira start with the index" });
+      expect(read("demo-wiki-sync").map((p) => [p.kind, p.text])).toEqual([["message", "@Mira start with the index"]]);
+    });
+  });
+
   describe("the team (X134)", () => {
     type Mate = { id: string; name: string; role: string; reports_to?: string | null; paused: boolean; chat?: number | null; routines?: { name: string }[] };
     const team = () => call<Mate[]>("demo-mac", "team.list");

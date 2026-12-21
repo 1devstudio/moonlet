@@ -1,0 +1,65 @@
+// Channels as the phone keeps them (X147): each host's rows, and the posts
+// of the channels opened, kept current by the host's events.
+import { create } from "zustand";
+import { rpc } from "@desktop/lib/daemon";
+import { type ChannelRow, EV, M, type Post } from "@desktop/lib/protocol";
+import { readStored, writeStored } from "@desktop/lib/storage";
+
+interface ChannelData {
+  /** None for a host whose daemon has no channels for a phone. */
+  rows: Record<string, ChannelRow[] | undefined>;
+  /** Oldest first, by `host:id`. */
+  posts: Record<string, Post[]>;
+}
+
+export const useChannelData = create<ChannelData>(() => ({ rows: {}, posts: {} }));
+
+/** How many posts opening a channel reads. */
+const PAGE = 100;
+const NONE: Post[] = [];
+export const postsOf = (s: ChannelData, host: string, id: string): Post[] => s.posts[`${host}:${id}`] ?? NONE;
+export const channelOf = (s: ChannelData, host: string, id: string): ChannelRow | undefined => s.rows[host]?.find((r) => r.id === id);
+
+/** `had` with `more`, each post once and as it came last, by its place. */
+function merged(had: readonly Post[], more: readonly Post[]): Post[] {
+  const byId = new Map([...had, ...more].map((p) => [p.id, p]));
+  return [...byId.values()].sort((a, b) => a.seq - b.seq);
+}
+
+const addPosts = (key: string, more: readonly Post[], over: boolean) =>
+  useChannelData.setState((s) => {
+    const had = s.posts[key] ?? NONE;
+    return { posts: { ...s.posts, [key]: over ? merged(had, more) : merged(more, had) } };
+  });
+
+export async function loadChannels(host: string) {
+  const rows = await rpc<ChannelRow[]>(host, M.channelList, {}).catch(() => undefined);
+  useChannelData.setState((s) => ({ rows: { ...s.rows, [host]: rows } }));
+}
+
+/** Reads channel `id`'s last posts. One an event brought meanwhile is newer than the reply. */
+export async function openPosts(host: string, id: string) {
+  const key = `${host}:${id}`;
+  // From here events are kept, before the reply has come.
+  addPosts(key, [], true);
+  addPosts(key, await rpc<Post[]>(host, M.channelRead, { id, limit: PAGE }), false);
+}
+
+/** Takes in a host's event; any but a channel's changes nothing. */
+export function channelEvent(host: string, name: string, data: unknown) {
+  if (name !== EV.channelPost && name !== EV.channelChanged) return;
+  const p = name === EV.channelPost ? (data as { post?: Post } | null)?.post : undefined;
+  const key = p && `${host}:${p.channel}`;
+  if (p && key && useChannelData.getState().posts[key]) addPosts(key, [p], true);
+  void loadChannels(host);
+}
+
+export const markRead = (host: string, id: string, seq: number) => rpc(host, M.channelMarkRead, { id, seq }).catch(() => {});
+export const sendPost = (host: string, id: string, text: string) => rpc<Post>(host, M.channelPost, { id, text });
+export const stopChannel = (host: string, id: string) => rpc(host, M.channelStop, { id });
+export const resumeChannel = (host: string, id: string) => rpc(host, M.channelResume, { id });
+
+/** What the user typed and has not sent, kept per channel. */
+const draftKey = (host: string, id: string) => `moonlet.channel-draft.${host}/${id}`;
+export const channelDraft = (host: string, id: string): string => readStored(draftKey(host, id)) ?? "";
+export const saveChannelDraft = (host: string, id: string, text: string) => writeStored(draftKey(host, id), text);

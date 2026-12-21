@@ -3,7 +3,7 @@
 // and what waits.
 
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { ArrowDown, ChevronRight, Loader2, MoreHorizontal, Plus, Search, Server, ShieldAlert, X } from "lucide-react";
+import { ArrowDown, ChevronDown, ChevronRight, Hash, HelpCircle, Loader2, MoreHorizontal, Plus, Search, Server, ShieldAlert, X } from "lucide-react";
 import { rpc } from "@desktop/lib/daemon";
 import { M, type Project } from "@desktop/lib/protocol";
 import { baseChip } from "@desktop/lib/baseSync";
@@ -24,6 +24,8 @@ import { rowEnd, shownTeam } from "../lib/teamView";
 import { TeamMark } from "./Teammate";
 import { WikiRow } from "./Wiki";
 import { teamWikis } from "../lib/wiki";
+import { useChannelData } from "../lib/channelData";
+import { type PhoneChannel, shownChannels } from "../lib/channelView";
 
 const CHIP_TONE = { behind: "text-accent", pulling: "text-muted", diverged: "text-error" } as const;
 
@@ -285,6 +287,55 @@ function TeamSection() {
   );
 }
 
+function ChannelLine({ c, open }: { c: PhoneChannel; open: boolean }) {
+  return (
+    <button
+      type="button"
+      data-channel={c.slug}
+      aria-label={c.label}
+      onClick={() => showScreen({ kind: "channel", host: c.host, id: c.id })}
+      className={cx("mx-2 flex h-[44px] w-[calc(100%-1rem)] items-center gap-2.5 rounded-lg px-2.5 text-left", open && "bg-selected", c.dimmed && "opacity-55")}
+    >
+      <Hash size={18} className="flex-none text-muted" />
+      <span className="truncate text-[15px]">{c.slug}</span>
+      <span className="min-w-0 flex-1 truncate text-[13px] text-faint">{[c.workspace, c.projects].filter(Boolean).join(" · ")}</span>
+      {c.needsYou ? <HelpCircle size={16} className="flex-none text-blocked" /> : c.state && <span className="flex-none text-[12px] text-faint">{c.state}</span>}
+      {c.unread > 0 && <span className="flex h-5 min-w-5 flex-none items-center justify-center rounded-full bg-raised px-1.5 text-[12px]">{c.unread}</span>}
+      {c.needsYou && <span className="h-2 w-2 flex-none rounded-full bg-blocked" />}
+    </button>
+  );
+}
+
+/** The workspace's channels after its sessions (X147). */
+function ChannelsSection() {
+  const hosts = useApp((s) => s.hosts);
+  const data = useApp((s) => s.data);
+  const channels = useChannelData((s) => s.rows);
+  const open = useApp((s) => (s.screen?.kind === "channel" ? s.screen : null));
+  const [unfolded, setUnfolded] = useState(false);
+  const list = shownChannels(
+    Object.fromEntries(Object.values(hosts).map((h) => [h.id, { status: h.status, account: data[h.id]?.account, projects: data[h.id]?.projects ?? [], workspaces: data[h.id]?.workspaces ?? [], channels: channels[h.id] }])),
+    useShownWorkspace(),
+    Date.now(),
+  );
+  if (!list) return null;
+  const line = (c: PhoneChannel) => <ChannelLine key={`${c.host}/${c.id}`} c={c} open={open?.host === c.host && open.id === c.id} />;
+  return (
+    <section aria-label="Channels" className="mt-3">
+      <h2 className="m-0 mx-2 flex h-[40px] items-center pl-2.5 ui-text-14 font-semibold text-muted">Channels</h2>
+      {list.rows.map(line)}
+      {list.rows.length === 0 && list.archived.length === 0 && <p className="m-0 px-4.5 pb-1 text-[13.5px] text-muted">No channels yet. Start one for a feature to keep its talk, tasks and decisions together.</p>}
+      {list.archived.length > 0 && (
+        <button type="button" aria-expanded={unfolded} onClick={() => setUnfolded(!unfolded)} className="flex h-[44px] w-full items-center gap-2 px-4.5 text-left text-[13.5px] text-muted">
+          {unfolded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+          Archived ({list.archived.length})
+        </button>
+      )}
+      {unfolded && list.archived.map(line)}
+    </section>
+  );
+}
+
 /** The Sessions tab; or, given the sidebar's `nav`, the iPad's sidebar (X126):
  * the workspace and search on top, then `nav`, then the list. */
 export function SessionsScreen({ nav }: { nav?: ReactNode } = {}) {
@@ -369,6 +420,7 @@ export function SessionsScreen({ nav }: { nav?: ReactNode } = {}) {
             // A section shows under All with nothing searched even without rows, as on the Mac.
             return groups.length || (chip === "all" && !query) ? <SectionBlock key={s.key} s={s} groups={groups} /> : null;
           })}
+          {chip === "all" && !query && <ChannelsSection />}
         </div>
       </div>
   );

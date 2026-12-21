@@ -36,6 +36,7 @@ import type { HostSeen } from "./hosts";
 import { hostWorkspaces, shownWorkspace } from "./workspaceChoices";
 import { withSetupCommand } from "./setups";
 import { loadTeam } from "./teamData";
+import { channelEvent, loadChannels } from "./channelData";
 import type { TeammateTab } from "./teamView";
 import { type Change, accountAfterError, applyChanges, eventChanges, gitAfterError } from "./events";
 import { parseCopyHost } from "@desktop/lib/copyHost";
@@ -93,6 +94,8 @@ export type Screen =
   | { kind: "session"; host: string; id: string; tab: SessionTab }
   /** A teammate's page (X134). */
   | { kind: "teammate"; host: string; id: string; tab: TeammateTab }
+  /** A channel (X147). */
+  | { kind: "channel"; host: string; id: string }
   /** An agent without a session, such as a design's (X65), by its chat terminal. */
   | { kind: "agent"; host: string; terminal: number }
   | { kind: "diff"; host: string; id: string; path: string; against: "base" | "head" }
@@ -321,6 +324,7 @@ export async function loadHost(host: string) {
     const kept = (cur: HostData) => ({ git: fetched.git === undefined ? cur.git : fetched.git, claude: fetched.claude === undefined ? cur.claude : fetched.claude, account: fetched.account === "keep" ? cur.account : (fetched.account ?? undefined) });
     patchData(host, (cur) => applyChanges({ ...fetched, ...kept(cur) }, during));
     void loadTeam(host);
+    void loadChannels(host);
     // An open session of another member follows its central host (X72).
     for (const id of Object.keys(useApp.getState().data)) {
       if (parseCopyHost(id)?.host === host) void loadCopy(id).catch(() => {});
@@ -384,6 +388,7 @@ function onEvent(e: DaemonEvent) {
   }
   // Teammates, their asks and what waits for the user (X134).
   if (name === EV.teamChanged) void loadTeam(host);
+  channelEvent(host, name, data);
   const changes = eventChanges(name, data);
   if (name === EV.execSetup) nextSetupTurn(host);
   if (changes === "reload") {

@@ -31,6 +31,12 @@ async function answer(kind: Parameters<typeof needsFaceId>[0], reason: string, s
 export const answerAsk = (host: string, terminal: number, ask: string, decision: "allow" | "always" | "deny", message?: string) =>
   answer(decision, "Allow the agent to use this tool", () => permit(host, terminal, { id: terminal, ask, decision, ...(message ? { message } : {}) }), decision === "deny" ? "warning" : "success");
 
+/** Answers a channel's Ask or Blocker (X147), which only steers a teammate. */
+export const answerPost = (host: string, id: string, post: string, said: { option: string } | { text: string }) => answer("question", "", () => rpc(host, M.channelAnswer, { id, post, ...said }), "success");
+
+/** Approves or rejects a teammate's proposed Decision. */
+export const decidePost = (host: string, id: string, post: string, approve: boolean) => answer(approve ? "approve" : "deny", "Approve this decision", () => rpc(host, M.channelDecide, { id, post, approve }), approve ? "success" : "warning");
+
 /** Answers an ask of chat `terminal`: held and sent again when the central
  * host refuses it unsent for a session whose member is away (X73). */
 const permit = (host: string, terminal: number, params: Record<string, unknown>) => sendFor(host, terminal, M.chatPermission, params, "answer");

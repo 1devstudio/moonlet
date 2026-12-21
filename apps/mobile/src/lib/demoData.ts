@@ -2,6 +2,7 @@
 // projects and sessions, chats, changes, a pull request, a board and jobs,
 // shaped like moonletd's replies. Times are relative to `now`.
 
+import { type DemoChannels, demoChannels, noChannels } from "./demoChannels";
 import type { BoardColumn, BoardConfig } from "@desktop/lib/boards";
 import { DEFAULT_RULES } from "@desktop/lib/keepInStep";
 import type { Task } from "@desktop/lib/tasks";
@@ -53,6 +54,8 @@ export interface DemoHost {
   /** The copies set aside of wiki pages changed on two hosts, and the names no host sends (X142 10), by workspace id. */
   wikiCopies: Record<string, (WikiSetAside & { text: string })[]>;
   wikiBadNames: Record<string, string[]>;
+  /** X147. */
+  channels: DemoChannels;
 }
 
 export interface DemoWikiPage {
@@ -641,6 +644,7 @@ export function demoWorld(now: number): Record<string, DemoHost> {
     wiki: { personal: demoWiki(now) },
     wikiCopies: { personal: demoWikiCopies(now) },
     wikiBadNames: { personal: ["team/Launch Plan.md"] },
+    channels: demoChannels(now, { mira: "demo-mira", quinn: "demo-quinn" }, [storefront.id]),
     terminals: [
       ...team.terminals,
       terminal(now, 1, rounding, { agent_state: "working", agent_message: "Running pnpm test src/checkout", last_output_at: now - 5_000 }),
@@ -704,6 +708,7 @@ export function demoWorld(now: number): Record<string, DemoHost> {
     wiki: {},
     wikiCopies: {},
     wikiBadNames: {},
+    channels: noChannels(),
   };
 
   return { [DEMO_MAC]: mac, [DEMO_BOX]: box };

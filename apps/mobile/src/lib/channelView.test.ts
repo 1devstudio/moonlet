@@ -1,0 +1,55 @@
+import { describe, expect, it } from "vitest";
+import type { ChannelRow, Post } from "@desktop/lib/protocol";
+import { postHead, shownChannels } from "./channelView";
+
+const DAY = 24 * 60 * 60 * 1000;
+const NOW = 100 * DAY;
+const row = (id: string, slug: string, over: Partial<ChannelRow> = {}): ChannelRow => ({ id, workspace: "w1", name: slug, slug, projects: ["p1"], goal: "", teammates: [], created_by: { kind: "user" }, created_at: 1, state: "active", last_seq: 0, run_from: 0, needs_you: false, unread: 0, ...over });
+const projects = [{ id: "p1", name: "jaunt" }, { id: "p2", name: "reblnc" }];
+const host = (channels: ChannelRow[] | undefined, over = {}) => ({ status: "connected", account: "acct", projects, channels, workspaces: [{ id: "w1", name: "Personal" }, { id: "w2", name: "Studio" }], ...over });
+const shown = { host: "mac", id: "w1", account: "acct" };
+
+describe("the Channels section (X147)", () => {
+  it("row and label", () => {
+    const list = shownChannels({ mac: host([row("c1", "board-search", { state_word: "active", unread: 3 }), row("c2", "wiki-sync", { projects: ["p1", "p2"], state_word: "waiting_on_you", needs_you: true, unread: 1 }), row("c3", "import-csv")]) }, shown, NOW);
+    expect(list?.rows).toEqual([
+      { host: "mac", id: "c1", slug: "board-search", projects: "jaunt", state: "Active", needsYou: false, unread: 3, dimmed: false, workspace: null, label: "board-search, jaunt, Active, 3 unread" },
+      { host: "mac", id: "c2", slug: "wiki-sync", projects: "jaunt, reblnc", state: "", needsYou: true, unread: 1, dimmed: false, workspace: null, label: "wiki-sync, jaunt, reblnc, Waiting on you, 1 unread" },
+      { host: "mac", id: "c3", slug: "import-csv", projects: "jaunt", state: "", needsYou: false, unread: 0, dimmed: false, workspace: null, label: "import-csv, jaunt" },
+    ]);
+  });
+
+  it("an archived channel is dimmed for 7 days, then moves under Archived", () => {
+    const list = shownChannels({ mac: host([row("c1", "onboarding-copy", { state: "archived", at: NOW - 2 * DAY, state_word: "done" }), row("c2", "old-one", { state: "archived", at: NOW - 8 * DAY, state_word: "done" })]) }, shown, NOW);
+    expect(list?.rows.map((r) => [r.slug, r.state, r.dimmed])).toEqual([["onboarding-copy", "Done", true]]);
+    expect(list?.archived.map((r) => r.slug)).toEqual(["old-one"]);
+  });
+
+  it("channels show as Team does", () => {
+    const hosts = {
+      mac: host([row("c1", "board-search"), row("c2", "studio-site", { workspace: "w2" })]),
+      studio: host([row("c3", "render-farm")]),
+      other: host([row("c4", "not-mine")], { account: "else" }),
+      away: host([row("c5", "asleep")], { status: "offline" }),
+    };
+    expect(shownChannels(hosts, shown, NOW)?.rows.map((r) => [r.host, r.slug, r.workspace])).toEqual([["mac", "board-search", null], ["studio", "render-farm", null]]);
+    // Under All workspaces each says whose it is.
+    expect(shownChannels(hosts, null, NOW)?.rows.map((r) => [r.slug, r.workspace])).toEqual([["board-search", "Personal"], ["studio-site", "Studio"], ["render-farm", "Personal"], ["not-mine", "Personal"]]);
+  });
+
+  it("an old daemon hides the section", () => {
+    expect(shownChannels({ mac: host(undefined) }, shown, NOW)).toBeNull();
+    expect(shownChannels({ mac: host([]) }, shown, NOW)).toEqual({ rows: [], archived: [] });
+  });
+});
+
+describe("a post in the feed (X147)", () => {
+  const nameOf = (id: string) => ({ bob: "Bob", noa: "Noa" })[id] ?? id;
+  const post = (over: Partial<Post>): Post => ({ id: "p1", channel: "c1", seq: 1, author: { kind: "teammate", id: "bob" }, kind: "message", text: "Search API is up.", at: 1, ...over });
+
+  it("voiceover labels", () => {
+    expect(postHead(post({ kind: "handoff", to: ["noa"] }), nameOf)).toEqual({ type: "Handoff", who: "Bob", to: "to Noa", label: "Handoff by Bob: Search API is up." });
+    expect(postHead(post({ kind: "ask", text: "Include archived tasks?" }), nameOf)).toEqual({ type: "Ask", who: "Bob", to: "to you", label: "Ask by Bob: Include archived tasks?" });
+    expect(postHead(post({ author: { kind: "user" }, text: "Go." }), nameOf)).toEqual({ type: "", who: "You", to: "", label: "Message by you: Go." });
+  });
+});

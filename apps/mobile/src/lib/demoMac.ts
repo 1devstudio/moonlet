@@ -3,10 +3,11 @@
 // send after them. Approving an ask or sending a message plays a short
 // canned turn. Nothing here reaches the network.
 
+import { demoRows } from "./demoChannels";
 import { withStatus } from "@desktop/lib/boardColumns";
 import { taskId } from "@desktop/lib/tasks";
 import type { TaskAction } from "@desktop/lib/tasksRelay";
-import { EV, type ChatItem, type ChatState, type FileChange, type GitStatus, type MemoryFile, type MemoryHit, type MemoryOverview, type Session, type TeamHire, type Teammate, type TerminalInfo, type WikiHits, type WikiList, type WikiText } from "@desktop/lib/protocol";
+import { EV, type ChatItem, type ChatState, type FileChange, type GitStatus, type MemoryFile, type MemoryHit, type MemoryOverview, type Session, type TeamHire, type Post, type Teammate, type TerminalInfo, type WikiHits, type WikiList, type WikiText } from "@desktop/lib/protocol";
 import { type TeamPatch, nextColor } from "@desktop/lib/team";
 import { MEMORY_LIMIT, charCount, editable, fits } from "@desktop/lib/teamMemory";
 import type { HostEntry } from "./app";
@@ -177,6 +178,20 @@ export class DemoMac {
         return { open: true };
       case "tasks.request":
         return this.taskRequest(host, h, p.workspace as string, p.action as TaskAction);
+      case "channel.list":
+        return demoRows(h.channels);
+      case "channel.read":
+        return h.channels.posts.filter((x) => x.channel === p.id);
+      case "channel.mark_read":
+        h.channels.read[p.id as string] = p.seq as number;
+        this.emit(host, EV.channelChanged, {});
+        return {};
+      case "channel.post":
+        return this.channelPost(host, h, p.id as string, p.text as string);
+      case "channel.answer":
+        return this.channelChange(host, h, p.post as string, { answer: { by: { kind: "user" }, option: p.option as string | undefined, text: p.text as string | undefined, at: Date.now() } });
+      case "channel.decide":
+        return this.channelChange(host, h, p.post as string, { decision: { state: p.approve ? "recorded" : "rejected", at: Date.now() } as Post["decision"] });
       case "team.list":
         return h.team;
       case "team.asks":
@@ -225,6 +240,25 @@ export class DemoMac {
       default:
         throw new DemoError("unknown_method", `unknown method: ${method}`);
     }
+  }
+
+  private channelPost(host: string, h: DemoHost, id: string, text: string): Post {
+    const c = h.channels.channels.find((x) => x.id === id);
+    if (!c) throw new DemoError("failed", `no channel ${id}`);
+    c.last_seq++;
+    const post: Post = { id: `demo-said-${++this.ids}`, channel: id, seq: c.last_seq, author: { kind: "user" }, kind: "message", text, at: Date.now() };
+    h.channels.posts = [...h.channels.posts, post];
+    this.emit(host, EV.channelPost, { post });
+    return post;
+  }
+
+  private channelChange(host: string, h: DemoHost, id: string, change: Partial<Post>): Post {
+    const had = h.channels.posts.find((x) => x.id === id);
+    if (!had) throw new DemoError("failed", `no post ${id}`);
+    const post = { ...had, ...change };
+    h.channels.posts = h.channels.posts.map((x) => (x.id === id ? post : x));
+    this.emit(host, EV.channelPost, { post });
+    return post;
   }
 
   private teammate(h: DemoHost, id: string): Teammate {
