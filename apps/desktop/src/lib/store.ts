@@ -6,6 +6,7 @@ import { useMemo } from "react";
 import { create } from "zustand";
 import type { RowStyle } from "./sessionRows";
 import { clampSidebarWidth } from "./sidebar";
+import { clampDesignChatWidth } from "./designCanvas";
 import { autoArchivedNow } from "./autoArchive";
 import { autoFixNotices } from "./autoFix";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -147,6 +148,7 @@ function loadJson<T>(key: string, fallback: T): T {
     if (v && typeof v === "object" && (v as { sidebarWidth?: number }).sidebarWidth === 264) (v as { sidebarWidth: number }).sidebarWidth = 280;
     // A width saved before the sidebar's minimum went up (X32).
     if (key === UI_KEY && typeof (v as { sidebarWidth?: unknown }).sidebarWidth === "number") (v as { sidebarWidth: number }).sidebarWidth = clampSidebarWidth((v as { sidebarWidth: number }).sidebarWidth);
+    if (key === UI_KEY && typeof (v as { designChatWidth?: unknown }).designChatWidth === "number") (v as { designChatWidth: number }).designChatWidth = clampDesignChatWidth((v as { designChatWidth: number }).designChatWidth);
     // Tasks mode from older versions, a flag per workspace (X45).
     if (v && typeof v === "object" && "tasksMode" in v) {
       const old = v as { tasksMode?: Record<string, boolean>; mode?: Record<string, string> };
@@ -175,6 +177,8 @@ interface UiPersist {
   selected: Selection | null;
   sidebarWidth: number;
   rightWidth: number;
+  /** The design chat's width (X65). */
+  designChatWidth: number;
   rightOpen: boolean;
   sidebarOpen: boolean;
   rightTab: RightTab;
@@ -195,6 +199,7 @@ const uiDefaults: UiPersist = {
   selected: null,
   sidebarWidth: 280,
   rightWidth: 380,
+  designChatWidth: 360,
   rightOpen: true,
   sidebarOpen: true,
   rightTab: "files",
@@ -419,6 +424,7 @@ useStore.subscribe((s, prev) => {
     s.selected !== prev.selected ||
     s.sidebarWidth !== prev.sidebarWidth ||
     s.rightWidth !== prev.rightWidth ||
+    s.designChatWidth !== prev.designChatWidth ||
     s.rightOpen !== prev.rightOpen ||
     s.sidebarOpen !== prev.sidebarOpen ||
     s.rightTab !== prev.rightTab ||
@@ -428,8 +434,8 @@ useStore.subscribe((s, prev) => {
     s.lastSession !== prev.lastSession ||
     s.mode !== prev.mode
   ) {
-    const { selected, sidebarWidth, rightWidth, rightOpen, sidebarOpen, rightTab, collapsed, changesView, workspace, lastSession, mode } = s;
-    saveJson(UI_KEY, { selected, sidebarWidth, rightWidth, rightOpen, sidebarOpen, rightTab, collapsed, changesView, workspace, lastSession, mode });
+    const { selected, sidebarWidth, rightWidth, designChatWidth, rightOpen, sidebarOpen, rightTab, collapsed, changesView, workspace, lastSession, mode } = s;
+    saveJson(UI_KEY, { selected, sidebarWidth, rightWidth, designChatWidth, rightOpen, sidebarOpen, rightTab, collapsed, changesView, workspace, lastSession, mode });
   }
   if (s.settings !== prev.settings) {
     saveJson(SETTINGS_KEY, s.settings);

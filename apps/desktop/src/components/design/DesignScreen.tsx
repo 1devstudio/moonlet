@@ -9,6 +9,7 @@ import { LIBRARY } from "../../lib/designLibrary";
 import { ArrowRight, ChevronDown, Eye, Play as PlayIcon, GitBranch, History as HistoryIcon, Laptop, LayoutGrid, Loader2, Lock, MessageSquare, MessageSquarePlus, Monitor, MoreHorizontal, PanelLeftClose, PanelLeftOpen, PanelRight, Pencil, Scan, Share2, Smartphone, SwatchBook, Tablet, Trash2, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type Dispatch, type MutableRefObject, type ReactNode, type RefObject, type SetStateAction } from "react";
 import { errorToast, toast, updateSettings, useStore } from "../../lib/store";
+import { Splitter } from "../Splitter";
 import { chatHasItem, chatKey, revealInChat, useChat } from "../../lib/chat";
 import type { ChatItem, Design, DesignComment, DesignSnapshot, DesignToken } from "../../lib/protocol";
 import { briefShown, designSubtitle } from "../../lib/design";
@@ -56,7 +57,7 @@ import { snippetDrags, snippetsOf, type Snippet } from "../../lib/designPalette"
 import { pageUrl, snapshotPageUrl } from "../../lib/designView";
 import { previewBar, previewStep, snapshotTime, type Preview } from "../../lib/designHistory";
 import { VIEWPORTS, canvasKey, canvasScale, canvasZoom, customViewports, fitBox, sizeOf, sizeText, viewportLabel, viewportOf, viewportText, withCustomViewport, type Size, type ViewportName } from "../../lib/designViewport";
-import { canvasTakesKeys, inTabAfter, breadcrumb, dragEdit, hintLine, pickEdit, canvasPage, canvasStep, chatAfter, editorStep, isTyping, keyAct, layerPick, modeEntered, onReport, pageMenu, undoOpen, writingPage, type CanvasAct, type PageMenuView, type CanvasMode, type CanvasState, type ChatPanel, type KeyAct, type RailTab } from "../../lib/designCanvas";
+import { canvasTakesKeys, inTabAfter, breadcrumb, dragEdit, hintLine, pickEdit, canvasPage, canvasStep, chatAfter, editorStep, isTyping, keyAct, layerPick, modeEntered, onReport, pageMenu, clampDesignChatWidth, undoOpen, writingPage, type CanvasAct, type PageMenuView, type CanvasMode, type CanvasState, type ChatPanel, type KeyAct, type RailTab } from "../../lib/designCanvas";
 import { keyId } from "../../lib/runActions";
 import { chatCardLookup, commentCardSelector, showsPin, commentsRail, commentsTab, keepAction, openCommentsLabel, pageCounts, sendAll } from "../../lib/designComments";
 import { bridgeMessage, editMessage, helloMessage, modeMessage, paletteMessage, pinsMessage, scrollMessage, selectMessage, type DragOver, type DragResult, type Layer, type PickedElement, type Rect } from "../../lib/designBridge";
@@ -116,6 +117,7 @@ export function DesignScreen({ host, workspace, viewedIn = workspace, design, in
   const { agent, systemName } = useDesignBasics(host, workspace, design);
   const comments = useDesign((d) => commentsOf(d, host, workspace, design.slug));
   const [chatOpen, setChatOpen] = useState(true);
+  const chatWidth = useStore((s) => s.designChatWidth);
   const chatRef = useRef<HTMLElement>(null);
   // Build it (X65): the New session composer, in the design system's first source.
   const systems = useDesign((d) => systemsOf(d, host, viewedIn));
@@ -167,7 +169,8 @@ export function DesignScreen({ host, workspace, viewedIn = workspace, design, in
   return (
     <div className="flex min-h-0 flex-1">
       {chatOpen ? (
-        <section ref={chatRef} aria-label={`Design · ${design.name}`} className="mr-[6px] flex w-[360px] shrink-0 flex-col">
+        <>
+        <section ref={chatRef} aria-label={`Design · ${design.name}`} style={{ width: chatWidth }} className="flex shrink-0 flex-col">
           <header data-tauri-drag-region="deep" className="drag flex h-ui-44 shrink-0 items-center gap-1.5 pr-2" style={{ paddingLeft: inset + 16 }}>
             <div className="min-w-0 flex-1">
               <h1 className="truncate ui-text-14 font-semibold text-fg">{design.name}</h1>
@@ -246,6 +249,9 @@ export function DesignScreen({ host, workspace, viewedIn = workspace, design, in
           </div>
           </div>
         </section>
+        {/* The gap at its right resizes it (X94). */}
+        <Splitter dir="row" gap onDrag={(d) => useStore.setState((st) => ({ designChatWidth: clampDesignChatWidth(st.designChatWidth + d) }))} />
+        </>
       ) : (
         <div className="mr-[6px] flex w-11 shrink-0 flex-col items-center gap-2" style={{ paddingTop: inset ? 60 : 14 }}>
           <IconButton title="Show chat (⌘\)" onClick={() => setChatOpen(true)}>

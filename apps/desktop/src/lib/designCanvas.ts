@@ -362,3 +362,8 @@ export function inTabAfter(e: TabKeysEvent): boolean {
 export function canvasTakesKeys(session: boolean, inTab: boolean, playing = false): boolean {
   return !playing && (!session || inTab);
 }
+
+/** The design chat's width (X65), dragged by the gap at its right: from
+ *  300px, where its header's name and Build it still fit, to 640px, which
+ *  leaves the canvas room beside the right rail. */
+export const clampDesignChatWidth = (w: number) => Math.max(300, Math.min(640, w));
