@@ -354,8 +354,12 @@ async fn a_host_with_no_teammate_that_received_one_team_file_shows_the_kind_avai
     let _: Value = mini.call("team.set_sync", json!({ "workspace": lab, "enabled": true })).await;
     for d in [&book, &air] {
         within(GOES_ROUND_WITHIN, "team sync on for Lab", || async {
-            let wiki: Value = d.call("team.wiki", json!({ "workspace": lab })).await;
-            wiki["team_sync"] == json!(true)
+            match d.try_call("team.wiki", json!({ "workspace": lab })).await {
+                Ok(wiki) => wiki["team_sync"] == json!(true),
+                // Lab itself has not reached this member yet.
+                Err(e) if e.contains("no such workspace") => false,
+                Err(e) => panic!("team.wiki: {e}"),
+            }
         })
         .await;
     }
