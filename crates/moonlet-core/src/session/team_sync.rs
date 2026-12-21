@@ -535,31 +535,35 @@ mod tests {
         let noa = hire(&h.book, "Noa");
         h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
         h.sync();
-        h.book.team_memory(&noa.id).unwrap();
+        h.book.team_memory_write(&noa.id, "MEMORY.md", "- Prefers short PRs.\n", None).unwrap();
         h.air.let_go_teammate(&noa.id).unwrap();
         h.sync();
         for m in h.all() {
             assert_eq!(m.folder_authors().gone, BTreeSet::from([noa.id.clone()]));
         }
-        assert!(h.book.team_root().join(&noa.id).join("memory/MEMORY.md").exists(), "its folder stays");
+        let kept = std::fs::read_to_string(h.book.team_root().join(&noa.id).join("memory/MEMORY.md")).ok();
+        assert_eq!(kept.as_deref(), Some("- Prefers short PRs.\n"), "its folder stays");
     }
 
-    /// X127: with team sync on, a teammate's memory listed on a host that
-    /// is not its home makes its folders there but no empty `MEMORY.md`:
-    /// the sync would offer it as an edit over its home's. Its home makes
-    /// one.
+    /// X127: with team sync on, a teammate's memory listed on any host,
+    /// its home included, makes its folders there but no empty
+    /// `MEMORY.md`: one made as a round takes another host's text would be
+    /// offered as an edit over it. The teammate writes it when it has
+    /// something, and its prompt shows no `MEMORY.md` until then.
     #[tokio::test]
-    async fn a_host_that_is_not_a_teammates_home_makes_no_empty_memory_md() {
+    async fn with_team_sync_on_no_host_makes_an_empty_memory_md_its_home_included() {
         let h = hosts().await;
         let noa = hire(&h.book, "Noa");
         h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
         h.sync();
         let memory = |m: &SessionManager| m.team_root().join(&noa.id).join("memory/MEMORY.md");
-        h.air.team_memory(&noa.id).unwrap();
-        assert!(h.air.team_root().join(&noa.id).join("memory/log").is_dir());
-        assert!(!memory(&h.air).exists(), "no MEMORY.md on the Air");
-        h.book.team_memory(&noa.id).unwrap();
-        assert_eq!(std::fs::read_to_string(memory(&h.book)).unwrap(), "");
+        for (m, host) in [(&h.air, "the Air"), (&h.book, "its home")] {
+            m.team_memory(&noa.id).unwrap();
+            assert!(m.team_root().join(&noa.id).join("memory/log").is_dir(), "{host}");
+            assert!(!memory(m).exists(), "no MEMORY.md on {host}");
+        }
+        let prompt = crate::team_memory::prompt_section(&h.book.team_root().join(&noa.id), None, "2026-12-21", "2026-12-20");
+        assert!(!prompt.contains("MEMORY.md:") && !prompt.contains("cannot be read"), "{prompt}");
     }
 
     /// X127: with team sync on, a teammate's Memory tab lists what its

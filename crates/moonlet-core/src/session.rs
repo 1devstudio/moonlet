@@ -2045,7 +2045,7 @@ impl SessionManager {
     pub fn team_memory(&self, id: &str) -> Result<moonlet_proto::types::MemoryOverview> {
         let t = self.team.get(id).with_context(|| format!("no teammate {id}"))?;
         let (dir, shared) = self.teammate_dirs(&t)?;
-        crate::team_memory::ensure_on(&dir, &shared, self.is_home_of(&t))?;
+        crate::team_memory::ensure_on(&dir, &shared, self.team.is_synced(&t.workspace))?;
         let mut overview = crate::team_memory::overview(&dir);
         if self.team.is_synced(&t.workspace) {
             overview.not_synced = crate::team_folder::not_synced(&self.team_root(), &t.id, crate::account::now_ms());
@@ -2103,7 +2103,7 @@ impl SessionManager {
     fn share_team_file(&self, workspace: &str) {
         for mate in self.team.list().into_iter().filter(|m| m.workspace == workspace) {
             if let Ok((dir, shared)) = self.teammate_dirs(&mate) {
-                if let Err(e) = crate::team_memory::ensure_on(&dir, &shared, self.is_home_of(&mate)) {
+                if let Err(e) = crate::team_memory::ensure_on(&dir, &shared, self.team.is_synced(&mate.workspace)) {
                     tracing::warn!("memory of {}: {e:#}", mate.name);
                 }
             }
@@ -2255,7 +2255,7 @@ impl SessionManager {
                 let home = self.is_home_of(t);
                 // A teammate homed elsewhere whose `MEMORY.md` has not come
                 // yet has no night to keep.
-                let kept = crate::team_memory::ensure_on(dir, shared, home).and_then(|_| if home || dir.join("memory/MEMORY.md").exists() { crate::team_memory::snapshot(dir, &today) } else { Ok(()) });
+                let kept = crate::team_memory::ensure_on(dir, shared, synced).and_then(|_| if home || dir.join("memory/MEMORY.md").exists() { crate::team_memory::snapshot(dir, &today) } else { Ok(()) });
                 if let Err(e) = kept {
                     tracing::warn!("memory of {}: {e:#}; no copy was kept, so it is not asked to update its notes tonight", t.name);
                     unkept.insert(t.id.clone());
@@ -2342,7 +2342,7 @@ impl SessionManager {
     fn teammate_launch(&self, t: &Teammate, bin: &Path) -> Result<crate::design::agent::Launch> {
         self.set_cli(bin);
         let (dir, shared) = self.teammate_dirs(t)?;
-        crate::team_memory::ensure_on(&dir, &shared, self.is_home_of(t))?;
+        crate::team_memory::ensure_on(&dir, &shared, self.team.is_synced(&t.workspace))?;
         let projects: Vec<String> = self.projects_for_teammate(t).into_iter().map(|p| p.name).collect();
         let wiki = crate::team_memory::wiki_ready(&shared);
         let wiki_projects = self.workspace_project_names(&t.workspace);
