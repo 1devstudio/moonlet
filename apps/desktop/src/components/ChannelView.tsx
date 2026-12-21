@@ -17,7 +17,7 @@ import { END_LABEL, teamRows } from "../lib/team";
 import { openWiki, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
 import { Markdown } from "./AgentView";
 import { WorkspaceMark } from "./WorkspaceSwitcher";
-import { Button, IconButton } from "./ui";
+import { Button, IconButton, inputCls } from "./ui";
 
 /** A post's type as text and icon, never colour alone. */
 const KIND: Partial<Record<PostKind, { label: string; icon: ReactNode }>> = {
@@ -52,6 +52,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
   const [text, setText] = useState("");
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [panel, setPanel] = useState(true);
+  const [answering, setAnswering] = useState<{ post: string; text: string } | null>(null);
   const pinned = useChannels((s) => pinnedOf(s, host, id));
   const nameOf = (tid: string) => team.find((t) => t.id === tid)?.name ?? "A former teammate";
   const items = useMemo(() => feedItems(posts, filter, day), [posts, filter]);
@@ -192,13 +193,18 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                         ))}
                       </div>
                     )}
-                    {(acts.options.length > 0 || acts.decide) && (
+                    {(acts.options.length > 0 || acts.decide || acts.answer) && (
                       <div className="flex flex-wrap gap-1.5 pt-1">
                         {acts.options.map((o) => (
                           <Button key={o} size="sm" onClick={() => void answerPost(host, id, p.id, { option: o })}>
                             {o}
                           </Button>
                         ))}
+                        {acts.answer && answering?.post !== p.id && (
+                          <Button size="sm" variant="ghost" onClick={() => setAnswering({ post: p.id, text: "" })}>
+                            Answer…
+                          </Button>
+                        )}
                         {acts.decide && (
                           <>
                             <Button size="sm" variant="primary" onClick={() => void decidePost(host, id, p.id, true)}>
@@ -210,6 +216,21 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                           </>
                         )}
                       </div>
+                    )}
+                    {acts.answer && answering?.post === p.id && (
+                      <form
+                        className="flex items-center gap-2 pt-1"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          if (!answering.text.trim()) return;
+                          void answerPost(host, id, p.id, { text: answering.text }).then(() => setAnswering(null));
+                        }}
+                      >
+                        <input aria-label="Answer" autoFocus className={cx(inputCls, "flex-1")} value={answering.text} placeholder="Your answer" onChange={(e) => setAnswering({ post: p.id, text: e.target.value })} onKeyDown={(e) => e.key === "Escape" && setAnswering(null)} />
+                        <Button size="sm" variant="primary" type="submit" disabled={!answering.text.trim()}>
+                          Send
+                        </Button>
+                      </form>
                     )}
                     {outcome && <div className="ui-text-12 text-muted">{outcome}</div>}
                   </article>

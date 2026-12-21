@@ -18,7 +18,10 @@ interface ChannelsState {
   pinned: Record<string, ChannelPinned>;
 }
 
-export const useChannels = create<ChannelsState>(() => ({ rows: {}, open: null, posts: {}, pinned: {} }));
+// One store per page, as `store.ts`'s: a hot-reloaded copy would be empty.
+const g = globalThis as { __moonletChannels?: ReturnType<typeof makeChannels> };
+const makeChannels = () => create<ChannelsState>(() => ({ rows: {}, open: null, posts: {}, pinned: {} }));
+export const useChannels = (g.__moonletChannels ??= makeChannels());
 
 /** How many posts opening a channel reads. */
 const PAGE = 100;
