@@ -380,12 +380,22 @@ pub const FUTURE_MS: u64 = 5 * 60 * 1000;
 /// seen, and a change made twice between rounds is one version on top of
 /// what the head has (#828: a page made and edited before its first offer,
 /// a purge's page edited twice while away).
+///
+/// An empty file at a path `mine` holds no text of is no file at all, not
+/// an edit: such as the empty file a chat start makes as another host's
+/// text of it comes in. It is not offered, and the head's version is
+/// written over it. A file the head has seen with text and then emptied is
+/// an edit.
 pub fn detect(clock: &mut Log, now_ms: u64, mine: &Manifest, disk: &Disk) -> Manifest {
+    let empty = {
+        use sha2::{Digest, Sha256};
+        Blob(Sha256::digest(b"").into())
+    };
     let mut out = mine.clone();
     let paths: BTreeSet<&String> = mine.keys().chain(disk.keys()).collect();
     for path in paths {
         let had = mine.get(path);
-        let now = disk.get(path).copied();
+        let now = disk.get(path).copied().filter(|b| *b != empty || had.is_some_and(|v| v.blob.is_some()));
         if had.and_then(|v| v.blob) == now {
             continue;
         }
