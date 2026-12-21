@@ -515,11 +515,16 @@ fn remove_purged(place: &dyn FolderDisk, path: &str) -> anyhow::Result<()> {
 
 /// The days' copies of the folder in `place`, held while a purge takes
 /// pages out of them and out of the folder (X142 12): a copy made in
-/// between would keep a page for good.
-fn days_held(place: &dyn FolderDisk) -> anyhow::Result<crate::team_memory::HeldDays> {
+/// between would keep a page for good. None for a kind that keeps no days
+/// ([`FolderKind::keeps_days`](crate::synced_store::FolderKind::keeps_days)):
+/// it has no copy to take a file out of.
+fn days_held(place: &dyn FolderDisk, kind: &str) -> anyhow::Result<Option<crate::team_memory::HeldDays>> {
     use anyhow::Context;
+    if crate::synced_store::kind(kind).is_some_and(|k| !k.keeps_days) {
+        return Ok(None);
+    }
     let days = place.hold_days().context(PurgeStopped)?;
-    days.context("the wiki is being copied for its day, so a purge is carried out at the next round")
+    days.map(Some).context("the wiki is being copied for its day, so a purge is carried out at the next round")
 }
 
 /// The member side of the purges this host missed while away (Kevin B1),
@@ -548,13 +553,13 @@ pub fn apply_purges(mine: &mut Manifest, behind: &mut Behind, folder: &Folder, p
         if gone.is_empty() {
             return Ok(());
         }
-        let days = days_held(place);
+        let days = days_held(place, folder.kind);
         for path in &gone {
             remove_purged(place, path)?;
             went.push(path.clone());
         }
         // The wiki is rid of them whatever the days do.
-        let days = days?;
+        let Some(days) = days? else { return Ok(()) };
         gone.iter().try_for_each(|path| days.remove(path)).context(PurgeStopped)
     };
     let removed = remove();
@@ -640,9 +645,9 @@ fn purge_unnamed(m: &Member, folder: &Folder, named: &dyn Fn(&str) -> bool) -> a
             return Ok(());
         }
         if days.is_none() {
-            days = Some(days_held(place)?);
+            days = Some(days_held(place, folder.kind)?);
         }
-        days.iter().try_for_each(|d| d.remove(&path)).context(PurgeStopped)?;
+        days.iter().flatten().try_for_each(|d| d.remove(&path)).context(PurgeStopped)?;
         // Asked just before it is removed: one saved meanwhile stays.
         let Some(hash) = reached() else { return Ok(()) };
         remove_purged(place, &path)?;
