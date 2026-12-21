@@ -1831,11 +1831,18 @@ fn named(path: &str) -> Result<()> {
     Ok(())
 }
 
-/// The text of memory file `path`.
+/// The text of memory file `path`. A `MEMORY.md` not written yet, as on a
+/// teammate's hosts with team sync on, reads as empty text and no file is
+/// made: a save from it makes one. Any other file that cannot be read is
+/// an error.
 pub fn read(dir: &Path, path: &str) -> Result<String> {
     named(path)?;
     confined(&memory(dir), path)?;
-    read_in(&memory(dir), path).with_context(|| format!("no memory file {path}"))
+    match read_text(&memory(dir), path) {
+        Ok((text, _, _)) => Ok(text),
+        Err(Unread::Missing) if path == OWN => Ok(String::new()),
+        Err(_) => bail!("no memory file {path}"),
+    }
 }
 
 /// The `.md` files of folder `sub` of the memory folder `m`, by name, with
