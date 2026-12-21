@@ -104,6 +104,7 @@ impl TeamFolders {
     pub async fn put(&self, kind: &str, workspace: &str, account: impl FnOnce() -> Result<Account, RpcError>, join: impl FnOnce(&Log), from: String, members: BTreeSet<String>, pack: Vec<u8>) -> Result<(), RpcError> {
         self.with_folder(kind, workspace, account, join, move |held, a, now| {
             let folder = Folder { kind: held.kind.name, workspace: &held.workspace, is_file: &held.kind.is_file, members: &members, purges: &a.purges, live_cap: LIVE_CAP, store_cap: STORE_CAP, authors: &a.authors };
+            let before = held.head.clone();
             let got = receive(&held.store, &mut held.head, &folder, &from, &pack, &mut a.clock, now).map_err(|e| match e {
                 // A code of its own: the member then sends every page's text.
                 moonlet_core::synced_folder::Refused::MissingBlob => RpcError::new(LOST_TEXT, "the offer names a page's text this host does not hold"),
@@ -117,7 +118,13 @@ impl TeamFolders {
             }
             // A delete and a seen stamp past the 30 days kept leave the head.
             moonlet_core::synced_folder::prune(&mut held.head, now);
-            held.store.save_head(&held.head, now).map_err(internal)?;
+            // On the disk before the put is answered: one the head cannot
+            // be written for is refused and takes nothing, so no member
+            // ever holds a version a restart would not find.
+            if let Err(e) = held.store.keep_head(&held.head) {
+                held.head = before;
+                return Err(internal(e));
+            }
             Ok(())
         })
         .await
@@ -147,8 +154,13 @@ impl TeamFolders {
                 own_round(&mut member, own, head, &folder, &me, &mut a.clock, now)
             });
             let round = round.map_err(own_error)?;
+            // The round kept the head it took; what the prune drops is
+            // kept too, before a member fetches it.
+            let taken = head.clone();
             moonlet_core::synced_folder::prune(head, now);
-            store.save_head(head, now).map_err(internal)?;
+            if *head != taken {
+                store.keep_head(head).map_err(internal)?;
+            }
             Ok(round)
         })
         .await
@@ -263,17 +275,6 @@ impl TeamFolders {
             // Only a panic: the folder is loaded again from its files. Its
             // words never go out: they may name a page.
             Err(_) => Err(RpcError::new("internal", "the synced folder's request stopped early")),
-        }
-    }
-
-    /// Writes every head that waits for its second.
-    pub async fn flush(&self) {
-        let mut held = self.held.lock().await;
-        let now = moonlet_core::account::now_ms();
-        for h in held.values_mut() {
-            if let Err(e) = h.store.flush(now) {
-                tracing::warn!("a synced folder's head cannot be written: {e:#}");
-            }
         }
     }
 
@@ -1063,31 +1064,71 @@ mod tests {
         assert_eq!(day_of(b"not a bundle"), None);
     }
 
-    /// A request that fails keeps the folder the host holds: a head an
-    /// earlier put took, still waiting for its second, is written by the
-    /// next flush, not lost with the failed request (Kevin a500).
+    /// A put is answered only once the head that holds it is on the disk:
+    /// two puts within one second are both in the head a host starting
+    /// again reads, with no flush between.
     #[tokio::test]
-    async fn a_failed_request_keeps_the_head_an_earlier_put_left_waiting() {
+    async fn a_put_is_answered_only_once_its_head_is_on_the_disk() {
         let team = tempfile::tempdir().unwrap();
         let now = moonlet_core::account::now_ms();
         let account = || Ok(Account { team: team.path().to_path_buf(), workspaces: vec!["ws-1".into()], purges: Arc::new(Purges::default()), clock: Log::new("central"), authors: Default::default() });
         let members = BTreeSet::from(["lap".to_string()]);
         let folders = TeamFolders::default();
         folders.put("wiki", "ws-1", account, |_| {}, "lap".into(), members.clone(), page("team/a.md", "first", now, "lap")).await.unwrap();
-        // Within the second: this head waits for the next flush.
+        folders.put("wiki", "ws-1", account, |_| {}, "lap".into(), members, page("team/b.md", "second", now + 1, "lap")).await.unwrap();
+        let store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
+        let head = store.load(&mut Log::new("mini"), now, &Purges::default()).unwrap();
+        assert_eq!(head.files.keys().map(String::as_str).collect::<Vec<_>>(), ["team/a.md", "team/b.md"]);
+    }
+
+    /// A put whose head cannot be written is refused and takes nothing: a
+    /// fetch meanwhile is not given it, and the next put's head, written,
+    /// does not hold it.
+    #[tokio::test]
+    async fn a_put_whose_head_cannot_be_written_is_refused_and_takes_nothing() {
+        let team = tempfile::tempdir().unwrap();
+        let now = moonlet_core::account::now_ms();
+        let account = || Ok(Account { team: team.path().to_path_buf(), workspaces: vec!["ws-1".into()], purges: Arc::new(Purges::default()), clock: Log::new("central"), authors: Default::default() });
+        let members = BTreeSet::from(["lap".to_string()]);
+        let folders = TeamFolders::default();
+        folders.put("wiki", "ws-1", account, |_| {}, "lap".into(), members.clone(), page("team/a.md", "first", now, "lap")).await.unwrap();
+        let head_file = team.path().join(".store/wiki/ws-1/head.json");
+        std::fs::remove_file(&head_file).unwrap();
+        std::fs::create_dir_all(head_file.join("x")).unwrap();
+        assert!(folders.put("wiki", "ws-1", account, |_| {}, "lap".into(), members.clone(), page("team/b.md", "second", now + 1, "lap")).await.is_err());
+        let fetched = folders.fetch("wiki", "ws-1", account, |_| {}, BTreeSet::new()).await.unwrap();
+        let given = moonlet_core::synced_transfer::decode_bundle(&fetched).unwrap().manifest;
+        assert_eq!(given.keys().map(String::as_str).collect::<Vec<_>>(), ["team/a.md"]);
+        std::fs::remove_dir_all(&head_file).unwrap();
+        folders.put("wiki", "ws-1", account, |_| {}, "lap".into(), members, page("team/c.md", "third", now + 2, "lap")).await.unwrap();
+        let store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
+        let head = store.load(&mut Log::new("mini"), now, &Purges::default()).unwrap();
+        assert_eq!(head.files.keys().map(String::as_str).collect::<Vec<_>>(), ["team/a.md", "team/c.md"]);
+    }
+
+    /// A request that fails keeps the folder the host holds: what the
+    /// puts before it took stays in the head on the disk, not lost with
+    /// the failed request (Kevin a500).
+    #[tokio::test]
+    async fn a_failed_request_keeps_what_the_puts_before_it_took() {
+        let team = tempfile::tempdir().unwrap();
+        let now = moonlet_core::account::now_ms();
+        let account = || Ok(Account { team: team.path().to_path_buf(), workspaces: vec!["ws-1".into()], purges: Arc::new(Purges::default()), clock: Log::new("central"), authors: Default::default() });
+        let members = BTreeSet::from(["lap".to_string()]);
+        let folders = TeamFolders::default();
+        folders.put("wiki", "ws-1", account, |_| {}, "lap".into(), members.clone(), page("team/a.md", "first", now, "lap")).await.unwrap();
         folders.put("wiki", "ws-1", account, |_| {}, "lap".into(), members.clone(), page("team/b.md", "second", now + 1, "lap")).await.unwrap();
         assert!(folders.put("wiki", "ws-1", account, |_| {}, "lap".into(), members, b"not a bundle".to_vec()).await.is_err());
-        folders.flush().await;
         let store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
         let head = store.load(&mut Log::new("mini"), now, &Purges::default()).unwrap();
         assert_eq!(head.files.keys().map(String::as_str).collect::<Vec<_>>(), ["team/a.md", "team/b.md"]);
     }
 
     /// A purge that cannot be applied fails its request, and the folder
-    /// stays held: a head an earlier put left waiting is written by the
-    /// next flush (Kevin a500).
+    /// stays held: what the puts before it took stays in the head on the
+    /// disk (Kevin a500).
     #[tokio::test]
-    async fn a_purge_that_cannot_be_applied_keeps_the_head_an_earlier_put_left_waiting() {
+    async fn a_purge_that_cannot_be_applied_keeps_what_the_puts_before_it_took() {
         use moonlet_core::synced_folder::Purge;
         use moonlet_proto::types::Stamp;
         let team = tempfile::tempdir().unwrap();
@@ -1099,7 +1140,6 @@ mod tests {
         let members = BTreeSet::from(["lap".to_string()]);
         let folders = TeamFolders::default();
         folders.put("wiki", "ws-1", account(Purges::default()), |_| {}, "lap".into(), members.clone(), page("team/a.md", "first", now, "lap")).await.unwrap();
-        // Within the second: this head waits for the next flush.
         folders.put("wiki", "ws-1", account(Purges::default()), |_| {}, "lap".into(), members, page("team/b.md", "second", now + 1, "lap")).await.unwrap();
         let store_dir = team.path().join(".store/wiki/ws-1");
         let _ = std::fs::remove_file(store_dir.join("lock"));
@@ -1107,7 +1147,6 @@ mod tests {
         let purge = Purges::new([Purge::new("wiki", "ws-1", "team/gone.md", Stamp { ms: now, n: 0, member: "central".into() })]);
         assert!(folders.fetch("wiki", "ws-1", account(purge), |_| {}, BTreeSet::new()).await.is_err());
         std::fs::remove_dir_all(store_dir.join("lock")).unwrap();
-        folders.flush().await;
         let store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
         let head = store.load(&mut Log::new("mini"), now, &Purges::default()).unwrap();
         assert_eq!(head.files.keys().map(String::as_str).collect::<Vec<_>>(), ["team/a.md", "team/b.md"]);

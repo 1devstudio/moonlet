@@ -384,8 +384,22 @@ impl Store {
 }
 
 impl Store {
+    /// Writes `head` as `head.json` now, whole: what the central host
+    /// answers a member with, or keeps in its own record, is on its disk
+    /// first, so no member and no record is ever ahead of the head a
+    /// restart reads. A head that cannot be written is an error; nothing
+    /// waits to be written later.
+    pub fn keep_head(&mut self, head: &Head) -> Result<()> {
+        let _lock = self.lock()?;
+        crate::paths::write_whole(&self.dir.join("head.json"), &head_bytes(head)?, 0o600)?;
+        self.pending = None;
+        Ok(())
+    }
+
     /// Saves `head` as `head.json`, at most once a second: a save sooner
-    /// waits for the next one or for [`Self::flush`].
+    /// waits for the next one or for [`Self::flush`]. A member's own
+    /// record of what it took; the central host's head is written at once
+    /// ([`Self::keep_head`]).
     pub fn save_head(&mut self, head: &Head, now_ms: u64) -> Result<()> {
         if self.saved_at.is_some_and(|at| now_ms < at.saturating_add(1000)) {
             self.pending = Some(head.clone());
