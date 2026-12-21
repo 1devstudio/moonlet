@@ -1909,7 +1909,7 @@ impl SessionManager {
             drop(switch);
             return self.hire_synced(req);
         }
-        between_hire_check_and_write(&req.workspace);
+        between_check_and_write(LocalWrite::Hire, &req.workspace);
         let t = self.team.hire(req, new_id(), now_ms());
         drop(switch);
         let t = t?;
@@ -1931,6 +1931,8 @@ impl SessionManager {
         if self.team.is_synced(&now.workspace) {
             return self.update_synced(now, req, relaunch, bin);
         }
+        // As asked, for team sync turned on before the write below.
+        let asked = req.clone();
         if let Some(dirs) = req.write_dirs.take() {
             req.write_dirs = Some(self.checked_write_dirs(dirs, &now.write_dirs)?);
         }
@@ -1942,7 +1944,17 @@ impl SessionManager {
             self.teammate_launch(&now, bin).with_context(|| format!("{}'s chat cannot take the change, so nothing was saved", now.name))?;
         }
         let pausing = req.paused == Some(true) && !now.paused;
-        let t = self.team.update(req)?;
+        // Team sync turned on here meanwhile would put it on the log as it
+        // was: the edit goes there instead.
+        let switch = self.team_switch.lock().unwrap_or_else(|e| e.into_inner());
+        if self.team.is_synced(&now.workspace) {
+            drop(switch);
+            return self.update_synced(now, asked, relaunch, bin);
+        }
+        between_check_and_write(LocalWrite::Edit, &now.workspace);
+        let t = self.team.update(req);
+        drop(switch);
+        let t = t?;
         // Pausing stops the turn it is in the middle of, and drops the
         // messages that waited behind it: they would run as the next turn.
         if pausing {
@@ -2385,14 +2397,24 @@ impl SessionManager {
 
     /// Lets a teammate go and ends its chat. The sessions it started stay.
     pub fn let_go_teammate(&self, id: &str) -> Result<()> {
-        if self.team.get(id).is_some_and(|t| self.team.is_synced(&t.workspace)) {
+        // Team sync turned on here meanwhile would put it on the log as it
+        // was.
+        let switch = self.team_switch.lock().unwrap_or_else(|e| e.into_inner());
+        let workspace = self.team.get(id).map(|t| t.workspace);
+        if workspace.as_deref().is_some_and(|ws| self.team.is_synced(ws)) {
+            drop(switch);
             // Final on every host; its chat ends where it runs (X127).
             self.let_go_on_log(id)?;
             self.sync_team();
             return Ok(());
         }
         let chats = self.team.get(id).map(|t| self.chats_of(&t)).unwrap_or_default();
-        let t = self.team.let_go(id)?;
+        if let Some(ws) = &workspace {
+            between_check_and_write(LocalWrite::LetGo, ws);
+        }
+        let t = self.team.let_go(id);
+        drop(switch);
+        let t = t?;
         // Out of its channels, each told (ADR 0017); an archived one just
         // keeps its record.
         for c in self.channels.remove_teammate(id).unwrap_or_default() {
@@ -5577,36 +5599,45 @@ impl Drop for Unmade {
     }
 }
 
-/// A test's step in a hire in workspace `.0`, between the check of its
-/// team sync and its write here.
-#[cfg(test)]
-type HireStep = (String, Box<dyn FnOnce() + Send>);
-
-#[cfg(test)]
-static BETWEEN_HIRE_CHECK_AND_WRITE: std::sync::Mutex<Vec<HireStep>> = std::sync::Mutex::new(Vec::new());
-
-/// Runs a test's step for a hire in `workspace` between the check of its
-/// team sync and its write, so a test can bring the switch in there
-/// deterministically; nothing outside tests.
-#[cfg(test)]
-pub(crate) fn between_hire_check_and_write_runs(workspace: &str, step: impl FnOnce() + Send + 'static) {
-    BETWEEN_HIRE_CHECK_AND_WRITE.lock().unwrap().push((workspace.to_string(), Box::new(step)));
+/// A change made to the team on this host alone while its workspace's
+/// team is not synced: checked for team sync, then written here.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LocalWrite {
+    Hire,
+    Edit,
+    LetGo,
 }
 
-fn between_hire_check_and_write(workspace: &str) {
+/// A test's step in a [`LocalWrite`] in workspace `.1`, between the check
+/// of its team sync and its write here.
+#[cfg(test)]
+type WriteStep = (LocalWrite, String, Box<dyn FnOnce() + Send>);
+
+#[cfg(test)]
+static BETWEEN_CHECK_AND_WRITE: std::sync::Mutex<Vec<WriteStep>> = std::sync::Mutex::new(Vec::new());
+
+/// Runs a test's step for the next `write` in `workspace` between the
+/// check of its team sync and its write, so a test can bring the switch in
+/// there deterministically; nothing outside tests.
+#[cfg(test)]
+pub(crate) fn between_check_and_write_runs(write: LocalWrite, workspace: &str, step: impl FnOnce() + Send + 'static) {
+    BETWEEN_CHECK_AND_WRITE.lock().unwrap().push((write, workspace.to_string(), Box::new(step)));
+}
+
+fn between_check_and_write(write: LocalWrite, workspace: &str) {
     #[cfg(test)]
     {
         let step = {
-            let mut steps = BETWEEN_HIRE_CHECK_AND_WRITE.lock().unwrap();
-            let at = steps.iter().position(|(ws, _)| ws == workspace);
-            at.map(|i| steps.remove(i).1)
+            let mut steps = BETWEEN_CHECK_AND_WRITE.lock().unwrap();
+            let at = steps.iter().position(|(w, ws, _)| *w == write && ws == workspace);
+            at.map(|i| steps.remove(i).2)
         };
         if let Some(step) = step {
             step();
         }
     }
     #[cfg(not(test))]
-    let _ = workspace;
+    let _ = (write, workspace);
 }
 
 /// A test's hold on the removal of a session not made in a repository:

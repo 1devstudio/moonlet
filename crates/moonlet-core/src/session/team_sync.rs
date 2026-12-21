@@ -462,19 +462,7 @@ mod tests {
     async fn a_hire_under_way_as_the_switch_reaches_its_host_still_goes_on_the_log() {
         let h = hosts().await;
         h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
-        let switch: Arc<Mutex<Option<std::thread::JoinHandle<()>>>> = Arc::default();
-        let (book, mini, held) = (h.book.clone(), h.mini.clone(), switch.clone());
-        crate::session::between_hire_check_and_write_runs(&ws(&h.book), move || {
-            let comes = std::thread::spawn(move || {
-                book.apply_account(mini.account_changes_for(&book.account_version()));
-            });
-            // Taken in now, unless the hire holds it back until it is done.
-            let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
-            while !comes.is_finished() && std::time::Instant::now() < until {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            *held.lock().unwrap() = Some(comes);
-        });
+        let switch = switch_reaches_book_during(&h, crate::session::LocalWrite::Hire);
         let mira = hire(&h.book, "Mira");
         switch.lock().unwrap().take().expect("the switch came during the hire").join().unwrap();
         h.sync();
@@ -482,6 +470,89 @@ mod tests {
             let listed: Vec<(String, Option<String>)> = m.list_team().into_iter().map(|t| (t.id, t.home)).collect();
             assert_eq!(listed, [(mira.id.clone(), Some("book".to_string()))]);
         }
+    }
+
+    /// X127, the first write: the MacBook lets Mira go while its team is
+    /// not synced, and the switch reaches it from its link while the
+    /// let-go is under way, between the check of team sync and the
+    /// let-go's write. The let-go is final on every host: none lists her,
+    /// then or after every host takes the team from the log again. Before,
+    /// the switch's first write put her on the log as she still was, and
+    /// every host listed her.
+    #[tokio::test]
+    async fn a_let_go_under_way_as_the_switch_reaches_its_host_is_final_on_every_host() {
+        let h = hosts().await;
+        let mira = hire(&h.book, "Mira");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        let switch = switch_reaches_book_during(&h, crate::session::LocalWrite::LetGo);
+        h.book.let_go_teammate(&mira.id).unwrap();
+        switch.lock().unwrap().take().expect("the switch came during the let-go").join().unwrap();
+        h.sync();
+        for m in h.all() {
+            assert_eq!(m.list_team().into_iter().map(|t| t.id).collect::<Vec<_>>(), Vec::<String>::new());
+        }
+        for m in h.all() {
+            m.sync_team();
+        }
+        h.sync();
+        for m in h.all() {
+            assert_eq!(m.list_team().into_iter().map(|t| t.id).collect::<Vec<_>>(), Vec::<String>::new());
+        }
+    }
+
+    /// X127, the first write: the MacBook edits Mira, whose chat runs
+    /// there, while its team is not synced, and the switch reaches it from
+    /// its link while the edit is under way, between the check of team
+    /// sync and the edit's write. The edit is on the log and every host
+    /// lists it. Her MEMORY.md on her home keeps its text, and no host
+    /// holds an empty one. Before, the switch's first write put her on the
+    /// log as she was before the edit, and the edit stayed on the MacBook.
+    #[tokio::test]
+    async fn an_edit_under_way_as_the_switch_reaches_its_host_goes_on_the_log() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        let mira = hire(&h.book, "Mira");
+        put(&h.book, &format!("{}/memory/MEMORY.md", mira.id), "- Prefers short PRs.\n");
+        h.book.teammate_chat(&mira.id, bin).unwrap();
+        wait_until("its agent starts", || starts(&h.book, &mira.id).len() == 1).await;
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        let switch = switch_reaches_book_during(&h, crate::session::LocalWrite::Edit);
+        // Its chat's restart meets the switch, which stops the chat until
+        // the central host confirms her home: either way the edit is saved.
+        let _ = h.book.update_teammate(TeamUpdate { id: mira.id.clone(), role: Some("QA lead".into()), connectors: Some(vec!["linear".into()]), ..Default::default() }, bin);
+        switch.lock().unwrap().take().expect("the switch came during the edit").join().unwrap();
+        h.sync();
+        for m in h.all() {
+            let listed: Vec<(String, String, Vec<String>, Option<String>)> = m.list_team().into_iter().map(|t| (t.id, t.role, t.connectors, t.home)).collect();
+            assert_eq!(listed, [(mira.id.clone(), "QA lead".to_string(), vec!["linear".to_string()], Some("book".to_string()))]);
+        }
+        assert_eq!(read(&h.book, &format!("{}/memory/MEMORY.md", mira.id)).as_deref(), Some("- Prefers short PRs.\n"));
+        for m in h.all() {
+            assert_ne!(read(m, &format!("{}/memory/MEMORY.md", mira.id)).as_deref(), Some(""), "an empty MEMORY.md");
+        }
+    }
+
+    /// Brings the switch the central host turned on to the MacBook, on a
+    /// thread of its own, during the MacBook's next `write`, between its
+    /// check of team sync and its write: taken in at once, unless the
+    /// write holds it back until it is done. Gives the thread.
+    fn switch_reaches_book_during(h: &Hosts, write: crate::session::LocalWrite) -> Arc<Mutex<Option<std::thread::JoinHandle<()>>>> {
+        let switch: Arc<Mutex<Option<std::thread::JoinHandle<()>>>> = Arc::default();
+        let (book, mini, held) = (h.book.clone(), h.mini.clone(), switch.clone());
+        // A chat it stops ends on the test's runtime, as on the daemon's.
+        let runtime = tokio::runtime::Handle::current();
+        crate::session::between_check_and_write_runs(write, &ws(&h.book), move || {
+            let comes = std::thread::spawn(move || {
+                let _on = runtime.enter();
+                book.apply_account(mini.account_changes_for(&book.account_version()));
+            });
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            while !comes.is_finished() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            *held.lock().unwrap() = Some(comes);
+        });
+        switch
     }
 
     /// Three at night three days on, in UTC, with its day and the day before.
