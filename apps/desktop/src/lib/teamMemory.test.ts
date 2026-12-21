@@ -282,4 +282,13 @@ describe("purging a file of a teammate's synced folder (X127)", () => {
       "This removes TEAM.md from the team folder on every host, along with its set-aside copies. Changes to it that other hosts haven't synced yet are removed too, and no copy is kept. It can't be undone.",
     );
   });
+
+  it("says that MEMORY.md's nightly copies keep its text, and says nothing of them for a note", () => {
+    expect(teamFilePurge(synced, central, "MEMORY.md")?.ask.message).toBe(
+      "This removes the file from Mira's folder on every host, along with its set-aside copies. Changes to it that other hosts haven't synced yet are removed too, and no copy is kept. It can't be undone.\n\nIts nightly copies keep what it held until each is purged on its own or ages out after 30 nights.",
+    );
+    expect(teamFilePurge(synced, central, "notes/releases.md")?.ask.message).toBe(
+      "This removes the file from Mira's folder on every host, along with its set-aside copies. Changes to it that other hosts haven't synced yet are removed too, and no copy is kept. It can't be undone.",
+    );
+  });
 });

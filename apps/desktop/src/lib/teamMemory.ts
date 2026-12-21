@@ -172,17 +172,19 @@ export const takesClickOn = (last: MainLabel | null, path: string, now: number):
  *  it, from its synced folder on every host (X127): its params, by the
  *  file's path in the team folder (`TEAM.md` is the workspace's), and what
  *  is asked first. Only the central host purges (`account.central` is
- *  null there), and only a synced teammate's files: null otherwise. */
+ *  null there), and only a synced teammate's files: null otherwise. A purge
+ *  of `MEMORY.md` leaves its nightly copies in `history/`, so it says so. */
 export function teamFilePurge(t: Pick<Teammate, "id" | "name" | "workspace" | "home" | "home_wait">, account: Pick<AccountInfo, "central"> | undefined, path: string): { params: TeamPurgeFolder; ask: ConfirmOptions } | null {
   if (!account || account.central !== null || !isSynced(t)) return null;
   const team = path === "TEAM.md";
   const where = team ? "This removes TEAM.md from the team folder on every host" : `This removes the file from ${t.name}'s folder on every host`;
   const log = path.startsWith("log/") ? "\n\nA line deleted from a day log comes back from the other hosts: purge the day to remove a secret written in it." : "";
+  const nights = path === "MEMORY.md" ? "\n\nIts nightly copies keep what it held until each is purged on its own or ages out after 30 nights." : "";
   return {
     params: { kind: "team", workspace: t.workspace, path: team ? "TEAM.md" : `${t.id}/memory/${path}` },
     ask: {
       title: team ? "Purge TEAM.md?" : `Purge ${path} of ${t.name}?`,
-      message: `${where}, along with its set-aside copies. Changes to it that other hosts haven't synced yet are removed too, and no copy is kept. It can't be undone.${log}`,
+      message: `${where}, along with its set-aside copies. Changes to it that other hosts haven't synced yet are removed too, and no copy is kept. It can't be undone.${log}${nights}`,
       action: "Purge file",
       variant: "danger",
       start: "cancel",
