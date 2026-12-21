@@ -43,7 +43,10 @@ const stop = () => {
 
 describe("team across two hosts", () => {
   let ws = "";
+  // The link's host: the central host's network name, for the Hosts selectors.
   let name = "";
+  // The central host's own name on the account, as its `worker.settings` lists it first.
+  let centralName = "";
   let shared = { workspaces: [] as string[], sections: [] as string[] };
 
   before(() => {
@@ -73,6 +76,7 @@ describe("team across two hosts", () => {
     // A fixed port, so it is found again after a restart.
     fs.writeFileSync(path.join(home, "mobile.json"), '{ "enabled": true, "port": 47392 }\n');
     start();
+    centralName = (await centralRpc<{ name: string }[]>("worker.settings"))[0].name;
     const link = await pairingLink(sock, env);
     name = new URL(link).searchParams.get("host")!;
     const host = `//*[@data-setting="host-${name}"]`;
@@ -94,19 +98,19 @@ describe("team across two hosts", () => {
     // This Mac lists it, as one that runs on the central host.
     await browser.waitUntil(async () => (await appRpc<Teammate[]>("team.list")).some((t) => t.name === "Wren"), { timeout: 60_000, timeoutMsg: "the teammate never reached this Mac" });
     const wren = (await appRpc<Teammate[]>("team.list")).find((t) => t.name === "Wren")!;
-    expect([wren.runs_here, wren.home_name]).toEqual([false, name]);
+    expect([wren.runs_here, wren.home_name]).toEqual([false, centralName]);
 
     await expect($(teamRow("Wren"))).toBeDisplayed({ wait: 30_000 });
     await expect($(teamRow("Wren"))).toHaveText(expect.stringContaining("Docs"));
     await $(teamRow("Wren")).click();
     await expect($('//header[@aria-label="Teammate"]//h1')).toHaveText("Wren");
     // Its chat is not started here: the page says where it runs.
-    await expect($(sel.text(`Runs on ${name}`))).toBeDisplayed({ wait: 30_000 });
+    await expect($(sel.text(`Runs on ${centralName}`))).toBeDisplayed({ wait: 30_000 });
     await expect($(sel.text("Starting Wren…"))).not.toExist();
 
     // The team overview says the same, on the teammate's row.
     await $('//section[@aria-label="Team"]//button[@title="Team overview"]').click();
-    await expect($(overviewRow("Wren"))).toHaveText(expect.stringContaining(`Runs on ${name}`), { wait: 30_000 });
+    await expect($(overviewRow("Wren"))).toHaveText(expect.stringContaining(`Runs on ${centralName}`), { wait: 30_000 });
   });
 
   it("lists a teammate hired on this Mac on the central host, with this Mac as its home", async function () {
