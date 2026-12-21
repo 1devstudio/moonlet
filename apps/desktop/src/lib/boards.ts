@@ -393,9 +393,15 @@ export const NO_STATUS = "No Status";
  * Display only: the tracker still gets the status as it names it.
  */
 export function statusLabel(name: string): string {
-  const mixed = /[a-z]/.test(name);
-  const keep = (w: string) => w === w.toUpperCase() && (mixed ? w.length <= 4 : ACRONYMS.has(w));
-  return name.replace(/[^\s/-]+/g, (w) => (keep(w) ? w : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()));
+  const mixed = /\p{Ll}/u.test(name);
+  const word = (w: string) => {
+    const first = w.charAt(0).toUpperCase();
+    // A word with its own small letters (GitHub, iOS) keeps them.
+    if (w !== w.toUpperCase()) return first + w.slice(1);
+    return (mixed ? w.length <= 4 : ACRONYMS.has(w)) ? w : first + w.slice(1).toLowerCase();
+  };
+  // Words are runs of letters, digits and apostrophes: "(external)", "IN_PROGRESS" and "won't" split as a reader would.
+  return name.replace(/[\p{L}\p{N}'’]+/gu, word);
 }
 
 /** Acronyms trackers use in status names, kept in capitals in an all-caps name. */

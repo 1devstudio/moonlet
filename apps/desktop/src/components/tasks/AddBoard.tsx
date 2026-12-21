@@ -571,7 +571,7 @@ export function AddBoardDialog({ host, workspace, boardId, connection, build: fi
                         <div key={t.key} className="mt-1 flex items-center gap-3 pl-5 ui-text-12.5">
                           <span className="w-[90px] shrink-0 truncate font-mono text-faint">{t.key}</span>
                           <span className="min-w-0 flex-1 truncate text-muted">{t.title}</span>
-                          <span className="text-faint">{t.tracker?.state ? statusLabel(t.tracker.state) : t.column === "open" ? "Open" : "Closed"}</span>
+                          <span className="text-faint">{t.tracker?.state != null ? statusLabel(t.tracker.state) : t.column === "open" ? "Open" : "Closed"}</span>
                         </div>
                       ))}
                     </>

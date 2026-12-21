@@ -570,6 +570,15 @@ describe("statusLabel (a status, column or State menu name in Title Case)", () =
     expect(statusLabel("to-do")).toBe("To-Do");
     expect(statusLabel("blocked/on hold")).toBe("Blocked/On Hold");
   });
+  it("keeps a word's own capitals after its first letter", () => {
+    expect(statusLabel("Waiting on GitHub")).toBe("Waiting On GitHub");
+    expect(statusLabel("iOS review")).toBe("IOS Review");
+  });
+  it("capitalizes a word after a bracket or underscore, not after an apostrophe", () => {
+    expect(statusLabel("Blocked (external)")).toBe("Blocked (External)");
+    expect(statusLabel("IN_PROGRESS")).toBe("In_Progress");
+    expect(statusLabel("won't do")).toBe("Won't Do");
+  });
   it("leaves an already Title Case name as it is", () => {
     expect(statusLabel("No Status")).toBe("No Status");
     expect(statusLabel("")).toBe("");
