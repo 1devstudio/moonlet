@@ -55,6 +55,13 @@ export function inviteOptions(team: readonly Teammate[], ws: string, projects: s
   return team.filter((t) => t.workspace === ws && (t.all_projects || projects.some((p) => t.project_ids.includes(p))));
 }
 
+/** The Invite menu of a channel in `projects`: the workspace's teammates, those already in it checked, the ones that may work in none of its projects greyed with why. */
+export function inviteMenu(team: readonly Teammate[], ws: string, projects: string[], known: Pick<Project, "id" | "name">[], invited: readonly string[]): { id: string; name: string; checked: boolean; why: string | null }[] {
+  const allowed = new Set(inviteOptions(team, ws, projects).map((t) => t.id));
+  const names = projects.map((id) => known.find((p) => p.id === id)?.name ?? id).join(" or ");
+  return team.filter((t) => t.workspace === ws).map((t) => ({ id: t.id, name: t.name, checked: invited.includes(t.id), why: allowed.has(t.id) ? null : `Can't work in ${names}` }));
+}
+
 /** What `channel.create` gets from form `f`, or why it cannot be sent yet. */
 export function createParams(ws: string, f: ChannelForm, team: readonly Teammate[]): { ok: true; params: { workspace: string; name: string; projects: string[]; goal: string; teammates: string[]; task: string | null } } | { ok: false; why: string } {
   const name = f.name.trim();

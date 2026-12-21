@@ -149,6 +149,11 @@ export async function setGoal(host: string, id: string, goal: string) {
   await rpc(host, M.channelUpdate, { id, goal: goal.trim() }).catch(errorToast);
 }
 
+/** Sets who is in a channel: invites the new ones, removes the dropped ones (X146). */
+export async function setTeammates(host: string, id: string, teammates: string[]) {
+  await rpc(host, M.channelUpdate, { id, teammates }).catch(errorToast);
+}
+
 /** Creates a channel and opens it; whether it was made. */
 export async function createChannel(host: string, params: { workspace: string; name: string; projects: string[]; goal: string; teammates: string[]; task: string | null }): Promise<boolean> {
   try {

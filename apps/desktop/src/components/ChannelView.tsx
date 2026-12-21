@@ -3,13 +3,14 @@
 import { CheckCircle2, ChevronDown, ChevronRight, CircleAlert, Hash, HelpCircle, MessageSquare, Moon, Pencil, Send, ArrowRightLeft, Gavel } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import { type FeedFilter, feedItems, filterNote, foldLabel, postActions, postOutcome } from "../lib/channelFeed";
-import { channelsOf, answerPost, decidePost, pinnedOf, postsOf, sendPost, setGoal, useChannels } from "../lib/channelStore";
+import { channelsOf, answerPost, decidePost, pinnedOf, postsOf, sendPost, setGoal, setTeammates, useChannels } from "../lib/channelStore";
 import { pinnedGroups } from "../lib/channelPinned";
 import { wakeLine } from "../lib/channelWakes";
 import { cx } from "../lib/cx";
 import type { Post, PostKind } from "../lib/protocol";
 import { selectSession, sessionState, useStore } from "../lib/store";
-import { channelSessions, type ChannelSessionRow } from "../lib/channels";
+import { channelSessions, inviteMenu, type ChannelSessionRow } from "../lib/channels";
+import { Menu } from "./Menu";
 import type { Session } from "../lib/protocol";
 import { useShallow } from "zustand/react/shallow";
 import { END_LABEL, teamRows } from "../lib/team";
@@ -83,6 +84,21 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
             </span>
           ))}
         </span>
+        {!archived && (
+          <Menu
+            width={260}
+            items={[
+              ...inviteMenu(team, c.workspace, c.projects, projects, c.teammates).map((t) => ({ label: t.name, checked: t.checked, disabled: t.checked ? undefined : (t.why ?? undefined), onSelect: () => void setTeammates(host, id, t.checked ? c.teammates.filter((x) => x !== t.id) : [...c.teammates, t.id]) })),
+              { kind: "divider" as const },
+              { label: "Hire a teammate…", onSelect: () => useStore.setState({ dialog: { kind: "hire", host, workspace: c.workspace } }) },
+            ]}
+            trigger={(open) => (
+              <Button size="sm" variant="ghost" aria-haspopup="menu" className="no-drag" onClick={open}>
+                Invite
+              </Button>
+            )}
+          />
+        )}
         <Button size="sm" variant="ghost" aria-pressed={panel} className="no-drag" onClick={() => setPanel(!panel)}>
           Panel
         </Button>

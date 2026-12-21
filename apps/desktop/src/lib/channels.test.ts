@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { channelRowView, channelSessionMark, channelSessions, createParams, inviteOptions, sidebarChannels } from "./channels";
+import { channelRowView, channelSessionMark, channelSessions, createParams, inviteMenu, inviteOptions, sidebarChannels } from "./channels";
 import type { AgentState, ChannelRow, Project, Session, Teammate } from "./protocol";
 
 const p = (id: string, name: string): Project => ({ id, name, path: `/${name}`, base_branch: "main" });
@@ -101,5 +101,24 @@ describe("channels in the sidebar (X146)", () => {
     ]);
     expect(channelSessions([], "c1", projects, (id) => id, state).summary).toBe("No sessions yet");
     expect(channelSessions([sessions[1]], "c1", projects, (id) => names[id] ?? id, state).summary).toBe("1 session in 1 project · 1 teammate");
+  });
+});
+
+describe("Invite (X146)", () => {
+  it("the channel's teammates checked, the ones that can't work there greyed", () => {
+    const mate = (id: string, name: string, all: boolean, ids: string[] = [], workspace = "personal") => ({ id, name, workspace, all_projects: all, project_ids: ids }) as unknown as Teammate;
+    const team = [mate("bob", "Bob", true), mate("noa", "Noa", false, ["b"]), mate("ida", "Ida", false, ["c"]), mate("zed", "Zed", true, [], "other")];
+    const projects = [p("a", "jaunt"), p("b", "reblnc")];
+    expect(inviteMenu(team, "personal", ["a"], projects, ["bob"])).toEqual([
+      { id: "bob", name: "Bob", checked: true, why: null },
+      { id: "noa", name: "Noa", checked: false, why: "Can't work in jaunt" },
+      { id: "ida", name: "Ida", checked: false, why: "Can't work in jaunt" },
+    ]);
+    // Two projects: may work in either.
+    expect(inviteMenu(team, "personal", ["a", "b"], projects, ["bob", "noa"]).map((t) => [t.name, t.checked, t.why])).toEqual([
+      ["Bob", true, null],
+      ["Noa", true, null],
+      ["Ida", false, "Can't work in jaunt or reblnc"],
+    ]);
   });
 });
