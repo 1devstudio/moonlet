@@ -1896,10 +1896,16 @@ impl SessionManager {
     pub fn hire_teammate(&self, req: TeamHire) -> Result<Teammate> {
         crate::chat::check_mode(req.mode.as_deref())?;
         self.check_team_projects(&req.workspace, &req.project_ids)?;
+        // Team sync turned on here meanwhile would miss this hire.
+        let switch = team_sync::TEAM_SWITCH.lock().unwrap_or_else(|e| e.into_inner());
         if self.team.is_synced(&req.workspace) {
+            drop(switch);
             return self.hire_synced(req);
         }
-        let t = self.team.hire(req, new_id(), now_ms())?;
+        between_hire_check_and_write(&req.workspace);
+        let t = self.team.hire(req, new_id(), now_ms());
+        drop(switch);
+        let t = t?;
         self.emit_team();
         Ok(t)
     }
@@ -5562,6 +5568,38 @@ impl Drop for Unmade {
             ),
         }
     }
+}
+
+/// A test's step in a hire in workspace `.0`, between the check of its
+/// team sync and its write here.
+#[cfg(test)]
+type HireStep = (String, Box<dyn FnOnce() + Send>);
+
+#[cfg(test)]
+static BETWEEN_HIRE_CHECK_AND_WRITE: std::sync::Mutex<Vec<HireStep>> = std::sync::Mutex::new(Vec::new());
+
+/// Runs a test's step for a hire in `workspace` between the check of its
+/// team sync and its write, so a test can bring the switch in there
+/// deterministically; nothing outside tests.
+#[cfg(test)]
+pub(crate) fn between_hire_check_and_write_runs(workspace: &str, step: impl FnOnce() + Send + 'static) {
+    BETWEEN_HIRE_CHECK_AND_WRITE.lock().unwrap().push((workspace.to_string(), Box::new(step)));
+}
+
+fn between_hire_check_and_write(workspace: &str) {
+    #[cfg(test)]
+    {
+        let step = {
+            let mut steps = BETWEEN_HIRE_CHECK_AND_WRITE.lock().unwrap();
+            let at = steps.iter().position(|(ws, _)| ws == workspace);
+            at.map(|i| steps.remove(i).1)
+        };
+        if let Some(step) = step {
+            step();
+        }
+    }
+    #[cfg(not(test))]
+    let _ = workspace;
 }
 
 /// A test's hold on the removal of a session not made in a repository:

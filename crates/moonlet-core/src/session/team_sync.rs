@@ -5,6 +5,12 @@ use super::*;
 use moonlet_proto::types::HomeWait;
 use serde_json::json;
 
+/// Held while the team is taken from the log, one at a time, and by a
+/// hire made here from its check of team sync to its write: a switch that
+/// reaches this host during a hire waits for it, so the switch's first
+/// write takes the new teammate too (X127).
+pub(super) static TEAM_SWITCH: Mutex<()> = Mutex::new(());
+
 /// The record kinds whose changes can change the team as team sync reads
 /// it: the team's own, the switch, the referee that makes access count,
 /// the workspaces a teammate belongs to, and where each runs.
@@ -29,8 +35,7 @@ impl SessionManager {
     /// Takes the team from the log as [`Self::sync_team`] says. Returns the
     /// team as it was before, and this host's worker id, when it changed.
     fn team_from_log(&self) -> Option<(Vec<Teammate>, String)> {
-        static ONE: Mutex<()> = Mutex::new(());
-        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = TEAM_SWITCH.lock().unwrap_or_else(|e| e.into_inner());
         let (on, me) = self.team_sync_on()?;
         let live: BTreeSet<String> = self.list_workspaces().into_iter().map(|w| w.id).collect();
         let mut synced: BTreeSet<String> = on.intersection(&live).cloned().collect();
@@ -451,6 +456,38 @@ mod tests {
         }
         h.sync();
         assert_eq!(counts(&h), before);
+    }
+
+    /// X127, the first write: the switch reaches the MacBook from its link
+    /// while a hire there is under way, between the check of team sync and
+    /// the hire's write. The hire still goes on the log, with the MacBook
+    /// as its home, and every host lists it. Before, the switch's first
+    /// write ran with no Mira to write, and her hire was then kept on the
+    /// MacBook alone, never sent.
+    #[tokio::test]
+    async fn a_hire_under_way_as_the_switch_reaches_its_host_still_goes_on_the_log() {
+        let h = hosts().await;
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        let switch: Arc<Mutex<Option<std::thread::JoinHandle<()>>>> = Arc::default();
+        let (book, mini, held) = (h.book.clone(), h.mini.clone(), switch.clone());
+        crate::session::between_hire_check_and_write_runs(&ws(&h.book), move || {
+            let comes = std::thread::spawn(move || {
+                book.apply_account(mini.account_changes_for(&book.account_version()));
+            });
+            // Taken in now, unless the hire holds it back until it is done.
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            while !comes.is_finished() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            *held.lock().unwrap() = Some(comes);
+        });
+        let mira = hire(&h.book, "Mira");
+        switch.lock().unwrap().take().expect("the switch came during the hire").join().unwrap();
+        h.sync();
+        for m in h.all() {
+            let listed: Vec<(String, Option<String>)> = m.list_team().into_iter().map(|t| (t.id, t.home)).collect();
+            assert_eq!(listed, [(mira.id.clone(), Some("book".to_string()))]);
+        }
     }
 
     /// Three at night three days on, in UTC, with its day and the day before.
