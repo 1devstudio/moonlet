@@ -102,6 +102,12 @@ fn set_asides(d: &Daemon, mira: &Teammate) -> Vec<String> {
     names
 }
 
+/// How many offers of a round the central host `d` has answered, from its
+/// log.
+fn offers_answered(d: &Daemon) -> usize {
+    std::fs::read_to_string(d.home.path().join("logs/moonletd.log")).unwrap_or_default().matches("method=\"folder.offer\"").count()
+}
+
 /// The marker line at the top of a file with a copy set aside, as X142 7a
 /// words it for a teammate's folder.
 fn marker(copy: &str) -> String {
@@ -141,8 +147,22 @@ async fn a_teammates_memory_and_notes_go_round_and_nothing_off_its_list_leaves_i
 /// line at its top, on the MacBook from its next round.
 #[tokio::test]
 async fn a_mac_asleep_through_changes_catches_up_on_wake_and_memory_md_changed_on_two_is_set_aside() {
-    let (mini, book, mut air, mira) = account(SLOW).await;
+    let (mini, mut book, mut air, mira) = account(SLOW).await;
+    // The rounds the hosts' start and links began are over, so none of
+    // them carries what follows by chance.
+    within(GOES_ROUND_WITHIN, "every round done", || async {
+        let before = offers_answered(&mini);
+        tokio::time::sleep(PAST_THE_NEXT_ROUNDS).await;
+        offers_answered(&mini) == before
+    })
+    .await;
+    // With every timer ten minutes away, a host's start begins the rounds
+    // that bring the Air her MEMORY.md: the MacBook's sends it, as its
+    // folder may be newer than its watch, and the Air's takes it.
     put(&book, &mira, "memory/MEMORY.md", "- Prefers short PRs.\n");
+    book.restart().await;
+    within(GOES_ROUND_WITHIN, "MEMORY.md on the central host", || async { text(&mini, &mira, "memory/MEMORY.md").is_some() }).await;
+    air.restart().await;
     within(GOES_ROUND_WITHIN, "MEMORY.md on the Air", || async { text(&air, &mira, "memory/MEMORY.md").is_some() }).await;
 
     air.stop();
