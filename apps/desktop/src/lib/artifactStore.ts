@@ -56,9 +56,23 @@ export const chipsOf = (s: ArtifactState, host: string, session: string): Artifa
 
 const sameChip = (a: Pick<ArtifactChip, "host" | "id">, b: Pick<ArtifactChip, "host" | "id">) => a.host === b.host && a.id === b.id;
 
+/** Drops what was picked in a chat with no session once it closes: the
+ *  daemon may give its id to another chat after a restart. */
+let watchingChats = false;
+function watchClosedChats() {
+  if (watchingChats) return;
+  watchingChats = true;
+  void onDaemonEvent((e) => {
+    if (e.name !== EV.terminalRemoved) return;
+    const key = chipKey(e.host, referrerOf("", (e.data as { id: number }).id));
+    useArtifacts.setState((s) => (s.chips[key] ? { chips: { ...s.chips, [key]: undefined } } : s));
+  });
+}
+
 /** Picks an artifact for a session's next message; once is enough. The
  *  same id listed from two Macs is two artifacts. */
 export function addChip(host: string, session: string, chip: ArtifactChip) {
+  watchClosedChats();
   useArtifacts.setState((s) => {
     const have = chipsOf(s, host, session);
     if (have.some((c) => sameChip(c, chip))) return s;

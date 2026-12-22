@@ -204,6 +204,16 @@ export function withArtifactLines(text: string, lines: string[]): string {
   return text.trim() ? `${lines.join("\n")}\n\n${text}` : lines.join("\n");
 }
 
+/** A message's artifact lines, from `withArtifactLines`, and the text after
+ *  them; no lines for a message sent with no artifact. */
+export function splitArtifactLines(message: string): { lines: string[]; text: string } {
+  const all = message.split("\n");
+  const end = all.findIndex((l) => !REF_LINE.test(l));
+  if (end === -1) return { lines: all, text: "" };
+  if (end === 0 || all[end] !== "") return { lines: [], text: message };
+  return { lines: all.slice(0, end), text: all.slice(end + 1).join("\n") };
+}
+
 /** What leads a message sent with artifacts (X114): the artifacts referred
  *  to, and the notes of what changed, before what the user typed. */
 export interface SentArtifacts {

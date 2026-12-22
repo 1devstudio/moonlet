@@ -2029,6 +2029,18 @@ impl Daemon {
         Ok(serde_json::json!({ "folder": folder, "line": line }))
     }
 
+    /// Refers chat `chat`, which has no session, to artifact `id` (X114).
+    /// One closed while the copy was made refers to nothing: closing it
+    /// ended its references before the copy was in place.
+    async fn attach_to_chat(&self, chat: moonlet_proto::TerminalId, id: &str) -> Result<Value, RpcError> {
+        let attached = self.attach_artifact(&moonlet_core::artifact::refs::chat_key(chat), id).await;
+        if !self.chats.is_chat(chat) {
+            self.forget_chat_refs(chat);
+            return Err(RpcError::new("invalid_params", format!("no chat {chat}")));
+        }
+        attached
+    }
+
     /// Builds artifact `src`'s next copy beside `folder`, with the version
     /// it holds (X114); [`Self::commit_copy`] puts it in place.
     async fn stage_copy(&self, src: &ArtifactSource, folder: &Path) -> Result<moonlet_core::artifact::refs::Staged, RpcError> {
@@ -2134,6 +2146,13 @@ impl Daemon {
         }
     }
 
+    /// Ends the references of every chat that has closed (X114).
+    fn forget_closed_chats_refs(&self) {
+        for chat in self.refs.chats().into_iter().filter(|c| !self.chats.is_chat(*c)) {
+            self.forget_chat_refs(chat);
+        }
+    }
+
     /// Brings every artifact's copies up to date (X114): a refresh finds a
     /// copy that holds its latest version already, and leaves it.
     async fn refresh_every_artifact(&self) {
@@ -2150,16 +2169,14 @@ impl Daemon {
         tokio::spawn(async move {
             // A chat that closed while moonlet was not running refers to
             // nothing; what changed meanwhile is copied first.
-            let live: std::collections::HashSet<_> = d.terminals.list().into_iter().map(|t| t.id).collect();
-            for chat in d.refs.chats().into_iter().filter(|c| !live.contains(c)) {
-                d.forget_chat_refs(chat);
-            }
+            d.forget_closed_chats_refs();
             d.refresh_every_artifact().await;
             loop {
                 let msg = match events.recv().await {
                     Ok(m) => m,
                     // Changes were missed: every copy is checked again.
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        d.forget_closed_chats_refs();
                         d.refresh_every_artifact().await;
                         continue;
                     }
@@ -2430,11 +2447,11 @@ impl Daemon {
             }
             m::ARTIFACT_ATTACH => {
                 let r: m::ArtifactAttach = params(p)?;
-                let key = match (r.session, r.chat) {
+                match (r.session, r.chat) {
                     (Some(session), None) => {
                         self.own_session_or_app(conn, r.terminal, &session, "an agent refers only its own session to an artifact", "referring a session to an artifact")?;
                         self.sessions.session(&session).map_err(|_| RpcError::new("invalid_params", format!("no session \"{session}\"")))?;
-                        session
+                        ok(self.attach_artifact(&session, &r.id).await?)
                     }
                     (None, Some(chat)) => {
                         if !unproven_local(conn) {
@@ -2446,11 +2463,10 @@ impl Daemon {
                         if info.session_id.is_some() {
                             return Err(RpcError::new("invalid_params", "a chat in a session refers to artifacts through its session"));
                         }
-                        moonlet_core::artifact::refs::chat_key(chat)
+                        ok(self.attach_to_chat(chat, &r.id).await?)
                     }
-                    _ => return Err(RpcError::new("invalid_params", "name a session or a chat")),
-                };
-                ok(self.attach_artifact(&key, &r.id).await?)
+                    _ => Err(RpcError::new("invalid_params", "name a session or a chat")),
+                }
             }
             m::ARTIFACT_SAVE => {
                 let r: m::ArtifactSave = params(p)?;
@@ -5191,6 +5207,14 @@ impl Daemon {
             let _ = self.terminals.kill(info.id, true);
             return Err(e);
         }
+        // What it referred to, it refers to still (X114): the copies are
+        // this chat's now, and its next message says where.
+        for artifact in kept.refs {
+            match self.attach_to_chat(info.id, &artifact).await {
+                Ok(v) => self.tell_referrer(&moonlet_core::artifact::refs::chat_key(info.id), v["line"].as_str().unwrap_or_default()),
+                Err(e) => tracing::warn!(chat = info.id, artifact, "a design's agent no longer refers to an artifact: {}", e.message),
+            }
+        }
         Ok(info.id)
     }
 
@@ -5202,7 +5226,8 @@ impl Daemon {
                 // Resolved while the folder is there, as Claude Code named its transcript's folder.
                 let cwd = std::fs::canonicalize(&agent.cwd).map(|p| p.display().to_string()).unwrap_or_else(|_| agent.cwd.clone());
                 let claude = self.chats.claude_folder(agent.id).ok().map(|p| p.display().to_string());
-                let kept = moonlet_core::design::designs::KeptConversation { cwd, claude, state };
+                let refs = self.refs.of(&moonlet_core::artifact::refs::chat_key(agent.id)).into_iter().map(|r| r.id).collect();
+                let kept = moonlet_core::design::designs::KeptConversation { cwd, claude, refs, state };
                 if let Err(e) = self.design.keep_conversation(at, &kept) {
                     tracing::warn!("design {}'s conversation is not kept: {e:#}", at.slug);
                 }

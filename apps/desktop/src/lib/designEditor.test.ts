@@ -325,6 +325,17 @@ describe("edits by hand told to the agent (X65)", () => {
     expect(pendingOf(useEditor.getState(), "local", WS, SLUG)).toEqual([]);
   });
 
+  it("go after the lines of the artifacts the message refers to (X114)", async () => {
+    answers["chat.send"] = () => true;
+    await loadPageSource("local", WS, SLUG, "index");
+    editPage("local", WS, SLUG, "index", { kind: "delete", mid: "m30" }, "m30");
+    const line = 'Artifact "Add search" (plan, live, read only): /refs/chat-12/plan-search. It always holds the latest version; it changes only in its home.';
+    await sendWithEdits("local", WS, SLUG, 12, `${line}\n\nFollow the plan`, []);
+    expect(calls.filter((c) => c.method === "chat.send").map((c) => c.params)).toEqual([
+      { id: 12, text: `${line}\n\nEdits by hand since your last turn:\nindex.html m30 p: deleted\n\nFollow the plan`, images: [] },
+    ]);
+  });
+
   it("go with the message when the chat delivers it its own way, as a session another member runs does (X73)", async () => {
     await loadPageSource("local", WS, SLUG, "index");
     editPage("local", WS, SLUG, "index", { kind: "delete", mid: "m30" }, "m30");

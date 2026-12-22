@@ -600,6 +600,7 @@ mod tests {
         let conversation = |id: &str| KeptConversation {
             cwd: "/Users/alex/.moonlet/design/a1b2c3d4e5f6/designs/pricing".into(),
             claude: Some("/Users/alex/.claude".into()),
+            refs: Vec::new(),
             state: ChatState { agent_session: Some(id.into()), ..Default::default() },
         };
         let kept_id = |ws: &str, slug: &str| {

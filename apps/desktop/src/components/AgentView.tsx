@@ -1861,20 +1861,21 @@ export function AgentView({
                     ? [<ShowEarlier key="show-earlier" earlier={earlier} onClick={showEarlier} className="self-center px-2 py-1 ui-text-12.5" />]
                     : placed.lead.map((n, i) => <AgentNoteView key={`lead-${i}`} note={n} />)),
                   ...renderedBlocks.map((b) => {
-                    const own = b.kind === "item" && b.item.kind === "user" ? (userView?.(b.item.text) ?? null) : null;
                     // A message sent with artifacts shows them as chips before its text (X114).
-                    const sent = !own && b.kind === "item" && b.item.kind === "user" ? sentArtifacts(b.item.text) : null;
+                    const sent = b.kind === "item" && b.item.kind === "user" ? sentArtifacts(b.item.text) : null;
+                    const own = b.kind === "item" && b.item.kind === "user" ? (userView?.(sent?.rest ?? b.item.text) ?? null) : null;
                     const view =
                       b.kind === "agents" ? (
                         <LaunchedCard key={b.id} tools={b.tools} rows={agentRowsHere} />
                       ) : b.kind === "tools" ? (
                         <ToolGroup key={b.id} tools={b.tools} cwd={info?.cwd ?? ""} />
-                      ) : own ? (
+                      ) : own && !sent ? (
                         <Fragment key={b.item.id}>{own}</Fragment>
                       ) : sent ? (
                         <Fragment key={b.item.id}>
                           <SentArtifactsView sent={sent} />
-                          {sent.rest.trim() && <ChatItemView item={{ ...itemShown(b.item, userText, b.item.id === firstUser), text: sent.rest }} cwd={info?.cwd ?? ""} />}
+                          {own}
+                          {!own && sent.rest.trim() && <ChatItemView item={{ ...itemShown(b.item, userText, b.item.id === firstUser), text: sent.rest }} cwd={info?.cwd ?? ""} />}
                         </Fragment>
                       ) : (
                         <ChatItemView key={b.item.id} item={itemShown(b.item, userText, b.item.id === firstUser)} cwd={info?.cwd ?? ""} />

@@ -27,6 +27,9 @@ pub struct KeptConversation {
     /// The Claude Code folder of its profile then, where that transcript is.
     #[serde(default)]
     pub claude: Option<String>,
+    /// The artifacts its chat referred to (X114), by id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<String>,
     pub state: moonlet_proto::types::ChatState,
 }
 

@@ -148,9 +148,21 @@ impl Refs {
         self.referrers(id).into_iter().filter(|r| chat_of(r).is_none()).collect()
     }
 
-    /// The chats with no session that refer to anything.
+    /// The chats with no session that refer to anything, or that have
+    /// only copies left.
     pub fn chats(&self) -> Vec<u32> {
-        self.sessions().iter().filter_map(|r| chat_of(r)).collect()
+        let Ok(rd) = std::fs::read_dir(&self.root) else {
+            return Vec::new();
+        };
+        let chats: std::collections::BTreeSet<u32> = rd
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name();
+                let name = name.to_str()?;
+                chat_of(name.strip_suffix(".toml").unwrap_or(name))
+            })
+            .collect();
+        chats.into_iter().collect()
     }
 
     /// Every artifact referred to, each with the sessions and chats referring to it.
@@ -408,6 +420,23 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn the_chats_with_references_include_one_with_only_copies_left() {
+        let home = tempfile::tempdir().unwrap();
+        let refs = Refs::new(home.path());
+        refs.add("chat-7", "plan:a1b2c3d4e5f6:search-plan", "plan-search-plan", 1_000)
+            .unwrap();
+        refs.add("a1b2c3d4e5f6", "plan:0f9e8d7c6b5a:api", "plan-api", 1_000)
+            .unwrap();
+        for dir in ["chat-7", "chat-9", "a1b2c3d4e5f6"] {
+            std::fs::create_dir_all(home.path().join("artifacts/refs").join(dir)).unwrap();
+        }
+
+        assert_eq!(refs.chats(), [7, 9]);
+        refs.forget_session("chat-9").unwrap();
+        assert_eq!(refs.chats(), [7]);
+    }
 
     #[test]
     fn a_session_refers_to_an_artifact_once_and_its_referrers_are_known() {

@@ -4521,6 +4521,43 @@ async fn shared_design_with_conversation(transcript: bool) -> (HomeDaemon, Clien
     (d, c, slug, old_cwd, projects)
 }
 
+/// X114: a design's agent that goes on from its conversation in a new chat,
+/// after its design moved, refers to what it referred to before: the copies
+/// are the new chat's, and its next message says where they are.
+#[tokio::test]
+async fn a_moved_designs_agent_refers_to_its_artifacts_still() {
+    let d = fake_claude_daemon(FAKE_CLAUDE).await;
+    let mut c = d.client().await;
+    let ws = workspace_with_system(&d, &mut c).await;
+    let mut agents = Vec::new();
+    for name in ["Billing page", "Settings page"] {
+        let created: serde_json::Value = c
+            .request(methods::DESIGN_CREATE, serde_json::json!({"workspace": ws, "name": name, "system": "moonlet-desktop", "brief": "A left nav"}))
+            .await
+            .unwrap();
+        agents.push(created["agent"].as_u64().expect("an agent") as u32);
+    }
+    let first = agents[1];
+    let user = d.home.path().join(".moonlet/design").join(&ws).join("designs/settings-page/claude-user");
+    until_contains(move || std::fs::read_to_string(&user).unwrap_or_default(), "design check --fix").await;
+    until_turn_over(&mut c, first).await;
+    let id = format!("design:workspace:{ws}:billing-page");
+    let _: serde_json::Value = c.request(methods::ARTIFACT_ATTACH, serde_json::json!({"chat": first, "id": id})).await.unwrap();
+
+    let slug: String = c.request(methods::DESIGN_SHARE, serde_json::json!({"workspace": ws, "slug": "settings-page"})).await.unwrap();
+    let started: serde_json::Value = c.request(methods::DESIGN_AGENT_START, serde_json::json!({"workspace": "library", "slug": slug})).await.unwrap();
+    let again = started["agent"].as_u64().expect("an agent") as u32;
+    assert_ne!(again, first);
+    let refs = d.home.path().join(".moonlet/artifacts/refs").join(format!("chat-{again}"));
+    let folder = refs.join("design-billing-page");
+    assert!(folder.join("design.toml").is_file());
+    let real = std::fs::canonicalize(&refs).unwrap().display().to_string();
+    assert!(add_dirs(&mut c, again).await.contains(&real));
+    let _: bool = c.request(methods::CHAT_SEND, serde_json::json!({"id": again, "text": "Bigger buttons", "images": []})).await.unwrap();
+    let heard = heard_until(&d.home.path().join(".moonlet/design/library/designs").join(&slug), "Bigger buttons").await;
+    assert!(heard.contains(&format!("(design, live, read only): {}. It always holds the latest version", folder.display())), "{heard}");
+}
+
 /// A moved design whose transcript Claude Code no longer has goes on with
 /// its messages, in a new conversation: its next message does not resume one.
 #[tokio::test]
@@ -8487,6 +8524,8 @@ async fn a_chat_with_no_session_refers_to_a_plan_until_it_closes() {
     let heard = heard_until(std::path::Path::new(&cwd), "go on").await;
     let changed = heard.find(&format!("Add search to the product list changed since you last read it: {}", folder.display())).expect(&heard);
     assert!(changed < heard.find("go on").unwrap(), "{heard}");
+    // Started by the teammate's rules for that message, it reads the copy still.
+    assert!(add_dirs(&mut c, chat).await.contains(&real));
 
     // Closed, the chat refers to nothing and its copies go.
     let _: bool = c.request(methods::TERMINAL_KILL, TerminalKill { id: chat, remove: true }).await.unwrap();

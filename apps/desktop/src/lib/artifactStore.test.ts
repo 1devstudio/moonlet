@@ -3,6 +3,8 @@ import { addChip, attachChips, chipsOf, referrerOf, removeChip, useArtifacts, ty
 
 /** What the daemon answers, by host and method. */
 const answers = vi.hoisted(() => ({}) as Record<string, (params: unknown) => unknown>);
+/** Who hears the daemon's events. */
+const listeners = vi.hoisted(() => [] as ((e: { host: string; name: string; data: unknown }) => void)[]);
 
 vi.mock("./daemon", () => {
   class DaemonError extends Error {
@@ -18,7 +20,10 @@ vi.mock("./daemon", () => {
       const answer = answers[`${host} ${method}`];
       return answer ? Promise.resolve().then(() => answer(params)) : Promise.reject(new DaemonError({ code: "unknown", message: `no ${method}` }));
     }),
-    onDaemonEvent: () => Promise.resolve(() => {}),
+    onDaemonEvent: (f: (typeof listeners)[number]) => {
+      listeners.push(f);
+      return Promise.resolve(() => {});
+    },
     onHostStatus: () => Promise.resolve(() => {}),
     subscribeHost: () => Promise.resolve(),
     hostsApi: {},
@@ -60,6 +65,17 @@ describe("addChip", () => {
       "local plan:a1b2c3d4e5f6:search-plan",
       "local design:workspace:0f9e8d7c6b5a:settings-page",
     ]);
+  });
+});
+
+describe("a chat with no session that closes", () => {
+  it("keeps nothing picked for the next chat given its id", () => {
+    addChip("local", referrerOf("", 14), plan);
+    addChip("local", referrerOf("", 15), plan);
+    addChip("studio", referrerOf("", 14), plan);
+    for (const hear of listeners) hear({ host: "local", name: "terminal.removed", data: { id: 14 } });
+    const picked = (host: string, chat: number) => chipsOf(useArtifacts.getState(), host, referrerOf("", chat)).length;
+    expect([picked("local", 14), picked("local", 15), picked("studio", 14)]).toEqual([0, 1, 1]);
   });
 });
 
