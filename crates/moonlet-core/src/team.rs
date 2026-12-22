@@ -257,6 +257,18 @@ impl Team {
         Ok((changed, reached))
     }
 
+    /// Takes what `costs` say as counted already for teammate `id`: chats
+    /// that come back with what they cost before.
+    pub fn spend_seen(&self, id: &str, costs: Vec<(String, f64)>) -> Result<()> {
+        let mut saved = self.saved.lock().unwrap();
+        // Let go since its session was archived.
+        if position(&saved.teammates, id).is_err() {
+            return Ok(());
+        }
+        saved.spend.entry(id.to_string()).or_default().seen.extend(costs);
+        self.save(&saved)
+    }
+
     /// The last night workspace `workspace`'s memory was gone through.
     pub fn night_done(&self, workspace: &str) -> Option<String> {
         self.saved.lock().unwrap().nights.get(workspace).cloned()
