@@ -216,12 +216,16 @@ export function CloseChannelDialog({ host, id }: { host: string; id: string }) {
   const team = useTeam((s) => teamOf(s, host));
   const [summary, setSummary] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>("Drafting the summary…");
-  useEffect(() => {
+  const draft = () => {
+    setBusy("Drafting the summary…");
+    // Null when it failed: nothing to save yet, and an empty page would
+    // replace the one there.
     void summaryDraft(host, id).then((d) => {
-      setSummary(d ?? "");
+      setSummary(d);
       setBusy(null);
     });
-  }, [host, id]);
+  };
+  useEffect(draft, [host, id]);
   if (!c) return null;
   const view = closeView(c, projects, team);
   const rewrite = async (mate: { id: string; name: string }) => {
@@ -253,9 +257,17 @@ export function CloseChannelDialog({ host, id }: { host: string; id: string }) {
         </>
       }
     >
-      <p className="mb-2 ui-text-12 text-muted">{view.paths.length ? <>The summary is saved to {view.paths.map((path, i) => <span key={path}>{i > 0 && ", "}<code className="text-fg">{path}</code></span>)}.</> : "No project wiki takes the summary."} Then the channel is archived: its teammates' channel chats end and nobody is woken.</p>
+      <p className="mb-2 ui-text-12 text-muted">{view.paths.length ? <>The summary is saved to {view.paths.map((path, i) => <span key={path}>{i > 0 && ", "}<code className="text-fg">{path}</code></span>)}.</> : null} {view.unkept} Then the channel is archived: its teammates' channel chats end and nobody is woken.</p>
       <textarea aria-label="Summary" rows={14} className={cx(inputCls, "resize-none font-mono ui-text-12")} value={summary ?? ""} disabled={summary === null || busy !== null} onChange={(e) => setSummary(e.target.value)} />
-      {view.rewriters.length > 0 && (
+      {summary === null && busy === null && (
+        <div className="mt-2 flex items-center gap-2 ui-text-12 text-muted">
+          The summary could not be drafted.
+          <Button size="sm" onClick={draft}>
+            Try again
+          </Button>
+        </div>
+      )}
+      {summary !== null && view.rewriters.length > 0 && (
         <div className="mt-2 flex flex-wrap gap-1.5">
           {view.rewriters.map((m) => (
             <Button key={m.id} size="sm" variant="ghost" disabled={busy !== null} onClick={() => void rewrite(m)}>

@@ -298,9 +298,10 @@ export class DemoMac {
   }
 
   private closeChannel(host: string, h: DemoHost, id: string, summary: string) {
-    const channel = { ...h.channels.channels.find((c) => c.id === id)!, state: "archived" as const, at: Date.now() };
+    const had = h.channels.channels.find((c) => c.id === id)!;
+    const pages = had.projects.flatMap((pid) => h.projects.find((x) => x.id === pid)?.name ?? []).map((name) => `projects/${name}/${had.slug}.md`);
+    const channel = { ...had, state: "archived" as const, at: Date.now(), summary_pages: pages };
     h.channels.channels = h.channels.channels.map((c) => (c.id === id ? channel : c));
-    const pages = channel.projects.flatMap((pid) => h.projects.find((x) => x.id === pid)?.name ?? []).map((name) => `projects/${name}/${channel.slug}.md`);
     const kept = (h.wiki[channel.workspace] ?? []).filter((w) => !pages.includes(w.path));
     h.wiki[channel.workspace] = [...kept, ...pages.map((path) => ({ path, text: summary, changed: Date.now() }))];
     this.emit(host, EV.channelChanged, { id });

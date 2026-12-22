@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, ChevronDown, ChevronLeft, ChevronRight, Moon, MoreHorizontal, SquareTerminal, Users } from "lucide-react";
 import { type FeedFilter, feedItems, foldLabel, postOutcome } from "@desktop/lib/channelFeed";
 import { insertMention, mentionAt, mentionRows } from "@desktop/lib/channelMention";
-import { archivedLine, channelBars, closeView, runningLine } from "@desktop/lib/channels";
+import { archivedLine, channelBars, runningLine } from "@desktop/lib/channels";
 import { taskChip } from "@desktop/lib/channelPanel";
 import { wakeLine } from "@desktop/lib/channelWakes";
 import type { Post, Project } from "@desktop/lib/protocol";
@@ -124,7 +124,7 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
       </div>
     );
   const archived = c.state === "archived";
-  const summaryPage = closeView(c, projects, team).paths[0];
+  const summaryPage = c.summary_pages?.[0];
   const nameOf = (tid: string) => team.find((t) => t.id === tid)?.name ?? "A former teammate";
   const states = Object.fromEntries(Object.values(terminals ?? {}).map((t) => [t.id, t.agent_state]));
   const members = teamRows(team, c.workspace, states).filter((r) => c.teammates.includes(r.id));
@@ -316,7 +316,7 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
       ))}
       {archived ? (
         <div role="status" className="flex-none border-t border-border px-4 pt-3 text-[13.5px] text-muted" style={{ paddingBottom: "calc(var(--safe-bottom) + 12px)" }}>
-          {archivedLine(c, projects, (at) => new Date(at).toLocaleDateString([], { day: "numeric", month: "long" }))}
+          {archivedLine(c, (at) => new Date(at).toLocaleDateString([], { day: "numeric", month: "long" }))}
           <div className="mt-2 grid grid-cols-2 gap-2">
             <Btn disabled={!summaryPage} onClick={() => summaryPage && showScreen({ kind: "wiki", host, workspace: c.workspace, path: summaryPage, from: { kind: "channel", host, id } })}>
               Open summary

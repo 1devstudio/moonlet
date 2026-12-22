@@ -109,19 +109,28 @@ export function runningLine(working: readonly Pick<Session, "id" | "name" | "tea
   };
 }
 
-/** The wiki page each of a channel's projects gets its summary in, as the daemon writes it. */
-const summaryPaths = (c: Pick<Channel, "slug" | "projects">, known: Pick<Project, "id" | "name">[]) => c.projects.flatMap((id) => known.find((p) => p.id === id)?.name ?? []).map((name) => `projects/${name}/${c.slug}.md`);
+/** Whether a wiki takes `name` as a folder or page, as the daemon's `is_wiki_slug`. */
+const wikiName = (name: string) => /^[a-z0-9][a-z0-9-]{0,63}$/.test(name);
+/** Pages named so would be files agents read their rules from, which the daemon refuses. */
+const AGENT_FILES = ["claude", "agents", "gemini"];
 
-/** The Close channel dialog: where the summary goes, and the teammates that may rewrite it now (in it, not paused, not at their limit). */
-export function closeView(c: Pick<Channel, "slug" | "projects" | "teammates">, known: Pick<Project, "id" | "name">[], team: readonly Teammate[]): { paths: string[]; rewriters: { id: string; name: string }[] } {
+/** The Close channel dialog: the wiki pages the summary goes to, what says that some wikis keep none, and the teammates that may rewrite it now (in it, not paused, not at their limit). */
+export function closeView(c: Pick<Channel, "slug" | "projects" | "teammates">, known: Pick<Project, "id" | "name">[], team: readonly Teammate[]): { paths: string[]; unkept: string | null; rewriters: { id: string; name: string }[] } {
   const rewriters = team.filter((t) => c.teammates.includes(t.id) && !t.paused && !t.at_limit).map((t) => ({ id: t.id, name: t.name }));
-  return { paths: summaryPaths(c, known), rewriters };
+  const lost = "No wiki keeps this summary: copy it before you archive.";
+  if (AGENT_FILES.includes(c.slug)) return { paths: [], unkept: `${lost} A page cannot be named ${c.slug}.`, rewriters };
+  const names = c.projects.flatMap((id) => known.find((p) => p.id === id)?.name ?? []);
+  const paths = names.filter(wikiName).map((name) => `projects/${name}/${c.slug}.md`);
+  const odd = names.filter((name) => !wikiName(name)).join(" and ");
+  const rule = "wiki folder's name has only small letters, digits and hyphens";
+  const unkept = !odd ? null : paths.length ? `${odd} gets no page: a ${rule}.` : `${lost} A ${rule}, unlike ${odd}.`;
+  return { paths, unkept, rewriters };
 }
 
 /** An archived channel's bar, "Archived 21 December · Summary in …", or null while it is active. */
-export function archivedLine(c: Channel, known: Pick<Project, "id" | "name">[], date: (ms: number) => string): string | null {
+export function archivedLine(c: Channel, date: (ms: number) => string): string | null {
   if (c.state !== "archived") return null;
-  const paths = summaryPaths(c, known);
+  const paths = c.summary_pages ?? [];
   return [`Archived ${date(c.at ?? 0)}`, paths.length ? `Summary in ${paths.join(", ")}` : null].filter(Boolean).join(" · ");
 }
 

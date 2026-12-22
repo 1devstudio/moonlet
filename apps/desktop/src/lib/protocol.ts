@@ -1259,6 +1259,8 @@ export interface Channel {
   teammates: string[];
   /** The linked task's key, such as `SAN-3`. */
   task?: string | null;
+  /** The wiki pages its last close wrote its summary to. */
+  summary_pages?: string[];
   created_by: Author;
   created_at: number;
   state: "active" | "archived";

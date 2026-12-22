@@ -15,7 +15,7 @@ import { channelAgents, channelChanges, diffText, taskChip } from "../lib/channe
 import { channelTaskDetail, channelTaskList, type LinkedTask } from "../lib/channelTasks";
 import { setMode } from "../lib/mode";
 import { placedTasks, useTasks } from "../lib/tasksStore";
-import { archivedLine, channelBars, channelSessions, closeView, inviteMenu, runningLine, type ChannelSessionRow } from "../lib/channels";
+import { archivedLine, channelBars, channelSessions, inviteMenu, runningLine, type ChannelSessionRow } from "../lib/channels";
 import { Menu } from "./Menu";
 import type { Session } from "../lib/protocol";
 import { useShallow } from "zustand/react/shallow";
@@ -102,7 +102,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
   if (!c) return null;
   const archived = c.state === "archived";
   const chip = c.task ? taskChip(c.task, tasks ? [...placedTasks(tasks), ...(tasks.linked ?? [])] : []) : null;
-  const summaryPage = closeView(c, projects, team).paths[0];
+  const summaryPage = c.summary_pages?.[0];
   const states = Object.fromEntries(Object.values(terminals ?? {}).map((t) => [t.id, t.agent_state]));
   const members = teamRows(team, c.workspace, states).filter((r) => c.teammates.includes(r.id));
   const pairs: [string, string][] = members.map((m) => [m.id, m.name]);
@@ -479,7 +479,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
           )}
           {archived && (
             <div role="status" aria-label="Archived" className="flex shrink-0 items-center gap-2 border-t border-border px-4 py-2">
-              <span className="min-w-0 flex-1 truncate ui-text-12 text-muted">{archivedLine(c, projects, (ms) => new Date(ms).toLocaleDateString([], { day: "numeric", month: "long" }))}</span>
+              <span className="min-w-0 flex-1 truncate ui-text-12 text-muted">{archivedLine(c, (ms) => new Date(ms).toLocaleDateString([], { day: "numeric", month: "long" }))}</span>
               {summaryPage && (
                 <Button size="sm" variant="ghost" onClick={() => openWiki(host, c.workspace, { page: summaryPage })}>
                   Open summary

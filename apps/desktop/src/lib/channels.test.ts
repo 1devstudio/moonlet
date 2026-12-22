@@ -149,15 +149,26 @@ describe("Close channel (X146)", () => {
     const team = [mate("bob", "Bob"), mate("noa", "Noa", true), mate("ida", "Ida", false, true), mate("zed", "Zed")];
     expect(closeView(c, projects, team)).toEqual({
       paths: ["projects/jaunt/board-search.md", "projects/reblnc/board-search.md"],
+      unkept: null,
       rewriters: [{ id: "bob", name: "Bob" }],
     });
   });
 
+  it("says which projects' wikis cannot take the summary", () => {
+    const odd = [p("a", "jaunt"), p("b", "My_App"), p("c", "Site 2")];
+    const at = (projects: string[], slug = "board-search") => closeView(row("c1", slug, { projects }), odd, []);
+    expect(at(["a", "b"])).toEqual({ paths: ["projects/jaunt/board-search.md"], unkept: "My_App gets no page: a wiki folder's name has only small letters, digits and hyphens.", rewriters: [] });
+    expect(at(["b", "c"])).toEqual({ paths: [], unkept: "No wiki keeps this summary: copy it before you archive. A wiki folder's name has only small letters, digits and hyphens, unlike My_App and Site 2.", rewriters: [] });
+    // Names agents read their rules from.
+    expect(at(["a"], "agents")).toEqual({ paths: [], unkept: "No wiki keeps this summary: copy it before you archive. A page cannot be named agents.", rewriters: [] });
+  });
+
   it("an archived channel's bar", () => {
     const at = new Date(2026, 11, 21, 15, 0).getTime();
-    const c = row("c1", "board-search", { projects: ["a"], state: "archived", at } as Partial<ChannelRow>);
-    expect(archivedLine(c, projects, (t) => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "long" }))).toBe("Archived 21 December · Summary in projects/jaunt/board-search.md");
-    expect(archivedLine(row("c2", "x"), projects, () => "")).toBeNull();
+    const c = row("c1", "board-search", { projects: ["a"], state: "archived", at, summary_pages: ["projects/jaunt/search.md"] } as Partial<ChannelRow>);
+    expect(archivedLine(c, (t) => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "long" }))).toBe("Archived 21 December · Summary in projects/jaunt/search.md");
+    expect(archivedLine({ ...c, summary_pages: undefined }, () => "21 December")).toBe("Archived 21 December");
+    expect(archivedLine(row("c2", "x"), () => "")).toBeNull();
   });
 });
 
