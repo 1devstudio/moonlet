@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { addChip, attachChips, chipsOf, removeChip, useArtifacts, type ArtifactChip } from "./artifactStore";
+import { addChip, attachChips, chipsOf, referrerOf, removeChip, useArtifacts, type ArtifactChip } from "./artifactStore";
 
 /** What the daemon answers, by host and method. */
 const answers = vi.hoisted(() => ({}) as Record<string, (params: unknown) => unknown>);
@@ -82,6 +82,35 @@ describe("attachChips", () => {
     ]);
     expect(lines).toEqual(["Artifact plan:a1b2c3d4e5f6:search-plan", "Artifact design:workspace:0f9e8d7c6b5a:settings-page"]);
     expect(chipsOf(useArtifacts.getState(), "local", "s-api")).toEqual([]);
+  });
+
+  it("refers a chat with no session, such as a teammate's, to each artifact by the chat", async () => {
+    const asked: unknown[] = [];
+    answers["local artifact.attach"] = (p) => {
+      asked.push(p);
+      return { folder: "/refs/chat-12/plan-search-plan", line: "Artifact Add search" };
+    };
+    const teammate = referrerOf("", 12);
+    addChip("local", teammate, plan);
+
+    const lines = await attachChips("local", teammate);
+
+    expect(asked).toEqual([{ chat: 12, id: "plan:a1b2c3d4e5f6:search-plan" }]);
+    expect(lines).toEqual(["Artifact Add search"]);
+    expect(chipsOf(useArtifacts.getState(), "local", teammate)).toEqual([]);
+  });
+
+  it("refers a chat in a session by its session", async () => {
+    const asked: unknown[] = [];
+    answers["local artifact.attach"] = (p) => {
+      asked.push(p);
+      return { folder: "/refs/s-api/plan-search-plan", line: "Artifact Add search" };
+    };
+    addChip("local", referrerOf("s-api", 12), plan);
+
+    await attachChips("local", referrerOf("s-api", 12));
+
+    expect(asked).toEqual([{ session: "s-api", id: "plan:a1b2c3d4e5f6:search-plan" }]);
   });
 
   it("keeps an artifact of another Mac picked, and says why", async () => {

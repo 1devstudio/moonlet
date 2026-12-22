@@ -1,5 +1,5 @@
 import { sendOrBring } from "../lib/followStore";
-import { addChip, attachChips, chipsOf, useArtifacts } from "../lib/artifactStore";
+import { addChip, attachChips, chipsOf, referrerOf, useArtifacts } from "../lib/artifactStore";
 import { planArtifactId, sentArtifacts, withArtifactLines } from "../lib/artifacts";
 import { ArtifactChipRow, AtMenu, SentArtifactsView, currentArtifactRows, loadArtifacts } from "./ArtifactChips";
 import { atKey, atRows, atSections, nextAtTab, withoutToken, type AtRow, type AtTab } from "../lib/atPicker";
@@ -1526,6 +1526,9 @@ export function AgentView({
   const fileLinks = useMemo(() => (wsId ? { host, wsId, cwd, exists } : null), [host, wsId, cwd, exists]);
   const profileWs = wsId || profileWsId;
   const profileWorkspace = useMemo(() => (profileWs ? { host, wsId: profileWs } : null), [host, profileWs]);
+  // Who the artifacts picked go to: the session, or a chat with none itself (X114).
+  const referrer = referrerOf(wsId, id);
+  const pickArtifact = (r: ArtifactRow) => addChip(host, referrer, { host: r.host, id: r.info.id, name: r.info.name, kind: r.info.kind });
   const now = useNow(working && visible);
   // Subagents (X42): their launch cards, notes and asks.
   const agentNow = useNow(visible && hasRunningAgents(st?.subagents));
@@ -1610,8 +1613,8 @@ export function AgentView({
       return;
     }
     // The artifacts picked go with it: each referred to, its line first (X114).
-    if (wsId && chipsOf(useArtifacts.getState(), host, wsId).length) {
-      void attachChips(host, wsId)
+    if (chipsOf(useArtifacts.getState(), host, referrer).length) {
+      void attachChips(host, referrer)
         .then((lines) => sendUser(withArtifactLines(text, lines), images))
         .catch(errorToast);
       return;
@@ -1983,12 +1986,12 @@ export function AgentView({
           handle={editor}
           top={
             <>
-              {wsId && <ArtifactChipRow host={host} session={wsId} />}
+              <ArtifactChipRow host={host} session={referrer} />
               {st && <AgentsStrip host={host} id={id} st={st} visible={visible} onSend={(text) => send(text, [])} />}
             </>
           }
           layout={layout}
-          onPickArtifact={wsId ? (r) => addChip(host, wsId, { host: r.host, id: r.info.id, name: r.info.name, kind: r.info.kind }) : undefined}
+          onPickArtifact={pickArtifact}
           designSlash={designSlash}
           refuse={copyRefusal}
         />
@@ -2005,7 +2008,7 @@ export function AgentView({
               onAgent={(a) => editor.current?.mention(`agent-${a}`)}
               onOpen={refreshMcp}
               mcp={mcpActions}
-              artifacts={wsId ? { onPick: (r) => addChip(host, wsId, { host: r.host, id: r.info.id, name: r.info.name, kind: r.info.kind }) } : undefined}
+              artifacts={{ onPick: pickArtifact }}
             />
             {/* Straight to the agent: while a plan is revised, send() answers the plan. */}
             {st?.context && <ContextMeter usage={st.context} showPercent={layout.showPercent} onCompact={() => void call(M.chatSend, { text: "/compact", images: [] })} />}

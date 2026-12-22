@@ -2133,6 +2133,15 @@ impl ChatManager {
         told
     }
 
+    /// Tells chat `id` `line` before its next message, once (X114): a chat
+    /// with no session hears of the artifacts it refers to by itself.
+    pub fn tell_chat(&self, id: TerminalId, line: &str) -> Result<()> {
+        let chat = self.get(id)?;
+        let mut inner = chat.inner.lock().unwrap();
+        self.tell(&chat, &mut inner, line);
+        Ok(())
+    }
+
     /// Adds `line` to what the chat is told before its next message, once.
     fn tell(&self, chat: &Chat, inner: &mut Inner, line: &str) {
         if inner.told.iter().any(|l| l == line) {

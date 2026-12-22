@@ -132,7 +132,28 @@ impl Refs {
         Ok(())
     }
 
-    /// Every artifact referred to, each with the sessions referring to it.
+    /// Every artifact sessions refer to, each with those sessions: a chat
+    /// with no session is not a session, and is left out.
+    pub fn used(&self) -> std::collections::BTreeMap<String, Vec<String>> {
+        let mut used = self.all();
+        for referrers in used.values_mut() {
+            referrers.retain(|r| chat_of(r).is_none());
+        }
+        used.retain(|_, referrers| !referrers.is_empty());
+        used
+    }
+
+    /// The sessions, not the chats, that refer to artifact `id`.
+    pub fn sessions_referring(&self, id: &str) -> Vec<String> {
+        self.referrers(id).into_iter().filter(|r| chat_of(r).is_none()).collect()
+    }
+
+    /// The chats with no session that refer to anything.
+    pub fn chats(&self) -> Vec<u32> {
+        self.sessions().iter().filter_map(|r| chat_of(r)).collect()
+    }
+
+    /// Every artifact referred to, each with the sessions and chats referring to it.
     pub fn all(&self) -> std::collections::BTreeMap<String, Vec<String>> {
         let mut all: std::collections::BTreeMap<String, Vec<String>> = Default::default();
         for session in self.sessions() {
@@ -210,6 +231,18 @@ impl Refs {
         std::fs::rename(&tmp, self.root.join(format!("{session}.toml")))?;
         Ok(())
     }
+}
+
+/// The referrer key of a chat with no session, such as a teammate's: it
+/// refers to artifacts by itself (X114). A session's id is 12 hex digits,
+/// so the two never meet.
+pub fn chat_key(chat: u32) -> String {
+    format!("chat-{chat}")
+}
+
+/// The chat a referrer key names; None for a session.
+pub fn chat_of(key: &str) -> Option<u32> {
+    key.strip_prefix("chat-")?.parse().ok()
 }
 
 /// A copy built beside its folder, not in place yet, and the version it holds.

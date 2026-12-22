@@ -635,7 +635,9 @@ pub const ARTIFACT_EDIT: &str = "artifact.edit";
 /// session's reference folder, given to the session's agents. App only
 /// (entry 7 lets an agent refer its own session). Params:
 /// [`ArtifactAttach`]; the answer is `{folder, line}`, the line the
-/// message sent with it carries.
+/// message sent with it carries. A chat with no session (a teammate's, a
+/// design's) is referred to it by `chat`, in a reference folder of its own
+/// that goes when the chat closes.
 pub const ARTIFACT_ATTACH: &str = "artifact.attach";
 /// Keeps `text` as a version of the plan `key` of a session, marked
 /// `saved`: a plan its agent wrote (X129). The app may save for any
@@ -653,7 +655,7 @@ pub const ARTIFACT_COPY: &str = "artifact.copy";
 /// App only. Params: [`ArtifactTo`]; the answer is its id there.
 pub const ARTIFACT_MOVE: &str = "artifact.move";
 /// Every artifact this host's sessions refer to, each with those sessions:
-/// `{id: [session]}`.
+/// `{id: [session]}`. Chats with no session are not listed.
 pub const ARTIFACT_USED: &str = "artifact.used";
 
 // Phones (X39)
@@ -3071,9 +3073,14 @@ pub struct ArtifactTo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArtifactAttach {
-    pub session: String,
+    /// The session referred to it; `chat` names a chat with no session instead.
+    #[serde(default)]
+    pub session: Option<String>,
+    /// A chat with no session, such as a teammate's, referred to it alone.
+    #[serde(default)]
+    pub chat: Option<crate::TerminalId>,
     pub id: String,
-    /// The agent's CLI: its terminal, which must be the session's.
+    /// The agent's CLI: its terminal, which must be the session's or the chat.
     #[serde(default)]
     pub terminal: Option<crate::TerminalId>,
 }
