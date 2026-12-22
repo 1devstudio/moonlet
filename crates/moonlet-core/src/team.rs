@@ -333,6 +333,14 @@ impl Team {
         Ok(grew)
     }
 
+    /// Takes what `costs` say as counted already for channel `channel`: chats
+    /// that come back with what they cost before.
+    pub fn channel_spend_seen(&self, channel: &str, costs: Vec<(String, f64)>) -> Result<()> {
+        let mut saved = self.saved.lock().unwrap();
+        saved.channel_spend.entry(channel.to_string()).or_default().now.seen.extend(costs);
+        self.save(&saved)
+    }
+
     /// What channel `channel` cost since it was made.
     pub fn channel_total(&self, channel: &str) -> f64 {
         self.saved.lock().unwrap().channel_spend.get(channel).map_or(0.0, |s| s.total)
@@ -595,6 +603,29 @@ impl Team {
         let over = messages.len().saturating_sub(WAKES_KEPT);
         messages.drain(..over);
         self.save(&saved)
+    }
+
+    /// Puts back `taken`, which did not reach its teammate, before what came
+    /// since.
+    pub fn wakes_wait_again(&self, taken: WaitingWakes) -> Result<()> {
+        let mut saved = self.saved.lock().unwrap();
+        match saved.waiting_wakes.iter_mut().find(|w| w.teammate == taken.teammate && w.channel == taken.channel) {
+            Some(w) => {
+                w.messages.splice(0..0, taken.messages);
+                let over = w.messages.len().saturating_sub(WAKES_KEPT);
+                w.messages.drain(..over);
+            }
+            None => saved.waiting_wakes.push(taken),
+        }
+        self.save(&saved)
+    }
+
+    /// Drops what waits for the teammates of channel `channel`.
+    pub fn drop_waiting_wakes(&self, channel: &str) -> Result<()> {
+        let mut saved = self.saved.lock().unwrap();
+        let before = saved.waiting_wakes.len();
+        saved.waiting_wakes.retain(|w| w.channel != channel);
+        if saved.waiting_wakes.len() == before { Ok(()) } else { self.save(&saved) }
     }
 
     /// Takes out what waits for the teammates `able` picks.

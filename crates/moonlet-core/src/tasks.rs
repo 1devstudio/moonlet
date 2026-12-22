@@ -57,7 +57,8 @@ pub fn on_board(snapshot: &Value, name: &str) -> Option<OnBoard> {
     snapshot["tasks"].as_array()?.iter().find_map(|t| {
         let key = t["key"].as_str()?;
         let id = format!("{} {key}", t["connection"].as_str().unwrap_or_default());
-        if name != id && name != key {
+        // The user may have typed `san-3`.
+        if name != id && !name.eq_ignore_ascii_case(key) {
             return None;
         }
         // The app's columns have no canceled one: the tracker's state says.

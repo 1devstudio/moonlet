@@ -1016,6 +1016,9 @@ impl SessionManager {
         let mut ids: Vec<String> = Vec::new();
         let linked = c.task.iter().map(|key| board(key).map_or_else(|| key.clone(), |t| t.id));
         let worked = sessions.iter().filter_map(|s| s.task.as_ref()).map(|t| format!("{} {}", t.connection, t.key));
+        let others: Vec<String> = c.tasks.iter().map(|t| t.id.clone()).chain(worked.clone()).collect();
+        // A linked key no board shows is the task made or worked on by it.
+        let linked = linked.map(|id| others.iter().find(|o| o.split_once(' ').is_some_and(|(_, key)| key.eq_ignore_ascii_case(&id))).cloned().unwrap_or(id));
         for id in linked.chain(c.tasks.iter().map(|t| t.id.clone())).chain(worked) {
             if !ids.contains(&id) {
                 ids.push(id);
@@ -1176,6 +1179,10 @@ impl SessionManager {
             }
             if let Err(e) = self.wake_one(&t, &c, &crate::channels::catch_up_message(&w.messages), false, bin) {
                 tracing::warn!("{} did not catch up in #{}: {e:#}", t.name, c.slug);
+                // It waits for the next time.
+                if let Err(e) = self.team.wakes_wait_again(w) {
+                    tracing::warn!("what waits for {} was not kept: {e:#}", t.name);
+                }
             }
         }
     }
@@ -1609,6 +1616,7 @@ impl SessionManager {
     /// until the user posts.
     pub fn channel_stop(&self, id: &str) -> Result<moonlet_proto::types::Channel> {
         let c = self.channels.stop(id)?;
+        self.team.drop_waiting_wakes(&c.id)?;
         if let Some(chats) = self.chats.get() {
             for k in self.team.channel_chats().into_iter().filter(|k| k.channel == c.id) {
                 for waiting in chats.state(k.chat).map(|st| st.queued).unwrap_or_default() {
@@ -4713,6 +4721,11 @@ impl SessionManager {
         if let (Some(teammate), Some(all)) = (&ws.teammate, self.chats.get()) {
             let costs = chats.iter().filter_map(|c| Some((c.to_string(), all.state(*c).ok()?.cost_usd))).collect();
             self.team.spend_seen(teammate, costs)?;
+        }
+        // What they cost before is counted already (X145).
+        if let (Some(channel), Some(all)) = (&ws.channel, self.chats.get()) {
+            let costs = chats.iter().filter_map(|c| Some((c.to_string(), all.state(*c).ok()?.cost_usd))).collect();
+            self.team.channel_spend_seen(channel, costs)?;
         }
         if !chats.is_empty() {
             self.mutate(|st| {
@@ -9099,6 +9112,114 @@ done
         assert_eq!(got(), [one]);
         mgr.catch_up(bin);
         assert_eq!(got(), [one]);
+    }
+
+    /// X145: Stop drops what waits for a teammate that cannot work, too.
+    #[tokio::test]
+    async fn a_stop_drops_what_waits_for_a_paused_teammate() {
+        let (repo, _home, mgr, _chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        let noa = mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: "Noa".into(), role: "QA".into(), ..Default::default() }).unwrap();
+        let made = |name: &str| methods::ChannelCreate { workspace: ws.clone(), name: name.into(), projects: vec![r.id.clone()], goal: String::new(), teammates: vec![noa.id.clone()], task: None };
+        let (c, other) = (mgr.channel_create(made("Board search")).unwrap(), mgr.channel_create(made("Wiki sync")).unwrap());
+        let post = |id: &str, text: &str| mgr.channel_post(methods::ChannelPost { id: id.into(), text: text.into(), kind: None, to: vec![], options: vec![], files: vec![] }, bin).unwrap();
+        mgr.update_teammate(TeamUpdate { id: noa.id.clone(), paused: Some(true), ..Default::default() }, bin).unwrap();
+        post(&c.id, "@Noa delete the old index");
+        post(&other.id, "@Noa check the links");
+        mgr.channel_stop(&c.id).unwrap();
+        // The user's next post ends the stop.
+        post(&c.id, "Never mind that.");
+        mgr.update_teammate(TeamUpdate { id: noa.id.clone(), paused: Some(false), ..Default::default() }, bin).unwrap();
+        mgr.catch_up(bin);
+        let titles: Vec<String> = mgr.terminals.list().into_iter().filter(|i| i.chat).map(|i| i.title).collect();
+        assert_eq!(titles, ["Noa · #wiki-sync"]);
+    }
+
+    /// X145: what waited for a teammate waits on when its chat cannot start.
+    #[tokio::test]
+    async fn what_waited_is_kept_when_a_teammate_cannot_be_woken() {
+        let (repo, home, mgr, chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        let noa = mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: "Noa".into(), role: "QA".into(), ..Default::default() }).unwrap();
+        let c = mgr.channel_create(methods::ChannelCreate { workspace: ws.clone(), name: "Board search".into(), projects: vec![r.id.clone()], goal: String::new(), teammates: vec![noa.id.clone()], task: None }).unwrap();
+        mgr.update_teammate(TeamUpdate { id: noa.id.clone(), paused: Some(true), ..Default::default() }, bin).unwrap();
+        for text in ["@Noa check the filters", "@Noa and the links"] {
+            mgr.channel_post(methods::ChannelPost { id: c.id.clone(), text: text.into(), kind: None, to: vec![], options: vec![], files: vec![] }, bin).unwrap();
+        }
+        // A file where its folder belongs: no chat of it starts.
+        let dir = home.path().join("team").join(&noa.id);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::write(&dir, "").unwrap();
+        mgr.update_teammate(TeamUpdate { id: noa.id.clone(), paused: Some(false), ..Default::default() }, bin).unwrap();
+        mgr.catch_up(bin);
+        assert_eq!(mgr.terminals.list().into_iter().filter(|i| i.chat).count(), 0);
+        std::fs::remove_file(&dir).unwrap();
+        mgr.catch_up(bin);
+        let chat = mgr.terminals.list().into_iter().find(|i| i.chat).expect("Noa was woken").id;
+        let st = chats.state(chat).unwrap();
+        let got: Vec<String> = st.items.into_iter().filter(|i| i.kind == "user").map(|i| i.text).chain(st.queued.into_iter().map(|q| q.text)).filter(|t| t.starts_with("While you could not work")).collect();
+        assert_eq!(got, ["While you could not work, 2 messages came:\n\n#board-search · post 1 · the user:\n\n> @Noa check the filters\n\n#board-search · post 2 · the user:\n\n> @Noa and the links"]);
+    }
+
+    /// X145: the task a channel is linked to is one with the task its
+    /// sessions work on, however the user typed its key.
+    #[tokio::test]
+    async fn a_channels_linked_task_is_listed_once() {
+        use moonlet_proto::types::{TaskRef, WorkState};
+        let (repo, _home, mgr, _chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        let bob = mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: "Bob".into(), role: "Senior engineer".into(), ..Default::default() }).unwrap();
+        let c = mgr.channel_create(methods::ChannelCreate { workspace: ws.clone(), name: "Board search".into(), projects: vec![r.id.clone()], goal: String::new(), teammates: vec![bob.id.clone()], task: Some("san-3".into()) }).unwrap();
+        let on_board = |name: &str| crate::tasks::on_board(&serde_json::json!({"tasks": [{"connection": "linear:acme", "key": "SAN-3", "title": "Search", "column": "done"}]}), name);
+        let rows = |board: &dyn Fn(&str) -> Option<crate::tasks::OnBoard>| mgr.channel_pinned(&c.id, board).unwrap().tasks.into_iter().map(|t| (t.key, t.title, t.state)).collect::<Vec<_>>();
+        let done = ("SAN-3".to_string(), "Search".to_string(), WorkState::Completed);
+        assert_eq!(rows(&on_board), std::slice::from_ref(&done));
+
+        mgr.channel_post(methods::ChannelPost { id: c.id.clone(), text: "@Bob build it".into(), kind: None, to: vec![], options: vec![], files: vec![] }, bin).unwrap();
+        let chat = mgr.terminals.list().into_iter().find(|i| i.chat).unwrap().id;
+        let mut req = spawn_req(&r.id, "Search", None, Some(chat));
+        req.task = Some(TaskRef { connection: "linear:acme".into(), key: "SAN-3".into(), url: "https://linear.app/x/issue/SAN-3".into() });
+        mgr.create_session(req).await.unwrap();
+        assert_eq!(rows(&on_board), [done]);
+        // No board shows it.
+        assert_eq!(rows(&|_| None).into_iter().map(|(key, ..)| key).collect::<Vec<_>>(), ["SAN-3"]);
+    }
+
+    /// X145: a session of a channel restored after its archive costs the
+    /// channel nothing until it works again.
+    #[tokio::test]
+    async fn a_restored_session_costs_its_channel_nothing_again() {
+        let (repo, _home, mgr, chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        let bob = mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: "Bob".into(), role: "Senior engineer".into(), ..Default::default() }).unwrap();
+        let c = mgr.channel_create(methods::ChannelCreate { workspace: ws.clone(), name: "Board search".into(), projects: vec![r.id.clone()], goal: String::new(), teammates: vec![bob.id.clone()], task: None }).unwrap();
+        mgr.channel_post(methods::ChannelPost { id: c.id.clone(), text: "@Bob build it".into(), kind: None, to: vec![], options: vec![], files: vec![] }, bin).unwrap();
+        let chat = mgr.terminals.list().into_iter().find(|i| i.chat).unwrap().id;
+        let mut req = spawn_req(&r.id, "Search API", None, Some(chat));
+        req.agent = Some("claude".into());
+        req.prompt = Some("hi".into());
+        let s = mgr.create_session(req).await.unwrap();
+        // Each fake agent's turn costs $0.01.
+        for t in [chat, s.terminals[0]] {
+            wait_until("the turn never ended", || chats.state(t).is_ok_and(|st| st.status == "done")).await;
+        }
+        let spent = || {
+            mgr.sample_team_spend();
+            mgr.channel_pinned(&c.id, &|_| None).unwrap().spent_today
+        };
+        assert_eq!(spent(), 0.02);
+        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: true, delete_branch: false, delete_remote: false }).await.unwrap();
+        assert_eq!(spent(), 0.02);
+        mgr.unarchive(&s.id).await.unwrap();
+        assert_eq!(spent(), 0.02);
     }
 
     /// X145: a teammate posts from its chat in the channel it is in, and
