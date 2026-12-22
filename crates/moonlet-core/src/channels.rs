@@ -86,6 +86,7 @@ impl Channels {
             teammates: req.teammates,
             task: req.task.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
             tasks: vec![],
+            summary_pages: vec![],
             created_by: by,
             created_at: now,
             state: ChannelState::Active,
@@ -360,7 +361,7 @@ impl Channels {
             let c = &h.channel;
             let lately: Vec<&Post> = h.posts.iter().filter(|p| p.at > since).collect();
             let text = match c.state {
-                ChannelState::Archived { at } if at > since => "closed; summary in the wiki".to_string(),
+                ChannelState::Archived { at } if at > since => if c.summary_pages.is_empty() { "closed" } else { "closed; summary in the wiki" }.to_string(),
                 ChannelState::Archived { .. } => continue,
                 ChannelState::Active => {
                     let created = c.created_at > since;
@@ -582,26 +583,33 @@ impl Channels {
     }
 
     /// Archives channel `id`: it takes no more posts, answers or decisions.
-    pub fn close(&self, id: &str, now: u64) -> Result<Channel> {
-        self.set_state(id, |c| match c.state {
+    pub fn close(&self, id: &str, now: u64, pages: Vec<String>) -> Result<Channel> {
+        self.change_state(id, |c| match c.state {
             ChannelState::Archived { .. } => bail!("#{} is archived already", c.slug),
-            ChannelState::Active => Ok(ChannelState::Archived { at: now }),
+            ChannelState::Active => {
+                c.state = ChannelState::Archived { at: now };
+                c.summary_pages = pages;
+                Ok(())
+            }
         })
     }
 
     /// Makes archived channel `id` active again.
     pub fn reopen(&self, id: &str) -> Result<Channel> {
-        self.set_state(id, |c| match c.state {
-            ChannelState::Archived { .. } => Ok(ChannelState::Active),
+        self.change_state(id, |c| match c.state {
+            ChannelState::Archived { .. } => {
+                c.state = ChannelState::Active;
+                Ok(())
+            }
             ChannelState::Active => bail!("#{} is not archived", c.slug),
         })
     }
 
-    fn set_state(&self, id: &str, f: impl FnOnce(&Channel) -> Result<ChannelState>) -> Result<Channel> {
+    fn change_state(&self, id: &str, f: impl FnOnce(&mut Channel) -> Result<()>) -> Result<Channel> {
         let mut held = self.held.lock().unwrap();
         let h = held.iter_mut().find(|h| h.channel.id == id).with_context(|| format!("no channel {id}"))?;
         let mut changed = h.channel.clone();
-        changed.state = f(&changed)?;
+        f(&mut changed)?;
         self.save(&changed)?;
         h.channel = changed.clone();
         Ok(changed)
@@ -1043,6 +1051,7 @@ mod tests {
             teammates: vec!["bob".into()],
             task: Some("SAN-3".into()),
             tasks: vec![],
+            summary_pages: vec![],
             created_by: Author::User,
             created_at: 1_000,
             state: ChannelState::Active,
@@ -1462,13 +1471,13 @@ mod tests {
         let channels = Channels::load(dir.path().to_path_buf());
         channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
         channels.post("c1", bob(), said("Archived tasks too?", Some(PostKind::Ask)), &[], vec![], "a1".into(), 2).unwrap();
-        let closed = channels.close("c1", 10).unwrap();
+        let closed = channels.close("c1", 10, vec![]).unwrap();
         assert_eq!(closed.state, ChannelState::Archived { at: 10 });
         assert_eq!(channels.rows(None)[0].state_word, Some(ChannelStateWord::Done));
         let err = |r: Result<Post>| r.unwrap_err().to_string();
         assert_eq!(err(channels.post("c1", Author::User, said("hi", None), &[], vec![], "p1".into(), 11)), "#board-search is archived");
         assert_eq!(err(channels.answer("c1", "a1", Author::User, None, Some("no".into()), 11)), "#board-search is archived");
-        assert_eq!(channels.close("c1", 12).unwrap_err().to_string(), "#board-search is archived already");
+        assert_eq!(channels.close("c1", 12, vec![]).unwrap_err().to_string(), "#board-search is archived already");
         // It stays archived across a restart.
         let again = Channels::load(dir.path().to_path_buf());
         assert_eq!(again.list(None)[0].state, ChannelState::Archived { at: 10 });
@@ -1525,13 +1534,25 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_channel_keeps_where_its_summary_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let channels = Channels::load(dir.path().to_path_buf());
+        channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
+        channels.close("c1", 2, vec!["projects/jaunt/board-search.md".into()]).unwrap();
+        channels.update("c1", Some("Search v1"), None, None).unwrap();
+        let again = Channels::load(dir.path().to_path_buf());
+        let c = again.list(None).remove(0);
+        assert_eq!((c.slug.as_str(), c.summary_pages), ("search-v1", vec!["projects/jaunt/board-search.md".to_string()]));
+    }
+
+    #[test]
     fn a_closed_channel_waits_on_nobody() {
         let dir = tempfile::tempdir().unwrap();
         let channels = Channels::load(dir.path().to_path_buf());
         channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
         channels.post("c1", bob(), said("Archived tasks too?", Some(PostKind::Ask)), &[], vec![], "p1".into(), 2).unwrap();
         assert_eq!(row(&channels), (Some(ChannelStateWord::WaitingOnYou), true, 1));
-        channels.close("c1", 3).unwrap();
+        channels.close("c1", 3, vec![]).unwrap();
         assert_eq!(row(&channels), (Some(ChannelStateWord::Done), false, 1));
         // The question is open again with the channel.
         channels.reopen("c1").unwrap();
@@ -1551,10 +1572,12 @@ mod tests {
         channels.create(made("Onboarding copy"), bob(), "c2".into(), 20).unwrap();
         channels.post("c2", bob(), said("Three screens or one?", Some(PostKind::Ask)), &[], vec![], "p5".into(), 21).unwrap();
         channels.create(made("Old thing"), Author::User, "c3".into(), 2).unwrap();
-        channels.close("c3", 30).unwrap();
+        channels.close("c3", 30, vec!["projects/jaunt/old-thing.md".into()]).unwrap();
+        channels.create(made("No wiki"), Author::User, "c6".into(), 4).unwrap();
+        channels.close("c6", 31, vec![]).unwrap();
         channels.create(made("Quiet one"), Author::User, "c4".into(), 3).unwrap();
         channels.create(made("Long done"), Author::User, "c5".into(), 2).unwrap();
-        channels.close("c5", 4).unwrap();
+        channels.close("c5", 4, vec![]).unwrap();
 
         let name = |a: &Author| match a {
             Author::Teammate { id } => id[..1].to_uppercase() + &id[1..],
@@ -1567,6 +1590,7 @@ mod tests {
             [
                 ("board-search", "2 tasks done, 1 decision waiting, 1 ask"),
                 ("old-thing", "closed; summary in the wiki"),
+                ("no-wiki", "closed"),
                 ("onboarding-copy", "created by Bob, 1 ask"),
             ]
         );

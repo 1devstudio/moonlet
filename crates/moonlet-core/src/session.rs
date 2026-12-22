@@ -1601,7 +1601,7 @@ impl SessionManager {
             pages => format!("You closed #{}. Its summary is in the wiki: {}.", c.slug, pages.join(", ")),
         };
         self.channel_notice(&c.id, &notice);
-        let channel = self.channels.close(&c.id, now_ms())?;
+        let channel = self.channels.close(&c.id, now_ms(), pages.clone())?;
         // Its channel chats end; a reopen starts new ones (ADR 0017).
         for k in self.team.end_channel_chats(|k| k.channel == c.id).unwrap_or_default() {
             let _ = self.terminals.kill(k.chat, true);

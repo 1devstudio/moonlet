@@ -1464,6 +1464,10 @@ pub struct Channel {
     /// The tasks its teammates made from its chats, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<ChannelTask>,
+    /// The wiki pages its last close wrote its summary to: they stay where
+    /// they are when it is renamed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub summary_pages: Vec<String>,
     pub created_by: Author,
     pub created_at: u64,
     #[serde(flatten)]
