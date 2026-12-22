@@ -37,6 +37,17 @@ export const useArtifacts = create<ArtifactState>(() => ({ chips: {}, used: {}, 
 
 const chipKey = (host: string, session: string) => `${host}/${session}`;
 
+/** Who a chat's picked artifacts go to (X114): its session, or, for a chat
+ *  with no session such as a teammate's, the chat itself (`chat-<id>`, as
+ *  the daemon keys it). Chip functions take it where they say `session`. */
+export const referrerOf = (session: string, chat: number): string => session || `chat-${chat}`;
+
+/** `artifact.attach`'s params for a referrer from `referrerOf`. */
+function attachTo(referrer: string): { session: string } | { chat: number } {
+  const chat = /^chat-(\d+)$/.exec(referrer);
+  return chat ? { chat: Number(chat[1]) } : { session: referrer };
+}
+
 /** The artifacts session `session` on `host` will refer to with its next message. */
 /** One empty list, so a selector of a session with none returns the same one each time. */
 const NO_CHIPS: ArtifactChip[] = [];
@@ -45,9 +56,23 @@ export const chipsOf = (s: ArtifactState, host: string, session: string): Artifa
 
 const sameChip = (a: Pick<ArtifactChip, "host" | "id">, b: Pick<ArtifactChip, "host" | "id">) => a.host === b.host && a.id === b.id;
 
+/** Drops what was picked in a chat with no session once it closes: the
+ *  daemon may give its id to another chat after a restart. */
+let watchingChats = false;
+function watchClosedChats() {
+  if (watchingChats) return;
+  watchingChats = true;
+  void onDaemonEvent((e) => {
+    if (e.name !== EV.terminalRemoved) return;
+    const key = chipKey(e.host, referrerOf("", (e.data as { id: number }).id));
+    useArtifacts.setState((s) => (s.chips[key] ? { chips: { ...s.chips, [key]: undefined } } : s));
+  });
+}
+
 /** Picks an artifact for a session's next message; once is enough. The
  *  same id listed from two Macs is two artifacts. */
 export function addChip(host: string, session: string, chip: ArtifactChip) {
+  watchClosedChats();
   useArtifacts.setState((s) => {
     const have = chipsOf(s, host, session);
     if (have.some((c) => sameChip(c, chip))) return s;
@@ -69,7 +94,7 @@ export async function attachChips(host: string, session: string): Promise<string
   const elsewhere = chips.find((c) => c.host !== host);
   if (elsewhere) throw new Error(`${elsewhere.name} is on another host: a session refers to the artifacts of its own host for now`);
   const lines: string[] = [];
-  for (const c of chips) lines.push((await rpc<{ line: string }>(host, M.artifactAttach, { session, id: c.id })).line);
+  for (const c of chips) lines.push((await rpc<{ line: string }>(host, M.artifactAttach, { ...attachTo(session), id: c.id })).line);
   useArtifacts.setState((s) => ({ chips: { ...s.chips, [chipKey(host, session)]: [] } }));
   return lines;
 }

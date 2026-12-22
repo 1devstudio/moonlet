@@ -1,5 +1,5 @@
 import { sendOrBring } from "../lib/followStore";
-import { addChip, attachChips, chipsOf, useArtifacts } from "../lib/artifactStore";
+import { addChip, attachChips, chipsOf, referrerOf, useArtifacts } from "../lib/artifactStore";
 import { planArtifactId, sentArtifacts, withArtifactLines } from "../lib/artifacts";
 import { ArtifactChipRow, AtMenu, SentArtifactsView, currentArtifactRows, loadArtifacts } from "./ArtifactChips";
 import { atKey, atRows, atSections, nextAtTab, withoutToken, type AtRow, type AtTab } from "../lib/atPicker";
@@ -1526,6 +1526,9 @@ export function AgentView({
   const fileLinks = useMemo(() => (wsId ? { host, wsId, cwd, exists } : null), [host, wsId, cwd, exists]);
   const profileWs = wsId || profileWsId;
   const profileWorkspace = useMemo(() => (profileWs ? { host, wsId: profileWs } : null), [host, profileWs]);
+  // Who the artifacts picked go to: the session, or a chat with none itself (X114).
+  const referrer = referrerOf(wsId, id);
+  const pickArtifact = (r: ArtifactRow) => addChip(host, referrer, { host: r.host, id: r.info.id, name: r.info.name, kind: r.info.kind });
   const now = useNow(working && visible);
   // Subagents (X42): their launch cards, notes and asks.
   const agentNow = useNow(visible && hasRunningAgents(st?.subagents));
@@ -1610,8 +1613,8 @@ export function AgentView({
       return;
     }
     // The artifacts picked go with it: each referred to, its line first (X114).
-    if (wsId && chipsOf(useArtifacts.getState(), host, wsId).length) {
-      void attachChips(host, wsId)
+    if (chipsOf(useArtifacts.getState(), host, referrer).length) {
+      void attachChips(host, referrer)
         .then((lines) => sendUser(withArtifactLines(text, lines), images))
         .catch(errorToast);
       return;
@@ -1858,20 +1861,21 @@ export function AgentView({
                     ? [<ShowEarlier key="show-earlier" earlier={earlier} onClick={showEarlier} className="self-center px-2 py-1 ui-text-12.5" />]
                     : placed.lead.map((n, i) => <AgentNoteView key={`lead-${i}`} note={n} />)),
                   ...renderedBlocks.map((b) => {
-                    const own = b.kind === "item" && b.item.kind === "user" ? (userView?.(b.item.text) ?? null) : null;
                     // A message sent with artifacts shows them as chips before its text (X114).
-                    const sent = !own && b.kind === "item" && b.item.kind === "user" ? sentArtifacts(b.item.text) : null;
+                    const sent = b.kind === "item" && b.item.kind === "user" ? sentArtifacts(b.item.text) : null;
+                    const own = b.kind === "item" && b.item.kind === "user" ? (userView?.(sent?.rest ?? b.item.text) ?? null) : null;
                     const view =
                       b.kind === "agents" ? (
                         <LaunchedCard key={b.id} tools={b.tools} rows={agentRowsHere} />
                       ) : b.kind === "tools" ? (
                         <ToolGroup key={b.id} tools={b.tools} cwd={info?.cwd ?? ""} />
-                      ) : own ? (
+                      ) : own && !sent ? (
                         <Fragment key={b.item.id}>{own}</Fragment>
                       ) : sent ? (
                         <Fragment key={b.item.id}>
                           <SentArtifactsView sent={sent} />
-                          {sent.rest.trim() && <ChatItemView item={{ ...itemShown(b.item, userText, b.item.id === firstUser), text: sent.rest }} cwd={info?.cwd ?? ""} />}
+                          {own}
+                          {!own && sent.rest.trim() && <ChatItemView item={{ ...itemShown(b.item, userText, b.item.id === firstUser), text: sent.rest }} cwd={info?.cwd ?? ""} />}
                         </Fragment>
                       ) : (
                         <ChatItemView key={b.item.id} item={itemShown(b.item, userText, b.item.id === firstUser)} cwd={info?.cwd ?? ""} />
@@ -1983,12 +1987,12 @@ export function AgentView({
           handle={editor}
           top={
             <>
-              {wsId && <ArtifactChipRow host={host} session={wsId} />}
+              <ArtifactChipRow host={host} session={referrer} />
               {st && <AgentsStrip host={host} id={id} st={st} visible={visible} onSend={(text) => send(text, [])} />}
             </>
           }
           layout={layout}
-          onPickArtifact={wsId ? (r) => addChip(host, wsId, { host: r.host, id: r.info.id, name: r.info.name, kind: r.info.kind }) : undefined}
+          onPickArtifact={pickArtifact}
           designSlash={designSlash}
           refuse={copyRefusal}
         />
@@ -2005,7 +2009,7 @@ export function AgentView({
               onAgent={(a) => editor.current?.mention(`agent-${a}`)}
               onOpen={refreshMcp}
               mcp={mcpActions}
-              artifacts={wsId ? { onPick: (r) => addChip(host, wsId, { host: r.host, id: r.info.id, name: r.info.name, kind: r.info.kind }) } : undefined}
+              artifacts={{ onPick: pickArtifact }}
             />
             {/* Straight to the agent: while a plan is revised, send() answers the plan. */}
             {st?.context && <ContextMeter usage={st.context} showPercent={layout.showPercent} onCompact={() => void call(M.chatSend, { text: "/compact", images: [] })} />}

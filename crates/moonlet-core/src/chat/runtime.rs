@@ -442,7 +442,7 @@ impl ChatManager {
         let mode = req.mode.filter(|_| req.agent == "claude");
         let add_dirs = req.add_dirs.iter().map(|d| check_dir(d)).collect::<Result<Vec<_>>>()?;
         let continuing = history.is_some();
-        let cfg = ChatConfig { agent: req.agent.clone(), model: req.model, effort: req.effort, mode, resume: None, name: req.name, cwd: cwd.display().to_string(), add_dirs: add_dirs.clone(), settings: req.settings, workspace: req.workspace, config_dir: None, chrome: self.host_wants_chrome(), fork_of: history.as_ref().filter(|_| fork).and_then(|h| h.agent_session.clone()) };
+        let cfg = ChatConfig { agent: req.agent.clone(), model: req.model, effort: req.effort, mode, resume: None, name: req.name, cwd: cwd.display().to_string(), add_dirs: add_dirs.clone(), refer_dirs: Vec::new(), settings: req.settings, workspace: req.workspace, config_dir: None, chrome: self.host_wants_chrome(), fork_of: history.as_ref().filter(|_| fork).and_then(|h| h.agent_session.clone()) };
         let (program, args) = adapter.command(&cfg);
         let mut command = vec![program];
         command.extend(args);
@@ -1001,7 +1001,7 @@ impl ChatManager {
         check_mode(Some(&launch.mode))?;
         let chat = self.get(id)?;
         let mut inner = chat.inner.lock().unwrap();
-        take_launch(&mut inner, launch);
+        take_launch(&mut inner, launch)?;
         inner.restart = true;
         self.apply(&chat, &mut inner, vec![Out::State]);
         Ok(inner.state.clone())
@@ -1870,7 +1870,7 @@ impl ChatManager {
         match self.policy.get().and_then(|p| p(chat.id)) {
             Some(Ok(launch)) => {
                 check_mode(Some(&launch.mode))?;
-                take_launch(inner, launch);
+                take_launch(inner, launch)?;
             }
             Some(Err(e)) if e.is::<NoLongerKnown>() => bail!("{e}"),
             Some(Err(e)) => {
@@ -2093,26 +2093,8 @@ impl ChatManager {
         if inner.cfg.add_dirs.contains(&real) {
             return Ok(());
         }
-        inner.cfg.add_dirs.push(real.clone());
-        inner.state.add_dirs.push(real.clone());
-        let mut settings: serde_json::Value = inner.cfg.settings.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_else(|| serde_json::json!({}));
-        let deny = settings
-            .as_object_mut()
-            .context("chat settings are not an object")?
-            .entry("permissions")
-            .or_insert_with(|| serde_json::json!({}))
-            .as_object_mut()
-            .context("chat permissions are not an object")?
-            .entry("deny")
-            .or_insert_with(|| serde_json::json!([]));
-        for rule in [format!("Edit(/{real}/**)"), format!("Write(/{real}/**)")] {
-            if let Some(list) = deny.as_array_mut()
-                && !list.iter().any(|r| r.as_str() == Some(&rule))
-            {
-                list.push(rule.into());
-            }
-        }
-        inner.cfg.settings = Some(settings.to_string());
+        give_read_only(&mut inner, &real)?;
+        inner.cfg.refer_dirs.push(real);
         inner.restart = true;
         self.apply(&chat, &mut inner, vec![Out::State]);
         Ok(())
@@ -2131,6 +2113,15 @@ impl ChatManager {
             }
         }
         told
+    }
+
+    /// Tells chat `id` `line` before its next message, once (X114): a chat
+    /// with no session hears of the artifacts it refers to by itself.
+    pub fn tell_chat(&self, id: TerminalId, line: &str) -> Result<()> {
+        let chat = self.get(id)?;
+        let mut inner = chat.inner.lock().unwrap();
+        self.tell(&chat, &mut inner, line);
+        Ok(())
     }
 
     /// Adds `line` to what the chat is told before its next message, once.
@@ -2360,12 +2351,47 @@ async fn probe(env: &BTreeMap<String, String>, cwd: &Path, request: serde_json::
 
 
 /// A chat's mode, folders and settings from `launch` (X127, X142).
-fn take_launch(inner: &mut Inner, launch: crate::design::agent::Launch) {
+fn take_launch(inner: &mut Inner, launch: crate::design::agent::Launch) -> Result<()> {
     inner.cfg.mode = Some(launch.mode.clone());
     inner.state.mode = Some(launch.mode);
     inner.cfg.add_dirs = launch.add_dirs.clone();
     inner.state.add_dirs = launch.add_dirs;
     inner.cfg.settings = Some(launch.settings);
+    // The rules know nothing of the artifacts the chat refers to (X114).
+    for dir in inner.cfg.refer_dirs.clone() {
+        give_read_only(inner, &dir)?;
+    }
+    Ok(())
+}
+
+/// Gives a chat's Claude folder `real`, a real path, to read but never
+/// change (X114): `--add-dir`, and settings denying Edit and Write in it.
+/// The settings come first, so the folder is never given without them.
+fn give_read_only(inner: &mut Inner, real: &str) -> Result<()> {
+    let mut settings: serde_json::Value = inner.cfg.settings.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_else(|| serde_json::json!({}));
+    let deny = settings
+        .as_object_mut()
+        .context("chat settings are not an object")?
+        .entry("permissions")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .context("chat permissions are not an object")?
+        .entry("deny")
+        .or_insert_with(|| serde_json::json!([]))
+        .as_array_mut()
+        .context("chat deny rules are not a list")?;
+    for rule in [format!("Edit(/{real}/**)"), format!("Write(/{real}/**)")] {
+        if !deny.iter().any(|r| r.as_str() == Some(&rule)) {
+            deny.push(rule.into());
+        }
+    }
+    inner.cfg.settings = Some(settings.to_string());
+    for dirs in [&mut inner.cfg.add_dirs, &mut inner.state.add_dirs] {
+        if !dirs.iter().any(|d| d == real) {
+            dirs.push(real.to_string());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -3087,6 +3113,40 @@ done
         let r = real.display();
         assert!(start.contains(&format!(r#""deny":["Edit(/{r}/**)","Write(/{r}/**)"]"#)), "{start}");
         assert_eq!(start.matches("--add-dir").count(), 1, "{start}");
+        chats.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_teammates_chat_keeps_the_folder_it_refers_to_when_it_starts_by_its_rules_again() {
+        let (dir, _terms, chats) = setup().await;
+        let cwd = dir.path().display().to_string();
+        let launch = move || crate::design::agent::Launch {
+            cwd: cwd.clone(),
+            add_dirs: Vec::new(),
+            settings: r#"{"permissions":{"deny":["WebFetch"]}}"#.into(),
+            title: "Mira".into(),
+            mode: "manual".into(),
+            prompt: String::new(),
+        };
+        let rules = launch.clone();
+        chats.set_policy(Box::new(move |_| Some(Ok(rules()))));
+        let refs = dir.path().join("refs/chat-1");
+        std::fs::create_dir_all(&refs).unwrap();
+        let r = std::fs::canonicalize(&refs).unwrap().display().to_string();
+        let info = chats.create(ChatCreate { cwd: dir.path().display().to_string(), agent: "claude".into(), ..Default::default() }).unwrap();
+        wait_for(&chats, info.id, |s| s.agent_session.is_some()).await;
+
+        chats.refer_dir(info.id, &refs.display().to_string()).unwrap();
+        for text in ["hi", "again"] {
+            let _ = std::fs::remove_file(dir.path().join("claude-user"));
+            chats.send(info.id, text, &[]).unwrap();
+            wait_for(&chats, info.id, |s| s.status == "done" && s.items.iter().any(|i| i.kind == "user" && i.text == text)).await;
+            let start = last_start(dir.path());
+            assert_eq!(start.matches(&format!("--add-dir {r}")).count(), 1, "{start}");
+            assert!(start.contains(&format!(r#""deny":["WebFetch","Edit(/{r}/**)","Write(/{r}/**)"]"#)), "{start}");
+            // The teammate's profile changed: its next message starts it anew.
+            chats.relaunch(info.id, launch()).unwrap();
+        }
         chats.shutdown().await;
     }
 

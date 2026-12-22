@@ -13,6 +13,7 @@ import { designRef, type DesignPlace } from "./designPlace";
 import { errorToast } from "./store";
 import { latestPerKey } from "./prPoll";
 import { M, type DesignComment, type DesignKit, type DesignPageText, type DesignParseError, type DesignPageWritten, type DesignSnapshot, type DesignSystemUpdated } from "./protocol";
+import { splitArtifactLines, withArtifactLines } from "./artifacts";
 import type { ChatImage } from "./attachments";
 import { applyEdit, copyElement, EditRefused, editLine, editSaid, editsMessage, highestMid, type Edit, type EditOp } from "./designEdits";
 import { NO_UNDO, dropPage, pendingAfter, pushStep, redoStep, undoStep, type Pending, type Step, type Undo } from "./designUndo";
@@ -288,7 +289,9 @@ export async function sendWithEdits(
   }
   const told = designs.map((d) => ({ d, edits: pendingOf(d).filter((p) => !notSaved[keyOf(d, p)]?.some((c) => c.step === p.id)) }));
   const lines = told.flatMap(({ d, edits }) => edits.map((e) => ({ ...e, folder: d.folder })));
-  const message = editsMessage(lines, text);
+  // The artifacts it refers to lead the message, as in any chat (X114).
+  const sent = splitArtifactLines(text);
+  const message = withArtifactLines(editsMessage(lines, sent.text), sent.lines);
   await (deliver ? deliver(message, images) : rpc(host, M.chatSend, { id: agent, text: message, images }));
   useEditor.setState((s) => ({
     pending: { ...s.pending, ...Object.fromEntries(told.map(({ d, edits }) => [itemKey(host, d.place, d.slug), (s.pending[itemKey(host, d.place, d.slug)] ?? []).filter((p) => !edits.includes(p))])) },
