@@ -46,7 +46,9 @@ pub struct Channels {
 }
 
 impl Channels {
-    /// Reads every channel under `root`; one that cannot be read is left out.
+    /// Reads every channel under `root`; one that cannot be read is left out,
+    /// as is one whose posts cannot be: taken as empty, its next post would
+    /// be numbered from 1 again.
     pub fn load(root: PathBuf) -> Self {
         let mut held = Vec::new();
         for ws in read_dirs(&root) {
@@ -54,7 +56,13 @@ impl Channels {
                 let Some(channel) = std::fs::read(dir.join(CHANNEL_FILE)).ok().and_then(|b| serde_json::from_slice::<Channel>(&b).ok()) else {
                     continue;
                 };
-                let posts = read_posts(&dir.join(POSTS_FILE));
+                let posts = match read_posts(&dir.join(POSTS_FILE)) {
+                    Ok(posts) => posts,
+                    Err(e) => {
+                        tracing::error!("#{} is left out, as its posts cannot be read: {e}", channel.slug);
+                        continue;
+                    }
+                };
                 let mut channel = channel;
                 channel.last_seq = posts.last().map_or(0, |p| p.seq);
                 let read = std::fs::read(dir.join(READ_FILE)).ok().and_then(|b| serde_json::from_slice::<Read>(&b).ok()).map_or(0, |r| r.seq);
@@ -148,7 +156,8 @@ impl Channels {
 
     /// Adds a post to channel `id` and gives it the next sequence number.
     pub fn post(&self, id: &str, author: Author, req: ChannelPost, names: &[(String, String)], files: Vec<ChannelFile>, post_id: String, now: u64) -> Result<Post> {
-        if req.text.len() > POST_MAX {
+        // With its options: a page of posts goes in one frame.
+        if req.text.len() + req.options.iter().map(String::len).sum::<usize>() > POST_MAX {
             bail!("a post is at most 16 KiB");
         }
         if req.text.trim().is_empty() && files.is_empty() {
@@ -211,11 +220,14 @@ impl Channels {
             h.channel.paused = None;
             h.channel.run_from = post.seq;
         }
-        self.save(&h.channel)?;
+        // It is posted: an error now would have it posted again.
+        self.save_after_post(&h.channel);
         // The user read what came before their own post.
         if post.author == Author::User {
             h.read = post.seq;
-            write_read(&dir, post.seq)?;
+            if let Err(e) = write_read(&dir, post.seq) {
+                tracing::warn!("what was read in #{} was not saved: {e:#}", h.channel.slug);
+            }
         }
         Ok(post)
     }
@@ -324,12 +336,10 @@ impl Channels {
             at: now,
         };
         append_line(&self.dir(&h.channel).join(POSTS_FILE), &serde_json::to_vec(&Line::Post(post.clone()))?)?;
-        let mut changed = h.channel.clone();
-        changed.last_seq = seq;
-        changed.paused = paused;
-        self.save(&changed)?;
-        h.channel = changed;
+        h.channel.last_seq = seq;
+        h.channel.paused = paused;
         h.posts.push(post.clone());
+        self.save_after_post(&h.channel);
         Ok(post)
     }
 
@@ -643,6 +653,14 @@ impl Channels {
         self.root.join(&c.workspace).join(&c.id)
     }
 
+    /// Saves `c` once a post of it is on the disk. A failure is logged only:
+    /// the post stands, and a load takes `last_seq` from the posts.
+    fn save_after_post(&self, c: &Channel) {
+        if let Err(e) = self.save(c) {
+            tracing::warn!("#{} was not saved after a post: {e:#}", c.slug);
+        }
+    }
+
     fn save(&self, c: &Channel) -> Result<()> {
         let dir = self.dir(c);
         // Every level 0700: the root, the workspace's folder and the channel's.
@@ -752,9 +770,14 @@ fn read_dirs(dir: &std::path::Path) -> Vec<PathBuf> {
 
 /// The posts in `file`, oldest first. A line that cannot be read is left
 /// out, and the half line a crash leaves at the end is cut off the file, so
-/// the next post starts a line of its own.
-fn read_posts(file: &std::path::Path) -> Vec<Post> {
-    let Ok(bytes) = std::fs::read(file) else { return Vec::new() };
+/// the next post starts a line of its own. No file is no posts; one that
+/// cannot be read is an error.
+fn read_posts(file: &std::path::Path) -> std::io::Result<Vec<Post>> {
+    let bytes = match std::fs::read(file) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
     let whole = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
     if whole < bytes.len() {
         if let Ok(f) = std::fs::OpenOptions::new().write(true).open(file) {
@@ -777,19 +800,31 @@ fn read_posts(file: &std::path::Path) -> Vec<Post> {
             }
         }
     }
-    posts
+    Ok(posts)
 }
 
 /// Adds `line` and a newline to the end of `file` (made 0600, never through
-/// a link) and flushes it to the disk.
+/// a link) and flushes it to the disk. A line the disk did not take whole is
+/// cut off again; half a line that is there anyway is ended first, so it
+/// spoils only itself.
 fn append_line(file: &std::path::Path, line: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut f = std::fs::OpenOptions::new().append(true).create(true).custom_flags(libc::O_NOFOLLOW).mode(0o600).open(file)?;
-    let mut bytes = line.to_vec();
+    use std::os::unix::fs::{FileExt, OpenOptionsExt};
+    let mut f = std::fs::OpenOptions::new().read(true).append(true).create(true).custom_flags(libc::O_NOFOLLOW).mode(0o600).open(file)?;
+    let before = f.metadata()?.len();
+    let mut bytes = Vec::with_capacity(line.len() + 2);
+    if before > 0 {
+        let mut last = [0];
+        f.read_exact_at(&mut last, before - 1)?;
+        if last != *b"\n" {
+            bytes.push(b'\n');
+        }
+    }
+    bytes.extend_from_slice(line);
     bytes.push(b'\n');
-    f.write_all(&bytes)?;
-    f.sync_data()
+    f.write_all(&bytes).and_then(|()| f.sync_data()).inspect_err(|_| {
+        let _ = f.set_len(before);
+    })
 }
 
 /// The ids of the teammates in `names` (id, name) that `text` @mentions:
@@ -1543,6 +1578,69 @@ mod tests {
         let again = Channels::load(dir.path().to_path_buf());
         let c = again.list(None).remove(0);
         assert_eq!((c.slug.as_str(), c.summary_pages), ("search-v1", vec!["projects/jaunt/board-search.md".to_string()]));
+    }
+
+    #[test]
+    fn a_half_written_line_does_not_take_the_next_post_with_it() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let channels = Channels::load(dir.path().to_path_buf());
+        channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
+        channels.post("c1", Author::User, said("First", None), &[], vec![], "p1".into(), 2).unwrap();
+        // A write the disk cut short, with the daemon still running.
+        let mut f = std::fs::OpenOptions::new().append(true).open(dir.path().join("ws1/c1/posts.jsonl")).unwrap();
+        f.write_all(b"{\"post\":{\"id\":\"half").unwrap();
+        channels.post("c1", Author::User, said("Second", None), &[], vec![], "p2".into(), 3).unwrap();
+        let again = Channels::load(dir.path().to_path_buf());
+        let texts: Vec<String> = again.read("c1", None, &[], 50).unwrap().into_iter().map(|p| p.text).collect();
+        assert_eq!(texts, ["First", "Second"]);
+    }
+
+    #[test]
+    fn a_post_on_the_disk_is_posted_whatever_else_cannot_be_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let channels = Channels::load(dir.path().to_path_buf());
+        channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
+        // The channel's own file can no longer be written.
+        let file = dir.path().join("ws1/c1/channel.json");
+        let kept = std::fs::read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        std::fs::write(file.join("in-the-way"), "").unwrap();
+        channels.post("c1", Author::User, said("Build it", None), &[], vec![], "p1".into(), 2).unwrap();
+        channels.notice("c1", "Bob joined.", 3).unwrap();
+        channels.post("c1", Author::User, said("Thanks", None), &[], vec![], "p2".into(), 4).unwrap();
+        std::fs::remove_dir_all(&file).unwrap();
+        std::fs::write(&file, kept).unwrap();
+        let again = Channels::load(dir.path().to_path_buf());
+        let posts: Vec<(u64, String)> = again.read("c1", None, &[], 50).unwrap().into_iter().map(|p| (p.seq, p.text)).collect();
+        assert_eq!(posts, [(1, "Build it".to_string()), (2, "Bob joined.".to_string()), (3, "Thanks".to_string())]);
+    }
+
+    #[test]
+    fn a_channel_whose_posts_cannot_be_read_is_left_out_not_emptied() {
+        let dir = tempfile::tempdir().unwrap();
+        let channels = Channels::load(dir.path().to_path_buf());
+        channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
+        channels.post("c1", Author::User, said("First", None), &[], vec![], "p1".into(), 2).unwrap();
+        let (posts, aside) = (dir.path().join("ws1/c1/posts.jsonl"), dir.path().join("aside"));
+        std::fs::rename(&posts, &aside).unwrap();
+        // There, but no file that can be read.
+        std::fs::create_dir(&posts).unwrap();
+        assert_eq!(Channels::load(dir.path().to_path_buf()).list(None), []);
+        std::fs::remove_dir(&posts).unwrap();
+        std::fs::rename(&aside, &posts).unwrap();
+        assert_eq!(Channels::load(dir.path().to_path_buf()).read("c1", None, &[], 50).unwrap()[0].text, "First");
+    }
+
+    #[test]
+    fn an_asks_options_count_toward_16_kib() {
+        let dir = tempfile::tempdir().unwrap();
+        let channels = Channels::load(dir.path().to_path_buf());
+        channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
+        let ask = ChannelPost { options: vec!["a".repeat(9_000), "b".repeat(9_000)], ..said("Which?", Some(PostKind::Ask)) };
+        let err = channels.post("c1", bob(), ask, &[], vec![], "p1".into(), 2).unwrap_err();
+        assert_eq!(err.to_string(), "a post is at most 16 KiB");
     }
 
     #[test]
