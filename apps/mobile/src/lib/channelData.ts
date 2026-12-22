@@ -13,16 +13,19 @@ interface ChannelData {
   posts: Record<string, Post[]>;
   /** What each channel opened keeps pinned, by `host/id`. */
   pinned: Record<string, ChannelPinned>;
+  /** The Asks, Blockers and Decisions of each channel that needs the user, for the Inbox, by `host:id`. */
+  waiting: Record<string, Post[]>;
   /** Each workspace's latest digest, by `host:workspace`. */
   digests: Record<string, ChannelDigest | null>;
 }
 
-export const useChannelData = create<ChannelData>(() => ({ rows: {}, posts: {}, pinned: {}, digests: {} }));
+export const useChannelData = create<ChannelData>(() => ({ rows: {}, posts: {}, pinned: {}, waiting: {}, digests: {} }));
 
 /** How many posts opening a channel reads. */
 const PAGE = 100;
 const NONE: Post[] = [];
 export const postsOf = (s: ChannelData, host: string, id: string): Post[] => s.posts[`${host}:${id}`] ?? NONE;
+export const waitingOf = (s: ChannelData, host: string, id: string): Post[] => s.waiting[`${host}:${id}`] ?? NONE;
 export const channelOf = (s: ChannelData, host: string, id: string): ChannelRow | undefined => s.rows[host]?.find((r) => r.id === id);
 
 /** `had` with `more`, each post once and as it came last, by its place. */
@@ -37,20 +40,38 @@ const addPosts = (key: string, more: readonly Post[], over: boolean) =>
     return { posts: { ...s.posts, [key]: over ? merged(had, more) : merged(more, had) } };
   });
 
-/** Reads `host`'s channels, and the posts of those that wait on the user, which the Inbox shows; `again` after being offline, when events were missed. */
+/** Reads `host`'s channels, and what waits in those that need the user, which the Inbox shows; `again` after being offline, when events were missed. */
 export async function loadChannels(host: string, again = false) {
   const rows = await rpc<ChannelRow[]>(host, M.channelList, {}).catch(() => undefined);
   useChannelData.setState((s) => ({ rows: { ...s.rows, [host]: rows } }));
-  const { posts } = useChannelData.getState();
-  await Promise.all((rows ?? []).filter((r) => r.needs_you && (again || !posts[`${host}:${r.id}`])).map((r) => openPosts(host, r.id).catch(() => {})));
+  const { waiting } = useChannelData.getState();
+  await Promise.all((rows ?? []).filter((r) => r.needs_you && (again || !waiting[`${host}:${r.id}`])).map((r) => loadWaiting(host, r.id).catch(() => {})));
 }
 
-/** Reads channel `id`'s last posts. One an event brought meanwhile is newer than the reply. */
+async function loadWaiting(host: string, id: string) {
+  const posts = await rpc<Post[]>(host, M.channelRead, { id, kinds: ["ask", "blocker", "decision"], limit: PAGE });
+  useChannelData.setState((s) => ({ waiting: { ...s.waiting, [`${host}:${id}`]: posts } }));
+}
+
+/** Reads channel `id`'s last posts, in place of those before them. One an event brought meanwhile is newer than the reply. */
 export async function openPosts(host: string, id: string) {
   const key = `${host}:${id}`;
   // From here events are kept, before the reply has come.
   addPosts(key, [], true);
-  addPosts(key, await rpc<Post[]>(host, M.channelRead, { id, limit: PAGE }), false);
+  const page = await rpc<Post[]>(host, M.channelRead, { id, limit: PAGE });
+  const from = page[0]?.seq ?? 0;
+  // Older ones may leave a gap before the page: `loadEarlier` reads them.
+  useChannelData.setState((s) => ({ posts: { ...s.posts, [key]: (s.posts[key] ?? NONE).filter((p) => p.seq >= from) } }));
+  addPosts(key, page, false);
+}
+
+/** Reads the posts before channel `id`'s first loaded one. */
+export async function loadEarlier(host: string, id: string) {
+  const before = postsOf(useChannelData.getState(), host, id)[0]?.seq;
+  if (!before) return;
+  const page = await rpc<Post[]>(host, M.channelRead, { id, before, limit: PAGE });
+  // Unless they were read anew meanwhile.
+  if (postsOf(useChannelData.getState(), host, id)[0]?.seq === before) addPosts(`${host}:${id}`, page, false);
 }
 
 export async function loadDigest(host: string, workspace: string) {
@@ -58,19 +79,25 @@ export async function loadDigest(host: string, workspace: string) {
   useChannelData.setState((s) => ({ digests: { ...s.digests, [`${host}:${workspace}`]: digest } }));
 }
 
+/** The channel looked at last: its tasks follow the board and its sessions. */
+let looked: { host: string; id: string } | null = null;
+
 export async function loadPinned(host: string, id: string) {
+  looked = { host, id };
   const pinned = await rpc<ChannelPinned>(host, M.channelPinned, { id });
   useChannelData.setState((s) => ({ pinned: { ...s.pinned, [`${host}/${id}`]: pinned } }));
 }
 
 /** Takes in a host's event; any but a channel's changes nothing. */
 export function channelEvent(host: string, name: string, data: unknown) {
+  if ((name === EV.tasksChanged || name === EV.sessionsChanged) && looked?.host === host) void loadPinned(host, looked.id).catch(() => {});
   if (name !== EV.channelPost && name !== EV.channelChanged) return;
   const p = name === EV.channelPost ? (data as { post?: Post } | null)?.post : undefined;
   const key = p && `${host}:${p.channel}`;
   if (p && key && useChannelData.getState().posts[key]) addPosts(key, [p], true);
+  if (p && key) useChannelData.setState((s) => (s.waiting[key] ? { waiting: { ...s.waiting, [key]: merged(s.waiting[key], [p]) } } : s));
   const id = p?.channel ?? (data as { id?: string } | null)?.id;
-  if (id && useChannelData.getState().pinned[`${host}/${id}`]) void loadPinned(host, id).catch(() => {});
+  if (id && looked?.host === host && looked.id === id) void loadPinned(host, id).catch(() => {});
   void loadChannels(host);
 }
 

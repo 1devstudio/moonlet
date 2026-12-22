@@ -6,12 +6,13 @@ import { type FeedFilter, feedItems, foldLabel, postOutcome } from "@desktop/lib
 import { insertMention, mentionAt, mentionRows } from "@desktop/lib/channelMention";
 import { archivedLine, channelBars, runningLine } from "@desktop/lib/channels";
 import { taskChip } from "@desktop/lib/channelPanel";
-import { wakeLine } from "@desktop/lib/channelWakes";
+import { type FeedAt, feedScroll, putBack } from "@desktop/lib/channelCompose";
+import { taskOwner, wakeLine } from "@desktop/lib/channelWakes";
 import type { Post, Project } from "@desktop/lib/protocol";
 import { teamRows } from "@desktop/lib/team";
 import { openFromChannel, showScreen, useApp } from "../lib/app";
 import { errorText } from "../lib/busy";
-import { channelDraft, channelOf, loadPinned, markRead, openPosts, postsOf, reopenChannel, resumeChannel, saveChannelDraft, sendPost, stopChannel, useChannelData } from "../lib/channelData";
+import { channelDraft, channelOf, loadEarlier, loadPinned, markRead, openPosts, postsOf, reopenChannel, resumeChannel, saveChannelDraft, sendPost, stopChannel, useChannelData } from "../lib/channelData";
 import { type PickedFile, picked, postHead, summaryRow } from "../lib/channelView";
 import { sessionState } from "../lib/inbox";
 import { teamOf, updateTeammate, useTeamData } from "../lib/teamData";
@@ -93,9 +94,9 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const feed = useRef<HTMLDivElement>(null);
+  const at = useRef<FeedAt | null>(null);
   const items = useMemo(() => feedItems(posts, filter, day), [posts, filter]);
   const last = posts.at(-1)?.seq;
-  const waiting = c?.permissions?.length ?? 0;
   const run = (what: Promise<unknown>) => void what.then(() => setError(null), (e) => setError(errorText(e)));
 
   useEffect(() => {
@@ -104,10 +105,15 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
   useEffect(() => {
     if (last !== undefined) void markRead(host, id, last);
   }, [host, id, last]);
-  // The newest post is what the user came for.
+  // After every render: anything that shows may have made the feed taller.
   useLayoutEffect(() => {
-    if (feed.current) feed.current.scrollTop = feed.current.scrollHeight;
-  }, [last, filter, waiting, !!pinned]);
+    const el = feed.current;
+    if (!el) return;
+    const now: FeedAt = { top: el.scrollTop, height: el.scrollHeight, client: el.clientHeight, view: `${id} ${filter}`, first: posts[0]?.seq ?? 0, last: last ?? 0, mine: posts.at(-1)?.author.kind === "user" };
+    const to = feedScroll(at.current, now);
+    if (to !== null) el.scrollTop = to;
+    at.current = { ...now, top: el.scrollTop };
+  });
 
   const back = (
     <button type="button" aria-label="Back to sessions" onClick={() => showScreen(null)} className="flex h-11 w-10 flex-none items-center justify-center text-muted">
@@ -128,7 +134,7 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
   const nameOf = (tid: string) => team.find((t) => t.id === tid)?.name ?? "A former teammate";
   const states = Object.fromEntries(Object.values(terminals ?? {}).map((t) => [t.id, t.agent_state]));
   const members = teamRows(team, c.workspace, states).filter((r) => c.teammates.includes(r.id));
-  const wakes = wakeLine(text, [], members.map((m): [string, string] => [m.id, m.name]), () => undefined, (tid) => {
+  const wakes = wakeLine(text, [], members.map((m): [string, string] => [m.id, m.name]), (key) => taskOwner(key, pinned?.tasks ?? [], c.tasks ?? []), (tid) => {
     const end = members.find((m) => m.id === tid)?.end;
     return end === "paused" ? "paused" : end === "limit" ? "limit" : null;
   });
@@ -154,15 +160,18 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
   };
   const send = async () => {
     const said = text.trim();
-    const going = files.filter((f) => f.ok).map((f) => f.file);
+    const going = files.filter((f) => f.ok);
     if ((!said && !going.length) || sending) return;
     setSending(true);
+    // Empty at once: what is typed from here is the next message.
+    setText("");
+    setFiles([]);
     try {
-      await sendPost(host, c, said, going);
-      setText("");
-      setFiles([]);
+      await sendPost(host, c, said, going.map((f) => f.file));
       setError(null);
     } catch (e) {
+      setText(putBack(text, channelDraft(host, id)));
+      setFiles((now) => [...going, ...now]);
       setError(errorText(e));
     } finally {
       setSending(false);
@@ -224,7 +233,7 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
           </button>
         ))}
       </div>
-      <div ref={feed} aria-label="Feed" className="scroll min-h-0 flex-1 overflow-y-auto">
+      <div ref={feed} aria-label="Feed" className="scroll min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]" onScroll={(e) => at.current && (at.current.top = e.currentTarget.scrollTop)}>
         {posts.length === 0 && (
           <div className="flex flex-col gap-2 px-6 pt-16 text-center text-[14px] text-muted">
             <span className="text-[16px] font-semibold text-fg">No messages yet</span>
@@ -233,6 +242,11 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
           </div>
         )}
         <div className="flex flex-col gap-4 px-4 py-4">
+          {(posts[0]?.seq ?? 1) > 1 && (
+            <Btn tone="ghost" onClick={() => run(loadEarlier(host, id))}>
+              Show earlier posts
+            </Btn>
+          )}
           {items.map((it) => {
             if (it.kind === "day")
               return (

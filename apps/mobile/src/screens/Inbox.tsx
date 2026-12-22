@@ -26,8 +26,8 @@ import { WorkspacePill } from "../components/WorkspacePill";
 /** Each host's channels with the posts read of them. */
 function useHostChannels(): Record<string, HostChannels> {
   const rows = useChannelData((s) => s.rows);
-  const posts = useChannelData((s) => s.posts);
-  return Object.fromEntries(Object.entries(rows).map(([h, list]) => [h, { rows: list ?? [], posts: Object.fromEntries((list ?? []).map((r) => [r.id, posts[`${h}:${r.id}`] ?? []])) }]));
+  const waiting = useChannelData((s) => s.waiting);
+  return Object.fromEntries(Object.entries(rows).map(([h, list]) => [h, { rows: list ?? [], posts: Object.fromEntries((list ?? []).map((r) => [r.id, waiting[`${h}:${r.id}`] ?? []])) }]));
 }
 
 export function useInbox() {

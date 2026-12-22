@@ -3,14 +3,14 @@ import type { Post } from "@desktop/lib/protocol";
 
 const rpc = vi.hoisted(() => vi.fn());
 vi.mock("@desktop/lib/daemon", () => ({ rpc }));
-const { channelEvent, channelOf, createChannel, loadChannels, loadPinned, openPosts, postsOf, readFile, useChannelData } = await import("./channelData");
+const { channelEvent, channelOf, createChannel, loadChannels, loadEarlier, loadPinned, openPosts, postsOf, readFile, useChannelData, waitingOf } = await import("./channelData");
 
 const post = (seq: number, over: Partial<Post> = {}): Post => ({ id: `p${seq}`, channel: "c1", seq, author: { kind: "user" }, kind: "message", text: `post ${seq}`, at: seq, ...over }) as Post;
 const texts = () => postsOf(useChannelData.getState(), "mac", "c1").map((p) => p.text);
 
 beforeEach(() => {
   rpc.mockReset();
-  useChannelData.setState({ rows: {}, posts: {}, pinned: {} });
+  useChannelData.setState({ rows: {}, posts: {}, pinned: {}, waiting: {} });
 });
 
 describe("a phone's channels (X147)", () => {
@@ -65,11 +65,35 @@ describe("a phone's channels (X147)", () => {
     });
     await loadChannels("mac");
     await loadChannels("mac");
-    expect(postsOf(useChannelData.getState(), "mac", "c1").map((p) => p.id)).toEqual(["c1-ask"]);
+    expect(waitingOf(useChannelData.getState(), "mac", "c1").map((p) => p.id)).toEqual(["c1-ask"]);
     expect(read).toEqual(["c1"]);
     // Back from being offline, an answer given meanwhile is read.
     await loadChannels("mac", true);
     expect(read).toEqual(["c1", "c1"]);
+  });
+
+  it("earlier posts are read before the first, and what waits is found however old", async () => {
+    const all = Array.from({ length: 150 }, (_, i) => post(i + 1, i === 0 ? { kind: "ask", author: { kind: "teammate", id: "bob" } } : {}));
+    rpc.mockImplementation((_h: string, m: string, p: { before?: number; limit: number; kinds?: string[] }) =>
+      Promise.resolve(m === "channel.list" ? [{ id: "c1", needs_you: true }] : m === "channel.read" ? all.filter((x) => (!p.before || x.seq < p.before) && (!p.kinds || p.kinds.includes(x.kind))).slice(-p.limit) : {}),
+    );
+    await loadChannels("mac");
+    expect(waitingOf(useChannelData.getState(), "mac", "c1").map((p) => p.text)).toEqual(["post 1"]);
+    await openPosts("mac", "c1");
+    expect([texts()[0], texts().length]).toEqual(["post 51", 100]);
+    await loadEarlier("mac", "c1");
+    expect([texts()[0], texts().at(-1), texts().length]).toEqual(["post 1", "post 150", 150]);
+  });
+
+  it("an open channel's tasks follow the board and its sessions", async () => {
+    let goal = "one";
+    rpc.mockImplementation((_h: string, m: string) => Promise.resolve(m === "channel.pinned" ? { goal, decisions: [], open: [] } : []));
+    await loadPinned("mac", "c1");
+    for (const name of ["tasks.changed", "sessions.changed"]) {
+      goal = name;
+      channelEvent("mac", name, {});
+      await vi.waitFor(() => expect(useChannelData.getState().pinned["mac/c1"]?.goal).toBe(name));
+    }
   });
 
   it("a file opens once all its parts are here", async () => {

@@ -203,7 +203,9 @@ export class DemoMac {
       case "channel.update":
         return this.updateChannel(host, h, p as { id: string; name?: string; goal?: string; teammates?: string[] });
       case "channel.read":
-        return h.channels.posts.filter((x) => x.channel === p.id);
+        return h.channels.posts
+          .filter((x) => x.channel === p.id && (!p.before || x.seq < (p.before as number)) && (!p.kinds || (p.kinds as string[]).includes(x.kind)))
+          .slice(-((p.limit as number | undefined) ?? 50));
       case "channel.mark_read":
         h.channels.read[p.id as string] = p.seq as number;
         this.emit(host, EV.channelChanged, { id: p.id });
