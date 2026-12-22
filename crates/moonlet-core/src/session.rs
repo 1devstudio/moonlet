@@ -1592,6 +1592,16 @@ impl SessionManager {
                 skipped.push(project);
                 continue;
             }
+            // Its own page from an earlier close, or one nobody has. A page
+            // with this very text is from a close that failed after it.
+            let page = (1..)
+                .map(|n| if n == 1 { page.clone() } else { format!("projects/{project}/{}-{n}.md", c.slug) })
+                .find(|p| {
+                    c.summary_pages.contains(p)
+                        || std::fs::symlink_metadata(shared.join("wiki").join(p)).is_err()
+                        || crate::team_memory::wiki_bytes(&shared, p, &known).is_some_and(|b| b == req.summary.as_bytes())
+                })
+                .unwrap_or(page);
             crate::team_memory::wiki_put(&shared, &page, req.summary.as_bytes(), &known)?;
             pages.push(page);
         }

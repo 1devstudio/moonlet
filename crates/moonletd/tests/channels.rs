@@ -254,6 +254,31 @@ async fn a_file_goes_up_in_parts_and_is_read_only_through_its_channel() {
     assert!(err.contains("send it first"), "{err}");
 }
 
+/// A page that was there before the channel closed is somebody's: it stays,
+/// and the summary goes beside it. A second close writes the channel's own
+/// page again.
+#[tokio::test]
+async fn a_summary_never_replaces_a_page_that_is_not_its_channels() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("jaunt");
+    repo(&dir);
+    let d = Daemon::start(home, &[]).await;
+    let ws: Vec<Workspace> = d.call(methods::WORKSPACE_LIST, json!({})).await;
+    let jaunt: Project = d.call(methods::PROJECT_ADD, json!({"path": dir})).await;
+    let c: Channel = d.call(methods::CHANNEL_CREATE, json!({"workspace": ws[0].id, "name": "Board search", "projects": [jaunt.id]})).await;
+    let wiki = d.home.path().join("team/.shared").join(&ws[0].id).join("wiki/projects/jaunt");
+    std::fs::create_dir_all(&wiki).unwrap();
+    std::fs::write(wiki.join("board-search.md"), "Bob's notes.\n").unwrap();
+
+    let closed: Value = d.call(methods::CHANNEL_CLOSE, json!({"id": c.id, "summary": "Shipped.\n"})).await;
+    assert_eq!(closed["pages"], json!(["projects/jaunt/board-search-2.md"]));
+    let _: Channel = d.call(methods::CHANNEL_REOPEN, json!({"id": c.id})).await;
+    let closed: Value = d.call(methods::CHANNEL_CLOSE, json!({"id": c.id, "summary": "Shipped twice.\n"})).await;
+    assert_eq!(closed["pages"], json!(["projects/jaunt/board-search-2.md"]));
+    let read = |page: &str| std::fs::read_to_string(wiki.join(page)).unwrap();
+    assert_eq!((read("board-search.md"), read("board-search-2.md")), ("Bob's notes.\n".to_string(), "Shipped twice.\n".to_string()));
+}
+
 #[tokio::test]
 async fn closing_writes_each_projects_wiki_and_archives_the_channel() {
     let home = tempfile::tempdir().unwrap();
