@@ -10420,6 +10420,8 @@ impl Daemon {
                 // Only what its kind needs goes on: the user allows what is
                 // shown, and the app gets no field beside it.
                 let action = moonlet_core::routines::board_action(&r.action).map_err(|e| RpcError::new("forbidden", e.to_string()))?;
+                // Before the waits below: its chat may end meanwhile.
+                let from = w.task_channel(r.terminal);
                 // Until the user allows the teammate's Board changes, each
                 // change waits for the user's answer (X132).
                 if leave == moonlet_core::team::TaskLeave::AskFirst {
@@ -10443,8 +10445,8 @@ impl Daemon {
                 let result = self.ask_app_for_task(workspace, action).await?;
                 // What it waits for is the channel's to know, not the tracker's (X145).
                 if let (Some(task), "create") = (result["task"].as_str(), kind.as_str()) {
-                    let after: Vec<String> = r.action["after"].as_array().into_iter().flatten().filter_map(|a| Some(a.as_str()?.to_string())).take(20).collect();
-                    if let Err(e) = w.channel_task_made(r.terminal, task, &title, &after) {
+                    let after: Vec<String> = r.action["after"].as_array().into_iter().flatten().filter_map(|a| Some(a.as_str()?.to_string())).collect();
+                    if let Err(e) = w.channel_task_made(from, task, &title, &after) {
                         tracing::warn!("{task} did not join its channel: {e:#}");
                     }
                 }

@@ -113,13 +113,13 @@ X146 (Mac) and X147 (phone).
 | `channel.create {workspace, name, projects, goal, teammates, task?}` | app, phone, teammate | the channel |
 | `channel.update {id, name?, goal?, teammates?}` | app, phone | a phone may not change projects |
 | `channel.post {id, text, kind?, to?, options?, files?: [{sha256, name}]}` | app, phone | the post |
-| `channel.answer {post, option? \| text?}` | app, phone | |
+| `channel.answer {id, post, option? \| text?}` | app, phone | |
 | `channel.teammate_post {terminal, token, channel, text, kind?, to?, options?, files?}` | teammate's chat (`moonlet channel post <slug>`) | the post; `channel` is the slug, `to` names |
 | `channel.teammate_answer {terminal, token, channel, post, option? \| text?}` | teammate's chat, when addressed (`moonlet channel answer`) | the post |
 | `channel.teammate_read {terminal, token, channel, since?}` | teammate's chat, in the channel (`moonlet channel read`) | the posts as quoted lines |
 | `channel.teammate_create {terminal, token, name, projects, goal?, teammates?, task?}` | teammate's chat (`moonlet channel create`) | the channel |
 | `channel.teammate_upload_begin {terminal, token, channel, name, size, sha256}`, `channel.teammate_upload_part {terminal, token, upload, offset, data}`, `channel.teammate_upload_finish {terminal, token, upload}` | teammate's chat, in the channel (`moonlet channel post --file`) | as `channel.upload_*` |
-| `channel.decide {post, approve}` | app, phone | |
+| `channel.decide {id, post, approve}` | app, phone | |
 | `channel.mark_read {id, seq}` | app, phone | |
 | `channel.upload_begin {workspace, name, size, sha256}` | app, phone | `{upload?, have}` |
 | `channel.upload_part {upload, offset, data}` | app, phone | `{received}`; `data` base64, at most 4 MiB |

@@ -301,6 +301,9 @@ pub fn one_line(text: &str) -> String {
     text.split(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')).map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
+/// The most tasks a new one may wait for (X145).
+const TASK_AFTER_MAX: usize = 20;
+
 /// A teammate's request to change a task, cut down to what its kind needs:
 /// the app is sent exactly what the user is shown, and no field beside it.
 pub fn board_action(action: &Value) -> Result<Value> {
@@ -315,6 +318,10 @@ pub fn board_action(action: &Value) -> Result<Value> {
         Some("comment") => ("comment", "body"),
         // It goes to nobody; the app gives it the board's own labels.
         Some("create") => {
+            // Refused before the task is made, never cut short after.
+            if action["after"].as_array().is_some_and(|a| a.len() > TASK_AFTER_MAX) {
+                bail!("a task waits for at most {TASK_AFTER_MAX} others");
+            }
             let asked = &action["issue"];
             let title = one_line(text(asked, &["title"]).unwrap_or_default());
             if title.is_empty() {
@@ -570,6 +577,9 @@ mod tests {
         );
         let bare = json!({"kind": "create", "board": "b1", "column": "Todo", "issue": {"title": "Push wiki"}});
         assert_eq!(board_action(&bare).unwrap()["issue"], json!({"title": "Push wiki", "description": "", "assignee": "none"}));
+        let mut many = bare.clone();
+        many["after"] = vec!["linear:acme SAN-1"; 21].into();
+        assert_eq!(board_action(&many).unwrap_err().to_string(), "a task waits for at most 20 others");
         assert_eq!(board_action(&json!({"kind": "create", "board": "b1", "column": "Todo", "issue": {"title": " "}})).unwrap_err().to_string(), "the request names no title");
     }
 

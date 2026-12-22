@@ -39,8 +39,16 @@ pub struct Files {
 }
 
 impl Files {
+    /// The files in `root`. What an earlier daemon had of an unfinished
+    /// upload goes: nobody can send the rest of it.
     pub fn new(root: PathBuf) -> Self {
-        Files { root, uploads: Mutex::default() }
+        let files = Files { root, uploads: Mutex::default() };
+        for left in std::fs::read_dir(files.uploads_dir()).into_iter().flatten().flatten() {
+            if left.path().extension().is_some_and(|e| e == "part") {
+                let _ = std::fs::remove_file(left.path());
+            }
+        }
+        files
     }
 
     /// Starts an upload of file `name`, `size` bytes with SHA-256 `sha256`.
@@ -107,8 +115,8 @@ impl Files {
         }
         let part = self.part_file(upload);
         let bytes = std::fs::read(&part)?;
-        let u = uploads.remove(upload).expect("found above");
         if crate::hash::sha256_hex(&bytes) != u.sha256 {
+            uploads.remove(upload);
             let _ = std::fs::remove_file(&part);
             bail!("the file's bytes do not have the hash given");
         }
@@ -116,6 +124,8 @@ impl Files {
         crate::paths::ensure_private_dir(kept.parent().expect("an object has a folder"))?;
         std::fs::File::open(&part)?.sync_all()?;
         std::fs::rename(&part, &kept)?;
+        // Only now: until it is stored, it can be finished again.
+        let u = uploads.remove(upload).expect("found above");
         Ok(ChannelFile { sha256: u.sha256, name: u.name, size: u.size })
     }
 
@@ -137,6 +147,20 @@ impl Files {
         let mut out = Vec::new();
         f.take(PART_MAX as u64).read_to_end(&mut out)?;
         Ok((out, size))
+    }
+
+    /// A copy of `file` in folder `dir`, for an agent that may read there.
+    /// Named by its hash and its extension only: an agent takes files of
+    /// some names, such as `CLAUDE.md`, for its own instructions.
+    pub fn copy_into(&self, file: &ChannelFile, dir: &std::path::Path) -> Result<PathBuf> {
+        let size = self.size(&file.sha256).with_context(|| format!("no file {}", file.sha256))?;
+        let ext = file.name.rsplit_once('.').map(|(_, e)| e).filter(|e| !e.is_empty() && e.len() <= 10 && e.bytes().all(|b| b.is_ascii_alphanumeric()));
+        let to = dir.join(ext.map_or_else(|| file.sha256.clone(), |e| format!("{}.{}", file.sha256, e.to_lowercase())));
+        crate::paths::ensure_private_dir(dir)?;
+        if !std::fs::symlink_metadata(&to).is_ok_and(|m| m.is_file() && m.len() == size) {
+            crate::paths::write_whole(&to, &std::fs::read(self.object(&file.sha256))?, 0o600)?;
+        }
+        Ok(to)
     }
 
     fn object(&self, sha256: &str) -> PathBuf {
@@ -211,6 +235,31 @@ mod tests {
         assert_eq!(cut.iter().map(|(offset, data)| (*offset, data.len())).collect::<Vec<_>>(), [(0, 5_592_408), (4_194_304, 4)]);
         assert_eq!(cut[1].1, "YWFh");
         assert!(send_parts(b"").is_empty());
+    }
+
+    #[test]
+    fn an_upload_a_restart_cut_off_leaves_nothing_behind() {
+        let (dir, f) = files();
+        f.begin("notes.md", 10, &sha256_hex(b"0123456789"), "u1".into(), 1).unwrap();
+        f.part("u1", 0, b"01234", 2).unwrap();
+        drop(f);
+        Files::new(dir.path().join(".files"));
+        assert_eq!(std::fs::read_dir(dir.path().join(".files/.uploads")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn an_upload_that_could_not_be_stored_is_finished_later() {
+        let (dir, f) = files();
+        let sha = sha256_hex(b"0123456789");
+        f.begin("notes.md", 10, &sha, "u1".into(), 1).unwrap();
+        f.part("u1", 0, b"0123456789", 2).unwrap();
+        // A file where its folder belongs.
+        let blocked = dir.path().join(".files").join(&sha[..2]);
+        std::fs::write(&blocked, "").unwrap();
+        assert!(f.finish("u1", 3).is_err());
+        std::fs::remove_file(&blocked).unwrap();
+        assert_eq!(f.finish("u1", 4).unwrap().name, "notes.md");
+        assert_eq!(f.read(&sha, 0).unwrap().0, b"0123456789");
     }
 
     #[test]

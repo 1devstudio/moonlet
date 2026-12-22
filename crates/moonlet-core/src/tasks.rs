@@ -64,7 +64,10 @@ pub fn on_board(snapshot: &Value, name: &str) -> Option<OnBoard> {
         // The app's columns have no canceled one: the tracker's state says.
         let state = t["tracker"]["state"].as_str().or_else(|| t["github"]["project"]["status"].as_str()).unwrap_or_default().to_string();
         let low = state.to_lowercase();
-        let at = if low.starts_with("cancel") || matches!(low.as_str(), "won't do" | "won’t do" | "wont do") {
+        // A repository's issue closed as not planned has no state there: the
+        // app hides it, and only it (`boardColumns.ts`).
+        let not_planned = t["github"].is_object() && t["github"]["project"].is_null() && t["column"] == "hidden";
+        let at = if not_planned || low.starts_with("cancel") || matches!(low.as_str(), "won't do" | "won’t do" | "wont do") {
             BoardAt::Canceled
         } else if t["column"] == "done" {
             BoardAt::Done
@@ -270,5 +273,19 @@ impl TaskRelay {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The app marks a repository's issue closed as not planned by its
+    /// hidden column alone.
+    #[test]
+    fn a_github_issue_closed_as_not_planned_is_canceled() {
+        let task = |column: &str| serde_json::json!({"tasks": [{"connection": "github:github.com", "key": "acme/site#7", "title": "Dark mode", "column": column, "github": {"repo": "acme/site", "number": 7, "closingPrs": []}}]});
+        assert_eq!(on_board(&task("hidden"), "acme/site#7").unwrap().at, crate::channels::BoardAt::Canceled);
+        assert_eq!(on_board(&task("open"), "acme/site#7").unwrap().at, crate::channels::BoardAt::Open);
     }
 }

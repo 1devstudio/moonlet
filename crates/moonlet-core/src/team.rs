@@ -137,6 +137,9 @@ struct Waiting {
     #[serde(flatten)]
     shown: moonlet_proto::types::QueuedSession,
     request: moonlet_proto::methods::SessionCreate,
+    /// The channel it was asked for in (X145).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    channel: Option<String>,
     /// When its session began to start: a daemon stopped then finds, by
     /// this, whether the session was saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -171,6 +174,10 @@ const HOUR_MS: u64 = 3_600_000;
 
 /// The variable a teammate's chat carries its secret in.
 pub const TOKEN_ENV: &str = "MOONLET_TEAMMATE_TOKEN";
+
+/// How the first message of a one-to-one chat ends; a channel chat was
+/// woken to do something, and is not told to wait.
+pub const GREET: &str = "Say hello in one line, then wait for the first request.";
 
 pub struct Team {
     file: PathBuf,
@@ -211,7 +218,7 @@ impl Team {
 
     /// Puts a session teammate `id` asked for at its limit in its queue
     /// (X138), and returns how many wait there now; none when it is full.
-    pub fn enqueue(&self, id: &str, request: &moonlet_proto::methods::SessionCreate, name: &str, now: u64) -> Result<Option<usize>> {
+    pub fn enqueue(&self, id: &str, request: &moonlet_proto::methods::SessionCreate, channel: Option<&str>, name: &str, now: u64) -> Result<Option<usize>> {
         let mut saved = self.saved.lock().unwrap();
         let waiting = saved.queue.iter().filter(|w| w.teammate == id).count();
         if waiting >= QUEUE_KEPT {
@@ -219,7 +226,7 @@ impl Team {
         }
         saved.queue_made += 1;
         let shown = moonlet_proto::types::QueuedSession { id: format!("q{}", saved.queue_made), name: name.to_string(), project_id: request.project_id.clone(), at: now };
-        saved.queue.push(Waiting { teammate: id.to_string(), shown, request: request.clone(), claimed: None });
+        saved.queue.push(Waiting { teammate: id.to_string(), shown, request: request.clone(), channel: channel.map(str::to_string), claimed: None });
         // What cannot be saved does not wait: a restart would forget it.
         if let Err(e) = self.save(&saved) {
             saved.queue.pop();
@@ -245,6 +252,11 @@ impl Team {
     pub fn next_queued(&self, id: &str) -> Option<(moonlet_proto::types::QueuedSession, moonlet_proto::methods::SessionCreate, Option<u64>)> {
         let saved = self.saved.lock().unwrap();
         saved.queue.iter().find(|w| w.teammate == id).map(|w| (w.shown.clone(), w.request.clone(), w.claimed))
+    }
+
+    /// The channel request `id` was asked for in (X145).
+    pub fn queued_channel(&self, id: &str) -> Option<String> {
+        self.saved.lock().unwrap().queue.iter().find(|w| w.shown.id == id)?.channel.clone()
     }
 
     /// Marks request `id` as starting its session at `now`, before the
@@ -637,21 +649,28 @@ impl Team {
             return Ok(vec![]);
         }
         let mut saved = self.saved.lock().unwrap();
+        let before = saved.waiting_wakes.clone();
         let (taken, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut saved.waiting_wakes).into_iter().partition(|w| ready.contains(&w.teammate));
         saved.waiting_wakes = kept;
-        self.save(&saved)?;
+        if let Err(e) = self.save(&saved) {
+            saved.waiting_wakes = before;
+            return Err(e);
+        }
         Ok(taken)
     }
 
-    /// Forgets the channel chats `ended` picks, and returns them.
-    pub fn end_channel_chats(&self, ended: impl Fn(&ChannelChat) -> bool) -> Result<Vec<ChannelChat>> {
+    /// Forgets the channel chats `ended` picks, and returns them for their
+    /// terminals to be ended, whether or not that could be saved.
+    pub fn end_channel_chats(&self, ended: impl Fn(&ChannelChat) -> bool) -> Vec<ChannelChat> {
         let mut saved = self.saved.lock().unwrap();
         let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut saved.channel_chats).into_iter().partition(|c| ended(c));
         saved.channel_chats = kept;
         if !gone.is_empty() {
-            self.save(&saved)?;
+            if let Err(e) = self.save(&saved) {
+                tracing::warn!("the end of {} channel chats was not saved: {e:#}", gone.len());
+            }
         }
-        Ok(gone)
+        gone
     }
 
     /// Records that teammate `from` asks the teammate of its workspace
@@ -1528,7 +1547,7 @@ pub fn chat_launch(t: &Teammate, projects: &[String], code: &[Vec<String>], dir:
          {ASK_THE_USER}\n\n\
          {AFTER_FRICTION}\n\n\
          {}Projects you may work in: {}.\n\n\
-         Say hello in one line, then wait for the first request.",
+         {GREET}",
         match t.write_dirs.as_slice() {
             [] => String::new(),
             dirs => format!(", and in {}", dirs.iter().map(|d| format!("`{d}`")).collect::<Vec<_>>().join(" and ")),
@@ -1803,13 +1822,27 @@ mod tests {
         let team = Team::load(file.clone());
         let t = team.hire(TeamHire { workspace: "w1".into(), name: "Mira".into(), role: "CTO".into(), ..Default::default() }, "t1".into(), 1).unwrap();
         let ask = moonlet_proto::methods::SessionCreate::new("p1");
-        assert_eq!(team.enqueue(&t.id, &ask, "First", 1).unwrap(), Some(1));
+        assert_eq!(team.enqueue(&t.id, &ask, None, "First", 1).unwrap(), Some(1));
         // Nothing can be written where the file is a folder with something in it.
         std::fs::remove_file(&file).unwrap();
         std::fs::create_dir_all(file.join("in the way")).unwrap();
-        assert!(team.enqueue(&t.id, &ask, "Second", 2).is_err());
+        assert!(team.enqueue(&t.id, &ask, None, "Second", 2).is_err());
         assert!(team.cancel_queued("q1").is_err());
         assert_eq!(team.list()[0].queue.iter().map(|q| q.name.as_str()).collect::<Vec<_>>(), ["First"]);
+    }
+
+    #[test]
+    fn waiting_messages_that_could_not_be_taken_out_still_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("team.json");
+        let team = Team::load(file.clone());
+        team.wake_waits("t1", "c1", "Check the filters").unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("in the way")).unwrap();
+        assert!(team.take_waiting_wakes(|_| true).is_err());
+        std::fs::remove_dir_all(&file).unwrap();
+        let got: Vec<Vec<String>> = team.take_waiting_wakes(|_| true).unwrap().into_iter().map(|w| w.messages).collect();
+        assert_eq!(got, [["Check the filters"]]);
     }
 
     #[test]

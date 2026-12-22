@@ -64,6 +64,12 @@ impl Channels {
                     }
                 };
                 let mut channel = channel;
+                // The user's post ends a pause; one saved without its
+                // channel's file still did.
+                if let Some(p) = posts.iter().rfind(|p| p.seq > channel.last_seq && p.author == Author::User) {
+                    channel.paused = None;
+                    channel.run_from = p.seq;
+                }
                 channel.last_seq = posts.last().map_or(0, |p| p.seq);
                 let read = std::fs::read(dir.join(READ_FILE)).ok().and_then(|b| serde_json::from_slice::<Read>(&b).ok()).map_or(0, |r| r.seq);
                 held.push(Held { channel, posts, read });
@@ -236,6 +242,9 @@ impl Channels {
     /// its options or with text. Only whom it was addressed to answers it:
     /// the user when it was addressed to nobody.
     pub fn answer(&self, id: &str, post_id: &str, by: Author, option: Option<String>, text: Option<String>, now: u64) -> Result<Post> {
+        if text.as_ref().is_some_and(|t| t.len() > POST_MAX) {
+            bail!("an answer is at most 16 KiB");
+        }
         let by_user = by == Author::User;
         let post = self.change(id, post_id, |p| {
             if !matches!(p.kind, PostKind::Ask | PostKind::Blocker) {
@@ -266,10 +275,12 @@ impl Channels {
         })?;
         // The user's answer starts the runaway count again.
         if by_user {
-            self.set_pause(id, |c| {
-                c.run_from = c.last_seq;
-                Ok(())
-            })?;
+            // It is answered: an error now would keep it from its asker.
+            let mut held = self.held.lock().unwrap();
+            if let Some(h) = held.iter_mut().find(|h| h.channel.id == id) {
+                h.channel.run_from = h.channel.last_seq;
+                self.save_after_post(&h.channel);
+            }
         }
         Ok(post)
     }
@@ -649,6 +660,29 @@ impl Channels {
         Ok(page)
     }
 
+    /// The first `limit` posts of channel `id` after post number `since`,
+    /// oldest first, and whether more follow.
+    pub fn read_after(&self, id: &str, since: u64, limit: usize) -> Result<(Vec<Post>, bool)> {
+        let held = self.held.lock().unwrap();
+        let h = held.iter().find(|h| h.channel.id == id).with_context(|| format!("no channel {id}"))?;
+        let mut after = h.posts.iter().filter(|p| p.seq > since);
+        let page = after.by_ref().take(limit).cloned().collect();
+        Ok((page, after.next().is_some()))
+    }
+
+    /// Records that pages `pages` of the wiki are channel `id`'s, before
+    /// they are written: a close that fails after them writes them again.
+    pub fn claim_pages(&self, id: &str, pages: &[String]) -> Result<Channel> {
+        self.change_state(id, |c| {
+            for p in pages {
+                if !c.summary_pages.contains(p) {
+                    c.summary_pages.push(p.clone());
+                }
+            }
+            Ok(())
+        })
+    }
+
     fn dir(&self, c: &Channel) -> PathBuf {
         self.root.join(&c.workspace).join(&c.id)
     }
@@ -730,7 +764,7 @@ fn and_list(names: &[&str]) -> String {
 }
 
 /// Text on one line, for a list item.
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -1631,6 +1665,43 @@ mod tests {
         std::fs::remove_dir(&posts).unwrap();
         std::fs::rename(&aside, &posts).unwrap();
         assert_eq!(Channels::load(dir.path().to_path_buf()).read("c1", None, &[], 50).unwrap()[0].text, "First");
+    }
+
+    /// Makes `file` impossible to write while `f` runs, then puts it back.
+    fn unwritable<T>(file: &std::path::Path, f: impl FnOnce() -> T) -> T {
+        let kept = std::fs::read(file).unwrap();
+        std::fs::remove_file(file).unwrap();
+        std::fs::create_dir_all(file.join("in the way")).unwrap();
+        let out = f();
+        std::fs::remove_dir_all(file).unwrap();
+        std::fs::write(file, kept).unwrap();
+        out
+    }
+
+    #[test]
+    fn a_users_post_ends_a_stop_even_when_only_the_post_was_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let channels = Channels::load(dir.path().to_path_buf());
+        channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
+        channels.stop("c1").unwrap();
+        unwritable(&dir.path().join("ws1/c1/channel.json"), || channels.post("c1", Author::User, said("Go on", None), &[], vec![], "p1".into(), 2)).unwrap();
+        let again = Channels::load(dir.path().to_path_buf());
+        assert_eq!(again.list(None)[0].paused, None);
+        // A Stop after the post stands.
+        again.stop("c1").unwrap();
+        assert_eq!(Channels::load(dir.path().to_path_buf()).list(None)[0].paused, Some(ChannelPause::Stopped));
+    }
+
+    #[test]
+    fn an_answer_on_the_disk_is_given_and_is_at_most_16_kib() {
+        let dir = tempfile::tempdir().unwrap();
+        let channels = Channels::load(dir.path().to_path_buf());
+        channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
+        channels.post("c1", bob(), said("Which?", Some(PostKind::Ask)), &[], vec![], "p1".into(), 2).unwrap();
+        let err = channels.answer("c1", "p1", Author::User, None, Some("a".repeat(16_385)), 3).unwrap_err();
+        assert_eq!(err.to_string(), "an answer is at most 16 KiB");
+        let post = unwritable(&dir.path().join("ws1/c1/channel.json"), || channels.answer("c1", "p1", Author::User, None, Some("Both".into()), 4)).unwrap();
+        assert_eq!(post.answer.unwrap().text.as_deref(), Some("Both"));
     }
 
     #[test]
