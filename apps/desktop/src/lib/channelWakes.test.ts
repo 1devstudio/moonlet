@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mentions, wakeLine, taskOwner } from "./channelWakes";
+import { mentions, taskKeys, wakeLine, taskOwner } from "./channelWakes";
 
 const team: [string, string][] = [
   ["bob", "Bob"],
@@ -14,6 +14,15 @@ describe("whom a message wakes (X146, as X145)", () => {
     expect(mentions("@noa re-run it once @Bob pushes, @noa", team)).toEqual(["noa", "bob"]);
     expect(mentions("mail bob@Bob.dev, ask @Bobby or @Zed", team)).toEqual([]);
     expect(mentions("(@Dieter) can you draw the empty result?", team)).toEqual(["dieter"]);
+    // Only A to Z match in any case, as the daemon compares.
+    expect(mentions("@émile", [["emile", "Émile"]])).toEqual([]);
+    expect(mentions("@ÉMILE", [["emile", "Émile"]])).toEqual(["emile"]);
+    expect(mentions("@Émile and @bob", [["emile", "Émile"], ["bob", "Bob"]])).toEqual(["emile", "bob"]);
+  });
+
+  it("a task key ends where the daemon ends it", () => {
+    expect(taskKeys("SAN-15 done, SAN-16 SAN-15, (WEB2-7)")).toEqual(["SAN-15", "SAN-16", "WEB2-7"]);
+    expect(taskKeys("SAN-15é éSAN-15 SAN-15\u0301 SAN-15_b san-15")).toEqual([]);
   });
 
   it("the line under the composer", () => {

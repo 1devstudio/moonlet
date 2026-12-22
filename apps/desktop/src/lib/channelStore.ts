@@ -3,6 +3,7 @@
 
 import { heardPost, mergedPosts, readPosts, stillWaiting, waitingAsked } from "./channelReads";
 import { create } from "zustand";
+import { composers } from "./channelComposer";
 import { fetchFile, sendFile } from "./channelTransfer";
 import { onDaemonEvent, openAttachedFile, rpc } from "./daemon";
 import { EV, M, type ChannelDigest, type ChannelPinned, type ChannelRow, type Post } from "./protocol";
@@ -231,14 +232,24 @@ export async function answerPost(host: string, id: string, post: string, answer:
   }
 }
 
-/** What the user typed in each channel and has not sent, by `host:id`. */
-const drafts = new Map<string, string>();
-export const channelDraft = (host: string, id: string): string => drafts.get(`${host}:${id}`) ?? "";
-export function saveChannelDraft(host: string, id: string, text: string) {
-  if (text) drafts.set(`${host}:${id}`, text);
-  else drafts.delete(`${host}:${id}`);
-}
-export const hasChannelDrafts = () => drafts.size > 0;
+const makeBoxes = () => composers<File>({ read: () => "", write: () => {} });
+const b = globalThis as { __moonletChannelBoxes?: ReturnType<typeof makeBoxes> };
+/** What the user is writing in each channel, by `host:id`, until the app quits. */
+export const channelBoxes = (b.__moonletChannelBoxes ??= makeBoxes());
+
+/** Sends what is written in channel `c`, its files first; one that fails goes back to its composer. */
+export const sendBox = (host: string, c: { id: string; workspace: string }): Promise<boolean> => {
+  const key = `${host}:${c.id}`;
+  return channelBoxes.send(key, channelBoxes.of(key).files, async (text, files) => {
+    const refs = [];
+    for (const f of files) {
+      const ref = await uploadFile(host, c.workspace, f);
+      if (!ref) return false;
+      refs.push(ref);
+    }
+    return sendPost(host, c.id, text, refs);
+  });
+};
 
 /** Approves or rejects a proposed Decision. */
 export async function decidePost(host: string, id: string, post: string, approve: boolean) {
@@ -257,9 +268,15 @@ async function loadPinned(host: string, id: string) {
   if (pinned) useChannels.setState((s) => ({ pinned: { ...s.pinned, [`${host}:${id}`]: pinned } }));
 }
 
-/** Sets channel `id`'s goal. */
-export async function setGoal(host: string, id: string, goal: string) {
-  await rpc(host, M.channelUpdate, { id, goal: goal.trim() }).catch(errorToast);
+/** Sets channel `id`'s goal; whether it was taken. */
+export async function setGoal(host: string, id: string, goal: string): Promise<boolean> {
+  try {
+    await rpc(host, M.channelUpdate, { id, goal: goal.trim() });
+    return true;
+  } catch (e) {
+    errorToast(e);
+    return false;
+  }
 }
 
 /** Sets who is in a channel: invites the new ones, removes the dropped ones (X146). */

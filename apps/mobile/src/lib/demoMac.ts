@@ -301,7 +301,13 @@ export class DemoMac {
 
   private closeChannel(host: string, h: DemoHost, id: string, summary: string) {
     const had = h.channels.channels.find((c) => c.id === id)!;
-    const pages = had.projects.flatMap((pid) => h.projects.find((x) => x.id === pid)?.name ?? []).map((name) => `projects/${name}/${had.slug}.md`);
+    const pages = had.projects.flatMap((pid) => h.projects.find((x) => x.id === pid)?.name ?? []).map((name) => {
+      // Its own page from an earlier close, or one nobody has, as the daemon picks.
+      const free = (path: string) => had.summary_pages?.includes(path) || !(h.wiki[had.workspace] ?? []).some((w) => w.path === path);
+      let path = `projects/${name}/${had.slug}.md`;
+      for (let n = 2; !free(path); n++) path = `projects/${name}/${had.slug}-${n}.md`;
+      return path;
+    });
     const channel = { ...had, state: "archived" as const, at: Date.now(), summary_pages: pages };
     h.channels.channels = h.channels.channels.map((c) => (c.id === id ? channel : c));
     const kept = (h.wiki[channel.workspace] ?? []).filter((w) => !pages.includes(w.path));

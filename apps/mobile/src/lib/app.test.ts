@@ -174,4 +174,24 @@ describe("a session opened from a channel (X147)", () => {
     backFromSession("mac", "s1");
     expect(useApp.getState().screen).toBeNull();
   });
+
+  it("goes Back to that channel after another Mac took the session over", async () => {
+    const session = { id: "5e7f9a1b3c5d", project_id: "p1", name: "fix-cart", branch: "moonlet/fix-cart", base: "", path: "/Users/alex/shop/fix-cart", agent: null, archived: false, created_at: 1790000000002, terminals: [], layout: null };
+    const load = async () => {
+      const before = accounts.length;
+      const done = loadHost("studio");
+      await vi.waitFor(() => expect(accounts.length).toBeGreaterThan(before));
+      accounts[accounts.length - 1]("acct-alex");
+      await done;
+    };
+    const channel = { kind: "channel" as const, host: "studio", id: "c1" };
+    sessionList = [session];
+    await load();
+    openFromChannel("studio", session.id, channel);
+    sessionList = [{ ...session, owner: { worker: "w-book", name: "MacBook", reachable: true } }];
+    await load();
+    await vi.waitFor(() => expect(useApp.getState().screen).toMatchObject({ kind: "session", host: "studio#copy:5e7f9a1b3c5d" }));
+    backFromSession("studio#copy:5e7f9a1b3c5d", session.id);
+    expect(useApp.getState().screen).toEqual(channel);
+  });
 });

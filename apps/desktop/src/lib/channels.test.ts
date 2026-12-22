@@ -150,17 +150,21 @@ describe("Close channel (X146)", () => {
     expect(closeView(c, projects, team)).toEqual({
       paths: ["projects/jaunt/board-search.md", "projects/reblnc/board-search.md"],
       unkept: null,
+      taken: "If another page has that name already, it stays, and the summary goes to board-search-2.md.",
       rewriters: [{ id: "bob", name: "Bob" }],
     });
+    // Closed before: it goes over its own pages.
+    const own = { ...c, summary_pages: ["projects/jaunt/board-search-2.md", "projects/reblnc/board-search.md"] };
+    expect(closeView(own, projects, team)).toMatchObject({ paths: ["projects/jaunt/board-search-2.md", "projects/reblnc/board-search.md"], taken: null });
   });
 
   it("says which projects' wikis cannot take the summary", () => {
     const odd = [p("a", "jaunt"), p("b", "My_App"), p("c", "Site 2")];
     const at = (projects: string[], slug = "board-search") => closeView(row("c1", slug, { projects }), odd, []);
-    expect(at(["a", "b"])).toEqual({ paths: ["projects/jaunt/board-search.md"], unkept: "My_App gets no page: a wiki folder's name has only small letters, digits and hyphens.", rewriters: [] });
-    expect(at(["b", "c"])).toEqual({ paths: [], unkept: "No wiki keeps this summary: copy it before you archive. A wiki folder's name has only small letters, digits and hyphens, unlike My_App and Site 2.", rewriters: [] });
+    expect(at(["a", "b"])).toEqual({ paths: ["projects/jaunt/board-search.md"], unkept: "My_App gets no page: a wiki folder's name has only small letters, digits and hyphens.", taken: "If another page has that name already, it stays, and the summary goes to board-search-2.md.", rewriters: [] });
+    expect(at(["b", "c"])).toEqual({ taken: null, paths: [], unkept: "No wiki keeps this summary: copy it before you archive. A wiki folder's name has only small letters, digits and hyphens, unlike My_App and Site 2.", rewriters: [] });
     // Names agents read their rules from.
-    expect(at(["a"], "agents")).toEqual({ paths: [], unkept: "No wiki keeps this summary: copy it before you archive. A page cannot be named agents.", rewriters: [] });
+    expect(at(["a"], "agents")).toEqual({ taken: null, paths: [], unkept: "No wiki keeps this summary: copy it before you archive. A page cannot be named agents.", rewriters: [] });
   });
 
   it("an archived channel's bar", () => {

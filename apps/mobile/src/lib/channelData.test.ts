@@ -56,20 +56,24 @@ describe("a phone's channels (X147)", () => {
     expect(channelOf(useChannelData.getState(), "mac", "c9")?.slug).toBe("search-filters");
   });
 
-  it("the posts of a channel that waits on the user are read, unasked, once", async () => {
-    const row = (id: string, needs_you: boolean) => ({ id, needs_you, last_seq: 1 });
-    const read: string[] = [];
-    rpc.mockImplementation((_h: string, m: string, p: { id: string }) => {
-      if (m === "channel.read") read.push(p.id);
-      return Promise.resolve(m === "channel.list" ? [row("c1", true), row("c2", false)] : [{ id: `${p.id}-ask`, channel: p.id, seq: 1 }]);
-    });
+  it("a channel just made stays in the list when the list cannot be read again", async () => {
+    const made = { id: "c9", slug: "search-filters" };
+    rpc.mockImplementation((_h: string, m: string) => (m === "channel.create" ? Promise.resolve(made) : Promise.resolve([{ id: "c1", slug: "board-search" }])));
     await loadChannels("mac");
+    rpc.mockImplementation((_h: string, m: string) => (m === "channel.create" ? Promise.resolve(made) : Promise.reject(new Error("offline"))));
+    await createChannel("mac", { workspace: "w1", name: "Search filters", projects: ["p1"], goal: "", teammates: [], task: null });
+    expect(useChannelData.getState().rows.mac?.map((r) => r.slug)).toEqual(["board-search", "search-filters"]);
+  });
+
+  it("what waits in a channel is read unasked, and an answer given while the phone was offline shows", async () => {
+    let text = "Keep history?";
+    rpc.mockImplementation((_h: string, m: string, p: { id: string }) => Promise.resolve(m === "channel.list" ? [{ id: "c1", needs_you: true }, { id: "c2", needs_you: false }] : [post(1, { channel: p.id, text })]));
+    const waits = (id: string) => waitingOf(useChannelData.getState(), "mac", id).map((p) => p.text);
     await loadChannels("mac");
-    expect(waitingOf(useChannelData.getState(), "mac", "c1").map((p) => p.id)).toEqual(["c1-ask"]);
-    expect(read).toEqual(["c1"]);
-    // Back from being offline, an answer given meanwhile is read.
+    expect([waits("c1"), waits("c2")]).toEqual([["Keep history?"], []]);
+    text = "Keep history? Yes.";
     await loadChannels("mac", true);
-    expect(read).toEqual(["c1", "c1"]);
+    expect(waits("c1")).toEqual(["Keep history? Yes."]);
   });
 
   it("earlier posts are read before the first, and what waits is found however old", async () => {

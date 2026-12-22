@@ -17,11 +17,16 @@ export function inboxGroups(rows: readonly ChannelRow[], posts: Record<string, r
   return { count: groups.reduce((n, g) => n + g.items.length + g.permissions.length, 0), groups };
 }
 
-/** What the digest says yesterday cost, or null when nothing did. */
-export function digestSpend(d: ChannelDigest): string | null {
+/** What the digest says the day before it cost, or null when nothing did; that day is named once it is not yesterday `now`. */
+export function digestSpend(d: ChannelDigest, now: number, locale?: string): string | null {
   if (!d.spent) return null;
   const n = d.spent_in ?? 1;
-  return `Spend · ${dollars(d.spent)} ${n === 1 ? "in 1 channel" : `across ${n} channels`} yesterday`;
+  const [year, month, date] = d.day.split("-").map(Number);
+  const spent = new Date(year, month - 1, date - 1);
+  const yesterday = new Date(now);
+  yesterday.setDate(yesterday.getDate() - 1);
+  const when = spent.toDateString() === yesterday.toDateString() ? "yesterday" : `on ${spent.toLocaleDateString(locale ?? [], { day: "numeric", month: "long" })}`;
+  return `Spend · ${dollars(d.spent)} ${n === 1 ? "in 1 channel" : `across ${n} channels`} ${when}`;
 }
 
 /** The digest's lines with where each is: "jaunt, reblnc · #team-wiki"; a channel this Mac no longer lists keeps its slug and opens nothing. */

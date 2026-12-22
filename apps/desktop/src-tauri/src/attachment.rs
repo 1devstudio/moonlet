@@ -62,7 +62,9 @@ pub fn keep(root: &Path, name: &str, sha256: &str, parts: &[String]) -> Result<P
         return Ok(at);
     }
     // Whole or not at all: written beside it, then renamed.
-    let part = dir.join(format!(".{}.part", std::process::id()));
+    // Each open writes its own: two of one file may run at once.
+    static OPENS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let part = dir.join(format!(".{}-{}.part", std::process::id(), OPENS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&part)?;
     f.write_all(&bytes)?;
     quarantine(&part)?;
@@ -133,6 +135,20 @@ mod tests {
         let err = keep(root.path(), "notes.md", HELLO, &["SGVs".to_string()]).unwrap_err();
         assert_eq!(err.to_string(), "notes.md is not the file that was posted");
         assert!(keep(root.path(), "notes.md", "../../etc", &hello()).is_err());
+    }
+
+    #[test]
+    fn one_file_opened_many_times_at_once_opens_each_time() {
+        for _ in 0..20 {
+            let root = tempfile::tempdir().unwrap();
+            let start = std::sync::Barrier::new(8);
+            std::thread::scope(|s| {
+                let opens: Vec<_> = (0..8).map(|_| s.spawn(|| (start.wait(), keep(root.path(), "notes.md", HELLO, &hello())).1)).collect();
+                for open in opens {
+                    assert_eq!(std::fs::read_to_string(open.join().unwrap().unwrap()).unwrap(), "Hello");
+                }
+            });
+        }
     }
 
     #[test]

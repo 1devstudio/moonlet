@@ -40,7 +40,7 @@ export function ChannelInbox({ host, workspace }: { host: string; workspace: str
   const team = useTeam((s) => teamOf(s, host));
   const nameOf = (id: string) => team.find((t) => t.id === id)?.name ?? "A former teammate";
   const lines = digest ? digestLines(digest, rows, projects) : [];
-  const spend = digest ? digestSpend(digest) : null;
+  const spend = digest ? digestSpend(digest, Date.now()) : null;
   return (
     <div className="flex h-full flex-col overflow-hidden rounded-[10px] bg-bg">
       <header data-tauri-drag-region="deep" aria-label="Inbox" className="drag flex h-ui-44 shrink-0 items-baseline gap-3 px-4 pt-3">

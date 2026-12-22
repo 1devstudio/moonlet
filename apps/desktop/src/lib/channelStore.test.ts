@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { openAttachedFile, rpc } from "./daemon";
 import { errorToast, toast } from "./store";
-import { answerPermission, answerPost, channelDraft, channelPageShown, channelsOf, createChannel, decidePost, loadChannels, loadEarlier, markChannelRead, openAttachment, openChannel, openInbox, pinnedOf, postsOf, renameChannel, saveChannelDraft, sendPost, setGoal, startChannels, useChannels, waitingOf } from "./channelStore";
+import { answerPermission, answerPost, channelBoxes, channelPageShown, channelsOf, createChannel, decidePost, loadChannels, loadEarlier, markChannelRead, openAttachment, openChannel, openInbox, pinnedOf, postsOf, renameChannel, sendBox, sendPost, setGoal, startChannels, useChannels, waitingOf } from "./channelStore";
 
 /** What the daemon answers, by method. */
 const answers = vi.hoisted(() => ({}) as Record<string, (params: unknown) => unknown>);
@@ -314,9 +314,19 @@ describe("the channels the app keeps (X146)", () => {
       throw new Error("not connected");
     };
     expect(await answerPost("local", "c1", "p7", { text: "Yes" })).toBe(false);
-    saveChannelDraft("local", "c1", "@Bob one more");
-    expect([channelDraft("local", "c1"), channelDraft("mac-mini", "c1"), channelDraft("local", "c2")]).toEqual(["@Bob one more", "", ""]);
-    saveChannelDraft("local", "c1", "");
-    expect(channelDraft("local", "c1")).toBe("");
+    answers["channel.post"] = () => {
+      throw new Error("not connected");
+    };
+    channelBoxes.setText("local:c1", "@Bob one more");
+    expect(await sendBox("local", { id: "c1", workspace: "w1" })).toBe(false);
+    expect(["local:c1", "mac-mini:c1", "local:c2"].map((key) => channelBoxes.of(key).text)).toEqual(["@Bob one more", "", ""]);
+    answers["channel.post"] = () => ({});
+    expect(await sendBox("local", { id: "c1", workspace: "w1" })).toBe(true);
+    expect(channelBoxes.of("local:c1").text).toBe("");
+    // A goal the daemon refuses stays in its editor.
+    answers["channel.update"] = () => {
+      throw new Error("not connected");
+    };
+    expect(await setGoal("local", "c1", "Find tasks by key.")).toBe(false);
   });
 });

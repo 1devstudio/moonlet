@@ -1471,7 +1471,9 @@ impl SessionManager {
     fn task_owner(&self, channel: &str, key: &str) -> Option<String> {
         self.list_sessions()
             .into_iter()
-            .find(|s| !s.archived && s.channel.as_deref() == Some(channel) && s.task.as_ref().is_some_and(|t| t.key == key))
+            .filter(|s| !s.archived && s.channel.as_deref() == Some(channel) && s.task.as_ref().is_some_and(|t| t.key == key))
+            // The latest, as the channel's list names its owner.
+            .max_by_key(|s| s.created_at)
             .and_then(|s| s.teammate)
             .or_else(|| self.channel(channel).ok()?.tasks.into_iter().find(|t| t.id.split_once(' ').is_some_and(|(_, k)| k == key)).map(|t| t.owner))
     }
@@ -9075,6 +9077,13 @@ done
         };
         post("SAN-17 can start");
         assert!(heard(bobs, "SAN-17 can start") && !heard(noas, "SAN-17 can start"));
+        // Of two sessions on one task the latest counts, in the list and here.
+        let mut req = spawn_req(&r.id, "Tables again", None, Some(bobs));
+        req.task = Some(TaskRef { connection: "linear:acme".into(), key: "SAN-14".into(), url: "https://linear.app/x/issue/SAN-14".into() });
+        mgr.create_session(req).await.unwrap();
+        assert_eq!(rows()[1].2.as_ref(), Some(&bob.id));
+        post("SAN-14 needs a test");
+        assert!(heard(bobs, "SAN-14 needs a test") && !heard(noas, "SAN-14 needs a test"));
         // It is kept: a new daemon reads the channel's tasks again.
         assert_eq!(mgr.channel_list(None)[0].channel.tasks.len(), 2);
     }

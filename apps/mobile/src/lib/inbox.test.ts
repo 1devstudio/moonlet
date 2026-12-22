@@ -256,7 +256,9 @@ describe("channels in the Inbox (X147)", () => {
       { key: "mac:personal", host: "mac", title: "Today's digest", at: digest.at, lines: [{ channel: "c1", where: "storefront · #board-search", text: "2 tasks done, 1 decision waiting" }], spend: "Spend · $11.20 across 3 channels yesterday" },
     ]);
     // Before 8:00 it is still yesterday's.
-    expect(cards(new Date(2026, 11, 23, 7), digest)[0].title).toBe("Yesterday's digest");
+    const early = cards(new Date(2026, 11, 23, 7), digest)[0];
+    expect(early.title).toBe("Yesterday's digest");
+    expect(early.spend).not.toContain("yesterday");
     expect(cards(new Date(2026, 11, 22, 10), digest, { host: "mac", id: "work" })).toEqual([]);
     expect(cards(new Date(2026, 11, 22, 10), { ...digest, lines: [], spent: 0 })).toEqual([]);
     expect(cards(new Date(2026, 11, 22, 10), null)).toEqual([]);
