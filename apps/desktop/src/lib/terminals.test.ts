@@ -168,10 +168,16 @@ describe("live terminals (X80)", () => {
     await settled();
     sent.length = 0;
     showSized("g", 1);
-    // Past the 60 ms a resize waits for, so a resize after the attach shows.
+    const calls = () => sent.filter(([, , p]) => (p as { id: number }).id === 1);
+    const attach = [["g", "terminal.attach", { id: 1, cols: 119, rows: 26 }]];
+    await vi.waitFor(() => expect(calls()).toEqual(attach));
+    // A resize is sent 60 ms after it is asked for, so the attach alone does
+    // not show that none follows: settle past that, then look again.
     await new Promise((done) => setTimeout(done, 100));
-    expect(sent.filter(([, , p]) => (p as { id: number }).id === 1)).toEqual([["g", "terminal.attach", { id: 1, cols: 119, rows: 26 }]]);
-  });
+    expect(calls()).toEqual(attach);
+    // Ten xterm mounts pass Vitest's 5 s when the whole suite loads the Mac.
+    // Alone it took 2.2 s at most; 20 s leaves about nine times that.
+  }, 20_000);
 
   it("a terminal shown in Blocks mode attaches at the rows Blocks mode fits, and no resize follows (X80)", async () => {
     // Its pane's effects, in one commit: mounted, then told it is in Blocks mode.
