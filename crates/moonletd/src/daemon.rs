@@ -5209,11 +5209,22 @@ impl Daemon {
         }
         // What it referred to, it refers to still (X114): the copies are
         // this chat's now, and its next message says where.
+        let (mut lost, mut found) = (Vec::new(), Vec::new());
         for artifact in kept.refs {
-            match self.attach_to_chat(info.id, &artifact).await {
-                Ok(v) => self.tell_referrer(&moonlet_core::artifact::refs::chat_key(info.id), v["line"].as_str().unwrap_or_default()),
-                Err(e) => tracing::warn!(chat = info.id, artifact, "a design's agent no longer refers to an artifact: {}", e.message),
-            }
+            let line = match self.attach_to_chat(info.id, &artifact).await {
+                Ok(v) => v["line"].as_str().unwrap_or_default().to_string(),
+                // It moved or was deleted while no chat had the conversation.
+                Err(e) => {
+                    tracing::warn!(chat = info.id, artifact, "a design's agent no longer refers to an artifact: {}", e.message);
+                    lost.push(format!("An artifact you referred to moved or was deleted, and its copy is gone: {artifact}"));
+                    continue;
+                }
+            };
+            found.push(line);
+        }
+        // The notes lead, as the app reads a message (`sentArtifacts`).
+        for line in lost.iter().chain(&found) {
+            self.tell_referrer(&moonlet_core::artifact::refs::chat_key(info.id), line);
         }
         Ok(info.id)
     }

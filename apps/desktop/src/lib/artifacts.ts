@@ -230,6 +230,7 @@ const REF_LINE = /^Artifact "(.+)" \((plan|design), live, read only\): (\/.+)\. 
 const CHANGED_LINE = /^(.+ changed since you last read it): \/.+$/;
 const EDITED_LINE = /^(The plan was edited by hand): \/.+$/;
 const DELETED_LINE = /^The artifact in \/.+ was deleted in its home; that folder keeps its last copy\.$/;
+const LOST_LINE = /^An artifact you referred to moved or was deleted, and its copy is gone: (plan|design):\S+$/;
 
 function readLine(l: string, out: SentArtifacts): boolean {
   const ref = REF_LINE.exec(l);
@@ -237,6 +238,7 @@ function readLine(l: string, out: SentArtifacts): boolean {
   else if (EDITED_LINE.test(l)) out.notes.push({ kind: "edited", text: EDITED_LINE.exec(l)![1] });
   else if (CHANGED_LINE.test(l)) out.notes.push({ kind: "changed", text: CHANGED_LINE.exec(l)![1] });
   else if (DELETED_LINE.test(l)) out.notes.push({ kind: "deleted", text: "An artifact was deleted in its home; its last copy stays" });
+  else if (LOST_LINE.test(l)) out.notes.push({ kind: "deleted", text: "An artifact moved or was deleted; its copy is gone" });
   else return false;
   return true;
 }
