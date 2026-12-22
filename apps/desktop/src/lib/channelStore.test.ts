@@ -255,6 +255,23 @@ describe("the channels the app keeps (X146)", () => {
     expect([seqs()[0], seqs().at(-1), seqs().length]).toEqual([1, 150, 150]);
   });
 
+  it("asks a host only for what still waits, and forgets what was settled while it was away", async () => {
+    const ask = (over: object) => ({ id: "p1", channel: "c1", seq: 1, author: { kind: "teammate", id: "bob" }, kind: "ask", text: "Keep history?", at: 5, ...over });
+    let needs_you = true;
+    let waits = [ask({})];
+    answers["channel.list"] = () => [{ ...row("c1", "board-search"), needs_you }];
+    answers["channel.read"] = (params) => ((params as { waiting?: boolean }).waiting ? waits : []);
+    await loadChannels("settled-host");
+    await settle();
+    const texts = () => waitingOf(useChannels.getState(), "settled-host", "c1").map((p) => p.text);
+    expect(texts()).toEqual(["Keep history?"]);
+    needs_you = false;
+    waits = [];
+    await loadChannels("settled-host", true);
+    await settle();
+    expect(texts()).toEqual([]);
+  });
+
   it("a host that comes back brings what was posted meanwhile", async () => {
     const n = { posts: 3 };
     busy(n);

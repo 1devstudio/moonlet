@@ -38,11 +38,18 @@ export function ChannelsSection() {
       <div
         key={r.id}
         role="button"
+        tabIndex={0}
         aria-current={v.selected || undefined}
         data-channel={r.slug}
         title={v.projects}
         className={cx("group relative mx-2 flex h-ui-38 cursor-default items-center gap-2.5 rounded-md pl-2 pr-2 text-left transition-colors", v.selected ? "bg-bg" : "hover:bg-tab-hover", v.dimmed && "opacity-60")}
         onClick={() => openChannel(shown.host, r.id)}
+        onKeyDown={(e) => {
+          // Not a key typed into the name being changed.
+          if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
+          e.preventDefault();
+          void openChannel(shown.host, r.id);
+        }}
         onDoubleClick={() => setRenaming(r.id)}
         onContextMenu={(e) => {
           e.preventDefault();
@@ -235,7 +242,7 @@ export function CloseChannelDialog({ host, id }: { host: string; id: string }) {
     setBusy(null);
   };
   const save = async () => {
-    if (summary === null || busy) return;
+    if (!summary?.trim() || busy) return;
     setBusy("Saving…");
     if (await closeChannel(host, id, summary)) close();
     else setBusy(null);
@@ -251,7 +258,7 @@ export function CloseChannelDialog({ host, id }: { host: string; id: string }) {
           <Button variant="ghost" onClick={close}>
             Cancel
           </Button>
-          <Button variant="primary" disabled={summary === null || busy !== null} onClick={() => void save()}>
+          <Button variant="primary" disabled={!summary?.trim() || busy !== null} onClick={() => void save()}>
             Save and archive
           </Button>
         </>

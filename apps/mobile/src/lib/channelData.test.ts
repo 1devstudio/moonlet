@@ -85,6 +85,37 @@ describe("a phone's channels (X147)", () => {
     expect([texts()[0], texts().at(-1), texts().length]).toEqual(["post 1", "post 150", 150]);
   });
 
+  it("a feed read again shows an answer given while the phone was offline", async () => {
+    let text = "Keep history?";
+    rpc.mockImplementation((_h: string, m: string) => Promise.resolve(m === "channel.read" ? [post(1, { text }), post(2)] : []));
+    await openPosts("mac", "c1");
+    expect(texts()).toEqual(["Keep history?", "post 2"]);
+    text = "Keep history? Yes.";
+    await openPosts("mac", "c1");
+    expect(texts()).toEqual(["Keep history? Yes.", "post 2"]);
+  });
+
+  it("an answer that comes while the feed is read is newer than the reply", async () => {
+    let reply!: (p: Post[]) => void;
+    rpc.mockImplementation((_h: string, m: string) => (m === "channel.read" ? new Promise((r) => (reply = r)) : Promise.resolve([])));
+    const opened = openPosts("mac", "c1");
+    channelEvent("mac", "channel.post", { post: post(1, { text: "post 1, answered" }) });
+    reply([post(1), post(2)]);
+    await opened;
+    expect(texts()).toEqual(["post 1, answered", "post 2"]);
+  });
+
+  it("what was settled while the phone was offline waits no more", async () => {
+    let needs_you = true;
+    rpc.mockImplementation((_h: string, m: string, p: { waiting?: boolean }) => Promise.resolve(m === "channel.list" ? [{ id: "c1", needs_you }] : m === "channel.read" && p.waiting ? [post(1)] : []));
+    await loadChannels("mac");
+    const waits = () => waitingOf(useChannelData.getState(), "mac", "c1").map((p) => p.text);
+    expect(waits()).toEqual(["post 1"]);
+    needs_you = false;
+    await loadChannels("mac", true);
+    expect(waits()).toEqual([]);
+  });
+
   it("an open channel's tasks follow the board and its sessions", async () => {
     let goal = "one";
     rpc.mockImplementation((_h: string, m: string) => Promise.resolve(m === "channel.pinned" ? { goal, decisions: [], open: [] } : []));

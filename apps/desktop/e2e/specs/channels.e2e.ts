@@ -2,6 +2,8 @@
 // its summary and reopen it. A teammate's Ask needs a running agent, which
 // e2e blocks, so answering one is not driven here.
 
+import fs from "node:fs";
+import path from "node:path";
 import { $, browser, expect } from "@wdio/globals";
 import { fill, projectId, rpc, world } from "../fixtures";
 
@@ -21,6 +23,9 @@ describe("feature channels", () => {
   // The specs share one daemon, and its reset between specs keeps teammates.
   after(() => {
     for (const t of rpc<{ id: string }[]>(w, "team.list", {})) rpc(w, "team.let_go", { id: t.id });
+    // The reset keeps the wiki too, and the wiki's spec counts its pages.
+    const projects = path.join(w.home, "team", ".shared", rpc<{ id: string }[]>(w, "workspace.list", {})[0].id, "wiki", "projects");
+    for (const project of fs.existsSync(projects) ? fs.readdirSync(projects) : []) fs.rmSync(path.join(projects, project, "board-search.md"), { force: true });
   });
 
   it("creates a channel", async () => {
@@ -50,7 +55,9 @@ describe("feature channels", () => {
     await fill(message, "@Bob and the filters");
     await $('//button[contains(normalize-space(),"Inbox")]').click();
     await expect($('//header[@aria-label="Inbox"]')).toBeDisplayed({ wait: 10_000 });
-    await $('//section[@aria-label="Channels"]//div[@data-channel="board-search"]').click();
+    // From the keyboard, as any button.
+    await browser.execute(() => document.querySelector<HTMLElement>('[data-channel="board-search"]')!.focus());
+    await browser.keys("Enter");
     await expect($(message)).toHaveValue("@Bob and the filters", { wait: 10_000 });
     await fill(message, "");
   });

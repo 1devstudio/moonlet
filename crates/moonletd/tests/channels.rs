@@ -74,6 +74,8 @@ async fn a_channel_is_made_posted_in_and_read_and_outlives_a_restart() {
     elsewhere["projects"] = json!(["nope"]);
     assert!(refused(elsewhere).await.contains("no project nope"));
 
+    // Paused: a post naming Bob starts no agent of the machine's own.
+    let _: Teammate = d.call(methods::TEAM_UPDATE, json!({"id": bob.id, "paused": true})).await;
     let post: Post = d.call(methods::CHANNEL_POST, json!({"id": c.id, "text": "@Bob build the search API"})).await;
     assert_eq!((post.seq, post.text.as_str()), (1, "@Bob build the search API"));
     let heard = hears(&mut app, methods::EV_CHANNEL_POST).await;
@@ -139,6 +141,10 @@ async fn a_post_keeps_its_mentions_and_the_users_decision_is_recorded() {
     let jaunt: Project = d.call(methods::PROJECT_ADD, json!({"path": dir})).await;
     let bob: Teammate = d.call(methods::TEAM_HIRE, json!({"workspace": ws[0].id, "name": "Bob", "role": "Senior engineer"})).await;
     let noa: Teammate = d.call(methods::TEAM_HIRE, json!({"workspace": ws[0].id, "name": "Noa", "role": "QA"})).await;
+    // Paused: a post naming one starts no agent of the machine's own.
+    for t in [&bob, &noa] {
+        let _: Teammate = d.call(methods::TEAM_UPDATE, json!({"id": t.id, "paused": true})).await;
+    }
     let c: Channel = d
         .call(methods::CHANNEL_CREATE, json!({"workspace": ws[0].id, "name": "Board search", "projects": [jaunt.id], "teammates": [bob.id, noa.id]}))
         .await;

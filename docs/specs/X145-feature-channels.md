@@ -84,7 +84,7 @@ A channel is a workspace-level conversation about one feature, between the user 
 
 - [ ] `channel.summary` drafts the summary: goal, recorded decisions with who and when, shipped tasks with their merged PRs (X140), tasks left with their board state, attachment names, and "<n> teammates posted <n> times · $<spent> spent". (`the_summary_draft_lists_the_record`, `the_summary_names_a_shipped_tasks_merged_prs`)
 - [ ] **Rewrite with <teammate>** (`channel.summary {id, rewrite_with}`) asks that teammate's chat in the channel, aside (X49: a fork without tools, the chat left as it was), to rewrite the draft, and returns its prose for the user to edit. Refused for a teammate not in the channel, paused, at its daily limit, or with no chat in it yet. (`a_teammate_rewrites_the_summary`)
-- [ ] `channel.close` takes the user's text (at most 64 KiB), writes `projects/<project>/<slug>.md` into the wiki of each of the channel's projects, ends every channel chat, and archives the channel; an archived channel takes no posts, answers or decisions. A page there that is not the channel's own stays, and the summary goes to `<slug>-2.md`, or the next free number. (`a_summary_never_replaces_a_page_that_is_not_its_channels`) A project whose name cannot be a wiki folder's gets no page, and the result names it for the close dialog. Only the user closes and reopens. (`closing_writes_each_projects_wiki_and_archives_the_channel`, `an_archived_channel_takes_no_posts_until_it_is_reopened`, `another_process_cannot_post_as_the_user`) The channel keeps the pages written, which a rename leaves where they are. (`a_closed_channel_keeps_where_its_summary_is`)
+- [ ] `channel.close` takes the user's text (at most 64 KiB), writes `projects/<project>/<slug>.md` into the wiki of each of the channel's projects, ends every channel chat, drops what waits for its teammates (`closing_drops_what_waits_for_a_paused_teammate`), and archives the channel; an archived channel takes no posts, answers or decisions. A page there that is not the channel's own stays, and the summary goes to `<slug>-2.md`, or the next free number. (`a_summary_never_replaces_a_page_that_is_not_its_channels`) A project whose name cannot be a wiki folder's gets no page, and the result names it for the close dialog. Only the user closes and reopens. (`closing_writes_each_projects_wiki_and_archives_the_channel`, `an_archived_channel_takes_no_posts_until_it_is_reopened`, `another_process_cannot_post_as_the_user`) The channel keeps the pages written, which a rename leaves where they are. (`a_closed_channel_keeps_where_its_summary_is`)
 - [ ] `channel.reopen` makes the channel active again; its next wakes start new channel chats. Pausing a teammate stops its channel chats, and letting it go ends them. (`a_channel_chat_ends_with_its_channel_and_its_teammate`)
 
 **Teammates' commands**
@@ -108,7 +108,7 @@ X146 (Mac) and X147 (phone).
 | Method | Who | What |
 |---|---|---|
 | `channel.list {workspace?}` | app, phone | rows |
-| `channel.read {id, before?, kinds?}` | app, phone, teammate | posts, paged |
+| `channel.read {id, before?, kinds?, waiting?}` | app, phone | posts, paged; with `waiting`, every one that waits for the user (`what_waits_is_read_however_much_was_settled_since`) |
 | `channel.pinned {id}` | app, phone | pinned state |
 | `channel.create {workspace, name, projects, goal, teammates, task?}` | app, phone, teammate | the channel |
 | `channel.update {id, name?, goal?, teammates?}` | app, phone | a phone may not change projects |

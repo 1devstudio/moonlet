@@ -1,5 +1,6 @@
 // Channels as the phone keeps them (X147): each host's rows, and the posts
 // of the channels opened, kept current by the host's events.
+import { heardPost, mergedPosts, readPosts, stillWaiting, waitingAsked } from "@desktop/lib/channelReads";
 import { create } from "zustand";
 import { fetchFile, sendFile } from "@desktop/lib/channelTransfer";
 import { rpc } from "@desktop/lib/daemon";
@@ -28,41 +29,34 @@ export const postsOf = (s: ChannelData, host: string, id: string): Post[] => s.p
 export const waitingOf = (s: ChannelData, host: string, id: string): Post[] => s.waiting[`${host}:${id}`] ?? NONE;
 export const channelOf = (s: ChannelData, host: string, id: string): ChannelRow | undefined => s.rows[host]?.find((r) => r.id === id);
 
-/** `had` with `more`, each post once and as it came last, by its place. */
-function merged(had: readonly Post[], more: readonly Post[]): Post[] {
-  const byId = new Map([...had, ...more].map((p) => [p.id, p]));
-  return [...byId.values()].sort((a, b) => a.seq - b.seq);
-}
-
 const addPosts = (key: string, more: readonly Post[], over: boolean) =>
   useChannelData.setState((s) => {
     const had = s.posts[key] ?? NONE;
-    return { posts: { ...s.posts, [key]: over ? merged(had, more) : merged(more, had) } };
+    return { posts: { ...s.posts, [key]: over ? mergedPosts(had, more) : mergedPosts(more, had) } };
   });
 
 /** Reads `host`'s channels, and what waits in those that need the user, which the Inbox shows; `again` after being offline, when events were missed. */
 export async function loadChannels(host: string, again = false) {
   const rows = await rpc<ChannelRow[]>(host, M.channelList, {}).catch(() => undefined);
   useChannelData.setState((s) => ({ rows: { ...s.rows, [host]: rows } }));
+  if (again && rows) useChannelData.setState((s) => ({ waiting: stillWaiting(s.waiting, host, rows) }));
   const { waiting } = useChannelData.getState();
   await Promise.all((rows ?? []).filter((r) => r.needs_you && (again || !waiting[`${host}:${r.id}`])).map((r) => loadWaiting(host, r.id).catch(() => {})));
 }
 
 async function loadWaiting(host: string, id: string) {
-  const posts = await rpc<Post[]>(host, M.channelRead, { id, kinds: ["ask", "blocker", "decision"], limit: PAGE });
-  useChannelData.setState((s) => ({ waiting: { ...s.waiting, [`${host}:${id}`]: posts } }));
+  const key = `${host}:${id}`;
+  const posts = await readPosts(key, () => rpc<Post[]>(host, M.channelRead, waitingAsked(id)));
+  useChannelData.setState((s) => ({ waiting: { ...s.waiting, [key]: posts } }));
 }
 
-/** Reads channel `id`'s last posts, in place of those before them. One an event brought meanwhile is newer than the reply. */
+/** Reads channel `id`'s last posts in place of those loaded, with what an event brought meanwhile. */
 export async function openPosts(host: string, id: string) {
   const key = `${host}:${id}`;
   // From here events are kept, before the reply has come.
   addPosts(key, [], true);
-  const page = await rpc<Post[]>(host, M.channelRead, { id, limit: PAGE });
-  const from = page[0]?.seq ?? 0;
-  // Older ones may leave a gap before the page: `loadEarlier` reads them.
-  useChannelData.setState((s) => ({ posts: { ...s.posts, [key]: (s.posts[key] ?? NONE).filter((p) => p.seq >= from) } }));
-  addPosts(key, page, false);
+  const posts = await readPosts(key, () => rpc<Post[]>(host, M.channelRead, { id, limit: PAGE }));
+  useChannelData.setState((s) => ({ posts: { ...s.posts, [key]: posts } }));
 }
 
 /** Reads the posts before channel `id`'s first loaded one. */
@@ -94,8 +88,13 @@ export function channelEvent(host: string, name: string, data: unknown) {
   if (name !== EV.channelPost && name !== EV.channelChanged) return;
   const p = name === EV.channelPost ? (data as { post?: Post } | null)?.post : undefined;
   const key = p && `${host}:${p.channel}`;
-  if (p && key && useChannelData.getState().posts[key]) addPosts(key, [p], true);
-  if (p && key) useChannelData.setState((s) => (s.waiting[key] ? { waiting: { ...s.waiting, [key]: merged(s.waiting[key], [p]) } } : s));
+  if (p && key) {
+    heardPost(key, p);
+    const had = useChannelData.getState().posts[key];
+    // One from before the loaded ones is read with those between.
+    if (had && p.seq >= (had[0]?.seq ?? 0)) addPosts(key, [p], true);
+    useChannelData.setState((s) => (s.waiting[key] ? { waiting: { ...s.waiting, [key]: mergedPosts(s.waiting[key], [p]) } } : s));
+  }
   const id = p?.channel ?? (data as { id?: string } | null)?.id;
   if (id && looked?.host === host && looked.id === id) void loadPinned(host, id).catch(() => {});
   void loadChannels(host);

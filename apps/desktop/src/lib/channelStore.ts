@@ -1,6 +1,7 @@
 // Channels (X146) as the app keeps them: each host's rows, from
 // `channel.list`, loaded again on `channel.changed` and `channel.post`.
 
+import { heardPost, mergedPosts, readPosts, stillWaiting, waitingAsked } from "./channelReads";
 import { create } from "zustand";
 import { fetchFile, sendFile } from "./channelTransfer";
 import { onDaemonEvent, openAttachedFile, rpc } from "./daemon";
@@ -55,18 +56,13 @@ export async function openChannel(host: string, id: string) {
   }
 }
 
-/** Reads channel `id`'s last posts in place of those loaded, but for ones an event brought meanwhile. */
+/** Reads channel `id`'s last posts in place of those loaded, with what an event brought meanwhile. */
 async function readLast(host: string, id: string): Promise<Post[]> {
   const key = `${host}:${id}`;
   // From here events are kept, before the reply has come.
   useChannels.setState((s) => ({ posts: { ...s.posts, [key]: s.posts[key] ?? [] } }));
-  const page = await rpc<Post[]>(host, M.channelRead, { id, limit: PAGE });
-  const end = page[page.length - 1]?.seq ?? 0;
-  let posts = page;
-  useChannels.setState((s) => {
-    posts = [...page, ...(s.posts[key] ?? []).filter((p) => p.seq > end)];
-    return { posts: { ...s.posts, [key]: posts } };
-  });
+  const posts = await readPosts(key, () => rpc<Post[]>(host, M.channelRead, { id, limit: PAGE }));
+  useChannels.setState((s) => ({ posts: { ...s.posts, [key]: posts } }));
   return posts;
 }
 
@@ -87,11 +83,12 @@ export async function loadEarlier(host: string, id: string) {
 /** Adds post `p`, which the daemon told of, where its channel's are loaded. */
 function received(host: string, p: Post) {
   const key = `${host}:${p.channel}`;
-  // An answer or a decision comes again as the same post, changed.
-  const taken = (had: Post[]) => [...had.filter((x) => x.id !== p.id), p].sort((a, b) => a.seq - b.seq);
+  heardPost(key, p);
+  // An answer or a decision comes again as the same post, changed. One from
+  // before the loaded ones is read with those between.
   useChannels.setState((s) => ({
-    ...(s.posts[key] && { posts: { ...s.posts, [key]: taken(s.posts[key]) } }),
-    ...(s.waiting[key] && { waiting: { ...s.waiting, [key]: taken(s.waiting[key]) } }),
+    ...(s.posts[key] && p.seq >= (s.posts[key][0]?.seq ?? 0) && { posts: { ...s.posts, [key]: mergedPosts(s.posts[key], [p]) } }),
+    ...(s.waiting[key] && { waiting: { ...s.waiting, [key]: mergedPosts(s.waiting[key], [p]) } }),
   }));
   const open = useChannels.getState().open;
   if (open?.host === host && open.id === p.channel) void markChannelRead(host, { id: p.channel, last_seq: p.seq });
@@ -107,17 +104,25 @@ export async function loadChannels(host: string, again = false) {
   useChannels.setState((s) => ({ rows: { ...s.rows, [host]: rows } }));
   // The Inbox counts what waits in the channels that need the user, so
   // their posts are read before it opens; events keep them current.
+  if (again) useChannels.setState((s) => ({ waiting: stillWaiting(s.waiting, host, rows) }));
   const { waiting, open } = useChannels.getState();
   for (const r of rows) if (r.needs_you && (again || !waiting[`${host}:${r.id}`])) void loadWaiting(host, r.id);
   if (again && open?.host === host) {
     void loadPinned(host, open.id);
-    void readLast(host, open.id).catch(() => {});
+    void readLast(host, open.id)
+      .then((posts) => {
+        const now = useChannels.getState().open;
+        const last = posts[posts.length - 1];
+        if (last && now?.host === host && now.id === open.id) void markChannelRead(host, { id: open.id, last_seq: last.seq });
+      })
+      .catch(() => {});
   }
 }
 
 async function loadWaiting(host: string, id: string) {
-  const posts = await rpc<Post[]>(host, M.channelRead, { id, kinds: ["ask", "blocker", "decision"], limit: PAGE }).catch(() => null);
-  if (posts) useChannels.setState((s) => ({ waiting: { ...s.waiting, [`${host}:${id}`]: posts } }));
+  const key = `${host}:${id}`;
+  const posts = await readPosts(key, () => rpc<Post[]>(host, M.channelRead, waitingAsked(id))).catch(() => null);
+  if (posts) useChannels.setState((s) => ({ waiting: { ...s.waiting, [key]: posts } }));
 }
 
 /** Shows the Inbox of workspace `workspace` in the main area, with its latest digest. */

@@ -2422,6 +2422,9 @@ pub struct ChannelRead {
     /// Only these kinds; none is every kind.
     #[serde(default)]
     pub kinds: Vec<crate::types::PostKind>,
+    /// Only what waits for the user, all of it: the other fields say nothing then.
+    #[serde(default)]
+    pub waiting: bool,
     #[serde(default)]
     pub limit: Option<usize>,
 }

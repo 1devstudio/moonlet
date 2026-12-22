@@ -192,7 +192,7 @@ export function CloseChannelSheet({ host, c, onClose }: { host: string; c: Chann
         {error && summary === null && <Btn onClick={() => draft("Drafting the summary…")}>Try again</Btn>}
       </div>
       <div className="flex flex-none flex-col gap-1 border-t border-border px-4 pt-3">
-        <Btn tone="primary" disabled={summary === null || busy} onClick={save}>
+        <Btn tone="primary" disabled={!summary?.trim() || busy} onClick={save}>
           Save and archive
         </Btn>
         <Btn tone="ghost" onClick={onClose}>

@@ -13,6 +13,8 @@ pub const FILES_PER_POST: usize = 10;
 
 /// The most bytes of a post's text.
 pub const POST_MAX: usize = 16 * 1024;
+/// The most posts that wait for the user one reply holds.
+const WAITING_MAX: usize = 200;
 
 /// The most posts a teammate makes in an hour across its workspace's
 /// channels (X145).
@@ -656,6 +658,16 @@ impl Channels {
             .take(limit)
             .cloned()
             .collect();
+        page.reverse();
+        Ok(page)
+    }
+
+    /// Every post of channel `id` that waits for the user, oldest first.
+    pub fn waiting(&self, id: &str) -> Result<Vec<Post>> {
+        let held = self.held.lock().unwrap();
+        let h = held.iter().find(|h| h.channel.id == id).with_context(|| format!("no channel {id}"))?;
+        // The newest, should there be more than one frame holds.
+        let mut page: Vec<Post> = h.posts.iter().rev().filter(|p| waits_for_the_user(p)).take(WAITING_MAX).cloned().collect();
         page.reverse();
         Ok(page)
     }
@@ -1702,6 +1714,19 @@ mod tests {
         assert_eq!(err.to_string(), "an answer is at most 16 KiB");
         let post = unwritable(&dir.path().join("ws1/c1/channel.json"), || channels.answer("c1", "p1", Author::User, None, Some("Both".into()), 4)).unwrap();
         assert_eq!(post.answer.unwrap().text.as_deref(), Some("Both"));
+    }
+
+    #[test]
+    fn what_waits_is_read_however_much_was_settled_since() {
+        let dir = tempfile::tempdir().unwrap();
+        let channels = Channels::load(dir.path().to_path_buf());
+        channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
+        channels.post("c1", bob(), said("Keep history?", Some(PostKind::Ask)), &[], vec![], "p1".into(), 2).unwrap();
+        for n in 2..=130 {
+            channels.post("c1", Author::User, said("Settled.", Some(PostKind::Decision)), &[], vec![], format!("p{n}"), n).unwrap();
+        }
+        let texts: Vec<String> = channels.waiting("c1").unwrap().into_iter().map(|p| p.text).collect();
+        assert_eq!(texts, ["Keep history?"]);
     }
 
     #[test]
