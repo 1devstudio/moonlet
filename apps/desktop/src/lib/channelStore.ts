@@ -2,7 +2,7 @@
 // `channel.list`, loaded again on `channel.changed` and `channel.post`.
 
 import { create } from "zustand";
-import { uploadParts } from "./channelAttach";
+import { fetchFile, sendFile } from "./channelTransfer";
 import { onDaemonEvent, openAttachedFile, rpc } from "./daemon";
 import { EV, M, type ChannelDigest, type ChannelPinned, type ChannelRow, type Post } from "./protocol";
 import { errorToast, toast, useStore } from "./store";
@@ -153,19 +153,10 @@ export async function sendPost(host: string, id: string, text: string, files: { 
   }
 }
 
-/** Sends `file` to the workspace's channel files, in parts unless the host has it already; what a post names it by, or null on an error, which it shows. */
+/** Sends `file` to the workspace's channel files; what a post names it by, or null on an error, which it shows. */
 export async function uploadFile(host: string, workspace: string, file: File): Promise<{ sha256: string; name: string } | null> {
   try {
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const sha256 = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
-    const begun = await rpc<{ upload?: string | null; have: boolean }>(host, M.channelUploadBegin, { workspace, name: file.name, size: file.size, sha256 });
-    if (!begun.have && begun.upload) {
-      for (const [start, end] of uploadParts(bytes.length)) {
-        await rpc(host, M.channelUploadPart, { upload: begun.upload, offset: start, data: base64(bytes.subarray(start, end)) });
-      }
-      await rpc(host, M.channelUploadFinish, { upload: begun.upload });
-    }
-    return { sha256, name: file.name };
+    return await sendFile(host, workspace, file);
   } catch (e) {
     errorToast(e);
     return null;
@@ -175,24 +166,11 @@ export async function uploadFile(host: string, workspace: string, file: File): P
 /** Opens a file one of channel `id`'s posts carries, on the user's click. */
 export async function openAttachment(host: string, id: string, file: { sha256: string; name: string; size: number }) {
   try {
-    const parts: string[] = [];
-    for (let at = 0; at < file.size; ) {
-      const { data } = await rpc<{ data: string; size: number }>(host, M.channelAttachment, { id, sha256: file.sha256, offset: at });
-      const got = atob(data).length;
-      if (got === 0) throw new Error(`${file.name} did not arrive whole`);
-      parts.push(data);
-      at += got;
-    }
+    const parts = await fetchFile(host, id, file);
     if ((await openAttachedFile(file.name, file.sha256, parts)) === "shown") toast(`moonlet does not open files like ${file.name}: it is in Finder.`);
   } catch (e) {
     errorToast(e);
   }
-}
-
-function base64(bytes: Uint8Array): string {
-  let s = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(s);
 }
 
 /** Answers an Ask or a Blocker with one of its options or text. */
