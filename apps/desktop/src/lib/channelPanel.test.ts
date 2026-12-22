@@ -34,8 +34,8 @@ describe("a channel's panel (X146)", () => {
 
   it("the task chip says the board's state, when a board knows the task", () => {
     const task = (key: string, column: string, tracker?: object) => ({ connection: "linear:acme", key, column, tracker }) as unknown as Task;
-    expect(taskChip("SAN-3", [task("SAN-3", "in_progress")])).toEqual({ text: "Task SAN-3 · In progress", id: "linear:acme SAN-3" });
-    expect(taskChip("SAN-3", [task("SAN-3", "in_progress", { state: "Doing" })])).toEqual({ text: "Task SAN-3 · Doing", id: "linear:acme SAN-3" });
+    expect(taskChip("SAN-3", [task("SAN-3", "in_progress")])).toEqual({ text: "Task SAN-3 · In Progress", id: "linear:acme SAN-3" });
+    expect(taskChip("SAN-3", [task("SAN-3", "in_progress", { state: "in review" })])).toEqual({ text: "Task SAN-3 · In Review", id: "linear:acme SAN-3" });
     expect(taskChip("SAN-4", [task("SAN-3", "todo")])).toEqual({ text: "Task SAN-4", id: null });
   });
 });

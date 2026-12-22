@@ -1,7 +1,7 @@
 // What the channel panel's Agents and Changes tabs and the header's task
 // chip show (X146).
 
-import { CATEGORY_LABEL } from "./boards";
+import { CATEGORY_LABEL, statusLabel } from "./boards";
 import type { AgentState, GitStatus, Project, Session, Teammate } from "./protocol";
 import { type Task, taskId } from "./tasks";
 
@@ -41,7 +41,7 @@ export function channelAgents(team: readonly Teammate[], members: readonly strin
 }
 
 /** A task's state as its board names it, or empty for one the app does not have. */
-export const boardState = (t: Task | undefined): string => (t && (t.tracker?.state ?? t.github?.project?.status ?? CATEGORY_LABEL[t.column as keyof typeof CATEGORY_LABEL])) || "";
+export const boardState = (t: Task | undefined): string => statusLabel((t && (t.tracker?.state ?? t.github?.project?.status ?? CATEGORY_LABEL[t.column as keyof typeof CATEGORY_LABEL])) || "");
 
 /** The header's chip of the linked task `key`, with its state on the board and its id there, when `tasks` has it. */
 export function taskChip(key: string, tasks: readonly Task[]): { text: string; id: string | null } {

@@ -45,7 +45,7 @@ describe("a channel's tasks (X146)", () => {
       dependsOn: [
         { id: "linear:acme SAN-14", key: "SAN-14", title: "Render tables", state: "Completed", open: true },
         // Not one of the channel's: its board's word, and no detail of its own.
-        { id: "linear:acme SAN-2", key: "SAN-2", title: "Pick a remote", state: "To do", open: false },
+        { id: "linear:acme SAN-2", key: "SAN-2", title: "Pick a remote", state: "To Do", open: false },
       ],
       blocks: [{ id: "linear:acme SAN-17", key: "SAN-17", title: "Page layout", state: "Waiting", open: true }],
     });
