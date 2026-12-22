@@ -188,7 +188,7 @@ describe("the demo Mac (X123)", () => {
   });
 
   describe("channels (X147)", () => {
-    const rows = () => call<{ id: string; slug: string; needs_you: boolean; unread: number; created_by: { kind: string; id?: string }; task?: string | null }[]>("demo-mac", "channel.list");
+    const rows = () => call<{ id: string; slug: string; state: string; needs_you: boolean; unread: number; created_by: { kind: string; id?: string }; task?: string | null }[]>("demo-mac", "channel.list");
     const read = (id: string) => call<{ id: string; kind: string; text: string; answer?: { option?: string | null } | null; decision?: { state: string } | null }[]>("demo-mac", "channel.read", { id });
 
     it("has #board-search with every kind of post, and #wiki-sync made by Mira with none", () => {
@@ -231,6 +231,24 @@ describe("the demo Mac (X123)", () => {
       call("demo-mac", "channel.update", { id: "demo-wiki-sync", goal: "One page per project." });
       expect(call<{ goal: string }>("demo-mac", "channel.pinned", { id: "demo-wiki-sync" }).goal).toBe("One page per project.");
       expect(events.at(-1)).toMatchObject({ name: "channel.changed", data: { id: "demo-wiki-sync" } });
+    });
+
+    it("a new channel is the user's, with the slug teammates write", () => {
+      const c = call<{ id: string }>("demo-mac", "channel.create", { workspace: "personal", name: "Search filters", projects: ["storefront"], goal: "Filter by state.", teammates: ["demo-quinn"], task: null });
+      expect(rows().find((r) => r.slug === "search-filters")).toMatchObject({ id: c.id, created_by: { kind: "user" }, goal: "Filter by state.", state: "active", needs_you: false });
+      expect(() => call("demo-mac", "channel.create", { workspace: "personal", name: "search filters!", projects: ["storefront"], goal: "", teammates: [], task: null })).toThrow("#search-filters");
+    });
+
+    it("closing saves the summary to the wiki, and reopening brings the channel back", () => {
+      const draft = call<string>("demo-mac", "channel.summary", { id: "demo-board-search", rewrite_with: null });
+      expect(draft).toContain("- Search runs on the host, not the phone.");
+      expect(draft).toContain("- SHOP-225 Rank titles first");
+      expect(call<string>("demo-mac", "channel.summary", { id: "demo-board-search", rewrite_with: "demo-mira" })).not.toBe(draft);
+      call("demo-mac", "channel.close", { id: "demo-board-search", summary: "# Board search\n\nShipped." });
+      expect(rows()[0]).toMatchObject({ state: "archived", state_word: "done", needs_you: false });
+      expect(call<{ text: string }>("demo-mac", "team.wiki_read", { workspace: "personal", path: "projects/storefront/board-search.md" }).text).toBe("# Board search\n\nShipped.");
+      call("demo-mac", "channel.reopen", { id: "demo-board-search" });
+      expect(rows()[0].state).toBe("active");
     });
 
     it("a message the user writes joins the feed", () => {

@@ -1,20 +1,22 @@
 // A channel (X147): its feed, what waits for the user's answer, and the
 // composer. What posts and bars say comes from the desktop's `lib`.
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowRightLeft, ArrowUp, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Gavel, HelpCircle, Moon } from "lucide-react";
+import { ArrowRightLeft, ArrowUp, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Gavel, HelpCircle, Moon, MoreHorizontal } from "lucide-react";
 import { type FeedFilter, feedItems, foldLabel, postActions, postOutcome } from "@desktop/lib/channelFeed";
-import { archivedLine, channelBars } from "@desktop/lib/channels";
+import { archivedLine, channelBars, closeView } from "@desktop/lib/channels";
 import { wakeLine } from "@desktop/lib/channelWakes";
 import type { Post, PostKind, Project } from "@desktop/lib/protocol";
 import { teamRows } from "@desktop/lib/team";
 import { answerPost, decidePost } from "../lib/answers";
 import { showScreen, useApp } from "../lib/app";
 import { errorText } from "../lib/busy";
-import { channelDraft, channelOf, loadPinned, markRead, openPosts, postsOf, resumeChannel, saveChannelDraft, sendPost, stopChannel, useChannelData } from "../lib/channelData";
+import { channelDraft, channelOf, loadPinned, markRead, openPosts, postsOf, reopenChannel, resumeChannel, saveChannelDraft, sendPost, stopChannel, useChannelData } from "../lib/channelData";
 import { postHead, summaryRow } from "../lib/channelView";
 import { teamOf, updateTeammate, useTeamData } from "../lib/teamData";
 import { rowEnd } from "../lib/teamView";
+import { CloseChannelSheet } from "../components/ChannelSheets";
 import { Markdown } from "../components/Markdown";
+import { Sheet } from "../components/Sheet";
 import { Btn, cx } from "../components/ui";
 import { PinnedSheet } from "./ChannelTask";
 import { TeamMark } from "./Teammate";
@@ -110,7 +112,7 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
   const c = useChannelData((s) => channelOf(s, host, id));
   const posts = useChannelData((s) => postsOf(s, host, id));
   const pinned = useChannelData((s) => s.pinned[`${host}/${id}`]);
-  const [sheet, setSheet] = useState(false);
+  const [sheet, setSheet] = useState<"pinned" | "menu" | "close" | null>(null);
   const connected = useApp((s) => s.hosts[host]?.status === "connected");
   const team = useTeamData((s) => teamOf(s, host));
   const projects = useApp((s) => s.data[host]?.projects) ?? NO_PROJECTS;
@@ -151,6 +153,7 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
       </div>
     );
   const archived = c.state === "archived";
+  const summaryPage = closeView(c, projects, team).paths[0];
   const nameOf = (tid: string) => team.find((t) => t.id === tid)?.name ?? "A former teammate";
   const states = Object.fromEntries(Object.values(terminals ?? {}).map((t) => [t.id, t.agent_state]));
   const members = teamRows(team, c.workspace, states).filter((r) => c.teammates.includes(r.id));
@@ -184,19 +187,34 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
           <h1 className="m-0 truncate text-[16px] font-semibold">#{c.slug}</h1>
           <span className="truncate text-[12px] text-faint">{c.projects.flatMap((p) => projects.find((x) => x.id === p)?.name ?? []).join(", ")}</span>
         </div>
-        <div role="img" aria-label={`Teammates: ${members.map((m) => m.name).join(", ") || "none"}`} className="flex flex-none -space-x-1.5 pr-2">
+        <div role="img" aria-label={`Teammates: ${members.map((m) => m.name).join(", ") || "none"}`} className={cx("flex flex-none -space-x-1.5", archived && "pr-2")}>
           {members.slice(0, 4).map((m) => (
             <TeamMark key={m.id} name={m.name} color={m.color} size={24} />
           ))}
         </div>
+        {!archived && (
+          <button type="button" aria-label="Channel actions" aria-haspopup="dialog" onClick={() => setSheet("menu")} className="flex h-11 w-11 flex-none items-center justify-center text-muted">
+            <MoreHorizontal size={20} />
+          </button>
+        )}
       </header>
+      {sheet === "menu" && (
+        <Sheet label="Channel actions" onClose={() => setSheet(null)}>
+          <div className="flex flex-col px-4 pb-1">
+            <button type="button" onClick={() => setSheet("close")} className="flex min-h-12 items-center text-left text-[16px]">
+              Close channel…
+            </button>
+          </div>
+        </Sheet>
+      )}
+      {sheet === "close" && <CloseChannelSheet host={host} c={c} onClose={() => setSheet(null)} />}
       {pinned && (
-        <button type="button" aria-haspopup="dialog" onClick={() => setSheet(true)} className="flex min-h-11 flex-none items-center gap-2 px-4 text-left text-[13px] text-muted">
+        <button type="button" aria-haspopup="dialog" onClick={() => setSheet("pinned")} className="flex min-h-11 flex-none items-center gap-2 px-4 text-left text-[13px] text-muted">
           <span className="min-w-0 flex-1 truncate">{summaryRow(pinned)}</span>
           <ChevronRight size={16} className="flex-none text-faint" />
         </button>
       )}
-      {sheet && pinned && <PinnedSheet host={host} c={c} pinned={pinned} nameOf={nameOf} failed={error} onClose={() => setSheet(false)} post={(p) => <PostView host={host} p={p} archived={archived} nameOf={nameOf} run={run} />} />}
+      {sheet === "pinned" && pinned && <PinnedSheet host={host} c={c} pinned={pinned} nameOf={nameOf} failed={error} onClose={() => setSheet(null)} post={(p) => <PostView host={host} p={p} archived={archived} nameOf={nameOf} run={run} />} />}
       <div role="toolbar" aria-label="Filter the feed" className="flex flex-none gap-2 overflow-x-auto border-b border-border px-4">
         {FILTERS.map((f) => (
           <button key={f.id} type="button" aria-pressed={filter === f.id} onClick={() => setFilter(f.id)} className="flex h-11 flex-none items-center">
@@ -269,6 +287,12 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
       {archived ? (
         <div role="status" className="flex-none border-t border-border px-4 pt-3 text-[13.5px] text-muted" style={{ paddingBottom: "calc(var(--safe-bottom) + 12px)" }}>
           {archivedLine(c, projects, (at) => new Date(at).toLocaleDateString([], { day: "numeric", month: "long" }))}
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            <Btn disabled={!summaryPage} onClick={() => summaryPage && showScreen({ kind: "wiki", host, workspace: c.workspace, path: summaryPage, from: { kind: "channel", host, id } })}>
+              Open summary
+            </Btn>
+            <Btn onClick={() => run(reopenChannel(host, id))}>Reopen</Btn>
+          </div>
         </div>
       ) : (
         <div className="flex-none border-t border-border px-3 pt-2" style={{ paddingBottom: "calc(var(--safe-bottom) + 8px)" }}>

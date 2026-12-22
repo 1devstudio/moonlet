@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ChannelRow, Post } from "@desktop/lib/protocol";
-import { postHead, shownChannels, summaryRow, taskAsk } from "./channelView";
+import type { Task } from "@desktop/lib/tasks";
+import { channelHome, linkable, postHead, shownChannels, summaryRow, taskAsk } from "./channelView";
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = 100 * DAY;
@@ -74,5 +75,24 @@ describe("a task's approval (X147)", () => {
     expect(taskAsk(row, "s2")).toMatchObject({ command: "a.ts" });
     expect(taskAsk(row, "s3")).toBeNull();
     expect(taskAsk(row, null)).toBeNull();
+  });
+});
+
+describe("the New channel sheet (X147)", () => {
+  it("create needs one workspace shown, on a connected host that has channels", () => {
+    expect(channelHome({ mac: host([]) }, shown)).toEqual({ host: "mac", workspace: "w1" });
+    expect(channelHome({ mac: host([]) }, null)).toBeNull();
+    expect(channelHome({ mac: host(undefined) }, shown)).toBeNull();
+    // Another host of the account keeps the channels while this one is away.
+    expect(channelHome({ mac: host([], { status: "offline" }), studio: host([]) }, shown)).toEqual({ host: "studio", workspace: "w1" });
+    expect(channelHome({ mac: host([], { status: "offline" }), other: host([], { account: "else" }) }, shown)).toBeNull();
+  });
+
+  it("the board tasks still open can be linked, each once", () => {
+    const task = (key: string, column: string) => ({ connection: "linear:acme", key, title: `Title ${key}`, column }) as Task;
+    expect(linkable([task("SAN-3", "todo"), task("SAN-4", "done"), task("SAN-3", "todo"), task("SAN-5", "in_progress")])).toEqual([
+      { key: "SAN-3", label: "SAN-3 Title SAN-3" },
+      { key: "SAN-5", label: "SAN-5 Title SAN-5" },
+    ]);
   });
 });

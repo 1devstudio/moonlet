@@ -3,6 +3,7 @@
 // phone decides.
 import { channelRowView, sidebarChannels } from "@desktop/lib/channels";
 import type { ChannelPermission, ChannelPinned, ChannelRow, Post, PostKind, Project } from "@desktop/lib/protocol";
+import type { Task } from "@desktop/lib/tasks";
 import { type WorkspaceRef, isShown } from "@desktop/lib/workspaces";
 
 export interface PhoneChannel {
@@ -101,4 +102,21 @@ export function taskAsk(c: Pick<ChannelRow, "permissions">, session: string | nu
   if (!p) return null;
   const input = p.ask.input as { command?: unknown } | null;
   return { ...p, command: typeof input?.command === "string" ? input.command : p.ask.summary };
+}
+
+/** Where a new channel goes: the workspace shown, on its host or, while that is away, another of its account. Null under All workspaces. */
+export function channelHome(hosts: Readonly<Record<string, Pick<HostChannels, "status" | "account" | "workspaces" | "channels">>>, shown: WorkspaceRef | null): { host: string; workspace: string } | null {
+  if (!shown) return null;
+  const able = Object.keys(hosts).filter((id) => {
+    const h = hosts[id];
+    return h.status === "connected" && h.channels && isShown(shown, id, shown.id, h.account) && h.workspaces.some((w) => w.id === shown.id);
+  });
+  const host = able.includes(shown.host) ? shown.host : able[0];
+  return host ? { host, workspace: shown.id } : null;
+}
+
+/** The board tasks a new channel can link: those still open, each once. */
+export function linkable(tasks: readonly Pick<Task, "key" | "title" | "column">[]): { key: string; label: string }[] {
+  const open = new Map(tasks.filter((t) => t.column !== "done").map((t) => [t.key, `${t.key} ${t.title}`]));
+  return [...open].map(([key, label]) => ({ key, label }));
 }

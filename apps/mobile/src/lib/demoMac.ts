@@ -3,7 +3,8 @@
 // send after them. Approving an ask or sending a message plays a short
 // canned turn. Nothing here reaches the network.
 
-import { demoPinned, demoRows } from "./demoChannels";
+import { channelSlug } from "@desktop/lib/channels";
+import { demoMade, demoPinned, demoRows, demoSummary } from "./demoChannels";
 import { withStatus } from "@desktop/lib/boardColumns";
 import { taskId } from "@desktop/lib/tasks";
 import type { TaskAction } from "@desktop/lib/tasksRelay";
@@ -182,6 +183,21 @@ export class DemoMac {
         return demoRows(h.channels, (id) => this.channelAsks(h, id));
       case "channel.pinned":
         return demoPinned(h.channels, p.id as string, this.channelAsks(h, p.id as string));
+      case "channel.create": {
+        const c = demoMade(h.channels, p as unknown as Parameters<typeof demoMade>[1], Date.now());
+        if (!c) throw new DemoError("failed", `This workspace has a channel #${channelSlug(p.name as string)} already`);
+        h.channels.channels.push(c);
+        this.emit(host, EV.channelChanged, { id: c.id });
+        return c;
+      }
+      case "channel.summary":
+        return demoSummary(h.channels, p.id as string, h.team.find((t) => t.id === p.rewrite_with)?.name ?? null);
+      case "channel.close":
+        return this.closeChannel(host, h, p.id as string, p.summary as string);
+      case "channel.reopen":
+        h.channels.channels = h.channels.channels.map((c) => (c.id === p.id ? { ...c, state: "active", at: undefined } : c));
+        this.emit(host, EV.channelChanged, { id: p.id });
+        return null;
       case "channel.update":
         h.channels.channels = h.channels.channels.map((c) => (c.id === p.id ? { ...c, ...(p.goal !== undefined && { goal: p.goal as string }), ...(p.teammates !== undefined && { teammates: p.teammates as string[] }) } : c));
         this.emit(host, EV.channelChanged, { id: p.id });
@@ -253,6 +269,16 @@ export class DemoMac {
     return h.sessions
       .filter((s) => s.channel === channel)
       .flatMap((s) => s.terminals.flatMap((t) => (h.chats[t]?.pending ?? []).map((ask) => ({ session: s.id, session_name: s.name, teammate: s.teammate, task: s.task?.key, terminal: t, ask }))));
+  }
+
+  private closeChannel(host: string, h: DemoHost, id: string, summary: string) {
+    const channel = { ...h.channels.channels.find((c) => c.id === id)!, state: "archived" as const, at: Date.now() };
+    h.channels.channels = h.channels.channels.map((c) => (c.id === id ? channel : c));
+    const pages = channel.projects.flatMap((pid) => h.projects.find((x) => x.id === pid)?.name ?? []).map((name) => `projects/${name}/${channel.slug}.md`);
+    const kept = (h.wiki[channel.workspace] ?? []).filter((w) => !pages.includes(w.path));
+    h.wiki[channel.workspace] = [...kept, ...pages.map((path) => ({ path, text: summary, changed: Date.now() }))];
+    this.emit(host, EV.channelChanged, { id });
+    return { channel, pages, skipped: [] };
   }
 
   private channelPost(host: string, h: DemoHost, id: string, text: string): Post {

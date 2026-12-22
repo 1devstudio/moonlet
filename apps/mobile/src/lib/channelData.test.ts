@@ -3,7 +3,7 @@ import type { Post } from "@desktop/lib/protocol";
 
 const rpc = vi.hoisted(() => vi.fn());
 vi.mock("@desktop/lib/daemon", () => ({ rpc }));
-const { channelEvent, loadChannels, loadPinned, openPosts, postsOf, useChannelData } = await import("./channelData");
+const { channelEvent, channelOf, createChannel, loadChannels, loadPinned, openPosts, postsOf, useChannelData } = await import("./channelData");
 
 const post = (seq: number, over: Partial<Post> = {}): Post => ({ id: `p${seq}`, channel: "c1", seq, author: { kind: "user" }, kind: "message", text: `post ${seq}`, at: seq, ...over }) as Post;
 const texts = () => postsOf(useChannelData.getState(), "mac", "c1").map((p) => p.text);
@@ -47,5 +47,12 @@ describe("a phone's channels (X147)", () => {
     channelEvent("mac", "channel.changed", { workspace: "w1", id: "c2" });
     await vi.waitFor(() => expect(useChannelData.getState().pinned["mac/c1"]?.goal).toBe("Find any task fast."));
     expect(useChannelData.getState().pinned["mac/c2"]).toBeUndefined();
+  });
+
+  it("a channel just made is in the list when its screen opens", async () => {
+    const made = { id: "c9", slug: "search-filters" };
+    rpc.mockImplementation((_h: string, m: string) => Promise.resolve(m === "channel.create" ? made : m === "channel.list" ? [made] : null));
+    expect(await createChannel("mac", { workspace: "w1", name: "Search filters", projects: ["p1"], goal: "", teammates: [], task: null })).toBe("c9");
+    expect(channelOf(useChannelData.getState(), "mac", "c9")?.slug).toBe("search-filters");
   });
 });

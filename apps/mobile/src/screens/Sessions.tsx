@@ -15,9 +15,10 @@ import { type ChipId, type ProjectGroup, type SessionRow, type SessionSection, c
 import { useBusy } from "../lib/busy";
 import { listKey, useKept, useKeptScroll } from "../lib/keptScroll";
 import { sessionHost } from "../lib/copies";
-import { Title, cx } from "../components/ui";
+import { Btn, Title, cx } from "../components/ui";
 import { WorkspacePill } from "../components/WorkspacePill";
 import { SectionSheet, SessionSheet } from "../components/SessionSheets";
+import { NewChannelSheet } from "../components/ChannelSheets";
 import { HireSheet } from "../components/HireSheet";
 import { useTeamData } from "../lib/teamData";
 import { rowEnd, shownTeam } from "../lib/teamView";
@@ -25,7 +26,7 @@ import { TeamMark } from "./Teammate";
 import { WikiRow } from "./Wiki";
 import { teamWikis } from "../lib/wiki";
 import { useChannelData } from "../lib/channelData";
-import { type PhoneChannel, shownChannels } from "../lib/channelView";
+import { type PhoneChannel, channelHome, shownChannels } from "../lib/channelView";
 
 const CHIP_TONE = { behind: "text-accent", pulling: "text-muted", diverged: "text-error" } as const;
 
@@ -313,18 +314,31 @@ function ChannelsSection() {
   const channels = useChannelData((s) => s.rows);
   const open = useApp((s) => (s.screen?.kind === "channel" ? s.screen : null));
   const [unfolded, setUnfolded] = useState(false);
-  const list = shownChannels(
-    Object.fromEntries(Object.values(hosts).map((h) => [h.id, { status: h.status, account: data[h.id]?.account, projects: data[h.id]?.projects ?? [], workspaces: data[h.id]?.workspaces ?? [], channels: channels[h.id] }])),
-    useShownWorkspace(),
-    Date.now(),
-  );
+  const [making, setMaking] = useState(false);
+  const shown = useShownWorkspace();
+  const known = Object.fromEntries(Object.values(hosts).map((h) => [h.id, { status: h.status, account: data[h.id]?.account, projects: data[h.id]?.projects ?? [], workspaces: data[h.id]?.workspaces ?? [], channels: channels[h.id] }]));
+  const list = shownChannels(known, shown, Date.now());
+  const home = channelHome(known, shown);
   if (!list) return null;
   const line = (c: PhoneChannel) => <ChannelLine key={`${c.host}/${c.id}`} c={c} open={open?.host === c.host && open.id === c.id} />;
   return (
     <section aria-label="Channels" className="mt-3">
-      <h2 className="m-0 mx-2 flex h-[40px] items-center pl-2.5 ui-text-14 font-semibold text-muted">Channels</h2>
+      <div className="mx-2 flex h-[40px] items-center pl-2.5 pr-0.5">
+        <h2 className="m-0 flex-1 ui-text-14 font-semibold text-muted">Channels</h2>
+        {home && (
+          <button type="button" aria-label="New channel" onClick={() => setMaking(true)} className="flex h-10 w-10 items-center justify-center text-muted">
+            <Plus size={18} />
+          </button>
+        )}
+      </div>
+      {making && home && <NewChannelSheet host={home.host} workspace={home.workspace} onClose={() => setMaking(false)} />}
       {list.rows.map(line)}
       {list.rows.length === 0 && list.archived.length === 0 && <p className="m-0 px-4.5 pb-1 text-[13.5px] text-muted">No channels yet. Start one for a feature to keep its talk, tasks and decisions together.</p>}
+      {list.rows.length === 0 && list.archived.length === 0 && home && (
+        <Btn className="mx-4.5 mt-1" onClick={() => setMaking(true)}>
+          New channel
+        </Btn>
+      )}
       {list.archived.length > 0 && (
         <button type="button" aria-expanded={unfolded} onClick={() => setUnfolded(!unfolded)} className="flex h-[44px] w-full items-center gap-2 px-4.5 text-left text-[13.5px] text-muted">
           {unfolded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}

@@ -63,6 +63,26 @@ export function channelEvent(host: string, name: string, data: unknown) {
   void loadChannels(host);
 }
 
+/** Creates a channel; its id. */
+export async function createChannel(host: string, params: { workspace: string; name: string; projects: string[]; goal: string; teammates: string[]; task: string | null }): Promise<string> {
+  const c = await rpc<ChannelRow>(host, M.channelCreate, params);
+  await loadChannels(host);
+  return c.id;
+}
+
+/** The summary closing the channel would save: moonlet's draft, or a teammate's rewrite of it. */
+export const summaryDraft = (host: string, id: string, rewriteWith?: string) => rpc<string>(host, M.channelSummary, { id, rewrite_with: rewriteWith ?? null });
+
+export async function closeChannel(host: string, id: string, summary: string) {
+  await rpc(host, M.channelClose, { id, summary });
+  await loadChannels(host);
+}
+
+export async function reopenChannel(host: string, id: string) {
+  await rpc(host, M.channelReopen, { id });
+  await loadChannels(host);
+}
+
 export const setGoal = (host: string, id: string, goal: string) => rpc(host, M.channelUpdate, { id, goal: goal.trim() });
 export const markRead = (host: string, id: string, seq: number) => rpc(host, M.channelMarkRead, { id, seq }).catch(() => {});
 export const sendPost = (host: string, id: string, text: string) => rpc<Post>(host, M.channelPost, { id, text });

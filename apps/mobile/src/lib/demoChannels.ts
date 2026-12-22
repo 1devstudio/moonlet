@@ -1,5 +1,6 @@
 // The demo's channels (X147): one of every kind of post, with an Ask, a
 // Blocker and a Decision that wait, and one a teammate made with none yet.
+import { channelSlug } from "@desktop/lib/channels";
 import type { Author, Channel, ChannelPermission, ChannelPinned, ChannelRow, ChannelTaskRow, Post } from "@desktop/lib/protocol";
 
 const MIN = 60_000;
@@ -58,9 +59,10 @@ const waits = (p: Post) => ((p.kind === "ask" || p.kind === "blocker") && p.auth
 export function demoRows(d: DemoChannels, asks: (channel: string) => ChannelPermission[]): ChannelRow[] {
   return d.channels.map((c) => {
     const posts = d.posts.filter((p) => p.channel === c.id);
-    const permissions = asks(c.id);
-    const needs_you = posts.some(waits) || permissions.length > 0;
-    return { ...c, permissions, needs_you, state_word: needs_you ? "waiting_on_you" : null, unread: posts.filter((p) => p.seq > (d.read[c.id] ?? 0) && p.author.kind !== "user").length };
+    const over = c.state === "archived";
+    const permissions = over ? [] : asks(c.id);
+    const needs_you = !over && (posts.some(waits) || permissions.length > 0);
+    return { ...c, permissions, needs_you, state_word: over ? "done" : needs_you ? "waiting_on_you" : null, unread: posts.filter((p) => p.seq > (d.read[c.id] ?? 0) && p.author.kind !== "user").length };
   });
 }
 
@@ -76,4 +78,31 @@ export function demoPinned(d: DemoChannels, id: string, asks: ChannelPermission[
     spent_today: d.tasks[id] ? 3.4 : 0,
     tasks: (d.tasks[id] ?? []).map((t) => (asks.some((a) => a.session === t.session) ? { ...t, state: "blocked" } : t)),
   };
+}
+
+/** A channel the user makes, or null when one has its slug. */
+export function demoMade(d: DemoChannels, p: Pick<Channel, "workspace" | "name" | "projects" | "goal" | "teammates" | "task">, now: number): Channel | null {
+  const slug = channelSlug(p.name);
+  if (d.channels.some((c) => c.workspace === p.workspace && c.slug === slug)) return null;
+  const { workspace, name, projects, goal, teammates, task } = p;
+  return { id: `demo-${slug}`, workspace, name, slug, projects, goal, teammates, task, created_by: { kind: "user" }, created_at: now, state: "active", last_seq: 0, run_from: 0 };
+}
+
+/** The draft `channel.summary` answers, as the daemon lays it out; `by` is the teammate that rewrote it. */
+export function demoSummary(d: DemoChannels, id: string, by: string | null): string {
+  const c = d.channels.find((x) => x.id === id);
+  const decisions = d.posts.filter((p) => p.channel === id && p.decision?.state === "recorded");
+  const tasks = d.tasks[id] ?? [];
+  const part = (heading: string, lines: string[]) => (lines.length ? `## ${heading}\n\n${lines.map((l) => `- ${l}`).join("\n")}\n` : "");
+  const line = (t: ChannelTaskRow) => `${t.key} ${t.title}`;
+  return [
+    `# #${c?.slug}\n`,
+    by && `${by} read the channel again and kept what still holds.\n`,
+    c?.goal && `**Goal.** ${c.goal}\n`,
+    part("Decisions", decisions.map((p) => p.text)),
+    part("Shipped", tasks.filter((t) => t.state === "completed").map(line)),
+    part("Left", tasks.filter((t) => t.state !== "completed").map(line)),
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
