@@ -30,11 +30,11 @@ The Mac app shows the channels of X145: a Channels section in the sidebar, a cha
 **The channel pane**
 
 - [ ] The header: `#slug`, its projects, the task chip ("SAN-3 · In progress", when linked), the stacked marks of the channel's teammates, **Invite**, **Open on board**, **Close channel**. (`channels.e2e.ts`)
-- [ ] The feed: day dividers; each typed post with its author, type label and icon (never colour alone), time, text as Markdown, attachments, and its actions (an Ask's options and **Answer…**; a Blocker's options; a session permission's **Approve** / **Reject**; a proposed Decision's **Approve** / **Reject**). Answered items show the answer ("Answered: Keep history in git", "Approved by you · 11:02"). (`lib/channelFeed.test.ts`)
+- [ ] The feed: day dividers; each typed post with its author, type label and icon (never colour alone), time, text as Markdown, attachments, and its actions (an Ask's options and **Answer…**; a Blocker's options; a session permission's **Approve** / **Reject**; a proposed Decision's **Approve** / **Reject**). Answered items show the answer ("Answered: Keep history in git", "Approved by you · 11:02"). (`lib/channelFeed.test.ts`) It opens at its end, stays where the user reads as posts come, and **Show earlier posts** reads the 100 before. (`lib/channelCompose.test.ts`, `lib/channelStore.test.ts`)
 - [ ] A run of side talk folds into "<n> messages between <A> and <B>" with their marks and time span; it opens in place, read only. (`side talk folds into one line`)
 - [ ] Filter chips All, Decisions, Asks, Blockers; "Side talk is folded" when filtered. (`filters`)
 - [ ] System posts: "N sessions running for this channel" with live rows and **Show in panel**; the runaway pause with **Stop** and **Let them continue**; "<name> is at its daily limit" with **Raise today's limit**; created, closed, reopened, left.
-- [ ] The composer: `@` opens the menu of the channel's teammates with each one's state ("working on 2 sessions", "resting"); a task key is accepted after a name. Under it, "Wakes <names>" lists whom the message wakes, worked out as X145 does, or "Wakes nobody" with the hint "Only @mentioned or assigned teammates wake up." Attach adds files (25 MB each, 10 a post). (`lib/channelWakes.test.ts`, `mentions`)
+- [ ] The composer: `@` opens the menu of the channel's teammates with each one's state ("working on 2 sessions", "resting"); a task key is accepted after a name. Under it, "Wakes <names>" lists whom the message wakes, worked out as X145 does, or "Wakes nobody" with the hint "Only @mentioned or assigned teammates wake up." Attach adds files (25 MB each, 10 a post). (`lib/channelWakes.test.ts`, `mentions`) What is typed stays with the channel until it is sent, and a message that could not be sent comes back. (`channels.e2e.ts` › keeps a message that is not sent while the Inbox is looked at, `lib/channelCompose.test.ts`)
 - [ ] The Agents strip above the composer shows which of the channel's teammates work, paused or at the limit.
 
 **The right panel**
@@ -49,7 +49,7 @@ The Mac app shows the channels of X145: a Channels section in the sidebar, a cha
 - [ ] New channel is built on the new-session Composer: the projects multiselect in the project button's place, **Link a task** (optional), the name where the branch row is, the goal as the prompt, **Invite teammates** (multiselect) and **Create channel**. A teammate that may work in none of the chosen projects is greyed with "Can't work in <projects>". The slug preview reads "Teammates see it as #<slug>". (`channels.e2e.ts` › creates a channel)
 - [ ] **Invite** opens the same multiselect with the channel's teammates checked; unchecking removes one; **Hire a teammate…** opens Hire.
 - [ ] The channel's name and goal are edited from the header and the Channel tab.
-- [ ] **Close channel**: the wiki path of each project, the summary draft in an editor, **Rewrite with <teammate>**, **Save and archive** / **Cancel**. (`channels.e2e.ts` › closes a channel)
+- [ ] **Close channel**: the wiki path of each project, the summary draft in an editor, **Rewrite with <teammate>**, **Save and archive** / **Cancel**. (`channels.e2e.ts` › closes a channel) It says which projects' wikis cannot keep the summary, and a draft that failed can be tried again, not saved. (`lib/channels.test.ts`)
 - [ ] An archived channel: read-only feed, "Archived <date> · Summary in <paths>", **Open summary**, **Reopen**; no composer.
 
 **Inbox and the teammate chat**

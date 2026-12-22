@@ -2,7 +2,7 @@
 // its summary and reopen it. A teammate's Ask needs a running agent, which
 // e2e blocks, so answering one is not driven here.
 
-import { $, expect } from "@wdio/globals";
+import { $, browser, expect } from "@wdio/globals";
 import { fill, projectId, rpc, world } from "../fixtures";
 
 const w = world();
@@ -44,6 +44,25 @@ describe("feature channels", () => {
     await $('//button[@title="Send"]').click();
     await expect($(`${feed}//article[contains(normalize-space(),"@Bob build the search API")]`)).toBeDisplayed({ wait: 10_000 });
     await expect($(message)).toHaveValue("");
+  });
+
+  it("keeps a message that is not sent while the Inbox is looked at", async () => {
+    await fill(message, "@Bob and the filters");
+    await $('//button[contains(normalize-space(),"Inbox")]').click();
+    await expect($('//header[@aria-label="Inbox"]')).toBeDisplayed({ wait: 10_000 });
+    await $('//section[@aria-label="Channels"]//div[@data-channel="board-search"]').click();
+    await expect($(message)).toHaveValue("@Bob and the filters", { wait: 10_000 });
+    await fill(message, "");
+  });
+
+  it("opens at its newest post", async () => {
+    const id = rpc<{ id: string; slug: string }[]>(w, "channel.list", {}).find((c) => c.slug === "board-search")!.id;
+    for (let n = 1; n <= 30; n++) rpc(w, "channel.post", { id, text: `Note ${n}` });
+    await $('//button[contains(normalize-space(),"Inbox")]').click();
+    await $('//section[@aria-label="Channels"]//div[@data-channel="board-search"]').click();
+    await expect($(`${feed}//article[contains(normalize-space(),"Note 30")]`)).toBeDisplayed({ wait: 10_000 });
+    const left = () => browser.execute(() => { const f = document.querySelector('[aria-label="Feed"]')!; return [f.scrollTop > 0, f.scrollHeight - f.clientHeight - f.scrollTop < 2]; });
+    await browser.waitUntil(async () => (await left()).every(Boolean), { timeout: 5_000, timeoutMsg: "the feed never reached its end" });
   });
 
   it("closes a channel", async () => {
