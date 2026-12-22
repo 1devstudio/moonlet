@@ -25,6 +25,18 @@ describe("a channel's composer (X146, X147)", () => {
     expect(boxes.of("mac:c2")).toEqual({ text: "", files: [], sending: false, error: null });
   });
 
+  it("a full disk loses nothing of a message that failed", async () => {
+    const boxes = composers<string>({
+      read: () => "",
+      write: () => {
+        throw new Error("QuotaExceededError");
+      },
+    });
+    boxes.setText("mac:c1", "Ship it");
+    expect(await boxes.send("mac:c1", ["notes.md"], () => Promise.resolve(false))).toBe(false);
+    expect(boxes.of("mac:c1")).toEqual({ text: "Ship it", files: ["notes.md"], sending: false, error: null });
+  });
+
   it("holds unsent work while it has text, files or a send under way", async () => {
     const { boxes, deliver, end } = setup();
     expect(boxes.unsent()).toBe(false);

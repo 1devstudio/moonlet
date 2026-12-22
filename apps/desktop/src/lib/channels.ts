@@ -120,11 +120,9 @@ export function closeView(c: Pick<Channel, "slug" | "projects" | "teammates" | "
   const lost = "No wiki keeps this summary: copy it before you archive.";
   if (AGENT_FILES.includes(c.slug)) return { paths: [], unkept: `${lost} A page cannot be named ${c.slug}.`, taken: null, rewriters };
   const names = c.projects.flatMap((id) => known.find((p) => p.id === id)?.name ?? []);
-  // Its own page from an earlier close, which may be a numbered one, else the first the daemon tries.
-  const own = (name: string) => (c.summary_pages ?? []).find((p) => p.startsWith(`projects/${name}/${c.slug}`) && /^(-[0-9]+)?\.md$/.test(p.slice(`projects/${name}/${c.slug}`.length)));
-  const kept = names.filter(wikiName);
-  const paths = kept.map((name) => own(name) ?? `projects/${name}/${c.slug}.md`);
-  const taken = kept.every(own) ? null : `If another page has that name already, it stays, and the summary goes to ${c.slug}-2.md.`;
+  const paths = names.filter(wikiName).map((name) => `projects/${name}/${c.slug}.md`);
+  // Its own page from an earlier close is written over; the daemon numbers past anyone else's.
+  const taken = paths.every((path) => c.summary_pages?.includes(path)) ? null : `If another page has that name already, it stays, and the summary gets a number, as in ${c.slug}-2.md.`;
   const odd = names.filter((name) => !wikiName(name)).join(" and ");
   const rule = "wiki folder's name has only small letters, digits and hyphens";
   const unkept = !odd ? null : paths.length ? `${odd} gets no page: a ${rule}.` : `${lost} A ${rule}, unlike ${odd}.`;

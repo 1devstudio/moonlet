@@ -30,8 +30,14 @@ export function composers<F>(kept: { read: (key: string) => string; write: (key:
   const patch = (key: string, change: (was: ChannelBox<F>) => Partial<ChannelBox<F>>) => {
     const was = of(key);
     const now = { ...was, ...change(was) };
-    if (now.text !== was.text) kept.write(key, now.text);
     use.setState({ [key]: now });
+    if (now.text === was.text) return;
+    try {
+      kept.write(key, now.text);
+    } catch (e) {
+      // It is still on the screen; only a restart would lose it.
+      console.warn("a channel's draft was not kept", e);
+    }
   };
   return {
     use,

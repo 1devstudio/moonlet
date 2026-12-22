@@ -1465,17 +1465,14 @@ impl SessionManager {
         }
     }
 
-    /// The teammate whose channel chat started a session on task `key` in
-    /// channel `channel`, else the one that made it there (X145), for the
-    /// wakes of a post naming it.
+    /// The owner the list of channel `channel`'s tasks names for the first
+    /// task `key` a session works on, else the teammate that made it there
+    /// (X145), for the wakes of a post naming it. The apps' line under the
+    /// composer says the same (`taskOwner`).
     fn task_owner(&self, channel: &str, key: &str) -> Option<String> {
-        self.list_sessions()
-            .into_iter()
-            .filter(|s| !s.archived && s.channel.as_deref() == Some(channel) && s.task.as_ref().is_some_and(|t| t.key == key))
-            // The latest, as the channel's list names its owner.
-            .max_by_key(|s| s.created_at)
-            .and_then(|s| s.teammate)
-            .or_else(|| self.channel(channel).ok()?.tasks.into_iter().find(|t| t.id.split_once(' ').is_some_and(|(_, k)| k == key)).map(|t| t.owner))
+        let c = self.channel(channel).ok()?;
+        let on = self.channel_tasks(&c, &|_| None).into_iter().find(|t| t.key == key && t.session.is_some());
+        on.and_then(|t| t.owner).or_else(|| c.tasks.into_iter().find(|t| t.id.split_once(' ').is_some_and(|(_, k)| k == key)).map(|t| t.owner))
     }
 
     /// The channel a task the chat `t` asks for joins, and its teammate;
@@ -9084,6 +9081,12 @@ done
         assert_eq!(rows()[1].2.as_ref(), Some(&bob.id));
         post("SAN-14 needs a test");
         assert!(heard(bobs, "SAN-14 needs a test") && !heard(noas, "SAN-14 needs a test"));
+        // Another tracker's task with that key comes after it in the list, and here.
+        let mut req = spawn_req(&r.id, "Jira's", None, Some(noas));
+        req.task = Some(TaskRef { connection: "jira:acme".into(), key: "SAN-14".into(), url: "https://acme.atlassian.net/browse/SAN-14".into() });
+        mgr.create_session(req).await.unwrap();
+        post("SAN-14 needs a review");
+        assert!(heard(bobs, "SAN-14 needs a review") && !heard(noas, "SAN-14 needs a review"));
         // It is kept: a new daemon reads the channel's tasks again.
         assert_eq!(mgr.channel_list(None)[0].channel.tasks.len(), 2);
     }

@@ -66,10 +66,13 @@ describe("following an update another Mac made here (X69)", () => {
     channelBoxes.setFiles("local:c1", [notes]);
     await checkBundle();
     expect(app.relaunched).toBe(0);
+    expect(useStore.getState().update).toEqual({ phase: "ready", version: "0.1.34" });
+    useStore.setState({ update: { phase: "idle" } });
     let end!: (sent: boolean) => void;
     const sent = channelBoxes.send("local:c1", [notes], () => new Promise((r) => (end = r)));
     await checkBundle();
     expect(app.relaunched).toBe(0);
+    expect(useStore.getState().update).toEqual({ phase: "ready", version: "0.1.34" });
     end(true);
     await sent;
     useStore.setState({ update: { phase: "idle" } });
