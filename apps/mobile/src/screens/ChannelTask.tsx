@@ -6,19 +6,19 @@ import { taskChip } from "@desktop/lib/channelPanel";
 import { pinnedGroups } from "@desktop/lib/channelPinned";
 import { type LinkedTask, channelTaskDetail, channelTaskList } from "@desktop/lib/channelTasks";
 import type { ChannelPinned, ChannelRow, Post } from "@desktop/lib/protocol";
-import { answerAsk } from "../lib/answers";
-import { showScreen, useApp } from "../lib/app";
+import { openFromChannel, showScreen, useApp } from "../lib/app";
 import { sessionBoards } from "../lib/board";
 import { errorText, useBusy } from "../lib/busy";
 import { channelOf, loadPinned, setGoal, useChannelData } from "../lib/channelData";
 import { taskAsk } from "../lib/channelView";
 import { teamOf, useTeamData } from "../lib/teamData";
 import { Markdown } from "../components/Markdown";
+import { AskActions } from "../components/PostActions";
 import { Sheet } from "../components/Sheet";
 import { Btn, cx } from "../components/ui";
 
 /** The board tasks of the channel's workspace, and how one opens on its board. */
-function useBoardTasks(host: string, c: ChannelRow | undefined) {
+export function useBoardTasks(host: string, c: ChannelRow | undefined) {
   const hosts = useApp((s) => s.hosts);
   const data = useApp((s) => s.data);
   const boards = c ? sessionBoards(hosts, data, host, { workspace_id: c.workspace }) : [];
@@ -187,7 +187,6 @@ export function ChannelTaskScreen({ host, id, task }: { host: string; id: string
   const nameOf = (tid: string) => team.find((t) => t.id === tid)?.name ?? "A former teammate";
   const t = channelTaskDetail(task, pinned?.tasks ?? [], tasks, nameOf);
   const ask = c && t ? taskAsk(c, t.session) : null;
-  const answer = (decision: "allow" | "deny") => ask && void answerAsk(host, ask.terminal, ask.ask.id, decision).then(() => setError(null), (e) => setError(errorText(e)));
   const toChannel = () => showScreen({ kind: "channel", host, id });
   return (
     <div className="flex h-full flex-col">
@@ -224,17 +223,7 @@ export function ChannelTaskScreen({ host, id, task }: { host: string; id: string
                 <span className="flex items-center gap-1.5 text-[13px] font-semibold text-blocked">
                   <CircleAlert size={14} /> Blocked: awaiting your approval
                 </span>
-                <code className="rounded-[8px] bg-bg px-3 py-2.5 font-mono text-[13px] break-words whitespace-pre-wrap">{ask.command}</code>
-                {ask.ask.reason && <span className="text-[14px] text-muted">{ask.ask.reason}</span>}
-                <div className="grid grid-cols-2 gap-2">
-                  <Btn tone="primary" onClick={() => answer("allow")}>
-                    Approve
-                  </Btn>
-                  <Btn onClick={() => answer("deny")}>Reject</Btn>
-                </div>
-                <Btn tone="ghost" onClick={() => showScreen({ kind: "session", host, id: ask.session, tab: "chat" })}>
-                  Open session
-                </Btn>
+                <AskActions host={host} terminal={ask.terminal} ask={ask.ask} onOpen={() => openFromChannel(host, ask.session, { kind: "channelTask", host, id, task })} />
               </section>
             )}
             <Linked title="Depends on" tasks={t.dependsOn} open={(x) => showScreen({ kind: "channelTask", host, id, task: x })} />

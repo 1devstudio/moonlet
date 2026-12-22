@@ -188,8 +188,8 @@ describe("the demo Mac (X123)", () => {
   });
 
   describe("channels (X147)", () => {
-    const rows = () => call<{ id: string; slug: string; state: string; needs_you: boolean; unread: number; created_by: { kind: string; id?: string }; task?: string | null }[]>("demo-mac", "channel.list");
-    const read = (id: string) => call<{ id: string; kind: string; text: string; answer?: { option?: string | null } | null; decision?: { state: string } | null }[]>("demo-mac", "channel.read", { id });
+    const rows = () => call<{ id: string; slug: string; state: string; teammates: string[]; needs_you: boolean; unread: number; created_by: { kind: string; id?: string }; task?: string | null }[]>("demo-mac", "channel.list");
+    const read = (id: string) => call<{ id: string; kind: string; text: string; files?: { sha256: string }[]; answer?: { option?: string | null } | null; decision?: { state: string } | null }[]>("demo-mac", "channel.read", { id });
 
     it("has #board-search with every kind of post, and #wiki-sync made by Mira with none", () => {
       expect(rows().map((r) => [r.slug, r.needs_you, r.unread, r.created_by, r.task ?? null])).toEqual([
@@ -256,6 +256,24 @@ describe("the demo Mac (X123)", () => {
       expect(d.lines.map((l) => [l.slug, l.text])).toEqual([["board-search", "1 task done, 1 decision waiting"], ["wiki-sync", "created by Mira"]]);
       expect(d.spent).toBe(11.2);
       expect(call("demo-mac", "channel.digest", { workspace: "acme" })).toBeNull();
+    });
+
+    it("a file sent in parts goes with a post, and opens again", () => {
+      const file = { sha256: "f".repeat(64), name: "notes.md" };
+      const { upload } = call<{ upload: string }>("demo-mac", "channel.upload_begin", { workspace: "personal", ...file, size: 5 });
+      call("demo-mac", "channel.upload_part", { upload, offset: 0, data: btoa("he") });
+      call("demo-mac", "channel.upload_part", { upload, offset: 2, data: btoa("llo") });
+      call("demo-mac", "channel.upload_finish", { upload });
+      call("demo-mac", "channel.post", { id: "demo-wiki-sync", text: "", files: [file] });
+      expect(read("demo-wiki-sync")[0]).toMatchObject({ files: [{ ...file, size: 5 }] });
+      expect(atob(call<{ data: string }>("demo-mac", "channel.attachment", { id: "demo-wiki-sync", sha256: file.sha256, offset: 0 }).data)).toBe("hello");
+    });
+
+    it("a teammate taken out of the channel leaves it, and the feed says so", () => {
+      call("demo-mac", "channel.update", { id: "demo-wiki-sync", teammates: ["demo-mira"], name: "Wiki in step" });
+      expect(rows()[1]).toMatchObject({ slug: "wiki-in-step", teammates: ["demo-mira"] });
+      expect(read("demo-wiki-sync").map((p) => p.text)).toEqual(["Quinn left the channel."]);
+      expect(() => call("demo-mac", "channel.update", { id: "demo-wiki-sync", name: "Board search" })).toThrow("#board-search");
     });
 
     it("a message the user writes joins the feed", () => {

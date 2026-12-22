@@ -5,21 +5,20 @@ import { useEffect, useState } from "react";
 import { KeyRound, ListChecks, MessageCircleQuestion, Server, SquareTerminal, Terminal, Wrench } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { planOf } from "@desktop/lib/chat";
-import { dismissSignIn, showScreen, useApp, useShownWorkspace } from "../lib/app";
+import { dismissSignIn, openFromChannel, showScreen, useApp, useShownWorkspace } from "../lib/app";
 import { signInCard, signInKey, type SignIn } from "../lib/signIns";
 import { answerAsk, answerPlan, answerRead, answerSetup } from "../lib/answers";
 import { ageText, askHeadline, planBlurb, readMessage } from "../lib/cards";
 import { type DigestCard, type HostChannels, type InboxCard, buildInbox, cardChat, digestCards, summaryLine } from "../lib/inbox";
 import { errorText, useBusy } from "../lib/busy";
 import { loadDigest, useChannelData } from "../lib/channelData";
-import { askCommand } from "../lib/channelView";
 import { answerBoardAsk, useTeamData } from "../lib/teamData";
 import { useNow } from "../lib/now";
 import { AgentIcon, Btn, Moon, StateGlyph, Title } from "../components/ui";
 import { Sheet } from "../components/Sheet";
 import { AskerLine } from "../components/chat";
 import { Markdown } from "../components/Markdown";
-import { POST_ICON, PostActions } from "../components/PostActions";
+import { AskActions, POST_ICON, PostActions } from "../components/PostActions";
 import { useLayout } from "../lib/layout";
 import { WorkspacePill } from "../components/WorkspacePill";
 
@@ -276,8 +275,7 @@ function SetupCard({ card }: { card: InboxCard }) {
 function ChannelCard({ card, now }: { card: InboxCard; now: number }) {
   const c = card.channel!;
   const ask = card.ask;
-  const { busy, error, run, setError } = useBusy();
-  const answer = (d: "allow" | "deny") => void run(() => answerAsk(card.host, card.terminal, ask!.id, d));
+  const [error, setError] = useState<string | null>(null);
   return (
     <article aria-label={`${c.type} by ${c.who} in #${c.slug}`} className="flex flex-col gap-2.5 rounded-[14px] border border-border-strong bg-panel p-3.5">
       <div className="flex items-center gap-2 text-[13px] text-muted">
@@ -302,19 +300,7 @@ function ChannelCard({ card, now }: { card: InboxCard; now: number }) {
           <span className="text-[14px]">
             <span className="font-semibold">{c.who}</span> awaits your approval
           </span>
-          <code className="rounded-[10px] bg-raised px-3 py-2.5 font-mono text-[12.5px] break-all whitespace-pre-wrap">{askCommand(ask)}</code>
-          {ask.reason && <span className="text-[13px] text-muted">{ask.reason}</span>}
-          <div className="grid grid-cols-3 gap-2">
-            <Btn tone="primary" disabled={busy} onClick={() => answer("allow")}>
-              Approve
-            </Btn>
-            <Btn disabled={busy} onClick={() => answer("deny")}>
-              Reject
-            </Btn>
-            <Btn tone="ghost" onClick={() => showScreen(cardChat(card))}>
-              Open
-            </Btn>
-          </div>
+          <AskActions host={card.host} terminal={card.terminal} ask={ask} onOpen={() => (card.session ? openFromChannel(card.host, card.session.id, { kind: "channel", host: card.host, id: c.id }) : showScreen(cardChat(card)))} />
         </>
       )}
       {error && (

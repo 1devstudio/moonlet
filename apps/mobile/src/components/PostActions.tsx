@@ -3,8 +3,10 @@
 import { type ReactNode, useState } from "react";
 import { ArrowRightLeft, CheckCircle2, CircleAlert, Gavel, HelpCircle } from "lucide-react";
 import { postActions } from "@desktop/lib/channelFeed";
-import type { Post, PostKind } from "@desktop/lib/protocol";
-import { answerPost, decidePost } from "../lib/answers";
+import type { PermissionAsk, Post, PostKind } from "@desktop/lib/protocol";
+import { answerAsk, answerPost, decidePost } from "../lib/answers";
+import { useBusy } from "../lib/busy";
+import { askCommand } from "../lib/channelView";
 import { Btn } from "./ui";
 
 export const POST_ICON: Partial<Record<PostKind, ReactNode>> = {
@@ -52,6 +54,34 @@ export function PostActions({ host, p, archived, run }: { host: string; p: Post;
           </Btn>
           <Btn onClick={() => run(decidePost(host, p.channel, p.id, false))}>Reject</Btn>
         </div>
+      )}
+    </>
+  );
+}
+
+/** What one of a channel's sessions asks to use, to approve or reject. */
+export function AskActions({ host, terminal, ask, onOpen }: { host: string; terminal: number; ask: PermissionAsk; onOpen: () => void }) {
+  const { busy, error, run } = useBusy();
+  const answer = (d: "allow" | "deny") => void run(() => answerAsk(host, terminal, ask.id, d));
+  return (
+    <>
+      <code className="rounded-[10px] bg-raised px-3 py-2.5 font-mono text-[12.5px] break-all whitespace-pre-wrap">{askCommand(ask)}</code>
+      {ask.reason && <span className="text-[13px] text-muted">{ask.reason}</span>}
+      <div className="grid grid-cols-3 gap-2">
+        <Btn tone="primary" disabled={busy} onClick={() => answer("allow")}>
+          Approve
+        </Btn>
+        <Btn disabled={busy} onClick={() => answer("deny")}>
+          Reject
+        </Btn>
+        <Btn tone="ghost" className="!px-1" onClick={onOpen}>
+          Open session
+        </Btn>
+      </div>
+      {error && (
+        <span role="alert" className="text-[12.5px] text-error">
+          {error}
+        </span>
       )}
     </>
   );

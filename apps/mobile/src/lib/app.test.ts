@@ -21,7 +21,7 @@ vi.mock("@desktop/lib/daemon", async (real) => ({
   },
 }));
 
-const { TABS, dropSetup, loadHost, refreshSetups, useApp } = await import("./app");
+const { TABS, backFromSession, dropSetup, loadHost, openFromChannel, refreshSetups, showScreen, useApp } = await import("./app");
 
 describe("loadHost (X68)", () => {
   it("keeps the newer load's account when an older load answers last", async () => {
@@ -158,5 +158,20 @@ describe("takeScroll (X40)", () => {
     expect(takeScroll("mini", "s-42")).toBe(false);
     expect(takeScroll("mac", "s-42")).toBe(true);
     expect(takeScroll("mac", "s-42")).toBe(false);
+  });
+});
+
+describe("a session opened from a channel (X147)", () => {
+  it("goes Back to that channel; one opened from the list goes back to the list", () => {
+    const channel = { kind: "channel" as const, host: "mac", id: "c1" };
+    openFromChannel("mac", "s1", channel);
+    showScreen({ kind: "session", host: "mac", id: "s1", tab: "changes" });
+    backFromSession("mac", "s1");
+    expect(useApp.getState().screen).toEqual(channel);
+    openFromChannel("mac", "s1", channel);
+    showScreen(null);
+    showScreen({ kind: "session", host: "mac", id: "s1", tab: "chat" });
+    backFromSession("mac", "s1");
+    expect(useApp.getState().screen).toBeNull();
   });
 });

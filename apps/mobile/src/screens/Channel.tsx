@@ -1,24 +1,28 @@
 // A channel (X147): its feed, what waits for the user's answer, and the
 // composer. What posts and bars say comes from the desktop's `lib`.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, ChevronDown, ChevronLeft, ChevronRight, Moon, MoreHorizontal } from "lucide-react";
+import { ArrowUp, ChevronDown, ChevronLeft, ChevronRight, Moon, MoreHorizontal, SquareTerminal, Users } from "lucide-react";
 import { type FeedFilter, feedItems, foldLabel, postOutcome } from "@desktop/lib/channelFeed";
-import { archivedLine, channelBars, closeView } from "@desktop/lib/channels";
+import { insertMention, mentionAt, mentionRows } from "@desktop/lib/channelMention";
+import { archivedLine, channelBars, closeView, runningLine } from "@desktop/lib/channels";
+import { taskChip } from "@desktop/lib/channelPanel";
 import { wakeLine } from "@desktop/lib/channelWakes";
 import type { Post, Project } from "@desktop/lib/protocol";
 import { teamRows } from "@desktop/lib/team";
-import { showScreen, useApp } from "../lib/app";
+import { openFromChannel, showScreen, useApp } from "../lib/app";
 import { errorText } from "../lib/busy";
 import { channelDraft, channelOf, loadPinned, markRead, openPosts, postsOf, reopenChannel, resumeChannel, saveChannelDraft, sendPost, stopChannel, useChannelData } from "../lib/channelData";
-import { postHead, summaryRow } from "../lib/channelView";
+import { type PickedFile, picked, postHead, summaryRow } from "../lib/channelView";
+import { sessionState } from "../lib/inbox";
 import { teamOf, updateTeammate, useTeamData } from "../lib/teamData";
 import { rowEnd } from "../lib/teamView";
-import { CloseChannelSheet } from "../components/ChannelSheets";
+import { AttachFiles, PickedFiles, PostFiles } from "../components/ChannelFiles";
+import { ChannelSessionsSheet, CloseChannelSheet, RenameChannelSheet, TeammatesSheet } from "../components/ChannelSheets";
 import { Markdown } from "../components/Markdown";
-import { POST_ICON, PostActions } from "../components/PostActions";
+import { AskActions, POST_ICON, PostActions } from "../components/PostActions";
 import { Sheet } from "../components/Sheet";
 import { Btn, cx } from "../components/ui";
-import { PinnedSheet } from "./ChannelTask";
+import { PinnedSheet, useBoardTasks } from "./ChannelTask";
 import { TeamMark } from "./Teammate";
 
 const FILTERS: { id: FeedFilter; label: string }[] = [
@@ -27,6 +31,7 @@ const FILTERS: { id: FeedFilter; label: string }[] = [
   { id: "asks", label: "Asks" },
   { id: "blockers", label: "Blockers" },
 ];
+const ACTION = "flex min-h-12 items-center border-b border-border text-left text-[16px] last:border-b-0";
 const NO_PROJECTS: Project[] = [];
 
 const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -60,8 +65,8 @@ function PostView({ host, p, archived, nameOf, run }: { host: string; p: Post; a
         <span className="min-w-0 flex-1 truncate">{head.to}</span>
         <span className="flex-none text-faint">{time(p.at)}</span>
       </div>
-      <Markdown text={p.text} />
-      {!!p.files?.length && <span className="text-[13px] text-muted">Attached: {p.files.map((f) => f.name).join(", ")}</span>}
+      {p.text && <Markdown text={p.text} />}
+      <PostFiles host={host} p={p} />
       {outcome && <span className="text-[13px] text-muted">{outcome}</span>}
       <PostActions host={host} p={p} archived={archived} run={run} />
     </article>
@@ -72,19 +77,25 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
   const c = useChannelData((s) => channelOf(s, host, id));
   const posts = useChannelData((s) => postsOf(s, host, id));
   const pinned = useChannelData((s) => s.pinned[`${host}/${id}`]);
-  const [sheet, setSheet] = useState<"pinned" | "menu" | "close" | null>(null);
+  const { tasks } = useBoardTasks(host, c);
+  const [sheet, setSheet] = useState<"pinned" | "menu" | "sessions" | "teammates" | "rename" | "close" | null>(null);
   const connected = useApp((s) => s.hosts[host]?.status === "connected");
   const team = useTeamData((s) => teamOf(s, host));
   const projects = useApp((s) => s.data[host]?.projects) ?? NO_PROJECTS;
-  const terminals = useApp((s) => s.data[host]?.terminals);
+  const data = useApp((s) => s.data[host]);
+  const terminals = data?.terminals;
   const [filter, setFilter] = useState<FeedFilter>("all");
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [text, setTextState] = useState(() => channelDraft(host, id));
+  const [caret, setCaret] = useState(0);
+  const box = useRef<HTMLTextAreaElement>(null);
+  const [files, setFiles] = useState<PickedFile[]>([]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const feed = useRef<HTMLDivElement>(null);
   const items = useMemo(() => feedItems(posts, filter, day), [posts, filter]);
   const last = posts.at(-1)?.seq;
+  const waiting = c?.permissions?.length ?? 0;
   const run = (what: Promise<unknown>) => void what.then(() => setError(null), (e) => setError(errorText(e)));
 
   useEffect(() => {
@@ -96,7 +107,7 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
   // The newest post is what the user came for.
   useLayoutEffect(() => {
     if (feed.current) feed.current.scrollTop = feed.current.scrollHeight;
-  }, [last, filter]);
+  }, [last, filter, waiting, !!pinned]);
 
   const back = (
     <button type="button" aria-label="Back to sessions" onClick={() => showScreen(null)} className="flex h-11 w-10 flex-none items-center justify-center text-muted">
@@ -125,13 +136,31 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
     setTextState(t);
     saveChannelDraft(host, id, t);
   };
+  const working = (data?.sessions ?? []).filter((s) => s.channel === id && !s.archived && sessionState(data!, s) === "working");
+  const running = filter === "all" && !archived ? runningLine(working, nameOf) : null;
+  const asks = !archived && (filter === "all" || filter === "blockers") ? (c.permissions ?? []) : [];
+  const live = (data?.sessions ?? []).filter((s) => s.channel === id && !s.archived).length;
+  const typed = mentionAt(text, caret);
+  const mates = typed ? mentionRows(typed.query, members.map((m) => ({ id: m.id, name: m.name, role: team.find((t) => t.id === m.id)?.role ?? "", paused: m.end === "paused", atLimit: m.end === "limit" })), working) : [];
+  const mention = (name: string) => {
+    if (!typed) return;
+    const put = insertMention(text, caret, typed.at, name);
+    setText(put.text);
+    setCaret(put.caret);
+    requestAnimationFrame(() => {
+      box.current?.focus();
+      box.current?.setSelectionRange(put.caret, put.caret);
+    });
+  };
   const send = async () => {
     const said = text.trim();
-    if (!said || sending) return;
+    const going = files.filter((f) => f.ok).map((f) => f.file);
+    if ((!said && !going.length) || sending) return;
     setSending(true);
     try {
-      await sendPost(host, id, said);
+      await sendPost(host, c, said, going);
       setText("");
+      setFiles([]);
       setError(null);
     } catch (e) {
       setError(errorText(e));
@@ -145,13 +174,14 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
         {back}
         <div className="flex min-w-0 flex-1 flex-col">
           <h1 className="m-0 truncate text-[16px] font-semibold">#{c.slug}</h1>
-          <span className="truncate text-[12px] text-faint">{c.projects.flatMap((p) => projects.find((x) => x.id === p)?.name ?? []).join(", ")}</span>
+          <span className="truncate text-[12px] text-faint">{[c.projects.flatMap((p) => projects.find((x) => x.id === p)?.name ?? []).join(", "), c.task && taskChip(c.task, tasks).text].filter(Boolean).join(" · ")}</span>
         </div>
-        <div role="img" aria-label={`Teammates: ${members.map((m) => m.name).join(", ") || "none"}`} className={cx("flex flex-none -space-x-1.5", archived && "pr-2")}>
+        <button type="button" disabled={archived} aria-label={`Teammates: ${members.map((m) => m.name).join(", ") || "none"}`} onClick={() => setSheet("teammates")} className={cx("flex h-11 flex-none items-center -space-x-1.5", archived && "pr-2")}>
+          {members.length === 0 && !archived && <Users size={19} className="text-muted" />}
           {members.slice(0, 4).map((m) => (
             <TeamMark key={m.id} name={m.name} color={m.color} size={24} />
           ))}
-        </div>
+        </button>
         {!archived && (
           <button type="button" aria-label="Channel actions" aria-haspopup="dialog" onClick={() => setSheet("menu")} className="flex h-11 w-11 flex-none items-center justify-center text-muted">
             <MoreHorizontal size={20} />
@@ -161,12 +191,24 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
       {sheet === "menu" && (
         <Sheet label="Channel actions" onClose={() => setSheet(null)}>
           <div className="flex flex-col px-4 pb-1">
-            <button type="button" onClick={() => setSheet("close")} className="flex min-h-12 items-center text-left text-[16px]">
+            <button type="button" onClick={() => setSheet("sessions")} className={ACTION}>
+              Sessions <span className="ml-auto text-[13px] text-faint">{live || ""}</span>
+            </button>
+            <button type="button" onClick={() => setSheet("teammates")} className={ACTION}>
+              Teammates <span className="ml-auto text-[13px] text-faint">{members.length || ""}</span>
+            </button>
+            <button type="button" onClick={() => setSheet("rename")} className={ACTION}>
+              Rename
+            </button>
+            <button type="button" onClick={() => setSheet("close")} className={ACTION}>
               Close channel…
             </button>
           </div>
         </Sheet>
       )}
+      {sheet === "sessions" && <ChannelSessionsSheet host={host} c={c} onClose={() => setSheet(null)} />}
+      {sheet === "teammates" && <TeammatesSheet host={host} c={c} onClose={() => setSheet(null)} />}
+      {sheet === "rename" && <RenameChannelSheet host={host} c={c} onClose={() => setSheet(null)} />}
       {sheet === "close" && <CloseChannelSheet host={host} c={c} onClose={() => setSheet(null)} />}
       {pinned && (
         <button type="button" aria-haspopup="dialog" onClick={() => setSheet("pinned")} className="flex min-h-11 flex-none items-center gap-2 px-4 text-left text-[13px] text-muted">
@@ -219,6 +261,34 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
               </div>
             );
           })}
+          {asks.map((p) => {
+            const who = p.teammate ? nameOf(p.teammate) : p.session_name;
+            return (
+              <article key={p.ask.id} aria-label={`Blocker by ${who}: ${p.session_name} awaits your approval`} className="flex flex-col gap-2 rounded-[12px] border border-error/40 bg-error/10 px-3.5 py-3">
+                <div className="flex items-center gap-1.5 text-[13px] text-muted">
+                  <span className="flex flex-none items-center gap-1">
+                    {POST_ICON.blocker}
+                    Blocker
+                  </span>
+                  <span className="min-w-0 flex-1 truncate font-semibold text-fg">{who}</span>
+                  {p.ask.asked_at && <span className="flex-none text-faint">{time(p.ask.asked_at)}</span>}
+                </div>
+                <span className="text-[15px]">
+                  <strong className="font-semibold">{[p.task, p.session_name].filter(Boolean).join(" · ")}</strong> waits for your approval.
+                </span>
+                <AskActions host={host} terminal={p.terminal} ask={p.ask} onOpen={() => openFromChannel(host, p.session, { kind: "channel", host, id })} />
+              </article>
+            );
+          })}
+          {running && (
+            <div className="flex min-h-11 items-center gap-2 text-[13px] text-muted">
+              <SquareTerminal size={15} className="flex-none text-faint" />
+              <span className="min-w-0 flex-1">{running.text}</span>
+              <Btn tone="ghost" className="!px-1" onClick={() => setSheet("sessions")}>
+                Show sessions
+              </Btn>
+            </div>
+          )}
         </div>
       </div>
       {error && (
@@ -255,16 +325,36 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
           </div>
         </div>
       ) : (
+        <>
+        {mates.length > 0 && (
+          <div role="listbox" aria-label="Mention a teammate" className="scroll max-h-56 flex-none overflow-y-auto border-t border-border-strong bg-panel px-4">
+            {mates.map((m) => (
+              <button key={m.id} type="button" role="option" aria-selected={false} onMouseDown={(e) => e.preventDefault()} onClick={() => mention(m.name)} className="flex min-h-12 w-full items-center gap-3 border-b border-border text-left last:border-b-0">
+                <TeamMark name={m.name} color={members.find((x) => x.id === m.id)!.color} size={24} />
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="text-[15px]">{m.name}</span>
+                  <span className="truncate text-[13px] text-muted">{[m.role, m.state].filter(Boolean).join(" · ")}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
         <div className="flex-none border-t border-border px-3 pt-2" style={{ paddingBottom: "calc(var(--safe-bottom) + 8px)" }}>
           {members.length > 0 && <div className="truncate px-1 pb-1.5 text-[12.5px] text-muted">{members.map((m) => `${m.name} ${rowEnd(m.end).label.toLowerCase()}`).join(" · ")}</div>}
-          <div className="flex items-end gap-2">
-            <textarea rows={1} aria-label="Message" value={text} onChange={(e) => setText(e.target.value)} placeholder={`Message #${c.slug}`} className="max-h-32 min-h-11 flex-1 resize-none rounded-[20px] border border-border-strong bg-panel px-3.5 py-2.5 text-[15px] outline-none" />
-            <button type="button" aria-label="Send" disabled={!text.trim() || sending} onClick={() => void send()} className="flex h-11 w-11 flex-none items-center justify-center rounded-full bg-fg text-bg disabled:opacity-30">
+          <PickedFiles files={files} onRemove={(i) => setFiles(files.filter((_, j) => j !== i))} />
+          <div className="flex items-end gap-1.5">
+            <AttachFiles onPicked={(more) => setFiles((had) => picked(had, more))} />
+            <textarea ref={box} rows={1} aria-label="Message" onSelect={(e) => setCaret(e.currentTarget.selectionStart)} value={text} onChange={(e) => {
+                setText(e.target.value);
+                setCaret(e.target.selectionStart);
+              }} placeholder={`Message #${c.slug}`} className="max-h-32 min-h-11 flex-1 resize-none rounded-[20px] border border-border-strong bg-panel px-3.5 py-2.5 text-[15px] outline-none" />
+            <button type="button" aria-label="Send" disabled={(!text.trim() && !files.some((f) => f.ok)) || sending} onClick={() => void send()} className="flex h-11 w-11 flex-none items-center justify-center rounded-full bg-fg text-bg disabled:opacity-30">
               <ArrowUp size={18} />
             </button>
           </div>
-          <div className="px-1 pt-1.5 text-[12px] text-faint">{[text.trim() && wakes.text, wakes.hint].filter(Boolean).join(" · ")}</div>
+          <div className="px-1 pt-1.5 text-[12px] text-faint">{[sending ? "Sending…" : text.trim() && wakes.text, wakes.hint].filter(Boolean).join(" · ")}</div>
         </div>
+        </>
       )}
     </div>
   );

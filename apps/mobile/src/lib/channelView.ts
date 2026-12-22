@@ -1,8 +1,9 @@
 // Channels on the phone (X147): the Channels section of Sessions. What a
 // row says comes from the desktop's `lib/channels`; this adds what only the
 // phone decides.
-import { channelRowView, sidebarChannels } from "@desktop/lib/channels";
-import type { PermissionAsk, ChannelPermission, ChannelPinned, ChannelRow, Post, PostKind, Project } from "@desktop/lib/protocol";
+import { attachable, fileSize } from "@desktop/lib/channelAttach";
+import { channelRowView, inviteMenu, sidebarChannels } from "@desktop/lib/channels";
+import type { PermissionAsk, ChannelPermission, ChannelPinned, ChannelRow, Post, PostKind, Project, Teammate } from "@desktop/lib/protocol";
 import type { Task } from "@desktop/lib/tasks";
 import { type WorkspaceRef, isShown } from "@desktop/lib/workspaces";
 
@@ -124,3 +125,34 @@ export function linkable(tasks: readonly Pick<Task, "key" | "title" | "column">[
   const open = new Map(tasks.filter((t) => t.column !== "done").map((t) => [t.key, `${t.key} ${t.title}`]));
   return [...open].map(([key, label]) => ({ key, label }));
 }
+
+/** The Teammates sheet: the workspace's teammates, the channel's checked. One that can't work in its projects can't be added, but can be taken out. */
+export function memberRows(c: Pick<ChannelRow, "workspace" | "projects" | "teammates">, team: readonly Teammate[], known: Pick<Project, "id" | "name">[], state: (id: string) => string): { id: string; name: string; line: string; on: boolean; off: boolean }[] {
+  return inviteMenu(team, c.workspace, c.projects, known, c.teammates).map((m) => {
+    const role = team.find((t) => t.id === m.id)?.role;
+    return { id: m.id, name: m.name, line: m.why ?? [role, state(m.id).toLowerCase()].filter(Boolean).join(" · "), on: m.checked, off: !!m.why && !m.checked };
+  });
+}
+
+export interface PickedFile {
+  file: File;
+  /** Its size, or why it can't go. */
+  note: string;
+  ok: boolean;
+}
+
+/** `had` with the files just picked, in the order picked; those that can't go say why. */
+export function picked(had: readonly PickedFile[], files: readonly File[]): PickedFile[] {
+  const out = [...had];
+  for (const file of files) {
+    const no = attachable(out.filter((x) => x.ok).map((x) => x.file), [file]).refused[0];
+    out.push({ file, note: no?.why ?? fileSize(file.size), ok: !no });
+  }
+  return out;
+}
+
+const IMAGE = /\.(png|jpe?g|gif|webp|heic|heif|svg|bmp)$/i;
+const TEXT = /\.(md|txt|log|json|jsonl|csv|tsv|ya?ml|toml|xml|html?|css|[cm]?[jt]sx?|rs|py|rb|go|java|kt|swift|c|h|cpp|sh|sql|diff|patch|env|ini|conf)$/i;
+
+/** How the phone shows a file: as an image, as text, or not itself. */
+export const fileKind = (name: string): "image" | "text" | "other" => (IMAGE.test(name) ? "image" : TEXT.test(name) ? "text" : "other");

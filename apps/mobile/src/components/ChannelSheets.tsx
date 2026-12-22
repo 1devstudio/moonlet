@@ -1,15 +1,20 @@
 // The channel sheets (X147): a new channel, and closing one with its summary.
 
 import { type ReactNode, useEffect, useState } from "react";
-import { type ChannelForm, channelSlug, closeView, createParams, inviteMenu } from "@desktop/lib/channels";
+import { ArrowUpRight, Check, Plus, X } from "lucide-react";
+import { type ChannelForm, channelSessions, channelSlug, closeView, createParams, inviteMenu } from "@desktop/lib/channels";
 import type { Channel } from "@desktop/lib/protocol";
-import { workspaceProjects } from "@desktop/lib/team";
-import { showScreen, useApp } from "../lib/app";
+import { teamRows, workspaceProjects } from "@desktop/lib/team";
+import { openFromChannel, showScreen, useApp } from "../lib/app";
 import { sessionBoards } from "../lib/board";
 import { useBusy } from "../lib/busy";
-import { closeChannel, createChannel, summaryDraft } from "../lib/channelData";
-import { linkable } from "../lib/channelView";
+import { closeChannel, createChannel, summaryDraft, updateChannel } from "../lib/channelData";
+import { linkable, memberRows } from "../lib/channelView";
+import { sessionState } from "../lib/inbox";
 import { teamOf, useTeamData } from "../lib/teamData";
+import { rowEnd } from "../lib/teamView";
+import { TeamMark } from "../screens/Teammate";
+import { HireSheet } from "./HireSheet";
 import { Markdown } from "./Markdown";
 import { Sheet } from "./Sheet";
 import { Btn, cx } from "./ui";
@@ -193,6 +198,148 @@ export function CloseChannelSheet({ host, c, onClose }: { host: string; c: Chann
           Cancel
         </Btn>
       </div>
+    </Sheet>
+  );
+}
+
+const SheetHead = ({ title, onClose }: { title: string; onClose: () => void }) => (
+  <div className="flex flex-none items-center px-4 pb-1">
+    <h2 className="m-0 min-w-0 flex-1 truncate text-[17px] font-semibold">{title}</h2>
+    <button type="button" aria-label="Close" onClick={onClose} className="-mr-2 flex h-11 w-11 flex-none items-center justify-center text-muted">
+      <X size={18} />
+    </button>
+  </div>
+);
+
+const row = "flex min-h-14 w-full items-center gap-3 border-b border-border text-left last:border-b-0";
+
+/** Who is in the channel (X147): a tap adds or takes out. */
+export function TeammatesSheet({ host, c, onClose }: { host: string; c: Channel; onClose: () => void }) {
+  const team = useTeamData((s) => teamOf(s, host));
+  const projects = useApp((s) => s.data[host]?.projects) ?? [];
+  const terminals = useApp((s) => s.data[host]?.terminals);
+  const [hiring, setHiring] = useState(false);
+  const { busy, error, run } = useBusy();
+  const states = Object.fromEntries(Object.values(terminals ?? {}).map((t) => [t.id, t.agent_state]));
+  const ends = teamRows(team, c.workspace, states);
+  const rows = memberRows(c, team, projects, (id) => {
+    const end = ends.find((r) => r.id === id)?.end;
+    return end ? rowEnd(end).label : "Resting";
+  });
+  if (hiring) return <HireSheet host={host} workspace={c.workspace} onClose={onClose} />;
+  return (
+    <Sheet label="Teammates" onClose={onClose}>
+      <SheetHead title="Teammates" onClose={onClose} />
+      <div className="scroll flex flex-col px-4 pb-3">
+        <p className="m-0 pb-2 text-[13px] text-muted">Checked teammates are in #{c.slug}. Tap one to add or remove them.</p>
+        {error && (
+          <p role="alert" className="m-0 pb-2 text-[13px] text-error">
+            {error}
+          </p>
+        )}
+        {rows.map((m) => (
+          <button key={m.id} type="button" role="checkbox" aria-checked={m.on} aria-label={`${m.name}, ${m.line}`} disabled={busy || m.off} onClick={() => void run(() => updateChannel(host, c.id, { teammates: toggle(c.teammates, m.id) }))} className={row}>
+            <span className={cx("flex", m.off && "opacity-45")}>
+              <TeamMark name={m.name} color={team.find((t) => t.id === m.id)?.color ?? "clay"} size={26} />
+            </span>
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className={cx("text-[15px]", m.off && "text-faint")}>{m.name}</span>
+              <span className="truncate text-[13px] text-muted">{m.line}</span>
+            </span>
+            <span className={cx("flex h-6 w-6 flex-none items-center justify-center rounded-full border", m.on ? "border-fg bg-fg text-bg" : "border-border-strong", m.off && "opacity-45")}>{m.on && <Check size={14} />}</span>
+          </button>
+        ))}
+        <Btn className="mt-3" onClick={() => setHiring(true)}>
+          <Plus size={16} /> Hire a teammate…
+        </Btn>
+      </div>
+    </Sheet>
+  );
+}
+
+/** The channel's sessions, by project (X147). */
+export function ChannelSessionsSheet({ host, c, onClose }: { host: string; c: Channel; onClose: () => void }) {
+  const d = useApp((s) => s.data[host]);
+  const team = useTeamData((s) => teamOf(s, host));
+  if (!d) return null;
+  const nameOf = (id: string) => team.find((t) => t.id === id)?.name ?? "A former teammate";
+  const list = channelSessions(d.sessions, c.id, d.projects, nameOf, (id) => {
+    const s = d.sessions.find((x) => x.id === id);
+    return s ? sessionState(d, s) : null;
+  });
+  return (
+    <Sheet label="Sessions" onClose={onClose}>
+      <SheetHead title="Sessions" onClose={onClose} />
+      <div className="scroll flex flex-col gap-4 px-4 pb-4">
+        <p className="m-0 text-[13px] text-muted">{list.summary}</p>
+        {list.groups.map((g) => (
+          <section key={g.project} aria-label={g.project} className="flex flex-col">
+            <h3 className="m-0 text-[13px] font-semibold text-muted">{g.project}</h3>
+            {g.rows.map((s) => (
+              <button key={s.id} type="button" onClick={() => openFromChannel(host, s.id, { kind: "channel", host, id: c.id })} className={cx(row, "py-2")}>
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate text-[15px]">{s.name}</span>
+                  <span className="truncate text-[13px] text-muted">{[s.who, s.task, s.agent].filter(Boolean).join(" · ")}</span>
+                  {s.needsYou && <span className="text-[13px] text-blocked">Needs you</span>}
+                </span>
+                <ArrowUpRight size={16} className="flex-none text-faint" />
+              </button>
+            ))}
+          </section>
+        ))}
+      </div>
+    </Sheet>
+  );
+}
+
+export function RenameChannelSheet({ host, c, onClose }: { host: string; c: Channel; onClose: () => void }) {
+  const [name, setName] = useState(c.name);
+  const { busy, error, setError, run } = useBusy();
+  const slug = channelSlug(name);
+  const save = () =>
+    void run(async () => {
+      if (name.trim() !== c.name) await updateChannel(host, c.id, { name: name.trim() });
+      onClose();
+    });
+  return (
+    <Sheet label="Rename channel" onClose={onClose}>
+      <form
+        className="flex flex-col gap-2 pb-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (slug && !busy) save();
+        }}
+      >
+        <div className="grid grid-cols-[1fr_auto_1fr] items-center px-2">
+          <Btn tone="ghost" className="justify-self-start" onClick={onClose}>
+            Cancel
+          </Btn>
+          <h2 className="m-0 text-[16px] font-semibold">Rename channel</h2>
+          <Btn type="submit" tone="ghost" className="justify-self-end font-semibold !text-fg" disabled={busy || !slug}>
+            Save
+          </Btn>
+        </div>
+        <div className="flex flex-col gap-1.5 px-4">
+          <input
+            autoFocus
+            aria-label="Name"
+            aria-invalid={!!error}
+            value={name}
+            onChange={(e) => {
+              setName(e.target.value);
+              setError(null);
+            }}
+            className={field}
+          />
+          {error ? (
+            <span role="alert" className="text-[13px] text-error">
+              {error}
+            </span>
+          ) : (
+            <span className="text-[13px] text-faint">{slug ? `Teammates see it as #${slug}.` : "A channel's name needs a letter or a digit."}</span>
+          )}
+        </div>
+      </form>
     </Sheet>
   );
 }

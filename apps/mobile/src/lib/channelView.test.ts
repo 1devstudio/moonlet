@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { ChannelRow, Post } from "@desktop/lib/protocol";
+import type { ChannelRow, Post, Teammate } from "@desktop/lib/protocol";
 import type { Task } from "@desktop/lib/tasks";
-import { channelHome, linkable, postHead, shownChannels, summaryRow, taskAsk } from "./channelView";
+import { channelHome, fileKind, linkable, memberRows, picked, postHead, shownChannels, summaryRow, taskAsk } from "./channelView";
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = 100 * DAY;
@@ -94,5 +94,32 @@ describe("the New channel sheet (X147)", () => {
       { key: "SAN-3", label: "SAN-3 Title SAN-3" },
       { key: "SAN-5", label: "SAN-5 Title SAN-5" },
     ]);
+  });
+});
+
+describe("the channel's sheets (X147)", () => {
+  const mate = (id: string, name: string, over: Partial<Teammate>) => ({ id, name, role: "Engineer", workspace: "w1", all_projects: false, project_ids: ["p1"], ...over }) as Teammate;
+
+  it("who can be invited", () => {
+    const team = [mate("bob", "Bob", {}), mate("noa", "Noa", { role: "QA" }), mate("rae", "Rae", { project_ids: ["p9"] }), mate("zed", "Zed", { workspace: "w2" })];
+    const c = row("c1", "board-search", { projects: ["p1", "p2"], teammates: ["bob"] });
+    expect(memberRows(c, team, projects, (id) => (id === "bob" ? "Working" : "Resting"))).toEqual([
+      { id: "bob", name: "Bob", line: "Engineer · working", on: true, off: false },
+      { id: "noa", name: "Noa", line: "QA · resting", on: false, off: false },
+      { id: "rae", name: "Rae", line: "Can't work in jaunt or reblnc", on: false, off: true },
+    ]);
+    // One already in it that may work there no more can still be taken out.
+    expect(memberRows({ ...c, teammates: ["rae"] }, team, projects, () => "Resting")[2]).toMatchObject({ on: true, off: false });
+  });
+
+  it("files picked for a post, and what each opens as", () => {
+    const f = (name: string, size: number) => ({ name, size }) as File;
+    const chips = picked([], [f("shot.png", 2_202_009), f("film.mov", 26_214_401)]);
+    expect(chips.map((x) => [x.file.name, x.note, x.ok])).toEqual([["shot.png", "2.1 MB", true], ["film.mov", "Over 25 MB", false]]);
+    // One refused takes no place among the ten.
+    const ten = picked(chips, Array.from({ length: 10 }, (_, i) => f(`${i}.txt`, 10)));
+    expect(ten.filter((x) => x.ok)).toHaveLength(10);
+    expect(ten.at(-1)?.note).toBe("10 files a post");
+    expect(["a.PNG", "b.heic", "notes.md", "server.log", "c.pdf", "setup.sh", "noext"].map(fileKind)).toEqual(["image", "image", "text", "text", "other", "text", "other"]);
   });
 });

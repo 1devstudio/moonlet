@@ -1,6 +1,7 @@
 // Channels as the phone keeps them (X147): each host's rows, and the posts
 // of the channels opened, kept current by the host's events.
 import { create } from "zustand";
+import { fetchFile, sendFile } from "@desktop/lib/channelTransfer";
 import { rpc } from "@desktop/lib/daemon";
 import { type ChannelDigest, type ChannelPinned, type ChannelRow, EV, M, type Post } from "@desktop/lib/protocol";
 import { readStored, writeStored } from "@desktop/lib/storage";
@@ -95,7 +96,23 @@ export async function reopenChannel(host: string, id: string) {
 
 export const setGoal = (host: string, id: string, goal: string) => rpc(host, M.channelUpdate, { id, goal: goal.trim() });
 export const markRead = (host: string, id: string, seq: number) => rpc(host, M.channelMarkRead, { id, seq }).catch(() => {});
-export const sendPost = (host: string, id: string, text: string) => rpc<Post>(host, M.channelPost, { id, text });
+/** Posts `text` with `files`, each sent to the channel's workspace first. */
+export async function sendPost(host: string, c: Pick<ChannelRow, "id" | "workspace">, text: string, files: readonly File[] = []) {
+  const sent = [];
+  for (const f of files) sent.push(await sendFile(host, c.workspace, f));
+  await rpc<Post>(host, M.channelPost, { id: c.id, text, ...(sent.length > 0 && { files: sent }) });
+}
+
+/** A file one of channel `id`'s posts carries. An SVG needs its type to show as an image. */
+export async function readFile(host: string, id: string, file: { sha256: string; name: string; size: number }): Promise<Blob> {
+  const parts = (await fetchFile(host, id, file)).map((p) => Uint8Array.from(atob(p), (c) => c.charCodeAt(0)));
+  return new Blob(parts, { type: /\.svg$/i.test(file.name) ? "image/svg+xml" : "" });
+}
+
+export async function updateChannel(host: string, id: string, change: { name: string } | { teammates: string[] }) {
+  await rpc(host, M.channelUpdate, { id, ...change });
+  await loadChannels(host);
+}
 export const stopChannel = (host: string, id: string) => rpc(host, M.channelStop, { id });
 export const resumeChannel = (host: string, id: string) => rpc(host, M.channelResume, { id });
 

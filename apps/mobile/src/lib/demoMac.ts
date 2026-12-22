@@ -201,9 +201,7 @@ export class DemoMac {
         this.emit(host, EV.channelChanged, { id: p.id });
         return null;
       case "channel.update":
-        h.channels.channels = h.channels.channels.map((c) => (c.id === p.id ? { ...c, ...(p.goal !== undefined && { goal: p.goal as string }), ...(p.teammates !== undefined && { teammates: p.teammates as string[] }) } : c));
-        this.emit(host, EV.channelChanged, { id: p.id });
-        return h.channels.channels.find((c) => c.id === p.id);
+        return this.updateChannel(host, h, p as { id: string; name?: string; goal?: string; teammates?: string[] });
       case "channel.read":
         return h.channels.posts.filter((x) => x.channel === p.id);
       case "channel.mark_read":
@@ -211,7 +209,19 @@ export class DemoMac {
         this.emit(host, EV.channelChanged, { id: p.id });
         return {};
       case "channel.post":
-        return this.channelPost(host, h, p.id as string, p.text as string);
+        return this.channelPost(host, h, p.id as string, { author: { kind: "user" }, kind: "message", text: p.text as string, files: ((p.files as { sha256: string; name: string }[] | undefined) ?? []).map((f) => ({ ...f, size: this.files.get(f.sha256)?.length ?? 0 })) });
+      case "channel.upload_begin":
+        this.files.set(p.sha256 as string, "");
+        return { upload: p.sha256, have: false };
+      case "channel.upload_part":
+        this.files.set(p.upload as string, this.files.get(p.upload as string) + atob(p.data as string));
+        return { received: this.files.get(p.upload as string)!.length };
+      case "channel.upload_finish":
+        return { sha256: p.upload, size: this.files.get(p.upload as string)!.length };
+      case "channel.attachment": {
+        const bytes = this.files.get(p.sha256 as string) ?? "";
+        return { data: btoa(bytes.slice(p.offset as number, (p.offset as number) + 4 * 1024 * 1024)), size: bytes.length };
+      }
       case "channel.answer":
         return this.channelChange(host, h, p.post as string, { answer: { by: { kind: "user" }, option: p.option as string | undefined, text: p.text as string | undefined, at: Date.now() } });
       case "channel.decide":
@@ -273,6 +283,20 @@ export class DemoMac {
       .flatMap((s) => s.terminals.flatMap((t) => (h.chats[t]?.pending ?? []).map((ask) => ({ session: s.id, session_name: s.name, teammate: s.teammate, task: s.task?.key, terminal: t, ask }))));
   }
 
+  private updateChannel(host: string, h: DemoHost, p: { id: string; name?: string; goal?: string; teammates?: string[] }) {
+    const had = h.channels.channels.find((c) => c.id === p.id);
+    if (!had) throw new DemoError("failed", `no channel ${p.id}`);
+    const slug = p.name === undefined ? had.slug : channelSlug(p.name);
+    if (h.channels.channels.some((c) => c !== had && c.workspace === had.workspace && c.slug === slug)) throw new DemoError("failed", `This workspace has a channel #${slug} already`);
+    const c = { ...had, slug, name: p.name ?? had.name, goal: p.goal ?? had.goal, teammates: p.teammates ?? had.teammates };
+    h.channels.channels = h.channels.channels.map((x) => (x === had ? c : x));
+    for (const id of had.teammates.filter((t) => !c.teammates.includes(t))) {
+      this.channelPost(host, h, c.id, { author: { kind: "moonlet" }, kind: "system", text: `${h.team.find((t) => t.id === id)?.name ?? "A teammate"} left the channel.` });
+    }
+    this.emit(host, EV.channelChanged, { id: p.id });
+    return c;
+  }
+
   private closeChannel(host: string, h: DemoHost, id: string, summary: string) {
     const channel = { ...h.channels.channels.find((c) => c.id === id)!, state: "archived" as const, at: Date.now() };
     h.channels.channels = h.channels.channels.map((c) => (c.id === id ? channel : c));
@@ -283,11 +307,14 @@ export class DemoMac {
     return { channel, pages, skipped: [] };
   }
 
-  private channelPost(host: string, h: DemoHost, id: string, text: string): Post {
+  /** The bytes of files attached in the demo, by hash. */
+  private files = new Map<string, string>();
+
+  private channelPost(host: string, h: DemoHost, id: string, said: Pick<Post, "author" | "kind" | "text" | "files">): Post {
     const c = h.channels.channels.find((x) => x.id === id);
     if (!c) throw new DemoError("failed", `no channel ${id}`);
     c.last_seq++;
-    const post: Post = { id: `demo-said-${++this.ids}`, channel: id, seq: c.last_seq, author: { kind: "user" }, kind: "message", text, at: Date.now() };
+    const post: Post = { id: `demo-said-${++this.ids}`, channel: id, seq: c.last_seq, ...said, at: Date.now() };
     h.channels.posts = [...h.channels.posts, post];
     this.emit(host, EV.channelPost, { post });
     return post;

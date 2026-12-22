@@ -3,7 +3,7 @@ import type { Post } from "@desktop/lib/protocol";
 
 const rpc = vi.hoisted(() => vi.fn());
 vi.mock("@desktop/lib/daemon", () => ({ rpc }));
-const { channelEvent, channelOf, createChannel, loadChannels, loadPinned, openPosts, postsOf, useChannelData } = await import("./channelData");
+const { channelEvent, channelOf, createChannel, loadChannels, loadPinned, openPosts, postsOf, readFile, useChannelData } = await import("./channelData");
 
 const post = (seq: number, over: Partial<Post> = {}): Post => ({ id: `p${seq}`, channel: "c1", seq, author: { kind: "user" }, kind: "message", text: `post ${seq}`, at: seq, ...over }) as Post;
 const texts = () => postsOf(useChannelData.getState(), "mac", "c1").map((p) => p.text);
@@ -70,5 +70,17 @@ describe("a phone's channels (X147)", () => {
     // Back from being offline, an answer given meanwhile is read.
     await loadChannels("mac", true);
     expect(read).toEqual(["c1", "c1"]);
+  });
+
+  it("a file opens once all its parts are here", async () => {
+    const parts: Record<number, string> = { 0: btoa("he"), 2: btoa("llo") };
+    rpc.mockImplementation((_h: string, _m: string, p: { offset: number }) => Promise.resolve({ data: parts[p.offset], size: 5 }));
+    const blob = await readFile("mac", "c1", { sha256: "a", name: "notes.md", size: 5 });
+    const text = await new Promise((done) => {
+      const r = new FileReader();
+      r.onload = () => done(r.result);
+      r.readAsText(blob);
+    });
+    expect(text).toBe("hello");
   });
 });

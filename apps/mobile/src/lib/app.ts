@@ -159,6 +159,8 @@ interface AppState {
   signIns: SignIn[];
   /** The session last opened, which Sessions scrolls to after Back. */
   scrollTo: { host: string; id: string } | null;
+  /** The channel a session was opened from (X147), where its Back goes. */
+  sessionBack: { session: string; to: Screen } | null;
 }
 
 export const useApp = create<AppState>(() => ({
@@ -173,6 +175,7 @@ export const useApp = create<AppState>(() => ({
   ready: false,
   signIns: [],
   scrollTo: null,
+  sessionBack: null,
 }));
 
 const set = useApp.setState;
@@ -195,15 +198,28 @@ export function useShownWorkspace(): WorkspaceRef | null {
 /** A task's Back: to the channel it was opened from (X147), or the tab under it (X76). A session shows its task in its own Task tab. */
 export const taskBack = () => set((s) => ({ screen: (s.screen?.kind === "task" && s.screen.from) || null }));
 
-export const showTab = (tab: Tab) => set({ tab, screen: null, scrollTo: null, ...(tab !== "new" && { newFrom: null, newIn: null }) });
+export const showTab = (tab: Tab) => set({ tab, screen: null, sessionBack: null, scrollTo: null, ...(tab !== "new" && { newFrom: null, newIn: null }) });
 
 /** New session on `project` of `host`, from the project's + in Sessions (X118). */
 export const newSessionIn = (host: string, project: string) => set({ tab: "new", screen: null, newFrom: null, newIn: { host, project } });
 
 /** New session, started from a task on a board (X76), in its worktree without a session if given. */
 export const startFromTask = (from: NonNullable<AppState["newFrom"]>) => set({ tab: "new", screen: null, newFrom: from, newIn: null });
+/** Opens session `id` from a channel's screen; its Back returns there (X147). */
+export const openFromChannel = (host: string, id: string, to: Screen) => {
+  set({ sessionBack: { session: `${host}/${id}`, to } });
+  showScreen({ kind: "session", host, id, tab: "chat" });
+};
+
+/** A session's Back: to the channel it was opened from, else to the list. */
+export const backFromSession = (host: string, id: string) => {
+  const back = useApp.getState().sessionBack;
+  set({ sessionBack: null });
+  showScreen(back?.session === `${host}/${id}` ? back.to : null);
+};
+
 export const showScreen = (screen: Screen | null) => {
-  set({ screen, ...(screen?.kind === "session" && { scrollTo: { host: screen.host, id: screen.id } }) });
+  set({ screen, ...(!screen && { sessionBack: null }), ...(screen?.kind === "session" && { scrollTo: { host: screen.host, id: screen.id } }) });
   // A session another member owns opens under its copy host (X72).
   if (screen && "host" in screen && parseCopyHost(screen.host)) void loadCopy(screen.host).catch(() => {});
 };
