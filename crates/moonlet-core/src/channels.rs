@@ -475,8 +475,9 @@ impl Channels {
         held.iter()
             .filter(|h| ws.is_none_or(|ws| h.channel.workspace == ws))
             .map(|h| {
-                // A runaway pause waits for the user to let them continue.
-                let needs_you = h.channel.paused == Some(ChannelPause::Runaway) || h.posts.iter().any(waits_for_the_user);
+                // A runaway pause waits for the user to let them continue. A
+                // closed channel takes no answer, so it waits for nobody.
+                let needs_you = h.channel.state == ChannelState::Active && (h.channel.paused == Some(ChannelPause::Runaway) || h.posts.iter().any(waits_for_the_user));
                 let state_word = match h.channel.state {
                     ChannelState::Archived { .. } => Some(ChannelStateWord::Done),
                     ChannelState::Active if needs_you => Some(ChannelStateWord::WaitingOnYou),
@@ -1521,6 +1522,20 @@ mod tests {
         assert_eq!(row(&channels), (None, false, 1));
         channels.stop("c1").unwrap();
         assert_eq!(row(&channels), (None, false, 1));
+    }
+
+    #[test]
+    fn a_closed_channel_waits_on_nobody() {
+        let dir = tempfile::tempdir().unwrap();
+        let channels = Channels::load(dir.path().to_path_buf());
+        channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
+        channels.post("c1", bob(), said("Archived tasks too?", Some(PostKind::Ask)), &[], vec![], "p1".into(), 2).unwrap();
+        assert_eq!(row(&channels), (Some(ChannelStateWord::WaitingOnYou), true, 1));
+        channels.close("c1", 3).unwrap();
+        assert_eq!(row(&channels), (Some(ChannelStateWord::Done), false, 1));
+        // The question is open again with the channel.
+        channels.reopen("c1").unwrap();
+        assert_eq!(row(&channels), (Some(ChannelStateWord::WaitingOnYou), true, 1));
     }
 
     #[test]
