@@ -55,6 +55,6 @@ These terms are used the same way in the UI, the code, the protocol and the docs
 | **Ask** | A question that waits for an answer, from a teammate to the user or to another teammate: a post in a channel, or `moonlet team ask` outside one (X131). | `PostKind::Ask`, `TeamAsk` |
 | **Decision** | A post that records a choice. A teammate's decision is *proposed* until the user approves or rejects it; the user's own is *recorded* at once. Recorded decisions are pinned in the channel. | `PostKind::Decision` |
 | **Side talk** | Teammate-to-teammate posts in a channel that are not typed posts. The feed folds a run of them into one line, "4 messages between Bob and Noa", which opens read only. Not a teammate's *notes*, which are its memory (X133). | `PostKind::SideTalk` |
-| **Wake** | Delivering a post to a teammate's channel chat so it takes a turn. Only an @mention, a post addressed to it, or a named task it owns wakes a teammate; nothing wakes the whole channel. | `wakes` |
+| **Wake** | Delivering a post to a teammate's channel chat so it takes a turn. Only an @mention, a post addressed to it, a named task it owns, or an answer or decision on its own post wakes a teammate; nothing wakes the whole channel. | `wakes` |
 | **Runaway pause** | A channel stops waking anyone after 12 teammate posts in a row without the user, until the user posts or chooses **Let them continue**. | `Pause::Runaway` |
 | **Digest** | The once-a-day summary of every channel in a workspace, made at 8:00 and shown first in the Inbox on the Mac and the phone. | `Digest` |
