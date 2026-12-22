@@ -786,6 +786,76 @@ done
     assert_eq!(waiting, json!([]));
 }
 
+/// X145: `moonlet task create` from a teammate's chat in a channel: the user
+/// reads and allows it, the app makes it, and it joins the channel's tasks.
+#[tokio::test]
+async fn a_task_a_teammate_creates_in_a_channel_joins_the_channel() {
+    use moonlet_proto::{Frame, Message};
+    use serde_json::{Value, json};
+    let script = r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"initialize"'*) echo '{"type":"system","subtype":"init","session_id":"sess-1","model":"fake"}' ;;
+    *'"type":"user"'*)
+      sh "$HOME/line" > "$HOME/ran.tmp" 2>&1
+      echo "exit=$?" >> "$HOME/ran.tmp"
+      mv "$HOME/ran.tmp" "$HOME/ran"
+      echo '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1}}' ;;
+  esac
+done
+"#;
+    let d = Daemon::with_claude(script).await;
+    let web = d.home.path().join("code/web");
+    git_repo(&web);
+    let mut c = Client::connect_app(&d.socket, d.home.path()).await.unwrap();
+    let project: Project = c.request(methods::PROJECT_ADD, json!({"path": web})).await.unwrap();
+    let ws: Value = c.request(methods::WORKSPACE_LIST, ()).await.unwrap();
+    let snapshot = json!({
+        "version": 1,
+        "boards": [{"id": "b1", "name": "Acme", "columns": [{"name": "Todo"}, {"name": "Done"}]}],
+        "tasks": [{"connection": "linear:acme", "key": "SAN-14", "title": "Render tables", "column": "todo"}],
+        "boardData": {"b1": {"keys": ["linear:acme SAN-14"]}}
+    });
+    let _: bool = c.request(methods::TASKS_SET_SNAPSHOT, json!({"workspace": ws[0]["id"], "snapshot": snapshot})).await.unwrap();
+    let bob: Value = c.request(methods::TEAM_HIRE, json!({"workspace": ws[0]["id"], "name": "Bob", "role": "Senior engineer"})).await.unwrap();
+    let channel: Value = c
+        .request(methods::CHANNEL_CREATE, json!({"workspace": ws[0]["id"], "name": "Team wiki", "projects": [project.id], "goal": "", "teammates": [bob["id"]]}))
+        .await
+        .unwrap();
+    let moonlet = Path::new(env!("CARGO_BIN_EXE_moonlet")).canonicalize().unwrap();
+    std::fs::write(d.home.path().join("line"), format!("'{}' task create Push the wiki --text 'So other projects read it.' --after san-14", moonlet.display())).unwrap();
+    let _: Value = c.request(methods::CHANNEL_POST, json!({"id": channel["id"], "text": "@Bob plan it"})).await.unwrap();
+
+    let mut waiting = json!([]);
+    for _ in 0..300 {
+        waiting = c.request(methods::TEAM_BOARD_ASKS, json!({})).await.unwrap();
+        if waiting.as_array().is_some_and(|w| !w.is_empty()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!((&waiting[0]["title"], &waiting[0]["detail"]), (&json!("Create \"Push the wiki\"?"), &json!("Todo on Acme\nSo other projects read it.")));
+    let _: bool = c.request(methods::TEAM_BOARD_ANSWER, json!({"id": waiting[0]["id"], "allow": true})).await.unwrap();
+    let ev = loop {
+        let f = tokio::time::timeout(Duration::from_secs(15), c.next_frame()).await.expect("no tasks.request").unwrap().unwrap();
+        if let Frame::Json(Message::Event { name, data }) = f
+            && name == "tasks.request"
+        {
+            break data;
+        }
+    };
+    let issue = json!({"title": "Push the wiki", "description": "So other projects read it.", "assignee": "none"});
+    assert_eq!(ev["action"], json!({"kind": "create", "board": "b1", "column": "Todo", "issue": issue}));
+    let _: bool = c.request(methods::TASKS_ANSWER, json!({"request_id": ev["request_id"], "ok": true, "result": {"task": "linear:acme SAN-15"}})).await.unwrap();
+    assert_eq!(finished(&d.home.path().join("ran")).await, "{\n  \"task\": \"linear:acme SAN-15\"\n}\nexit=0\n");
+
+    let pinned: Value = c.request(methods::CHANNEL_PINNED, json!({"id": channel["id"]})).await.unwrap();
+    assert_eq!(
+        pinned["tasks"],
+        json!([{"id": "linear:acme SAN-15", "key": "SAN-15", "title": "Push the wiki", "owner": bob["id"], "after": ["linear:acme SAN-14"], "state": "waiting"}])
+    );
+}
+
 /// X131: a teammate asks another from its chat with `moonlet team ask`,
 /// the asked one answers with `moonlet team answer`, and each chat gets the
 /// other's words as a message. Only the chat's own agent asks as it.

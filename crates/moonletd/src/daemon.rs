@@ -632,6 +632,13 @@ const LOCAL_METHODS: &[&str] = &[
     m::TEAM_ROSTER,
     m::TEAM_ASK,
     m::TEAM_ANSWER,
+    m::CHANNEL_TEAMMATE_POST,
+    m::CHANNEL_TEAMMATE_ANSWER,
+    m::CHANNEL_TEAMMATE_READ,
+    m::CHANNEL_TEAMMATE_CREATE,
+    m::CHANNEL_TEAMMATE_UPLOAD_BEGIN,
+    m::CHANNEL_TEAMMATE_UPLOAD_PART,
+    m::CHANNEL_TEAMMATE_UPLOAD_FINISH,
     // `moonlet team allow|deny` from the chat of a teammate that approves
     // what its sessions ask (X137).
     m::TEAM_PERMISSION,
@@ -808,6 +815,27 @@ pub(crate) const PHONE_METHODS: &[&str] = &[
     m::TEAM_WIKI,
     m::TEAM_WIKI_READ,
     m::TEAM_WIKI_SEARCH,
+    // Channels (X147), as the user on the Mac's app: never the
+    // `channel.teammate_*` methods, which are a teammate's chat's.
+    m::CHANNEL_LIST,
+    m::CHANNEL_READ,
+    m::CHANNEL_PINNED,
+    m::CHANNEL_CREATE,
+    m::CHANNEL_UPDATE,
+    m::CHANNEL_POST,
+    m::CHANNEL_ANSWER,
+    m::CHANNEL_DECIDE,
+    m::CHANNEL_MARK_READ,
+    m::CHANNEL_ATTACHMENT,
+    m::CHANNEL_UPLOAD_BEGIN,
+    m::CHANNEL_UPLOAD_PART,
+    m::CHANNEL_UPLOAD_FINISH,
+    m::CHANNEL_STOP,
+    m::CHANNEL_RESUME,
+    m::CHANNEL_SUMMARY,
+    m::CHANNEL_CLOSE,
+    m::CHANNEL_REOPEN,
+    m::CHANNEL_DIGEST,
 ];
 
 /// What a phone's `team.hire` and `team.update` carry (X134): what the
@@ -817,13 +845,17 @@ pub(crate) const PHONE_METHODS: &[&str] = &[
 /// connectors, its projects once hired, and who it is.
 const PHONE_TEAM_HIRE: &[&str] = &["workspace", "name", "role", "instructions", "color", "project_ids", "all_projects"];
 const PHONE_TEAM_UPDATE: &[&str] = &["id", "paused", "routines", "max_sessions", "spend_per_day", "raise_today", "board_changes", "reports_to"];
+/// What a phone's `channel.update` carries (X147): not the channel's
+/// projects, nor a field added later.
+const PHONE_CHANNEL_UPDATE: &[&str] = &["id", "name", "goal", "teammates"];
 
-/// A phone's `team.hire` or `team.update` cut down to what a phone sets;
-/// any other request as it is.
-pub(crate) fn phone_team_params(method: &str, mut p: Value) -> Value {
+/// A phone's `team.hire`, `team.update` or `channel.update` cut down to what
+/// a phone sets; any other request as it is.
+pub(crate) fn phone_params(method: &str, mut p: Value) -> Value {
     let kept = match method {
         m::TEAM_HIRE => PHONE_TEAM_HIRE,
         m::TEAM_UPDATE => PHONE_TEAM_UPDATE,
+        m::CHANNEL_UPDATE => PHONE_CHANNEL_UPDATE,
         _ => return p,
     };
     if let Some(o) = p.as_object_mut() {
@@ -834,6 +866,9 @@ pub(crate) fn phone_team_params(method: &str, mut p: Value) -> Value {
 
 /// What a phone hears when it asks for anything else.
 pub(crate) const PHONE_REFUSED: &str = "a phone does not do that";
+
+/// What a paired Mac hears when it asks for a channel.
+const NO_CHANNELS: &str = "channels are for this Mac's app and your phones";
 
 /// Whether `conn` is a paired phone's, decided when it connected: over the
 /// tailnet from its device's kind, routed here over SSH by the proxy's
@@ -2430,7 +2465,12 @@ impl Daemon {
         if phone_caller(conn) && !PHONE_METHODS.contains(&method) {
             return Err(RpcError::new("forbidden", PHONE_REFUSED));
         }
-        let p = if phone_caller(conn) { phone_team_params(method, p) } else { p };
+        // Another of the user's Macs has channels of its own: here it would
+        // post and approve as the user (X145).
+        if conn.phone.is_some() && !phone_caller(conn) && method.starts_with("channel.") {
+            return Err(RpcError::new("forbidden", NO_CHANNELS));
+        }
+        let p = if phone_caller(conn) { phone_params(method, p) } else { p };
         if let Some(r) = self.artifact_call(conn, method, &p) {
             return r;
         }
@@ -5984,12 +6024,16 @@ impl Daemon {
                     sessions.run_due_routines(now, offset);
                     // Memory is gone through at night (X133).
                     sessions.run_nightly(now, offset);
+                    // Each workspace's channels get a digest at 8:00 (X145).
+                    sessions.make_digests(now, offset);
                     // Each workspace's wiki is copied once a day (X142).
                     sessions.copy_wikis(now, offset, &|ws| from_central.contains(ws));
                     // And its index catches up with its pages (X142 5f).
                     sessions.index_wikis();
                     // What a teammate's sessions ask goes to the teammate that approves it (X137).
                     if let Ok(bin) = moonlet_cli_path() {
+                        // A new day ends a limit: what waited is sent (X145).
+                        sessions.catch_up(&bin);
                         sessions.hand_session_asks(&bin);
                     }
                 })
@@ -7005,6 +7049,7 @@ impl Daemon {
                 pr_unlinked: moonlet_core::session::unlinked_of_record(record.get("pr_unlinked")),
                 spawned_by: None,
                 teammate: None,
+                channel: None,
                 taken_from: None,
                 task: None,
                 task_unlinked: false,
@@ -7404,6 +7449,7 @@ impl Daemon {
                 pr_unlinked: moonlet_core::session::unlinked_of_record(record.get("pr_unlinked")),
                 spawned_by: None,
                 teammate: None,
+                channel: None,
                 taken_from: None,
                 task: None,
                 task_unlinked: false,
@@ -9811,6 +9857,7 @@ impl Daemon {
                     pr_unlinked: moonlet_core::session::unlinked_of_record(r.get("pr_unlinked")),
                     spawned_by: None,
                     teammate: None,
+                    channel: None,
                     taken_from: None,
                     task: None,
                     task_unlinked: false,
@@ -10467,6 +10514,8 @@ impl Daemon {
                 // Only what its kind needs goes on: the user allows what is
                 // shown, and the app gets no field beside it.
                 let action = moonlet_core::routines::board_action(&r.action).map_err(|e| RpcError::new("forbidden", e.to_string()))?;
+                // Before the waits below: its chat may end meanwhile.
+                let from = w.task_channel(r.terminal);
                 // Until the user allows the teammate's Board changes, each
                 // change waits for the user's answer (X132).
                 if leave == moonlet_core::team::TaskLeave::AskFirst {
@@ -10486,7 +10535,16 @@ impl Daemon {
                         Err(_) => return Err(RpcError::new("forbidden", "the user did not answer; ask again later or go on with other work")),
                     }
                 }
-                self.ask_app_for_task(workspace, action).await
+                let title = action["issue"]["title"].as_str().unwrap_or_default().to_string();
+                let result = self.ask_app_for_task(workspace, action).await?;
+                // What it waits for is the channel's to know, not the tracker's (X145).
+                if let (Some(task), "create") = (result["task"].as_str(), kind.as_str()) {
+                    let after: Vec<String> = r.action["after"].as_array().into_iter().flatten().filter_map(|a| Some(a.as_str()?.to_string())).collect();
+                    if let Err(e) = w.channel_task_made(from, task, &title, &after) {
+                        tracing::warn!("{task} did not join its channel: {e:#}");
+                    }
+                }
+                Ok(result)
             }
             m::TEAM_MEMORY => {
                 let r: m::TeamId = params(p)?;
@@ -10587,6 +10645,127 @@ impl Daemon {
                 ok(serde_json::json!({}))
             }
             m::TEAM_ASKS => ok(w.team_asks()),
+            m::CHANNEL_LIST => {
+                let r: m::ChannelList = params(p)?;
+                ok(w.channel_list(r.workspace.as_deref()))
+            }
+            m::CHANNEL_CREATE => {
+                let r: m::ChannelCreate = params(p)?;
+                ok(w.channel_create(r).map_err(internal)?)
+            }
+            m::CHANNEL_READ => {
+                let r: m::ChannelRead = params(p)?;
+                ok(w.channel_read(r).map_err(internal)?)
+            }
+            m::CHANNEL_POST => {
+                let r: m::ChannelPost = params(p)?;
+                let bin = moonlet_cli_path().map_err(internal)?;
+                ok(w.channel_post(r, &bin).map_err(internal)?)
+            }
+            m::CHANNEL_ANSWER => {
+                let r: m::ChannelAnswer = params(p)?;
+                let bin = moonlet_cli_path().map_err(internal)?;
+                ok(w.channel_answer(r, &bin).map_err(internal)?)
+            }
+            m::CHANNEL_DECIDE => {
+                let r: m::ChannelDecide = params(p)?;
+                let bin = moonlet_cli_path().map_err(internal)?;
+                ok(w.channel_decide(r, &bin).map_err(internal)?)
+            }
+            m::CHANNEL_TEAMMATE_POST => {
+                let r: m::ChannelTeammatePost = params(p)?;
+                let token = self.chat_agents_token(conn, r.terminal, &r.token).await;
+                let bin = moonlet_cli_path().map_err(internal)?;
+                ok(w.channel_teammate_post(r.terminal, token, r.clone(), &bin).map_err(|e| RpcError::new("forbidden", e.to_string()))?)
+            }
+            m::CHANNEL_TEAMMATE_ANSWER => {
+                let r: m::ChannelTeammateAnswer = params(p)?;
+                let token = self.chat_agents_token(conn, r.terminal, &r.token).await;
+                let bin = moonlet_cli_path().map_err(internal)?;
+                ok(w.channel_teammate_answer(r.terminal, token, r.clone(), &bin).map_err(|e| RpcError::new("forbidden", e.to_string()))?)
+            }
+            m::CHANNEL_TEAMMATE_READ => {
+                let r: m::ChannelTeammateRead = params(p)?;
+                let token = self.chat_agents_token(conn, r.terminal, &r.token).await;
+                ok(w.channel_teammate_read(r.terminal, token, r.clone()).map_err(|e| RpcError::new("forbidden", e.to_string()))?)
+            }
+            m::CHANNEL_TEAMMATE_CREATE => {
+                let r: m::ChannelTeammateCreate = params(p)?;
+                let token = self.chat_agents_token(conn, r.terminal, &r.token).await;
+                ok(w.channel_teammate_create(r.terminal, token, r.clone()).map_err(|e| RpcError::new("forbidden", e.to_string()))?)
+            }
+            m::CHANNEL_TEAMMATE_UPLOAD_BEGIN => {
+                let r: m::ChannelTeammateUpload = params(p)?;
+                let token = self.chat_agents_token(conn, r.terminal, &r.token).await;
+                ok(w.channel_teammate_upload_begin(r.terminal, token, r.clone()).map_err(|e| RpcError::new("forbidden", e.to_string()))?)
+            }
+            m::CHANNEL_TEAMMATE_UPLOAD_PART => {
+                let r: m::ChannelTeammateUploadPart = params(p)?;
+                let token = self.chat_agents_token(conn, r.terminal, &r.token).await;
+                ok(serde_json::json!({ "received": w.channel_teammate_upload_part(r.terminal, token, r.clone()).map_err(|e| RpcError::new("forbidden", e.to_string()))? }))
+            }
+            m::CHANNEL_TEAMMATE_UPLOAD_FINISH => {
+                let r: m::ChannelTeammateUploadId = params(p)?;
+                let token = self.chat_agents_token(conn, r.terminal, &r.token).await;
+                ok(w.channel_teammate_upload_finish(r.terminal, token, r.clone()).map_err(|e| RpcError::new("forbidden", e.to_string()))?)
+            }
+            m::CHANNEL_STOP => {
+                let r: m::IdRef = params(p)?;
+                ok(w.channel_stop(&r.id).map_err(internal)?)
+            }
+            m::CHANNEL_RESUME => {
+                let r: m::IdRef = params(p)?;
+                ok(w.channel_resume(&r.id).map_err(internal)?)
+            }
+            m::CHANNEL_DIGEST => {
+                let r: m::ChannelDigestRequest = params(p)?;
+                ok(w.channel_digest(&r.workspace).map_err(internal)?)
+            }
+            m::CHANNEL_SUMMARY => {
+                let r: m::ChannelSummary = params(p)?;
+                let c = w.channel(&r.id).map_err(internal)?;
+                let boards = self.task_snapshots.get(Some(&c.workspace)).into_iter().next().map(|s| s.snapshot);
+                ok(w.channel_summary(&r.id, r.rewrite_with.as_deref(), boards.as_ref()).await.map_err(internal)?)
+            }
+            m::CHANNEL_CLOSE => {
+                let r: m::ChannelClose = params(p)?;
+                ok(w.channel_close(r).map_err(internal)?)
+            }
+            m::CHANNEL_REOPEN => {
+                let r: m::IdRef = params(p)?;
+                ok(w.channel_reopen(&r.id).map_err(internal)?)
+            }
+            m::CHANNEL_UPDATE => {
+                let r: m::ChannelUpdate = params(p)?;
+                ok(w.channel_update(r).map_err(internal)?)
+            }
+            m::CHANNEL_PINNED => {
+                let r: m::IdRef = params(p)?;
+                let c = w.channel(&r.id).map_err(internal)?;
+                let boards = self.task_snapshots.get(Some(&c.workspace)).into_iter().next().map(|s| s.snapshot);
+                ok(w.channel_pinned(&r.id, &|name| moonlet_core::tasks::on_board(boards.as_ref()?, name)).map_err(internal)?)
+            }
+            m::CHANNEL_UPLOAD_BEGIN => {
+                let r: m::ChannelUploadBegin = params(p)?;
+                ok(w.channel_upload_begin(r).map_err(internal)?)
+            }
+            m::CHANNEL_UPLOAD_PART => {
+                let r: m::ChannelUploadPart = params(p)?;
+                ok(serde_json::json!({ "received": w.channel_upload_part(r).map_err(internal)? }))
+            }
+            m::CHANNEL_UPLOAD_FINISH => {
+                let r: m::ChannelUploadId = params(p)?;
+                ok(w.channel_upload_finish(&r.upload).map_err(internal)?)
+            }
+            m::CHANNEL_ATTACHMENT => {
+                let r: m::ChannelAttachment = params(p)?;
+                ok(w.channel_attachment(r).map_err(internal)?)
+            }
+            m::CHANNEL_MARK_READ => {
+                let r: m::ChannelMarkRead = params(p)?;
+                w.channel_mark_read(r).map_err(internal)?;
+                ok(serde_json::json!({}))
+            }
             m::TEAM_ACTIVITY => ok(w.team_activity()),
             m::TEAM_QUEUE_CANCEL => {
                 let r: m::IdRef = params(p)?;

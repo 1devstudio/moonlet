@@ -1,24 +1,34 @@
 // Inbox (X40): every ask waiting for the user across hosts, answerable in
 // place.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { KeyRound, ListChecks, MessageCircleQuestion, Server, SquareTerminal, Terminal, Wrench } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { planOf } from "@desktop/lib/chat";
-import { dismissSignIn, showScreen, useApp, useShownWorkspace } from "../lib/app";
+import { dismissSignIn, openFromChannel, showScreen, useApp, useShownWorkspace } from "../lib/app";
 import { signInCard, signInKey, type SignIn } from "../lib/signIns";
 import { answerAsk, answerPlan, answerRead, answerSetup } from "../lib/answers";
 import { ageText, askHeadline, planBlurb, readMessage } from "../lib/cards";
-import { type InboxCard, buildInbox, cardChat, summaryLine } from "../lib/inbox";
-import { useBusy } from "../lib/busy";
+import { type DigestCard, type HostChannels, type InboxCard, buildInbox, cardChat, digestCards, summaryLine } from "../lib/inbox";
+import { errorText, useBusy } from "../lib/busy";
+import { loadDigest, useChannelData } from "../lib/channelData";
 import { answerBoardAsk, useTeamData } from "../lib/teamData";
 import { useNow } from "../lib/now";
 import { AgentIcon, Btn, Moon, StateGlyph, Title } from "../components/ui";
 import { Sheet } from "../components/Sheet";
 import { AskerLine } from "../components/chat";
+import { Markdown } from "../components/Markdown";
+import { AskActions, POST_ICON, PostActions } from "../components/PostActions";
 import { useLayout } from "../lib/layout";
 import { WorkspacePill } from "../components/WorkspacePill";
 
+
+/** Each host's channels with the posts read of them. */
+function useHostChannels(): Record<string, HostChannels> {
+  const rows = useChannelData((s) => s.rows);
+  const waiting = useChannelData((s) => s.waiting);
+  return Object.fromEntries(Object.entries(rows).map(([h, list]) => [h, { rows: list ?? [], posts: Object.fromEntries((list ?? []).map((r) => [r.id, waiting[`${h}:${r.id}`] ?? []])) }]));
+}
 
 export function useInbox() {
   const hosts = useApp((s) => s.hosts);
@@ -26,7 +36,7 @@ export function useInbox() {
   const team = useTeamData((s) => s.team);
   const boardAsks = useTeamData((s) => s.boardAsks);
   const teams = Object.fromEntries(Object.keys(team).map((h) => [h, { team: team[h], boardAsks: boardAsks[h] ?? [] }]));
-  return buildInbox(hosts, data, useShownWorkspace(), teams);
+  return buildInbox(hosts, data, useShownWorkspace(), teams, useHostChannels());
 }
 
 function Meta({ card }: { card: InboxCard }) {
@@ -261,9 +271,83 @@ function SetupCard({ card }: { card: InboxCard }) {
   );
 }
 
+/** What a channel waits for: a post to answer or decide, or what one of its sessions asks to use (X147). */
+function ChannelCard({ card, now }: { card: InboxCard; now: number }) {
+  const c = card.channel!;
+  const ask = card.ask;
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <article aria-label={`${c.type} by ${c.who} in #${c.slug}`} className="flex flex-col gap-2.5 rounded-[14px] border border-border-strong bg-panel p-3.5">
+      <div className="flex items-center gap-2 text-[13px] text-muted">
+        <span className="flex flex-none items-center gap-1">
+          {POST_ICON[c.post?.kind ?? "blocker"]}
+          {c.type}
+        </span>
+        <button type="button" onClick={() => showScreen({ kind: "channel", host: card.host, id: c.id })} className="-my-3 flex min-h-11 min-w-0 flex-1 items-center text-left text-[15px] font-medium text-fg">
+          <span className="truncate">#{c.slug}</span>
+        </button>
+        <span className="flex-none text-[12px] text-faint">{ageText(card.askedAt, now)}</span>
+      </div>
+      {c.post && (
+        <>
+          <span className="text-[13px] font-semibold">{c.who}</span>
+          <Markdown text={c.post.text} />
+          <PostActions host={card.host} p={c.post} archived={false} run={(what) => void what.then(() => setError(null), (e) => setError(errorText(e)))} />
+        </>
+      )}
+      {ask && (
+        <>
+          <span className="text-[14px]">
+            <span className="font-semibold">{c.who}</span> awaits your approval
+          </span>
+          <AskActions host={card.host} terminal={card.terminal} ask={ask} onOpen={() => (card.session ? openFromChannel(card.host, card.session.id, { kind: "channel", host: card.host, id: c.id }) : showScreen(cardChat(card)))} />
+        </>
+      )}
+      {error && (
+        <span role="alert" className="text-[12.5px] text-error">
+          {error}
+        </span>
+      )}
+    </article>
+  );
+}
+
+function Digest({ d }: { d: DigestCard }) {
+  return (
+    <section aria-label={d.title} className="flex flex-col gap-1 rounded-[14px] border border-border bg-panel p-3.5">
+      <div className="flex items-baseline text-[15px] font-medium">
+        <span className="flex-1">{d.title}</span>
+        <span className="text-[12px] font-normal text-faint">{new Date(d.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</span>
+      </div>
+      {d.lines.map((l) => (
+        <button key={l.where} type="button" disabled={!l.channel} onClick={() => l.channel && showScreen({ kind: "channel", host: d.host, id: l.channel })} className="flex min-h-11 flex-col justify-center text-left">
+          <span className="text-[13px] text-muted">{l.where}</span>
+          <span className="text-[14px]">{l.text}</span>
+        </button>
+      ))}
+      {d.spend && <span className="pt-1 text-[13px] text-muted">{d.spend}</span>}
+    </section>
+  );
+}
+
+/** The digests to show, read when the Inbox opens and again each hour it stays open: one is made at 8:00. */
+function useDigests(now: number): DigestCard[] {
+  const hosts = useApp((s) => s.hosts);
+  const data = useApp((s) => s.data);
+  const channels = useHostChannels();
+  const digests = useChannelData((s) => s.digests);
+  const where = Object.values(hosts).flatMap((h) => (h.status === "connected" && channels[h.id]?.rows.length ? (data[h.id]?.workspaces ?? []).map((w) => [h.id, w.id]) : []));
+  const key = JSON.stringify([where, new Date(now).getHours()]);
+  useEffect(() => {
+    for (const [host, workspace] of where) void loadDigest(host, workspace);
+  }, [key]);
+  return digestCards(hosts, data, useShownWorkspace(), channels, digests, now);
+}
+
 export function InboxScreen() {
   const inbox = useInbox();
   const now = useNow();
+  const digests = useDigests(now);
   const signIns = useApp((s) => s.signIns);
   // Beside the sidebar, the sidebar's pill picks the workspace (X126).
   const pill = useLayout().kind === "phone";
@@ -273,6 +357,9 @@ export function InboxScreen() {
         Inbox
       </Title>
       <div className="flex flex-col gap-2.5 px-4 pt-[18px] pb-6">
+        {digests.map((d) => (
+          <Digest key={d.key} d={d} />
+        ))}
         {signIns.map((s) => (
           <SignInCard key={signInKey(s)} signIn={s} />
         ))}
@@ -284,7 +371,9 @@ export function InboxScreen() {
           <div className="rounded-[14px] border border-border bg-panel p-4 text-[14px] text-muted">Nothing needs you.</div>
         )}
         {inbox.needs.map((c) =>
-          c.kind === "permission" ? (
+          c.kind === "channel" ? (
+            <ChannelCard key={c.key} card={c} now={now} />
+          ) : c.kind === "permission" ? (
             <PermissionCard key={c.key} card={c} now={now} />
           ) : c.kind === "plan" ? (
             <PlanCard key={c.key} card={c} now={now} />

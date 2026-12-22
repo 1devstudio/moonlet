@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "./store";
 import { useEditor } from "./designEditor";
 import { checkBundle } from "./bundleRelaunch";
+import { saveChannelDraft } from "./channelStore";
 import { noteChatAttachments, saveChatDraft } from "./chat";
 
 const app = vi.hoisted(() => ({ onDisk: null as string | null, relaunched: 0 }));
@@ -48,6 +49,15 @@ describe("following an update another Mac made here (X69)", () => {
     expect(app.relaunched).toBe(0);
     expect(useStore.getState().update).toEqual({ phase: "ready", version: "0.1.34" });
     expect(useStore.getState().updateError).toBeNull();
+  });
+
+  it("offers Restart to update while a channel's message is not sent", async () => {
+    app.onDisk = "0.1.34";
+    saveChannelDraft("local", "c1", "@Bob and the links");
+    await checkBundle();
+    saveChannelDraft("local", "c1", "");
+    expect(app.relaunched).toBe(0);
+    expect(useStore.getState().update).toEqual({ phase: "ready", version: "0.1.34" });
   });
 
   it("offers Restart to update while a chat has an image attached and no text", async () => {

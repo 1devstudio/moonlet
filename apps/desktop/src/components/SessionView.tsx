@@ -1,4 +1,5 @@
 import { StartedByBar } from "./Team";
+import { ChannelBar } from "./Channels";
 import { useEffect, useRef, useState } from "react";
 import { GitBranch, GitPullRequest, X } from "lucide-react";
 import { type Session } from "../lib/protocol";
@@ -137,6 +138,7 @@ export function SessionView({ host, ws }: { host: string; ws: Session }) {
       {task ? <TaskBar host={host} ws={ws} linked={task} /> : <SessionHeader ws={ws} />}
       <TabStrip host={host} ws={ws} />
       <Pane className="flex flex-col">
+      <ChannelBar host={host} s={ws} />
       <StartedByBar host={host} s={ws} />
       <CopyLine host={host} />
       {hostInfo && hostInfo.status !== "connected" && (

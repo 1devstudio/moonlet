@@ -39,6 +39,9 @@ import { BundleWatcher } from "./components/BundleWatcher";
 import { TeamOverview, TeammateView } from "./components/Team";
 import { TeamWiki } from "./components/TeamWiki";
 import { startTeam, useTeam } from "./lib/teamStore";
+import { startChannels, useChannels } from "./lib/channelStore";
+import { ChannelView } from "./components/ChannelView";
+import { ChannelInbox } from "./components/ChannelInbox";
 
 function FindBar({ onClose }: { onClose: () => void }) {
   const [q, setQ] = useState("");
@@ -187,7 +190,10 @@ export default function App() {
   const mate = useTeam((t) => (sessions && !s.showArtifacts ? t.open : null));
   const overview = useTeam((t) => (sessions && !s.showArtifacts ? t.overview : null));
   const wiki = useTeam((t) => (sessions && !s.showArtifacts ? t.wiki : null));
-  const team = !!mate || !!overview || !!wiki;
+  const channel = useChannels((c) => (sessions && !s.showArtifacts ? c.open : null));
+  const inbox = useChannels((c) => (sessions && !s.showArtifacts ? c.inbox : null));
+  // Views without the session's right panel and find bar.
+  const team = !!mate || !!overview || !!wiki || !!channel || !!inbox;
 
   useEffect(() => {
     void startStore();
@@ -195,6 +201,7 @@ export default function App() {
     startJobs();
     startCloud();
     startTeam();
+    startChannels();
     // Whether the central host could continue each session here (X73).
     const readiness = startReadiness();
     // Sign-ins open where the user is (X75).
@@ -245,7 +252,7 @@ export default function App() {
         className={cx("relative min-w-0 flex-1 pb-[6px]", !s.sidebarOpen && "pl-[6px]", !(s.rightOpen && sessions && ws && host && !ws.archived && !s.showArtifacts && !team) && "pr-[6px]")}
         inert={!!s.settingsPage}
       >
-        {mode === "tasks" ? <TasksMode /> : mode === "design" ? <DesignMain /> : s.showArtifacts ? <ArtifactView /> : mate ? <TeammateView key={mate.host + mate.id} host={mate.host} id={mate.id} /> : overview ? <TeamOverview key={overview.host + overview.workspace} host={overview.host} workspace={overview.workspace} /> : wiki ? <TeamWiki key={wiki.host + wiki.workspace} host={wiki.host} workspace={wiki.workspace} page={wiki.page} /> : ws && host ? ws.archived ? <ArchivedSession key={host + ws.id} host={host} ws={ws} /> : <SessionView key={host + ws.id} host={host} ws={ws} /> : shown && "moving" in shown ? <MovingSession moving={shown.moving} /> : <Home />}
+        {mode === "tasks" ? <TasksMode /> : mode === "design" ? <DesignMain /> : s.showArtifacts ? <ArtifactView /> : mate ? <TeammateView key={mate.host + mate.id} host={mate.host} id={mate.id} /> : overview ? <TeamOverview key={overview.host + overview.workspace} host={overview.host} workspace={overview.workspace} /> : wiki ? <TeamWiki key={wiki.host + wiki.workspace} host={wiki.host} workspace={wiki.workspace} page={wiki.page} /> : channel ? <ChannelView key={channel.host + channel.id} host={channel.host} id={channel.id} /> : inbox ? <ChannelInbox key={inbox.host + inbox.workspace} host={inbox.host} workspace={inbox.workspace} /> : ws && host ? ws.archived ? <ArchivedSession key={host + ws.id} host={host} ws={ws} /> : <SessionView key={host + ws.id} host={host} ws={ws} /> : shown && "moving" in shown ? <MovingSession moving={shown.moving} /> : <Home />}
         {finding && ws && sessions && !team && <FindBar onClose={() => setFinding(false)} />}
       </main>
       {s.rightOpen && sessions && ws && host && !ws.archived && !s.showArtifacts && !team && (

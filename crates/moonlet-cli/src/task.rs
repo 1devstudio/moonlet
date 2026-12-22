@@ -140,6 +140,49 @@ pub fn column(snapshot: &Value, board: &str, name: &str) -> Result<String> {
     }
 }
 
+/// A task to create, as `moonlet task create` names it.
+#[derive(Debug, Clone, Default)]
+pub struct New {
+    pub title: String,
+    pub text: Option<String>,
+    pub board: Option<String>,
+    pub column: Option<String>,
+    pub place: Option<String>,
+    pub kind: Option<String>,
+    pub after: Vec<String>,
+}
+
+/// The request that creates `new` on a board of `snapshot`.
+pub fn create(snapshot: &Value, new: New) -> Result<Value> {
+    let all: Vec<&Value> = boards(snapshot).collect();
+    let name = |b: &Value| text(b, &["name"]).unwrap_or_default().to_string();
+    let board = match (&new.board, all.as_slice()) {
+        (Some(want), _) => match all.iter().find(|b| name(b).eq_ignore_ascii_case(want)) {
+            Some(b) => *b,
+            None => bail!("no board named {want} in this workspace"),
+        },
+        (None, [only]) => *only,
+        (None, []) => bail!("this workspace has no board in moonlet"),
+        (None, _) => bail!("name the board with --board: {}", all.iter().map(|b| name(b)).collect::<Vec<_>>().join(", ")),
+    };
+    let id = text(board, &["id"]).unwrap_or_default();
+    let column = match &new.column {
+        Some(c) => column(snapshot, id, c)?,
+        None => match text(&board["columns"][0], &["name"]) {
+            Some(first) => first.to_string(),
+            None => bail!("{} has no columns", name(board)),
+        },
+    };
+    let after = new.after.iter().map(|key| Ok(locate(snapshot, key)?.1)).collect::<Result<Vec<_>>>()?;
+    let mut issue = serde_json::json!({ "title": new.title, "description": new.text.unwrap_or_default() });
+    for (field, value) in [("place", new.place), ("issueType", new.kind)] {
+        if let Some(v) = value {
+            issue[field] = v.into();
+        }
+    }
+    Ok(serde_json::json!({ "kind": "create", "board": id, "column": column, "after": after, "issue": issue }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,6 +247,23 @@ mod tests {
             column(&snapshot(), board, "Shipped").unwrap_err().to_string(),
             "Acme has no Shipped column. Its columns: Todo, In progress, Testing, Done"
         );
+    }
+
+    #[test]
+    fn a_new_task_names_its_board_column_and_what_it_waits_for() {
+        let made = |new: New| create(&snapshot(), new).map_err(|e| e.to_string());
+        let new = || New { title: "Push wiki".into(), ..Default::default() };
+        assert_eq!(made(new()).unwrap_err(), "name the board with --board: Acme, Site");
+        assert_eq!(
+            made(New { board: Some("acme".into()), column: Some("in progress".into()), text: Some("So others read it.".into()), after: vec!["acme-187".into()], place: Some("acme/web".into()), kind: Some("10004".into()), ..new() }).unwrap(),
+            json!({"kind": "create", "board": "linear:acme/ACME@local/w1", "column": "In progress", "after": ["linear:acme ACME-187"], "issue": {"title": "Push wiki", "description": "So others read it.", "place": "acme/web", "issueType": "10004"}})
+        );
+        // Without a column, the board's first.
+        assert_eq!(
+            made(New { board: Some("Site".into()), ..new() }).unwrap(),
+            json!({"kind": "create", "board": "github:github.com/acme/site@local/w1", "column": "Open", "after": [], "issue": {"title": "Push wiki", "description": ""}})
+        );
+        assert_eq!(made(New { board: Some("Acme".into()), after: vec!["ACME-9".into()], ..new() }).unwrap_err(), "no task ACME-9 on a board of this workspace");
     }
 
     #[test]

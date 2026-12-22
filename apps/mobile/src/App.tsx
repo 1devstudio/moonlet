@@ -15,6 +15,8 @@ import { SessionScreen } from "./screens/Session";
 import { DiffScreen } from "./screens/Diff";
 import { AgentScreen } from "./screens/Agent";
 import { TeammateScreen } from "./screens/Teammate";
+import { ChannelScreen } from "./screens/Channel";
+import { ChannelTaskScreen } from "./screens/ChannelTask";
 import { WikiScreen } from "./screens/Wiki";
 import { PairScreen, PairedScreen } from "./screens/Pair";
 import { inDemo, leaveDemo } from "./lib/demo";
@@ -39,6 +41,18 @@ function screenView(screen: Screen | null, layout: Layout): ReactNode {
     return (
       <Readable layout={layout}>
         <TeammateScreen host={screen.host} id={screen.id} tab={screen.tab} />
+      </Readable>
+    );
+  if (screen?.kind === "channel")
+    return (
+      <Readable layout={layout}>
+        <ChannelScreen key={`${screen.host}/${screen.id}`} host={screen.host} id={screen.id} />
+      </Readable>
+    );
+  if (screen?.kind === "channelTask")
+    return (
+      <Readable layout={layout}>
+        <ChannelTaskScreen key={`${screen.host}/${screen.id}/${screen.task}`} host={screen.host} id={screen.id} task={screen.task} />
       </Readable>
     );
   // A plan a teammate's chat asks about sits over its page.

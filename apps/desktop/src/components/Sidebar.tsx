@@ -9,6 +9,7 @@ import { menuTop } from "../lib/menuPlace";
 import { copyOffers } from "../lib/centralCopies";
 import { M, type Copy, type HostInfo, type Project, type Section, type SectionView, type Session, type Workspace } from "../lib/protocol";
 import { arrangeShared, sessionRowSelected, connectedHosts, filterAfterToggle, groupCollapseKey, groupHeading, lastActive, projectRemoval, sectionCollapseKey, sectionParts, sessionBadge, sessionGlyph, moveUnderTargets, nestedIn, openShortcut, sessionMenu, shownSections, type HostSession, type SharedGroup } from "../lib/sidebar";
+import { channelPageShown, useChannels } from "../lib/channelStore";
 import { openWiki, teamPageShown, useTeam } from "../lib/teamStore";
 import { sameWiki } from "../lib/wikiSync";
 import { closeClaudeUpdate, errorToast, markRead, markUnread, projKey, pullBaseEverywhere, selectSession, updateActions, updateClaude, sesKey, sessionState, sessionTerminals, shownWorkspace, termKey, toast, updateSettings, useStore } from "../lib/store";
@@ -30,6 +31,8 @@ import { spawnedFrom } from "../lib/spawned";
 import { Menu, MenuItems, type MenuItem } from "./Menu";
 import { WorkspaceMark, WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { StartedByMark, TeamSection } from "./Team";
+import { ChannelMark, ChannelsSection } from "./Channels";
+import { InboxRow } from "./ChannelInbox";
 import { ModeSwitch, TasksSidebar, useWorkspaceBoard } from "./tasks/TasksMode";
 import { BADGE_TONE, cellOf, ProjectMarkView, RowGlyph, RowView, TaskGroupList } from "./SessionRowView";
 import { sessionTaskLines, type SessionTaskLine } from "../lib/tasksView";
@@ -75,7 +78,7 @@ export function ProjectMark({ host, projectId }: { host: string; projectId: stri
   return <ProjectMarkView src={src} />;
 }
 
-function InlineInput({ initial, placeholder, onDone }: { initial: string; placeholder?: string; onDone: (value: string | null) => void }) {
+export function InlineInput({ initial, placeholder, onDone }: { initial: string; placeholder?: string; onDone: (value: string | null) => void }) {
   const [v, setV] = useState(initial);
   const done = useRef(false);
   const ref = useRef<HTMLInputElement>(null);
@@ -270,7 +273,8 @@ interface RowMenuState {
 }
 
 function SessionRow({ host, s, onMenu, cell, nested, on }: { host: string; s: Session; onMenu: (e: React.MouseEvent) => void; cell?: { text: string; outOfSync: boolean; width: number }; nested?: boolean; on?: string }) {
-  const teamPage = useTeam(teamPageShown);
+  const channelPage = useChannels(channelPageShown);
+  const teamPage = useTeam(teamPageShown) || channelPage;
   const selected = useStore((st) => sessionRowSelected(st, teamPage, host, s.id));
   const state = useStore((st) => sessionState(st, host, s.id));
   const git = useStore((st) => st.git[sesKey(host, s.id)]);
@@ -383,6 +387,7 @@ function SessionRow({ host, s, onMenu, cell, nested, on }: { host: string; s: Se
               </span>
             )}
             <StartedByMark host={host} s={s} />
+            <ChannelMark host={host} s={s} />
             <SyncMark host={host} s={s} />
           </>
         )
@@ -1126,7 +1131,7 @@ function HostNotice({ host }: { host: HostInfo }) {
   );
 }
 
-function NavRow({ icon, label, active, onClick, hint, ...rest }: { icon: ReactNode; label: string; active?: boolean; onClick: () => void; hint?: string } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "onClick" | "className" | "aria-current">) {
+export function NavRow({ icon, label, active, onClick, hint, count, ...rest }: { icon: ReactNode; label: string; active?: boolean; onClick: () => void; hint?: string; count?: number } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "onClick" | "className" | "aria-current">) {
   return (
     <button
       {...rest}
@@ -1142,6 +1147,7 @@ function NavRow({ icon, label, active, onClick, hint, ...rest }: { icon: ReactNo
       <span className="flex w-4 justify-center">{icon}</span>
       {/* One line, cut short, whatever the font size (X94). */}
       <span className="min-w-0 flex-1 truncate">{label}</span>
+      {!!count && <span className="shrink-0 rounded-full bg-hover px-1.5 ui-text-11.5 tabular-nums text-fg">{count}</span>}
       {hint && (
         <span className="shrink-0">
           <Kbd>{hint}</Kbd>
@@ -1212,6 +1218,7 @@ export function Sidebar() {
       <CentralOffline />
       <AccountLines />
       <nav className="px-2 pb-3">
+        {shown && <InboxRow host={shown.host} workspace={shown.id} />}
         <NavRow icon={<Plus size={15} strokeWidth={1.75} />} label="New session" hint="⇧⌘N" onClick={() => useStore.setState({ dialog: { kind: "new-session", host: shown?.host, workspace: shown?.id } })} />
         <NavRow icon={<Command size={15} strokeWidth={1.75} />} label="Run action" hint="⌘K" onClick={() => useStore.setState({ dialog: { kind: "palette" } })} />
         {/* A workspace's plans and designs (X114). */}
@@ -1233,6 +1240,8 @@ export function Sidebar() {
             ))}
             {/* The workspace's teammates, above its sections (X127). */}
             <TeamSection />
+            {/* The workspace's channels, between Team and Work (X146). */}
+            <ChannelsSection />
             {/* Each section once, from every host holding it (X68). */}
             {shownSections(
               shown,

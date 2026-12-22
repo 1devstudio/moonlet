@@ -3,6 +3,7 @@
 //! PTY output to the webview over a binary channel.
 
 mod attach;
+mod attachment;
 mod boot_item;
 mod design_download;
 mod design_render;
@@ -272,6 +273,22 @@ fn open_in(target: String, path: String, host: Option<String>, root: Option<Stri
         ));
     }
     Ok(())
+}
+
+/// Keeps a file a channel's post carries in the user's temporary folder and
+/// opens it, or shows it in Finder when its kind could run something (X146).
+#[tauri::command]
+async fn open_attachment(name: String, sha256: String, parts: Vec<String>) -> Result<&'static str, RpcError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let at = attachment::keep(&std::env::temp_dir().join("moonlet-attachments"), &name, &sha256, &parts).map_err(err)?;
+        // By the name it was kept under, which is the one the system goes by.
+        let opens = at.file_name().and_then(|n| n.to_str()).is_some_and(attachment::opens);
+        let path = at.to_string_lossy().into_owned();
+        open_in(if opens { "finder" } else { "reveal" }.into(), path, None, None)?;
+        Ok(if opens { "opened" } else { "shown" })
+    })
+    .await
+    .map_err(err)?
 }
 
 /// Starts the daemon at login, or stops doing so: through the bundled login
@@ -645,6 +662,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             design_download::design_download,
+            open_attachment,
             host_pair,
             host_list,
             host_add,

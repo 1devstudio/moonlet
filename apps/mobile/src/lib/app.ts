@@ -36,6 +36,7 @@ import type { HostSeen } from "./hosts";
 import { hostWorkspaces, shownWorkspace } from "./workspaceChoices";
 import { withSetupCommand } from "./setups";
 import { loadTeam } from "./teamData";
+import { channelEvent, loadChannels } from "./channelData";
 import type { TeammateTab } from "./teamView";
 import { type Change, accountAfterError, applyChanges, eventChanges, gitAfterError } from "./events";
 import { parseCopyHost } from "@desktop/lib/copyHost";
@@ -93,6 +94,10 @@ export type Screen =
   | { kind: "session"; host: string; id: string; tab: SessionTab }
   /** A teammate's page (X134). */
   | { kind: "teammate"; host: string; id: string; tab: TeammateTab }
+  /** A channel (X147). */
+  | { kind: "channel"; host: string; id: string }
+  /** One of a channel's tasks (X147), by its `connection key`. */
+  | { kind: "channelTask"; host: string; id: string; task: string }
   /** An agent without a session, such as a design's (X65), by its chat terminal. */
   | { kind: "agent"; host: string; terminal: number }
   | { kind: "diff"; host: string; id: string; path: string; against: "base" | "head" }
@@ -100,7 +105,7 @@ export type Screen =
   /** The team wiki of a workspace (X142): its list, or a page by `path`, or with `copy` a copy set aside of that page; `query` is the list's search, `from` where Back goes. */
   | { kind: "wiki"; host: string; workspace: string; path: string | null; copy?: WikiSetAside; query?: string; from?: Screen }
   /** A task on a board (X76): the board's key (`PhoneBoard.key`) and the task's `connection key`. */
-  | { kind: "task"; board: string; task: string; created?: boolean };
+  | { kind: "task"; board: string; task: string; created?: boolean; from?: Screen };
 
 export type NotifyKey = "blocked" | "done" | "error" | "checks";
 
@@ -154,6 +159,8 @@ interface AppState {
   signIns: SignIn[];
   /** The session last opened, which Sessions scrolls to after Back. */
   scrollTo: { host: string; id: string } | null;
+  /** The channel a session was opened from (X147), where its Back goes. */
+  sessionBack: { session: string; to: Screen } | null;
 }
 
 export const useApp = create<AppState>(() => ({
@@ -168,6 +175,7 @@ export const useApp = create<AppState>(() => ({
   ready: false,
   signIns: [],
   scrollTo: null,
+  sessionBack: null,
 }));
 
 const set = useApp.setState;
@@ -187,18 +195,31 @@ export function useShownWorkspace(): WorkspaceRef | null {
   return shownWorkspace(kept, hostWorkspaces(hosts, data));
 }
 
-/** A task's Back: to the tab under it (X76). A session shows its task in its own Task tab. */
-export const taskBack = () => set({ screen: null });
+/** A task's Back: to the channel it was opened from (X147), or the tab under it (X76). A session shows its task in its own Task tab. */
+export const taskBack = () => set((s) => ({ screen: (s.screen?.kind === "task" && s.screen.from) || null }));
 
-export const showTab = (tab: Tab) => set({ tab, screen: null, scrollTo: null, ...(tab !== "new" && { newFrom: null, newIn: null }) });
+export const showTab = (tab: Tab) => set({ tab, screen: null, sessionBack: null, scrollTo: null, ...(tab !== "new" && { newFrom: null, newIn: null }) });
 
 /** New session on `project` of `host`, from the project's + in Sessions (X118). */
 export const newSessionIn = (host: string, project: string) => set({ tab: "new", screen: null, newFrom: null, newIn: { host, project } });
 
 /** New session, started from a task on a board (X76), in its worktree without a session if given. */
 export const startFromTask = (from: NonNullable<AppState["newFrom"]>) => set({ tab: "new", screen: null, newFrom: from, newIn: null });
+/** Opens session `id` from a channel's screen; its Back returns there (X147). */
+export const openFromChannel = (host: string, id: string, to: Screen) => {
+  set({ sessionBack: { session: `${host}/${id}`, to } });
+  showScreen({ kind: "session", host, id, tab: "chat" });
+};
+
+/** A session's Back: to the channel it was opened from, else to the list. */
+export const backFromSession = (host: string, id: string) => {
+  const back = useApp.getState().sessionBack;
+  set({ sessionBack: null });
+  showScreen(back?.session === `${host}/${id}` ? back.to : null);
+};
+
 export const showScreen = (screen: Screen | null) => {
-  set({ screen, ...(screen?.kind === "session" && { scrollTo: { host: screen.host, id: screen.id } }) });
+  set({ screen, ...(!screen && { sessionBack: null }), ...(screen?.kind === "session" && { scrollTo: { host: screen.host, id: screen.id } }) });
   // A session another member owns opens under its copy host (X72).
   if (screen && "host" in screen && parseCopyHost(screen.host)) void loadCopy(screen.host).catch(() => {});
 };
@@ -321,6 +342,7 @@ export async function loadHost(host: string) {
     const kept = (cur: HostData) => ({ git: fetched.git === undefined ? cur.git : fetched.git, claude: fetched.claude === undefined ? cur.claude : fetched.claude, account: fetched.account === "keep" ? cur.account : (fetched.account ?? undefined) });
     patchData(host, (cur) => applyChanges({ ...fetched, ...kept(cur) }, during));
     void loadTeam(host);
+    void loadChannels(host, true);
     // An open session of another member follows its central host (X72).
     for (const id of Object.keys(useApp.getState().data)) {
       if (parseCopyHost(id)?.host === host) void loadCopy(id).catch(() => {});
@@ -384,6 +406,7 @@ function onEvent(e: DaemonEvent) {
   }
   // Teammates, their asks and what waits for the user (X134).
   if (name === EV.teamChanged) void loadTeam(host);
+  channelEvent(host, name, data);
   const changes = eventChanges(name, data);
   if (name === EV.execSetup) nextSetupTurn(host);
   if (changes === "reload") {

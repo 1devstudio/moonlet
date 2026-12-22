@@ -1,14 +1,16 @@
 // The Inbox (X40): what needs the user across every connected host.
 
 import { agentPlace } from "@desktop/lib/alerts";
+import { digestLines, digestSpend, inboxGroups } from "@desktop/lib/channelInbox";
 import { planOf } from "@desktop/lib/chat";
 import { askerName } from "@desktop/lib/subagents";
-import type { AgentState, BoardAsk, DesignTag, HostStatus, PermissionAsk, ReadRequest, Session, Teammate } from "@desktop/lib/protocol";
+import type { AgentState, BoardAsk, ChannelDigest, ChannelRow, DesignTag, HostStatus, PermissionAsk, Post, ReadRequest, Session, Teammate } from "@desktop/lib/protocol";
 import type { WorkspaceRef } from "@desktop/lib/workspaces";
 import type { HostData, Screen } from "./app";
+import { postHead } from "./channelView";
 import { inShown } from "./workspaceChoices";
 
-export type CardKind = "permission" | "plan" | "question" | "read" | "setup" | "board";
+export type CardKind = "permission" | "plan" | "question" | "read" | "setup" | "board" | "channel";
 
 /** A copy's setup waiting for the user's approval on a Mac (X60, X62). */
 export interface SetupAsk {
@@ -42,6 +44,14 @@ export interface InboxCard {
   /** The teammate whose own chat asks, or that waits to change a task (X134). */
   teammate?: string;
   board?: BoardAsk;
+  /** What a channel waits for (X147): a post, or what `ask` says one of its sessions wants to use. */
+  channel?: { id: string; slug: string; type: string; who: string; post?: Post };
+}
+
+/** A host's channels, and the posts read of them by channel id (X147). */
+export interface HostChannels {
+  rows: readonly ChannelRow[];
+  posts: Readonly<Record<string, readonly Post[]>>;
 }
 
 /** A host's teammates and the task changes they wait for (X134). */
@@ -86,7 +96,7 @@ function kindOf(ask: PermissionAsk): CardKind {
   return "permission";
 }
 
-export function buildInbox(hosts: Record<string, InboxHost>, data: Record<string, HostData>, shown: WorkspaceRef | null, teams: Readonly<Record<string, HostTeam>> = {}): Inbox {
+export function buildInbox(hosts: Record<string, InboxHost>, data: Record<string, HostData>, shown: WorkspaceRef | null, teams: Readonly<Record<string, HostTeam>> = {}, channels: Readonly<Record<string, HostChannels>> = {}): Inbox {
   const needs: InboxCard[] = [];
   let working = 0;
   let hostsOnline = 0;
@@ -115,6 +125,24 @@ export function buildInbox(hosts: Record<string, InboxHost>, data: Record<string
       project: d.projects.find((p) => p.id === s?.project_id)?.name ?? null,
       agent: d.terminals[terminal]?.agent ?? null,
     });
+    // A permission of a channel's session shows once, on the channel's card.
+    const onChannel = new Set<string>();
+    const rows = (channels[h.id]?.rows ?? []).filter((r) => inShown(shown, h.id, d.account, r.workspace));
+    const nameOf = (id: string) => team.find((m) => m.id === id)?.name ?? "A former teammate";
+    for (const g of inboxGroups(rows, channels[h.id]?.posts ?? {}, d.projects).groups) {
+      const card = { kind: "channel" as const, host: h.id, hostLabel: h.label, remote: !!h.via, title: `#${g.slug}`, project: g.projects || null, agent: null };
+      for (const post of g.items) {
+        const { type, who } = postHead(post, nameOf);
+        needs.push({ ...card, key: `${h.id}:channel:${post.id}`, terminal: 0, session: null, askedAt: post.at, channel: { id: g.channel, slug: g.slug, type, who, post } });
+      }
+      for (const p of g.permissions) {
+        // A plan or a question is answered in its chat, by its own card.
+        if (kindOf(p.ask) !== "permission") continue;
+        const key = `${h.id}:${p.terminal}:${p.ask.id}`;
+        onChannel.add(key);
+        needs.push({ ...card, key, terminal: p.terminal, session: sessionOf(p.session), askedAt: p.ask.asked_at ?? null, ask: p.ask, channel: { id: g.channel, slug: g.slug, type: "Blocker", who: p.teammate ? nameOf(p.teammate) : p.session_name } });
+      }
+    }
     for (const [id, st] of Object.entries(d.chats)) {
       const t = Number(id);
       const s = sessionOf(d.terminals[t]?.session_id);
@@ -124,6 +152,7 @@ export function buildInbox(hosts: Record<string, InboxHost>, data: Record<string
       const mate = mateOf(t, s);
       if (mate && !mateShown(mate)) continue;
       for (const ask of st.pending) {
+        if (onChannel.has(`${h.id}:${t}:${ask.id}`)) continue;
         needs.push({ ...base(t, s), kind: kindOf(ask), key: `${h.id}:${t}:${ask.id}`, askedAt: ask.asked_at ?? null, ask, asker: askerName(ask, st.subagents ?? []) });
       }
     }
@@ -202,12 +231,46 @@ function setupCards(hosts: Record<string, InboxHost>, data: Record<string, HostD
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-/** `3 need you · 2 working · 2 hosts online` */
+/** `3 need you · 2 working · 2 hosts online`; with channels waiting, `5 need you · 3 channels, 2 sessions` (X147). */
 export function summaryLine(i: Inbox): string {
+  const channels = i.needs.filter((c) => c.channel).length;
+  const rest = i.needs.length - channels;
+  if (channels) return `${i.needs.length} need you · ${[plural(channels, "channel"), rest && plural(rest, "session")].filter(Boolean).join(", ")}`;
   const parts = [
     i.needs.length ? `${i.needs.length} need you` : "",
     i.working ? `${i.working} working` : "",
     `${plural(i.hostsOnline, "host")} online`,
   ];
   return parts.filter(Boolean).join(" · ");
+}
+
+export interface DigestCard {
+  key: string;
+  host: string;
+  /** "Today's digest"; before 8:00 the last one is yesterday's. */
+  title: string;
+  at: number;
+  lines: ReturnType<typeof digestLines>;
+  spend: string | null;
+}
+
+/** The digests of the workspace shown, or of every one, that say something (X147). `digests` is by `host:workspace`. */
+export function digestCards(hosts: Record<string, InboxHost>, data: Record<string, HostData>, shown: WorkspaceRef | null, channels: Readonly<Record<string, HostChannels>>, digests: Readonly<Record<string, ChannelDigest | null>>, now: number): DigestCard[] {
+  const title = (at: number) => {
+    const day = new Date(at).toDateString();
+    if (day === new Date(now).toDateString()) return "Today's digest";
+    const before = new Date(now);
+    before.setDate(before.getDate() - 1);
+    return day === before.toDateString() ? "Yesterday's digest" : `Digest · ${new Date(at).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })}`;
+  };
+  return Object.values(hosts).flatMap((h) => {
+    const d = data[h.id];
+    if (h.status !== "connected" || !d) return [];
+    return d.workspaces.flatMap((w) => {
+      const digest = digests[`${h.id}:${w.id}`];
+      if (!digest || !inShown(shown, h.id, d.account, w.id)) return [];
+      const card = { key: `${h.id}:${w.id}`, host: h.id, title: title(digest.at), at: digest.at, lines: digestLines(digest, channels[h.id]?.rows ?? [], d.projects), spend: digestSpend(digest) };
+      return card.lines.length || card.spend ? [card] : [];
+    });
+  });
 }

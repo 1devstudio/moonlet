@@ -1,0 +1,44 @@
+import { describe, expect, it } from "vitest";
+import { mentions, wakeLine, taskOwner } from "./channelWakes";
+
+const team: [string, string][] = [
+  ["bob", "Bob"],
+  ["noa", "Noa"],
+  ["dieter", "Dieter"],
+];
+
+describe("whom a message wakes (X146, as X145)", () => {
+  it("mentions", () => {
+    // The daemon's own cases (channels.rs › mentions_and_task_keys_are_found_in_the_text).
+    expect(mentions("@Bob build the search API, @Noa test it", team)).toEqual(["bob", "noa"]);
+    expect(mentions("@noa re-run it once @Bob pushes, @noa", team)).toEqual(["noa", "bob"]);
+    expect(mentions("mail bob@Bob.dev, ask @Bobby or @Zed", team)).toEqual([]);
+    expect(mentions("(@Dieter) can you draw the empty result?", team)).toEqual(["dieter"]);
+  });
+
+  it("the line under the composer", () => {
+    const none = () => undefined;
+    const fine = () => null;
+    expect(wakeLine("@Noa re-run it once @Bob pushes", [], team, none, fine)).toEqual({ text: "Wakes Bob, Noa", hint: null });
+    // The owner of a task it names wakes too.
+    expect(wakeLine("Is SAN-15 done?", [], team, (k) => (k === "SAN-15" ? "dieter" : undefined), fine)).toEqual({ text: "Wakes Dieter", hint: null });
+    expect(wakeLine("Looks good", [], team, none, fine)).toEqual({ text: "Wakes nobody", hint: "Only @mentioned or assigned teammates wake up." });
+    // A teammate at its limit or paused is named, not woken.
+    const states = (id: string) => (id === "bob" ? "limit" : id === "dieter" ? "paused" : null);
+    expect(wakeLine("@Bob @Noa @Dieter ship it", [], team, none, states)).toEqual({ text: "Wakes Noa · Bob is at its daily limit · Dieter is paused", hint: null });
+    expect(wakeLine("ship it", ["bob"], team, none, states)).toEqual({ text: "Wakes nobody · Bob is at its daily limit", hint: null });
+  });
+});
+
+describe("who a task key wakes (X145)", () => {
+  it("the teammate whose session works on it, else the one that made it", () => {
+    const made = [{ id: "linear:acme SAN-14", title: "Render tables", owner: "bob" }, { id: "linear:acme SAN-17", title: "Page layout", owner: "bob" }];
+    const rows = [
+      { id: "linear:acme SAN-14", key: "SAN-14", title: "", state: "claimed" as const, owner: "noa", session: "s1" },
+      // Its session is archived: the one that made it is asked again.
+      { id: "linear:acme SAN-17", key: "SAN-17", title: "", state: "ready" as const, owner: "noa" },
+    ];
+    expect(["SAN-14", "SAN-17", "SAN-99"].map((key) => taskOwner(key, rows, made))).toEqual(["noa", "bob", undefined]);
+    expect(wakeLine("SAN-17 can start", [], [["bob", "Bob"]], (key) => taskOwner(key, rows, made), () => null).text).toBe("Wakes Bob");
+  });
+});

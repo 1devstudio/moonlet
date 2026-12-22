@@ -728,6 +728,10 @@ pub struct Session {
     /// The teammate whose chat started this one (X127).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub teammate: Option<String>,
+    /// The channel whose channel chat started this one, or the session
+    /// that did (X145).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
     /// The teammate the user took this session over from (X131): it is
     /// the user's own, and that teammate reaches it no more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1409,6 +1413,291 @@ pub struct TeamAsk {
     pub answer: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answered_at: Option<u64>,
+}
+
+/// Who wrote a post or made a channel (X145).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Author {
+    User,
+    Teammate { id: String },
+    /// moonlet itself, for system posts: shown as a notice, not as words.
+    Moonlet,
+}
+
+/// Why a channel wakes nobody for now (X145).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelPause {
+    /// Its teammates traded 12 replies without the user; **Let them
+    /// continue** or a post by the user ends it.
+    Runaway,
+    /// The user pressed **Stop**; a post by the user ends it.
+    Stopped,
+}
+
+/// Whether a channel still takes posts (X145).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ChannelState {
+    Active,
+    Archived { at: u64 },
+}
+
+/// A workspace-level conversation about one feature, between the user and
+/// some of the workspace's teammates (X145).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Channel {
+    pub id: String,
+    pub workspace: String,
+    pub name: String,
+    /// What teammates write it as, without the `#`.
+    pub slug: String,
+    /// Project ids, one or more.
+    pub projects: Vec<String>,
+    pub goal: String,
+    /// The channel's teammates, by id.
+    pub teammates: Vec<String>,
+    /// The linked task's key, such as `SAN-3`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    /// The tasks its teammates made from its chats, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<ChannelTask>,
+    /// The wiki pages its last close wrote its summary to: they stay where
+    /// they are when it is renamed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub summary_pages: Vec<String>,
+    pub created_by: Author,
+    pub created_at: u64,
+    #[serde(flatten)]
+    pub state: ChannelState,
+    /// The sequence number of its last post; 0 with none.
+    #[serde(default)]
+    pub last_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<ChannelPause>,
+    /// The sequence number the runaway count starts after: the user's last
+    /// post, answer or **Let them continue**.
+    #[serde(default)]
+    pub run_from: u64,
+}
+
+/// A task a teammate made from its chat in a channel (X145).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelTask {
+    /// Its connection and key: `linear:acme SAN-15`.
+    pub id: String,
+    pub title: String,
+    /// The teammate that made it.
+    pub owner: String,
+    /// The tasks it waits for, by id, as the teammate said. The tracker is
+    /// not told, and not asked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<String>,
+}
+
+/// Where the work on a channel's task is (X145), beside its board state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkState {
+    /// A task it waits for is not done.
+    Waiting,
+    Ready,
+    /// A session of the channel works on it.
+    Claimed,
+    /// That session waits for the user.
+    Blocked,
+    Completed,
+    /// That session's agent ended with an error.
+    Failed,
+    Canceled,
+}
+
+/// A task as a channel's pinned state lists it (X145).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelTaskRow {
+    /// Its connection and key, or the key alone when no board has it.
+    pub id: String,
+    pub key: String,
+    pub title: String,
+    /// The teammate that works on it, else the one that made it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<String>,
+    pub state: WorkState,
+    /// The channel's session on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+}
+
+/// What a post is (X145). A post without a type from a teammate to a
+/// teammate is side talk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PostKind {
+    Message,
+    Ask,
+    Handoff,
+    Decision,
+    Blocker,
+    Done,
+    SideTalk,
+    System,
+}
+
+/// A file attached to a post, stored once by its SHA-256 (X145).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelFile {
+    pub sha256: String,
+    pub name: String,
+    pub size: u64,
+}
+
+/// One entry in a channel's feed (X145). Never edited or deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Post {
+    pub id: String,
+    pub channel: String,
+    /// Its place in the channel, from 1.
+    pub seq: u64,
+    pub author: Author,
+    pub kind: PostKind,
+    pub text: String,
+    /// The teammates it is addressed to, by id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub to: Vec<String>,
+    /// An Ask's choices.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+    /// The channel's teammates it @mentions, by id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<String>,
+    /// The task keys it names, such as `SAN-15`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub task_keys: Vec<String>,
+    /// An Ask's or a Blocker's answer, once given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<Answer>,
+    /// Where a Decision stands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<DecisionState>,
+    /// The files attached to it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<ChannelFile>,
+    pub at: u64,
+}
+
+/// The word a channel's row shows (X145).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelStateWord {
+    /// One of its teammates' channel chats works.
+    Active,
+    /// An Ask or a Blocker waits for the user's answer, or a Decision for
+    /// the user's approval.
+    WaitingOnYou,
+    /// It is archived.
+    Done,
+}
+
+/// A request to use a tool that a channel's session waits on the user for
+/// (X145). Answered as any chat's request is, with `chat.permission`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChannelPermission {
+    pub session: String,
+    pub session_name: String,
+    /// The teammate that started the session; `None` once the user took it over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teammate: Option<String>,
+    /// The key of the session's task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    /// The chat that asks.
+    pub terminal: TerminalId,
+    pub ask: PermissionAsk,
+}
+
+/// A channel as its row in a sidebar shows it (X145).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChannelRow {
+    #[serde(flatten)]
+    pub channel: Channel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_word: Option<ChannelStateWord>,
+    pub needs_you: bool,
+    /// Teammates' posts after the user's read position.
+    pub unread: u64,
+    /// What its sessions wait for the user to allow, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permissions: Vec<ChannelPermission>,
+}
+
+/// A workspace's daily digest of its channels (X145), made at 8:00.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChannelDigest {
+    pub workspace: String,
+    /// The day it was made for, as `2026-12-21`.
+    pub day: String,
+    pub at: u64,
+    /// One per channel active, created or closed since the last digest.
+    pub lines: Vec<ChannelDigestLine>,
+    /// What its channels cost the day before, in dollars, and how many of
+    /// them cost anything.
+    #[serde(default)]
+    pub spent: f64,
+    #[serde(default)]
+    pub spent_in: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelDigestLine {
+    pub channel: String,
+    pub slug: String,
+    /// Such as "2 tasks done, 1 decision waiting, 1 ask".
+    pub text: String,
+}
+
+/// What a channel keeps pinned, worked out from its feed (X145). The linked
+/// task's board state comes from the app's own task snapshot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChannelPinned {
+    pub goal: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    /// Recorded Decisions, oldest first.
+    pub decisions: Vec<Post>,
+    /// Asks and Blockers not answered yet, to the user or to a teammate.
+    pub open: Vec<Post>,
+    /// What its chats and sessions cost today, in dollars: shown, never
+    /// limited.
+    #[serde(default)]
+    pub spent_today: f64,
+    /// The linked task, then those its teammates made or work on.
+    #[serde(default)]
+    pub tasks: Vec<ChannelTaskRow>,
+}
+
+/// How an Ask or a Blocker was answered (X145): one of its options, or text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Answer {
+    pub by: Author,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    pub at: u64,
+}
+
+/// A teammate's Decision is proposed until the user approves it, which
+/// records it, or rejects it; the user's own is recorded at once (X145).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum DecisionState {
+    Proposed,
+    Recorded { by: Author, at: u64 },
+    Rejected { by: Author, at: u64 },
 }
 
 /// A teammate as another teammate sees it (X131).

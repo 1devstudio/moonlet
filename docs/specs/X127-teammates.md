@@ -117,7 +117,7 @@ As drawn in the `team` design: `empty`, `hire`, `hire--projects-open`, `index`, 
 - `team.tasks { terminal }` → `WorkspaceSnapshot[]`: the boards of the workspace the terminal belongs to.
 - `team.task_request { terminal, token, action }` → the app's result; `action` is X76's `move`, `comment` or `comments`.
 - `team.update` also takes `board_changes`, `chat_mode`, `write_dirs` and `connectors` (each list whole).
-- CLI: `moonlet task ls [--board <name>] [--json]`, `moonlet task move <key> <column>`, `moonlet task comment <key> <text>`, `moonlet task comments <key>`.
+- CLI: `moonlet task ls [--board <name>] [--json]`, `moonlet task move <key> <column>`, `moonlet task comment <key> <text>`, `moonlet task comments <key>`, `moonlet task create <title>` (X145).
 - `session.create { spawned_by }` (X22): when the terminal is a teammate's chat, the teammate's limits apply.
 - `project.list { terminal? }`: for a teammate's chat, only the projects the teammate may work in. `moonlet project ls` and `moonlet session new` send the caller's terminal.
 - For `session.create`, `project.list`, `team.tasks` and the session, chat, terminal, heavy-command, design and artifact methods a local process may call, the daemon finds the caller's own terminal from its process: the chat or terminal whose agent or shell is among the caller's parents. That one counts over the terminal the request names.

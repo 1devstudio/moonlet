@@ -6,7 +6,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { rpc } from "@desktop/lib/daemon";
 import { M, type PullRequest, type Session, type SessionArchived, type UnpushedWork } from "@desktop/lib/protocol";
 import { unpushedParams } from "@desktop/lib/gitSettings";
-import { type SessionTab, showScreen, useApp } from "../lib/app";
+import { type SessionTab, backFromSession, showScreen, useApp } from "../lib/app";
 import { sessionState } from "../lib/inbox";
 import { sessionTask } from "../lib/sessionList";
 import { sessionBoards, sessionTaskOnBoard } from "../lib/board";
@@ -252,7 +252,7 @@ export function SessionScreen({ host, id, tab }: { host: string; id: string; tab
         <header className="flex items-center gap-1 px-2 pb-2" style={{ paddingTop: "calc(var(--safe-top) + 6px)" }}>
           {/* Beside the sidebar, the sidebar is the way back (X126). */}
           {layout.kind === "phone" ? (
-            <button type="button" aria-label="Back to sessions" onClick={() => showScreen(null)} className="flex h-10 w-10 items-center justify-center text-muted">
+            <button type="button" aria-label="Back" onClick={() => backFromSession(host, id)} className="flex h-10 w-10 items-center justify-center text-muted">
               <ChevronLeft size={24} />
             </button>
           ) : (

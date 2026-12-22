@@ -156,6 +156,12 @@ enum Cmd {
         #[command(subcommand)]
         action: TeamAction,
     },
+    /// From a teammate's chat: post in a channel it is in, and answer an
+    /// Ask or a Blocker addressed to it (X145).
+    Channel {
+        #[command(subcommand)]
+        action: ChannelAction,
+    },
     /// Design systems built from a project's code (X64), and designs made on them (X65).
     Design {
         #[command(subcommand)]
@@ -177,6 +183,62 @@ enum Cmd {
     Worker {
         #[command(subcommand)]
         action: WorkerAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum ChannelAction {
+    /// Post in a channel, by its name without the `#`. Only the teammates
+    /// it @mentions or addresses with --to wake.
+    Post {
+        channel: String,
+        /// ask, handoff, decision, blocker or done; none is a message, or
+        /// side talk when addressed to a teammate.
+        #[arg(long = "type")]
+        kind: Option<String>,
+        /// A teammate of the channel the post is addressed to, by name.
+        #[arg(long)]
+        to: Vec<String>,
+        /// An option of an Ask, for a one-tap answer.
+        #[arg(long)]
+        option: Vec<String>,
+        /// A file to attach, at most 25 MB; up to 10.
+        #[arg(long)]
+        file: Vec<std::path::PathBuf>,
+        #[arg(required = true)]
+        text: Vec<String>,
+    },
+    /// Answer an Ask or a Blocker addressed to you, by its post id, with
+    /// one of its options (--option) or text.
+    Answer {
+        channel: String,
+        post: String,
+        #[arg(long)]
+        option: Option<String>,
+        text: Vec<String>,
+    },
+    /// Read a channel you are in: the last 50 posts, or those after --since.
+    Read {
+        channel: String,
+        /// A post number; only the posts after it.
+        #[arg(long)]
+        since: Option<u64>,
+    },
+    /// Create a channel; you are its first teammate.
+    Create {
+        #[arg(long)]
+        name: String,
+        /// Projects of the workspace you may work in, comma separated.
+        #[arg(long, value_delimiter = ',', required = true)]
+        projects: Vec<String>,
+        #[arg(long, default_value = "")]
+        goal: String,
+        /// Other teammates to invite, by name, comma separated.
+        #[arg(long, value_delimiter = ',')]
+        teammates: Vec<String>,
+        /// The task this channel is for.
+        #[arg(long)]
+        task: Option<String>,
     },
 }
 
@@ -599,6 +661,29 @@ enum TaskAction {
     Comment { key: String, text: Vec<String> },
     /// Print a task's comments.
     Comments { key: String },
+    /// Create a task on a board of the workspace, assigned to nobody. Made
+    /// from a channel's chat, it joins the channel's tasks. Prints its id.
+    Create {
+        title: Vec<String>,
+        /// The description, as Markdown.
+        #[arg(long)]
+        text: Option<String>,
+        /// The board, by name; needed when the workspace has several.
+        #[arg(long)]
+        board: Option<String>,
+        /// The column, by name. Defaults to the board's first.
+        #[arg(long)]
+        column: Option<String>,
+        /// A task it waits for, by key; may be given more than once.
+        #[arg(long)]
+        after: Vec<String>,
+        /// The Jira project or GitHub repository, for a board with several.
+        #[arg(long)]
+        place: Option<String>,
+        /// Jira's issue type, by id.
+        #[arg(long = "type")]
+        kind: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1234,9 +1319,51 @@ async fn run(cmd: Cmd, socket: PathBuf) -> Result<()> {
                 }
                 TaskAction::Comment { key, text } => ask("comment", &key, serde_json::json!({ "body": text.join(" ") }))?,
                 TaskAction::Comments { key } => ask("comments", &key, serde_json::json!({}))?,
+                TaskAction::Create { title, text, board, column, after, place, kind } => {
+                    let action = task::create(&snapshot, task::New { title: title.join(" "), text, board, column, place, kind, after })?;
+                    methods::TeamTaskRequest { terminal, token: std::env::var(moonlet_core::team::TOKEN_ENV).unwrap_or_default(), action }
+                }
             };
             let result: serde_json::Value = c.request(methods::TEAM_TASK_REQUEST, request).await.map_err(plain)?;
             println!("{}", serde_json::to_string_pretty(&result)?);
+        }
+        Cmd::Channel { action } => {
+            let Some(terminal) = terminal_from_env() else {
+                bail!("moonlet channel runs inside a teammate's chat");
+            };
+            let mut c = connect(&socket).await?;
+            let token = std::env::var(moonlet_core::team::TOKEN_ENV).unwrap_or_default();
+            match action {
+                ChannelAction::Post { channel, kind, to, option, file, text } => {
+                    let kind = kind.map(|k| serde_json::from_value::<moonlet_proto::types::PostKind>(serde_json::Value::String(k.trim().to_lowercase()))).transpose().map_err(|_| anyhow::anyhow!("--type is ask, handoff, decision, blocker or done"))?;
+                    let req = methods::ChannelTeammatePost { terminal, token, channel, text: text.join(" "), kind, to, options: option, files: vec![] };
+                    let req = methods::ChannelTeammatePost { files: send_files(&mut c, terminal, &req.token, &req.channel, &file).await?, ..req };
+                    let post: moonlet_proto::types::Post = c.request(methods::CHANNEL_TEAMMATE_POST, req).await.map_err(plain)?;
+                    println!("Posted (post {}, id {}).", post.seq, post.id);
+                }
+                ChannelAction::Answer { channel, post, option, text } => {
+                    let text = Some(text.join(" ")).filter(|t| !t.trim().is_empty());
+                    let req = methods::ChannelTeammateAnswer { terminal, token, channel, post, option, text };
+                    let done: moonlet_proto::types::Post = c.request(methods::CHANNEL_TEAMMATE_ANSWER, req).await.map_err(plain)?;
+                    println!("Answered post {}.", done.seq);
+                }
+                ChannelAction::Read { channel, since } => {
+                    let req = methods::ChannelTeammateRead { terminal, token, channel, since };
+                    let posts: Vec<String> = c.request(methods::CHANNEL_TEAMMATE_READ, req).await.map_err(plain)?;
+                    if posts.is_empty() {
+                        println!("No posts.");
+                    } else {
+                        println!("{}", posts.join("\n\n"));
+                    }
+                }
+                ChannelAction::Create { name, projects, goal, teammates, task } => {
+                    let projects = projects.into_iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+                    let teammates = teammates.into_iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+                    let req = methods::ChannelTeammateCreate { terminal, token, name, projects, goal, teammates, task };
+                    let made: moonlet_proto::types::Channel = c.request(methods::CHANNEL_TEAMMATE_CREATE, req).await.map_err(plain)?;
+                    println!("Created #{}.", made.slug);
+                }
+            }
         }
         Cmd::Team { action } => {
             let Some(terminal) = terminal_from_env() else {
@@ -1463,6 +1590,38 @@ async fn run(cmd: Cmd, socket: PathBuf) -> Result<()> {
 }
 
 /// The session's agent: its first structured agent terminal.
+/// Sends files `paths` for a post in channel `channel` from a teammate's
+/// chat (X145), in parts: this process reads them, never the daemon.
+async fn send_files(c: &mut Client, terminal: TerminalId, token: &str, channel: &str, paths: &[PathBuf]) -> Result<Vec<methods::ChannelFileRef>> {
+    use moonlet_core::channel_files::{FILE_MAX, send_parts};
+    if paths.len() > moonlet_core::channels::FILES_PER_POST {
+        bail!("a post has at most {} files", moonlet_core::channels::FILES_PER_POST);
+    }
+    let mut refs = Vec::new();
+    for path in paths {
+        let size = std::fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?.len();
+        if size > FILE_MAX {
+            bail!("{} is over 25 MB", path.display());
+        }
+        let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).with_context(|| format!("{} has no file name", path.display()))?;
+        let sha256 = moonlet_core::hash::sha256_hex(&bytes);
+        let token = token.to_string();
+        let req = methods::ChannelTeammateUpload { terminal, token: token.clone(), channel: channel.to_string(), name: name.clone(), size: bytes.len() as u64, sha256: sha256.clone() };
+        let begun: methods::ChannelUploadBegun = c.request(methods::CHANNEL_TEAMMATE_UPLOAD_BEGIN, req).await.map_err(plain)?;
+        if let Some(upload) = begun.upload {
+            for (offset, data) in send_parts(&bytes) {
+                let part = methods::ChannelTeammateUploadPart { terminal, token: token.clone(), upload: upload.clone(), offset, data };
+                let _: serde_json::Value = c.request(methods::CHANNEL_TEAMMATE_UPLOAD_PART, part).await.map_err(plain)?;
+            }
+            let done = methods::ChannelTeammateUploadId { terminal, token, upload };
+            let _: moonlet_proto::types::ChannelFile = c.request(methods::CHANNEL_TEAMMATE_UPLOAD_FINISH, done).await.map_err(plain)?;
+        }
+        refs.push(methods::ChannelFileRef { sha256, name });
+    }
+    Ok(refs)
+}
+
 async fn session_agent(c: &mut Client, id: &str) -> Result<TerminalId> {
     let sessions: Vec<Session> = c.request(methods::SESSION_LIST, ()).await?;
     let s = sessions

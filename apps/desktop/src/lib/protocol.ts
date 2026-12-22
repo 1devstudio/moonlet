@@ -811,6 +811,8 @@ export interface Session {
   spawned_by?: string | null;
   /** The teammate whose chat started this one (X127). */
   teammate?: string | null;
+  /** The channel whose channel chat started it, or whose session did (X145). */
+  channel?: string | null;
   /** The teammate the user took this session over from (X131). */
   taken_from?: string | null;
   /** The tracker issue linked by hand or started from (X46). */
@@ -1236,6 +1238,179 @@ export interface TeamAsk {
   answer?: string | null;
   answered_at?: number | null;
 }
+
+/** Who wrote a post or made a channel (X145); moonlet writes system posts, shown as notices. */
+export type Author = { kind: "user" } | { kind: "teammate"; id: string } | { kind: "moonlet" };
+
+/** Why a channel wakes nobody for now (X145): a runaway pause, or the user's Stop. */
+export type ChannelPause = "runaway" | "stopped";
+
+/** A workspace-level conversation about one feature (X145). */
+export interface Channel {
+  id: string;
+  workspace: string;
+  name: string;
+  /** What teammates write it as, without the `#`. */
+  slug: string;
+  /** Project ids, one or more. */
+  projects: string[];
+  goal: string;
+  /** The channel's teammates, by id. */
+  teammates: string[];
+  /** The linked task's key, such as `SAN-3`. */
+  task?: string | null;
+  /** The tasks its teammates made from its chats. */
+  tasks?: ChannelTask[];
+  /** The wiki pages its last close wrote its summary to. */
+  summary_pages?: string[];
+  created_by: Author;
+  created_at: number;
+  state: "active" | "archived";
+  /** When it was archived. */
+  at?: number;
+  /** The sequence number of its last post; 0 with none. */
+  last_seq: number;
+  paused?: ChannelPause | null;
+  /** The sequence number the runaway count starts after. */
+  run_from: number;
+}
+
+export type PostKind = "message" | "ask" | "handoff" | "decision" | "blocker" | "done" | "side_talk" | "system";
+
+/** One entry in a channel's feed (X145). */
+export interface Post {
+  id: string;
+  channel: string;
+  seq: number;
+  author: Author;
+  kind: PostKind;
+  text: string;
+  /** The teammates it is addressed to, by id. */
+  to?: string[];
+  /** An Ask's choices. */
+  options?: string[];
+  /** The channel's teammates it @mentions, by id. */
+  mentions?: string[];
+  /** The task keys it names, such as `SAN-15`. */
+  task_keys?: string[];
+  /** An Ask's or a Blocker's answer, once given. */
+  answer?: Answer | null;
+  /** Where a Decision stands. */
+  decision?: DecisionState | null;
+  /** The files attached to it. */
+  files?: ChannelFile[];
+  at: number;
+}
+
+/** A file attached to a post, stored once by its SHA-256 (X145). */
+export interface ChannelFile {
+  sha256: string;
+  name: string;
+  size: number;
+}
+
+/** The word a channel's row shows (X145). */
+export type ChannelStateWord = "active" | "waiting_on_you" | "done";
+
+/** A channel as its row in a sidebar shows it (X145). */
+export interface ChannelRow extends Channel {
+  state_word?: ChannelStateWord | null;
+  needs_you: boolean;
+  /** Teammates' posts after the user's read position. */
+  unread: number;
+  /** What its sessions wait for the user to allow, oldest first. */
+  permissions?: ChannelPermission[];
+}
+
+/** A request to use a tool that a channel's session waits on the user for (X145). Answered with `chat.permission`. */
+export interface ChannelPermission {
+  session: string;
+  session_name: string;
+  /** The teammate that started the session; absent once the user took it over. */
+  teammate?: string | null;
+  /** The key of the session's task. */
+  task?: string | null;
+  /** The chat that asks. */
+  terminal: number;
+  ask: PermissionAsk;
+}
+
+/** What a channel keeps pinned (X145). The linked task's board state comes from the app's task snapshot. */
+export interface ChannelPinned {
+  goal: string;
+  task?: string | null;
+  /** Recorded Decisions, oldest first. */
+  decisions: Post[];
+  /** Asks and Blockers not answered yet, to the user or to a teammate. */
+  open: Post[];
+  /** What its chats and sessions cost today, in dollars. */
+  spent_today?: number;
+  /** The linked task, then those its teammates made or work on. */
+  tasks?: ChannelTaskRow[];
+}
+
+/** Where the work on a channel's task is (X145), beside its board state. */
+export type WorkState = "waiting" | "ready" | "claimed" | "blocked" | "completed" | "failed" | "canceled";
+
+/** A task a teammate made from its chat in a channel (X145). */
+export interface ChannelTask {
+  /** Its connection and key: `linear:acme SAN-15`. */
+  id: string;
+  title: string;
+  /** The teammate that made it. */
+  owner: string;
+  after?: string[];
+}
+
+export interface ChannelTaskRow {
+  /** Its connection and key, or the key alone when no board has it. */
+  id: string;
+  key: string;
+  title: string;
+  /** The teammate that works on it, else the one that made it. */
+  owner?: string | null;
+  /** The tasks it waits for, by id. */
+  after?: string[];
+  state: WorkState;
+  /** The channel's session on it. */
+  session?: string | null;
+}
+
+/** A workspace's daily digest of its channels (X145), made at 8:00. */
+export interface ChannelDigest {
+  workspace: string;
+  /** The day it was made for, as `2026-12-21`. */
+  day: string;
+  at: number;
+  /** One per channel active, created or closed since the last digest. */
+  lines: { channel: string; slug: string; text: string }[];
+  /** What its channels cost the day before, in dollars, and how many of them cost anything. */
+  spent?: number;
+  spent_in?: number;
+}
+
+/** What `channel.close` returns (X145). */
+export interface ChannelClosed {
+  channel: Channel;
+  /** The wiki pages written, such as `projects/jaunt/board-search.md`. */
+  pages: string[];
+  /** The channel's projects whose name cannot be a wiki folder's: their wiki got no page. */
+  skipped: string[];
+}
+
+/** How an Ask or a Blocker was answered (X145): one of its options, or text. */
+export interface Answer {
+  by: Author;
+  option?: string | null;
+  text?: string | null;
+  at: number;
+}
+
+/** A teammate's Decision is proposed until the user records or rejects it (X145). */
+export type DecisionState =
+  | { state: "proposed" }
+  | { state: "recorded"; by: Author; at: number }
+  | { state: "rejected"; by: Author; at: number };
 
 /** `team.hire`. */
 export interface TeamHire {
@@ -1971,6 +2146,25 @@ export const M = {
   teamLetGo: "team.let_go",
   teamChat: "team.chat",
   teamAsks: "team.asks",
+  channelList: "channel.list",
+  channelCreate: "channel.create",
+  channelRead: "channel.read",
+  channelPost: "channel.post",
+  channelAnswer: "channel.answer",
+  channelDecide: "channel.decide",
+  channelPinned: "channel.pinned",
+  channelStop: "channel.stop",
+  channelResume: "channel.resume",
+  channelDigest: "channel.digest",
+  channelSummary: "channel.summary",
+  channelClose: "channel.close",
+  channelReopen: "channel.reopen",
+  channelUpdate: "channel.update",
+  channelMarkRead: "channel.mark_read",
+  channelUploadBegin: "channel.upload_begin",
+  channelUploadPart: "channel.upload_part",
+  channelUploadFinish: "channel.upload_finish",
+  channelAttachment: "channel.attachment",
   teamActivity: "team.activity",
   teamQueueCancel: "team.queue_cancel",
   teamMemory: "team.memory",
@@ -2156,6 +2350,8 @@ export const EV = {
   sessionsChanged: "sessions.changed",
   workspacesChanged: "workspaces.changed",
   teamChanged: "team.changed",
+  channelChanged: "channel.changed",
+  channelPost: "channel.post",
   accountInfo: "account.info",
   sectionsChanged: "sections.changed",
   profilesChanged: "profiles.changed",

@@ -8,6 +8,8 @@ pub mod autofix;
 pub mod app_token;
 pub mod artifact;
 pub mod bundle;
+pub mod channel_files;
+pub mod channels;
 pub mod chat;
 pub mod claude_settings;
 pub mod power_settings;

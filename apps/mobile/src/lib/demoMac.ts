@@ -3,10 +3,12 @@
 // send after them. Approving an ask or sending a message plays a short
 // canned turn. Nothing here reaches the network.
 
+import { channelSlug } from "@desktop/lib/channels";
+import { demoDigest, demoMade, demoPinned, demoRows, demoSummary } from "./demoChannels";
 import { withStatus } from "@desktop/lib/boardColumns";
 import { taskId } from "@desktop/lib/tasks";
 import type { TaskAction } from "@desktop/lib/tasksRelay";
-import { EV, type ChatItem, type ChatState, type FileChange, type GitStatus, type MemoryFile, type MemoryHit, type MemoryOverview, type Session, type TeamHire, type Teammate, type TerminalInfo, type WikiHits, type WikiList, type WikiText } from "@desktop/lib/protocol";
+import { EV, type ChatItem, type ChatState, type FileChange, type GitStatus, type MemoryFile, type MemoryHit, type MemoryOverview, type Session, type TeamHire, type ChannelPermission, type Post, type Teammate, type TerminalInfo, type WikiHits, type WikiList, type WikiText } from "@desktop/lib/protocol";
 import { type TeamPatch, nextColor } from "@desktop/lib/team";
 import { MEMORY_LIMIT, charCount, editable, fits } from "@desktop/lib/teamMemory";
 import type { HostEntry } from "./app";
@@ -177,6 +179,55 @@ export class DemoMac {
         return { open: true };
       case "tasks.request":
         return this.taskRequest(host, h, p.workspace as string, p.action as TaskAction);
+      case "channel.list":
+        return demoRows(h.channels, (id) => this.channelAsks(h, id));
+      case "channel.pinned":
+        return demoPinned(h.channels, p.id as string, this.channelAsks(h, p.id as string));
+      case "channel.create": {
+        const c = demoMade(h.channels, p as unknown as Parameters<typeof demoMade>[1], Date.now());
+        if (!c) throw new DemoError("failed", `This workspace has a channel #${channelSlug(p.name as string)} already`);
+        h.channels.channels.push(c);
+        this.emit(host, EV.channelChanged, { id: c.id });
+        return c;
+      }
+      case "channel.digest":
+        return demoDigest(h.channels, p.workspace as string, Date.now());
+      case "channel.summary":
+        return demoSummary(h.channels, p.id as string, h.team.find((t) => t.id === p.rewrite_with)?.name ?? null);
+      case "channel.close":
+        return this.closeChannel(host, h, p.id as string, p.summary as string);
+      case "channel.reopen":
+        h.channels.channels = h.channels.channels.map((c) => (c.id === p.id ? { ...c, state: "active", at: undefined } : c));
+        this.emit(host, EV.channelChanged, { id: p.id });
+        return null;
+      case "channel.update":
+        return this.updateChannel(host, h, p as { id: string; name?: string; goal?: string; teammates?: string[] });
+      case "channel.read":
+        return h.channels.posts
+          .filter((x) => x.channel === p.id && (!p.before || x.seq < (p.before as number)) && (!p.kinds || (p.kinds as string[]).includes(x.kind)))
+          .slice(-((p.limit as number | undefined) ?? 50));
+      case "channel.mark_read":
+        h.channels.read[p.id as string] = p.seq as number;
+        this.emit(host, EV.channelChanged, { id: p.id });
+        return {};
+      case "channel.post":
+        return this.channelPost(host, h, p.id as string, { author: { kind: "user" }, kind: "message", text: p.text as string, files: ((p.files as { sha256: string; name: string }[] | undefined) ?? []).map((f) => ({ ...f, size: this.files.get(f.sha256)?.length ?? 0 })) });
+      case "channel.upload_begin":
+        this.files.set(p.sha256 as string, "");
+        return { upload: p.sha256, have: false };
+      case "channel.upload_part":
+        this.files.set(p.upload as string, this.files.get(p.upload as string) + atob(p.data as string));
+        return { received: this.files.get(p.upload as string)!.length };
+      case "channel.upload_finish":
+        return { sha256: p.upload, size: this.files.get(p.upload as string)!.length };
+      case "channel.attachment": {
+        const bytes = this.files.get(p.sha256 as string) ?? "";
+        return { data: btoa(bytes.slice(p.offset as number, (p.offset as number) + 4 * 1024 * 1024)), size: bytes.length };
+      }
+      case "channel.answer":
+        return this.channelChange(host, h, p.post as string, { answer: { by: { kind: "user" }, option: p.option as string | undefined, text: p.text as string | undefined, at: Date.now() } });
+      case "channel.decide":
+        return this.channelChange(host, h, p.post as string, { decision: { state: p.approve ? "recorded" : "rejected", at: Date.now() } as Post["decision"] });
       case "team.list":
         return h.team;
       case "team.asks":
@@ -225,6 +276,60 @@ export class DemoMac {
       default:
         throw new DemoError("unknown_method", `unknown method: ${method}`);
     }
+  }
+
+  /** What the channel's sessions wait for the user to allow. */
+  private channelAsks(h: DemoHost, channel: string): ChannelPermission[] {
+    return h.sessions
+      .filter((s) => s.channel === channel)
+      .flatMap((s) => s.terminals.flatMap((t) => (h.chats[t]?.pending ?? []).map((ask) => ({ session: s.id, session_name: s.name, teammate: s.teammate, task: s.task?.key, terminal: t, ask }))));
+  }
+
+  private updateChannel(host: string, h: DemoHost, p: { id: string; name?: string; goal?: string; teammates?: string[] }) {
+    const had = h.channels.channels.find((c) => c.id === p.id);
+    if (!had) throw new DemoError("failed", `no channel ${p.id}`);
+    const slug = p.name === undefined ? had.slug : channelSlug(p.name);
+    if (h.channels.channels.some((c) => c !== had && c.workspace === had.workspace && c.slug === slug)) throw new DemoError("failed", `This workspace has a channel #${slug} already`);
+    const c = { ...had, slug, name: p.name ?? had.name, goal: p.goal ?? had.goal, teammates: p.teammates ?? had.teammates };
+    h.channels.channels = h.channels.channels.map((x) => (x === had ? c : x));
+    for (const id of had.teammates.filter((t) => !c.teammates.includes(t))) {
+      this.channelPost(host, h, c.id, { author: { kind: "moonlet" }, kind: "system", text: `${h.team.find((t) => t.id === id)?.name ?? "A teammate"} left the channel.` });
+    }
+    this.emit(host, EV.channelChanged, { id: p.id });
+    return c;
+  }
+
+  private closeChannel(host: string, h: DemoHost, id: string, summary: string) {
+    const had = h.channels.channels.find((c) => c.id === id)!;
+    const pages = had.projects.flatMap((pid) => h.projects.find((x) => x.id === pid)?.name ?? []).map((name) => `projects/${name}/${had.slug}.md`);
+    const channel = { ...had, state: "archived" as const, at: Date.now(), summary_pages: pages };
+    h.channels.channels = h.channels.channels.map((c) => (c.id === id ? channel : c));
+    const kept = (h.wiki[channel.workspace] ?? []).filter((w) => !pages.includes(w.path));
+    h.wiki[channel.workspace] = [...kept, ...pages.map((path) => ({ path, text: summary, changed: Date.now() }))];
+    this.emit(host, EV.channelChanged, { id });
+    return { channel, pages, skipped: [] };
+  }
+
+  /** The bytes of files attached in the demo, by hash. */
+  private files = new Map<string, string>();
+
+  private channelPost(host: string, h: DemoHost, id: string, said: Pick<Post, "author" | "kind" | "text" | "files">): Post {
+    const c = h.channels.channels.find((x) => x.id === id);
+    if (!c) throw new DemoError("failed", `no channel ${id}`);
+    c.last_seq++;
+    const post: Post = { id: `demo-said-${++this.ids}`, channel: id, seq: c.last_seq, ...said, at: Date.now() };
+    h.channels.posts = [...h.channels.posts, post];
+    this.emit(host, EV.channelPost, { post });
+    return post;
+  }
+
+  private channelChange(host: string, h: DemoHost, id: string, change: Partial<Post>): Post {
+    const had = h.channels.posts.find((x) => x.id === id);
+    if (!had) throw new DemoError("failed", `no post ${id}`);
+    const post = { ...had, ...change };
+    h.channels.posts = h.channels.posts.map((x) => (x.id === id ? post : x));
+    this.emit(host, EV.channelPost, { post });
+    return post;
   }
 
   private teammate(h: DemoHost, id: string): Teammate {
@@ -388,8 +493,16 @@ export class DemoMac {
     const ask = st.pending.find((a) => a.id === askId);
     if (!ask) throw new DemoError("not_found", "That request was already answered.");
     const pending = st.pending.filter((a) => a.id !== askId);
+    const said =
+      ask.id === "demo-ask-migrate"
+        ? { denied: "Okay, staging stays as it is. Tell me when I may run the migration.", output: "Applied 0042_task_title_index in 38s", done: "The title index is on staging." }
+        : { denied: "Okay, I won't add the package. Tell me how you'd like the switch built instead.", output: "Packages: +2\n+ @radix-ui/react-switch 1.2.5\nDone in 1.8s", done: "Added `@radix-ui/react-switch`. Settings › Appearance now has a Dark mode switch, saved with the other settings." };
+    // The channel of its session waits for the user no more.
+    const channel = h.sessions.find((x) => x.terminals.includes(id))?.channel;
+    h.chats[id] = { ...st, pending };
+    if (channel) this.emit(host, EV.channelChanged, { id: channel });
     if (decision === "deny") {
-      this.addItem(host, h, id, { kind: "assistant", text: "Okay, I won't add the package. Tell me how you'd like the switch built instead." }, { pending, status: "idle", turn_started_at: null });
+      this.addItem(host, h, id, { kind: "assistant", text: said.denied }, { pending, status: "idle", turn_started_at: null });
       this.setAgent(host, h, id, "idle");
       return true;
     }
@@ -399,14 +512,14 @@ export class DemoMac {
     this.setChat(host, h, id, { status: "working" });
     this.setAgent(host, h, id, "working", `Running ${ask.summary}`);
     setTimeout(() => {
-      this.replaceItem(host, h, id, { ...running, tool: { ...running.tool!, status: "ok", output: "Packages: +2\n+ @radix-ui/react-switch 1.2.5\nDone in 1.8s" } });
+      this.replaceItem(host, h, id, { ...running, tool: { ...running.tool!, status: "ok", output: said.output } });
       setTimeout(() => {
         const started = this.chat(h, id).turn_started_at ?? Date.now();
         this.addItem(
           host,
           h,
           id,
-          { kind: "assistant", text: "Added `@radix-ui/react-switch`. Settings › Appearance now has a Dark mode switch, saved with the other settings.", turn: { started_at: started, ended_at: Date.now() } },
+          { kind: "assistant", text: said.done, turn: { started_at: started, ended_at: Date.now() } },
           { status: "done", turn_started_at: null },
         );
         this.setAgent(host, h, id, "done");
