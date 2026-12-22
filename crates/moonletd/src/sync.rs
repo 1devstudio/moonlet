@@ -1512,16 +1512,20 @@ impl LiveCopies {
         object_ids(&[&req.tree, &req.base, &req.head])?;
         let copy = req.copy.clone();
         let before = self.states.lock().unwrap().get(&copy).cloned();
+        let started = std::time::Instant::now();
         let r = self.update_files(req, pack).await;
+        let took = started.elapsed();
         match &r {
             Err(e) if e.code == "busy" => {
+                tracing::debug!(copy = %copy, ?took, "update busy, again in {RETRY_AFTER:?}: {}", e.message);
                 let me = self.clone();
                 tokio::spawn(async move {
                     tokio::time::sleep(RETRY_AFTER).await;
                     me.ask_again(&copy).await;
                 });
             }
-            Err(_) => {
+            Err(e) => {
+                tracing::debug!(copy = %copy, ?took, "update failed: {}", e.message);
                 let syncing = matches!(
                     self.states.lock().unwrap().get(&copy),
                     Some(CopyState::Syncing { .. })
@@ -1530,16 +1534,18 @@ impl LiveCopies {
                     self.set_state(&copy, before.unwrap_or(CopyState::InSync));
                 }
             }
-            Ok(_) => {}
+            Ok((_, outcome)) => tracing::debug!(copy = %copy, ?took, "update {outcome}"),
         }
-        r
+        r.map(|(updated, _)| updated)
     }
 
+    /// [`Self::update`]'s work, with what became of the update, for its
+    /// log line.
     async fn update_files(
         self: &Arc<Self>,
         req: SyncUpdate,
         pack: Option<Vec<u8>>,
-    ) -> Result<SyncUpdated, RpcError> {
+    ) -> Result<(SyncUpdated, &'static str), RpcError> {
         let lock = self.lock(&req.copy);
         // A routing copy offers nothing: its fence waits for a reset after
         // the last run to finish, rather than finding it half done (X62).
@@ -1550,10 +1556,11 @@ impl LiveCopies {
         // reconciled with the session as it is then, brings its changes.
         let Ok(_one) = held else {
             self.offer_later(&req.copy);
-            return Ok(SyncUpdated {
+            let updated = SyncUpdated {
                 applied: false,
                 tree: None,
-            });
+            };
+            return Ok((updated, "turned down: an offer is under way, offered after it"));
         };
         let k = self
             .kept(&req.copy)
@@ -1564,7 +1571,7 @@ impl LiveCopies {
         };
         if let Some(off) = &req.off_branch {
             self.session_off_branch(&k, off);
-            return Ok(not_applied);
+            return Ok((not_applied, "not applied: the session is off its branch"));
         }
         if let Some(reason) = &k.paused {
             if k.branch_pause != Some(Side::Session) {
@@ -1575,10 +1582,10 @@ impl LiveCopies {
         }
         let path = PathBuf::from(&k.path);
         if self.gone(&path) {
-            return Ok(not_applied);
+            return Ok((not_applied, "not applied: the copy's folder is gone"));
         }
         if !self.on_branch(&k, &path).await? {
-            return Ok(not_applied);
+            return Ok((not_applied, "not applied: the copy is off its branch"));
         }
         // This Mac's base, even when the central host's differs: a reply it
         // never got leaves it at the one before.
@@ -1598,10 +1605,11 @@ impl LiveCopies {
             if local.tree != base {
                 // Changed here since the base: the central host decides.
                 self.offer_later(&req.copy);
-                return Ok(SyncUpdated {
+                let updated = SyncUpdated {
                     applied: false,
                     tree: Some(local.tree),
-                });
+                };
+                return Ok((updated, "turned down: the copy changed since its base, offered later"));
             }
             if req.tree != local.tree {
                 let files = changed_paths(&repo, &local.tree, &req.tree).await;
@@ -1634,10 +1642,11 @@ impl LiveCopies {
             }
             self.set_state(&req.copy, CopyState::InSync);
             self.changed(&req.copy);
-            return Ok(SyncUpdated {
+            let updated = SyncUpdated {
                 applied: true,
                 tree: Some(req.tree),
-            });
+            };
+            return Ok((updated, "applied"));
         }
         Err(RpcError::new("busy", "the copy kept changing"))
     }
