@@ -3784,6 +3784,11 @@ impl SessionManager {
         // a session archived before X86 kept none, and gets one tab.
         let chats = self.chats.get().map(|c| c.unarchive(id)).unwrap_or_default();
         let mut started = chats.len();
+        // What they cost before is counted already (X132).
+        if let (Some(teammate), Some(all)) = (&ws.teammate, self.chats.get()) {
+            let costs = chats.iter().filter_map(|c| Some((c.to_string(), all.state(*c).ok()?.cost_usd))).collect();
+            self.team.spend_seen(teammate, costs)?;
+        }
         if !chats.is_empty() {
             self.mutate(|st| {
                 if let Some(w) = st.sessions.iter_mut().find(|w| w.id == id) {
@@ -8367,6 +8372,34 @@ done
         mgr.take_over_session(&first.id).unwrap();
         let started = mgr.start_queued(bin).await;
         assert_eq!(started.iter().map(|s| (s.name.as_str(), s.mode.as_deref())).collect::<Vec<_>>(), [("Second", Some("plan"))]);
+    }
+
+    /// X132: a teammate's session restored after its archive costs the
+    /// teammate nothing until it works again.
+    #[tokio::test]
+    async fn a_restored_session_costs_its_teammate_nothing_again() {
+        let (repo, _home, mgr, chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let t = mgr.hire_teammate(TeamHire { workspace: ws, name: "Mira".into(), role: "CTO".into(), ..Default::default() }).unwrap();
+        let chat = mgr.teammate_chat(&t.id, Path::new("/opt/moonlet")).unwrap();
+        let mut req = spawn_req(&r.id, "Search", None, Some(chat));
+        req.agent = Some("claude".into());
+        req.prompt = Some("hi".into());
+        let s = mgr.create_session(req).await.unwrap();
+        // Each fake agent's turn costs $0.01.
+        for t in [chat, s.terminals[0]] {
+            wait_until("the turn never ended", || chats.state(t).is_ok_and(|st| st.status == "done")).await;
+        }
+        let spent = || {
+            mgr.sample_team_spend();
+            mgr.team.get(&t.id).unwrap().spent_today
+        };
+        assert_eq!(spent(), 0.02);
+        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: true, delete_branch: false, delete_remote: false }).await.unwrap();
+        assert_eq!(spent(), 0.02);
+        mgr.unarchive(&s.id).await.unwrap();
+        assert_eq!(spent(), 0.02);
     }
 
     /// X132: at its daily limit a teammate is stopped: it starts no session
