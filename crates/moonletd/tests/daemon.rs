@@ -7451,6 +7451,18 @@ async fn pid_in(file: &std::path::Path) -> u32 {
     panic!("nothing wrote {}", file.display());
 }
 
+/// Waits until process `pid` goes by `name`: a shell's `$!` is its fork, under
+/// the shell's own name, until that execs what it was told to run.
+async fn until_named(pid: u32, name: &str) {
+    for _ in 0..100 {
+        if moonlet_core::process::name(pid).as_deref() == Some(name) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("process {pid} is {:?}, not {name}", moonlet_core::process::name(pid));
+}
+
 /// SIGKILLs a process the test started when the test ends, passed or not.
 struct Reap(u32);
 
@@ -7528,6 +7540,7 @@ async fn leftovers_in_a_sessions_worktree_are_listed_apart_and_stopped_only_by_p
     let out = Command::new("/bin/sh").args(["-c", "/bin/sleep 61 >/dev/null 2>&1 & echo $!"]).current_dir(&ws.path).output().unwrap();
     let orphan: u32 = String::from_utf8(out.stdout).unwrap().trim().parse().unwrap();
     let _reap = Reap(orphan);
+    until_named(orphan, "sleep").await;
     // In the worktree too, but its parent is this test, not launchd.
     let mut outsider = Command::new("/bin/sleep").arg("62").current_dir(&ws.path).spawn().unwrap();
     let _reap_outsider = Reap(outsider.id());
