@@ -2,7 +2,7 @@
 // row says comes from the desktop's `lib/channels`; this adds what only the
 // phone decides.
 import { channelRowView, sidebarChannels } from "@desktop/lib/channels";
-import type { ChannelRow, Post, PostKind, Project } from "@desktop/lib/protocol";
+import type { ChannelPermission, ChannelPinned, ChannelRow, Post, PostKind, Project } from "@desktop/lib/protocol";
 import { type WorkspaceRef, isShown } from "@desktop/lib/workspaces";
 
 export interface PhoneChannel {
@@ -78,4 +78,27 @@ export function postHead(p: Post, nameOf: (id: string) => string): { type: strin
   const asksUser = (p.kind === "ask" || p.kind === "blocker") && !mine;
   const to = p.to?.length ? `to ${p.to.map(nameOf).join(", ")}` : asksUser ? "to you" : "";
   return { type, who, to, label: `${type || "Message"} by ${mine ? "you" : who}: ${p.text}` };
+}
+
+/** The row under the nav bar that opens the pinned sheet. */
+export function summaryRow(p: Pick<ChannelPinned, "goal" | "decisions" | "open" | "tasks">): string {
+  const n = p.decisions.length;
+  const tasks = p.tasks ?? [];
+  const nothing = n === 0 && p.open.length === 0 && tasks.length === 0;
+  return [
+    "Goal",
+    n === 0 ? "no decisions" : `${n} ${n === 1 ? "decision" : "decisions"}`,
+    !nothing && `${p.open.length} open`,
+    tasks.length ? `${tasks.filter((t) => t.state === "completed").length}/${tasks.length} tasks` : "no tasks yet",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** What a task's session waits for the user to allow, with the whole command: `summary` may cut it. */
+export function taskAsk(c: Pick<ChannelRow, "permissions">, session: string | null): (ChannelPermission & { command: string }) | null {
+  const p = session ? c.permissions?.find((x) => x.session === session) : undefined;
+  if (!p) return null;
+  const input = p.ask.input as { command?: unknown } | null;
+  return { ...p, command: typeof input?.command === "string" ? input.command : p.ask.summary };
 }

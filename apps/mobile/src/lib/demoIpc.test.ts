@@ -42,7 +42,7 @@ describe("installDemo (X123)", () => {
     const hosts = await invoke<{ label: string }[]>("host_list");
     expect(hosts.map((h) => h.label)).toEqual(["Demo Mac", "build-box"]);
     const sessions = await rpc<Session[]>("demo-mac", "session.list");
-    expect(sessions.map((s) => s.name)).toEqual(["Fix checkout total rounding", "Add dark mode to settings", "Upgrade to React 19", "Write the returns guide"]);
+    expect(sessions.map((s) => s.name)).toEqual(["Fix checkout total rounding", "Add dark mode to settings", "Upgrade to React 19", "Write the returns guide", "Search API"]);
     expect(core).toEqual([]);
   });
 

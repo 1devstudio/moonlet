@@ -2,7 +2,7 @@
 // of the channels opened, kept current by the host's events.
 import { create } from "zustand";
 import { rpc } from "@desktop/lib/daemon";
-import { type ChannelRow, EV, M, type Post } from "@desktop/lib/protocol";
+import { type ChannelPinned, type ChannelRow, EV, M, type Post } from "@desktop/lib/protocol";
 import { readStored, writeStored } from "@desktop/lib/storage";
 
 interface ChannelData {
@@ -10,9 +10,11 @@ interface ChannelData {
   rows: Record<string, ChannelRow[] | undefined>;
   /** Oldest first, by `host:id`. */
   posts: Record<string, Post[]>;
+  /** What each channel opened keeps pinned, by `host/id`. */
+  pinned: Record<string, ChannelPinned>;
 }
 
-export const useChannelData = create<ChannelData>(() => ({ rows: {}, posts: {} }));
+export const useChannelData = create<ChannelData>(() => ({ rows: {}, posts: {}, pinned: {} }));
 
 /** How many posts opening a channel reads. */
 const PAGE = 100;
@@ -45,15 +47,23 @@ export async function openPosts(host: string, id: string) {
   addPosts(key, await rpc<Post[]>(host, M.channelRead, { id, limit: PAGE }), false);
 }
 
+export async function loadPinned(host: string, id: string) {
+  const pinned = await rpc<ChannelPinned>(host, M.channelPinned, { id });
+  useChannelData.setState((s) => ({ pinned: { ...s.pinned, [`${host}/${id}`]: pinned } }));
+}
+
 /** Takes in a host's event; any but a channel's changes nothing. */
 export function channelEvent(host: string, name: string, data: unknown) {
   if (name !== EV.channelPost && name !== EV.channelChanged) return;
   const p = name === EV.channelPost ? (data as { post?: Post } | null)?.post : undefined;
   const key = p && `${host}:${p.channel}`;
   if (p && key && useChannelData.getState().posts[key]) addPosts(key, [p], true);
+  const id = p?.channel ?? (data as { id?: string } | null)?.id;
+  if (id && useChannelData.getState().pinned[`${host}/${id}`]) void loadPinned(host, id).catch(() => {});
   void loadChannels(host);
 }
 
+export const setGoal = (host: string, id: string, goal: string) => rpc(host, M.channelUpdate, { id, goal: goal.trim() });
 export const markRead = (host: string, id: string, seq: number) => rpc(host, M.channelMarkRead, { id, seq }).catch(() => {});
 export const sendPost = (host: string, id: string, text: string) => rpc<Post>(host, M.channelPost, { id, text });
 export const stopChannel = (host: string, id: string) => rpc(host, M.channelStop, { id });

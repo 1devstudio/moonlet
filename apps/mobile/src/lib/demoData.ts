@@ -425,7 +425,7 @@ function task(now: number, key: string, title: string, state: string, column: Ta
     labels: [],
     description: "",
     updatedMs: now - 30 * MIN,
-    tracker: { id: `id-${key}`, state, source: "SHOP" },
+    tracker: { id: `id-${key}`, state: COLUMNS.find((c) => c.statuses.includes(state))?.name ?? state, statusId: state, source: "SHOP" },
     mine: true,
     ...o,
   };
@@ -438,6 +438,10 @@ function board(now: number): TaskSnapshot {
     task(now, "SHOP-198", "Upgrade to React 19", "s-review", "in_review"),
     task(now, "SHOP-219", "Show delivery dates on the product page", "s-todo", "todo", { priority: 1 }),
     task(now, "SHOP-221", "Saved carts for signed-out shoppers", "s-todo", "todo", { assignees: [], mine: false }),
+    task(now, "SHOP-224", "Search the board", "s-todo", "todo", { description: "Find any task from the phone: titles first." }),
+    task(now, "SHOP-226", "Index task titles on the host", "s-progress", "in_progress", { description: "Build a title index on the host, so the phone asks it. Keep it fresh on every board sync." }),
+    task(now, "SHOP-227", "Test a board of 500 tasks", "s-todo", "todo", { assignees: [], mine: false }),
+    task(now, "SHOP-225", "Rank titles first", "s-done", "done"),
     task(now, "SHOP-190", "Faster search suggestions", "s-done", "done"),
   ];
   return {
@@ -488,6 +492,13 @@ export function demoWorld(now: number): Record<string, DemoHost> {
   });
   const react = session(now, "react-19", storefront, "Upgrade to React 19", "shop-198-react-19", { terminals: [4], pr: 128, teammate: "demo-mira", created_at: now - 5 * 60 * MIN });
   const guide = session(now, "docs-guide", docs, "Write the returns guide", "returns-guide", { terminals: [5], workspace_id: "acme", created_at: now - 26 * 60 * MIN });
+  const search = session(now, "search-api", storefront, "Search API", "shop-226-title-index", {
+    terminals: [30],
+    task: { connection: LINEAR, key: "SHOP-226", url: "https://linear.app/acme/issue/SHOP-226" },
+    teammate: "demo-mira",
+    channel: "demo-board-search",
+    created_at: now - 15 * MIN,
+  });
   const nightly = session(now, "nightly-import", pipeline, "Skip empty order exports", "skip-empty-exports", { terminals: [11], workspace_id: "data", created_at: now - 90 * MIN });
 
   const t0 = now - 6 * MIN;
@@ -530,6 +541,26 @@ export function demoWorld(now: number): Record<string, DemoHost> {
     { turn_started_at: d0 },
   );
 
+  const s0 = now - 12 * MIN;
+  const searchChat = chatState(
+    [
+      item(s0, "user", "Index task titles on the host, so the phone can ask it (SHOP-226)."),
+      item(s0 + 60_000, "assistant", "The index is a migration on the tasks table. I'll run it on staging before I open the PR."),
+    ],
+    "blocked",
+    [
+      {
+        id: "demo-ask-migrate",
+        tool: "Bash",
+        summary: "pnpm db:migrate --env staging",
+        input: { command: "pnpm db:migrate --env staging", description: "Run the migration on staging" },
+        reason: "Adds a title index to the tasks table. About 40 s.",
+        can_always: true,
+        asked_at: now - 4 * MIN,
+      },
+    ],
+    { turn_started_at: s0 },
+  );
   const r0 = now - 3 * 60 * MIN;
   const reactChat = chatState(
     [
@@ -639,7 +670,7 @@ export function demoWorld(now: number): Record<string, DemoHost> {
     workspaces: [ws("personal", "Personal", "clay", ["shop"]), ws("acme", "Acme", "blue", ["acme-docs"])],
     sections: [section("shop", "Shop", ["storefront"]), section("acme-docs", "Docs", ["docs-site"])],
     projects: [storefront, docs],
-    sessions: [rounding, dark, react, guide],
+    sessions: [rounding, dark, react, guide, search],
     ...team,
     wiki: { personal: demoWiki(now) },
     wikiCopies: { personal: demoWikiCopies(now) },
@@ -651,9 +682,10 @@ export function demoWorld(now: number): Record<string, DemoHost> {
       terminal(now, 2, rounding, { kind: "shell", title: "zsh", command: ["/bin/zsh"], agent: undefined, chat: undefined, agent_state: "idle", prompt: true }),
       terminal(now, 3, dark, { agent_state: "blocked", agent_message: "Wants to run pnpm add @radix-ui/react-switch" }),
       terminal(now, 4, react, { agent_state: "done", last_output_at: now - 2 * 60 * MIN }),
+      terminal(now, 30, search, { agent_state: "blocked", agent_message: "Wants to run pnpm db:migrate --env staging" }),
       terminal(now, 5, guide, { agent_state: "idle", last_output_at: now - 24 * 60 * MIN }),
     ],
-    chats: { 1: roundingChat, 3: darkChat, 4: reactChat, 5: guideChat, ...team.chats },
+    chats: { 1: roundingChat, 3: darkChat, 4: reactChat, 5: guideChat, 30: searchChat, ...team.chats },
     files: {
       [rounding.id]: [
         { path: "src/checkout/total.ts", status: "modified", staged: false, diff: ROUNDING_DIFF },
@@ -666,6 +698,7 @@ export function demoWorld(now: number): Record<string, DemoHost> {
         { path: "src/components/Field.tsx", status: "modified", staged: true, diff: REACT_REF },
       ],
       [guide.id]: [],
+      [search.id]: [],
     },
     commits: {
       [react.id]: [

@@ -3,14 +3,14 @@ import type { Post } from "@desktop/lib/protocol";
 
 const rpc = vi.hoisted(() => vi.fn());
 vi.mock("@desktop/lib/daemon", () => ({ rpc }));
-const { channelEvent, loadChannels, openPosts, postsOf, useChannelData } = await import("./channelData");
+const { channelEvent, loadChannels, loadPinned, openPosts, postsOf, useChannelData } = await import("./channelData");
 
 const post = (seq: number, over: Partial<Post> = {}): Post => ({ id: `p${seq}`, channel: "c1", seq, author: { kind: "user" }, kind: "message", text: `post ${seq}`, at: seq, ...over }) as Post;
 const texts = () => postsOf(useChannelData.getState(), "mac", "c1").map((p) => p.text);
 
 beforeEach(() => {
   rpc.mockReset();
-  useChannelData.setState({ rows: {}, posts: {} });
+  useChannelData.setState({ rows: {}, posts: {}, pinned: {} });
 });
 
 describe("a phone's channels (X147)", () => {
@@ -36,5 +36,16 @@ describe("a phone's channels (X147)", () => {
     // Another channel's post changes nothing here.
     channelEvent("mac", "channel.post", { post: post(4, { channel: "c2" }) });
     expect(texts()).toEqual(["post 1", "post 2, answered", "post 3"]);
+  });
+
+  it("an open channel's pinned state follows its events, another's is not read", async () => {
+    let goal = "Find any task.";
+    rpc.mockImplementation((_h: string, m: string) => Promise.resolve(m === "channel.pinned" ? { goal, decisions: [], open: [] } : []));
+    await loadPinned("mac", "c1");
+    goal = "Find any task fast.";
+    channelEvent("mac", "channel.changed", { workspace: "w1", id: "c1" });
+    channelEvent("mac", "channel.changed", { workspace: "w1", id: "c2" });
+    await vi.waitFor(() => expect(useChannelData.getState().pinned["mac/c1"]?.goal).toBe("Find any task fast."));
+    expect(useChannelData.getState().pinned["mac/c2"]).toBeUndefined();
   });
 });

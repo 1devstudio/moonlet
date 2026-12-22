@@ -40,6 +40,7 @@ describe("the demo Mac (X123)", () => {
       // The teammates' own chats (X134).
       [21, "idle", []],
       [22, "idle", []],
+      [30, "blocked", ["pnpm db:migrate --env staging"]],
     ]);
     expect(named("demo-mac", "Upgrade to React 19").pr).toBe(128);
   });
@@ -145,12 +146,13 @@ describe("the demo Mac (X123)", () => {
     ]);
   });
 
-  it("links two sessions to tasks on the board", () => {
+  it("links three sessions to tasks on the board", () => {
     const keys = call<{ workspace: string; snapshot: { tasks: { key: string }[] } }[]>("demo-mac", "tasks.snapshot")[0].snapshot.tasks.map((t) => t.key);
     const linked = call<Session[]>("demo-mac", "session.list").flatMap((s) => (s.task ? [[s.name, s.task.key]] : []));
     expect(linked).toEqual([
       ["Fix checkout total rounding", "SHOP-212"],
       ["Add dark mode to settings", "SHOP-215"],
+      ["Search API", "SHOP-226"],
     ]);
     expect(keys).toEqual(expect.arrayContaining(["SHOP-212", "SHOP-215"]));
   });
@@ -160,7 +162,7 @@ describe("the demo Mac (X123)", () => {
     call("demo-mac", "tasks.request", { workspace: "personal", action });
     const changed = events.find((e) => e.name === "tasks.changed")!.data as { workspace: string; snapshot: { tasks: { key: string; tracker: { state: string } }[] } };
     expect(changed.workspace).toBe("personal");
-    expect(changed.snapshot.tasks.find((t) => t.key === "SHOP-219")!.tracker.state).toBe("s-progress");
+    expect(changed.snapshot.tasks.find((t) => t.key === "SHOP-219")!.tracker.state).toBe("In Progress");
   });
 
   it("starts and archives sessions", () => {
@@ -191,7 +193,7 @@ describe("the demo Mac (X123)", () => {
 
     it("has #board-search with every kind of post, and #wiki-sync made by Mira with none", () => {
       expect(rows().map((r) => [r.slug, r.needs_you, r.unread, r.created_by, r.task ?? null])).toEqual([
-        ["board-search", true, 2, { kind: "user" }, "SHOP-212"],
+        ["board-search", true, 2, { kind: "user" }, "SHOP-224"],
         ["wiki-sync", false, 0, { kind: "teammate", id: "demo-mira" }, null],
       ]);
       expect([...new Set(read("demo-board-search").map((p) => p.kind))].sort()).toEqual(["ask", "blocker", "decision", "done", "handoff", "message", "side_talk", "system"]);
@@ -206,10 +208,29 @@ describe("the demo Mac (X123)", () => {
       expect(rows()[0].needs_you).toBe(true);
       call("demo-mac", "channel.decide", { id: "demo-board-search", post: "demo-decision", approve: true });
       call("demo-mac", "channel.mark_read", { id: "demo-board-search", seq: 99 });
+      expect(rows()[0].needs_you).toBe(true);
+      call("demo-mac", "chat.permission", { id: 30, ask: "demo-ask-migrate", decision: "deny" });
       expect([rows()[0].needs_you, rows()[0].unread]).toEqual([false, 0]);
       const post = read("demo-board-search").find((p) => p.id === "demo-ask")!;
       expect(post.answer?.option).toBe("Active tasks only");
       expect(events.filter((e) => e.name === "channel.post")).toHaveLength(3);
+    });
+
+    it("a session of the channel waits for approval, and its task with it", () => {
+      const asks = () => call<{ permissions?: { session_name: string; terminal: number; ask: { id: string; summary: string } }[] }[]>("demo-mac", "channel.list")[0].permissions ?? [];
+      const tasks = () => call<{ goal: string; tasks: { key: string; state: string }[] }>("demo-mac", "channel.pinned", { id: "demo-board-search" }).tasks.map((t) => [t.key, t.state]);
+      expect(asks().map((a) => [a.session_name, a.ask.summary])).toEqual([["Search API", "pnpm db:migrate --env staging"]]);
+      expect(tasks()).toEqual([["SHOP-224", "ready"], ["SHOP-225", "completed"], ["SHOP-226", "blocked"], ["SHOP-227", "waiting"]]);
+      call("demo-mac", "chat.permission", { id: asks()[0].terminal, ask: asks()[0].ask.id, decision: "allow" });
+      expect(events.filter((e) => e.name === "channel.changed").map((e) => e.data)).toEqual([{ id: "demo-board-search" }]);
+      expect(asks()).toEqual([]);
+      expect(tasks()[2]).toEqual(["SHOP-226", "claimed"]);
+    });
+
+    it("the goal is the user's to edit", () => {
+      call("demo-mac", "channel.update", { id: "demo-wiki-sync", goal: "One page per project." });
+      expect(call<{ goal: string }>("demo-mac", "channel.pinned", { id: "demo-wiki-sync" }).goal).toBe("One page per project.");
+      expect(events.at(-1)).toMatchObject({ name: "channel.changed", data: { id: "demo-wiki-sync" } });
     });
 
     it("a message the user writes joins the feed", () => {
@@ -292,9 +313,9 @@ describe("the demo Mac (X123)", () => {
 
     it("takes a session over from Mira, and lets Quinn go", () => {
       const mine = () => call<{ id: string; teammate?: string | null }[]>("demo-mac", "session.list").filter((s) => s.teammate === "demo-mira").map((s) => s.id);
-      expect(mine()).toEqual(["react-19"]);
+      expect(mine()).toEqual(["react-19", "search-api"]);
       call("demo-mac", "team.take_over", { id: "react-19" });
-      expect(mine()).toEqual([]);
+      expect(mine()).toEqual(["search-api"]);
       expect(events.at(-1)?.name).toBe("sessions.changed");
       call("demo-mac", "team.let_go", { id: "demo-quinn" });
       expect(team().map((t) => t.name)).toEqual(["Mira"]);

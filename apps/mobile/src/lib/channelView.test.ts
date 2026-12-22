@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChannelRow, Post } from "@desktop/lib/protocol";
-import { postHead, shownChannels } from "./channelView";
+import { postHead, shownChannels, summaryRow, taskAsk } from "./channelView";
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = 100 * DAY;
@@ -51,5 +51,28 @@ describe("a post in the feed (X147)", () => {
     expect(postHead(post({ kind: "handoff", to: ["noa"] }), nameOf)).toEqual({ type: "Handoff", who: "Bob", to: "to Noa", label: "Handoff by Bob: Search API is up." });
     expect(postHead(post({ kind: "ask", text: "Include archived tasks?" }), nameOf)).toEqual({ type: "Ask", who: "Bob", to: "to you", label: "Ask by Bob: Include archived tasks?" });
     expect(postHead(post({ author: { kind: "user" }, text: "Go." }), nameOf)).toEqual({ type: "", who: "You", to: "", label: "Message by you: Go." });
+  });
+});
+
+describe("the summary row (X147)", () => {
+  const p = (over: Partial<Post>): Post => ({ id: "p", channel: "c1", seq: 1, author: { kind: "user" }, kind: "decision", text: "x", at: 1, ...over });
+  const task = (state: "completed" | "ready") => ({ id: state, key: "SAN-1", title: "", state });
+
+  it("summary row text", () => {
+    expect(summaryRow({ goal: "g", decisions: [p({}), p({}), p({})], open: [p({}), p({})], tasks: [task("completed"), task("completed"), task("ready")] })).toBe("Goal · 3 decisions · 2 open · 2/3 tasks");
+    expect(summaryRow({ goal: "", decisions: [], open: [] })).toBe("Goal · no decisions · no tasks yet");
+    expect(summaryRow({ goal: "", decisions: [p({})], open: [], tasks: [] })).toBe("Goal · 1 decision · 0 open · no tasks yet");
+  });
+});
+
+describe("a task's approval (X147)", () => {
+  const permission = (session: string, input: unknown, summary: string) => ({ session, session_name: "Search API", terminal: 7, ask: { id: "a", tool: "Bash", summary, input, can_always: true, asked_at: 1 } });
+  const row = { permissions: [permission("s1", { command: "pnpm db:migrate --env staging" }, "pnpm db:mig…"), permission("s2", { file_path: "a.ts" }, "a.ts")] } as unknown as ChannelRow;
+
+  it("task shows what its own session waits for, with the whole command", () => {
+    expect(taskAsk(row, "s1")).toMatchObject({ terminal: 7, command: "pnpm db:migrate --env staging" });
+    expect(taskAsk(row, "s2")).toMatchObject({ command: "a.ts" });
+    expect(taskAsk(row, "s3")).toBeNull();
+    expect(taskAsk(row, null)).toBeNull();
   });
 });

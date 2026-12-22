@@ -3,11 +3,11 @@
 // send after them. Approving an ask or sending a message plays a short
 // canned turn. Nothing here reaches the network.
 
-import { demoRows } from "./demoChannels";
+import { demoPinned, demoRows } from "./demoChannels";
 import { withStatus } from "@desktop/lib/boardColumns";
 import { taskId } from "@desktop/lib/tasks";
 import type { TaskAction } from "@desktop/lib/tasksRelay";
-import { EV, type ChatItem, type ChatState, type FileChange, type GitStatus, type MemoryFile, type MemoryHit, type MemoryOverview, type Session, type TeamHire, type Post, type Teammate, type TerminalInfo, type WikiHits, type WikiList, type WikiText } from "@desktop/lib/protocol";
+import { EV, type ChatItem, type ChatState, type FileChange, type GitStatus, type MemoryFile, type MemoryHit, type MemoryOverview, type Session, type TeamHire, type ChannelPermission, type Post, type Teammate, type TerminalInfo, type WikiHits, type WikiList, type WikiText } from "@desktop/lib/protocol";
 import { type TeamPatch, nextColor } from "@desktop/lib/team";
 import { MEMORY_LIMIT, charCount, editable, fits } from "@desktop/lib/teamMemory";
 import type { HostEntry } from "./app";
@@ -179,12 +179,18 @@ export class DemoMac {
       case "tasks.request":
         return this.taskRequest(host, h, p.workspace as string, p.action as TaskAction);
       case "channel.list":
-        return demoRows(h.channels);
+        return demoRows(h.channels, (id) => this.channelAsks(h, id));
+      case "channel.pinned":
+        return demoPinned(h.channels, p.id as string, this.channelAsks(h, p.id as string));
+      case "channel.update":
+        h.channels.channels = h.channels.channels.map((c) => (c.id === p.id ? { ...c, ...(p.goal !== undefined && { goal: p.goal as string }), ...(p.teammates !== undefined && { teammates: p.teammates as string[] }) } : c));
+        this.emit(host, EV.channelChanged, { id: p.id });
+        return h.channels.channels.find((c) => c.id === p.id);
       case "channel.read":
         return h.channels.posts.filter((x) => x.channel === p.id);
       case "channel.mark_read":
         h.channels.read[p.id as string] = p.seq as number;
-        this.emit(host, EV.channelChanged, {});
+        this.emit(host, EV.channelChanged, { id: p.id });
         return {};
       case "channel.post":
         return this.channelPost(host, h, p.id as string, p.text as string);
@@ -240,6 +246,13 @@ export class DemoMac {
       default:
         throw new DemoError("unknown_method", `unknown method: ${method}`);
     }
+  }
+
+  /** What the channel's sessions wait for the user to allow. */
+  private channelAsks(h: DemoHost, channel: string): ChannelPermission[] {
+    return h.sessions
+      .filter((s) => s.channel === channel)
+      .flatMap((s) => s.terminals.flatMap((t) => (h.chats[t]?.pending ?? []).map((ask) => ({ session: s.id, session_name: s.name, teammate: s.teammate, task: s.task?.key, terminal: t, ask }))));
   }
 
   private channelPost(host: string, h: DemoHost, id: string, text: string): Post {
@@ -422,8 +435,16 @@ export class DemoMac {
     const ask = st.pending.find((a) => a.id === askId);
     if (!ask) throw new DemoError("not_found", "That request was already answered.");
     const pending = st.pending.filter((a) => a.id !== askId);
+    const said =
+      ask.id === "demo-ask-migrate"
+        ? { denied: "Okay, staging stays as it is. Tell me when I may run the migration.", output: "Applied 0042_task_title_index in 38s", done: "The title index is on staging." }
+        : { denied: "Okay, I won't add the package. Tell me how you'd like the switch built instead.", output: "Packages: +2\n+ @radix-ui/react-switch 1.2.5\nDone in 1.8s", done: "Added `@radix-ui/react-switch`. Settings › Appearance now has a Dark mode switch, saved with the other settings." };
+    // The channel of its session waits for the user no more.
+    const channel = h.sessions.find((x) => x.terminals.includes(id))?.channel;
+    h.chats[id] = { ...st, pending };
+    if (channel) this.emit(host, EV.channelChanged, { id: channel });
     if (decision === "deny") {
-      this.addItem(host, h, id, { kind: "assistant", text: "Okay, I won't add the package. Tell me how you'd like the switch built instead." }, { pending, status: "idle", turn_started_at: null });
+      this.addItem(host, h, id, { kind: "assistant", text: said.denied }, { pending, status: "idle", turn_started_at: null });
       this.setAgent(host, h, id, "idle");
       return true;
     }
@@ -433,14 +454,14 @@ export class DemoMac {
     this.setChat(host, h, id, { status: "working" });
     this.setAgent(host, h, id, "working", `Running ${ask.summary}`);
     setTimeout(() => {
-      this.replaceItem(host, h, id, { ...running, tool: { ...running.tool!, status: "ok", output: "Packages: +2\n+ @radix-ui/react-switch 1.2.5\nDone in 1.8s" } });
+      this.replaceItem(host, h, id, { ...running, tool: { ...running.tool!, status: "ok", output: said.output } });
       setTimeout(() => {
         const started = this.chat(h, id).turn_started_at ?? Date.now();
         this.addItem(
           host,
           h,
           id,
-          { kind: "assistant", text: "Added `@radix-ui/react-switch`. Settings › Appearance now has a Dark mode switch, saved with the other settings.", turn: { started_at: started, ended_at: Date.now() } },
+          { kind: "assistant", text: said.done, turn: { started_at: started, ended_at: Date.now() } },
           { status: "done", turn_started_at: null },
         );
         this.setAgent(host, h, id, "done");

@@ -96,6 +96,8 @@ export type Screen =
   | { kind: "teammate"; host: string; id: string; tab: TeammateTab }
   /** A channel (X147). */
   | { kind: "channel"; host: string; id: string }
+  /** One of a channel's tasks (X147), by its `connection key`. */
+  | { kind: "channelTask"; host: string; id: string; task: string }
   /** An agent without a session, such as a design's (X65), by its chat terminal. */
   | { kind: "agent"; host: string; terminal: number }
   | { kind: "diff"; host: string; id: string; path: string; against: "base" | "head" }
@@ -103,7 +105,7 @@ export type Screen =
   /** The team wiki of a workspace (X142): its list, or a page by `path`, or with `copy` a copy set aside of that page; `query` is the list's search, `from` where Back goes. */
   | { kind: "wiki"; host: string; workspace: string; path: string | null; copy?: WikiSetAside; query?: string; from?: Screen }
   /** A task on a board (X76): the board's key (`PhoneBoard.key`) and the task's `connection key`. */
-  | { kind: "task"; board: string; task: string; created?: boolean };
+  | { kind: "task"; board: string; task: string; created?: boolean; from?: Screen };
 
 export type NotifyKey = "blocked" | "done" | "error" | "checks";
 
@@ -190,8 +192,8 @@ export function useShownWorkspace(): WorkspaceRef | null {
   return shownWorkspace(kept, hostWorkspaces(hosts, data));
 }
 
-/** A task's Back: to the tab under it (X76). A session shows its task in its own Task tab. */
-export const taskBack = () => set({ screen: null });
+/** A task's Back: to the channel it was opened from (X147), or the tab under it (X76). A session shows its task in its own Task tab. */
+export const taskBack = () => set((s) => ({ screen: (s.screen?.kind === "task" && s.screen.from) || null }));
 
 export const showTab = (tab: Tab) => set({ tab, screen: null, scrollTo: null, ...(tab !== "new" && { newFrom: null, newIn: null }) });
 

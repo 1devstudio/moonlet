@@ -10,12 +10,13 @@ import { teamRows } from "@desktop/lib/team";
 import { answerPost, decidePost } from "../lib/answers";
 import { showScreen, useApp } from "../lib/app";
 import { errorText } from "../lib/busy";
-import { channelDraft, channelOf, markRead, openPosts, postsOf, resumeChannel, saveChannelDraft, sendPost, stopChannel, useChannelData } from "../lib/channelData";
-import { postHead } from "../lib/channelView";
+import { channelDraft, channelOf, loadPinned, markRead, openPosts, postsOf, resumeChannel, saveChannelDraft, sendPost, stopChannel, useChannelData } from "../lib/channelData";
+import { postHead, summaryRow } from "../lib/channelView";
 import { teamOf, updateTeammate, useTeamData } from "../lib/teamData";
 import { rowEnd } from "../lib/teamView";
 import { Markdown } from "../components/Markdown";
 import { Btn, cx } from "../components/ui";
+import { PinnedSheet } from "./ChannelTask";
 import { TeamMark } from "./Teammate";
 
 const ICON: Partial<Record<PostKind, ReactNode>> = {
@@ -108,6 +109,8 @@ function PostView({ host, p, archived, nameOf, run }: { host: string; p: Post; a
 export function ChannelScreen({ host, id }: { host: string; id: string }) {
   const c = useChannelData((s) => channelOf(s, host, id));
   const posts = useChannelData((s) => postsOf(s, host, id));
+  const pinned = useChannelData((s) => s.pinned[`${host}/${id}`]);
+  const [sheet, setSheet] = useState(false);
   const connected = useApp((s) => s.hosts[host]?.status === "connected");
   const team = useTeamData((s) => teamOf(s, host));
   const projects = useApp((s) => s.data[host]?.projects) ?? NO_PROJECTS;
@@ -123,7 +126,7 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
   const run = (what: Promise<unknown>) => void what.then(() => setError(null), (e) => setError(errorText(e)));
 
   useEffect(() => {
-    if (connected) run(openPosts(host, id));
+    if (connected) run(Promise.all([openPosts(host, id), loadPinned(host, id)]));
   }, [host, id, connected]);
   useEffect(() => {
     if (last !== undefined) void markRead(host, id, last);
@@ -187,6 +190,13 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
           ))}
         </div>
       </header>
+      {pinned && (
+        <button type="button" aria-haspopup="dialog" onClick={() => setSheet(true)} className="flex min-h-11 flex-none items-center gap-2 px-4 text-left text-[13px] text-muted">
+          <span className="min-w-0 flex-1 truncate">{summaryRow(pinned)}</span>
+          <ChevronRight size={16} className="flex-none text-faint" />
+        </button>
+      )}
+      {sheet && pinned && <PinnedSheet host={host} c={c} pinned={pinned} nameOf={nameOf} failed={error} onClose={() => setSheet(false)} post={(p) => <PostView host={host} p={p} archived={archived} nameOf={nameOf} run={run} />} />}
       <div role="toolbar" aria-label="Filter the feed" className="flex flex-none gap-2 overflow-x-auto border-b border-border px-4">
         {FILTERS.map((f) => (
           <button key={f.id} type="button" aria-pressed={filter === f.id} onClick={() => setFilter(f.id)} className="flex h-11 flex-none items-center">
