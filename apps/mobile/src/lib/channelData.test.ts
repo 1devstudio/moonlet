@@ -55,4 +55,20 @@ describe("a phone's channels (X147)", () => {
     expect(await createChannel("mac", { workspace: "w1", name: "Search filters", projects: ["p1"], goal: "", teammates: [], task: null })).toBe("c9");
     expect(channelOf(useChannelData.getState(), "mac", "c9")?.slug).toBe("search-filters");
   });
+
+  it("the posts of a channel that waits on the user are read, unasked, once", async () => {
+    const row = (id: string, needs_you: boolean) => ({ id, needs_you, last_seq: 1 });
+    const read: string[] = [];
+    rpc.mockImplementation((_h: string, m: string, p: { id: string }) => {
+      if (m === "channel.read") read.push(p.id);
+      return Promise.resolve(m === "channel.list" ? [row("c1", true), row("c2", false)] : [{ id: `${p.id}-ask`, channel: p.id, seq: 1 }]);
+    });
+    await loadChannels("mac");
+    await loadChannels("mac");
+    expect(postsOf(useChannelData.getState(), "mac", "c1").map((p) => p.id)).toEqual(["c1-ask"]);
+    expect(read).toEqual(["c1"]);
+    // Back from being offline, an answer given meanwhile is read.
+    await loadChannels("mac", true);
+    expect(read).toEqual(["c1", "c1"]);
+  });
 });

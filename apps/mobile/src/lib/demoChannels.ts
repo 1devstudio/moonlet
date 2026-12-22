@@ -1,7 +1,7 @@
 // The demo's channels (X147): one of every kind of post, with an Ask, a
 // Blocker and a Decision that wait, and one a teammate made with none yet.
 import { channelSlug } from "@desktop/lib/channels";
-import type { Author, Channel, ChannelPermission, ChannelPinned, ChannelRow, ChannelTaskRow, Post } from "@desktop/lib/protocol";
+import type { Author, Channel, ChannelDigest, ChannelPermission, ChannelPinned, ChannelRow, ChannelTaskRow, Post } from "@desktop/lib/protocol";
 
 const MIN = 60_000;
 
@@ -105,4 +105,14 @@ export function demoSummary(d: DemoChannels, id: string, by: string | null): str
   ]
     .filter(Boolean)
     .join("\n");
+}
+
+/** This morning's digest of the demo's channels, or null for a workspace with none. */
+export function demoDigest(d: DemoChannels, workspace: string, now: number): ChannelDigest | null {
+  const mine = d.channels.filter((c) => c.workspace === workspace);
+  if (mine.length === 0) return null;
+  const said: Record<string, string> = { "demo-board-search": "1 task done, 1 decision waiting", "demo-wiki-sync": "created by Mira" };
+  const at = new Date(now);
+  at.setHours(8, 0, 0, 0);
+  return { workspace, day: at.toLocaleDateString("en-CA"), at: at.getTime(), lines: mine.flatMap((c) => (said[c.id] ? [{ channel: c.id, slug: c.slug, text: said[c.id] }] : [])), spent: 11.2, spent_in: 2 };
 }

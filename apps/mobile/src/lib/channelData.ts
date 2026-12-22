@@ -2,7 +2,7 @@
 // of the channels opened, kept current by the host's events.
 import { create } from "zustand";
 import { rpc } from "@desktop/lib/daemon";
-import { type ChannelPinned, type ChannelRow, EV, M, type Post } from "@desktop/lib/protocol";
+import { type ChannelDigest, type ChannelPinned, type ChannelRow, EV, M, type Post } from "@desktop/lib/protocol";
 import { readStored, writeStored } from "@desktop/lib/storage";
 
 interface ChannelData {
@@ -12,9 +12,11 @@ interface ChannelData {
   posts: Record<string, Post[]>;
   /** What each channel opened keeps pinned, by `host/id`. */
   pinned: Record<string, ChannelPinned>;
+  /** Each workspace's latest digest, by `host:workspace`. */
+  digests: Record<string, ChannelDigest | null>;
 }
 
-export const useChannelData = create<ChannelData>(() => ({ rows: {}, posts: {}, pinned: {} }));
+export const useChannelData = create<ChannelData>(() => ({ rows: {}, posts: {}, pinned: {}, digests: {} }));
 
 /** How many posts opening a channel reads. */
 const PAGE = 100;
@@ -34,9 +36,12 @@ const addPosts = (key: string, more: readonly Post[], over: boolean) =>
     return { posts: { ...s.posts, [key]: over ? merged(had, more) : merged(more, had) } };
   });
 
-export async function loadChannels(host: string) {
+/** Reads `host`'s channels, and the posts of those that wait on the user, which the Inbox shows; `again` after being offline, when events were missed. */
+export async function loadChannels(host: string, again = false) {
   const rows = await rpc<ChannelRow[]>(host, M.channelList, {}).catch(() => undefined);
   useChannelData.setState((s) => ({ rows: { ...s.rows, [host]: rows } }));
+  const { posts } = useChannelData.getState();
+  await Promise.all((rows ?? []).filter((r) => r.needs_you && (again || !posts[`${host}:${r.id}`])).map((r) => openPosts(host, r.id).catch(() => {})));
 }
 
 /** Reads channel `id`'s last posts. One an event brought meanwhile is newer than the reply. */
@@ -45,6 +50,11 @@ export async function openPosts(host: string, id: string) {
   // From here events are kept, before the reply has come.
   addPosts(key, [], true);
   addPosts(key, await rpc<Post[]>(host, M.channelRead, { id, limit: PAGE }), false);
+}
+
+export async function loadDigest(host: string, workspace: string) {
+  const digest = await rpc<ChannelDigest | null>(host, M.channelDigest, { workspace }).catch(() => null);
+  useChannelData.setState((s) => ({ digests: { ...s.digests, [`${host}:${workspace}`]: digest } }));
 }
 
 export async function loadPinned(host: string, id: string) {

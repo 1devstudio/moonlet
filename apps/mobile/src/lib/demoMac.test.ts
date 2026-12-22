@@ -251,6 +251,13 @@ describe("the demo Mac (X123)", () => {
       expect(rows()[0].state).toBe("active");
     });
 
+    it("Personal's digest is this morning's", () => {
+      const d = call<{ workspace: string; lines: { slug: string; text: string }[]; spent: number }>("demo-mac", "channel.digest", { workspace: "personal" });
+      expect(d.lines.map((l) => [l.slug, l.text])).toEqual([["board-search", "1 task done, 1 decision waiting"], ["wiki-sync", "created by Mira"]]);
+      expect(d.spent).toBe(11.2);
+      expect(call("demo-mac", "channel.digest", { workspace: "acme" })).toBeNull();
+    });
+
     it("a message the user writes joins the feed", () => {
       call("demo-mac", "channel.post", { id: "demo-wiki-sync", text: "@Mira start with the index" });
       expect(read("demo-wiki-sync").map((p) => [p.kind, p.text])).toEqual([["message", "@Mira start with the index"]]);

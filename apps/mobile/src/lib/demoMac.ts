@@ -4,7 +4,7 @@
 // canned turn. Nothing here reaches the network.
 
 import { channelSlug } from "@desktop/lib/channels";
-import { demoMade, demoPinned, demoRows, demoSummary } from "./demoChannels";
+import { demoDigest, demoMade, demoPinned, demoRows, demoSummary } from "./demoChannels";
 import { withStatus } from "@desktop/lib/boardColumns";
 import { taskId } from "@desktop/lib/tasks";
 import type { TaskAction } from "@desktop/lib/tasksRelay";
@@ -190,6 +190,8 @@ export class DemoMac {
         this.emit(host, EV.channelChanged, { id: c.id });
         return c;
       }
+      case "channel.digest":
+        return demoDigest(h.channels, p.workspace as string, Date.now());
       case "channel.summary":
         return demoSummary(h.channels, p.id as string, h.team.find((t) => t.id === p.rewrite_with)?.name ?? null);
       case "channel.close":

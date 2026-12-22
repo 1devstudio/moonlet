@@ -1,13 +1,12 @@
 // A channel (X147): its feed, what waits for the user's answer, and the
 // composer. What posts and bars say comes from the desktop's `lib`.
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowRightLeft, ArrowUp, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Gavel, HelpCircle, Moon, MoreHorizontal } from "lucide-react";
-import { type FeedFilter, feedItems, foldLabel, postActions, postOutcome } from "@desktop/lib/channelFeed";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ArrowUp, ChevronDown, ChevronLeft, ChevronRight, Moon, MoreHorizontal } from "lucide-react";
+import { type FeedFilter, feedItems, foldLabel, postOutcome } from "@desktop/lib/channelFeed";
 import { archivedLine, channelBars, closeView } from "@desktop/lib/channels";
 import { wakeLine } from "@desktop/lib/channelWakes";
-import type { Post, PostKind, Project } from "@desktop/lib/protocol";
+import type { Post, Project } from "@desktop/lib/protocol";
 import { teamRows } from "@desktop/lib/team";
-import { answerPost, decidePost } from "../lib/answers";
 import { showScreen, useApp } from "../lib/app";
 import { errorText } from "../lib/busy";
 import { channelDraft, channelOf, loadPinned, markRead, openPosts, postsOf, reopenChannel, resumeChannel, saveChannelDraft, sendPost, stopChannel, useChannelData } from "../lib/channelData";
@@ -16,18 +15,12 @@ import { teamOf, updateTeammate, useTeamData } from "../lib/teamData";
 import { rowEnd } from "../lib/teamView";
 import { CloseChannelSheet } from "../components/ChannelSheets";
 import { Markdown } from "../components/Markdown";
+import { POST_ICON, PostActions } from "../components/PostActions";
 import { Sheet } from "../components/Sheet";
 import { Btn, cx } from "../components/ui";
 import { PinnedSheet } from "./ChannelTask";
 import { TeamMark } from "./Teammate";
 
-const ICON: Partial<Record<PostKind, ReactNode>> = {
-  ask: <HelpCircle size={14} />,
-  handoff: <ArrowRightLeft size={14} />,
-  decision: <Gavel size={14} />,
-  blocker: <CircleAlert size={14} />,
-  done: <CheckCircle2 size={14} />,
-};
 const FILTERS: { id: FeedFilter; label: string }[] = [
   { id: "all", label: "All" },
   { id: "decisions", label: "Decisions" },
@@ -44,7 +37,6 @@ const day = (at: number) => {
 
 /** One post, with what it asks of the user. */
 function PostView({ host, p, archived, nameOf, run }: { host: string; p: Post; archived: boolean; nameOf: (id: string) => string; run: (what: Promise<unknown>) => void }) {
-  const [answer, setAnswer] = useState<string | null>(null);
   const head = postHead(p, nameOf);
   if (p.kind === "system")
     return (
@@ -54,14 +46,13 @@ function PostView({ host, p, archived, nameOf, run }: { host: string; p: Post; a
         <span className="flex-none text-faint">{time(p.at)}</span>
       </div>
     );
-  const acts = postActions(p, archived);
   const outcome = postOutcome(p, nameOf, time);
   return (
     <article aria-label={head.label} className={cx("flex flex-col gap-1.5", head.type && "rounded-[12px] border border-border bg-panel px-3.5 py-3")}>
       <div className="flex items-center gap-1.5 text-[13px] text-muted">
         {head.type && (
           <span className="flex flex-none items-center gap-1">
-            {ICON[p.kind]}
+            {POST_ICON[p.kind]}
             {head.type}
           </span>
         )}
@@ -72,38 +63,7 @@ function PostView({ host, p, archived, nameOf, run }: { host: string; p: Post; a
       <Markdown text={p.text} />
       {!!p.files?.length && <span className="text-[13px] text-muted">Attached: {p.files.map((f) => f.name).join(", ")}</span>}
       {outcome && <span className="text-[13px] text-muted">{outcome}</span>}
-      {acts.options.map((o) => (
-        <Btn key={o} className="!justify-start" onClick={() => run(answerPost(host, p.channel, p.id, { option: o }))}>
-          {o}
-        </Btn>
-      ))}
-      {acts.answer && answer === null && (
-        <Btn tone="ghost" className="self-start !px-1" onClick={() => setAnswer("")}>
-          Answer…
-        </Btn>
-      )}
-      {acts.answer && answer !== null && (
-        <form
-          className="flex items-center gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (answer.trim()) run(answerPost(host, p.channel, p.id, { text: answer.trim() }).then(() => setAnswer(null)));
-          }}
-        >
-          <input autoFocus aria-label="Answer" value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="Your answer" className="h-11 min-w-0 flex-1 rounded-[10px] border border-border-strong bg-bg px-3 text-[15px] outline-none" />
-          <Btn type="submit" tone="primary" disabled={!answer.trim()}>
-            Send
-          </Btn>
-        </form>
-      )}
-      {acts.decide && (
-        <div className="grid grid-cols-2 gap-2">
-          <Btn tone="primary" onClick={() => run(decidePost(host, p.channel, p.id, true))}>
-            Approve
-          </Btn>
-          <Btn onClick={() => run(decidePost(host, p.channel, p.id, false))}>Reject</Btn>
-        </div>
-      )}
+      <PostActions host={host} p={p} archived={archived} run={run} />
     </article>
   );
 }

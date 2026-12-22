@@ -326,7 +326,7 @@ export async function loadHost(host: string) {
     const kept = (cur: HostData) => ({ git: fetched.git === undefined ? cur.git : fetched.git, claude: fetched.claude === undefined ? cur.claude : fetched.claude, account: fetched.account === "keep" ? cur.account : (fetched.account ?? undefined) });
     patchData(host, (cur) => applyChanges({ ...fetched, ...kept(cur) }, during));
     void loadTeam(host);
-    void loadChannels(host);
+    void loadChannels(host, true);
     // An open session of another member follows its central host (X72).
     for (const id of Object.keys(useApp.getState().data)) {
       if (parseCopyHost(id)?.host === host) void loadCopy(id).catch(() => {});

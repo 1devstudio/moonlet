@@ -8,6 +8,7 @@ import { rpc } from "@desktop/lib/daemon";
 import { M, type Project } from "@desktop/lib/protocol";
 import { baseChip } from "@desktop/lib/baseSync";
 import { numberColumn, rowStyle, taskGroups } from "@desktop/lib/sessionRows";
+import { channelSessionMark } from "@desktop/lib/channels";
 import { cellOf, ProjectMarkView, RowGlyph, RowView, TaskGroupList, type RowCell } from "@desktop/components/SessionRowView";
 import { dropScroll, newSessionIn, showScreen, takeScroll, updateSettings, useApp, useShownWorkspace } from "../lib/app";
 import { useBase, useGitStatus, usePr, useSeen } from "../lib/rowDetails";
@@ -117,6 +118,7 @@ function Row({ r, cell, nested }: { r: SessionRow; cell?: RowCell; nested: boole
     [ref],
   );
   const prState = pr?.state.toLowerCase();
+  const channel = useChannelData((s) => channelSessionMark(r.session, s.rows[r.host] ?? []));
   const badge = rowBadge(r, stat, pr?.state);
   return (
     <div ref={boxRef}>
@@ -139,6 +141,11 @@ function Row({ r, cell, nested }: { r: SessionRow; cell?: RowCell; nested: boole
         name={
           <>
             <span className="min-w-0 flex-1 truncate ui-text-14 text-[#cfcfcf]">{r.session.name}</span>
+            {channel && (
+              <span role="img" aria-label={channel} className="flex shrink-0 items-center text-muted">
+                <Hash size={12} />
+              </span>
+            )}
             {/* Where the session runs, when not on its project's member (X68). */}
             {r.on && (
               <span aria-label={`on ${r.on}`} className="flex shrink-0 items-center text-muted">

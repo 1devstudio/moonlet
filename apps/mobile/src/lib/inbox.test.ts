@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buildInbox, cardChat, summaryLine } from "./inbox";
+import type { ChannelDigest, ChannelRow, Post, Teammate } from "@desktop/lib/protocol";
+import { buildInbox, cardChat, digestCards, summaryLine } from "./inbox";
 import { MIN, NOW, ask, chat, data, project, read, session, terminal, workspace } from "./fixtures";
 
 const PLAN = `# Idempotent refund webhooks\n\nStore event ids, retry with backoff, add a replay script. Then backfill.`;
@@ -209,5 +210,55 @@ describe("teammates (X134)", () => {
       ["board", "Quinn"],
     ]);
     expect(titles("work")).toEqual([]);
+  });
+});
+
+describe("channels in the Inbox (X147)", () => {
+  const row = (over: Partial<ChannelRow> = {}): ChannelRow => ({ id: "c1", workspace: "personal", name: "", slug: "board-search", projects: ["storefront"], goal: "", teammates: ["bob"], created_by: { kind: "user" }, created_at: 1, state: "active", last_seq: 3, run_from: 0, needs_you: true, unread: 0, ...over });
+  const post = (id: string, kind: Post["kind"], at: number, over: Partial<Post> = {}): Post => ({ id, channel: "c1", seq: 1, author: { kind: "teammate", id: "bob" }, kind, text: `text of ${id}`, at, ...over });
+  const team = [{ id: "bob", name: "Bob", workspace: "personal" }] as unknown as Teammate[];
+  const channels = (r: ChannelRow, posts: Post[]) => ({ mac: { rows: [r], posts: { [r.id]: posts } } });
+  const build = (ch: ReturnType<typeof channels>, shown: Parameters<typeof buildInbox>[2] = null) => {
+    const w = world();
+    return buildInbox(w.hosts, w.data, shown, { mac: { team, boardAsks: [] } }, ch);
+  };
+  const posts = [
+    post("q", "ask", NOW - 3 * MIN),
+    post("b", "blocker", NOW - 7 * MIN),
+    post("d", "decision", NOW - 60 * MIN, { decision: { state: "proposed" } }),
+    post("old", "ask", NOW, { answer: { by: { kind: "user" }, at: NOW } }),
+    post("noa", "ask", NOW, { to: ["noa"] }),
+  ];
+
+  it("channel cards mix with the sessions' by age", () => {
+    const inbox = build(channels(row(), posts));
+    expect(inbox.needs.map((c) => (c.channel ? `${c.channel.type} #${c.channel.slug} ${c.channel.who}` : c.kind))).toEqual(["permission", "Ask #board-search Bob", "plan", "Blocker #board-search Bob", "read", "Decision #board-search Bob"]);
+    expect(summaryLine(inbox)).toBe("6 need you · 3 channels, 3 sessions");
+  });
+
+  it("a session's permission shows once, as its channel's Blocker", () => {
+    const a1 = ask("a1", "Bash", { summary: "pnpm test --filter search", asked_at: NOW - 2 * MIN });
+    const inbox = build(channels(row({ permissions: [{ session: "add-search", session_name: "Add search", teammate: "bob", terminal: 10, ask: a1 }] }), []));
+    expect(inbox.needs.map((c) => [c.kind, c.channel?.type ?? null, c.ask?.id ?? null])).toEqual([["channel", "Blocker", "a1"], ["plan", null, "p1"], ["read", null, null]]);
+    expect(summaryLine(inbox)).toBe("3 need you · 1 channel, 2 sessions");
+  });
+
+  it("another workspace's channel does not show, and its session's permission then does not either", () => {
+    const inbox = build(channels(row({ workspace: "work" }), posts), { host: "mac", id: "personal" });
+    expect(inbox.needs.some((c) => c.channel)).toBe(false);
+  });
+
+  it("digest first", () => {
+    const digest: ChannelDigest = { workspace: "personal", day: "2026-12-22", at: new Date(2026, 11, 22, 8).getTime(), lines: [{ channel: "c1", slug: "board-search", text: "2 tasks done, 1 decision waiting" }], spent: 11.2, spent_in: 3 };
+    const w = world();
+    const cards = (now: Date, d: ChannelDigest | null, shown: Parameters<typeof digestCards>[2] = null) => digestCards(w.hosts, w.data, shown, { mac: { rows: [row()], posts: {} } }, { "mac:personal": d }, now.getTime());
+    expect(cards(new Date(2026, 11, 22, 10), digest)).toEqual([
+      { key: "mac:personal", host: "mac", title: "Today's digest", at: digest.at, lines: [{ channel: "c1", where: "storefront · #board-search", text: "2 tasks done, 1 decision waiting" }], spend: "Spend · $11.20 across 3 channels yesterday" },
+    ]);
+    // Before 8:00 it is still yesterday's.
+    expect(cards(new Date(2026, 11, 23, 7), digest)[0].title).toBe("Yesterday's digest");
+    expect(cards(new Date(2026, 11, 22, 10), digest, { host: "mac", id: "work" })).toEqual([]);
+    expect(cards(new Date(2026, 11, 22, 10), { ...digest, lines: [], spent: 0 })).toEqual([]);
+    expect(cards(new Date(2026, 11, 22, 10), null)).toEqual([]);
   });
 });
