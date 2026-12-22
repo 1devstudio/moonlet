@@ -867,6 +867,9 @@ pub(crate) fn phone_params(method: &str, mut p: Value) -> Value {
 /// What a phone hears when it asks for anything else.
 pub(crate) const PHONE_REFUSED: &str = "a phone does not do that";
 
+/// What a paired Mac hears when it asks for a channel.
+const NO_CHANNELS: &str = "channels are for this Mac's app and your phones";
+
 /// Whether `conn` is a paired phone's, decided when it connected: over the
 /// tailnet from its device's kind, routed here over SSH by the proxy's
 /// vouching (A6), or a request a central host passed on from one (X72).
@@ -2405,6 +2408,11 @@ impl Daemon {
         // passes its request on to (X72).
         if phone_caller(conn) && !PHONE_METHODS.contains(&method) {
             return Err(RpcError::new("forbidden", PHONE_REFUSED));
+        }
+        // Another of the user's Macs has channels of its own: here it would
+        // post and approve as the user (X145).
+        if conn.phone.is_some() && !phone_caller(conn) && method.starts_with("channel.") {
+            return Err(RpcError::new("forbidden", NO_CHANNELS));
         }
         let p = if phone_caller(conn) { phone_params(method, p) } else { p };
         if let Some(r) = self.artifact_call(conn, method, &p) {

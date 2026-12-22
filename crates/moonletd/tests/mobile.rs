@@ -1516,6 +1516,17 @@ async fn a_phone_takes_part_in_channels_but_does_not_move_them() {
     assert_eq!((rows[0]["name"].clone(), rows[0]["goal"].clone()), (json!("Task search"), json!("Find any task.")));
     assert_eq!((rows[0]["projects"].clone(), rows[0].get("task").cloned().unwrap_or(Value::Null)), (json!([project["id"]]), Value::Null));
 
+    // Nor does it reach them: it would post and approve as the user.
+    for (n, method, params) in [
+        (10, "channel.list", json!({})),
+        (11, "channel.read", json!({ "id": id })),
+        (12, "channel.post", json!({ "id": id, "text": "From the other Mac" })),
+        (13, "channel.close", json!({ "id": id, "summary": "Done." })),
+    ] {
+        let Message::Response { error: Some(e), .. } = call_with(&mut desktop, n, method, params).await else { panic!("a paired Mac reached {method}") };
+        assert_eq!((e.code.as_str(), e.message.as_str()), ("forbidden", "channels are for this Mac's app and your phones"), "{method}");
+    }
+
     // The paired Mac hears what else happens, and none of this, within the
     // next few seconds.
     let _: Value = app.request("workspace.create", json!({ "name": "Studio", "color": "clay" })).await.unwrap();
