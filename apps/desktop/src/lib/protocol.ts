@@ -1259,6 +1259,8 @@ export interface Channel {
   teammates: string[];
   /** The linked task's key, such as `SAN-3`. */
   task?: string | null;
+  /** The tasks its teammates made from its chats. */
+  tasks?: ChannelTask[];
   /** The wiki pages its last close wrote its summary to. */
   summary_pages?: string[];
   created_by: Author;
@@ -1349,6 +1351,16 @@ export interface ChannelPinned {
 
 /** Where the work on a channel's task is (X145), beside its board state. */
 export type WorkState = "waiting" | "ready" | "claimed" | "blocked" | "completed" | "failed" | "canceled";
+
+/** A task a teammate made from its chat in a channel (X145). */
+export interface ChannelTask {
+  /** Its connection and key: `linear:acme SAN-15`. */
+  id: string;
+  title: string;
+  /** The teammate that made it. */
+  owner: string;
+  after?: string[];
+}
 
 export interface ChannelTaskRow {
   /** Its connection and key, or the key alone when no board has it. */

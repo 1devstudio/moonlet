@@ -192,7 +192,8 @@ export default function App() {
   const wiki = useTeam((t) => (sessions && !s.showArtifacts ? t.wiki : null));
   const channel = useChannels((c) => (sessions && !s.showArtifacts ? c.open : null));
   const inbox = useChannels((c) => (sessions && !s.showArtifacts ? c.inbox : null));
-  const team = !!mate || !!overview || !!wiki;
+  // Views without the session's right panel and find bar.
+  const team = !!mate || !!overview || !!wiki || !!channel || !!inbox;
 
   useEffect(() => {
     void startStore();

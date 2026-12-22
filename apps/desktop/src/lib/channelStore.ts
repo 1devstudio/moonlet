@@ -15,6 +15,8 @@ interface ChannelsState {
   open: { host: string; id: string } | null;
   /** The loaded posts of each channel opened, oldest first, by `host:id`. */
   posts: Record<string, Post[]>;
+  /** The Asks, Blockers and Decisions of each channel that needs the user, for the Inbox, by `host:id`. */
+  waiting: Record<string, Post[]>;
   /** The pinned state of each channel opened, by `host:id`. */
   pinned: Record<string, ChannelPinned>;
   /** The Inbox, when the main area shows it in place of a channel. */
@@ -25,7 +27,7 @@ interface ChannelsState {
 
 // One store per page, as `store.ts`'s: a hot-reloaded copy would be empty.
 const g = globalThis as { __moonletChannels?: ReturnType<typeof makeChannels> };
-const makeChannels = () => create<ChannelsState>(() => ({ rows: {}, open: null, posts: {}, pinned: {}, inbox: null, digests: {} }));
+const makeChannels = () => create<ChannelsState>(() => ({ rows: {}, open: null, posts: {}, waiting: {}, pinned: {}, inbox: null, digests: {} }));
 export const useChannels = (g.__moonletChannels ??= makeChannels());
 
 /** How many posts opening a channel reads. */
@@ -34,14 +36,18 @@ const PAGE = 100;
 const NO_POSTS: Post[] = [];
 export const postsOf = (s: ChannelsState, host: string, id: string): Post[] => s.posts[`${host}:${id}`] ?? NO_POSTS;
 
+export const waitingOf = (s: ChannelsState, host: string, id: string): Post[] => s.waiting[`${host}:${id}`] ?? NO_POSTS;
+/** Whether a channel or the Inbox has the main area: a session's row and its panel do not show then. */
+export const channelPageShown = (s: Pick<ChannelsState, "open" | "inbox">): boolean => !!s.open || !!s.inbox;
+
 /** Shows channel `id` in the main area, in place of a team page, with its last posts, and marks it read. */
 export async function openChannel(host: string, id: string) {
   useTeam.setState({ open: null, overview: null, wiki: null });
   useChannels.setState({ open: { host, id }, inbox: null });
+  useStore.setState({ showArtifacts: false, showHistory: false });
   void loadPinned(host, id);
   try {
-    const posts = await rpc<Post[]>(host, M.channelRead, { id, limit: PAGE });
-    useChannels.setState((s) => ({ posts: { ...s.posts, [`${host}:${id}`]: posts } }));
+    const posts = await readLast(host, id);
     const last = posts[posts.length - 1];
     if (last) void markChannelRead(host, { id, last_seq: last.seq });
   } catch (e) {
@@ -49,16 +55,44 @@ export async function openChannel(host: string, id: string) {
   }
 }
 
-/** Adds post `p`, which the daemon told of, to its channel's loaded feed. */
+/** Reads channel `id`'s last posts in place of those loaded, but for ones an event brought meanwhile. */
+async function readLast(host: string, id: string): Promise<Post[]> {
+  const key = `${host}:${id}`;
+  // From here events are kept, before the reply has come.
+  useChannels.setState((s) => ({ posts: { ...s.posts, [key]: s.posts[key] ?? [] } }));
+  const page = await rpc<Post[]>(host, M.channelRead, { id, limit: PAGE });
+  const end = page[page.length - 1]?.seq ?? 0;
+  let posts = page;
+  useChannels.setState((s) => {
+    posts = [...page, ...(s.posts[key] ?? []).filter((p) => p.seq > end)];
+    return { posts: { ...s.posts, [key]: posts } };
+  });
+  return posts;
+}
+
+/** Reads the posts before channel `id`'s first loaded one. */
+export async function loadEarlier(host: string, id: string) {
+  const key = `${host}:${id}`;
+  const before = postsOf(useChannels.getState(), host, id)[0]?.seq;
+  if (!before) return;
+  try {
+    const page = await rpc<Post[]>(host, M.channelRead, { id, before, limit: PAGE });
+    // Unless they were read anew meanwhile.
+    useChannels.setState((s) => (s.posts[key]?.[0]?.seq === before ? { posts: { ...s.posts, [key]: [...page, ...s.posts[key]] } } : s));
+  } catch (e) {
+    errorToast(e);
+  }
+}
+
+/** Adds post `p`, which the daemon told of, where its channel's are loaded. */
 function received(host: string, p: Post) {
   const key = `${host}:${p.channel}`;
-  useChannels.setState((s) => {
-    const had = s.posts[key];
-    if (!had) return s;
-    // An answer or a decision comes again as the same post, changed.
-    const kept = had.filter((x) => x.id !== p.id);
-    return { posts: { ...s.posts, [key]: [...kept, p].sort((a, b) => a.seq - b.seq) } };
-  });
+  // An answer or a decision comes again as the same post, changed.
+  const taken = (had: Post[]) => [...had.filter((x) => x.id !== p.id), p].sort((a, b) => a.seq - b.seq);
+  useChannels.setState((s) => ({
+    ...(s.posts[key] && { posts: { ...s.posts, [key]: taken(s.posts[key]) } }),
+    ...(s.waiting[key] && { waiting: { ...s.waiting, [key]: taken(s.waiting[key]) } }),
+  }));
   const open = useChannels.getState().open;
   if (open?.host === host && open.id === p.channel) void markChannelRead(host, { id: p.channel, last_seq: p.seq });
 }
@@ -66,25 +100,31 @@ function received(host: string, p: Post) {
 const NONE: ChannelRow[] = [];
 export const channelsOf = (s: ChannelsState, host: string | undefined): ChannelRow[] => (host ? s.rows[host] : undefined) ?? NONE;
 
-export async function loadChannels(host: string) {
+/** Reads `host`'s channels, and what waits in those that need the user; `again` after it was away, when events were missed. */
+export async function loadChannels(host: string, again = false) {
   // A daemon from before X145 has no channels.
   const rows = await rpc<ChannelRow[]>(host, M.channelList, {}).catch(() => NONE);
   useChannels.setState((s) => ({ rows: { ...s.rows, [host]: rows } }));
   // The Inbox counts what waits in the channels that need the user, so
   // their posts are read before it opens; events keep them current.
-  const have = useChannels.getState().posts;
-  for (const r of rows) if (r.needs_you && !have[`${host}:${r.id}`]) void loadPosts(host, r.id);
+  const { waiting, open } = useChannels.getState();
+  for (const r of rows) if (r.needs_you && (again || !waiting[`${host}:${r.id}`])) void loadWaiting(host, r.id);
+  if (again && open?.host === host) {
+    void loadPinned(host, open.id);
+    void readLast(host, open.id).catch(() => {});
+  }
 }
 
-async function loadPosts(host: string, id: string) {
-  const posts = await rpc<Post[]>(host, M.channelRead, { id, limit: PAGE }).catch(() => null);
-  if (posts) useChannels.setState((s) => ({ posts: { ...s.posts, [`${host}:${id}`]: posts } }));
+async function loadWaiting(host: string, id: string) {
+  const posts = await rpc<Post[]>(host, M.channelRead, { id, kinds: ["ask", "blocker", "decision"], limit: PAGE }).catch(() => null);
+  if (posts) useChannels.setState((s) => ({ waiting: { ...s.waiting, [`${host}:${id}`]: posts } }));
 }
 
 /** Shows the Inbox of workspace `workspace` in the main area, with its latest digest. */
 export async function openInbox(host: string, workspace: string) {
   useTeam.setState({ open: null, overview: null, wiki: null });
   useChannels.setState({ open: null, inbox: { host, workspace } });
+  useStore.setState({ showArtifacts: false, showHistory: false });
   const digest = await rpc<ChannelDigest | null>(host, M.channelDigest, { workspace }).catch(() => null);
   useChannels.setState((s) => ({ digests: { ...s.digests, [`${host}:${workspace}`]: digest } }));
 }
@@ -99,8 +139,9 @@ export function startChannels() {
       const p = (e.data as { post?: Post } | null)?.post;
       if (p) received(e.host, p);
     }
-    if (e.name === EV.channelChanged || e.name === EV.channelPost) {
-      void loadChannels(e.host);
+    if (e.name === EV.channelChanged || e.name === EV.channelPost) void loadChannels(e.host);
+    // Its tasks' states come from the board and from its sessions.
+    if (e.name === EV.channelChanged || e.name === EV.channelPost || e.name === EV.tasksChanged || e.name === EV.sessionsChanged) {
       const open = useChannels.getState().open;
       if (open?.host === e.host) void loadPinned(open.host, open.id);
     }
@@ -119,7 +160,7 @@ export function startChannels() {
   // As the team does: the hosts the store keeps, connected now or later.
   useStore.subscribe((s, p) => {
     if (s.hosts === p.hosts) return;
-    for (const h of Object.values(s.hosts)) if (h.status === "connected" && p.hosts[h.id]?.status !== "connected") void loadChannels(h.id);
+    for (const h of Object.values(s.hosts)) if (h.status === "connected" && p.hosts[h.id]?.status !== "connected") void loadChannels(h.id, true);
   });
   for (const h of Object.values(useStore.getState().hosts)) if (h.status === "connected") void loadChannels(h.id);
 }
@@ -173,11 +214,26 @@ export async function openAttachment(host: string, id: string, file: { sha256: s
   }
 }
 
-/** Answers an Ask or a Blocker with one of its options or text. */
-export async function answerPost(host: string, id: string, post: string, answer: { option: string } | { text: string }) {
+/** Answers an Ask or a Blocker with one of its options or text; whether it was taken. */
+export async function answerPost(host: string, id: string, post: string, answer: { option: string } | { text: string }): Promise<boolean> {
   const said = "option" in answer ? { option: answer.option } : { text: answer.text.trim() };
-  await rpc(host, M.channelAnswer, { id, post, ...said }).catch(errorToast);
+  try {
+    await rpc(host, M.channelAnswer, { id, post, ...said });
+    return true;
+  } catch (e) {
+    errorToast(e);
+    return false;
+  }
 }
+
+/** What the user typed in each channel and has not sent, by `host:id`. */
+const drafts = new Map<string, string>();
+export const channelDraft = (host: string, id: string): string => drafts.get(`${host}:${id}`) ?? "";
+export function saveChannelDraft(host: string, id: string, text: string) {
+  if (text) drafts.set(`${host}:${id}`, text);
+  else drafts.delete(`${host}:${id}`);
+}
+export const hasChannelDrafts = () => drafts.size > 0;
 
 /** Approves or rejects a proposed Decision. */
 export async function decidePost(host: string, id: string, post: string, approve: boolean) {

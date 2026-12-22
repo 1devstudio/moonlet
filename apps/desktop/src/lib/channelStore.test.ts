@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { openAttachedFile, rpc } from "./daemon";
 import { errorToast, toast } from "./store";
-import { answerPermission, answerPost, channelsOf, createChannel, decidePost, loadChannels, markChannelRead, openAttachment, openChannel, openInbox, pinnedOf, postsOf, renameChannel, sendPost, setGoal, startChannels, useChannels } from "./channelStore";
+import { answerPermission, answerPost, channelDraft, channelPageShown, channelsOf, createChannel, decidePost, loadChannels, loadEarlier, markChannelRead, openAttachment, openChannel, openInbox, pinnedOf, postsOf, renameChannel, saveChannelDraft, sendPost, setGoal, startChannels, useChannels, waitingOf } from "./channelStore";
 
 /** What the daemon answers, by method. */
 const answers = vi.hoisted(() => ({}) as Record<string, (params: unknown) => unknown>);
@@ -22,13 +22,14 @@ vi.mock("./daemon", () => ({
 const app = vi.hoisted(() => ({
   hosts: {} as Record<string, { id: string; status: string }>,
   listeners: [] as ((s: unknown, p: unknown) => void)[],
+  shown: { showArtifacts: false, showHistory: false } as Record<string, unknown>,
 }));
 vi.mock("./store", () => ({
   toast: vi.fn(),
   errorToast: vi.fn(),
   useStore: {
     getState: () => ({ hosts: app.hosts }),
-    setState: vi.fn(),
+    setState: (patch: Record<string, unknown>) => void Object.assign(app.shown, patch),
     subscribe: (cb: (s: unknown, p: unknown) => void) => {
       app.listeners.push(cb);
       return () => {};
@@ -220,7 +221,7 @@ describe("the channels the app keeps (X146)", () => {
     await loadChannels("inbox-host");
     await settle();
     expect(asked).toEqual(["c7"]);
-    expect(postsOf(useChannels.getState(), "inbox-host", "c7").map((p) => p.text)).toEqual(["Keep history?"]);
+    expect(waitingOf(useChannels.getState(), "inbox-host", "c7").map((p) => p.text)).toEqual(["Keep history?"]);
     await openInbox("inbox-host", "d9a5ed8a3914");
     expect(useChannels.getState().inbox).toEqual({ host: "inbox-host", workspace: "d9a5ed8a3914" });
     expect(useChannels.getState().digests["inbox-host:d9a5ed8a3914"]).toEqual({ workspace: "d9a5ed8a3914", day: "2026-12-21", at: 9, lines: [] });
@@ -228,5 +229,77 @@ describe("the channels the app keeps (X146)", () => {
     answers["channel.pinned"] = () => ({ goal: "", task: null, decisions: [], open: [] });
     await openChannel("inbox-host", "c7");
     expect(useChannels.getState().inbox).toBeNull();
+  });
+
+  /** A daemon whose channel `c1` has `n` posts, the first a proposed Decision. */
+  const busy = (n: { posts: number }) => {
+    const post = (seq: number) => ({ id: `p${seq}`, channel: "c1", seq, author: { kind: "teammate", id: "bob" }, kind: seq === 1 ? "decision" : "message", text: `post ${seq}`, at: seq, ...(seq === 1 && { decision: { state: "proposed" } }) });
+    answers["channel.list"] = () => [{ ...row("c1", "board-search"), needs_you: true }];
+    answers["channel.pinned"] = () => ({ goal: "", task: null, decisions: [], open: [] });
+    answers["channel.mark_read"] = () => ({});
+    answers["channel.read"] = (params) => {
+      const p = params as { before?: number; limit: number; kinds?: string[] };
+      return Array.from({ length: n.posts }, (_, i) => post(i + 1)).filter((x) => (!p.before || x.seq < p.before) && (!p.kinds || p.kinds.includes(x.kind))).slice(-p.limit);
+    };
+  };
+
+  it("reads a channel's earlier posts, and finds what waits however long ago it was posted", async () => {
+    busy({ posts: 150 });
+    await loadChannels("busy-host");
+    await settle();
+    expect(waitingOf(useChannels.getState(), "busy-host", "c1").map((p) => p.text)).toEqual(["post 1"]);
+    await openChannel("busy-host", "c1");
+    const seqs = () => postsOf(useChannels.getState(), "busy-host", "c1").map((p) => p.seq);
+    expect([seqs()[0], seqs().length]).toEqual([51, 100]);
+    await loadEarlier("busy-host", "c1");
+    expect([seqs()[0], seqs().at(-1), seqs().length]).toEqual([1, 150, 150]);
+  });
+
+  it("a host that comes back brings what was posted meanwhile", async () => {
+    const n = { posts: 3 };
+    busy(n);
+    await openChannel("away-host", "c1");
+    n.posts = 5;
+    const at = (status: string) => ({ hosts: { "away-host": { id: "away-host", status } } });
+    for (const f of app.listeners) f(at("connected"), at("connecting"));
+    await settle();
+    await settle();
+    expect(postsOf(useChannels.getState(), "away-host", "c1").map((p) => p.seq)).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it("the open channel's tasks follow the board and its sessions", async () => {
+    busy({ posts: 1 });
+    await openChannel("local", "c1");
+    for (const name of ["tasks.changed", "sessions.changed"]) {
+      answers["channel.pinned"] = () => ({ goal: `after ${name}`, task: null, decisions: [], open: [] });
+      events.handler!({ host: "local", name, data: {} });
+      await settle();
+      expect(pinnedOf(useChannels.getState(), "local", "c1")?.goal).toBe(`after ${name}`);
+    }
+  });
+
+  it("a channel and the Inbox take the main area from Artifacts", async () => {
+    busy({ posts: 1 });
+    for (const show of [() => openChannel("local", "c1"), () => openInbox("local", "d9a5ed8a3914")]) {
+      app.shown = { showArtifacts: true, showHistory: true };
+      await show();
+      expect(app.shown).toEqual({ showArtifacts: false, showHistory: false });
+      expect(channelPageShown(useChannels.getState())).toBe(true);
+    }
+    useChannels.setState({ open: null, inbox: null });
+    expect(channelPageShown(useChannels.getState())).toBe(false);
+  });
+
+  it("says whether an answer was taken, and keeps what is not sent", async () => {
+    answers["channel.answer"] = () => ({});
+    expect(await answerPost("local", "c1", "p7", { text: "Yes" })).toBe(true);
+    answers["channel.answer"] = () => {
+      throw new Error("not connected");
+    };
+    expect(await answerPost("local", "c1", "p7", { text: "Yes" })).toBe(false);
+    saveChannelDraft("local", "c1", "@Bob one more");
+    expect([channelDraft("local", "c1"), channelDraft("mac-mini", "c1"), channelDraft("local", "c2")]).toEqual(["@Bob one more", "", ""]);
+    saveChannelDraft("local", "c1", "");
+    expect(channelDraft("local", "c1")).toBe("");
   });
 });

@@ -3,6 +3,7 @@
 // relaunch would lose.
 
 import { relaunch } from "@tauri-apps/plugin-process";
+import { hasChannelDrafts } from "./channelStore";
 import { hasChatDrafts } from "./chat";
 import { hostsApi } from "./daemon";
 import { editsInFlight } from "./designEditor";
@@ -16,7 +17,7 @@ let again = false;
 
 /** Whether a relaunch would lose something: a file tab or a design with
  * edits not saved, or a chat with text not sent. */
-const unsavedWork = () => Object.keys(useStore.getState().dirtyFiles).length > 0 || editsInFlight() || hasChatDrafts();
+const unsavedWork = () => Object.keys(useStore.getState().dirtyFiles).length > 0 || editsInFlight() || hasChatDrafts() || hasChannelDrafts();
 
 /** Compares the bundle on disk with this app, and acts on it. One check at a
  * time; a call during one runs it again once it ends. */

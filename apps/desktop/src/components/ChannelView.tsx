@@ -1,13 +1,14 @@
 // A channel in the main area (X146): its header, its feed with typed posts
 // and folded side talk, the Agents strip and the composer.
 import { CheckCircle2, ChevronDown, ChevronRight, CircleAlert, Hash, HelpCircle, MessageSquare, Paperclip, X, Moon, Pencil, Send, ArrowRightLeft, Gavel } from "lucide-react";
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { type FeedFilter, feedItems, filterNote, foldLabel, postActions, postOutcome } from "../lib/channelFeed";
-import { channelsOf, answerPermission, answerPost, decidePost, openAttachment, pinnedOf, postsOf, reopenChannel, resumeChannel, sendPost, stopChannel, uploadFile, setGoal, setTeammates, useChannels } from "../lib/channelStore";
+import { channelDraft, channelsOf, answerPermission, answerPost, decidePost, loadEarlier, openAttachment, pinnedOf, postsOf, reopenChannel, resumeChannel, saveChannelDraft, sendPost, stopChannel, uploadFile, setGoal, setTeammates, useChannels } from "../lib/channelStore";
 import { pinnedGroups } from "../lib/channelPinned";
 import { insertMention, mentionAt, mentionRows } from "../lib/channelMention";
 import { attachable, fileSize } from "../lib/channelAttach";
-import { wakeLine } from "../lib/channelWakes";
+import { type FeedAt, feedScroll, putBack } from "../lib/channelCompose";
+import { taskOwner, wakeLine } from "../lib/channelWakes";
 import { cx } from "../lib/cx";
 import type { ChannelPermission, Post, PostKind } from "../lib/protocol";
 import { selectSession, sesKey, sessionState, useStore } from "../lib/store";
@@ -72,6 +73,20 @@ const day = (at: number) => {
   return d.toDateString() === today.toDateString() ? "Today" : d.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
 };
 
+/** The files a post carries, each opened on a click. */
+export function PostFiles({ host, p }: { host: string; p: Post }) {
+  if (!p.files?.length) return null;
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {p.files.map((f) => (
+        <button key={f.sha256} title={`Open ${f.name}`} className="rounded-md border border-border px-2 py-0.5 ui-text-12 text-muted hover:text-fg" onClick={() => void openAttachment(host, p.channel, f)}>
+          {f.name} · {fileSize(f.size)}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function ChannelView({ host, id }: { host: string; id: string }) {
   const c = useChannels((s) => channelsOf(s, host).find((r) => r.id === id));
   const posts = useChannels((s) => postsOf(s, host, id));
@@ -79,7 +94,12 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
   const projects = useStore((s) => s.projects[host]) ?? [];
   const terminals = useStore((s) => s.terminals[host]);
   const [filter, setFilter] = useState<FeedFilter>("all");
-  const [text, setText] = useState("");
+  const [text, setTextState] = useState(() => channelDraft(host, id));
+  // Kept as it is typed: another view takes this one's place at any time.
+  const setText = (t: string) => {
+    setTextState(t);
+    saveChannelDraft(host, id, t);
+  };
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [panel, setPanel] = useState(true);
   const [tab, setTab] = useState<PanelTab>("channel");
@@ -98,6 +118,18 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
   const nameOf = (tid: string) => team.find((t) => t.id === tid)?.name ?? "A former teammate";
   const items = useMemo(() => feedItems(posts, filter, day), [posts, filter]);
   const running = filter === "all" ? runningLine(working, nameOf) : null;
+  const feed = useRef<HTMLDivElement>(null);
+  const at = useRef<FeedAt | null>(null);
+  // After every render: anything that shows may have made the feed taller.
+  useLayoutEffect(() => {
+    const el = feed.current;
+    if (!el) return;
+    const end = posts[posts.length - 1];
+    const now: FeedAt = { top: el.scrollTop, height: el.scrollHeight, client: el.clientHeight, view: `${id} ${filter}`, first: posts[0]?.seq ?? 0, last: end?.seq ?? 0, mine: end?.author.kind === "user" };
+    const to = feedScroll(at.current, now);
+    if (to !== null) el.scrollTop = to;
+    at.current = { ...now, top: el.scrollTop };
+  });
   const tasks = useTasks((t) => (c ? t.data[`${host}/${c.workspace}`] : undefined));
   if (!c) return null;
   const archived = c.state === "archived";
@@ -106,7 +138,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
   const states = Object.fromEntries(Object.values(terminals ?? {}).map((t) => [t.id, t.agent_state]));
   const members = teamRows(team, c.workspace, states).filter((r) => c.teammates.includes(r.id));
   const pairs: [string, string][] = members.map((m) => [m.id, m.name]);
-  const wakes = wakeLine(text, [], pairs, () => undefined, (tid) => {
+  const wakes = wakeLine(text, [], pairs, (key) => taskOwner(key, pinned?.tasks ?? [], c.tasks ?? []), (tid) => {
     const end = members.find((m) => m.id === tid)?.end;
     return end === "paused" ? "paused" : end === "limit" ? "limit" : null;
   });
@@ -114,16 +146,20 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
   const send = async () => {
     if (sending || (!text.trim() && held.length === 0)) return;
     setSending(true);
+    // Empty at once: what is typed from here is the next message.
+    const files = held;
+    setText("");
+    setHeld([]);
+    setRefused([]);
     const refs = [];
-    for (const f of held) {
+    for (const f of files) {
       const ref = await uploadFile(host, c.workspace, f);
-      if (!ref) return setSending(false);
+      if (!ref) break;
       refs.push(ref);
     }
-    if (await sendPost(host, id, text, refs)) {
-      setText("");
-      setHeld([]);
-      setRefused([]);
+    if (refs.length < files.length || !(await sendPost(host, id, text, refs))) {
+      setText(putBack(text, channelDraft(host, id)));
+      setHeld((now) => [...files, ...now]);
     }
     setSending(false);
   };
@@ -210,8 +246,13 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
             ))}
             {filterNote(filter) && <span className="ml-2 ui-text-12 text-faint">{filterNote(filter)}</span>}
           </div>
-          <div aria-label="Feed" className="min-h-0 flex-1 overflow-y-auto">
+          <div ref={feed} aria-label="Feed" className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]" onScroll={(e) => at.current && (at.current.top = e.currentTarget.scrollTop)}>
             <div className="mx-auto flex max-w-[760px] flex-col gap-3 px-4 py-4">
+              {(posts[0]?.seq ?? 1) > 1 && (
+                <Button size="sm" variant="ghost" className="self-center" onClick={() => void loadEarlier(host, id)}>
+                  Show earlier posts
+                </Button>
+              )}
               {items.length === 0 && !asks.length && <div className="py-10 text-center ui-text-13 text-faint">No posts yet.</div>}
               {items.map((item, i) => {
                 if (item.kind === "day")
@@ -240,6 +281,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                             <div key={p.id} className="ui-text-13 text-muted">
                               <span className="font-medium text-fg">{author(p)}</span> <span className="text-faint">{time(p.at)}</span>
                               <Markdown text={p.text} />
+                              <PostFiles host={host} p={p} />
                             </div>
                           ))}
                         </div>
@@ -274,15 +316,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                     <div className="ui-text-14 text-fg">
                       <Markdown text={p.text} />
                     </div>
-                    {(p.files ?? []).length > 0 && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {(p.files ?? []).map((f) => (
-                          <button key={f.sha256} title={`Open ${f.name}`} className="rounded-md border border-border px-2 py-0.5 ui-text-12 text-muted hover:text-fg" onClick={() => void openAttachment(host, id, f)}>
-                            {f.name} · {fileSize(f.size)}
-                          </button>
-                        ))}
-                      </div>
-                    )}
+                    <PostFiles host={host} p={p} />
                     {(acts.options.length > 0 || acts.decide || acts.answer) && (
                       <div className="flex flex-wrap gap-1.5 pt-1">
                         {acts.options.map((o) => (
@@ -313,7 +347,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                         onSubmit={(e) => {
                           e.preventDefault();
                           if (!answering.text.trim()) return;
-                          void answerPost(host, id, p.id, { text: answering.text }).then(() => setAnswering(null));
+                          void answerPost(host, id, p.id, { text: answering.text }).then((taken) => taken && setAnswering((a) => (a?.post === p.id ? null : a)));
                         }}
                       >
                         <input aria-label="Answer" autoFocus className={cx(inputCls, "flex-1")} value={answering.text} placeholder="Your answer" onChange={(e) => setAnswering({ post: p.id, text: e.target.value })} onKeyDown={(e) => e.key === "Escape" && setAnswering(null)} />
@@ -431,6 +465,8 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                     setMenuShut(false);
                   }}
                   onKeyDown={(e) => {
+                    // Enter picks an input method's word, and sends nothing.
+                    if (e.nativeEvent.isComposing) return;
                     if (mates.length > 0) {
                       const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
                       if (step) {

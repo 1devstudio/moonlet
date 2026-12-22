@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mentions, wakeLine } from "./channelWakes";
+import { mentions, wakeLine, taskOwner } from "./channelWakes";
 
 const team: [string, string][] = [
   ["bob", "Bob"],
@@ -27,5 +27,18 @@ describe("whom a message wakes (X146, as X145)", () => {
     const states = (id: string) => (id === "bob" ? "limit" : id === "dieter" ? "paused" : null);
     expect(wakeLine("@Bob @Noa @Dieter ship it", [], team, none, states)).toEqual({ text: "Wakes Noa · Bob is at its daily limit · Dieter is paused", hint: null });
     expect(wakeLine("ship it", ["bob"], team, none, states)).toEqual({ text: "Wakes nobody · Bob is at its daily limit", hint: null });
+  });
+});
+
+describe("who a task key wakes (X145)", () => {
+  it("the teammate whose session works on it, else the one that made it", () => {
+    const made = [{ id: "linear:acme SAN-14", title: "Render tables", owner: "bob" }, { id: "linear:acme SAN-17", title: "Page layout", owner: "bob" }];
+    const rows = [
+      { id: "linear:acme SAN-14", key: "SAN-14", title: "", state: "claimed" as const, owner: "noa", session: "s1" },
+      // Its session is archived: the one that made it is asked again.
+      { id: "linear:acme SAN-17", key: "SAN-17", title: "", state: "ready" as const, owner: "noa" },
+    ];
+    expect(["SAN-14", "SAN-17", "SAN-99"].map((key) => taskOwner(key, rows, made))).toEqual(["noa", "bob", undefined]);
+    expect(wakeLine("SAN-17 can start", [], [["bob", "Bob"]], (key) => taskOwner(key, rows, made), () => null).text).toBe("Wakes Bob");
   });
 });

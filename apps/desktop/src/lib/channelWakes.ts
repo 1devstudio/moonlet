@@ -2,6 +2,8 @@
 // (X145, channels.rs `mentions`, `task_keys` and `wakes`), for the line under
 // the composer.
 
+import type { ChannelTask, ChannelTaskRow } from "./protocol";
+
 /** The teammates `text` @mentions, by id, from `names` as (id, name). */
 export function mentions(text: string, names: [string, string][]): string[] {
   const word = /[\p{L}\p{N}_]/u;
@@ -39,3 +41,6 @@ export function wakeLine(text: string, to: string[], teammates: [string, string]
   const head = woken.length ? `Wakes ${woken.join(", ")}` : "Wakes nobody";
   return { text: [head, ...held].join(" · "), hint: reached.length ? null : "Only @mentioned or assigned teammates wake up." };
 }
+
+/** Who owns the task `key` names, as the daemon's `task_owner`: the teammate whose live session of the channel works on it, else the one that made it. */
+export const taskOwner = (key: string, rows: readonly ChannelTaskRow[], made: readonly ChannelTask[]): string | undefined => rows.find((r) => r.key === key && r.session)?.owner ?? made.find((t) => t.id.split(" ")[1] === key)?.owner;

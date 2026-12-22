@@ -10,7 +10,7 @@ import type { ChannelRow, Post } from "../lib/protocol";
 import { useStore } from "../lib/store";
 import { teamOf, useTeam } from "../lib/teamStore";
 import { Markdown } from "./AgentView";
-import { ChannelAsk, KIND, time } from "./ChannelView";
+import { ChannelAsk, KIND, PostFiles, time } from "./ChannelView";
 import { NavRow } from "./Sidebar";
 import { Button, inputCls } from "./ui";
 import { cx } from "../lib/cx";
@@ -20,10 +20,10 @@ const NO_ROWS: ChannelRow[] = [];
 /** The workspace's channels and what waits in them. */
 function useInbox(host: string, workspace: string) {
   const rows = useChannels((s) => channelsOf(s, host));
-  const posts = useChannels((s) => s.posts);
+  const waiting = useChannels((s) => s.waiting);
   const projects = useStore((s) => s.projects[host]) ?? [];
   const mine = rows.filter((r) => r.workspace === workspace);
-  const byId = Object.fromEntries(mine.map((r) => [r.id, posts[`${host}:${r.id}`] ?? []]));
+  const byId = Object.fromEntries(mine.map((r) => [r.id, waiting[`${host}:${r.id}`] ?? []]));
   return { rows: mine.length ? mine : NO_ROWS, ...inboxGroups(mine, byId, projects), projects };
 }
 
@@ -111,6 +111,7 @@ function InboxItem({ host, channel, p, author }: { host: string; channel: string
       <div className="ui-text-14 text-fg">
         <Markdown text={p.text} />
       </div>
+      <PostFiles host={host} p={p} />
       <span className="ui-text-12 text-faint">
         {author} · {time(p.at)}
       </span>
@@ -141,7 +142,7 @@ function InboxItem({ host, channel, p, author }: { host: string; channel: string
           className="flex items-center gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            if (answer.trim()) void answerPost(host, channel, p.id, { text: answer }).then(() => setAnswer(null));
+            if (answer.trim()) void answerPost(host, channel, p.id, { text: answer }).then((taken) => taken && setAnswer(null));
           }}
         >
           <input aria-label="Answer" autoFocus className={cx(inputCls, "flex-1")} value={answer} placeholder="Your answer" onChange={(e) => setAnswer(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setAnswer(null)} />
