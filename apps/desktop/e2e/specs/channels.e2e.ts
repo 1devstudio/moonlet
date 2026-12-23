@@ -32,10 +32,18 @@ describe("feature channels", () => {
     const add = $('//section[@aria-label="Channels"]//button[@title="New channel"]');
     await expect(add).toBeDisplayed({ wait: 30_000 });
     await add.click();
-    await fill(`${dialog}//input[@aria-label="Name"]`, "Board search");
+    // Laid out as New session: the name in the branch row's place, the goal as the prompt.
+    await fill(`${dialog}//input[@aria-label="Channel name"]`, "Board search");
     await expect($(`${dialog}//*[normalize-space()="Teammates see it as #board-search"]`)).toBeDisplayed();
-    await $(`${dialog}//button[@aria-label="Invite teammates"]`).click();
-    await $('//div[@data-menu-panel]//button[normalize-space()="Bob"]').click();
+    await fill(`${dialog}//textarea[@aria-label="Goal"]`, "Filter board search");
+    await $(`${dialog}//button[starts-with(@aria-label,"Invite teammates")]`).click();
+    const bob = $('//div[@data-menu-panel]//button[contains(normalize-space(),"Bob")]');
+    await bob.click();
+    // The menu stays open to pick more; Escape closes it, not the dialog.
+    await expect(bob).toBeDisplayed();
+    await browser.keys("Escape");
+    await expect(bob).not.toBeDisplayed();
+    await expect($(`${dialog}//button[@aria-label="Invite teammates: Bob"]`)).toBeDisplayed();
     await $(`${dialog}//button[normalize-space()="Create channel"]`).click();
     await expect($(`${header}//h1[normalize-space()="board-search"]`)).toBeDisplayed({ wait: 10_000 });
     await expect($('//section[@aria-label="Channels"]//div[@data-channel="board-search"]')).toBeDisplayed();

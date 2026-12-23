@@ -18,6 +18,8 @@ export type MenuItem =
       aside?: ReactNode;
       /** Why it can't be picked now: shown greyed, the reason as its tooltip. */
       disabled?: string;
+      /** A pick leaves the menu open, for a list several are picked from. */
+      keepOpen?: boolean;
       onSelect: () => void;
     }
   | { kind: "submenu"; label: string; icon?: ReactNode; items: MenuItem[]; disabled?: string }
@@ -85,7 +87,7 @@ export function MenuItems({
             title={it.disabled}
             className={cx("flex w-full items-center gap-2.5 rounded-md px-3 py-[7px] text-left ui-text-14", it.disabled ? "opacity-50" : onActive ? active === i + offset && "bg-hover" : "hover:bg-hover", it.danger && "text-error")}
             onClick={() => {
-              onClose();
+              if (!it.keepOpen) onClose();
               it.onSelect();
             }}
           >
@@ -146,6 +148,7 @@ export function Menu({
   width = 230,
   search,
   footer = [],
+  note,
 }: {
   trigger: (open: () => void) => ReactNode;
   items: MenuItem[];
@@ -156,6 +159,8 @@ export function Menu({
   search?: { placeholder: string; query: string; onQuery: (q: string) => void };
   /** Items below the list, outside its scrolling: the board switcher's New board and Manage. */
   footer?: MenuItem[];
+  /** A line of explanation at the menu's bottom. */
+  note?: string;
 }) {
   const [rect, setRect] = useState<DOMRect | null>(null);
   const anchor = useRef<HTMLDivElement>(null);
@@ -208,8 +213,9 @@ export function Menu({
         e.stopPropagation();
         if ("move" in act) return activate(act.move);
         const picked = itemsRef.current[act.pick];
-        setRect(null);
-        if (picked.kind === undefined || picked.kind === "item") picked.onSelect();
+        const item = picked.kind === undefined || picked.kind === "item" ? picked : null;
+        if (!item?.keepOpen) setRect(null);
+        item?.onSelect();
         return;
       }
       // A single-character hint doubles as the item's shortcut while the menu is open.
@@ -270,6 +276,7 @@ export function Menu({
                 <MenuItems items={footer} offset={items.length} active={now} onActive={activate} onClose={() => setRect(null)} />
               </div>
             )}
+            {note && <p className="mt-1 border-t border-border px-2.5 py-1.5 ui-text-11.5 text-muted">{note}</p>}
           </div>,
           document.body,
         )}
