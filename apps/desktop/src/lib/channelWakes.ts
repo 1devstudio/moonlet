@@ -6,24 +6,27 @@ import type { ChannelTask, ChannelTaskRow } from "./protocol";
 
 /** The teammates `text` @mentions, by id, from `names` as (id, name). */
 export function mentions(text: string, names: [string, string][]): string[] {
-  const word = /[\p{L}\p{N}_]/u;
+  // Only A to Z match in any case, as the daemon compares.
+  const lower = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
   const found: string[] = [];
   for (let at = text.indexOf("@"); at >= 0; at = text.indexOf("@", at + 1)) {
-    const before = at > 0 ? text[at - 1] : "";
-    if (before && (word.test(before) || before === "." || before === "@")) continue;
+    if (/[\p{Alphabetic}\p{N}_.@]$/u.test(text.slice(0, at))) continue;
     const rest = text.slice(at + 1);
     for (const [id, name] of names) {
-      const head = rest.slice(0, name.length);
-      const next = rest.charAt(name.length);
-      if (head.toLowerCase() === name.toLowerCase() && !(next && word.test(next)) && !found.includes(id)) found.push(id);
+      const ends = !/^[\p{Alphabetic}\p{N}_]/u.test(rest.slice(name.length));
+      if (lower(rest.slice(0, name.length)) === lower(name) && ends && !found.includes(id)) found.push(id);
     }
   }
   return found;
 }
 
+// JavaScript's `\b` knows only ASCII; the daemon's knows every script's words.
+const WORD = "\\p{Alphabetic}\\p{M}\\p{Nd}\\p{Pc}\\p{Join_Control}";
+const TASK_KEY = new RegExp(`(?:^|[^${WORD}])([A-Z][A-Z0-9]*-[0-9]+)(?![${WORD}])`, "gu");
+
 /** The task keys `text` names, such as `SAN-15`, each once. */
 export function taskKeys(text: string): string[] {
-  return [...new Set(text.match(/\b[A-Z][A-Z0-9]*-[0-9]+\b/g) ?? [])];
+  return [...new Set([...text.matchAll(TASK_KEY)].map((m) => m[1]))];
 }
 
 /** Why a named teammate is not woken. */
@@ -42,5 +45,5 @@ export function wakeLine(text: string, to: string[], teammates: [string, string]
   return { text: [head, ...held].join(" · "), hint: reached.length ? null : "Only @mentioned or assigned teammates wake up." };
 }
 
-/** Who owns the task `key` names, as the daemon's `task_owner`: the teammate whose live session of the channel works on it, else the one that made it. */
+/** Who owns the task `key` names, as the daemon's `task_owner`: the teammate whose latest live session of the channel works on it, else the one that made it. */
 export const taskOwner = (key: string, rows: readonly ChannelTaskRow[], made: readonly ChannelTask[]): string | undefined => rows.find((r) => r.key === key && r.session)?.owner ?? made.find((t) => t.id.split(" ")[1] === key)?.owner;

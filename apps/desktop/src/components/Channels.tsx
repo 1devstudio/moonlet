@@ -264,7 +264,7 @@ export function CloseChannelDialog({ host, id }: { host: string; id: string }) {
         </>
       }
     >
-      <p className="mb-2 ui-text-12 text-muted">{view.paths.length ? <>The summary is saved to {view.paths.map((path, i) => <span key={path}>{i > 0 && ", "}<code className="text-fg">{path}</code></span>)}.</> : null} {view.unkept} Then the channel is archived: its teammates' channel chats end and nobody is woken.</p>
+      <p className="mb-2 ui-text-12 text-muted">{view.paths.length ? <>The summary is saved to {view.paths.map((path, i) => <span key={path}>{i > 0 && ", "}<code className="text-fg">{path}</code></span>)}.</> : null} {view.taken} {view.unkept} Then the channel is archived: its teammates' channel chats end and nobody is woken.</p>
       <textarea aria-label="Summary" rows={14} className={cx(inputCls, "resize-none font-mono ui-text-12")} value={summary ?? ""} disabled={summary === null || busy !== null} onChange={(e) => setSummary(e.target.value)} />
       {summary === null && busy === null && (
         <div className="mt-2 flex items-center gap-2 ui-text-12 text-muted">

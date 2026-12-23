@@ -6,14 +6,14 @@ import { type FeedFilter, feedItems, foldLabel, postOutcome } from "@desktop/lib
 import { insertMention, mentionAt, mentionRows } from "@desktop/lib/channelMention";
 import { archivedLine, channelBars, runningLine } from "@desktop/lib/channels";
 import { taskChip } from "@desktop/lib/channelPanel";
-import { type FeedAt, feedScroll, putBack } from "@desktop/lib/channelCompose";
+import { type FeedAt, feedScroll } from "@desktop/lib/channelCompose";
 import { taskOwner, wakeLine } from "@desktop/lib/channelWakes";
 import type { Post, Project } from "@desktop/lib/protocol";
 import { teamRows } from "@desktop/lib/team";
 import { openFromChannel, showScreen, useApp } from "../lib/app";
 import { errorText } from "../lib/busy";
-import { channelDraft, channelOf, loadEarlier, loadPinned, markRead, openPosts, postsOf, reopenChannel, resumeChannel, saveChannelDraft, sendPost, stopChannel, useChannelData } from "../lib/channelData";
-import { type PickedFile, picked, postHead, summaryRow } from "../lib/channelView";
+import { channelBoxes, channelOf, loadEarlier, loadPinned, markRead, openPosts, postsOf, reopenChannel, resumeChannel, sendBox, stopChannel, useChannelData } from "../lib/channelData";
+import { picked, postHead, summaryRow } from "../lib/channelView";
 import { sessionState } from "../lib/inbox";
 import { teamOf, updateTeammate, useTeamData } from "../lib/teamData";
 import { rowEnd } from "../lib/teamView";
@@ -87,12 +87,13 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
   const terminals = data?.terminals;
   const [filter, setFilter] = useState<FeedFilter>("all");
   const [open, setOpen] = useState<Record<string, boolean>>({});
-  const [text, setTextState] = useState(() => channelDraft(host, id));
+  const key = `${host}/${id}`;
+  const { text, files, sending, error: unsent } = channelBoxes.use((s) => channelBoxes.of(key, s));
+  const setText = (t: string) => channelBoxes.setText(key, t);
   const [caret, setCaret] = useState(0);
   const box = useRef<HTMLTextAreaElement>(null);
-  const [files, setFiles] = useState<PickedFile[]>([]);
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [failed, setError] = useState<string | null>(null);
+  const error = failed ?? unsent;
   const feed = useRef<HTMLDivElement>(null);
   const at = useRef<FeedAt | null>(null);
   const items = useMemo(() => feedItems(posts, filter, day), [posts, filter]);
@@ -103,8 +104,9 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
     if (connected) run(Promise.all([openPosts(host, id), loadPinned(host, id)]));
   }, [host, id, connected]);
   useEffect(() => {
-    if (last !== undefined) void markRead(host, id, last);
-  }, [host, id, last]);
+    // Again once back online: one sent while offline was lost.
+    if (connected && last !== undefined) void markRead(host, id, last);
+  }, [host, id, last, connected]);
   // After every render: anything that shows may have made the feed taller.
   useLayoutEffect(() => {
     const el = feed.current;
@@ -138,10 +140,6 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
     const end = members.find((m) => m.id === tid)?.end;
     return end === "paused" ? "paused" : end === "limit" ? "limit" : null;
   });
-  const setText = (t: string) => {
-    setTextState(t);
-    saveChannelDraft(host, id, t);
-  };
   const working = (data?.sessions ?? []).filter((s) => s.channel === id && !s.archived && sessionState(data!, s) === "working");
   const running = filter === "all" && !archived ? runningLine(working, nameOf) : null;
   const asks = !archived && (filter === "all" || filter === "blockers") ? (c.permissions ?? []) : [];
@@ -158,24 +156,9 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
       box.current?.setSelectionRange(put.caret, put.caret);
     });
   };
-  const send = async () => {
-    const said = text.trim();
-    const going = files.filter((f) => f.ok);
-    if ((!said && !going.length) || sending) return;
-    setSending(true);
-    // Empty at once: what is typed from here is the next message.
-    setText("");
-    setFiles([]);
-    try {
-      await sendPost(host, c, said, going.map((f) => f.file));
-      setError(null);
-    } catch (e) {
-      setText(putBack(text, channelDraft(host, id)));
-      setFiles((now) => [...going, ...now]);
-      setError(errorText(e));
-    } finally {
-      setSending(false);
-    }
+  const send = () => {
+    setError(null);
+    void sendBox(host, c);
   };
   return (
     <div className="flex h-full flex-col">
@@ -355,14 +338,14 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
         )}
         <div className="flex-none border-t border-border px-3 pt-2" style={{ paddingBottom: "calc(var(--safe-bottom) + 8px)" }}>
           {members.length > 0 && <div className="truncate px-1 pb-1.5 text-[12.5px] text-muted">{members.map((m) => `${m.name} ${rowEnd(m.end).label.toLowerCase()}`).join(" · ")}</div>}
-          <PickedFiles files={files} onRemove={(i) => setFiles(files.filter((_, j) => j !== i))} />
+          <PickedFiles files={files} onRemove={(i) => channelBoxes.setFiles(key, files.filter((_, j) => j !== i))} />
           <div className="flex items-end gap-1.5">
-            <AttachFiles onPicked={(more) => setFiles((had) => picked(had, more))} />
+            <AttachFiles onPicked={(more) => channelBoxes.setFiles(key, picked(channelBoxes.of(key).files, more))} />
             <textarea ref={box} rows={1} aria-label="Message" onSelect={(e) => setCaret(e.currentTarget.selectionStart)} value={text} onChange={(e) => {
                 setText(e.target.value);
                 setCaret(e.target.selectionStart);
               }} placeholder={`Message #${c.slug}`} className="max-h-32 min-h-11 flex-1 resize-none rounded-[20px] border border-border-strong bg-panel px-3.5 py-2.5 text-[15px] outline-none" />
-            <button type="button" aria-label="Send" disabled={(!text.trim() && !files.some((f) => f.ok)) || sending} onClick={() => void send()} className="flex h-11 w-11 flex-none items-center justify-center rounded-full bg-fg text-bg disabled:opacity-30">
+            <button type="button" aria-label="Send" disabled={(!text.trim() && !files.some((f) => f.ok)) || sending} onClick={send} className="flex h-11 w-11 flex-none items-center justify-center rounded-full bg-fg text-bg disabled:opacity-30">
               <ArrowUp size={18} />
             </button>
           </div>

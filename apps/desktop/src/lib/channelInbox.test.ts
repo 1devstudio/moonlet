@@ -47,11 +47,15 @@ describe("the Inbox (X146)", () => {
 
   it("the digest says what yesterday cost", () => {
     const digest = { workspace: "personal", day: "2026-12-22", at: 1, lines: [] };
-    expect(digestSpend({ ...digest, spent: 12, spent_in: 3 })).toBe("Spend · $12 across 3 channels yesterday");
-    expect(digestSpend({ ...digest, spent: 0.25, spent_in: 1 })).toBe("Spend · $0.25 in 1 channel yesterday");
-    expect(digestSpend({ ...digest, spent: 0, spent_in: 0 })).toBeNull();
+    const noon = new Date(2026, 11, 22, 12).getTime();
+    expect(digestSpend({ ...digest, spent: 12, spent_in: 3 }, noon)).toBe("Spend · $12 across 3 channels yesterday");
+    expect(digestSpend({ ...digest, spent: 0.25, spent_in: 1 }, noon)).toBe("Spend · $0.25 in 1 channel yesterday");
+    expect(digestSpend({ ...digest, spent: 0, spent_in: 0 }, noon)).toBeNull();
+    // Before 8:00 the latest digest is still the last day's.
+    const early = new Date(2026, 11, 23, 7).getTime();
+    expect(digestSpend({ ...digest, spent: 12, spent_in: 3 }, early, "en-GB")).toBe("Spend · $12 across 3 channels on 21 December");
     // One from a daemon that did not count it.
-    expect(digestSpend(digest)).toBeNull();
+    expect(digestSpend(digest, noon)).toBeNull();
   });
 
   it("the digest's lines say where", () => {

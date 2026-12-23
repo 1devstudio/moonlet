@@ -20,11 +20,17 @@ export const POST_ICON: Partial<Record<PostKind, ReactNode>> = {
 /** Its options, an answer in words, and Approve or Reject. */
 export function PostActions({ host, p, archived, run }: { host: string; p: Post; archived: boolean; run: (what: Promise<unknown>) => void }) {
   const [answer, setAnswer] = useState<string | null>(null);
+  // A second tap before the first is taken would be refused, and say so.
+  const [busy, setBusy] = useState(false);
+  const go = (what: Promise<unknown>) => {
+    setBusy(true);
+    run(what.finally(() => setBusy(false)));
+  };
   const acts = postActions(p, archived);
   return (
     <>
       {acts.options.map((o) => (
-        <Btn key={o} className="!justify-start" onClick={() => run(answerPost(host, p.channel, p.id, { option: o }))}>
+        <Btn key={o} className="!justify-start" disabled={busy} onClick={() => go(answerPost(host, p.channel, p.id, { option: o }))}>
           {o}
         </Btn>
       ))}
@@ -38,21 +44,21 @@ export function PostActions({ host, p, archived, run }: { host: string; p: Post;
           className="flex items-center gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            if (answer.trim()) run(answerPost(host, p.channel, p.id, { text: answer.trim() }).then(() => setAnswer(null)));
+            if (answer.trim() && !busy) go(answerPost(host, p.channel, p.id, { text: answer.trim() }).then(() => setAnswer(null)));
           }}
         >
           <input autoFocus aria-label="Answer" value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="Your answer" className="h-11 min-w-0 flex-1 rounded-[10px] border border-border-strong bg-bg px-3 text-[15px] outline-none" />
-          <Btn type="submit" tone="primary" disabled={!answer.trim()}>
+          <Btn type="submit" tone="primary" disabled={busy || !answer.trim()}>
             Send
           </Btn>
         </form>
       )}
       {acts.decide && (
         <div className="grid grid-cols-2 gap-2">
-          <Btn tone="primary" onClick={() => run(decidePost(host, p.channel, p.id, true))}>
+          <Btn tone="primary" disabled={busy} onClick={() => go(decidePost(host, p.channel, p.id, true))}>
             Approve
           </Btn>
-          <Btn onClick={() => run(decidePost(host, p.channel, p.id, false))}>Reject</Btn>
+          <Btn disabled={busy} onClick={() => go(decidePost(host, p.channel, p.id, false))}>Reject</Btn>
         </div>
       )}
     </>

@@ -85,7 +85,11 @@ export function demoMade(d: DemoChannels, p: Pick<Channel, "workspace" | "name" 
   const slug = channelSlug(p.name);
   if (d.channels.some((c) => c.workspace === p.workspace && c.slug === slug)) return null;
   const { workspace, name, projects, goal, teammates, task } = p;
-  return { id: `demo-${slug}`, workspace, name, slug, projects, goal, teammates, task, created_by: { kind: "user" }, created_at: now, state: "active", last_seq: 0, run_from: 0 };
+  // Another workspace, or a channel since renamed, may have the plain one.
+  const ids = new Set(d.channels.map((c) => c.id));
+  let id = `demo-${slug}`;
+  for (let n = 2; ids.has(id); n++) id = `demo-${slug}-${n}`;
+  return { id, workspace, name, slug, projects, goal, teammates, task, created_by: { kind: "user" }, created_at: now, state: "active", last_seq: 0, run_from: 0 };
 }
 
 /** The draft `channel.summary` answers, as the daemon lays it out; `by` is the teammate that rewrote it. */

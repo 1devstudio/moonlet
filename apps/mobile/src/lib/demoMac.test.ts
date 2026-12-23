@@ -239,6 +239,27 @@ describe("the demo Mac (X123)", () => {
       expect(() => call("demo-mac", "channel.create", { workspace: "personal", name: "search filters!", projects: ["storefront"], goal: "", teammates: [], task: null })).toThrow("#search-filters");
     });
 
+    it("a channel's id is its own, in whatever workspace and after a rename", () => {
+      const made = (workspace: string, name: string) => call<{ id: string }>("demo-mac", "channel.create", { workspace, name, projects: [], goal: "", teammates: [], task: null }).id;
+      const ids = [made("acme", "Board search"), made("personal", "Rollout")];
+      call("demo-mac", "channel.update", { id: ids[1], name: "Rollout plan" });
+      ids.push(made("personal", "Rollout"));
+      expect(ids).not.toContain("demo-board-search");
+      expect(new Set(ids).size).toBe(3);
+    });
+
+    it("a summary goes over no page but the channel's own", () => {
+      const page = (path: string) => call<{ text: string }>("demo-mac", "team.wiki_read", { workspace: "personal", path }).text;
+      const was = page("projects/storefront/checkout.md");
+      const { id } = call<{ id: string }>("demo-mac", "channel.create", { workspace: "personal", name: "Checkout", projects: ["storefront"], goal: "", teammates: [], task: null });
+      const close = (summary: string) => call<{ pages: string[] }>("demo-mac", "channel.close", { id, summary }).pages;
+      expect(close("Shipped.")).toEqual(["projects/storefront/checkout-2.md"]);
+      expect(page("projects/storefront/checkout.md")).toBe(was);
+      call("demo-mac", "channel.reopen", { id });
+      expect(close("Shipped twice.")).toEqual(["projects/storefront/checkout-2.md"]);
+      expect(page("projects/storefront/checkout-2.md")).toBe("Shipped twice.");
+    });
+
     it("closing saves the summary to the wiki, and reopening brings the channel back", () => {
       const draft = call<string>("demo-mac", "channel.summary", { id: "demo-board-search", rewrite_with: null });
       expect(draft).toContain("- Search runs on the host, not the phone.");

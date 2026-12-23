@@ -269,7 +269,7 @@ export function digestCards(hosts: Record<string, InboxHost>, data: Record<strin
     return d.workspaces.flatMap((w) => {
       const digest = digests[`${h.id}:${w.id}`];
       if (!digest || !inShown(shown, h.id, d.account, w.id)) return [];
-      const card = { key: `${h.id}:${w.id}`, host: h.id, title: title(digest.at), at: digest.at, lines: digestLines(digest, channels[h.id]?.rows ?? [], d.projects), spend: digestSpend(digest) };
+      const card = { key: `${h.id}:${w.id}`, host: h.id, title: title(digest.at), at: digest.at, lines: digestLines(digest, channels[h.id]?.rows ?? [], d.projects), spend: digestSpend(digest, now) };
       return card.lines.length || card.spend ? [card] : [];
     });
   });

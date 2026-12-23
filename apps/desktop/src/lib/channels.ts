@@ -114,17 +114,19 @@ const wikiName = (name: string) => /^[a-z0-9][a-z0-9-]{0,63}$/.test(name);
 /** Pages named so would be files agents read their rules from, which the daemon refuses. */
 const AGENT_FILES = ["claude", "agents", "gemini"];
 
-/** The Close channel dialog: the wiki pages the summary goes to, what says that some wikis keep none, and the teammates that may rewrite it now (in it, not paused, not at their limit). */
-export function closeView(c: Pick<Channel, "slug" | "projects" | "teammates">, known: Pick<Project, "id" | "name">[], team: readonly Teammate[]): { paths: string[]; unkept: string | null; rewriters: { id: string; name: string }[] } {
+/** The Close channel dialog: the wiki pages the summary goes to, what says that some wikis keep none, what happens where another page has the name, and the teammates that may rewrite it now (in it, not paused, not at their limit). */
+export function closeView(c: Pick<Channel, "slug" | "projects" | "teammates" | "summary_pages">, known: Pick<Project, "id" | "name">[], team: readonly Teammate[]): { paths: string[]; unkept: string | null; taken: string | null; rewriters: { id: string; name: string }[] } {
   const rewriters = team.filter((t) => c.teammates.includes(t.id) && !t.paused && !t.at_limit).map((t) => ({ id: t.id, name: t.name }));
   const lost = "No wiki keeps this summary: copy it before you archive.";
-  if (AGENT_FILES.includes(c.slug)) return { paths: [], unkept: `${lost} A page cannot be named ${c.slug}.`, rewriters };
+  if (AGENT_FILES.includes(c.slug)) return { paths: [], unkept: `${lost} A page cannot be named ${c.slug}.`, taken: null, rewriters };
   const names = c.projects.flatMap((id) => known.find((p) => p.id === id)?.name ?? []);
   const paths = names.filter(wikiName).map((name) => `projects/${name}/${c.slug}.md`);
+  // Its own page from an earlier close is written over; the daemon numbers past anyone else's.
+  const taken = paths.every((path) => c.summary_pages?.includes(path)) ? null : `If another page has that name already, it stays, and the summary gets a number, as in ${c.slug}-2.md.`;
   const odd = names.filter((name) => !wikiName(name)).join(" and ");
   const rule = "wiki folder's name has only small letters, digits and hyphens";
   const unkept = !odd ? null : paths.length ? `${odd} gets no page: a ${rule}.` : `${lost} A ${rule}, unlike ${odd}.`;
-  return { paths, unkept, rewriters };
+  return { paths, unkept, taken, rewriters };
 }
 
 /** An archived channel's bar, "Archived 21 December · Summary in …", or null while it is active. */

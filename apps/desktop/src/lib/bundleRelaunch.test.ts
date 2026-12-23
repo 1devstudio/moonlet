@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "./store";
 import { useEditor } from "./designEditor";
 import { checkBundle } from "./bundleRelaunch";
-import { saveChannelDraft } from "./channelStore";
+import { channelBoxes } from "./channelStore";
 import { noteChatAttachments, saveChatDraft } from "./chat";
 
 const app = vi.hoisted(() => ({ onDisk: null as string | null, relaunched: 0 }));
@@ -53,11 +53,31 @@ describe("following an update another Mac made here (X69)", () => {
 
   it("offers Restart to update while a channel's message is not sent", async () => {
     app.onDisk = "0.1.34";
-    saveChannelDraft("local", "c1", "@Bob and the links");
+    channelBoxes.setText("local:c1", "@Bob and the links");
     await checkBundle();
-    saveChannelDraft("local", "c1", "");
+    channelBoxes.setText("local:c1", "");
     expect(app.relaunched).toBe(0);
     expect(useStore.getState().update).toEqual({ phase: "ready", version: "0.1.34" });
+  });
+
+  it("offers Restart to update while a channel's message has a file and no text, or is being sent", async () => {
+    app.onDisk = "0.1.34";
+    const notes = new File(["hello"], "notes.md");
+    channelBoxes.setFiles("local:c1", [notes]);
+    await checkBundle();
+    expect(app.relaunched).toBe(0);
+    expect(useStore.getState().update).toEqual({ phase: "ready", version: "0.1.34" });
+    useStore.setState({ update: { phase: "idle" } });
+    let end!: (sent: boolean) => void;
+    const sent = channelBoxes.send("local:c1", [notes], () => new Promise((r) => (end = r)));
+    await checkBundle();
+    expect(app.relaunched).toBe(0);
+    expect(useStore.getState().update).toEqual({ phase: "ready", version: "0.1.34" });
+    end(true);
+    await sent;
+    useStore.setState({ update: { phase: "idle" } });
+    await checkBundle();
+    expect(app.relaunched).toBe(1);
   });
 
   it("offers Restart to update while a chat has an image attached and no text", async () => {

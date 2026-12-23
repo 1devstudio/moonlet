@@ -3,11 +3,11 @@
 import { CheckCircle2, ChevronDown, ChevronRight, CircleAlert, Hash, HelpCircle, MessageSquare, Paperclip, X, Moon, Pencil, Send, ArrowRightLeft, Gavel } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { type FeedFilter, feedItems, filterNote, foldLabel, postActions, postOutcome } from "../lib/channelFeed";
-import { channelDraft, channelsOf, answerPermission, answerPost, decidePost, loadEarlier, openAttachment, pinnedOf, postsOf, reopenChannel, resumeChannel, saveChannelDraft, sendPost, stopChannel, uploadFile, setGoal, setTeammates, useChannels } from "../lib/channelStore";
+import { channelBoxes, channelsOf, answerPermission, answerPost, decidePost, loadEarlier, openAttachment, pinnedOf, postsOf, reopenChannel, resumeChannel, sendBox, stopChannel, setGoal, setTeammates, useChannels } from "../lib/channelStore";
 import { pinnedGroups } from "../lib/channelPinned";
 import { insertMention, mentionAt, mentionRows } from "../lib/channelMention";
 import { attachable, fileSize } from "../lib/channelAttach";
-import { type FeedAt, feedScroll, putBack } from "../lib/channelCompose";
+import { type FeedAt, feedScroll } from "../lib/channelCompose";
 import { taskOwner, wakeLine } from "../lib/channelWakes";
 import { cx } from "../lib/cx";
 import type { ChannelPermission, Post, PostKind } from "../lib/protocol";
@@ -87,6 +87,28 @@ export function PostFiles({ host, p }: { host: string; p: Post }) {
   );
 }
 
+type Answering = { post: string; text: string } | null;
+
+/** An answer in the user's own words; one the daemon did not take stays. */
+function AnswerForm({ host, channel, answering, setAnswering }: { host: string; channel: string; answering: NonNullable<Answering>; setAnswering: (to: Answering | ((was: Answering) => Answering)) => void }) {
+  const { post, text } = answering;
+  return (
+    <form
+      className="flex items-center gap-2 pt-1"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!text.trim()) return;
+        void answerPost(host, channel, post, { text }).then((taken) => taken && setAnswering((a) => (a?.post === post ? null : a)));
+      }}
+    >
+      <input aria-label="Answer" autoFocus className={cx(inputCls, "min-w-0 flex-1")} value={text} placeholder="Your answer" onChange={(e) => setAnswering({ post, text: e.target.value })} onKeyDown={(e) => e.key === "Escape" && setAnswering(null)} />
+      <Button size="sm" variant="primary" type="submit" disabled={!text.trim()}>
+        Send
+      </Button>
+    </form>
+  );
+}
+
 export function ChannelView({ host, id }: { host: string; id: string }) {
   const c = useChannels((s) => channelsOf(s, host).find((r) => r.id === id));
   const posts = useChannels((s) => postsOf(s, host, id));
@@ -94,26 +116,21 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
   const projects = useStore((s) => s.projects[host]) ?? [];
   const terminals = useStore((s) => s.terminals[host]);
   const [filter, setFilter] = useState<FeedFilter>("all");
-  const [text, setTextState] = useState(() => channelDraft(host, id));
-  // Kept as it is typed: another view takes this one's place at any time.
-  const setText = (t: string) => {
-    setTextState(t);
-    saveChannelDraft(host, id, t);
-  };
+  const key = `${host}:${id}`;
+  const { text, files: held, sending } = channelBoxes.use((s) => channelBoxes.of(key, s));
+  const setText = (t: string) => channelBoxes.setText(key, t);
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [panel, setPanel] = useState(true);
   const [tab, setTab] = useState<PanelTab>("channel");
   const [task, setTask] = useState<string | null>(null);
-  const [held, setHeld] = useState<File[]>([]);
   const [refused, setRefused] = useState<{ file: File; why: string }[]>([]);
-  const [sending, setSending] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   const [caret, setCaret] = useState(0);
   const [picked, setPicked] = useState(0);
   const [menuShut, setMenuShut] = useState(false);
   const working = useStore(useShallow((s) => (s.sessions[host] ?? NO_SESSIONS).filter((x) => x.channel === id && !x.archived && sessionState(s, host, x.id) === "working")));
-  const [answering, setAnswering] = useState<{ post: string; text: string } | null>(null);
+  const [answering, setAnswering] = useState<Answering>(null);
   const pinned = useChannels((s) => pinnedOf(s, host, id));
   const nameOf = (tid: string) => team.find((t) => t.id === tid)?.name ?? "A former teammate";
   const items = useMemo(() => feedItems(posts, filter, day), [posts, filter]);
@@ -143,25 +160,9 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
     return end === "paused" ? "paused" : end === "limit" ? "limit" : null;
   });
   const author = (p: Post) => (p.author.kind === "user" ? "You" : p.author.kind === "moonlet" ? "moonlet" : nameOf(p.author.id));
-  const send = async () => {
-    if (sending || (!text.trim() && held.length === 0)) return;
-    setSending(true);
-    // Empty at once: what is typed from here is the next message.
-    const files = held;
-    setText("");
-    setHeld([]);
+  const send = () => {
     setRefused([]);
-    const refs = [];
-    for (const f of files) {
-      const ref = await uploadFile(host, c.workspace, f);
-      if (!ref) break;
-      refs.push(ref);
-    }
-    if (refs.length < files.length || !(await sendPost(host, id, text, refs))) {
-      setText(putBack(text, channelDraft(host, id)));
-      setHeld((now) => [...files, ...now]);
-    }
-    setSending(false);
+    void sendBox(host, c);
   };
   // They wait now, whenever they were asked: after the posts.
   const asks = filter === "all" || filter === "blockers" ? (c.permissions ?? []) : [];
@@ -180,7 +181,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
   };
   const attach = (picked: File[]) => {
     const got = attachable(held, picked);
-    setHeld([...held, ...got.take]);
+    channelBoxes.setFiles(key, [...held, ...got.take]);
     setRefused(got.refused);
   };
   return (
@@ -342,19 +343,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                       </div>
                     )}
                     {acts.answer && answering?.post === p.id && (
-                      <form
-                        className="flex items-center gap-2 pt-1"
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          if (!answering.text.trim()) return;
-                          void answerPost(host, id, p.id, { text: answering.text }).then((taken) => taken && setAnswering((a) => (a?.post === p.id ? null : a)));
-                        }}
-                      >
-                        <input aria-label="Answer" autoFocus className={cx(inputCls, "flex-1")} value={answering.text} placeholder="Your answer" onChange={(e) => setAnswering({ post: p.id, text: e.target.value })} onKeyDown={(e) => e.key === "Escape" && setAnswering(null)} />
-                        <Button size="sm" variant="primary" type="submit" disabled={!answering.text.trim()}>
-                          Send
-                        </Button>
-                      </form>
+                      <AnswerForm host={host} channel={id} answering={answering} setAnswering={setAnswering} />
                     )}
                     {outcome && <div className="ui-text-12 text-muted">{outcome}</div>}
                   </article>
@@ -431,7 +420,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                     <span key={`${f.name}-${i}`} className="flex items-center gap-1 rounded-md border border-border px-2 py-0.5 ui-text-12 text-fg">
                       <Paperclip size={12} className="text-faint" />
                       {f.name} <span className="text-faint">· {fileSize(f.size)}</span>
-                      <button title={`Remove ${f.name}`} className="text-faint hover:text-fg" onClick={() => setHeld(held.filter((_, j) => j !== i))}>
+                      <button title={`Remove ${f.name}`} className="text-faint hover:text-fg" onClick={() => channelBoxes.setFiles(key, held.filter((_, j) => j !== i))}>
                         <X size={12} />
                       </button>
                     </span>
@@ -484,7 +473,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                     }
                     if (e.key === "Enter" && !e.shiftKey) {
                       e.preventDefault();
-                      void send();
+                      send();
                     }
                   }}
                 />
@@ -502,7 +491,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                 <IconButton title="Attach files (up to 10, 25 MB each)" onClick={() => picker.current?.click()}>
                   <Paperclip size={14} />
                 </IconButton>
-                <Button size="sm" variant="primary" disabled={sending || (!text.trim() && held.length === 0)} title="Send" onClick={() => void send()}>
+                <Button size="sm" variant="primary" disabled={sending || (!text.trim() && held.length === 0)} title="Send" onClick={() => send()}>
                   <Send size={14} />
                 </Button>
               </div>
@@ -538,6 +527,7 @@ type PanelTab = "channel" | "sessions" | "agents" | "changes";
 /** The right panel's Channel tab: the goal, which the user edits, the recorded Decisions and the open questions. */
 function ChannelPanel({ host, id, pinned, nameOf, archived, tab, setTab, task, setTask }: { tab: PanelTab; setTab: (t: PanelTab) => void; task: string | null; setTask: (id: string | null) => void; host: string; id: string; pinned: import("../lib/protocol").ChannelPinned; nameOf: (id: string) => string; archived: boolean }) {
   const [editing, setEditing] = useState<string | null>(null);
+  const [answering, setAnswering] = useState<Answering>(null);
   const row = useChannels((s) => channelsOf(s, host).find((r) => r.id === id));
   const data = useTasks((s) => (row ? s.data[`${host}/${row.workspace}`] : undefined));
   const known = data ? [...placedTasks(data), ...(data.linked ?? [])] : [];
@@ -686,8 +676,8 @@ function ChannelPanel({ host, id, pinned, nameOf, archived, tab, setTab, task, s
                 size="sm"
                 variant="primary"
                 onClick={() => {
-                  void setGoal(host, id, editing);
-                  setEditing(null);
+                  // One the daemon did not take stays, to save again.
+                  void setGoal(host, id, editing).then((taken) => taken && setEditing((now) => (now === editing ? null : now)));
                 }}
               >
                 Save goal
@@ -716,6 +706,7 @@ function ChannelPanel({ host, id, pinned, nameOf, archived, tab, setTab, task, s
         {g.open.length === 0 && <p className="ui-text-13 text-faint">Nothing open.</p>}
         {g.open.map((q) => {
           const post = pinned.open.find((p) => p.id === q.id);
+          const acts = post && postActions(post, archived);
           return (
             <div key={q.id} className="py-1">
               <div className="ui-text-12 text-muted">{q.kind}</div>
@@ -723,15 +714,21 @@ function ChannelPanel({ host, id, pinned, nameOf, archived, tab, setTab, task, s
                 <Markdown text={q.text} />
               </div>
               <div className="ui-text-12 text-faint">{q.line}</div>
-              {q.yours && !archived && (post?.options ?? []).length > 0 && (
+              {acts && (acts.options.length > 0 || acts.answer) && (
                 <div className="flex flex-wrap gap-1 pt-1">
-                  {(post?.options ?? []).map((o) => (
+                  {acts.options.map((o) => (
                     <Button key={o} size="sm" onClick={() => void answerPost(host, id, q.id, { option: o })}>
                       {o}
                     </Button>
                   ))}
+                  {acts.answer && answering?.post !== q.id && (
+                    <Button size="sm" variant="ghost" onClick={() => setAnswering({ post: q.id, text: "" })}>
+                      Answer…
+                    </Button>
+                  )}
                 </div>
               )}
+              {acts?.answer && answering?.post === q.id && <AnswerForm host={host} channel={id} answering={answering} setAnswering={setAnswering} />}
             </div>
           );
         })}

@@ -153,6 +153,7 @@ export function CloseChannelSheet({ host, c, onClose }: { host: string; c: Chann
             {p}
           </code>
         ))}
+        {view.taken && <span className="text-[13px] text-muted">{view.taken}</span>}
         {view.unkept && <span className="text-[13px] text-muted">{view.unkept}</span>}
       </div>
       <div className="scroll flex min-h-0 flex-col gap-3 px-4 pb-3">

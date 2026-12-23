@@ -271,7 +271,15 @@ async function followOpenSession() {
   if (!to) return;
   if (parseCopyHost(to)) await loadCopy(to).catch(() => {});
   // A reload while the copy host loaded may have moved the session again.
-  if (get().screen === shown && followedHost(shown.host, shown.id, get().data) === to) set({ screen: { ...shown, host: to }, scrollTo: { host: to, id: shown.id } });
+  if (get().screen === shown && followedHost(shown.host, shown.id, get().data) === to) {
+    const back = get().sessionBack;
+    set({
+      screen: { ...shown, host: to },
+      scrollTo: { host: to, id: shown.id },
+      // Its Back still goes to the channel it was opened from.
+      ...(back?.session === `${shown.host}/${shown.id}` && { sessionBack: { ...back, session: `${to}/${shown.id}` } }),
+    });
+  }
 }
 
 function patchData(host: string, patch: Partial<HostData> | ((d: HostData) => Partial<HostData>)) {

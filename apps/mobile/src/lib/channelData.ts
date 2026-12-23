@@ -1,7 +1,9 @@
 // Channels as the phone keeps them (X147): each host's rows, and the posts
 // of the channels opened, kept current by the host's events.
 import { heardPost, mergedPosts, readPosts, stillWaiting, waitingAsked } from "@desktop/lib/channelReads";
+import { composers } from "@desktop/lib/channelComposer";
 import { create } from "zustand";
+import type { PickedFile } from "./channelView";
 import { fetchFile, sendFile } from "@desktop/lib/channelTransfer";
 import { rpc } from "@desktop/lib/daemon";
 import { type ChannelDigest, type ChannelPinned, type ChannelRow, EV, M, type Post } from "@desktop/lib/protocol";
@@ -102,8 +104,11 @@ export function channelEvent(host: string, name: string, data: unknown) {
 
 /** Creates a channel; its id. */
 export async function createChannel(host: string, params: { workspace: string; name: string; projects: string[]; goal: string; teammates: string[]; task: string | null }): Promise<string> {
+  const had = useChannelData.getState().rows[host] ?? [];
   const c = await rpc<ChannelRow>(host, M.channelCreate, params);
   await loadChannels(host);
+  // It is made, whether or not the list could be read again.
+  if (!channelOf(useChannelData.getState(), host, c.id)) useChannelData.setState((s) => ({ rows: { ...s.rows, [host]: [...(s.rows[host] ?? had), c] } }));
   return c.id;
 }
 
@@ -142,7 +147,12 @@ export async function updateChannel(host: string, id: string, change: { name: st
 export const stopChannel = (host: string, id: string) => rpc(host, M.channelStop, { id });
 export const resumeChannel = (host: string, id: string) => rpc(host, M.channelResume, { id });
 
-/** What the user typed and has not sent, kept per channel. */
-const draftKey = (host: string, id: string) => `moonlet.channel-draft.${host}/${id}`;
-export const channelDraft = (host: string, id: string): string => readStored(draftKey(host, id)) ?? "";
-export const saveChannelDraft = (host: string, id: string, text: string) => writeStored(draftKey(host, id), text);
+/** What the user is writing in each channel, by `host/id`; its text outlives the app. */
+const draftKey = (key: string) => `moonlet.channel-draft.${key}`;
+export const channelBoxes = composers<PickedFile>({ read: (key) => readStored(draftKey(key)) ?? "", write: (key, text) => writeStored(draftKey(key), text) });
+
+/** Sends what is written in channel `c` with the files that can go; one that fails goes back to its composer. */
+export const sendBox = (host: string, c: Pick<ChannelRow, "id" | "workspace">): Promise<boolean> => {
+  const key = `${host}/${c.id}`;
+  return channelBoxes.send(key, channelBoxes.of(key).files.filter((f) => f.ok), (text, files) => sendPost(host, c, text.trim(), files.map((f) => f.file)).then(() => true));
+};
