@@ -56,6 +56,12 @@ export function inviteOptions(team: readonly Teammate[], ws: string, projects: s
   return team.filter((t) => t.workspace === ws && (t.all_projects || projects.some((p) => t.project_ids.includes(p))));
 }
 
+/** The items whose name has `query` in it, for the New channel dialog's menus. */
+export function named<T extends { name: string }>(items: readonly T[], query: string): T[] {
+  const q = query.trim().toLowerCase();
+  return items.filter((x) => x.name.toLowerCase().includes(q));
+}
+
 /** The Invite menu of a channel in `projects`: the workspace's teammates, those already in it checked, the ones that may work in none of its projects greyed with why. */
 export function inviteMenu(team: readonly Teammate[], ws: string, projects: string[], known: Pick<Project, "id" | "name">[], invited: readonly string[]): { id: string; name: string; checked: boolean; why: string | null }[] {
   const allowed = new Set(inviteOptions(team, ws, projects).map((t) => t.id));

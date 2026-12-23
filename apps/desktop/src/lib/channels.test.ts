@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { archivedLine, createdCards, channelBars, channelRowView, closeView, channelSessionMark, channelSessions, createParams, channelSlug, inviteMenu, inviteOptions, runningLine, sidebarChannels } from "./channels";
+import { archivedLine, createdCards, channelBars, channelRowView, closeView, channelSessionMark, channelSessions, createParams, channelSlug, inviteMenu, inviteOptions, named, runningLine, sidebarChannels } from "./channels";
 import type { AgentState, ChannelRow, Project, Session, Teammate } from "./protocol";
 
 const p = (id: string, name: string): Project => ({ id, name, path: `/${name}`, base_branch: "main" });
@@ -71,6 +71,13 @@ describe("channels in the sidebar (X146)", () => {
     expect(createParams("personal", { ...form, task: "  " }, team)).toEqual({ ok: true, params: { workspace: "personal", name: "Board search", projects: ["a"], goal: "Filter board search.", teammates: ["bob"], task: null } });
     expect(createParams("personal", { ...form, name: " ?! " }, team)).toEqual({ ok: false, why: "A channel's name needs a letter or a digit" });
     expect(createParams("personal", { ...form, projects: [] }, team)).toEqual({ ok: false, why: "Pick a project" });
+  });
+
+  it("New channel: its menus find a project or a teammate by a part of its name", () => {
+    const team = [{ name: "Bob" }, { name: "Noa" }, { name: "Marvin" }];
+    expect(named(team, " NO ")).toEqual([{ name: "Noa" }]);
+    expect(named(team, "")).toEqual([{ name: "Bob" }, { name: "Noa" }, { name: "Marvin" }]);
+    expect(named(team, "zed")).toEqual([]);
   });
 
   it("the Sessions tab: the channel's sessions by project", () => {

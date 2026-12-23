@@ -1,17 +1,24 @@
 // Channels (X146): the sidebar's Channels section, between Team and the
 // workspace's sections.
-import { ArrowLeft, ChevronDown, ChevronRight, Hash, Pencil, CheckCheck, Plus } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { type ChannelForm, channelRowView, channelSessionMark, channelSlug, closeView, createParams, inviteMenu, sidebarChannels } from "../lib/channels";
+import { ArrowLeft, CheckCheck, ChevronDown, ChevronRight, CornerDownLeft, Hash, Pencil, Plus, UserPlus, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { type ChannelForm, channelRowView, channelSessionMark, channelSlug, closeView, createParams, inviteMenu, named, sidebarChannels } from "../lib/channels";
 import { channelsOf, closeChannel, createChannel, summaryDraft, markChannelRead, openChannel, renameChannel, useChannels } from "../lib/channelStore";
+import { linkMenu } from "../lib/composer";
 import { cx } from "../lib/cx";
+import { hostsApi } from "../lib/daemon";
+import { fromOtherDialog } from "../lib/modal";
 import type { ChannelRow, Session } from "../lib/protocol";
 import { shownWorkspace, useStore } from "../lib/store";
 import { workspaceProjects } from "../lib/team";
+import { pasteLookup, typedTask } from "../lib/taskLinking";
+import { type Task, trackerOf } from "../lib/tasks";
+import { ensureTasks, lookUpPasted, originRepoOf, placedTasks, useTasks } from "../lib/tasksStore";
 import { teamOf, useTeam } from "../lib/teamStore";
-import { ContextMenu, Menu } from "./Menu";
-import { Button, Dialog, Field, IconButton, inputCls, selectCls } from "./ui";
-import { InlineInput } from "./Sidebar";
+import { ContextMenu, Menu, type MenuItem } from "./Menu";
+import { InlineInput, ProjectMark } from "./Sidebar";
+import { BoardTile, Button, Dialog, IconButton, inputCls } from "./ui";
+import { WorkspaceMark } from "./WorkspaceSwitcher";
 
 /** The Channels section: the shown workspace's channels, archived ones
  *  under "Archived (n)" a week after they closed. */
@@ -131,7 +138,10 @@ export function ChannelsSection() {
   );
 }
 
-/** New channel (X146): projects, an optional task, the name, the goal and the teammates to invite. */
+/** What was filled in when Hire a teammate… took the New channel dialog's place, by host and workspace, for the next time it opens. */
+const setAside = new Map<string, { form: ChannelForm; task: Task | null }>();
+
+/** New channel (X146), laid out as New session: the projects and an optional task on top, the name in the branch row's place, the goal as the prompt, then the teammates to invite. */
 export function NewChannelDialog({ host, workspace }: { host: string; workspace: string }) {
   const close = () => useStore.setState({ dialog: null });
   const ws = useStore((s) => s.workspaces[host]?.find((w) => w.id === workspace));
@@ -139,11 +149,32 @@ export function NewChannelDialog({ host, workspace }: { host: string; workspace:
   const allProjects = useStore((s) => s.projects[host]);
   const team = useTeam((s) => teamOf(s, host));
   const projects = useMemo(() => (ws ? workspaceProjects(ws, sections ?? [], allProjects ?? []) : []), [ws, sections, allProjects]);
-  const [form, setForm] = useState<ChannelForm>({ name: "", projects: projects.length === 1 ? [projects[0].id] : [], task: "", goal: "", teammates: [] });
+  const key = `${host}/${workspace}`;
+  const [kept] = useState(() => setAside.get(key));
+  const [form, setForm] = useState<ChannelForm>(kept?.form ?? { name: "", projects: projects.length === 1 ? [projects[0].id] : [], task: "", goal: "", teammates: [] });
+  const [task, setTask] = useState<Task | null>(kept?.task ?? null);
   const [busy, setBusy] = useState(false);
-  const made = createParams(workspace, form, team);
+  const [projectQuery, setProjectQuery] = useState("");
+  const [mateQuery, setMateQuery] = useState("");
+  const panel = useRef<HTMLDivElement>(null);
+  const made = createParams(workspace, { ...form, task: task?.key ?? "" }, team);
   const options = form.projects.length ? inviteMenu(team, workspace, form.projects, projects, form.teammates) : [];
+  const picked = form.projects.flatMap((id) => projects.find((p) => p.id === id) ?? []);
+  const invited = options.filter((t) => t.checked && !t.why);
+  const mate = (id: string) => team.find((t) => t.id === id);
   const toggle = (list: string[], id: string) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
+  const slug = channelSlug(form.name);
+
+  useEffect(() => void setAside.delete(key), [key]);
+  // As New session: menus stop their own Escape before it bubbles here.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !fromOtherDialog(e, panel.current)) close();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   const submit = async () => {
     if (!made.ok || busy) return;
     setBusy(true);
@@ -151,69 +182,196 @@ export function NewChannelDialog({ host, workspace }: { host: string; workspace:
     setBusy(false);
     if (ok) close();
   };
-  const pickedProjects = form.projects.flatMap((id) => projects.find((p) => p.id === id)?.name ?? []);
-  const invited = form.teammates.flatMap((id) => options.find((t) => t.id === id)?.name ?? []);
+  const onEnter = (e: React.KeyboardEvent) => {
+    if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
+    e.preventDefault();
+    void submit();
+  };
+
+  const projectItems: MenuItem[] = named(projects, projectQuery).map((p) => ({
+    label: p.name,
+    icon: <ProjectMark host={host} projectId={p.id} />,
+    checked: form.projects.includes(p.id),
+    keepOpen: true,
+    onSelect: () => setForm((f) => ({ ...f, projects: toggle(f.projects, p.id) })),
+  }));
+  const mateItems: MenuItem[] = named(options, mateQuery).map((t) => ({
+    label: t.name,
+    icon: <WorkspaceMark name={t.name} color={mate(t.id)?.color ?? "blue"} size={18} />,
+    aside: <span className="max-w-[60%] shrink-0 truncate ui-text-11.5 text-faint">{t.why ?? mate(t.id)?.role}</span>,
+    checked: t.checked && !t.why,
+    disabled: t.why ?? undefined,
+    keepOpen: true,
+    onSelect: () => setForm((f) => ({ ...f, teammates: toggle(f.teammates, t.id) })),
+  }));
+
   return (
-    <Dialog
-      title="New channel"
-      width={560}
-      onClose={close}
-      footer={
-        <>
-          {!made.ok && <span className="mr-auto ui-text-12 text-faint">{made.why}</span>}
-          <Button variant="ghost" onClick={close}>
-            Cancel
-          </Button>
-          <Button variant="primary" disabled={!made.ok || busy} onClick={() => void submit()}>
-            Create channel
-          </Button>
-        </>
-      }
-    >
-      <div className="grid grid-cols-2 gap-3">
-        <div className="mb-3">
-          <span className="mb-1 block ui-text-11.5 font-medium text-muted">Projects</span>
+    <div className="fixed inset-0 z-50 flex flex-col items-center bg-black/60 pt-[12vh]" onMouseDown={close}>
+      <div ref={panel} role="dialog" aria-modal="true" aria-label="New channel" className="w-[min(720px,90vw)] rounded-2xl border border-border-strong bg-[#1f1f1f] shadow-2xl" onMouseDown={(e) => e.stopPropagation()}>
+        <div role="group" aria-label="Projects and task" className="flex items-center gap-2.5 border-b border-border py-3 pl-6 pr-4">
           <Menu
-            width={260}
-            items={projects.map((p) => ({ label: p.name, checked: form.projects.includes(p.id), onSelect: () => setForm({ ...form, projects: toggle(form.projects, p.id) }) }))}
+            items={projectItems.length ? projectItems : [{ kind: "label", label: "No project matches" }]}
+            width={288}
+            search={{ placeholder: "Find a project", query: projectQuery, onQuery: setProjectQuery }}
+            note="Pick one or more. A channel can cover several projects."
             trigger={(open) => (
-              <button type="button" aria-label="Projects" aria-haspopup="menu" className={cx(selectCls, "text-left")} onClick={open}>
-                {pickedProjects.length ? pickedProjects.join(", ") : "Pick projects"}
+              <button type="button" aria-label={`Projects: ${picked.map((p) => p.name).join(", ") || "none"}`} aria-haspopup="menu" className="-ml-1 flex max-w-[280px] items-center gap-2 rounded-md px-1 py-1 ui-text-14 font-medium hover:bg-hover" onClick={open}>
+                {picked.length ? <span className="truncate">{picked.map((p) => p.name).join(", ")}</span> : <span className="text-muted">Choose projects</span>}
+                <ChevronDown size={14} className="shrink-0 text-muted" />
               </button>
             )}
           />
+          <ChannelTaskSlot host={host} workspace={workspace} project={picked[0] ?? null} goal={form.goal} task={task} onTask={setTask} />
+          <IconButton title="Close" className="shrink-0" onClick={close}>
+            <X size={14} />
+          </IconButton>
         </div>
-        <Field label="Link a task (optional)">
-          <input aria-label="Task" className={inputCls} value={form.task} placeholder="SAN-3" onChange={(e) => setForm({ ...form, task: e.target.value })} />
-        </Field>
+        <div role="group" aria-label="Channel name" className="flex h-[38px] items-center gap-2 border-b border-border bg-panel-2 pl-6 pr-4 ui-text-12.5 text-muted">
+          <Hash size={13} className="shrink-0" />
+          <input
+            autoFocus
+            aria-label="Channel name"
+            className="w-[220px] min-w-0 bg-transparent font-mono text-fg outline-none placeholder:text-faint"
+            value={form.name}
+            placeholder="board search"
+            onChange={(e) => setForm({ ...form, name: e.target.value })}
+            onKeyDown={onEnter}
+          />
+          <span className="min-w-0 truncate text-faint">{slug ? `Teammates see it as #${slug}` : "any name · new channel"}</span>
+        </div>
+        <div className="flex min-h-[168px] flex-col px-6 pb-2 pt-4">
+          <textarea
+            aria-label="Goal"
+            className="block min-h-[52px] w-full flex-1 resize-none bg-transparent ui-text-14 leading-[1.6] text-fg outline-none placeholder:text-faint"
+            value={form.goal}
+            placeholder="What is this channel for?"
+            onChange={(e) => setForm({ ...form, goal: e.target.value })}
+            onKeyDown={onEnter}
+          />
+        </div>
+        <div className="flex items-center gap-2.5 px-5 pb-4">
+          <Menu
+            items={mateItems.length ? mateItems : [{ kind: "label", label: !form.projects.length ? "Pick a project first" : options.length ? "No teammate matches" : "No teammates yet" }]}
+            width={336}
+            side="top"
+            search={{ placeholder: "Find a teammate", query: mateQuery, onQuery: setMateQuery }}
+            footer={[
+              {
+                label: "Hire a teammate…",
+                icon: <Plus size={14} className="shrink-0 text-muted" />,
+                onSelect: () => {
+                  setAside.set(key, { form, task });
+                  useStore.setState({ dialog: { kind: "hire", host, workspace } });
+                },
+              },
+            ]}
+            note="They wake only when @mentioned or assigned. Invite more at any time from the channel header."
+            trigger={(open) => (
+              <button type="button" aria-label={`Invite teammates: ${invited.map((t) => t.name).join(", ") || "nobody yet"}`} aria-haspopup="menu" className="flex max-w-[420px] items-center gap-2 rounded-md px-2 py-1.5 ui-text-14 hover:bg-hover" onClick={open}>
+                {invited.length ? (
+                  <>
+                    <span className="flex shrink-0 gap-0.5">
+                      {invited.map((t) => (
+                        <WorkspaceMark key={t.id} name={t.name} color={mate(t.id)?.color ?? "blue"} size={14} />
+                      ))}
+                    </span>
+                    <span className="truncate">{invited.map((t) => t.name).join(", ")}</span>
+                    <span className="shrink-0 text-faint">invited</span>
+                  </>
+                ) : (
+                  <>
+                    <UserPlus size={14} className="text-muted" />
+                    <span className="text-muted">Invite teammates</span>
+                  </>
+                )}
+                <ChevronDown size={14} className="shrink-0 text-muted" />
+              </button>
+            )}
+          />
+          <span className="flex-1" />
+          <button
+            type="button"
+            disabled={!made.ok || busy}
+            title={made.ok ? undefined : made.why}
+            className="flex shrink-0 items-center gap-2 rounded-lg bg-fg px-3 py-1.5 ui-text-14 font-medium text-bg hover:bg-white disabled:opacity-50"
+            onClick={() => void submit()}
+          >
+            {busy ? "Creating…" : "Create channel"} <CornerDownLeft size={14} />
+          </button>
+        </div>
       </div>
-      <Field label="Name">
-        <input autoFocus aria-label="Name" className={inputCls} value={form.name} placeholder="board search" onChange={(e) => setForm({ ...form, name: e.target.value })} onKeyDown={(e) => e.key === "Enter" && void submit()} />
-        {channelSlug(form.name) && <span className="mt-1 block ui-text-11 text-faint">Teammates see it as #{channelSlug(form.name)}</span>}
-      </Field>
-      <Field label="Goal">
-        <textarea aria-label="Goal" rows={3} className={cx(inputCls, "resize-none")} value={form.goal} placeholder="What the channel is for" onChange={(e) => setForm({ ...form, goal: e.target.value })} />
-      </Field>
-      <div className="mb-1">
-        <span className="mb-1 block ui-text-11.5 font-medium text-muted">Invite teammates</span>
+    </div>
+  );
+}
+
+/** The New channel dialog's task: the linked one, or a Link a task menu over the workspace's tasks, as New session has (X54). Empty without a task source. */
+function ChannelTaskSlot({ host, workspace, project, goal, task, onTask }: { host: string; workspace: string; project: { id: string; path: string } | null; goal: string; task: Task | null; onTask: (t: Task | null) => void }) {
+  const data = useTasks((t) => t.data[`${host}/${workspace}`]);
+  const config = useTasks((t) => t.config);
+  const tasks = useMemo(() => (data ? placedTasks(data) : []), [data, config]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [query, setQuery] = useState("");
+  // A key or URL typed here is asked of its tracker when it is not among the loaded tasks.
+  const [typed, setTyped] = useState<{ query: string; task: Task | null } | null>(null);
+  const [lookup] = useState(() => pasteLookup());
+  const originRepo = useStore((s) => (project && data ? originRepoOf(s, host, data, host, project.id) : null));
+  useEffect(() => ensureTasks(host, workspace), [host, workspace]);
+  useEffect(() => {
+    if (!project || !query.trim()) return lookup.cancel();
+    void lookup
+      .query(query, () => typedTask(query, tasks, originRepo, { parse: hostsApi.parsePasted, lookUp: (p) => lookUpPasted(host, project.path, p, originRepo) }), true)
+      .then((found) => found !== undefined && setTyped({ query, task: found }));
+  }, [query, host, project?.path, originRepo, tasks]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => lookup.cancel(), [lookup]);
+
+  if (task)
+    return (
+      <>
+        <Divider />
+        <span role="group" aria-label={`Task ${task.key}`} title={task.title} className="flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-lg bg-hover pl-2 pr-1.5 ui-text-13">
+          <BoardTile tracker={trackerOf(task.connection)} />
+          <span className="shrink-0 font-mono ui-text-12 text-muted">{task.key}</span>
+          <span className="min-w-0 truncate">{task.title}</span>
+          <IconButton title="Remove the task link" className="shrink-0" onClick={() => onTask(null)}>
+            <X size={12} />
+          </IconButton>
+        </span>
+      </>
+    );
+  if (!data?.sources.length) return <span className="flex-1" />;
+  const items: MenuItem[] = linkMenu({ pr: null }, goal, tasks, query, typed?.query === query ? typed.task : null).flatMap((section) => [
+    { kind: "label" as const, label: section.label },
+    ...section.tasks.map(({ task: t, hint }) => ({ label: `${t.key} ${t.title}`, hint: hint ?? undefined, onSelect: () => onTask(t) })),
+  ]);
+  return (
+    <>
+      <Divider />
+      <span role="group" aria-label="Link a board task" className="flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-lg border border-dashed border-border-strong pl-2 pr-1 ui-text-13 text-muted">
         <Menu
-          width={260}
-          items={
-            options.length
-              ? options.map((t) => ({ label: t.name, checked: t.checked, disabled: t.why ?? undefined, onSelect: () => setForm({ ...form, teammates: toggle(form.teammates, t.id) }) }))
-              : [{ kind: "label" as const, label: form.projects.length ? "No teammates in this workspace" : "Pick a project first" }]
-          }
+          items={items}
+          width={420}
+          search={{ placeholder: "Search tasks by key or title", query, onQuery: setQuery }}
           trigger={(open) => (
-            <button type="button" aria-label="Invite teammates" aria-haspopup="menu" className={cx(selectCls, "text-left")} onClick={open}>
-              {invited.length ? invited.join(", ") : "Nobody yet"}
+            <button type="button" className="flex shrink-0 items-center gap-2 hover:text-fg" onClick={open}>
+              <Plus size={13} />
+              Link a task
             </button>
           )}
         />
-        <span className="mt-1 block ui-text-11 text-faint">Only teammates that may work in the channel's projects.</span>
-      </div>
-    </Dialog>
+        <span aria-hidden className="text-border-strong">
+          ·
+        </span>
+        <span className="text-faint">optional</span>
+      </span>
+      <span className="flex-1" />
+    </>
   );
 }
+
+const Divider = () => (
+  <span aria-hidden className="text-border-strong">
+    |
+  </span>
+);
 
 /** Close channel (X146): the summary moonlet drafted, editable or rewritten by a teammate, saved to each project's wiki before the channel is archived. */
 export function CloseChannelDialog({ host, id }: { host: string; id: string }) {
