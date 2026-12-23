@@ -40,7 +40,7 @@ test("points every platform at its archive in the release's own folder", () => {
       url: "https://github.com/1devstudio/moonlet/releases/download/v0.1.35/moonlet_0.1.35_aarch64.app.tar.gz",
     },
   });
-  assert.equal(fixed.version, "0.1.35");
+  assert.equal(fixed.version, "0.0.0-qa-red");
   assert.equal(fixed.pub_date, "2026-11-01T00:09:20.739Z");
 });
 
