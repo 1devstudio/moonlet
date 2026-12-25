@@ -1134,6 +1134,7 @@ impl SessionManager {
         self.check_team_projects(&req.workspace, &req.projects)?;
         for id in &req.teammates {
             let mate = self.team.get(id).filter(|m| m.workspace == req.workspace).with_context(|| format!("no teammate {id} in this workspace"))?;
+            self.may_join_here(&mate)?;
             if !mate.all_projects && !req.projects.iter().any(|p| mate.project_ids.contains(p)) {
                 bail!("{} can't work in {}", mate.name, self.project_names(&req.projects).join(" or "));
             }
@@ -1141,6 +1142,15 @@ impl SessionManager {
         let c = self.channels.create(req, by, new_id(), now_ms())?;
         self.emit_channel(&c);
         Ok(c)
+    }
+
+    /// Refuses a teammate that does not run here (X127) a channel of this
+    /// host: no post would reach it.
+    fn may_join_here(&self, t: &Teammate) -> Result<()> {
+        match self.why_not_here(t, &t.name) {
+            Some(why) => bail!("{why}; channels reach only the teammates of this host for now"),
+            None => Ok(()),
+        }
     }
 
     /// A page of a channel's posts, oldest first (X145).
@@ -1742,6 +1752,7 @@ impl SessionManager {
         if let Some(ids) = &req.teammates {
             for id in ids.iter().filter(|id| !was.teammates.contains(id)) {
                 let mate = self.team.get(id).filter(|m| m.workspace == was.workspace).with_context(|| format!("no teammate {id} in this workspace"))?;
+                self.may_join_here(&mate)?;
                 if !mate.all_projects && !was.projects.iter().any(|p| mate.project_ids.contains(p)) {
                     bail!("{} can't work in {}", mate.name, self.project_names(&was.projects).join(" or "));
                 }

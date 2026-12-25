@@ -1776,4 +1776,26 @@ mod tests {
         assert_eq!(h.mini.channel(&on_mini.id).unwrap().teammates, Vec::<String>::new());
         assert_eq!(notices(&h.mini, &on_mini.id), ["Noa was let go and left the channel."]);
     }
+
+    /// X127, X145: a channel takes in only teammates that run on its host,
+    /// and says where the others do. One in it whose home moved since stays.
+    #[tokio::test]
+    async fn a_channel_takes_in_only_teammates_that_run_on_its_host() {
+        let h = hosts().await;
+        let (mira, noa) = (hire(&h.book, "Mira"), hire(&h.air, "Noa"));
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let c = channel_of(&h.book, &mira).await;
+        let refused = "Noa runs on Air; channels reach only the teammates of this host for now";
+        let made = methods::ChannelCreate { workspace: ws(&h.book), name: "Search QA".into(), projects: c.projects.clone(), goal: String::new(), teammates: vec![mira.id.clone(), noa.id.clone()], task: None };
+        assert_eq!(h.book.channel_create(made).unwrap_err().to_string(), refused);
+        let with = |ids: Vec<String>| h.book.channel_update(methods::ChannelUpdate { id: c.id.clone(), name: None, goal: None, teammates: Some(ids) });
+        assert_eq!(with(vec![mira.id.clone(), noa.id.clone()]).unwrap_err().to_string(), refused);
+
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        h.mini.move_home(&noa.id, "book", 1).unwrap();
+        h.sync();
+        h.book.confirm_teammate_home(&noa.id, 2).unwrap();
+        assert_eq!(with(vec![mira.id.clone(), noa.id.clone()]).unwrap().teammates, [mira.id, noa.id]);
+    }
 }
