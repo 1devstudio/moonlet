@@ -3,13 +3,12 @@ import { KIND_WORDS, artifactSessionName, startMessage, startPlaceholder, startR
 import { addChip, startWithArtifact, type ArtifactChip } from "../lib/artifactStore";
 import { KindTile } from "./ArtifactChips";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { Check, ChevronDown, ChevronRight, CornerDownLeft, FileCode, FileText, FolderPlus, GitBranch, GitPullRequest, MoreHorizontal, PenTool, Plus, Radio, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, CornerDownLeft, FileCode, FileText, FolderPlus, GitBranch, GitPullRequest, MoreHorizontal, PenTool, Radio, X } from "lucide-react";
 import { hostsApi, rpc } from "../lib/daemon";
-import type { Task, TaskStart } from "../lib/tasks";
-import { branchUser, composerTask, ensureTasks, leaveTasksMode, lookUpPasted, originRepoOf, placedTasks, startedFromTask, useTasks } from "../lib/tasksStore";
-import { pasteLookup, typedTask } from "../lib/taskLinking";
-import { composerOptions, composerPick, composerProjects, composerTarget, composerWorkspace, wsKey } from "../lib/workspaces";
-import { afterCreate, attachments, branchRow, composerSlash, firstMessage, slashKey, linkMenu, newBranch, paragraphs, pickerBranches, pickerHint, pickerSearch, placeholder, sessionName, showsLinkSlot, suggestedTask, type Attachment, type PickerList, type PickerTab } from "../lib/composer";
+import type { TaskStart } from "../lib/tasks";
+import { branchUser, leaveTasksMode, startedFromTask } from "../lib/tasksStore";
+import { composerOptions, composerPick, composerProjects, composerTarget, composerWorkspace } from "../lib/workspaces";
+import { afterCreate, attachments, branchRow, composerSlash, firstMessage, slashKey, newBranch, paragraphs, pickerBranches, pickerHint, pickerSearch, placeholder, sessionName, type Attachment, type PickerList, type PickerTab } from "../lib/composer";
 import { M, type ClaudeModel, type IssueRef, type Project, type ProjectConfig, type Session } from "../lib/protocol";
 import { errorMessage, errorToast, hostWorkspaces, selectSession, shownWorkspace, startWithNow, useStore } from "../lib/store";
 import { syncOffered } from "../lib/sync";
@@ -18,7 +17,8 @@ import { cloudOffered } from "../lib/cloudMachines";
 import { useCloud } from "../lib/cloudStore";
 import type { CloudInfo } from "../lib/protocol";
 import { Menu, type MenuItem } from "./Menu";
-import { AgentIcon, BoardTile, IconButton, cx } from "./ui";
+import { AgentIcon, IconButton, cx } from "./ui";
+import { TaskSlot } from "./TaskSlot";
 import { EFFORTS, type ModelChoice, agentEfforts, claudeModelLabel, effortAfter, modelMenu } from "../lib/agents";
 import { type AgentChoice, startChoice, withAgent } from "../lib/claudeDefaults";
 import { useClaudeModels } from "../lib/claudeModelsStore";
@@ -468,45 +468,6 @@ export function Composer({
   const wantedContext = useRef<object | null>(null);
   const [addDirs, setAddDirs] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  // Link a task (X54): the target workspace's tasks, when it has a task source.
-  const taskData = useTasks((t) => (target ? t.data[wsKey(target.host, target.id)] : undefined));
-  const tasksConfig = useTasks((t) => t.config);
-  const wsTasks = useMemo(() => (taskData ? placedTasks(taskData) : []), [taskData, tasksConfig]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    if (target) ensureTasks(target.host, target.id);
-  }, [target?.host, target?.id]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [taskQuery, setTaskQuery] = useState("");
-  // A key or URL typed into Link a task is asked of its tracker when it is not among the
-  // loaded tasks, so a task assigned to someone else, or off the boards, links too.
-  // The answer is kept with the text it is for, so a newer keystroke never shows the last one's.
-  const [typed, setTyped] = useState<{ query: string; task: Task | null } | null>(null);
-  const foundTask = typed?.query === taskQuery ? typed.task : null;
-  const [lookup] = useState(() => pasteLookup());
-  const latestTasks = useRef(wsTasks);
-  latestTasks.current = wsTasks;
-  const originRepo = useStore((s) => (current && target && taskData ? originRepoOf(s, target.host, taskData, current.host, current.project.id) : null));
-  // What the last lookup was asked with: new tasks, another project or its repository ask again.
-  const askedWith = useRef("");
-  const tasksLoaded = !!taskData;
-  useEffect(() => {
-    if (!current || !taskQuery.trim()) {
-      lookup.cancel();
-      askedWith.current = "";
-      return;
-    }
-    const context = `${tasksLoaded} ${originRepo} ${current.host} ${current.project.path}`;
-    const force = askedWith.current !== "" && askedWith.current !== context;
-    askedWith.current = context;
-    const asked = taskQuery;
-    void lookup
-      .query(
-        asked,
-        () => typedTask(asked, latestTasks.current, originRepo, { parse: hostsApi.parsePasted, lookUp: (p) => lookUpPasted(current.host, current.project.path, p, originRepo) }),
-        force,
-      )
-      .then((task) => task !== undefined && setTyped({ query: asked, task }));
-  }, [taskQuery, current?.host, current?.project.path, originRepo, tasksLoaded]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => () => lookup.cancel(), [lookup]);
   const ta = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -704,22 +665,11 @@ export function Composer({
 
   // Linked here, a task starts as if the composer had opened on it, in the
   // project already picked (X54).
-  const linkTo = (t: Task) => {
-    if (!target) return;
-    const start = composerTask(target.host, target.id, t);
+  const linkTo = (start: TaskStart, onBoards: boolean) => {
     setTask(start);
     // A task found by its key off the boards may be someone else's: it is not assigned to the user unless they tick the box.
-    setAssign(!!start.assign?.checked && wsTasks.includes(t));
-    setTaskQuery("");
+    setAssign(!!start.assign?.checked && onBoards);
   };
-  const canLink = !!target && showsLinkSlot({ task: !!task, worktree: !!worktree, sources: !!taskData?.sources.length });
-  const suggestion = canLink ? suggestedTask({ pr }, wsTasks) : null;
-  const linkItems: MenuItem[] = canLink
-    ? linkMenu({ pr }, prompt, wsTasks, taskQuery, foundTask).flatMap((section) => [
-        { kind: "label" as const, label: section.label },
-        ...section.tasks.map(({ task: t, hint }) => ({ label: `${t.key} ${t.title}`, hint: hint ?? undefined, onSelect: () => linkTo(t) })),
-      ])
-    : [];
 
   const prefix = useStore((s) => branchPrefix(config, gitSettingsOf(s.gitSettings, current?.host ?? "local").branch_prefix));
   const built = design ? buildNames(design, prefix) : null;
@@ -793,49 +743,17 @@ export function Composer({
               <PenTool size={13} className="shrink-0 text-accent" />
               <span className="min-w-0 truncate">{built.chip}</span>
             </SourceChip>
-          ) : task ? (
-            // The task chip takes the spare width (X54).
-            <span role="group" aria-label={`Task ${task.key}`} className="flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-lg bg-hover pl-2 pr-1.5 ui-text-13" title={task.title}>
-              <BoardTile tracker={task.kind} />
-              <span className="shrink-0 font-mono ui-text-12 text-muted">{task.key}</span>
-              <span className="min-w-0 truncate">{task.title}</span>
-              <IconButton title="Remove the task link" className="shrink-0" onClick={() => setTask(null)}>
-                <X size={12} />
-              </IconButton>
-            </span>
-          ) : canLink ? (
-            // No task yet: a slot that links one, suggesting the one a pick points at (X54).
-            <span role="group" aria-label="Link a task" className="flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-lg border border-dashed border-border-strong pl-2 pr-1 ui-text-13 text-muted">
-              <Menu
-                items={linkItems}
-                width={420}
-                search={{ placeholder: "Search tasks by key or title", query: taskQuery, onQuery: setTaskQuery }}
-                trigger={(open) => (
-                  <button className="flex shrink-0 items-center gap-2 hover:text-fg" onClick={open}>
-                    <Plus size={13} />
-                    Link a task
-                  </button>
-                )}
-              />
-              {suggestion && (
-                <>
-                  <span className="text-border-strong" aria-hidden="true">·</span>
-                  <span className="min-w-0 flex-1 truncate text-faint">
-                    {suggestion.from} {suggestion.verb}{" "}
-                    <span className="font-mono ui-text-12 text-fg">{suggestion.task.key}</span>
-                  </span>
-                  <button
-                    title={`Link ${suggestion.task.key} ${suggestion.task.title}`}
-                    className="h-[22px] shrink-0 rounded-[5px] bg-accent/12 px-2 ui-text-12 text-accent-2 hover:bg-accent/20"
-                    onClick={() => linkTo(suggestion.task)}
-                  >
-                    Link
-                  </button>
-                </>
-              )}
-            </span>
           ) : (
-            <span className="flex-1" />
+            <TaskSlot
+              target={target}
+              project={current ? { host: current.host, id: current.project.id, path: current.project.path } : null}
+              task={task}
+              pr={pr}
+              text={prompt}
+              worktree={!!worktree}
+              onLink={linkTo}
+              onUnlink={() => setTask(null)}
+            />
           )}
           {current && !worktree && (
             <SourcePicker

@@ -4,20 +4,18 @@ import { ArrowLeft, CheckCheck, ChevronDown, ChevronRight, CornerDownLeft, Hash,
 import { useEffect, useMemo, useRef, useState } from "react";
 import { type ChannelForm, channelRowView, channelSessionMark, channelSlug, closeView, createParams, inviteMenu, named, sidebarChannels } from "../lib/channels";
 import { channelsOf, closeChannel, createChannel, summaryDraft, markChannelRead, openChannel, renameChannel, useChannels } from "../lib/channelStore";
-import { linkMenu } from "../lib/composer";
 import { cx } from "../lib/cx";
-import { hostsApi } from "../lib/daemon";
 import { fromOtherDialog } from "../lib/modal";
 import type { ChannelRow, Session } from "../lib/protocol";
 import { shownWorkspace, useStore } from "../lib/store";
 import { workspaceProjects } from "../lib/team";
-import { pasteLookup, typedTask } from "../lib/taskLinking";
-import { type Task, trackerOf } from "../lib/tasks";
-import { ensureTasks, lookUpPasted, originRepoOf, placedTasks, useTasks } from "../lib/tasksStore";
+import { composerPick } from "../lib/workspaces";
+import type { TaskStart } from "../lib/tasks";
 import { teamOf, useTeam } from "../lib/teamStore";
 import { ContextMenu, Menu, type MenuItem } from "./Menu";
 import { InlineInput, ProjectMark } from "./Sidebar";
-import { BoardTile, Button, Dialog, IconButton, inputCls } from "./ui";
+import { TaskSlot } from "./TaskSlot";
+import { Button, Dialog, IconButton, inputCls } from "./ui";
 import { WorkspaceMark } from "./WorkspaceSwitcher";
 
 /** The Channels section: the shown workspace's channels, archived ones
@@ -139,7 +137,7 @@ export function ChannelsSection() {
 }
 
 /** What was filled in when Hire a teammate… took the New channel dialog's place, by host and workspace, for the next time it opens. */
-const setAside = new Map<string, { form: ChannelForm; task: Task | null }>();
+const setAside = new Map<string, { form: ChannelForm; task: TaskStart | null }>();
 
 /** New channel (X146), laid out as New session: the projects and an optional task on top, the name in the branch row's place, the goal as the prompt, then the teammates to invite. */
 export function NewChannelDialog({ host, workspace }: { host: string; workspace: string }) {
@@ -152,7 +150,7 @@ export function NewChannelDialog({ host, workspace }: { host: string; workspace:
   const key = `${host}/${workspace}`;
   const [kept] = useState(() => setAside.get(key));
   const [form, setForm] = useState<ChannelForm>(kept?.form ?? { name: "", projects: projects.length === 1 ? [projects[0].id] : [], task: "", goal: "", teammates: [] });
-  const [task, setTask] = useState<Task | null>(kept?.task ?? null);
+  const [task, setTask] = useState<TaskStart | null>(kept?.task ?? null);
   const [busy, setBusy] = useState(false);
   const [projectQuery, setProjectQuery] = useState("");
   const [mateQuery, setMateQuery] = useState("");
@@ -160,6 +158,10 @@ export function NewChannelDialog({ host, workspace }: { host: string; workspace:
   const made = createParams(workspace, { ...form, task: task?.key ?? "" }, team);
   const options = form.projects.length ? inviteMenu(team, workspace, form.projects, projects, form.teammates) : [];
   const picked = form.projects.flatMap((id) => projects.find((p) => p.id === id) ?? []);
+  // Before a project is picked, a typed task is asked about in the one New session would start on.
+  const selected = useStore((s) => s.selected);
+  const selectedProject = useStore((s) => (s.selected ? s.sessions[s.selected.host]?.find((x) => x.id === s.selected!.session)?.project_id : undefined));
+  const asked = picked[0] ?? composerPick(projects.map((project) => ({ host, project })), { current: selected && selectedProject ? { host: selected.host, id: selectedProject } : null })?.project;
   const invited = options.filter((t) => t.checked && !t.why);
   const mate = (id: string) => team.find((t) => t.id === id);
   const toggle = (list: string[], id: string) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
@@ -221,7 +223,8 @@ export function NewChannelDialog({ host, workspace }: { host: string; workspace:
               </button>
             )}
           />
-          <ChannelTaskSlot host={host} workspace={workspace} project={picked[0] ?? null} goal={form.goal} task={task} onTask={setTask} />
+          <span className="text-border-strong" aria-hidden="true">|</span>
+          <TaskSlot target={{ host, id: workspace }} project={asked ? { host, id: asked.id, path: asked.path } : null} task={task} text={form.goal} onLink={setTask} onUnlink={() => setTask(null)} />
           <IconButton title="Close" className="shrink-0" onClick={close}>
             <X size={14} />
           </IconButton>
@@ -303,75 +306,6 @@ export function NewChannelDialog({ host, workspace }: { host: string; workspace:
     </div>
   );
 }
-
-/** The New channel dialog's task: the linked one, or a Link a task menu over the workspace's tasks, as New session has (X54). Empty without a task source. */
-function ChannelTaskSlot({ host, workspace, project, goal, task, onTask }: { host: string; workspace: string; project: { id: string; path: string } | null; goal: string; task: Task | null; onTask: (t: Task | null) => void }) {
-  const data = useTasks((t) => t.data[`${host}/${workspace}`]);
-  const config = useTasks((t) => t.config);
-  const tasks = useMemo(() => (data ? placedTasks(data) : []), [data, config]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [query, setQuery] = useState("");
-  // A key or URL typed here is asked of its tracker when it is not among the loaded tasks.
-  const [typed, setTyped] = useState<{ query: string; task: Task | null } | null>(null);
-  const [lookup] = useState(() => pasteLookup());
-  const originRepo = useStore((s) => (project && data ? originRepoOf(s, host, data, host, project.id) : null));
-  useEffect(() => ensureTasks(host, workspace), [host, workspace]);
-  useEffect(() => {
-    if (!project || !query.trim()) return lookup.cancel();
-    void lookup
-      .query(query, () => typedTask(query, tasks, originRepo, { parse: hostsApi.parsePasted, lookUp: (p) => lookUpPasted(host, project.path, p, originRepo) }), true)
-      .then((found) => found !== undefined && setTyped({ query, task: found }));
-  }, [query, host, project?.path, originRepo, tasks]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => () => lookup.cancel(), [lookup]);
-
-  if (task)
-    return (
-      <>
-        <Divider />
-        <span role="group" aria-label={`Task ${task.key}`} title={task.title} className="flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-lg bg-hover pl-2 pr-1.5 ui-text-13">
-          <BoardTile tracker={trackerOf(task.connection)} />
-          <span className="shrink-0 font-mono ui-text-12 text-muted">{task.key}</span>
-          <span className="min-w-0 truncate">{task.title}</span>
-          <IconButton title="Remove the task link" className="shrink-0" onClick={() => onTask(null)}>
-            <X size={12} />
-          </IconButton>
-        </span>
-      </>
-    );
-  if (!data?.sources.length) return <span className="flex-1" />;
-  const items: MenuItem[] = linkMenu({ pr: null }, goal, tasks, query, typed?.query === query ? typed.task : null).flatMap((section) => [
-    { kind: "label" as const, label: section.label },
-    ...section.tasks.map(({ task: t, hint }) => ({ label: `${t.key} ${t.title}`, hint: hint ?? undefined, onSelect: () => onTask(t) })),
-  ]);
-  return (
-    <>
-      <Divider />
-      <span role="group" aria-label="Link a board task" className="flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-lg border border-dashed border-border-strong pl-2 pr-1 ui-text-13 text-muted">
-        <Menu
-          items={items}
-          width={420}
-          search={{ placeholder: "Search tasks by key or title", query, onQuery: setQuery }}
-          trigger={(open) => (
-            <button type="button" className="flex shrink-0 items-center gap-2 hover:text-fg" onClick={open}>
-              <Plus size={13} />
-              Link a task
-            </button>
-          )}
-        />
-        <span aria-hidden className="text-border-strong">
-          ·
-        </span>
-        <span className="text-faint">optional</span>
-      </span>
-      <span className="flex-1" />
-    </>
-  );
-}
-
-const Divider = () => (
-  <span aria-hidden className="text-border-strong">
-    |
-  </span>
-);
 
 /** Close channel (X146): the summary moonlet drafted, editable or rewritten by a teammate, saved to each project's wiki before the channel is archived. */
 export function CloseChannelDialog({ host, id }: { host: string; id: string }) {
