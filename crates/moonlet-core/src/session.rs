@@ -10155,6 +10155,51 @@ done
         assert_eq!(chat_titles(&mgr), Vec::<String>::new());
     }
 
+    /// X145, X127: with team sync off, a channel works by itself: its
+    /// teammate is invited, woken, woken again in the same chat, paused and
+    /// sent what waited, given a folder, and let go with a notice.
+    #[tokio::test]
+    async fn a_channel_with_team_sync_off_from_the_invite_to_the_let_go() {
+        let (repo, _home, mgr, chats) = structured().await;
+        let bin = Path::new("/opt/moonlet");
+        let (bob, c) = bob_and_his_channel(repo.path(), &mgr).await;
+        let noa = mgr.hire_teammate(TeamHire { workspace: bob.workspace.clone(), name: "Noa".into(), role: "QA".into(), ..Default::default() }).unwrap();
+        mgr.channel_update(methods::ChannelUpdate { id: c.id.clone(), name: None, goal: None, teammates: Some(vec![bob.id.clone(), noa.id.clone()]) }).unwrap();
+        let chat = || mgr.terminals.list().into_iter().filter(|i| i.chat).map(|i| i.id).collect::<Vec<_>>();
+        let said = |id: TerminalId, text: &str| chats.state(id).unwrap().items.iter().filter(|i| i.kind == "user" && i.text.contains(text)).count();
+        let done = |id: TerminalId| chats.state(id).is_ok_and(|st| st.status == "done" && st.queued.is_empty());
+
+        post(&mgr, &c.id, "@Bob build it");
+        assert_eq!(chat_titles(&mgr), ["Bob · #board-search"]);
+        let bobs = chat()[0];
+        wait_until("the first turn never ended", || done(bobs)).await;
+        post(&mgr, &c.id, "@Bob and test it");
+        assert_eq!(chat(), [bobs]);
+        wait_until("the second wake never came", || said(bobs, "and test it") == 1 && done(bobs)).await;
+
+        let pause = |paused: bool| mgr.update_teammate(TeamUpdate { id: bob.id.clone(), paused: Some(paused), ..Default::default() }, bin).unwrap();
+        pause(true);
+        post(&mgr, &c.id, "@Bob ship it");
+        assert_eq!(said(bobs, "ship it"), 0);
+        pause(false);
+        assert_eq!(chat(), [bobs]);
+        wait_until("what waited never came", || said(bobs, "ship it") == 1 && done(bobs)).await;
+
+        let notes = tempfile::tempdir().unwrap();
+        let dir = notes.path().canonicalize().unwrap().display().to_string();
+        mgr.update_teammate(TeamUpdate { id: bob.id.clone(), write_dirs: Some(vec![dir.clone()]), ..Default::default() }, bin).unwrap();
+        post(&mgr, &c.id, "@Bob write it down");
+        let args = || std::fs::read_to_string(mgr.team_root().join(&bob.id).join("claude-args")).unwrap_or_default();
+        wait_until("it never started again with the folder", || args().lines().last().is_some_and(|l| l.contains(&dir))).await;
+        assert_eq!(chat(), [bobs]);
+
+        mgr.let_go_teammate(&bob.id).unwrap();
+        assert_eq!(chat(), Vec::<TerminalId>::new());
+        assert_eq!(mgr.channel(&c.id).unwrap().teammates, [noa.id]);
+        let posts = mgr.channel_read(methods::ChannelRead { id: c.id.clone(), before: None, kinds: vec![], waiting: false, limit: None }).unwrap();
+        assert_eq!(posts.last().unwrap().text, "Bob was let go and left the channel.");
+    }
+
     /// X145: a renamed channel says so in its feed, and its teammates post
     /// to it by the new slug.
     #[tokio::test]
