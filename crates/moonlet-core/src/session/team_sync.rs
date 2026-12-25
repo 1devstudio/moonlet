@@ -1811,4 +1811,29 @@ mod tests {
         h.sync();
         assert_eq!(h.book.team_memory(&noa.id).unwrap().not_synced, [".claude/"]);
     }
+
+    /// X127, ADR 0017: a home that moves while a chat of the teammate is
+    /// starting, after the check of where it runs, leaves no chat here:
+    /// neither its own nor one for a channel.
+    #[tokio::test]
+    async fn a_home_that_moves_as_a_chat_starts_leaves_no_chat_behind() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        let mira = hire(&h.book, "Mira");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let c = channel_of(&h.book, &mira).await;
+        let starts: [&dyn Fn(); 2] = [&|| drop(h.book.teammate_chat(&mira.id, bin)), &|| post(&h.book, &c.id, "@Mira build it")];
+        for (start, epoch) in starts.into_iter().zip([1, 3]) {
+            h.mini.move_home(&mira.id, "air", epoch).unwrap();
+            let moved = switch_reaches_book_during(&h, crate::session::LocalWrite::ChatStart);
+            start();
+            moved.lock().unwrap().take().expect("the home moved during the start").join().unwrap();
+            assert_eq!(h.book.list_team()[0].home.as_deref(), Some("air"));
+            assert_eq!(titles(&h.book), Vec::<String>::new());
+            h.mini.move_home(&mira.id, "book", epoch + 1).unwrap();
+            h.sync();
+            h.book.confirm_teammate_home(&mira.id, epoch + 2).unwrap();
+        }
+    }
 }
