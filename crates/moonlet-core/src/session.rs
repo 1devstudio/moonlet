@@ -1153,11 +1153,21 @@ impl SessionManager {
     fn create_channel(&self, req: methods::ChannelCreate, by: moonlet_proto::types::Author) -> Result<moonlet_proto::types::Channel> {
         self.check_team_projects(&req.workspace, &req.projects)?;
         for id in &req.teammates {
-            self.team.get(id).filter(|m| m.workspace == req.workspace).with_context(|| format!("no teammate {id} in this workspace"))?;
+            let mate = self.team.get(id).filter(|m| m.workspace == req.workspace).with_context(|| format!("no teammate {id} in this workspace"))?;
+            self.may_join_here(&mate)?;
         }
         let c = self.channels.create(req, by, new_id(), now_ms())?;
         self.emit_channel(&c);
         Ok(c)
+    }
+
+    /// Refuses a teammate that does not run here (X127) a channel of this
+    /// host: no post would reach it.
+    fn may_join_here(&self, t: &Teammate) -> Result<()> {
+        match self.why_not_here(t, &t.name) {
+            Some(why) => bail!("{why}; channels reach only the teammates of this host for now"),
+            None => Ok(()),
+        }
     }
 
     /// A page of a channel's posts, oldest first (X145).
@@ -1780,7 +1790,8 @@ impl SessionManager {
         let was = self.channel(&req.id)?;
         if let Some(ids) = &req.teammates {
             for id in ids.iter().filter(|id| !was.teammates.contains(id)) {
-                self.team.get(id).filter(|m| m.workspace == was.workspace).with_context(|| format!("no teammate {id} in this workspace"))?;
+                let mate = self.team.get(id).filter(|m| m.workspace == was.workspace).with_context(|| format!("no teammate {id} in this workspace"))?;
+                self.may_join_here(&mate)?;
             }
         }
         // A removed teammate's chat in the channel ends (ADR 0017).
