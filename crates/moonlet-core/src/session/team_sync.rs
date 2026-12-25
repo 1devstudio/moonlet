@@ -1798,4 +1798,17 @@ mod tests {
         h.book.confirm_teammate_home(&noa.id, 2).unwrap();
         assert_eq!(with(vec![mira.id.clone(), noa.id.clone()]).unwrap().teammates, [mira.id, noa.id]);
     }
+
+    /// X127, X145: a teammate's Memory tab leaves out the files of its
+    /// channels' posts, which stay on this host.
+    #[tokio::test]
+    async fn a_teammates_memory_leaves_out_the_files_of_its_channels() {
+        let h = hosts().await;
+        let noa = hire(&h.book, "Noa");
+        put(&h.book, &format!("{}/channel-files/mock.png", noa.id), "png");
+        put(&h.book, &format!("{}/.claude/settings.json", noa.id), "{}");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        assert_eq!(h.book.team_memory(&noa.id).unwrap().not_synced, [".claude/"]);
+    }
 }

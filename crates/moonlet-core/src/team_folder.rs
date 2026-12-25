@@ -408,7 +408,8 @@ pub fn ensure_folders(root: &std::path::Path, ws: &str, ids: &[String]) -> anyho
 /// with an executable bit or past 1 MiB, and a day log older than
 /// [`LOG_DAYS`] at `now_ms`. Each folder off the list is named once, with a
 /// `/`, and not looked into. Not listed: the teammate's copy of `TEAM.md`,
-/// which each host makes, its leftovers, and `.DS_Store`.
+/// which each host makes, its leftovers, the files of its channels' posts
+/// (X145), and `.DS_Store`.
 pub fn not_synced(root: &std::path::Path, id: &str, now_ms: u64) -> Vec<String> {
     if !is_teammate_part(id) {
         return Vec::new();
@@ -425,7 +426,7 @@ pub fn not_synced(root: &std::path::Path, id: &str, now_ms: u64) -> Vec<String> 
                 break 'walk;
             }
             let inner = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-            if name == ".DS_Store" || inner == "memory/TEAM.md" || inner == "sync-leftovers" {
+            if name == ".DS_Store" || ["memory/TEAM.md", "sync-leftovers", "channel-files"].contains(&inner.as_str()) {
                 continue;
             }
             let path = format!("{id}/{inner}");
