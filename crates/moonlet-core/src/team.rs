@@ -812,10 +812,19 @@ impl Team {
     /// this host (`me`) is its home, and when each routine last ran; it
     /// runs here when `me` is its home. A
     /// workspace whose team sync was on and is off keeps, as its own
-    /// again, the teammates this host is the home of. Returns whether the
-    /// team changed.
+    /// again, the teammates this host is the home of. One that does not run
+    /// here any more ([`Self::leaving`]) loses its channel chats, what
+    /// waited for it and its secret. Returns whether the team changed; when
+    /// it cannot be saved, it is as it was.
     pub fn adopt(&self, synced: std::collections::BTreeSet<String>, from_log: Vec<Teammate>, me: &str) -> Result<bool> {
         let mut saved = self.saved.lock().unwrap();
+        let before = saved.clone();
+        // Each leaves its channel chats, what waited for it and its secret.
+        for id in leaving(&saved, &synced, &from_log, me) {
+            saved.tokens.remove(&id);
+            saved.channel_chats.retain(|c| c.teammate != id);
+            saved.waiting_wakes.retain(|w| w.teammate != id);
+        }
         let old = saved.teammates.clone();
         let was = std::mem::take(&mut saved.synced);
         let mut rows: Vec<Teammate> = old
@@ -852,7 +861,6 @@ impl Team {
         without_circles(&mut rows);
         // One let go on any host leaves what it had here, as a let-go does.
         for gone in old.iter().filter(|o| (was.contains(&o.workspace) || synced.contains(&o.workspace)) && !rows.iter().any(|r| r.id == o.id)) {
-            saved.tokens.remove(&gone.id);
             saved.asks.retain(|a| a.from != gone.id && a.to != gone.id);
             saved.spend.remove(&gone.id);
             saved.queue.retain(|w| w.teammate != gone.id);
@@ -863,9 +871,15 @@ impl Team {
         let changed = rows != old;
         saved.teammates = rows;
         if changed || saved.synced != was {
-            self.save(&saved)?;
+            self.save_or(&mut saved, before)?;
         }
         Ok(changed)
+    }
+
+    /// The ids of the teammates that will not run here once this host
+    /// adopts `from_log` ([`Self::adopt`]): their chats end before.
+    pub fn leaving(&self, synced: &std::collections::BTreeSet<String>, from_log: &[Teammate], me: &str) -> Vec<String> {
+        leaving(&self.saved.lock().unwrap(), synced, from_log, me)
     }
 
     /// Keeps on this Mac that the user confirmed teammate `id`'s home here
@@ -896,6 +910,16 @@ impl Team {
 /// the user's confirmation of that number on this Mac, in `confirmed`.
 fn confirmed_here(confirmed: &std::collections::BTreeMap<String, u64>, t: &Teammate) -> bool {
     t.home_epoch <= 1 || confirmed.get(&t.id) == Some(&t.home_epoch)
+}
+
+/// [`Team::leaving`], of the team as `saved`.
+fn leaving(saved: &Saved, synced: &std::collections::BTreeSet<String>, from_log: &[Teammate], me: &str) -> Vec<String> {
+    let runs_here = |t: &Teammate| match synced.contains(&t.workspace) {
+        true => from_log.iter().any(|r| r.id == t.id && r.home.as_deref() == Some(me) && confirmed_here(&saved.confirmed, r)),
+        // Turned off, its home keeps it.
+        false => !saved.synced.contains(&t.workspace) || t.home.as_deref() == Some(me),
+    };
+    saved.teammates.iter().filter(|t| !runs_here(t)).map(|t| t.id.clone()).collect()
 }
 
 /// Whether routine id `id` is one counted on this host alone, `r<n>`, as
