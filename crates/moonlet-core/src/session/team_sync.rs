@@ -80,25 +80,22 @@ impl SessionManager {
         }
     }
 
-    /// Makes the chat this host runs for a synced teammate, as it was in
-    /// `before`, follow what the log now says of it (X127,
-    /// [`crate::team::follow`]): another host's change, or this host's own
-    /// made through the log. Those that end did so already. A pause stops its
-    /// turn as a pause made here does. New settings are taken by the next
-    /// agent start, which builds the chat's rules from the teammate as it
-    /// is then; access narrowed ends the agent now, so it does nothing more
-    /// by the old ones.
+    /// Makes each chat this host runs for a synced teammate, as it was in
+    /// `before`, its channel chats too (ADR 0017), follow what the log now
+    /// says of it (X127, [`crate::team::follow`]): another host's change, or
+    /// this host's own made through the log. Those that end did so already.
+    /// A pause stops its turn as a pause made here does. New settings are
+    /// taken by the next agent start, which builds the chat's rules from the
+    /// teammate as it is then; access narrowed ends the agent now, so it
+    /// does nothing more by the old ones.
     fn follow_team(&self, before: &[(Teammate, Vec<TerminalId>)], me: &str) {
         let after = self.team.list();
         // A synced teammate has a home, or had one claimed.
-        for (was, _) in before.iter().filter(|(t, _)| self.team.is_synced(&t.workspace) || t.home.is_some()) {
+        for (was, chats) in before.iter().filter(|(t, _)| self.team.is_synced(&t.workspace) || t.home.is_some()) {
             let now = after.iter().find(|t| t.id == was.id);
             if now.is_none() {
                 self.settings_asks.forget_teammate(&was.id);
             }
-            // Its home here, or, as team sync turns on, this host's own.
-            let ran_here = was.home.as_deref() == Some(me) || (was.home.is_none() && was.home_wait.is_none() && was.runs_here);
-            let Some(chat) = was.chat.filter(|_| ran_here) else { continue };
             // Team sync turned off: its home keeps it, as its own.
             if now.is_some_and(|t| !self.team.is_synced(&t.workspace)) {
                 continue;
@@ -107,14 +104,16 @@ impl SessionManager {
             if follow.end {
                 continue;
             }
-            let Some(chats) = self.chats.get() else { continue };
-            if follow.pause {
-                self.stop_turn_and_queue(chat);
-            }
-            match follow.relaunch {
-                Some(crate::team::Relaunch::Now) => chats.stop(chat, false),
-                Some(crate::team::Relaunch::NextMessage) => chats.restart_next(chat),
-                None => {}
+            let Some(runtime) = self.chats.get() else { continue };
+            for &chat in chats {
+                if follow.pause {
+                    self.stop_turn_and_queue(chat);
+                }
+                match follow.relaunch {
+                    Some(crate::team::Relaunch::Now) => runtime.stop(chat, false),
+                    Some(crate::team::Relaunch::NextMessage) => runtime.restart_next(chat),
+                    None => {}
+                }
             }
         }
     }
@@ -203,8 +202,8 @@ impl SessionManager {
         let then = self.team.would_update(req.clone())?;
         // A running chat must be able to take new rules before they are
         // saved, as for a change made here.
-        let running = now.chat.filter(|c| self.chats.get().is_some_and(|chats| chats.state(*c).is_ok()));
-        if relaunch && running.is_some() {
+        let running = self.running_chats(&now);
+        if relaunch && !running.is_empty() {
             self.teammate_launch(&then, bin).with_context(|| format!("{}'s chat cannot take the change, so nothing was saved", now.name))?;
         }
         let mut fields = serde_json::Map::new();
@@ -249,8 +248,8 @@ impl SessionManager {
             self.team.update(TeamUpdate { id: now.id.clone(), write_dirs: req.write_dirs.clone(), raise_today: req.raise_today, ..Default::default() })?;
         }
         self.sync_team();
-        if let (Some(chat), Some(chats), true) = (running, self.chats.get(), req.write_dirs.is_some()) {
-            chats.restart_next(chat);
+        if let (Some(chats), true) = (self.chats.get(), req.write_dirs.is_some()) {
+            running.iter().for_each(|chat| chats.restart_next(*chat));
         }
         self.emit_team();
         // Resumed, or its limit raised.
@@ -1541,5 +1540,115 @@ mod tests {
         chats.send(chat, "hi again", &[]).unwrap();
         wait_until("it starts again", || starts(&h.book, &mira.id).len() == 3).await;
         assert!(starts(&h.book, &mira.id)[2].contains("mcp__github__*"));
+    }
+
+    /// Mira, whose home is the MacBook, working in #board-search there and
+    /// in no other chat: gives her chat.
+    async fn in_a_channel_on_book(instructions: &str) -> (Hosts, Teammate, TerminalId, Arc<crate::chat::runtime::ChatManager>) {
+        let h = hosts().await;
+        let mira = h.book.hire_teammate(TeamHire { workspace: ws(&h.book), name: "Mira".into(), role: "Reviewer".into(), instructions: instructions.into(), ..Default::default() }).unwrap();
+        h.book.update_teammate(TeamUpdate { id: mira.id.clone(), connectors: Some(vec!["linear".into()]), edits_team: Some(true), board_changes: Some(true), ..Default::default() }, Path::new("/opt/moonlet")).unwrap();
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let c = channel_of(&h.book, &mira).await;
+        post(&h.book, &c.id, "@Mira build it");
+        assert_eq!(titles(&h.book), ["Mira · #board-search"]);
+        let chats = h.book.chats.get().unwrap().clone();
+        let chat = running(&h.book)[0].0;
+        (h, mira, chat, chats)
+    }
+
+    /// X127, ADR 0017: a pause from another host stops the turn of a
+    /// channel chat too, and drops what waited in it.
+    #[tokio::test]
+    async fn a_pause_from_another_host_stops_the_turn_of_a_channel_chat() {
+        let (h, mira, chat, chats) = in_a_channel_on_book("run a command").await;
+        wait_until("the chat asks", || chats.state(chat).unwrap().pending.len() == 1).await;
+        chats.send(chat, "and then this", &[]).unwrap();
+        assert_eq!(chats.state(chat).unwrap().queued.len(), 1);
+
+        h.air.pause_on_log(&mira.id).unwrap();
+        h.sync();
+        wait_until("the turn stops", || {
+            let st = chats.state(chat).unwrap();
+            st.pending.is_empty() && st.status != "working" && st.status != "blocked"
+        })
+        .await;
+        wait_until("the queue empties", || chats.state(chat).unwrap().queued.is_empty()).await;
+    }
+
+    /// X127, ADR 0017: access narrowed on another host ends the agent of a
+    /// channel chat now; widened, it starts again at the next message.
+    #[tokio::test]
+    async fn access_narrowed_elsewhere_ends_the_agent_of_a_channel_chat_now() {
+        let (h, mira, chat, chats) = in_a_channel_on_book("").await;
+        wait_until("its agent starts", || starts(&h.book, &mira.id).len() == 1).await;
+        let connectors = |names: &[&str]| serde_json::json!({ "connectors": names }).as_object().unwrap().clone();
+        h.mini.update_teammate_on_log(&mira.id, &connectors(&[])).unwrap();
+        h.sync();
+        assert_eq!(chats.agent_pid(chat), None, "ended now");
+        chats.send(chat, "hi", &[]).unwrap();
+        wait_until("it starts again", || starts(&h.book, &mira.id).len() == 2).await;
+        assert!(!starts(&h.book, &mira.id)[1].contains("mcp__linear__*"));
+
+        h.mini.update_teammate_on_log(&mira.id, &connectors(&["github"])).unwrap();
+        h.sync();
+        assert!(chats.agent_pid(chat).is_some(), "left running");
+        chats.send(chat, "hi again", &[]).unwrap();
+        wait_until("it starts again", || starts(&h.book, &mira.id).len() == 3).await;
+        assert!(starts(&h.book, &mira.id)[2].contains("mcp__github__*"));
+    }
+
+    /// X127, ADR 0017: a write folder given on its home is a channel chat's
+    /// from its next message, and a change its channel chat cannot take is
+    /// not saved.
+    #[tokio::test]
+    async fn a_channel_chat_takes_new_write_folders_and_a_change_it_cannot_take_is_not_saved() {
+        let (h, mira, chat, chats) = in_a_channel_on_book("").await;
+        let bin = Path::new("/opt/moonlet");
+        wait_until("its first turn ends", || chats.state(chat).is_ok_and(|st| st.status == "done")).await;
+        let notes = tempfile::tempdir().unwrap();
+        let dir = notes.path().canonicalize().unwrap().display().to_string();
+        h.book.update_teammate(TeamUpdate { id: mira.id.clone(), write_dirs: Some(vec![dir.clone()]), ..Default::default() }, bin).unwrap();
+        chats.send(chat, "hi", &[]).unwrap();
+        wait_until("it starts again", || starts(&h.book, &mira.id).len() == 2).await;
+        assert!(starts(&h.book, &mira.id)[1].contains(&dir));
+        wait_until("its turn ends", || chats.state(chat).is_ok_and(|st| st.status == "done")).await;
+
+        // Its folder is gone and cannot be made again.
+        let own = h.book.team_root().join(&mira.id);
+        std::fs::remove_dir_all(&own).unwrap();
+        std::fs::write(&own, "in the way").unwrap();
+        let err = h.book.update_teammate(TeamUpdate { id: mira.id.clone(), connectors: Some(vec![]), ..Default::default() }, bin).unwrap_err();
+        assert!(err.to_string().starts_with("Mira's chat cannot take the change, so nothing was saved"), "{err}");
+        assert_eq!(h.book.list_team()[0].connectors, ["linear"]);
+    }
+
+    /// X127: a channel chat's token names its teammate, not what it may do:
+    /// what another host takes away is refused from then on.
+    #[tokio::test]
+    async fn what_is_taken_away_is_refused_to_a_running_channel_chat() {
+        let (h, mira, chat, _chats) = in_a_channel_on_book("").await;
+        let token = h.book.team.token(&mira.id).unwrap();
+        let project = h.book.list_projects()[0].name.clone();
+        let opens = |name: &str| h.book.channel_teammate_create(chat, &token, methods::ChannelTeammateCreate { terminal: chat, token: token.clone(), name: name.into(), projects: vec![project.clone()], goal: String::new(), teammates: vec![], task: None });
+        let changes = |field: &str, value: serde_json::Value| {
+            h.mini.update_teammate_on_log(&mira.id, serde_json::json!({ field: value }).as_object().unwrap()).unwrap();
+            h.sync();
+        };
+        let leave = || h.book.teammate_task_workspace(chat, &token, "create").unwrap().2;
+        opens("Filters").unwrap();
+        h.book.team_show(chat, &token, "Mira").unwrap();
+        assert_eq!(leave(), crate::team::TaskLeave::Allowed);
+
+        changes("board_changes", serde_json::json!(false));
+        assert_eq!(leave(), crate::team::TaskLeave::AskFirst);
+        changes("edits_team", serde_json::json!(false));
+        assert_eq!(h.book.team_show(chat, &token, "Mira").unwrap_err().to_string(), "Mira may not change teammates' profiles: the user turns that on in Mira's Profile");
+        changes("all_projects", serde_json::json!(false));
+        assert_eq!(opens("Sorting").unwrap_err().to_string(), format!("Mira may not work in {project}"));
+        h.mini.pause_on_log(&mira.id).unwrap();
+        h.sync();
+        assert_eq!(posts_as_mira(&h.book, chat, &token).unwrap_err().to_string(), "Mira is paused");
     }
 }
