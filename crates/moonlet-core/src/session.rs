@@ -1262,6 +1262,7 @@ impl SessionManager {
             bail!("{} is not in #{} any more", t.name, c.slug);
         }
         self.runs_here(t)?;
+        between_check_and_write(LocalWrite::ChatStart, &t.workspace);
         let chats = self.chats.get().context("no chat runtime")?;
         let running = self.team.channel_chats().into_iter().find(|k| k.teammate == t.id && k.channel == c.id).map(|k| k.chat).filter(|chat| self.terminals.list().iter().any(|i| i.id == *chat && i.chat));
         if let Some(chat) = running {
@@ -2527,6 +2528,7 @@ impl SessionManager {
         let t = self.team.get(id).with_context(|| format!("no teammate {id}"))?;
         // With team sync on, only its home runs it (X127).
         self.runs_here(&t)?;
+        between_check_and_write(LocalWrite::ChatStart, &t.workspace);
         if let Some(chat) = t.chat {
             if self.terminals.list().iter().any(|i| i.id == chat && i.chat) {
                 return Ok(chat);
@@ -5667,6 +5669,8 @@ pub(crate) enum LocalWrite {
     LetGo,
     /// A teammate's wake in a channel, before it is looked at again.
     Wake,
+    /// The start of a teammate's chat, before it is recorded.
+    ChatStart,
 }
 
 /// A test's step in a [`LocalWrite`] in workspace `.1`, between the check

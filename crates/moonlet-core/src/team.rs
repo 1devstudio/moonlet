@@ -540,10 +540,11 @@ impl Team {
         !token.is_empty() && saved.tokens.get(id).is_some_and(|t| t == token)
     }
 
-    /// Records the teammate's chat, or that it has none any more.
+    /// Records the teammate's chat, or that it has none any more. A chat of
+    /// one that does not run here is refused.
     pub fn set_chat(&self, id: &str, chat: Option<u32>) -> Result<Teammate> {
         let mut saved = self.saved.lock().unwrap();
-        let at = position(&saved.teammates, id)?;
+        let at = if chat.is_some() { runs_on_this_host(&saved, id)? } else { position(&saved.teammates, id)? };
         saved.teammates[at].chat = chat;
         let t = saved.teammates[at].clone();
         self.save(&saved)?;
@@ -556,19 +557,22 @@ impl Team {
     }
 
     /// Records teammate `teammate`'s chat for channel `channel`, in place
-    /// of the one it had.
+    /// of the one it had. Refused when the teammate does not run here.
     pub fn set_channel_chat(&self, teammate: &str, channel: &str, chat: u32) -> Result<()> {
         let mut saved = self.saved.lock().unwrap();
-        position(&saved.teammates, teammate)?;
+        runs_on_this_host(&saved, teammate)?;
         saved.channel_chats.retain(|c| !(c.teammate == teammate && c.channel == channel));
         saved.channel_chats.push(ChannelChat { teammate: teammate.to_string(), channel: channel.to_string(), chat });
         self.save(&saved)
     }
 
     /// Keeps `message` for teammate `teammate` in channel `channel` until it
-    /// may work again.
+    /// may work again. Refused when the teammate does not run here.
     pub fn wake_waits(&self, teammate: &str, channel: &str, message: &str) -> Result<()> {
         let mut saved = self.saved.lock().unwrap();
+        if saved.teammates.iter().any(|t| t.id == teammate) {
+            runs_on_this_host(&saved, teammate)?;
+        }
         let at = saved.waiting_wakes.iter().position(|w| w.teammate == teammate && w.channel == channel).unwrap_or_else(|| {
             saved.waiting_wakes.push(WaitingWakes { teammate: teammate.into(), channel: channel.into(), messages: vec![] });
             saved.waiting_wakes.len() - 1
@@ -910,6 +914,18 @@ impl Team {
 /// the user's confirmation of that number on this Mac, in `confirmed`.
 fn confirmed_here(confirmed: &std::collections::BTreeMap<String, u64>, t: &Teammate) -> bool {
     t.home_epoch <= 1 || confirmed.get(&t.id) == Some(&t.home_epoch)
+}
+
+/// Where teammate `id` is in `saved`, unless its team is synced and it runs
+/// on another host, or waits for a word (X127): looked at in the same lock
+/// as what is written of it.
+fn runs_on_this_host(saved: &Saved, id: &str) -> Result<usize> {
+    let at = position(&saved.teammates, id)?;
+    let t = &saved.teammates[at];
+    if saved.synced.contains(&t.workspace) && !t.runs_here {
+        bail!("{} does not run on this host", t.name);
+    }
+    Ok(at)
 }
 
 /// [`Team::leaving`], of the team as `saved`.
@@ -2689,6 +2705,25 @@ mod tests {
         let again = Team::load(dir.path().join("team.json"));
         let t = again.get("t1").unwrap();
         assert_eq!((t.name.as_str(), t.chat), ("Mira", Some(7)));
+    }
+
+    /// X127, ADR 0017: a synced teammate whose home is another host gets no
+    /// chat here, and nothing waits for it.
+    #[test]
+    fn a_teammate_whose_home_is_another_host_gets_no_chat_here() {
+        let (_dir, team) = team();
+        let mira = team.hire(mira(), "t1".into(), 1).unwrap();
+        let synced = || std::collections::BTreeSet::from([mira.workspace.clone()]);
+        let at = |home: &str| vec![Teammate { home: Some(home.into()), home_epoch: 1, ..mira.clone() }];
+        team.adopt(synced(), at("air"), "book").unwrap();
+        assert_eq!(refusal(team.set_chat("t1", Some(7))), "Mira does not run on this host");
+        assert_eq!(refusal(team.set_channel_chat("t1", "c1", 8)), "Mira does not run on this host");
+        assert_eq!(refusal(team.wake_waits("t1", "c1", "hi")), "Mira does not run on this host");
+        assert_eq!((team.get("t1").unwrap().chat, team.channel_chats()), (None, vec![]));
+        team.adopt(synced(), at("book"), "book").unwrap();
+        team.set_chat("t1", Some(7)).unwrap();
+        team.set_channel_chat("t1", "c1", 8).unwrap();
+        assert_eq!((team.get("t1").unwrap().chat, team.channel_chats().len()), (Some(7), 1));
     }
 
     #[test]
