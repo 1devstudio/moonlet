@@ -2467,15 +2467,19 @@ impl SessionManager {
         drop(starts);
         drop(switch);
         let t = t?;
-        // Out of its channels, each told (ADR 0017); an archived one just
-        // keeps its record.
-        for c in self.channels.remove_teammate(id).unwrap_or_default() {
-            self.channel_notice(&c.id, &format!("{} was let go and left the channel.", t.name));
-            self.emit_channel(&c);
-        }
+        self.leave_channels(&t);
         self.settings_asks.forget_teammate(id);
         self.emit_team();
         Ok(())
+    }
+
+    /// Takes teammate `t`, let go, out of its channels, each told (ADR
+    /// 0017); an archived one just keeps its record.
+    fn leave_channels(&self, t: &Teammate) {
+        for c in self.channels.remove_teammate(&t.id).unwrap_or_default() {
+            self.channel_notice(&c.id, &format!("{} was let go and left the channel.", t.name));
+            self.emit_channel(&c);
+        }
     }
 
     fn drop_teammates_of_gone_workspaces(&self) {

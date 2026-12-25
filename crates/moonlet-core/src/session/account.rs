@@ -2054,6 +2054,11 @@ impl SessionManager {
         })
     }
 
+    /// Whether the account log says teammate `id` was let go.
+    pub(super) fn let_go_on_account(&self, id: &str) -> bool {
+        self.with_log(|log| log.is_deleted(TEAMMATE, id))
+    }
+
     /// Sets routine `id`'s `fields` on the account log (X132), making it
     /// when it is new: then it needs its teammate, a name, a when and a
     /// text, and its teammate has fewer than
