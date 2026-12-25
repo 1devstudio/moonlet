@@ -2764,7 +2764,7 @@ impl Daemon {
             m::TERMINAL_LIST => {
                 let mut list = s.list();
                 // A teammate's processes see its chat and its projects' sessions (X127).
-                if let Some(t) = self.teammate_caller(conn).await {
+                if let Some(t) = self.teammate_caller(conn).await? {
                     list.retain(|i| self.sessions.teammate_reaches_terminal(&t, i.id).is_ok());
                 }
                 ok(list)
@@ -4880,7 +4880,7 @@ impl Daemon {
                 // request names, so no caller borrows a wider chat's mode.
                 let mode = match mode {
                     Some(m) => Some(m),
-                    None => match self.calling_terminal(conn).await {
+                    None => match self.calling_terminal(conn).await? {
                         Some(t) => self.chats.state(t).ok().and_then(|s| s.mode),
                         None => None,
                     },
@@ -6013,7 +6013,7 @@ impl Daemon {
         if s.owner.is_some() {
             return forbidden(format!("{} runs on another Mac; archive it there", s.name));
         }
-        let own = match self.calling_terminal(conn).await {
+        let own = match self.calling_terminal(conn).await? {
             Some(t) => self.terminals.list().into_iter().find(|i| i.id == t).and_then(|i| i.session_id),
             None => None,
         };
@@ -9188,26 +9188,56 @@ impl Daemon {
     /// The chat or terminal of this daemon the calling process was started
     /// from (X127), found by following its parents: what a request says of
     /// its own terminal is the caller's word, this is not. None for the app
-    /// and for a process no terminal of this daemon started.
-    async fn calling_terminal(&self, conn: &Conn) -> Option<moonlet_proto::TerminalId> {
+    /// and for a process no terminal of this daemon started. Refused for an
+    /// agent being ended ([`Self::refuse_being_ended`]), whose chat no longer
+    /// names it: it is never taken for one no terminal started.
+    async fn calling_terminal(&self, conn: &Conn) -> Result<Option<moonlet_proto::TerminalId>, RpcError> {
+        let found = self.terminal_it_runs_in(conn).await;
+        // After the look for its chat: an agent whose end begins in between
+        // is in one of the two.
+        self.refuse_being_ended(conn)?;
+        Ok(found)
+    }
+
+    /// Refuses a local process that is one this daemon is ending, or that
+    /// descends from one.
+    fn refuse_being_ended(&self, conn: &Conn) -> Result<(), RpcError> {
+        if unproven_local(conn) && conn.peer_pid.is_some_and(|pid| self.chats.being_ended(pid)) {
+            return Err(RpcError::new("forbidden", "this agent is being ended"));
+        }
+        Ok(())
+    }
+
+    /// [`Self::calling_terminal`], also none for an agent being ended.
+    async fn terminal_it_runs_in(&self, conn: &Conn) -> Option<moonlet_proto::TerminalId> {
         let lineage = crate::signin::lineage(conn.peer_pid?, std::process::id()).await;
         self.chats.chat_of_process(&lineage).or_else(|| self.terminals.terminal_of_process(&lineage))
     }
 
     /// The teammate a local process works for (X127): its chat's, or its
-    /// session's. None for the app and for any other caller.
-    async fn teammate_caller(&self, conn: &Conn) -> Option<moonlet_proto::types::Teammate> {
-        if !unproven_local(conn) || self.sessions.list_team().is_empty() {
-            return None;
+    /// session's. None for the app and for any other caller; an agent being
+    /// ended is refused, also when its teammate was the last.
+    async fn teammate_caller(&self, conn: &Conn) -> Result<Option<moonlet_proto::types::Teammate>, RpcError> {
+        if !unproven_local(conn) {
+            return Ok(None);
         }
-        self.sessions.teammate_behind(self.calling_terminal(conn).await?)
+        if self.sessions.list_team().is_empty() {
+            self.refuse_being_ended(conn)?;
+            return Ok(None);
+        }
+        Ok(self.calling_terminal(conn).await?.and_then(|t| self.sessions.teammate_behind(t)))
     }
 
     /// Refuses a teammate's process `method` on a session, chat or terminal
     /// outside the teammate's projects (X127). A terminal made outside every
     /// session is refused too.
     async fn check_teammate_reach(&self, conn: &Conn, method: &str, p: &Value) -> Result<(), RpcError> {
-        let Some(t) = self.teammate_caller(conn).await else { return Ok(()) };
+        let caller = match self.teammate_caller(conn).await {
+            // The hook of an agent being ended still links the PR it made.
+            Err(_) if method == m::SESSION_PR_CREATED => None,
+            caller => caller?,
+        };
+        let Some(t) = caller else { return Ok(()) };
         let forbidden = |e: anyhow::Error| RpcError::new("forbidden", format!("{e:#}"));
         let session = |id: Option<&str>| -> Result<(), RpcError> {
             let Some(id) = id else {
@@ -10280,7 +10310,7 @@ impl Daemon {
                 // Callers from before teammates send no params; a terminal
                 // that cannot be read is refused, not taken as no teammate.
                 let r: m::ProjectList = if p.is_null() { m::ProjectList::default() } else { params(p)? };
-                ok(w.projects_for(self.calling_terminal(conn).await.or(r.terminal)))
+                ok(w.projects_for(self.calling_terminal(conn).await?.or(r.terminal)))
             }
             m::PROJECT_IDENTITY => {
                 let r: m::GitPath = params(p)?;
@@ -10342,7 +10372,7 @@ impl Daemon {
                 let mut req: m::SessionCreate = params(p)?;
                 // Who asks is the process's own chat or terminal, whatever
                 // the request names (X127).
-                if let Some(own) = self.calling_terminal(conn).await {
+                if let Some(own) = self.calling_terminal(conn).await? {
                     req.spawned_by = Some(own);
                 }
                 let Some(pick) = req.design.clone() else {
@@ -10433,7 +10463,7 @@ impl Daemon {
                     list.extend(self.member_sessions().into_iter().filter(|s| !own.contains(&s.id)));
                 }
                 // A teammate's processes see its projects' sessions (X127).
-                if let Some(t) = self.teammate_caller(conn).await {
+                if let Some(t) = self.teammate_caller(conn).await? {
                     list.retain(|s| self.sessions.teammate_reaches_session(&t, s).is_ok());
                 }
                 ok(list)
@@ -10471,7 +10501,7 @@ impl Daemon {
                 // An agent's hook links PRs to its own session only: the
                 // terminal its process was started from, when the daemon
                 // can find it, else the one it names (as `team.roster`).
-                let terminal = self.calling_terminal(conn).await.or(r.terminal);
+                let terminal = self.terminal_it_runs_in(conn).await.or(r.terminal);
                 self.own_session_or_app(conn, terminal, &r.session, "an agent's PRs are linked to its own session only", "linking a created PR")?;
                 let made = moonlet_core::pr_links::created_prs(&r.command, &r.stdout, &r.stderr);
                 // The hook never waits for GitHub: the PRs are checked and
@@ -10622,7 +10652,7 @@ impl Daemon {
             }
             m::TEAM_TASKS => {
                 let r: m::TeamTerminal = params(p)?;
-                let workspace = w.board_workspace(self.calling_terminal(conn).await.unwrap_or(r.terminal)).map_err(internal)?;
+                let workspace = w.board_workspace(self.calling_terminal(conn).await?.unwrap_or(r.terminal)).map_err(internal)?;
                 self.prune_boards();
                 ok(self.task_snapshots.get(Some(&workspace)))
             }
@@ -10713,7 +10743,7 @@ impl Daemon {
             m::TEAM_SHOW | m::TEAM_SET | m::TEAM_HIRE_ASK => {
                 // Only the caller's own processes say who it is: a terminal
                 // a request names is the caller's word (X127).
-                let Some(terminal) = self.calling_terminal(conn).await else {
+                let Some(terminal) = self.calling_terminal(conn).await? else {
                     return Err(RpcError::new("forbidden", "run it from a session's agent or a teammate's chat"));
                 };
                 if method == m::TEAM_SHOW {
@@ -10746,7 +10776,7 @@ impl Daemon {
             }
             m::TEAM_ROSTER => {
                 let r: m::TeamTerminal = params(p)?;
-                ok(w.team_roster(self.calling_terminal(conn).await.unwrap_or(r.terminal)).map_err(internal)?)
+                ok(w.team_roster(self.calling_terminal(conn).await?.unwrap_or(r.terminal)).map_err(internal)?)
             }
             m::TEAM_ASK => {
                 let r: m::TeamAskRequest = params(p)?;

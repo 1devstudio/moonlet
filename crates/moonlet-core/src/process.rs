@@ -230,6 +230,20 @@ pub fn ancestors(pid: u32, hops: usize) -> Vec<(u32, Option<PathBuf>)> {
     out
 }
 
+/// Whether process `pid` is one of `among`, or descends from one.
+pub fn descends_from(pid: u32, among: &[Started]) -> bool {
+    let mut at = pid;
+    // No chain is this long: only an end to the walk.
+    for _ in 0..1024 {
+        match proc_of(at) {
+            Some(p) if among.contains(&p.started()) => return true,
+            Some(p) if p.ppid > 1 => at = p.ppid,
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// One process as the kernel lists it: its pid, its parent's, and when it
 /// started (see [`crate::pty::process_start`]). Never its arguments, which
 /// can hold tokens.

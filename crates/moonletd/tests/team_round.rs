@@ -7,6 +7,7 @@ mod common;
 
 use std::time::Duration;
 
+use common::agent::stand_in;
 use common::*;
 use moonlet_proto::methods::{DeviceKind, MobilePairing};
 use moonlet_proto::types::Teammate;
@@ -42,23 +43,6 @@ while IFS= read -r line; do
 done
 "#;
 
-/// Puts the stand-in `claude` in `dir/bin`, first on the PATH of a login
-/// shell whose HOME is `dir`: gives the HOME and PATH a daemon starts its
-/// chats with, so no real Claude is ever started. Each start is a line in
-/// `dir/claude-starts`.
-fn stand_in(dir: &std::path::Path) -> Vec<(String, String)> {
-    use std::os::unix::fs::PermissionsExt;
-    let bin = dir.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    std::fs::write(bin.join("claude"), CLAUDE).unwrap();
-    std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let first = format!("PATH=\"{}:$PATH\"; export PATH\n", bin.display());
-    for rc in [".profile", ".zshenv", ".zprofile", ".zshrc", ".bash_profile"] {
-        std::fs::write(dir.join(rc), &first).unwrap();
-    }
-    vec![("HOME".into(), dir.display().to_string()), ("PATH".into(), format!("{}:/usr/bin:/bin", bin.display()))]
-}
-
 /// A Mac called `name`, not linked yet, with `extra` in its environment.
 /// With `claude`, its chats find the stand-in, in its own home.
 async fn mac(id: &str, name: &str, claude: bool, extra: &[(&str, &str)]) -> Daemon {
@@ -67,7 +51,7 @@ async fn mac(id: &str, name: &str, claude: bool, extra: &[(&str, &str)]) -> Daem
     let mut env: Vec<(String, String)> = vec![("MOONLET_MOBILE_ADDRS".into(), "127.0.0.2".into()), ("MOONLET_TEST_LOAD".into(), "0.5".into())];
     env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     if claude {
-        env.extend(stand_in(home.path()));
+        env.extend(stand_in(home.path(), CLAUDE));
     }
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     Daemon::start(home, &env).await
@@ -98,7 +82,7 @@ async fn account_with(extra: &[(&str, &str)], everywhere: bool) -> (Daemon, Daem
     let elsewhere = tempfile::tempdir().unwrap();
     let mut env: Vec<(String, String)> = [("MOONLET_TEST_LOAD", "0.5")].iter().chain(extra).map(|(k, v)| (k.to_string(), v.to_string())).collect();
     if everywhere {
-        env.extend(stand_in(elsewhere.path()));
+        env.extend(stand_in(elsewhere.path(), CLAUDE));
     }
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let (mut mini, addr) = central(&env).await;
