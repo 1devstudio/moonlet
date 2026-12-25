@@ -440,6 +440,11 @@ pub struct SessionManager {
     /// first write takes the new teammate too (X127). Taken before the
     /// team's own lock, never inside it.
     team_switch: Mutex<()>,
+    /// Held while a teammate's chat starts, and from ending chats to the
+    /// save that forgets them, so that none starts in between (ADR 0017).
+    /// Lock order: `team_switch`, then this, then the team's own lock.
+    /// Nothing that holds this one takes `team_switch`.
+    chat_starts: Mutex<()>,
     /// Held while the user's edit of a memory file is checked and saved
     /// (X133), so two saves never both pass the check of what the file holds.
     memory_saves: Mutex<()>,
@@ -722,6 +727,7 @@ impl SessionManager {
             teammate_uploads: Default::default(),
             teammate_sent: Default::default(),
             team_switch: Mutex::new(()),
+            chat_starts: Mutex::new(()),
             memory_saves: Mutex::new(()),
             file,
             worktrees_root,
@@ -1219,9 +1225,14 @@ impl SessionManager {
     /// Sends `message` to `t`'s chat for channel `c`, started when it has
     /// none; `in_feed` when the recent posts a new chat reads hold it.
     fn wake_one(&self, t: &Teammate, c: &moonlet_proto::types::Channel, message: &str, in_feed: bool, bin: &Path) -> Result<()> {
+        between_check_and_write(LocalWrite::Wake, &t.workspace);
         // One at a time: two posts at once start one chat.
-        static STARTING: Mutex<()> = Mutex::new(());
-        let _one = STARTING.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = self.chat_starts.lock().unwrap_or_else(|e| e.into_inner());
+        // As they are now: the caller read them before.
+        let (t, c) = (&self.team.get(&t.id).with_context(|| format!("{} was let go", t.name))?, &self.channel(&c.id)?);
+        if !c.teammates.contains(&t.id) || matches!(c.state, moonlet_proto::types::ChannelState::Archived { .. }) {
+            bail!("{} is not in #{} any more", t.name, c.slug);
+        }
         let chats = self.chats.get().context("no chat runtime")?;
         let running = self.team.channel_chats().into_iter().find(|k| k.teammate == t.id && k.channel == c.id).map(|k| k.chat).filter(|chat| self.terminals.list().iter().any(|i| i.id == *chat && i.chat));
         if let Some(chat) = running {
@@ -1664,14 +1675,15 @@ impl SessionManager {
             pages => format!("You closed #{}. Its summary is in the wiki: {}.", c.slug, pages.join(", ")),
         };
         self.channel_notice(&c.id, &notice);
+        // Its channel chats end; a reopen starts new ones (ADR 0017).
+        let starts = self.chat_starts.lock().unwrap_or_else(|e| e.into_inner());
+        self.end_chats(self.team.channel_chats().into_iter().filter(|k| k.channel == c.id).map(|k| k.chat));
         let channel = self.channels.close(&c.id, now_ms(), pages.clone())?;
+        self.team.end_channel_chats(|k| k.channel == c.id);
+        drop(starts);
         // A reopened channel starts anew: what waited is not sent then.
         if let Err(e) = self.team.drop_waiting_wakes(&c.id) {
             tracing::warn!("what waited in #{} was not dropped: {e:#}", c.slug);
-        }
-        // Its channel chats end; a reopen starts new ones (ADR 0017).
-        for k in self.team.end_channel_chats(|k| k.channel == c.id) {
-            let _ = self.terminals.kill(k.chat, true);
         }
         self.emit_channel(&channel);
         self.emit_team();
@@ -1716,7 +1728,15 @@ impl SessionManager {
                 }
             }
         }
+        // A removed teammate's chat in the channel ends (ADR 0017).
+        let removed = |k: &crate::team::ChannelChat| {
+            k.channel == was.id && was.teammates.contains(&k.teammate) && req.teammates.as_ref().is_some_and(|ids| !ids.contains(&k.teammate))
+        };
+        let starts = self.chat_starts.lock().unwrap_or_else(|e| e.into_inner());
+        self.end_chats(self.team.channel_chats().into_iter().filter(removed).map(|k| k.chat));
         let c = self.channels.update(&req.id, req.name.as_deref(), req.goal.as_deref(), req.teammates.clone())?;
+        self.team.end_channel_chats(removed);
+        drop(starts);
         if c.slug != was.slug {
             self.channel_notice(&c.id, &format!("You renamed #{} to #{}.", was.slug, c.slug));
         }
@@ -1728,11 +1748,7 @@ impl SessionManager {
         for id in &gone {
             self.channel_notice(&c.id, &format!("{} left the channel.", name(id)));
         }
-        // A removed teammate's chat in the channel ends (ADR 0017).
         if !gone.is_empty() {
-            for k in self.team.end_channel_chats(|k| k.channel == c.id && gone.contains(&&k.teammate)) {
-                let _ = self.terminals.kill(k.chat, true);
-            }
             self.emit_team();
         }
         self.emit_channel(&c);
@@ -1830,6 +1846,14 @@ impl SessionManager {
     /// Every chat of teammate `t`: its one-to-one chat and its channel chats.
     fn chats_of(&self, t: &Teammate) -> Vec<TerminalId> {
         t.chat.into_iter().chain(self.team.channel_chats().into_iter().filter(|c| c.teammate == t.id).map(|c| c.chat)).collect()
+    }
+
+    /// Ends `chats`, whose teammate or channel is forgotten next, while the
+    /// caller holds `chat_starts`.
+    fn end_chats(&self, chats: impl IntoIterator<Item = TerminalId>) {
+        for chat in chats {
+            let _ = self.terminals.kill(chat, true);
+        }
     }
 
     /// The teammate terminal `t` works for (X127): the one whose chat it
@@ -2408,11 +2432,15 @@ impl SessionManager {
             self.sync_team();
             return Ok(());
         }
-        let chats = self.team.get(id).map(|t| self.chats_of(&t)).unwrap_or_default();
+        // Its chats first: one that cannot be saved then leaves it without a
+        // running chat, which its next message starts again.
+        let starts = self.chat_starts.lock().unwrap_or_else(|e| e.into_inner());
+        self.end_chats(self.team.get(id).map(|t| self.chats_of(&t)).unwrap_or_default());
         if let Some(ws) = &workspace {
             between_check_and_write(LocalWrite::LetGo, ws);
         }
         let t = self.team.let_go(id);
+        drop(starts);
         drop(switch);
         let t = t?;
         // Out of its channels, each told (ADR 0017); an archived one just
@@ -2422,24 +2450,17 @@ impl SessionManager {
             self.emit_channel(&c);
         }
         self.settings_asks.forget_teammate(id);
-        for chat in chats {
-            let _ = self.terminals.kill(chat, true);
-        }
         self.emit_team();
         Ok(())
     }
 
     fn drop_teammates_of_gone_workspaces(&self) {
         let live: Vec<String> = self.list_workspaces().into_iter().map(|w| w.id).collect();
-        let channel_chats = self.team.channel_chats();
+        let starts = self.chat_starts.lock().unwrap_or_else(|e| e.into_inner());
+        self.end_chats(self.team.list().iter().filter(|t| !live.contains(&t.workspace)).flat_map(|t| self.chats_of(t)));
         let gone = self.team.keep_workspaces(&live).unwrap_or_default();
+        drop(starts);
         self.sync_team();
-        for t in &gone {
-            let own = channel_chats.iter().filter(|k| k.teammate == t.id).map(|k| k.chat);
-            for chat in t.chat.into_iter().chain(own) {
-                let _ = self.terminals.kill(chat, true);
-            }
-        }
         if !gone.is_empty() {
             self.emit_team();
         }
@@ -2463,8 +2484,7 @@ impl SessionManager {
     /// `bin` is the real path of the `moonlet` binary its rules allow.
     pub fn teammate_chat(&self, id: &str, bin: &Path) -> Result<TerminalId> {
         // One at a time: two windows opening the teammate start one chat.
-        static STARTING: Mutex<()> = Mutex::new(());
-        let _one = STARTING.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = self.chat_starts.lock().unwrap_or_else(|e| e.into_inner());
         let t = self.team.get(id).with_context(|| format!("no teammate {id}"))?;
         // With team sync on, only its home runs it (X127).
         self.runs_here(&t)?;
@@ -5606,6 +5626,8 @@ pub(crate) enum LocalWrite {
     Hire,
     Edit,
     LetGo,
+    /// A teammate's wake in a channel, before it is looked at again.
+    Wake,
 }
 
 /// A test's step in a [`LocalWrite`] in workspace `.1`, between the check
@@ -9962,6 +9984,132 @@ done
         let posts = last(&with_bob.id);
         assert_eq!((posts[0].author.clone(), posts[0].text.as_str()), (Author::Moonlet, "Bob was let go and left the channel."));
         assert!(last(&without.id).is_empty());
+    }
+
+    /// Keeps `file` from being saved while it is held: a folder stands in
+    /// its place.
+    struct Unsaveable(PathBuf);
+
+    impl Unsaveable {
+        fn new(file: PathBuf) -> Self {
+            std::fs::rename(&file, file.with_extension("aside")).unwrap();
+            std::fs::create_dir_all(file.join("in-the-way")).unwrap();
+            Unsaveable(file)
+        }
+    }
+
+    impl Drop for Unsaveable {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).unwrap();
+            std::fs::rename(self.0.with_extension("aside"), &self.0).unwrap();
+        }
+    }
+
+    /// Bob, and #board-search with him in it, in the first workspace.
+    async fn bob_and_his_channel(repo: &Path, mgr: &Arc<SessionManager>) -> (Teammate, moonlet_proto::types::Channel) {
+        let r = mgr.add_project(&repo.display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bob = mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: "Bob".into(), role: "Engineer".into(), ..Default::default() }).unwrap();
+        let made = methods::ChannelCreate { workspace: ws, name: "Board search".into(), projects: vec![r.id], goal: String::new(), teammates: vec![bob.id.clone()], task: None };
+        (bob, mgr.channel_create(made).unwrap())
+    }
+
+    fn post(mgr: &SessionManager, channel: &str, text: &str) {
+        let said = methods::ChannelPost { id: channel.into(), text: text.into(), kind: None, to: vec![], options: vec![], files: vec![] };
+        mgr.channel_post(said, Path::new("/opt/moonlet")).unwrap();
+    }
+
+    /// The titles of the chats that run, sorted.
+    fn chat_titles(mgr: &SessionManager) -> Vec<String> {
+        let mut titles: Vec<String> = mgr.terminals.list().into_iter().filter(|i| i.chat).map(|i| i.title).collect();
+        titles.sort();
+        titles
+    }
+
+    /// X127, ADR 0017: a let go ends the teammate's chats first, so one that
+    /// cannot be saved leaves it in the team and its channels without a
+    /// running chat: its next message and the next post naming it start one.
+    #[tokio::test]
+    async fn a_let_go_that_cannot_be_saved_leaves_the_teammate_and_its_next_message_starts_a_chat() {
+        let (repo, home, mgr, _chats) = structured().await;
+        let bin = Path::new("/opt/moonlet");
+        let (bob, c) = bob_and_his_channel(repo.path(), &mgr).await;
+        mgr.teammate_chat(&bob.id, bin).unwrap();
+        post(&mgr, &c.id, "@Bob build it");
+        assert_eq!(chat_titles(&mgr), ["Bob", "Bob · #board-search"]);
+
+        let blocked = Unsaveable::new(home.path().join("team.json"));
+        mgr.let_go_teammate(&bob.id).unwrap_err();
+        assert_eq!(chat_titles(&mgr), Vec::<String>::new());
+        assert_eq!(mgr.list_team().into_iter().map(|t| t.name).collect::<Vec<_>>(), ["Bob"]);
+        assert_eq!(mgr.channel(&c.id).unwrap().teammates, [bob.id.clone()]);
+        drop(blocked);
+
+        mgr.teammate_chat(&bob.id, bin).unwrap();
+        post(&mgr, &c.id, "@Bob go on");
+        assert_eq!(chat_titles(&mgr), ["Bob", "Bob · #board-search"]);
+        mgr.let_go_teammate(&bob.id).unwrap();
+        assert_eq!(chat_titles(&mgr), Vec::<String>::new());
+        assert!(mgr.list_team().is_empty());
+    }
+
+    /// Runs `during` on a thread of its own in the next `write` in `ws`,
+    /// given half a second to finish there; gives the thread.
+    fn comes_during(ws: &str, write: LocalWrite, during: impl FnOnce() + Send + 'static) -> Arc<Mutex<Option<std::thread::JoinHandle<()>>>> {
+        let thread: Arc<Mutex<Option<std::thread::JoinHandle<()>>>> = Arc::default();
+        let (held, runtime) = (thread.clone(), tokio::runtime::Handle::current());
+        between_check_and_write_runs(write, ws, move || {
+            let comes = std::thread::spawn(move || {
+                let _on = runtime.enter();
+                during();
+            });
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            while !comes.is_finished() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            *held.lock().unwrap() = Some(comes);
+        });
+        thread
+    }
+
+    /// X127, ADR 0017: a message and a post that come while a teammate is
+    /// let go start no chat that outlives it.
+    #[tokio::test]
+    async fn no_chat_of_a_teammate_starts_while_it_is_let_go() {
+        let (repo, _home, mgr, _chats) = structured().await;
+        let (bob, c) = bob_and_his_channel(repo.path(), &mgr).await;
+        let (m, id, channel) = (mgr.clone(), bob.id.clone(), c.id.clone());
+        let came = comes_during(&bob.workspace, LocalWrite::LetGo, move || {
+            let _ = m.teammate_chat(&id, Path::new("/opt/moonlet"));
+            post(&m, &channel, "@Bob build it");
+        });
+        mgr.let_go_teammate(&bob.id).unwrap();
+        came.lock().unwrap().take().unwrap().join().unwrap();
+        assert_eq!(chat_titles(&mgr), Vec::<String>::new());
+    }
+
+    /// X145, ADR 0017: a wake under way as its teammate leaves the channel,
+    /// or as the channel is closed, starts no chat.
+    #[tokio::test]
+    async fn a_wake_that_comes_after_its_teammate_or_channel_is_gone_starts_no_chat() {
+        let (repo, _home, mgr, _chats) = structured().await;
+        let (bob, c) = bob_and_his_channel(repo.path(), &mgr).await;
+        let (m, id) = (mgr.clone(), c.id.clone());
+        let left = comes_during(&bob.workspace, LocalWrite::Wake, move || {
+            m.channel_update(methods::ChannelUpdate { id, name: None, goal: None, teammates: Some(vec![]) }).unwrap();
+        });
+        post(&mgr, &c.id, "@Bob build it");
+        left.lock().unwrap().take().unwrap().join().unwrap();
+        assert_eq!(chat_titles(&mgr), Vec::<String>::new());
+
+        mgr.channel_update(methods::ChannelUpdate { id: c.id.clone(), name: None, goal: None, teammates: Some(vec![bob.id.clone()]) }).unwrap();
+        let (m, id) = (mgr.clone(), c.id.clone());
+        let closed = comes_during(&bob.workspace, LocalWrite::Wake, move || {
+            m.channel_close(methods::ChannelClose { id, summary: "Done.".into() }).unwrap();
+        });
+        post(&mgr, &c.id, "@Bob build it");
+        closed.lock().unwrap().take().unwrap().join().unwrap();
+        assert_eq!(chat_titles(&mgr), Vec::<String>::new());
     }
 
     /// X145: a renamed channel says so in its feed, and its teammates post
