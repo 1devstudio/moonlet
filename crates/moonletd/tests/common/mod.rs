@@ -2,6 +2,7 @@
 //! tailnet connections. Each test file uses part of it.
 #![allow(dead_code)]
 
+pub mod agent;
 pub mod logs;
 
 use std::path::{Path, PathBuf};

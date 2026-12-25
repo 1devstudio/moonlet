@@ -4,9 +4,10 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::Daemon;
+use common::agent::{Agent, CALLER, stand_in};
+use common::{Daemon, within};
 use moonlet_proto::methods;
-use moonlet_proto::types::{Teammate, Workspace};
+use moonlet_proto::types::{Channel, Project, Teammate, TerminalInfo, Workspace};
 use moonlet_proto::{Frame, Message};
 use serde_json::json;
 
@@ -377,4 +378,183 @@ async fn a_team_file_that_cannot_be_read_is_a_read_error() {
     std::fs::write(&team, b"GOOD-LINE\n\xff\xfe\x00\x01binary\x80\n").unwrap();
     let err = d.try_call(methods::TEAM_MEMORY_READ, json!({"id": mira.id, "path": "TEAM.md"})).await.unwrap_err();
     assert!(err.contains("TEAM.md cannot be read as text"), "{err}");
+}
+
+/// A daemon whose chats run [`CALLER`], and its workspace.
+async fn with_callers() -> (Daemon, String) {
+    let home = tempfile::tempdir().unwrap();
+    let env = stand_in(home.path(), CALLER);
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let d = Daemon::start(home, &env).await;
+    let ws: Vec<Workspace> = d.call(methods::WORKSPACE_LIST, json!({})).await;
+    (d, ws[0].id.clone())
+}
+
+/// Mira, hired into `workspace`, and the agent of her chat.
+async fn mira_at_work(d: &Daemon, workspace: &str) -> (Teammate, Agent) {
+    let mira: Teammate = d.call(methods::TEAM_HIRE, json!({"workspace": workspace, "name": "Mira", "role": "CTO"})).await;
+    let chat: serde_json::Value = d.call(methods::TEAM_CHAT, json!({"id": mira.id})).await;
+    let agent = Agent::of(d.home.path(), chat["chat"].as_u64().unwrap()).await;
+    (mira, agent)
+}
+
+/// A project with one commit.
+async fn jaunt(d: &Daemon) -> Project {
+    let dir = d.home.path().join("jaunt");
+    std::fs::create_dir_all(&dir).unwrap();
+    for args in [vec!["init", "-q", "-b", "main"], vec!["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]] {
+        assert!(std::process::Command::new("git").args(&args).current_dir(&dir).status().unwrap().success());
+    }
+    d.call(methods::PROJECT_ADD, json!({"path": dir})).await
+}
+
+/// The agent, and a process it starts, list `workspace`'s artifacts.
+async fn both_list(agent: &Agent, workspace: &str) -> [Result<serde_json::Value, String>; 2] {
+    let p = json!({"workspace": workspace});
+    [agent.calls(methods::ARTIFACT_LIST, p.clone()).await, agent.child_calls(methods::ARTIFACT_LIST, p).await]
+}
+
+fn being_ended() -> [Result<serde_json::Value, String>; 2] {
+    ["this agent is being ended", "this agent is being ended"].map(|e| Err(e.to_string()))
+}
+
+/// X127: once its teammate is let go, an agent that has not ended yet is
+/// refused, itself and what it started, also as the last of the team. Other
+/// agents and the user's own terminal go on.
+#[tokio::test]
+async fn an_agent_being_ended_is_refused_after_its_teammate_is_let_go() {
+    let (d, ws) = with_callers().await;
+    let (mira, agent) = mira_at_work(&d, &ws).await;
+    let other: TerminalInfo = d.call(methods::TERMINAL_CREATE, json!({"cwd": d.home.path(), "kind": "agent", "agent": "claude", "chat": true})).await;
+    let other = Agent::of(d.home.path(), other.id.into()).await;
+    assert_eq!(both_list(&agent, &ws).await, [Ok(json!([])), Ok(json!([]))]);
+
+    let _: serde_json::Value = d.call(methods::TEAM_LET_GO, json!({"id": mira.id})).await;
+    assert_eq!(both_list(&agent, &ws).await, being_ended());
+    assert!(agent.lives(), "it was asked too late");
+    assert_eq!(both_list(&other, &ws).await, [Ok(json!([])), Ok(json!([]))]);
+    let mut terminal = moonlet_core::client::Client::connect(&d.socket, "moonlet-cli").await.unwrap();
+    let listed: serde_json::Value = terminal.request(methods::ARTIFACT_LIST, json!({"workspace": ws})).await.unwrap();
+    assert_eq!(listed, json!([]));
+    within(Duration::from_secs(10), "the agent ended", || async { !agent.lives() }).await;
+}
+
+/// X127: the same once its workspace is deleted.
+#[tokio::test]
+async fn an_agent_being_ended_is_refused_after_its_workspace_is_deleted() {
+    let (d, ws) = with_callers().await;
+    let studio: Workspace = d.call(methods::WORKSPACE_CREATE, json!({"name": "Studio", "color": "blue"})).await;
+    let (_mira, agent) = mira_at_work(&d, &studio.id).await;
+    assert_eq!(both_list(&agent, &studio.id).await, [Ok(json!([])), Ok(json!([]))]);
+
+    let _: bool = d.call(methods::WORKSPACE_DELETE, json!({"id": studio.id})).await;
+    assert_eq!(both_list(&agent, &ws).await, being_ended());
+    assert!(agent.lives(), "it was asked too late");
+}
+
+/// X145: the same for a channel's chat once the channel is closed.
+#[tokio::test]
+async fn an_agent_being_ended_is_refused_after_its_channel_is_closed() {
+    let (d, ws) = with_callers().await;
+    let jaunt = jaunt(&d).await;
+    let bob: Teammate = d.call(methods::TEAM_HIRE, json!({"workspace": ws, "name": "Bob", "role": "Engineer"})).await;
+    let c: Channel = d.call(methods::CHANNEL_CREATE, json!({"workspace": ws, "name": "Board search", "projects": [jaunt.id], "teammates": [bob.id]})).await;
+    let _: serde_json::Value = d.call(methods::CHANNEL_POST, json!({"id": c.id, "text": "@Bob build it"})).await;
+    let chats: Vec<TerminalInfo> = d.call(methods::TERMINAL_LIST, json!({})).await;
+    let chat = chats.iter().find(|t| t.title == "Bob · #board-search").expect("Bob's chat in the channel");
+    let agent = Agent::of(d.home.path(), chat.id.into()).await;
+    assert_eq!(both_list(&agent, &ws).await, [Ok(json!([])), Ok(json!([]))]);
+
+    let _: serde_json::Value = d.call(methods::CHANNEL_CLOSE, json!({"id": c.id, "summary": "Built."})).await;
+    assert_eq!(both_list(&agent, &ws).await, being_ended());
+    assert!(agent.lives(), "it was asked too late");
+}
+
+/// X127: a daemon that starts again while the agent still runs goes on
+/// ending it, refuses it too, and never starts its chat again.
+#[tokio::test]
+async fn an_agent_being_ended_is_refused_by_a_daemon_that_started_again() {
+    let (mut d, ws) = with_callers().await;
+    let (mira, agent) = mira_at_work(&d, &ws).await;
+    // Noted every few seconds, for the daemon after a crash.
+    let noted = d.socket.with_file_name("d.leftovers.json");
+    within(Duration::from_secs(10), "the running agent noted", || async {
+        let noted: serde_json::Value = std::fs::read(&noted).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        noted["processes"].as_array().is_some_and(|all| all.iter().any(|p| p["pid"] == json!(agent.pid)))
+    })
+    .await;
+
+    let _: serde_json::Value = d.call(methods::TEAM_LET_GO, json!({"id": mira.id})).await;
+    d.restart().await;
+    assert_eq!(both_list(&agent, &ws).await, being_ended());
+    assert!(agent.lives(), "it was asked too late");
+    within(Duration::from_secs(10), "the agent ended", || async { !agent.lives() }).await;
+    let left: Vec<TerminalInfo> = d.call(methods::TERMINAL_LIST, json!({})).await;
+    assert_eq!(left.into_iter().map(|t| t.title).collect::<Vec<_>>(), Vec::<String>::new());
+    assert_eq!(Agent::started(d.home.path()).len(), 1);
+}
+
+/// X127: the same through a live upgrade.
+#[tokio::test]
+async fn an_agent_being_ended_is_refused_while_its_daemon_is_upgraded() {
+    let (d, ws) = with_callers().await;
+    let (mira, agent) = mira_at_work(&d, &ws).await;
+    let _: serde_json::Value = d.call(methods::TEAM_LET_GO, json!({"id": mira.id})).await;
+    let _: bool = d.call(methods::DAEMON_UPGRADE, json!({"binary": env!("CARGO_BIN_EXE_moonletd")})).await;
+    assert_eq!(both_list(&agent, &ws).await, being_ended());
+    assert!(agent.lives(), "it was asked too late");
+
+    let old = d.child.id();
+    within(Duration::from_secs(20), "the new daemon serving", || async {
+        let Ok(mut app) = moonlet_core::client::Client::connect_app(&d.socket, d.home.path()).await else { return false };
+        app.request::<_, serde_json::Value>(methods::DAEMON_INFO, ()).await.is_ok_and(|i| i["pid"] != json!(old))
+    })
+    .await;
+    assert!(!agent.lives(), "the agent outlived the upgrade");
+    let left: Vec<TerminalInfo> = d.call(methods::TERMINAL_LIST, json!({})).await;
+    assert_eq!(left.into_iter().map(|t| t.title).collect::<Vec<_>>(), Vec::<String>::new());
+    assert_eq!(Agent::started(d.home.path()).len(), 1);
+}
+
+/// X127: an agent being ended starts no session and lists none, with a
+/// teammate left on the team and with none.
+#[tokio::test]
+async fn an_agent_being_ended_starts_and_lists_no_session() {
+    let (d, ws) = with_callers().await;
+    let jaunt = jaunt(&d).await;
+    let noa: Teammate = d.call(methods::TEAM_HIRE, json!({"workspace": ws, "name": "Noa", "role": "QA"})).await;
+    let (mira, agent) = mira_at_work(&d, &ws).await;
+    let new = json!({"project_id": jaunt.id, "name": "Search"});
+
+    let _: serde_json::Value = d.call(methods::TEAM_LET_GO, json!({"id": mira.id})).await;
+    let refused = Err("this agent is being ended".to_string());
+    assert_eq!(agent.calls(methods::SESSION_CREATE, new.clone()).await, refused);
+    assert_eq!(agent.calls(methods::SESSION_LIST, json!({})).await, refused);
+    assert!(agent.lives(), "it was asked too late");
+    let _: serde_json::Value = d.call(methods::TEAM_LET_GO, json!({"id": noa.id})).await;
+    assert_eq!(agent.calls(methods::SESSION_CREATE, new).await, refused);
+    assert_eq!(agent.calls(methods::TERMINAL_LIST, json!({})).await, refused);
+    assert!(agent.lives(), "it was asked too late");
+    let made: Vec<serde_json::Value> = d.call(methods::SESSION_LIST, json!({})).await;
+    assert_eq!(made, Vec::<serde_json::Value>::new());
+}
+
+/// X3, X140: the hooks of an agent that ends to start again by new settings
+/// still say what it did.
+#[tokio::test]
+async fn the_hooks_of_an_agent_being_ended_are_still_heard() {
+    let (d, _ws) = with_callers().await;
+    let jaunt = jaunt(&d).await;
+    let session: serde_json::Value = d.call(methods::SESSION_CREATE, json!({"project_id": jaunt.id, "name": "Search"})).await;
+    let chat: TerminalInfo = d.call(methods::TERMINAL_CREATE, json!({"cwd": session["path"], "session_id": session["id"], "kind": "agent", "agent": "claude", "chat": true})).await;
+    let agent = Agent::of(d.home.path(), chat.id.into()).await;
+    let _: serde_json::Value = d.call(methods::CHAT_SETTINGS, json!({"id": chat.id, "model": "opus"})).await;
+    let _: serde_json::Value = d.call(methods::CHAT_SEND, json!({"id": chat.id, "text": "go on"})).await;
+
+    let list = json!({});
+    assert_eq!(agent.calls(methods::SESSION_LIST, list).await, Err("this agent is being ended".to_string()));
+    assert_eq!(agent.calls(methods::AGENT_REPORT, json!({"terminal": chat.id, "state": "working"})).await, Ok(json!(true)));
+    let pr = json!({"session": session["id"], "terminal": chat.id, "command": "gh pr view", "stdout": ""});
+    assert_eq!(agent.child_calls(methods::SESSION_PR_CREATED, pr).await, Ok(json!(true)));
+    assert!(agent.lives(), "it was asked too late");
 }
