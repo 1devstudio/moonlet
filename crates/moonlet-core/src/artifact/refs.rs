@@ -276,8 +276,14 @@ pub fn stage_plan(folder: &Path, text: &str, version: &str) -> Result<Staged> {
 /// Builds the copy of a design beside `folder`: its `design.toml`, `pages/`,
 /// `assets/` and `system/`, read only, links left out. Its version is that
 /// of what was copied, so a change made meanwhile is never taken for one
-/// the copy has.
+/// the copy has. Fails when the design's folder is gone, before or once
+/// copied, so a deleted design never replaces its last copy with less.
 pub fn stage_design(design: &Path, folder: &Path) -> Result<Staged> {
+    let there = || std::fs::symlink_metadata(design).is_ok_and(|m| m.is_dir());
+    let gone = || anyhow::anyhow!("the design at {} is gone", design.display());
+    if !there() {
+        return Err(gone());
+    }
     let next = fresh(folder)?;
     let toml = design.join("design.toml");
     if std::fs::symlink_metadata(&toml).is_ok_and(|m| m.is_file()) {
@@ -285,6 +291,10 @@ pub fn stage_design(design: &Path, folder: &Path) -> Result<Staged> {
     }
     for part in ["pages", "assets", "system"] {
         copy_tree(&design.join(part), &next.join(part))?;
+    }
+    if !there() {
+        remove_tree(&next)?;
+        return Err(gone());
     }
     let version = design_version(&next);
     Ok(Staged { next, version })
@@ -699,6 +709,28 @@ mod tests {
             staged.version,
             "the same files, the same version"
         );
+    }
+
+    #[test]
+    fn a_design_deleted_before_its_copy_is_made_leaves_the_last_copy() {
+        let home = tempfile::tempdir().unwrap();
+        let design = home.path().join("settings-page");
+        std::fs::create_dir_all(design.join("pages")).unwrap();
+        std::fs::write(design.join("pages/index.html"), "<p>v1</p>").unwrap();
+        let folder = home.path().join("refs/s-api/design-settings-page");
+        mirror_design(&design, &folder).unwrap();
+
+        std::fs::remove_dir_all(&design).unwrap();
+        assert!(mirror_design(&design, &folder).is_err());
+        assert_eq!(
+            std::fs::read_to_string(folder.join("pages/index.html")).unwrap(),
+            "<p>v1</p>"
+        );
+        let beside: Vec<_> = std::fs::read_dir(folder.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(beside, ["design-settings-page"], "no staged copy is left");
     }
 
     #[test]
