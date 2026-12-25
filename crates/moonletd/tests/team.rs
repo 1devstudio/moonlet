@@ -452,21 +452,40 @@ async fn an_agent_being_ended_is_refused_after_its_workspace_is_deleted() {
     assert!(agent.lives(), "it was asked too late");
 }
 
-/// X145: the same for a channel's chat once the channel is closed.
-#[tokio::test]
-async fn an_agent_being_ended_is_refused_after_its_channel_is_closed() {
-    let (d, ws) = with_callers().await;
-    let jaunt = jaunt(&d).await;
+/// Bob, #board-search, and the agent of his chat there.
+async fn bob_in_a_channel(d: &Daemon, ws: &str) -> (Teammate, Channel, Agent) {
+    let jaunt = jaunt(d).await;
     let bob: Teammate = d.call(methods::TEAM_HIRE, json!({"workspace": ws, "name": "Bob", "role": "Engineer"})).await;
     let c: Channel = d.call(methods::CHANNEL_CREATE, json!({"workspace": ws, "name": "Board search", "projects": [jaunt.id], "teammates": [bob.id]})).await;
     let _: serde_json::Value = d.call(methods::CHANNEL_POST, json!({"id": c.id, "text": "@Bob build it"})).await;
     let chats: Vec<TerminalInfo> = d.call(methods::TERMINAL_LIST, json!({})).await;
     let chat = chats.iter().find(|t| t.title == "Bob · #board-search").expect("Bob's chat in the channel");
     let agent = Agent::of(d.home.path(), chat.id.into()).await;
+    (bob, c, agent)
+}
+
+/// X145: the same for a channel's chat once the channel is closed.
+#[tokio::test]
+async fn an_agent_being_ended_is_refused_after_its_channel_is_closed() {
+    let (d, ws) = with_callers().await;
+    let (_bob, c, agent) = bob_in_a_channel(&d, &ws).await;
     assert_eq!(both_list(&agent, &ws).await, [Ok(json!([])), Ok(json!([]))]);
 
     let _: serde_json::Value = d.call(methods::CHANNEL_CLOSE, json!({"id": c.id, "summary": "Built."})).await;
     assert_eq!(both_list(&agent, &ws).await, being_ended());
+    assert!(agent.lives(), "it was asked too late");
+}
+
+/// X127, X145: the secret of a channel chat is worth nothing once its
+/// teammate is let go, while its agent still runs.
+#[tokio::test]
+async fn a_channel_chats_secret_ends_with_its_teammate() {
+    let (d, ws) = with_callers().await;
+    let (bob, _c, agent) = bob_in_a_channel(&d, &ws).await;
+    let say = json!({"terminal": agent.terminal, "token": agent.token, "channel": "board-search", "text": "Built."});
+    agent.calls(methods::CHANNEL_TEAMMATE_POST, say.clone()).await.unwrap();
+    let _: serde_json::Value = d.call(methods::TEAM_LET_GO, json!({"id": bob.id})).await;
+    assert_eq!(agent.calls(methods::CHANNEL_TEAMMATE_POST, say).await, Err("only a teammate's chat does this".to_string()));
     assert!(agent.lives(), "it was asked too late");
 }
 

@@ -7,7 +7,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::agent::stand_in;
+use common::agent::{Agent, CALLER, stand_in};
 use common::*;
 use moonlet_proto::methods::{DeviceKind, MobilePairing};
 use moonlet_proto::types::Teammate;
@@ -342,6 +342,68 @@ async fn a_home_moved_while_its_old_home_is_offline_stops_there_as_it_links_agai
 
     let t: Teammate = air.call("team.confirm_home", json!({ "id": mira.id, "epoch": 2 })).await;
     assert_eq!((t.home_wait, t.runs_here), (None, true));
+}
+
+/// The channel chat of Mira in #board-search on `d`, once it runs.
+async fn channel_chat(d: &Daemon) -> Option<u64> {
+    let all: Vec<Value> = d.call("terminal.list", json!({})).await;
+    all.iter().find(|t| t["title"] == "Mira · #board-search").and_then(|t| t["id"].as_u64())
+}
+
+/// X127, ADR 0017: a channel chat on the MacBook, Mira's home, follows what
+/// other hosts change. Access narrowed on the central host ends its agent,
+/// and its next message starts another. Her home moved to the Air ends the
+/// chat, whose agent is refused while it still runs; a post there wakes
+/// nobody and says where she runs.
+#[tokio::test]
+async fn a_channel_chat_on_its_home_follows_narrowed_access_and_ends_as_the_home_moves() {
+    let (mini, book, _air, ws) = account().await;
+    // Its agents end only by SIGKILL, and make the calls the test asks for.
+    std::fs::write(book.home.path().join("bin/claude"), CALLER).unwrap();
+    let _: Value = mini.call("team.set_sync", json!({ "workspace": ws, "enabled": true })).await;
+    within(SYNCS_WITHIN, "team sync on the MacBook", || async {
+        let wiki: Value = book.call("team.wiki", json!({ "workspace": ws })).await;
+        wiki["team_sync"] == json!(true)
+    })
+    .await;
+    let dir = book.home.path().join("shop");
+    std::fs::create_dir_all(&dir).unwrap();
+    for args in [vec!["init", "-q", "-b", "main"], vec!["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]] {
+        assert!(std::process::Command::new("git").args(&args).current_dir(&dir).status().unwrap().success());
+    }
+    let shop: Value = book.call("project.add", json!({ "path": dir })).await;
+    let mira = hire(&book, &ws, "Mira", "").await;
+    listed_when(&book, &mira.id, "Mira's home confirmed", |t| t.home.as_deref() == Some(BOOK) && t.runs_here).await;
+    let _: Teammate = book.call("team.update", json!({ "id": mira.id, "edits_team": true })).await;
+    listed_when(&mini, &mira.id, "Mira on the central host", |t| t.edits_team).await;
+    let c: Value = book.call("channel.create", json!({ "workspace": ws, "name": "Board search", "projects": [shop["id"]], "teammates": [mira.id] })).await;
+    let _: Value = book.call("channel.post", json!({ "id": c["id"], "text": "@Mira build it" })).await;
+    let chat = channel_chat(&book).await.expect("Mira's chat in the channel");
+    let agent = Agent::of(book.home.path(), chat).await;
+    let show = |a: &Agent| json!({ "terminal": chat, "token": a.token, "teammate": "Mira" });
+    let say = |a: &Agent| json!({ "terminal": chat, "token": a.token, "channel": "board-search", "text": "Built." });
+    agent.calls("team.show", show(&agent)).await.unwrap();
+    agent.calls("channel.teammate_post", say(&agent)).await.unwrap();
+
+    let _: Teammate = mini.call("team.update", json!({ "id": mira.id, "edits_team": false })).await;
+    listed_when(&book, &mira.id, "the narrowed access on its home", |t| !t.edits_team).await;
+    agent.calls("team.show", show(&agent)).await.unwrap_err();
+    within(SYNCS_WITHIN, "its agent ended", || async { !agent.lives() }).await;
+    assert_eq!(channel_chat(&book).await, Some(chat));
+    let _: Value = book.call("channel.post", json!({ "id": c["id"], "text": "@Mira go on" })).await;
+    let next = within_value(SYNCS_WITHIN, "its next agent", || async { Agent::started(book.home.path()).into_iter().find(|a| a.pid != agent.pid) }).await;
+    next.calls("channel.teammate_post", say(&next)).await.unwrap();
+
+    let _: Value = mini.call("team.move_home", json!({ "teammate": mira.id, "to": AIR, "epoch": 1 })).await;
+    within(SYNCS_WITHIN, "its chat on the MacBook ended", || async { channel_chat(&book).await.is_none() }).await;
+    next.calls("channel.teammate_post", say(&next)).await.unwrap_err();
+    assert_eq!(next.calls("session.list", json!({})).await, Err("this agent is being ended".to_string()));
+    assert!(next.lives(), "it was asked too late");
+    listed_when(&book, &mira.id, "the new home on the MacBook", |t| t.home.as_deref() == Some(AIR)).await;
+    let _: Value = book.call("channel.post", json!({ "id": c["id"], "text": "@Mira are you there?" })).await;
+    let posts: Vec<Value> = book.call("channel.read", json!({ "id": c["id"] })).await;
+    assert_eq!(posts.last().unwrap()["text"], json!(format!("Mira was not woken: it runs on {AIR_NAME}.")));
+    assert_eq!((channel_chat(&book).await, Agent::started(book.home.path()).len()), (None, 2));
 }
 
 /// X127 (6b): the central host pushes to its members which members it
