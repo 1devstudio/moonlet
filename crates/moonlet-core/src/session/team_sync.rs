@@ -26,9 +26,11 @@ impl SessionManager {
         true
     }
 
-    /// Takes the team from the log as [`Self::sync_team`] says. Returns the
-    /// team as it was before, and this host's worker id, when it changed.
-    fn team_from_log(&self) -> Option<(Vec<Teammate>, String)> {
+    /// Takes the team from the log as [`Self::sync_team`] says. The chats of
+    /// a teammate that no longer runs here end first: its home moved, waits
+    /// for a word, or it was let go. Returns the team as it was before, each
+    /// teammate with its chats, and this host's worker id, when it changed.
+    fn team_from_log(&self) -> Option<(Vec<(Teammate, Vec<TerminalId>)>, String)> {
         let _one = self.team_switch.lock().unwrap_or_else(|e| e.into_inner());
         let (on, me) = self.team_sync_on()?;
         let live: BTreeSet<String> = self.list_workspaces().into_iter().map(|w| w.id).collect();
@@ -47,7 +49,7 @@ impl SessionManager {
         let team = self.team_on_log();
         let projects = crate::team::project_keys(&self.state.lock().unwrap().projects);
         let names = self.member_names();
-        let rows = team
+        let rows: Vec<Teammate> = team
             .teammates
             .iter()
             .filter(|t| synced.contains(&t.workspace))
@@ -60,7 +62,15 @@ impl SessionManager {
                 crate::team::from_log(t, &projects, &names, pair)
             })
             .collect();
-        let before = self.team.list();
+        let _starts = self.chat_starts.lock().unwrap_or_else(|e| e.into_inner());
+        let before: Vec<(Teammate, Vec<TerminalId>)> = self.team.list().into_iter().map(|t| (t.clone(), self.chats_of(&t))).collect();
+        let leaving = self.team.leaving(&synced, &rows, &me);
+        let ended: Vec<TerminalId> = before.iter().filter(|(t, _)| leaving.contains(&t.id)).flat_map(|(_, chats)| chats.clone()).collect();
+        if let Some(chats) = self.chats.get().filter(|_| !ended.is_empty()) {
+            // What they cost until now stays the channel's.
+            self.sample_channel_spend(chats, &crate::team::today());
+        }
+        self.end_chats(ended);
         match self.team.adopt(synced, rows, &me) {
             Ok(changed) => changed.then_some((before, me)),
             Err(e) => {
@@ -70,19 +80,18 @@ impl SessionManager {
         }
     }
 
-    /// Makes each chat this host ran for a synced teammate, as it was in
+    /// Makes the chat this host runs for a synced teammate, as it was in
     /// `before`, follow what the log now says of it (X127,
     /// [`crate::team::follow`]): another host's change, or this host's own
-    /// made through the log. A chat that ends goes as a let-go's does; one
-    /// whose home moved keeps what stays on this host. A pause stops its
+    /// made through the log. Those that end did so already. A pause stops its
     /// turn as a pause made here does. New settings are taken by the next
     /// agent start, which builds the chat's rules from the teammate as it
     /// is then; access narrowed ends the agent now, so it does nothing more
     /// by the old ones.
-    fn follow_team(&self, before: &[Teammate], me: &str) {
+    fn follow_team(&self, before: &[(Teammate, Vec<TerminalId>)], me: &str) {
         let after = self.team.list();
         // A synced teammate has a home, or had one claimed.
-        for was in before.iter().filter(|t| self.team.is_synced(&t.workspace) || t.home.is_some()) {
+        for (was, _) in before.iter().filter(|(t, _)| self.team.is_synced(&t.workspace) || t.home.is_some()) {
             let now = after.iter().find(|t| t.id == was.id);
             if now.is_none() {
                 self.settings_asks.forget_teammate(&was.id);
@@ -96,7 +105,6 @@ impl SessionManager {
             }
             let follow = crate::team::follow(was, now, me);
             if follow.end {
-                let _ = self.terminals.kill(chat, true);
                 continue;
             }
             let Some(chats) = self.chats.get() else { continue };
@@ -1193,6 +1201,21 @@ mod tests {
         assert!(!h.book.team.holds_token(&mira.id, &token));
     }
 
+    /// X127, ADR 0017: the same for its channel chats, and what they cost
+    /// stays counted in the channel.
+    #[tokio::test]
+    async fn a_teammate_let_go_on_another_host_ends_its_channel_chats_on_its_home() {
+        let (h, mira, _chat, chats) = running_on_book().await;
+        let c = channel_of(&h.book, &mira).await;
+        post(&h.book, &c.id, "@Mira build it");
+        let in_channel = running(&h.book)[1].0;
+        wait_until("her turn ends", || chats.state(in_channel).is_ok_and(|s| s.cost_usd > 0.0)).await;
+        h.air.let_go_on_log(&mira.id).unwrap();
+        h.sync();
+        assert_eq!(titles(&h.book), Vec::<String>::new());
+        assert_eq!(h.book.channel_pinned(&c.id, &|_| None).unwrap().spent_today, 0.01);
+    }
+
     /// X127: a teammate paused on another host stops the turn its chat on
     /// its home is in, and the messages that waited behind it are dropped,
     /// as a pause made there does.
@@ -1245,8 +1268,8 @@ mod tests {
     }
 
     /// X127: when the central host moves a teammate's home away, its chat
-    /// on the old home ends, as for a let-go, but what stays on that host
-    /// stays: its write folders and its token.
+    /// on the old home ends, as for a let-go, and its token with it. What
+    /// stays on that host stays: its write folders.
     #[tokio::test]
     async fn a_home_moved_away_ends_the_chat_there_and_keeps_what_stays_on_that_host() {
         let (h, mira, chat, _chats) = running_on_book().await;
@@ -1259,7 +1282,130 @@ mod tests {
         assert!(!h.book.terminals.list().iter().any(|i| i.id == chat), "its chat is gone");
         let t = h.book.list_team().remove(0);
         assert_eq!((t.home.as_deref(), t.chat, t.write_dirs), (Some("air"), None, vec![dir]));
-        assert!(h.book.team.holds_token(&mira.id, &token));
+        assert!(!h.book.team.holds_token(&mira.id, &token));
+    }
+
+    /// #board-search on `m`, with the first project it has and Mira in it.
+    async fn channel_of(m: &Arc<SessionManager>, mira: &Teammate) -> moonlet_proto::types::Channel {
+        let repo = crate::git::tests::repo().await;
+        let project = m.add_project(&repo.path().display().to_string()).await.unwrap().id;
+        let made = methods::ChannelCreate { workspace: ws(m), name: "Board search".into(), projects: vec![project], goal: String::new(), teammates: vec![mira.id.clone()], task: None };
+        m.channel_create(made).unwrap()
+    }
+
+    fn post(m: &SessionManager, channel: &str, text: &str) {
+        let said = methods::ChannelPost { id: channel.into(), text: text.into(), kind: None, to: vec![], options: vec![], files: vec![] };
+        m.channel_post(said, Path::new("/opt/moonlet")).unwrap();
+    }
+
+    /// The chats that run on `m`, each with its title.
+    fn running(m: &SessionManager) -> Vec<(TerminalId, String)> {
+        let mut all: Vec<(TerminalId, String)> = m.terminals.list().into_iter().filter(|i| i.chat).map(|i| (i.id, i.title)).collect();
+        all.sort();
+        all
+    }
+
+    fn titles(m: &SessionManager) -> Vec<String> {
+        running(m).into_iter().map(|(_, title)| title).collect()
+    }
+
+    /// What the chat of Mira in #board-search, `chat`, is told when it posts
+    /// there with `token`.
+    fn posts_as_mira(m: &SessionManager, chat: TerminalId, token: &str) -> Result<moonlet_proto::types::Post> {
+        let said = methods::ChannelTeammatePost { terminal: chat, token: token.into(), channel: "board-search".into(), text: "Built.".into(), kind: None, to: vec![], options: vec![], files: vec![] };
+        m.channel_teammate_post(chat, token, said, Path::new("/opt/moonlet"))
+    }
+
+    /// X127, ADR 0017: a home moved away ends the teammate's channel chats
+    /// on the old home too, with what they cost counted, and leaves it in
+    /// its channels. Moved back and confirmed, it has a new token.
+    #[tokio::test]
+    async fn a_home_moved_away_ends_the_channel_chats_there() {
+        let (h, mira, _chat, chats) = running_on_book().await;
+        let c = channel_of(&h.book, &mira).await;
+        post(&h.book, &c.id, "@Mira build it");
+        assert_eq!(titles(&h.book), ["Mira", "Mira · #board-search"]);
+        let in_channel = running(&h.book)[1].0;
+        wait_until("her turn ends", || chats.state(in_channel).is_ok_and(|s| s.cost_usd > 0.0)).await;
+        let token = h.book.team.token(&mira.id).unwrap();
+        posts_as_mira(&h.book, in_channel, &token).unwrap();
+
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        h.sync();
+        assert_eq!(titles(&h.book), Vec::<String>::new());
+        assert_eq!(posts_as_mira(&h.book, in_channel, &token).unwrap_err().to_string(), "only a teammate's chat does this");
+        assert_eq!(h.book.channel(&c.id).unwrap().teammates, [mira.id.clone()]);
+        assert_eq!(h.book.channel_pinned(&c.id, &|_| None).unwrap().spent_today, 0.01);
+
+        h.mini.move_home(&mira.id, "book", 2).unwrap();
+        h.sync();
+        h.book.confirm_teammate_home(&mira.id, 3).unwrap();
+        post(&h.book, &c.id, "@Mira go on");
+        assert_eq!(titles(&h.book), ["Mira · #board-search"]);
+        assert!(posts_as_mira(&h.book, running(&h.book)[0].0, &token).is_err(), "the old token is good again");
+    }
+
+    /// X127: a move that is refused, or that no host hears of, changes
+    /// nothing: the chats run on.
+    #[tokio::test]
+    async fn a_home_that_is_not_moved_leaves_the_channel_chats_running() {
+        let (h, mira, _chat, _chats) = running_on_book().await;
+        let c = channel_of(&h.book, &mira).await;
+        post(&h.book, &c.id, "@Mira build it");
+        let before = running(&h.book);
+        h.mini.move_home(&mira.id, "air", 7).unwrap_err();
+        h.air.move_home(&mira.id, "air", 1).unwrap_err();
+        h.sync();
+        assert_eq!(running(&h.book), before);
+        assert_eq!(before.len(), 2);
+    }
+
+    /// X127, ADR 0017: as team sync turns on, a teammate with a channel
+    /// chat and no other stops there until its home is confirmed. Turned
+    /// off, its home keeps the channel chat.
+    #[tokio::test]
+    async fn a_channel_chat_stops_as_team_sync_turns_on_until_its_home_is_confirmed_and_outlives_its_end() {
+        let h = hosts().await;
+        let mira = hire(&h.book, "Mira");
+        let c = channel_of(&h.book, &mira).await;
+        post(&h.book, &c.id, "@Mira build it");
+        assert_eq!(titles(&h.book), ["Mira · #board-search"]);
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.book.apply_account(h.mini.account_changes_for(&h.book.account_version()));
+        assert_eq!(titles(&h.book), Vec::<String>::new());
+
+        h.sync();
+        assert!(h.book.list_team().remove(0).runs_here);
+        post(&h.book, &c.id, "@Mira go on");
+        let confirmed = running(&h.book);
+        assert_eq!(titles(&h.book), ["Mira · #board-search"]);
+        h.mini.set_team_sync(&ws(&h.mini), false).unwrap();
+        h.sync();
+        assert_eq!(h.book.list_team().remove(0).home, None);
+        assert_eq!(running(&h.book), confirmed);
+        post(&h.book, &c.id, "@Mira and again");
+        assert_eq!(running(&h.book), confirmed);
+    }
+
+    /// X127: what this host could not save of the log's team it takes again
+    /// at the next change, and a daemon started since lists it.
+    #[tokio::test]
+    async fn a_team_from_the_log_that_cannot_be_saved_is_taken_again_at_the_next_change() {
+        let (h, mira, _chat, _chats) = running_on_book().await;
+        let team = h._homes[1].path().join("team.json");
+        std::fs::rename(&team, team.with_extension("aside")).unwrap();
+        std::fs::create_dir_all(team.join("in-the-way")).unwrap();
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        h.sync();
+        assert_eq!(titles(&h.book), Vec::<String>::new());
+        std::fs::remove_dir_all(&team).unwrap();
+        std::fs::rename(team.with_extension("aside"), &team).unwrap();
+
+        h.mini.update_teammate_on_log(&mira.id, serde_json::json!({ "role": "QA lead" }).as_object().unwrap()).unwrap();
+        h.sync();
+        let again = SessionManager::load(h._homes[1].path().join("state.json"), h._homes[1].path().join("worktrees"), TerminalManager::new(h._homes[1].path().join("t.sock"), Default::default()));
+        let t = again.list_team().remove(0);
+        assert_eq!((t.role.as_str(), t.home.as_deref(), t.runs_here, t.chat), ("QA lead", Some("air"), false, None));
     }
 
     /// X127 (decisions 5 and 7): a home the central host moved to a host
