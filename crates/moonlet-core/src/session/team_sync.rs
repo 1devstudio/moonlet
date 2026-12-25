@@ -328,21 +328,27 @@ impl SessionManager {
     /// confirmed runs nowhere, and a home it moved to waits for the user's
     /// confirmation on that Mac. A home away says since when.
     pub fn runs_here(&self, t: &Teammate) -> Result<()> {
+        self.why_not_here(t, &t.name).map_or(Ok(()), |why| Err(anyhow::anyhow!(why)))
+    }
+
+    /// Why teammate `t`, called `it`, does not run here
+    /// ([`Self::runs_here`]); `None` when it does.
+    pub(super) fn why_not_here(&self, t: &Teammate, it: &str) -> Option<String> {
         if !self.team.is_synced(&t.workspace) {
-            return Ok(());
+            return None;
         }
         let me = self.own_log().and_then(|(name, _)| crate::account::log_owner(&name).map(String::from));
-        match (&t.home, t.home_wait) {
+        Some(match (&t.home, t.home_wait) {
             (Some(h), Some(HomeWait::Away { since, asleep })) if Some(h) != me.as_ref() => {
                 let how = if asleep { "asleep" } else { "offline" };
-                bail!("{} runs on {}, {how} since {}", t.name, t.home_name.as_deref().unwrap_or(h), crate::team::clock(since))
+                format!("{it} runs on {}, {how} since {}", t.home_name.as_deref().unwrap_or(h), crate::team::clock(since))
             }
-            (Some(h), _) if Some(h) != me.as_ref() => bail!("{} runs on {}", t.name, t.home_name.as_deref().unwrap_or(h)),
-            (Some(_), Some(HomeWait::Confirm)) => bail!("{} waits for your confirmation on this Mac", t.name),
-            (Some(_), _) => Ok(()),
-            (None, Some(HomeWait::Claims)) => bail!("two hosts claim {}: choose its home on the central host", t.name),
-            (None, _) => bail!("{} waits for the central host to confirm its home", t.name),
-        }
+            (Some(h), _) if Some(h) != me.as_ref() => format!("{it} runs on {}", t.home_name.as_deref().unwrap_or(h)),
+            (Some(_), Some(HomeWait::Confirm)) => format!("{it} waits for your confirmation on this Mac"),
+            (Some(_), _) => return None,
+            (None, Some(HomeWait::Claims)) => format!("two hosts claim {it}: choose its home on the central host"),
+            (None, _) => format!("{it} waits for the central host to confirm its home"),
+        })
     }
 }
 
@@ -1650,5 +1656,93 @@ mod tests {
         h.mini.pause_on_log(&mira.id).unwrap();
         h.sync();
         assert_eq!(posts_as_mira(&h.book, chat, &token).unwrap_err().to_string(), "Mira is paused");
+    }
+
+    /// The posts of channel `c` on `m` by moonlet, oldest first.
+    fn notices(m: &SessionManager, c: &str) -> Vec<String> {
+        let all = m.channel_read(methods::ChannelRead { id: c.into(), before: None, kinds: vec![], waiting: false, limit: None }).unwrap();
+        all.into_iter().filter(|p| p.author == moonlet_proto::types::Author::Moonlet).map(|p| p.text).collect()
+    }
+
+    /// X127, X145: a post that names teammates whose home is elsewhere
+    /// stands and wakes none of them; the channel says why, once a post.
+    /// Nothing waits for them, and one that runs here is woken.
+    #[tokio::test]
+    async fn a_post_naming_teammates_that_run_elsewhere_wakes_none_and_says_where_they_run() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        let (mira, noa, bob) = (hire(&h.book, "Mira"), hire(&h.book, "Noa"), hire(&h.book, "Bob"));
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let c = channel_of(&h.book, &mira).await;
+        h.book.channel_update(methods::ChannelUpdate { id: c.id.clone(), name: None, goal: None, teammates: Some(vec![mira.id.clone(), noa.id.clone(), bob.id.clone()]) }).unwrap();
+        let before = notices(&h.book, &c.id).len();
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        h.mini.move_home(&noa.id, "mini", 1).unwrap();
+        h.air.pause_on_log(&noa.id).unwrap();
+        h.sync();
+
+        post(&h.book, &c.id, "@Mira @Noa @Bob build it");
+        assert_eq!(notices(&h.book, &c.id)[before..], ["Mira was not woken: it runs on Air. Noa was not woken: it runs on Studio mini."]);
+        assert_eq!(titles(&h.book), ["Bob · #board-search"]);
+        // Nothing was kept for them to be sent later.
+        for (id, epoch) in [(&mira.id, 2), (&noa.id, 2)] {
+            h.mini.move_home(id, "book", epoch).unwrap();
+        }
+        h.sync();
+        h.book.confirm_teammate_home(&mira.id, 3).unwrap();
+        h.book.confirm_teammate_home(&noa.id, 3).unwrap();
+        h.book.update_teammate(TeamUpdate { id: noa.id.clone(), paused: Some(false), ..Default::default() }, bin).unwrap();
+        h.book.catch_up(bin);
+        assert_eq!(titles(&h.book), ["Bob · #board-search"]);
+        assert_eq!(notices(&h.book, &c.id).len(), before + 1);
+    }
+
+    /// X127, X145: an answer and a decision that would wake their teammate
+    /// say the same.
+    #[tokio::test]
+    async fn an_answer_and_a_decision_for_a_teammate_that_runs_elsewhere_say_so() {
+        let (h, mira, chat, _chats) = in_a_channel_on_book("").await;
+        let bin = Path::new("/opt/moonlet");
+        let token = h.book.team.token(&mira.id).unwrap();
+        let c = h.book.channel_list(None).remove(0).channel;
+        let says = |kind: moonlet_proto::types::PostKind, text: &str| {
+            let said = methods::ChannelTeammatePost { terminal: chat, token: token.clone(), channel: "board-search".into(), text: text.into(), kind: Some(kind), to: vec![], options: vec![], files: vec![] };
+            h.book.channel_teammate_post(chat, &token, said, bin).unwrap()
+        };
+        let (ask, decision) = (says(moonlet_proto::types::PostKind::Ask, "One screen or three?"), says(moonlet_proto::types::PostKind::Decision, "One screen."));
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        h.sync();
+        h.book.channel_answer(methods::ChannelAnswer { id: c.id.clone(), post: ask.id, option: None, text: Some("One.".into()) }, bin).unwrap();
+        h.book.channel_decide(methods::ChannelDecide { id: c.id.clone(), post: decision.id, approve: true }, bin).unwrap();
+        assert_eq!(notices(&h.book, &c.id), ["Mira was not woken: it runs on Air.", "Mira was not woken: it runs on Air."]);
+        assert_eq!(titles(&h.book), Vec::<String>::new());
+    }
+
+    /// X127, ADR 0017: a home moved back waits for the user's word there. A
+    /// post meanwhile says so; from then on the next post naming the
+    /// teammate, still in the channel, starts one new chat, which answers.
+    #[tokio::test]
+    async fn a_home_moved_back_and_confirmed_answers_the_next_post_in_one_new_chat() {
+        let (h, mira, chat, chats) = in_a_channel_on_book("").await;
+        let c = h.book.channel_list(None).remove(0).channel;
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        h.sync();
+        h.mini.move_home(&mira.id, "book", 2).unwrap();
+        h.sync();
+        post(&h.book, &c.id, "@Mira are you there?");
+        assert_eq!(notices(&h.book, &c.id), ["Mira was not woken: it waits for your confirmation on this Mac."]);
+        assert_eq!(titles(&h.book), Vec::<String>::new());
+
+        h.book.confirm_teammate_home(&mira.id, 3).unwrap();
+        assert_eq!(titles(&h.book), Vec::<String>::new());
+        post(&h.book, &c.id, "@Mira go on");
+        post(&h.book, &c.id, "@Mira and test it");
+        assert_eq!(titles(&h.book), ["Mira · #board-search"]);
+        let again = running(&h.book)[0].0;
+        assert_ne!(again, chat);
+        assert_eq!(h.book.channel(&c.id).unwrap().teammates, [mira.id.clone()]);
+        wait_until("it answers", || chats.state(again).is_ok_and(|st| st.items.iter().any(|i| i.kind == "assistant"))).await;
+        assert_eq!(notices(&h.book, &c.id).len(), 1);
     }
 }

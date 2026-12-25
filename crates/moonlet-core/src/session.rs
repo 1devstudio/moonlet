@@ -1190,7 +1190,8 @@ impl SessionManager {
     /// Wakes the teammates post `post` of channel `c` names, each in its
     /// chat for the channel, started at its first wake (ADR 0017). The post
     /// stands whatever a wake meets: for a paused teammate, or one at its
-    /// daily limit (X132), the wake waits.
+    /// daily limit (X132), the wake waits; for those that do not run here
+    /// (X127), the channel says so in one notice.
     fn wake(&self, c: &moonlet_proto::types::Channel, post: &moonlet_proto::types::Post, bin: &Path) {
         // As it is now: the post may have ended a pause, or a pause begun.
         let Ok(c) = self.channel(&c.id) else { return };
@@ -1206,11 +1207,13 @@ impl SessionManager {
             // The apps read the channel as the post came: again, with this.
             self.emit_channel(c);
         }
-        for id in woken {
-            let Some(t) = self.team.get(&id) else { continue };
-            let note = if follows { format!("\n\n{}", crate::channels::FOLLOW_UP_NOTE) } else { String::new() };
-            // A chat it starts reads the post among the recent ones, the last.
-            self.wake_or_wait(&t, c, &format!("{}{note}", self.post_message(c, post, &t.id)), Some(&note), bin);
+        let note = if follows { format!("\n\n{}", crate::channels::FOLLOW_UP_NOTE) } else { String::new() };
+        let team = woken.iter().filter_map(|id| self.team.get(id));
+        // A chat it starts reads the post among the recent ones, the last.
+        let unwoken: Vec<String> =
+            team.filter_map(|t| self.wake_or_wait(&t, c, || format!("{}{note}", self.post_message(c, post, &t.id)), Some(&note), bin)).collect();
+        if !unwoken.is_empty() {
+            self.channel_notice(&c.id, &unwoken.join(" "));
         }
     }
 
@@ -1222,17 +1225,33 @@ impl SessionManager {
     }
 
     /// [`Manager::wake_one`], or for a teammate that is paused or at its
-    /// daily limit, keeps the message until [`Manager::catch_up`].
-    fn wake_or_wait(&self, t: &Teammate, c: &moonlet_proto::types::Channel, message: &str, in_feed: Option<&str>, bin: &Path) {
-        let done = if t.paused || t.at_limit { self.team.wake_waits(&t.id, &c.id, message) } else { self.wake_one(t, c, message, in_feed, bin) };
-        if let Err(e) = done {
-            tracing::warn!("{} was not woken in #{}: {e:#}", t.name, c.slug);
+    /// daily limit, keeps the message until [`Manager::catch_up`]. One that
+    /// does not run here (X127) is not woken and nothing waits for it:
+    /// returns what the channel says of it.
+    fn wake_or_wait(&self, t: &Teammate, c: &moonlet_proto::types::Channel, message: impl FnOnce() -> String, in_feed: Option<&str>, bin: &Path) -> Option<String> {
+        let elsewhere = |t: &Teammate| self.why_not_here(t, "it").map(|why| format!("{} was not woken: {why}.", t.name));
+        if let Some(says) = elsewhere(t) {
+            return Some(says);
+        }
+        let done = if t.paused || t.at_limit { self.team.wake_waits(&t.id, &c.id, &message()) } else { self.wake_one(t, c, &message(), in_feed, bin) };
+        let e = done.err()?;
+        tracing::warn!("{} was not woken in #{}: {e:#}", t.name, c.slug);
+        // Its home may have moved meanwhile.
+        self.team.get(&t.id).and_then(|t| elsewhere(&t))
+    }
+
+    /// [`Self::wake_or_wait`] of the teammate alone that an answer or a
+    /// decision, `message`, is for.
+    fn wake_author(&self, t: &Teammate, c: &moonlet_proto::types::Channel, message: String, bin: &Path) {
+        if let Some(says) = self.wake_or_wait(t, c, || message, None, bin) {
+            self.channel_notice(&c.id, &says);
         }
     }
 
     /// Sends each teammate that may work again what waited for it, as one
     /// message a channel (X145). What waited for a teammate or a channel
-    /// that is gone, archived or paused since is dropped.
+    /// that is gone, archived or paused since, or for a teammate that runs
+    /// elsewhere now, is dropped.
     pub fn catch_up(&self, bin: &Path) {
         let able = |id: &str| self.team.get(id).is_none_or(|t| !t.paused && !t.at_limit);
         let waited = self.team.take_waiting_wakes(able).unwrap_or_else(|e| {
@@ -1241,7 +1260,7 @@ impl SessionManager {
         });
         for w in waited {
             let (Some(t), Ok(c)) = (self.team.get(&w.teammate), self.channel(&w.channel)) else { continue };
-            if c.paused.is_some() || !c.teammates.contains(&t.id) || matches!(c.state, moonlet_proto::types::ChannelState::Archived { .. }) {
+            if c.paused.is_some() || !c.teammates.contains(&t.id) || self.runs_here(&t).is_err() || matches!(c.state, moonlet_proto::types::ChannelState::Archived { .. }) {
                 continue;
             }
             if let Err(e) = self.wake_one(&t, &c, &crate::channels::catch_up_message(&w.messages), None, bin) {
@@ -1266,6 +1285,7 @@ impl SessionManager {
         if !c.teammates.contains(&t.id) || matches!(c.state, moonlet_proto::types::ChannelState::Archived { .. }) {
             bail!("{} is not in #{} any more", t.name, c.slug);
         }
+        self.runs_here(t)?;
         let chats = self.chats.get().context("no chat runtime")?;
         let running = self.team.channel_chats().into_iter().find(|k| k.teammate == t.id && k.channel == c.id).map(|k| k.chat).filter(|chat| self.terminals.list().iter().any(|i| i.id == *chat && i.chat));
         if let Some(chat) = running {
@@ -1561,7 +1581,7 @@ impl SessionManager {
         let Some(answer) = &post.answer else { return };
         let Some(t) = self.team.get(id).filter(|t| c.teammates.contains(&t.id)) else { return };
         let (who, teammate) = self.post_author(&answer.by);
-        self.wake_or_wait(&t, c, &crate::channels::answer_message(c, post, &who, teammate), None, bin);
+        self.wake_author(&t, c, crate::channels::answer_message(c, post, &who, teammate), bin);
     }
 
     /// The user records or rejects a teammate's proposed Decision, which
@@ -1572,7 +1592,7 @@ impl SessionManager {
         self.emit_post(&c, &post);
         if let (moonlet_proto::types::Author::Teammate { id }, None) = (&post.author, c.paused) {
             if let Some(t) = self.team.get(id).filter(|t| c.teammates.contains(&t.id)) {
-                self.wake_or_wait(&t, &c, &crate::channels::decided_message(&c, &post, req.approve), None, bin);
+                self.wake_author(&t, &c, crate::channels::decided_message(&c, &post, req.approve), bin);
             }
         }
         Ok(post)
