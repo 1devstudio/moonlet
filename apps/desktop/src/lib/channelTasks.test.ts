@@ -24,9 +24,9 @@ describe("a channel's tasks (X146)", () => {
     expect(channelTaskList(rows, board, nameOf)).toEqual({
       summary: "1 of 3 done",
       rows: [
-        { id: "linear:acme SAN-14", key: "SAN-14", title: "Render tables", owner: "Bob", work: "Completed", board: "Done", needsYou: false },
-        { id: "linear:acme SAN-15", key: "SAN-15", title: "Push the wiki", owner: "Bob", work: "Blocked: awaiting you", board: "Doing", needsYou: true },
-        { id: "linear:acme SAN-17", key: "SAN-17", title: "Page layout", owner: "Noa", work: "Waits for SAN-15", board: "", needsYou: false },
+        { id: "linear:acme SAN-14", key: "SAN-14", title: "Render tables", owner: "Bob", ownerId: "bob", work: "Completed", board: "Done", needsYou: false, column: "done", done: true, line: null },
+        { id: "linear:acme SAN-15", key: "SAN-15", title: "Push the wiki", owner: "Bob", ownerId: "bob", work: "Blocked: awaiting you", board: "Doing", needsYou: true, column: "in_progress", done: false, line: "Blocked: awaiting you" },
+        { id: "linear:acme SAN-17", key: "SAN-17", title: "Page layout", owner: "Noa", ownerId: "noa", work: "Waits for SAN-15", board: "", needsYou: false, column: "todo", done: false, line: "Waits for SAN-15" },
       ],
     });
     expect(channelTaskList([], board, nameOf)).toEqual({ summary: "", rows: [] });
@@ -51,5 +51,23 @@ describe("a channel's tasks (X146)", () => {
     });
     expect(channelTaskDetail("linear:acme SAN-17", rows, board, nameOf)).toMatchObject({ onBoard: false, board: "", description: "", session: null, blocks: [] });
     expect(channelTaskDetail("linear:acme SAN-99", rows, board, nameOf)).toBeNull();
+  });
+
+  it("a task's card says how its work goes only where its state on the board does not", () => {
+    const one = (state: ChannelTaskRow["state"], column?: Task["column"]) => {
+      const [r] = channelTaskList([row("SAN-1", "One", state)], column ? [task("SAN-1", "One", column)] : [], nameOf).rows;
+      return [r.column, r.done, r.line];
+    };
+    expect(one("claimed", "in_review")).toEqual(["in_review", false, null]);
+    expect(one("ready", "todo")).toEqual(["todo", false, null]);
+    expect(one("failed", "in_progress")).toEqual(["in_progress", false, "Failed"]);
+    expect(one("canceled")).toEqual(["done", false, "Canceled"]);
+    // On a board that gives it no state.
+    expect(one("ready", "open")).toEqual(["todo", false, null]);
+    // No board has it: its work state says where it is.
+    expect(one("claimed")).toEqual(["in_progress", false, null]);
+    expect(one("ready")).toEqual(["todo", false, null]);
+    // Shipped, whatever the board still says.
+    expect(one("completed", "in_review")).toEqual(["in_review", true, null]);
   });
 });

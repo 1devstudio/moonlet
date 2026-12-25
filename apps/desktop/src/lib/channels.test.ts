@@ -26,9 +26,11 @@ describe("channels in the sidebar (X146)", () => {
 
   it("row text and state", () => {
     const wiki = row("c2", "wiki-sync", { projects: ["a", "b"], needs_you: true, unread: 3 });
-    expect(channelRowView(wiki, projects, "c2", 10)).toEqual({ label: "#wiki-sync", projects: "jaunt · reblnc", needsYou: true, unread: 3, selected: true, dimmed: false });
+    expect(channelRowView(wiki, projects, "c2", 10)).toEqual({ label: "#wiki-sync", projects: "jaunt · reblnc", needsYou: true, unread: 3, selected: true, dimmed: false, glyph: "idle" });
     // A project this Mac does not know shows as nothing rather than an id.
-    expect(channelRowView(row("c1", "board-search", { projects: ["a", "zz"] }), projects, "c2", 10)).toEqual({ label: "#board-search", projects: "jaunt", needsYou: false, unread: 0, selected: false, dimmed: false });
+    expect(channelRowView(row("c1", "board-search", { projects: ["a", "zz"] }), projects, "c2", 10)).toEqual({ label: "#board-search", projects: "jaunt", needsYou: false, unread: 0, selected: false, dimmed: false, glyph: "idle" });
+    const glyph = (state_word: ChannelRow["state_word"]) => channelRowView(row("c1", "board-search", { state_word }), projects, null, 10).glyph;
+    expect([glyph("active"), glyph("waiting_on_you"), glyph("done"), glyph(null)]).toEqual(["working", "blocked", "done", "idle"]);
   });
 
   it("archived rows move after 7 days", () => {

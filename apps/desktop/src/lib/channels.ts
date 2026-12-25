@@ -11,6 +11,8 @@ export interface ChannelRowView {
   selected: boolean;
   /** Archived in the last 7 days: shown dimmed, still in place. */
   dimmed: boolean;
+  /** Its state as a session's row shows one. */
+  glyph: AgentState;
 }
 
 /** How long an archived channel keeps its place in the section, dimmed. */
@@ -26,6 +28,7 @@ export function channelRowView(row: ChannelRow, projects: Pick<Project, "id" | "
     unread: row.unread,
     selected: row.id === selected,
     dimmed: row.state === "archived" && now - (row.at ?? 0) < ARCHIVED_IN_PLACE_MS,
+    glyph: row.state_word === "active" ? "working" : row.state_word === "waiting_on_you" ? "blocked" : row.state_word === "done" ? "done" : "idle",
   };
 }
 

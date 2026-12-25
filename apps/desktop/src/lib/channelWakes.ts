@@ -29,20 +29,30 @@ export function taskKeys(text: string): string[] {
   return [...new Set([...text.matchAll(TASK_KEY)].map((m) => m[1]))];
 }
 
+export const WAKE_HINT = "Only @mentioned or assigned teammates wake up.";
+
 /** Why a named teammate is not woken. */
 export type NotWoken = "paused" | "limit" | null;
 
-/** The line under the composer for message `text` addressed to `to`, in a channel with `teammates` as (id, name): whom it wakes, in the channel's order, and whom it names but cannot wake. */
-export function wakeLine(text: string, to: string[], teammates: [string, string][], ownerOf: (key: string) => string | undefined, state: (id: string) => NotWoken): { text: string; hint: string | null } {
+/** Whom message `text` wakes, by id in the channel's order, and why the others it names are not woken. */
+export function wakeTargets(text: string, to: string[], teammates: [string, string][], ownerOf: (key: string) => string | undefined, state: (id: string) => NotWoken): { woken: string[]; held: string[] } {
   const named = new Set([...mentions(text, teammates), ...to, ...taskKeys(text).flatMap((k) => ownerOf(k) ?? [])]);
   const reached = teammates.filter(([id]) => named.has(id));
-  const woken = reached.filter(([id]) => !state(id)).map(([, name]) => name);
-  const held = reached.flatMap(([id, name]) => {
-    const why = state(id);
-    return why === "limit" ? [`${name} is at its daily limit`] : why === "paused" ? [`${name} is paused`] : [];
-  });
-  const head = woken.length ? `Wakes ${woken.join(", ")}` : "Wakes nobody";
-  return { text: [head, ...held].join(" · "), hint: reached.length ? null : "Only @mentioned or assigned teammates wake up." };
+  return {
+    woken: reached.filter(([id]) => !state(id)).map(([id]) => id),
+    held: reached.flatMap(([id, name]) => {
+      const why = state(id);
+      return why === "limit" ? [`${name} is at its daily limit`] : why === "paused" ? [`${name} is paused`] : [];
+    }),
+  };
+}
+
+/** The line under the composer for message `text` addressed to `to`, in a channel with `teammates` as (id, name): whom it wakes, in the channel's order, and whom it names but cannot wake. */
+export function wakeLine(text: string, to: string[], teammates: [string, string][], ownerOf: (key: string) => string | undefined, state: (id: string) => NotWoken): { text: string; hint: string | null } {
+  const { woken, held } = wakeTargets(text, to, teammates, ownerOf, state);
+  const names = teammates.filter(([id]) => woken.includes(id)).map(([, name]) => name);
+  const head = names.length ? `Wakes ${names.join(", ")}` : "Wakes nobody";
+  return { text: [head, ...held].join(" · "), hint: woken.length + held.length ? null : WAKE_HINT };
 }
 
 /** Who owns the task `key` names, as the daemon's `task_owner`: the teammate whose latest live session of the channel works on it, else the one that made it. */

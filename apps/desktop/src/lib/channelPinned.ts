@@ -31,3 +31,15 @@ export function pinnedGroups(p: ChannelPinned, nameOf: (id: string) => string, t
     spend: p.spent_today ? `${dollars(p.spent_today)} today` : "Nothing today",
   };
 }
+
+/** The bar over the feed while the panel is closed: the goal's first line, then what there is of the rest. */
+export function summaryBar(p: ChannelPinned): { goal: string; decisions: string | null; open: string | null; tasks: string | null } {
+  const count = (n: number, one: string) => (n ? `${n} ${one}${n === 1 ? "" : "s"}` : null);
+  const tasks = p.tasks ?? [];
+  return {
+    goal: p.goal.trim().split("\n")[0] || "No goal yet.",
+    decisions: count(p.decisions.length, "decision"),
+    open: count(p.open.length, "open question"),
+    tasks: tasks.length ? `${tasks.filter((t) => t.state === "completed").length}/${tasks.length} tasks` : null,
+  };
+}

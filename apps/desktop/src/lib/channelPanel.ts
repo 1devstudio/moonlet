@@ -4,6 +4,7 @@
 import { CATEGORY_LABEL, statusLabel } from "./boards";
 import type { AgentState, GitStatus, Project, Session, Teammate } from "./protocol";
 import { type Task, taskId } from "./tasks";
+import type { TeamRow } from "./team";
 
 const of = (sessions: readonly Session[], channel: string) => sessions.filter((s) => s.channel === channel && !s.archived);
 const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -38,6 +39,13 @@ export function channelAgents(team: readonly Teammate[], members: readonly strin
     const word = t.paused ? "paused" : t.at_limit ? "at its daily limit" : mine.some((s) => s.state === "working") ? "working" : mine.some((s) => s.state === "needs you") ? "needs you" : "resting";
     return [{ id: t.id, name: t.name, role: t.role, state: word, sessions: mine }];
   });
+}
+
+/** The strip over a channel's composer: which of its teammates are at work, in their chat or in one of its sessions (`working`), and which wait or cannot; those that rest go unsaid. */
+export function agentsLine(members: readonly Pick<TeamRow, "id" | "name" | "end">[], working: readonly { teammate?: string | null }[]): { text: string; working: number } {
+  const said = members.map((m) => ({ name: m.name, end: m.end === "rest" && working.some((s) => s.teammate === m.id) ? "working" : m.end })).filter((m) => m.end !== "rest");
+  const word = { working: "is working", ask: "needs you", paused: "is paused", limit: "is at its daily limit", rest: "" };
+  return { text: said.map((m) => `${m.name} ${word[m.end]}`).join(" · ") || "No one is working", working: said.filter((m) => m.end === "working").length };
 }
 
 /** A task's state as its board names it, or empty for one the app does not have. */

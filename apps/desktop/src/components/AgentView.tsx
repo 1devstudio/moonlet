@@ -107,6 +107,7 @@ import { signInFor } from "../lib/profiles";
 import { addTab, tabOf } from "../lib/layout";
 import { type PlanView, planCardBelow, planLabels, planOnScreen, planView } from "../lib/plan";
 import { usePlanChat } from "../lib/usePlanChat";
+import { markMentions } from "../lib/channelFeed";
 import { AGENT_STATE, type AgentNote, type AgentRow, agentCount, agentMs, agentNotes, agentRows, askerName, clock, hasRunningAgents, launchedRows, notesByBlock } from "../lib/subagents";
 import { uiScale } from "../lib/uiScale";
 import { useNow } from "../lib/useNow";
@@ -160,9 +161,12 @@ export function useProjectFiles(host: string, root: string, reloadWhen: unknown)
 }
 
 /** Chat Markdown, rendered as its `kind` says (`renderChatMarkdownAs`); a task, user message or brief also gets its own size and colours (`.task-md`, `.user-md`, `.brief-md`). */
-export const Markdown = memo(function Markdown({ text, kind = "chat" }: { text: string; kind?: ChatMarkdownKind }) {
+export const Markdown = memo(function Markdown({ text, kind = "chat", mentions }: { text: string; kind?: ChatMarkdownKind; /** Names to mark where the text @mentions them (X146); the same array every render. */ mentions?: readonly string[] }) {
   const files = useContext(FileLinks);
-  const html = useMemo(() => renderChatMarkdownAs(text, kind, files?.exists), [text, kind, files?.exists]);
+  const html = useMemo(() => {
+    const clean = renderChatMarkdownAs(text, kind, files?.exists);
+    return mentions ? markMentions(clean, mentions) : clean;
+  }, [text, kind, files?.exists, mentions]);
   const [link, setLink] = useState<{ url: string; rect: DOMRect } | null>(null);
   const hideTimer = useRef<number>(undefined);
   const keep = () => window.clearTimeout(hideTimer.current);

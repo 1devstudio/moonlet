@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { channelAgents, channelChanges, taskChip } from "./channelPanel";
+import { agentsLine, channelAgents, channelChanges, taskChip } from "./channelPanel";
 import type { GitStatus, Project, Session, Teammate } from "./protocol";
 import type { Task } from "./tasks";
 
@@ -30,6 +30,14 @@ describe("a channel's panel (X146)", () => {
       { id: "noa", name: "Noa", role: "Engineer", state: "resting", sessions: [{ id: "s3", name: "Smoke test", state: "resting" }] },
       { id: "ida", name: "Ida", role: "Engineer", state: "paused", sessions: [] },
     ]);
+  });
+
+  it("the strip over the composer says who is at work and who cannot be", () => {
+    const m = (id: string, name: string, end: "working" | "ask" | "rest" | "paused" | "limit") => ({ id, name, end });
+    // Noa's chat rests, but a session of hers in the channel is at work.
+    expect(agentsLine([m("bob", "Bob", "working"), m("noa", "Noa", "rest"), m("ida", "Ida", "paused"), m("zed", "Zed", "rest")], [{ teammate: "noa" }])).toEqual({ text: "Bob is working · Noa is working · Ida is paused", working: 2 });
+    expect(agentsLine([m("bob", "Bob", "ask"), m("noa", "Noa", "limit")], [])).toEqual({ text: "Bob needs you · Noa is at its daily limit", working: 0 });
+    expect(agentsLine([m("bob", "Bob", "rest")], [])).toEqual({ text: "No one is working", working: 0 });
   });
 
   it("the task chip says the board's state, when a board knows the task", () => {

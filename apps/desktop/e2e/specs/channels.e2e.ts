@@ -45,7 +45,7 @@ describe("feature channels", () => {
     await expect(bob).not.toBeDisplayed();
     await expect($(`${dialog}//button[@aria-label="Invite teammates: Bob"]`)).toBeDisplayed();
     await $(`${dialog}//button[normalize-space()="Create channel"]`).click();
-    await expect($(`${header}//h1[normalize-space()="board-search"]`)).toBeDisplayed({ wait: 10_000 });
+    await expect($(`${header}//h1[normalize-space()="#board-search"]`)).toBeDisplayed({ wait: 10_000 });
     await expect($('//section[@aria-label="Channels"]//div[@data-channel="board-search"]')).toBeDisplayed();
   });
 
@@ -53,10 +53,24 @@ describe("feature channels", () => {
     await fill(message, "@");
     await $('//div[@aria-label="Channel members"]//button[contains(normalize-space(),"@Bob")]').click();
     await fill(message, "@Bob build the search API");
-    await expect($('//*[normalize-space()="Wakes Bob"]')).toBeDisplayed();
+    await expect($('//*[@aria-label="Wakes Bob"]')).toBeDisplayed();
     await $('//button[@title="Send"]').click();
     await expect($(`${feed}//article[contains(normalize-space(),"@Bob build the search API")]`)).toBeDisplayed({ wait: 10_000 });
     await expect($(message)).toHaveValue("");
+  });
+
+  it("shows who is in the channel in Invite, and folds the panel away", async () => {
+    await $(`${header}//button[@aria-label="Invite"]`).click();
+    const bob = $('//div[@data-menu-panel]//button[contains(normalize-space(),"Bob")]');
+    await expect(bob).toBeDisplayed();
+    await browser.keys("Escape");
+    await expect(bob).not.toBeDisplayed();
+    // Looked up each time: the panel that comes back is a new element.
+    const panel = () => $('//aside[@aria-label="Channel panel"]');
+    await $(`${header}//button[@title="Hide channel panel"]`).click();
+    await expect(panel()).not.toBeExisting();
+    await $(`${header}//button[@title="Show channel panel"]`).click();
+    await expect(panel()).toBeDisplayed();
   });
 
   it("keeps a message that is not sent while the Inbox is looked at", async () => {
@@ -81,7 +95,7 @@ describe("feature channels", () => {
   });
 
   it("closes a channel", async () => {
-    await $(`${header}//button[normalize-space()="Close channel"]`).click();
+    await $('//aside[@aria-label="Channel panel"]//button[normalize-space()="Close channel"]').click();
     await expect($(`${dialog}//textarea[@aria-label="Summary"]`)).toBeEnabled({ wait: 10_000 });
     await $(`${dialog}//button[normalize-space()="Save and archive"]`).click();
     await expect($('//div[@role="status"][@aria-label="Archived"]')).toBeDisplayed({ wait: 10_000 });
