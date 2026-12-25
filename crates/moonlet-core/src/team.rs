@@ -11,7 +11,7 @@ use moonlet_proto::methods::{TeamHire, TeamUpdate};
 use moonlet_proto::types::{TeamAsk, Teammate, WorkspaceColor};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Saved {
     #[serde(default)]
     teammates: Vec<Teammate>,
@@ -734,6 +734,7 @@ impl Team {
     pub fn let_go(&self, id: &str) -> Result<Teammate> {
         let mut saved = self.saved.lock().unwrap();
         let at = position(&saved.teammates, id)?;
+        let before = saved.clone();
         let t = saved.teammates.remove(at);
         if !saved.synced.contains(&t.workspace) {
             saved.gone.insert(t.id.clone(), t.workspace.clone());
@@ -747,7 +748,7 @@ impl Team {
         saved.spend.remove(id);
         saved.queue.retain(|w| w.teammate != id);
         saved.channel_chats.retain(|c| c.teammate != id);
-        self.save(&saved)?;
+        self.save_or(&mut saved, before)?;
         Ok(t)
     }
 
@@ -755,6 +756,7 @@ impl Team {
     /// them.
     pub fn keep_workspaces(&self, live: &[String]) -> Result<Vec<Teammate>> {
         let mut saved = self.saved.lock().unwrap();
+        let before = saved.clone();
         let (kept, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut saved.teammates)
             .into_iter()
             .partition(|t| live.contains(&t.workspace));
@@ -765,7 +767,7 @@ impl Team {
             saved.channel_chats.retain(|c| c.teammate != t.id);
         }
         if !gone.is_empty() {
-            self.save(&saved)?;
+            self.save_or(&mut saved, before)?;
         }
         Ok(gone)
     }
@@ -872,6 +874,11 @@ impl Team {
         let mut saved = self.saved.lock().unwrap();
         saved.confirmed.insert(id.to_string(), epoch);
         self.save(&saved)
+    }
+
+    /// Saves `saved`; when that fails, it is `before` again.
+    fn save_or(&self, saved: &mut Saved, before: Saved) -> Result<()> {
+        self.save(saved).inspect_err(|_| *saved = before)
     }
 
     fn save(&self, saved: &Saved) -> Result<()> {
