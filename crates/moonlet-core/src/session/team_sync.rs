@@ -71,6 +71,10 @@ impl SessionManager {
             self.sample_channel_spend(chats, &crate::team::today());
         }
         self.end_chats(ended);
+        // The log says so itself: a row may only be missing for a moment.
+        for t in before.iter().map(|(t, _)| t).filter(|t| leaving.contains(&t.id) && self.let_go_on_account(&t.id)) {
+            self.leave_channels(t);
+        }
         match self.team.adopt(synced, rows, &me) {
             Ok(changed) => changed.then_some((before, me)),
             Err(e) => {
@@ -1744,5 +1748,32 @@ mod tests {
         assert_eq!(h.book.channel(&c.id).unwrap().teammates, [mira.id.clone()]);
         wait_until("it answers", || chats.state(again).is_ok_and(|st| st.items.iter().any(|i| i.kind == "assistant"))).await;
         assert_eq!(notices(&h.book, &c.id).len(), 1);
+    }
+
+    /// X127, ADR 0017: each host takes a teammate let go on another out of
+    /// its own channels, and each channel says so once.
+    #[tokio::test]
+    async fn a_teammate_let_go_on_another_host_leaves_the_channels_of_every_host_once() {
+        let h = hosts().await;
+        let (mira, noa) = (hire(&h.book, "Mira"), hire(&h.mini, "Noa"));
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let on_book = channel_of(&h.book, &mira).await;
+        let on_mini = channel_of(&h.mini, &noa).await;
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        h.sync();
+        assert_eq!(h.book.channel(&on_book.id).unwrap().teammates, [mira.id.clone()], "a home moved away keeps it in");
+
+        h.mini.let_go_teammate(&mira.id).unwrap();
+        h.book.let_go_teammate(&noa.id).unwrap();
+        h.sync();
+        for m in h.all() {
+            m.sync_team();
+        }
+        h.sync();
+        assert_eq!(h.book.channel(&on_book.id).unwrap().teammates, Vec::<String>::new());
+        assert_eq!(notices(&h.book, &on_book.id), ["Mira was let go and left the channel."]);
+        assert_eq!(h.mini.channel(&on_mini.id).unwrap().teammates, Vec::<String>::new());
+        assert_eq!(notices(&h.mini, &on_mini.id), ["Noa was let go and left the channel."]);
     }
 }
