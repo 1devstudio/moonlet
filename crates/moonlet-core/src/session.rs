@@ -1848,6 +1848,11 @@ impl SessionManager {
         t.chat.into_iter().chain(self.team.channel_chats().into_iter().filter(|c| c.teammate == t.id).map(|c| c.chat)).collect()
     }
 
+    /// Those of [`Self::chats_of`] the chat runtime has.
+    fn running_chats(&self, t: &Teammate) -> Vec<TerminalId> {
+        self.chats_of(t).into_iter().filter(|c| self.chats.get().is_some_and(|chats| chats.state(*c).is_ok())).collect()
+    }
+
     /// Ends `chats`, whose teammate or channel is forgotten next, while the
     /// caller holds `chat_starts`.
     fn end_chats(&self, chats: impl IntoIterator<Item = TerminalId>) {
@@ -1963,7 +1968,7 @@ impl SessionManager {
         // A running chat must be able to take new rules before they are
         // saved: a connector taken away in the settings alone would stay
         // allowed in the chat.
-        let running: Vec<TerminalId> = self.chats_of(&now).into_iter().filter(|c| self.chats.get().is_some_and(|chats| chats.state(*c).is_ok())).collect();
+        let running = self.running_chats(&now);
         if relaunch && !running.is_empty() {
             self.teammate_launch(&now, bin).with_context(|| format!("{}'s chat cannot take the change, so nothing was saved", now.name))?;
         }
