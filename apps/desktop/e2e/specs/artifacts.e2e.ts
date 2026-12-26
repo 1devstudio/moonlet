@@ -241,6 +241,45 @@ describe("artifacts", () => {
     rpc(w, "session.archive", { id: started });
   });
 
+  it("New session's @ lists the plan and the project's files; a plan becomes what it starts from", async () => {
+    await $('button[title="New session"]').click();
+    const dialog = '//div[@role="dialog"][@aria-label="New session"]';
+    const prompt = `${dialog}//textarea`;
+    const project = $(`(${dialog}//div[@role="group"][@aria-label="Project and task"]//button)[1]`);
+    await project.waitForDisplayed({ timeout: 10_000 });
+    if (!(await project.getText()).startsWith(PROJECT)) {
+      await project.click();
+      await $(`//div[@data-menu-panel]//button[starts-with(normalize-space(), "${PROJECT}")]`).click();
+    }
+    const picker = `${dialog}//div[.//span[normalize-space()="↑↓ move"]]`;
+    await fill(prompt, "See @READ");
+    await expect($(`${picker}//button[.//span[normalize-space()="README.md"]]`)).toBeDisplayed({ wait: 10_000 });
+    // Escape closes the picker, not the composer; an edit opens it again.
+    await browser.keys("Escape");
+    await expect($(picker)).not.toBeExisting();
+    await expect($(prompt)).toBeDisplayed();
+    await fill(prompt, "See @README");
+    await expect($(`${picker}//button[.//span[normalize-space()="README.md"]]`)).toBeDisplayed();
+    await browser.keys("Enter");
+    // getValue, because toHaveValue trims.
+    expect(await $(prompt).getValue()).toBe("See @README.md ");
+    // It covers the buttons below, so it goes once the focus leaves the prompt.
+    await fill(prompt, "See @README");
+    await expect($(picker)).toBeDisplayed();
+    await $(`${dialog}//button[@title="Branch options"]`).click();
+    await expect($(picker)).not.toBeExisting();
+    await browser.keys("Escape");
+    await expect($(prompt)).toBeDisplayed();
+    await fill(prompt, "Follow @product");
+    await expect($(`${picker}//button[.//span[normalize-space()=${JSON.stringify(SESSION)}]]`)).toBeDisplayed();
+    await browser.keys("Tab");
+    await browser.keys("Enter");
+    await expect($(`${dialog}//*[@role="group"][@aria-label=${JSON.stringify(`Plan ${SESSION}`)}]`)).toBeDisplayed();
+    expect(await $(prompt).getValue()).toBe("Follow ");
+    await browser.keys("Escape");
+    await expect($(dialog)).not.toBeExisting();
+  });
+
   it("copies the plan to another workspace from its ⋯ menu", async () => {
     const other = rpc<{ id: string }>(w, "workspace.create", { name: "Side projects", color: "blue" }).id;
     try {

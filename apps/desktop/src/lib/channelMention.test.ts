@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { insertMention, mentionAt, mentionRows } from "./channelMention";
+import { goalMentions, insertMention, mentionAt, mentionRows } from "./channelMention";
 
 describe("the @ menu (X146)", () => {
   it("opens on an @ that starts a word, with what is typed after it", () => {
@@ -37,5 +37,34 @@ describe("the @ menu (X146)", () => {
   it("puts the name in place of what was typed", () => {
     expect(insertMention("ask @no about it", 7, 4, "Noa")).toEqual({ text: "ask @Noa about it", caret: 9 });
     expect(insertMention("@", 1, 0, "Bob")).toEqual({ text: "@Bob ", caret: 5 });
+  });
+});
+
+describe("the @ menu in New channel's goal (X146)", () => {
+  const team = [
+    { id: "bob", name: "Bob", role: "Engineer", checked: true, why: null },
+    { id: "noa", name: "Noa", role: "QA", checked: false, why: null },
+    { id: "nils", name: "Nils", role: "Designer", checked: false, why: "Can't work in jaunt" },
+  ];
+
+  it("lists the teammates the channel may have, saying who is invited", () => {
+    expect(goalMentions("@", 1, team, true)).toEqual({
+      at: 0,
+      rows: [
+        { id: "bob", name: "Bob", role: "Engineer", state: "invited" },
+        { id: "noa", name: "Noa", role: "QA", state: "" },
+      ],
+      note: null,
+    });
+    expect(goalMentions("ask @n", 6, team, true)?.rows.map((r) => r.id)).toEqual(["noa"]);
+  });
+
+  it("asks for a project first, as Invite teammates does", () => {
+    expect(goalMentions("@", 1, [], false)).toEqual({ at: 0, rows: [], note: "Pick a project first" });
+  });
+
+  it("is closed outside an @word and when no teammate matches", () => {
+    expect(goalMentions("filter the board", 16, team, true)).toBeNull();
+    expect(goalMentions("@zed", 4, team, true)).toBeNull();
   });
 });

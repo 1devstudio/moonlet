@@ -1,9 +1,8 @@
 import { sendOrBring } from "../lib/followStore";
 import { addChip, attachChips, chipsOf, referrerOf, useArtifacts } from "../lib/artifactStore";
 import { planArtifactId, sentArtifacts, withArtifactLines } from "../lib/artifacts";
-import { ArtifactChipRow, AtMenu, SentArtifactsView, currentArtifactRows, loadArtifacts } from "./ArtifactChips";
-import { atKey, atRows, atSections, nextAtTab, withoutToken, type AtRow, type AtTab } from "../lib/atPicker";
-import { useDesign } from "../lib/designStore";
+import { ArtifactChipRow, AtMenu, SentArtifactsView, useAtArtifacts } from "./ArtifactChips";
+import { atKey, atRows, atSections, nextAtTab, withFile, withoutToken, type AtRow, type AtTab } from "../lib/atPicker";
 import type { ArtifactRow } from "../lib/artifacts";
 import { autoFixMessage } from "../lib/autoFix";
 import { Fragment, type ReactNode, type Ref, createContext, memo, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -1074,20 +1073,16 @@ function ChatEditor({
   // The @ picker's plans and designs, listed afresh as an @ starts (X114).
   const [atTab, setAtTab] = useState<AtTab>("all");
   const atOn = !!onPickArtifact && token?.kind === "@" && dismissed !== token.start;
-  const plansNow = useArtifacts((s) => (atOn ? s.plans : null));
-  const designsNow = useDesign((s) => (atOn ? s.designs : null));
-  const sessionDesignsNow = useDesign((s) => (atOn ? s.sessionDesigns : null));
+  const atArtifacts = useAtArtifacts(atOn);
   useEffect(() => {
-    if (atOn) loadArtifacts();
-    else setAtTab("all");
+    if (!atOn) setAtTab("all");
   }, [atOn]);
   const at = useMemo(() => {
     if (!atOn || !token) return null;
-    const input = { files: files ?? [], artifacts: currentArtifactRows() };
+    const input = { files: files ?? [], artifacts: atArtifacts };
     const { sections, totals } = atSections(input, token.query, atTab);
     return { sections, rows: atRows(sections), totals };
-    // plansNow, designsNow: a listing that lands shows at once.
-  }, [atOn, token?.query, files, atTab, plansNow, designsNow, sessionDesignsNow]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [atOn, token?.query, files, atTab, atArtifacts]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const menu = useMemo((): { rows: SlashRow[]; footer: string | null } => {
     if (!token || dismissed === token.start) return { rows: [], footer: null };
@@ -1128,7 +1123,10 @@ function ChatEditor({
   // A file goes in as @path; a plan or design leaves the text and goes as a chip (X114).
   const pickAt = (row: AtRow) => {
     if (!token) return;
-    if (row.kind === "file") return accept("@" + row.value);
+    if (row.kind === "file") {
+      const put = withFile(text, caret, token, row.value);
+      return set(put.text, put.caret);
+    }
     const r = withoutToken(text, caret, token);
     set(r.text, r.caret);
     if (row.artifact) onPickArtifact?.(row.artifact);

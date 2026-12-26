@@ -49,6 +49,26 @@ describe("feature channels", () => {
     await expect($('//section[@aria-label="Channels"]//div[@data-channel="board-search"]')).toBeDisplayed();
   });
 
+  it("@ in New channel's goal names a teammate and invites it", async () => {
+    await $('//section[@aria-label="Channels"]//button[@title="New channel"]').click();
+    const goal = `${dialog}//textarea[@aria-label="Goal"]`;
+    const bob = `${dialog}//div[@aria-label="Teammates"]//button[contains(normalize-space(),"@Bob")]`;
+    await fill(goal, "Search, built by @b");
+    await expect($(bob)).toBeDisplayed();
+    // Escape closes the menu, not the dialog; an edit opens it again.
+    await browser.keys("Escape");
+    await expect($(bob)).not.toBeExisting();
+    await expect($(goal)).toBeDisplayed();
+    await fill(goal, "Search, built by @bo");
+    await expect($(bob)).toBeDisplayed();
+    await browser.keys("Enter");
+    // getValue, because toHaveValue trims.
+    expect(await $(goal).getValue()).toBe("Search, built by @Bob ");
+    await expect($(`${dialog}//button[@aria-label="Invite teammates: Bob"]`)).toBeDisplayed();
+    await browser.keys("Escape");
+    await expect($(goal)).not.toBeExisting();
+  });
+
   it("says whom a message wakes, and posts it", async () => {
     await fill(message, "@");
     await $('//div[@aria-label="Channel members"]//button[contains(normalize-space(),"@Bob")]').click();

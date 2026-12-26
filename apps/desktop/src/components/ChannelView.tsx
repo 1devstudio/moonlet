@@ -17,6 +17,7 @@ import { channelTaskDetail, channelTaskList, type LinkedTask } from "../lib/chan
 import { setMode } from "../lib/mode";
 import { placedTasks, useTasks } from "../lib/tasksStore";
 import { archivedLine, channelBars, channelSessions, inviteMenu, runningLine, type ChannelSessionRow } from "../lib/channels";
+import { MentionMenu } from "./MentionMenu";
 import { Menu } from "./Menu";
 import type { Session } from "../lib/protocol";
 import { useShallow } from "zustand/react/shallow";
@@ -404,15 +405,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
               )}
               <div className="relative rounded-[10px] border border-border bg-panel-2 px-3 py-2">
               {mates.length > 0 && (
-                <div id="channel-mentions" role="listbox" aria-label="Channel members" className="absolute bottom-full left-0 z-10 mb-1 max-h-60 w-full max-w-[460px] overflow-y-auto rounded-[10px] border border-border-strong bg-panel p-1 shadow-2xl">
-                  {mates.map((m, i) => (
-                    <button key={m.id} role="option" aria-selected={i === picked} className={cx("flex w-full items-baseline gap-2 rounded-md px-2 py-1.5 text-left ui-text-13", i === picked && "bg-hover")} onMouseDown={(e) => e.preventDefault()} onMouseEnter={() => setPicked(i)} onClick={() => mention(m.name)}>
-                      <span className="shrink-0 text-fg">@{m.name}</span>
-                      <span className="shrink-0 ui-text-12 text-muted">{m.role}</span>
-                      <span className="ml-auto min-w-0 truncate ui-text-12 text-faint">{m.state}</span>
-                    </button>
-                  ))}
-                </div>
+                <MentionMenu id="channel-mentions" label="Channel members" rows={mates} sel={picked} onSel={setPicked} onPick={(m) => mention(m.name)} className="bottom-full z-10 mb-1" />
               )}
               {(held.length > 0 || refused.length > 0) && (
                 <div aria-label="Attachments" className="flex flex-wrap gap-1.5 pb-2">
