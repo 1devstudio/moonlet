@@ -4,6 +4,8 @@ import { ArrowLeft, CheckCheck, ChevronDown, ChevronRight, CornerDownLeft, FileT
 import { useEffect, useMemo, useRef, useState } from "react";
 import { type ChannelForm, channelRowView, channelSessionMark, channelSlug, closeView, createParams, inviteMenu, named, sidebarChannels } from "../lib/channels";
 import { channelsOf, closeChannel, createChannel, summaryDraft, markChannelRead, openChannel, renameChannel, useChannels } from "../lib/channelStore";
+import { goalMentions, insertMention } from "../lib/channelMention";
+import { slashKey } from "../lib/composer";
 import { cx } from "../lib/cx";
 import { fromOtherDialog } from "../lib/modal";
 import type { ChannelRow, Session } from "../lib/protocol";
@@ -15,6 +17,7 @@ import { teamOf, useTeam } from "../lib/teamStore";
 import { Markdown } from "./AgentView";
 import { mateItems } from "./ChannelPost";
 import { ContextMenu, Menu, type MenuItem } from "./Menu";
+import { MentionMenu } from "./MentionMenu";
 import { Segmented } from "./settings/controls";
 import { InlineInput, ProjectMark } from "./Sidebar";
 import { TaskSlot } from "./TaskSlot";
@@ -171,6 +174,35 @@ export function NewChannelDialog({ host, workspace }: { host: string; workspace:
   const mate = (id: string) => team.find((t) => t.id === id);
   const toggle = (list: string[], id: string) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
   const slug = channelSlug(form.name);
+  // @ in the goal lists the teammates it may have; picking one invites it too.
+  const goal = useRef<HTMLTextAreaElement>(null);
+  const [caret, setCaret] = useState(0);
+  const [mentionSel, setMentionSel] = useState(0);
+  const [mentionShut, setMentionShut] = useState(false);
+  const mentions = mentionShut ? null : goalMentions(form.goal, caret, options.map((t) => ({ ...t, role: mate(t.id)?.role ?? "" })), form.projects.length > 0);
+  const mention = (m: { id: string; name: string }) => {
+    if (!mentions) return;
+    const put = insertMention(form.goal, caret, mentions.at, m.name);
+    setForm((f) => ({ ...f, goal: put.text, teammates: f.teammates.includes(m.id) ? f.teammates : [...f.teammates, m.id] }));
+    setCaret(put.caret);
+    setMentionSel(0);
+    requestAnimationFrame(() => {
+      goal.current?.focus();
+      goal.current?.setSelectionRange(put.caret, put.caret);
+    });
+  };
+  const onGoalKey = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return;
+    const rows = mentions?.rows ?? [];
+    const act = mentions && e.key === "Escape" ? ({ dismiss: true } as const) : slashKey(e, rows.map((r) => r.id), Math.min(mentionSel, rows.length - 1));
+    if (!act) return onEnter(e);
+    e.preventDefault();
+    // Escape closes the menu, not the dialog.
+    e.stopPropagation();
+    if ("move" in act) setMentionSel(act.move);
+    else if ("accept" in act) mention(rows.find((r) => r.id === act.accept)!);
+    else setMentionShut(true);
+  };
 
   useEffect(() => void setAside.delete(key), [key]);
   // As New session: menus stop their own Escape before it bubbles here.
@@ -239,14 +271,32 @@ export function NewChannelDialog({ host, workspace }: { host: string; workspace:
           />
           <span className="min-w-0 truncate text-faint">{slug ? `Teammates see it as #${slug}` : "any name · new channel"}</span>
         </div>
-        <div className="flex min-h-[168px] flex-col px-6 pb-2 pt-4">
+        <div className="relative flex min-h-[168px] flex-col px-6 pb-2 pt-4">
+          {mentions && (
+            <div className="absolute inset-x-6 top-full z-30">
+              <MentionMenu id="goal-mentions" label="Teammates" team={team} hint="mention and invite" rows={mentions.rows} note={mentions.note} sel={mentionSel} onSel={setMentionSel} onPick={mention} className="top-0" />
+            </div>
+          )}
           <textarea
+            ref={goal}
             aria-label="Goal"
+            aria-expanded={!!mentions}
+            aria-controls="goal-mentions"
             className="block min-h-[52px] w-full flex-1 resize-none bg-transparent ui-text-14 leading-[1.6] text-fg outline-none placeholder:text-faint"
             value={form.goal}
             placeholder="What is this channel for?"
-            onChange={(e) => setForm({ ...form, goal: e.target.value })}
-            onKeyDown={onEnter}
+            onChange={(e) => {
+              setForm({ ...form, goal: e.target.value });
+              setCaret(e.target.selectionStart);
+              setMentionSel(0);
+              setMentionShut(false);
+            }}
+            onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
+            onBlur={(e) => {
+              // Not when the whole window loses the focus: the goal keeps it then.
+              if (mentions && document.activeElement !== e.currentTarget) setMentionShut(true);
+            }}
+            onKeyDown={onGoalKey}
           />
         </div>
         <div className="flex items-center gap-2.5 px-5 pb-4">

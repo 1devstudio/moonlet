@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { KIND_WORDS, artifactSessionName, startMessage, startPlaceholder, startRefusal } from "../lib/artifacts";
 import { addChip, startWithArtifact, type ArtifactChip } from "../lib/artifactStore";
-import { KindTile } from "./ArtifactChips";
+import { AtMenu, KindTile, useAtArtifacts } from "./ArtifactChips";
+import { atRows, composerAt, composerAtKey, nextAtTab, withFile, withoutToken, type AtRow, type AtTab } from "../lib/atPicker";
+import { projectFiles } from "../lib/projectFiles";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Check, ChevronDown, ChevronRight, CornerDownLeft, FileCode, FileText, FolderPlus, GitBranch, GitPullRequest, MoreHorizontal, PenTool, Radio, X } from "lucide-react";
 import { hostsApi, rpc } from "../lib/daemon";
@@ -539,6 +541,41 @@ export function Composer({
     ta.current?.focus();
     requestAnimationFrame(() => ta.current?.setSelectionRange(r.caret, r.caret));
   };
+  // `@` lists the project's files, and the plans and designs to start from, as the chat's picker does (X114).
+  const atOn = slash.token?.kind === "@" && slashDismissed !== slash.token.start;
+  const [atTab, setAtTab] = useState<AtTab>("all");
+  const [atSel, setAtSel] = useState(0);
+  const [files, setFiles] = useState<string[] | null>(null);
+  // Those of the workspace the session goes into, which need not be the one shown.
+  const atArtifacts = useAtArtifacts(atOn, currentWorkspace ?? undefined);
+  // An adopted worktree's own files: its agent runs there.
+  const filesRoot = worktree?.path ?? current?.project.path;
+  useEffect(() => setFiles(null), [current?.host, filesRoot]);
+  useEffect(() => {
+    if (!atOn) return setAtTab("all");
+    if (!current || !filesRoot) return;
+    // A project picked meanwhile lists its own.
+    let live = true;
+    void projectFiles(current.host, filesRoot).then((f) => live && setFiles(f));
+    return () => {
+      live = false;
+    };
+  }, [atOn, current?.host, filesRoot]); // eslint-disable-line react-hooks/exhaustive-deps
+  const at = useMemo(
+    () => (atOn && current ? composerAt({ text: prompt, caret, dismissed: slashDismissed, files, artifacts: atArtifacts, tab: atTab, host: current.host, agent: choice.agent, building: !!design }) : null),
+    [atOn, current?.host, prompt, caret, slashDismissed, files, atArtifacts, atTab, choice.agent, design], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const atList = at ? atRows(at.sections) : [];
+  useEffect(() => setAtSel(0), [atList.length, at?.token.query, atTab]);
+  // A file goes in as @path; a plan or design becomes what the session starts from.
+  const pickAt = (row: AtRow) => {
+    if (!at) return;
+    if (!row.artifact) return putPrompt(withFile(prompt, caret, at.token, row.value));
+    putPrompt(withoutToken(prompt, caret, at.token));
+    const { host, info } = row.artifact;
+    setArtifact({ host, id: info.id, name: info.name, kind: info.kind });
+    setRefused(null);
+  };
   // A saved effort the model turns out not to support, once its list arrives (X105).
   useEffect(() => {
     if (!claudeModels.length || choice.agent !== "claude" || !choice.model) return;
@@ -732,11 +769,15 @@ export function Composer({
           <span className="text-border-strong" aria-hidden="true">|</span>
           {artifact ? (
             // The artifact is the composer's source (X114).
-            <SourceChip label={`${KIND_WORDS[artifact.kind]} ${artifact.name}`} title={artifact.name} drop={`Start without the ${artifact.kind}`} onDrop={() => (setArtifact(null), setRefused(null))}>
-              <KindTile kind={artifact.kind} size={18} />
-              <span className="shrink-0 font-mono ui-text-12 text-muted">{KIND_WORDS[artifact.kind]}</span>
-              <span className="min-w-0 truncate">{artifact.name}</span>
-            </SourceChip>
+            <>
+              <SourceChip label={`${KIND_WORDS[artifact.kind]} ${artifact.name}`} title={artifact.name} drop={`Start without the ${artifact.kind}`} onDrop={() => (setArtifact(null), setRefused(null))}>
+                <KindTile kind={artifact.kind} size={18} />
+                <span className="shrink-0 font-mono ui-text-12 text-muted">{KIND_WORDS[artifact.kind]}</span>
+                <span className="min-w-0 truncate">{artifact.name}</span>
+              </SourceChip>
+              {/* A task linked before the pick still goes with the session: it keeps its chip and ×. */}
+              {task && <TaskSlot target={target} project={null} task={task} text="" onLink={linkTo} onUnlink={() => setTask(null)} />}
+            </>
           ) : design && built ? (
             // The design is the composer's source (X65 Build it).
             <SourceChip label={built.chip} title={design.name} drop="Don’t build the design" onDrop={() => (setPrompt((p) => promptAfterDrop(p, design)), setDesign(null), setRefused(null))}>
@@ -931,6 +972,12 @@ export function Composer({
                 <CompletionRows rows={slash.rows.map((value) => ({ value, hint: null }))} sel={slashSel} onPick={(v) => slash.token && putPrompt(withCompletion(prompt, caret, slash.token, v))} />
               </div>
             )}
+            {/* Under the prompt, so it covers none of what is typed. */}
+            {at && (
+              <div className="absolute left-0 top-full z-30 w-full max-w-[460px] overflow-hidden rounded-xl border border-border-strong bg-[#232323] p-1 shadow-2xl">
+                <AtMenu sections={at.sections} totals={at.totals} tab={atTab} sel={atSel} onPick={pickAt} onTab={setAtTab} loading={at.loading} className="max-h-[min(420px,45vh)]" />
+              </div>
+            )}
             <textarea
               ref={ta}
               value={prompt}
@@ -941,8 +988,26 @@ export function Composer({
                 setSlashDismissed(null);
               }}
               onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
+              onBlur={(e) => {
+                // The picker covers the buttons below. Not when the whole window loses the focus: the prompt keeps it then.
+                if (at && document.activeElement !== e.currentTarget) setSlashDismissed(at.token.start);
+              }}
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing) return;
+                if (at) {
+                  const does = composerAtKey(e.key, e.shiftKey, atList.length);
+                  const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+                  if (does || (step && atList.length)) {
+                    e.preventDefault();
+                    // Escape closes the picker, not the composer.
+                    e.stopPropagation();
+                    if (does === "next" || does === "back") setAtTab((t) => nextAtTab(t, does === "back"));
+                    else if (does === "pick") pickAt(atList[Math.min(atSel, atList.length - 1)]);
+                    else if (does === "close") setSlashDismissed(at.token.start);
+                    else if (step) setAtSel((s) => (s + step + atList.length) % atList.length);
+                    return;
+                  }
+                }
                 const act = slash.token ? slashKey(e, slash.rows, slashSel) : null;
                 if (act && slash.token) {
                   e.preventDefault();

@@ -22,6 +22,7 @@ import { openWiki, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
 import { Markdown } from "./AgentView";
 import { ChannelPanel, openOnBoard, type PanelTab } from "./ChannelPanel";
 import { type Answering, AnswerForm, ChannelAsk, KIND, Mark, mateItems, posterOf, PostFiles, PostFrame, PostType, time } from "./ChannelPost";
+import { MentionMenu } from "./MentionMenu";
 import { Menu, type MenuItem } from "./Menu";
 import { TaskGlyph } from "./SessionRowView";
 import { Segmented } from "./settings/controls";
@@ -475,25 +476,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
             <div className={cx(COLUMN, "shrink-0 px-6 pb-3")}>
               <div className="relative rounded-[8px] border border-border-strong bg-panel focus-within:border-[#3a3a3a]">
                 {mates.length > 0 && (
-                  <div className="absolute bottom-full left-0 z-30 mb-1 w-full max-w-[384px] overflow-hidden rounded-[10px] border border-border-strong bg-[#232323] p-1 shadow-2xl">
-                    <div className="px-2.5 pb-1 pt-1.5 ui-text-11 uppercase tracking-[0.08em] text-faint">Channel members</div>
-                    <div id="channel-mentions" role="listbox" aria-label="Channel members" className="max-h-60 overflow-y-auto">
-                      {mates.map((m, i) => (
-                        <button key={m.id} role="option" aria-selected={i === picked} className={cx("flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-left", i === picked && "bg-[#2c2c2c]")} onMouseDown={(e) => e.preventDefault()} onMouseEnter={() => setPicked(i)} onClick={() => mention(m.name)}>
-                          <Mark who={posterOf(team, m.id)} size={18} />
-                          <span className="shrink-0 font-mono ui-text-12.5 text-fg">@{m.name}</span>
-                          <span className="min-w-0 shrink-[2] truncate ui-text-12.5 text-muted">{m.role}</span>
-                          <span className="ml-auto flex min-w-0 items-center gap-1 ui-text-11.5 text-faint">
-                            {m.state.startsWith("working") && <StateGlyph state="working" size={12} />}
-                            <span className="truncate">{m.state}</span>
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                    <div className="mt-1 border-t border-border px-2.5 py-1.5 ui-text-11.5 text-muted">
-                      <Kbd>↵</Kbd> mention · @Name wakes only that teammate. Write a task key like SAN-15 to reach whoever works on it.
-                    </div>
-                  </div>
+                  <MentionMenu id="channel-mentions" label="Channel members" team={team} rows={mates} hint="mention · @Name wakes only that teammate. Write a task key like SAN-15 to reach whoever works on it." sel={picked} onSel={setPicked} onPick={(m) => mention(m.name)} className="bottom-full mb-1" />
                 )}
                 {members.length > 0 && (
                   <div aria-label="Agents" className="agents-strip">

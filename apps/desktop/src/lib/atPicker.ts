@@ -1,8 +1,9 @@
 // The chat input's @ picker (X114): what `@<query>` finds, in sections,
 // Plans · Designs · Files, and which one Tab narrows it to.
 
-import type { ArtifactRow } from "./artifacts";
-import { fuzzyFilter, fuzzyScore } from "./chat";
+import { startRefusal, type ArtifactRow } from "./artifacts";
+import { activeToken, fuzzyFilter, fuzzyScore, withCompletion, type Token } from "./chat";
+import { fileMention } from "./plusMenu";
 
 export type AtTab = "all" | "plan" | "design" | "file";
 export type AtKind = Exclude<AtTab, "all">;
@@ -59,6 +60,33 @@ export function atSections(input: { files: readonly string[]; artifacts: readonl
   const totals = Object.fromEntries(kinds.filter((k) => found[k].length > 0).map((k) => [k, found[k].length]));
   const sections = kinds.filter((k) => found[k].length > 0 && (tab === "all" || tab === k)).map((k) => ({ kind: k, total: found[k].length, rows: rowsOf(k) }));
   return { sections, totals };
+}
+
+/** New session's @ picker for the `@word` at the caret, or null while it is
+ *  closed: outside one, once Escape dismissed the word at `dismissed`, or
+ *  with nothing found once the files are listed (`files` is null until
+ *  then). Plans and designs are those the session could start
+ *  from on `host` with `agent`; none while it builds a design already. */
+export function composerAt(f: { text: string; caret: number; dismissed: number | null; files: readonly string[] | null; artifacts: readonly ArtifactRow[]; tab: AtTab; host: string; agent: string; building: boolean }): (AtFound & { token: Token; loading: boolean }) | null {
+  const token = activeToken(f.text, f.caret);
+  if (token?.kind !== "@" || token.start === f.dismissed) return null;
+  const startable = (r: ArtifactRow) => !r.info.id.startsWith("design:project:") && startRefusal({ host: r.host, name: r.info.name, kind: r.info.kind }, f.host, f.agent) === null;
+  const found = atSections({ files: f.files ?? [], artifacts: f.building ? [] : f.artifacts.filter(startable) }, token.query, f.tab);
+  // Narrowed to an empty section it stays open, to Tab on from.
+  const loading = f.files === null;
+  return found.sections.length || loading || f.tab !== "all" ? { token, loading, ...found } : null;
+}
+
+/** What a key does while New session's picker is open: as `atKey`, but Enter
+ *  with no row to pick is held, as it would create the session. */
+export function composerAtKey(key: string, shift: boolean, rows: number): ReturnType<typeof atKey> | "hold" {
+  return atKey(key, shift, rows) ?? (key === "Enter" && !shift ? "hold" : null);
+}
+
+/** The input after picking the file at `path` for the `@word` at the caret,
+ *  quoted when it has spaces, as an attached one. */
+export function withFile(text: string, caret: number, token: { start: number }, path: string): { text: string; caret: number } {
+  return withCompletion(text, caret, token, `@${fileMention(path, "/")}`);
 }
 
 /** The input after picking an artifact for the `@word` at the caret: the
