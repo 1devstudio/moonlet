@@ -32,7 +32,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLBut
         variant === "primary" && "bg-fg text-bg hover:bg-white",
         variant === "subtle" && "border border-border-strong bg-raised text-fg hover:bg-hover",
         variant === "ghost" && "text-muted hover:bg-hover hover:text-fg",
-        variant === "danger" && "border border-[#5a2a2e] bg-[#2a1416] text-error hover:bg-[#3a1b1e]",
+        variant === "danger" && "border border-error-border bg-error-bg text-error hover:bg-error-bg-hover",
         className,
       )}
       {...rest}

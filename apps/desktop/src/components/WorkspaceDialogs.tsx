@@ -31,7 +31,7 @@ function ColorPicker({ value, onChange }: { value: WorkspaceColor; onChange: (c:
           aria-label={value === c.id ? `${c.label}, selected` : c.label}
           onClick={() => onChange(c.id)}
           className="h-6 w-6 rounded-md"
-          style={{ background: c.hex, boxShadow: value === c.id ? "0 0 0 2px var(--color-panel, #161616), 0 0 0 4px #e6e6e6" : undefined }}
+          style={{ background: c.hex, boxShadow: value === c.id ? "0 0 0 2px var(--color-panel, #161616), 0 0 0 4px var(--color-fg)" : undefined }}
         />
       ))}
     </div>
@@ -109,7 +109,7 @@ export function NewWorkspaceDialog() {
             {!fromSections.length && <span className="ui-text-11.5">(it has none)</span>}
           </label>
           {fromSections.length > 0 && (
-          <div className={cx("ml-[22px] flex flex-col gap-0.5 rounded-lg border border-border bg-[#1a1a1a] p-1.5", start !== "move" && "opacity-50")}>
+          <div className={cx("ml-[22px] flex flex-col gap-0.5 rounded-lg border border-border bg-panel-2 p-1.5", start !== "move" && "opacity-50")}>
             {fromSections.map((sec) => (
               <label key={sec.id} className="flex h-7 items-center gap-2.5 px-1.5 ui-text-13">
                 <input

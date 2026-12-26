@@ -158,7 +158,7 @@ export function DesignSidebar() {
                 key={sys.slug}
                 aria-current={current ? "page" : undefined}
                 onClick={() => ws && showSystem(ws.host, ws.id, sys.slug)}
-                className={cx(LIST_ROW, current ? "bg-selected text-fg" : "text-[#cfcfcf] hover:bg-tab-hover")}
+                className={cx(LIST_ROW, current ? "bg-selected text-fg" : "text-fg-soft hover:bg-tab-hover")}
               >
                 {current && <span className="absolute inset-y-0 left-0 w-[2px] bg-accent" />}
                 <span className="flex w-[15px] shrink-0 justify-center">
@@ -194,7 +194,7 @@ export function DesignSidebar() {
                   ev.preventDefault();
                   setMenu({ x: ev.clientX, y: ev.clientY, on, ws: { host: ws.host, id: ws.id }, design: d, label: offered.label });
                 }}
-                className={cx(LIST_ROW, current ? "bg-selected text-fg" : "text-[#cfcfcf] hover:bg-tab-hover")}
+                className={cx(LIST_ROW, current ? "bg-selected text-fg" : "text-fg-soft hover:bg-tab-hover")}
               >
                 {current && <span className="absolute inset-y-0 left-0 w-[2px] bg-accent" />}
                 <span className="flex w-[15px] shrink-0 justify-center">{label.state ? <StateGlyph state={label.state} size={14} /> : <span className="h-1.5 w-1.5 rounded-full bg-idle" />}</span>
@@ -223,7 +223,7 @@ export function DesignSidebar() {
                     aria-current={current ? "page" : undefined}
                     title="Shared with every workspace"
                     onClick={() => ws && showDesign(ws.host, ws.id, d.slug, true)}
-                    className={cx(LIST_ROW, current ? "bg-selected text-fg" : "text-[#cfcfcf] hover:bg-tab-hover")}
+                    className={cx(LIST_ROW, current ? "bg-selected text-fg" : "text-fg-soft hover:bg-tab-hover")}
                   >
                     {current && <span className="absolute inset-y-0 left-0 w-[2px] bg-accent" />}
                     <span className="flex w-[15px] shrink-0 justify-center">{label.state ? <StateGlyph state={label.state} size={14} /> : <Share2 size={12} className="text-muted" />}</span>

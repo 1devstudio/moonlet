@@ -223,7 +223,7 @@ export function ProjectPage({ host, id, focus }: { host: string; id: string; foc
     return (
       <PageBody>
         {heading}
-        <div className="flex flex-col gap-2.5 rounded-[10px] border border-[#5a2a2e] bg-[#1c1213] p-4">
+        <div className="flex flex-col gap-2.5 rounded-[10px] border border-error-border bg-error-bg-soft p-4">
           <span className="flex items-center gap-2 ui-text-13 font-medium">
             <FileWarning size={16} className="text-error" />
             {name} is not valid TOML
@@ -258,7 +258,7 @@ export function ProjectPage({ host, id, focus }: { host: string; id: string; foc
       bar={
         <>
           {saveErr && (
-            <div className="flex shrink-0 items-center gap-2 border-t border-[#5a2a2e] bg-[#2a1416] px-12 py-2 ui-text-12 text-error">
+            <div className="flex shrink-0 items-center gap-2 border-t border-error-border bg-error-bg px-12 py-2 ui-text-12 text-error">
               <span className="mx-auto flex w-full max-w-[680px] items-center gap-2">
                 <span className="min-w-0 flex-1">{saveErr.message}</span>
                 {saveErr.stale && (

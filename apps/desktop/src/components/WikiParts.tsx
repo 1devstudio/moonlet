@@ -13,7 +13,7 @@ import { ringCls } from "./ui";
 
 export function Alert({ tone, title, children }: { tone: "warning" | "error"; title: string; children?: ReactNode }) {
   return (
-    <div role="alert" className={cx("flex max-w-[720px] items-start gap-2.5 rounded-lg border px-3 py-2.5 ui-text-12.5", tone === "warning" ? "border-[#4a3b17] bg-[#2a2210]" : "border-[#5a2a2a] bg-[#2a1616]")}>
+    <div role="alert" className={cx("flex max-w-[720px] items-start gap-2.5 rounded-lg border px-3 py-2.5 ui-text-12.5", tone === "warning" ? "border-warn-border bg-warn-bg" : "border-[#5a2a2a] bg-[#2a1616]")}>
       <AlertTriangle size={14} className={cx("mt-0.5 shrink-0", tone === "warning" ? "text-[#e0b34a]" : "text-error")} />
       <div className="flex min-w-0 flex-col gap-1">
         <span className="text-fg">{title}</span>
@@ -103,7 +103,7 @@ export function Strip({ title, lines, link }: { title: string; lines: string[]; 
 function CutPath({ path }: { path: string }) {
   const [start, end] = middleCut(visibleName(path));
   return (
-    <span className="flex min-w-0 flex-1 ui-text-13.5 text-[#cfcfcf]">
+    <span className="flex min-w-0 flex-1 ui-text-13.5 text-fg-soft">
       {start && <bdi className="truncate">{start}</bdi>}
       <bdi className="max-w-full shrink-0 truncate">{end}</bdi>
     </span>

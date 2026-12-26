@@ -136,7 +136,7 @@ function Toasts() {
           key={t.id}
           className={cx(
             "selectable pointer-events-auto flex max-w-[560px] items-start gap-2 rounded-lg border py-2 pl-3 pr-1.5 ui-text-12.5 shadow-xl",
-            t.kind === "error" ? "border-[#5a2a2e] bg-[#2a1416] text-[#ffb3b8]" : "border-border-strong bg-panel-2 text-fg",
+            t.kind === "error" ? "border-error-border bg-error-bg text-[#ffb3b8]" : "border-border-strong bg-panel-2 text-fg",
           )}
         >
           <span className="min-w-0 break-words py-0.5">{t.text}</span>

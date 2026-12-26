@@ -43,7 +43,7 @@ function OpenConfirm({ pending }: { pending: PendingConfirm }) {
       onConfirm={() => answerConfirm(true, checked)}
       onCancel={() => answerConfirm(false, checked)}
     >
-      {o.code && <pre className="mt-3 overflow-x-auto whitespace-pre-wrap break-all rounded-lg border border-border bg-[#1a1a1a] px-3 py-2 font-mono ui-text-12.5 text-fg">{o.code}</pre>}
+      {o.code && <pre className="mt-3 overflow-x-auto whitespace-pre-wrap break-all rounded-lg border border-border bg-panel-2 px-3 py-2 font-mono ui-text-12.5 text-fg">{o.code}</pre>}
       {o.sessions && <SessionList sessions={o.sessions} />}
       {o.unpushed && <UnpushedBox view={o.unpushed} />}
     </ConfirmDialog>
@@ -53,7 +53,7 @@ function OpenConfirm({ pending }: { pending: PendingConfirm }) {
 /** Uncommitted files and unpushed commits the archive would take (X55). */
 function UnpushedBox({ view }: { view: UnpushedView }) {
   return (
-    <div role="group" aria-label={view.heading} className="mt-3 flex flex-col gap-2 rounded-lg border border-[#4a3b17] bg-[#2a2210] px-3 py-2.5">
+    <div role="group" aria-label={view.heading} className="mt-3 flex flex-col gap-2 rounded-lg border border-warn-border bg-warn-bg px-3 py-2.5">
       <span className="flex items-center gap-2 ui-text-12.5 font-medium text-blocked">
         <ShieldAlert size={14} />
         {view.heading}
@@ -78,7 +78,7 @@ function UnpushedBox({ view }: { view: UnpushedView }) {
 /** The sessions a bulk archive takes, each with its note (X106). */
 function SessionList({ sessions }: { sessions: BulkSession[] }) {
   return (
-    <ul aria-label="Sessions" className="mt-3 flex max-h-[260px] flex-col overflow-y-auto rounded-md border border-border bg-[#1a1a1a]">
+    <ul aria-label="Sessions" className="mt-3 flex max-h-[260px] flex-col overflow-y-auto rounded-md border border-border bg-panel-2">
       {sessions.map((x, i) => (
         <li key={i} className={cx("flex h-8 shrink-0 items-center gap-2.5 border-border px-3", i > 0 && "border-t")}>
           <span className="flex w-[15px] shrink-0 justify-center">{x.state && x.state !== "idle" && <StateGlyph state={x.state} size={15} />}</span>
