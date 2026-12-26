@@ -291,6 +291,9 @@ pub fn stage_design(design: &Path, folder: &Path) -> Result<Staged> {
     }
     for part in ["pages", "assets", "system"] {
         copy_tree(&design.join(part), &next.join(part))?;
+        if part == "pages" {
+            hold_design_copy();
+        }
     }
     if !there() {
         remove_tree(&next)?;
@@ -298,6 +301,25 @@ pub fn stage_design(design: &Path, folder: &Path) -> Result<Staged> {
     }
     let version = design_version(&next);
     Ok(Staged { next, version })
+}
+
+/// For tests: part way through a design's copy, its pages copied and the
+/// rest not, while the file `MOONLET_TEST_HOLD_REF_COPY` names is there,
+/// the copy waits (a minute at most). It writes `held` into the file first,
+/// so the test knows.
+fn hold_design_copy() {
+    let Some(hold) = std::env::var_os("MOONLET_TEST_HOLD_REF_COPY").map(PathBuf::from) else {
+        return;
+    };
+    if !hold.exists() || std::fs::write(&hold, "held").is_err() {
+        return;
+    }
+    for _ in 0..600 {
+        if !hold.exists() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 /// Puts a staged copy in place of what `folder` held.
