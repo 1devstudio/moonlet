@@ -2009,8 +2009,10 @@ pub fn write_team(shared: &Path, text: &str, day: &str) -> Result<()> {
 /// kept: with team sync on, the history is the central host's alone (X127).
 pub fn write_team_keeping(shared: &Path, text: &str, night: Option<&str>) -> Result<()> {
     short_enough(text)?;
-    if let Some(day) = night {
-        keep_team_night(shared, day)?;
+    match night {
+        Some(day) => keep_team_night(shared, day)?,
+        // One that is not text is left as it is.
+        None => drop(shared_text_or_none(shared, TEAM)?),
     }
     write_shared(shared, TEAM, text)
 }
@@ -3513,6 +3515,22 @@ mod tests {
         assert!(told.contains(&format!("MEMORY.md:\n> {note}")) || told.contains(&format!("MEMORY.md:\n{note}")), "{told}");
         assert_eq!(told.matches(note).count(), 2, "{told}");
         assert!(!told.contains("GOOD-LINE"));
+    }
+
+    /// X133, X127: a save that keeps no night, as with team sync on a member,
+    /// does not replace a TEAM.md that is not text either, and keeps no
+    /// night of one that is.
+    #[test]
+    fn a_team_file_that_is_not_text_is_not_replaced_by_a_save_that_keeps_no_night() {
+        let (_root, _dir, shared) = folders();
+        std::fs::write(shared.join("TEAM.md"), BAD).unwrap();
+        assert!(write_team_keeping(&shared, "- Mine\n", None).is_err());
+        assert_eq!(std::fs::read(shared.join("TEAM.md")).unwrap(), BAD);
+
+        std::fs::write(shared.join("TEAM.md"), "- Ours\n").unwrap();
+        write_team_keeping(&shared, "- Mine\n", None).unwrap();
+        assert_eq!(std::fs::read_to_string(shared.join("TEAM.md")).unwrap(), "- Mine\n");
+        assert!(!shared.join("history").exists());
     }
 
     /// X133: a file over 1 MB is refused with its true reason, whoever
