@@ -94,7 +94,7 @@ function PageRow({ p, now, selected, failed, onOpen }: { p: WikiPage; now: numbe
       e.currentTarget.focus();
       onOpen();
     }}>
-      <bdi className={cx("min-w-0 flex-1 truncate ui-text-13.5", selected ? "text-fg" : "text-[#cfcfcf]")}>{title}</bdi>
+      <bdi className={cx("min-w-0 flex-1 truncate ui-text-13.5", selected ? "text-fg" : "text-fg-soft")}>{title}</bdi>
       {failed && (
         <span className="shrink-0 text-error" aria-hidden="true">
           <AlertTriangle size={12} />

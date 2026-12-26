@@ -17,7 +17,7 @@ export function WorkspaceMark({ name, color, size }: { name: string; color: Work
   return (
     <span
       aria-hidden
-      className="flex shrink-0 items-center justify-center font-bold text-[#121212]"
+      className="flex shrink-0 items-center justify-center font-bold text-on-fill"
       style={{ width: size, height: size, borderRadius: Math.round(size * 0.28), background: colorHex(color), fontSize: Math.round(size * 0.6) }}
     >
       {workspaceInitial(name)}
@@ -110,7 +110,7 @@ export function WorkspaceSwitcher() {
                       setOpen(false);
                       switchWorkspace({ host: r.host, id: r.ws.id, account: r.account });
                     }}
-                    className={cx("flex w-full items-center gap-2.5 rounded-lg px-2 py-[7px] text-left hover:bg-hover", isCur && "bg-[#222]")}
+                    className={cx("flex w-full items-center gap-2.5 rounded-lg px-2 py-[7px] text-left hover:bg-hover", isCur && "bg-hover")}
                   >
                     <WorkspaceMark name={r.ws.name} color={r.ws.color} size={26} />
                     <span className="flex min-w-0 flex-1 flex-col gap-px">

@@ -1344,7 +1344,7 @@ function OverviewTile({
 const BAR_TONES: Record<Bar["tone"], { box: string; dot: string }> = {
   orange: { box: "bg-accent/[0.08]", dot: "bg-accent" },
   red: { box: "bg-error/[0.08]", dot: "bg-error" },
-  yellow: { box: "bg-[rgba(242,201,76,0.10)]", dot: "bg-[#f2c94c]" },
+  yellow: { box: "bg-blocked-tint", dot: "bg-blocked" },
   grey: { box: "bg-panel-2", dot: "bg-idle" },
   blue: { box: "bg-preview/[0.12]", dot: "bg-preview" },
 };
