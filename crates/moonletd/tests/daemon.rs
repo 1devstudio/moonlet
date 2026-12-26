@@ -3761,6 +3761,46 @@ async fn until_contains(read: impl Fn() -> String, needle: &str) -> String {
     read()
 }
 
+/// X65: a page that cannot be read is said to the client with no path, as
+/// the did-not-load bar shows it; the daemon's log has the whole cause.
+#[tokio::test]
+async fn a_page_that_cannot_be_read_is_logged_with_its_cause_and_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = TestDaemon::start().await;
+    let mut c = d.client().await;
+    let ws: moonlet_proto::types::Workspace =
+        c.request(methods::WORKSPACE_CREATE, serde_json::json!({"name": "1devstudio", "color": "clay"})).await.unwrap();
+    let _: serde_json::Value = c
+        .request(
+            methods::DESIGN_SYSTEM_CREATE,
+            serde_json::json!({"workspace": ws.id, "name": "moonlet desktop", "sources": [], "agent": false}),
+        )
+        .await
+        .unwrap();
+    let design = d.home.path().join("design").join(&ws.id).join("designs/settings-page");
+    std::fs::create_dir_all(design.join("pages")).unwrap();
+    std::fs::write(design.join("design.toml"), "name = \"Settings page\"\nsystem = \"moonlet-desktop\"\n").unwrap();
+    let page = design.join("pages/index.html");
+    std::fs::write(&page, "<main>Settings</main>\n").unwrap();
+    std::fs::set_permissions(&page, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let err = c
+        .request::<_, serde_json::Value>(
+            methods::DESIGN_PAGE,
+            serde_json::json!({"workspace": ws.id, "slug": "settings-page", "page": "index"}),
+        )
+        .await
+        .unwrap_err();
+    // The whole of it: no folder of the home or of the design.
+    assert_eq!(err.to_string(), "unreadable: the file cannot be read");
+
+    let log = d.home.path().join("logs/moonletd.log");
+    let log = until_contains(move || std::fs::read_to_string(&log).unwrap_or_default(), "cannot read a design's page").await;
+    let line = log.lines().find(|l| l.contains("cannot read a design's page")).expect("the read is not logged");
+    assert!(line.contains("cannot read settings-page/pages/index.html in /"), "{line}");
+    assert!(line.contains(&format!("/design/{}/designs: Permission denied", ws.id)), "{line}");
+}
+
 /// A design's agent starts in the permission mode the app sends, its
 /// default mode for new Claude sessions; a mode Claude does not know is
 /// refused before the design is made.
