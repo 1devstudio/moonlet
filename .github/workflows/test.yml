@@ -10,27 +10,28 @@
 #
 # A stack of pull requests saves Macs. `plan` picks a mode for each run:
 #   full  every job. A pull request into main, the top of a stack (no open
-#         pull request is based on its branch), one labelled full-ci, a push
-#         to main, a manual run.
+#         pull request is based on its branch), a push to main, a manual run.
 #   lite  the Linux jobs only: a lower pull request of a stack.
-#   none  nothing: an edit that keeps the base, or a label other than full-ci.
-# Retargeting a pull request, or labelling it full-ci, runs it again. A pull
-# request that becomes the top because the one above it closed has no event of
-# its own: label it full-ci or push to it.
+#
+# Runs start as GitHub starts them by default, on pushes to main, and by hand.
+# Editing or labelling a pull request starts none: GitHub judges the required
+# checks by the workflow's latest run on a commit, so a later run without them
+# would block the pull request. `gh workflow run test.yml --ref <branch>`
+# forces the Mac tests; it tests the branch head, not its merge with the base.
+# A base change without a push starts no run either, so the pull request keeps
+# `check without Mac tests` until a push or a manual run.
 #
 # The ruleset requires two checks, `check` and `linux-install`. GitHub counts
-# a skipped job as passing, so neither name may come from a run that skips the
-# job. Their jobs, `gate` and `install-script`, have other ids and take the
-# name from an expression, which GitHub leaves unevaluated on a skipped job.
-# `gate` is `check` only in full mode (and when `plan` fails), and passes only
-# when `plan`, `js` and every `rust` shard have; otherwise it is
-# `check without Mac tests`. `install-script` is `linux-install` in every mode
-# that runs it.
+# a skipped job as passing, so neither name may come from a skipped job. Their
+# jobs, `gate` and `install-script`, have other ids and take the name from an
+# expression, which GitHub leaves unevaluated on a skipped job. `gate` is
+# `check` in full mode (and when `plan` fails), and passes only when `plan`,
+# `js` and every `rust` shard have; in lite mode it is
+# `check without Mac tests`. `install-script` is `linux-install` when it runs.
 name: test
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
   push:
     branches: [main]
   workflow_dispatch:
@@ -39,19 +40,9 @@ permissions:
   contents: read
 
 # A pull request's newer push cancels its older run; every push to main gets
-# its own run, never cancelled or replaced by the next merge. A run that will
-# do nothing (mode none) has a group of its own, so it cancels no real run.
+# its own run, never cancelled or replaced by the next merge.
 concurrency:
-  group: >-
-    test-${{
-      (github.event_name == 'pull_request' &&
-        ((github.event.action == 'edited' && !github.event.changes.base) ||
-        ((github.event.action == 'labeled' || github.event.action == 'unlabeled') &&
-        github.event.label.name != 'full-ci')))
-      && format('noop-{0}', github.ref)
-      || github.event_name == 'push' && github.sha
-      || github.ref
-    }}
+  group: test-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: true
 
 # Actions are pinned to commits, as in release.yml.
@@ -72,9 +63,6 @@ jobs:
           REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
           ACTION: ${{ github.event.action }}
-          BASE_CHANGED: ${{ !!github.event.changes.base }}
-          LABEL_IS_FULL_CI: ${{ github.event.label.name == 'full-ci' }}
-          HAS_FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
           BASE_REF: ${{ github.base_ref }}
           HEAD_REF: ${{ github.head_ref }}
         run: |
@@ -85,16 +73,7 @@ jobs:
           }
 
           [ "$EVENT" = pull_request ] || decide full "a $EVENT run."
-          if [ "$ACTION" = edited ] && [ "$BASE_CHANGED" != true ]; then
-            decide none "an edit that keeps the base."
-          fi
-          case "$ACTION" in
-            labeled | unlabeled)
-              [ "$LABEL_IS_FULL_CI" = true ] || decide none "a label other than full-ci."
-              ;;
-          esac
           [ "$BASE_REF" != main ] || decide full "the base is main."
-          [ "$HAS_FULL_CI" != true ] || decide full "labelled full-ci."
 
           # A new stack opens its pull requests one by one: give the one
           # above this time to appear.
@@ -111,7 +90,8 @@ jobs:
   # Typechecks and the Vitest suites.
   js:
     needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.mode != 'none' }}
+    # Also when `plan` failed.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -135,7 +115,7 @@ jobs:
     name: rust (${{ matrix.shard }}/4)
     needs: plan
     # Also when `plan` failed and left no mode.
-    if: ${{ !cancelled() && needs.plan.outputs.mode != 'lite' && needs.plan.outputs.mode != 'none' }}
+    if: ${{ !cancelled() && needs.plan.outputs.mode != 'lite' }}
     runs-on: macos-15
     strategy:
       fail-fast: false
@@ -199,8 +179,8 @@ jobs:
   # The required check. Its id is not `check`, so that no fallback for its
   # name can ever be the required one.
   gate:
-    name: ${{ (needs.plan.outputs.mode == 'lite' || needs.plan.outputs.mode == 'none') && 'check without Mac tests' || 'check' }}
-    if: ${{ always() && needs.plan.outputs.mode != 'none' }}
+    name: ${{ needs.plan.outputs.mode == 'lite' && 'check without Mac tests' || 'check' }}
+    if: always()
     needs: [plan, js, rust]
     runs-on: ubuntu-latest
     steps:
@@ -224,9 +204,9 @@ jobs:
   # download, an update that keeps a session (the unit follows the new
   # daemon), uninstall. Debug builds stand in for the release's static ones.
   install-script:
-    name: ${{ needs.plan.outputs.mode == 'none' && 'linux-install not run' || 'linux-install' }}
+    name: ${{ needs.plan.result == 'skipped' && 'linux-install not run' || 'linux-install' }}
     needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.mode != 'none' }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
