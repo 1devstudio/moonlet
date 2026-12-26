@@ -342,6 +342,44 @@ async fn a_team_purge_of_one_file_leaves_every_host_and_the_team_folder_keeps_sy
     assert!(!log.contains("keeps no days' copies"), "the central host's team round failed on a purge");
 }
 
+/// The files under `dir` that hold `words`.
+fn holding(dir: &std::path::Path, words: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = e.path();
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            found.extend(holding(&path, words));
+        } else if std::fs::read(&path).is_ok_and(|b| b.windows(words.len()).any(|w| w == words.as_bytes())) {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// X142 12 for the team folder: the Air is away while the central host
+/// purges one of Mira's notes and turns team sync off. Back, it carries the
+/// purge out, though it lists Mira no more: the note leaves her folder there
+/// and everything the Air keeps of it. Her other note stays.
+#[tokio::test]
+async fn a_mac_away_for_a_team_purge_and_off_carries_it_out_once_it_is_back() {
+    let (mini, book, mut air, mira) = account(ROUNDS_EVERY_200_MS).await;
+    put(&book, &mira, "notes/secret.md", "# never to be kept\n");
+    put(&book, &mira, "notes/plain.md", "# Plain\n");
+    within(GOES_ROUND_WITHIN, "the notes on the Air", || async { ["notes/secret.md", "notes/plain.md"].iter().all(|n| text(&air, &mira, n).is_some()) }).await;
+    air.stop();
+    let path = format!("{}/notes/secret.md", mira.id);
+    let _: Value = mini.call("team.purge_folder", json!({ "kind": "team", "workspace": mira.workspace, "path": path })).await;
+    let _: Value = mini.call("team.set_sync", json!({ "workspace": mira.workspace, "enabled": false })).await;
+    for (d, host) in [(&mini, "the central host"), (&book, "the MacBook")] {
+        within(GOES_ROUND_WITHIN, &format!("the note gone from {host}"), || async { holding(d.home.path(), "never to be kept").is_empty() }).await;
+    }
+    air.restart().await;
+    within(GOES_ROUND_WITHIN, "the note gone from the Air", || async { holding(air.home.path(), "never to be kept").is_empty() }).await;
+    let team: Vec<Teammate> = air.call("team.list", json!({})).await;
+    assert_eq!(team, []);
+    assert_eq!(text(&air, &mira, "notes/plain.md").as_deref(), Some("# Plain\n"));
+}
+
 /// X127 (Marvin a1289): the Air has no teammate in workspace Lab, and has
 /// received only one file of its team folder, `TEAM.md` written on the
 /// MacBook. It shows Lab's team as synced and available, with the shared
