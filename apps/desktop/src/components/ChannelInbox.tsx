@@ -3,6 +3,7 @@
 
 import { ChevronRight, FileText, Inbox } from "lucide-react";
 import { useState } from "react";
+import { askText } from "../lib/askText";
 import { postActions } from "../lib/channelFeed";
 import { digestLines, digestSpend, inboxGroups } from "../lib/channelInbox";
 import { answerPermission, answerPost, channelsOf, decidePost, openChannel, openInbox, useChannels } from "../lib/channelStore";
@@ -156,7 +157,7 @@ function InboxAsk({ host, p, team }: { host: string; p: ChannelPermission; team:
         </>
       }
     >
-      Approve <code className="selectable whitespace-pre-wrap break-all font-mono ui-text-12">{p.ask.summary}</code> for {p.task ?? p.session_name}
+      Approve <code className="selectable whitespace-pre-wrap break-all font-mono ui-text-12">{askText(p.ask)}</code> for {p.task ?? p.session_name}
       {p.ask.reason && !p.ask.summary.endsWith(p.ask.reason) && <div className="pt-1 ui-text-12.5 text-muted">{p.ask.reason}</div>}
     </InboxLine>
   );

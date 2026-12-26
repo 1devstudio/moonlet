@@ -29,8 +29,8 @@ export const boardColumn = (t: Pick<Task, "column">): Column => (t.column === "o
 
 /** Where a task no board has would stand. */
 const COLUMN: Record<WorkState, Column> = { waiting: "todo", ready: "todo", claimed: "in_progress", blocked: "in_progress", failed: "in_progress", completed: "done", canceled: "done" };
-/** Work states a board's own state already tells. */
-const PLAIN: WorkState[] = ["ready", "claimed", "completed"];
+/** Whether a task in `column` already tells its work state. */
+const told = (state: WorkState, column: Column) => state === "ready" || (state === "claimed" && column !== "todo") || state === "completed";
 
 /** The panel's Tasks: each with its owner and both states, and how many are done. */
 export function channelTaskList(rows: readonly ChannelTaskRow[], tasks: readonly Task[], nameOf: (id: string) => string): { summary: string; rows: ChannelTaskLine[] } {
@@ -42,6 +42,7 @@ export function channelTaskList(rows: readonly ChannelTaskRow[], tasks: readonly
       const waits = (r.after ?? []).filter((id) => !over(id)).map(keyOf);
       const work = r.state === "blocked" ? "Blocked: awaiting you" : r.state === "waiting" && waits.length ? `Waits for ${waits.join(", ")}` : WORK[r.state];
       const known = tasks.find((t) => taskId(t) === r.id);
+      const column = known ? boardColumn(known) : COLUMN[r.state];
       return {
         id: r.id,
         key: r.key,
@@ -51,9 +52,9 @@ export function channelTaskList(rows: readonly ChannelTaskRow[], tasks: readonly
         work,
         board: boardState(known),
         needsYou: r.state === "blocked",
-        column: known ? boardColumn(known) : COLUMN[r.state],
+        column,
         done: r.state === "completed",
-        line: PLAIN.includes(r.state) ? null : work,
+        line: told(r.state, column) ? null : work,
       };
     }),
   };

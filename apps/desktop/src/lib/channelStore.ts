@@ -23,13 +23,15 @@ interface ChannelsState {
   pinned: Record<string, ChannelPinned>;
   /** The Inbox, when the main area shows it in place of a channel. */
   inbox: { host: string; workspace: string } | null;
+  /** Who is in a channel while a change of it is on its way, by `host:channel`. */
+  members: Record<string, string[]>;
   /** The latest digest of each workspace, by `host:workspace`. */
   digests: Record<string, ChannelDigest | null>;
 }
 
 // One store per page, as `store.ts`'s: a hot-reloaded copy would be empty.
 const g = globalThis as { __moonletChannels?: ReturnType<typeof makeChannels> };
-const makeChannels = () => create<ChannelsState>(() => ({ rows: {}, open: null, posts: {}, waiting: {}, pinned: {}, inbox: null, digests: {} }));
+const makeChannels = () => create<ChannelsState>(() => ({ rows: {}, open: null, posts: {}, waiting: {}, pinned: {}, inbox: null, members: {}, digests: {} }));
 export const useChannels = (g.__moonletChannels ??= makeChannels());
 
 /** How many posts opening a channel reads. */
@@ -279,9 +281,30 @@ export async function setGoal(host: string, id: string, goal: string): Promise<b
   }
 }
 
-/** Sets who is in a channel: invites the new ones, removes the dropped ones (X146). */
-export async function setTeammates(host: string, id: string, teammates: string[]) {
-  await rpc(host, M.channelUpdate, { id, teammates }).catch(errorToast);
+/** The last change of who is in a channel, by channel, while one is on its way. */
+const changing = new Map<string, Promise<void>>();
+
+const NOBODY: string[] = [];
+/** Who is in a channel, with what was just checked or unchecked. */
+export const membersOf = (s: ChannelsState, host: string, id: string): readonly string[] => s.members[`${host}:${id}`] ?? channelsOf(s, host).find((c) => c.id === id)?.teammates ?? NOBODY;
+
+/** Invites `mate` to a channel, or takes them out (X146). The daemon takes the whole list, so each change builds on the one before it, not on what the daemon last said. */
+export function inviteTeammate(host: string, id: string, mate: string, on: boolean) {
+  const key = `${host}:${id}`;
+  const others = membersOf(useChannels.getState(), host, id).filter((m) => m !== mate);
+  const teammates = on ? [...others, mate] : others;
+  useChannels.setState((s) => ({ members: { ...s.members, [key]: teammates } }));
+  const change: Promise<void> = (changing.get(key) ?? Promise.resolve())
+    .then(() => rpc(host, M.channelUpdate, { id, teammates }))
+    .catch(errorToast)
+    .then(async () => {
+      if (changing.get(key) !== change) return;
+      changing.delete(key);
+      await loadChannels(host);
+      if (changing.has(key)) return;
+      useChannels.setState(({ members: { [key]: _, ...members } }) => ({ members }));
+    });
+  changing.set(key, change);
 }
 
 /** The summary closing channel `id` would save: moonlet's draft, or `rewriteWith`'s rewrite of it; null on an error, which it shows. */

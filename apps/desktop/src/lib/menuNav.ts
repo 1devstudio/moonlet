@@ -22,8 +22,9 @@ export function moveActive(items: readonly NavItem[], current: number | null, by
   return null;
 }
 
-/** The item active when a searchable menu opens (its checked one, else the first), or once its search changes (the first match). */
-export function firstActive(items: readonly NavItem[], why: "open" | "search"): number | null {
+/** The item active when a searchable menu opens (its checked one, else the first), or once its search changes (the first match). None while `idle`: a menu whose items must not be picked by a stray ↵. */
+export function firstActive(items: readonly NavItem[], why: "open" | "search" | "idle"): number | null {
+  if (why === "idle") return null;
   const checked = why === "open" ? items.findIndex((it) => selectable(it) && it.checked) : -1;
   return checked >= 0 ? checked : moveActive(items, null, 1);
 }

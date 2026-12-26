@@ -5,11 +5,11 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { attachable, fileSize } from "../lib/channelAttach";
 import { type FeedAt, feedScroll } from "../lib/channelCompose";
-import { type FeedFilter, feedItems, foldLabel, handoffLine, postActions, postOutcome } from "../lib/channelFeed";
+import { type FeedFilter, feedItems, foldLabel, handoffLine, justCreated, postActions, postOutcome } from "../lib/channelFeed";
 import { insertMention, mentionAt, mentionRows } from "../lib/channelMention";
 import { agentsLine, taskChip } from "../lib/channelPanel";
 import { summaryBar } from "../lib/channelPinned";
-import { answerPost, channelBoxes, channelsOf, decidePost, loadEarlier, pinnedOf, postsOf, renameChannel, reopenChannel, resumeChannel, sendBox, setTeammates, stopChannel, useChannels } from "../lib/channelStore";
+import { answerPost, channelBoxes, channelsOf, decidePost, inviteTeammate, loadEarlier, membersOf, pinnedOf, postsOf, renameChannel, reopenChannel, resumeChannel, sendBox, stopChannel, useChannels } from "../lib/channelStore";
 import { boardColumn } from "../lib/channelTasks";
 import { taskOwner, WAKE_HINT, wakeTargets } from "../lib/channelWakes";
 import { channelBars, inviteMenu, named, runningLine } from "../lib/channels";
@@ -50,6 +50,7 @@ const day = (at: number) => {
 export function ChannelView({ host, id }: { host: string; id: string }) {
   const c = useChannels((s) => channelsOf(s, host).find((r) => r.id === id));
   const posts = useChannels((s) => postsOf(s, host, id));
+  const invited = useChannels((s) => membersOf(s, host, id));
   const team = useTeam((s) => teamOf(s, host));
   const projects = useStore((s) => s.projects[host]) ?? [];
   const terminals = useStore((s) => s.terminals[host]);
@@ -123,7 +124,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
     archived ? { label: "Reopen", icon: <Archive size={14} />, onSelect: () => void reopenChannel(host, id) } : { label: "Close channel", icon: <Archive size={14} />, onSelect: closing },
   ];
   /** Nobody has said anything yet: only moonlet's own lines. */
-  const fresh = !archived && filter === "all" && posts.length > 0 && posts[0].seq === 1 && posts.every((p) => p.kind === "system");
+  const fresh = !archived && filter === "all" && justCreated(c.last_seq, posts);
   const send = () => {
     setRefused([]);
     void sendBox(host, c);
@@ -150,7 +151,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
   };
   const canSend = !sending && (text.trim() !== "" || held.length > 0);
   const wakesText = [wakes.woken.length ? `Wakes ${wakes.woken.map(nameOf).join(", ")}` : "Wakes nobody", ...wakes.held].join(" · ");
-  const inviteItems = mateItems(team, named(inviteMenu(team, c.workspace, c.projects, projects, c.teammates), mateQuery), (t, on) => void setTeammates(host, id, on ? [...c.teammates, t] : c.teammates.filter((x) => x !== t)), true);
+  const inviteItems = mateItems(team, named(inviteMenu(team, c.workspace, c.projects, projects, invited), mateQuery), (t, on) => inviteTeammate(host, id, t, on), true);
   return (
     <div className="flex h-full min-w-0">
       <div className="flex min-w-0 flex-1 flex-col">
@@ -198,7 +199,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
               width={288}
               align="right"
               items={inviteItems.length ? inviteItems : [{ kind: "label", label: "No teammate matches" }]}
-              search={{ placeholder: "Find a teammate", query: mateQuery, onQuery: setMateQuery }}
+              search={{ placeholder: "Find a teammate", query: mateQuery, onQuery: setMateQuery, idle: true }}
               footer={[{ label: "Hire a teammate…", icon: <Plus size={14} className="shrink-0 text-muted" />, onSelect: () => useStore.setState({ dialog: { kind: "hire", host, workspace: c.workspace } }) }]}
               note={`Checked teammates are in #${c.slug}. Uncheck to remove.`}
               trigger={(open) => (
@@ -275,7 +276,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                   Show earlier posts
                 </Button>
               )}
-              {items.length === 0 && !asks.length && <div className="py-10 text-center ui-text-13 text-faint">{filter === "all" ? "No posts yet." : `No ${filter} yet.`}</div>}
+              {items.length === 0 && !asks.length && !fresh && <div className="py-10 text-center ui-text-13 text-faint">{filter === "all" ? "No posts yet." : `No ${filter} yet.`}</div>}
               {items.map((item, i) => {
                 if (item.kind === "day")
                   return (

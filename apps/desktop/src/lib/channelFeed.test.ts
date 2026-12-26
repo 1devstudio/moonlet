@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { feedItems, filterNote, foldLabel, handoffLine, markMentions, postActions, postOutcome, shortWhen } from "./channelFeed";
+import { feedItems, filterNote, foldLabel, handoffLine, justCreated, markMentions, postActions, postOutcome, shortWhen } from "./channelFeed";
 import type { Post } from "./protocol";
 
 const post = (seq: number, kind: Post["kind"], who: string | null, at: number): Post => ({
@@ -79,6 +79,25 @@ describe("a channel's feed (X146)", () => {
     // The longest name wins, and a name's own signs are only text.
     expect(markMentions("<p>@Bob Lee @C.</p>", ["Bob", "Bob Lee", "C."])).toBe('<p><span class="channel-mention">@Bob Lee</span> <span class="channel-mention">@C.</span></p>');
     expect(markMentions("<p>@Bob</p>", [])).toBe("<p>@Bob</p>");
+    // Only A to Z match in any case, as the daemon compares.
+    expect(markMentions("<p>@émile @Émile @ÉMILE</p>", ["Émile"])).toBe('<p>@émile <span class="channel-mention">@Émile</span> <span class="channel-mention">@ÉMILE</span></p>');
+  });
+
+  it("never writes into a tag whose title holds < and >", () => {
+    // WebKit before Safari 26 leaves them as they are in an attribute.
+    const link = '<p><a href="https://x.y" title="></a> @Bob <img src=x onerror=alert(1)>">a link</a></p>';
+    expect(markMentions(link, ["Bob"])).toBe(link);
+    expect(markMentions(`${link}<p>@Bob</p>`, ["Bob"])).toBe(`${link}<p><span class="channel-mention">@Bob</span></p>`);
+  });
+
+  it("a channel nobody has written in yet", () => {
+    const notice = { ...post(1, "system", null, 1), author: { kind: "moonlet" } } as Post;
+    expect(justCreated(0, [])).toBe(true);
+    expect(justCreated(1, [notice])).toBe(true);
+    // Not read yet, written in, or only its latest notices are read.
+    expect(justCreated(4, [])).toBe(false);
+    expect(justCreated(2, [notice, post(2, "message", null, 2)])).toBe(false);
+    expect(justCreated(140, [{ ...notice, seq: 140 }])).toBe(false);
   });
 
   it("when something happened, as short as it can be said", () => {

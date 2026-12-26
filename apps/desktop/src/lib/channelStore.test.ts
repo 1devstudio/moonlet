@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { openAttachedFile, rpc } from "./daemon";
 import { errorToast, toast } from "./store";
-import { answerPermission, answerPost, channelBoxes, channelPageShown, channelsOf, createChannel, decidePost, loadChannels, loadEarlier, markChannelRead, openAttachment, openChannel, openInbox, pinnedOf, postsOf, renameChannel, sendBox, sendPost, setGoal, startChannels, useChannels, waitingOf } from "./channelStore";
+import { answerPermission, answerPost, channelBoxes, channelPageShown, channelsOf, inviteTeammate, membersOf, createChannel, decidePost, loadChannels, loadEarlier, markChannelRead, openAttachment, openChannel, openInbox, pinnedOf, postsOf, renameChannel, sendBox, sendPost, setGoal, startChannels, useChannels, waitingOf } from "./channelStore";
 
 /** What the daemon answers, by method. */
 const answers = vi.hoisted(() => ({}) as Record<string, (params: unknown) => unknown>);
@@ -328,5 +328,30 @@ describe("the channels the app keeps (X146)", () => {
       throw new Error("not connected");
     };
     expect(await setGoal("local", "c1", "Find tasks by key.")).toBe(false);
+  });
+
+  it("teammates checked one after the other in Invite all stay in the channel", async () => {
+    let inIt = ["bob"];
+    answers["channel.list"] = () => [{ id: "inv", state: "active", teammates: inIt, last_seq: 0 }];
+    answers["channel.update"] = (params) => void (inIt = (params as { teammates: string[] }).teammates);
+    await loadChannels("local");
+    const shown = () => membersOf(useChannels.getState(), "local", "inv");
+    // No answer from the daemon between the two.
+    inviteTeammate("local", "inv", "noa", true);
+    inviteTeammate("local", "inv", "ida", true);
+    expect(shown()).toEqual(["bob", "noa", "ida"]);
+    await settle();
+    await settle();
+    expect(inIt).toEqual(["bob", "noa", "ida"]);
+    expect(shown()).toEqual(["bob", "noa", "ida"]);
+    // A refused one is taken back.
+    answers["channel.update"] = () => {
+      throw new Error("no");
+    };
+    inviteTeammate("local", "inv", "bob", false);
+    expect(shown()).toEqual(["noa", "ida"]);
+    await settle();
+    await settle();
+    expect(shown()).toEqual(["bob", "noa", "ida"]);
   });
 });

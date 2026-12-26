@@ -156,7 +156,7 @@ export function Menu({
   side?: "bottom" | "top";
   width?: number;
   /** A search box above the items; the caller filters `items` by `query`. */
-  search?: { placeholder: string; query: string; onQuery: (q: string) => void };
+  search?: { placeholder: string; query: string; onQuery: (q: string) => void; /** No item is active until something is typed. */ idle?: boolean };
   /** Items below the list, outside its scrolling: the board switcher's New board and Manage. */
   footer?: MenuItem[];
   /** A line of explanation at the menu's bottom. */
@@ -188,7 +188,7 @@ export function Menu({
     const opening = open && !wasOpen.current;
     wasOpen.current = open;
     if (!open || !search) return activate(null);
-    activate(firstActive(all, opening ? "open" : "search"));
+    activate(firstActive(all, search.idle && !search.query ? "idle" : opening ? "open" : "search"));
   }, [open, query]);
   // Items that change while the menu is open keep the active one where it went.
   const now = open ? sameItem(all, active, activeLabel.current) : null;

@@ -70,4 +70,15 @@ describe("a channel's tasks (X146)", () => {
     // Shipped, whatever the board still says.
     expect(one("completed", "in_review")).toEqual(["in_review", true, null]);
   });
+
+  it("a task's line says its work state when the board does not tell it", () => {
+    const board = (column: string) => [{ connection: "linear:acme", key: "SAN-14", column, tracker: { state: "x" } }] as unknown as Parameters<typeof channelTaskList>[1];
+    const line = (state: string, column: string) => channelTaskList([{ id: "linear:acme SAN-14", key: "SAN-14", title: "Render tables", owner: "bob", state }] as unknown as Parameters<typeof channelTaskList>[0], board(column), (id) => id).rows[0].line;
+    expect(line("claimed", "todo")).toBe("Claimed");
+    expect(line("claimed", "in_progress")).toBe(null);
+    expect(line("claimed", "in_review")).toBe(null);
+    // The finished ones have their own fold.
+    expect(line("completed", "in_progress")).toBe(null);
+    expect(line("ready", "todo")).toBe(null);
+  });
 });

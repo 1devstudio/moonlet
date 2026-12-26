@@ -1,9 +1,10 @@
 // Channels on the phone (X147): the Channels section of Sessions. What a
 // row says comes from the desktop's `lib/channels`; this adds what only the
 // phone decides.
+import { askText } from "@desktop/lib/askText";
 import { attachable, fileSize } from "@desktop/lib/channelAttach";
 import { channelRowView, inviteMenu, sidebarChannels } from "@desktop/lib/channels";
-import type { PermissionAsk, ChannelPermission, ChannelPinned, ChannelRow, Post, PostKind, Project, Teammate } from "@desktop/lib/protocol";
+import type { ChannelPermission, ChannelPinned, ChannelRow, Post, PostKind, Project, Teammate } from "@desktop/lib/protocol";
 import type { Task } from "@desktop/lib/tasks";
 import { type WorkspaceRef, isShown } from "@desktop/lib/workspaces";
 
@@ -97,16 +98,11 @@ export function summaryRow(p: Pick<ChannelPinned, "goal" | "decisions" | "open" 
     .join(" · ");
 }
 
-/** What `ask` wants to run, whole: its `summary` may be cut. */
-export function askCommand(ask: PermissionAsk): string {
-  const input = ask.input as { command?: unknown } | null;
-  return typeof input?.command === "string" ? input.command : ask.summary;
-}
 
 /** What a task's session waits for the user to allow. */
 export function taskAsk(c: Pick<ChannelRow, "permissions">, session: string | null): (ChannelPermission & { command: string }) | null {
   const p = session ? c.permissions?.find((x) => x.session === session) : undefined;
-  return p ? { ...p, command: askCommand(p.ask) } : null;
+  return p ? { ...p, command: askText(p.ask) } : null;
 }
 
 /** Where a new channel goes: the workspace shown, on its host or, while that is away, another of its account. Null under All workspaces. */

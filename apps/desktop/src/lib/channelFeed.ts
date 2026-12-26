@@ -92,17 +92,26 @@ const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;")
 /** Rendered Markdown `html` with each @mention of `names` in its own span, except in code and links. */
 export function markMentions(html: string, names: readonly string[]): string {
   if (names.length === 0) return html;
-  const any = [...names].sort((a, b) => b.length - a.length).map((n) => escapeHtml(n).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  const mention = new RegExp(`(?<![\\p{L}\\p{N}_.@])@(?:${any.join("|")})(?![\\p{L}\\p{N}_])`, "giu");
+  // Only A to Z match in any case, as `mentions` and the daemon compare.
+  const literal = (n: string) => escapeHtml(n).replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/[A-Za-z]/g, (c) => `[${c.toLowerCase()}${c.toUpperCase()}]`);
+  const any = [...names].sort((a, b) => b.length - a.length).map(literal);
+  const mention = new RegExp(`(?<![\\p{Alphabetic}\\p{N}_.@])@(?:${any.join("|")})(?![\\p{Alphabetic}\\p{N}_])`, "gu");
   let inside = 0;
   return html
-    .split(/(<[^>]*>)/)
+    // A tag ends at the > outside its quotes: WebKit before Safari 26 leaves
+    // < and > in an attribute as they are, and a span put there would end it.
+    .split(/(<(?:"[^"]*"|[^">])*>)/)
     .map((part) => {
       const tag = /^<(\/?)(?:code|pre|a)\b/i.exec(part);
       if (tag) inside += tag[1] ? -1 : 1;
       return part.startsWith("<") || inside > 0 ? part : part.replace(mention, '<span class="channel-mention">$&</span>');
     })
     .join("");
+}
+
+/** Whether nobody has written in a channel yet: `posts` holds all it has, and they are only moonlet's own lines. */
+export function justCreated(lastSeq: number, posts: readonly Post[]): boolean {
+  return posts.length === 0 ? lastSeq === 0 : posts[0].seq === 1 && posts.every((p) => p.kind === "system");
 }
 
 /** When something happened, as short as it can be said at `now`: a time today, a weekday this past week, else a date. */
