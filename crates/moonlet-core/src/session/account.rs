@@ -210,6 +210,27 @@ fn teammate_homes(log: &Log, referee: Option<&str>) -> Homes {
         .collect()
 }
 
+/// Each teammate's workspace in `log` (X127): the one the central host
+/// `referee` wrote with its home, whatever any member writes then. Until
+/// it did, the oldest one of the members that claim to be its home; and of
+/// one nobody claims, the oldest.
+fn teammate_workspaces(log: &Log, referee: Option<&str>) -> Map<String, String> {
+    let claims = home_claims(log);
+    let counts = |c: &Change| claims.get(c.id.as_str()).is_none_or(|by| log_owner(&c.stamp.member).is_some_and(|m| by.contains(m)));
+    let text = |v: &Value| team_value(TEAMMATE, "workspace", v)?.as_str().map(String::from);
+    let mut out: Map<String, String> = first_values_where(log, TEAMMATE, "workspace", counts).into_iter().filter_map(|(id, (_, v))| Some((id.to_string(), text(v)?))).collect();
+    let (fixed, _) = latest_where(log, TEAMMATE_HOME, |c| referee.is_some() && log_owner(&c.stamp.member) == referee);
+    for ((id, field), c) in fixed {
+        if let ChangeOp::Set { value, .. } = &c.op
+            && field == "workspace"
+            && let Some(ws) = text(value)
+        {
+            out.insert(id, ws);
+        }
+    }
+    out
+}
+
 /// The members that claim, in a change of their own, to be each
 /// teammate's first home in `log` (X127): a `home` naming its own author,
 /// a member that also wrote the teammate's `hired_at`, as a hire and the
@@ -277,8 +298,17 @@ fn confirm_homes(before: &Log, log: &mut Log, central_here: bool, now: u64) -> V
             Some((id.clone(), first.or(held)?))
         })
         .collect();
+    // Each one's workspace as its host wrote it is fixed with its home.
+    let hosts: Map<&str, &str> = confirmed.iter().map(|(id, host)| (id.as_str(), host.as_str())).collect();
+    let workspaces: Map<String, Value> = first_values_where(log, TEAMMATE, "workspace", |c| hosts.get(c.id.as_str()).is_some_and(|h| log_owner(&c.stamp.member) == Some(*h)))
+        .into_iter()
+        .filter_map(|(id, (_, v))| Some((id.to_string(), team_value(TEAMMATE, "workspace", v)?)))
+        .collect();
     let mut out = Vec::new();
     for (id, host) in confirmed {
+        if let Some(ws) = workspaces.get(&id) {
+            out.push(log.set(now, TEAMMATE_HOME, &id, "workspace", ws.clone()));
+        }
         out.push(log.set(now, TEAMMATE_HOME, &id, "host", json!(host)));
         out.push(log.set(now, TEAMMATE_HOME, &id, "epoch", json!(1)));
     }
@@ -576,8 +606,13 @@ fn team_fields(kind: RecordKind) -> &'static [&'static str] {
 /// For each record of `kind` in `log`, the stamp and value of the oldest
 /// change to its `field`: a field fixed when the record is made.
 fn first_values<'a>(log: &'a Log, kind: RecordKind, field: &str) -> Map<&'a str, (&'a Stamp, &'a Value)> {
+    first_values_where(log, kind, field, |_| true)
+}
+
+/// [`first_values`] of the changes `keep` takes.
+fn first_values_where<'a>(log: &'a Log, kind: RecordKind, field: &str, keep: impl Fn(&Change) -> bool) -> Map<&'a str, (&'a Stamp, &'a Value)> {
     let mut out: Map<&str, (&Stamp, &Value)> = Map::new();
-    for c in log.changes_of(kind) {
+    for c in log.changes_of(kind).filter(|c| keep(c)) {
         let ChangeOp::Set { field: f, value } = &c.op else { continue };
         if f != field {
             continue;
@@ -912,17 +947,18 @@ pub struct RoutineOnLog {
 /// The team in `log` (X127, X132), each value as never set where it does
 /// not fit. A teammate is listed with a `workspace`, a `name` and a `role`
 /// that fit, until it is let go; its `workspace` is the one it was hired
-/// in. Its access counts from its home and the central host
+/// in ([`teammate_workspaces`]). Its access counts from its home and the central host
 /// ([`permission_records`]). A routine is listed with a `name`, a `when`
 /// and a `text` that fit, under the teammate it was made for while that
 /// one is listed, [`crate::routines::ROUTINES_MAX`] at most.
 fn team_in(log: &Log) -> TeamOnLog {
     use moonlet_proto::types::WorkspaceColor;
-    let homes = teammate_homes(log, permission_gate(log).map(|(_, referee)| referee));
+    let referee = permission_gate(log).map(|(_, referee)| referee);
+    let homes = teammate_homes(log, referee);
     let claims = home_claims(log);
     let access = permission_records(log, TEAMMATE_ACCESS);
     let pauses = latest_pauses(log);
-    let workspaces = first_values(log, TEAMMATE, "workspace");
+    let workspaces = teammate_workspaces(log, referee);
     let get = |kind: RecordKind, r: Option<&Record>, f: &str| r.and_then(|r| r.get(f)).and_then(|v| team_value(kind, f, v));
     let text = |kind: RecordKind, r: Option<&Record>, f: &str| get(kind, r, f).and_then(|v| v.as_str().map(String::from));
     let number = |kind: RecordKind, r: Option<&Record>, f: &str| get(kind, r, f).and_then(|v| v.as_u64());
@@ -934,9 +970,8 @@ fn team_in(log: &Log) -> TeamOnLog {
     // never listed.
     for (id, r) in log.records(TEAMMATE).iter().filter(|(id, _)| crate::team::is_team_id(id)) {
         let r = Some(r);
-        let workspace = workspaces.get(id.as_str()).and_then(|(_, v)| team_value(TEAMMATE, "workspace", v));
         let (Some(workspace), Some(name), Some(role)) =
-            (workspace.and_then(|w| w.as_str().map(String::from)), text(TEAMMATE, r, "name"), text(TEAMMATE, r, "role"))
+            (workspaces.get(id).cloned(), text(TEAMMATE, r, "name"), text(TEAMMATE, r, "role"))
         else {
             continue;
         };
@@ -2087,6 +2122,10 @@ impl SessionManager {
                 .filter_map(|(field, value)| Some((team_value(TEAMMATE_ACCESS, &field, &value)?, field)))
                 .map(|(value, field)| log.set(now, TEAMMATE_ACCESS, id, &field, value))
                 .collect();
+            // One the user chose among several claims has none fixed yet.
+            if !now_log.records_where(TEAMMATE_HOME, |c| log_owner(&c.stamp.member) == Some(me)).get(id).is_some_and(|r| r.contains_key("workspace")) {
+                changes.push(log.set(now, TEAMMATE_HOME, id, "workspace", json!(t.workspace)));
+            }
             changes.push(log.set(now, TEAMMATE_HOME, id, "host", json!(to)));
             changes.push(log.set(now, TEAMMATE_HOME, id, "epoch", json!(epoch.max(1) + 1)));
             Ok(changes)
@@ -6391,6 +6430,59 @@ mod tests {
         sync_all(&mini, &book, &air);
         for m in [&mini, &book, &air] {
             assert_eq!(on_log(m, "t1").unwrap().workspace, "ws");
+        }
+    }
+
+    /// X127: a teammate's workspace is its host's own until the central host
+    /// confirms its home, and the central host's record from then on: an
+    /// older change from another member changes nothing on any host, after
+    /// a move too.
+    #[tokio::test]
+    async fn a_teammates_workspace_is_the_one_confirmed_with_its_home() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        let t = now_ms();
+        put(&air, t - 9_000, "teammate", "t1", "workspace", serde_json::json!("other"));
+        hired_by_hand(&book, t, "t1", "ws", "Mira");
+        sync(&air, &book);
+        let waiting = on_log(&book, "t1").unwrap();
+        assert_eq!((waiting.workspace.as_str(), waiting.home), ("ws", None), "not confirmed yet");
+        sync_all(&mini, &book, &air);
+        mini.set_team_sync("ws", true).unwrap();
+        for moved in [false, true] {
+            if moved {
+                mini.move_home("t1", "air", 1).unwrap();
+            }
+            for (m, ms) in [(&air, t - 8_000), (&book, t - 7_000)] {
+                put(m, ms, "teammate", "t1", "workspace", serde_json::json!("other"));
+            }
+            sync_all(&mini, &book, &air);
+            for m in [&mini, &book, &air] {
+                let on = on_log(m, "t1").unwrap();
+                assert_eq!((on.workspace.as_str(), on.home.as_deref()), ("ws", Some(if moved { "air" } else { "book" })));
+            }
+        }
+    }
+
+    /// X127: the same once the user chose the home of a teammate two hosts
+    /// claimed.
+    #[tokio::test]
+    async fn a_home_chosen_among_two_claims_fixes_the_teammates_workspace_too() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        let t = now_ms();
+        hired_by_hand(&book, t, "t1", "ws", "Mira");
+        put(&air, t + 1, "teammate", "t1", "hired_at", serde_json::json!(t + 1));
+        put(&air, t + 1, "teammate_access", "t1", "home", serde_json::json!("air"));
+        let mut both = book.account_changes_for(&mini.account_version());
+        both.extend(air.account_changes_for(&mini.account_version()));
+        mini.apply_account(both);
+        mini.set_team_sync("ws", true).unwrap();
+        mini.move_home("t1", "book", 0).unwrap();
+        sync_all(&mini, &book, &air);
+        put(&air, t - 8_000, "teammate", "t1", "workspace", serde_json::json!("other"));
+        sync_all(&mini, &book, &air);
+        for m in [&mini, &book, &air] {
+            let on = on_log(m, "t1").unwrap();
+            assert_eq!((on.workspace.as_str(), on.home.as_deref()), ("ws", Some("book")));
         }
     }
 
