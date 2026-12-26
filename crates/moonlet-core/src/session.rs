@@ -1800,8 +1800,9 @@ impl SessionManager {
             k.channel == was.id && was.teammates.contains(&k.teammate) && req.teammates.as_ref().is_some_and(|ids| !ids.contains(&k.teammate))
         };
         let starts = self.chat_starts.lock().unwrap_or_else(|e| e.into_inner());
-        self.end_chats(self.team.channel_chats().into_iter().filter(removed).map(|k| k.chat));
+        // Saved first: an edit that is refused ends nothing.
         let c = self.channels.update(&req.id, req.name.as_deref(), req.goal.as_deref(), req.teammates.clone())?;
+        self.end_chats(self.team.channel_chats().into_iter().filter(removed).map(|k| k.chat));
         self.team.end_channel_chats(removed);
         drop(starts);
         if c.slug != was.slug {
@@ -10604,6 +10605,23 @@ done
         assert_eq!(mgr.channel(&c.id).unwrap().teammates, [noa.id]);
         let posts = mgr.channel_read(methods::ChannelRead { id: c.id.clone(), before: None, kinds: vec![], waiting: false, limit: None }).unwrap();
         assert_eq!(posts.last().unwrap().text, "Bob was let go and left the channel.");
+    }
+
+    /// X145: an edit of a channel that is refused, its new name in use,
+    /// changes nothing: the teammate it also takes out stays, its chat too.
+    #[tokio::test]
+    async fn a_refused_edit_of_a_channel_leaves_its_teammates_chats() {
+        let (repo, _home, mgr, _chats) = structured().await;
+        let (bob, c) = bob_and_his_channel(repo.path(), &mgr).await;
+        let other = methods::ChannelCreate { workspace: bob.workspace.clone(), name: "Wiki sync".into(), projects: c.projects.clone(), goal: String::new(), teammates: vec![], task: None };
+        mgr.channel_create(other).unwrap();
+        post(&mgr, &c.id, "@Bob build it");
+        assert_eq!(chat_titles(&mgr), ["Bob · #board-search"]);
+
+        let refused = mgr.channel_update(methods::ChannelUpdate { id: c.id.clone(), name: Some("wiki sync".into()), goal: None, teammates: Some(vec![]) });
+        assert_eq!(refused.unwrap_err().to_string(), "#wiki-sync already exists");
+        assert_eq!(mgr.channel(&c.id).unwrap().teammates, [bob.id]);
+        assert_eq!(chat_titles(&mgr), ["Bob · #board-search"]);
     }
 
     /// X145: a renamed channel says so in its feed, and its teammates post
