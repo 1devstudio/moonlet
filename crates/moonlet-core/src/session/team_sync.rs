@@ -79,11 +79,14 @@ impl SessionManager {
         let names = self.member_names();
         // Turned off, the log still says whose each teammate is: a let go or
         // a move may reach this host together with the switch.
-        let off = |ws: &String| was.contains(ws) && !synced.contains(ws);
+        // Without a word on team sync, as under a new central host, it says
+        // nothing of it: each host keeps those it is the home of as they are.
+        let left = |ws: &String| was.contains(ws) && !synced.contains(ws);
+        let off = |ws: &String| left(ws) && self.folder_turned_off(&crate::synced_store::TEAM, ws);
         let mut rows: Vec<Teammate> = team
             .teammates
             .iter()
-            .filter(|t| synced.contains(&t.workspace) || (off(&t.workspace) && live.contains(&t.workspace)))
+            .filter(|t| synced.contains(&t.workspace) || (off(&t.workspace) && live.contains(&t.workspace) && (t.home.is_some() || t.last_home < 2)))
             .map(|t| {
                 let pair = team.same_name.iter().find_map(|(a, b)| match () {
                     _ if *a == t.id => Some(b.clone()),
@@ -99,10 +102,12 @@ impl SessionManager {
             .collect();
         let _starts = self.chat_starts.lock().unwrap_or_else(|e| e.into_inner());
         let before: Vec<(Teammate, Vec<TerminalId>)> = self.team.list().into_iter().map(|t| (t.clone(), self.chats_of(&t))).collect();
-        // One the log does not hold any more, as when this host left the
-        // account, stays with its home.
-        let unlisted = |t: &Teammate| off(&t.workspace) && t.home.as_ref() == Some(&me) && !self.let_go_on_account(&t.id) && !rows.iter().any(|r| r.id == t.id);
+        // One the log gives no home, or does not hold any more, as when this
+        // host left the account, stays with its home, unless it moved since.
+        let moved = |t: &Teammate| team.teammates.iter().any(|l| l.id == t.id && l.last_home > t.home_epoch);
+        let unlisted = |t: &Teammate| left(&t.workspace) && t.home.as_ref() == Some(&me) && !moved(t) && !self.let_go_on_account(&t.id) && !rows.iter().any(|r| r.id == t.id);
         let kept: Vec<Teammate> = before.iter().map(|(t, _)| t).filter(|t| unlisted(t)).cloned().collect();
+        let stamps = team.teammates.iter().filter(|t| rows.iter().any(|r| r.id == t.id)).map(|t| (t.id.clone(), t.stamps.clone())).collect();
         rows.extend(kept);
         let leaving = self.team.leaving(&synced, &rows, &me);
         let ended: Vec<TerminalId> = before.iter().filter(|(t, _)| leaving.contains(&t.id)).flat_map(|(_, chats)| chats.clone()).collect();
@@ -115,7 +120,6 @@ impl SessionManager {
         for t in before.iter().map(|(t, _)| t).filter(|t| leaving.contains(&t.id) && self.let_go_on_account(&t.id)) {
             self.leave_channels(t);
         }
-        let stamps = team.teammates.into_iter().map(|t| (t.id, t.stamps)).collect();
         match self.team.adopt(synced, rows, stamps, &me) {
             Ok(changed) => changed.then_some((before, me)),
             Err(e) => {
@@ -1366,6 +1370,202 @@ mod tests {
             let t = m.list_team().remove(0);
             assert_eq!((t.connectors, t.paused, t.role.as_str(), t.routines.len()), (vec![], true, "QA lead", 1));
         }
+    }
+
+    /// The account gets a new central host, studio, that was not in it
+    /// before and has no word on team sync: book and air link to it as the
+    /// daemon does, keeping the old one as referee until they have its log.
+    async fn new_central(h: &Hosts) -> (tempfile::TempDir, Arc<SessionManager>) {
+        let (home, studio, _) = host("studio").await;
+        studio.set_central_here(true);
+        studio.referee_permissions(None);
+        studio.name_member("Studio");
+        for m in [&h.book, &h.air] {
+            if m.central_account().as_deref() == Some("mini") {
+                m.set_central_account(None);
+            }
+            studio.apply_account(m.account_changes_for(&studio.account_version()));
+            m.apply_account(studio.account_changes_for(&m.account_version()));
+            m.set_central_account(Some("studio".into()));
+        }
+        sync_with(&studio, h);
+        (home, studio)
+    }
+
+    /// Links book and air to `central`, each with what the others wrote.
+    fn sync_with(central: &SessionManager, h: &Hosts) {
+        for _ in 0..2 {
+            for m in [&h.book, &h.air] {
+                m.apply_account(central.account_changes_for(&m.account_version()));
+                central.apply_account(m.account_changes_for(&central.account_version()));
+                m.sync_team();
+            }
+        }
+    }
+
+    /// X127: under a central host with no word on team sync each host keeps
+    /// the teammates it is the home of as they are: a chat goes on, one that
+    /// waits for the user's confirmation waits on, and the host that hired
+    /// one that moved away does not list it.
+    #[tokio::test]
+    async fn without_a_word_on_team_sync_each_host_keeps_the_teammates_it_is_the_home_of() {
+        let bin = Path::new("/opt/moonlet");
+        for confirmed in [true, false] {
+            let (h, mira, _chat, _chats) = running_on_book().await;
+            h.mini.move_home(&mira.id, "air", 1).unwrap();
+            h.sync();
+            if confirmed {
+                h.air.confirm_teammate_home(&mira.id, 2).unwrap();
+                h.air.teammate_chat(&mira.id, bin).unwrap();
+                wait_until("its agent starts", || starts(&h.air, &mira.id).len() == 1).await;
+            }
+            let (_home, _studio) = new_central(&h).await;
+            assert_eq!((h.book.list_team(), titles(&h.book)), (vec![], vec![]));
+            let t = h.air.list_team().remove(0);
+            assert_eq!((t.id, t.connectors), (mira.id.clone(), vec!["linear".to_string()]));
+            if confirmed {
+                assert_eq!((t.home_wait, t.runs_here, titles(&h.air)), (None, true, vec!["Mira".to_string()]));
+                assert_eq!(starts(&h.air, &mira.id).len(), 1);
+            } else {
+                assert_eq!((t.home_wait, t.runs_here), (Some(HomeWait::Confirm), false));
+                assert_eq!(h.air.teammate_chat(&mira.id, bin).unwrap_err().to_string(), "Mira waits for your confirmation on this Mac");
+                assert!(h.air.confirm_teammate_home(&mira.id, 2).unwrap().runs_here);
+            }
+        }
+    }
+
+    /// X127: a host that hears of a move only as it hears of a central host
+    /// with no word on team sync does not keep the teammate either.
+    #[tokio::test]
+    async fn a_home_that_moved_is_not_kept_by_the_old_one_without_a_word_on_team_sync() {
+        let (h, mira, _chat, _chats) = running_on_book().await;
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        h.air.apply_account(h.mini.account_changes_for(&h.air.account_version()));
+        h.book.set_central_account(Some("studio".into()));
+        h.book.apply_account(h.air.account_changes_for(&h.book.account_version()));
+        assert_eq!((h.book.list_team(), titles(&h.book)), (vec![], vec![]));
+        assert_eq!(h.air.list_team()[0].id, mira.id);
+    }
+
+    /// X127: what the central host before took away stays away under a new
+    /// one: the home kept it with the time of its change, and the log now
+    /// counts an older one.
+    #[tokio::test]
+    async fn access_a_central_host_before_took_away_stays_away_under_a_new_one() {
+        let (h, mira, _chat, _chats) = running_on_book().await;
+        h.mini.update_on_log(&mira.id, &fields(serde_json::json!({ "connectors": [] })), None, None).unwrap();
+        h.sync();
+        let (_home, studio) = new_central(&h).await;
+        studio.set_team_sync(&ws(&h.book), true).unwrap();
+        sync_with(&studio, &h);
+        for m in [&studio, &h.book, &h.air] {
+            let t = m.list_team().remove(0);
+            assert_eq!((t.home.as_deref(), t.home_epoch, t.connectors), (Some("book"), 1, vec![]));
+        }
+    }
+
+    /// X127: a teammate that was moved waits under a new central host for
+    /// the user's choice of a home, and runs nowhere until then. The home
+    /// chosen has a number no home of it had, so no confirmation given
+    /// before fits it, and what was changed on its last home while team sync
+    /// had no word counts.
+    #[tokio::test]
+    async fn a_moved_teammate_waits_for_the_users_choice_under_a_new_central_host() {
+        let (h, mira, _chat, _chats) = running_on_book().await;
+        let bin = Path::new("/opt/moonlet");
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        h.sync();
+        h.air.confirm_teammate_home(&mira.id, 2).unwrap();
+        let (_home, studio) = new_central(&h).await;
+        h.air.update_teammate(TeamUpdate { id: mira.id.clone(), instructions: Some("Review every PR.".into()), ..Default::default() }, bin).unwrap();
+        studio.set_team_sync(&ws(&h.book), true).unwrap();
+        sync_with(&studio, &h);
+        for m in [&studio, &h.book, &h.air] {
+            let t = m.list_team().remove(0);
+            assert_eq!((t.home, t.home_epoch, t.home_wait, t.runs_here), (None, 0, Some(HomeWait::Claims), false));
+            assert_eq!(t.instructions, "Review every PR.");
+            assert_eq!(m.teammate_chat(&mira.id, bin).unwrap_err().to_string(), "two hosts claim Mira: choose its home on the central host");
+        }
+        studio.move_teammate_home(&mira.id, "air", 0).unwrap();
+        sync_with(&studio, &h);
+        let t = h.air.list_team().remove(0);
+        assert_eq!((t.home_epoch, t.home_wait, t.connectors), (3, Some(HomeWait::Confirm), vec!["linear".to_string()]));
+        assert!(h.air.confirm_teammate_home(&mira.id, 3).unwrap().runs_here);
+    }
+
+    /// X127: the home chosen under a new central host for a teammate another
+    /// one gave a home takes the narrower of what that host set before,
+    /// which counts again, and what was set last.
+    #[tokio::test]
+    async fn a_home_chosen_under_a_new_central_host_takes_the_narrower_access() {
+        let (h, mira, _chat, _chats) = running_on_book().await;
+        let bin = Path::new("/opt/moonlet");
+        let wide = TeamUpdate { chat_mode: Some("auto".into()), mode: Some("acceptEdits".into()), connectors: Some(vec!["linear".into(), "notion".into()]), edits_team: Some(true), board_changes: Some(false), max_sessions: Some(0), spend_per_day: Some(5.0), ..Default::default() };
+        h.book.update_teammate(TeamUpdate { id: mira.id.clone(), ..wide }, bin).unwrap();
+        h.sync();
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        let last = serde_json::json!({ "chat_mode": "manual", "mode": "auto", "connectors": ["notion", "slack"], "edits_team": false, "board_changes": true, "max_sessions": 2, "spend_per_day": 0 });
+        h.mini.update_on_log(&mira.id, &fields(last), None, None).unwrap();
+        h.sync();
+        let (_home, studio) = new_central(&h).await;
+        studio.set_team_sync(&ws(&h.book), true).unwrap();
+        sync_with(&studio, &h);
+        studio.move_teammate_home(&mira.id, "book", 0).unwrap();
+        sync_with(&studio, &h);
+        for m in [&studio, &h.book, &h.air] {
+            let t = m.list_team().remove(0);
+            assert_eq!((t.home.as_deref(), t.chat_mode.as_deref(), t.mode.as_deref(), t.connectors), (Some("book"), Some("manual"), Some("acceptEdits"), vec!["notion".to_string()]));
+            assert_eq!((t.edits_team, t.board_changes, t.max_sessions, t.spend_per_day), (false, false, Some(2), Some(5.0)));
+        }
+    }
+
+    /// X127: access taken away while a teammate's home was offline stays away
+    /// though that host hears of it only under a new central host: it does
+    /// not offer what it kept over a later change, whoever's.
+    #[tokio::test]
+    async fn access_a_home_missed_the_change_of_is_not_offered_under_a_new_central_host() {
+        let (h, mira, _chat, _chats) = running_on_book().await;
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        h.sync();
+        h.mini.update_on_log(&mira.id, &fields(serde_json::json!({ "connectors": [] })), None, None).unwrap();
+        h.book.apply_account(h.mini.account_changes_for(&h.book.account_version()));
+        h.air.set_central_account(Some("studio".into()));
+        let (_home, studio) = new_central(&h).await;
+        studio.set_team_sync(&ws(&h.book), true).unwrap();
+        sync_with(&studio, &h);
+        studio.move_teammate_home(&mira.id, "air", 0).unwrap();
+        sync_with(&studio, &h);
+        let t = h.air.list_team().remove(0);
+        assert_eq!((t.home.as_deref(), t.connectors), (Some("air"), vec![]));
+    }
+
+    /// X127: an edit made on a home while team sync was off counts also when
+    /// the home moved before that host heard of team sync again; its access
+    /// does not, then or as that host is chosen again later.
+    #[tokio::test]
+    async fn an_edit_made_while_team_sync_was_off_counts_though_the_home_moved_since() {
+        let h = hosts().await;
+        switch(&h, true);
+        h.sync();
+        let mira = hire(&h.book, "Mira");
+        h.sync();
+        switch(&h, false);
+        h.sync();
+        h.book.update_teammate(TeamUpdate { id: mira.id.clone(), instructions: Some("Review every PR.".into()), edits_team: Some(true), ..Default::default() }, Path::new("/opt/moonlet")).unwrap();
+        switch(&h, true);
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        h.sync();
+        for m in h.all() {
+            let t = m.list_team().remove(0);
+            assert_eq!((t.home.as_deref(), t.instructions.as_str(), t.edits_team), (Some("air"), "Review every PR.", false));
+        }
+        let (_home, studio) = new_central(&h).await;
+        studio.set_team_sync(&ws(&h.book), true).unwrap();
+        sync_with(&studio, &h);
+        studio.move_teammate_home(&mira.id, "book", 0).unwrap();
+        sync_with(&studio, &h);
+        let t = h.book.list_team().remove(0);
+        assert_eq!((t.home.as_deref(), t.edits_team), (Some("book"), false));
     }
 
     /// X127: a team that could not be saved is taken again without offering

@@ -861,7 +861,7 @@ impl Team {
         }
         let old = saved.teammates.clone();
         let was = std::mem::take(&mut saved.synced);
-        let mut homed = std::collections::BTreeSet::new();
+        let homed: std::collections::BTreeSet<String> = from_log.iter().filter(|t| t.home.as_deref() == Some(me)).map(|t| t.id.clone()).collect();
         let mut rows: Vec<Teammate> = old
             .iter()
             .filter(|t| !synced.contains(&t.workspace) && !was.contains(&t.workspace))
@@ -872,9 +872,6 @@ impl Team {
             let off = !synced.contains(&t.workspace);
             if off && !home {
                 continue;
-            }
-            if home {
-                homed.insert(t.id.clone());
             }
             // A home moved here waits for the user's confirmation on this
             // Mac, with no write folders: a grant starts empty.
@@ -909,11 +906,7 @@ impl Team {
         }
         saved.gone.retain(|_, ws| !synced.contains(ws));
         saved.kept.retain(|id, _| rows.iter().any(|r| &r.id == id && (homed.contains(id) || !synced.contains(&r.workspace))));
-        for row in rows.iter().filter(|r| homed.contains(&r.id)) {
-            if let Some(stamps) = stamps.remove(&row.id) {
-                saved.kept.insert(row.id.clone(), Kept { row: row.clone(), stamps });
-            }
-        }
+        saved.kept.extend(rows.iter().filter(|r| homed.contains(&r.id)).filter_map(|r| Some((r.id.clone(), Kept { row: r.clone(), stamps: stamps.remove(&r.id)? }))));
         saved.synced = synced;
         let changed = rows != old;
         saved.teammates = rows;
@@ -1091,7 +1084,7 @@ pub fn from_log(t: &crate::session::TeammateOnLog, projects: &std::collections::
         memory_set_aside: false,
         home_wait: match () {
             _ if t.home.is_some() => None,
-            _ if t.claims.len() > 1 => Some(moonlet_proto::types::HomeWait::Claims),
+            _ if t.claims.len() > 1 || t.last_home > 1 => Some(moonlet_proto::types::HomeWait::Claims),
             _ => Some(moonlet_proto::types::HomeWait::Central),
         },
     }
