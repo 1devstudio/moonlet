@@ -75,7 +75,7 @@ function PermissionCard({ card, now }: { card: InboxCard; now: number }) {
           <SquareTerminal size={14} className="text-blocked" />
           {askHeadline(ask.tool)}
         </div>
-        {ask.summary && <code className="font-mono text-[12.5px] break-all whitespace-pre-wrap">{ask.summary}</code>}
+        {card.command && <code className="font-mono text-[12.5px] break-all whitespace-pre-wrap">{card.command}</code>}
         {ask.reason && <span className="text-[12.5px] text-muted">{ask.reason}</span>}
       </div>
       <div className="grid grid-cols-3 gap-2">
