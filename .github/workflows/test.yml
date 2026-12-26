@@ -18,10 +18,14 @@
 # request that becomes the top because the one above it closed has no event of
 # its own: label it full-ci or push to it.
 #
-# `check` is the job the ruleset requires. The job `gate` takes that name only
-# in full mode (and when `plan` fails), and passes only when `plan`, `js` and
-# every `rust` shard have. Otherwise it is named `check without Mac tests`, so
-# the required check is never satisfied without them.
+# The ruleset requires two checks, `check` and `linux-install`. GitHub counts
+# a skipped job as passing, so neither name may come from a run that skips the
+# job. Their jobs, `gate` and `install-script`, have other ids and take the
+# name from an expression, which GitHub leaves unevaluated on a skipped job.
+# `gate` is `check` only in full mode (and when `plan` fails), and passes only
+# when `plan`, `js` and every `rust` shard have; otherwise it is
+# `check without Mac tests`. `install-script` is `linux-install` in every mode
+# that runs it.
 name: test
 
 on:
@@ -219,7 +223,8 @@ jobs:
   # The Linux install script (X58) on a real systemd: install, a damaged
   # download, an update that keeps a session (the unit follows the new
   # daemon), uninstall. Debug builds stand in for the release's static ones.
-  linux-install:
+  install-script:
+    name: ${{ needs.plan.outputs.mode == 'none' && 'linux-install not run' || 'linux-install' }}
     needs: plan
     if: ${{ !cancelled() && needs.plan.outputs.mode != 'none' }}
     runs-on: ubuntu-latest
