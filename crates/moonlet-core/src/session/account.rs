@@ -2761,11 +2761,13 @@ impl SessionManager {
                 let (new, new_deleted) = latest_where(&a.log, kind, |c| permission_counts(c, Some(&me), &me, &homes_after));
                 for ((id, field), c) in &old {
                     let ChangeOp::Set { value, .. } = &c.op else { continue };
-                    let same = new
-                        .get(&(id.clone(), field.clone()))
-                        .is_some_and(|n| matches!(&n.op, ChangeOp::Set { value: v, .. } if v == value));
+                    let own = new.get(&(id.clone(), field.clone()));
+                    let same = own.is_some_and(|n| matches!(&n.op, ChangeOp::Set { value: v, .. } if v == value));
                     if !same {
-                        changes.push(log.set_at(c.stamp.ms, c.stamp.n, kind, id, field, value.clone()));
+                        // This host's own word from before, which did not
+                        // count since, stays behind the one that did.
+                        let (ms, n) = own.filter(|n| n.stamp > c.stamp).map_or((c.stamp.ms, c.stamp.n), |n| (n.stamp.ms, n.stamp.n.saturating_add(1)));
+                        changes.push(log.set_at(ms, n, kind, id, field, value.clone()));
                     }
                 }
                 for id in old_deleted.difference(&new_deleted) {
@@ -4323,6 +4325,48 @@ mod tests {
         for m in [&air, &book] {
             assert_eq!(m.heavy_approval(&shop()), Some((words(&["pnpm check"]), vec![])));
             assert_eq!(m.worker_settings().get("air"), None);
+        }
+    }
+
+    /// X89: a host that is the central host again carries over what counted
+    /// under the one before it, each value by its time: its own word from
+    /// before does not count again, and a member's later one it had not
+    /// heard of yet does.
+    #[tokio::test]
+    async fn a_host_that_is_the_central_host_again_carries_over_what_counted_meanwhile() {
+        let slots = |n| settings(None, Some(n));
+        for later in [false, true] {
+            let (_homes, mini, _book, air) = refereed_account().await;
+            air.set_worker_settings("air", slots(2)).unwrap();
+            sync(&air, &mini);
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            mini.set_worker_settings("air", slots(4)).unwrap();
+            let (_d, studio) = member("studio").await;
+            studio.set_central_here(true);
+            studio.referee_permissions(None);
+            mini.set_central_here(false);
+            for m in [&mini, &air] {
+                m.set_central_account(Some("studio".into()));
+                sync(m, &studio);
+                sync(&studio, m);
+            }
+            for m in [&mini, &air, &studio] {
+                assert_eq!(m.worker_settings().get("air"), Some(&slots(2)));
+            }
+            if later {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                air.set_worker_settings("air", slots(3)).unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            mini.set_central_here(true);
+            mini.set_central_account(None);
+            mini.referee_permissions(Some("studio"));
+            air.set_central_account(Some("mini".into()));
+            sync(&air, &mini);
+            sync(&mini, &air);
+            for m in [&mini, &air] {
+                assert_eq!(m.worker_settings().get("air"), Some(&slots(if later { 3 } else { 2 })));
+            }
         }
     }
 
