@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { offlineSince } from "./follow";
 import type { Routine, Session, SettingsAsk, TeamAsk, Teammate } from "./protocol";
-import { approvalLine, approvalPatch, approvalPicks, CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, dollars, emptyRoutine, limitCard, limitPicks, reportsOptions, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, timeOfDay, withRoutine, withoutRoutine, teamRows, teammateMeta, teammateWork, queueHint, taskMates, teamDay, teamOverview, toggleProject, withTemplate, workspaceProjects, profileAsks, askLine } from "./team";
+import { approvalLine, approvalPatch, approvalPicks, CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, dollars, emptyRoutine, limitCard, limitPicks, reportsOptions, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, timeOfDay, withRoutine, withoutRoutine, teamRows, teammateMeta, teammateWork, queueHint, taskMates, teamDay, teamOverview, toggleProject, withTemplate, workspaceProjects, profileAsks, askLine, homeWaitTitle, askHome, confirmCard, moveHere, moveFailed } from "./team";
 
 const mate = (over: Partial<Teammate>): Teammate => ({
   id: "t1",
@@ -91,6 +92,86 @@ describe("a teammate's chat", () => {
 
   it("is not started while the teammate is paused", () => {
     expect(chatToStart(mate({ chat: null, paused: true }), false)).toBe(false);
+  });
+
+  it("is not started on a host that is not the teammate's home (X127)", () => {
+    expect(chatToStart(mate({ chat: null, runs_here: false, home_name: "MacBook" }), false)).toBe(false);
+    expect(chatToStart(mate({ chat: null, runs_here: true }), false)).toBe(true);
+  });
+
+  it("says where it runs, or what its home waits for, where the chat would start (X127)", () => {
+    expect(homeWaitTitle(mate({ runs_here: false, home_name: "MacBook" }))).toBe("Runs on MacBook");
+    expect(homeWaitTitle(mate({ runs_here: false, home_wait: "central" }))).toBe("Waiting for the central host");
+    expect(homeWaitTitle(mate({ runs_here: false, home_wait: "claims" }))).toBe("Two hosts claim Mira: choose its home on the central host");
+    expect(homeWaitTitle(mate({ runs_here: false, home: "w-air", home_name: "Air", home_wait: "confirm" }))).toBe("Waiting for your confirmation on this Mac");
+    expect(homeWaitTitle(mate({ runs_here: true }))).toBe(null);
+    expect(homeWaitTitle(mate({}))).toBe(null);
+  });
+
+  it("says since when its home is offline or asleep (X127)", () => {
+    const since = new Date(2026, 11, 18, 14, 2).getTime();
+    expect(homeWaitTitle(mate({ runs_here: false, home: "w-book", home_name: "MacBook", home_wait: { away: { since, asleep: false } } }))).toBe("Runs on MacBook, offline since 14:02");
+    expect(homeWaitTitle(mate({ runs_here: false, home: "w-book", home_name: "MacBook", home_wait: { away: { since, asleep: true } } }))).toBe("Runs on MacBook, asleep since 14:02");
+  });
+});
+
+describe("the confirm card on a teammate's new home (X127)", () => {
+  const projects = [
+    { id: "p1", name: "shop" },
+    { id: "p2", name: "docs" },
+  ];
+  const moved = (over: Partial<Teammate>) => mate({ runs_here: false, home: "w-air", home_name: "Air", home_epoch: 2, home_wait: "confirm", all_projects: false, ...over });
+
+  it("lists its projects here, those it cannot reach here, its connectors and no write folders", () => {
+    expect(confirmCard(moved({ project_ids: ["p2", "p1"], projects_elsewhere: 2, connectors: ["linear", "sentry"] }), projects, true)).toEqual({
+      title: "Confirm what Mira may reach on this Mac",
+      lines: ["Projects here: docs, shop", "2 projects are not on this Mac", "Connectors: linear, sentry", "Write folders: none. They start empty on a new home."],
+      epoch: 2,
+    });
+    expect(confirmCard(moved({ project_ids: [], projects_elsewhere: 1 }), projects, true)?.lines).toEqual(["Projects here: none", "1 project is not on this Mac", "Connectors: none", "Write folders: none. They start empty on a new home."]);
+    expect(confirmCard(moved({ all_projects: true }), projects, true)?.lines[0]).toBe("Projects: every project of its workspace");
+  });
+
+  it("is shown only where its home waits for the user, in that Mac's own app", () => {
+    expect(confirmCard(moved({}), projects, false)).toBe(null);
+    expect(confirmCard(mate({ runs_here: true, home: "w-air", home_epoch: 2 }), projects, true)).toBe(null);
+    expect(confirmCard(mate({ runs_here: false, home: "w-book", home_name: "MacBook", home_epoch: 2 }), projects, true)).toBe(null);
+  });
+});
+
+describe("Move here (X127)", () => {
+  const away = mate({ runs_here: false, home: "w-book", home_name: "MacBook", home_epoch: 1 });
+  const state = (over: { hosts?: Record<string, { status: string }>; accounts?: Record<string, { account: string; central: string | null }> }) => ({
+    hosts: { local: { status: "connected" }, mini: { status: "connected" }, ...over.hosts },
+    accounts: { local: { account: "w-mini", central: "studio-mini" }, mini: { account: "w-mini", central: null }, ...over.accounts },
+    workspaces: { local: [{ id: "w1" }], mini: [{ id: "w1" }] },
+  });
+
+  it("goes to the central host: this host when it is, else the one the app reaches", () => {
+    expect(moveHere(away, "local", state({}))).toBe("mini");
+    expect(moveHere(away, "mini", state({}))).toBe("mini");
+    expect(moveHere(mate({ runs_here: false, home_wait: "claims" }), "local", state({}))).toBe("mini");
+  });
+
+  it("is not offered where the app does not reach the central host, nor for a teammate that runs here or waits for something else", () => {
+    expect(moveHere(away, "local", state({ hosts: { mini: { status: "disconnected" } } }))).toBe(null);
+    expect(moveHere(mate({ runs_here: true, home: "w-air", home_epoch: 1 }), "local", state({}))).toBe(null);
+    expect(moveHere(mate({ runs_here: false, home: "w-air", home_epoch: 2, home_wait: "confirm" }), "local", state({}))).toBe(null);
+    expect(moveHere(mate({ runs_here: false, home_wait: "central" }), "local", state({}))).toBe(null);
+    expect(moveHere(mate({}), "local", state({}))).toBe(null);
+  });
+
+  it("says the home changed meanwhile when the central host finds the number stale", () => {
+    expect(moveFailed({ code: "stale", message: "Mira's home moved meanwhile" }, "Mira")).toBe("Mira's home changed meanwhile");
+    expect(moveFailed({ code: "invalid", message: "no member w-air" }, "Mira")).toBe("Mira did not move: no member w-air");
+  });
+});
+
+describe("an ask card (X141)", () => {
+  const ask = (over: Partial<SettingsAsk>): SettingsAsk => ({ id: "s1", teammate: "t2", workspace: "w1", title: "Mira asks to change Quinn's profile", by: "Mira", lines: [], at: 1, ...over });
+  it("names the home of a teammate that runs on another Mac (X127)", () => {
+    expect(askHome(ask({ home_name: "Studio mini" }))).toBe("Runs on Studio mini. Its access is changed there or on the central host.");
+    expect(askHome(ask({}))).toBe(null);
   });
 });
 
@@ -352,6 +433,21 @@ describe("routines", () => {
     expect(routineSwitched(t, "r2", true).routines).toEqual([standUp, refine]);
     expect(withoutRoutine(t, "r1").routines).toEqual([{ ...refine, on: false }]);
   });
+
+  it("changes a synced teammate's routines one at a time, so one made on another host stays (X127)", () => {
+    const t = mate({ routines: [standUp, { ...refine, on: false }], home: "w-book", home_name: "MacBook" });
+    expect(withRoutine(t, { ...refine, text: "Split it.", on: true })).toEqual({ id: "t1", routine: { ...refine, text: "Split it.", on: false } });
+    expect(withRoutine(t, { ...standUp, id: "" })).toEqual({ id: "t1", routine: { ...standUp, id: "" } });
+    expect(routineSwitched(t, "r2", true)).toEqual({ id: "t1", routine: refine });
+    expect(withoutRoutine(t, "r1")).toEqual({ id: "t1", delete_routine: "r1" });
+    // One that waits for the central host is synced too.
+    expect(withoutRoutine(mate({ routines: [standUp], home_wait: "central" }), "r1")).toEqual({ id: "t1", delete_routine: "r1" });
+    // Shown at once: a change in place, a delete gone; the others as listed.
+    const retro = { ...refine, id: "r3", name: "Retro" };
+    const now = mate({ routines: [standUp, retro], home: "w-book" });
+    expect(patched([now], { id: "t1", routine: { ...standUp, text: "Post it." } })[0].routines).toEqual([{ ...standUp, text: "Post it." }, retro]);
+    expect(patched([now], { id: "t1", delete_routine: "r1" })[0].routines).toEqual([retro]);
+  });
 });
 
 describe("limits", () => {
@@ -448,10 +544,27 @@ describe("the team overview (X134)", () => {
 
   it("lists each teammate with its state, its sessions and what it spent", () => {
     expect(teamOverview(team, "w1", "Personal", sessions, states, [{ teammate: "t2" }]).rows).toEqual([
-      { id: "t1", name: "Mira", color: "violet", meta: "CTO · reports to you", state: "Working", needs: false, sessions: "2 running", today: "$4.12 / $20" },
-      { id: "t2", name: "Quinn", color: "sand", meta: "QA · reports to Mira", state: "Needs input", needs: true, sessions: "1 idle", today: "$0.84 / $20" },
-      { id: "t3", name: "Dez", color: "blue", meta: "Designer · reports to Mira", state: "Paused", needs: false, sessions: "none", today: "$0 / $20" },
-      { id: "t4", name: "Bo", color: "grey", meta: "Backend · reports to Mira", state: "At the daily limit", needs: false, sessions: "none", today: "$20 / $20" },
+      { id: "t1", name: "Mira", color: "violet", meta: "CTO · reports to you", runs: null, marks: [], state: "Working", needs: false, sessions: "2 running", today: "$4.12 / $20" },
+      { id: "t2", name: "Quinn", color: "sand", meta: "QA · reports to Mira", runs: null, marks: [], state: "Needs input", needs: true, sessions: "1 idle", today: "$0.84 / $20" },
+      { id: "t3", name: "Dez", color: "blue", meta: "Designer · reports to Mira", runs: null, marks: [], state: "Paused", needs: false, sessions: "none", today: "$0 / $20" },
+      { id: "t4", name: "Bo", color: "grey", meta: "Backend · reports to Mira", runs: null, marks: [], state: "At the daily limit", needs: false, sessions: "none", today: "$20 / $20" },
+    ]);
+  });
+
+  it("lists every host's teammates with where each runs, and marks a same-name pair and a memory set aside (X127)", () => {
+    const away = { away: { since: new Date(2026, 11, 4, 9, 12).getTime(), asleep: false } };
+    const synced = [
+      mate({ home: "w-air", home_name: "Air" }),
+      mate({ id: "t2", name: "Quinn", home: "w-book", home_name: "MacBook", runs_here: false, same_name: "t3" }),
+      mate({ id: "t3", name: "quinn", home: "w-air", home_name: "Air", runs_here: false, home_wait: away, same_name: "t2", memory_set_aside: true }),
+      mate({ id: "t4", name: "Bo", home_wait: "central", runs_here: false }),
+    ];
+    const rows = teamOverview(synced, "w1", "Personal", [], {}, []).rows.map((r) => [r.name, r.runs, r.marks]);
+    expect(rows).toEqual([
+      ["Mira", null, []],
+      ["Quinn", "Runs on MacBook", ["Two teammates are called Quinn: let one go"]],
+      ["quinn", `Runs on Air, offline since ${offlineSince(away.away.since)}`, ["Two teammates are called quinn: let one go", "MEMORY.md was changed on two hosts: the other version waits to be merged"]],
+      ["Bo", "Waiting for the central host", []],
     ]);
   });
 

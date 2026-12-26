@@ -69,6 +69,37 @@ pub enum RecordKind {
     /// empty path for the whole folder): `through`, the latest stamp it
     /// removes. Only the central host writes it, and never deletes it.
     FolderPurge,
+    /// The account-wide Git settings every member's change counts for
+    /// (X55), under the one id `git`: `branch_prefix`.
+    GitDefaults,
+    /// The account-wide Git settings that act as permissions (X55), under
+    /// the one id `git`: `archive_worktree`, `archive_branch`,
+    /// `delete_remote_branch`, `warn_unpushed`, `archive_on_merge` and
+    /// `archive_on_close`. Only the central host's changes count.
+    GitArchive,
+    /// A teammate (X127), by its id: the fields every member's change
+    /// counts for: `workspace` (fixed at the hire), `name`, `role`,
+    /// `instructions`, `color`, `model`, `effort`, `reports_to`,
+    /// `hired_at` and `paused_at`. A delete lets it go, on every member.
+    Teammate,
+    /// What a teammate may reach and spend (X127), by its id: `home`,
+    /// `mode`, `chat_mode`, `projects`, `all_projects`, `connectors`,
+    /// `board_changes`, `approves_sessions`, `edits_team`, `max_sessions`,
+    /// `spend_per_day` and `resumed_at`. A change counts only from the
+    /// teammate's home and the central host.
+    TeammateAccess,
+    /// A teammate's routine (X132), by its id: `teammate` (fixed when it
+    /// is made), `name`, `on`, `when`, `text`, `working_days` and `since`.
+    Routine,
+    /// Whether a workspace's team is the same on every host (X127, Step
+    /// 2), by workspace id: `enabled`. Only the central host's changes
+    /// count. It is not the wiki's switch ([`RecordKind::TeamFiles`]).
+    TeamSync,
+    /// The host that runs a teammate (X127, Step 2), by teammate id:
+    /// `host`, a member's worker id, and `epoch`, its number, which only
+    /// goes up. Only the central host writes it: it confirms the first
+    /// home a host claims (epoch 1), and moves it at the user's choice.
+    TeammateHome,
 }
 
 impl RecordKind {
@@ -90,6 +121,13 @@ impl RecordKind {
             RecordKind::SetupApproval => "setup_approval",
             RecordKind::Setup => "setup",
             RecordKind::ClaudeDefaults => "claude_defaults",
+            RecordKind::GitDefaults => "git_defaults",
+            RecordKind::GitArchive => "git_archive",
+            RecordKind::Teammate => "teammate",
+            RecordKind::TeammateAccess => "teammate_access",
+            RecordKind::Routine => "routine",
+            RecordKind::TeamSync => "team_sync",
+            RecordKind::TeammateHome => "teammate_home",
         }
     }
 }

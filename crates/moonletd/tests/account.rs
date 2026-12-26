@@ -35,51 +35,6 @@ impl Daemon {
     }
 }
 
-/// The central host `studio-mini`, with tailnet access on.
-async fn central() -> (Daemon, String) {
-    central_with(|_| {}).await
-}
-
-/// [`central`], with `prepare` filling its home first.
-async fn central_with(prepare: impl Fn(&std::path::Path)) -> (Daemon, String) {
-    central_pinging(prepare, "200").await
-}
-
-/// [`central_with`], pinging its workers every `ping_ms`: a debug build
-/// takes over a second to write a reply of 15 MiB, and pings wait behind it.
-async fn central_pinging(prepare: impl Fn(&std::path::Path), ping_ms: &str) -> (Daemon, String) {
-    central_env(prepare, ping_ms, &[]).await
-}
-
-/// [`central_pinging`], with more of the daemon's environment.
-async fn central_env(prepare: impl Fn(&std::path::Path), ping_ms: &str, more: &[(&str, &str)]) -> (Daemon, String) {
-    for _ in 0..5 {
-        let home = tempfile::tempdir().unwrap();
-        prepare(home.path());
-        let port = free_port();
-        std::fs::write(
-            home.path().join("mobile.json"),
-            format!(r#"{{ "enabled": true, "port": {port} }}"#),
-        )
-        .unwrap();
-        let mut env = vec![("MOONLET_MOBILE_ADDRS", "127.0.0.1"), ("MOONLET_WORKER_PING_MS", ping_ms)];
-        env.extend_from_slice(more);
-        let d = Daemon::start(home, &env).await;
-        let addr = format!("127.0.0.1:{port}");
-        for _ in 0..40 {
-            let st: Value = d.call("mobile.status", json!({})).await;
-            if st["listening"]
-                .as_array()
-                .is_some_and(|l| l.contains(&json!(addr)))
-            {
-                return (d, addr);
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    }
-    panic!("the central host never listened");
-}
-
 /// A Mac with a fixed worker id, not linked yet. Its own "Tailscale
 /// address" is 127.0.0.2, so linking to 127.0.0.1 is not linking to itself.
 async fn mac(id: &str, name: &str) -> Daemon {
@@ -124,20 +79,28 @@ async fn link(mac: &Daemon, central: &Daemon, addr: &str, name: &str) {
         .await;
 }
 
+/// Waits up to 5 s for event `name` on `app` whose data `pred` takes,
+/// passing over every other frame; gives its data.
+async fn next_event(app: &mut Client, name: &str, pred: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let frame = tokio::time::timeout_at(deadline.into(), app.next_frame())
+            .await
+            .unwrap_or_else(|_| panic!("no {name} that fits within 5 s"))
+            .unwrap()
+            .unwrap();
+        if let Frame::Json(Message::Event { name: heard, data }) = frame
+            && heard == name
+            && pred(&data)
+        {
+            return data;
+        }
+    }
+}
+
 /// A change by log `member` that names workspace `id` `name`, stamped now.
 fn renamed(member: &str, seq: u64, id: &str, name: &str) -> Value {
     json!({ "stamp": { "ms": now_ms(), "n": 0, "member": member }, "seq": seq, "kind": "workspace", "id": id, "op": { "set": { "field": "name", "value": name } } })
-}
-
-/// Waits until `d` listens on its tailnet address again.
-async fn listening_again(d: &Daemon, addr: &str) {
-    within(Duration::from_secs(10), "listening again", || async {
-        let st: Value = d.call("mobile.status", json!({})).await;
-        st["listening"]
-            .as_array()
-            .is_some_and(|l| l.contains(&json!(addr)))
-    })
-    .await;
 }
 
 async fn rename(d: &Daemon, id: &str, name: &str) {
@@ -148,7 +111,7 @@ async fn rename(d: &Daemon, id: &str, name: &str) {
 
 #[tokio::test]
 async fn a_rename_on_one_member_reaches_the_others_within_three_seconds() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let book = mac(BOOK, "Alex's MacBook Pro").await;
     let air = mac(AIR, "Alex's MacBook Air").await;
     link(&book, &mini, &addr, "Alex's MacBook Pro").await;
@@ -175,7 +138,7 @@ async fn a_rename_on_one_member_reaches_the_others_within_three_seconds() {
 
 #[tokio::test]
 async fn workspaces_merged_on_one_member_are_one_on_the_others() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let book = mac(BOOK, "Alex's MacBook Pro").await;
     link(&book, &mini, &addr, "Alex's MacBook Pro").await;
     within(
@@ -204,7 +167,7 @@ async fn workspaces_merged_on_one_member_are_one_on_the_others() {
 
 #[tokio::test]
 async fn changes_made_apart_meet_when_a_member_links_again() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let book = mac(BOOK, "Alex's MacBook Pro").await;
     // On the train: the MacBook is not linked yet when it adds a section.
     let books = book.workspaces().await[0].clone();
@@ -239,7 +202,7 @@ async fn changes_made_apart_meet_when_a_member_links_again() {
 
 #[tokio::test]
 async fn another_members_change_says_workspaces_changed_to_this_macs_app() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let book = mac(BOOK, "Alex's MacBook Pro").await;
     let air = mac(AIR, "Alex's MacBook Air").await;
     link(&book, &mini, &addr, "Alex's MacBook Pro").await;
@@ -253,27 +216,14 @@ async fn another_members_change_says_workspaces_changed_to_this_macs_app() {
     let mut app = Client::connect_app(&air.socket, air.home.path()).await.unwrap();
     let books = book.workspaces().await[0].clone();
     rename(&book, &books.id, "Home").await;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let frame = tokio::time::timeout_at(deadline.into(), app.next_frame())
-            .await
-            .expect("no workspaces.changed with Home")
-            .unwrap()
-            .unwrap();
-        if let Frame::Json(Message::Event { name, data }) = frame
-            && name == "workspaces.changed"
-            && data.as_array().unwrap().iter().any(|w| w["name"] == "Home")
-        {
-            break;
-        }
-    }
+    next_event(&mut app, "workspaces.changed", |data| data.as_array().unwrap().iter().any(|w| w["name"] == "Home")).await;
 }
 
 /// X122: the model, effort and mode a new Claude session starts with are
 /// the account's, so the same in every Mac's app.
 #[tokio::test]
 async fn claude_defaults_set_in_one_macs_app_reach_the_other_macs_app() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let book = mac(BOOK, "Alex's MacBook Pro").await;
     let air = mac(AIR, "Alex's MacBook Air").await;
     link(&book, &mini, &addr, "Alex's MacBook Pro").await;
@@ -288,21 +238,8 @@ async fn claude_defaults_set_in_one_macs_app_reach_the_other_macs_app() {
     assert_eq!(set, all);
     // The MacBook's own app, another window of it, hears it at once; the
     // Air's once the change came through the central host.
-    for (app, whose) in [(&mut own, "the MacBook's"), (&mut app, "the Air's")] {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let frame = tokio::time::timeout_at(deadline.into(), app.next_frame())
-                .await
-                .unwrap_or_else(|_| panic!("no claude.defaults_changed in {whose} app"))
-                .unwrap()
-                .unwrap();
-            if let Frame::Json(Message::Event { name, data }) = frame
-                && name == "claude.defaults_changed"
-                && data == all
-            {
-                break;
-            }
-        }
+    for app in [&mut own, &mut app] {
+        next_event(app, "claude.defaults_changed", |data| *data == all).await;
     }
     assert_eq!(air.call::<Value>("claude.defaults", json!({})).await, all);
     assert_eq!(mini.call::<Value>("claude.defaults", json!({})).await, all);
@@ -317,7 +254,7 @@ async fn claude_defaults_set_in_one_macs_app_reach_the_other_macs_app() {
 /// written the same way, is.
 #[tokio::test]
 async fn a_default_mode_written_into_a_members_log_is_not_the_other_macs_default() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let mut book = mac(BOOK, "Alex's MacBook Pro").await;
     let air = mac(AIR, "Alex's MacBook Air").await;
     link(&book, &mini, &addr, "Alex's MacBook Pro").await;
@@ -338,9 +275,56 @@ async fn a_default_mode_written_into_a_members_log_is_not_the_other_macs_default
     }
 }
 
+/// A host's Git settings as they hold there.
+async fn git(d: &Daemon) -> Value {
+    d.call("git.settings", json!({})).await
+}
+
+/// X55: the branch prefix set in a member's app is the central host's
+/// too; an archive field set there counts once the central host made the
+/// change its own, and the same field written into the member's log
+/// without its app counts nowhere. The other Git settings stay each
+/// Mac's own.
+#[tokio::test]
+async fn account_git_settings_set_in_a_members_app_reach_the_central_host() {
+    let (mini, addr) = central(&[]).await;
+    let mut book = mac(BOOK, "Alex's MacBook Pro").await;
+    link(&book, &mini, &addr, "Alex's MacBook Pro").await;
+    within(Duration::from_secs(10), "both Personal on studio-mini", || async { mini.names().await.len() == 2 }).await;
+
+    let set: Value = book.call("git.set_settings", json!({ "branch_prefix": "alex/", "auto_fix_prs": true })).await;
+    assert_eq!((&set["branch_prefix"], &set["auto_fix_prs"]), (&json!("alex/"), &json!(true)));
+    within(Duration::from_secs(10), "the prefix on studio-mini", || async { git(&mini).await["branch_prefix"] == "alex/" }).await;
+    assert_eq!(git(&mini).await["auto_fix_prs"], false);
+
+    // Written into the MacBook's log without its app: never asked, never
+    // anyone's. The prefix after it says it arrived.
+    write_into_own_log(&mut book, "git_archive", "git", "delete_remote_branch", json!(true)).await;
+    write_into_own_log(&mut book, "git_defaults", "git", "branch_prefix", json!("after/")).await;
+    within(Duration::from_secs(15), "the later prefix on studio-mini", || async { git(&mini).await["branch_prefix"] == "after/" }).await;
+    for d in [&mini, &book] {
+        assert_eq!(git(d).await["delete_remote_branch"], false);
+    }
+
+    // Set in the MacBook's app: asked of studio-mini, which makes it its
+    // own, and then every Mac's. studio-mini's app hears it.
+    let mut minis_app = Client::connect_app(&mini.socket, mini.home.path()).await.unwrap();
+    // X127: until studio-mini takes it, the MacBook's app sees it asked.
+    let asked: Value = book.call("git.set_settings", json!({ "delete_remote_branch": true })).await;
+    assert_eq!((&asked["delete_remote_branch"], &asked["asked"]), (&json!(false), &json!({ "delete_remote_branch": true })));
+    for d in [&mini, &book] {
+        within(Duration::from_secs(15), "the switch once studio-mini took it", || async { git(d).await["delete_remote_branch"] == true }).await;
+    }
+    within(Duration::from_secs(15), "nothing asked on the MacBook once taken", || async { git(&book).await.get("asked").is_none() }).await;
+    // An app's `asked` is no setting of its own.
+    let _: Value = book.call("git.set_settings", json!({ "asked": { "warn_unpushed": false } })).await;
+    assert!(std::fs::read_to_string(book.home.path().join("git.toml")).is_ok_and(|t| !t.contains("asked")));
+    next_event(&mut minis_app, "git.settings_changed", |data| data["delete_remote_branch"] == true).await;
+}
+
 #[tokio::test]
 async fn a_member_that_missed_a_change_has_it_at_its_next_exchange() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let book = mac(BOOK, "Alex's MacBook Pro").await;
     // The Air hears no account.changed, and exchanges every half second.
     let air = mac_with(
@@ -373,7 +357,7 @@ async fn a_member_that_missed_a_change_has_it_at_its_next_exchange() {
 /// while studio-mini is away, and renames it "Studio": under the number
 /// its first lost change had. Both end with "Studio".
 async fn a_log_that_went_back_after(lost: &[&str]) {
-    let (mut mini, addr) = central().await;
+    let (mut mini, addr) = central(&[]).await;
     let mut book = mac(BOOK, "Alex's MacBook Pro").await;
     let books = book.workspaces().await[0].clone();
     link(&book, &mini, &addr, "Alex's MacBook Pro").await;
@@ -420,7 +404,7 @@ async fn a_change_made_after_a_member_lost_more_changes_than_it_made_since_reach
 #[tokio::test]
 async fn a_phone_never_hears_the_accounts_changes() {
     use moonlet_proto::read_frame;
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let book = mac(BOOK, "Alex's MacBook Pro").await;
     let phone = pair(&mini, &addr, "iPhone", DeviceKind::Phone).await;
     let mut s = raw(&addr, &phone, "moonlet-mobile").await;
@@ -502,7 +486,7 @@ async fn ask(s: &mut tokio::net::TcpStream, id: u64, method: &str, params: Value
 
 #[tokio::test]
 async fn a_member_sends_only_its_own_changes() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let token = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
     let mut s = raw_linked(&addr, &token, BOOK, "moonletd-worker").await;
     let reg = registration(BOOK, "Alex's MacBook Pro");
@@ -584,7 +568,7 @@ async fn next_account_changed(s: &mut tokio::net::TcpStream) -> Vec<Value> {
 
 #[tokio::test]
 async fn two_changes_sent_under_one_number_reach_the_others_as_the_first_only() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let mut book = member(&mini, &addr, BOOK, "Alex's MacBook Pro").await;
     let mut air = member(&mini, &addr, AIR, "Alex's MacBook Air").await;
     let w = mini.workspaces().await[0].clone();
@@ -604,7 +588,7 @@ async fn two_changes_sent_under_one_number_reach_the_others_as_the_first_only() 
 
 #[tokio::test]
 async fn a_change_the_central_host_already_holds_is_not_passed_on_again() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let mut book = member(&mini, &addr, BOOK, "Alex's MacBook Pro").await;
     let mut air = member(&mini, &addr, AIR, "Alex's MacBook Air").await;
     let w = mini.workspaces().await[0].clone();
@@ -638,7 +622,7 @@ async fn a_change_the_central_host_already_holds_is_not_passed_on_again() {
 async fn a_central_host_whose_account_cannot_be_read_answers_no_account() {
     // A folder where the log should be cannot be read, nor moved aside.
     let (mini, addr) =
-        central_with(|home| std::fs::create_dir(home.join("account.json")).unwrap()).await;
+        central_prepared(|home| std::fs::create_dir(home.join("account.json")).unwrap(), &[]).await;
     let mut book = member(&mini, &addr, BOOK, "Alex's MacBook Pro").await;
     let reply = ask(
         &mut book,
@@ -652,7 +636,7 @@ async fn a_central_host_whose_account_cannot_be_read_answers_no_account() {
 
 #[tokio::test]
 async fn no_member_sends_changes_as_the_central_host() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     // The central host's worker id is no secret: its log is named after it.
     let info: Value = mini.call("link.get", json!({})).await;
     let central_id = info["worker"]["id"].as_str().unwrap().to_string();
@@ -683,13 +667,16 @@ async fn a_central_host_whose_worker_id_changed_goes_on_under_the_new_one_and_ke
         named(1, "name", json!("Studio")),
         named(2, "created_at", json!(1)),
     ];
-    let (mini, addr) = central_with(|home| {
-        std::fs::write(
-            home.join("account.json"),
-            json!({ "member": format!("{old}.k3x9q2"), "changes": history }).to_string(),
-        )
-        .unwrap();
-    })
+    let (mini, addr) = central_prepared(
+        |home| {
+            std::fs::write(
+                home.join("account.json"),
+                json!({ "member": format!("{old}.k3x9q2"), "changes": history }).to_string(),
+            )
+            .unwrap();
+        },
+        &[],
+    )
     .await;
     assert_eq!(mini.names().await, ["Studio"]);
     // Its new changes go under its current worker id.
@@ -752,7 +739,7 @@ async fn account(d: &Daemon) -> Value {
 
 #[tokio::test]
 async fn a_host_says_which_account_it_shares() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let book = mac(BOOK, "Alex's MacBook Pro").await;
     let mini_id = {
         let info: Value = mini.call("link.get", json!({})).await;
@@ -799,7 +786,7 @@ fn refused(reply: &Message) -> Option<&str> {
 
 #[tokio::test]
 async fn a_worker_id_stays_with_its_mac_across_a_restart_of_the_central_host() {
-    let (mut mini, addr) = central().await;
+    let (mut mini, addr) = central(&[]).await;
     let paired = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
     let book = link_token(&addr, &paired, BOOK).await;
     let mut s = raw(&addr, &book, "moonletd-worker").await;
@@ -851,7 +838,7 @@ async fn a_worker_id_stays_with_its_mac_across_a_restart_of_the_central_host() {
 
 #[tokio::test]
 async fn a_phone_never_registers_as_a_worker() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let phone = pair(&mini, &addr, "iPhone", DeviceKind::Phone).await;
     let mut s = raw(&addr, &phone, "moonletd-worker").await;
     assert_eq!(
@@ -862,7 +849,7 @@ async fn a_phone_never_registers_as_a_worker() {
 
 #[tokio::test]
 async fn edits_made_before_a_macs_worker_id_changed_reach_the_central_host() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let mut book = mac(BOOK, "Alex's MacBook Pro").await;
     let w = book.workspaces().await[0].clone();
     rename(&book, &w.id, "Train").await;
@@ -880,7 +867,7 @@ async fn edits_made_before_a_macs_worker_id_changed_reach_the_central_host() {
 
 #[tokio::test]
 async fn only_a_linked_mac_syncs_the_account() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let phone = pair(&mini, &addr, "iPhone", DeviceKind::Phone).await;
     let mut s = raw(&addr, &phone, "moonlet-mobile").await;
     assert_eq!(sync_refused(&mut s).await.as_deref(), Some("forbidden"));
@@ -913,7 +900,7 @@ async fn systems(d: &Daemon, ws: &str) -> Vec<String> {
 
 #[tokio::test]
 async fn design_systems_follow_a_workspace_merged_on_another_member_and_on_start() {
-    let (mut mini, addr) = central().await;
+    let (mut mini, addr) = central(&[]).await;
     let book = mac(BOOK, "Alex's MacBook Pro").await;
     link(&book, &mini, &addr, "Alex's MacBook Pro").await;
     let minis = mini.workspaces().await[0].id.clone();
@@ -966,7 +953,7 @@ fn design_file(d: &Daemon, slug: &str, path: &str) -> Option<String> {
 
 #[tokio::test]
 async fn a_design_system_made_on_one_member_is_copied_to_every_member_and_follows_its_edits() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let book = mac(BOOK, "Alex's MacBook Pro").await;
     let air = mac(AIR, "Alex's MacBook Air").await;
     link(&book, &mini, &addr, "Alex's MacBook Pro").await;
@@ -1006,7 +993,7 @@ async fn a_design_system_made_on_one_member_is_copied_to_every_member_and_follow
 
 #[tokio::test]
 async fn a_workspace_design_and_its_comments_reach_the_other_members() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let book = mac(BOOK, "Alex's MacBook Pro").await;
     link(&book, &mini, &addr, "Alex's MacBook Pro").await;
     let minis = mini.workspaces().await[0].id.clone();
@@ -1056,7 +1043,7 @@ async fn a_workspace_design_and_its_comments_reach_the_other_members() {
 /// copy then waits between its two writes while the file `gate` is there.
 /// Returns studio-mini's workspace.
 async fn held_copies(gate: &std::path::Path) -> (Daemon, Daemon, String) {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let book = mac_with(BOOK, "Alex's MacBook Pro", &[("MOONLET_TEST_HOLD_COPY", gate.to_str().unwrap())]).await;
     link(&book, &mini, &addr, "Alex's MacBook Pro").await;
     let minis = mini.workspaces().await[0].id.clone();
@@ -1152,7 +1139,7 @@ async fn a_copy_cut_off_between_its_two_writes_is_copied_again_at_the_next_start
 #[tokio::test]
 async fn what_a_member_notes_of_its_copies_only_its_user_can_read() {
     use std::os::unix::fs::PermissionsExt;
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let book = mac(BOOK, "Alex's MacBook Pro").await;
     link(&book, &mini, &addr, "Alex's MacBook Pro").await;
     let minis = mini.workspaces().await[0].id.clone();
@@ -1196,7 +1183,7 @@ async fn save_page(d: &Daemon, ws: &str, slug: &str, html: &str) -> Result<Value
 
 #[tokio::test]
 async fn while_what_a_member_notes_of_its_copies_cannot_be_read_copies_are_refused_and_its_own_designs_save() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let book = mac(BOOK, "Alex's MacBook Pro").await;
     link(&book, &mini, &addr, "Alex's MacBook Pro").await;
     let minis = mini.workspaces().await[0].id.clone();
@@ -1227,7 +1214,7 @@ async fn while_what_a_member_notes_of_its_copies_cannot_be_read_copies_are_refus
 // owner's copy again, what it held set aside, and never this Mac's own.
 #[tokio::test]
 async fn a_copys_folder_nothing_names_is_the_owners_copy_again_at_the_next_start() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let mut book = mac(BOOK, "Alex's MacBook Pro").await;
     link(&book, &mini, &addr, "Alex's MacBook Pro").await;
     let minis = mini.workspaces().await[0].id.clone();
@@ -1270,7 +1257,7 @@ async fn a_copys_folder_nothing_names_is_the_owners_copy_again_at_the_next_start
 // is set aside, never kept as if it were the owner's.
 #[tokio::test]
 async fn a_copy_changed_here_holds_the_owners_design_again_and_the_change_is_set_aside() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let book = mac(BOOK, "Alex's MacBook Pro").await;
     link(&book, &mini, &addr, "Alex's MacBook Pro").await;
     let minis = mini.workspaces().await[0].id.clone();
@@ -1315,7 +1302,7 @@ async fn a_copy_changed_here_holds_the_owners_design_again_and_the_change_is_set
 // own, listed or published: it stays that member's copy.
 #[tokio::test]
 async fn copies_whose_notes_are_emptied_or_gone_stay_the_owners_and_are_never_published() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let book = mac(BOOK, "Alex's MacBook Pro").await;
     link(&book, &mini, &addr, "Alex's MacBook Pro").await;
     let minis = mini.workspaces().await[0].id.clone();
@@ -1400,7 +1387,7 @@ fn system_changes(ws: &str, slug: &str) -> Vec<(&'static str, Value)> {
 // own (those that would start an agent are left out there).
 #[tokio::test]
 async fn every_call_that_changes_a_design_is_refused_on_a_copy_and_not_on_this_macs_own() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let book = mac(BOOK, "Alex's MacBook Pro").await;
     link(&book, &mini, &addr, "Alex's MacBook Pro").await;
     let minis = mini.workspaces().await[0].id.clone();
@@ -1503,7 +1490,7 @@ async fn owner_of(d: &Daemon, ws: &str, slug: &str) -> Value {
 
 #[tokio::test]
 async fn a_copy_is_read_only_until_moved_here_and_the_old_owner_keeps_a_copy() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let book = mac(BOOK, "Alex's MacBook Pro").await;
     link(&book, &mini, &addr, "Alex's MacBook Pro").await;
     let books = book.workspaces().await[0].id.clone();
@@ -1558,7 +1545,7 @@ async fn a_change_the_old_owner_made_offline_is_kept_when_its_link_registers_slo
 }
 
 async fn offline_change_kept(book_env: &[(&str, &str)]) {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let mut book = mac_with(BOOK, "Alex's MacBook Pro", book_env).await;
     link(&book, &mini, &addr, "Alex's MacBook Pro").await;
     let books = book.workspaces().await[0].id.clone();
@@ -1605,7 +1592,7 @@ async fn offline_change_kept(book_env: &[(&str, &str)]) {
 
 #[tokio::test]
 async fn a_copies_file_that_cannot_be_read_turns_no_copy_into_a_new_item() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let book = mac(BOOK, "Alex's MacBook Pro").await;
     link(&book, &mini, &addr, "Alex's MacBook Pro").await;
     for d in [&mini, &book] {
@@ -1636,7 +1623,7 @@ async fn a_copies_file_that_cannot_be_read_turns_no_copy_into_a_new_item() {
 
 #[tokio::test]
 async fn a_central_host_that_lost_its_design_store_gets_every_tree_again_when_the_owner_links() {
-    let (mut mini, addr) = central().await;
+    let (mut mini, addr) = central(&[]).await;
     let book = mac(BOOK, "Alex's MacBook Pro").await;
     link(&book, &mini, &addr, "Alex's MacBook Pro").await;
     for d in [&mini, &book] {
@@ -1685,7 +1672,7 @@ async fn section_names(d: &Daemon) -> Vec<String> {
 
 #[tokio::test]
 async fn a_member_whose_clock_was_a_year_ahead_has_its_changes_taken_once_it_is_right() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let mut book = mac(BOOK, "Alex's MacBook Pro").await;
     let books = book.workspaces().await[0].clone();
     link(&book, &mini, &addr, "Alex's MacBook Pro").await;
@@ -1736,7 +1723,7 @@ async fn a_member_whose_clock_was_a_year_ahead_has_its_changes_taken_once_it_is_
 
 #[tokio::test]
 async fn a_member_whose_clock_is_a_week_behind_says_so_and_catches_up_once_it_is_right() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let behind = (-8 * DAY_MS).to_string();
     let mut book = mac_with(BOOK, "Alex's MacBook Pro", &[("MOONLET_TEST_ACCOUNT_CLOCK_MS", &behind)]).await;
     let minis = mini.workspaces().await[0].id.clone();
@@ -1771,7 +1758,7 @@ async fn a_member_whose_clock_is_a_week_behind_says_so_and_catches_up_once_it_is
 
 #[tokio::test]
 async fn a_central_host_whose_clock_was_a_year_ahead_has_its_changes_taken_once_it_is_right() {
-    let (mut mini, addr) = central().await;
+    let (mut mini, addr) = central(&[]).await;
     let minis = mini.workspaces().await[0].id.clone();
     let book = mac_with(BOOK, "Alex's MacBook Pro", &[("MOONLET_ACCOUNT_RESYNC_MS", "500")]).await;
     link(&book, &mini, &addr, "Alex's MacBook Pro").await;
@@ -1847,7 +1834,7 @@ const PAST_TWO_FRAMES: u64 = 220_000;
 async fn a_member_catching_up_on_a_log_larger_than_one_frame_gets_all_of_it() {
     // Pings wait behind each part, which a debug build under load takes tens
     // of seconds to write: three missed would drop the MacBook mid-way.
-    let (mini, addr) = central_pinging(|home| write_central_log(home, PAST_TWO_FRAMES), "30000").await;
+    let (mini, addr) = central_prepared(|home| write_central_log(home, PAST_TWO_FRAMES), &[("MOONLET_WORKER_PING_MS", "30000")]).await;
     assert_eq!(mini.names().await, ["Studio"]);
     // Its catch-up each minute waits an hour here: unless the parts follow
     // at once, in the sync the link starts, "Studio", the last change, does
@@ -1876,7 +1863,7 @@ fn synced(reply: Message) -> (Vec<Value>, Option<Value>, Value) {
 
 #[tokio::test]
 async fn an_older_member_gets_a_log_larger_than_one_frame_a_part_per_exchange() {
-    let (mini, addr) = central_pinging(|home| write_central_log(home, PAST_ONE_FRAME), "5000").await;
+    let (mini, addr) = central_prepared(|home| write_central_log(home, PAST_ONE_FRAME), &[("MOONLET_WORKER_PING_MS", "5000")]).await;
     // A member from before pages sends its version alone, and reads
     // neither `more` nor anything past the changes and the version.
     let mut s = member(&mini, &addr, BOOK, "Alex's MacBook Pro").await;
@@ -1899,7 +1886,7 @@ async fn an_older_member_gets_a_log_larger_than_one_frame_a_part_per_exchange() 
 
 #[tokio::test]
 async fn an_older_member_syncs_a_small_log_in_one_reply_as_before() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let mut s = member(&mini, &addr, BOOK, "Alex's MacBook Pro").await;
     let reply = ask(&mut s, 2, "account.sync", json!({ "version": {}, "changes": [] })).await;
     let Message::Response { result: Some(r), .. } = &reply else { panic!("{reply:?}") };
@@ -2108,13 +2095,37 @@ async fn ask_pack(s: &mut tokio::net::TcpStream, id: u64, method: &str, params: 
     }
 }
 
+/// X127: a workspace's team folder goes by its own switch, team sync, and
+/// its wiki by its team files: each turns on its own kind only. With a
+/// workspace's team files on and its team sync off, an offer of its team
+/// folder is refused before any byte of it; another workspace with team
+/// sync on and team files off has its team folder's offer waited for and
+/// its wiki's refused.
+#[tokio::test]
+async fn a_team_folder_offer_is_refused_while_team_sync_is_off_though_the_wiki_is_on() {
+    let (mut mini, addr) = central(&[]).await;
+    let ws = mini.workspaces().await[0].id.clone();
+    let lab: Value = mini.call("workspace.create", json!({ "name": "Lab", "color": "blue" })).await;
+    let lab = lab["id"].as_str().unwrap().to_string();
+    write_into_own_log(&mut mini, "team_files", &ws, "enabled", json!(true)).await;
+    write_into_own_log(&mut mini, "team_sync", &lab, "enabled", json!(true)).await;
+    listening_again(&mini, &addr).await;
+    let offer = |kind: &str, ws: &str, transfer: u32| json!({ "kind": kind, "workspace": ws, "size": 100, "transfer": transfer });
+    let mut book = member(&mini, &addr, BOOK, "Alex's MacBook Pro").await;
+    ask(&mut book, 2, "account.sync", json!({ "version": {}, "changes": [renamed(&format!("{BOOK}.k3x9q2"), 1, &ws, "Home")] })).await;
+    assert_eq!(refused(&ask(&mut book, 3, "folder.offer", offer("team", &ws, 1)).await), Some("forbidden"));
+    assert_eq!(refused(&ask(&mut book, 4, "folder.offer", offer("wiki", &ws, 2)).await), None, "its wiki's offer is waited for");
+    assert_eq!(refused(&ask(&mut book, 5, "folder.offer", offer("team", &lab, 3)).await), None, "the Lab's team folder's offer is waited for");
+    assert_eq!(refused(&ask(&mut book, 6, "folder.offer", offer("wiki", &lab, 4)).await), Some("forbidden"));
+}
+
 /// X142 6c: a member's synced folder reaches its central host only over
 /// its worker link, for a workspace whose team files are on, declared
 /// whole before any byte of it arrives and held to that size. The page is
 /// taken as the linked worker's, never as another member's it names.
 #[tokio::test]
 async fn a_folder_offer_is_held_to_its_gate_its_switch_and_its_size_before_any_byte() {
-    let (mut mini, addr) = central().await;
+    let (mut mini, addr) = central(&[]).await;
     let ws = mini.workspaces().await[0].id.clone();
     write_into_own_log(&mut mini, "team_files", &ws, "enabled", json!(true)).await;
     listening_again(&mini, &addr).await;
@@ -2229,7 +2240,7 @@ async fn refused_as_this_host(mini: &Daemon, addr: &str, ws: &str, claimed: &str
 /// folder call: what it offers would be taken as this host's own.
 #[tokio::test]
 async fn no_member_offers_a_folder_as_the_central_host() {
-    let (mut mini, addr) = central().await;
+    let (mut mini, addr) = central(&[]).await;
     let ws = mini.workspaces().await[0].id.clone();
     write_into_own_log(&mut mini, "team_files", &ws, "enabled", json!(true)).await;
     listening_again(&mini, &addr).await;
@@ -2248,10 +2259,7 @@ async fn no_member_offers_a_folder_as_the_central_hosts_former_self() {
     let old = "5e0c2b7d-91a4-4f3e-b6d8-2a7f0c9e1d35";
     let old_log = format!("{old}.k3x9q2");
     let history = vec![json!({ "stamp": { "ms": 1_793_000_000_001u64, "n": 0, "member": old_log }, "seq": 1, "kind": "workspace", "id": "w1", "op": { "set": { "field": "name", "value": "Studio" } } })];
-    let (mut mini, addr) = central_with(|home| {
-        std::fs::write(home.join("account.json"), json!({ "member": old_log, "changes": history }).to_string()).unwrap();
-    })
-    .await;
+    let (mut mini, addr) = central_prepared(|home| std::fs::write(home.join("account.json"), json!({ "member": old_log, "changes": history }).to_string()).unwrap(), &[]).await;
     write_into_own_log(&mut mini, "team_files", "w1", "enabled", json!(true)).await;
     listening_again(&mini, &addr).await;
     refused_as_this_host(&mini, &addr, "w1", old, &old_log).await;
@@ -2266,11 +2274,14 @@ async fn a_central_host_lets_go_of_its_own_ids_saved_as_a_macs_at_start() {
     let other = "7d3f1c2a-5b8e-4e61-9a0f-2c4d6e8b1f37";
     let history = vec![json!({ "stamp": { "ms": 1_793_000_000_001u64, "n": 0, "member": format!("{old}.k3x9q2") }, "seq": 1, "kind": "workspace", "id": "w1", "op": { "set": { "field": "name", "value": "Studio" } } })];
     let current = "2f6d9b1e-4c8a-4e3f-9a7d-5b0c1e8f2a64";
-    let (mini, addr) = central_with(|home| {
-        std::fs::write(home.join("link.json"), json!({ "central": null, "worker": { "id": current, "name": "studio-mini", "enabled": false } }).to_string()).unwrap();
-        std::fs::write(home.join("account.json"), json!({ "member": format!("{old}.k3x9q2"), "changes": history }).to_string()).unwrap();
-        std::fs::write(home.join("workers.json"), json!({ current: "0a1b2c3d4e5f6a7b", old: "0a1b2c3d4e5f6a7b", other: "0a1b2c3d4e5f6a7b" }).to_string()).unwrap();
-    })
+    let (mini, addr) = central_prepared(
+        |home| {
+            std::fs::write(home.join("link.json"), json!({ "central": null, "worker": { "id": current, "name": "studio-mini", "enabled": false } }).to_string()).unwrap();
+            std::fs::write(home.join("account.json"), json!({ "member": format!("{old}.k3x9q2"), "changes": history }).to_string()).unwrap();
+            std::fs::write(home.join("workers.json"), json!({ current: "0a1b2c3d4e5f6a7b", old: "0a1b2c3d4e5f6a7b", other: "0a1b2c3d4e5f6a7b" }).to_string()).unwrap();
+        },
+        &[],
+    )
     .await;
     let log = std::fs::read_to_string(mini.home.path().join("logs/moonletd.log")).unwrap();
     let said: Vec<&str> = log.lines().filter(|l| l.contains("saved worker ids that are this host's own")).collect();
@@ -2297,9 +2308,8 @@ async fn a_central_host_lets_go_of_its_own_ids_saved_as_a_macs_at_start() {
 #[tokio::test]
 async fn a_worker_under_this_hosts_own_id_is_refused_at_every_gate() {
     let current = "2f6d9b1e-4c8a-4e3f-9a7d-5b0c1e8f2a64";
-    let (mini, addr) = central_env(
+    let (mini, addr) = central_prepared(
         |home| std::fs::write(home.join("link.json"), json!({ "central": null, "worker": { "id": current, "name": "studio-mini", "enabled": false } }).to_string()).unwrap(),
-        "200",
         &[("MOONLET_TEST_REGISTER_OWN_ID", "1")],
     )
     .await;
@@ -2322,7 +2332,7 @@ async fn a_worker_under_this_hosts_own_id_is_refused_at_every_gate() {
 /// id only, never another Mac's.
 #[tokio::test]
 async fn a_worker_link_registers_only_the_id_it_was_made_for() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let token = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
     let mut s = common::raw_linked(&addr, &token, BOOK, "moonletd-worker").await;
     let other = ask(&mut s, 1, "worker.register", registration(AIR, "Alex's MacBook Pro")).await;
@@ -2335,7 +2345,7 @@ async fn a_worker_link_registers_only_the_id_it_was_made_for() {
 /// one no Mac holds yet, is refused, and its own id still gets one.
 #[tokio::test]
 async fn a_paired_macs_token_gets_links_for_one_worker_id_only() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let token = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
     let _ = common::link_token(&addr, &token, BOOK).await;
     let mut mac = common::raw(&addr, &token, "moonletd-worker").await;
@@ -2350,7 +2360,7 @@ async fn a_paired_macs_token_gets_links_for_one_worker_id_only() {
 /// link held: the new link takes it over.
 #[tokio::test]
 async fn a_macs_new_worker_link_takes_over_the_id_its_earlier_link_held() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let token = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
     let mut first = common::raw_linked(&addr, &token, BOOK, "moonletd-worker").await;
     assert_eq!(refusal(&ask(&mut first, 1, "worker.register", registration(BOOK, "Alex's MacBook Pro")).await), None);
@@ -2368,7 +2378,7 @@ async fn a_macs_new_worker_link_takes_over_the_id_its_earlier_link_held() {
 /// no Mac holds yet.
 #[tokio::test]
 async fn an_older_builds_link_registers_its_macs_id_and_no_other() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let book = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
     let mut first = common::raw_linked(&addr, &book, BOOK, "moonletd-worker").await;
     assert_eq!(refusal(&ask(&mut first, 1, "worker.register", registration(BOOK, "Alex's MacBook Pro")).await), None);
@@ -2429,7 +2439,7 @@ async fn a_devices_file_kept_beside_lets_go_of_no_saved_worker_id_after_a_restar
 /// X142 6c: a fetch names at most as many blobs as a folder holds files.
 #[tokio::test]
 async fn a_folder_fetch_naming_more_blobs_than_a_folder_holds_is_refused() {
-    let (mut mini, addr) = central().await;
+    let (mut mini, addr) = central(&[]).await;
     let ws = mini.workspaces().await[0].id.clone();
     write_into_own_log(&mut mini, "team_files", &ws, "enabled", json!(true)).await;
     listening_again(&mini, &addr).await;
@@ -2445,7 +2455,7 @@ async fn a_folder_fetch_naming_more_blobs_than_a_folder_holds_is_refused() {
 /// refused.
 #[tokio::test]
 async fn a_folder_fetch_comes_under_the_transfer_its_member_named() {
-    let (mut mini, addr) = central().await;
+    let (mut mini, addr) = central(&[]).await;
     let ws = mini.workspaces().await[0].id.clone();
     write_into_own_log(&mut mini, "team_files", &ws, "enabled", json!(true)).await;
     listening_again(&mini, &addr).await;
@@ -2463,7 +2473,7 @@ async fn a_folder_fetch_comes_under_the_transfer_its_member_named() {
 /// X142 6c: a member Mac's link says this host keeps its synced folders.
 #[tokio::test]
 async fn a_member_macs_link_is_told_this_host_keeps_synced_folders() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let token = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
     let mut s = raw_linked(&addr, &token, BOOK, "moonletd-worker").await;
     let reply = ask(&mut s, 1, "worker.register", registration(BOOK, "Alex's MacBook Pro")).await;
@@ -2474,7 +2484,7 @@ async fn a_member_macs_link_is_told_this_host_keeps_synced_folders() {
 /// X142 6c: a phone keeps no synced folder, whatever client it says it is.
 #[tokio::test]
 async fn a_phone_is_refused_a_folder_offer() {
-    let (mut mini, addr) = central().await;
+    let (mut mini, addr) = central(&[]).await;
     let ws = mini.workspaces().await[0].id.clone();
     write_into_own_log(&mut mini, "team_files", &ws, "enabled", json!(true)).await;
     listening_again(&mini, &addr).await;
@@ -2489,10 +2499,104 @@ async fn a_phone_is_refused_a_folder_offer() {
 /// X142 6c: a central host that shares no account keeps no folder.
 #[tokio::test]
 async fn a_central_host_with_no_account_refuses_a_folder_offer() {
-    let (mini, addr) = central_with(|home| std::fs::create_dir(home.join("account.json")).unwrap()).await;
+    let (mini, addr) = central_prepared(|home| std::fs::create_dir(home.join("account.json")).unwrap(), &[]).await;
     let mut book = member(&mini, &addr, BOOK, "Alex's MacBook Pro").await;
     let offer = json!({ "kind": "wiki", "workspace": "any", "size": 10, "transfer": 1 });
     assert_eq!(refused(&ask(&mut book, 2, "folder.offer", offer).await), Some("no_account"));
+}
+
+/// Step 2 (X127): turning team sync on is the moonlet app's alone, on the
+/// central host or from a paired Mac's app: never the CLI or a teammate's
+/// chat, a phone, or a Mac's daemon over its worker link.
+#[tokio::test]
+async fn team_sync_is_the_moonlet_apps_alone() {
+    let (mini, addr) = central(&[]).await;
+    let ws = mini.workspaces().await[0].id.clone();
+    let on = json!({ "workspace": ws, "enabled": true });
+    let mut cli = Client::connect(&mini.socket, "moonlet-cli").await.unwrap();
+    let e = cli.request::<_, Value>("team.set_sync", on.clone()).await.unwrap_err();
+    assert!(e.to_string().contains("forbidden"), "from the CLI: {e}");
+    let phone = pair(&mini, &addr, "iPhone", DeviceKind::Phone).await;
+    let mut phone = raw(&addr, &phone, "moonlet-mobile").await;
+    assert_eq!(refused(&ask(&mut phone, 40, "team.set_sync", on.clone()).await), Some("forbidden"), "from a phone");
+    let mut worker = member(&mini, &addr, AIR, "Alex's MacBook Air").await;
+    assert_eq!(refused(&ask(&mut worker, 40, "team.set_sync", on.clone()).await), Some("forbidden"), "over a worker link");
+    let mac = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
+    let mut mac_app = raw(&addr, &mac, "moonlet-app").await;
+    assert_eq!(refused(&ask(&mut mac_app, 40, "team.set_sync", on.clone()).await), None, "from a paired Mac's app");
+    assert_eq!(mini.try_call("team.set_sync", json!({ "workspace": ws, "enabled": false })).await.err(), None, "from the app");
+}
+
+/// X127 (decision 1): moving a teammate's home is the central host's, at
+/// the user's choice: from the moonlet app on it or a paired Mac's app,
+/// never the CLI or a teammate's chat, a phone, or a Mac's daemon over its
+/// worker link.
+#[tokio::test]
+async fn moving_a_teammates_home_is_the_moonlet_apps_alone() {
+    let (mini, addr) = central(&[]).await;
+    let move_it = json!({ "teammate": "t-none", "to": AIR, "epoch": 0 });
+    let mut cli = Client::connect(&mini.socket, "moonlet-cli").await.unwrap();
+    let e = cli.request::<_, Value>("team.move_home", move_it.clone()).await.unwrap_err();
+    assert!(e.to_string().contains("forbidden"), "from the CLI: {e}");
+    let phone = pair(&mini, &addr, "iPhone", DeviceKind::Phone).await;
+    let mut phone = raw(&addr, &phone, "moonlet-mobile").await;
+    assert_eq!(refused(&ask(&mut phone, 40, "team.move_home", move_it.clone()).await), Some("forbidden"), "from a phone");
+    let mut worker = member(&mini, &addr, AIR, "Alex's MacBook Air").await;
+    assert_eq!(refused(&ask(&mut worker, 40, "team.move_home", move_it.clone()).await), Some("forbidden"), "over a worker link");
+    let mac = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
+    let mut mac_app = raw(&addr, &mac, "moonlet-app").await;
+    let from_mac = ask(&mut mac_app, 40, "team.move_home", move_it.clone()).await;
+    assert!(refused(&from_mac).is_some_and(|c| c != "forbidden"), "from a paired Mac's app, only no such teammate: {from_mac:?}");
+    let e = mini.try_call("team.move_home", move_it).await.unwrap_err();
+    assert!(!e.contains("forbidden") && e.contains("no teammate t-none"), "from the app: {e}");
+}
+
+/// X127 (decision 7): confirming what a teammate may reach on its new
+/// home is the user's word on that Mac: the moonlet app on it alone, never
+/// a paired Mac's app, a phone, the CLI or a teammate's chat, or a Mac's
+/// daemon over its worker link.
+#[tokio::test]
+async fn confirming_a_moved_home_is_the_moonlet_app_on_that_mac_alone() {
+    let (mini, addr) = central(&[]).await;
+    let confirm = json!({ "id": "t-none", "epoch": 2 });
+    let mut cli = Client::connect(&mini.socket, "moonlet-cli").await.unwrap();
+    let e = cli.request::<_, Value>("team.confirm_home", confirm.clone()).await.unwrap_err();
+    assert!(e.to_string().contains("forbidden"), "from the CLI: {e}");
+    let phone = pair(&mini, &addr, "iPhone", DeviceKind::Phone).await;
+    let mut phone = raw(&addr, &phone, "moonlet-mobile").await;
+    assert_eq!(refused(&ask(&mut phone, 40, "team.confirm_home", confirm.clone()).await), Some("forbidden"), "from a phone");
+    let mut worker = member(&mini, &addr, AIR, "Alex's MacBook Air").await;
+    assert_eq!(refused(&ask(&mut worker, 40, "team.confirm_home", confirm.clone()).await), Some("forbidden"), "over a worker link");
+    let mac = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
+    let mut mac_app = raw(&addr, &mac, "moonlet-app").await;
+    assert_eq!(refused(&ask(&mut mac_app, 40, "team.confirm_home", confirm.clone()).await), Some("forbidden"), "from a paired Mac's app");
+    let e = mini.try_call("team.confirm_home", confirm).await.unwrap_err();
+    assert!(!e.contains("forbidden") && e.contains("no teammate t-none"), "from the app: {e}");
+}
+
+/// X127: the central host's app purges a file of a team folder, by
+/// `kind: "team"`, while the workspace's team sync is on: a path on the
+/// team folder's list, never a whole team folder, and never over a
+/// member's worker link. With no kind it is the wiki's, as before.
+#[tokio::test]
+async fn a_team_folders_file_is_purged_from_the_central_hosts_app_while_team_sync_is_on() {
+    let (mut mini, addr) = central(&[]).await;
+    let ws = mini.workspaces().await[0].id.clone();
+    let log = "5f2a9c1e7b3d/memory/log/2026-12-19.md";
+    let purge = json!({ "kind": "team", "workspace": ws, "path": log });
+    let off = mini.try_call("team.purge_folder", purge.clone()).await.unwrap_err();
+    assert!(off.contains("Purge works only while team sync is on"), "{off}");
+    write_into_own_log(&mut mini, "team_sync", &ws, "enabled", json!(true)).await;
+    listening_again(&mini, &addr).await;
+    let mut worker = member(&mini, &addr, AIR, "Alex's MacBook Air").await;
+    assert_eq!(refused(&ask(&mut worker, 40, "team.purge_folder", purge.clone()).await), Some("forbidden"), "over a worker link");
+    let whole = mini.try_call("team.purge_folder", json!({ "kind": "team", "workspace": ws })).await.unwrap_err();
+    assert!(whole.contains("a team folder is purged a file at a time"), "{whole}");
+    let agent = mini.try_call("team.purge_folder", json!({ "kind": "team", "workspace": ws, "path": "5f2a9c1e7b3d/.claude/Private-Name.json" })).await.unwrap_err();
+    assert!(agent.contains("that is no file of the team folder") && !agent.contains("Private-Name"), "{agent}");
+    let _: Value = mini.call("team.purge_folder", purge).await;
+    let wiki = mini.try_call("team.purge_folder", json!({ "workspace": ws, "path": "team/a.md" })).await.unwrap_err();
+    assert!(wiki.contains("Purge works only while wiki sync is on"), "no kind is the wiki's: {wiki}");
 }
 
 /// X142 9b (Kevin a500 item 1): turning team files on and purging a page
@@ -2501,7 +2605,7 @@ async fn a_central_host_with_no_account_refuses_a_folder_offer() {
 /// a phone, or a Mac's daemon over its worker link.
 #[tokio::test]
 async fn team_files_and_purges_are_the_moonlet_apps_alone() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let ws = mini.workspaces().await[0].id.clone();
     let calls = [("team.set_files", json!({ "workspace": ws, "enabled": true })), ("team.purge_folder", json!({ "workspace": ws, "path": "team/a.md" }))];
     let mut cli = Client::connect(&mini.socket, "moonlet-cli").await.unwrap();
@@ -2531,7 +2635,7 @@ async fn team_files_and_purges_are_the_moonlet_apps_alone() {
 /// never a central host, linked anew to an address where nothing
 /// answers. The MacBook's default as it was before.
 async fn linked_anew_in_a_refereed_account() -> (Daemon, Daemon, Daemon, String, Value) {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let token = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
     let home = tempfile::tempdir().unwrap();
     let central = json!({ "name": "studio-mini", "addrs": [addr], "token": token });

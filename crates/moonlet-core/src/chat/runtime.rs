@@ -374,6 +374,15 @@ impl ChatManager {
         chats.into_iter().find(|(_, c)| c.inner.lock().unwrap().pid.is_some_and(|p| pids.contains(&p))).map(|(id, _)| id)
     }
 
+    /// Whether process `pid` is one this daemon is ending, or descends from
+    /// one: an agent told to stop, what it had started, and what the daemon
+    /// before left to end. Each runs on until it is gone, a few seconds at
+    /// most, while its chat no longer names it.
+    pub fn being_ended(&self, pid: u32) -> bool {
+        let ending = self.dying.lock().unwrap().processes.clone();
+        !ending.is_empty() && crate::process::descends_from(pid, &ending)
+    }
+
     /// The process of the agent `id` runs now, when it runs one.
     pub fn agent_pid(&self, id: TerminalId) -> Option<u32> {
         self.get(id).ok()?.inner.lock().unwrap().pid
@@ -1124,13 +1133,16 @@ impl ChatManager {
     pub async fn stop_until_gone(&self, id: TerminalId) {
         let Ok(chat) = self.get(id) else { return };
         let table = crate::process::table();
-        let stopping = Self::detach_agent(&mut chat.inner.lock().unwrap(), &table);
-        self.chats.lock().unwrap().remove(&id);
-        let _ = std::fs::remove_file(self.file(id));
-        if let Some(stopping) = stopping {
+        let ended = {
+            let mut inner = chat.inner.lock().unwrap();
             // Ended as every stop is, so a shutdown waits for it too and a
             // caller that goes away mid-wait does not cut it short.
-            let _ = self.end_later(stopping).await;
+            Self::detach_agent(&mut inner, &table).map(|stopping| self.end_later(stopping))
+        };
+        self.chats.lock().unwrap().remove(&id);
+        let _ = std::fs::remove_file(self.file(id));
+        if let Some(ended) = ended {
+            let _ = ended.await;
         }
     }
 
@@ -4548,6 +4560,40 @@ done
         left.wait().unwrap();
         tokio::time::sleep(Duration::from_millis(2500)).await;
         assert!(!recorded(&path).contains(&(left.id() as i32)), "an ended process stays recorded");
+    }
+
+    /// X79, X127: what the daemon before was ending is being ended here
+    /// too, with what descends from it, until it is gone; nothing else is.
+    #[tokio::test]
+    async fn what_the_daemon_before_was_ending_is_being_ended_with_its_descendants() {
+        let (dir, _terms, chats) = setup().await;
+        let child_file = dir.path().join("child.pid");
+        let mut left = std::process::Command::new("/bin/sh").args(["-c", &format!("sleep 30 & echo $! > '{}'; wait", child_file.display())]).spawn().unwrap();
+        let mut other = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        let child = loop {
+            if let Some(pid) = std::fs::read_to_string(&child_file).ok().and_then(|s| s.trim().parse::<u32>().ok()) {
+                break pid;
+            }
+            assert!(Instant::now() < end, "the child never started");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert!(!chats.being_ended(left.id()));
+
+        let start = crate::pty::process_start(left.id()).unwrap();
+        // A pid taken again since names another process.
+        let gone = crate::process::Started { pid: other.id(), start: 1 };
+        let inherited = crate::leftovers::Leftovers { processes: vec![crate::process::Started { pid: left.id(), start }, gone], ..Default::default() };
+        chats.record_leftovers(dir.path().join("d.leftovers.json"), inherited);
+        assert!(chats.being_ended(left.id()));
+        assert!(chats.being_ended(child), "its child is not");
+        assert!(!chats.being_ended(other.id()));
+        assert!(!chats.being_ended(std::process::id()));
+        let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(child as i32), nix::sys::signal::Signal::SIGKILL);
+        for p in [&mut left, &mut other] {
+            let _ = p.kill();
+            p.wait().unwrap();
+        }
     }
 
     #[tokio::test]

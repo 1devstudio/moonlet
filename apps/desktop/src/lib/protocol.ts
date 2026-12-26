@@ -480,6 +480,8 @@ export interface GitSettings {
   archive_on_close: boolean;
   /** Send failed checks and reviews of PRs opened from now on to the session's Claude (X117). */
   auto_fix_prs: boolean;
+  /** On a member, the account's archive fields its app asked of the central host that it has not taken yet, with the value asked (X55, X127); absent with none, and from a daemon before it. */
+  asked?: Partial<Record<keyof GitSettings, unknown>>;
 }
 
 export interface ProjectConfig {
@@ -1068,7 +1070,32 @@ export interface Teammate {
   /** Its chat's terminal, once started. */
   chat?: number | null;
   hired_at: number;
+  /** Whether this host runs its chat (X127): with team sync on, only its home does. Absent from a daemon before it: it does. */
+  runs_here?: boolean;
+  /** With team sync on, the name of the host that runs it (X127). */
+  home_name?: string | null;
+  /** With team sync on, the worker id of the host that runs it (X127). */
+  home?: string | null;
+  /** With team sync on, its home's number, which only goes up (X127); absent with none. */
+  home_epoch?: number;
+  /** With team sync on, why it runs nowhere yet, or not here although this is its home (X127). */
+  home_wait?: HomeWait | null;
+  /** With team sync on, how many of its projects this host has no copy of, so it cannot reach them here (X127). */
+  projects_elsewhere?: number;
+  /** With team sync on, the id of another teammate of its workspace with the same name, hired on another host while apart (X127): the app asks the user to let one go. */
+  same_name?: string | null;
+  /** With team sync on, its `MEMORY.md` here starts with the sync's marker line: a version changed on another host at once is set aside to merge (X127). */
+  memory_set_aside?: boolean;
 }
+
+/** `team.move_home`'s answer (X127): the teammate as the central host lists it after the move, and, when its old home is offline, what that means. */
+export interface TeamMoved {
+  teammate: Teammate;
+  note?: string;
+}
+
+/** Why a synced teammate does not run yet (X127): its first home waits for the central host, two hosts claimed it at once, its home moved here and waits for the user's confirmation on this Mac, or its home is another member the central host does not reach now (since when, and whether it said it is going to sleep). */
+export type HomeWait = "central" | "claims" | "confirm" | { away: { since: number; asleep: boolean } };
 
 export type RoutineWhen = { kind: "schedule"; at: string } | { kind: "task"; board: string; column: string } | { kind: "session"; change: "pr_ready" | "pr_merged" };
 
@@ -1101,12 +1128,26 @@ export interface MemoryOverview {
   nights: string[];
   /** `MEMORY.md` as it was before the last night. */
   last_night?: string | null;
+  /** With team sync on: what the teammate's folder keeps on this host and
+   *  never sends (off the allow list, a name not in ASCII, a day log past 90
+   *  days), by path in the folder; a folder ends in `/`. */
+  not_synced?: string[];
 }
 
 export interface MemoryHit {
   path: string;
   line: number;
   text: string;
+}
+
+/** `team.purge_folder` (X142 9b): a page of the workspace's wiki, or with
+ *  none the whole wiki; with `kind: "team"` a file of its team folder,
+ *  always named, such as `<teammate id>/memory/log/<day>.md` (X127). */
+export interface TeamPurgeFolder {
+  /** `wiki` when absent. */
+  kind?: "wiki" | "team";
+  workspace: string;
+  path?: string;
 }
 
 /** The team's wiki of a workspace (X142): `team.wiki`. */
@@ -1120,6 +1161,8 @@ export interface WikiList {
   more: boolean;
   /** Whether team files are on, so the wiki goes between the account's hosts (12); absent from a daemon from before it: not known. */
   team_files?: boolean;
+  /** Whether the workspace's team is the same on every host (X127); absent from a daemon from before it: not known. */
+  team_sync?: boolean;
   /** On a member with team files on, while not in step with its central host (10a). */
   sync?: WikiSync;
   /** On the central host, its paired Macs not linked now (11). */
@@ -1209,6 +1252,8 @@ export interface SettingsAsk {
    *  several lines, such as instructions, as "Instructions of Mira:\n<Markdown>" (`askLine`). */
   lines: string[];
   at: number;
+  /** With team sync on, the name of the host that runs the teammate changed, when that is another Mac (X127). */
+  home_name?: string | null;
 }
 
 /** A session a teammate asked for at its sessions limit (X138). */
@@ -2145,6 +2190,8 @@ export const M = {
   teamUpdate: "team.update",
   teamLetGo: "team.let_go",
   teamChat: "team.chat",
+  teamConfirmHome: "team.confirm_home",
+  teamMoveHome: "team.move_home",
   teamAsks: "team.asks",
   channelList: "channel.list",
   channelCreate: "channel.create",

@@ -34,7 +34,7 @@ const READ_MOST: u64 = 1024 * 1024;
 /// and neither `root` nor any folder or file on the way is a link. The
 /// teammate writes in its own folder, so a link there is the teammate's,
 /// and the daemon, which reads and writes as the user, follows none.
-fn confined(root: &Path, rel: &str) -> Result<PathBuf> {
+pub(crate) fn confined(root: &Path, rel: &str) -> Result<PathBuf> {
     let named = !rel.is_empty() && !rel.starts_with('/') && rel.split('/').all(|part| !part.is_empty() && part != "." && part != ".." && !part.contains('\\'));
     if !named {
         bail!("{rel} is no memory file");
@@ -64,7 +64,7 @@ fn read_in(root: &Path, rel: &str) -> Option<String> {
 
 /// Why a file was not read, said with no path: the app shows it.
 #[derive(Debug, PartialEq, Eq)]
-enum Unread {
+pub(crate) enum Unread {
     Missing,
     /// Not UTF-8 text; how many bytes were read of it.
     NotText(u64),
@@ -73,7 +73,7 @@ enum Unread {
 }
 
 /// `root/rel` opened for reading when it is a file, and when it changed (ms).
-fn open_file(root: &Path, rel: &str) -> std::result::Result<(std::fs::File, u64), Unread> {
+pub(crate) fn open_file(root: &Path, rel: &str) -> std::result::Result<(std::fs::File, u64), Unread> {
     use std::os::unix::fs::OpenOptionsExt;
     let file = confined(root, rel).map_err(|_| Unread::Refused)?;
     // The last part is not followed either, whatever happened since the
@@ -153,7 +153,7 @@ fn write_mode(root: &Path, rel: &str, text: &str, mode: u32) -> Result<()> {
 }
 
 /// [`write_mode`] of any bytes.
-fn write_bytes(root: &Path, rel: &str, bytes: &[u8], mode: u32) -> Result<()> {
+pub(crate) fn write_bytes(root: &Path, rel: &str, bytes: &[u8], mode: u32) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let file = confined(root, rel)?;
@@ -175,15 +175,14 @@ fn write_bytes(root: &Path, rel: &str, bytes: &[u8], mode: u32) -> Result<()> {
 /// Makes the folders of `root/rel` that are missing, only the user's
 /// (0700), folder by folder below the root, each looked at before the next
 /// is made, so none is made through a link.
-fn make_folders(root: &Path, rel: &str) -> Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
+pub(crate) fn make_folders(root: &Path, rel: &str) -> Result<()> {
     confined(root, rel)?;
     std::fs::create_dir_all(root)?;
     let mut at = root.to_path_buf();
     for part in rel.split('/') {
         at.push(part);
         if std::fs::symlink_metadata(&at).is_err() {
-            std::fs::DirBuilder::new().mode(0o700).create(&at)?;
+            make_folder(&at, 0o700)?;
         }
     }
     confined(root, rel).map(|_| ())
@@ -1441,7 +1440,7 @@ fn wiki_paths(shared: &Path, projects: &[String]) -> (PathBuf, String, Vec<Strin
 /// never the change time.
 pub type PageStat = (u64, i64, u64);
 
-fn page_stat(meta: &std::fs::Metadata) -> PageStat {
+pub(crate) fn page_stat(meta: &std::fs::Metadata) -> PageStat {
     use std::os::unix::fs::MetadataExt;
     let ctime_ns = meta.ctime().saturating_mul(1_000_000_000).saturating_add(meta.ctime_nsec());
     (meta.len(), ctime_ns, meta.ino())
@@ -1714,6 +1713,16 @@ pub fn wiki_search(shared: &Path, projects: &[String], query: &str) -> Result<Wi
 /// empty `MEMORY.md` when it has none and the team's `TEAM.md` as `shared`
 /// has it.
 pub fn ensure(dir: &Path, shared: &Path) -> Result<()> {
+    ensure_on(dir, shared, false)
+}
+
+/// [`ensure`] for a teammate whose workspace's team sync is on or not
+/// (X127). With it on, no host makes `MEMORY.md`, its home included: the
+/// teammate writes it when it has something to keep. An empty one made as
+/// a team folder round takes another host's text of it would be offered as
+/// an edit over that text. Safe to call while a team folder round makes the
+/// same folders: one made meanwhile is taken as made.
+pub fn ensure_on(dir: &Path, shared: &Path, synced: bool) -> Result<()> {
     let m = memory(dir);
     std::fs::create_dir_all(dir)?;
     for sub in ["log", "notes", "history"] {
@@ -1721,12 +1730,14 @@ pub fn ensure(dir: &Path, shared: &Path) -> Result<()> {
         let folder = confined(&m, sub)?;
         if !folder.is_dir() {
             if std::fs::symlink_metadata(&m).is_err() {
-                std::fs::create_dir(&m)?;
+                make_folder(&m, 0o777)?;
             }
-            std::fs::create_dir(&folder)?;
+            make_folder(&folder, 0o777)?;
         }
     }
-    make_if_absent(&m, OWN)?;
+    if !synced {
+        make_if_absent(&m, OWN)?;
+    }
     // A team file that cannot be read leaves the teammate's copy as it is.
     match shared_text_or_none(shared, TEAM) {
         Ok(text) => write(&m, TEAM, &text.unwrap_or_default())?,
@@ -1769,16 +1780,22 @@ pub fn ensure_wiki_folders(shared: &Path) -> Result<()> {
         match std::fs::symlink_metadata(&folder) {
             Ok(m) if m.is_dir() => {}
             Ok(_) => bail!("{sub} is not a folder"),
-            Err(e) if e.kind() == ErrorKind::NotFound => match std::fs::create_dir(&folder) {
-                Ok(()) => {}
-                // Made by another caller since: fine only if it is a real folder.
-                Err(e) if e.kind() == ErrorKind::AlreadyExists && std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir()) => {}
-                Err(e) => return Err(e.into()),
-            },
+            Err(e) if e.kind() == ErrorKind::NotFound => make_folder(&folder, 0o777)?,
             Err(e) => return Err(e.into()),
         }
     }
     Ok(())
+}
+
+/// Makes the folder `folder` with `mode` (before the umask). One another
+/// caller made since it was looked at is taken as made, but only when it
+/// is a real folder: a link or a file there is an error, as is any other.
+fn make_folder(folder: &Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    match std::fs::DirBuilder::new().mode(mode).create(folder) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && std::fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir()) => Ok(()),
+        made => made,
+    }
 }
 
 /// Makes an empty `root/rel` only where no file is at all: one that cannot
@@ -1814,11 +1831,18 @@ fn named(path: &str) -> Result<()> {
     Ok(())
 }
 
-/// The text of memory file `path`.
+/// The text of memory file `path`. A `MEMORY.md` not written yet, as on a
+/// teammate's hosts with team sync on, reads as empty text and no file is
+/// made: a save from it makes one. Any other file that cannot be read is
+/// an error.
 pub fn read(dir: &Path, path: &str) -> Result<String> {
     named(path)?;
     confined(&memory(dir), path)?;
-    read_in(&memory(dir), path).with_context(|| format!("no memory file {path}"))
+    match read_text(&memory(dir), path) {
+        Ok((text, _, _)) => Ok(text),
+        Err(Unread::Missing) if path == OWN => Ok(String::new()),
+        Err(_) => bail!("no memory file {path}"),
+    }
 }
 
 /// The `.md` files of folder `sub` of the memory folder `m`, by name, with
@@ -1858,6 +1882,7 @@ pub fn overview(dir: &Path) -> MemoryOverview {
         notes: md_files(&m, "notes").into_iter().map(|(n, c)| file(format!("notes/{n}"), c, None)).collect(),
         last_night: nights.first().map(|day| read_or_empty(&m, &format!("history/{day}/{OWN}"))),
         nights,
+        not_synced: Vec::new(),
     }
 }
 
@@ -1926,10 +1951,16 @@ pub fn snapshot(dir: &Path, day: &str) -> Result<()> {
 /// present file and today's copy are all read first: one that cannot be
 /// read is an error, and nothing is written.
 pub fn restore(dir: &Path, day: &str, today: &str) -> Result<()> {
+    restore_keeping(dir, day, today, true)
+}
+
+/// [`restore`], keeping today's night first or not: with team sync on, the
+/// nights are the central host's alone to keep (X127).
+pub fn restore_keeping(dir: &Path, day: &str, today: &str, keeps: bool) -> Result<()> {
     let m = memory(dir);
     let kept = text_or_none(&m, &format!("history/{day}/{OWN}"))?.with_context(|| format!("no night {day}"))?;
     text_or_none(&m, OWN)?;
-    if text_or_none(&m, &format!("history/{today}/{OWN}"))?.is_none() {
+    if keeps && text_or_none(&m, &format!("history/{today}/{OWN}"))?.is_none() {
         snapshot(dir, today)?;
     }
     write(&m, OWN, &kept)
@@ -1971,13 +2002,28 @@ pub fn rebuild_team(current: &str, facts: &[(String, String)]) -> String {
 /// The team's shared `TEAM.md` in `shared`, saved as `text`, its file of
 /// before kept as night `day`'s. The user's edit is held to [`LIMIT`].
 pub fn write_team(shared: &Path, text: &str, day: &str) -> Result<()> {
+    write_team_keeping(shared, text, Some(day))
+}
+
+/// [`write_team`], its file of before kept as night `night`'s, or not
+/// kept: with team sync on, the history is the central host's alone (X127).
+pub fn write_team_keeping(shared: &Path, text: &str, night: Option<&str>) -> Result<()> {
     short_enough(text)?;
+    if let Some(day) = night {
+        keep_team_night(shared, day)?;
+    }
+    write_shared(shared, TEAM, text)
+}
+
+/// Keeps the team's `TEAM.md` in `shared` as night `day`'s, unless that
+/// night has one: the file as it is then. None is kept of no file.
+pub fn keep_team_night(shared: &Path, day: &str) -> Result<()> {
     let night = format!("history/{day}/{TEAM}");
     let (before, copy) = (shared_text_or_none(shared, TEAM)?, shared_text_or_none(shared, &night)?);
     if let (Some(before), None) = (before, copy) {
         write_shared(shared, &night, &before)?;
     }
-    write_shared(shared, TEAM, text)
+    Ok(())
 }
 
 /// The team's shared `TEAM.md`.
@@ -2093,7 +2139,15 @@ pub fn prompt_section(dir: &Path, wiki: Option<&Path>, today: &str, yesterday: &
         Err(Unread::Missing) => String::new(),
         Err(_) => "cannot be read as text: leave it as it is and tell the user".to_string(),
     };
-    block("MEMORY.md:", own(OWN), "");
+    // Marked by the sync as changed on two hosts (X127): where the other
+    // version is, to merge.
+    let merge = set_aside(dir).map_or_else(String::new, |copies| {
+        format!(
+            "\nYour `{OWN}` was changed on two hosts at once, and the other version is set aside in {copies} from your memory folder: \
+             merge what you want from it into `{OWN}`, then delete the line at its top that says so.\n"
+        )
+    });
+    block("MEMORY.md:", own(OWN), &merge);
     block("TEAM.md:", own(TEAM), "");
     if let Some(wiki) = wiki {
         block(INDEX_START, clipped(&read_or_empty(wiki, "index.md"), INDEX_SHOWN), &format!("{INDEX_END}\n"));
@@ -2101,6 +2155,23 @@ pub fn prompt_section(dir: &Path, wiki: Option<&Path>, today: &str, yesterday: &
     block(&format!("log/{yesterday}.md:"), clipped(&read_or_empty(&m, &format!("log/{yesterday}.md")), LOG_SHOWN), "");
     block(&format!("log/{today}.md:"), clipped(&read_or_empty(&m, &format!("log/{today}.md")), LOG_SHOWN), "");
     out
+}
+
+/// Whether the teammate's `MEMORY.md` in `dir` starts with the sync's
+/// marker line (X127): a version changed on another host at once is set
+/// aside for it to merge.
+pub fn memory_set_aside(dir: &Path) -> bool {
+    set_aside(dir).is_some()
+}
+
+/// The copies set aside that the teammate's `MEMORY.md` in `dir` starts
+/// marked by, each as its path from the memory folder; none when it has
+/// no marker line at its top.
+fn set_aside(dir: &Path) -> Option<String> {
+    let id = dir.file_name()?.to_str()?;
+    let (text, _, _) = read_text(&memory(dir), OWN).ok()?;
+    let ids = crate::synced_transfer::marked_by(&crate::synced_store::TEAM, &format!("{id}/memory/{OWN}"), text.as_bytes());
+    (!ids.is_empty()).then(|| ids.iter().map(|id| format!("`../conflicts/{id}.md`")).collect::<Vec<_>>().join(", "))
 }
 
 /// Whether the teammate wrote a log on `day`.
@@ -2908,6 +2979,25 @@ mod tests {
         );
     }
 
+    /// X127: a `MEMORY.md` changed on two hosts at once starts with the
+    /// sync's marker line on every host; the next chat is told where the
+    /// other version is and to merge it, and not when there is no marker.
+    #[test]
+    fn a_new_chat_is_told_of_a_memory_md_version_set_aside_to_merge() {
+        let (_root, dir, shared) = folders();
+        let sentence = "\nYour `MEMORY.md` was changed on two hosts at once, and the other version is set aside in `../conflicts/0123456789abcdef.md` from your memory folder: merge what you want from it into `MEMORY.md`, then delete the line at its top that says so.\n";
+        write_own(&dir, "Deploys go out on Tuesdays.\n").unwrap();
+        let plain = prompt_section(&dir, Some(&shared.join("wiki")), "2026-12-04", "2026-12-03");
+        assert!(!plain.contains("set aside"), "{plain}");
+        put(&dir, OWN, "> **Changed on two hosts.** The other version is in `conflicts/0123456789abcdef.md` in this teammate's folder. Keep what you want from it here, then delete this line.\nDeploys go out on Tuesdays.\n");
+        let told = prompt_section(&dir, Some(&shared.join("wiki")), "2026-12-04", "2026-12-03");
+        assert!(told.contains(&format!("> Deploys go out on Tuesdays.\n{sentence}")), "{told}");
+        // A line that only looks like it, further down, is none.
+        put(&dir, OWN, "Deploys go out on Tuesdays.\n> **Changed on two hosts.** The other version is in `conflicts/0123456789abcdef.md` in this teammate's folder. Keep what you want from it here, then delete this line.\n");
+        let later = prompt_section(&dir, Some(&shared.join("wiki")), "2026-12-04", "2026-12-03");
+        assert!(!later.contains("set aside"), "{later}");
+    }
+
     /// X142: a new chat is told how to keep the team's wiki, and what its
     /// index lists, after `TEAM.md`.
     #[test]
@@ -3150,6 +3240,70 @@ mod tests {
             for folder in ["wiki", "wiki/team", "wiki/projects"] {
                 let meta = std::fs::symlink_metadata(shared.join(folder)).unwrap();
                 assert!(meta.is_dir() && !meta.is_symlink(), "round {round}: {folder}");
+            }
+        }
+    }
+
+    /// A teammate's memory folders made from several places at once, as a
+    /// chat starts while a team folder round makes them, are made without
+    /// an error.
+    #[test]
+    fn a_teammates_memory_made_from_many_threads_at_once_is_made_without_an_error() {
+        for round in 0..50 {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path().join("team/5f2a9c1e7b3d");
+            let shared = root.path().join("team/.shared/w1");
+            let start = std::sync::Barrier::new(8);
+            let results: Vec<_> = std::thread::scope(|s| {
+                let calls: Vec<_> = (0..8)
+                    .map(|_| {
+                        s.spawn(|| {
+                            start.wait();
+                            ensure_on(&dir, &shared, false).map_err(|e| format!("{e:#}"))
+                        })
+                    })
+                    .collect();
+                calls.into_iter().map(|c| c.join().unwrap()).collect()
+            });
+            for r in &results {
+                assert_eq!(r, &Ok(()), "round {round}");
+            }
+            for folder in ["memory", "memory/log", "memory/notes", "memory/history"] {
+                let meta = std::fs::symlink_metadata(dir.join(folder)).unwrap();
+                assert!(meta.is_dir() && !meta.is_symlink(), "round {round}: {folder}");
+            }
+        }
+    }
+
+    /// The team folder's folders a round makes from several places at
+    /// once, as two rounds or a round and a chat's start do, are made
+    /// without an error, only the user's.
+    #[test]
+    fn the_team_folders_folders_made_from_many_threads_at_once_are_made_without_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let id = "5f2a9c1e7b3d".to_string();
+        for round in 0..50 {
+            let root = tempfile::tempdir().unwrap();
+            let team = root.path().join("team");
+            let start = std::sync::Barrier::new(8);
+            let results: Vec<_> = std::thread::scope(|s| {
+                let calls: Vec<_> = (0..8)
+                    .map(|_| {
+                        s.spawn(|| {
+                            start.wait();
+                            crate::team_folder::ensure_folders(&team, "w1", std::slice::from_ref(&id)).map_err(|e| format!("{e:#}"))
+                        })
+                    })
+                    .collect();
+                calls.into_iter().map(|c| c.join().unwrap()).collect()
+            });
+            for r in &results {
+                assert_eq!(r, &Ok(()), "round {round}");
+            }
+            for folder in [".shared/w1/history", "5f2a9c1e7b3d/memory/log", "5f2a9c1e7b3d/memory/notes", "5f2a9c1e7b3d/plans"] {
+                let meta = std::fs::symlink_metadata(team.join(folder)).unwrap();
+                assert!(meta.is_dir() && !meta.is_symlink(), "round {round}: {folder}");
+                assert_eq!(meta.permissions().mode() & 0o777, 0o700, "round {round}: {folder}");
             }
         }
     }

@@ -13,50 +13,7 @@ use moonlet_proto::methods::{DeviceKind, MobilePairing};
 use serde_json::{Value, json};
 
 const BOOK: &str = "7d3f1c2a-5b8e-4e61-9a0f-2c4d6e8b1f37";
-const MINI: &str = "3c9a5e71-0d2b-4f86-a1c4-9e7b2d5f8a03";
-
-/// The central host `studio-mini`, with tailnet access on.
-async fn central() -> (Daemon, String) {
-    central_with(&[]).await
-}
-
-/// [`central`], with more of the daemon's environment.
-async fn central_with(extra: &[(&str, &str)]) -> (Daemon, String) {
-    for _ in 0..5 {
-        let home = tempfile::tempdir().unwrap();
-        let port = free_port();
-        // A fixed name, as members call it, never this Mac's.
-        std::fs::write(
-            home.path().join("link.json"),
-            json!({ "central": null, "worker": { "id": MINI, "name": "studio-mini", "enabled": false } })
-                .to_string(),
-        )
-        .unwrap();
-        std::fs::write(
-            home.path().join("mobile.json"),
-            format!(r#"{{ "enabled": true, "port": {port} }}"#),
-        )
-        .unwrap();
-        let mut env = vec![
-            ("MOONLET_MOBILE_ADDRS", "127.0.0.1"),
-            ("MOONLET_WORKER_PING_MS", "200"),
-        ];
-        env.extend_from_slice(extra);
-        let d = Daemon::start(home, &env).await;
-        let addr = format!("127.0.0.1:{port}");
-        for _ in 0..40 {
-            let st: Value = d.call("mobile.status", json!({})).await;
-            if st["listening"]
-                .as_array()
-                .is_some_and(|l| l.contains(&json!(addr)))
-            {
-                return (d, addr);
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    }
-    panic!("the central host never listened");
-}
+const MINI: &str = CENTRAL_ID;
 
 /// A Mac with a fixed worker id and name, not linked yet. Its own
 /// "Tailscale address" is 127.0.0.2, so linking to 127.0.0.1 is not
@@ -166,7 +123,7 @@ async fn with_copies(d: &Daemon) -> Vec<Value> {
 
 #[tokio::test]
 async fn a_session_made_on_a_member_is_listed_on_the_central_host_with_its_owner() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let book = mac(BOOK, "MacBook").await;
     link(&book, &mini, &addr).await;
     let project = shop(&book).await;
@@ -200,7 +157,7 @@ async fn a_session_made_on_a_member_is_listed_on_the_central_host_with_its_owner
 /// host's copy, which the phone lists.
 #[tokio::test]
 async fn a_members_labels_show_on_the_central_host() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let book = mac(BOOK, "MacBook").await;
     link(&book, &mini, &addr).await;
     let project = shop(&book).await;
@@ -220,7 +177,7 @@ async fn a_members_labels_show_on_the_central_host() {
 /// shows so on the central host, which the phone lists.
 #[tokio::test]
 async fn a_members_pin_to_the_top_and_parent_show_on_the_central_host() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let book = mac(BOOK, "MacBook").await;
     link(&book, &mini, &addr).await;
     let project = shop(&book).await;
@@ -247,7 +204,7 @@ async fn a_members_pin_to_the_top_and_parent_show_on_the_central_host() {
 
 #[tokio::test]
 async fn an_archived_session_leaves_the_central_hosts_list() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let book = mac(BOOK, "MacBook").await;
     link(&book, &mini, &addr).await;
     let project = shop(&book).await;
@@ -282,7 +239,7 @@ async fn an_archived_session_leaves_the_central_hosts_list() {
 
 #[tokio::test]
 async fn a_session_whose_member_is_gone_is_listed_as_unreachable() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let book = mac(BOOK, "MacBook").await;
     link(&book, &mini, &addr).await;
     let project = shop(&book).await;
@@ -319,7 +276,7 @@ fn epoch_ms() -> u64 {
 
 #[tokio::test]
 async fn a_session_whose_member_is_gone_says_since_when() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let book = mac(BOOK, "MacBook").await;
     link(&book, &mini, &addr).await;
     let project = shop(&book).await;
@@ -353,9 +310,41 @@ async fn a_session_whose_member_is_gone_says_since_when() {
     assert!(since >= before && since <= epoch_ms(), "{since} not after {before}");
 }
 
+/// X127 (6b), X73: a member lists another member's session as reachable
+/// while the central host reaches that member, from what the central host
+/// pushes, and as unreachable since it went away once it stops.
+#[tokio::test]
+async fn a_member_lists_another_members_session_as_reachable_while_the_central_host_reaches_it() {
+    let (mini, addr) = central(&[]).await;
+    let book = mac(BOOK, "MacBook").await;
+    let air = mac(AIR, "MacBook Air").await;
+    link(&book, &mini, &addr).await;
+    link(&air, &mini, &addr).await;
+    let project = shop(&book).await;
+    let made = new_session(&book, &project, "fix-cart").await;
+    let owner_on_air = |reachable: bool| {
+        let (air, made) = (&air, &made);
+        within_value(Duration::from_secs(20), if reachable { "fix-cart reachable on the Air" } else { "fix-cart unreachable on the Air" }, move || async move {
+            with_copies(air)
+                .await
+                .into_iter()
+                .find(|s| s["id"] == made["id"] && s["owner"]["reachable"] == json!(reachable))
+                .map(|s| s["owner"].clone())
+        })
+    };
+    let owner = owner_on_air(true).await;
+    assert!(owner.get("unreachable_since").is_none(), "{owner}");
+
+    let before = epoch_ms();
+    drop(book);
+    let owner = owner_on_air(false).await;
+    let since = owner["unreachable_since"].as_u64().unwrap_or_else(|| panic!("{owner}"));
+    assert!(since >= before && since <= epoch_ms(), "{since} not after {before}");
+}
+
 #[tokio::test]
 async fn a_member_that_stops_answering_pings_is_unreachable_since_its_last_answer() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let book = mac(BOOK, "MacBook").await;
     link(&book, &mini, &addr).await;
     let project = shop(&book).await;
@@ -391,7 +380,7 @@ async fn a_member_that_stops_answering_pings_is_unreachable_since_its_last_answe
 
 #[tokio::test]
 async fn sessions_made_before_the_member_shared_its_account_reach_the_central_host() {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let book = mac(BOOK, "MacBook").await;
     let project = shop(&book).await;
     let made = new_session(&book, &project, "older").await;
@@ -485,7 +474,7 @@ impl Origin {
 async fn a_scratch_daemons_git_never_reaches_the_network() {
     // `gh` has its own network access, so it is kept off the PATH. The
     // developer's own git config is not read: it could rewrite the address.
-    let (d, _) = central_with(&[("PATH", "/usr/bin:/bin"), ("GIT_CONFIG_GLOBAL", "/dev/null")]).await;
+    let (d, _) = central(&[("PATH", "/usr/bin:/bin"), ("GIT_CONFIG_GLOBAL", "/dev/null")]).await;
     let began = std::time::Instant::now();
     let refused = d
         .try_call(
@@ -526,7 +515,7 @@ fn env_for(origin: &Origin) -> Vec<(String, String)> {
 async fn pair_of(origin: &Origin) -> (Daemon, String, Daemon) {
     let env = env_for(origin);
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    let (mini, addr) = central_with(&env).await;
+    let (mini, addr) = central(&env).await;
     let book = mac(BOOK, "MacBook").await;
     link(&book, &mini, &addr).await;
     (mini, addr, book)
@@ -725,7 +714,7 @@ async fn a_copy_cut_off_while_it_was_made_follows_the_session_once_the_central_h
     // Tests: the offer waits once its worktree is made.
     env.push(("MOONLET_TEST_OFFER_PAUSE_MS".into(), "5000".into()));
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    let (mut mini, addr) = central_with(&env).await;
+    let (mut mini, addr) = central(&env).await;
     let book = mac(BOOK, "MacBook").await;
     link(&book, &mini, &addr).await;
     origin.add_to(&mini).await;
@@ -751,7 +740,7 @@ async fn a_copy_cut_off_while_it_was_made_goes_once_its_session_is_archived() {
     let mut env = env_for(&origin);
     env.push(("MOONLET_TEST_OFFER_PAUSE_MS".into(), "5000".into()));
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    let (mut mini, addr) = central_with(&env).await;
+    let (mut mini, addr) = central(&env).await;
     let book = mac(BOOK, "MacBook").await;
     link(&book, &mini, &addr).await;
     origin.add_to(&mini).await;
@@ -1245,7 +1234,7 @@ async fn agents_not_linked_as(
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
     b.extend_from_slice(book_extra);
-    let (mut mini, addr) = central_with(&m).await;
+    let (mut mini, addr) = central(&m).await;
     let mut book = mac_with(BOOK, "MacBook", &b).await;
     // The agents' folders, which both daemons use, go with the last of them.
     let scratch = std::sync::Arc::new(scratch);
@@ -2744,7 +2733,7 @@ async fn a_terminal_can_be_followed_as_soon_as_its_member_links() {
     let b = agent_env(&book_home, None);
     let m: Vec<(&str, &str)> = m.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let b: Vec<(&str, &str)> = b.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    let (mini, addr) = central_with(&m).await;
+    let (mini, addr) = central(&m).await;
     let book = mac_with(BOOK, "MacBook", &b).await;
     origin.add_to(&mini).await;
     let project = origin.add_to(&book).await;
@@ -7008,7 +6997,7 @@ async fn the_list_set_on_one_member_reaches_the_others() {
     // Neither member has a rule that renames the origin, so both name the
     // project alike.
     let origin = Origin::new();
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let book = mac(BOOK, "MacBook").await;
     link(&book, &mini, &addr).await;
     let on_book = origin.add_to(&book).await;
@@ -7033,7 +7022,7 @@ async fn the_list_set_on_one_member_reaches_the_others() {
 #[tokio::test]
 async fn a_list_a_members_daemon_writes_without_its_app_is_not_taken() {
     let origin = Origin::new();
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let mut book = mac(BOOK, "MacBook").await;
     link(&book, &mini, &addr).await;
     let on_book = origin.add_to(&book).await;
@@ -7353,7 +7342,7 @@ async fn the_owners_version_wins_and_the_copys_and_a_deleted_one_are_in_leftover
 /// The central host and the MacBook linked, each with a checkout of `shop`
 /// that both name alike; gives the checkouts.
 async fn two_checkouts(origin: &Origin) -> (Daemon, String, Daemon, PathBuf, PathBuf) {
-    let (mini, addr) = central().await;
+    let (mini, addr) = central(&[]).await;
     let book = mac(BOOK, "MacBook").await;
     link(&book, &mini, &addr).await;
     origin.add_to(&mini).await;

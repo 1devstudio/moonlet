@@ -1,0 +1,1842 @@
+//! Team sync (X127, Step 2): with the switch on for a workspace, its team
+//! is the account log's, the same on every host.
+
+use super::*;
+use moonlet_proto::types::HomeWait;
+use serde_json::json;
+
+/// The record kinds whose changes can change the team as team sync reads
+/// it: the team's own, the switch, the referee that makes access count,
+/// the workspaces a teammate belongs to, and where each runs.
+pub(super) const TEAM_KINDS: [&str; 7] = ["teammate", "teammate_access", "routine", "team_sync", "referee", "workspace", "teammate_home"];
+
+impl SessionManager {
+    /// Brings this host's team in step with the account log (X127): for
+    /// each workspace the central host turned team sync on for, this host
+    /// first writes its own teammates to the log
+    /// ([`Self::bring_team_on_log`]), then lists the log's, with what
+    /// stays on this host. A workspace turned off keeps the teammates this
+    /// host is the home of. Returns whether the team changed. Called at
+    /// start, and whenever the log, the switch or this host's projects
+    /// change: never on a tick.
+    pub fn sync_team(&self) -> bool {
+        let Some((before, me)) = self.team_from_log() else { return false };
+        self.follow_team(&before, &me);
+        self.emit_team();
+        true
+    }
+
+    /// Takes the team from the log as [`Self::sync_team`] says. The chats of
+    /// a teammate that no longer runs here end first: its home moved, waits
+    /// for a word, or it was let go. Returns the team as it was before, each
+    /// teammate with its chats, and this host's worker id, when it changed.
+    fn team_from_log(&self) -> Option<(Vec<(Teammate, Vec<TerminalId>)>, String)> {
+        let _one = self.team_switch.lock().unwrap_or_else(|e| e.into_inner());
+        let (on, me) = self.team_sync_on()?;
+        let live: BTreeSet<String> = self.list_workspaces().into_iter().map(|w| w.id).collect();
+        let mut synced: BTreeSet<String> = on.intersection(&live).cloned().collect();
+        let was = self.team.synced();
+        if synced.is_empty() && was.is_empty() {
+            return None;
+        }
+        let newly: BTreeSet<String> = synced.difference(&was).cloned().collect();
+        if !newly.is_empty() {
+            if let Err(e) = self.bring_own_team(&newly) {
+                tracing::warn!("this host's teammates are not on the account yet, so their team sync waits: {e:#}");
+                synced.retain(|ws| !newly.contains(ws));
+            }
+        }
+        let team = self.team_on_log();
+        let projects = crate::team::project_keys(&self.state.lock().unwrap().projects);
+        let names = self.member_names();
+        let rows: Vec<Teammate> = team
+            .teammates
+            .iter()
+            .filter(|t| synced.contains(&t.workspace))
+            .map(|t| {
+                let pair = team.same_name.iter().find_map(|(a, b)| match () {
+                    _ if *a == t.id => Some(b.clone()),
+                    _ if *b == t.id => Some(a.clone()),
+                    _ => None,
+                });
+                crate::team::from_log(t, &projects, &names, pair)
+            })
+            .collect();
+        let _starts = self.chat_starts.lock().unwrap_or_else(|e| e.into_inner());
+        let before: Vec<(Teammate, Vec<TerminalId>)> = self.team.list().into_iter().map(|t| (t.clone(), self.chats_of(&t))).collect();
+        let leaving = self.team.leaving(&synced, &rows, &me);
+        let ended: Vec<TerminalId> = before.iter().filter(|(t, _)| leaving.contains(&t.id)).flat_map(|(_, chats)| chats.clone()).collect();
+        if let Some(chats) = self.chats.get().filter(|_| !ended.is_empty()) {
+            // What they cost until now stays the channel's.
+            self.sample_channel_spend(chats, &crate::team::today());
+        }
+        self.end_chats(ended);
+        // The log says so itself: a row may only be missing for a moment.
+        for t in before.iter().map(|(t, _)| t).filter(|t| leaving.contains(&t.id) && self.let_go_on_account(&t.id)) {
+            self.leave_channels(t);
+        }
+        match self.team.adopt(synced, rows, &me) {
+            Ok(changed) => changed.then_some((before, me)),
+            Err(e) => {
+                tracing::warn!("the team from the account is not saved: {e:#}");
+                None
+            }
+        }
+    }
+
+    /// Makes each chat this host runs for a synced teammate, as it was in
+    /// `before`, its channel chats too (ADR 0017), follow what the log now
+    /// says of it (X127, [`crate::team::follow`]): another host's change, or
+    /// this host's own made through the log. Those that end did so already.
+    /// A pause stops its turn as a pause made here does. New settings are
+    /// taken by the next agent start, which builds the chat's rules from the
+    /// teammate as it is then; access narrowed ends the agent now, so it
+    /// does nothing more by the old ones.
+    fn follow_team(&self, before: &[(Teammate, Vec<TerminalId>)], me: &str) {
+        let after = self.team.list();
+        // A synced teammate has a home, or had one claimed.
+        for (was, chats) in before.iter().filter(|(t, _)| self.team.is_synced(&t.workspace) || t.home.is_some()) {
+            let now = after.iter().find(|t| t.id == was.id);
+            if now.is_none() {
+                self.settings_asks.forget_teammate(&was.id);
+            }
+            // Team sync turned off: its home keeps it, as its own.
+            if now.is_some_and(|t| !self.team.is_synced(&t.workspace)) {
+                continue;
+            }
+            let follow = crate::team::follow(was, now, me);
+            if follow.end {
+                continue;
+            }
+            let Some(runtime) = self.chats.get() else { continue };
+            for &chat in chats {
+                if follow.pause {
+                    self.stop_turn_and_queue(chat);
+                }
+                match follow.relaunch {
+                    Some(crate::team::Relaunch::Now) => runtime.stop(chat, false),
+                    Some(crate::team::Relaunch::NextMessage) => runtime.restart_next(chat),
+                    None => {}
+                }
+            }
+        }
+    }
+
+    /// Writes this host's own teammates of `workspaces` to the log, as team
+    /// sync turns on for them (X127): routines numbered on this host get
+    /// ids of their own first, and projects go by identity key. A project
+    /// without a first commit has none, so it is dropped from the
+    /// teammate's projects, said in one line.
+    fn bring_own_team(&self, workspaces: &BTreeSet<String>) -> Result<()> {
+        self.team.renumber_routines(workspaces, new_routine_id)?;
+        let (keys, names): (BTreeMap<String, String>, BTreeMap<String, String>) = {
+            let st = self.state.lock().unwrap();
+            let keys = st.projects.iter().filter_map(|p| Some((p.id.clone(), crate::account::identity_key(&p.identity)?))).collect();
+            (keys, st.projects.iter().map(|p| (p.id.clone(), p.name.clone())).collect())
+        };
+        let known: BTreeSet<String> = keys.values().cloned().collect();
+        let own: Vec<(Teammate, Vec<String>)> = self
+            .team
+            .list()
+            .into_iter()
+            .filter(|t| workspaces.contains(&t.workspace))
+            .map(|t| {
+                let mut on_log = Vec::new();
+                for p in &t.project_ids {
+                    match keys.get(p) {
+                        Some(k) => on_log.push(k.clone()),
+                        None => tracing::info!(
+                            "{} has no first commit, so it is dropped from {}'s projects as team sync turns on",
+                            names.get(p).map_or(p.as_str(), String::as_str),
+                            t.name
+                        ),
+                    }
+                }
+                (t, on_log)
+            })
+            .collect();
+        self.bring_team_on_log(&own, &known, &self.team.gone_in(workspaces))
+    }
+
+    /// Hires teammate `req` on the account log (X127), checked as a hire
+    /// made here is, with this host as its home; every host lists it.
+    pub(super) fn hire_synced(&self, req: TeamHire) -> Result<Teammate> {
+        let t = self.team.would_hire(req, new_id(), now_ms())?;
+        let mut teammate = json!({ "workspace": t.workspace, "name": t.name, "role": t.role, "instructions": t.instructions, "color": t.color });
+        let mut access = json!({ "projects": self.project_keys_of(&t.project_ids)?, "all_projects": t.all_projects });
+        if let Some(m) = &t.model {
+            teammate["model"] = json!(m);
+        }
+        if let Some(e) = &t.effort {
+            teammate["effort"] = json!(e);
+        }
+        if let Some(m) = &t.mode {
+            access["mode"] = json!(m);
+        }
+        let object = |v: serde_json::Value| v.as_object().cloned().unwrap_or_default();
+        self.hire_on_log(&t.id, &object(teammate), &object(access))?;
+        self.sync_team();
+        self.team.get(&t.id).context("the hire is not listed")
+    }
+
+    /// Changes synced teammate `now` by `req` (X127), checked as a change
+    /// made here is: what every host shows goes on the account log in one
+    /// batch, so a part refused there, such as an access field from a host
+    /// that is neither its home nor the central host, changes nothing. Its
+    /// write folders and today's raised limit stay on its home, and another
+    /// host refuses them. A running chat here follows the change as it
+    /// follows one made elsewhere ([`Self::sync_team`]); one whose write
+    /// folders changed takes them from its next message.
+    pub(super) fn update_synced(&self, now: Teammate, mut req: TeamUpdate, relaunch: bool, bin: &Path) -> Result<Teammate> {
+        if let Some(home) = now.home.as_ref().filter(|_| self.runs_here(&now).is_err()) {
+            let home = now.home_name.as_deref().unwrap_or(home);
+            if req.write_dirs.is_some() {
+                bail!("{}'s write folders are set on its home, {home}", now.name);
+            }
+            if req.raise_today.is_some() {
+                bail!("{}'s limit for today is raised on its home, {home}", now.name);
+            }
+        }
+        if req.write_dirs.is_some() || req.raise_today.is_some() {
+            self.runs_here(&now)?;
+        }
+        if let Some(dirs) = req.write_dirs.take() {
+            req.write_dirs = Some(self.checked_write_dirs(dirs, &now.write_dirs)?);
+        }
+        let then = self.team.would_update(req.clone())?;
+        // A running chat must be able to take new rules before they are
+        // saved, as for a change made here.
+        let running = self.running_chats(&now);
+        if relaunch && !running.is_empty() {
+            self.teammate_launch(&then, bin).with_context(|| format!("{}'s chat cannot take the change, so nothing was saved", now.name))?;
+        }
+        let mut fields = serde_json::Map::new();
+        let mut put = |given: bool, field: &str, value: serde_json::Value| {
+            if given {
+                fields.insert(field.into(), value);
+            }
+        };
+        put(req.name.is_some(), "name", json!(then.name));
+        put(req.role.is_some(), "role", json!(then.role));
+        put(req.instructions.is_some(), "instructions", json!(then.instructions));
+        put(req.color.is_some(), "color", json!(then.color));
+        put(req.model.is_some(), "model", json!(then.model));
+        put(req.effort.is_some(), "effort", json!(then.effort));
+        put(req.reports_to.is_some(), "reports_to", json!(then.reports_to.clone().unwrap_or_default()));
+        put(req.mode.is_some(), "mode", json!(then.mode));
+        put(req.chat_mode.is_some(), "chat_mode", json!(then.chat_mode));
+        put(req.all_projects.is_some(), "all_projects", json!(then.all_projects));
+        put(req.connectors.is_some(), "connectors", json!(then.connectors));
+        put(req.board_changes.is_some(), "board_changes", json!(then.board_changes));
+        put(req.approves_sessions.is_some(), "approves_sessions", json!(then.approves_sessions));
+        put(req.edits_team.is_some(), "edits_team", json!(then.edits_team));
+        put(req.max_sessions.is_some(), "max_sessions", json!(then.max_sessions.unwrap_or(0)));
+        put(req.spend_per_day.is_some(), "spend_per_day", json!(then.spend_per_day.unwrap_or(0.0)));
+        if req.project_ids.is_some() {
+            // The keys of projects this host has none of stay: another
+            // host's projects are not this host's to take away.
+            let known: BTreeSet<String> = crate::team::project_keys(&self.state.lock().unwrap().projects).into_keys().collect();
+            let on_log = self.team_on_log().teammates.into_iter().find(|t| t.id == now.id).map(|t| t.access.projects).unwrap_or_default();
+            let mut keys = self.project_keys_of(&then.project_ids)?;
+            keys.extend(on_log.into_iter().filter(|k| !known.contains(k) && !keys.contains(k)).collect::<Vec<_>>());
+            fields.insert("projects".into(), json!(keys));
+        }
+        let routines = match (req.routines.clone(), req.routine.clone(), req.delete_routine.clone()) {
+            (Some(_), Some(_), _) | (Some(_), _, Some(_)) => bail!("routines are changed one at a time or as a whole list, not both"),
+            (Some(all), None, None) => Some(RoutinesEdit::Whole(all)),
+            (None, None, None) => None,
+            (None, set, delete) => Some(RoutinesEdit::One { set, delete }),
+        };
+        self.update_on_log(&now.id, &fields, req.paused, routines)?;
+        if req.write_dirs.is_some() || req.raise_today.is_some() {
+            self.team.update(TeamUpdate { id: now.id.clone(), write_dirs: req.write_dirs.clone(), raise_today: req.raise_today, ..Default::default() })?;
+        }
+        self.sync_team();
+        if let (Some(chats), true) = (self.chats.get(), req.write_dirs.is_some()) {
+            running.iter().for_each(|chat| chats.restart_next(*chat));
+        }
+        self.emit_team();
+        // Resumed, or its limit raised.
+        self.catch_up(bin);
+        self.team.get(&now.id).with_context(|| format!("no teammate {}", now.id))
+    }
+
+    /// Moves synced teammate `id`'s home to member `to`, from home number
+    /// `epoch` (X127, [`Self::move_home`]), as this host, the central host,
+    /// does at the user's choice, and lists the team again. Gives the
+    /// teammate as this host lists it then.
+    pub fn move_teammate_home(&self, id: &str, to: &str, epoch: u64) -> Result<Teammate> {
+        self.move_home(id, to, epoch)?;
+        self.sync_team();
+        self.team.get(id).with_context(|| format!("no teammate {id} on this host"))
+    }
+
+    /// The user confirms, on this Mac, what synced teammate `id` may reach
+    /// here, its home the central host moved here at number `epoch` (X127):
+    /// from then on its chat, its routines and its night run here. Kept on
+    /// this Mac alone, never on the log. Refused for a teammate whose home
+    /// is another host, and, as [`crate::team::StaleHome`], for a number
+    /// that is no longer its home's. One that waits for nothing is as it
+    /// is.
+    pub fn confirm_teammate_home(&self, id: &str, epoch: u64) -> Result<Teammate> {
+        let t = self.team.get(id).with_context(|| format!("no teammate {id}"))?;
+        if !self.team.is_synced(&t.workspace) {
+            bail!("{}'s team is not synced, so it runs here", t.name);
+        }
+        let me = self.own_log().and_then(|(name, _)| crate::account::log_owner(&name).map(String::from));
+        match &t.home {
+            Some(h) if Some(h) != me.as_ref() => bail!("{} runs on {}", t.name, t.home_name.as_deref().unwrap_or(h)),
+            None => self.runs_here(&t).map(|_| ())?,
+            Some(_) => {}
+        }
+        if t.home_epoch != epoch {
+            return Err(crate::team::StaleHome(t.name.clone()).into());
+        }
+        if t.home_wait == Some(HomeWait::Confirm) {
+            self.team.confirm_home(id, epoch)?;
+            self.sync_team();
+        }
+        self.team.get(id).with_context(|| format!("no teammate {id}"))
+    }
+
+    /// Takes which members the central host does not reach now (X127), as
+    /// it pushes them, or as the central host itself knows them: a
+    /// teammate whose home is one of them is listed as away on every
+    /// other host, and a message to it is refused there with since when.
+    /// Kept in memory only.
+    pub fn set_members_away(&self, away: BTreeMap<String, moonlet_proto::types::Away>) {
+        if self.team.set_away(away) {
+            self.emit_team();
+        }
+    }
+
+    /// The identity keys of this host's projects `ids`, as a synced
+    /// teammate's projects go on the log (X127). A project without a first
+    /// commit has none, so it is refused, with what to do.
+    fn project_keys_of(&self, ids: &[String]) -> Result<Vec<String>> {
+        let st = self.state.lock().unwrap();
+        let mut keys = Vec::new();
+        for id in ids {
+            let p = st.projects.iter().find(|p| &p.id == id).with_context(|| format!("no project {id}"))?;
+            let key = crate::account::identity_key(&p.identity).with_context(|| format!("{} has no first commit yet: give the teammate every project, or commit first", p.name))?;
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        Ok(keys)
+    }
+
+    /// Refuses to run teammate `t` here unless this host is its home
+    /// (X127): with team sync on, its chat, its routines and its nightly
+    /// pass run only there. One whose home the central host has not
+    /// confirmed runs nowhere, and a home it moved to waits for the user's
+    /// confirmation on that Mac. A home away says since when.
+    pub fn runs_here(&self, t: &Teammate) -> Result<()> {
+        self.why_not_here(t, &t.name).map_or(Ok(()), |why| Err(anyhow::anyhow!(why)))
+    }
+
+    /// Why teammate `t`, called `it`, does not run here
+    /// ([`Self::runs_here`]); `None` when it does.
+    pub(super) fn why_not_here(&self, t: &Teammate, it: &str) -> Option<String> {
+        if !self.team.is_synced(&t.workspace) {
+            return None;
+        }
+        let me = self.own_log().and_then(|(name, _)| crate::account::log_owner(&name).map(String::from));
+        Some(match (&t.home, t.home_wait) {
+            (Some(h), Some(HomeWait::Away { since, asleep })) if Some(h) != me.as_ref() => {
+                let how = if asleep { "asleep" } else { "offline" };
+                format!("{it} runs on {}, {how} since {}", t.home_name.as_deref().unwrap_or(h), crate::team::clock(since))
+            }
+            (Some(h), _) if Some(h) != me.as_ref() => format!("{it} runs on {}", t.home_name.as_deref().unwrap_or(h)),
+            (Some(_), Some(HomeWait::Confirm)) => format!("{it} waits for your confirmation on this Mac"),
+            (Some(_), _) => return None,
+            (None, Some(HomeWait::Claims)) => format!("two hosts claim {it}: choose its home on the central host"),
+            (None, _) => format!("{it} waits for the central host to confirm its home"),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::*;
+    use moonlet_proto::types::{Change, HomeWait};
+
+    /// A host of the account called `name`, with a chat runtime whose
+    /// Claude is a fake one.
+    async fn host(name: &str) -> (tempfile::TempDir, Arc<SessionManager>, Arc<crate::chat::runtime::ChatManager>) {
+        let home = tempfile::tempdir().unwrap();
+        let terminals = TerminalManager::new(home.path().join("s.sock"), crate::chat::runtime::tests::fake_claude_env(home.path()));
+        let chats = crate::chat::runtime::ChatManager::new(terminals.clone(), home.path().join("chats"));
+        let mgr = SessionManager::load(home.path().join("state.json"), home.path().join("worktrees"), terminals);
+        mgr.set_chats(chats.clone());
+        mgr.attach_account(home.path().join("account.json"), name).unwrap();
+        (home, mgr, chats)
+    }
+
+    struct Hosts {
+        _homes: Vec<tempfile::TempDir>,
+        mini: Arc<SessionManager>,
+        book: Arc<SessionManager>,
+        air: Arc<SessionManager>,
+    }
+
+    /// mini, the central host that referees permissions, and two members,
+    /// book and air, each calling itself by name.
+    async fn hosts() -> Hosts {
+        let (a, mini, _) = host("mini").await;
+        let (b, book, _) = host("book").await;
+        let (c, air, _) = host("air").await;
+        book.set_central_account(Some("mini".into()));
+        air.set_central_account(Some("mini".into()));
+        mini.set_central_here(true);
+        mini.referee_permissions(None);
+        mini.name_member("Studio mini");
+        book.name_member("MacBook");
+        air.name_member("Air");
+        let h = Hosts { _homes: vec![a, b, c], mini, book, air };
+        h.sync();
+        h
+    }
+
+    impl Hosts {
+        fn all(&self) -> [&Arc<SessionManager>; 3] {
+            [&self.mini, &self.book, &self.air]
+        }
+
+        /// What linked members do through the central host: each gets
+        /// what the others wrote.
+        fn sync(&self) {
+            for _ in 0..2 {
+                for m in [&self.book, &self.air] {
+                    m.apply_account(self.mini.account_changes_for(&m.account_version()));
+                    self.mini.apply_account(m.account_changes_for(&self.mini.account_version()));
+                }
+            }
+        }
+    }
+
+    fn ws(m: &SessionManager) -> String {
+        m.list_workspaces()[0].id.clone()
+    }
+
+    fn hire(m: &SessionManager, name: &str) -> Teammate {
+        m.hire_teammate(TeamHire { workspace: ws(m), name: name.into(), role: "Reviewer".into(), ..Default::default() }).unwrap()
+    }
+
+    /// The changes of `kind` to record `id` that host `m` knows, by the
+    /// worker that made each; of every kind but `teammate_home`, the
+    /// central host's word, with none.
+    fn authors(m: &SessionManager, id: &str, kind: Option<&str>) -> BTreeSet<String> {
+        let all: Vec<Change> = m.account_changes_for(&Default::default());
+        let of_kind = |c: &&Change| kind.map_or(c.kind != "teammate_home", |k| c.kind == k);
+        all.iter().filter(|c| c.id == id).filter(of_kind).filter_map(|c| crate::account::log_owner(&c.stamp.member).map(String::from)).collect()
+    }
+
+    /// X127: when the central host turns team sync on, each host writes its
+    /// own teammates to the log, with itself as their home, once; every
+    /// host then lists them all. Two with one name are both kept and
+    /// marked as a pair.
+    #[tokio::test]
+    async fn each_host_writes_its_own_teammates_to_the_log_once_when_team_sync_turns_on() {
+        let h = hosts().await;
+        let mira = hire(&h.mini, "Mira");
+        let noa = hire(&h.book, "Noa");
+        let other_mira = hire(&h.book, "mira");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        for m in h.all() {
+            let team = m.list_team();
+            let listed: Vec<(&str, Option<&str>, Option<&str>)> = team.iter().map(|t| (t.id.as_str(), t.home.as_deref(), t.home_name.as_deref())).collect();
+            assert_eq!(
+                listed,
+                [(mira.id.as_str(), Some("mini"), Some("Studio mini")), (noa.id.as_str(), Some("book"), Some("MacBook")), (other_mira.id.as_str(), Some("book"), Some("MacBook"))]
+            );
+            assert_eq!(team[0].hired_at, mira.hired_at, "its hire's time is kept");
+            assert_eq!((team[0].same_name.as_deref(), team[2].same_name.as_deref(), team[1].same_name.as_deref()), (Some(other_mira.id.as_str()), Some(mira.id.as_str()), None));
+        }
+        // Each teammate's records come from its own host alone; its home
+        // is the central host's confirmation of that host's claim.
+        assert_eq!(authors(&h.air, &mira.id, None), BTreeSet::from(["mini".to_string()]));
+        assert_eq!(authors(&h.air, &noa.id, None), BTreeSet::from(["book".to_string()]));
+        assert_eq!(authors(&h.air, &noa.id, Some("teammate_home")), BTreeSet::from(["mini".to_string()]));
+        // Once: a start, or the switch heard again, writes nothing more.
+        let counts = |h: &Hosts| h.all().map(|m| m.own_log().unwrap().1);
+        let before = counts(&h);
+        for m in h.all() {
+            m.sync_team();
+        }
+        h.sync();
+        assert_eq!(counts(&h), before);
+    }
+
+    /// X127, the first write: the switch reaches the MacBook from its link
+    /// while a hire there is under way, between the check of team sync and
+    /// the hire's write. The hire still goes on the log, with the MacBook
+    /// as its home, and every host lists it. Before, the switch's first
+    /// write ran with no Mira to write, and her hire was then kept on the
+    /// MacBook alone, never sent.
+    #[tokio::test]
+    async fn a_hire_under_way_as_the_switch_reaches_its_host_still_goes_on_the_log() {
+        let h = hosts().await;
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        let switch = switch_reaches_book_during(&h, crate::session::LocalWrite::Hire);
+        let mira = hire(&h.book, "Mira");
+        switch.lock().unwrap().take().expect("the switch came during the hire").join().unwrap();
+        h.sync();
+        for m in h.all() {
+            let listed: Vec<(String, Option<String>)> = m.list_team().into_iter().map(|t| (t.id, t.home)).collect();
+            assert_eq!(listed, [(mira.id.clone(), Some("book".to_string()))]);
+        }
+    }
+
+    /// X127, the first write: the MacBook lets Mira go while its team is
+    /// not synced, and the switch reaches it from its link while the
+    /// let-go is under way, between the check of team sync and the
+    /// let-go's write. The let-go is final on every host: none lists her,
+    /// then or after every host takes the team from the log again. Before,
+    /// the switch's first write put her on the log as she still was, and
+    /// every host listed her.
+    #[tokio::test]
+    async fn a_let_go_under_way_as_the_switch_reaches_its_host_is_final_on_every_host() {
+        let h = hosts().await;
+        let mira = hire(&h.book, "Mira");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        let switch = switch_reaches_book_during(&h, crate::session::LocalWrite::LetGo);
+        h.book.let_go_teammate(&mira.id).unwrap();
+        switch.lock().unwrap().take().expect("the switch came during the let-go").join().unwrap();
+        h.sync();
+        for m in h.all() {
+            assert_eq!(m.list_team().into_iter().map(|t| t.id).collect::<Vec<_>>(), Vec::<String>::new());
+        }
+        for m in h.all() {
+            m.sync_team();
+        }
+        h.sync();
+        for m in h.all() {
+            assert_eq!(m.list_team().into_iter().map(|t| t.id).collect::<Vec<_>>(), Vec::<String>::new());
+        }
+    }
+
+    /// X127, the first write: the MacBook edits Mira, whose chat runs
+    /// there, while its team is not synced, and the switch reaches it from
+    /// its link while the edit is under way, between the check of team
+    /// sync and the edit's write. The edit is on the log and every host
+    /// lists it. Her MEMORY.md on her home keeps its text, and no host
+    /// holds an empty one. Before, the switch's first write put her on the
+    /// log as she was before the edit, and the edit stayed on the MacBook.
+    #[tokio::test]
+    async fn an_edit_under_way_as_the_switch_reaches_its_host_goes_on_the_log() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        let mira = hire(&h.book, "Mira");
+        put(&h.book, &format!("{}/memory/MEMORY.md", mira.id), "- Prefers short PRs.\n");
+        h.book.teammate_chat(&mira.id, bin).unwrap();
+        wait_until("its agent starts", || starts(&h.book, &mira.id).len() == 1).await;
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        let switch = switch_reaches_book_during(&h, crate::session::LocalWrite::Edit);
+        // Its chat's restart meets the switch, which stops the chat until
+        // the central host confirms her home: either way the edit is saved.
+        let _ = h.book.update_teammate(TeamUpdate { id: mira.id.clone(), role: Some("QA lead".into()), connectors: Some(vec!["linear".into()]), ..Default::default() }, bin);
+        switch.lock().unwrap().take().expect("the switch came during the edit").join().unwrap();
+        h.sync();
+        for m in h.all() {
+            let listed: Vec<(String, String, Vec<String>, Option<String>)> = m.list_team().into_iter().map(|t| (t.id, t.role, t.connectors, t.home)).collect();
+            assert_eq!(listed, [(mira.id.clone(), "QA lead".to_string(), vec!["linear".to_string()], Some("book".to_string()))]);
+        }
+        assert_eq!(read(&h.book, &format!("{}/memory/MEMORY.md", mira.id)).as_deref(), Some("- Prefers short PRs.\n"));
+        for m in h.all() {
+            assert_ne!(read(m, &format!("{}/memory/MEMORY.md", mira.id)).as_deref(), Some(""), "an empty MEMORY.md");
+        }
+    }
+
+    /// Brings the switch the central host turned on to the MacBook, on a
+    /// thread of its own, during the MacBook's next `write`, between its
+    /// check of team sync and its write: taken in at once, unless the
+    /// write holds it back until it is done. Gives the thread.
+    fn switch_reaches_book_during(h: &Hosts, write: crate::session::LocalWrite) -> Arc<Mutex<Option<std::thread::JoinHandle<()>>>> {
+        let switch: Arc<Mutex<Option<std::thread::JoinHandle<()>>>> = Arc::default();
+        let (book, mini, held) = (h.book.clone(), h.mini.clone(), switch.clone());
+        // A chat it stops ends on the test's runtime, as on the daemon's.
+        let runtime = tokio::runtime::Handle::current();
+        crate::session::between_check_and_write_runs(write, &ws(&h.book), move || {
+            let comes = std::thread::spawn(move || {
+                let _on = runtime.enter();
+                book.apply_account(mini.account_changes_for(&book.account_version()));
+            });
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            while !comes.is_finished() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            *held.lock().unwrap() = Some(comes);
+        });
+        switch
+    }
+
+    /// Three at night three days on, in UTC, with its day and the day before.
+    fn night() -> (u64, String, String) {
+        let three = (crate::account::now_ms() / 86_400_000 + 3) * 86_400_000 + 3 * 3_600_000;
+        (three, crate::routines::day(three, 0), crate::routines::day(three - 86_400_000, 0))
+    }
+
+    fn put(m: &SessionManager, rel: &str, text: &str) {
+        let file = m.team_root().join(rel);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+
+    fn read(m: &SessionManager, rel: &str) -> Option<String> {
+        std::fs::read_to_string(m.team_root().join(rel)).ok()
+    }
+
+    /// X127: with team sync on, the night's `TEAM.md` and copies are the
+    /// central host's: it rebuilds `TEAM.md` from every teammate's synced
+    /// log of the day before, homes elsewhere included, keeps the night's
+    /// copy of `TEAM.md` and of each `MEMORY.md` it has, and asks no
+    /// teammate to update its notes: that is each home's.
+    #[tokio::test]
+    async fn with_team_sync_on_the_central_host_rebuilds_team_md_from_every_members_logs_and_keeps_the_copies() {
+        let h = hosts().await;
+        h.mini.set_cli(Path::new("/opt/moonlet"));
+        let (noa, ava) = (hire(&h.book, "Noa"), hire(&h.air, "Ava"));
+        let ws = ws(&h.mini);
+        h.mini.set_team_sync(&ws, true).unwrap();
+        h.sync();
+        let (three, today, yesterday) = night();
+        // As the team folder brought them from each home.
+        put(&h.mini, &format!(".shared/{ws}/TEAM.md"), "# Team\n");
+        put(&h.mini, &format!("{}/memory/MEMORY.md", noa.id), "Noa's notes.\n");
+        put(&h.mini, &format!("{}/memory/log/{yesterday}.md", noa.id), "Shipped ACME-187.\nTEAM: Staging is staging.acme.test\n");
+        put(&h.mini, &format!("{}/memory/log/{yesterday}.md", ava.id), "TEAM: Deploys need two reviews\n");
+        assert_eq!(h.mini.run_nightly(three, 0), 0, "no teammate runs here");
+        assert_eq!(read(&h.mini, &format!(".shared/{ws}/TEAM.md")).as_deref(), Some("# Team\n- Staging is staging.acme.test (from Noa)\n- Deploys need two reviews (from Ava)\n"));
+        assert_eq!(read(&h.mini, &format!(".shared/{ws}/history/{today}/TEAM.md")).as_deref(), Some("# Team\n"));
+        assert_eq!(read(&h.mini, &format!("{}/memory/history/{today}/MEMORY.md", noa.id)).as_deref(), Some("Noa's notes.\n"));
+        assert_eq!(read(&h.mini, &format!("{}/memory/MEMORY.md", ava.id)), None, "no MEMORY.md made for a teammate homed elsewhere");
+        assert_eq!(read(&h.mini, &format!("{}/memory/history/{today}/MEMORY.md", ava.id)), None, "nor a copy of none");
+        assert_eq!(h.mini.team.get(&noa.id).unwrap().chat, None);
+    }
+
+    /// X127: with team sync on, a member keeps no history and rebuilds no
+    /// `TEAM.md`, at night or on an edit or a night put back; the home
+    /// still asks its teammate to update its notes from its log.
+    #[tokio::test]
+    async fn with_team_sync_on_a_member_makes_no_history_and_its_teammate_is_still_asked_for_its_notes() {
+        let h = hosts().await;
+        h.book.set_cli(Path::new("/opt/moonlet"));
+        let noa = hire(&h.book, "Noa");
+        let ws = ws(&h.book);
+        h.mini.set_team_sync(&ws, true).unwrap();
+        h.sync();
+        let (three, today, yesterday) = night();
+        put(&h.book, &format!(".shared/{ws}/TEAM.md"), "# Team\n");
+        put(&h.book, &format!("{}/memory/MEMORY.md", noa.id), "Noa's notes.\n");
+        put(&h.book, &format!("{}/memory/log/{yesterday}.md", noa.id), "TEAM: Staging is staging.acme.test\n");
+        assert_eq!(h.book.run_nightly(three, 0), 1, "Noa is asked on its home");
+        assert!(h.book.team.get(&noa.id).unwrap().chat.is_some());
+        assert_eq!(read(&h.book, &format!(".shared/{ws}/TEAM.md")).as_deref(), Some("# Team\n"), "TEAM.md is the central host's to rebuild");
+        assert_eq!(read(&h.book, &format!("{}/memory/history/{today}/MEMORY.md", noa.id)), None);
+        // The user's edit of TEAM.md, and a night put back, keep no copy.
+        h.book.team_memory_write(&noa.id, "TEAM.md", "# Team\n- Mine (from you)\n", None).unwrap();
+        put(&h.book, &format!("{}/memory/history/2026-12-01/MEMORY.md", noa.id), "Older notes.\n");
+        h.book.team_memory_restore(&noa.id, "2026-12-01").unwrap();
+        assert_eq!(read(&h.book, &format!("{}/memory/MEMORY.md", noa.id)).as_deref(), Some("Older notes.\n"));
+        let history = |rel: &str| std::fs::read_dir(h.book.team_root().join(rel)).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(history(&format!(".shared/{ws}/history")), Vec::<String>::new());
+        assert_eq!(history(&format!("{}/memory/history", noa.id)), ["2026-12-01"]);
+    }
+
+    /// X127: a teammate let go on any host is gone from the team folder's
+    /// authors on every host, so its folder stops syncing, and stays on
+    /// each host's disk.
+    #[tokio::test]
+    async fn a_teammate_let_go_on_a_member_is_one_whose_folder_no_longer_syncs_on_every_host() {
+        let h = hosts().await;
+        let noa = hire(&h.book, "Noa");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        h.book.team_memory_write(&noa.id, "MEMORY.md", "- Prefers short PRs.\n", None).unwrap();
+        h.air.let_go_teammate(&noa.id).unwrap();
+        h.sync();
+        for m in h.all() {
+            assert_eq!(m.folder_authors().gone, BTreeSet::from([noa.id.clone()]));
+        }
+        let kept = std::fs::read_to_string(h.book.team_root().join(&noa.id).join("memory/MEMORY.md")).ok();
+        assert_eq!(kept.as_deref(), Some("- Prefers short PRs.\n"), "its folder stays");
+    }
+
+    /// X133: a teammate with no `MEMORY.md` yet, as with team sync on: its
+    /// Memory tab reads it as empty text and makes no file, a save from
+    /// that empty text makes it, and a missing note is still an error.
+    #[tokio::test]
+    async fn a_missing_memory_md_reads_as_empty_without_a_file_and_a_save_from_empty_makes_it() {
+        let h = hosts().await;
+        let noa = hire(&h.book, "Noa");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let memory = h.book.team_root().join(&noa.id).join("memory/MEMORY.md");
+        h.book.team_memory(&noa.id).unwrap();
+        assert_eq!(h.book.team_memory_read(&noa.id, "MEMORY.md").unwrap(), "");
+        assert!(!memory.exists(), "the read makes no file");
+        let e = h.book.team_memory_read(&noa.id, "notes/missing.md").unwrap_err();
+        assert_eq!(e.to_string(), "no memory file notes/missing.md");
+        h.book.team_memory_write(&noa.id, "MEMORY.md", "- Prefers short PRs.\n", Some("")).unwrap();
+        assert_eq!(std::fs::read_to_string(&memory).unwrap(), "- Prefers short PRs.\n");
+    }
+
+    /// X127: with team sync on, a teammate's memory listed on any host,
+    /// its home included, makes its folders there but no empty
+    /// `MEMORY.md`: one made as a round takes another host's text would be
+    /// offered as an edit over it. The teammate writes it when it has
+    /// something, and its prompt shows no `MEMORY.md` until then.
+    #[tokio::test]
+    async fn with_team_sync_on_no_host_makes_an_empty_memory_md_its_home_included() {
+        let h = hosts().await;
+        let noa = hire(&h.book, "Noa");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let memory = |m: &SessionManager| m.team_root().join(&noa.id).join("memory/MEMORY.md");
+        for (m, host) in [(&h.air, "the Air"), (&h.book, "its home")] {
+            m.team_memory(&noa.id).unwrap();
+            assert!(m.team_root().join(&noa.id).join("memory/log").is_dir(), "{host}");
+            assert!(!memory(m).exists(), "no MEMORY.md on {host}");
+        }
+        let prompt = crate::team_memory::prompt_section(&h.book.team_root().join(&noa.id), None, "2026-12-21", "2026-12-20");
+        assert!(!prompt.contains("MEMORY.md:") && !prompt.contains("cannot be read"), "{prompt}");
+    }
+
+    /// X127: with team sync on, a teammate's Memory tab lists what its
+    /// folder keeps on this host and does not sync: a name that is not
+    /// ASCII, a day log past 90 days, an agent's folder.
+    #[tokio::test]
+    async fn a_teammates_memory_lists_the_files_its_folder_keeps_on_this_host() {
+        let h = hosts().await;
+        let noa = hire(&h.book, "Noa");
+        let dir = h.book.team_root().join(&noa.id);
+        let write = |rel: &str| {
+            let file = dir.join(rel);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "x\n").unwrap();
+        };
+        write("notes/caf\u{e9}.md");
+        write("notes/plan.md");
+        write("memory/log/2020-01-01.md");
+        write(".claude/settings.json");
+        assert_eq!(h.book.team_memory(&noa.id).unwrap().not_synced, Vec::<String>::new(), "team sync off: no file goes, none is listed");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        assert_eq!(h.book.team_memory(&noa.id).unwrap().not_synced, [".claude/", "memory/log/2020-01-01.md", "notes/caf\u{e9}.md"]);
+    }
+
+    /// X127: with team sync on, a teammate whose `MEMORY.md` starts with
+    /// the sync's marker line is listed with a version set aside, on every
+    /// host that has the line, until the line is deleted.
+    #[tokio::test]
+    async fn a_teammate_whose_memory_md_has_a_version_set_aside_is_listed_so() {
+        let h = hosts().await;
+        let noa = hire(&h.book, "Noa");
+        let memory = h.book.team_root().join(&noa.id).join("memory/MEMORY.md");
+        std::fs::create_dir_all(memory.parent().unwrap()).unwrap();
+        let marked = "> **Changed on two hosts.** The other version is in `conflicts/0123456789abcdef.md` in this teammate's folder. Keep what you want from it here, then delete this line.\nDeploys go out on Tuesdays.\n";
+        std::fs::write(&memory, marked).unwrap();
+        let listed = |m: &SessionManager| m.list_team().into_iter().find(|t| t.id == noa.id).unwrap().memory_set_aside;
+        assert!(!listed(&h.book), "team sync off: nothing is set aside by the sync");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        assert!(listed(&h.book));
+        std::fs::write(&memory, "Deploys go out on Tuesdays.\n").unwrap();
+        assert!(!listed(&h.book));
+    }
+
+    fn routine(name: &str, at: &str) -> moonlet_proto::types::Routine {
+        moonlet_proto::types::Routine {
+            id: String::new(),
+            name: name.into(),
+            on: true,
+            when: moonlet_proto::types::RoutineWhen::Schedule { at: at.into() },
+            text: "Post the board.".into(),
+            working_days: false,
+            since: 0,
+            last_ran: None,
+        }
+    }
+
+    /// X132: routines kept before Step 2 are numbered `r<n>` on each host,
+    /// so two hosts can hold the same id: the first write gives them ids
+    /// of their own. When one last ran stays on its host.
+    #[tokio::test]
+    async fn routines_numbered_on_each_host_get_ids_of_their_own_on_the_first_write() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        let mira = hire(&h.mini, "Mira");
+        let noa = hire(&h.book, "Noa");
+        for (m, t) in [(&h.mini, &mira), (&h.book, &noa)] {
+            m.update_teammate(TeamUpdate { id: t.id.clone(), routines: Some(vec![routine("Stand-up", "9:00")]), ..Default::default() }, bin).unwrap();
+            assert_eq!(m.list_team()[0].routines[0].id, "r1");
+        }
+        h.mini.team.routine_ran(&mira.id, "r1", 1_234).unwrap();
+        let since = h.mini.list_team()[0].routines[0].since;
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let ids: Vec<String> = h.air.list_team().iter().map(|t| t.routines[0].id.clone()).collect();
+        assert!(ids.iter().all(|id| id != "r1") && ids[0] != ids[1], "{ids:?}");
+        for m in h.all() {
+            let team = m.list_team();
+            let r = &team[0].routines[0];
+            assert_eq!((r.id.as_str(), r.name.as_str(), r.since), (ids[0].as_str(), "Stand-up", since));
+            assert_eq!(r.when, moonlet_proto::types::RoutineWhen::Schedule { at: "9:00".into() });
+            assert_eq!(r.last_ran, if Arc::ptr_eq(m, &h.mini) { Some(1_234) } else { None });
+        }
+    }
+
+    /// X127: a teammate's projects go on the log by identity key and come
+    /// back as each host's own project with that key; a key a host has no
+    /// project for is dropped there, and counted as a project it cannot
+    /// reach there (`projects_elsewhere`, 6b). A project without a first commit has
+    /// no key, so the first write drops it, on its own host too.
+    #[tokio::test]
+    async fn projects_go_by_identity_key_and_come_back_as_each_hosts_own() {
+        let h = hosts().await;
+        let repo = crate::git::tests::repo().await;
+        let shop = |m: &Arc<SessionManager>| {
+            let m = m.clone();
+            let path = repo.path().display().to_string();
+            async move { m.add_project(&path).await.unwrap() }
+        };
+        let (on_mini, on_book) = (shop(&h.mini).await, shop(&h.book).await);
+        assert_ne!(on_mini.id, on_book.id);
+        let fresh = tempfile::tempdir().unwrap();
+        assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(fresh.path()).status().unwrap().success());
+        let fresh = h.mini.add_project(&fresh.path().display().to_string()).await.unwrap();
+        let mira = h
+            .mini
+            .hire_teammate(TeamHire { workspace: ws(&h.mini), name: "Mira".into(), role: "Reviewer".into(), project_ids: vec![on_mini.id.clone(), fresh.id.clone()], ..Default::default() })
+            .unwrap();
+        assert_eq!(mira.project_ids.len(), 2);
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let projects = |m: &SessionManager| {
+            let t = m.list_team().into_iter().find(|t| t.id == mira.id).unwrap();
+            (t.project_ids, t.all_projects, t.projects_elsewhere)
+        };
+        assert_eq!(projects(&h.mini), (vec![on_mini.id.clone()], false, 0));
+        assert_eq!(projects(&h.book), (vec![on_book.id.clone()], false, 0));
+        assert_eq!(projects(&h.air), (vec![], false, 1), "the Air says it has one of them not");
+        assert_eq!(h.air.team_on_log().teammates[0].access.projects.len(), 1, "the key stays on the log");
+    }
+
+    /// X127: what stays on each host stays when the team is read from the
+    /// log again: the teammate's token, its write folders, its chat, when
+    /// each routine last ran and what it spent today. Other hosts have
+    /// none of it.
+    #[tokio::test]
+    async fn the_roster_from_the_log_keeps_what_stays_on_each_host() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        let mira = hire(&h.mini, "Mira");
+        let notes = tempfile::tempdir().unwrap();
+        let dir = notes.path().canonicalize().unwrap().display().to_string();
+        let routines = Some(vec![routine("Stand-up", "9:00")]);
+        h.mini.update_teammate(TeamUpdate { id: mira.id.clone(), write_dirs: Some(vec![dir.clone()]), routines, ..Default::default() }, bin).unwrap();
+        let chat = h.mini.teammate_chat(&mira.id, bin).unwrap();
+        let token = h.mini.team.token(&mira.id).unwrap();
+        h.mini.team.routine_ran(&mira.id, "r1", 1_234).unwrap();
+        h.mini.team.spend_read(&mira.id, &crate::team::today(), &[("chat".into(), 2.5)]).unwrap();
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let edit = serde_json::json!({ "instructions": "Review every PR." });
+        h.air.update_teammate_on_log(&mira.id, edit.as_object().unwrap()).unwrap();
+        h.sync();
+        let on_mini = h.mini.list_team().remove(0);
+        assert_eq!(on_mini.instructions, "Review every PR.");
+        assert_eq!((on_mini.write_dirs, on_mini.chat, on_mini.routines[0].last_ran, on_mini.spent_today), (vec![dir], Some(chat), Some(1_234), 2.5));
+        assert!(h.mini.team.holds_token(&mira.id, &token));
+        let on_book = h.book.list_team().remove(0);
+        assert_eq!(on_book.instructions, "Review every PR.");
+        assert_eq!((on_book.write_dirs, on_book.chat, on_book.routines[0].last_ran, on_book.spent_today), (vec![], None, None, 0.0));
+        assert!(!h.book.team.holds_token(&mira.id, &token));
+    }
+
+    /// X131, X127: two hosts that each set whom a teammate reports to can
+    /// make a circle, both edits kept. Every host breaks it the same way:
+    /// the older teammate of the circle reports to the user.
+    #[tokio::test]
+    async fn a_circle_of_reports_made_on_two_hosts_is_broken_at_its_oldest_teammate() {
+        let h = hosts().await;
+        let mira = hire(&h.mini, "Mira");
+        let noa = hire(&h.book, "Noa");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let boss = |id: &str| serde_json::json!({ "reports_to": id }).as_object().unwrap().clone();
+        h.mini.update_teammate_on_log(&mira.id, &boss(&noa.id)).unwrap();
+        h.book.update_teammate_on_log(&noa.id, &boss(&mira.id)).unwrap();
+        h.sync();
+        let listed = h.air.list_team();
+        let (older, younger) = (&listed[0], &listed[1]);
+        for m in h.all() {
+            let reports: Vec<(String, Option<String>)> = m.list_team().into_iter().map(|t| (t.id, t.reports_to)).collect();
+            assert_eq!(reports, [(older.id.clone(), None), (younger.id.clone(), Some(older.id.clone()))]);
+        }
+    }
+
+    /// Teammate `id`'s day log of `day` on host `m`, as its agent writes it.
+    fn logged(m: &SessionManager, id: &str, day: &str, text: &str) {
+        m.team_memory(id).unwrap();
+        std::fs::write(m.team_root().join(id).join("memory/log").join(format!("{day}.md")), text).unwrap();
+    }
+
+    /// X127: with team sync on, a teammate runs only on its home. Another
+    /// host lists it, but starts no chat for it, runs none of its routines
+    /// and no nightly pass, and refuses a teammate's ask to it, saying where
+    /// it runs.
+    #[tokio::test]
+    async fn a_host_that_is_not_the_home_starts_no_chat_runs_no_routine_or_night_and_refuses_an_ask() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        for m in h.all() {
+            m.set_cli(bin);
+        }
+        let mira = hire(&h.mini, "Mira");
+        h.mini.update_teammate(TeamUpdate { id: mira.id.clone(), routines: Some(vec![routine("Stand-up", "9:00")]), ..Default::default() }, bin).unwrap();
+        let noa = hire(&h.book, "Noa");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+
+        assert_eq!(h.book.teammate_chat(&mira.id, bin).unwrap_err().to_string(), "Mira runs on Studio mini");
+        assert_eq!(h.book.list_team()[0].chat, None);
+
+        // 9:00 and 3:00 three days on, in UTC.
+        let day = (now_ms() / 86_400_000 + 3) * 86_400_000;
+        let (nine, three) = (day + 9 * 3_600_000, day + 3 * 3_600_000);
+        assert_eq!(h.book.run_due_routines(nine, 0), 0);
+        assert_eq!(h.mini.run_due_routines(nine, 0), 1);
+
+        let (today, yesterday) = (crate::routines::day(three, 0), crate::routines::day(three - 86_400_000, 0));
+        for m in [&h.mini, &h.book] {
+            logged(m, &mira.id, &yesterday, "Shipped ACME-187.\nTEAM: Staging is staging.acme.test\n");
+        }
+        assert_eq!(h.book.run_nightly(three, 0), 0);
+        assert!(!h.book.team_root().join(&mira.id).join("memory/history").join(&today).exists(), "no night copy where it does not run");
+        assert_eq!(h.book.team_memory_read(&noa.id, "TEAM.md").unwrap(), "", "nor its TEAM: lines");
+        assert_eq!(h.mini.run_nightly(three, 0), 1);
+
+        let from = h.book.teammate_chat(&noa.id, bin).unwrap();
+        let token = h.book.team.token(&noa.id).unwrap();
+        assert_eq!(h.book.team_ask(from, &token, "Mira", "Review ACME-187", bin).unwrap_err().to_string(), "Mira runs on Studio mini");
+        assert_eq!(h.book.team_asks(), []);
+    }
+
+    /// A change host `m` writes into its own log by itself, not through a
+    /// setter, as a member that breaks the rules would.
+    fn written_by_itself(m: &SessionManager, kind: &str, id: &str, field: &str, value: serde_json::Value) {
+        let (name, count) = m.own_log().unwrap();
+        m.apply_account(vec![Change {
+            stamp: moonlet_proto::types::Stamp { ms: now_ms(), n: 0, member: name },
+            seq: count + 1,
+            kind: kind.into(),
+            id: id.into(),
+            op: moonlet_proto::types::ChangeOp::Set { field: field.into(), value },
+        }]);
+    }
+
+    /// X127: a teammate hired on a member runs nowhere, that member
+    /// included, until the central host confirms its home: its chat and
+    /// its routines wait, and it says it waits for the central host. Once
+    /// confirmed, it runs on the host that hired it.
+    #[tokio::test]
+    async fn a_teammate_runs_nowhere_until_the_central_host_confirms_its_home() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let mira = hire(&h.book, "Mira");
+        h.book.update_teammate(TeamUpdate { id: mira.id.clone(), routines: Some(vec![routine("Stand-up", "9:00")]), ..Default::default() }, bin).unwrap();
+        h.book.set_cli(bin);
+        let t = h.book.list_team().remove(0);
+        assert_eq!((t.home, t.home_wait, t.runs_here), (None, Some(HomeWait::Central), false));
+        assert_eq!(h.book.teammate_chat(&mira.id, bin).unwrap_err().to_string(), "Mira waits for the central host to confirm its home");
+        let nine = (now_ms() / 86_400_000 + 3) * 86_400_000 + 9 * 3_600_000;
+        assert_eq!(h.book.run_due_routines(nine, 0), 0);
+        h.sync();
+        let t = h.book.list_team().remove(0);
+        assert_eq!((t.home.as_deref(), t.home_epoch, t.home_wait, t.runs_here), (Some("book"), 1, None, true));
+        assert_eq!(h.book.run_due_routines(nine, 0), 1);
+    }
+
+    /// X127: two claims to a teammate's first home that reach the central
+    /// host together confirm neither; every host says two hosts claim it,
+    /// and it runs nowhere.
+    #[tokio::test]
+    async fn a_teammate_two_hosts_claim_at_once_runs_nowhere_and_says_so() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let mira = hire(&h.book, "Mira");
+        written_by_itself(&h.air, "teammate", &mira.id, "hired_at", serde_json::json!(now_ms()));
+        written_by_itself(&h.air, "teammate_access", &mira.id, "home", serde_json::json!("air"));
+        let mut both = h.book.account_changes_for(&h.mini.account_version());
+        both.extend(h.air.account_changes_for(&h.mini.account_version()));
+        h.mini.apply_account(both);
+        h.sync();
+        for m in h.all() {
+            m.set_cli(bin);
+            let t = m.list_team().remove(0);
+            assert_eq!((t.home, t.home_wait, t.runs_here), (None, Some(HomeWait::Claims), false));
+            assert_eq!(m.teammate_chat(&mira.id, bin).unwrap_err().to_string(), "two hosts claim Mira: choose its home on the central host");
+        }
+    }
+
+    /// X127: with team sync on, the team is changed through the log from
+    /// any host: a hire is the hiring host's, its plain fields, a pause,
+    /// its routines and a let-go are every member's, and what it may reach
+    /// and spend, and a resume, are its home's and the central host's.
+    /// A name is checked against the whole team.
+    #[tokio::test]
+    async fn with_team_sync_on_the_team_is_changed_through_the_log_from_any_host() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let mira = hire(&h.book, "Mira");
+        assert_eq!((mira.home, mira.home_wait), (None, Some(HomeWait::Central)), "until the central host confirms it");
+        h.sync();
+        for m in h.all() {
+            let listed: Vec<(String, Option<String>, Option<String>, bool)> = m.list_team().into_iter().map(|t| (t.id, t.home, t.home_name, t.runs_here)).collect();
+            let here = Arc::ptr_eq(m, &h.book);
+            assert_eq!(listed, [(mira.id.clone(), Some("book".to_string()), Some("MacBook".to_string()), here)]);
+        }
+
+        let edit = TeamUpdate { id: mira.id.clone(), instructions: Some("Review every PR.".into()), paused: Some(true), routines: Some(vec![routine("Stand-up", "9:00")]), ..Default::default() };
+        let t = h.air.update_teammate(edit, bin).unwrap();
+        assert_eq!((t.instructions.as_str(), t.paused, t.routines.len()), ("Review every PR.", true, 1));
+        let e = h.air.update_teammate(TeamUpdate { id: mira.id.clone(), spend_per_day: Some(5.0), ..Default::default() }, bin).unwrap_err();
+        assert_eq!(e.to_string(), "only MacBook, Mira's home, or the central host Studio mini changes its spend_per_day");
+        let e = h.air.update_teammate(TeamUpdate { id: mira.id.clone(), paused: Some(false), ..Default::default() }, bin).unwrap_err();
+        assert_eq!(e.to_string(), "only MacBook, Mira's home, or the central host Studio mini changes its resumed_at");
+        h.sync();
+        let t = h.book.list_team().remove(0);
+        assert_eq!((t.instructions.as_str(), t.paused, t.spend_per_day), ("Review every PR.", true, Some(20.0)));
+        assert_eq!((t.routines[0].name.as_str(), t.routines[0].id.len()), ("Stand-up", 12));
+
+        h.book.update_teammate(TeamUpdate { id: mira.id.clone(), paused: Some(false), spend_per_day: Some(5.0), ..Default::default() }, bin).unwrap();
+        let noa = hire(&h.air, "Noa");
+        h.sync();
+        let t = h.air.list_team().remove(0);
+        assert_eq!((t.paused, t.spend_per_day), (false, Some(5.0)));
+        let e = h.book.update_teammate(TeamUpdate { id: noa.id.clone(), name: Some("mira".into()), ..Default::default() }, bin).unwrap_err();
+        assert_eq!(e.to_string(), "mira is already on the team");
+
+        h.air.let_go_teammate(&mira.id).unwrap();
+        h.sync();
+        for m in h.all() {
+            assert_eq!(m.list_team().into_iter().map(|t| t.id).collect::<Vec<_>>(), [noa.id.clone()]);
+        }
+    }
+
+    /// X127: a teammate's write folders and today's raised limit stay on
+    /// its home: another host refuses them, naming the home, and changes
+    /// nothing; its home sets them for itself alone.
+    #[tokio::test]
+    async fn write_folders_and_todays_limit_are_set_on_the_home_alone() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        let mira = hire(&h.book, "Mira");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let notes = tempfile::tempdir().unwrap();
+        let dir = notes.path().canonicalize().unwrap().display().to_string();
+        let both = TeamUpdate { id: mira.id.clone(), instructions: Some("Review every PR.".into()), write_dirs: Some(vec![dir.clone()]), ..Default::default() };
+        let e = h.air.update_teammate(both, bin).unwrap_err();
+        assert_eq!(e.to_string(), "Mira's write folders are set on its home, MacBook");
+        let e = h.mini.update_teammate(TeamUpdate { id: mira.id.clone(), raise_today: Some(30.0), ..Default::default() }, bin).unwrap_err();
+        assert_eq!(e.to_string(), "Mira's limit for today is raised on its home, MacBook");
+        h.sync();
+        assert_eq!(h.book.list_team()[0].instructions, "");
+
+        let t = h.book.update_teammate(TeamUpdate { id: mira.id.clone(), write_dirs: Some(vec![dir.clone()]), raise_today: Some(30.0), ..Default::default() }, bin).unwrap();
+        assert_eq!((t.write_dirs, t.limit_today), (vec![dir], Some(30.0)));
+        h.sync();
+        let t = h.air.list_team().remove(0);
+        assert_eq!((t.write_dirs, t.limit_today), (vec![], Some(20.0)));
+    }
+
+    /// X127: with team sync on, a teammate's projects go on the log by
+    /// identity key, so a project without a first commit, which has none,
+    /// is refused, with what to do.
+    #[tokio::test]
+    async fn a_project_without_a_first_commit_is_refused_for_a_synced_teammate() {
+        let h = hosts().await;
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let fresh = tempfile::tempdir().unwrap();
+        assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(fresh.path()).status().unwrap().success());
+        let fresh = h.mini.add_project(&fresh.path().display().to_string()).await.unwrap();
+        let e = h
+            .mini
+            .hire_teammate(TeamHire { workspace: ws(&h.mini), name: "Mira".into(), role: "Reviewer".into(), project_ids: vec![fresh.id.clone()], ..Default::default() })
+            .unwrap_err();
+        assert_eq!(e.to_string(), format!("{} has no first commit yet: give the teammate every project, or commit first", fresh.name));
+        assert_eq!(h.mini.list_team(), []);
+    }
+
+    /// X127: turning team sync off leaves each host, as its own again, the
+    /// teammates it is the home of, which it changes as before; the others
+    /// are no longer listed there.
+    #[tokio::test]
+    async fn turning_team_sync_off_leaves_each_host_the_teammates_it_is_the_home_of() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        let mira = hire(&h.mini, "Mira");
+        let noa = hire(&h.book, "Noa");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        assert_eq!(h.air.list_team().len(), 2);
+        h.mini.set_team_sync(&ws(&h.mini), false).unwrap();
+        h.sync();
+        let listed = |m: &SessionManager| m.list_team().into_iter().map(|t| (t.id, t.home, t.runs_here)).collect::<Vec<_>>();
+        assert_eq!(listed(&h.mini), [(mira.id.clone(), None, true)]);
+        assert_eq!(listed(&h.book), [(noa.id.clone(), None, true)]);
+        assert_eq!(listed(&h.air), []);
+        h.mini.update_teammate(TeamUpdate { id: mira.id.clone(), instructions: Some("Review every PR.".into()), ..Default::default() }, bin).unwrap();
+        assert_eq!(h.mini.list_team()[0].instructions, "Review every PR.");
+    }
+
+    /// X127: what a host changed of the teammates it is the home of while
+    /// team sync was off counts once it is on again: their fields, a pause,
+    /// their routines and a let-go.
+    #[tokio::test]
+    async fn edits_made_while_team_sync_was_off_count_when_it_is_on_again() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        let mira = hire(&h.mini, "Mira");
+        h.mini.update_teammate(TeamUpdate { id: mira.id.clone(), routines: Some(vec![routine("Stand-up", "9:00")]), ..Default::default() }, bin).unwrap();
+        let noa = hire(&h.book, "Noa");
+        let ivy = hire(&h.book, "Ivy");
+        let ws = ws(&h.mini);
+        h.mini.set_team_sync(&ws, true).unwrap();
+        h.sync();
+        h.mini.set_team_sync(&ws, false).unwrap();
+        h.sync();
+
+        let mut routines = h.mini.list_team()[0].routines.clone();
+        let standup = routines[0].id.clone();
+        routines[0].when = moonlet_proto::types::RoutineWhen::Schedule { at: "10:00".into() };
+        routines.push(routine("Retro", "16:00"));
+        let edit = TeamUpdate { id: mira.id.clone(), instructions: Some("Review every PR.".into()), paused: Some(true), routines: Some(routines), ..Default::default() };
+        h.mini.update_teammate(edit, bin).unwrap();
+        h.book.let_go_teammate(&ivy.id).unwrap();
+
+        h.mini.set_team_sync(&ws, true).unwrap();
+        h.sync();
+        for m in h.all() {
+            let team = m.list_team();
+            assert_eq!(team.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), [mira.id.as_str(), noa.id.as_str()]);
+            let t = &team[0];
+            assert_eq!((t.instructions.as_str(), t.paused), ("Review every PR.", true));
+            let r: Vec<(&str, &moonlet_proto::types::RoutineWhen)> = t.routines.iter().map(|r| (r.name.as_str(), &r.when)).collect();
+            assert_eq!(
+                r,
+                [("Stand-up", &moonlet_proto::types::RoutineWhen::Schedule { at: "10:00".into() }), ("Retro", &moonlet_proto::types::RoutineWhen::Schedule { at: "16:00".into() })]
+            );
+            assert_eq!(t.routines[0].id, standup);
+        }
+    }
+
+    async fn wait_until(what: &str, check: impl Fn() -> bool) {
+        for _ in 0..250 {
+            if check() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("{what}");
+    }
+
+    /// The lines teammate `id`'s stand-in Claude wrote on host `m`, one
+    /// for each start, with its arguments.
+    fn starts(m: &SessionManager, id: &str) -> Vec<String> {
+        let text = std::fs::read_to_string(m.team_root().join(id).join("claude-args")).unwrap_or_default();
+        text.lines().map(String::from).collect()
+    }
+
+    /// Hosts with team sync on, `book` the home of Mira, whose chat runs
+    /// there with the `linear` connector.
+    async fn running_on_book() -> (Hosts, Teammate, TerminalId, Arc<crate::chat::runtime::ChatManager>) {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        let mira = hire(&h.book, "Mira");
+        h.book.update_teammate(TeamUpdate { id: mira.id.clone(), connectors: Some(vec!["linear".into()]), ..Default::default() }, bin).unwrap();
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let chat = h.book.teammate_chat(&mira.id, bin).unwrap();
+        let chats = h.book.chats.get().unwrap().clone();
+        wait_until("its agent starts", || starts(&h.book, &mira.id).len() == 1).await;
+        (h, mira, chat, chats)
+    }
+
+    /// X127 (decision 6): as team sync turns on, a chat running on a
+    /// member for its own teammate stops while the central host has not
+    /// confirmed that member's claim, and none is left running unlisted;
+    /// once confirmed, its chat starts again there.
+    #[tokio::test]
+    async fn a_chat_running_as_team_sync_turns_on_stops_until_its_home_is_confirmed() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        let mira = hire(&h.book, "Mira");
+        let chat = h.book.teammate_chat(&mira.id, bin).unwrap();
+        wait_until("its agent starts", || starts(&h.book, &mira.id).len() == 1).await;
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.book.apply_account(h.mini.account_changes_for(&h.book.account_version()));
+        let t = h.book.list_team().remove(0);
+        assert_eq!((t.home_wait, t.runs_here, t.chat), (Some(HomeWait::Central), false, None));
+        assert!(!h.book.terminals.list().iter().any(|i| i.id == chat), "its chat stopped, not left running unlisted");
+        h.sync();
+        assert!(h.book.list_team().remove(0).runs_here);
+        let again = h.book.teammate_chat(&mira.id, bin).unwrap();
+        assert_ne!(again, chat);
+        assert_eq!(h.book.terminals.list().iter().filter(|i| h.book.teammate_of(i.id).is_some()).count(), 1, "one chat for it");
+    }
+
+    /// X127: a teammate let go on another host ends its chat on its home,
+    /// and what it had there goes, as a let-go made there does.
+    #[tokio::test]
+    async fn a_teammate_let_go_on_another_host_ends_its_chat_on_its_home() {
+        let (h, mira, chat, _chats) = running_on_book().await;
+        let token = h.book.team.token(&mira.id).unwrap();
+        h.air.let_go_on_log(&mira.id).unwrap();
+        h.sync();
+        assert_eq!(h.book.list_team(), []);
+        assert!(!h.book.terminals.list().iter().any(|i| i.id == chat), "its chat is gone");
+        assert!(!h.book.team.holds_token(&mira.id, &token));
+    }
+
+    /// X127, ADR 0017: the same for its channel chats, and what they cost
+    /// stays counted in the channel.
+    #[tokio::test]
+    async fn a_teammate_let_go_on_another_host_ends_its_channel_chats_on_its_home() {
+        let (h, mira, _chat, chats) = running_on_book().await;
+        let c = channel_of(&h.book, &mira).await;
+        post(&h.book, &c.id, "@Mira build it");
+        let in_channel = running(&h.book)[1].0;
+        wait_until("her turn ends", || chats.state(in_channel).is_ok_and(|s| s.cost_usd > 0.0)).await;
+        let token = h.book.team.token(&mira.id).unwrap();
+        posts_as_mira(&h.book, in_channel, &token).unwrap();
+        h.air.let_go_on_log(&mira.id).unwrap();
+        h.sync();
+        assert_eq!(titles(&h.book), Vec::<String>::new());
+        assert!(!h.book.team.holds_token(&mira.id, &token));
+        assert_eq!(h.book.channel_pinned(&c.id, &|_| None).unwrap().spent_today, 0.01);
+    }
+
+    /// X127: a teammate paused on another host stops the turn its chat on
+    /// its home is in, and the messages that waited behind it are dropped,
+    /// as a pause made there does.
+    #[tokio::test]
+    async fn a_pause_from_another_host_stops_the_turn_and_drops_what_waited() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        // The stand-in agent asks to run a command when told to, so the
+        // chat's first turn stays open.
+        let mira = h.book.hire_teammate(TeamHire { workspace: ws(&h.book), name: "Mira".into(), role: "CTO".into(), instructions: "run a command".into(), ..Default::default() }).unwrap();
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let chat = h.book.teammate_chat(&mira.id, bin).unwrap();
+        let chats = h.book.chats.get().unwrap().clone();
+        wait_until("the chat asks", || chats.state(chat).unwrap().pending.len() == 1).await;
+        chats.send(chat, "and then this", &[]).unwrap();
+        assert_eq!(chats.state(chat).unwrap().queued.len(), 1);
+
+        h.air.pause_on_log(&mira.id).unwrap();
+        h.sync();
+        assert!(h.book.list_team()[0].paused);
+        wait_until("the turn stops", || {
+            let st = chats.state(chat).unwrap();
+            st.pending.is_empty() && st.status != "working" && st.status != "blocked"
+        })
+        .await;
+        wait_until("the queue empties", || chats.state(chat).unwrap().queued.is_empty()).await;
+    }
+
+    /// X127, X145: what waited in a channel for a synced teammate that was
+    /// paused reaches it as the user resumes it on its home.
+    #[tokio::test]
+    async fn a_synced_teammate_resumed_on_its_home_is_sent_what_waited_in_its_channels() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        let repo = crate::git::tests::repo().await;
+        let project = h.book.add_project(&repo.path().display().to_string()).await.unwrap().id;
+        let mira = hire(&h.book, "Mira");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let made = methods::ChannelCreate { workspace: ws(&h.book), name: "Board search".into(), projects: vec![project], goal: String::new(), teammates: vec![mira.id.clone()], task: None };
+        let c = h.book.channel_create(made).unwrap();
+        let pause = |paused: bool| h.book.update_teammate(TeamUpdate { id: mira.id.clone(), paused: Some(paused), ..Default::default() }, bin).unwrap();
+        pause(true);
+        h.book.channel_post(methods::ChannelPost { id: c.id, text: "@Mira check the filters".into(), kind: None, to: vec![], options: vec![], files: vec![] }, bin).unwrap();
+        let chats = || h.book.terminals.list().into_iter().filter(|i| i.chat).map(|i| i.title).collect::<Vec<_>>();
+        assert_eq!(chats(), Vec::<String>::new());
+        pause(false);
+        assert_eq!(chats(), ["Mira · #board-search"]);
+    }
+
+    /// X127: when the central host moves a teammate's home away, its chat
+    /// on the old home ends, as for a let-go, and its token with it. What
+    /// stays on that host stays: its write folders.
+    #[tokio::test]
+    async fn a_home_moved_away_ends_the_chat_there_and_keeps_what_stays_on_that_host() {
+        let (h, mira, chat, _chats) = running_on_book().await;
+        let notes = tempfile::tempdir().unwrap();
+        let dir = notes.path().canonicalize().unwrap().display().to_string();
+        h.book.team.update(TeamUpdate { id: mira.id.clone(), write_dirs: Some(vec![dir.clone()]), ..Default::default() }).unwrap();
+        let token = h.book.team.token(&mira.id).unwrap();
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        h.sync();
+        assert!(!h.book.terminals.list().iter().any(|i| i.id == chat), "its chat is gone");
+        let t = h.book.list_team().remove(0);
+        assert_eq!((t.home.as_deref(), t.chat, t.write_dirs), (Some("air"), None, vec![dir]));
+        assert!(!h.book.team.holds_token(&mira.id, &token));
+    }
+
+    /// #board-search on `m`, with the first project it has and Mira in it.
+    async fn channel_of(m: &Arc<SessionManager>, mira: &Teammate) -> moonlet_proto::types::Channel {
+        let repo = crate::git::tests::repo().await;
+        let project = m.add_project(&repo.path().display().to_string()).await.unwrap().id;
+        let made = methods::ChannelCreate { workspace: ws(m), name: "Board search".into(), projects: vec![project], goal: String::new(), teammates: vec![mira.id.clone()], task: None };
+        m.channel_create(made).unwrap()
+    }
+
+    fn post(m: &SessionManager, channel: &str, text: &str) {
+        let said = methods::ChannelPost { id: channel.into(), text: text.into(), kind: None, to: vec![], options: vec![], files: vec![] };
+        m.channel_post(said, Path::new("/opt/moonlet")).unwrap();
+    }
+
+    /// The chats that run on `m`, each with its title.
+    fn running(m: &SessionManager) -> Vec<(TerminalId, String)> {
+        let mut all: Vec<(TerminalId, String)> = m.terminals.list().into_iter().filter(|i| i.chat).map(|i| (i.id, i.title)).collect();
+        all.sort();
+        all
+    }
+
+    fn titles(m: &SessionManager) -> Vec<String> {
+        running(m).into_iter().map(|(_, title)| title).collect()
+    }
+
+    /// What the chat of Mira in #board-search, `chat`, is told when it posts
+    /// there with `token`.
+    fn posts_as_mira(m: &SessionManager, chat: TerminalId, token: &str) -> Result<moonlet_proto::types::Post> {
+        let said = methods::ChannelTeammatePost { terminal: chat, token: token.into(), channel: "board-search".into(), text: "Built.".into(), kind: None, to: vec![], options: vec![], files: vec![] };
+        m.channel_teammate_post(chat, token, said, Path::new("/opt/moonlet"))
+    }
+
+    /// X127, ADR 0017: a home moved away ends the teammate's channel chats
+    /// on the old home too, with what they cost counted, and leaves it in
+    /// its channels. Moved back and confirmed, it has a new token.
+    #[tokio::test]
+    async fn a_home_moved_away_ends_the_channel_chats_there() {
+        let (h, mira, _chat, chats) = running_on_book().await;
+        let c = channel_of(&h.book, &mira).await;
+        post(&h.book, &c.id, "@Mira build it");
+        assert_eq!(titles(&h.book), ["Mira", "Mira · #board-search"]);
+        let in_channel = running(&h.book)[1].0;
+        wait_until("her turn ends", || chats.state(in_channel).is_ok_and(|s| s.cost_usd > 0.0)).await;
+        let token = h.book.team.token(&mira.id).unwrap();
+        posts_as_mira(&h.book, in_channel, &token).unwrap();
+
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        h.sync();
+        assert_eq!(titles(&h.book), Vec::<String>::new());
+        assert_eq!(posts_as_mira(&h.book, in_channel, &token).unwrap_err().to_string(), "only a teammate's chat does this");
+        assert_eq!(h.book.channel(&c.id).unwrap().teammates, [mira.id.clone()]);
+        assert_eq!(h.book.channel_pinned(&c.id, &|_| None).unwrap().spent_today, 0.01);
+
+        h.mini.move_home(&mira.id, "book", 2).unwrap();
+        h.sync();
+        h.book.confirm_teammate_home(&mira.id, 3).unwrap();
+        post(&h.book, &c.id, "@Mira go on");
+        assert_eq!(titles(&h.book), ["Mira · #board-search"]);
+        assert!(posts_as_mira(&h.book, running(&h.book)[0].0, &token).is_err(), "the old token is good again");
+    }
+
+    /// X127: a move that is refused, or that no host hears of, changes
+    /// nothing: the chats run on.
+    #[tokio::test]
+    async fn a_home_that_is_not_moved_leaves_the_channel_chats_running() {
+        let (h, mira, _chat, _chats) = running_on_book().await;
+        let c = channel_of(&h.book, &mira).await;
+        post(&h.book, &c.id, "@Mira build it");
+        let before = running(&h.book);
+        h.mini.move_home(&mira.id, "air", 7).unwrap_err();
+        h.air.move_home(&mira.id, "air", 1).unwrap_err();
+        h.sync();
+        assert_eq!(running(&h.book), before);
+        assert_eq!(before.len(), 2);
+    }
+
+    /// X127, ADR 0017: as team sync turns on, a teammate with a channel
+    /// chat and no other stops there until its home is confirmed. Turned
+    /// off, its home keeps the channel chat.
+    #[tokio::test]
+    async fn a_channel_chat_stops_as_team_sync_turns_on_until_its_home_is_confirmed_and_outlives_its_end() {
+        let h = hosts().await;
+        let mira = hire(&h.book, "Mira");
+        let c = channel_of(&h.book, &mira).await;
+        post(&h.book, &c.id, "@Mira build it");
+        assert_eq!(titles(&h.book), ["Mira · #board-search"]);
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.book.apply_account(h.mini.account_changes_for(&h.book.account_version()));
+        assert_eq!(titles(&h.book), Vec::<String>::new());
+
+        h.sync();
+        assert!(h.book.list_team().remove(0).runs_here);
+        post(&h.book, &c.id, "@Mira go on");
+        let confirmed = running(&h.book);
+        assert_eq!(titles(&h.book), ["Mira · #board-search"]);
+        h.mini.set_team_sync(&ws(&h.mini), false).unwrap();
+        h.sync();
+        assert_eq!(h.book.list_team().remove(0).home, None);
+        assert_eq!(running(&h.book), confirmed);
+        post(&h.book, &c.id, "@Mira and again");
+        assert_eq!(running(&h.book), confirmed);
+    }
+
+    /// X127: what this host could not save of the log's team it takes again
+    /// at the next change, and a daemon started since lists it.
+    #[tokio::test]
+    async fn a_team_from_the_log_that_cannot_be_saved_is_taken_again_at_the_next_change() {
+        let (h, mira, _chat, _chats) = running_on_book().await;
+        let team = h._homes[1].path().join("team.json");
+        std::fs::rename(&team, team.with_extension("aside")).unwrap();
+        std::fs::create_dir_all(team.join("in-the-way")).unwrap();
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        h.sync();
+        assert_eq!(titles(&h.book), Vec::<String>::new());
+        std::fs::remove_dir_all(&team).unwrap();
+        std::fs::rename(team.with_extension("aside"), &team).unwrap();
+
+        h.mini.update_teammate_on_log(&mira.id, serde_json::json!({ "role": "QA lead" }).as_object().unwrap()).unwrap();
+        h.sync();
+        let again = SessionManager::load(h._homes[1].path().join("state.json"), h._homes[1].path().join("worktrees"), TerminalManager::new(h._homes[1].path().join("t.sock"), Default::default()));
+        let t = again.list_team().remove(0);
+        assert_eq!((t.role.as_str(), t.home.as_deref(), t.runs_here, t.chat), ("QA lead", Some("air"), false, None));
+    }
+
+    /// X127 (decisions 5 and 7): a home the central host moved to a host
+    /// waits there for the user's confirmation on that Mac: its chat, its
+    /// routines and its night wait, and it says so. The folders it may
+    /// write to start empty there, even on a host that had some for it
+    /// when it was its home before. The confirmation is of that home's
+    /// number and stays on that Mac: nothing goes on the log. A stale
+    /// number, or a host that is not its home, is refused.
+    #[tokio::test]
+    async fn a_moved_home_waits_for_the_users_confirmation_on_that_mac_with_no_write_folders() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let mira = hire(&h.book, "Mira");
+        h.sync();
+        let notes = tempfile::tempdir().unwrap();
+        let dir = notes.path().canonicalize().unwrap().display().to_string();
+        h.book.update_teammate(TeamUpdate { id: mira.id.clone(), write_dirs: Some(vec![dir.clone()]), routines: Some(vec![routine("Stand-up", "9:00")]), ..Default::default() }, bin).unwrap();
+        h.sync();
+        let nine = (now_ms() / 86_400_000 + 3) * 86_400_000 + 9 * 3_600_000;
+
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        h.sync();
+        h.air.set_cli(bin);
+        let t = h.air.list_team().remove(0);
+        assert_eq!((t.home.as_deref(), t.home_epoch, t.home_wait, t.runs_here, t.write_dirs.len()), (Some("air"), 2, Some(HomeWait::Confirm), false, 0));
+        assert_eq!(h.air.teammate_chat(&mira.id, bin).unwrap_err().to_string(), "Mira waits for your confirmation on this Mac");
+        assert_eq!(h.air.run_due_routines(nine, 0), 0);
+        let logged = h.air.own_log().unwrap().1;
+        let t = h.air.confirm_teammate_home(&mira.id, 2).unwrap();
+        assert_eq!((t.home_wait, t.runs_here), (None, true));
+        assert_eq!(h.air.own_log().unwrap().1, logged, "the confirmation is this Mac's alone");
+        assert_eq!(h.air.run_due_routines(nine, 0), 1);
+
+        h.mini.move_home(&mira.id, "book", 2).unwrap();
+        h.sync();
+        h.book.set_cli(bin);
+        let t = h.book.list_team().remove(0);
+        assert_eq!((t.home_epoch, t.home_wait, t.runs_here, t.write_dirs.len()), (3, Some(HomeWait::Confirm), false, 0), "its old write folders are not given back");
+        let stale = h.book.confirm_teammate_home(&mira.id, 2).unwrap_err();
+        assert!(stale.is::<crate::team::StaleHome>(), "{stale}");
+        assert_eq!(h.air.confirm_teammate_home(&mira.id, 3).unwrap_err().to_string(), "Mira runs on MacBook");
+        let t = h.book.confirm_teammate_home(&mira.id, 3).unwrap();
+        assert_eq!((t.home_wait, t.runs_here, t.write_dirs.len()), (None, true, 0));
+        assert!(h.book.teammate_chat(&mira.id, bin).is_ok());
+    }
+
+    /// X127 (6b): another host lists a teammate whose home the central
+    /// host does not reach as away, since when and whether it said it is
+    /// going to sleep, from what the central host pushes; a message to it
+    /// there is refused with that wording. Its home is not affected, nor is
+    /// a teammate whose home is not away, and it is back once its home is.
+    #[tokio::test]
+    async fn a_teammate_whose_home_is_away_says_since_when_and_a_message_to_it_is_refused() {
+        use moonlet_proto::types::Away;
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let mira = hire(&h.book, "Mira");
+        let ivy = hire(&h.mini, "Ivy");
+        h.sync();
+        // 14:02 on this host's clock, on 18 December 2025.
+        let day = 20_440 * 86_400_000u64;
+        let since = (day as i64 + (14 * 3_600 + 2 * 60) * 1_000 - crate::team::local_offset_s(day) * 1_000) as u64;
+        let away = |asleep| BTreeMap::from([("book".to_string(), Away { since, asleep })]);
+        let listed = |m: &SessionManager, id: &str| m.list_team().into_iter().find(|t| t.id == id).unwrap();
+
+        h.air.set_members_away(away(false));
+        let t = listed(&h.air, &mira.id);
+        assert_eq!((t.home_wait, t.runs_here), (Some(HomeWait::Away { since, asleep: false }), false));
+        assert_eq!(h.air.teammate_chat(&mira.id, bin).unwrap_err().to_string(), "Mira runs on MacBook, offline since 14:02");
+        assert_eq!(listed(&h.air, &ivy.id).home_wait, None, "its home is not away");
+        h.air.set_members_away(away(true));
+        assert_eq!(h.air.teammate_chat(&mira.id, bin).unwrap_err().to_string(), "Mira runs on MacBook, asleep since 14:02");
+
+        h.book.set_members_away(away(false));
+        let t = listed(&h.book, &mira.id);
+        assert_eq!((t.home_wait, t.runs_here), (None, true), "its home runs it");
+
+        h.air.set_members_away(BTreeMap::new());
+        let t = listed(&h.air, &mira.id);
+        assert_eq!((t.home_wait, t.runs_here), (None, false));
+        assert_eq!(h.air.teammate_chat(&mira.id, bin).unwrap_err().to_string(), "Mira runs on MacBook");
+    }
+
+    /// X127, X141: an ask card for a change to a teammate whose home is
+    /// another Mac names that home, where what only its home or the
+    /// central host may change is allowed; one for a teammate that runs
+    /// here, or a hire, names none.
+    #[tokio::test]
+    async fn an_ask_card_names_the_home_of_a_teammate_that_runs_on_another_mac() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        h.book.set_cli(bin);
+        let mira = hire(&h.mini, "Mira");
+        let noa = hire(&h.book, "Noa");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        h.book.update_teammate(TeamUpdate { id: noa.id.clone(), edits_team: Some(true), ..Default::default() }, bin).unwrap();
+        let chat = h.book.teammate_chat(&noa.id, bin).unwrap();
+        let token = h.book.team.token(&noa.id).unwrap();
+        let wider = |name: &str| methods::TeamSet { terminal: chat, token: token.clone(), teammate: name.into(), changes: TeamUpdate { connectors: Some(vec!["linear".into()]), ..Default::default() } };
+        let there = h.book.team_set(chat, wider("Mira"), bin).unwrap().ask.unwrap();
+        assert_eq!((there.teammate.as_str(), there.home_name.as_deref()), (mira.id.as_str(), Some("Studio mini")));
+        let here = h.book.team_set(chat, wider("Noa"), bin).unwrap().ask.unwrap();
+        assert_eq!(here.home_name, None);
+    }
+
+    /// X127: a connector taken away on the central host ends the running
+    /// agent on the home at once, so it does nothing more with it, and the
+    /// next message starts it without; one given starts it again with it
+    /// at the next message, the running one left to finish.
+    #[tokio::test]
+    async fn access_narrowed_elsewhere_ends_the_agent_now_and_widened_waits_for_the_next_message() {
+        let (h, mira, chat, chats) = running_on_book().await;
+        assert!(starts(&h.book, &mira.id)[0].contains("mcp__linear__*"));
+        let connectors = |names: &[&str]| serde_json::json!({ "connectors": names }).as_object().unwrap().clone();
+
+        h.mini.update_teammate_on_log(&mira.id, &connectors(&[])).unwrap();
+        h.sync();
+        assert_eq!(chats.agent_pid(chat), None, "ended now");
+        chats.send(chat, "hi", &[]).unwrap();
+        wait_until("it starts again", || starts(&h.book, &mira.id).len() == 2).await;
+        assert!(!starts(&h.book, &mira.id)[1].contains("mcp__linear__*"));
+
+        h.mini.update_teammate_on_log(&mira.id, &connectors(&["github"])).unwrap();
+        h.sync();
+        assert!(chats.agent_pid(chat).is_some(), "left running");
+        assert_eq!(starts(&h.book, &mira.id).len(), 2);
+        chats.send(chat, "hi again", &[]).unwrap();
+        wait_until("it starts again", || starts(&h.book, &mira.id).len() == 3).await;
+        assert!(starts(&h.book, &mira.id)[2].contains("mcp__github__*"));
+    }
+
+    /// Mira, whose home is the MacBook, working in #board-search there and
+    /// in no other chat: gives her chat.
+    async fn in_a_channel_on_book(instructions: &str) -> (Hosts, Teammate, TerminalId, Arc<crate::chat::runtime::ChatManager>) {
+        let h = hosts().await;
+        let mira = h.book.hire_teammate(TeamHire { workspace: ws(&h.book), name: "Mira".into(), role: "Reviewer".into(), instructions: instructions.into(), ..Default::default() }).unwrap();
+        h.book.update_teammate(TeamUpdate { id: mira.id.clone(), connectors: Some(vec!["linear".into()]), edits_team: Some(true), board_changes: Some(true), ..Default::default() }, Path::new("/opt/moonlet")).unwrap();
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let c = channel_of(&h.book, &mira).await;
+        post(&h.book, &c.id, "@Mira build it");
+        assert_eq!(titles(&h.book), ["Mira · #board-search"]);
+        let chats = h.book.chats.get().unwrap().clone();
+        let chat = running(&h.book)[0].0;
+        (h, mira, chat, chats)
+    }
+
+    /// X127, ADR 0017: a pause from another host stops the turn of a
+    /// channel chat too, and drops what waited in it.
+    #[tokio::test]
+    async fn a_pause_from_another_host_stops_the_turn_of_a_channel_chat() {
+        let (h, mira, chat, chats) = in_a_channel_on_book("run a command").await;
+        wait_until("the chat asks", || chats.state(chat).unwrap().pending.len() == 1).await;
+        chats.send(chat, "and then this", &[]).unwrap();
+        assert_eq!(chats.state(chat).unwrap().queued.len(), 1);
+
+        h.air.pause_on_log(&mira.id).unwrap();
+        h.sync();
+        wait_until("the turn stops", || {
+            let st = chats.state(chat).unwrap();
+            st.pending.is_empty() && st.status != "working" && st.status != "blocked"
+        })
+        .await;
+        wait_until("the queue empties", || chats.state(chat).unwrap().queued.is_empty()).await;
+    }
+
+    /// X127, ADR 0017: access narrowed on another host ends the agent of a
+    /// channel chat now; widened, it starts again at the next message.
+    #[tokio::test]
+    async fn access_narrowed_elsewhere_ends_the_agent_of_a_channel_chat_now() {
+        let (h, mira, chat, chats) = in_a_channel_on_book("").await;
+        wait_until("its agent starts", || starts(&h.book, &mira.id).len() == 1).await;
+        let connectors = |names: &[&str]| serde_json::json!({ "connectors": names }).as_object().unwrap().clone();
+        h.mini.update_teammate_on_log(&mira.id, &connectors(&[])).unwrap();
+        h.sync();
+        assert_eq!(chats.agent_pid(chat), None, "ended now");
+        chats.send(chat, "hi", &[]).unwrap();
+        wait_until("it starts again", || starts(&h.book, &mira.id).len() == 2).await;
+        assert!(!starts(&h.book, &mira.id)[1].contains("mcp__linear__*"));
+
+        h.mini.update_teammate_on_log(&mira.id, &connectors(&["github"])).unwrap();
+        h.sync();
+        assert!(chats.agent_pid(chat).is_some(), "left running");
+        chats.send(chat, "hi again", &[]).unwrap();
+        wait_until("it starts again", || starts(&h.book, &mira.id).len() == 3).await;
+        assert!(starts(&h.book, &mira.id)[2].contains("mcp__github__*"));
+    }
+
+    /// X127, ADR 0017: a write folder given on its home is a channel chat's
+    /// from its next message, and a change its channel chat cannot take is
+    /// not saved.
+    #[tokio::test]
+    async fn a_channel_chat_takes_new_write_folders_and_a_change_it_cannot_take_is_not_saved() {
+        let (h, mira, chat, chats) = in_a_channel_on_book("").await;
+        let bin = Path::new("/opt/moonlet");
+        wait_until("its first turn ends", || chats.state(chat).is_ok_and(|st| st.status == "done")).await;
+        let notes = tempfile::tempdir().unwrap();
+        let dir = notes.path().canonicalize().unwrap().display().to_string();
+        h.book.update_teammate(TeamUpdate { id: mira.id.clone(), write_dirs: Some(vec![dir.clone()]), ..Default::default() }, bin).unwrap();
+        chats.send(chat, "hi", &[]).unwrap();
+        wait_until("it starts again", || starts(&h.book, &mira.id).len() == 2).await;
+        assert!(starts(&h.book, &mira.id)[1].contains(&dir));
+        wait_until("its turn ends", || chats.state(chat).is_ok_and(|st| st.status == "done")).await;
+
+        // Its folder is gone and cannot be made again.
+        let own = h.book.team_root().join(&mira.id);
+        std::fs::remove_dir_all(&own).unwrap();
+        std::fs::write(&own, "in the way").unwrap();
+        let err = h.book.update_teammate(TeamUpdate { id: mira.id.clone(), connectors: Some(vec![]), ..Default::default() }, bin).unwrap_err();
+        assert!(err.to_string().starts_with("Mira's chat cannot take the change, so nothing was saved"), "{err}");
+        assert_eq!(h.book.list_team()[0].connectors, ["linear"]);
+    }
+
+    /// X127: a channel chat's token names its teammate, not what it may do:
+    /// what another host takes away is refused from then on.
+    #[tokio::test]
+    async fn what_is_taken_away_is_refused_to_a_running_channel_chat() {
+        let (h, mira, chat, _chats) = in_a_channel_on_book("").await;
+        let token = h.book.team.token(&mira.id).unwrap();
+        let project = h.book.list_projects()[0].name.clone();
+        let opens = |name: &str| h.book.channel_teammate_create(chat, &token, methods::ChannelTeammateCreate { terminal: chat, token: token.clone(), name: name.into(), projects: vec![project.clone()], goal: String::new(), teammates: vec![], task: None });
+        let changes = |field: &str, value: serde_json::Value| {
+            h.mini.update_teammate_on_log(&mira.id, serde_json::json!({ field: value }).as_object().unwrap()).unwrap();
+            h.sync();
+        };
+        let leave = || h.book.teammate_task_workspace(chat, &token, "create").unwrap().2;
+        opens("Filters").unwrap();
+        h.book.team_show(chat, &token, "Mira").unwrap();
+        assert_eq!(leave(), crate::team::TaskLeave::Allowed);
+
+        changes("board_changes", serde_json::json!(false));
+        assert_eq!(leave(), crate::team::TaskLeave::AskFirst);
+        changes("edits_team", serde_json::json!(false));
+        assert_eq!(h.book.team_show(chat, &token, "Mira").unwrap_err().to_string(), "Mira may not change teammates' profiles: the user turns that on in Mira's Profile");
+        changes("all_projects", serde_json::json!(false));
+        assert_eq!(opens("Sorting").unwrap_err().to_string(), format!("Mira may not work in {project}"));
+        h.mini.pause_on_log(&mira.id).unwrap();
+        h.sync();
+        assert_eq!(posts_as_mira(&h.book, chat, &token).unwrap_err().to_string(), "Mira is paused");
+    }
+
+    /// The posts of channel `c` on `m` by moonlet, oldest first.
+    fn notices(m: &SessionManager, c: &str) -> Vec<String> {
+        let all = m.channel_read(methods::ChannelRead { id: c.into(), before: None, kinds: vec![], waiting: false, limit: None }).unwrap();
+        all.into_iter().filter(|p| p.author == moonlet_proto::types::Author::Moonlet).map(|p| p.text).collect()
+    }
+
+    /// X127, X145: a post that names teammates whose home is elsewhere
+    /// stands and wakes none of them; the channel says why, once a post.
+    /// Nothing waits for them, and one that runs here is woken.
+    #[tokio::test]
+    async fn a_post_naming_teammates_that_run_elsewhere_wakes_none_and_says_where_they_run() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        let (mira, noa, bob) = (hire(&h.book, "Mira"), hire(&h.book, "Noa"), hire(&h.book, "Bob"));
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let c = channel_of(&h.book, &mira).await;
+        h.book.channel_update(methods::ChannelUpdate { id: c.id.clone(), name: None, goal: None, teammates: Some(vec![mira.id.clone(), noa.id.clone(), bob.id.clone()]) }).unwrap();
+        let before = notices(&h.book, &c.id).len();
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        h.mini.move_home(&noa.id, "mini", 1).unwrap();
+        h.air.pause_on_log(&noa.id).unwrap();
+        h.sync();
+
+        post(&h.book, &c.id, "@Mira @Noa @Bob build it");
+        assert_eq!(notices(&h.book, &c.id)[before..], ["Mira was not woken: it runs on Air. Noa was not woken: it runs on Studio mini."]);
+        assert_eq!(titles(&h.book), ["Bob · #board-search"]);
+        // Nothing was kept for them to be sent later.
+        for (id, epoch) in [(&mira.id, 2), (&noa.id, 2)] {
+            h.mini.move_home(id, "book", epoch).unwrap();
+        }
+        h.sync();
+        h.book.confirm_teammate_home(&mira.id, 3).unwrap();
+        h.book.confirm_teammate_home(&noa.id, 3).unwrap();
+        h.book.update_teammate(TeamUpdate { id: noa.id.clone(), paused: Some(false), ..Default::default() }, bin).unwrap();
+        h.book.catch_up(bin);
+        assert_eq!(titles(&h.book), ["Bob · #board-search"]);
+        assert_eq!(notices(&h.book, &c.id).len(), before + 1);
+    }
+
+    /// X127, X145: an answer and a decision that would wake their teammate
+    /// say the same.
+    #[tokio::test]
+    async fn an_answer_and_a_decision_for_a_teammate_that_runs_elsewhere_say_so() {
+        let (h, mira, chat, _chats) = in_a_channel_on_book("").await;
+        let bin = Path::new("/opt/moonlet");
+        let token = h.book.team.token(&mira.id).unwrap();
+        let c = h.book.channel_list(None).remove(0).channel;
+        let says = |kind: moonlet_proto::types::PostKind, text: &str| {
+            let said = methods::ChannelTeammatePost { terminal: chat, token: token.clone(), channel: "board-search".into(), text: text.into(), kind: Some(kind), to: vec![], options: vec![], files: vec![] };
+            h.book.channel_teammate_post(chat, &token, said, bin).unwrap()
+        };
+        let (ask, decision) = (says(moonlet_proto::types::PostKind::Ask, "One screen or three?"), says(moonlet_proto::types::PostKind::Decision, "One screen."));
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        h.sync();
+        h.book.channel_answer(methods::ChannelAnswer { id: c.id.clone(), post: ask.id, option: None, text: Some("One.".into()) }, bin).unwrap();
+        h.book.channel_decide(methods::ChannelDecide { id: c.id.clone(), post: decision.id, approve: true }, bin).unwrap();
+        assert_eq!(notices(&h.book, &c.id), ["Mira was not woken: it runs on Air.", "Mira was not woken: it runs on Air."]);
+        assert_eq!(titles(&h.book), Vec::<String>::new());
+    }
+
+    /// X127, ADR 0017: a home moved back waits for the user's word there. A
+    /// post meanwhile says so; from then on the next post naming the
+    /// teammate, still in the channel, starts one new chat, which answers.
+    #[tokio::test]
+    async fn a_home_moved_back_and_confirmed_answers_the_next_post_in_one_new_chat() {
+        let (h, mira, chat, chats) = in_a_channel_on_book("").await;
+        let c = h.book.channel_list(None).remove(0).channel;
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        h.sync();
+        h.mini.move_home(&mira.id, "book", 2).unwrap();
+        h.sync();
+        post(&h.book, &c.id, "@Mira are you there?");
+        assert_eq!(notices(&h.book, &c.id), ["Mira was not woken: it waits for your confirmation on this Mac."]);
+        assert_eq!(titles(&h.book), Vec::<String>::new());
+
+        h.book.confirm_teammate_home(&mira.id, 3).unwrap();
+        assert_eq!(titles(&h.book), Vec::<String>::new());
+        post(&h.book, &c.id, "@Mira go on");
+        post(&h.book, &c.id, "@Mira and test it");
+        assert_eq!(titles(&h.book), ["Mira · #board-search"]);
+        let again = running(&h.book)[0].0;
+        assert_ne!(again, chat);
+        assert_eq!(h.book.channel(&c.id).unwrap().teammates, [mira.id.clone()]);
+        wait_until("it answers", || chats.state(again).is_ok_and(|st| st.items.iter().any(|i| i.kind == "assistant"))).await;
+        assert_eq!(notices(&h.book, &c.id).len(), 1);
+    }
+
+    /// X127, ADR 0017: each host takes a teammate let go on another out of
+    /// its own channels, and each channel says so once.
+    #[tokio::test]
+    async fn a_teammate_let_go_on_another_host_leaves_the_channels_of_every_host_once() {
+        let h = hosts().await;
+        let (mira, noa) = (hire(&h.book, "Mira"), hire(&h.mini, "Noa"));
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let on_book = channel_of(&h.book, &mira).await;
+        let on_mini = channel_of(&h.mini, &noa).await;
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        h.sync();
+        assert_eq!(h.book.channel(&on_book.id).unwrap().teammates, [mira.id.clone()], "a home moved away keeps it in");
+
+        h.mini.let_go_teammate(&mira.id).unwrap();
+        h.book.let_go_teammate(&noa.id).unwrap();
+        h.sync();
+        for m in h.all() {
+            m.sync_team();
+        }
+        h.sync();
+        assert_eq!(h.book.channel(&on_book.id).unwrap().teammates, Vec::<String>::new());
+        assert_eq!(notices(&h.book, &on_book.id), ["Mira was let go and left the channel."]);
+        assert_eq!(h.mini.channel(&on_mini.id).unwrap().teammates, Vec::<String>::new());
+        assert_eq!(notices(&h.mini, &on_mini.id), ["Noa was let go and left the channel."]);
+    }
+
+    /// X127, X145: a channel takes in only teammates that run on its host,
+    /// and says where the others do. One in it whose home moved since stays.
+    #[tokio::test]
+    async fn a_channel_takes_in_only_teammates_that_run_on_its_host() {
+        let h = hosts().await;
+        let (mira, noa) = (hire(&h.book, "Mira"), hire(&h.air, "Noa"));
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let c = channel_of(&h.book, &mira).await;
+        let refused = "Noa runs on Air; channels reach only the teammates of this host for now";
+        let made = methods::ChannelCreate { workspace: ws(&h.book), name: "Search QA".into(), projects: c.projects.clone(), goal: String::new(), teammates: vec![mira.id.clone(), noa.id.clone()], task: None };
+        assert_eq!(h.book.channel_create(made).unwrap_err().to_string(), refused);
+        let with = |ids: Vec<String>| h.book.channel_update(methods::ChannelUpdate { id: c.id.clone(), name: None, goal: None, teammates: Some(ids) });
+        assert_eq!(with(vec![mira.id.clone(), noa.id.clone()]).unwrap_err().to_string(), refused);
+
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        h.mini.move_home(&noa.id, "book", 1).unwrap();
+        h.sync();
+        h.book.confirm_teammate_home(&noa.id, 2).unwrap();
+        assert_eq!(with(vec![mira.id.clone(), noa.id.clone()]).unwrap().teammates, [mira.id, noa.id]);
+    }
+
+    /// X127, X145: a teammate's Memory tab leaves out the files of its
+    /// channels' posts, which stay on this host.
+    #[tokio::test]
+    async fn a_teammates_memory_leaves_out_the_files_of_its_channels() {
+        let h = hosts().await;
+        let noa = hire(&h.book, "Noa");
+        put(&h.book, &format!("{}/channel-files/mock.png", noa.id), "png");
+        put(&h.book, &format!("{}/.claude/settings.json", noa.id), "{}");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        assert_eq!(h.book.team_memory(&noa.id).unwrap().not_synced, [".claude/"]);
+    }
+
+    /// X127, ADR 0017: a home that moves while a chat of the teammate is
+    /// starting, after the check of where it runs, leaves no chat here:
+    /// neither its own nor one for a channel.
+    #[tokio::test]
+    async fn a_home_that_moves_as_a_chat_starts_leaves_no_chat_behind() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        let mira = hire(&h.book, "Mira");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let c = channel_of(&h.book, &mira).await;
+        let starts: [&dyn Fn(); 2] = [&|| drop(h.book.teammate_chat(&mira.id, bin)), &|| post(&h.book, &c.id, "@Mira build it")];
+        for (start, epoch) in starts.into_iter().zip([1, 3]) {
+            h.mini.move_home(&mira.id, "air", epoch).unwrap();
+            let moved = switch_reaches_book_during(&h, crate::session::LocalWrite::ChatStart);
+            start();
+            moved.lock().unwrap().take().expect("the home moved during the start").join().unwrap();
+            assert_eq!(h.book.list_team()[0].home.as_deref(), Some("air"));
+            assert_eq!(titles(&h.book), Vec::<String>::new());
+            h.mini.move_home(&mira.id, "book", epoch + 1).unwrap();
+            h.sync();
+            h.book.confirm_teammate_home(&mira.id, epoch + 2).unwrap();
+        }
+    }
+}

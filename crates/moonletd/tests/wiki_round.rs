@@ -190,6 +190,38 @@ async fn a_central_host_that_lost_what_it_took_gets_the_pages_again_from_its_mem
     .await;
 }
 
+/// A put the central host answered is in the head on its disk already. It
+/// is stopped the moment the MacBook's round that put a page is answered,
+/// and the MacBook is stopped too, so the page cannot be offered again.
+/// Once the central host starts again, the Air gets the page from that
+/// head, and the MacBook's next round, back again, is taken.
+#[tokio::test]
+async fn a_put_the_central_host_answered_is_in_its_head_when_it_stops_at_once() {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+    let (mut mini, mut book, air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_book, on_air) = (wiki_of(&book, &ws), wiki_of(&air, &ws));
+    on(&mut mini, &ws).await;
+    std::fs::write(on_book.join("team/first.md"), "first\n").unwrap();
+    within(Duration::from_secs(30), "the first page on the Air", || async { text(&on_air, "first.md").is_some() }).await;
+    std::fs::write(on_book.join("team/second.md"), "second\n").unwrap();
+    // The MacBook lists the page's change once the round that put it is
+    // answered and the head fetched.
+    let start = std::time::Instant::now();
+    while !listed_page(&listed(&book, &ws).await, "team/second.md")["latest"].is_object() {
+        assert!(start.elapsed() < Duration::from_secs(30), "the MacBook's put of the second page was not answered");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    kill(Pid::from_raw(mini.child.id() as i32), Signal::SIGSTOP).unwrap();
+    book.stop();
+    mini.restart().await;
+    within(Duration::from_secs(30), "the second page on the Air", || async { text(&on_air, "second.md").as_deref() == Some("second\n") }).await;
+    book.restart().await;
+    std::fs::write(on_book.join("team/third.md"), "third\n").unwrap();
+    within(Duration::from_secs(30), "the MacBook's next page on the Air", || async { text(&on_air, "third.md").as_deref() == Some("third\n") }).await;
+}
+
 /// A page a teammate writes in the central host's own wiki folder reaches a
 /// member's wiki: the central host runs a round of its own wiki on the
 /// team's tick, into the head it keeps for the members.
@@ -1308,7 +1340,7 @@ async fn the_log_warns_once_of_a_purge_that_stops_a_wiki() {
     mode(0o500);
     let warnings = |d: &Daemon| {
         let log = std::fs::read_to_string(d.home.path().join("logs/moonletd.log")).unwrap();
-        let said: Vec<&str> = log.lines().filter(|l| l.contains("WARN") && l.contains("this wiki stops syncing until it can")).collect();
+        let said: Vec<&str> = log.lines().filter(|l| l.contains("WARN") && l.contains("this wiki folder stops syncing until it can")).collect();
         assert!(said.iter().all(|l| l.contains(&format!("workspace={ws}")) && !l.contains(".md")), "{said:?}");
         said.len()
     };

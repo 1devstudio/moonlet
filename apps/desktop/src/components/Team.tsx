@@ -2,15 +2,15 @@
 // chat, the Hire dialog, and the line saying who started a session.
 import { createdCards } from "../lib/channels";
 import { channelsOf, openChannel, useChannels } from "../lib/channelStore";
-import { ChevronDown, ChevronRight, CircleDollarSign, Hash, MessageCircleQuestion, MoreHorizontal, Pause, Plus, Users } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleAlert, CircleDollarSign, Hash, MessageCircleQuestion, MoreHorizontal, Pause, Plus, Users } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { chatKey, useChat } from "../lib/chat";
 import { cx } from "../lib/cx";
 import { rpc } from "../lib/daemon";
 import { M, type AgentState, type Session, type SettingsAsk, type Teammate, type WorkspaceColor } from "../lib/protocol";
 import { errorMessage, selectSession, shownWorkspace, useStore } from "../lib/store";
-import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, type WorkLine, END_LABEL, teamDay, teamOverview, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, connectorSwitches, noConnectors, toggleConnector, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, limitCard, reportsOptions, sessionMode, teammateNotice, teammateWork, queueHint, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects, profileAsks, askLine } from "../lib/team";
-import { activityOf, answerBoardAsk, answerSettingsAsk, cancelQueued, asksOf, boardAsksOf, settingsAsksOf, hire, letGo, openOverview, openTeammate, setPaused, startChat, stopAll, takeOver, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
+import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, type WorkLine, END_LABEL, teamDay, teamOverview, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, connectorSwitches, noConnectors, toggleConnector, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, limitCard, reportsOptions, sessionMode, teammateNotice, teammateWork, queueHint, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects, profileAsks, askLine, homeWaitTitle, askHome, confirmCard, moveHere } from "../lib/team";
+import { activityOf, answerBoardAsk, answerSettingsAsk, cancelQueued, asksOf, boardAsksOf, settingsAsksOf, confirmHome, hire, letGo, moveTeammateHere, openOverview, openTeammate, setPaused, startChat, stopAll, takeOver, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
 import { AgentView, Markdown } from "./AgentView";
 import { Memory } from "./TeamMemory";
 import { Routines } from "./TeamRoutines";
@@ -145,6 +145,8 @@ function TeammateChat({ host, t }: { host: string; t: Teammate }) {
   const [tries, setTries] = useState(0);
   const known = useStore((s) => t.chat != null && !!s.terminals[host]?.[t.chat]);
   const waits = chatToStart(t, known);
+  const central = useStore((s) => moveHere(t, host, s));
+  const [moving, setMoving] = useState(false);
   useEffect(() => {
     if (!waits) return;
     setError(null);
@@ -162,6 +164,18 @@ function TeammateChat({ host, t }: { host: string; t: Teammate }) {
     );
   }
   if (t.paused) return <Empty title={`${t.name} is paused`}>Resume {t.name} to start the chat.</Empty>;
+  const away = homeWaitTitle(t);
+  if (away) {
+    return (
+      <Empty title={away}>
+        {central && (
+          <Button size="sm" disabled={moving} onClick={() => (setMoving(true), void moveTeammateHere(host, central, t).finally(() => setMoving(false)))}>
+            Move here
+          </Button>
+        )}
+      </Empty>
+    );
+  }
   return <Empty title={`Starting ${t.name}…`} />;
 }
 
@@ -229,7 +243,13 @@ export function TeamOverview({ host, workspace }: { host: string; workspace: str
                       <WorkspaceMark name={r.name} color={r.color} size={22} />
                       <span className="flex min-w-0 flex-col">
                         <span className="truncate font-medium text-fg">{r.name}</span>
-                        <span className="truncate ui-text-12 text-muted">{r.meta}</span>
+                        <span className="truncate ui-text-12 text-muted">{r.runs ? `${r.meta} · ${r.runs}` : r.meta}</span>
+                        {r.marks.map((m) => (
+                          <span key={m} className="flex min-w-0 items-center gap-1 ui-text-12 text-blocked">
+                            <CircleAlert size={12} aria-hidden className="shrink-0" />
+                            <span className="truncate">{m}</span>
+                          </span>
+                        ))}
                       </span>
                     </span>
                   </td>
@@ -316,7 +336,7 @@ export function TeammateView({ host, id }: { host: string; id: string }) {
           <div className="relative min-h-0 flex-1">
             <TeammateChat key={t.id} host={host} t={t} />
           </div>
-          <TeammateCards host={host} t={t} onLimits={() => (setPanel(true), setTab("Routines"))} />
+          <TeammateCards host={host} t={t} onLimits={() => (setPanel(true), setTab("Routines"))} onProfile={() => (setPanel(true), setTab("Profile"))} />
         </Pane>
         {panel && (
           <div className="flex w-[360px] shrink-0 flex-col overflow-hidden rounded-[10px] bg-bg">
@@ -341,6 +361,7 @@ function ProfileAskCard({ host, ask }: { host: string; ask: SettingsAsk }) {
   return (
     <div role="group" aria-label={ask.teammate ? "Profile change" : "Hire"} className="flex max-h-[calc(30vh-2rem)] shrink-0 flex-col gap-2 rounded-[10px] border border-border bg-panel p-3">
       <span className="shrink-0 ui-text-13 font-medium text-fg">{ask.title}</span>
+      {askHome(ask) && <span className="shrink-0 ui-text-12 text-muted">{askHome(ask)}</span>}
       {/* Long instructions scroll here, so Allow and Deny stay in view. */}
       <ul aria-label="Changes" className="flex min-h-0 flex-col gap-1 overflow-y-auto ui-text-12 text-muted">
         {ask.lines.map((l) => {
@@ -393,8 +414,9 @@ function AskBlock({ label, markdown, hides }: { label: string; markdown: string;
 }
 
 /** What waits for the user under a teammate's chat (X132): a task change
- *  to allow, the daily limit, and why the teammate rests. */
-function TeammateCards({ host, t, onLimits }: { host: string; t: Teammate; onLimits: () => void }) {
+ *  to allow, the daily limit, why the teammate rests, and on its new home
+ *  what it may reach here (X127). */
+function TeammateCards({ host, t, onLimits, onProfile }: { host: string; t: Teammate; onLimits: () => void; onProfile: () => void }) {
   const asks = useTeam((s) => boardAsksOf(s, host));
   const mine = useMemo(() => asks.filter((a) => a.teammate === t.id), [asks, t.id]);
   const settingsAsks = useTeam((s) => settingsAsksOf(s, host));
@@ -402,17 +424,36 @@ function TeammateCards({ host, t, onLimits }: { host: string; t: Teammate; onLim
   const [hidden, setHidden] = useState(false);
   const limit = limitCard(t);
   const notice = teammateNotice(t);
+  const projects = useStore((s) => s.projects[host]);
+  const confirm = useMemo(() => confirmCard(t, projects ?? [], host === "local"), [t, projects, host]);
   useEffect(() => {
     if (!t.at_limit) setHidden(false);
   }, [t.at_limit]);
   const rows = useChannels((s) => channelsOf(s, host));
   const team = useTeam((s) => teamOf(s, host));
-  const projects = useStore((s) => s.projects[host]);
   const created = createdCards(rows, t.id, team, projects ?? [], Date.now());
-  if (mine.length === 0 && changes.length === 0 && created.length === 0 && !limit && !notice) return null;
+  if (mine.length === 0 && changes.length === 0 && created.length === 0 && !limit && !notice && !confirm) return null;
   return (
     // At most 30% of the window, however many wait: they scroll.
     <div className="flex max-h-[30vh] shrink-0 flex-col gap-2 overflow-y-auto border-t border-border p-3">
+      {confirm && (
+        <div role="group" aria-label="Confirm home" className="flex flex-col gap-2 rounded-[10px] border border-border bg-panel p-3">
+          <span className="ui-text-13 font-medium text-fg">{confirm.title}</span>
+          <ul aria-label="Access here" className="flex flex-col gap-1 ui-text-12 text-muted">
+            {confirm.lines.map((l) => (
+              <li key={l}>{l}</li>
+            ))}
+          </ul>
+          <div className="flex gap-2">
+            <Button size="sm" variant="primary" onClick={() => void confirmHome(host, t, confirm.epoch)}>
+              Confirm
+            </Button>
+            <Button size="sm" variant="ghost" onClick={onProfile}>
+              Change in Profile
+            </Button>
+          </div>
+        </div>
+      )}
       {created.map((c) => (
         <div key={c.id} role="group" aria-label={c.title} className="flex shrink-0 items-center gap-3 rounded-xl border border-border bg-panel px-3 py-2.5">
           <span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center rounded-md bg-raised text-muted">

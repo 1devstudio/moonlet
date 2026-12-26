@@ -1,6 +1,9 @@
 // A teammate's Memory tab (X133): its rows, the sizes they show, and what
 // the last night changed.
-import type { MemoryFile, MemoryOverview } from "./protocol";
+import type { ConfirmOptions } from "./confirmOptions";
+import type { AccountInfo, MemoryFile, MemoryOverview, TeamPurgeFolder, Teammate } from "./protocol";
+import { isSynced } from "./team";
+import { visibleName } from "./teamWiki";
 
 /** The most characters of `MEMORY.md` and `TEAM.md`. */
 export const MEMORY_LIMIT = 2500;
@@ -32,8 +35,11 @@ export interface MemoryRow {
 const ALWAYS: Record<string, string> = { "MEMORY.md": "own notes", "TEAM.md": "shared by team" };
 const base = (path: string) => path.slice(path.lastIndexOf("/") + 1).replace(/\.md$/, "");
 
-/** The Memory tab's sections. `today` and `yesterday` are days as `dayOf` writes them. */
-export function memoryRows(o: MemoryOverview, today: string, yesterday: string): { always: MemoryRow[]; logs: MemoryRow[]; notes: MemoryRow[] } {
+/** The Memory tab's sections. `today` and `yesterday` are days as `dayOf`
+ *  writes them. `notSynced` is what the teammate's folder keeps on this host
+ *  and never sends, shown as plain text with the characters that hide or
+ *  turn text around written out, as a name not in ASCII may hold them. */
+export function memoryRows(o: MemoryOverview, today: string, yesterday: string): { always: MemoryRow[]; logs: MemoryRow[]; notes: MemoryRow[]; notSynced: string[] } {
   return {
     always: o.files.map((f) => ({ path: f.path, label: f.path, sub: `${ALWAYS[f.path] ?? ""} · ${sizeLabel(f)}` })),
     logs: o.logs.map((f) => {
@@ -41,6 +47,7 @@ export function memoryRows(o: MemoryOverview, today: string, yesterday: string):
       return { path: f.path, label: day === today ? "Today" : day === yesterday ? "Yesterday" : day, sub: `${sizeLabel(f)} characters` };
     }),
     notes: o.notes.map((f) => ({ path: f.path, label: base(f.path), sub: `${sizeLabel(f)} characters` })),
+    notSynced: (o.not_synced ?? []).map(visibleName),
   };
 }
 
@@ -160,3 +167,27 @@ export function relabelled(last: MainLabel | null, path: string, label: string, 
 
 /** [`takesClick`] for file `path`: a change of another file's label does not guard it. */
 export const takesClickOn = (last: MainLabel | null, path: string, now: number): boolean => !last || last.path !== path || takesClick(last.at, now);
+
+/** A purge of file `path` of teammate `t`'s memory, as the Memory tab names
+ *  it, from its synced folder on every host (X127): its params, by the
+ *  file's path in the team folder (`TEAM.md` is the workspace's), and what
+ *  is asked first. Only the central host purges (`account.central` is
+ *  null there), and only a synced teammate's files: null otherwise. A purge
+ *  of `MEMORY.md` leaves its nightly copies in `history/`, so it says so. */
+export function teamFilePurge(t: Pick<Teammate, "id" | "name" | "workspace" | "home" | "home_wait">, account: Pick<AccountInfo, "central"> | undefined, path: string): { params: TeamPurgeFolder; ask: ConfirmOptions } | null {
+  if (!account || account.central !== null || !isSynced(t)) return null;
+  const team = path === "TEAM.md";
+  const where = team ? "This removes TEAM.md from the team folder on every host" : `This removes the file from ${t.name}'s folder on every host`;
+  const log = path.startsWith("log/") ? "\n\nA line deleted from a day log comes back from the other hosts: purge the day to remove a secret written in it." : "";
+  const nights = path === "MEMORY.md" ? "\n\nIts nightly copies keep what it held until each is purged on its own or ages out after 30 nights." : "";
+  return {
+    params: { kind: "team", workspace: t.workspace, path: team ? "TEAM.md" : `${t.id}/memory/${path}` },
+    ask: {
+      title: team ? "Purge TEAM.md?" : `Purge ${path} of ${t.name}?`,
+      message: `${where}, along with its set-aside copies. Changes to it that other hosts haven't synced yet are removed too, and no copy is kept. It can't be undone.${log}${nights}`,
+      action: "Purge file",
+      variant: "danger",
+      start: "cancel",
+    },
+  };
+}

@@ -455,6 +455,12 @@ pub struct GitSettings {
     /// Send failed checks and reviews of PRs opened from now on to the
     /// session's Claude (X117).
     pub auto_fix_prs: bool,
+    /// On a member, the account's archive fields its app asked of the
+    /// central host that it has not made its own yet, with the value asked
+    /// (X55, X127): the app shows them as waiting. Never kept in
+    /// `git.toml`.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub asked: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for GitSettings {
@@ -473,6 +479,7 @@ impl Default for GitSettings {
             archive_on_merge: false,
             archive_on_close: false,
             auto_fix_prs: false,
+            asked: Default::default(),
         }
     }
 }
@@ -1135,6 +1142,79 @@ pub struct Teammate {
     #[serde(default)]
     pub chat: Option<u32>,
     pub hired_at: u64,
+    /// With team sync on (X127): the worker id of the host that runs its
+    /// chat, its routines and its nightly pass. None with team sync off,
+    /// or when no host is its home.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
+    /// That host's name, as it calls itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_name: Option<String>,
+    /// With team sync on: the id of another teammate of its workspace with
+    /// the same name, hired on another host while apart (X127). The app
+    /// asks the user to let one go; nothing renames them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_name: Option<String>,
+    /// Whether this host runs its chat, its routines and its nightly pass:
+    /// with team sync on, only its home does (X127). True with team sync
+    /// off, and from a daemon before it.
+    #[serde(default = "runs_here")]
+    pub runs_here: bool,
+    /// With team sync on: its home's number, which only goes up (X127): 1
+    /// for the first home the central host confirmed, more after each
+    /// move. Absent with none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub home_epoch: u64,
+    /// With team sync on: why it runs nowhere yet, or not on this host
+    /// although it is its home (X127). None once it runs on its home, and
+    /// on the other hosts of a teammate that has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_wait: Option<HomeWait>,
+    /// With team sync on: how many of its projects this host has no copy
+    /// of, so it cannot reach them here (X127). Not in `project_ids`.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub projects_elsewhere: u32,
+    /// With team sync on: its `MEMORY.md` on this host starts with the
+    /// sync's marker line, so a version changed on another host at once is
+    /// set aside for it to merge (X127).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub memory_set_aside: bool,
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
+}
+
+fn runs_here() -> bool {
+    true
+}
+
+/// Why a synced teammate does not run yet (X127).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HomeWait {
+    /// The host that hired it claimed to be its home; the central host has
+    /// not confirmed it yet.
+    Central,
+    /// Two hosts claimed to be its first home and reached the central host
+    /// together: it waits for the user to choose its home there.
+    Claims,
+    /// Its home moved to this host: it waits for the user to confirm, on
+    /// this Mac, what it may reach here.
+    Confirm,
+    /// Its home is another member that the central host does not reach
+    /// now: since when, and whether it said it is going to sleep. It runs
+    /// nowhere until that member is back.
+    Away { since: u64, asleep: bool },
+}
+
+/// A member of the account that the central host does not reach now
+/// (X127, X73): since when (ms), and whether it said it is going to sleep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Away {
+    pub since: u64,
+    #[serde(default)]
+    pub asleep: bool,
 }
 
 /// A file of a teammate's memory (X133), by its path in the memory folder.
@@ -1160,6 +1240,11 @@ pub struct MemoryOverview {
     /// `MEMORY.md` as it was before the last night.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_night: Option<String>,
+    /// With team sync on (X127), what the teammate's folder keeps on this
+    /// host and does not sync, by its path in the folder; a folder ends in
+    /// `/`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_synced: Vec<String>,
 }
 
 /// A line of a teammate's memory that a search found (X133).
@@ -1192,6 +1277,10 @@ pub struct WikiList {
     /// before it, so not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team_files: Option<bool>,
+    /// Whether the workspace's team is the same on every host (X127): said
+    /// when off too. None from a daemon before it, so not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_sync: Option<bool>,
     /// On a member with team files on, while it is not in step with its
     /// central host: offline, or catching up (X142 10a). None once in step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1379,6 +1468,11 @@ pub struct SettingsAsk {
     /// lines, such as instructions, as "Instructions of Mira:\n<Markdown>".
     pub lines: Vec<String>,
     pub at: u64,
+    /// With team sync on, the name of the host that runs the teammate
+    /// changed, when that is another Mac (X127): what only its home or the
+    /// central host may change is allowed there. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_name: Option<String>,
 }
 
 /// A session a teammate asked for at its sessions limit (X138).

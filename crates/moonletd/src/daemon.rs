@@ -17,6 +17,7 @@ use moonlet_core::session::SessionManager;
 use moonlet_core::terminal::TerminalManager;
 use moonlet_core::terminal_read::{self, TerminalReads};
 use moonlet_core::tasks::{TaskRelay, TaskSnapshots};
+use moonlet_core::synced_store::{TEAM, WIKI};
 use moonlet_core::{file_actions, fs, git, git_settings, tasks};
 use moonlet_proto::methods as m;
 use moonlet_proto::types::DaemonInfo;
@@ -844,7 +845,7 @@ pub(crate) const PHONE_METHODS: &[&str] = &[
 /// teammate's chat and of its sessions, the folders it writes in, its
 /// connectors, its projects once hired, and who it is.
 const PHONE_TEAM_HIRE: &[&str] = &["workspace", "name", "role", "instructions", "color", "project_ids", "all_projects"];
-const PHONE_TEAM_UPDATE: &[&str] = &["id", "paused", "routines", "max_sessions", "spend_per_day", "raise_today", "board_changes", "reports_to"];
+const PHONE_TEAM_UPDATE: &[&str] = &["id", "paused", "routines", "routine", "delete_routine", "max_sessions", "spend_per_day", "raise_today", "board_changes", "reports_to"];
 /// What a phone's `channel.update` carries (X147): not the channel's
 /// projects, nor a field added later.
 const PHONE_CHANNEL_UPDATE: &[&str] = &["id", "name", "goal", "teammates"];
@@ -1205,7 +1206,7 @@ fn store_error(e: anyhow::Error) -> RpcError {
     {
         return RpcError::new("invalid_params", e.to_string());
     }
-    if e.is::<pages::Stale>() || e.is::<moonlet_core::team_memory::Stale>() {
+    if e.is::<pages::Stale>() || e.is::<moonlet_core::team_memory::Stale>() || e.is::<moonlet_core::team::StaleHome>() {
         return RpcError::new("stale", e.to_string());
     }
     // Said plainly, with no path: the canvas's did-not-load bar shows it,
@@ -1440,6 +1441,21 @@ impl Daemon {
                     l.member_gone(id);
                 }
             });
+        }
+        {
+            // The central host's team knows which members are away as its
+            // workers say (X127); a member's, as its central host pushes.
+            let (l, w, s) = (Arc::downgrade(&link), Arc::downgrade(&workers), sessions.clone());
+            let tell = move || {
+                if let (Some(l), Some(w)) = (l.upgrade(), w.upgrade())
+                    && l.info().central.is_none()
+                {
+                    s.set_members_away(w.away_members());
+                }
+            };
+            // Members not linked since this host started are away since then.
+            tell();
+            workers.on_changed(tell);
         }
         let emitter = terminals.clone();
         let sync = crate::sync::LiveCopies::new(
@@ -1696,6 +1712,20 @@ impl Daemon {
         Ok(())
     }
 
+    /// After `teammate` moved to its home from `old` (X127), what
+    /// the user is told when the old home is a member this central host
+    /// does not reach now, or that said it is going to sleep: it hears of
+    /// the move only when it next links, and may run the teammate until
+    /// then.
+    fn old_home_offline(&self, old: Option<&str>, teammate: &moonlet_proto::types::Teammate) -> Option<String> {
+        let old = old.filter(|o| teammate.home.as_deref() != Some(*o) && *o != self.link.info().worker.id)?;
+        if self.workers.conn(old).is_some() && self.workers.said_asleep_at(old).is_none() {
+            return None;
+        }
+        let name = self.sessions.member_names().get(old).cloned().unwrap_or_else(|| old.to_string());
+        Some(format!("{name} is offline: it may still run {} until it next links.", teammate.name))
+    }
+
     /// Refuses all but those who may change the worker link: the Mac's app,
     /// or a paired Mac over the tailnet (X61), which may not set `central`,
     /// as that hands over a token. A phone and an agent's CLI may not.
@@ -1736,6 +1766,16 @@ impl Daemon {
             .map(|w| w.worker.name)
             .ok_or_else(refused)?;
         Ok((id, name))
+    }
+
+    /// This host's Git settings as they hold here (X55): its own
+    /// `git.toml`, with the account's fields on top where it has them.
+    /// On a member, with the archive fields its app asked of the central
+    /// host and that wait for it.
+    pub fn git_settings(&self) -> moonlet_proto::types::GitSettings {
+        let mut s = self.sessions.git_settings_over(git_settings::load(&git_settings::path()));
+        s.asked = self.sessions.git_asked().into_iter().collect();
+        s
     }
 
     /// Every member's worker settings, this host's first (X89): off and 2
@@ -2724,7 +2764,7 @@ impl Daemon {
             m::TERMINAL_LIST => {
                 let mut list = s.list();
                 // A teammate's processes see its chat and its projects' sessions (X127).
-                if let Some(t) = self.teammate_caller(conn).await {
+                if let Some(t) = self.teammate_caller(conn).await? {
                     list.retain(|i| self.sessions.teammate_reaches_terminal(&t, i.id).is_ok());
                 }
                 ok(list)
@@ -3397,13 +3437,46 @@ impl Daemon {
                     blocking(move || {
                         // Refuses a workspace this host does not have.
                         sessions.wiki_shared(&r.workspace)?;
-                        sessions.purge_folder("wiki", &r.workspace, r.path.as_deref(), through)
+                        sessions.purge_folder(r.kind.as_deref().unwrap_or(WIKI.name), &r.workspace, r.path.as_deref(), through)
                     })
                     .await?;
                 }
                 // A round takes it in at once.
                 self.wiki_kick.notify_one();
                 ok(true)
+            }
+            // Whether a workspace's team is the same on every host (X127):
+            // the moonlet app's alone, never a cloud machine's.
+            m::TEAM_SET_SYNC => {
+                self.app_or_paired_mac(conn, "team sync")?;
+                if conn.cloud.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err(RpcError::new("forbidden", "only the moonlet app turns team sync on or off"));
+                }
+                let r: m::TeamSetSync = params(p)?;
+                let sessions = self.sessions.clone();
+                blocking(move || sessions.set_team_sync(&r.workspace, r.enabled)).await?;
+                ok(true)
+            }
+            // Where a teammate runs (X127): the central host's, at the
+            // user's choice in the moonlet app, never a cloud machine's.
+            m::TEAM_MOVE_HOME => {
+                self.app_or_paired_mac(conn, "where a teammate runs")?;
+                if conn.cloud.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err(RpcError::new("forbidden", "only the moonlet app moves a teammate's home"));
+                }
+                let r: m::TeamMoveHome = params(p)?;
+                let old = self.sessions.team_on_log().teammates.into_iter().find(|t| t.id == r.teammate).and_then(|t| t.home);
+                let sessions = self.sessions.clone();
+                let teammate = blocking(move || sessions.move_teammate_home(&r.teammate, &r.to, r.epoch)).await?;
+                ok(m::TeamMoved { note: self.old_home_offline(old.as_deref(), &teammate), teammate })
+            }
+            // What a teammate may reach on its new home (X127): the word
+            // of the user on that Mac, so its own app alone.
+            m::TEAM_CONFIRM_HOME => {
+                app_only(conn, "what a teammate may reach on this Mac")?;
+                let r: m::TeamConfirmHome = params(p)?;
+                let sessions = self.sessions.clone();
+                ok(blocking(move || sessions.confirm_teammate_home(&r.id, r.epoch)).await?)
             }
             m::HEAVY_APPROVE => {
                 self.app_or_paired_mac(conn, "heavy commands")?;
@@ -4160,7 +4233,31 @@ impl Daemon {
             workspaces: self.sessions.list_workspaces().into_iter().map(|w| w.id).collect(),
             purges: self.sessions.folder_purges(),
             clock: self.sessions.clock_fork().ok_or_else(|| RpcError::new("no_account", "this host shares no account"))?,
+            authors: self.sessions.folder_authors(),
         })
+    }
+
+    /// Where workspace `ws`'s team folder is on this host (X127): the team
+    /// folder and the workspace's teammates it lists.
+    fn team_spot(&self, ws: &str) -> crate::team_files::Spot {
+        let ids = self.sessions.list_team().into_iter().filter(|t| t.workspace == ws && moonlet_core::team::is_team_id(&t.id)).map(|t| t.id).collect();
+        crate::team_files::Spot::Team { root: self.sessions.team_root(), ids }
+    }
+
+    /// Makes the folders of workspace `ws`'s team folder before a round
+    /// writes there (X127): folders only. Gives where they are, or none
+    /// when a link is on the way.
+    fn team_folders_made(&self, ws: &str) -> Option<crate::team_files::Spot> {
+        let spot = self.team_spot(ws);
+        let crate::team_files::Spot::Team { root, ids } = &spot else { return None };
+        match moonlet_core::team_folder::ensure_folders(root, ws, ids) {
+            Ok(()) => Some(spot),
+            Err(e) => {
+                // A workspace's id says no file.
+                tracing::info!(workspace = %ws, "a team folder's folders cannot be made: {e:#}");
+                None
+            }
+        }
     }
 
     /// Whether `worker`, a linked worker's id, is one of this host's own:
@@ -4197,11 +4294,12 @@ impl Daemon {
             return Err(RpcError::new("no_account", "this host shares no account"));
         }
         let folder: m::FolderRef = params(p.clone())?;
-        if !moonlet_core::synced_store::KINDS.contains(&folder.kind.as_str()) {
+        let Some(kind) = moonlet_core::synced_store::kind(&folder.kind) else {
             return Err(RpcError::new("invalid_params", "no synced folder of that kind"));
-        }
-        // An unknown workspace has its team files off too.
-        if !self.sessions.team_files_enabled(&folder.workspace) {
+        };
+        // An unknown workspace has its team files off too. Each kind goes
+        // by its own switch.
+        if !self.sessions.folder_on(kind, &folder.workspace) {
             return Err(RpcError::new("forbidden", "team files are off for that workspace"));
         }
         // Stamped on a fork of the account's clock: an account gone since
@@ -4233,17 +4331,12 @@ impl Daemon {
                 if out.is_ok() {
                     self.wiki_kick.notify_one();
                 }
-                let folders = self.team_folders.clone();
-                tokio::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
-                    folders.flush().await;
-                });
                 out?;
                 ok(true)
             }
             // The central host's copies of the wiki by day (X142 9a).
             m::FOLDER_DAYS | m::FOLDER_DAY => {
-                if folder.kind != "wiki" {
+                if !kind.keeps_days {
                     return Err(RpcError::new("invalid_params", "no days are kept of that folder"));
                 }
                 let (shared, projects) = self.sessions.wiki_shared(&folder.workspace).map_err(|_| RpcError::new("invalid_params", "this synced folder cannot be opened"))?;
@@ -4309,15 +4402,15 @@ impl Daemon {
     /// Whether the app is shown the sync of workspace `ws`'s wiki (X142
     /// 10a): its team files are on, and this is no cloud machine.
     fn shows_wiki_sync(&self, ws: &str) -> bool {
-        self.sessions.has_account() && self.sessions.team_files_enabled(ws) && !self.link.info().worker.cloud
+        self.sessions.has_account() && self.sessions.folder_on(&WIKI, ws) && !self.link.info().worker.cloud
     }
 
     /// The manifest this host holds of workspace `ws`'s wiki: a member's
     /// after its last round, or the central host's head.
     fn wiki_manifest(&self, ws: &str) -> moonlet_core::synced_folder::Manifest {
         match self.link.info().central.is_some() {
-            true => self.member_folders.view(ws).unwrap_or_default().files,
-            false => self.team_folders.view(ws).unwrap_or_default(),
+            true => self.member_folders.view(WIKI.name, ws).unwrap_or_default().files,
+            false => self.team_folders.view(WIKI.name, ws).unwrap_or_default(),
         }
     }
 
@@ -4350,12 +4443,13 @@ impl Daemon {
         use moonlet_proto::types::{WikiChange, WikiSync};
         let on = self.shows_wiki_sync(ws);
         list.team_files = Some(on);
+        list.team_sync = Some(self.sessions.team_sync_enabled(ws));
         if !on {
             return;
         }
         let names = self.sessions.member_names();
         if let Some(central) = self.link.info().central {
-            let view = self.member_folders.view(ws).unwrap_or_default();
+            let view = self.member_folders.view(WIKI.name, ws).unwrap_or_default();
             // Linked to a central host that keeps no folders (before 6c):
             // no sync to speak of, not offline.
             let state = match (self.link.connected(), self.link.folders_host().is_some()) {
@@ -4786,7 +4880,7 @@ impl Daemon {
                 // request names, so no caller borrows a wider chat's mode.
                 let mode = match mode {
                     Some(m) => Some(m),
-                    None => match self.calling_terminal(conn).await {
+                    None => match self.calling_terminal(conn).await? {
                         Some(t) => self.chats.state(t).ok().and_then(|s| s.mode),
                         None => None,
                     },
@@ -5919,7 +6013,7 @@ impl Daemon {
         if s.owner.is_some() {
             return forbidden(format!("{} runs on another Mac; archive it there", s.name));
         }
-        let own = match self.calling_terminal(conn).await {
+        let own = match self.calling_terminal(conn).await? {
             Some(t) => self.terminals.list().into_iter().find(|i| i.id == t).and_then(|i| i.session_id),
             None => None,
         };
@@ -5929,7 +6023,7 @@ impl Daemon {
         if self.busy_reason(&s.id).is_some() {
             return forbidden(format!("{} is still working; wait with `moonlet session wait {}`, then archive it", s.name, s.id));
         }
-        let settings = git_settings::load(&git_settings::path());
+        let settings = self.git_settings();
         let remove_worktree = settings.archive_worktree == moonlet_proto::types::WorktreeOnArchive::Remove;
         if remove_worktree && Path::new(&s.path).exists() {
             let work = git::unpushed(Path::new(&s.path), Some(&s.branch), None).await.map_err(internal)?;
@@ -6012,7 +6106,7 @@ impl Daemon {
                 // A member's wiki of a workspace with team files on takes
                 // its days from its central host, not from its own copy (X142 9a).
                 let from_central: std::collections::HashSet<String> = if d.link.folders_host().is_some() && !d.link.info().worker.cloud && sessions.has_account() {
-                    sessions.list_workspaces().into_iter().map(|w| w.id).filter(|ws| sessions.team_files_enabled(ws)).collect()
+                    sessions.list_workspaces().into_iter().map(|w| w.id).filter(|ws| sessions.folder_on(&WIKI, ws)).collect()
                 } else {
                     Default::default()
                 };
@@ -6069,9 +6163,11 @@ impl Daemon {
                     && name == m::EV_FS_CHANGED
                     && let Ok(changed) = serde_json::from_value::<m::FsChanged>(data)
                     && changed.paths.iter().any(|p| {
-                        std::path::Path::new(p)
-                            .strip_prefix(&changed.root)
-                            .is_ok_and(|rel| moonlet_core::team_memory::touches_wiki(&rel.to_string_lossy()))
+                        std::path::Path::new(p).strip_prefix(&changed.root).is_ok_and(|rel| {
+                            let rel = rel.to_string_lossy();
+                            // The wiki below `.shared/`, and the team folders (X127).
+                            rel.strip_prefix(".shared/").is_some_and(moonlet_core::team_memory::touches_wiki) || moonlet_core::team_folder::touches(&rel)
+                        })
                     })
                 {
                     kick.notify_one();
@@ -6096,9 +6192,9 @@ impl Daemon {
         });
         let d = self.clone();
         tokio::spawn(async move {
-            // Every workspace's wiki is under one folder: watched once it
-            // is there, looked for every 2 s until then.
-            let shared = d.sessions.team_root().join(".shared");
+            // Every workspace's wiki and team folder is under one folder:
+            // watched once it is there, looked for every 2 s until then.
+            let shared = d.sessions.team_root();
             let mut watching = false;
             // The Mac's steady clock: a wall clock set back never holds
             // the next full read off.
@@ -6167,7 +6263,7 @@ impl Daemon {
             return;
         }
         let workspaces: Vec<String> = self.sessions.list_workspaces().into_iter().map(|w| w.id).collect();
-        for ws in workspaces.iter().filter(|ws| self.sessions.team_files_turned_off(ws)) {
+        for ws in workspaces.iter().filter(|ws| self.sessions.folder_turned_off(&WIKI, ws)) {
             let Ok((shared, projects)) = self.sessions.wiki_shared(ws) else { continue };
             let (index_dir, index_name) = self.sessions.wiki_index_place(ws);
             let days_of = shared.clone();
@@ -6175,14 +6271,15 @@ impl Daemon {
             let out = if self.link.info().central.is_some() {
                 let Some(clock) = self.sessions.clock_fork() else { continue };
                 let leftovers = index_dir.join("sync-leftovers");
-                let place = crate::team_files::Place { leftovers, team: self.sessions.team_root(), workspaces: workspaces.clone(), shared, projects, index_dir, index_name, purges: purges.clone(), clock };
-                let (out, clock) = self.member_folders.purge_alone(ws, place).await;
+                let spot = crate::team_files::Spot::Wiki { shared, projects, index_dir, index_name };
+                let place = crate::team_files::Place { leftovers, team: self.sessions.team_root(), workspaces: workspaces.clone(), spot, authors: Default::default(), purges: purges.clone(), clock };
+                let (out, clock) = self.member_folders.purge_alone(&WIKI, ws, place).await;
                 self.sessions.clock_join(&clock);
                 out.map_err(|e| (e.is::<moonlet_core::synced_transfer::PurgeStopped>(), format!("{e:#}")))
             } else {
-                let place = crate::team_files::OwnPlace { shared, projects, index_dir, index_name };
+                let place = crate::team_files::OwnPlace { spot: crate::team_files::Spot::Wiki { shared, projects, index_dir, index_name } };
                 let join = |clock: &moonlet_core::account::Log| self.sessions.clock_join(clock);
-                let out = self.team_folders.purge_alone(ws, || self.folder_account(), join, place).await;
+                let out = self.team_folders.purge_alone(&WIKI, ws, || self.folder_account(), join, place).await;
                 out.map_err(|e| (e.code == crate::team_files::PURGE_STOPPED, e.message))
             };
             self.wiki_purged(ws, out.as_ref().ok().copied());
@@ -6212,7 +6309,7 @@ impl Daemon {
         let cloud = self.link.info().worker.cloud;
         if let Some(host) = self.link.folders_host().filter(|_| !cloud && self.sessions.has_account()) {
             let workspaces: Vec<String> = self.sessions.list_workspaces().into_iter().map(|w| w.id).collect();
-            for ws in workspaces.iter().filter(|ws| self.sessions.team_files_enabled(ws)) {
+            for ws in workspaces.iter().filter(|ws| self.sessions.folder_on(&WIKI, ws)) {
                 let Ok((shared, projects)) = self.sessions.wiki_shared(ws) else { continue };
                 ensure_wiki_folders(&shared).await;
                 // Test builds only: the first member round panics once, with
@@ -6228,19 +6325,17 @@ impl Daemon {
                 let (index_dir, index_name) = self.sessions.wiki_index_place(ws);
                 let leftovers = index_dir.join("sync-leftovers");
                 let day_records = index_dir.join(format!("wiki-days/{ws}.json"));
+                let days_place = (shared.clone(), projects.clone());
                 let place = crate::team_files::Place {
                     leftovers,
                     team: self.sessions.team_root(),
                     workspaces: workspaces.clone(),
-                    shared,
-                    projects,
-                    index_dir,
-                    index_name,
+                    spot: crate::team_files::Spot::Wiki { shared, projects, index_dir, index_name },
+                    authors: Default::default(),
                     purges: self.sessions.folder_purges(),
                     clock,
                 };
-                let days_place = (place.shared.clone(), place.projects.clone());
-                let (out, clock) = self.member_folders.round(ws, place, host.clone()).await;
+                let (out, clock) = self.member_folders.round(&WIKI, ws, place, host.clone()).await;
                 self.sessions.clock_join(&clock);
                 self.wiki_purged(ws, out.as_ref().ok().map(|round| round.purged));
                 match out {
@@ -6264,11 +6359,26 @@ impl Daemon {
                     tracing::info!("the wiki's days did not catch up: {e:#}");
                 }
             }
+            // Each workspace's team folder with team sync on (X127).
+            for ws in workspaces.iter().filter(|ws| self.sessions.folder_on(&TEAM, ws)) {
+                let Some(spot) = self.team_folders_made(ws) else { continue };
+                let Some(clock) = self.sessions.clock_fork() else { continue };
+                let leftovers = self.sessions.wiki_index_place(ws).0.join("sync-leftovers");
+                let place = crate::team_files::Place { leftovers, team: self.sessions.team_root(), workspaces: workspaces.clone(), spot, authors: self.sessions.folder_authors(), purges: self.sessions.folder_purges(), clock };
+                let (out, clock) = self.member_folders.round(&TEAM, ws, place, host.clone()).await;
+                self.sessions.clock_join(&clock);
+                match out {
+                    Ok(round) if round.skipped > 0 => tracing::warn!(skipped = round.skipped, "a team folder round could not write some files"),
+                    Ok(_) => {}
+                    // A workspace's id says no file; the error names none.
+                    Err(e) => tracing::info!(workspace = %ws, "a team folder round did not complete: {e:#}"),
+                }
+            }
         }
         // The central host's own wiki, its teammates' pages, in the head
         // it holds for the members (X142 6c-central).
         if self.link.info().central.is_none() && !cloud && self.sessions.has_account() {
-            for ws in self.sessions.list_workspaces().into_iter().map(|w| w.id).filter(|ws| self.sessions.team_files_enabled(ws)) {
+            for ws in self.sessions.list_workspaces().into_iter().map(|w| w.id).filter(|ws| self.sessions.folder_on(&WIKI, ws)) {
                 let Ok((shared, projects)) = self.sessions.wiki_shared(&ws) else { continue };
                 ensure_wiki_folders(&shared).await;
                 let Some((members, me)) = self.sessions.folder_logs() else { continue };
@@ -6277,9 +6387,9 @@ impl Daemon {
                     let (shared, purges, days, ws) = (shared.clone(), self.sessions.folder_purges(), self.wiki_days.clone(), ws.clone());
                     let _ = tokio::task::spawn_blocking(move || days.apply_purges(&ws, &shared, &purges)).await;
                 }
-                let place = crate::team_files::OwnPlace { shared, projects, index_dir, index_name };
+                let place = crate::team_files::OwnPlace { spot: crate::team_files::Spot::Wiki { shared, projects, index_dir, index_name } };
                 let join = |clock: &moonlet_core::account::Log| self.sessions.clock_join(clock);
-                let out = self.team_folders.own_round(&ws, || self.folder_account(), join, place, members, me).await;
+                let out = self.team_folders.own_round(&WIKI, &ws, || self.folder_account(), join, place, members, me).await;
                 self.wiki_purged(&ws, out.as_ref().ok().map(|round| round.purged));
                 match out {
                     Ok(round) => {
@@ -6292,6 +6402,18 @@ impl Daemon {
                     Err(e) => tracing::info!("the central host's own wiki round did not complete: {}", e.message),
                 }
             }
+            // Its own team folders, in the heads it holds for the members (X127).
+            for ws in self.sessions.list_workspaces().into_iter().map(|w| w.id).filter(|ws| self.sessions.folder_on(&TEAM, ws)) {
+                let Some(spot) = self.team_folders_made(&ws) else { continue };
+                let Some((members, me)) = self.sessions.folder_logs() else { continue };
+                let join = |clock: &moonlet_core::account::Log| self.sessions.clock_join(clock);
+                let out = self.team_folders.own_round(&TEAM, &ws, || self.folder_account(), join, crate::team_files::OwnPlace { spot }, members, me).await;
+                match out {
+                    Ok(round) if round.skipped > 0 => tracing::warn!(skipped = round.skipped, "a team folder round could not write some files"),
+                    Ok(_) => {}
+                    Err(e) => tracing::info!(workspace = %ws, "the central host's own team folder round did not complete: {}", e.message),
+                }
+            }
         }
         if !cloud && self.sessions.has_account() {
             self.purge_wikis_off().await;
@@ -6299,7 +6421,6 @@ impl Daemon {
         let now = now_ms();
         let night = moonlet_core::team_memory::wiki_copy_due(now, moonlet_core::team::local_offset_s(now));
         self.member_folders.tick(night.as_deref()).await;
-        self.team_folders.flush().await;
         if let Some(day) = night {
             self.team_folders.night(&day).await;
         }
@@ -6321,7 +6442,7 @@ impl Daemon {
                 // Auto-fix forgets archived and deleted sessions (X117).
                 let live = d.sessions.list_sessions().into_iter().filter(|s| !s.archived).map(|s| s.id).collect();
                 d.autofix.keep_only(&live);
-                let settings = git_settings::load(&git_settings::path());
+                let settings = d.git_settings();
                 let fix_any = settings.auto_fix_prs || d.autofix.any_on();
                 if !settings.archive_on_merge && !fix_any {
                     continue;
@@ -6438,7 +6559,7 @@ impl Daemon {
         let save = |rec: &Record| self.autofix.update(&s.id, |r| *r = Some(after_step(r.as_ref(), &start, rec.clone()))).expect("just set");
         // Turned off while the step read GitHub: send nothing.
         let still_on = || self.autofix.get(&s.id).is_none_or(|r| r.on != Some(false));
-        let settings = git_settings::load(&git_settings::path());
+        let settings = self.git_settings();
         let show = |rec: &Record, on: bool, note: &str, last: Option<AutoFixSent>| moonlet_proto::types::AutoFix {
             pr: rec.pr,
             on,
@@ -6558,7 +6679,7 @@ impl Daemon {
         if !self.auto_archiving.lock().unwrap().insert(s.id.clone()) {
             return;
         }
-        let settings = git_settings::load(&git_settings::path());
+        let settings = self.git_settings();
         // The latest record: another check may have changed it.
         let Some(s) = self.sessions.list_sessions().into_iter().find(|x| x.id == s.id) else {
             self.auto_archiving.lock().unwrap().remove(&s.id);
@@ -9067,26 +9188,56 @@ impl Daemon {
     /// The chat or terminal of this daemon the calling process was started
     /// from (X127), found by following its parents: what a request says of
     /// its own terminal is the caller's word, this is not. None for the app
-    /// and for a process no terminal of this daemon started.
-    async fn calling_terminal(&self, conn: &Conn) -> Option<moonlet_proto::TerminalId> {
+    /// and for a process no terminal of this daemon started. Refused for an
+    /// agent being ended ([`Self::refuse_being_ended`]), whose chat no longer
+    /// names it: it is never taken for one no terminal started.
+    async fn calling_terminal(&self, conn: &Conn) -> Result<Option<moonlet_proto::TerminalId>, RpcError> {
+        let found = self.terminal_it_runs_in(conn).await;
+        // After the look for its chat: an agent whose end begins in between
+        // is in one of the two.
+        self.refuse_being_ended(conn)?;
+        Ok(found)
+    }
+
+    /// Refuses a local process that is one this daemon is ending, or that
+    /// descends from one.
+    fn refuse_being_ended(&self, conn: &Conn) -> Result<(), RpcError> {
+        if unproven_local(conn) && conn.peer_pid.is_some_and(|pid| self.chats.being_ended(pid)) {
+            return Err(RpcError::new("forbidden", "this agent is being ended"));
+        }
+        Ok(())
+    }
+
+    /// [`Self::calling_terminal`], also none for an agent being ended.
+    async fn terminal_it_runs_in(&self, conn: &Conn) -> Option<moonlet_proto::TerminalId> {
         let lineage = crate::signin::lineage(conn.peer_pid?, std::process::id()).await;
         self.chats.chat_of_process(&lineage).or_else(|| self.terminals.terminal_of_process(&lineage))
     }
 
     /// The teammate a local process works for (X127): its chat's, or its
-    /// session's. None for the app and for any other caller.
-    async fn teammate_caller(&self, conn: &Conn) -> Option<moonlet_proto::types::Teammate> {
-        if !unproven_local(conn) || self.sessions.list_team().is_empty() {
-            return None;
+    /// session's. None for the app and for any other caller; an agent being
+    /// ended is refused, also when its teammate was the last.
+    async fn teammate_caller(&self, conn: &Conn) -> Result<Option<moonlet_proto::types::Teammate>, RpcError> {
+        if !unproven_local(conn) {
+            return Ok(None);
         }
-        self.sessions.teammate_behind(self.calling_terminal(conn).await?)
+        if self.sessions.list_team().is_empty() {
+            self.refuse_being_ended(conn)?;
+            return Ok(None);
+        }
+        Ok(self.calling_terminal(conn).await?.and_then(|t| self.sessions.teammate_behind(t)))
     }
 
     /// Refuses a teammate's process `method` on a session, chat or terminal
     /// outside the teammate's projects (X127). A terminal made outside every
     /// session is refused too.
     async fn check_teammate_reach(&self, conn: &Conn, method: &str, p: &Value) -> Result<(), RpcError> {
-        let Some(t) = self.teammate_caller(conn).await else { return Ok(()) };
+        let caller = match self.teammate_caller(conn).await {
+            // The hook of an agent being ended still links the PR it made.
+            Err(_) if method == m::SESSION_PR_CREATED => None,
+            caller => caller?,
+        };
+        let Some(t) = caller else { return Ok(()) };
         let forbidden = |e: anyhow::Error| RpcError::new("forbidden", format!("{e:#}"));
         let session = |id: Option<&str>| -> Result<(), RpcError> {
             let Some(id) = id else {
@@ -9816,6 +9967,7 @@ impl Daemon {
         let me = link.worker.id.clone();
         let central = self.link.account_info().account;
         let central_up = matches!(link.state, m::LinkState::Connected { .. });
+        let central_here = link.central.is_none();
         let names = self.sessions.member_names();
         let projects = self.sessions.list_projects();
         self.sessions
@@ -9882,10 +10034,10 @@ impl Daemon {
                         } else {
                             // A member that said it is going to sleep is
                             // asleep from then on, though its link may stay
-                            // up, silent, for 30 s (X73).
-                            let asleep_at = self.workers.said_asleep_at(&owner);
-                            let gone = self.workers.unreachable_since(&owner);
-                            (self.workers.conn(&owner).is_some() && asleep_at.is_none(), asleep_at.or(gone), asleep_at.is_some())
+                            // up, silent, for 30 s (X73). On a member, as
+                            // the central host said last (X127).
+                            let away = if central_here { self.workers.away_of(&owner) } else { self.link.member_away(&owner) };
+                            (away.is_none(), away.map(|a| a.since), away.is_some_and(|a| a.asleep))
                         };
                         SessionOwner {
                             name: names.get(&owner).cloned().unwrap_or_else(|| owner.clone()),
@@ -10158,7 +10310,7 @@ impl Daemon {
                 // Callers from before teammates send no params; a terminal
                 // that cannot be read is refused, not taken as no teammate.
                 let r: m::ProjectList = if p.is_null() { m::ProjectList::default() } else { params(p)? };
-                ok(w.projects_for(self.calling_terminal(conn).await.or(r.terminal)))
+                ok(w.projects_for(self.calling_terminal(conn).await?.or(r.terminal)))
             }
             m::PROJECT_IDENTITY => {
                 let r: m::GitPath = params(p)?;
@@ -10220,7 +10372,7 @@ impl Daemon {
                 let mut req: m::SessionCreate = params(p)?;
                 // Who asks is the process's own chat or terminal, whatever
                 // the request names (X127).
-                if let Some(own) = self.calling_terminal(conn).await {
+                if let Some(own) = self.calling_terminal(conn).await? {
                     req.spawned_by = Some(own);
                 }
                 let Some(pick) = req.design.clone() else {
@@ -10311,7 +10463,7 @@ impl Daemon {
                     list.extend(self.member_sessions().into_iter().filter(|s| !own.contains(&s.id)));
                 }
                 // A teammate's processes see its projects' sessions (X127).
-                if let Some(t) = self.teammate_caller(conn).await {
+                if let Some(t) = self.teammate_caller(conn).await? {
                     list.retain(|s| self.sessions.teammate_reaches_session(&t, s).is_ok());
                 }
                 ok(list)
@@ -10349,7 +10501,7 @@ impl Daemon {
                 // An agent's hook links PRs to its own session only: the
                 // terminal its process was started from, when the daemon
                 // can find it, else the one it names (as `team.roster`).
-                let terminal = self.calling_terminal(conn).await.or(r.terminal);
+                let terminal = self.terminal_it_runs_in(conn).await.or(r.terminal);
                 self.own_session_or_app(conn, terminal, &r.session, "an agent's PRs are linked to its own session only", "linking a created PR")?;
                 let made = moonlet_core::pr_links::created_prs(&r.command, &r.stdout, &r.stderr);
                 // The hook never waits for GitHub: the PRs are checked and
@@ -10500,7 +10652,7 @@ impl Daemon {
             }
             m::TEAM_TASKS => {
                 let r: m::TeamTerminal = params(p)?;
-                let workspace = w.board_workspace(self.calling_terminal(conn).await.unwrap_or(r.terminal)).map_err(internal)?;
+                let workspace = w.board_workspace(self.calling_terminal(conn).await?.unwrap_or(r.terminal)).map_err(internal)?;
                 self.prune_boards();
                 ok(self.task_snapshots.get(Some(&workspace)))
             }
@@ -10591,7 +10743,7 @@ impl Daemon {
             m::TEAM_SHOW | m::TEAM_SET | m::TEAM_HIRE_ASK => {
                 // Only the caller's own processes say who it is: a terminal
                 // a request names is the caller's word (X127).
-                let Some(terminal) = self.calling_terminal(conn).await else {
+                let Some(terminal) = self.calling_terminal(conn).await? else {
                     return Err(RpcError::new("forbidden", "run it from a session's agent or a teammate's chat"));
                 };
                 if method == m::TEAM_SHOW {
@@ -10624,7 +10776,7 @@ impl Daemon {
             }
             m::TEAM_ROSTER => {
                 let r: m::TeamTerminal = params(p)?;
-                ok(w.team_roster(self.calling_terminal(conn).await.unwrap_or(r.terminal)).map_err(internal)?)
+                ok(w.team_roster(self.calling_terminal(conn).await?.unwrap_or(r.terminal)).map_err(internal)?)
             }
             m::TEAM_ASK => {
                 let r: m::TeamAskRequest = params(p)?;
@@ -10789,9 +10941,24 @@ impl Daemon {
                 }
                 ok(true)
             }
-            m::GIT_SETTINGS => ok(git_settings::load(&git_settings::path())),
+            m::GIT_SETTINGS => ok(self.git_settings()),
             m::GIT_SET_SETTINGS => {
-                let saved = git_settings::update(&git_settings::path(), p).map_err(internal)?;
+                // The whole is checked first, so nothing is saved when any
+                // of it is wrong.
+                git_settings::patched(&self.git_settings(), &p).map_err(internal)?;
+                let mut fields = p.as_object().cloned().unwrap_or_default();
+                // What waits for the central host is the daemon's to say.
+                fields.remove("asked");
+                let (account, own): (serde_json::Map<_, _>, serde_json::Map<_, _>) =
+                    fields.into_iter().partition(|(f, _)| moonlet_core::session::account_git_field(f));
+                if !account.is_empty() {
+                    // The account's, on every member or asked of the
+                    // central host (X55): only this Mac's app sets them.
+                    app_only(conn, "the account's Git settings")?;
+                    self.sessions.set_git_account(&account).map_err(|e| RpcError::new("invalid_params", format!("{e:#}")))?;
+                }
+                git_settings::update(&git_settings::path(), serde_json::Value::Object(own)).map_err(internal)?;
+                let saved = self.git_settings();
                 // PRs first seen from now on are auto-fixed (X117).
                 self.autofix.setting(saved.auto_fix_prs, now_ms());
                 self.terminals.emit(Message::event(m::EV_GIT_SETTINGS_CHANGED, &saved));

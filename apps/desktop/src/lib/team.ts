@@ -1,6 +1,8 @@
 // Teammates (X127): the rows of the sidebar's Team section, the Hire
 // dialog's checks, and who started a session.
+import { offlineSince } from "./follow";
 import { ago } from "./mobile";
+import { centralHere } from "./wikiSync";
 import { markdownHidesWords } from "./markdown";
 import type { AgentState, BoardAsk, Routine, SettingsAsk, RoutineWhen, Session, TeamAsk, TeamEvent, TeamHire, Teammate, WorkspaceColor } from "./protocol";
 
@@ -192,6 +194,10 @@ export interface OverviewRow {
   name: string;
   color: WorkspaceColor;
   meta: string;
+  /** Where it runs when not here, or what its home waits for (X127). */
+  runs: string | null;
+  /** What the user should look at: a same-name pair, a memory version set aside (X127). */
+  marks: string[];
   state: string;
   needs: boolean;
   sessions: string;
@@ -225,6 +231,8 @@ export function teamOverview(
       name: t.name,
       color: t.color,
       meta: `${t.role} · reports to ${boss ?? "you"}`,
+      runs: homeWaitTitle(t),
+      marks: teammateMarks(t),
       state: END_LABEL[ends[i].end],
       needs: ends[i].end === "ask",
       sessions: live ? `${live} running` : own.length ? `${own.length} idle` : "none",
@@ -318,11 +326,83 @@ export function withTemplate(f: HireForm, role: string): HireForm {
 }
 
 /** Whether the app asks the daemon for the teammate's chat: when it has
- *  none, or the one recorded is no terminal any more (`known`), unless paused. */
-export const chatToStart = (t: Teammate, known: boolean): boolean => !t.paused && !(t.chat != null && known);
+ *  none, or the one recorded is no terminal any more (`known`), unless
+ *  paused, or it runs on another host (X127). */
+export const chatToStart = (t: Teammate, known: boolean): boolean => !t.paused && t.runs_here !== false && !(t.chat != null && known);
 
-/** A change `team.update` takes. */
-export type TeamPatch = { id: string } & Partial<Pick<Teammate, "name" | "role" | "instructions" | "mode" | "project_ids" | "all_projects" | "paused" | "board_changes" | "approves_sessions" | "edits_team" | "chat_mode" | "write_dirs" | "connectors" | "reports_to" | "routines" | "max_sessions" | "spend_per_day">> & { raise_today?: number };
+/** What a synced teammate's row marks for the user (X127): two of one
+ *  name hired on two hosts while apart, of which one should go, and a
+ *  `MEMORY.md` changed on two hosts at once. */
+export function teammateMarks(t: Pick<Teammate, "name" | "same_name" | "memory_set_aside">): string[] {
+  return [...(t.same_name ? [`Two teammates are called ${t.name}: let one go`] : []), ...(t.memory_set_aside ? ["MEMORY.md was changed on two hosts: the other version waits to be merged"] : [])];
+}
+
+/** What the chat's place says when this host does not run the teammate
+ *  (X127): where it runs, and since when its home is away, or what its
+ *  home waits for; null where it runs. */
+export function homeWaitTitle(t: Teammate): string | null {
+  if (t.home_wait === "central") return "Waiting for the central host";
+  if (t.home_wait === "claims") return `Two hosts claim ${t.name}: choose its home on the central host`;
+  if (t.home_wait === "confirm") return "Waiting for your confirmation on this Mac";
+  const home = t.home_name ?? "another host";
+  if (typeof t.home_wait === "object" && t.home_wait) return `Runs on ${home}, ${t.home_wait.away.asleep ? "asleep" : "offline"} since ${offlineSince(t.home_wait.away.since)}`;
+  if (t.runs_here === false) return `Runs on ${home}`;
+  return null;
+}
+
+/** The card on a teammate's new home (X127): what it may reach on this
+ *  Mac, of `projects` (this host's), for the user to confirm with its home
+ *  number. Only while its home moved here and waits for that, and only in
+ *  that Mac's own app (`onThisMac`): no other app may confirm it. */
+export function confirmCard(t: Teammate, projects: readonly { id: string; name: string }[], onThisMac: boolean): { title: string; lines: string[]; epoch: number } | null {
+  if (t.home_wait !== "confirm" || !onThisMac) return null;
+  const here = t.project_ids.flatMap((id) => projects.find((p) => p.id === id)?.name ?? []);
+  const elsewhere = t.projects_elsewhere ?? 0;
+  const connectors = t.connectors ?? [];
+  return {
+    title: `Confirm what ${t.name} may reach on this Mac`,
+    lines: [
+      t.all_projects ? "Projects: every project of its workspace" : `Projects here: ${here.length > 0 ? here.join(", ") : "none"}`,
+      ...(elsewhere > 0 ? [`${elsewhere} ${elsewhere === 1 ? "project is" : "projects are"} not on this Mac`] : []),
+      `Connectors: ${connectors.length > 0 ? connectors.join(", ") : "none"}`,
+      "Write folders: none. They start empty on a new home.",
+    ],
+    epoch: t.home_epoch ?? 0,
+  };
+}
+
+/** Where the app sends Move here for teammate `t` as `host` lists it
+ *  (X127): the central host, which alone moves a home, as this app reaches
+ *  it: `host` itself when it is the central host, else another host of
+ *  the same account the app is connected to ({@link centralHere}). Offered
+ *  for a teammate whose home is another host, or that two hosts claimed;
+ *  null otherwise, and where the app reaches no central host. */
+export function moveHere(t: Teammate, host: string, s: Parameters<typeof centralHere>[2]): string | null {
+  const elsewhere = t.home_wait === "claims" || (t.runs_here === false && t.home != null && t.home_wait !== "confirm" && t.home_wait !== "central");
+  if (!elsewhere) return null;
+  return s.accounts[host]?.central === null ? host : centralHere(host, t.workspace, s);
+}
+
+/** What the app says when Move here failed (X127): a home that moved since
+ *  the app read it (`stale`), or the central host's reason. */
+export function moveFailed(e: unknown, name: string): string {
+  const code = e && typeof e === "object" && "code" in e ? String(e.code) : null;
+  if (code === "stale") return `${name}'s home changed meanwhile`;
+  return `${name} did not move: ${e && typeof e === "object" && "message" in e ? String(e.message) : String(e)}`;
+}
+
+/** The line an ask card adds for a teammate whose home is another Mac
+ *  (X127, X141); null for one that runs here, and for a hire. */
+export const askHome = (ask: SettingsAsk): string | null => (ask.home_name ? `Runs on ${ask.home_name}. Its access is changed there or on the central host.` : null);
+
+/** A change `team.update` takes. `routine` adds (an empty id) or changes
+ *  one routine by its id, and `delete_routine` deletes one: a synced
+ *  teammate's routines change one at a time (X127). */
+export type TeamPatch = { id: string } & Partial<Pick<Teammate, "name" | "role" | "instructions" | "mode" | "project_ids" | "all_projects" | "paused" | "board_changes" | "approves_sessions" | "edits_team" | "chat_mode" | "write_dirs" | "connectors" | "reports_to" | "routines" | "max_sessions" | "spend_per_day">> & { raise_today?: number; routine?: Routine; delete_routine?: string };
+
+/** Whether teammate `t` is of a workspace whose team is the same on every
+ *  host (X127): only then does it have a home, or wait for one. */
+export const isSynced = (t: Pick<Teammate, "home" | "home_wait">): boolean => t.home != null || t.home_wait != null;
 
 /** Who approves what the teammate's sessions ask (X137): the user, or the
  *  teammate's own chat. */
@@ -351,8 +431,6 @@ export function projectSwitches(t: Teammate, projects: readonly { id: string; na
   });
 }
 
-/** The team with `patch` applied to its teammate: the app shows a change
- *  before the daemon confirms it, so two quick changes do not undo each other. */
 /** Dollars as the user reads them: `$20`, or `$4.12` when there are cents. */
 export const dollars = (usd: number): string => (Number.isInteger(usd) ? `$${usd}` : `$${usd.toFixed(2)}`);
 
@@ -419,14 +497,25 @@ export function routineOf(f: RoutineForm, on = true): Routine | null {
   return { id: f.id, name: f.name.trim(), on, when, text: f.text.trim(), working_days: f.workingDays };
 }
 
-/** The teammate's routines with `r` added, or put in place of the one it edits. */
+/** The teammate's routines with `r` added, or put in place of the one it
+ *  edits. A synced teammate's goes alone, by its id (X127): the whole list
+ *  as this app last read it would delete one another host made since. */
 export function withRoutine(t: Teammate, r: Routine): TeamPatch {
   const all = t.routines ?? [];
-  return { id: t.id, routines: r.id && all.some((o) => o.id === r.id) ? all.map((o) => (o.id === r.id ? { ...r, on: o.on } : o)) : [...all, r] };
+  const was = r.id ? all.find((o) => o.id === r.id) : undefined;
+  const made = was ? { ...r, on: was.on } : r;
+  if (isSynced(t)) return { id: t.id, routine: made };
+  return { id: t.id, routines: was ? all.map((o) => (o.id === r.id ? made : o)) : [...all, r] };
 }
 
-export const withoutRoutine = (t: Teammate, id: string): TeamPatch => ({ id: t.id, routines: (t.routines ?? []).filter((r) => r.id !== id) });
-export const routineSwitched = (t: Teammate, id: string, on: boolean): TeamPatch => ({ id: t.id, routines: (t.routines ?? []).map((r) => (r.id === id ? { ...r, on } : r)) });
+export const withoutRoutine = (t: Teammate, id: string): TeamPatch => (isSynced(t) ? { id: t.id, delete_routine: id } : { id: t.id, routines: (t.routines ?? []).filter((r) => r.id !== id) });
+
+export function routineSwitched(t: Teammate, id: string, on: boolean): TeamPatch {
+  const all = t.routines ?? [];
+  const r = all.find((o) => o.id === id);
+  if (isSynced(t) && r) return { id: t.id, routine: { ...r, on } };
+  return { id: t.id, routines: all.map((o) => (o.id === id ? { ...o, on } : o)) };
+}
 
 /** The picks of a limit: the design's two, the teammate's own when it is
  *  neither, and No limit (0). */
@@ -459,7 +548,20 @@ export function teammateNotice(t: Teammate): string | null {
   return null;
 }
 
-export const patched = (team: readonly Teammate[], patch: TeamPatch): Teammate[] => team.map((t) => (t.id === patch.id ? { ...t, ...patch } : t));
+/** The team with `patch` applied to its teammate: the app shows a change
+ *  before the daemon confirms it, so two quick changes do not undo each
+ *  other. One routine changes in place, or goes; one added waits for the
+ *  daemon's id. */
+export function patched(team: readonly Teammate[], patch: TeamPatch): Teammate[] {
+  const { routine, delete_routine, raise_today: _, ...fields } = patch;
+  return team.map((t) => {
+    if (t.id !== patch.id) return t;
+    let routines = fields.routines ?? t.routines;
+    if (delete_routine !== undefined) routines = (routines ?? []).filter((r) => r.id !== delete_routine);
+    if (routine?.id) routines = (routines ?? []).map((r) => (r.id === routine.id ? routine : r));
+    return { ...t, ...fields, ...(routines !== undefined && { routines }) };
+  });
+}
 
 /** The mode the Profile shows: a teammate hired with none has its sessions
  *  run in Manual at most. */

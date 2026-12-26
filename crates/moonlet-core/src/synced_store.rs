@@ -12,8 +12,178 @@ use anyhow::{Result, bail};
 use crate::account::Log;
 use crate::synced_folder::{Blob, Head, Purges};
 
+/// What a kind of synced folder carries and how (X142): the folder sync
+/// itself is the same for every kind.
+pub struct FolderKind {
+    /// Its name on the wire and in the store's path (`.store/<name>/<ws>`).
+    pub name: &'static str,
+    /// Whether a relative path is a file this kind carries, its set-aside
+    /// copies included, without knowing the workspace's projects.
+    pub is_file: fn(&str) -> bool,
+    /// The same, knowing what this host knows that names the folder's files
+    /// (its [keys](crate::synced_disk::FolderDisk::keys)).
+    pub is_known_file: fn(&str, &[String]) -> bool,
+    /// The key a file's path names, if any: a file whose key this host did
+    /// not know at its last round starts from what its disk has (X142 10d).
+    pub key_of: fn(&str) -> Option<&str>,
+    /// The most its files may hold together, and so the most a fetch of
+    /// its head carries.
+    pub content_cap: u64,
+    /// Which central-only switch turns the folder on for a workspace.
+    pub switch: Switch,
+    /// Whether a file met on two hosts at once keeps the lines of both
+    /// (X142 7b) instead of setting one version aside.
+    pub merges_lines: fn(&str) -> bool,
+    /// Whether the central host keeps copies of it by day (X142 9a).
+    pub keeps_days: bool,
+    /// What the folder that holds a file's copies set aside is called in
+    /// the line that marks it changed on two hosts ("this wiki").
+    pub called: fn(&str) -> &'static str,
+    /// How deep its paths go, how many files it holds, where a lost
+    /// version is set aside and whether letter case folds.
+    pub shape: crate::synced_folder::Shape,
+    /// Who may write a new version of a path (X127): any member, the
+    /// central host alone, or a teammate's home.
+    pub writer: fn(&str) -> Writer<'_>,
+    /// The teammate whose folder a path is in, if the kind holds
+    /// teammates' folders: one let go no longer syncs (X127).
+    pub teammate_of: fn(&str) -> Option<&str>,
+    /// The path that says in the central host's head that a teammate, by
+    /// id, was let go, if the kind has one: a member keeps that teammate's
+    /// files left out of the head on its disk (X127).
+    pub gone_path: fn(&str) -> Option<String>,
+    /// Whether a path is past what the folder keeps at `now_ms`, in ms: the
+    /// central host drops it from its head, and each host keeps its own
+    /// file of it.
+    pub expired: fn(&str, u64) -> bool,
+}
+
+/// The central-only record that turns a kind of synced folder on for a
+/// workspace: each kind has its own, and one never turns another on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Switch {
+    /// `team_files` (X142).
+    TeamFiles,
+    /// `team_sync` (X127).
+    TeamSync,
+}
+
+/// Who may write a new version of a path of a synced folder (X127).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Writer<'a> {
+    /// Every member.
+    Any,
+    /// The central host alone: the history.
+    Central,
+    /// The home of the teammate with this id.
+    Home(&'a str),
+}
+
+/// Who writes what in an account's synced folders (X127): this host, the
+/// central host, and by teammate id its home now and every host the
+/// central host ever named its home. All worker ids.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Authors {
+    pub me: String,
+    pub central: String,
+    pub home: std::collections::BTreeMap<String, String>,
+    pub ever: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// The teammates let go: their folders no longer sync (X127).
+    pub gone: std::collections::BTreeSet<String>,
+}
+
+/// No author known: enough for a folder every member writes.
+pub static NO_AUTHORS: Authors = Authors { me: String::new(), central: String::new(), home: std::collections::BTreeMap::new(), ever: std::collections::BTreeMap::new(), gone: std::collections::BTreeSet::new() };
+
+impl Authors {
+    /// Whether `author`, a worker id, may offer a new version of `path` of
+    /// a folder of `kind`: its writer, and for a teammate's path only its
+    /// home now. A former home's offer after a move is refused; it keeps
+    /// such edits back once it hears of the move ([`Authors::offers`]).
+    pub fn may_offer(&self, kind: &FolderKind, path: &str, author: Option<&str>) -> bool {
+        match (kind.writer)(path) {
+            Writer::Any => true,
+            Writer::Central => author.is_some_and(|a| !a.is_empty() && a == self.central),
+            Writer::Home(id) => author.is_some_and(|a| !a.is_empty() && self.home.get(id).is_some_and(|h| h == a)),
+        }
+    }
+
+    /// Whether a version of `path` by `author` may be in the central
+    /// host's head: one it may offer, the central host's own, as its
+    /// merges and copies set aside are, or for a teammate's path one by
+    /// any host ever its home, so a version sent before a move still
+    /// counts.
+    pub fn may_hold(&self, kind: &FolderKind, path: &str, author: Option<&str>) -> bool {
+        let former_home = match (kind.writer)(path) {
+            Writer::Home(id) => author.is_some_and(|a| self.ever.get(id).is_some_and(|e| e.contains(a))),
+            _ => false,
+        };
+        author.is_some_and(|a| !a.is_empty() && a == self.central) || self.may_offer(kind, path, author) || former_home
+    }
+
+    /// Whether `path` of a folder of `kind` is in the folder of a teammate
+    /// let go: it no longer syncs, and stays on each host as it is.
+    pub fn let_go(&self, kind: &FolderKind, path: &str) -> bool {
+        (kind.teammate_of)(path).is_some_and(|id| self.gone.contains(id))
+    }
+
+    /// Whether this host offers what it has of `path`: it is the path's
+    /// writer now. A host that was a teammate's home before keeps back
+    /// what it has, and takes the head's version.
+    pub fn offers(&self, kind: &FolderKind, path: &str) -> bool {
+        let me = Some(self.me.as_str()).filter(|m| !m.is_empty());
+        match (kind.writer)(path) {
+            Writer::Any => true,
+            Writer::Central => me.is_some_and(|m| m == self.central),
+            Writer::Home(id) => me.is_some_and(|m| self.home.get(id).is_some_and(|h| h == m)),
+        }
+    }
+}
+
+/// The wiki of X142.
+pub const WIKI: FolderKind = FolderKind {
+    name: "wiki",
+    is_file: crate::team_memory::is_synced_wiki_path,
+    is_known_file: crate::team_memory::is_synced_wiki_file,
+    key_of: crate::team_memory::project_of,
+    content_cap: WIKI_CAP,
+    switch: Switch::TeamFiles,
+    merges_lines: |path| path == "index.md",
+    keeps_days: true,
+    called: |_| "this wiki",
+    shape: crate::synced_folder::PLAIN,
+    writer: |_| Writer::Any,
+    teammate_of: |_| None,
+    gone_path: |_| None,
+    expired: |_, _| false,
+};
+
+/// The team folder of a workspace (X127): its `TEAM.md` and each of its
+/// teammates' folders, by the allow list of [`crate::team_folder`].
+pub const TEAM: FolderKind = FolderKind {
+    name: "team",
+    is_file: crate::team_folder::is_team_path,
+    is_known_file: crate::team_folder::is_known_team_file,
+    key_of: crate::team_folder::teammate_of,
+    content_cap: TEAM_CAP,
+    switch: Switch::TeamSync,
+    merges_lines: crate::team_folder::is_day_log,
+    keeps_days: false,
+    called: crate::team_folder::called,
+    shape: crate::synced_folder::Shape { max_depth: 5, max_files: crate::synced_folder::MAX_FILES, aside_dir: crate::team_folder::aside_dir, folds_case: true },
+    writer: crate::team_folder::writer,
+    teammate_of: crate::team_folder::teammate_of,
+    gone_path: crate::team_folder::gone_path,
+    expired: crate::team_folder::expired,
+};
+
 /// The kinds of synced folder.
-pub const KINDS: &[&str] = &["wiki"];
+pub const KINDS: &[&FolderKind] = &[&WIKI, &TEAM];
+
+/// The kind named `name`, if there is one.
+pub fn kind(name: &str) -> Option<&'static FolderKind> {
+    KINDS.iter().copied().find(|k| k.name == name)
+}
 
 /// The largest blob kept: a wiki page's cap.
 pub const BLOB_CAP: u64 = 1024 * 1024;
@@ -24,6 +194,9 @@ pub const MARK_ROOM: u64 = 64 * 1024;
 /// The most a wiki's pages may hold together, and so the most one bundle
 /// carries (Kevin a44 A3): above it the wiki is shown as over size.
 pub const WIKI_CAP: u64 = 64 * 1024 * 1024;
+
+/// The most a team folder's files may hold together (X127): as the wiki's.
+pub const TEAM_CAP: u64 = WIKI_CAP;
 
 /// The most a folder's store may hold for its live files, set-aside copies
 /// included: twice [`WIKI_CAP`], so set-asides and history fit beside a
@@ -42,7 +215,7 @@ pub const NIGHTS_KEPT: usize = 7;
 /// one writer or prune at a time.
 pub struct Store {
     dir: PathBuf,
-    kind: String,
+    kind: &'static FolderKind,
     workspace: String,
     /// When `head.json` was last written, and a head waiting for its second.
     saved_at: Option<u64>,
@@ -91,20 +264,26 @@ impl Store {
     /// `workspaces`; anything else is refused.
     pub fn open(team: &Path, kind: &str, workspace: &str, workspaces: &[String]) -> Result<Store> {
         let plain = !workspace.is_empty() && !workspace.starts_with('.') && !workspace.contains('/');
-        if !KINDS.contains(&kind) || !plain || !workspaces.iter().any(|w| w == workspace) {
+        let kind = self::kind(kind).filter(|_| plain && workspaces.iter().any(|w| w == workspace));
+        let Some(kind) = kind else {
             bail!("no synced folder of that kind for that workspace");
-        }
+        };
         let mut dir = team.to_path_buf();
-        for part in [".store", kind, workspace] {
+        for part in [".store", kind.name, workspace] {
             dir.push(part);
             crate::paths::ensure_private_dir(&dir)?;
         }
-        Ok(Store { dir, kind: kind.into(), workspace: workspace.into(), saved_at: None, pending: None })
+        Ok(Store { dir, kind, workspace: workspace.into(), saved_at: None, pending: None })
     }
 
     fn blob_file(&self, blob: &Blob) -> PathBuf {
         let hex = hex(blob);
         self.dir.join("objects").join(&hex[..2]).join(hex)
+    }
+
+    /// The kind of folder this store keeps.
+    pub fn kind(&self) -> &'static FolderKind {
+        self.kind
     }
 
     /// The store's folder, `team/.store/<kind>/<workspace>`.
@@ -205,8 +384,22 @@ impl Store {
 }
 
 impl Store {
+    /// Writes `head` as `head.json` now, whole: what the central host
+    /// answers a member with, or keeps in its own record, is on its disk
+    /// first, so no member and no record is ever ahead of the head a
+    /// restart reads. A head that cannot be written is an error; nothing
+    /// waits to be written later.
+    pub fn keep_head(&mut self, head: &Head) -> Result<()> {
+        let _lock = self.lock()?;
+        crate::paths::write_whole(&self.dir.join("head.json"), &head_bytes(head)?, 0o600)?;
+        self.pending = None;
+        Ok(())
+    }
+
     /// Saves `head` as `head.json`, at most once a second: a save sooner
-    /// waits for the next one or for [`Self::flush`].
+    /// waits for the next one or for [`Self::flush`]. A member's own
+    /// record of what it took; the central host's head is written at once
+    /// ([`Self::keep_head`]).
     pub fn save_head(&mut self, head: &Head, now_ms: u64) -> Result<()> {
         if self.saved_at.is_some_and(|at| now_ms < at.saturating_add(1000)) {
             self.pending = Some(head.clone());
@@ -348,9 +541,9 @@ impl Store {
     /// Drops from `head` the versions `purges` remove; whether any was.
     fn unpurged(&self, head: &mut Head, purges: &Purges) -> bool {
         let before = head.files.len();
-        head.files.retain(|path, v| purges.covering(&self.kind, &self.workspace, path, v).is_none());
+        head.files.retain(|path, v| purges.covering(self.kind.name, &self.workspace, path, v).is_none());
         for (path, held) in head.behind.iter_mut() {
-            if held.as_ref().is_some_and(|v| purges.covering(&self.kind, &self.workspace, path, v).is_some()) {
+            if held.as_ref().is_some_and(|v| purges.covering(self.kind.name, &self.workspace, path, v).is_some()) {
                 *held = None;
             }
         }
@@ -795,5 +988,50 @@ mod tests {
             loading.join().unwrap();
         });
         assert_eq!(store.get(&blob), Some(b"abc".to_vec()));
+    }
+
+    #[test]
+    fn a_kind_is_found_by_its_exact_name() {
+        assert_eq!(kind("wiki").map(|k| k.name), Some("wiki"));
+        assert_eq!(kind("team").map(|k| k.name), Some("team"));
+        for name in ["", "Wiki", "wiki ", "wiki/", "Team", "teams"] {
+            assert!(kind(name).is_none(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn the_wiki_merges_the_lines_of_its_root_index_only() {
+        for (path, merges) in [("index.md", true), ("team/index.md", false), ("INDEX.md", false), ("team/a.md", false), ("projects/shop/index.md", false), ("", false)] {
+            assert_eq!((WIKI.merges_lines)(path), merges, "{path:?}");
+        }
+    }
+
+    #[test]
+    fn the_wiki_carries_pages_and_set_aside_copies_and_no_other_file() {
+        let aside = "conflicts/0123456789abcdef.md";
+        let shop = vec!["shop".to_string()];
+        // (path, carried whatever the projects, carried when `shop` is known, carried when no project is)
+        for (path, any, with_shop, with_none) in [
+            ("index.md", true, true, true),
+            ("team/a.md", true, true, true),
+            ("projects/shop/a.md", true, true, false),
+            (aside, true, true, true),
+            ("team/.hidden.md", false, false, false),
+            (".git/config", false, false, false),
+            ("team/a/b.md", false, false, false),
+            ("team/a.txt", false, false, false),
+            ("conflicts/short.md", false, false, false),
+            ("", false, false, false),
+        ] {
+            assert_eq!((WIKI.is_file)(path), any, "is_file {path:?}");
+            assert_eq!((WIKI.is_known_file)(path, &shop), with_shop, "is_known_file with shop {path:?}");
+            assert_eq!((WIKI.is_known_file)(path, &[]), with_none, "is_known_file with none {path:?}");
+        }
+    }
+
+    #[test]
+    fn the_wiki_keeps_days_and_is_called_this_wiki() {
+        assert!(WIKI.keeps_days);
+        assert_eq!((WIKI.called)("index.md"), "this wiki");
     }
 }

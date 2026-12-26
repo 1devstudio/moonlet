@@ -2,6 +2,7 @@
 //! tailnet connections. Each test file uses part of it.
 #![allow(dead_code)]
 
+pub mod agent;
 pub mod logs;
 
 use std::path::{Path, PathBuf};
@@ -135,6 +136,51 @@ pub fn free_port() -> u16 {
         .port()
 }
 
+/// The worker id of the central host [`central`] starts.
+pub const CENTRAL_ID: &str = "0f6c2a9e-9d2b-4f5e-8f1a-2b3c4d5e6f70";
+
+/// The central host `studio-mini`, worker [`CENTRAL_ID`], with tailnet
+/// access on 127.0.0.1 (`MOONLET_MOBILE_ADDRS`) instead of a Tailscale
+/// address, pinging its workers every 200 ms. `extra_env` adds to its
+/// environment, a name given again winning. Gives it and its address.
+pub async fn central(extra_env: &[(&str, &str)]) -> (Daemon, String) {
+    central_prepared(|_| {}, extra_env).await
+}
+
+/// [`central`], with `prepare` filling its home first: a `link.json` it
+/// writes names the host instead.
+pub async fn central_prepared(prepare: impl Fn(&Path), extra_env: &[(&str, &str)]) -> (Daemon, String) {
+    for _ in 0..5 {
+        let home = tempfile::tempdir().unwrap();
+        // A fixed name, as members call it, never this Mac's.
+        std::fs::write(home.path().join("link.json"), json!({ "central": null, "worker": { "id": CENTRAL_ID, "name": "studio-mini", "enabled": false } }).to_string()).unwrap();
+        prepare(home.path());
+        let port = free_port();
+        std::fs::write(home.path().join("mobile.json"), format!(r#"{{ "enabled": true, "port": {port} }}"#)).unwrap();
+        let env: Vec<(&str, &str)> = [("MOONLET_MOBILE_ADDRS", "127.0.0.1"), ("MOONLET_WORKER_PING_MS", "200")].into_iter().chain(extra_env.iter().copied()).collect();
+        let d = Daemon::start(home, &env).await;
+        let addr = format!("127.0.0.1:{port}");
+        for _ in 0..40 {
+            if listens(&d, &addr).await {
+                return (d, addr);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    panic!("the central host never listened");
+}
+
+/// Whether `d` listens for paired devices on `addr`.
+pub async fn listens(d: &Daemon, addr: &str) -> bool {
+    let st: Value = d.call("mobile.status", json!({})).await;
+    st["listening"].as_array().is_some_and(|l| l.contains(&json!(addr)))
+}
+
+/// Waits until `d`, started again, listens on `addr` again.
+pub async fn listening_again(d: &Daemon, addr: &str) {
+    within(Duration::from_secs(10), "listening again", || listens(d, addr)).await;
+}
+
 /// A connection by hand to a tailnet listener: authenticated with `token`,
 /// saying hello as `client`.
 pub async fn raw(addr: &str, token: &str, client: &str) -> tokio::net::TcpStream {
@@ -241,6 +287,17 @@ pub fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as u64
+}
+
+/// A `TZ` that puts this moment at `at_s` seconds past local midnight,
+/// with how far east of UTC it is: what moves a daemon's night hour and
+/// its routines' times, as no test hook does.
+pub fn tz_at(at_s: i64) -> (String, i64) {
+    let now_s = (now_ms() / 1000) as i64;
+    let east = (at_s - now_s.rem_euclid(86_400) + 43_200).rem_euclid(86_400) - 43_200;
+    // POSIX counts west of UTC.
+    let (sign, west) = if east > 0 { ('-', east) } else { ('+', -east) };
+    (format!("MLT{sign}{}:{:02}:{:02}", west / 3600, west / 60 % 60, west % 60), east)
 }
 
 /// Waits up to `limit` for `get` to give a value; returns it.
