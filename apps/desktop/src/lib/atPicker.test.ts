@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { atKey, atRows, atSections, nextAtTab, withoutToken } from "./atPicker";
+import { atKey, atRows, atSections, composerAt, composerAtKey, nextAtTab, withFile, withoutToken } from "./atPicker";
 import type { ArtifactRow } from "./artifacts";
 
 const row = (kind: "plan" | "design", id: string, name: string, home: string, usedBy: string | null = null): ArtifactRow => ({
@@ -101,5 +101,59 @@ describe("nextAtTab", () => {
     expect(["all", "plan", "design", "file"].map((t) => nextAtTab(t as never, false))).toEqual(["plan", "design", "file", "all"]);
     expect(nextAtTab("all", true)).toBe("file");
     expect(nextAtTab("plan", true)).toBe("all");
+  });
+});
+
+describe("the @ picker in New session (X114)", () => {
+  const asked = { text: "follow @sett", caret: 12, dismissed: null, files, artifacts, tab: "all" as const, host: "local", agent: "claude", building: false };
+  const shown = (f: Partial<Parameters<typeof composerAt>[0]>) => composerAt({ ...asked, ...f })?.sections.map((s) => s.kind) ?? null;
+
+  it("lists plans, designs and the project's files for the @word at the caret", () => {
+    const at = composerAt(asked);
+    expect(at?.token).toEqual({ kind: "@", start: 7, query: "sett" });
+    expect(at?.sections.map((s) => [s.kind, s.total])).toEqual([
+      ["plan", 1],
+      ["design", 2],
+      ["file", 7],
+    ]);
+  });
+
+  it("lists only files where the session could not start from a plan or design", () => {
+    expect(shown({ agent: "codex" })).toEqual(["plan", "design", "file"]);
+    expect(shown({ agent: "none" })).toEqual(["file"]);
+    expect(shown({ host: "studio" })).toEqual(["file"]);
+    // A merged design is read from its project, never referred to.
+    expect(shown({ artifacts: [row("design", "design:project:p1:settings", "Settings", "web-admin")] })).toEqual(["file"]);
+    // Build it already starts from its design.
+    expect(shown({ building: true })).toEqual(["file"]);
+  });
+
+  it("is closed outside an @word, once dismissed, and when nothing matches", () => {
+    expect(shown({ text: "follow", caret: 6 })).toBeNull();
+    expect(shown({ text: "/sett", caret: 5 })).toBeNull();
+    expect(shown({ dismissed: 7 })).toBeNull();
+    expect(shown({ text: "@zzzz", caret: 5 })).toBeNull();
+    // Narrowed to an empty section it stays, to Tab on from.
+    expect(shown({ text: "@checkout", caret: 9, tab: "file" })).toEqual([]);
+  });
+
+  it("stays open while the files are still being listed", () => {
+    expect(composerAt({ ...asked, text: "@zzzz", caret: 5, files: null })).toMatchObject({ sections: [], loading: true });
+    expect(composerAt(asked)?.loading).toBe(false);
+  });
+
+  it("keeps Enter from creating the session while it is open with no row", () => {
+    expect(composerAtKey("Enter", false, 0)).toBe("hold");
+    expect(composerAtKey("Enter", false, 2)).toBe("pick");
+    // A new line is the prompt's.
+    expect(composerAtKey("Enter", true, 0)).toBeNull();
+    expect(composerAtKey("Escape", false, 0)).toBe("close");
+  });
+});
+
+describe("withFile", () => {
+  it("puts the picked file in as @path, quoted when it has spaces", () => {
+    expect(withFile("see @READ", 9, { start: 4 }, "README.md")).toEqual({ text: "see @README.md ", caret: 15 });
+    expect(withFile("see @Rel", 8, { start: 4 }, "docs/Release notes.md")).toEqual({ text: 'see @"docs/Release notes.md" ', caret: 29 });
   });
 });
