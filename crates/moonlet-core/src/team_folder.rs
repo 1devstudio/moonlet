@@ -183,6 +183,11 @@ pub fn touches(rel: &str) -> bool {
     named && at
 }
 
+/// Whether `e` says that nothing is there, not that it cannot be looked at.
+fn missing(e: &std::io::Error) -> bool {
+    matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory)
+}
+
 /// The most entries a teammate's folder is walked for: as the wiki's.
 const MOST_ENTRIES: usize = 5_000;
 
@@ -222,8 +227,10 @@ impl<'a> TeamDisk<'a> {
     /// Whether `path` is held back as one of two names one letter case
     /// apart on this host's disk ([`case_pairs`]).
     fn held_for_case(&self, path: &str) -> bool {
-        self.case_pairs.get_or_init(|| case_pairs(self.candidates().iter().map(String::as_str))).contains(path)
+        // A folder that cannot be listed fails the round as its files are read.
+        self.case_pairs.get_or_init(|| case_pairs(self.candidates().unwrap_or_default().iter().map(String::as_str))).contains(path)
     }
+
     /// Where file `path` of the folder is, below the team folder.
     fn rel(&self, path: &str) -> String {
         match teammate_of(path) {
@@ -239,35 +246,52 @@ impl<'a> TeamDisk<'a> {
         use std::os::unix::fs::PermissionsExt;
         let Ok(at) = crate::team_memory::confined(self.root, &self.rel(path)) else { return false };
         match std::fs::symlink_metadata(at) {
-            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            Err(e) => missing(&e),
             Ok(m) => m.is_file() && m.permissions().mode() & 0o111 == 0 && m.len() <= crate::synced_store::BLOB_CAP + crate::synced_store::MARK_ROOM,
         }
     }
 
     /// The names in folder `rel` below the team folder, when it is a real
-    /// folder.
-    fn names(&self, rel: &str) -> Vec<String> {
-        let dir = crate::team_memory::confined(self.root, rel).ok().filter(|d| std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir()));
-        let entries = dir.and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten().take(MOST_ENTRIES + 1);
-        entries.filter_map(|e| e.file_name().to_str().map(str::to_string)).collect()
+    /// folder. One that cannot be listed, or not whole, is an error: a file
+    /// missing from the list would be taken for deleted.
+    fn names(&self, rel: &str) -> anyhow::Result<Vec<String>> {
+        let unlisted = |e: std::io::Error| anyhow::Error::new(e).context("a folder of the team folder cannot be listed");
+        let Ok(dir) = crate::team_memory::confined(self.root, rel) else { return Ok(Vec::new()) };
+        let entries = match std::fs::symlink_metadata(&dir).and_then(|m| if m.is_dir() { std::fs::read_dir(&dir).map(Some) } else { Ok(None) }) {
+            Ok(entries) => entries,
+            Err(e) if missing(&e) => None,
+            Err(e) => return Err(unlisted(e)),
+        };
+        let names = entries.into_iter().flatten().take(MOST_ENTRIES + 1).map(|e| e.map(|e| e.file_name())).collect::<std::io::Result<Vec<_>>>().map_err(unlisted)?;
+        if names.len() > MOST_ENTRIES {
+            anyhow::bail!("a folder of the team folder holds more than {MOST_ENTRIES} entries");
+        }
+        Ok(names.iter().filter_map(|n| n.to_str().map(str::to_string)).collect())
+    }
+
+    /// Whether no file is at `rel` below the team folder: nothing, a link,
+    /// or a folder.
+    fn is_no_file(&self, rel: &str) -> bool {
+        let Ok(at) = crate::team_memory::confined(self.root, rel) else { return true };
+        std::fs::symlink_metadata(at).map_or_else(|e| missing(&e), |m| !m.is_file())
     }
 
     /// Every path of the allow list there is something at on this host,
     /// known or not: the shared files and each listed teammate's.
-    fn candidates(&self) -> Vec<String> {
+    fn candidates(&self) -> anyhow::Result<Vec<String>> {
         let shared = format!(".shared/{}", self.workspace);
         let mut out = vec!["TEAM.md".to_string()];
-        out.extend(self.names(&format!("{shared}/history")).into_iter().map(|d| format!("history/{d}/TEAM.md")));
-        out.extend(self.names(&format!("{shared}/conflicts")).into_iter().map(|n| format!("conflicts/{n}")));
+        out.extend(self.names(&format!("{shared}/history"))?.into_iter().map(|d| format!("history/{d}/TEAM.md")));
+        out.extend(self.names(&format!("{shared}/conflicts"))?.into_iter().map(|n| format!("conflicts/{n}")));
         for id in self.ids.iter().filter(|id| is_teammate_part(id)) {
             out.push(format!("{id}/memory/MEMORY.md"));
             for folder in ["memory/log", "memory/notes", "notes", "plans", "conflicts"] {
-                out.extend(self.names(&format!("{id}/{folder}")).into_iter().map(|n| format!("{id}/{folder}/{n}")));
+                out.extend(self.names(&format!("{id}/{folder}"))?.into_iter().map(|n| format!("{id}/{folder}/{n}")));
             }
-            out.extend(self.names(&format!("{id}/memory/history")).into_iter().map(|d| format!("{id}/memory/history/{d}/MEMORY.md")));
+            out.extend(self.names(&format!("{id}/memory/history"))?.into_iter().map(|d| format!("{id}/memory/history/{d}/MEMORY.md")));
         }
         out.retain(|p| is_team_path(p));
-        out
+        Ok(out)
     }
 }
 
@@ -287,7 +311,7 @@ impl crate::synced_disk::FolderDisk for TeamDisk<'_> {
     fn files(&self, same: &dyn Fn(&str, crate::team_memory::PageStat) -> bool) -> anyhow::Result<std::collections::BTreeMap<String, (crate::team_memory::PageStat, Option<Vec<u8>>)>> {
         use crate::synced_store::{BLOB_CAP, MARK_ROOM, TEAM};
         use std::io::Read;
-        let paths: Vec<String> = self.candidates().into_iter().filter(|p| self.knows(p)).collect();
+        let paths: Vec<String> = self.candidates()?.into_iter().filter(|p| self.knows(p)).collect();
         if paths.len() > TEAM.shape.max_files {
             anyhow::bail!("the team folder holds more than {} files", TEAM.shape.max_files);
         }
@@ -302,7 +326,8 @@ impl crate::synced_disk::FolderDisk for TeamDisk<'_> {
                         Ok((f, _)) => f,
                         // Gone, or made a link since it was looked at: not
                         // read, and so not offered this round.
-                        Err(_) => continue,
+                        Err(_) if self.is_no_file(&rel) => continue,
+                        Err(_) => anyhow::bail!("a file of the team folder cannot be read"),
                     };
                     let stat = crate::team_memory::page_stat(&f.metadata()?);
                     let mut bytes = Vec::new();
@@ -359,7 +384,7 @@ impl crate::synced_disk::FolderDisk for TeamDisk<'_> {
     }
 
     fn by_shape(&self) -> anyhow::Result<Vec<String>> {
-        Ok(self.candidates())
+        self.candidates()
     }
 
     fn changed_ms(&self, path: &str) -> Option<u64> {
@@ -424,7 +449,12 @@ pub fn not_synced(root: &std::path::Path, id: &str, now_ms: u64) -> Vec<String> 
     let (mut out, mut seen, mut stack) = (Vec::new(), 0, vec![String::new()]);
     'walk: while let Some(rel) = stack.pop() {
         let at = if rel.is_empty() { id.to_string() } else { format!("{id}/{rel}") };
-        for name in disk.names(&at) {
+        // One that cannot be listed whole stops the sync, so it is named.
+        let Ok(names) = disk.names(&at) else {
+            out.push(format!("{rel}/"));
+            continue;
+        };
+        for name in names {
             seen += 1;
             if seen > MOST_ENTRIES {
                 break 'walk;
@@ -1026,6 +1056,50 @@ mod tests {
             let ids = [ID.to_string()];
             crate::synced_disk::FolderDisk::remove(&TeamDisk::new(book.root(), WS, &ids, now()), &note("Plan.md")).unwrap();
             assert_eq!(notes_on(&book), ["plan.md"]);
+        }
+
+        /// Sets the permissions of `rel` in `h`'s team folder.
+        fn chmod(h: &Host, rel: &str, mode: u32) {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(h.root().join(rel), std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+
+        /// X127: what a host cannot read just now, a folder it cannot list or
+        /// a file it cannot open, is not taken for deleted: its round fails,
+        /// and goes through once it can.
+        #[test]
+        fn a_file_a_host_cannot_read_is_not_offered_as_deleted() {
+            let mut c = Central::new();
+            let mut book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+            let mut air = Host::new("air.cccccc", authors("air", "book", &["book"]));
+            let mut at = now();
+            book.write(&note("a.md"), "a\n");
+            book.write(&format!("{ID}/memory/notes/b.md"), "b\n");
+            book.round_at(&mut c, at).unwrap();
+            air.round_at(&mut c, at).unwrap();
+            let notes = format!("{ID}/notes");
+            for (rel, shut, open, why) in [
+                (notes.clone(), 0o300, 0o700, "a folder of the team folder cannot be listed"),
+                (note("a.md"), 0o000, 0o600, "a file of the team folder cannot be read"),
+            ] {
+                at += 1_000;
+                chmod(&book, &rel, shut);
+                let round = book.round_at(&mut c, at).map_err(|e| e.to_string());
+                chmod(&book, &rel, open);
+                assert_eq!(round, Err(why.to_string()));
+                book.round_at(&mut c, at + 200).unwrap();
+                air.round_at(&mut c, at + 500).unwrap();
+                assert_eq!(air.read(&note("a.md")).as_deref(), Some("a\n"));
+            }
+            for n in 0..5_001 {
+                std::fs::write(book.root().join(&notes).join(format!("{n}.bin")), "").unwrap();
+            }
+            assert_eq!(book.round_at(&mut c, at + 1_000).map_err(|e| e.to_string()), Err("a folder of the team folder holds more than 5000 entries".to_string()));
+            // Gone for real, it is deleted everywhere.
+            std::fs::remove_dir_all(book.root().join(&notes)).unwrap();
+            book.round_at(&mut c, at + 1_200).unwrap();
+            air.round_at(&mut c, at + 1_500).unwrap();
+            assert_eq!((air.read(&note("a.md")), air.read(&format!("{ID}/memory/notes/b.md")).as_deref()), (None, Some("b\n")));
         }
 
         #[test]
