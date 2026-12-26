@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use crate::design::agent::Launch;
 use anyhow::{Result, bail};
 use moonlet_proto::methods::{TeamHire, TeamUpdate};
-use moonlet_proto::types::{HomeWait, TeamAsk, Teammate, WorkspaceColor};
+use moonlet_proto::types::{Change, ChangeOp, HomeWait, TeamAsk, Teammate, WorkspaceColor};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -835,6 +835,31 @@ impl Team {
     /// Teammate `id` as this host, its home, last took it from the log.
     pub fn kept(&self, id: &str) -> Option<Kept> {
         self.saved.lock().unwrap().kept.get(id).cloned()
+    }
+
+    /// This host's own teammates the log holds, in `homes`, count as taken
+    /// from it as they are (X127): those of `synced`, just brought there by
+    /// `wrote`, and one that never was. Saved with the team's next save, so
+    /// before any later edit.
+    pub fn keep_own(&self, synced: &std::collections::BTreeSet<String>, homes: &Homes, wrote: &[Change]) {
+        let mut saved = self.saved.lock().unwrap();
+        let Saved { teammates, kept, synced: was, .. } = &mut *saved;
+        for t in teammates.iter().filter(|t| !was.contains(&t.workspace) && homes.contains_key(&t.id)) {
+            if kept.contains_key(&t.id) && !synced.contains(&t.workspace) {
+                continue;
+            }
+            let k = kept.entry(t.id.clone()).or_insert_with(|| Kept { row: t.clone(), stamps: Stamps::new() });
+            k.row = t.clone();
+            for c in wrote {
+                let ChangeOp::Set { field, .. } = &c.op else { continue };
+                let field = if field == "resumed_at" { "paused_at" } else { field };
+                if c.id == t.id {
+                    k.stamps.insert(field.into(), c.stamp.clone());
+                } else if t.routines.iter().any(|r| r.id == c.id) {
+                    k.stamps.insert(format!("{}/{field}", c.id), c.stamp.clone());
+                }
+            }
+        }
     }
 
     /// Takes `from_log`, the teammates of the workspaces in `synced` as the

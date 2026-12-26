@@ -69,10 +69,14 @@ impl SessionManager {
             return None;
         }
         let newly: BTreeSet<String> = synced.difference(&was).cloned().collect();
+        let mut wrote = Vec::new();
         if !newly.is_empty() {
-            if let Err(e) = self.bring_own_team(&newly) {
-                tracing::warn!("this host's teammates are not on the account yet, so their team sync waits: {e:#}");
-                synced.retain(|ws| !newly.contains(ws));
+            match self.bring_own_team(&newly) {
+                Ok(changes) => wrote = changes,
+                Err(e) => {
+                    tracing::warn!("this host's teammates are not on the account yet, so their team sync waits: {e:#}");
+                    synced.retain(|ws| !newly.contains(ws));
+                }
             }
         }
         let untaken = |ws: &String| newly.contains(ws) && !synced.contains(ws);
@@ -131,6 +135,7 @@ impl SessionManager {
         for t in before.iter().map(|(t, _)| t).filter(|t| leaving.contains(&t.id) && self.let_go_on_account(&t.id)) {
             self.leave_channels(t);
         }
+        self.team.keep_own(&synced, &homes, &wrote);
         let adopted = self.team.adopt(synced, rows, &gone, stamps, &homes, &me);
         waiting.into_iter().for_each(|ids| self.team.take_again(ids));
         match adopted {
@@ -186,7 +191,7 @@ impl SessionManager {
     /// ids of their own first, and projects go by identity key. A project
     /// without a first commit has none, so it is dropped from the
     /// teammate's projects, said in one line.
-    fn bring_own_team(&self, workspaces: &BTreeSet<String>) -> Result<()> {
+    fn bring_own_team(&self, workspaces: &BTreeSet<String>) -> Result<Vec<moonlet_proto::types::Change>> {
         self.team.renumber_routines(workspaces, new_routine_id)?;
         let (keys, names): (BTreeMap<String, String>, BTreeMap<String, String>) = {
             let st = self.state.lock().unwrap();
@@ -1663,10 +1668,7 @@ mod tests {
             }
             drop(blocked);
             if how == "a restart" {
-                let dir = h._homes[1].path();
-                book = SessionManager::load(dir.join("state.json"), dir.join("worktrees"), TerminalManager::new(dir.join("t.sock"), Default::default()));
-                book.attach_account(dir.join("account.json"), "book").unwrap();
-                book.sync_team();
+                book = again(&h, 1, "book");
             }
             book.save_team_again();
             let t = book.list_team().remove(0);
@@ -1785,6 +1787,56 @@ mod tests {
         h.sync();
         for m in h.all() {
             assert_eq!(m.list_team()[0].instructions, "Later.");
+        }
+    }
+
+    /// Host `n` as it is after its daemon started again.
+    fn again(h: &Hosts, n: usize, name: &str) -> Arc<SessionManager> {
+        let dir = h._homes[n].path();
+        let m = SessionManager::load(dir.join("state.json"), dir.join("worktrees"), TerminalManager::new(dir.join("t.sock"), Default::default()));
+        m.attach_account(dir.join("account.json"), name).unwrap();
+        m.set_central_account(Some("mini".into()));
+        m.sync_team();
+        m
+    }
+
+    /// X127: what a host wrote to the log while it could not save its own
+    /// team counts as taken from there: an edit made on it afterwards with
+    /// team sync off counts once it is on again, over a restart too, and
+    /// what another host changed since stays.
+    #[tokio::test]
+    async fn what_a_host_wrote_while_its_team_could_not_be_saved_counts_as_taken() {
+        let bin = Path::new("/opt/moonlet");
+        let says = |text: &str, id: &str| TeamUpdate { id: id.into(), instructions: Some(text.into()), ..Default::default() };
+        for restarts in [false, true] {
+            let mut h = hosts().await;
+            let mira = hire(&h.book, "Mira");
+            let blocked = not_saved(&h, 1);
+            for on in [true, false] {
+                switch(&h, on);
+                h.sync();
+            }
+            drop(blocked);
+            if restarts {
+                h.book = again(&h, 1, "book");
+            }
+            h.book.update_teammate(says("Mine.", &mira.id), bin).unwrap();
+            let blocked = not_saved(&h, 1);
+            switch(&h, true);
+            h.sync();
+            for m in h.all() {
+                assert_eq!(m.list_team()[0].instructions, "Mine.", "restarts: {restarts}");
+            }
+            h.air.update_teammate(says("Later.", &mira.id), bin).unwrap();
+            h.sync();
+            switch(&h, false);
+            h.sync();
+            drop(blocked);
+            switch(&h, true);
+            h.sync();
+            for m in h.all() {
+                assert_eq!(m.list_team()[0].instructions, "Later.", "restarts: {restarts}");
+            }
         }
     }
 

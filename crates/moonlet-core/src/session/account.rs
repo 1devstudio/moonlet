@@ -2342,7 +2342,9 @@ impl SessionManager {
     /// off, in `gone`, is let go. A teammate let go elsewhere is left as the
     /// log holds it. A value that does not fit is left out, and a teammate or
     /// a routine without what it needs is not written.
-    pub(super) fn bring_team_on_log(&self, own: &[super::team_sync::OwnTeammate], known: &BTreeSet<String>, gone: &[String]) -> Result<()> {
+    /// Gives what it wrote.
+    pub(super) fn bring_team_on_log(&self, own: &[super::team_sync::OwnTeammate], known: &BTreeSet<String>, gone: &[String]) -> Result<Vec<Change>> {
+        let mut wrote = Vec::new();
         self.change_team(|now_log, log, me| {
             let now = now_ms();
             let team = team_in(now_log);
@@ -2406,8 +2408,10 @@ impl SessionManager {
                     changes.push(log.delete(now, TEAMMATE, id));
                 }
             }
+            wrote = changes.clone();
             Ok(changes)
-        })
+        })?;
+        Ok(wrote)
     }
 
     /// Writes the team changes `make` gives into this member's log and
