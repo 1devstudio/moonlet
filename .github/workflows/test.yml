@@ -6,8 +6,32 @@
 #
 # The Rust tests are split across four runners by cargo-nextest, test by
 # test: one test file (central_copies) alone takes longer than the rest,
-# so splitting by file would not help. `check` is the job the ruleset
-# requires; it passes only when every other job here has.
+# so splitting by file would not help.
+#
+# A stack of pull requests saves Macs. `plan` picks a mode for each run:
+#   full  every job. A pull request into main or labelled full-ci, the top of a
+#         stack (no open pull request is based on its branch), a push to main.
+#   lite  the Linux jobs only: a lower pull request of a stack.
+#
+# Runs start as GitHub starts them by default, and on pushes to main. Editing
+# or labelling a pull request starts none: GitHub judges the required checks by
+# the workflow's latest run on a commit, so a later run without them would
+# block the pull request.
+#
+# To force the Mac tests on a pull request, add the full-ci label (that starts
+# nothing), then re-run its latest test run: `gh run rerun <id>`, or "Re-run
+# all jobs". The same re-run picks up a base that changed without a push; until
+# then the pull request keeps `check without Mac tests`. A re-run keeps its
+# `pull_request` event, so its checks count (those of a manual run would not),
+# and `plan` reads the base and labels as they are now, not from that event.
+#
+# The ruleset requires two checks, `check` and `linux-install`. GitHub counts
+# a skipped job as passing, so neither name may come from a skipped job. Their
+# jobs, `gate` and `install-script`, have other ids and take the name from an
+# expression, which GitHub leaves unevaluated on a skipped job. `gate` is
+# `check` in full mode (and when `plan` fails), and passes only when `plan`,
+# `js` and every `rust` shard have; in lite mode it is
+# `check without Mac tests`. `install-script` is `linux-install` when it runs.
 name: test
 
 on:
@@ -26,8 +50,57 @@ concurrency:
 
 # Actions are pinned to commits, as in release.yml.
 jobs:
+  # Which jobs this run needs; the modes are described at the top.
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+    steps:
+      - name: Pick the mode
+        id: mode
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          decide() {
+            echo "mode=$1" >> "$GITHUB_OUTPUT"
+            echo "Mode $1: $2" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
+
+          [ "$EVENT" = pull_request ] || decide full "a $EVENT run."
+          # As the pull request is now: a re-run keeps its old event.
+          if ! pr=$(gh api "repos/$REPO/pulls/$NUMBER" --jq '.base.ref, .labels[].name'); then
+            decide full "could not read this pull request."
+          fi
+          base=$(head -n 1 <<< "$pr")
+          [ "$base" != main ] || decide full "the base is main."
+          ! tail -n +2 <<< "$pr" | grep -qxF full-ci || decide full "labelled full-ci."
+
+          # A new stack opens its pull requests one by one: give the one
+          # above this time to appear.
+          [ "$ACTION" != opened ] || sleep 90
+          if ! above=$(gh api --method GET "repos/$REPO/pulls" -f base="$HEAD_REF" -f state=open --jq length); then
+            decide full "could not list the pull requests above this one."
+          fi
+          case "$above" in
+            0) decide full "the top of a stack." ;;
+            [1-9]*) decide lite "a lower pull request of a stack." ;;
+            *) decide full "unexpected answer when listing the pull requests above this one." ;;
+          esac
+
   # Typechecks and the Vitest suites.
   js:
+    needs: plan
+    # Also when `plan` failed.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -49,6 +122,9 @@ jobs:
   # Node script tests, which need macOS.
   rust:
     name: rust (${{ matrix.shard }}/4)
+    needs: plan
+    # Also when `plan` failed and left no mode.
+    if: ${{ !cancelled() && needs.plan.outputs.mode != 'lite' }}
     runs-on: macos-15
     strategy:
       fail-fast: false
@@ -109,16 +185,26 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  check:
+  # The required check. Its id is not `check`, so that no fallback for its
+  # name can ever be the required one.
+  gate:
+    name: ${{ needs.plan.outputs.mode == 'lite' && 'check without Mac tests' || 'check' }}
     if: always()
-    needs: [js, rust]
+    needs: [plan, js, rust]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed
         env:
+          MODE: ${{ needs.plan.outputs.mode }}
+          JS: ${{ needs.js.result }}
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           echo "$RESULTS"
+          if [ "$MODE" = lite ]; then
+            [ "$JS" = success ] || exit 1
+            echo "The Mac tests did not run, on purpose: this is a lower pull request of a stack." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           for r in $RESULTS; do
             [ "$r" = success ] || exit 1
           done
@@ -126,7 +212,10 @@ jobs:
   # The Linux install script (X58) on a real systemd: install, a damaged
   # download, an update that keeps a session (the unit follows the new
   # daemon), uninstall. Debug builds stand in for the release's static ones.
-  linux-install:
+  install-script:
+    name: ${{ needs.plan.result == 'skipped' && 'linux-install not run' || 'linux-install' }}
+    needs: plan
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
