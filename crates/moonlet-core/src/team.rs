@@ -70,6 +70,11 @@ struct Saved {
     /// confirmed what the teammate may reach here. Never on the log.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     confirmed: std::collections::BTreeMap<String, u64>,
+    /// The teammates that were to leave this host by a team from the log
+    /// that could not be saved (X127): none starts here until one is.
+    /// `None` when the last one was saved. In memory only.
+    #[serde(skip)]
+    unsaved: Option<Vec<String>>,
 }
 
 /// What a channel cost on the last day it was read, and on the one before
@@ -824,11 +829,13 @@ impl Team {
     pub fn adopt(&self, synced: std::collections::BTreeSet<String>, from_log: Vec<Teammate>, me: &str) -> Result<bool> {
         let mut saved = self.saved.lock().unwrap();
         let before = saved.clone();
+        saved.unsaved = None;
         // Each leaves its channel chats, what waited for it and its secret.
-        for id in leaving(&saved, &synced, &from_log, me) {
-            saved.tokens.remove(&id);
-            saved.channel_chats.retain(|c| c.teammate != id);
-            saved.waiting_wakes.retain(|w| w.teammate != id);
+        let left = leaving(&saved, &synced, &from_log, me);
+        for id in &left {
+            saved.tokens.remove(id);
+            saved.channel_chats.retain(|c| &c.teammate != id);
+            saved.waiting_wakes.retain(|w| &w.teammate != id);
         }
         let old = saved.teammates.clone();
         let was = std::mem::take(&mut saved.synced);
@@ -879,9 +886,20 @@ impl Team {
         let changed = rows != old;
         saved.teammates = rows;
         if changed || saved.synced != was {
-            self.save_or(&mut saved, before)?;
+            self.save_or(&mut saved, before).inspect_err(|_| saved.unsaved = Some(left))?;
         }
         Ok(changed)
+    }
+
+    /// Whether the last team from the log could not be saved.
+    pub fn is_unsaved(&self) -> bool {
+        self.saved.lock().unwrap().unsaved.is_some()
+    }
+
+    /// Whether teammate `id` was to leave this host by a team that could
+    /// not be saved.
+    pub fn left_unsaved(&self, id: &str) -> bool {
+        left_unsaved(&self.saved.lock().unwrap(), id)
     }
 
     /// The ids of the teammates that will not run here once this host
@@ -936,10 +954,15 @@ fn own_again(t: &mut Teammate) {
 fn runs_on_this_host(saved: &Saved, id: &str) -> Result<usize> {
     let at = position(&saved.teammates, id)?;
     let t = &saved.teammates[at];
-    if !t.runs_here {
+    if !t.runs_here || left_unsaved(saved, id) {
         bail!("{} does not run on this host", t.name);
     }
     Ok(at)
+}
+
+/// [`Team::left_unsaved`], of the team as `saved`.
+fn left_unsaved(saved: &Saved, id: &str) -> bool {
+    saved.unsaved.as_ref().is_some_and(|left| left.iter().any(|l| l == id))
 }
 
 /// [`Team::leaving`], of the team as `saved`.

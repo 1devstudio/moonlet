@@ -27,6 +27,14 @@ impl SessionManager {
         true
     }
 
+    /// Takes the team from the log again when the last time could not be
+    /// saved (X127).
+    pub fn save_team_again(&self) {
+        if self.team.is_unsaved() {
+            self.sync_team();
+        }
+    }
+
     /// Takes the team from the log as [`Self::sync_team`] says. The chats of
     /// a teammate that no longer runs here end first: its home moved, waits
     /// for a word, or it was let go. Returns the team as it was before, each
@@ -356,6 +364,9 @@ impl SessionManager {
     /// Why teammate `t`, called `it`, does not run here
     /// ([`Self::runs_here`]); `None` when it does.
     pub(super) fn why_not_here(&self, t: &Teammate, it: &str) -> Option<String> {
+        if self.team.left_unsaved(&t.id) {
+            return Some(format!("{it} does not run on this Mac any more"));
+        }
         if !self.team.is_synced(&t.workspace) && t.home_wait != Some(HomeWait::Confirm) {
             return None;
         }
@@ -1501,6 +1512,32 @@ mod tests {
         let again = SessionManager::load(h._homes[1].path().join("state.json"), h._homes[1].path().join("worktrees"), TerminalManager::new(h._homes[1].path().join("t.sock"), Default::default()));
         let t = again.list_team().remove(0);
         assert_eq!((t.role.as_str(), t.home.as_deref(), t.runs_here, t.chat), ("QA lead", Some("air"), false, None));
+    }
+
+    /// X127: a home's move this host could not save: the teammate does not
+    /// start here again meanwhile, by its page or by a post, and the next
+    /// look, with no change on the account, takes the move.
+    #[tokio::test]
+    async fn a_teammate_whose_move_cannot_be_saved_does_not_start_here_and_the_next_look_saves_it() {
+        let (h, mira, _chat, _chats) = running_on_book().await;
+        let c = channel_of(&h.book, &mira).await;
+        let team = h._homes[1].path().join("team.json");
+        std::fs::rename(&team, team.with_extension("aside")).unwrap();
+        std::fs::create_dir_all(team.join("in-the-way")).unwrap();
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        h.sync();
+        std::fs::remove_dir_all(&team).unwrap();
+        std::fs::rename(team.with_extension("aside"), &team).unwrap();
+
+        let started = h.book.teammate_chat(&mira.id, Path::new("/opt/moonlet"));
+        assert_eq!(started.unwrap_err().to_string(), "Mira does not run on this Mac any more");
+        post(&h.book, &c.id, "@Mira build it");
+        assert_eq!(titles(&h.book), Vec::<String>::new());
+
+        h.book.save_team_again();
+        let t = h.book.list_team().remove(0);
+        assert_eq!((t.home.as_deref(), t.runs_here), (Some("air"), false));
+        assert_eq!(h.book.teammate_chat(&mira.id, Path::new("/opt/moonlet")).unwrap_err().to_string(), "Mira runs on Air");
     }
 
     /// X127 (decisions 5 and 7): a home the central host moved to a host

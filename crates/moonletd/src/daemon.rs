@@ -6114,6 +6114,8 @@ impl Daemon {
                 };
                 // Chats are read and files written: off the async workers.
                 let _ = tokio::task::spawn_blocking(move || {
+                    // A team from the account that could not be saved (X127).
+                    sessions.save_team_again();
                     sessions.sample_team_spend();
                     let now = now_ms();
                     let offset = moonlet_core::team::local_offset_s(now);
