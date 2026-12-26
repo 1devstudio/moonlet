@@ -5,7 +5,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::agent::{Agent, CALLER, stand_in};
-use common::{Daemon, within};
+use common::{Daemon, within, within_value};
 use moonlet_proto::methods;
 use moonlet_proto::types::{Channel, Project, Teammate, TerminalInfo, Workspace};
 use moonlet_proto::{Frame, Message};
@@ -398,9 +398,13 @@ async fn mira_at_work(d: &Daemon, workspace: &str) -> (Teammate, Agent) {
     (mira, agent)
 }
 
-/// A project with one commit.
 async fn jaunt(d: &Daemon) -> Project {
-    let dir = d.home.path().join("jaunt");
+    project(d, "jaunt").await
+}
+
+/// A project with one commit.
+async fn project(d: &Daemon, name: &str) -> Project {
+    let dir = d.home.path().join(name);
     std::fs::create_dir_all(&dir).unwrap();
     for args in [vec!["init", "-q", "-b", "main"], vec!["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]] {
         assert!(std::process::Command::new("git").args(&args).current_dir(&dir).status().unwrap().success());
@@ -572,6 +576,87 @@ async fn a_channel_chat_goes_on_after_a_restart_and_after_an_upgrade() {
     .await;
     let _: serde_json::Value = d.call(methods::CHANNEL_POST, json!({"id": c.id, "text": "@Bob and ship it"})).await;
     assert_eq!(ids(&d).await, [agent.terminal]);
+}
+
+/// The agent chat `terminal` runs after a restart, for the user's next
+/// message to it. `before` ran it until then.
+async fn next_agent(d: &Daemon, before: &Agent) -> Agent {
+    let _: serde_json::Value = d.call(methods::CHAT_SEND, json!({"id": before.terminal, "text": "go on"})).await;
+    within_value(Duration::from_secs(15), "the restored chat's agent started", || async {
+        Agent::started(d.home.path()).into_iter().find(|a| a.terminal == before.terminal && a.pid != before.pid)
+    })
+    .await
+}
+
+/// `agent`, whose chat's teammate is not known, and what it starts are
+/// refused, while the user's own agent, terminal and app go on.
+async fn only_it_is_refused(d: &Daemon, agent: &Agent, project: &Project) {
+    let refused = Err("this chat's teammate is not known here".to_string());
+    let new = |name: &str| json!({"project_id": project.id, "name": name});
+    assert_eq!(agent.calls(methods::SESSION_CREATE, new("Search")).await, refused);
+    assert_eq!(agent.calls(methods::PROJECT_LIST, json!({})).await, refused);
+    assert_eq!(agent.calls(methods::SESSION_LIST, json!({})).await, refused);
+    assert_eq!(agent.child_calls(methods::SESSION_LIST, json!({})).await, refused);
+
+    let own: TerminalInfo = d.call(methods::TERMINAL_CREATE, json!({"cwd": d.home.path(), "kind": "agent", "agent": "claude", "chat": true})).await;
+    let own = Agent::of(d.home.path(), own.id.into()).await;
+    assert_eq!(own.calls(methods::SESSION_LIST, json!({})).await, Ok(json!([])));
+    let mut terminal = moonlet_core::client::Client::connect(&d.socket, "moonlet-cli").await.unwrap();
+    let made: serde_json::Value = terminal.request(methods::SESSION_CREATE, new("Filters")).await.unwrap();
+    assert_eq!(made["name"], json!("Filters"));
+    // The hook that links a PR gets its usual answer: the chat has no session.
+    let pr = json!({"session": made["id"], "terminal": agent.terminal, "command": "gh pr view", "stdout": ""});
+    assert_eq!(agent.child_calls(methods::SESSION_PR_CREATED, pr).await, Err("an agent's PRs are linked to its own session only".to_string()));
+    let projects: Vec<Project> = d.call(methods::PROJECT_LIST, json!({})).await;
+    assert_eq!(projects.into_iter().map(|p| p.id).collect::<Vec<_>>(), [project.id.clone()]);
+    let chats: Vec<TerminalInfo> = d.call(methods::TERMINAL_LIST, json!({})).await;
+    assert!(chats.iter().any(|t| u64::from(t.id) == agent.terminal), "the app does not list the chat");
+}
+
+/// X127: a chat whose teammate is not known is refused, here as the team's
+/// file cannot be read.
+#[tokio::test]
+async fn a_chat_is_refused_while_the_team_cannot_be_read() {
+    let (mut d, ws) = with_callers().await;
+    let jaunt = jaunt(&d).await;
+    let (_mira, agent) = mira_at_work(&d, &ws).await;
+    d.stop();
+    std::fs::write(d.home.path().join("team.json"), "{").unwrap();
+    d.restart().await;
+    let agent = next_agent(&d, &agent).await;
+    only_it_is_refused(&d, &agent, &jaunt).await;
+}
+
+/// X127: the same when the daemon stopped between the let go of the last
+/// teammate and the end of its chat.
+#[tokio::test]
+async fn a_chat_is_refused_whose_teammate_was_the_last_and_is_let_go() {
+    let (mut d, ws) = with_callers().await;
+    let jaunt = jaunt(&d).await;
+    let (mira, agent) = mira_at_work(&d, &ws).await;
+    let chat = d.home.path().join(format!("chats/{}.json", agent.terminal));
+    let saved = std::fs::read(&chat).unwrap();
+    let _: serde_json::Value = d.call(methods::TEAM_LET_GO, json!({"id": mira.id})).await;
+    d.stop();
+    std::fs::write(&chat, saved).unwrap();
+    d.restart().await;
+    let agent = next_agent(&d, &agent).await;
+    only_it_is_refused(&d, &agent, &jaunt).await;
+}
+
+/// X127: after an ordinary restart a teammate's chat still answers as that
+/// teammate: it sees the project it may work in, and not the other.
+#[tokio::test]
+async fn a_teammates_chat_answers_as_that_teammate_after_a_restart() {
+    let (mut d, ws) = with_callers().await;
+    let (jaunt, _site) = (jaunt(&d).await, project(&d, "site").await);
+    let (mira, agent) = mira_at_work(&d, &ws).await;
+    let _: Teammate = d.call(methods::TEAM_UPDATE, json!({"id": mira.id, "project_ids": [jaunt.id], "all_projects": false})).await;
+    d.restart().await;
+    let agent = next_agent(&d, &agent).await;
+    let seen = agent.calls(methods::PROJECT_LIST, json!({})).await.unwrap();
+    assert_eq!(seen.as_array().unwrap().iter().map(|p| p["name"].clone()).collect::<Vec<_>>(), [json!("jaunt")]);
+    assert_eq!(agent.calls(methods::SESSION_LIST, json!({})).await, Ok(json!([])));
 }
 
 /// X127: an agent being ended starts no session and lists none, with a

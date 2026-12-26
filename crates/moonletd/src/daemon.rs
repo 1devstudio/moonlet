@@ -9209,12 +9209,16 @@ impl Daemon {
     /// its own terminal is the caller's word, this is not. None for the app
     /// and for a process no terminal of this daemon started. Refused for an
     /// agent being ended ([`Self::refuse_being_ended`]), whose chat no longer
-    /// names it: it is never taken for one no terminal started.
+    /// names it: it is never taken for one no terminal started. Refused too
+    /// for a teammate's chat whose teammate is not known here.
     async fn calling_terminal(&self, conn: &Conn) -> Result<Option<moonlet_proto::TerminalId>, RpcError> {
         let found = self.terminal_it_runs_in(conn).await;
         // After the look for its chat: an agent whose end begins in between
         // is in one of the two.
         self.refuse_being_ended(conn)?;
+        if unproven_local(conn) && found.is_some_and(|t| self.sessions.teammate_not_known(t)) {
+            return Err(RpcError::new("forbidden", "this chat's teammate is not known here"));
+        }
         Ok(found)
     }
 
@@ -9227,7 +9231,8 @@ impl Daemon {
         Ok(())
     }
 
-    /// [`Self::calling_terminal`], also none for an agent being ended.
+    /// [`Self::calling_terminal`], refusing none: also none for an agent
+    /// being ended.
     async fn terminal_it_runs_in(&self, conn: &Conn) -> Option<moonlet_proto::TerminalId> {
         let lineage = crate::signin::lineage(conn.peer_pid?, std::process::id()).await;
         self.chats.chat_of_process(&lineage).or_else(|| self.terminals.terminal_of_process(&lineage))
@@ -9235,12 +9240,13 @@ impl Daemon {
 
     /// The teammate a local process works for (X127): its chat's, or its
     /// session's. None for the app and for any other caller; an agent being
-    /// ended is refused, also when its teammate was the last.
+    /// ended is refused, also when its teammate was the last, and so is a
+    /// chat whose teammate is not known.
     async fn teammate_caller(&self, conn: &Conn) -> Result<Option<moonlet_proto::types::Teammate>, RpcError> {
         if !unproven_local(conn) {
             return Ok(None);
         }
-        if self.sessions.list_team().is_empty() {
+        if self.sessions.list_team().is_empty() && self.chats.teammates_chats().is_empty() {
             self.refuse_being_ended(conn)?;
             return Ok(None);
         }

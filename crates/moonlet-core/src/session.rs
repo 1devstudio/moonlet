@@ -1906,6 +1906,14 @@ impl SessionManager {
         self.team.get(&c.teammate)
     }
 
+    /// Whether `t` is a chat started for a teammate that [`Self::teammate_of`]
+    /// does not name (X127): the team's file cannot be read, or the teammate
+    /// was let go before its chat ended.
+    pub fn teammate_not_known(&self, t: TerminalId) -> bool {
+        let secret = self.chats.get().and_then(|c| c.teammates_chats().remove(&t));
+        secret.is_some_and(|s| !self.teammate_of(t).is_some_and(|m| self.team.holds_token(&m.id, &s)))
+    }
+
     /// The channel whose channel chat terminal `t` is (ADR 0017).
     pub fn chat_channel(&self, t: TerminalId) -> Option<String> {
         self.team.channel_chats().into_iter().find(|c| c.chat == t).map(|c| c.channel)
@@ -8908,6 +8916,21 @@ done
         }
         let (mgr, _chats, restored) = started_again(home.path(), mgr, chats, false).await;
         assert_eq!((restored, chat_titles(&mgr)), (2, vec!["Mine".to_string(), "Noa".to_string()]));
+    }
+
+    /// X127: a chat is known by the secret it was started with, not by its id
+    /// alone: Bob's record naming Noa's chat does not make it his.
+    #[tokio::test]
+    async fn a_chat_that_another_teammates_record_names_is_not_known() {
+        let (repo, home, mgr, chats) = structured().await;
+        let (bob, _c) = bob_and_his_channel(repo.path(), &mgr).await;
+        let noa = mgr.hire_teammate(TeamHire { workspace: bob.workspace.clone(), name: "Noa".into(), role: "QA".into(), ..Default::default() }).unwrap();
+        let noas = mgr.teammate_chat(&noa.id, Path::new("/opt/moonlet")).unwrap();
+        let users = chats.create(crate::chat::runtime::ChatCreate { cwd: home.path().display().to_string(), agent: "claude".into(), name: "Mine".into(), ..Default::default() }).unwrap().id;
+        assert_eq!((mgr.teammate_not_known(noas), mgr.teammate_not_known(users)), (false, false));
+        mgr.team.set_chat(&noa.id, None).unwrap();
+        mgr.team.set_chat(&bob.id, Some(noas)).unwrap();
+        assert!(mgr.teammate_not_known(noas));
     }
 
     /// X145: the daemon stopped as a teammate was taken out of a channel, or
