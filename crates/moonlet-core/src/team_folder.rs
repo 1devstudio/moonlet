@@ -379,6 +379,7 @@ impl crate::synced_disk::FolderDisk for TeamDisk<'_> {
         }
         match std::fs::symlink_metadata(&file) {
             Ok(m) if m.is_file() => std::fs::remove_file(&file).map_err(|_| refused()),
+            Err(e) if !missing(&e) => Err(refused()),
             _ => Ok(()),
         }
     }
@@ -1100,6 +1101,24 @@ mod tests {
             book.round_at(&mut c, at + 1_200).unwrap();
             air.round_at(&mut c, at + 1_500).unwrap();
             assert_eq!((air.read(&note("a.md")), air.read(&format!("{ID}/memory/notes/b.md")).as_deref()), (None, Some("b\n")));
+        }
+
+        /// X127: a file a host cannot look at is not removed, and it says so,
+        /// so a purge of it is tried again.
+        #[test]
+        fn a_file_that_cannot_be_looked_at_is_not_said_to_be_removed() {
+            use crate::synced_disk::FolderDisk;
+            let book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+            book.write(&note("a.md"), "a\n");
+            let ids = [ID.to_string()];
+            let disk = TeamDisk::new(book.root(), WS, &ids, now());
+            chmod(&book, &format!("{ID}/notes"), 0o600);
+            let removed = disk.remove(&note("a.md")).map_err(|e| e.to_string());
+            chmod(&book, &format!("{ID}/notes"), 0o700);
+            assert_eq!(removed, Err("a file of the team folder cannot be removed".to_string()));
+            disk.remove(&note("a.md")).unwrap();
+            disk.remove(&note("a.md")).unwrap();
+            assert_eq!(book.read(&note("a.md")), None);
         }
 
         #[test]
