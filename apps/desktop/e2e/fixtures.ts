@@ -108,7 +108,14 @@ export function setUp(): World {
     seed(w);
   } catch (e) {
     // A half-built world (a daemon running, a temp dir) is not left behind.
-    tearDown(w);
+    // The seed error stays the one thrown; a teardown error is added to its message.
+    try {
+      tearDown(w);
+    } catch (t) {
+      const also = `and the teardown failed too: ${t instanceof Error ? t.message : String(t)}`;
+      if (e instanceof Error) e.message += `; ${also}`;
+      else throw new Error(`${String(e)}; ${also}`, { cause: e });
+    }
     throw e;
   }
   return w;
@@ -150,10 +157,67 @@ function seed(w: World) {
 }
 
 export function tearDown(w: World) {
+  // `daemon.shutdown` is answered at once and the daemon stops a moment later;
+  // a shell it started may still write (a history file) after that. The world
+  // goes only once the daemon and everything it started have exited, or it is
+  // left in place with an error that names what still runs. Only looked at by
+  // pid and start time, never signalled.
+  const table = () => {
+    const rows = new Map<number, { ppid: number; started: string }>();
+    for (const line of execFileSync("ps", ["-axo", "pid=,ppid=,lstart="], { encoding: "utf8" }).split("\n")) {
+      const m = /^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(line);
+      if (m) rows.set(Number(m[1]), { ppid: Number(m[2]), started: m[3] });
+    }
+    return rows;
+  };
+  const logPath = join(w.home, "logs", "moonletd.log");
+  let daemon = 0;
+  try {
+    daemon = Number(readFileSync(join(w.home, "run", "moonletd.pid"), "utf8").trim()) || 0;
+  } catch {
+    // No daemon was started, or it is gone.
+  }
+  // The daemon and what it started, before it stops: their pids reparent to launchd after.
+  const mine = new Map<number, string>();
+  if (daemon > 0) {
+    const rows = table();
+    if (rows.has(daemon)) {
+      mine.set(daemon, rows.get(daemon)!.started);
+      for (let grew = true; grew; ) {
+        grew = false;
+        for (const [pid, row] of rows) {
+          if (!mine.has(pid) && mine.has(row.ppid)) {
+            mine.set(pid, row.started);
+            grew = true;
+          }
+        }
+      }
+    }
+  }
   try {
     rpc(w, "daemon.shutdown", {});
   } catch {
     // Already gone.
+  }
+  const running = () => {
+    const rows = table();
+    return [...mine].filter(([pid, started]) => rows.get(pid)?.started === started).map(([pid]) => pid);
+  };
+  const deadline = Date.now() + 10_000;
+  let left = running();
+  while (left.length > 0 && Date.now() < deadline) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    left = running();
+  }
+  if (left.length > 0) {
+    const what = left.map((pid) => {
+      try {
+        return `${pid} ${execFileSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8" }).trim()}`;
+      } catch {
+        return String(pid);
+      }
+    });
+    throw new Error(`scratch daemon ${daemon} (log ${logPath}): still running 10 s after daemon.shutdown: ${what.join("; ")}; ${w.root} was left in place`);
   }
   rmSync(w.root, { recursive: true, force: true });
 }
@@ -706,4 +770,22 @@ export async function labelNamesIn(root: string): Promise<string[]> {
  *  daemon until a device uses it or it runs out. */
 export async function pairingLink(sock: string, env: NodeJS.ProcessEnv): Promise<string> {
   return (await socketRpc<{ url: string }>(sock, env, "mobile.pair_start", { kind: "desktop" })).url;
+}
+
+/** One step a running sync reported (X64). */
+export interface SyncStep {
+  step: string;
+  summary: string | null;
+}
+
+/** The steps a design system's running sync has reported, as the daemon lists them (X64). */
+export function systemSteps(w: World, slug: string): SyncStep[] {
+  const workspace = rpc<{ id: string }[]>(w, "workspace.list", {})[0].id;
+  const list = rpc<{ slug: string; steps: SyncStep[] }[]>(w, "design.systems", { workspace });
+  return list.find((s) => s.slug === slug)?.steps ?? [];
+}
+
+/** What terminal `id`'s agent is doing, as the daemon lists it: "idle", "working", "blocked", "done" or "error"; null when there is no such terminal. */
+export function agentState(w: World, id: number): string | null {
+  return rpc<{ id: number; agent_state: string }[]>(w, "terminal.list", {}).find((t) => t.id === id)?.agent_state ?? null;
 }

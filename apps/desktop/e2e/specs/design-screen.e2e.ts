@@ -5,7 +5,7 @@
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { $, $$, browser, expect } from "@wdio/globals";
-import { closeSettings, fill, openSettings, pageButton, pageItem, rpc, sel, SESSION, showPage, world } from "../fixtures";
+import { agentState, closeSettings, fill, openSettings, pageButton, pageItem, rpc, sel, SESSION, showPage, world } from "../fixtures";
 
 const w = world();
 const FAKE = join(w.root, "bin", "claude");
@@ -39,6 +39,16 @@ while IFS= read -r line; do
   esac
 done
 `;
+
+/** Stops the design's agent from the bar: Stop is clicked once the daemon says the agent works (a Stop before that reaches no turn), and the bar is waited for only once the daemon says it does not. */
+const stopWorking = async () => {
+  const id = agentOf();
+  expect(id).not.toBeNull();
+  await browser.waitUntil(() => agentState(w, id!) === "working", { timeoutMsg: "the design's agent did not start working" });
+  await bar().$(sel.button("Stop")).click();
+  await browser.waitUntil(() => agentState(w, id!) === "idle", { timeoutMsg: "the design's agent did not go idle after Stop" });
+  await expect(bar()).not.toBeExisting();
+};
 
 /** `p`'s value, or "timed out" when it takes longer than `ms`. */
 const within = <T>(ms: number, p: Promise<T>) => Promise.race([p, new Promise<"timed out">((r) => setTimeout(() => r("timed out"), ms))]);
@@ -88,8 +98,7 @@ describe("A design's screen", () => {
   it("shows the orange bar while its agent works, and Stop stops it", async () => {
     await expect(bar()).toHaveAttribute("data-tone", "orange");
     await expect(bar()).toHaveText(expect.stringContaining("Claude is changing the design. Edit mode opens when it stops; comments still work"));
-    await bar().$(sel.button("Stop")).click();
-    await expect(bar()).not.toBeExisting();
+    await stopWorking();
   });
 
   it("opens the folded chat when its agent asks for an approval, with the orange bar, and leaves it folded while it still waits", async () => {
@@ -226,14 +235,19 @@ describe("A design's screen", () => {
   });
 
   it("opens its chat again by itself once its agent is gone", async () => {
+    // Killed only once the app shows the agent: an agent it never saw is not one it replaces.
+    await browser.waitUntil(() => {
+      const id = agentOf();
+      return id !== null && rpc<{ id: number }[]>(w, "terminal.list", {}).some((t) => t.id === id);
+    }, { timeoutMsg: "the design has no agent in terminal.list" });
+    await expect(chat()).toBeDisplayed();
     const gone = agentOf();
     rpc(w, "terminal.kill", { id: gone, remove: true });
     await browser.waitUntil(() => ![null, gone].includes(agentOf()), { timeoutMsg: "no new agent started as its chat opened" });
     await expect(chat().$(sel.text("The brief went with the design system's README.md and the design rules."))).toBeDisplayed();
     // It works on its first message, as a new design's agent does.
     await expect(bar()).toHaveAttribute("data-tone", "orange");
-    await bar().$(sel.button("Stop")).click();
-    await expect(bar()).not.toBeExisting();
+    await stopWorking();
   });
 
   it("starts a new conversation from ⋯ after asking, the old one closed", async () => {
@@ -244,8 +258,7 @@ describe("A design's screen", () => {
     await browser.waitUntil(() => ![null, old].includes(agentOf()), { timeoutMsg: "New conversation started no new agent" });
     expect(rpc<{ id: number }[]>(w, "terminal.list", {}).some((t) => t.id === old)).toBe(false);
     await expect(bar()).toHaveAttribute("data-tone", "orange");
-    await bar().$(sel.button("Stop")).click();
-    await expect(bar()).not.toBeExisting();
+    await stopWorking();
   });
 
   it("shows the grey bar once its design system is removed", async () => {
