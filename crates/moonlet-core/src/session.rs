@@ -5534,10 +5534,61 @@ impl SessionManager {
         st.sessions.iter().find(|w| live_at(w, path)).cloned()
     }
 
+    /// Checks at start, once the chats are restored and before anything can
+    /// start one, that each chat a teammate is recorded with is its own
+    /// (X127, X145): ids are given out again after a restart. A record of
+    /// another's chat or of none is dropped, and so is one of a channel the
+    /// teammate is not in or of a teammate that does not run here. A chat
+    /// started for a teammate that no record names then ends; any other
+    /// chat is left alone.
+    pub fn check_chat_records(&self) {
+        let Some(chats) = self.chats.get() else { return };
+        let _starts = self.chat_starts.lock().unwrap_or_else(|e| e.into_inner());
+        let (team, started) = (self.team.list(), chats.teammates_chats());
+        let own = |id: &str, chat: TerminalId| team.iter().any(|t| t.id == id && t.runs_here) && started.get(&chat).is_some_and(|secret| self.team.holds_token(id, secret));
+        let in_channel = |k: &crate::team::ChannelChat| self.channel(&k.channel).is_ok_and(|c| c.teammates.contains(&k.teammate) && c.state == moonlet_proto::types::ChannelState::Active);
+        let (kept, dropped): (Vec<_>, Vec<_>) = self.team.channel_chats().into_iter().partition(|k| own(&k.teammate, k.chat) && in_channel(k));
+        let mut named: BTreeSet<TerminalId> = kept.iter().map(|k| k.chat).collect();
+        let mut lost = Vec::new();
+        for (t, chat) in team.iter().filter_map(|t| Some((t, t.chat?))) {
+            if own(&t.id, chat) {
+                named.insert(chat);
+            } else {
+                lost.push(&t.id);
+            }
+        }
+        // A team that could not be read names none: its chats stay.
+        if !team.is_empty() {
+            self.end_chats(started.into_keys().filter(|chat| !named.contains(chat)));
+        }
+        for id in lost {
+            if let Err(e) = self.team.set_chat(id, None) {
+                tracing::warn!("the end of a teammate's chat was not saved: {e:#}");
+            }
+        }
+        self.team.end_channel_chats(|k| dropped.contains(k));
+    }
+
     /// After a daemon restart, terminals are gone: restart each workspace's
     /// agents (resuming where the agent supports it) and shells (S4).
-    /// Re-links live terminals to the sessions that list them.
+    /// Re-links live terminals to the sessions that list them. Before, each
+    /// session forgets the ids that are no terminal of its own any more:
+    /// they are given out again.
     pub fn relink_terminals(&self) {
+        let teammates = self.chats.get().map(|c| c.teammates_chats()).unwrap_or_default();
+        let live: BTreeMap<TerminalId, TerminalInfo> = self.terminals.list().into_iter().map(|i| (i.id, i)).collect();
+        let its_own = |s: &str, id: &TerminalId| {
+            live.get(id).is_some_and(|i| i.session_id.as_deref().map_or(i.design.is_none() && !teammates.contains_key(id), |of| of == s))
+        };
+        if self.state.lock().unwrap().sessions.iter().any(|s| s.terminals.iter().any(|id| !its_own(&s.id, id))) {
+            let forgot = self.mutate(|st| {
+                st.sessions.iter_mut().for_each(|s| s.terminals.retain(|id| its_own(&s.id, id)));
+                Ok(())
+            });
+            if let Err(e) = forgot {
+                tracing::warn!("the tabs that ended were not forgotten: {e:#}");
+            }
+        }
         let st = self.state.lock().unwrap();
         for s in &st.sessions {
             for id in &s.terminals {
@@ -8787,6 +8838,13 @@ done
     /// folders, its chats restored; `boot` for one started at system start,
     /// whose chats hold their messages until login (X113).
     async fn restarted(home: &Path, mgr: Arc<SessionManager>, chats: Arc<crate::chat::runtime::ChatManager>, boot: bool) -> (Arc<SessionManager>, Arc<crate::chat::runtime::ChatManager>) {
+        let (mgr, chats, restored) = started_again(home, mgr, chats, boot).await;
+        assert_eq!(restored, 1);
+        (mgr, chats)
+    }
+
+    /// [`restarted`], with how many chats were restored.
+    async fn started_again(home: &Path, mgr: Arc<SessionManager>, chats: Arc<crate::chat::runtime::ChatManager>, boot: bool) -> (Arc<SessionManager>, Arc<crate::chat::runtime::ChatManager>, usize) {
         chats.shutdown().await;
         drop(mgr);
         let terminals = TerminalManager::new(home.join("s2.sock"), crate::chat::runtime::tests::fake_claude_env(home));
@@ -8797,8 +8855,134 @@ done
         if boot {
             chats.wait_for_login();
         }
-        assert_eq!(chats.restore(), 1);
-        (mgr, chats)
+        let restored = chats.restore();
+        mgr.check_chat_records();
+        mgr.relink_terminals();
+        (mgr, chats, restored)
+    }
+
+    fn shell(m: &SessionManager) -> TerminalId {
+        m.terminals.create(TerminalCreate { cwd: "/tmp".into(), command: vec!["/bin/sleep".into(), "30".into()], ..Default::default() }).unwrap().id
+    }
+
+    /// X127, X145: chat records are checked at start. The daemon stopped
+    /// between a chat's end and its record's end: new terminals, which get
+    /// the ids again, are not the teammate's.
+    #[tokio::test]
+    async fn a_new_terminal_with_the_id_of_a_recorded_chat_is_not_the_teammates() {
+        let (repo, home, mgr, chats) = structured().await;
+        let (bob, c) = bob_and_his_channel(repo.path(), &mgr).await;
+        let own = mgr.teammate_chat(&bob.id, Path::new("/opt/moonlet")).unwrap();
+        post(&mgr, &c.id, "@Bob build it");
+        let chat = mgr.terminals.list().into_iter().find(|i| i.title == "Bob · #board-search").unwrap().id;
+        for id in [own, chat] {
+            mgr.terminals.kill(id, true).unwrap();
+        }
+        let (mgr, _chats, restored) = started_again(home.path(), mgr, chats, false).await;
+        assert_eq!(restored, 0);
+        let new = [shell(&mgr), shell(&mgr)];
+        assert_eq!(new, [own, chat]);
+        for id in new {
+            assert_eq!((mgr.teammate_of(id), mgr.chat_channel(id)), (None, None));
+        }
+        assert_eq!(mgr.list_team()[0].chat, None);
+    }
+
+    /// X127, X145: the same when the id is now a chat of another teammate's,
+    /// or one of the user's: each stays whose it is, and runs on.
+    #[tokio::test]
+    async fn a_record_that_names_another_ones_chat_is_dropped_and_that_chat_stays() {
+        let (repo, home, mgr, chats) = structured().await;
+        let bin = Path::new("/opt/moonlet");
+        let (bob, c) = bob_and_his_channel(repo.path(), &mgr).await;
+        let noa = mgr.hire_teammate(TeamHire { workspace: bob.workspace.clone(), name: "Noa".into(), role: "QA".into(), ..Default::default() }).unwrap();
+        let noas = mgr.teammate_chat(&noa.id, bin).unwrap();
+        let users = chats.create(crate::chat::runtime::ChatCreate { cwd: home.path().display().to_string(), agent: "claude".into(), name: "Mine".into(), title: Some("Mine".into()), ..Default::default() }).unwrap().id;
+        for (own, in_channel) in [(users, noas), (noas, users)] {
+            mgr.team.set_chat(&bob.id, Some(own)).unwrap();
+            mgr.team.set_channel_chat(&bob.id, &c.id, in_channel).unwrap();
+            mgr.check_chat_records();
+            assert_eq!(mgr.teammate_of(noas).map(|t| t.name), Some("Noa".to_string()));
+            assert_eq!((mgr.teammate_of(users), mgr.chat_channel(noas), mgr.chat_channel(users)), (None, None, None));
+            assert_eq!(chat_titles(&mgr), ["Mine", "Noa"]);
+        }
+        let (mgr, _chats, restored) = started_again(home.path(), mgr, chats, false).await;
+        assert_eq!((restored, chat_titles(&mgr)), (2, vec!["Mine".to_string(), "Noa".to_string()]));
+    }
+
+    /// X145: the daemon stopped as a teammate was taken out of a channel, or
+    /// the channel closed, before its chat there ended: the chat ends at
+    /// start, for good. Its one-to-one chat stays.
+    #[tokio::test]
+    async fn a_restored_chat_of_a_channel_its_teammate_is_not_in_ends_at_start() {
+        for closed in [false, true] {
+            let (repo, home, mgr, chats) = structured().await;
+            let (bob, c) = bob_and_his_channel(repo.path(), &mgr).await;
+            let own = mgr.teammate_chat(&bob.id, Path::new("/opt/moonlet")).unwrap();
+            post(&mgr, &c.id, "@Bob build it");
+            if closed {
+                mgr.channels.close(&c.id, 1, vec![]).unwrap();
+            } else {
+                mgr.channels.update(&c.id, None, None, Some(vec![])).unwrap();
+            }
+            let (mgr, chats, restored) = started_again(home.path(), mgr, chats, false).await;
+            assert_eq!((restored, chat_titles(&mgr)), (2, vec!["Bob".to_string()]), "closed: {closed}");
+            assert_eq!(mgr.teammate_of(own).map(|t| t.name), Some("Bob".to_string()));
+            let (_mgr, _chats, restored) = started_again(home.path(), mgr, chats, false).await;
+            assert_eq!(restored, 1);
+        }
+    }
+
+    /// X127: a chat the daemon started for a teammate and stopped before it
+    /// was recorded is nobody's: it ends at start.
+    #[tokio::test]
+    async fn a_teammates_chat_with_no_record_ends_at_start() {
+        let (repo, home, mgr, chats) = structured().await;
+        let (bob, c) = bob_and_his_channel(repo.path(), &mgr).await;
+        mgr.teammate_chat(&bob.id, Path::new("/opt/moonlet")).unwrap();
+        post(&mgr, &c.id, "@Bob build it");
+        mgr.team.set_chat(&bob.id, None).unwrap();
+        let (mgr, _chats, _) = started_again(home.path(), mgr, chats, false).await;
+        assert_eq!(chat_titles(&mgr), ["Bob · #board-search"]);
+    }
+
+    /// X127, X145: a teammate's chats that run keep their records over a
+    /// restart: a post and its page reach the same ones.
+    #[tokio::test]
+    async fn a_teammates_live_chats_keep_their_records_over_a_restart() {
+        let (repo, home, mgr, chats) = structured().await;
+        let bin = Path::new("/opt/moonlet");
+        let (bob, c) = bob_and_his_channel(repo.path(), &mgr).await;
+        let own = mgr.teammate_chat(&bob.id, bin).unwrap();
+        post(&mgr, &c.id, "@Bob build it");
+        let ids = |m: &SessionManager| m.terminals.list().into_iter().map(|i| i.id).collect::<Vec<_>>();
+        let before = ids(&mgr);
+        let (mgr, _chats, restored) = started_again(home.path(), mgr, chats, false).await;
+        assert_eq!(restored, 2);
+        assert_eq!(mgr.teammate_chat(&bob.id, bin).unwrap(), own);
+        post(&mgr, &c.id, "@Bob go on");
+        assert_eq!(ids(&mgr), before);
+        assert_eq!(before.iter().filter_map(|id| mgr.chat_channel(*id)).collect::<Vec<_>>(), [c.id]);
+    }
+
+    /// X60: a session's tab that had ended before the daemon stopped is not
+    /// brought back, and a new terminal with its id is not the session's.
+    #[tokio::test]
+    async fn a_new_terminal_with_the_id_of_a_sessions_ended_tab_is_not_the_sessions() {
+        let (repo, home, mgr, chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let s = mgr.create_session(new_session(&r.id, None)).await.unwrap();
+        let tab = shell(&mgr);
+        mgr.mutate(|st| {
+            let held = st.sessions.iter_mut().find(|o| o.id == s.id).unwrap();
+            (held.terminals, held.restore) = (vec![tab], vec![]);
+            Ok(())
+        })
+        .unwrap();
+        let (mgr, _chats, _) = started_again(home.path(), mgr, chats, false).await;
+        mgr.restore_after_restart();
+        while shell(&mgr) < tab {}
+        assert_eq!(mgr.list_sessions()[0].terminals, Vec::<TerminalId>::new());
     }
 
     /// X142 (Kevin a83, R3): a teammate's chat is started with the rules its

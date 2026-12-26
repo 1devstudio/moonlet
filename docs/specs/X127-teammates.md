@@ -31,6 +31,7 @@ Teammates
 - [ ] `team.let_go` removes the teammate from `team.list`. The sessions it started stay, as the user's.
 - [ ] Each of the three changes sends `team.changed` to every connected app.
 - [ ] Teammates outlive a daemon restart.
+- [x] **Chat records are checked at start.** Terminal ids are given out again after a restart, so before a daemon starts anything it checks that each chat a teammate is recorded with is that teammate's own, by the secret the chat was started with. A record of another's chat, or of none, is dropped; so is one of a channel (X145) the teammate is not in any more or that is closed, and of a teammate that does not run here. A chat started for a teammate that no record names then ends; the user's chats and terminals are left alone. A session forgets its ended tabs the same way. (`a_new_terminal_with_the_id_of_a_recorded_chat_is_not_the_teammates`, `a_record_that_names_another_ones_chat_is_dropped_and_that_chat_stays`, `a_restored_chat_of_a_channel_its_teammate_is_not_in_ends_at_start`, `a_teammates_chat_with_no_record_ends_at_start`, `a_teammates_live_chats_keep_their_records_over_a_restart`, `a_new_terminal_with_the_id_of_a_sessions_ended_tab_is_not_the_sessions` in `session.rs`; `a_terminal_opened_after_a_restart_is_never_taken_for_a_teammates_chat`, `a_channel_chat_goes_on_after_a_restart_and_after_an_upgrade` in `moonletd/tests/team.rs`)
 - [ ] Deleting or merging away a workspace lets go of its teammates.
 
 Chat

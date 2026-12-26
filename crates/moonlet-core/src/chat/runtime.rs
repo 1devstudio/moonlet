@@ -367,6 +367,13 @@ impl ChatManager {
         self.chats.lock().unwrap().contains_key(&id)
     }
 
+    /// The chats started for a teammate (X127), each with the secret it was
+    /// given: whose it is, as its id may have been another's before.
+    pub fn teammates_chats(&self) -> BTreeMap<TerminalId, String> {
+        let chats: Vec<Arc<Chat>> = self.chats.lock().unwrap().values().cloned().collect();
+        chats.into_iter().filter_map(|c| Some((c.id, c.inner.lock().unwrap().env.get(crate::team::TOKEN_ENV)?.clone()))).collect()
+    }
+
     /// The chat whose agent is one of `pids`: the chat a process was
     /// started from, given the process and its parents.
     pub fn chat_of_process(&self, pids: &[u32]) -> Option<TerminalId> {

@@ -536,6 +536,44 @@ async fn an_agent_being_ended_is_refused_while_its_daemon_is_upgraded() {
     assert_eq!(Agent::started(d.home.path()).len(), 1);
 }
 
+/// X127: chat records are checked at start. The daemon stopped between the
+/// end of Mira's chat and the end of its record: a terminal the user opens
+/// next has the chat's id, and is not hers.
+#[tokio::test]
+async fn a_terminal_opened_after_a_restart_is_never_taken_for_a_teammates_chat() {
+    let (mut d, ws) = with_callers().await;
+    let (_mira, agent) = mira_at_work(&d, &ws).await;
+    d.stop();
+    std::fs::remove_file(d.home.path().join(format!("chats/{}.json", agent.terminal))).unwrap();
+    d.restart().await;
+    let opened: TerminalInfo = d.call(methods::TERMINAL_CREATE, json!({"cwd": d.home.path()})).await;
+    assert_eq!(u64::from(opened.id), agent.terminal);
+    let team: Vec<Teammate> = d.call(methods::TEAM_LIST, json!({})).await;
+    assert_eq!(team[0].chat, None);
+}
+
+/// X127, X145: a channel chat keeps its record over a restart and a live
+/// upgrade: the next post naming its teammate goes to it.
+#[tokio::test]
+async fn a_channel_chat_goes_on_after_a_restart_and_after_an_upgrade() {
+    let (mut d, ws) = with_callers().await;
+    let (_bob, c, agent) = bob_in_a_channel(&d, &ws).await;
+    let ids = async |d: &Daemon| d.call::<Vec<TerminalInfo>>(methods::TERMINAL_LIST, json!({})).await.into_iter().map(|t| u64::from(t.id)).collect::<Vec<_>>();
+    d.restart().await;
+    let _: serde_json::Value = d.call(methods::CHANNEL_POST, json!({"id": c.id, "text": "@Bob go on"})).await;
+    assert_eq!(ids(&d).await, [agent.terminal]);
+
+    let old: serde_json::Value = d.call(methods::DAEMON_INFO, json!({})).await;
+    let _: bool = d.call(methods::DAEMON_UPGRADE, json!({"binary": env!("CARGO_BIN_EXE_moonletd")})).await;
+    within(Duration::from_secs(20), "the new daemon serving", || async {
+        let Ok(mut app) = moonlet_core::client::Client::connect_app(&d.socket, d.home.path()).await else { return false };
+        app.request::<_, serde_json::Value>(methods::DAEMON_INFO, ()).await.is_ok_and(|i| i["pid"] != old["pid"])
+    })
+    .await;
+    let _: serde_json::Value = d.call(methods::CHANNEL_POST, json!({"id": c.id, "text": "@Bob and ship it"})).await;
+    assert_eq!(ids(&d).await, [agent.terminal]);
+}
+
 /// X127: an agent being ended starts no session and lists none, with a
 /// teammate left on the team and with none.
 #[tokio::test]

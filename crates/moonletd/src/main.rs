@@ -367,6 +367,8 @@ fn run_daemon(
         if chats > 0 {
             tracing::info!(chats, "restored structured agent conversations");
         }
+        // Before anything is given a terminal's id (X127).
+        daemon.sessions.check_chat_records();
         // A daemon that crashed left its agents' processes and its terminals'
         // jobs running; after a handoff the terminals are this daemon's own,
         // and what the old one recorded stays recorded while it runs: jobs
