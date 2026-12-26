@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mentions, taskKeys, wakeLine, taskOwner } from "./channelWakes";
+import { mentions, taskKeys, wakeLine, wakeTargets, taskOwner } from "./channelWakes";
 
 const team: [string, string][] = [
   ["bob", "Bob"],
@@ -35,6 +35,9 @@ describe("whom a message wakes (X146, as X145)", () => {
     // A teammate at its limit or paused is named, not woken.
     const states = (id: string) => (id === "bob" ? "limit" : id === "dieter" ? "paused" : null);
     expect(wakeLine("@Bob @Noa @Dieter ship it", [], team, none, states)).toEqual({ text: "Wakes Noa · Bob is at its daily limit · Dieter is paused", hint: null });
+    // By id, for their marks beside the names.
+    expect(wakeTargets("@Bob @Noa @Dieter ship it", [], team, none, states)).toEqual({ woken: ["noa"], held: ["Bob is at its daily limit", "Dieter is paused"] });
+    expect(wakeTargets("Looks good", [], team, none, fine)).toEqual({ woken: [], held: [] });
     expect(wakeLine("ship it", ["bob"], team, none, states)).toEqual({ text: "Wakes nobody · Bob is at its daily limit", hint: null });
   });
 });

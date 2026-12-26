@@ -23,24 +23,26 @@ The Mac app shows the channels of X145: a Channels section in the sidebar, a cha
 
 **Sidebar**
 
-- [ ] A Channels section sits between Team and Work, with **+**. Each row: `#`, slug, its projects ("jaunt · reblnc"), the needs-you dot and the unread count; the selected row is marked. With no channel: "No channels yet." and **New channel**. (`lib/channels.test.ts` › row text and state)
+- [ ] A Channels section sits between Team and Work, with **+**. Each row: its state glyph, `#slug`, its projects ("jaunt · reblnc"), the needs-you dot and the unread count; the selected row is marked. With no channel: "No channels yet." and **New channel**. (`lib/channels.test.ts` › row text and state)
 - [ ] An archived channel stays dimmed for 7 days, then moves under "Archived (n)" at the end of the section, which opens the full list. (`archived rows move after 7 days`)
 - [ ] A session that belongs to a channel shows `#` on its row under its project, titled "in #<slug>". (`a channel's session row is marked`)
 
 **The channel pane**
 
-- [ ] The header: `#slug`, its projects, the task chip ("SAN-3 · In progress", when linked), the stacked marks of the channel's teammates, **Invite**, **Open on board**, **Close channel**. (`channels.e2e.ts`)
+- [ ] The header: `#slug`, its projects, the task chip ("SAN-3 · In progress", when linked), the stacked marks of the channel's teammates, **Invite**, what it spent today ("$3.40 today"), the button that hides or shows the right panel, and a ⋯ menu with **Rename** and **Close channel** (**Reopen** when archived). With the panel hidden, a bar under it sums up the goal, decisions, open questions and tasks. (`channels.e2e.ts`, `lib/channelPinned.test.ts`)
 - [ ] The feed: day dividers; each typed post with its author, type label and icon (never colour alone), time, text as Markdown, attachments, and its actions (an Ask's options and **Answer…**; a Blocker's options; a session permission's **Approve** / **Reject**; a proposed Decision's **Approve** / **Reject**). Answered items show the answer ("Answered: Keep history in git", "Approved by you · 11:02"). (`lib/channelFeed.test.ts`) It opens at its end, stays where the user reads as posts come, and **Show earlier posts** reads the 100 before. (`lib/channelCompose.test.ts`, `lib/channelStore.test.ts`)
+- [ ] A channel nobody has written in yet shows its goal, its teammates and that no one is woken. (`a channel nobody has written in yet`)
+- [ ] A permission request shows the whole command, in the channel and in the Inbox. (`lib/askText.test.ts`)
 - [ ] A run of side talk folds into "<n> messages between <A> and <B>" with their marks and time span; it opens in place, read only. (`side talk folds into one line`)
-- [ ] Filter chips All, Decisions, Asks, Blockers; "Side talk is folded" when filtered. (`filters`)
+- [ ] Filter chips All, Decisions, Asks, Blockers; with "Side talk is folded" beside them; they stay in view as the feed scrolls. (`filters`)
 - [ ] System posts: "N sessions running for this channel" with live rows and **Show in panel**; the runaway pause with **Stop** and **Let them continue**; "<name> is at its daily limit" with **Raise today's limit**; created, closed, reopened, left.
 - [ ] The composer: `@` opens the menu of the channel's teammates with each one's state ("working on 2 sessions", "resting"); a task key is accepted after a name. Under it, "Wakes <names>" lists whom the message wakes, worked out as X145 does, or "Wakes nobody" with the hint "Only @mentioned or assigned teammates wake up." Attach adds files (25 MB each, 10 a post). (`lib/channelWakes.test.ts`, `mentions`) What is typed stays with the channel until it is sent, and a message that could not be sent comes back. (`channels.e2e.ts` › keeps a message that is not sent while the Inbox is looked at, `lib/channelCompose.test.ts`)
 - [ ] The Agents strip above the composer shows which of the channel's teammates work, paused or at the limit.
 
 **The right panel**
 
-- [ ] Tabs **Channel**, **Sessions** (with a count), **Agents**, **Changes**. (`channels.e2e.ts`)
-- [ ] Channel: Goal (editable), Decisions (recorded), Open questions (with whom asked, **Answer**), Tasks ("4 of 7 done", each with key, owner, work state and board state), spend today. (`pinned groups`)
+- [ ] Above it **Open on board** (when a task is linked) and **Close channel**. Tabs **Channel**, **Sessions** (with a count), **Agents**, **Changes**. (`channels.e2e.ts`)
+- [ ] Channel: Goal (editable), Decisions (recorded), Open questions (with whom asked, **Answer**), Tasks ("4 of 7 done", each with key, owner, work state and board state; the finished ones fold under "<n> done"). (`pinned groups`, `lib/channelTasks.test.ts`)
 - [ ] Sessions: "<n> sessions in <n> projects · <n> teammates", by project, each with teammate, agent and model, task key, diff stat or "needs you", and an open arrow; opening one leaves the channel, Back returns.
 - [ ] A task opens its detail: board state and work state, owner, depends on and blocks, "Blocked: awaiting your approval" with **Approve** / **Reject**, description, **Open on board**.
 
@@ -48,9 +50,9 @@ The Mac app shows the channels of X145: a Channels section in the sidebar, a cha
 
 - [ ] New channel is built on the new-session Composer: the projects multiselect in the project button's place, **Link a task** (optional), the name where the branch row is, the goal as the prompt, **Invite teammates** (multiselect) and **Create channel**. A teammate that may work in none of the chosen projects is greyed with "Can't work in <projects>". The slug preview reads "Teammates see it as #<slug>". (`channels.e2e.ts` › creates a channel)
 - [ ] `@` in New channel's goal lists the teammates that may work in the chosen projects, the invited ones marked "invited"; picking one writes `@<name>` and invites it. Before a project is chosen it says "Pick a project first". Naming a teammate in the goal wakes nobody. Esc closes the menu, not the dialog, and so does leaving the goal. (`lib/channelMention.test.ts` › the @ menu in New channel's goal; `channels.e2e.ts` › @ in New channel's goal names a teammate and invites it)
-- [ ] **Invite** opens the same multiselect with the channel's teammates checked; unchecking removes one; **Hire a teammate…** opens Hire.
-- [ ] The channel's name and goal are edited from the header and the Channel tab.
-- [ ] **Close channel**: the wiki path of each project, the summary draft in an editor, **Rewrite with <teammate>**, **Save and archive** / **Cancel**. (`channels.e2e.ts` › closes a channel) It says which projects' wikis cannot keep the summary, and a draft that failed can be tried again, not saved. (`lib/channels.test.ts`)
+- [ ] **Invite** opens the same multiselect with the channel's teammates checked; unchecking removes one; **Hire a teammate…** opens Hire. ↵ picks nobody until a name is typed, and teammates checked one after the other all stay. (`lib/channelStore.test.ts`, `lib/menuNav.test.ts`)
+- [ ] The channel's name and goal are edited from the header's ⋯ menu and the Channel tab.
+- [ ] **Close channel**: the wiki path of each project, the summary draft in an editor with **Edit** and **Preview**, who wrote it, **Rewrite with <teammate>**, **Save and archive** / **Cancel**. (`channels.e2e.ts` › closes a channel) It says which projects' wikis cannot keep the summary, and a draft that failed can be tried again, not saved. (`lib/channels.test.ts`)
 - [ ] An archived channel: read-only feed, "Archived <date> · Summary in <paths>", **Open summary**, **Reopen**; no composer.
 
 **Inbox and the teammate chat**

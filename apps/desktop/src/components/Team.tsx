@@ -2,7 +2,7 @@
 // chat, the Hire dialog, and the line saying who started a session.
 import { createdCards } from "../lib/channels";
 import { channelsOf, openChannel, useChannels } from "../lib/channelStore";
-import { ChevronDown, ChevronRight, CircleDollarSign, MessageCircleQuestion, MoreHorizontal, Pause, Plus, Users } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleDollarSign, Hash, MessageCircleQuestion, MoreHorizontal, Pause, Plus, Users } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { chatKey, useChat } from "../lib/chat";
 import { cx } from "../lib/cx";
@@ -414,14 +414,17 @@ function TeammateCards({ host, t, onLimits }: { host: string; t: Teammate; onLim
     // At most 30% of the window, however many wait: they scroll.
     <div className="flex max-h-[30vh] shrink-0 flex-col gap-2 overflow-y-auto border-t border-border p-3">
       {created.map((c) => (
-        <div key={c.id} role="group" aria-label={c.title} className="flex items-start gap-3 rounded-[10px] border border-border bg-panel p-3">
-          <div className="flex min-w-0 flex-1 flex-col gap-1 ui-text-12 text-muted">
-            <span className="ui-text-13 font-medium text-fg">{c.title}</span>
-            <span>Projects: {c.projects}</span>
-            {c.teammates && <span>Teammates: {c.teammates}</span>}
-            {c.goal && <span className="whitespace-pre-wrap break-words">Goal: {c.goal}</span>}
+        <div key={c.id} role="group" aria-label={c.title} className="flex shrink-0 items-center gap-3 rounded-xl border border-border bg-panel px-3 py-2.5">
+          <span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center rounded-md bg-raised text-muted">
+            <Hash size={15} />
+          </span>
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="truncate ui-text-13 font-medium text-fg">{c.title}</span>
+            <span className="truncate ui-text-12 text-muted" title={c.goal}>
+              {[c.projects, c.teammates, c.goal].filter(Boolean).join(" · ")}
+            </span>
           </div>
-          <Button size="sm" onClick={() => void openChannel(host, c.id)}>
+          <Button size="sm" variant="primary" onClick={() => void openChannel(host, c.id)}>
             Open
           </Button>
         </div>

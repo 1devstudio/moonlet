@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pinnedGroups } from "./channelPinned";
+import { pinnedGroups, summaryBar } from "./channelPinned";
 import type { ChannelPinned, Post } from "./protocol";
 
 const post = (id: string, kind: Post["kind"], who: string | null, text: string, extra: Partial<Post> = {}): Post => ({
@@ -43,5 +43,12 @@ describe("a channel's pinned state (X146)", () => {
       { id: "a2", kind: "Ask", text: "Who owns the empty state?", line: "You asked", yours: false },
       { id: "a3", kind: "Ask", text: "Ready?", line: "You asked Noa", yours: false },
     ]);
+  });
+
+  it("the bar that stands in for the closed panel", () => {
+    const row = (key: string, state: "completed" | "claimed") => ({ id: `linear:acme ${key}`, key, title: key, state });
+    const pinned: ChannelPinned = { goal: " One wiki per project.\nRead first. ", decisions: [post("d1", "decision", "bob", "x"), post("d2", "decision", "bob", "y")], open: [post("a1", "ask", "bob", "?")], tasks: [row("SAN-1", "completed"), row("SAN-2", "claimed"), row("SAN-3", "claimed")] };
+    expect(summaryBar(pinned)).toEqual({ goal: "One wiki per project.", decisions: "2 decisions", open: "1 open question", tasks: "1/3 tasks" });
+    expect(summaryBar({ goal: "", decisions: [], open: [] })).toEqual({ goal: "No goal yet.", decisions: null, open: null, tasks: null });
   });
 });

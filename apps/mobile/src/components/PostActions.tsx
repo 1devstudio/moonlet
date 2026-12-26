@@ -6,7 +6,7 @@ import { postActions } from "@desktop/lib/channelFeed";
 import type { PermissionAsk, Post, PostKind } from "@desktop/lib/protocol";
 import { answerAsk, answerPost, decidePost } from "../lib/answers";
 import { useBusy } from "../lib/busy";
-import { askCommand } from "../lib/channelView";
+import { askText } from "@desktop/lib/askText";
 import { Btn } from "./ui";
 
 export const POST_ICON: Partial<Record<PostKind, ReactNode>> = {
@@ -71,7 +71,7 @@ export function AskActions({ host, terminal, ask, onOpen }: { host: string; term
   const answer = (d: "allow" | "deny") => void run(() => answerAsk(host, terminal, ask.id, d));
   return (
     <>
-      <code className="rounded-[10px] bg-raised px-3 py-2.5 font-mono text-[12.5px] break-all whitespace-pre-wrap">{askCommand(ask)}</code>
+      <code className="rounded-[10px] bg-raised px-3 py-2.5 font-mono text-[12.5px] break-all whitespace-pre-wrap">{askText(ask)}</code>
       {ask.reason && <span className="text-[13px] text-muted">{ask.reason}</span>}
       <div className="grid grid-cols-3 gap-2">
         <Btn tone="primary" disabled={busy} onClick={() => answer("allow")}>

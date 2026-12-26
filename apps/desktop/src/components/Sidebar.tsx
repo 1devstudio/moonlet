@@ -1147,7 +1147,7 @@ export function NavRow({ icon, label, active, onClick, hint, count, ...rest }: {
       <span className="flex w-4 justify-center">{icon}</span>
       {/* One line, cut short, whatever the font size (X94). */}
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      {!!count && <span className="shrink-0 rounded-full bg-hover px-1.5 ui-text-11.5 tabular-nums text-fg">{count}</span>}
+      {!!count && <span aria-label={`${count} need you`} className="min-w-5 shrink-0 rounded-full bg-blocked px-1.5 text-center ui-text-11 font-semibold leading-5 tabular-nums text-[#1a1208]">{count}</span>}
       {hint && (
         <span className="shrink-0">
           <Kbd>{hint}</Kbd>

@@ -78,3 +78,48 @@ export function postOutcome(p: Post, nameOf: (id: string) => string, time: (at: 
   if (d && d.state !== "proposed") return `${d.state === "recorded" ? "Approved" : "Rejected"} by you · ${time(d.at)}`;
   return null;
 }
+
+const list = (names: string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
+
+/** Under a Handoff: its tasks and who has them now; null when it names nobody. */
+export function handoffLine(p: Post, nameOf: (id: string) => string): { tasks: string; to: string } | null {
+  if (p.kind !== "handoff" || !p.to?.length) return null;
+  return { tasks: (p.task_keys ?? []).join(", "), to: `to ${list(p.to.map(nameOf))}` };
+}
+
+const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/** Rendered Markdown `html` with each @mention of `names` in its own span, except in code and links. */
+export function markMentions(html: string, names: readonly string[]): string {
+  if (names.length === 0) return html;
+  // Only A to Z match in any case, as `mentions` and the daemon compare.
+  const literal = (n: string) => escapeHtml(n).replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/[A-Za-z]/g, (c) => `[${c.toLowerCase()}${c.toUpperCase()}]`);
+  const any = [...names].sort((a, b) => b.length - a.length).map(literal);
+  const mention = new RegExp(`(?<![\\p{Alphabetic}\\p{N}_.@])@(?:${any.join("|")})(?![\\p{Alphabetic}\\p{N}_])`, "gu");
+  let inside = 0;
+  return html
+    // A tag ends at the > outside its quotes: WebKit before Safari 26 leaves
+    // < and > in an attribute as they are, and a span put there would end it.
+    .split(/(<(?:"[^"]*"|[^">])*>)/)
+    .map((part) => {
+      const tag = /^<(\/?)(?:code|pre|a)\b/i.exec(part);
+      if (tag) inside += tag[1] ? -1 : 1;
+      return part.startsWith("<") || inside > 0 ? part : part.replace(mention, '<span class="channel-mention">$&</span>');
+    })
+    .join("");
+}
+
+/** Whether nobody has written in a channel yet: `posts` holds all it has, and they are only moonlet's own lines. */
+export function justCreated(lastSeq: number, posts: readonly Post[]): boolean {
+  return posts.length === 0 ? lastSeq === 0 : posts[0].seq === 1 && posts.every((p) => p.kind === "system");
+}
+
+/** When something happened, as short as it can be said at `now`: a time today, a weekday this past week, else a date. */
+export function shortWhen(at: number, now: number, locale?: string): string {
+  const then = new Date(at);
+  if (then.toDateString() === new Date(now).toDateString()) return then.toLocaleTimeString(locale ?? [], { hour: "2-digit", minute: "2-digit" });
+  const week = new Date(now);
+  week.setHours(0, 0, 0, 0);
+  week.setDate(week.getDate() - 6);
+  return at >= week.getTime() ? then.toLocaleDateString(locale ?? [], { weekday: "short" }) : then.toLocaleDateString(locale ?? [], { day: "numeric", month: "short" });
+}

@@ -106,6 +106,8 @@ import { signInFor } from "../lib/profiles";
 import { addTab, tabOf } from "../lib/layout";
 import { type PlanView, planCardBelow, planLabels, planOnScreen, planView } from "../lib/plan";
 import { usePlanChat } from "../lib/usePlanChat";
+import { askText } from "../lib/askText";
+import { markMentions } from "../lib/channelFeed";
 import { AGENT_STATE, type AgentNote, type AgentRow, agentCount, agentMs, agentNotes, agentRows, askerName, clock, hasRunningAgents, launchedRows, notesByBlock } from "../lib/subagents";
 import { uiScale } from "../lib/uiScale";
 import { useNow } from "../lib/useNow";
@@ -159,9 +161,12 @@ export function useProjectFiles(host: string, root: string, reloadWhen: unknown)
 }
 
 /** Chat Markdown, rendered as its `kind` says (`renderChatMarkdownAs`); a task, user message or brief also gets its own size and colours (`.task-md`, `.user-md`, `.brief-md`). */
-export const Markdown = memo(function Markdown({ text, kind = "chat" }: { text: string; kind?: ChatMarkdownKind }) {
+export const Markdown = memo(function Markdown({ text, kind = "chat", mentions }: { text: string; kind?: ChatMarkdownKind; /** Names to mark where the text @mentions them (X146); the same array every render. */ mentions?: readonly string[] }) {
   const files = useContext(FileLinks);
-  const html = useMemo(() => renderChatMarkdownAs(text, kind, files?.exists), [text, kind, files?.exists]);
+  const html = useMemo(() => {
+    const clean = renderChatMarkdownAs(text, kind, files?.exists);
+    return mentions ? markMentions(clean, mentions) : clean;
+  }, [text, kind, files?.exists, mentions]);
   const [link, setLink] = useState<{ url: string; rect: DOMRect } | null>(null);
   const hideTimer = useRef<number>(undefined);
   const keep = () => window.clearTimeout(hideTimer.current);
@@ -572,7 +577,7 @@ export function PermissionCard({ ask, cwd, agent, approval, onAnswer }: { ask: P
       </div>
       <div className="mb-2 flex min-w-0 items-start gap-2 rounded-md bg-[#141414] px-2.5 py-2">
         <Icon size={14} className="mt-[2px] shrink-0 text-muted" />
-        <code className="selectable min-w-0 whitespace-pre-wrap break-all font-mono ui-text-12.5 text-fg">{rel(ask.summary, cwd) || ask.tool}</code>
+        <code className="selectable min-w-0 whitespace-pre-wrap break-all font-mono ui-text-12.5 text-fg">{rel(askText(ask), cwd) || ask.tool}</code>
       </div>
       {ask.diff && (
         <div className="mb-2">

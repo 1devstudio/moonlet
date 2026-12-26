@@ -1,6 +1,6 @@
 // Channels (X146): the sidebar's Channels section, between Team and the
 // workspace's sections.
-import { ArrowLeft, CheckCheck, ChevronDown, ChevronRight, CornerDownLeft, Hash, Pencil, Plus, UserPlus, X } from "lucide-react";
+import { ArrowLeft, CheckCheck, ChevronDown, ChevronRight, CornerDownLeft, FileText, Hash, Pencil, Plus, UserPlus, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { type ChannelForm, channelRowView, channelSessionMark, channelSlug, closeView, createParams, inviteMenu, named, sidebarChannels } from "../lib/channels";
 import { channelsOf, closeChannel, createChannel, summaryDraft, markChannelRead, openChannel, renameChannel, useChannels } from "../lib/channelStore";
@@ -14,11 +14,14 @@ import { workspaceProjects } from "../lib/team";
 import { composerPick } from "../lib/workspaces";
 import type { TaskStart } from "../lib/tasks";
 import { teamOf, useTeam } from "../lib/teamStore";
+import { Markdown } from "./AgentView";
+import { mateItems } from "./ChannelPost";
 import { ContextMenu, Menu, type MenuItem } from "./Menu";
 import { MentionMenu } from "./MentionMenu";
+import { Segmented } from "./settings/controls";
 import { InlineInput, ProjectMark } from "./Sidebar";
 import { TaskSlot } from "./TaskSlot";
-import { Button, Dialog, IconButton, inputCls } from "./ui";
+import { Button, Dialog, IconButton, inputCls, StateGlyph } from "./ui";
 import { WorkspaceMark } from "./WorkspaceSwitcher";
 
 /** The Channels section: the shown workspace's channels, archived ones
@@ -64,8 +67,8 @@ export function ChannelsSection() {
           setMenu({ at: { x: e.clientX, y: e.clientY }, row: r });
         }}
       >
-        <span className="flex w-[18px] shrink-0 justify-center text-faint">
-          <Hash size={14} />
+        <span className="flex w-[18px] shrink-0 justify-center">
+          <StateGlyph state={v.glyph} size={15} />
         </span>
         {renaming === r.id ? (
           <InlineInput
@@ -78,11 +81,13 @@ export function ChannelsSection() {
         ) : (
           <>
             <span className={cx("min-w-0 flex-1 truncate ui-text-14", v.selected || v.unread ? "text-fg" : "text-[#cfcfcf]", v.unread > 0 && "font-semibold")}>
-              {r.slug} {v.projects && <span className="ui-text-11.5 font-normal text-faint">{v.projects}</span>}
+              <span aria-hidden="true" className="mr-0.5 font-normal text-faint">#</span>
+              {r.slug}
             </span>
-            {v.needsYou && <span role="img" aria-label="Needs you" title="Needs you" className="h-1.5 w-1.5 shrink-0 rounded-full bg-blocked" />}
+            {v.projects && <span className="max-w-[45%] shrink-0 truncate ui-text-11.5 text-muted">{v.projects}</span>}
+            {v.needsYou && <span role="img" aria-label="Needs you" title="Needs you" className="h-2 w-2 shrink-0 rounded-full bg-blocked" />}
             {v.unread > 0 && (
-              <span aria-label={`${v.unread} unread`} className="shrink-0 ui-text-11.5 text-muted">
+              <span aria-label={`${v.unread} unread`} className="min-w-4 shrink-0 rounded-full bg-raised px-1 text-center ui-text-11 tabular-nums text-fg">
                 {v.unread}
               </span>
             )}
@@ -229,15 +234,7 @@ export function NewChannelDialog({ host, workspace }: { host: string; workspace:
     keepOpen: true,
     onSelect: () => setForm((f) => ({ ...f, projects: toggle(f.projects, p.id) })),
   }));
-  const mateItems: MenuItem[] = named(options, mateQuery).map((t) => ({
-    label: t.name,
-    icon: <WorkspaceMark name={t.name} color={mate(t.id)?.color ?? "blue"} size={18} />,
-    aside: <span className="max-w-[60%] shrink-0 truncate ui-text-11.5 text-faint">{t.why ?? mate(t.id)?.role}</span>,
-    checked: t.checked && !t.why,
-    disabled: t.why ?? undefined,
-    keepOpen: true,
-    onSelect: () => setForm((f) => ({ ...f, teammates: toggle(f.teammates, t.id) })),
-  }));
+  const invitees = mateItems(team, named(options, mateQuery), (id) => setForm((f) => ({ ...f, teammates: toggle(f.teammates, id) })));
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col items-center bg-black/60 pt-[12vh]" onMouseDown={close}>
@@ -277,7 +274,7 @@ export function NewChannelDialog({ host, workspace }: { host: string; workspace:
         <div className="relative flex min-h-[168px] flex-col px-6 pb-2 pt-4">
           {mentions && (
             <div className="absolute inset-x-6 top-full z-30">
-              <MentionMenu id="goal-mentions" label="Teammates" rows={mentions.rows} note={mentions.note} sel={mentionSel} onSel={setMentionSel} onPick={mention} className="top-0" />
+              <MentionMenu id="goal-mentions" label="Teammates" team={team} hint="mention and invite" rows={mentions.rows} note={mentions.note} sel={mentionSel} onSel={setMentionSel} onPick={mention} className="top-0" />
             </div>
           )}
           <textarea
@@ -304,7 +301,7 @@ export function NewChannelDialog({ host, workspace }: { host: string; workspace:
         </div>
         <div className="flex items-center gap-2.5 px-5 pb-4">
           <Menu
-            items={mateItems.length ? mateItems : [{ kind: "label", label: !form.projects.length ? "Pick a project first" : options.length ? "No teammate matches" : "No teammates yet" }]}
+            items={invitees.length ? invitees : [{ kind: "label", label: !form.projects.length ? "Pick a project first" : options.length ? "No teammate matches" : "No teammates yet" }]}
             width={336}
             side="top"
             search={{ placeholder: "Find a teammate", query: mateQuery, onQuery: setMateQuery }}
@@ -357,6 +354,11 @@ export function NewChannelDialog({ host, workspace }: { host: string; workspace:
   );
 }
 
+const SUMMARY_VIEWS = [
+  { id: "edit", label: "Edit" },
+  { id: "preview", label: "Preview" },
+] as const;
+
 /** Close channel (X146): the summary moonlet drafted, editable or rewritten by a teammate, saved to each project's wiki before the channel is archived. */
 export function CloseChannelDialog({ host, id }: { host: string; id: string }) {
   const close = () => useStore.setState({ dialog: null });
@@ -365,12 +367,15 @@ export function CloseChannelDialog({ host, id }: { host: string; id: string }) {
   const team = useTeam((s) => teamOf(s, host));
   const [summary, setSummary] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>("Drafting the summary…");
+  const [shownAs, setShownAs] = useState<"edit" | "preview">("edit");
+  const [writer, setWriter] = useState("moonlet");
   const draft = () => {
     setBusy("Drafting the summary…");
     // Null when it failed: nothing to save yet, and an empty page would
     // replace the one there.
     void summaryDraft(host, id).then((d) => {
       setSummary(d);
+      setWriter("moonlet");
       setBusy(null);
     });
   };
@@ -380,7 +385,10 @@ export function CloseChannelDialog({ host, id }: { host: string; id: string }) {
   const rewrite = async (mate: { id: string; name: string }) => {
     setBusy(`${mate.name} is rewriting it…`);
     const d = await summaryDraft(host, id, mate.id);
-    if (d !== null) setSummary(d);
+    if (d !== null) {
+      setSummary(d);
+      setWriter(mate.name);
+    }
     setBusy(null);
   };
   const save = async () => {
@@ -406,8 +414,41 @@ export function CloseChannelDialog({ host, id }: { host: string; id: string }) {
         </>
       }
     >
-      <p className="mb-2 ui-text-12 text-muted">{view.paths.length ? <>The summary is saved to {view.paths.map((path, i) => <span key={path}>{i > 0 && ", "}<code className="text-fg">{path}</code></span>)}.</> : null} {view.taken} {view.unkept} Then the channel is archived: its teammates' channel chats end and nobody is woken.</p>
-      <textarea aria-label="Summary" rows={14} className={cx(inputCls, "resize-none font-mono ui-text-12")} value={summary ?? ""} disabled={summary === null || busy !== null} onChange={(e) => setSummary(e.target.value)} />
+      <div className="mb-3 flex flex-col gap-3">
+        <p className="ui-text-12.5 text-muted">Teammates leave the channel and it turns read-only. The summary stays where they look first.</p>
+        {view.paths.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 ui-text-12.5 text-muted">
+            <FileText size={13} className="shrink-0" />
+            {view.paths.length > 1 ? "Saved to each project's wiki:" : "Saved to the project's wiki:"}
+            {view.paths.map((path) => (
+              <code key={path} className="font-mono ui-text-12 text-fg">
+                {path}
+              </code>
+            ))}
+          </div>
+        )}
+        {(view.taken || view.unkept) && (
+          <p className="ui-text-12 text-faint">
+            {view.taken} {view.unkept && <span className="text-blocked">{view.unkept}</span>}
+          </p>
+        )}
+        <div className="flex items-center gap-3">
+          <Segmented label="Summary view" value={shownAs} options={SUMMARY_VIEWS} onChange={setShownAs} />
+          {summary !== null && (
+            <span className="flex min-w-0 items-center gap-1.5 ui-text-12 text-faint">
+              <Pencil size={12} className="shrink-0" />
+              Written by {writer} from the channel. Edit before saving.
+            </span>
+          )}
+        </div>
+      </div>
+      {shownAs === "preview" ? (
+        <div aria-label="Summary preview" className="h-[336px] overflow-y-auto rounded-md border border-border-strong bg-panel-2 px-3 py-2 ui-text-13">
+          <Markdown text={summary ?? ""} />
+        </div>
+      ) : (
+        <textarea aria-label="Summary" className={cx(inputCls, "h-[336px] resize-none font-mono ui-text-12 leading-normal")} value={summary ?? ""} disabled={summary === null || busy !== null} onChange={(e) => setSummary(e.target.value)} />
+      )}
       {summary === null && busy === null && (
         <div className="mt-2 flex items-center gap-2 ui-text-12 text-muted">
           The summary could not be drafted.

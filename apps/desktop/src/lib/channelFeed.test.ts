@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { feedItems, filterNote, foldLabel, postActions, postOutcome } from "./channelFeed";
+import { feedItems, filterNote, foldLabel, handoffLine, justCreated, markMentions, postActions, postOutcome, shortWhen } from "./channelFeed";
 import type { Post } from "./protocol";
 
 const post = (seq: number, kind: Post["kind"], who: string | null, at: number): Post => ({
@@ -61,5 +61,51 @@ describe("a channel's feed (X146)", () => {
     expect(postOutcome({ ...proposed, decision: { state: "recorded", by: { kind: "user" }, at: 39_720_000 } }, nameOf, time)).toBe("Approved by you · 11:02");
     expect(postOutcome({ ...proposed, decision: { state: "rejected", by: { kind: "user" }, at: 39_720_000 } }, nameOf, time)).toBe("Rejected by you · 11:02");
     expect(postOutcome(proposed, nameOf, time)).toBeNull();
+  });
+
+  it("a Handoff names its tasks and who has them now", () => {
+    const handoff: Post = { ...post(10, "handoff", "ida", 100), to: ["bob", "noa"], task_keys: ["SAN-14", "SAN-16"] };
+    expect(handoffLine(handoff, nameOf)).toEqual({ tasks: "SAN-14, SAN-16", to: "to Bob and Noa" });
+    expect(handoffLine({ ...handoff, task_keys: [] }, nameOf)).toEqual({ tasks: "", to: "to Bob and Noa" });
+    // Handed to nobody, or no Handoff.
+    expect(handoffLine({ ...handoff, to: [] }, nameOf)).toBeNull();
+    expect(handoffLine({ ...handoff, kind: "message" }, nameOf)).toBeNull();
+  });
+
+  it("the channel's teammates stand out where a post @mentions them", () => {
+    expect(markMentions("<p>Nice. @Bob and @noa, not @Bobby or me@Bob.</p>", ["Bob", "Noa"])).toBe('<p>Nice. <span class="channel-mention">@Bob</span> and <span class="channel-mention">@noa</span>, not @Bobby or me@Bob.</p>');
+    // Never inside code, a link or a tag.
+    expect(markMentions('<p><code>@Bob</code> <a href="x@Bob" title="@Bob">see @Bob</a></p>', ["Bob"])).toBe('<p><code>@Bob</code> <a href="x@Bob" title="@Bob">see @Bob</a></p>');
+    // The longest name wins, and a name's own signs are only text.
+    expect(markMentions("<p>@Bob Lee @C.</p>", ["Bob", "Bob Lee", "C."])).toBe('<p><span class="channel-mention">@Bob Lee</span> <span class="channel-mention">@C.</span></p>');
+    expect(markMentions("<p>@Bob</p>", [])).toBe("<p>@Bob</p>");
+    // Only A to Z match in any case, as the daemon compares.
+    expect(markMentions("<p>@émile @Émile @ÉMILE</p>", ["Émile"])).toBe('<p>@émile <span class="channel-mention">@Émile</span> <span class="channel-mention">@ÉMILE</span></p>');
+  });
+
+  it("never writes into a tag whose title holds < and >", () => {
+    // WebKit before Safari 26 leaves them as they are in an attribute.
+    const link = '<p><a href="https://x.y" title="></a> @Bob <img src=x onerror=alert(1)>">a link</a></p>';
+    expect(markMentions(link, ["Bob"])).toBe(link);
+    expect(markMentions(`${link}<p>@Bob</p>`, ["Bob"])).toBe(`${link}<p><span class="channel-mention">@Bob</span></p>`);
+  });
+
+  it("a channel nobody has written in yet", () => {
+    const notice = { ...post(1, "system", null, 1), author: { kind: "moonlet" } } as Post;
+    expect(justCreated(0, [])).toBe(true);
+    expect(justCreated(1, [notice])).toBe(true);
+    // Not read yet, written in, or only its latest notices are read.
+    expect(justCreated(4, [])).toBe(false);
+    expect(justCreated(2, [notice, post(2, "message", null, 2)])).toBe(false);
+    expect(justCreated(140, [{ ...notice, seq: 140 }])).toBe(false);
+  });
+
+  it("when something happened, as short as it can be said", () => {
+    const now = new Date(2026, 11, 23, 15, 0).getTime();
+    const said = (...at: [number, number, number, number, number]) => shortWhen(new Date(...at).getTime(), now, "en-GB");
+    expect(said(2026, 11, 23, 10, 12)).toBe("10:12");
+    expect(said(2026, 11, 22, 23, 59)).toBe("Tue");
+    expect(said(2026, 11, 17, 0, 1)).toBe("Thu");
+    expect(said(2026, 11, 16, 23, 59)).toBe("16 Dec");
   });
 });
