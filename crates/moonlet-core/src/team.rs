@@ -818,6 +818,7 @@ impl Team {
     /// no other host makes (X127). When each last ran stays.
     pub fn renumber_routines(&self, workspaces: &std::collections::BTreeSet<String>, mut new_id: impl FnMut() -> String) -> Result<()> {
         let mut saved = self.saved.lock().unwrap();
+        let before = saved.clone();
         let mut any = false;
         for t in saved.teammates.iter_mut().filter(|t| workspaces.contains(&t.workspace)) {
             for r in t.routines.iter_mut().filter(|r| counted_here(&r.id)) {
@@ -826,7 +827,7 @@ impl Team {
             }
         }
         if any {
-            self.save(&saved)?;
+            self.save_or(&mut saved, before)?;
         }
         Ok(())
     }
@@ -920,6 +921,12 @@ impl Team {
     /// Whether the last team from the log could not be saved.
     pub fn is_unsaved(&self) -> bool {
         self.saved.lock().unwrap().unsaved.is_some()
+    }
+
+    /// The team of a workspace could not be taken from the log: it is again
+    /// later ([`Self::is_unsaved`]), and until then `left` run here no more.
+    pub fn take_again(&self, left: Vec<String>) {
+        self.saved.lock().unwrap().unsaved.get_or_insert_default().extend(left);
     }
 
     /// Whether teammate `id` was to leave this host by a team that could

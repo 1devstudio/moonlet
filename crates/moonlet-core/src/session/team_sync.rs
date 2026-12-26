@@ -75,6 +75,7 @@ impl SessionManager {
                 synced.retain(|ws| !newly.contains(ws));
             }
         }
+        let untaken = |ws: &String| newly.contains(ws) && !synced.contains(ws);
         let team = self.team_on_log();
         let projects = crate::team::project_keys(&self.state.lock().unwrap().projects);
         let names = self.member_names();
@@ -113,8 +114,12 @@ impl SessionManager {
         // One this host has as its own leaves too once the log says it was let
         // go or moved, though this host never heard that team sync was on.
         let elsewhere = |t: &Teammate| team.teammates.iter().any(|l| l.id == t.id && l.home_epoch > 1 && l.home.as_ref() != Some(&me));
-        let gone: Vec<String> = before.iter().map(|(t, _)| t).filter(|t| !was.contains(&t.workspace) && turned_off(&t.workspace) && (self.let_go_on_account(&t.id) || elsewhere(t))).map(|t| t.id.clone()).collect();
-        let leaving = self.team.leaving(&synced, &rows, &gone, &me);
+        let left_since = |of: &dyn Fn(&String) -> bool| before.iter().map(|(t, _)| t).filter(|t| !was.contains(&t.workspace) && of(&t.workspace) && (self.let_go_on_account(&t.id) || elsewhere(t))).map(|t| t.id.clone()).collect::<Vec<_>>();
+        let gone = left_since(&turned_off);
+        // Its edits are not on the log yet: it stays listed, and is taken again.
+        let waiting = newly.iter().any(untaken).then(|| left_since(&untaken));
+        let mut leaving = self.team.leaving(&synced, &rows, &gone, &me);
+        leaving.extend(waiting.iter().flatten().cloned());
         let ended: Vec<TerminalId> = before.iter().filter(|(t, _)| leaving.contains(&t.id)).flat_map(|(_, chats)| chats.clone()).collect();
         if let Some(chats) = self.chats.get().filter(|_| !ended.is_empty()) {
             // What they cost until now stays the channel's.
@@ -125,7 +130,9 @@ impl SessionManager {
         for t in before.iter().map(|(t, _)| t).filter(|t| leaving.contains(&t.id) && self.let_go_on_account(&t.id)) {
             self.leave_channels(t);
         }
-        match self.team.adopt(synced, rows, &gone, stamps, &me) {
+        let adopted = self.team.adopt(synced, rows, &gone, stamps, &me);
+        waiting.into_iter().for_each(|ids| self.team.take_again(ids));
+        match adopted {
             Ok(changed) => changed.then_some((before, me)),
             Err(e) => {
                 tracing::warn!("the team from the account is not saved: {e:#}");
@@ -1611,6 +1618,34 @@ mod tests {
             assert_eq!(titles(&h.book), Vec::<String>::new());
             assert_eq!(runs(&h, &noa.id), ["book"]);
         }
+    }
+
+    /// X127: a teammate that moved away does not run on the old home either
+    /// while that host cannot save what it needs to take the team, here a new
+    /// id for a routine made while team sync was off. Its chat ends, its own
+    /// edits stay, and once the team can be saved it is taken by itself.
+    #[tokio::test]
+    async fn a_teammate_that_moved_does_not_run_on_a_host_that_cannot_take_the_team_yet() {
+        let (h, mira, _chat, _chats) = running_on_book().await;
+        switch(&h, false);
+        h.sync();
+        h.book.update_teammate(TeamUpdate { id: mira.id.clone(), instructions: Some("Review every PR.".into()), routine: Some(routine("Retro", "16:00")), ..Default::default() }, Path::new("/opt/moonlet")).unwrap();
+        switch(&h, true);
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        link(&h, &h.air);
+        h.air.confirm_teammate_home(&mira.id, 2).unwrap();
+        let blocked = not_saved(&h, 1);
+        h.sync();
+        assert_eq!((runs(&h, &mira.id), titles(&h.book)), (vec!["air"], vec![]));
+        assert_eq!(h.book.teammate_chat(&mira.id, Path::new("/opt/moonlet")).unwrap_err().to_string(), "Mira does not run on this Mac any more");
+        drop(blocked);
+        h.book.save_team_again();
+        h.sync();
+        for m in h.all() {
+            let t = m.list_team().remove(0);
+            assert_eq!((t.home.as_deref(), t.instructions.as_str(), t.routines.len()), (Some("air"), "Review every PR.", 1));
+        }
+        assert_eq!(runs(&h, &mira.id), ["air"]);
     }
 
     /// X127: a team that could not be saved is taken again without offering
