@@ -327,13 +327,17 @@ pub fn check_shaped(m: Manifest, shape: &Shape, is_file: impl Fn(&str) -> bool) 
     if !m.iter().all(|(path, v)| v.of.as_ref().is_none_or(|a| of_a_page(path, &a.page))) {
         return Err(Refused::NotAFile);
     }
-    if shape.folds_case {
-        let mut folded = BTreeSet::new();
-        if !m.keys().all(|path| folded.insert(path.to_ascii_lowercase())) {
-            return Err(Refused::Folded);
-        }
+    if shape.folds_case && folded(&m) {
+        return Err(Refused::Folded);
     }
     Ok(Checked(m))
+}
+
+/// Whether two files of `m` differ only in letter case. A deleted one is
+/// no file: it stays beside its new name when it was renamed.
+fn folded(m: &Manifest) -> bool {
+    let mut names = BTreeSet::new();
+    !m.iter().filter(|(_, v)| v.blob.is_some()).all(|(path, _)| names.insert(path.to_ascii_lowercase()))
 }
 
 /// The blobs `m` names that `have` says this host lacks, each once.
@@ -501,7 +505,9 @@ pub fn offer(head: &mut Head, offered: &Checked, from: &str, members: &BTreeSet<
 /// instead: `merge(path, kept, lost)` gives the blob of the two merged, or
 /// `None` to set the lost one aside as usual. A merged version is the
 /// central host's, stamped by its clock on top of the one kept. The head
-/// is held to the folder's `shape`.
+/// is held to the folder's `shape`: where that ignores letter case, a file
+/// offered under another spelling of one the head has meets it as a change
+/// of it.
 #[allow(clippy::too_many_arguments)]
 pub fn offer_merging(head: &mut Head, offered: &Checked, shape: &Shape, from: &str, members: &BTreeSet<String>, clock: &mut Log, now_ms: u64, merge: &mut dyn FnMut(&str, &Version, &Version) -> Option<Blob>) -> Result<Merged, Refused> {
     let dropped = screen(head, offered, from, members, now_ms)?;
@@ -515,16 +521,21 @@ pub fn offer_merging(head: &mut Head, offered: &Checked, shape: &Shape, from: &s
     // head past the limit leaves it as it was.
     let before = head.clone();
     let merged = take_offer(head, offered, shape, &dropped, clock, now_ms, merge);
-    if head.files.len() > shape.max_files {
-        *head = before;
-        return Err(Refused::TooMany);
-    }
-    Ok(merged)
+    let refused = match () {
+        _ if head.files.len() > shape.max_files => Refused::TooMany,
+        _ if shape.folds_case && folded(&head.files) => Refused::Folded,
+        _ => return Ok(merged),
+    };
+    *head = before;
+    Err(refused)
 }
 
 fn take_offer(head: &mut Head, offered: &Checked, shape: &Shape, dropped: &BTreeSet<String>, clock: &mut Log, now_ms: u64, merge: &mut dyn FnMut(&str, &Version, &Version) -> Option<Blob>) -> Merged {
     let mut merged = Merged::default();
-    for (path, o) in &offered.0 {
+    // The deletes first: a file renamed to another letter case leaves its
+    // old name before the new one is looked at.
+    let (deletes, files): (Vec<_>, Vec<_>) = offered.0.iter().partition(|(_, v)| v.blob.is_none());
+    for (path, o) in deletes.into_iter().chain(files) {
         if dropped.contains(path) {
             merged.dropped.push((path.clone(), o.stamp.clone()));
             continue;
@@ -533,6 +544,11 @@ fn take_offer(head: &mut Head, offered: &Checked, shape: &Shape, dropped: &BTree
         if current == Some(o) || head.seen.contains(&o.stamp) {
             continue;
         }
+        // A name the head has in another letter case is that file, changed
+        // on two hosts at once: one name stays, and neither text is lost.
+        let spelled = head.files.iter().find(|(p, v)| shape.folds_case && o.blob.is_some() && v.blob.is_some() && *p != path && p.eq_ignore_ascii_case(path));
+        let path = &spelled.map_or_else(|| path.clone(), |(p, _)| p.clone());
+        let current = head.files.get(path);
         let mut o = o.clone();
         let offered_as = o.stamp.clone();
         if o.stamp.ms > now_ms.saturating_add(FUTURE_MS) {

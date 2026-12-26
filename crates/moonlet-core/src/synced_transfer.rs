@@ -458,7 +458,15 @@ pub fn write_taken(store: &Store, place: &dyn FolderDisk, disk: &Disk, taken: &T
     // skipped, and the round goes on.
     let mut skipped = BTreeSet::new();
     let mut shown = vec![];
-    for (path, v) in taken.files.iter().filter(|(path, _)| known(path)) {
+    // What goes is removed first: on a disk that ignores letter case, a
+    // file's new spelling cannot be written while its old one is there.
+    for path in taken.left_out.iter().filter(|p| known(p) && !stays(store.kind(), taken, p) && as_read(p)) {
+        if place.remove(path).is_err() {
+            skipped.insert(path.clone());
+        }
+    }
+    let (gone, files): (Vec<_>, Vec<_>) = taken.files.iter().filter(|(path, _)| known(path)).partition(|(_, v)| v.blob.is_none());
+    for (path, v) in gone.into_iter().chain(files) {
         let lines = want.get(path);
         let done = match v.blob {
             Some(b) if disk.get(path) != Some(&b) && as_read(path) => blob(&b).and_then(|bytes| {
@@ -489,11 +497,6 @@ pub fn write_taken(store: &Store, place: &dyn FolderDisk, disk: &Disk, taken: &T
         }
     }
     seen.shown.extend(shown);
-    for path in taken.left_out.iter().filter(|p| known(p) && !stays(store.kind(), taken, p) && as_read(p)) {
-        if place.remove(path).is_err() {
-            skipped.insert(path.clone());
-        }
-    }
     Ok(skipped)
 }
 

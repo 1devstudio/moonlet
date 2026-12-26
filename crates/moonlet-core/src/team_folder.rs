@@ -348,6 +348,10 @@ impl crate::synced_disk::FolderDisk for TeamDisk<'_> {
             return Err(refused());
         }
         let file = crate::team_memory::confined(self.root, &self.rel(path)).map_err(|_| refused())?;
+        // On a disk that ignores letter case, another spelling's file.
+        if std::fs::canonicalize(&file).is_ok_and(|there| there.file_name() != file.file_name()) {
+            return Ok(());
+        }
         match std::fs::symlink_metadata(&file) {
             Ok(m) if m.is_file() => std::fs::remove_file(&file).map_err(|_| refused()),
             _ => Ok(()),
@@ -954,6 +958,74 @@ mod tests {
                 assert_eq!(host.read(&a).as_deref(), Some("before the move\n"));
                 assert_eq!(host.read(&b).as_deref(), Some("air's\n"));
             }
+        }
+
+        /// The names in [`ID`]'s `notes/` on `h`, as its disk spells them.
+        fn notes_on(h: &Host) -> Vec<String> {
+            let mut all: Vec<String> = std::fs::read_dir(h.root().join(ID).join("notes")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            all.sort();
+            all
+        }
+
+        /// X127: one member has `Plan.md` in the head, another offers a
+        /// `plan.md` of its own: they are one file changed on two hosts, so
+        /// the head keeps one name with the later text and sets the other
+        /// text aside. Every round after goes through, on both.
+        #[test]
+        fn two_spellings_of_one_name_met_at_once_are_one_file_in_the_head() {
+            let mut c = Central::new();
+            let mut book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+            let mut air = Host::new("air.cccccc", authors("air", "air", &["book", "air"]));
+            let at = now();
+            book.write(&note("Plan.md"), "from the book\n");
+            book.round_at(&mut c, at).unwrap();
+            // Its home is the Air now, which has not taken the head yet.
+            (c.authors, book.authors) = (authors("mini", "air", &["book", "air"]), authors("book", "air", &["book", "air"]));
+            air.write(&note("plan.md"), "from the air\n");
+            air.round_at(&mut c, at + 1_000).unwrap();
+            for n in 2..4 {
+                book.round_at(&mut c, at + n * 1_000).unwrap();
+                air.round_at(&mut c, at + n * 1_000 + 500).unwrap();
+            }
+            for h in [&book, &air] {
+                assert_eq!(notes_on(h), ["Plan.md"]);
+                assert!(h.read(&note("Plan.md")).unwrap().ends_with("from the air\n"));
+                let aside: Vec<_> = std::fs::read_dir(h.root().join(ID).join("conflicts")).unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect();
+                assert_eq!(aside, ["from the book\n"]);
+            }
+        }
+
+        /// X127: a file renamed to another letter case goes round under its
+        /// new name, whichever of the two sorts first, and stays.
+        #[test]
+        fn a_file_renamed_to_another_letter_case_goes_round_by_its_new_name() {
+            let mut c = Central::new();
+            let mut book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+            let mut air = Host::new("air.cccccc", authors("air", "book", &["book"]));
+            let mut at = now();
+            book.write(&note("Plan.md"), "the plan\n");
+            for (from, to) in [("Plan.md", "Plan.md"), ("Plan.md", "plan.md"), ("plan.md", "Plan.md")] {
+                std::fs::rename(book.root().join(note(from)), book.root().join(note(to))).unwrap();
+                for _ in 0..2 {
+                    at += 1_000;
+                    book.round_at(&mut c, at).unwrap();
+                    air.round_at(&mut c, at + 500).unwrap();
+                    for h in [&book, &air] {
+                        assert_eq!(notes_on(h), [to]);
+                        assert_eq!(h.read(&note(to)).as_deref(), Some("the plan\n"));
+                    }
+                }
+            }
+        }
+
+        /// X127: a purge of a name takes no file of another letter case.
+        #[test]
+        fn a_file_is_not_removed_by_another_spelling_of_its_name() {
+            let book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+            book.write(&note("plan.md"), "the plan\n");
+            let ids = [ID.to_string()];
+            crate::synced_disk::FolderDisk::remove(&TeamDisk::new(book.root(), WS, &ids, now()), &note("Plan.md")).unwrap();
+            assert_eq!(notes_on(&book), ["plan.md"]);
         }
 
         #[test]
