@@ -816,7 +816,8 @@ impl Team {
     /// this host (`me`) is its home, and when each routine last ran; it
     /// runs here when `me` is its home. A
     /// workspace whose team sync was on and is off keeps, as its own
-    /// again, the teammates this host is the home of. One that does not run
+    /// again, those of `from_log` this host is the home of; one that waits
+    /// for the user's confirmation here still does. One that does not run
     /// here any more ([`Self::leaving`]) loses its channel chats, what
     /// waited for it and its secret. Returns whether the team changed; when
     /// it cannot be saved, it is as it was.
@@ -833,18 +834,15 @@ impl Team {
         let was = std::mem::take(&mut saved.synced);
         let mut rows: Vec<Teammate> = old
             .iter()
-            .filter(|t| !synced.contains(&t.workspace))
-            .filter(|t| !was.contains(&t.workspace) || t.home.as_deref() == Some(me))
+            .filter(|t| !synced.contains(&t.workspace) && !was.contains(&t.workspace))
             .cloned()
-            .map(|mut t| {
-                if was.contains(&t.workspace) {
-                    (t.home, t.home_name, t.same_name, t.runs_here, t.home_epoch, t.home_wait) = (None, None, None, true, 0, None);
-                }
-                t
-            })
             .collect();
-        for mut t in from_log.into_iter().filter(|t| synced.contains(&t.workspace)) {
+        for mut t in from_log.into_iter().filter(|t| synced.contains(&t.workspace) || was.contains(&t.workspace)) {
             let home = t.home.as_deref() == Some(me);
+            let off = !synced.contains(&t.workspace);
+            if off && !home {
+                continue;
+            }
             // A home moved here waits for the user's confirmation on this
             // Mac, with no write folders: a grant starts empty.
             let waits = home && !confirmed_here(&saved.confirmed, &t);
@@ -857,6 +855,12 @@ impl Team {
                 t.chat = if t.runs_here { kept.chat } else { None };
                 for r in &mut t.routines {
                     r.last_ran = kept.routines.iter().find(|k| k.id == r.id).and_then(|k| k.last_ran);
+                }
+            }
+            if off {
+                t.same_name = None;
+                if !waits {
+                    own_again(&mut t);
                 }
             }
             rows.push(t);
@@ -891,6 +895,11 @@ impl Team {
     pub fn confirm_home(&self, id: &str, epoch: u64) -> Result<()> {
         let mut saved = self.saved.lock().unwrap();
         saved.confirmed.insert(id.to_string(), epoch);
+        let synced = saved.synced.clone();
+        // With team sync off no log lists it again.
+        if let Some(t) = saved.teammates.iter_mut().find(|t| t.id == id && !synced.contains(&t.workspace)) {
+            own_again(t);
+        }
         self.save(&saved)
     }
 
@@ -916,13 +925,18 @@ fn confirmed_here(confirmed: &std::collections::BTreeMap<String, u64>, t: &Teamm
     t.home_epoch <= 1 || confirmed.get(&t.id) == Some(&t.home_epoch)
 }
 
-/// Where teammate `id` is in `saved`, unless its team is synced and it runs
-/// on another host, or waits for a word (X127): looked at in the same lock
+/// Makes teammate `t` this host's own, as with team sync off (X127).
+fn own_again(t: &mut Teammate) {
+    (t.home, t.home_name, t.home_epoch, t.home_wait, t.runs_here) = (None, None, 0, None, true);
+}
+
+/// Where teammate `id` is in `saved`, unless it runs on another host, or
+/// waits for a word (X127): looked at in the same lock
 /// as what is written of it.
 fn runs_on_this_host(saved: &Saved, id: &str) -> Result<usize> {
     let at = position(&saved.teammates, id)?;
     let t = &saved.teammates[at];
-    if saved.synced.contains(&t.workspace) && !t.runs_here {
+    if !t.runs_here {
         bail!("{} does not run on this host", t.name);
     }
     Ok(at)
@@ -930,11 +944,8 @@ fn runs_on_this_host(saved: &Saved, id: &str) -> Result<usize> {
 
 /// [`Team::leaving`], of the team as `saved`.
 fn leaving(saved: &Saved, synced: &std::collections::BTreeSet<String>, from_log: &[Teammate], me: &str) -> Vec<String> {
-    let runs_here = |t: &Teammate| match synced.contains(&t.workspace) {
-        true => from_log.iter().any(|r| r.id == t.id && r.home.as_deref() == Some(me) && confirmed_here(&saved.confirmed, r)),
-        // Turned off, its home keeps it.
-        false => !saved.synced.contains(&t.workspace) || t.home.as_deref() == Some(me),
-    };
+    let on_log = |t: &Teammate| synced.contains(&t.workspace) || saved.synced.contains(&t.workspace);
+    let runs_here = |t: &Teammate| !on_log(t) || from_log.iter().any(|r| r.id == t.id && r.home.as_deref() == Some(me) && confirmed_here(&saved.confirmed, r));
     saved.teammates.iter().filter(|t| !runs_here(t)).map(|t| t.id.clone()).collect()
 }
 
