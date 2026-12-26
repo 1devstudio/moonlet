@@ -11,8 +11,9 @@ use serde_json::json;
 pub(super) const TEAM_KINDS: [&str; 7] = ["teammate", "teammate_access", "routine", "team_sync", "referee", "workspace", "teammate_home"];
 
 /// A teammate of this host's as team sync turns on (X127), and as last
-/// taken from the log, each with its projects' identity keys.
-pub(super) type OwnTeammate = (Teammate, Vec<String>, Option<(crate::team::Kept, Vec<String>)>);
+/// taken from the log, each with its projects' identity keys, and whether
+/// it left this host since.
+pub(super) type OwnTeammate = (Teammate, Vec<String>, Option<(crate::team::Kept, Vec<String>)>, bool);
 
 impl SessionManager {
     /// Takes the team from the log first when what it says of team sync for
@@ -199,13 +200,14 @@ impl SessionManager {
             (keys, st.projects.iter().map(|p| (p.id.clone(), p.name.clone())).collect())
         };
         let known: BTreeSet<String> = keys.values().cloned().collect();
-        let kept = |id: &str| self.team.kept(id).map(|k| (k.clone(), k.row.project_ids.iter().filter_map(|p| keys.get(p).cloned()).collect()));
         let own: Vec<OwnTeammate> = self
             .team
-            .list()
+            .unsent()
             .into_iter()
-            .filter(|t| workspaces.contains(&t.workspace))
-            .map(|t| {
+            .map(|(t, k)| (t, Some(k), true))
+            .chain(self.team.list().into_iter().map(|t| (self.team.kept(&t.id), t)).map(|(k, t)| (t, k, false)))
+            .filter(|(t, ..)| workspaces.contains(&t.workspace))
+            .map(|(t, kept, left)| {
                 let mut on_log = Vec::new();
                 for p in &t.project_ids {
                     match keys.get(p) {
@@ -217,8 +219,8 @@ impl SessionManager {
                         ),
                     }
                 }
-                let kept = kept(&t.id);
-                (t, on_log, kept)
+                let kept = kept.map(|k| (k.clone(), k.row.project_ids.iter().filter_map(|p| keys.get(p).cloned()).collect()));
+                (t, on_log, kept, left)
             })
             .collect();
         self.bring_team_on_log(&own, &known, &self.team.gone_in(workspaces))
@@ -1728,6 +1730,41 @@ mod tests {
                 sync_with(&studio, &h);
                 assert_eq!([&studio, &h.book, &h.air].map(|m| m.list_team()), [vec![], vec![], vec![]]);
             }
+        }
+    }
+
+    /// X127: what was changed on a home while team sync was off counts once it
+    /// is on again, also when that host heard in between that the teammate
+    /// moved, over a restart too: texts, routines and a pause, never access.
+    /// It is written once: what is changed later stays.
+    #[tokio::test]
+    async fn what_was_changed_on_a_home_before_it_heard_of_the_move_counts_once_team_sync_is_on_again() {
+        let bin = Path::new("/opt/moonlet");
+        let (mut h, mira, _chat, _chats) = running_on_book().await;
+        switch(&h, false);
+        h.sync();
+        h.book.update_teammate(TeamUpdate { id: mira.id.clone(), instructions: Some("Mine.".into()), routine: Some(routine("Retro", "16:00")), paused: Some(true), edits_team: Some(true), ..Default::default() }, bin).unwrap();
+        switch(&h, true);
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        link(&h, &h.air);
+        h.air.confirm_teammate_home(&mira.id, 2).unwrap();
+        switch(&h, false);
+        h.sync();
+        assert_eq!((h.book.list_team(), runs(&h, &mira.id)), (vec![], vec!["air"]));
+        h.book = again(&h, 1, "book");
+        switch(&h, true);
+        h.sync();
+        let shown = |m: &SessionManager| m.list_team().into_iter().map(|t| (t.instructions, t.routines.into_iter().map(|r| r.name).collect::<Vec<_>>(), t.paused, t.edits_team)).collect::<Vec<_>>();
+        for m in h.all() {
+            assert_eq!(shown(m), [("Mine.".to_string(), vec!["Retro".to_string()], true, false)]);
+        }
+        h.air.update_teammate(TeamUpdate { id: mira.id.clone(), instructions: Some("Later.".into()), paused: Some(false), ..Default::default() }, bin).unwrap();
+        for on in [false, true] {
+            switch(&h, on);
+            h.sync();
+        }
+        for m in h.all() {
+            assert_eq!(shown(m), [("Later.".to_string(), vec!["Retro".to_string()], false, false)]);
         }
     }
 

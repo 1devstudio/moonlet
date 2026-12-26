@@ -75,6 +75,11 @@ struct Saved {
     /// changed here since is what differs from it.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     kept: std::collections::BTreeMap<String, Kept>,
+    /// The teammates that moved away while team sync was off, as they were
+    /// here with changes the log does not have, until those are written there
+    /// as it is on again (X127).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unsent: Vec<(Teammate, Kept)>,
     /// The teammates that were to leave this host by a team from the log
     /// that could not be saved (X127): none starts here until one is.
     /// `None` when the last one was saved. In memory only.
@@ -820,7 +825,8 @@ impl Team {
         let mut saved = self.saved.lock().unwrap();
         let before = saved.clone();
         let mut any = false;
-        for t in saved.teammates.iter_mut().filter(|t| workspaces.contains(&t.workspace)) {
+        let Saved { teammates, unsent, .. } = &mut *saved;
+        for t in teammates.iter_mut().chain(unsent.iter_mut().map(|(t, _)| t)).filter(|t| workspaces.contains(&t.workspace)) {
             for r in t.routines.iter_mut().filter(|r| counted_here(&r.id)) {
                 r.id = new_id();
                 any = true;
@@ -837,13 +843,19 @@ impl Team {
         self.saved.lock().unwrap().kept.get(id).cloned()
     }
 
+    /// The teammates that moved away with changes not on the log yet (X127).
+    pub fn unsent(&self) -> Vec<(Teammate, Kept)> {
+        self.saved.lock().unwrap().unsent.clone()
+    }
+
     /// This host's own teammates the log holds, in `homes`, count as taken
     /// from it as they are (X127): those of `synced`, just brought there by
     /// `wrote`, and one that never was. Saved with the team's next save, so
     /// before any later edit.
     pub fn keep_own(&self, synced: &std::collections::BTreeSet<String>, homes: &Homes, wrote: &[Change]) {
         let mut saved = self.saved.lock().unwrap();
-        let Saved { teammates, kept, synced: was, .. } = &mut *saved;
+        let Saved { teammates, kept, synced: was, unsent, .. } = &mut *saved;
+        unsent.retain(|(t, _)| !synced.contains(&t.workspace) && homes.contains_key(&t.id));
         for t in teammates.iter().filter(|t| !was.contains(&t.workspace) && homes.contains_key(&t.id)) {
             if kept.contains_key(&t.id) && !synced.contains(&t.workspace) {
                 continue;
@@ -935,6 +947,9 @@ impl Team {
             saved.confirmed.remove(&gone.id);
         }
         saved.gone.retain(|_, ws| !synced.contains(ws));
+        let moved = old.iter().filter(|o| gone.contains(&o.id) && homes.contains_key(&o.id) && !synced.contains(&o.workspace));
+        let unsent: Vec<_> = moved.filter_map(|o| Some((o.clone(), saved.kept.get(&o.id)?.clone()))).filter(|(o, k)| *o != k.row).collect();
+        saved.unsent.extend(unsent);
         saved.kept.retain(|id, _| rows.iter().any(|r| &r.id == id && (homed.contains(id) || !synced.contains(&r.workspace))));
         saved.kept.extend(rows.iter().filter(|r| homed.contains(&r.id)).filter_map(|r| Some((r.id.clone(), Kept { row: r.clone(), stamps: stamps.remove(&r.id)? }))));
         saved.synced = synced;

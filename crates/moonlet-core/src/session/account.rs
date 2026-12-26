@@ -2351,7 +2351,7 @@ impl SessionManager {
             let switches = latest_where(now_log, TEAM_SYNC, counting(now_log, TEAM_SYNC)).0;
             let access = latest_where(now_log, TEAMMATE_ACCESS, |_| true).0;
             let mut changes = Vec::new();
-            for (t, keys, kept) in own {
+            for (t, keys, kept, left) in own {
                 let held = team.teammates.iter().find(|h| h.id == t.id);
                 if now_log.first_change(TEAMMATE, &t.id).is_none() {
                     let plain = fitting(TEAMMATE, &t.name, plain_of(t).into_iter().chain([("workspace", json!(t.workspace)), ("hired_at", json!(t.hired_at))]));
@@ -2376,7 +2376,7 @@ impl SessionManager {
                     continue;
                 }
                 let (Some(held), Some((kept, kept_keys))) = (held, kept) else { continue };
-                let reaches = held.home.as_deref().is_none_or(|h| h == me);
+                let reaches = !left && held.home.as_deref().is_none_or(|h| h == me);
                 let newer = |s: &Stamp| switches.get(&(t.workspace.clone(), "enabled".to_string())).is_some_and(|on| *s > on.stamp);
                 let offers = |field: &str, changed: bool| {
                     let counts = held.stamps.get(field);
