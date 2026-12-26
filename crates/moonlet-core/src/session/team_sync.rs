@@ -117,15 +117,16 @@ impl SessionManager {
         let after = self.team.list();
         // A synced teammate has a home, or had one claimed.
         for (was, chats) in before.iter().filter(|(t, _)| self.team.is_synced(&t.workspace) || t.home.is_some()) {
-            let now = after.iter().find(|t| t.id == was.id);
+            let mut now = after.iter().find(|t| t.id == was.id).cloned();
             if now.is_none() {
                 self.settings_asks.forget_teammate(&was.id);
             }
-            // Team sync turned off: its home keeps it, as its own.
-            if now.is_some_and(|t| !self.team.is_synced(&t.workspace)) {
-                continue;
+            // Team sync turned off: one its home keeps as its own names no
+            // home, and follows what the log said last as before.
+            if let Some(own) = now.as_mut().filter(|t| t.runs_here && !self.team.is_synced(&t.workspace)) {
+                own.home = Some(me.to_string());
             }
-            let follow = crate::team::follow(was, now, me);
+            let follow = crate::team::follow(was, now.as_ref(), me);
             if follow.end {
                 continue;
             }
@@ -1730,6 +1731,56 @@ mod tests {
         chats.send(chat, "hi again", &[]).unwrap();
         wait_until("it starts again", || starts(&h.book, &mira.id).len() == 3).await;
         assert!(starts(&h.book, &mira.id)[2].contains("mcp__github__*"));
+    }
+
+    /// X127: a connector taken away together with team sync turned off
+    /// counts on the home as with it on: its agent ends now, and the next
+    /// message starts it without.
+    #[tokio::test]
+    async fn access_narrowed_as_team_sync_turned_off_ends_the_agent_now() {
+        let (h, mira, chat, chats) = running_on_book().await;
+        let none = serde_json::json!({ "connectors": [] });
+        h.mini.update_teammate_on_log(&mira.id, none.as_object().unwrap()).unwrap();
+        h.mini.set_team_sync(&ws(&h.mini), false).unwrap();
+        h.sync();
+        assert_eq!(chats.agent_pid(chat), None, "ended now");
+        let t = h.book.list_team().remove(0);
+        assert_eq!((t.home, t.runs_here, t.chat), (None, true, Some(chat)));
+        chats.send(chat, "hi", &[]).unwrap();
+        wait_until("it starts again", || starts(&h.book, &mira.id).len() == 2).await;
+        assert!(!starts(&h.book, &mira.id)[1].contains("mcp__linear__*"));
+    }
+
+    /// X127: a pause together with team sync turned off stops the turn on
+    /// the home, and drops what waited.
+    #[tokio::test]
+    async fn a_pause_as_team_sync_turned_off_stops_the_turn() {
+        let (h, mira, chat, chats) = in_a_channel_on_book("run a command").await;
+        wait_until("the chat asks", || chats.state(chat).unwrap().pending.len() == 1).await;
+        chats.send(chat, "and then this", &[]).unwrap();
+        assert_eq!(chats.state(chat).unwrap().queued.len(), 1);
+        h.mini.pause_on_log(&mira.id).unwrap();
+        h.mini.set_team_sync(&ws(&h.mini), false).unwrap();
+        h.sync();
+        assert!(h.book.list_team()[0].paused);
+        wait_until("the turn stops", || chats.state(chat).unwrap().pending.is_empty()).await;
+        wait_until("the queue empties", || chats.state(chat).unwrap().queued.is_empty()).await;
+    }
+
+    /// X127: with nothing else changed, the agent goes on as team sync turns
+    /// off, and answers the next message.
+    #[tokio::test]
+    async fn an_agent_goes_on_as_team_sync_turns_off() {
+        let (h, mira, chat, chats) = running_on_book().await;
+        let agent = chats.agent_pid(chat);
+        assert!(agent.is_some());
+        h.mini.set_team_sync(&ws(&h.mini), false).unwrap();
+        h.sync();
+        assert_eq!(h.book.list_team()[0].home, None);
+        assert_eq!(chats.agent_pid(chat), agent);
+        chats.send(chat, "hi", &[]).unwrap();
+        wait_until("it answers", || chats.state(chat).unwrap().status == "done").await;
+        assert_eq!((chats.agent_pid(chat), starts(&h.book, &mira.id).len()), (agent, 1));
     }
 
     /// Mira, whose home is the MacBook, working in #board-search there and
