@@ -17,7 +17,7 @@ import { ScrollArea } from "../ScrollArea";
 
 /** The orange dot of an off-system element or value. */
 export function OffSystemDot({ className }: { className?: string }) {
-  return <span aria-label="off-system" title="Off-system: a value matches no token" className={cx("inline-block h-1.5 w-1.5 shrink-0 rounded-full border border-[#e8a24f]", className)} />;
+  return <span aria-label="off-system" title="Off-system: a value matches no token" className={cx("inline-block h-1.5 w-1.5 shrink-0 rounded-full border border-edited", className)} />;
 }
 
 const label = "ui-text-11 font-medium uppercase tracking-[0.08em] text-faint";
@@ -52,10 +52,10 @@ export function InspectorTab({
   return (
     <ScrollArea aria-label="Inspector">
       <div className="flex h-11 items-center gap-2 border-b border-border px-3.5">
-        <span className="rounded bg-[rgba(91,156,255,0.16)] px-1.5 py-px font-mono ui-text-12 text-[#cfe0ff]">{tag}</span>
+        <span className="rounded bg-info-bg px-1.5 py-px font-mono ui-text-12 text-info-fg-strong">{tag}</span>
         <span className="font-mono ui-text-12 text-faint">{mid}</span>
         {off.length > 0 && (
-          <span className="ml-auto flex items-center gap-1.5 ui-text-11.5 text-[#e8a24f]">
+          <span className="ml-auto flex items-center gap-1.5 ui-text-11.5 text-edited">
             <OffSystemDot /> off-system
           </span>
         )}

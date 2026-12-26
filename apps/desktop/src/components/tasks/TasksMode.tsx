@@ -155,7 +155,7 @@ export function TasksSidebar() {
               onClick={() => ws && showBoard(ws.host, ws.id, r.id)}
               className={cx(
                 "relative flex h-ui-38 w-full items-center gap-2.5 rounded-md px-2 text-left ui-text-14 transition-colors",
-                r.current ? "bg-selected text-fg" : "text-[#cfcfcf] hover:bg-tab-hover",
+                r.current ? "bg-selected text-fg" : "text-fg-soft hover:bg-tab-hover",
               )}
             >
               {r.current && <span className="absolute inset-y-0 left-0 w-[2px] bg-accent" />}

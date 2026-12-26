@@ -117,7 +117,7 @@ function McpCard({ server: s, agent, onReconnect, onToggle, onAuth, onCancel, on
         )}
       </div>
       {s.status === "needs-auth" && (
-        <div className="flex flex-col gap-2.5 rounded-lg border border-border-strong bg-[rgba(242,201,76,.05)] p-3">
+        <div className="flex flex-col gap-2.5 rounded-lg border border-border-strong bg-blocked-wash p-3">
           <div className="ui-text-12.5 font-medium text-fg">Authentication required</div>
           <div className="ui-text-12 leading-normal text-muted">
             The agent can't use {s.name}'s tools in this session until you sign in. This opens the sign-in page in your browser; when you approve access the server connects

@@ -190,7 +190,7 @@ export function CreatePrDialog() {
       <p className="mb-3 ui-text-12 text-muted">
         Pushes <span className="font-mono text-fg">{ws.branch}</span> to origin and opens a PR into <span className="font-mono text-fg">{ws.base}</span> with the GitHub CLI.
       </p>
-      {uncommitted && <p className="mb-3 rounded-md border border-[#4a3b17] bg-[#2a2210] px-2 py-1.5 ui-text-12 text-blocked">There are uncommitted changes; they will not be in the PR.</p>}
+      {uncommitted && <p className="mb-3 rounded-md border border-warn-border bg-warn-bg px-2 py-1.5 ui-text-12 text-blocked">There are uncommitted changes; they will not be in the PR.</p>}
       <Field label="Title">
         <input autoFocus className={inputCls} value={title} onChange={(e) => setTitle(e.target.value)} />
       </Field>

@@ -148,7 +148,7 @@ export function ProfileField({ host, value, onChange }: { host: string; value: s
         ))}
       </select>
       {creating && (
-        <div className="mt-2 flex flex-col gap-2 rounded-lg border border-border bg-[#1a1a1a] p-2.5">
+        <div className="mt-2 flex flex-col gap-2 rounded-lg border border-border bg-panel-2 p-2.5">
           <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Profile name, e.g. Work profile" />
           <input className={inputCls} value={folder} onChange={(e) => setFolder(e.target.value)} placeholder={`Folder (default ${defaultFolder(name)})`} />
           <div className="flex justify-end gap-2">

@@ -124,7 +124,7 @@ function SourcePicker({
       {open && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div className="absolute right-0 z-50 mt-2 w-[420px] overflow-hidden rounded-xl border border-border-strong bg-[#232323] shadow-2xl">
+          <div className="absolute right-0 z-50 mt-2 w-[420px] overflow-hidden rounded-xl border border-border-strong bg-popover shadow-2xl">
             <div className="flex items-center gap-1 border-b border-border p-2">
               {(["branch", "pr"] as const).map((t) => (
                 <button key={t} className={cx("rounded-md px-2.5 py-1 ui-text-13", tab === t ? "bg-hover text-fg" : "text-muted hover:text-fg")} onClick={() => (setTab(t), setQ(""))}>
@@ -235,7 +235,7 @@ function Column({ title, children }: { title: string; children: React.ReactNode 
 
 function Opt({ checked, onClick, children }: { checked: boolean; onClick: () => void; children: React.ReactNode }) {
   return (
-    <button className={cx("flex w-full items-center gap-2 rounded-md px-2.5 py-[6px] text-left ui-text-14 hover:bg-hover", checked && "bg-[#2c2c2c]")} onClick={onClick}>
+    <button className={cx("flex w-full items-center gap-2 rounded-md px-2.5 py-[6px] text-left ui-text-14 hover:bg-hover", checked && "bg-popover-hover")} onClick={onClick}>
       <span className="flex flex-1 items-center gap-2">{children}</span>
       {checked && <Check size={13} />}
     </button>
@@ -256,7 +256,7 @@ function MoreModels({ items, chosen, onPick }: { items: ModelChoice[]; chosen: s
         <ChevronRight size={13} className="text-muted" />
       </button>
       {open && (
-        <div className="absolute bottom-0 left-full ml-1 max-h-[320px] min-w-[150px] overflow-y-auto rounded-xl border border-border-strong bg-[#232323] p-1 shadow-2xl">
+        <div className="absolute bottom-0 left-full ml-1 max-h-[320px] min-w-[150px] overflow-y-auto rounded-xl border border-border-strong bg-popover p-1 shadow-2xl">
           {items.map((m) => (
             <Opt key={m.id} checked={chosen === m.id} onClick={() => onPick(m.id)}>
               {m.label}
@@ -289,7 +289,7 @@ function ModelPicker({ agents, choice, onChange, label, effortLabel, models }: {
         <ChevronDown size={14} className="text-muted" />
       </button>
       {open && (
-        <div className="absolute bottom-full left-0 z-50 mb-2 flex rounded-xl border border-border-strong bg-[#232323] p-1 shadow-2xl">
+        <div className="absolute bottom-full left-0 z-50 mb-2 flex rounded-xl border border-border-strong bg-popover p-1 shadow-2xl">
           <Column title="Agent">
             {agents.map((a) => (
               <Opt
@@ -727,7 +727,7 @@ export function Composer({
   if (!options.length) {
     return (
       <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 pt-[14vh]" onMouseDown={close}>
-        <div className="w-[560px] rounded-2xl border border-border-strong bg-[#1f1f1f] p-6 shadow-2xl" onMouseDown={(e) => e.stopPropagation()}>
+        <div className="w-[560px] rounded-2xl border border-border-strong bg-raised p-6 shadow-2xl" onMouseDown={(e) => e.stopPropagation()}>
           <div className="mb-2 ui-text-14 font-semibold">Add a project first</div>
           <p className="mb-4 ui-text-14 text-muted">A project is a git repository folder on disk. Sessions are created as worktrees of it.</p>
           <button className="rounded-lg bg-fg px-3 py-1.5 ui-text-14 font-medium text-bg" onClick={() => useStore.setState({ dialog: { kind: "add-project" } })}>
@@ -743,7 +743,7 @@ export function Composer({
       <div
         role="dialog"
         aria-label="New session"
-        className="w-[min(720px,90vw)] rounded-2xl border border-border-strong bg-[#1f1f1f] shadow-2xl"
+        className="w-[min(720px,90vw)] rounded-2xl border border-border-strong bg-raised shadow-2xl"
         ref={panel}
         onMouseDown={(e) => e.stopPropagation()}
       >
@@ -968,13 +968,13 @@ export function Composer({
           {/* Claude's slash commands under the first line, as the chat's `/` menu (X111). */}
           <div className="relative flex min-h-[52px] flex-1 flex-col">
             {slash.rows.length > 0 && (
-              <div className="absolute left-0 top-[30px] z-30 w-full max-w-[420px] overflow-hidden rounded-xl border border-border-strong bg-[#232323] p-1 shadow-2xl">
+              <div className="absolute left-0 top-[30px] z-30 w-full max-w-[420px] overflow-hidden rounded-xl border border-border-strong bg-popover p-1 shadow-2xl">
                 <CompletionRows rows={slash.rows.map((value) => ({ value, hint: null }))} sel={slashSel} onPick={(v) => slash.token && putPrompt(withCompletion(prompt, caret, slash.token, v))} />
               </div>
             )}
             {/* Under the prompt, so it covers none of what is typed. */}
             {at && (
-              <div className="absolute left-0 top-full z-30 w-full max-w-[460px] overflow-hidden rounded-xl border border-border-strong bg-[#232323] p-1 shadow-2xl">
+              <div className="absolute left-0 top-full z-30 w-full max-w-[460px] overflow-hidden rounded-xl border border-border-strong bg-popover p-1 shadow-2xl">
                 <AtMenu sections={at.sections} totals={at.totals} tab={atTab} sel={atSel} onPick={pickAt} onTab={setAtTab} loading={at.loading} className="max-h-[min(420px,45vh)]" />
               </div>
             )}

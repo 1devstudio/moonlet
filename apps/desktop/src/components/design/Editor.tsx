@@ -12,7 +12,7 @@ import { OffSystemDot } from "./Inspector";
 import { ScrollArea } from "../ScrollArea";
 
 /** The selection's blue, as the page's outline draws it. */
-const SELECTED = "bg-[rgba(91,156,255,0.16)] text-[#cfe0ff]";
+const SELECTED = "bg-info-bg text-info-fg-strong";
 
 /** The Layers tab: the page's element tree, each element with its tag, the
  *  start of its text and its id, and the off-system dot of one whose
@@ -70,7 +70,7 @@ export function Breadcrumb({ path, hint, onSelect }: { path: { mid: string; labe
 /** "3 edits by hand · go with your next message". */
 export function EditsChip({ text }: { text: string }) {
   return (
-    <span aria-label="Edits by hand" className="flex h-[26px] min-w-0 items-center gap-1.5 rounded-full bg-[rgba(91,156,255,0.12)] px-2.5 ui-text-12 text-[#8db8ff]">
+    <span aria-label="Edits by hand" className="flex h-[26px] min-w-0 items-center gap-1.5 rounded-full bg-info-bg-soft px-2.5 ui-text-12 text-info-fg">
       <Pencil size={11} className="shrink-0" />
       <span className="truncate">{text}</span>
     </span>

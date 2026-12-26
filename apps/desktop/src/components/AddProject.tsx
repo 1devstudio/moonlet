@@ -667,7 +667,7 @@ export function CloneInto({
 
 export function TakenBox({ path, body, addExisting, useName, onAddExisting, onUseName }: { path: string; body: string; addExisting: boolean; useName: string; onAddExisting: () => void; onUseName: () => void }) {
   return (
-    <div role="alert" className="flex flex-col gap-2 rounded-lg border border-[#4a3b17] bg-[#2a2210] px-3 py-2.5">
+    <div role="alert" className="flex flex-col gap-2 rounded-lg border border-warn-border bg-warn-bg px-3 py-2.5">
       <span className="flex items-center gap-2 ui-text-12.5 font-medium text-blocked">
         <ShieldAlert size={14} /> <span className="font-mono">{path}</span> already exists
       </span>

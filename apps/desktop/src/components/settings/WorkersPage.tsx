@@ -114,7 +114,7 @@ const CLOUD_DOT = { done: "bg-done", accent: "bg-accent", muted: "bg-idle", erro
 function CloudLine({ row, now, host }: { row: CloudRow; now: number; host: string }) {
   const remove = () => void rpc(host, M.cloudDown, { machine: row.id }).catch(errorToast);
   return (
-    <div data-setting={`cloud-machine-${row.name}`} className={cx("flex flex-col gap-2 px-4 py-3.5", row.line.tone === "error" && "bg-[#1c1213]")}>
+    <div data-setting={`cloud-machine-${row.name}`} className={cx("flex flex-col gap-2 px-4 py-3.5", row.line.tone === "error" && "bg-error-bg-soft")}>
       <div className="flex items-center gap-3.5">
         <span aria-hidden="true" className={cx("flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-raised", CLOUD_TONE[row.line.tone])}>
           <Cloud size={16} />
