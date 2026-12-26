@@ -22,9 +22,9 @@ import { Btn, cx } from "./ui";
 const field = "h-11 w-full rounded-[10px] border border-border-strong bg-bg px-3 text-[15px] outline-none";
 const toggle = (list: string[], id: string) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
 
-function Chip({ on, off, onClick, children }: { on: boolean; off?: string | null; onClick: () => void; children: ReactNode }) {
+function Chip({ on, onClick, children }: { on: boolean; onClick: () => void; children: ReactNode }) {
   return (
-    <button type="button" aria-pressed={on} disabled={!!off} onClick={onClick} className="flex h-11 items-center disabled:opacity-40">
+    <button type="button" aria-pressed={on} onClick={onClick} className="flex h-11 items-center">
       <span className={cx("flex h-8 items-center rounded-full border px-3 text-[13px]", on ? "border-fg bg-fg text-bg" : "border-border-strong")}>{children}</span>
     </button>
   );
@@ -50,7 +50,7 @@ export function NewChannelSheet({ host, workspace, onClose }: { host: string; wo
   const [form, setForm] = useState<ChannelForm>({ name: "", projects: projects.length === 1 ? [projects[0].id] : [], goal: "", teammates: [], task: "" });
   const { busy, error, run } = useBusy();
   const tasks = linkable(sessionBoards(hosts, data, host, { workspace_id: workspace }).flatMap((b) => b.snapshot.tasks));
-  const mates = form.projects.length ? inviteMenu(team, workspace, form.projects, projects, form.teammates) : [];
+  const mates = inviteMenu(team, workspace, form.projects, projects, form.teammates);
   const made = createParams(workspace, form, team);
   const slug = channelSlug(form.name);
   const create = () =>
@@ -80,7 +80,7 @@ export function NewChannelSheet({ host, workspace, onClose }: { host: string; wo
         <Label text="Name" note={slug ? `Any name. Teammates see it as #${slug}.` : "Any name."}>
           <input aria-label="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className={field} />
         </Label>
-        <Label text="Projects" note={projects.length ? "Pick one or more. Teammates can work in any of them." : "This workspace has no projects yet."}>
+        <Label text="Projects" note={projects.length ? "Optional. A channel can cover several projects, or none." : "This workspace has no projects yet."}>
           <div role="group" aria-label="Projects" className="flex flex-wrap gap-x-1.5">
             {projects.map((p) => (
               <Chip key={p.id} on={form.projects.includes(p.id)} onClick={() => setForm({ ...form, projects: toggle(form.projects, p.id) })}>
@@ -92,11 +92,11 @@ export function NewChannelSheet({ host, workspace, onClose }: { host: string; wo
         <Label text="Goal">
           <textarea aria-label="Goal" rows={2} value={form.goal} onChange={(e) => setForm({ ...form, goal: e.target.value })} placeholder="What the channel is for" className="rounded-[10px] border border-border-strong bg-bg p-3 text-[15px] outline-none" />
         </Label>
-        <Label text="Teammates" note={!form.projects.length ? "Pick a project first." : mates.length ? undefined : "No teammates in this workspace."}>
+        <Label text="Teammates" note={mates.length ? undefined : "No teammates in this workspace."}>
           {mates.length > 0 && (
             <div role="group" aria-label="Teammates" className="flex flex-wrap gap-x-1.5">
               {mates.map((m) => (
-                <Chip key={m.id} on={m.checked && !m.why} off={m.why} onClick={() => setForm({ ...form, teammates: toggle(form.teammates, m.id) })}>
+                <Chip key={m.id} on={m.checked} onClick={() => setForm({ ...form, teammates: toggle(form.teammates, m.id) })}>
                   {m.name}
                 </Chip>
               ))}
@@ -147,7 +147,7 @@ export function CloseChannelSheet({ host, c, onClose }: { host: string; c: Chann
     <Sheet label={`Close #${c.slug}`} onClose={onClose}>
       <div className="flex flex-none flex-col gap-1 px-4 pt-1 pb-3">
         <h2 className="m-0 text-[17px] font-semibold">Close channel</h2>
-        {view.paths.length > 0 && <span className="text-[13px] text-muted">{`Saved to the project${view.paths.length > 1 ? "s'" : "'s"} wiki:`}</span>}
+        {view.paths.length > 0 && <span className="text-[13px] text-muted">{!c.projects.length ? "Saved to the team's wiki:" : `Saved to the project${view.paths.length > 1 ? "s'" : "'s"} wiki:`}</span>}
         {view.paths.map((p) => (
           <code key={p} className="font-mono text-[12.5px] break-all">
             {p}
@@ -240,15 +240,15 @@ export function TeammatesSheet({ host, c, onClose }: { host: string; c: Channel;
           </p>
         )}
         {rows.map((m) => (
-          <button key={m.id} type="button" role="checkbox" aria-checked={m.on} aria-label={`${m.name}, ${m.line}`} disabled={busy || m.off} onClick={() => void run(() => updateChannel(host, c.id, { teammates: toggle(c.teammates, m.id) }))} className={row}>
-            <span className={cx("flex", m.off && "opacity-45")}>
+          <button key={m.id} type="button" role="checkbox" aria-checked={m.on} aria-label={`${m.name}, ${m.line}`} disabled={busy} onClick={() => void run(() => updateChannel(host, c.id, { teammates: toggle(c.teammates, m.id) }))} className={row}>
+            <span className="flex">
               <TeamMark name={m.name} color={team.find((t) => t.id === m.id)?.color ?? "clay"} size={26} />
             </span>
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className={cx("text-[15px]", m.off && "text-faint")}>{m.name}</span>
+              <span className="text-[15px]">{m.name}</span>
               <span className="truncate text-[13px] text-muted">{m.line}</span>
             </span>
-            <span className={cx("flex h-6 w-6 flex-none items-center justify-center rounded-full border", m.on ? "border-fg bg-fg text-bg" : "border-border-strong", m.off && "opacity-45")}>{m.on && <Check size={14} />}</span>
+            <span className={cx("flex h-6 w-6 flex-none items-center justify-center rounded-full border", m.on ? "border-fg bg-fg text-bg" : "border-border-strong")}>{m.on && <Check size={14} />}</span>
           </button>
         ))}
         <Btn className="mt-3" onClick={() => setHiring(true)}>

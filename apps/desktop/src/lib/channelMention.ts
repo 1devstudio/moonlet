@@ -35,13 +35,11 @@ export function insertMention(text: string, caret: number, at: number, name: str
 }
 
 /** The @ menu in New channel's goal, or null while it is closed: the
- *  teammates the channel may have (no `why` against them) whose name starts
- *  with the @word at the caret, or a note while no project is picked. */
-export function goalMentions(text: string, caret: number, team: readonly { id: string; name: string; role: string; checked: boolean; why: string | null }[], hasProject: boolean): { at: number; rows: { id: string; name: string; role: string; state: string }[]; note: string | null } | null {
+ *  workspace's teammates whose name starts with the @word at the caret. */
+export function goalMentions(text: string, caret: number, team: readonly { id: string; name: string; role: string; checked: boolean }[]): { at: number; rows: { id: string; name: string; role: string; state: string }[] } | null {
   const typed = mentionAt(text, caret);
   if (!typed) return null;
-  if (!hasProject) return { at: typed.at, rows: [], note: "Pick a project first" };
   const q = typed.query.toLowerCase();
-  const rows = team.filter((t) => !t.why && t.name.toLowerCase().startsWith(q)).map((t) => ({ id: t.id, name: t.name, role: t.role, state: t.checked ? "invited" : "" }));
-  return rows.length ? { at: typed.at, rows, note: null } : null;
+  const rows = team.filter((t) => t.name.toLowerCase().startsWith(q)).map((t) => ({ id: t.id, name: t.name, role: t.role, state: t.checked ? "invited" : "" }));
+  return rows.length ? { at: typed.at, rows } : null;
 }

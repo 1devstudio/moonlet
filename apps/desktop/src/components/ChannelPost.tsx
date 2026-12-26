@@ -127,17 +127,15 @@ export function AnswerForm({ host, channel, answering, setAnswering }: { host: s
   );
 }
 
-/** The teammates to pick for a channel, as New channel and Invite list them: the mark, the role or why not, a check; the menu stays open. */
-export function mateItems(team: readonly Teammate[], options: readonly { id: string; name: string; checked: boolean; why: string | null }[], onToggle: (id: string, on: boolean) => void, /** One in the channel already can be taken out, whatever it may work in. */ removable = false): MenuItem[] {
+/** The teammates to pick for a channel, as New channel and Invite list them: the mark, the role or that it can't work in the projects, a check; the menu stays open. */
+export function mateItems(team: readonly Teammate[], options: readonly { id: string; name: string; checked: boolean; why: string | null }[], onToggle: (id: string, on: boolean) => void): MenuItem[] {
   return options.map((t) => {
     const mate = team.find((x) => x.id === t.id);
-    const stuck = t.why !== null && !(removable && t.checked);
     return {
       label: t.name,
       icon: <WorkspaceMark name={t.name} color={mate?.color ?? "blue"} size={18} />,
       aside: <span className="max-w-[60%] shrink-0 truncate ui-text-11.5 text-faint">{t.why ?? mate?.role}</span>,
-      checked: t.checked && !stuck,
-      disabled: stuck ? (t.why ?? undefined) : undefined,
+      checked: t.checked,
       keepOpen: true,
       onSelect: () => onToggle(t.id, !t.checked),
     };

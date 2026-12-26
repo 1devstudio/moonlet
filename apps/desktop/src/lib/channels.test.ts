@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { archivedLine, createdCards, channelBars, channelRowView, closeView, channelSessionMark, channelSessions, createParams, channelSlug, inviteMenu, inviteOptions, named, runningLine, sidebarChannels } from "./channels";
+import { archivedLine, createdCards, channelBars, channelRowView, closeView, channelSessionMark, channelSessions, createParams, channelSlug, inviteMenu, named, runningLine, sidebarChannels } from "./channels";
 import type { AgentState, ChannelRow, Project, Session, Teammate } from "./protocol";
 
 const p = (id: string, name: string): Project => ({ id, name, path: `/${name}`, base_branch: "main" });
@@ -62,17 +62,12 @@ describe("channels in the sidebar (X146)", () => {
   it("New channel: whom it may invite, and what it sends", () => {
     const mate = (id: string, name: string, all: boolean, ids: string[] = [], workspace = "personal") => ({ id, name, workspace, all_projects: all, project_ids: ids }) as unknown as Teammate;
     const team = [mate("bob", "Bob", true), mate("noa", "Noa", false, ["b"]), mate("ida", "Ida", false, ["a"]), mate("zed", "Zed", true, [], "other")];
-    // Only this workspace's teammates that may work in one of the picked projects.
-    expect(inviteOptions(team, "personal", ["a"]).map((t) => t.name)).toEqual(["Bob", "Ida"]);
-    expect(inviteOptions(team, "personal", ["a", "b"]).map((t) => t.name)).toEqual(["Bob", "Noa", "Ida"]);
-    expect(inviteOptions(team, "personal", []).map((t) => t.name)).toEqual([]);
-
-    const form = { name: "  Board search ", projects: ["a"], task: " SAN-3 ", goal: " Filter board search. ", teammates: ["bob", "noa"] };
-    // An invited teammate no longer allowed by the projects is dropped.
-    expect(createParams("personal", form, team)).toEqual({ ok: true, params: { workspace: "personal", name: "Board search", projects: ["a"], goal: "Filter board search.", teammates: ["bob"], task: "SAN-3" } });
-    expect(createParams("personal", { ...form, task: "  " }, team)).toEqual({ ok: true, params: { workspace: "personal", name: "Board search", projects: ["a"], goal: "Filter board search.", teammates: ["bob"], task: null } });
+    const form = { name: "  Board search ", projects: ["a"], task: " SAN-3 ", goal: " Filter board search. ", teammates: ["bob", "noa", "zed", "gone"] };
+    // Any teammate of the workspace goes along, whatever it may work in; another workspace's, or one let go since, does not.
+    expect(createParams("personal", form, team)).toEqual({ ok: true, params: { workspace: "personal", name: "Board search", projects: ["a"], goal: "Filter board search.", teammates: ["bob", "noa"], task: "SAN-3" } });
+    expect(createParams("personal", { ...form, task: "  " }, team)).toEqual({ ok: true, params: { workspace: "personal", name: "Board search", projects: ["a"], goal: "Filter board search.", teammates: ["bob", "noa"], task: null } });
     expect(createParams("personal", { ...form, name: " ?! " }, team)).toEqual({ ok: false, why: "A channel's name needs a letter or a digit" });
-    expect(createParams("personal", { ...form, projects: [] }, team)).toEqual({ ok: false, why: "Pick a project" });
+    expect(createParams("personal", { ...form, projects: [] }, team)).toEqual({ ok: true, params: { workspace: "personal", name: "Board search", projects: [], goal: "Filter board search.", teammates: ["bob", "noa"], task: "SAN-3" } });
   });
 
   it("New channel: its menus find a project or a teammate by a part of its name", () => {
@@ -131,7 +126,7 @@ describe("the sessions running for a channel (X146)", () => {
 });
 
 describe("Invite (X146)", () => {
-  it("the channel's teammates checked, the ones that can't work there greyed", () => {
+  it("the channel's teammates checked, the ones that can't work there saying so", () => {
     const mate = (id: string, name: string, all: boolean, ids: string[] = [], workspace = "personal") => ({ id, name, workspace, all_projects: all, project_ids: ids }) as unknown as Teammate;
     const team = [mate("bob", "Bob", true), mate("noa", "Noa", false, ["b"]), mate("ida", "Ida", false, ["c"]), mate("zed", "Zed", true, [], "other")];
     const projects = [p("a", "jaunt"), p("b", "reblnc")];
@@ -145,6 +140,12 @@ describe("Invite (X146)", () => {
       ["Bob", true, null],
       ["Noa", true, null],
       ["Ida", false, "Can't work in jaunt or reblnc"],
+    ]);
+    // No project yet: everyone in the workspace can be found and checked.
+    expect(inviteMenu(team, "personal", [], projects, ["noa"])).toEqual([
+      { id: "bob", name: "Bob", checked: false, why: null },
+      { id: "noa", name: "Noa", checked: true, why: null },
+      { id: "ida", name: "Ida", checked: false, why: null },
     ]);
   });
 });
@@ -166,6 +167,13 @@ describe("Close channel (X146)", () => {
     const own = (...summary_pages: string[]) => closeView({ ...c, projects: ["a"], summary_pages }, projects, team);
     expect(own("projects/jaunt/board-search.md")).toMatchObject({ paths: ["projects/jaunt/board-search.md"], taken: null });
     expect(own("projects/jaunt/board-search-2.md")).toMatchObject({ paths: ["projects/jaunt/board-search.md"], taken: "If another page has that name already, it stays, and the summary gets a number, as in board-search-2.md." });
+  });
+
+  it("without a project the summary goes to the team's pages", () => {
+    const c = row("c1", "hiring-plan", { projects: [] });
+    expect(closeView(c, projects, [])).toMatchObject({ paths: ["team/hiring-plan.md"], unkept: null });
+    // A page cannot be named so there either.
+    expect(closeView({ ...c, slug: "claude" }, projects, []).paths).toEqual([]);
   });
 
   it("says which projects' wikis cannot take the summary", () => {

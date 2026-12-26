@@ -1102,9 +1102,9 @@ impl SessionManager {
         Ok(())
     }
 
-    /// The user makes a channel (X145): its projects must be the
-    /// workspace's, and each of its teammates must be the workspace's and
-    /// may work in one of them.
+    /// The user makes a channel (X145): its projects, if any, and
+    /// its teammates must be the workspace's. Being in it lets a teammate
+    /// into no project it may not work in.
     pub fn channel_create(&self, req: methods::ChannelCreate) -> Result<moonlet_proto::types::Channel> {
         self.create_channel(req, moonlet_proto::types::Author::User)
     }
@@ -1112,10 +1112,7 @@ impl SessionManager {
     fn create_channel(&self, req: methods::ChannelCreate, by: moonlet_proto::types::Author) -> Result<moonlet_proto::types::Channel> {
         self.check_team_projects(&req.workspace, &req.projects)?;
         for id in &req.teammates {
-            let mate = self.team.get(id).filter(|m| m.workspace == req.workspace).with_context(|| format!("no teammate {id} in this workspace"))?;
-            if !mate.all_projects && !req.projects.iter().any(|p| mate.project_ids.contains(p)) {
-                bail!("{} can't work in {}", mate.name, self.project_names(&req.projects).join(" or "));
-            }
+            self.team.get(id).filter(|m| m.workspace == req.workspace).with_context(|| format!("no teammate {id} in this workspace"))?;
         }
         let c = self.channels.create(req, by, new_id(), now_ms())?;
         self.emit_channel(&c);
@@ -1610,8 +1607,9 @@ impl SessionManager {
 
     /// The user closes a channel (X145): `summary` goes to
     /// `projects/<project>/<slug>.md` in the workspace's wiki for each of
-    /// its projects whose name is a wiki folder's, then the channel is
-    /// archived. A page that cannot be written leaves it active.
+    /// its projects whose name is a wiki folder's, or to `team/<slug>.md`
+    /// when it has no project, then the channel is archived. A page that
+    /// cannot be written leaves it active.
     pub fn channel_close(&self, req: methods::ChannelClose) -> Result<methods::ChannelClosed> {
         if req.summary.len() > CHANNEL_SUMMARY_MAX {
             bail!("a summary is at most 64 KiB");
@@ -1626,15 +1624,19 @@ impl SessionManager {
         }
         let (shared, known) = self.wiki_shared(&c.workspace)?;
         let (mut pages, mut skipped) = (Vec::new(), Vec::new());
-        for project in self.project_names(&c.projects) {
-            let page = format!("projects/{project}/{}.md", c.slug);
+        let folders: Vec<(String, Option<String>)> = match c.projects.as_slice() {
+            [] => vec![("team".into(), None)],
+            ids => self.project_names(ids).into_iter().map(|p| (format!("projects/{p}"), Some(p))).collect(),
+        };
+        for (folder, project) in folders {
+            let page = format!("{folder}/{}.md", c.slug);
             if !crate::team_memory::is_wiki_page(&page, &known) {
-                skipped.push(project);
+                skipped.extend(project);
                 continue;
             }
             // Its own page from an earlier close, or one nobody has.
             let page = (1..)
-                .map(|n| if n == 1 { page.clone() } else { format!("projects/{project}/{}-{n}.md", c.slug) })
+                .map(|n| if n == 1 { page.clone() } else { format!("{folder}/{}-{n}.md", c.slug) })
                 .find(|p| c.summary_pages.contains(p) || std::fs::symlink_metadata(shared.join("wiki").join(p)).is_err())
                 .unwrap_or(page);
             pages.push(page);
@@ -1695,10 +1697,7 @@ impl SessionManager {
         let was = self.channel(&req.id)?;
         if let Some(ids) = &req.teammates {
             for id in ids.iter().filter(|id| !was.teammates.contains(id)) {
-                let mate = self.team.get(id).filter(|m| m.workspace == was.workspace).with_context(|| format!("no teammate {id} in this workspace"))?;
-                if !mate.all_projects && !was.projects.iter().any(|p| mate.project_ids.contains(p)) {
-                    bail!("{} can't work in {}", mate.name, self.project_names(&was.projects).join(" or "));
-                }
+                self.team.get(id).filter(|m| m.workspace == was.workspace).with_context(|| format!("no teammate {id} in this workspace"))?;
             }
         }
         let c = self.channels.update(&req.id, req.name.as_deref(), req.goal.as_deref(), req.teammates.clone())?;
@@ -9832,8 +9831,8 @@ done
         mgr.channel_teammate_post(bobs, &token, req("board-search-v2"), bin).unwrap();
     }
 
-    /// X145: the user invites a teammate that may work in the channel's
-    /// projects, and removes one, whose chat in the channel ends.
+    /// X145: the user invites any teammate of the workspace, which lets it
+    /// into no project, and removes one, whose chat in the channel ends.
     #[tokio::test]
     async fn the_user_invites_and_removes_teammates() {
         use moonlet_proto::types::Author;
@@ -9847,14 +9846,16 @@ done
         let members = |ids: &[&str]| mgr.channel_update(methods::ChannelUpdate { id: c.id.clone(), name: None, goal: None, teammates: Some(ids.iter().map(|i| i.to_string()).collect()) });
         let texts = || mgr.channel_read(methods::ChannelRead { id: c.id.clone(), before: None, kinds: vec![], waiting: false, limit: None }).unwrap().into_iter().filter(|p| p.author == Author::Moonlet).map(|p| p.text).collect::<Vec<_>>();
 
-        assert_eq!(members(&[&bob.id, &ida.id]).unwrap_err().to_string(), format!("Ida can't work in {}", r.name));
+        // Ida may work in no project, and is in the channel all the same.
+        assert_eq!(members(&[&bob.id, &ida.id]).unwrap().teammates, vec![bob.id.clone(), ida.id.clone()]);
+        assert_eq!(mgr.teammate_reaches_project(&ida, &r.id).unwrap_err().to_string(), format!("Ida may not work in {}", r.name));
         assert_eq!(members(&[&bob.id, &noa.id]).unwrap().teammates, vec![bob.id.clone(), noa.id.clone()]);
         // Bob's chat in the channel ends when Bob is removed.
         mgr.channel_post(methods::ChannelPost { id: c.id.clone(), text: "@Bob look".into(), kind: None, to: vec![], options: vec![], files: vec![] }, bin).unwrap();
         let bobs = mgr.terminals.list().into_iter().find(|i| i.chat && i.title == "Bob · #board-search").unwrap().id;
         assert_eq!(members(&[&noa.id]).unwrap().teammates, vec![noa.id.clone()]);
         assert!(!mgr.terminals.list().iter().any(|i| i.id == bobs));
-        assert_eq!(texts(), ["Noa joined the channel.", "Bob left the channel."]);
+        assert_eq!(texts(), ["Ida joined the channel.", "Noa joined the channel.", "Ida left the channel.", "Bob left the channel."]);
     }
 
     /// X145: Rewrite with a teammate asks the teammate's chat in the
@@ -9942,6 +9943,7 @@ done
         };
         let made = mgr.channel_teammate_create(bobs, &token, create("Search QA", &[&r.name], &["Noa"])).unwrap();
         assert_eq!((made.slug.as_str(), made.created_by.clone(), made.teammates.clone()), ("search-qa", Author::Teammate { id: bob.id.clone() }, vec![bob.id.clone(), noa.id.clone()]));
+        assert_eq!(mgr.channel_teammate_create(bobs, &token, create("Hiring", &[], &[])).unwrap().projects, Vec::<String>::new());
         assert_eq!(mgr.channel_teammate_create(bobs, &token, create("Elsewhere", &["nope"], &[])).unwrap_err().to_string(), "no project nope in this workspace");
         assert_eq!(mgr.channel_teammate_create(bobs, &token, create("Search QA", &[&r.name], &[])).unwrap_err().to_string(), "#search-qa already exists");
     }

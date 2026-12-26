@@ -152,7 +152,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
   };
   const canSend = !sending && (text.trim() !== "" || held.length > 0);
   const wakesText = [wakes.woken.length ? `Wakes ${wakes.woken.map(nameOf).join(", ")}` : "Wakes nobody", ...wakes.held].join(" · ");
-  const inviteItems = mateItems(team, named(inviteMenu(team, c.workspace, c.projects, projects, invited), mateQuery), (t, on) => inviteTeammate(host, id, t, on), true);
+  const inviteItems = mateItems(team, named(inviteMenu(team, c.workspace, c.projects, projects, invited), mateQuery), (t, on) => inviteTeammate(host, id, t, on));
   return (
     <div className="flex h-full min-w-0">
       <div className="flex min-w-0 flex-1 flex-col">

@@ -164,22 +164,22 @@ export function NewChannelDialog({ host, workspace }: { host: string; workspace:
   const [mateQuery, setMateQuery] = useState("");
   const panel = useRef<HTMLDivElement>(null);
   const made = createParams(workspace, { ...form, task: task?.key ?? "" }, team);
-  const options = form.projects.length ? inviteMenu(team, workspace, form.projects, projects, form.teammates) : [];
+  const options = inviteMenu(team, workspace, form.projects, projects, form.teammates);
   const picked = form.projects.flatMap((id) => projects.find((p) => p.id === id) ?? []);
   // Before a project is picked, a typed task is asked about in the one New session would start on.
   const selected = useStore((s) => s.selected);
   const selectedProject = useStore((s) => (s.selected ? s.sessions[s.selected.host]?.find((x) => x.id === s.selected!.session)?.project_id : undefined));
   const asked = picked[0] ?? composerPick(projects.map((project) => ({ host, project })), { current: selected && selectedProject ? { host: selected.host, id: selectedProject } : null })?.project;
-  const invited = options.filter((t) => t.checked && !t.why);
+  const invited = options.filter((t) => t.checked);
   const mate = (id: string) => team.find((t) => t.id === id);
   const toggle = (list: string[], id: string) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
   const slug = channelSlug(form.name);
-  // @ in the goal lists the teammates it may have; picking one invites it too.
+  // @ in the goal lists the workspace's teammates; picking one invites it too.
   const goal = useRef<HTMLTextAreaElement>(null);
   const [caret, setCaret] = useState(0);
   const [mentionSel, setMentionSel] = useState(0);
   const [mentionShut, setMentionShut] = useState(false);
-  const mentions = mentionShut ? null : goalMentions(form.goal, caret, options.map((t) => ({ ...t, role: mate(t.id)?.role ?? "" })), form.projects.length > 0);
+  const mentions = mentionShut ? null : goalMentions(form.goal, caret, options.map((t) => ({ ...t, role: mate(t.id)?.role ?? "" })));
   const mention = (m: { id: string; name: string }) => {
     if (!mentions) return;
     const put = insertMention(form.goal, caret, mentions.at, m.name);
@@ -244,7 +244,7 @@ export function NewChannelDialog({ host, workspace }: { host: string; workspace:
             items={projectItems.length ? projectItems : [{ kind: "label", label: "No project matches" }]}
             width={288}
             search={{ placeholder: "Find a project", query: projectQuery, onQuery: setProjectQuery }}
-            note="Pick one or more. A channel can cover several projects."
+            note="Optional. A channel can cover several projects, or none."
             trigger={(open) => (
               <button type="button" aria-label={`Projects: ${picked.map((p) => p.name).join(", ") || "none"}`} aria-haspopup="menu" className="-ml-1 flex max-w-[280px] items-center gap-2 rounded-md px-1 py-1 ui-text-14 font-medium hover:bg-hover" onClick={open}>
                 {picked.length ? <span className="truncate">{picked.map((p) => p.name).join(", ")}</span> : <span className="text-muted">Choose projects</span>}
@@ -274,7 +274,7 @@ export function NewChannelDialog({ host, workspace }: { host: string; workspace:
         <div className="relative flex min-h-[168px] flex-col px-6 pb-2 pt-4">
           {mentions && (
             <div className="absolute inset-x-6 top-full z-30">
-              <MentionMenu id="goal-mentions" label="Teammates" team={team} hint="mention and invite" rows={mentions.rows} note={mentions.note} sel={mentionSel} onSel={setMentionSel} onPick={mention} className="top-0" />
+              <MentionMenu id="goal-mentions" label="Teammates" team={team} hint="mention and invite" rows={mentions.rows} sel={mentionSel} onSel={setMentionSel} onPick={mention} className="top-0" />
             </div>
           )}
           <textarea
@@ -301,7 +301,7 @@ export function NewChannelDialog({ host, workspace }: { host: string; workspace:
         </div>
         <div className="flex items-center gap-2.5 px-5 pb-4">
           <Menu
-            items={invitees.length ? invitees : [{ kind: "label", label: !form.projects.length ? "Pick a project first" : options.length ? "No teammate matches" : "No teammates yet" }]}
+            items={invitees.length ? invitees : [{ kind: "label", label: options.length ? "No teammate matches" : "No teammates yet" }]}
             width={336}
             side="top"
             search={{ placeholder: "Find a teammate", query: mateQuery, onQuery: setMateQuery }}
@@ -419,7 +419,7 @@ export function CloseChannelDialog({ host, id }: { host: string; id: string }) {
         {view.paths.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5 ui-text-12.5 text-muted">
             <FileText size={13} className="shrink-0" />
-            {view.paths.length > 1 ? "Saved to each project's wiki:" : "Saved to the project's wiki:"}
+            {!c.projects.length ? "Saved to the team's wiki:" : view.paths.length > 1 ? "Saved to each project's wiki:" : "Saved to the project's wiki:"}
             {view.paths.map((path) => (
               <code key={path} className="font-mono ui-text-12 text-fg">
                 {path}

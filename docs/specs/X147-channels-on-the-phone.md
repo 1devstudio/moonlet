@@ -45,11 +45,11 @@ The phone shows the channels of X145 with the same abilities as the Mac (X146), 
 **Sheets and screens**
 
 - [ ] Pinned sheet: Goal (edit), the task chip with **Open on board**, spend today; Decisions; Open questions with **Answer**; Tasks with key, owner, board state, opening the task screen.
-- [ ] Teammates sheet: the workspace's teammates, the channel's checked; uncheck removes, check adds; one that may work in none of the projects is greyed with "Can't work in <projects>"; **Hire a teammate…** opens Hire. (`lib/channelView.test.ts` › who can be invited)
+- [ ] Teammates sheet: the workspace's teammates, the channel's checked; uncheck removes, check adds; one that may work in none of the projects says "Can't work in <projects>" and can be added all the same; **Hire a teammate…** opens Hire. (`lib/channelView.test.ts` › who can be invited)
 - [ ] Sessions sheet: by project, each with teammate, agent and model, task key and an open arrow; opening one pushes the session, Back returns to the channel.
 - [ ] Task screen: key, "#<slug> · <project> board", title, board state and work state, owner, depends on and blocks, "Blocked: awaiting your approval" with the command and **Approve** / **Reject**, description, **Open on board**.
-- [ ] New channel sheet: Name ("Teammates see it as #<slug>"), Projects (one or more), Goal, Teammates, "Link a board task (optional)"; **Create** opens the channel. (`lib/channelView.test.ts` › create validation)
-- [ ] Close sheet: "Saved to the project's wiki:" with each path, the summary preview with **Edit** and **Rewrite with <teammate>**, **Save and archive** / **Cancel**.
+- [ ] New channel sheet: Name ("Teammates see it as #<slug>"), Projects (optional), Goal, Teammates, "Link a board task (optional)"; **Create** opens the channel. (`lib/channelView.test.ts` › create validation)
+- [ ] Close sheet: "Saved to the project's wiki:" ("the team's" without a project) with each path, the summary preview with **Edit** and **Rewrite with <teammate>**, **Save and archive** / **Cancel**.
 
 **Inbox**
 

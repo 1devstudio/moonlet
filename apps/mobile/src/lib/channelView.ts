@@ -122,11 +122,11 @@ export function linkable(tasks: readonly Pick<Task, "key" | "title" | "column">[
   return [...open].map(([key, label]) => ({ key, label }));
 }
 
-/** The Teammates sheet: the workspace's teammates, the channel's checked. One that can't work in its projects can't be added, but can be taken out. */
-export function memberRows(c: Pick<ChannelRow, "workspace" | "projects" | "teammates">, team: readonly Teammate[], known: Pick<Project, "id" | "name">[], state: (id: string) => string): { id: string; name: string; line: string; on: boolean; off: boolean }[] {
+/** The Teammates sheet: the workspace's teammates, the channel's checked. One that can't work in its projects says so, and can be added all the same. */
+export function memberRows(c: Pick<ChannelRow, "workspace" | "projects" | "teammates">, team: readonly Teammate[], known: Pick<Project, "id" | "name">[], state: (id: string) => string): { id: string; name: string; line: string; on: boolean }[] {
   return inviteMenu(team, c.workspace, c.projects, known, c.teammates).map((m) => {
     const role = team.find((t) => t.id === m.id)?.role;
-    return { id: m.id, name: m.name, line: m.why ?? [role, state(m.id).toLowerCase()].filter(Boolean).join(" · "), on: m.checked, off: !!m.why && !m.checked };
+    return { id: m.id, name: m.name, line: m.why ?? [role, state(m.id).toLowerCase()].filter(Boolean).join(" · "), on: m.checked };
   });
 }
 

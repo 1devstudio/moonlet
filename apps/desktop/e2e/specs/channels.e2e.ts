@@ -123,4 +123,21 @@ describe("feature channels", () => {
     await $('//div[@aria-label="Archived"]//button[normalize-space()="Reopen"]').click();
     await expect($(message)).toBeDisplayed({ wait: 10_000 });
   });
+
+  it("creates one without a project", async () => {
+    await $('//section[@aria-label="Channels"]//button[@title="New channel"]').click();
+    await fill(`${dialog}//input[@aria-label="Channel name"]`, "Hiring plan");
+    // The only project comes picked: unpick it.
+    await $(`${dialog}//button[starts-with(@aria-label,"Projects: ")]`).click();
+    await $('//div[@data-menu-panel]//input[@aria-label="Find a project"]/following-sibling::div[1]//button').click();
+    await browser.keys("Escape");
+    await expect($(`${dialog}//button[@aria-label="Projects: none"]`)).toBeDisplayed();
+    await $(`${dialog}//button[starts-with(@aria-label,"Invite teammates")]`).click();
+    await fill('//input[@aria-label="Find a teammate"]', "bo");
+    await $('//div[@data-menu-panel]//button[contains(normalize-space(),"Bob")]').click();
+    await browser.keys("Escape");
+    await expect($(`${dialog}//button[@aria-label="Invite teammates: Bob"]`)).toBeDisplayed();
+    await $(`${dialog}//button[normalize-space()="Create channel"]`).click();
+    await expect($(`${header}//h1[normalize-space()="#hiring-plan"]`)).toBeDisplayed({ wait: 10_000 });
+  });
 });

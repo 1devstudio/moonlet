@@ -228,8 +228,8 @@ enum ChannelAction {
     Create {
         #[arg(long)]
         name: String,
-        /// Projects of the workspace you may work in, comma separated.
-        #[arg(long, value_delimiter = ',', required = true)]
+        /// Projects of the workspace you may work in, comma separated; none without it.
+        #[arg(long, value_delimiter = ',')]
         projects: Vec<String>,
         #[arg(long, default_value = "")]
         goal: String,

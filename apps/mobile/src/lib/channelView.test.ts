@@ -104,12 +104,10 @@ describe("the channel's sheets (X147)", () => {
     const team = [mate("bob", "Bob", {}), mate("noa", "Noa", { role: "QA" }), mate("rae", "Rae", { project_ids: ["p9"] }), mate("zed", "Zed", { workspace: "w2" })];
     const c = row("c1", "board-search", { projects: ["p1", "p2"], teammates: ["bob"] });
     expect(memberRows(c, team, projects, (id) => (id === "bob" ? "Working" : "Resting"))).toEqual([
-      { id: "bob", name: "Bob", line: "Engineer · working", on: true, off: false },
-      { id: "noa", name: "Noa", line: "QA · resting", on: false, off: false },
-      { id: "rae", name: "Rae", line: "Can't work in jaunt or reblnc", on: false, off: true },
+      { id: "bob", name: "Bob", line: "Engineer · working", on: true },
+      { id: "noa", name: "Noa", line: "QA · resting", on: false },
+      { id: "rae", name: "Rae", line: "Can't work in jaunt or reblnc", on: false },
     ]);
-    // One already in it that may work there no more can still be taken out.
-    expect(memberRows({ ...c, teammates: ["rae"] }, team, projects, () => "Resting")[2]).toMatchObject({ on: true, off: false });
   });
 
   it("files picked for a post, and what each opens as", () => {
