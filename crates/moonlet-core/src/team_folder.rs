@@ -191,6 +191,9 @@ fn missing(e: &std::io::Error) -> bool {
 /// The most entries a teammate's folder is walked for: as the wiki's.
 const MOST_ENTRIES: usize = 5_000;
 
+/// The most texts of one file `sync-leftovers` keeps.
+const MOST_LEFTOVERS: usize = 1_000;
+
 /// The names of the team folder this host holds back from its offer
 /// (X127): of `names`, every one whose ASCII lower case another shares,
 /// such as `notes/Plan.md` and `notes/plan.md`. The central host refuses
@@ -405,23 +408,32 @@ impl crate::synced_disk::FolderDisk for TeamDisk<'_> {
     /// In `sync-leftovers/` of the teammate's folder, or of the shared
     /// folder for the history, which no sync carries (the user's answer 5,
     /// 2026-12-20). A text an earlier move kept of the same file stays: this
-    /// one goes beside it, as `<name> (2).md`, unless it is the same.
+    /// one goes beside it, as `<name> (2).md`, unless it is the same. What is
+    /// no file there is passed over; what cannot be read is an error, and the
+    /// round is tried again.
     fn keep_unsent(&self, path: &str, bytes: &[u8]) -> anyhow::Result<()> {
         let rel = match teammate_of(path) {
             Some(id) => format!("{id}/sync-leftovers/{}", &path[id.len() + 1..]),
             None => format!(".shared/{}/sync-leftovers/{path}", self.workspace),
         };
+        let refused = || anyhow::anyhow!("an edit not sent yet cannot be kept in sync-leftovers");
         let (stem, ext) = rel.rsplit_once('.').unwrap_or((&rel, "md"));
-        let mut to = rel.clone();
-        for n in 2.. {
-            let at = crate::team_memory::confined(self.root, &to)?;
-            match std::fs::read(&at) {
-                Err(e) if missing(&e) => break,
-                Ok(there) if there == bytes => return Ok(()),
-                _ => to = format!("{stem} ({n}).{ext}"),
+        for n in 1..=MOST_LEFTOVERS {
+            let to = if n == 1 { rel.clone() } else { format!("{stem} ({n}).{ext}") };
+            match std::fs::symlink_metadata(self.root.join(&to)) {
+                Err(e) if missing(&e) => return crate::team_memory::write_bytes(self.root, &to, bytes, 0o600),
+                Err(_) => return Err(refused()),
+                Ok(m) if !m.is_file() => continue,
+                Ok(_) => {}
+            }
+            let (f, _) = crate::team_memory::open_file(self.root, &to).map_err(|_| refused())?;
+            let mut there = Vec::new();
+            std::io::Read::read_to_end(&mut std::io::Read::take(f, bytes.len() as u64 + 1), &mut there).map_err(|_| refused())?;
+            if there == bytes {
+                return Ok(());
             }
         }
-        crate::team_memory::write_bytes(self.root, &to, bytes, 0o600)
+        anyhow::bail!("sync-leftovers holds {MOST_LEFTOVERS} edits of one file already: move them away")
     }
 }
 
@@ -1147,6 +1159,71 @@ mod tests {
             let mut kept: Vec<(String, String)> = std::fs::read_dir(folder).unwrap().map(|e| e.unwrap()).map(|e| (e.file_name().into_string().unwrap(), std::fs::read_to_string(e.path()).unwrap())).collect();
             kept.sort();
             assert_eq!(kept, [("a (2).md", "second\n"), ("a (3).md", "third\n"), ("a.md", "first\n")].map(|(n, t)| (n.to_string(), t.to_string())));
+        }
+
+        /// `text` of notes/a.md kept aside on `h`, on a thread of its own: one
+        /// that never ends fails the test instead of holding it.
+        fn kept_aside(h: &Host, text: &str) -> Result<(), String> {
+            use crate::synced_disk::FolderDisk;
+            let (root, text, (done, end)) = (h.root().to_path_buf(), text.to_string(), std::sync::mpsc::channel());
+            std::thread::spawn(move || {
+                let ids = [ID.to_string()];
+                let kept = TeamDisk::new(&root, WS, &ids, now()).keep_unsent(&note("a.md"), text.as_bytes());
+                let _ = done.send(kept.map_err(|e| e.to_string()));
+            });
+            end.recv_timeout(std::time::Duration::from_secs(5)).expect("it is still at it")
+        }
+
+        /// X127: while `sync-leftovers` cannot be read, what a host had not
+        /// sent cannot be kept, and it says so, so its round is tried again.
+        #[test]
+        fn an_unsent_text_that_cannot_be_kept_is_an_error_at_once() {
+            let book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+            kept_aside(&book, "first\n").unwrap();
+            let refused = Err("an edit not sent yet cannot be kept in sync-leftovers".to_string());
+            let kept = format!("{ID}/sync-leftovers/notes");
+            for (at, closed, open) in [(kept.clone(), 0o000, 0o700), (format!("{kept}/a.md"), 0o000, 0o600)] {
+                chmod(&book, &at, closed);
+                let said = kept_aside(&book, "second\n");
+                chmod(&book, &at, open);
+                assert_eq!(said, refused, "{at}");
+            }
+            kept_aside(&book, "second\n").unwrap();
+            assert_eq!(book.read(&format!("{kept}/a (2).md")).as_deref(), Some("second\n"));
+        }
+
+        /// X127: what is no file at a name in `sync-leftovers` is passed over
+        /// and left as it is: a FIFO, a link, a folder.
+        #[test]
+        fn an_unsent_text_goes_beside_what_is_no_file() {
+            let book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+            let kept = book.root().join(ID).join("sync-leftovers/notes");
+            std::fs::create_dir_all(kept.join("a (3).md")).unwrap();
+            let fifo = std::ffi::CString::new(kept.join("a.md").to_str().unwrap()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+            std::os::unix::fs::symlink("/etc/hosts", kept.join("a (2).md")).unwrap();
+            for _ in 0..2 {
+                kept_aside(&book, "mine\n").unwrap();
+            }
+            assert_eq!(std::fs::read_to_string(kept.join("a (4).md")).unwrap(), "mine\n");
+            assert_eq!(std::fs::read_dir(&kept).unwrap().count(), 4);
+            assert!(std::fs::symlink_metadata(kept.join("a (2).md")).unwrap().is_symlink());
+        }
+
+        /// X127: a thousand texts of one file are kept, and no more.
+        #[test]
+        fn a_file_with_a_thousand_unsent_texts_takes_no_more() {
+            let book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+            let kept = book.root().join(ID).join("sync-leftovers/notes");
+            std::fs::create_dir_all(&kept).unwrap();
+            std::fs::write(kept.join("a.md"), "1\n").unwrap();
+            for n in 2..=999 {
+                std::fs::write(kept.join(format!("a ({n}).md")), format!("{n}\n")).unwrap();
+            }
+            kept_aside(&book, "the last\n").unwrap();
+            assert_eq!(std::fs::read_to_string(kept.join("a (1000).md")).unwrap(), "the last\n");
+            assert_eq!(kept_aside(&book, "one more\n"), Err("sync-leftovers holds 1000 edits of one file already: move them away".to_string()));
+            kept_aside(&book, "the last\n").unwrap();
         }
 
         #[test]
