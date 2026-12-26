@@ -1176,6 +1176,48 @@ mod tests {
         assert_eq!(titles(&h.air), ["Mira"]);
     }
 
+    /// X127: a confirmation that cannot be saved counts for nothing, with
+    /// team sync on or off: the teammate waits on, and the user can confirm
+    /// again.
+    #[tokio::test]
+    async fn a_confirmation_that_cannot_be_saved_leaves_the_teammate_waiting_to_be_confirmed_again() {
+        for on in [true, false] {
+            let (h, mira, _chat, _chats) = running_on_book().await;
+            h.mini.move_home(&mira.id, "air", 1).unwrap();
+            h.mini.set_team_sync(&ws(&h.mini), on).unwrap();
+            h.sync();
+            let team = h._homes[2].path().join("team.json");
+            std::fs::rename(&team, team.with_extension("aside")).unwrap();
+            std::fs::create_dir_all(team.join("in-the-way")).unwrap();
+            assert!(h.air.confirm_teammate_home(&mira.id, 2).is_err());
+            std::fs::remove_dir_all(&team).unwrap();
+            std::fs::rename(team.with_extension("aside"), &team).unwrap();
+            h.air.sync_team();
+            let t = h.air.list_team().remove(0);
+            assert_eq!((t.home_epoch, t.home_wait, t.runs_here), (2, Some(HomeWait::Confirm), false), "team sync on: {on}");
+
+            let t = h.air.confirm_teammate_home(&mira.id, 2).unwrap();
+            assert_eq!((t.home_wait, t.runs_here), (None, true));
+        }
+    }
+
+    /// X127: a confirmation still on its way as the home moved away and back
+    /// is of the number it was given for: the later home waits on.
+    #[tokio::test]
+    async fn a_confirmation_of_an_earlier_home_does_not_free_a_later_one() {
+        let (h, mira, _chat, _chats) = running_on_book().await;
+        for (to, from) in [("air", 1), ("book", 2), ("air", 3)] {
+            h.mini.move_home(&mira.id, to, from).unwrap();
+        }
+        h.mini.set_team_sync(&ws(&h.mini), false).unwrap();
+        h.sync();
+        let late = h.air.team.confirm_home(&mira.id, 2);
+        let t = h.air.list_team().remove(0);
+        assert_eq!((t.home_epoch, t.home_wait, t.runs_here), (4, Some(HomeWait::Confirm), false));
+        assert!(late.unwrap_err().is::<crate::team::StaleHome>());
+        assert!(h.air.confirm_teammate_home(&mira.id, 4).unwrap().runs_here);
+    }
+
     /// X127: a teammate whose home the central host had not confirmed as
     /// team sync turned off stays with the host that hired it, and one
     /// confirmed meanwhile with its home.

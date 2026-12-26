@@ -909,16 +909,23 @@ impl Team {
     }
 
     /// Keeps on this Mac that the user confirmed teammate `id`'s home here
-    /// at number `epoch` (X127). The caller checks that it is its home.
+    /// at number `epoch` (X127). The caller checks that it is its home;
+    /// refused as [`StaleHome`] when its number is another by now. When it
+    /// cannot be saved, the teammate waits as before.
     pub fn confirm_home(&self, id: &str, epoch: u64) -> Result<()> {
         let mut saved = self.saved.lock().unwrap();
+        let t = &saved.teammates[position(&saved.teammates, id)?];
+        if t.home_epoch != epoch {
+            return Err(StaleHome(t.name.clone()).into());
+        }
+        let before = saved.clone();
         saved.confirmed.insert(id.to_string(), epoch);
         let synced = saved.synced.clone();
         // With team sync off no log lists it again.
         if let Some(t) = saved.teammates.iter_mut().find(|t| t.id == id && !synced.contains(&t.workspace)) {
             own_again(t);
         }
-        self.save(&saved)
+        self.save_or(&mut saved, before)
     }
 
     /// Saves `saved`; when that fails, it is `before` again.
