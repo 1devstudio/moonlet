@@ -2339,7 +2339,7 @@ impl SessionManager {
     /// changed there since team sync was turned on last, and no access once
     /// its home is another host. Its project keys this host has no project
     /// for (`known` holds those it has) stay. One let go here while it was
-    /// off, in `gone`, is let go. A teammate let go elsewhere is left as the
+    /// off, in `gone`, is let go, whichever home it has by now. A teammate let go elsewhere is left as the
     /// log holds it. A value that does not fit is left out, and a teammate or
     /// a routine without what it needs is not written.
     /// Gives what it wrote.
@@ -2404,7 +2404,7 @@ impl SessionManager {
                 }
             }
             for id in gone {
-                if team.teammates.iter().any(|h| &h.id == id && h.home.as_deref() == Some(me)) {
+                if team.teammates.iter().any(|h| &h.id == id) {
                     changes.push(log.delete(now, TEAMMATE, id));
                 }
             }

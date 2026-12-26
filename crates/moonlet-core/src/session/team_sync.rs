@@ -1705,6 +1705,32 @@ mod tests {
         }
     }
 
+    /// X127: a teammate let go on its own host while team sync was off is let
+    /// go everywhere once it is on again, whatever home the log gives it by
+    /// then: another host, or none, as under a new central host.
+    #[tokio::test]
+    async fn a_let_go_made_while_team_sync_was_off_is_final_whatever_home_the_log_gives() {
+        for moved in [true, false] {
+            let (h, mira, _chat, _chats) = running_on_book().await;
+            switch(&h, false);
+            h.sync();
+            h.book.let_go_teammate(&mira.id).unwrap();
+            if moved {
+                switch(&h, true);
+                h.mini.move_home(&mira.id, "air", 1).unwrap();
+                link(&h, &h.air);
+                assert_eq!(h.air.list_team()[0].home.as_deref(), Some("air"));
+                h.sync();
+                assert_eq!(h.all().map(|m| m.list_team()), [vec![], vec![], vec![]]);
+            } else {
+                let (_home, studio) = new_central(&h).await;
+                studio.set_team_sync(&ws(&h.book), true).unwrap();
+                sync_with(&studio, &h);
+                assert_eq!([&studio, &h.book, &h.air].map(|m| m.list_team()), [vec![], vec![], vec![]]);
+            }
+        }
+    }
+
     /// X127: a teammate that moved away does not run on the old home either
     /// while that host cannot save what it needs to take the team, here a new
     /// id for a routine made while team sync was off. Its chat ends, its own
