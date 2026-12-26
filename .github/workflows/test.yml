@@ -6,28 +6,108 @@
 #
 # The Rust tests are split across four runners by cargo-nextest, test by
 # test: one test file (central_copies) alone takes longer than the rest,
-# so splitting by file would not help. `check` is the job the ruleset
-# requires; it passes only when every other job here has.
+# so splitting by file would not help.
+#
+# A stack of pull requests saves Macs. `plan` picks a mode for each run:
+#   full  every job. A pull request into main, the top of a stack (no open
+#         pull request is based on its branch), one labelled full-ci, a push
+#         to main, a manual run.
+#   lite  the Linux jobs only: a lower pull request of a stack.
+#   none  nothing: an edit that keeps the base, or a label other than full-ci.
+# Retargeting a pull request, or labelling it full-ci, runs it again. A pull
+# request that becomes the top because the one above it closed has no event of
+# its own: label it full-ci or push to it.
+#
+# `check` is the job the ruleset requires. The job `gate` takes that name only
+# in full mode (and when `plan` fails), and passes only when `plan`, `js` and
+# every `rust` shard have. Otherwise it is named `check without Mac tests`, so
+# the required check is never satisfied without them.
 name: test
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 # A pull request's newer push cancels its older run; every push to main gets
-# its own run, never cancelled or replaced by the next merge.
+# its own run, never cancelled or replaced by the next merge. A run that will
+# do nothing (mode none) has a group of its own, so it cancels no real run.
 concurrency:
-  group: test-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  group: >-
+    test-${{
+      (github.event_name == 'pull_request' &&
+        ((github.event.action == 'edited' && !github.event.changes.base) ||
+        ((github.event.action == 'labeled' || github.event.action == 'unlabeled') &&
+        github.event.label.name != 'full-ci')))
+      && format('noop-{0}', github.ref)
+      || github.event_name == 'push' && github.sha
+      || github.ref
+    }}
   cancel-in-progress: true
 
 # Actions are pinned to commits, as in release.yml.
 jobs:
+  # Which jobs this run needs; the modes are described at the top.
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+    steps:
+      - name: Pick the mode
+        id: mode
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          BASE_CHANGED: ${{ !!github.event.changes.base }}
+          LABEL_IS_FULL_CI: ${{ github.event.label.name == 'full-ci' }}
+          HAS_FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          decide() {
+            echo "mode=$1" >> "$GITHUB_OUTPUT"
+            echo "Mode $1: $2" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
+
+          [ "$EVENT" = pull_request ] || decide full "a $EVENT run."
+          if [ "$ACTION" = edited ] && [ "$BASE_CHANGED" != true ]; then
+            decide none "an edit that keeps the base."
+          fi
+          case "$ACTION" in
+            labeled | unlabeled)
+              [ "$LABEL_IS_FULL_CI" = true ] || decide none "a label other than full-ci."
+              ;;
+          esac
+          [ "$BASE_REF" != main ] || decide full "the base is main."
+          [ "$HAS_FULL_CI" != true ] || decide full "labelled full-ci."
+
+          # A new stack opens its pull requests one by one: give the one
+          # above this time to appear.
+          [ "$ACTION" != opened ] || sleep 90
+          if ! above=$(gh api --method GET "repos/$REPO/pulls" -f base="$HEAD_REF" -f state=open --jq length); then
+            decide full "could not list the pull requests above this one."
+          fi
+          case "$above" in
+            0) decide full "the top of a stack." ;;
+            [1-9]*) decide lite "a lower pull request of a stack." ;;
+            *) decide full "unexpected answer when listing the pull requests above this one." ;;
+          esac
+
   # Typechecks and the Vitest suites.
   js:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.mode != 'none' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -49,6 +129,9 @@ jobs:
   # Node script tests, which need macOS.
   rust:
     name: rust (${{ matrix.shard }}/4)
+    needs: plan
+    # Also when `plan` failed and left no mode.
+    if: ${{ !cancelled() && needs.plan.outputs.mode != 'lite' && needs.plan.outputs.mode != 'none' }}
     runs-on: macos-15
     strategy:
       fail-fast: false
@@ -109,16 +192,26 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  check:
-    if: always()
-    needs: [js, rust]
+  # The required check. Its id is not `check`, so that no fallback for its
+  # name can ever be the required one.
+  gate:
+    name: ${{ (needs.plan.outputs.mode == 'lite' || needs.plan.outputs.mode == 'none') && 'check without Mac tests' || 'check' }}
+    if: ${{ always() && needs.plan.outputs.mode != 'none' }}
+    needs: [plan, js, rust]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed
         env:
+          MODE: ${{ needs.plan.outputs.mode }}
+          JS: ${{ needs.js.result }}
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           echo "$RESULTS"
+          if [ "$MODE" = lite ]; then
+            [ "$JS" = success ] || exit 1
+            echo "The Mac tests did not run, on purpose: this is a lower pull request of a stack." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           for r in $RESULTS; do
             [ "$r" = success ] || exit 1
           done
@@ -127,6 +220,8 @@ jobs:
   # download, an update that keeps a session (the unit follows the new
   # daemon), uninstall. Debug builds stand in for the release's static ones.
   linux-install:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.mode != 'none' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
