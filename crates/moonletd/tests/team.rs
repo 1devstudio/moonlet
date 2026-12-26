@@ -476,10 +476,11 @@ async fn an_agent_being_ended_is_refused_after_its_channel_is_closed() {
     assert!(agent.lives(), "it was asked too late");
 }
 
-/// X127, X145: the secret of a channel chat is worth nothing once its
-/// teammate is let go, while its agent still runs.
+/// X127, X145: once its teammate is let go, a channel chat posts nothing
+/// more, while its agent still runs: it is no teammate's chat any more,
+/// whatever secret it shows.
 #[tokio::test]
-async fn a_channel_chats_secret_ends_with_its_teammate() {
+async fn a_channel_chat_is_refused_once_its_teammate_is_let_go() {
     let (d, ws) = with_callers().await;
     let (bob, _c, agent) = bob_in_a_channel(&d, &ws).await;
     let say = json!({"terminal": agent.terminal, "token": agent.token, "channel": "board-search", "text": "Built."});

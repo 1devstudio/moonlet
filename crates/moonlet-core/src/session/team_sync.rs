@@ -1219,9 +1219,12 @@ mod tests {
         post(&h.book, &c.id, "@Mira build it");
         let in_channel = running(&h.book)[1].0;
         wait_until("her turn ends", || chats.state(in_channel).is_ok_and(|s| s.cost_usd > 0.0)).await;
+        let token = h.book.team.token(&mira.id).unwrap();
+        posts_as_mira(&h.book, in_channel, &token).unwrap();
         h.air.let_go_on_log(&mira.id).unwrap();
         h.sync();
         assert_eq!(titles(&h.book), Vec::<String>::new());
+        assert!(!h.book.team.holds_token(&mira.id, &token));
         assert_eq!(h.book.channel_pinned(&c.id, &|_| None).unwrap().spent_today, 0.01);
     }
 
