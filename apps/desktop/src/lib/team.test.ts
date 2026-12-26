@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { offlineSince } from "./follow";
 import type { Routine, Session, SettingsAsk, TeamAsk, Teammate } from "./protocol";
 import { approvalLine, approvalPatch, approvalPicks, CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, dollars, emptyRoutine, limitCard, limitPicks, reportsOptions, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, timeOfDay, withRoutine, withoutRoutine, teamRows, teammateMeta, teammateWork, queueHint, taskMates, teamDay, teamOverview, toggleProject, withTemplate, workspaceProjects, profileAsks, askLine, homeWaitTitle, askHome, confirmCard, moveHere, moveFailed } from "./team";
 
@@ -563,7 +562,7 @@ describe("the team overview (X134)", () => {
     expect(rows).toEqual([
       ["Mira", null, []],
       ["Quinn", "Runs on MacBook", ["Two teammates are called Quinn: let one go"]],
-      ["quinn", `Runs on Air, offline since ${offlineSince(away.away.since)}`, ["Two teammates are called quinn: let one go", "MEMORY.md was changed on two hosts: the other version waits to be merged"]],
+      ["quinn", "Runs on Air, offline since 09:12", ["Two teammates are called quinn: let one go", "MEMORY.md was changed on two hosts: the other version waits to be merged"]],
       ["Bo", "Waiting for the central host", []],
     ]);
   });

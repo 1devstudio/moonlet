@@ -193,18 +193,20 @@ async fn a_central_host_that_lost_what_it_took_gets_the_pages_again_from_its_mem
 /// A put the central host answered is in the head on its disk already. It
 /// is stopped the moment the MacBook's round that put a page is answered,
 /// and the MacBook is stopped too, so the page cannot be offered again.
-/// Once the central host starts again, the Air gets the page from that
-/// head, and the MacBook's next round, back again, is taken.
+/// The Air is off from before that page until the central host is back, so
+/// it can only get it from that head; and the MacBook's next round, back
+/// again, is taken.
 #[tokio::test]
 async fn a_put_the_central_host_answered_is_in_its_head_when_it_stops_at_once() {
     use nix::sys::signal::{Signal, kill};
     use nix::unistd::Pid;
-    let (mut mini, mut book, air) = account_of().await;
+    let (mut mini, mut book, mut air) = account_of().await;
     let ws = workspaces(&mini).await.remove(0);
     let (on_book, on_air) = (wiki_of(&book, &ws), wiki_of(&air, &ws));
     on(&mut mini, &ws).await;
     std::fs::write(on_book.join("team/first.md"), "first\n").unwrap();
     within(Duration::from_secs(30), "the first page on the Air", || async { text(&on_air, "first.md").is_some() }).await;
+    air.stop();
     std::fs::write(on_book.join("team/second.md"), "second\n").unwrap();
     // The MacBook lists the page's change once the round that put it is
     // answered and the head fetched.
@@ -216,6 +218,7 @@ async fn a_put_the_central_host_answered_is_in_its_head_when_it_stops_at_once() 
     kill(Pid::from_raw(mini.child.id() as i32), Signal::SIGSTOP).unwrap();
     book.stop();
     mini.restart().await;
+    air.restart().await;
     within(Duration::from_secs(30), "the second page on the Air", || async { text(&on_air, "second.md").as_deref() == Some("second\n") }).await;
     book.restart().await;
     std::fs::write(on_book.join("team/third.md"), "third\n").unwrap();

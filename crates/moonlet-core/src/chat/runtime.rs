@@ -4565,7 +4565,7 @@ done
     async fn what_the_daemon_before_was_ending_is_being_ended_with_its_descendants() {
         let (dir, _terms, chats) = setup().await;
         let child_file = dir.path().join("child.pid");
-        let mut left = std::process::Command::new("/bin/sh").args(["-c", &format!("sleep 30 & echo $! > '{}'; wait", child_file.display())]).spawn().unwrap();
+        let mut left = std::process::Command::new("/bin/sh").args(["-c", "sleep 30 & echo $! > \"$1\"; wait", "sh"]).arg(&child_file).spawn().unwrap();
         let mut other = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
         let end = Instant::now() + Duration::from_secs(10);
         let child = loop {

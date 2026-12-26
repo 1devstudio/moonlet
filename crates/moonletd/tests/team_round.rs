@@ -240,8 +240,8 @@ async fn a_running_chat_on_its_home_follows_changes_made_on_another_host() {
     let t: Teammate = book.call("team.update", json!({ "id": mira.id, "routines": [routine("", "Stand-up", "9:00"), routine("", "Retro", "16:00")] })).await;
     let (standup, retro) = (t.routines[0].id.clone(), t.routines[1].id.clone());
     listed_when(&air, &mira.id, "the routines on the Air", |t| t.routines.len() == 2).await;
-    let _: Teammate = book.call("team.update", json!({ "id": mira.id, "routines": [routine(&standup, "Stand-up", "10:00"), routine(&retro, "Retro", "16:00")] })).await;
-    let _: Teammate = air.call("team.update", json!({ "id": mira.id, "routines": [routine(&standup, "Stand-up", "9:00"), routine(&retro, "Retro", "17:00")] })).await;
+    let _: Teammate = book.call("team.update", json!({ "id": mira.id, "routine": routine(&standup, "Stand-up", "10:00") })).await;
+    let _: Teammate = air.call("team.update", json!({ "id": mira.id, "routine": routine(&retro, "Retro", "17:00") })).await;
     for d in [&mini, &book, &air] {
         let t = listed_when(d, &mira.id, "both routine edits", |t| {
             let at: Vec<String> = t.routines.iter().map(|r| serde_json::to_value(&r.when).unwrap()["at"].as_str().unwrap_or_default().to_string()).collect();

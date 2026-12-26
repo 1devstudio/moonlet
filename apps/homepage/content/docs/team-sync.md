@@ -21,7 +21,7 @@ Team sync is not the wiki's sync. Turning on [team wiki sync](/docs/team-wiki) n
 
 The confirmation says what you are agreeing to: what a teammate wrote into its folder, pasted secrets included, then reaches every Mac. Each workspace has its own switch. Only the central host can change it: on another host the switch shows how it stands, and **Open on studio-mini** takes you to the central host's settings when your app is connected to it.
 
-When you turn it on, each host adds its own teammates of the workspace to the account, once, with itself as their home. Two teammates with the same name in one workspace are both kept and marked "Two teammates are called Wren: let one go". Nothing is renamed for you. Chats that were running on a host stop for a moment, until the central host has confirmed each home, and the app starts them again.
+When you turn it on, each host adds its own teammates of the workspace to the account, once, with itself as their home. Two teammates with the same name in one workspace are both kept and marked "Two teammates are called Wren: let one go". Nothing is renamed for you. Chats that were running on a host stop for a moment, until the central host has confirmed each home. A stopped chat starts again when its page is open.
 
 When you turn it off, each host keeps the teammates it is the home of, as its own again. The other teammates are no longer listed there, and their folders stay on disk.
 
