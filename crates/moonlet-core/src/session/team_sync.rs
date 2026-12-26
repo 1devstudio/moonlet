@@ -64,7 +64,8 @@ impl SessionManager {
         let live: BTreeSet<String> = self.list_workspaces().into_iter().map(|w| w.id).collect();
         let mut synced: BTreeSet<String> = on.intersection(&live).cloned().collect();
         let was = self.team.synced();
-        if synced.is_empty() && was.is_empty() {
+        let turned_off = |ws: &String| self.folder_turned_off(&crate::synced_store::TEAM, ws);
+        if synced.is_empty() && was.is_empty() && !self.team.list().iter().any(|t| turned_off(&t.workspace)) {
             return None;
         }
         let newly: BTreeSet<String> = synced.difference(&was).cloned().collect();
@@ -82,7 +83,7 @@ impl SessionManager {
         // Without a word on team sync, as under a new central host, it says
         // nothing of it: each host keeps those it is the home of as they are.
         let left = |ws: &String| was.contains(ws) && !synced.contains(ws);
-        let off = |ws: &String| left(ws) && self.folder_turned_off(&crate::synced_store::TEAM, ws);
+        let off = |ws: &String| left(ws) && turned_off(ws);
         let mut rows: Vec<Teammate> = team
             .teammates
             .iter()
@@ -109,7 +110,11 @@ impl SessionManager {
         let kept: Vec<Teammate> = before.iter().map(|(t, _)| t).filter(|t| unlisted(t)).cloned().collect();
         let stamps = team.teammates.iter().filter(|t| rows.iter().any(|r| r.id == t.id)).map(|t| (t.id.clone(), t.stamps.clone())).collect();
         rows.extend(kept);
-        let leaving = self.team.leaving(&synced, &rows, &me);
+        // One this host has as its own leaves too once the log says it was let
+        // go or moved, though this host never heard that team sync was on.
+        let elsewhere = |t: &Teammate| team.teammates.iter().any(|l| l.id == t.id && l.home_epoch > 1 && l.home.as_ref() != Some(&me));
+        let gone: Vec<String> = before.iter().map(|(t, _)| t).filter(|t| !was.contains(&t.workspace) && turned_off(&t.workspace) && (self.let_go_on_account(&t.id) || elsewhere(t))).map(|t| t.id.clone()).collect();
+        let leaving = self.team.leaving(&synced, &rows, &gone, &me);
         let ended: Vec<TerminalId> = before.iter().filter(|(t, _)| leaving.contains(&t.id)).flat_map(|(_, chats)| chats.clone()).collect();
         if let Some(chats) = self.chats.get().filter(|_| !ended.is_empty()) {
             // What they cost until now stays the channel's.
@@ -120,7 +125,7 @@ impl SessionManager {
         for t in before.iter().map(|(t, _)| t).filter(|t| leaving.contains(&t.id) && self.let_go_on_account(&t.id)) {
             self.leave_channels(t);
         }
-        match self.team.adopt(synced, rows, stamps, &me) {
+        match self.team.adopt(synced, rows, &gone, stamps, &me) {
             Ok(changed) => changed.then_some((before, me)),
             Err(e) => {
                 tracing::warn!("the team from the account is not saved: {e:#}");
@@ -1566,6 +1571,46 @@ mod tests {
         sync_with(&studio, &h);
         let t = h.book.list_team().remove(0);
         assert_eq!((t.home.as_deref(), t.edits_team), (Some("book"), false));
+    }
+
+    /// The hosts that run teammate `id`, by name.
+    fn runs(h: &Hosts, id: &str) -> Vec<&'static str> {
+        h.all().into_iter().zip(["mini", "book", "air"]).filter(|(m, _)| m.list_team().iter().any(|t| t.id == id && m.runs_here(t).is_ok())).map(|(_, n)| n).collect()
+    }
+
+    /// Only the central host and member `m` hear of each other.
+    fn link(h: &Hosts, m: &SessionManager) {
+        for _ in 0..2 {
+            m.apply_account(h.mini.account_changes_for(&m.account_version()));
+            h.mini.apply_account(m.account_changes_for(&h.mini.account_version()));
+        }
+    }
+
+    /// X127: a let go or a move made while team sync was on counts on a host
+    /// that was away meanwhile and finds it off as before: the teammate
+    /// leaves it. One it hired since, which the log never held, stays.
+    #[tokio::test]
+    async fn a_let_go_or_a_move_counts_on_a_home_that_missed_that_team_sync_was_on() {
+        for moved in [false, true] {
+            let (h, mira, _chat, _chats) = running_on_book().await;
+            switch(&h, false);
+            h.sync();
+            let noa = hire(&h.book, "Noa");
+            switch(&h, true);
+            if moved {
+                h.mini.move_home(&mira.id, "air", 1).unwrap();
+                link(&h, &h.air);
+                h.air.confirm_teammate_home(&mira.id, 2).unwrap();
+            } else {
+                h.mini.let_go_teammate(&mira.id).unwrap();
+            }
+            switch(&h, false);
+            h.sync();
+            assert_eq!(runs(&h, &mira.id), if moved { vec!["air"] } else { vec![] });
+            assert_eq!(h.book.list_team().into_iter().map(|t| t.id).collect::<Vec<_>>(), [noa.id.clone()]);
+            assert_eq!(titles(&h.book), Vec::<String>::new());
+            assert_eq!(runs(&h, &noa.id), ["book"]);
+        }
     }
 
     /// X127: a team that could not be saved is taken again without offering
