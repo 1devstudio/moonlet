@@ -106,7 +106,7 @@ import { signInFor } from "../lib/profiles";
 import { addTab, tabOf } from "../lib/layout";
 import { type PlanView, planCardBelow, planLabels, planOnScreen, planView } from "../lib/plan";
 import { usePlanChat } from "../lib/usePlanChat";
-import { askText } from "../lib/askText";
+import { askInput, askText } from "../lib/askText";
 import { markMentions } from "../lib/channelFeed";
 import { AGENT_STATE, type AgentNote, type AgentRow, agentCount, agentMs, agentNotes, agentRows, askerName, clock, hasRunningAgents, launchedRows, notesByBlock } from "../lib/subagents";
 import { uiScale } from "../lib/uiScale";
@@ -561,7 +561,7 @@ const isQuestion = (ask: PermissionAsk) => ask.tool === "AskUserQuestion" && ask
 /** `agent` names the subagent that asks (X42), on a line of its own. In a channel (`approval`) it is approved or rejected, never always allowed. */
 export function PermissionCard({ ask, cwd, agent, approval, onAnswer }: { ask: PermissionAsk; cwd: string; agent?: string | null; approval?: boolean; onAnswer: (decision: "allow" | "always" | "deny") => void }) {
   const Icon = toolIcon(ask.tool);
-  const detail = ask.diff || ["Bash", "Write", "Edit", "MultiEdit", "Read"].includes(ask.tool) ? null : JSON.stringify(ask.input, null, 2);
+  const detail = askInput(ask);
   return (
     <div className="moonlet-card-in my-2 rounded-xl border border-[#5c4a1e] bg-[#1d1a12] p-3">
       {agent && (
@@ -584,7 +584,7 @@ export function PermissionCard({ ask, cwd, agent, approval, onAnswer }: { ask: P
           <DiffBlock diff={ask.diff} />
         </div>
       )}
-      {detail && detail !== "{}" && <pre className="selectable mb-2 max-h-40 overflow-auto rounded-md bg-[#141414] px-2.5 py-2 font-mono ui-text-11.5 text-muted">{detail}</pre>}
+      {detail && <pre className="selectable mb-2 max-h-40 overflow-auto rounded-md bg-[#141414] px-2.5 py-2 font-mono ui-text-11.5 text-muted">{detail}</pre>}
       {ask.reason && !ask.summary.endsWith(ask.reason) && <div className="mb-2 ui-text-12.5 text-muted">{ask.reason}</div>}
       <div className="flex gap-1.5">
         <Button variant="primary" onClick={() => onAnswer("allow")}>

@@ -19,7 +19,7 @@ import { asideStep, blockKey, chatFooter, queuedActions, sessionChat } from "../
 import { errorText } from "../lib/busy";
 import { useOpenChat } from "../lib/openChat";
 import { type What, cancelHeld, dismissFailed, heldKey, sendFor, useAnswering, useHeld, useHeldLine } from "../lib/held";
-import { AgentDetail, AgentsList, AgentsStrip, AskerLine, ChatBlockView } from "../components/chat";
+import { AgentDetail, AgentsList, AgentsStrip, AskDetail, AskerLine, ChatBlockView } from "../components/chat";
 import { Markdown } from "../components/Markdown";
 import { ModelChoices } from "../components/ModelChoices";
 import { Sheet } from "../components/Sheet";
@@ -43,7 +43,8 @@ function DockedAsk({ host, terminal, ask, asker }: { host: string; terminal: num
         <span className="flex-1" />
         {ask.asked_at && <span className="text-[12px] font-normal text-faint">Waiting {ageText(ask.asked_at, now)}</span>}
       </div>
-      {askText(ask) && <code className="scroll max-h-[40dvh] rounded-[8px] bg-raised px-3 py-2 font-mono text-[12.5px] break-all whitespace-pre-wrap">{askText(ask)}</code>}
+      {askText(ask) && <code className={cx("scroll shrink-0 rounded-[8px] bg-raised px-3 py-2 font-mono text-[12.5px] break-all whitespace-pre-wrap", ask.diff ? "max-h-24" : "max-h-[40dvh]")}>{askText(ask)}</code>}
+      <AskDetail ask={ask} />
       {telling ? (
         <div className="flex flex-col gap-2">
           <textarea autoFocus rows={2} value={message} onChange={(e) => setMessage(e.target.value)} placeholder="Tell Claude what to do instead…" className="rounded-[10px] border border-border-strong bg-bg p-2.5 text-[14.5px] outline-none" />

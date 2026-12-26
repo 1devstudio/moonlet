@@ -16,7 +16,7 @@ import { answerBoardAsk, useTeamData } from "../lib/teamData";
 import { useNow } from "../lib/now";
 import { AgentIcon, Btn, Moon, StateGlyph, Title } from "../components/ui";
 import { Sheet } from "../components/Sheet";
-import { AskerLine } from "../components/chat";
+import { AskDetail, AskerLine } from "../components/chat";
 import { Markdown } from "../components/Markdown";
 import { AskActions, POST_ICON, PostActions } from "../components/PostActions";
 import { useLayout } from "../lib/layout";
@@ -76,6 +76,7 @@ function PermissionCard({ card, now }: { card: InboxCard; now: number }) {
           {askHeadline(ask.tool)}
         </div>
         {card.command && <code className="font-mono text-[12.5px] break-all whitespace-pre-wrap">{card.command}</code>}
+        <AskDetail ask={ask} />
         {ask.reason && <span className="text-[12.5px] text-muted">{ask.reason}</span>}
       </div>
       <div className="grid grid-cols-3 gap-2">

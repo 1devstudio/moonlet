@@ -6,3 +6,16 @@ export function askText(ask: Pick<PermissionAsk, "summary" | "input">): string {
   const command = input?.command ?? input?.cmd;
   return typeof command === "string" ? command : ask.summary;
 }
+
+/** Tools whose line, or diff, says all they were called with. */
+const SAID = ["Bash", "Write", "Edit", "MultiEdit", "Read"];
+
+/** The arguments `ask` shows below its line and diff: a connected tool's, whole. Null when nothing is left to say. */
+export function askInput(ask: Pick<PermissionAsk, "tool" | "input" | "diff">): string | null {
+  if (ask.diff || SAID.includes(ask.tool) || !ask.input) return null;
+  const all = JSON.stringify(ask.input, null, 2);
+  return all === "{}" ? null : all;
+}
+
+/** `ask`'s line where nothing else names its tool: the tool when its arguments follow, else what it wants to run. */
+export const askLine = (ask: PermissionAsk) => (askInput(ask) ? ask.tool : askText(ask) || ask.tool);
