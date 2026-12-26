@@ -689,7 +689,9 @@ impl Log {
     /// bytes of JSON, and whether more are missing: a log too large for one
     /// message goes a part at a time. Each member's changes come oldest
     /// first, so the member asks for the next part from past them
-    /// ([`seen_through`]). A part holds at least one change, however large.
+    /// ([`seen_through`]). A part holds at least one change, however large,
+    /// and does not end inside what one member wrote at one time, such as a
+    /// teammate's home (X127), unless that alone does not fit one.
     pub fn missing_page(&self, version: &Version, budget: usize) -> (Vec<Change>, bool) {
         let missing = self
             .changes
@@ -699,9 +701,18 @@ impl Log {
         let mut page = Vec::new();
         // The brackets of the list, then each change and its comma.
         let mut used = 2;
+        // Where the last changes of one member and one time start.
+        let mut group = 0;
         for c in missing {
             let size = json_len(c) + 1;
+            let goes_on = page.last().is_some_and(|p: &Change| (&p.stamp.member, p.stamp.ms) == (&c.stamp.member, c.stamp.ms));
+            if !goes_on {
+                group = page.len();
+            }
             if !page.is_empty() && used + size > budget {
+                if group > 0 {
+                    page.truncate(group);
+                }
                 return (page, true);
             }
             used += size;
@@ -1366,6 +1377,32 @@ mod tests {
         // With room for all, one page.
         let (page, more) = mini.missing_page(&Version::new(), 1 << 20);
         assert_eq!((page.len(), more), (3, false));
+    }
+
+    /// X127: what one member wrote at one time goes in one page. Written
+    /// larger than a page, it starts one, and goes on in the next.
+    #[test]
+    fn a_page_never_ends_inside_what_one_member_wrote_at_one_time() {
+        let mut mini = Log::new("mini.a1b2c3");
+        // Each is 154 bytes of JSON or a few more: three fit 500 bytes.
+        let at = |seq: u64, ms: u64| Change {
+            stamp: Stamp { ms: 1_794_823_200_000 + ms, n: seq as u32, member: "book.k3x9q2".into() },
+            seq,
+            kind: "session".into(),
+            id: "fix-cart".into(),
+            op: ChangeOp::Set { field: "branch".into(), value: json!("moonlet/fix-cart") },
+        };
+        mini.apply([at(1, 0), at(2, 1), at(3, 2), at(4, 2), at(5, 3), at(6, 4), at(7, 4), at(8, 4), at(9, 4)]);
+        let (mut asked, mut pages) = (Version::new(), Vec::new());
+        loop {
+            let (page, more) = mini.missing_page(&asked, 500);
+            pages.push(page.iter().map(|c| c.seq).collect::<Vec<_>>());
+            seen_through(&mut asked, &page);
+            if !more {
+                break;
+            }
+        }
+        assert_eq!(pages, [vec![1, 2], vec![3, 4, 5], vec![6, 7, 8], vec![9]]);
     }
 
     /// A change as the MacBook's log would send it, `value` its branch.

@@ -1540,6 +1540,28 @@ mod tests {
         assert_eq!(h.book.teammate_chat(&mira.id, Path::new("/opt/moonlet")).unwrap_err().to_string(), "Mira runs on Air");
     }
 
+    /// X127: a move of which a host has only the first part, the host and
+    /// not its number, starts the teammate nowhere: it waits as one whose
+    /// home is not confirmed. With the rest, it waits for the user there.
+    #[tokio::test]
+    async fn a_move_of_which_only_a_part_arrived_starts_the_teammate_nowhere() {
+        let (h, mira, _chat, _chats) = running_on_book().await;
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        let mut first = h.mini.account_changes_for(&h.air.account_version());
+        let cut = first.iter().rposition(|c| c.kind == "teammate_home" && matches!(&c.op, moonlet_proto::types::ChangeOp::Set { field, .. } if field == "host")).unwrap();
+        let rest = first.split_off(cut + 1);
+        let starts = |m: &SessionManager| m.teammate_chat(&mira.id, Path::new("/opt/moonlet")).unwrap_err().to_string();
+        for m in [&h.air, &h.book] {
+            m.apply_account(first.clone());
+            assert_eq!(starts(m), "Mira waits for the central host to confirm its home");
+        }
+        for m in [&h.air, &h.book] {
+            m.apply_account(rest.clone());
+        }
+        assert_eq!(starts(&h.air), "Mira waits for your confirmation on this Mac");
+        assert_eq!(starts(&h.book), "Mira runs on Air");
+    }
+
     /// X127 (decisions 5 and 7): a home the central host moved to a host
     /// waits there for the user's confirmation on that Mac: its chat, its
     /// routines and its night wait, and it says so. The folders it may

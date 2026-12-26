@@ -191,20 +191,27 @@ fn members_in(log: &Log) -> BTreeSet<String> {
 /// host's claim only asks the central host to confirm it, and before the
 /// central host referees, no teammate has one. A home names a member, a
 /// worker id that owns a log in the account: a cloud machine never does
-/// (X63), so it is never a home.
+/// (X63), so it is never a home. A home counts only whole ([`home_changes`]):
+/// a host that has only the first part of a move lists none.
 fn teammate_homes(log: &Log, referee: Option<&str>) -> Homes {
     let Some(referee) = referee else { return Homes::new() };
     let members = members_in(log);
     let (latest, _) = latest_where(log, TEAMMATE_HOME, |c| log_owner(&c.stamp.member) == Some(referee));
-    let value = |id: &str, field: &str| match &latest.get(&(id.to_string(), field.to_string()))?.op {
+    let change = |id: &str, field: &str| latest.get(&(id.to_string(), field.to_string())).copied();
+    let value = |c: &Change| match &c.op {
         ChangeOp::Set { value, .. } => Some(value.clone()),
         ChangeOp::Delete => None,
     };
     let ids: BTreeSet<&String> = latest.keys().map(|(id, _)| id).collect();
     ids.into_iter()
         .filter_map(|id| {
-            let host = value(id, "host")?.as_str().filter(|h| members.contains(*h))?.to_string();
-            let epoch = value(id, "epoch")?.as_u64().filter(|e| *e >= 1)?;
+            let (host, epoch) = (change(id, "host")?, change(id, "epoch")?);
+            // The number of the home before is older than this host.
+            if (&host.stamp.member, host.stamp.ms) != (&epoch.stamp.member, epoch.stamp.ms) || epoch.stamp < host.stamp {
+                return None;
+            }
+            let host = value(host)?.as_str().filter(|h| members.contains(*h))?.to_string();
+            let epoch = value(epoch)?.as_u64().filter(|e| *e >= 1)?;
             Some((id.clone(), (host, epoch)))
         })
         .collect()
@@ -227,6 +234,21 @@ fn teammate_workspaces(log: &Log, referee: Option<&str>) -> Map<String, String> 
         {
             out.insert(id, ws);
         }
+    }
+    out
+}
+
+/// The changes that make member `host` teammate `id`'s home, number
+/// `epoch`, on `log` at `now`, with its `workspace` when that is not fixed
+/// yet: all of one stamp, as a home counts only whole.
+fn home_changes(log: &mut Log, now: u64, id: &str, host: &str, epoch: u64, workspace: Option<Value>) -> Vec<Change> {
+    let mut out: Vec<Change> = Vec::new();
+    for (field, value) in workspace.map(|w| ("workspace", w)).into_iter().chain([("host", json!(host)), ("epoch", json!(epoch))]) {
+        let c = match out.first().map(|c| (c.stamp.ms, c.stamp.n)) {
+            None => log.set(now, TEAMMATE_HOME, id, field, value),
+            Some((ms, n)) => log.set_at(ms, n, TEAMMATE_HOME, id, field, value),
+        };
+        out.push(c);
     }
     out
 }
@@ -306,11 +328,7 @@ fn confirm_homes(before: &Log, log: &mut Log, central_here: bool, now: u64) -> V
         .collect();
     let mut out = Vec::new();
     for (id, host) in confirmed {
-        if let Some(ws) = workspaces.get(&id) {
-            out.push(log.set(now, TEAMMATE_HOME, &id, "workspace", ws.clone()));
-        }
-        out.push(log.set(now, TEAMMATE_HOME, &id, "host", json!(host)));
-        out.push(log.set(now, TEAMMATE_HOME, &id, "epoch", json!(1)));
+        out.extend(home_changes(log, now, &id, &host, 1, workspaces.get(&id).cloned()));
     }
     out
 }
@@ -2123,11 +2141,8 @@ impl SessionManager {
                 .map(|(value, field)| log.set(now, TEAMMATE_ACCESS, id, &field, value))
                 .collect();
             // One the user chose among several claims has none fixed yet.
-            if !now_log.records_where(TEAMMATE_HOME, |c| log_owner(&c.stamp.member) == Some(me)).get(id).is_some_and(|r| r.contains_key("workspace")) {
-                changes.push(log.set(now, TEAMMATE_HOME, id, "workspace", json!(t.workspace)));
-            }
-            changes.push(log.set(now, TEAMMATE_HOME, id, "host", json!(to)));
-            changes.push(log.set(now, TEAMMATE_HOME, id, "epoch", json!(epoch.max(1) + 1)));
+            let fixed = now_log.records_where(TEAMMATE_HOME, |c| log_owner(&c.stamp.member) == Some(me)).get(id).is_some_and(|r| r.contains_key("workspace"));
+            changes.extend(home_changes(log, now, id, to, epoch.max(1) + 1, (!fixed).then(|| json!(t.workspace))));
             Ok(changes)
         })
     }
@@ -5990,6 +6005,31 @@ mod tests {
         for m in [&mini, &book, &air] {
             assert_eq!(home_of(m, "t2"), (Some("book".into()), 1));
         }
+    }
+
+    /// X127: a home's host counts only with the number written with it, two
+    /// homes written in one millisecond too: the second's host with the
+    /// first's number is none.
+    #[tokio::test]
+    async fn a_homes_host_never_counts_with_the_number_of_the_home_before() {
+        let (_homes, mini, book, air) = refereed_account().await;
+        let t = now_ms();
+        hired_by_hand(&book, t, "t1", "ws", "Mira");
+        sync_all(&mini, &book, &air);
+        let (name, count) = mini.own_log().unwrap();
+        let home = |k: u32, field: &str, value: serde_json::Value| Change {
+            stamp: moonlet_proto::types::Stamp { ms: t + 5_000, n: k, member: name.clone() },
+            seq: count + 1 + u64::from(k),
+            kind: "teammate_home".into(),
+            id: "t1".into(),
+            op: moonlet_proto::types::ChangeOp::Set { field: field.into(), value },
+        };
+        air.apply_account(vec![home(0, "host", serde_json::json!("book")), home(1, "epoch", serde_json::json!(2))]);
+        assert_eq!(home_of(&air, "t1"), (Some("book".into()), 2));
+        air.apply_account(vec![home(2, "host", serde_json::json!("air"))]);
+        assert_eq!(home_of(&air, "t1"), (None, 0));
+        air.apply_account(vec![home(3, "epoch", serde_json::json!(3))]);
+        assert_eq!(home_of(&air, "t1"), (Some("air".into()), 3));
     }
 
     /// X127: two hosts' claims to one teammate's first home that reach the
