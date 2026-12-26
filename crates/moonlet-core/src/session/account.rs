@@ -1460,6 +1460,11 @@ impl SessionManager {
             tracing::warn!("cannot save the account's name: {e:#}");
         }
         a.log = log;
+        drop(guard);
+        // Named, its word counts from now on, and the one before's no more.
+        if changed && self.central_account().is_some() {
+            self.sync_team();
+        }
         changed
     }
 

@@ -15,16 +15,16 @@ pub(super) const TEAM_KINDS: [&str; 7] = ["teammate", "teammate_access", "routin
 pub(super) type OwnTeammate = (Teammate, Vec<String>, Option<(crate::team::Kept, Vec<String>)>);
 
 impl SessionManager {
-    /// Takes the team from the log first when team sync is on for workspace
-    /// `ws` there and was not taken here yet (X127), as one that could not
+    /// Takes the team from the log first when what it says of team sync for
+    /// workspace `ws` was not taken here yet (X127), as one that could not
     /// be saved: an edit then goes through the log. Refused while it cannot
     /// be: an edit kept here alone would be lost.
     pub(super) fn take_team_sync(&self, ws: &str) -> Result<()> {
-        let waits = || !self.team.is_synced(ws) && self.team_sync_on().is_some_and(|(on, _)| on.contains(ws));
+        let waits = || self.team_sync_on().is_some_and(|(on, _)| on.contains(ws) != self.team.is_synced(ws));
         if waits() {
             self.sync_team();
             if waits() {
-                bail!("team sync is on, and this Mac cannot take the team from the account yet, so nothing was changed; try again");
+                bail!("this Mac cannot take the team from the account yet, so nothing was changed; try again");
             }
         }
         Ok(())
@@ -1393,6 +1393,7 @@ mod tests {
         studio.referee_permissions(None);
         studio.name_member("Studio");
         for m in [&h.book, &h.air] {
+            m.set_central_here(false);
             if m.central_account().as_deref() == Some("mini") {
                 m.set_central_account(None);
             }
@@ -1446,15 +1447,18 @@ mod tests {
         }
     }
 
-    /// X127: a host that hears of a move only as it hears of a central host
-    /// with no word on team sync does not keep the teammate either.
+    /// X127: a host that could not save that a teammate moved away, until its
+    /// new central host named itself with no word on team sync, does not keep
+    /// it once it can.
     #[tokio::test]
     async fn a_home_that_moved_is_not_kept_by_the_old_one_without_a_word_on_team_sync() {
         let (h, mira, _chat, _chats) = running_on_book().await;
         h.mini.move_home(&mira.id, "air", 1).unwrap();
         h.air.apply_account(h.mini.account_changes_for(&h.air.account_version()));
-        h.book.set_central_account(Some("studio".into()));
-        h.book.apply_account(h.air.account_changes_for(&h.book.account_version()));
+        let blocked = not_saved(&h, 1);
+        let (_home, _studio) = new_central(&h).await;
+        drop(blocked);
+        h.book.save_team_again();
         assert_eq!((h.book.list_team(), titles(&h.book)), (vec![], vec![]));
         assert_eq!(h.air.list_team()[0].id, mira.id);
     }
@@ -1648,6 +1652,41 @@ mod tests {
         assert_eq!(runs(&h, &mira.id), ["air"]);
     }
 
+    /// X127: a host reads its team again as its new central host names
+    /// itself, here one with no word on team sync: an edit right after is
+    /// kept. While that team cannot be saved, an edit is refused.
+    #[tokio::test]
+    async fn an_edit_right_after_a_new_central_host_named_itself_is_kept_or_refused() {
+        for saves in [true, false] {
+            let (h, mira, _chat, _chats) = running_on_book().await;
+            let ivy = hire(&h.mini, "Ivy");
+            h.sync();
+            let listed = |m: &SessionManager| m.list_team().into_iter().map(|t| (t.id, t.connectors)).collect::<Vec<_>>();
+            assert_eq!(listed(&h.book), [(mira.id.clone(), vec!["linear".to_string()]), (ivy.id, vec![])]);
+            let blocked = (!saves).then(|| not_saved(&h, 1));
+            let (_home, studio, _) = host("studio").await;
+            studio.set_central_here(true);
+            studio.referee_permissions(None);
+            h.book.set_central_here(false);
+            h.book.set_central_account(None);
+            studio.apply_account(h.book.account_changes_for(&studio.account_version()));
+            h.book.apply_account(studio.account_changes_for(&h.book.account_version()));
+            h.book.set_central_account(Some("studio".into()));
+            if saves {
+                assert_eq!(listed(&h.book), [(mira.id.clone(), vec!["linear".to_string()])]);
+            }
+            let took = h.book.update_teammate(TeamUpdate { id: mira.id.clone(), connectors: Some(vec![]), ..Default::default() }, Path::new("/opt/moonlet"));
+            drop(blocked);
+            h.book.save_team_again();
+            if saves {
+                assert_eq!(took.unwrap().connectors, Vec::<String>::new());
+            } else {
+                assert_eq!(took.unwrap_err().to_string(), "this Mac cannot take the team from the account yet, so nothing was changed; try again");
+            }
+            assert_eq!(listed(&h.book), [(mira.id.clone(), if saves { vec![] } else { vec!["linear".to_string()] })]);
+        }
+    }
+
     /// X127: a team that could not be saved is taken again without offering
     /// over what another host changed since.
     #[tokio::test]
@@ -1688,7 +1727,7 @@ mod tests {
             let blocked = not_saved(&h, 1);
             h.sync();
             let edit = TeamUpdate { id: mira.id.clone(), instructions: Some("Review every PR.".into()), ..Default::default() };
-            let refused = "team sync is on, and this Mac cannot take the team from the account yet, so nothing was changed; try again";
+            let refused = "this Mac cannot take the team from the account yet, so nothing was changed; try again";
             assert_eq!(h.book.update_teammate(edit.clone(), bin).unwrap_err().to_string(), refused);
             assert_eq!(h.book.let_go_teammate(&mira.id).unwrap_err().to_string(), refused);
             assert_eq!(h.book.hire_teammate(TeamHire { workspace: ws(&h.book), name: "Noa".into(), role: "QA".into(), ..Default::default() }).unwrap_err().to_string(), refused);
