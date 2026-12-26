@@ -404,13 +404,24 @@ impl crate::synced_disk::FolderDisk for TeamDisk<'_> {
 
     /// In `sync-leftovers/` of the teammate's folder, or of the shared
     /// folder for the history, which no sync carries (the user's answer 5,
-    /// 2026-12-20).
+    /// 2026-12-20). A text an earlier move kept of the same file stays: this
+    /// one goes beside it, as `<name> (2).md`, unless it is the same.
     fn keep_unsent(&self, path: &str, bytes: &[u8]) -> anyhow::Result<()> {
         let rel = match teammate_of(path) {
             Some(id) => format!("{id}/sync-leftovers/{}", &path[id.len() + 1..]),
             None => format!(".shared/{}/sync-leftovers/{path}", self.workspace),
         };
-        crate::team_memory::write_bytes(self.root, &rel, bytes, 0o600)
+        let (stem, ext) = rel.rsplit_once('.').unwrap_or((&rel, "md"));
+        let mut to = rel.clone();
+        for n in 2.. {
+            let at = crate::team_memory::confined(self.root, &to)?;
+            match std::fs::read(&at) {
+                Err(e) if missing(&e) => break,
+                Ok(there) if there == bytes => return Ok(()),
+                _ => to = format!("{stem} ({n}).{ext}"),
+            }
+        }
+        crate::team_memory::write_bytes(self.root, &to, bytes, 0o600)
     }
 }
 
@@ -1119,6 +1130,23 @@ mod tests {
             disk.remove(&note("a.md")).unwrap();
             disk.remove(&note("a.md")).unwrap();
             assert_eq!(book.read(&note("a.md")), None);
+        }
+
+        /// X127: what a host had not sent is kept at each move, beside what
+        /// an earlier move kept of the same file; the same text once.
+        #[test]
+        fn each_unsent_text_of_a_file_is_kept_in_sync_leftovers() {
+            use crate::synced_disk::FolderDisk;
+            let book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+            let ids = [ID.to_string()];
+            let disk = TeamDisk::new(book.root(), WS, &ids, now());
+            for text in ["first\n", "second\n", "first\n", "second\n", "third\n"] {
+                disk.keep_unsent(&note("a.md"), text.as_bytes()).unwrap();
+            }
+            let folder = book.root().join(ID).join("sync-leftovers/notes");
+            let mut kept: Vec<(String, String)> = std::fs::read_dir(folder).unwrap().map(|e| e.unwrap()).map(|e| (e.file_name().into_string().unwrap(), std::fs::read_to_string(e.path()).unwrap())).collect();
+            kept.sort();
+            assert_eq!(kept, [("a (2).md", "second\n"), ("a (3).md", "third\n"), ("a.md", "first\n")].map(|(n, t)| (n.to_string(), t.to_string())));
         }
 
         #[test]
