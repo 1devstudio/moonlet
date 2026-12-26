@@ -260,6 +260,11 @@ describe("the demo Mac (X123)", () => {
       expect(page("projects/storefront/checkout-2.md")).toBe("Shipped twice.");
     });
 
+    it("a channel without a project saves its summary for the team", () => {
+      const { id } = call<{ id: string }>("demo-mac", "channel.create", { workspace: "personal", name: "Hiring plan", projects: [], goal: "", teammates: [], task: null });
+      expect(call<{ pages: string[] }>("demo-mac", "channel.close", { id, summary: "Two hires." }).pages).toEqual(["team/hiring-plan.md"]);
+    });
+
     it("closing saves the summary to the wiki, and reopening brings the channel back", () => {
       const draft = call<string>("demo-mac", "channel.summary", { id: "demo-board-search", rewrite_with: null });
       expect(draft).toContain("- Search runs on the host, not the phone.");

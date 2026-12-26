@@ -53,23 +53,17 @@ export interface ChannelForm {
   teammates: string[];
 }
 
-/** The teammates of workspace `ws` a channel in `projects` may have (X145): those that may work in one of them. */
-export function inviteOptions(team: readonly Teammate[], ws: string, projects: string[]): Teammate[] {
-  if (projects.length === 0) return [];
-  return team.filter((t) => t.workspace === ws && (t.all_projects || projects.some((p) => t.project_ids.includes(p))));
-}
-
 /** The items whose name has `query` in it, for the New channel dialog's menus. */
 export function named<T extends { name: string }>(items: readonly T[], query: string): T[] {
   const q = query.trim().toLowerCase();
   return items.filter((x) => x.name.toLowerCase().includes(q));
 }
 
-/** The Invite menu of a channel in `projects`: the workspace's teammates, those already in it checked, the ones that may work in none of its projects greyed with why. */
+/** The Invite menu of a channel in `projects`: the workspace's teammates, those in it checked. `why` says of one that it may work in none of the projects; it can be invited all the same. */
 export function inviteMenu(team: readonly Teammate[], ws: string, projects: string[], known: Pick<Project, "id" | "name">[], invited: readonly string[]): { id: string; name: string; checked: boolean; why: string | null }[] {
-  const allowed = new Set(inviteOptions(team, ws, projects).map((t) => t.id));
   const names = projects.map((id) => known.find((p) => p.id === id)?.name ?? id).join(" or ");
-  return team.filter((t) => t.workspace === ws).map((t) => ({ id: t.id, name: t.name, checked: invited.includes(t.id), why: allowed.has(t.id) ? null : `Can't work in ${names}` }));
+  const works = (t: Teammate) => projects.length === 0 || t.all_projects || projects.some((p) => t.project_ids.includes(p));
+  return team.filter((t) => t.workspace === ws).map((t) => ({ id: t.id, name: t.name, checked: invited.includes(t.id), why: works(t) ? null : `Can't work in ${names}` }));
 }
 
 /** What `channel.create` gets from form `f`, or why it cannot be sent yet. */
@@ -77,9 +71,9 @@ export function createParams(ws: string, f: ChannelForm, team: readonly Teammate
   const name = f.name.trim();
   // As the daemon's slug: only ASCII letters and digits count.
   if (!/[a-z0-9]/i.test(name)) return { ok: false, why: "A channel's name needs a letter or a digit" };
-  if (f.projects.length === 0) return { ok: false, why: "Pick a project" };
-  const allowed = new Set(inviteOptions(team, ws, f.projects).map((t) => t.id));
-  return { ok: true, params: { workspace: ws, name, projects: f.projects, goal: f.goal.trim(), teammates: f.teammates.filter((id) => allowed.has(id)), task: f.task.trim() || null } };
+  // One let go since it was checked is not sent.
+  const here = new Set(team.filter((t) => t.workspace === ws).map((t) => t.id));
+  return { ok: true, params: { workspace: ws, name, projects: f.projects, goal: f.goal.trim(), teammates: f.teammates.filter((id) => here.has(id)), task: f.task.trim() || null } };
 }
 
 export interface ChannelSessionRow {
@@ -129,7 +123,8 @@ export function closeView(c: Pick<Channel, "slug" | "projects" | "teammates" | "
   const lost = "No wiki keeps this summary: copy it before you archive.";
   if (AGENT_FILES.includes(c.slug)) return { paths: [], unkept: `${lost} A page cannot be named ${c.slug}.`, taken: null, rewriters };
   const names = c.projects.flatMap((id) => known.find((p) => p.id === id)?.name ?? []);
-  const paths = names.filter(wikiName).map((name) => `projects/${name}/${c.slug}.md`);
+  // Without a project the summary is the whole team's.
+  const paths = c.projects.length ? names.filter(wikiName).map((name) => `projects/${name}/${c.slug}.md`) : [`team/${c.slug}.md`];
   // Its own page from an earlier close is written over; the daemon numbers past anyone else's.
   const taken = paths.every((path) => c.summary_pages?.includes(path)) ? null : `If another page has that name already, it stays, and the summary gets a number, as in ${c.slug}-2.md.`;
   const odd = names.filter((name) => !wikiName(name)).join(" and ");

@@ -2404,7 +2404,8 @@ pub struct ChannelList {
 pub struct ChannelCreate {
     pub workspace: String,
     pub name: String,
-    /// Project ids.
+    /// Project ids; a channel may have none.
+    #[serde(default)]
     pub projects: Vec<String>,
     #[serde(default)]
     pub goal: String,
@@ -2591,7 +2592,8 @@ pub struct ChannelTeammateCreate {
     #[serde(default)]
     pub token: String,
     pub name: String,
-    /// Projects of the workspace it may work in, by name.
+    /// Projects of the workspace it may work in, by name; may be none.
+    #[serde(default)]
     pub projects: Vec<String>,
     #[serde(default)]
     pub goal: String,

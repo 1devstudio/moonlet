@@ -67,8 +67,10 @@ async fn a_channel_is_made_posted_in_and_read_and_outlives_a_restart() {
     let mut with_noa = made.clone();
     with_noa["name"] = json!("Search QA");
     with_noa["teammates"] = json!([bob.id, noa.id]);
-    let err = refused(with_noa).await;
-    assert!(err.contains(&format!("Noa can't work in {}", jaunt.name)), "{err}");
+    // Noa may work in no project, and is let in all the same.
+    let qa: Channel = d.call(methods::CHANNEL_CREATE, with_noa).await;
+    assert_eq!(qa.teammates, vec![bob.id.clone(), noa.id.clone()]);
+    assert_eq!(hears(&mut app, methods::EV_CHANNEL_CHANGED).await, json!({"workspace": ws[0].id, "id": qa.id}));
     let mut elsewhere = made.clone();
     elsewhere["name"] = json!("Elsewhere");
     elsewhere["projects"] = json!(["nope"]);
@@ -89,7 +91,7 @@ async fn a_channel_is_made_posted_in_and_read_and_outlives_a_restart() {
 
     d.restart().await;
     let list: Vec<ChannelRow> = d.call(methods::CHANNEL_LIST, json!({"workspace": ws[0].id})).await;
-    assert_eq!(list.iter().map(|r| (r.channel.slug.as_str(), r.channel.last_seq, r.unread)).collect::<Vec<_>>(), [("board-search", 1, 0)]);
+    assert_eq!(list.iter().map(|r| (r.channel.slug.as_str(), r.channel.last_seq, r.unread)).collect::<Vec<_>>(), [("board-search", 1, 0), ("search-qa", 0, 0)]);
     let posts: Vec<Post> = d.call(methods::CHANNEL_READ, json!({"id": c.id})).await;
     assert_eq!(posts.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), ["@Bob build the search API"]);
 }
@@ -284,6 +286,23 @@ async fn a_summary_never_replaces_a_page_that_is_not_its_channels() {
     assert_eq!(closed["pages"], json!(["projects/jaunt/board-search-2.md"]));
     let read = |page: &str| std::fs::read_to_string(wiki.join(page)).unwrap();
     assert_eq!((read("board-search.md"), read("board-search-2.md")), ("Shipped.\n".to_string(), "Shipped twice.\n".to_string()));
+}
+
+#[tokio::test]
+async fn a_channel_without_a_project_saves_its_summary_for_the_team() {
+    let d = Daemon::start(tempfile::tempdir().unwrap(), &[]).await;
+    let ws: Vec<Workspace> = d.call(methods::WORKSPACE_LIST, json!({})).await;
+    // Neither named nor needed.
+    let c: Channel = d.call(methods::CHANNEL_CREATE, json!({"workspace": ws[0].id, "name": "Hiring plan"})).await;
+    assert_eq!(c.projects, Vec::<String>::new());
+    let team = d.home.path().join("team/.shared").join(&ws[0].id).join("wiki/team");
+    std::fs::create_dir_all(&team).unwrap();
+    std::fs::write(team.join("hiring-plan.md"), "The team's own page.\n").unwrap();
+
+    let closed: Value = d.call(methods::CHANNEL_CLOSE, json!({"id": c.id, "summary": "Two hires.\n"})).await;
+    assert_eq!((&closed["pages"], &closed["skipped"]), (&json!(["team/hiring-plan-2.md"]), &json!([])));
+    let read = |page: &str| std::fs::read_to_string(team.join(page)).unwrap();
+    assert_eq!((read("hiring-plan.md"), read("hiring-plan-2.md")), ("The team's own page.\n".to_string(), "Two hires.\n".to_string()));
 }
 
 #[tokio::test]

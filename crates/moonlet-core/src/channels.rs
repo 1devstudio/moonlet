@@ -85,9 +85,6 @@ impl Channels {
     /// projects and its teammates exist and fit.
     pub fn create(&self, req: ChannelCreate, by: Author, id: String, now: u64) -> Result<Channel> {
         let (name, slug) = named(&req.name)?;
-        if req.projects.is_empty() {
-            bail!("a channel needs a project");
-        }
         let mut held = self.held.lock().unwrap();
         if held.iter().any(|h| h.channel.workspace == req.workspace && h.channel.slug == slug) {
             bail!("#{slug} already exists");
@@ -1180,7 +1177,7 @@ mod tests {
     }
 
     #[test]
-    fn a_channel_needs_a_name_and_a_project() {
+    fn a_channel_needs_a_name_but_no_project() {
         let dir = tempfile::tempdir().unwrap();
         let channels = Channels::load(dir.path().to_path_buf());
         let err = |r: Result<Channel>| r.unwrap_err().to_string();
@@ -1188,7 +1185,7 @@ mod tests {
         assert_eq!(err(channels.create(made(&"a".repeat(61)), Author::User, "c1".into(), 1)), "a channel's name is at most 60 characters");
         let mut none = made("Board search");
         none.projects.clear();
-        assert_eq!(err(channels.create(none, Author::User, "c1".into(), 1)), "a channel needs a project");
+        assert_eq!(channels.create(none, Author::User, "c1".into(), 1).unwrap().slug, "board-search");
     }
 
     fn said(text: &str, kind: Option<PostKind>) -> ChannelPost {
