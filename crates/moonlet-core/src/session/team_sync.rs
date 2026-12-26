@@ -65,7 +65,7 @@ impl SessionManager {
         let mut synced: BTreeSet<String> = on.intersection(&live).cloned().collect();
         let was = self.team.synced();
         let turned_off = |ws: &String| self.folder_turned_off(&crate::synced_store::TEAM, ws);
-        if synced.is_empty() && was.is_empty() && !self.team.list().iter().any(|t| turned_off(&t.workspace)) {
+        if synced.is_empty() && was.is_empty() && self.team.list().is_empty() {
             return None;
         }
         let newly: BTreeSet<String> = synced.difference(&was).cloned().collect();
@@ -118,7 +118,8 @@ impl SessionManager {
         let gone = left_since(&turned_off);
         // Its edits are not on the log yet: it stays listed, and is taken again.
         let waiting = newly.iter().any(untaken).then(|| left_since(&untaken));
-        let mut leaving = self.team.leaving(&synced, &rows, &gone, &me);
+        let homes: crate::team::Homes = team.teammates.iter().map(|t| (t.id.clone(), (t.last_home, t.home.as_ref() == Some(&me) && t.home_epoch == t.last_home))).collect();
+        let mut leaving = self.team.leaving(&synced, &rows, &gone, &homes, &me);
         leaving.extend(waiting.iter().flatten().cloned());
         let ended: Vec<TerminalId> = before.iter().filter(|(t, _)| leaving.contains(&t.id)).flat_map(|(_, chats)| chats.clone()).collect();
         if let Some(chats) = self.chats.get().filter(|_| !ended.is_empty()) {
@@ -130,7 +131,7 @@ impl SessionManager {
         for t in before.iter().map(|(t, _)| t).filter(|t| leaving.contains(&t.id) && self.let_go_on_account(&t.id)) {
             self.leave_channels(t);
         }
-        let adopted = self.team.adopt(synced, rows, &gone, stamps, &me);
+        let adopted = self.team.adopt(synced, rows, &gone, stamps, &homes, &me);
         waiting.into_iter().for_each(|ids| self.team.take_again(ids));
         match adopted {
             Ok(changed) => changed.then_some((before, me)),
@@ -406,7 +407,7 @@ impl SessionManager {
         if self.team.left_unsaved(&t.id) {
             return Some(format!("{it} does not run on this Mac any more"));
         }
-        if !self.team.is_synced(&t.workspace) && t.home_wait != Some(HomeWait::Confirm) {
+        if !self.team.is_synced(&t.workspace) && !matches!(t.home_wait, Some(HomeWait::Confirm | HomeWait::Claims)) {
             return None;
         }
         let me = self.own_log().and_then(|(name, _)| crate::account::log_owner(&name).map(String::from));
@@ -1330,8 +1331,13 @@ mod tests {
     struct NotSaved(std::path::PathBuf);
 
     fn not_saved(h: &Hosts, n: usize) -> NotSaved {
-        let team = h._homes[n].path().join("team.json");
-        std::fs::rename(&team, team.with_extension("aside")).unwrap();
+        not_saved_in(h._homes[n].path())
+    }
+
+    fn not_saved_in(home: &Path) -> NotSaved {
+        let team = home.join("team.json");
+        // A host with no team yet has none.
+        let _ = std::fs::rename(&team, team.with_extension("aside"));
         std::fs::create_dir_all(team.join("in-the-way")).unwrap();
         NotSaved(team)
     }
@@ -1339,7 +1345,7 @@ mod tests {
     impl Drop for NotSaved {
         fn drop(&mut self) {
             std::fs::remove_dir_all(&self.0).unwrap();
-            std::fs::rename(self.0.with_extension("aside"), &self.0).unwrap();
+            let _ = std::fs::rename(self.0.with_extension("aside"), &self.0);
         }
     }
 
@@ -1621,6 +1627,79 @@ mod tests {
             assert_eq!(h.book.list_team().into_iter().map(|t| t.id).collect::<Vec<_>>(), [noa.id.clone()]);
             assert_eq!(titles(&h.book), Vec::<String>::new());
             assert_eq!(runs(&h, &noa.id), ["book"]);
+        }
+    }
+
+    /// X127: however a host learns that a teammate's home is on it by a
+    /// move, away and back here, the teammate waits there for the user's
+    /// confirmation: at home on it before, with team sync off again or without
+    /// a word on it, in a team that could not be saved until then, or after a
+    /// restart.
+    #[tokio::test]
+    async fn a_home_that_moved_away_and_back_unheard_waits_for_the_users_confirmation() {
+        for how in ["missed", "missed, and saved later", "saved later", "a new central host", "a restart"] {
+            let (h, mira, _chat, _chats) = running_on_book().await;
+            let away_and_back = || {
+                h.mini.move_home(&mira.id, "air", 1).unwrap();
+                h.mini.move_home(&mira.id, "book", 2).unwrap();
+            };
+            if how != "saved later" {
+                switch(&h, false);
+                h.sync();
+            }
+            let blocked = (how.contains("saved later") || how == "a restart").then(|| not_saved(&h, 1));
+            switch(&h, true);
+            away_and_back();
+            let mut book = h.book.clone();
+            if how == "a new central host" {
+                h.air.set_central_here(true);
+                h.sync();
+                h.air.referee_permissions(Some("mini"));
+                h.book.set_central_account(Some("air".into()));
+                h.book.apply_account(h.air.account_changes_for(&h.book.account_version()));
+            } else {
+                switch(&h, false);
+                h.sync();
+            }
+            drop(blocked);
+            if how == "a restart" {
+                let dir = h._homes[1].path();
+                book = SessionManager::load(dir.join("state.json"), dir.join("worktrees"), TerminalManager::new(dir.join("t.sock"), Default::default()));
+                book.attach_account(dir.join("account.json"), "book").unwrap();
+                book.sync_team();
+            }
+            book.save_team_again();
+            let t = book.list_team().remove(0);
+            assert_eq!((t.home_epoch, t.home_wait, t.runs_here, t.chat), (3, Some(HomeWait::Confirm), false, None), "{how}");
+            assert_eq!(titles(&h.book), Vec::<String>::new(), "{how}");
+            assert_eq!(book.teammate_chat(&mira.id, Path::new("/opt/moonlet")).unwrap_err().to_string(), "Mira waits for your confirmation on this Mac");
+            assert!(book.confirm_teammate_home(&mira.id, 3).unwrap().runs_here, "{how}");
+            book.sync_team();
+            assert!(book.list_team()[0].runs_here, "{how}");
+        }
+    }
+
+    /// X127: a host that missed that its teammate moved away, and hears of it
+    /// under a new central host that counts no home of it, does not run it
+    /// beside its last home, with team sync off or without a word on it.
+    #[tokio::test]
+    async fn a_teammate_that_moved_under_the_central_host_before_runs_on_its_last_home_alone() {
+        let (h, mira, _chat, _chats) = running_on_book().await;
+        switch(&h, false);
+        h.sync();
+        switch(&h, true);
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        link(&h, &h.air);
+        h.air.confirm_teammate_home(&mira.id, 2).unwrap();
+        let (_home, studio) = new_central(&h).await;
+        for said in [false, true] {
+            if said {
+                studio.set_team_sync(&ws(&h.book), true).unwrap();
+                studio.set_team_sync(&ws(&h.book), false).unwrap();
+                sync_with(&studio, &h);
+            }
+            assert_eq!((runs(&h, &mira.id), titles(&h.book)), (vec!["air"], vec![]), "team sync off: {said}");
+            assert_eq!(h.book.teammate_chat(&mira.id, Path::new("/opt/moonlet")).unwrap_err().to_string(), "two hosts claim Mira: choose its home on the central host");
         }
     }
 

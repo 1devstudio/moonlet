@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use crate::design::agent::Launch;
 use anyhow::{Result, bail};
 use moonlet_proto::methods::{TeamHire, TeamUpdate};
-use moonlet_proto::types::{TeamAsk, Teammate, WorkspaceColor};
+use moonlet_proto::types::{HomeWait, TeamAsk, Teammate, WorkspaceColor};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -843,19 +843,20 @@ impl Team {
     /// this host (`me`) is its home, and when each routine last ran; it
     /// runs here when `me` is its home. A
     /// workspace whose team sync was on and is off keeps, as its own
-    /// again, those of `from_log` this host is the home of; one that waits
-    /// for the user's confirmation here still does. One that does not run
+    /// again, those of `from_log` this host is the home of. Whichever way a
+    /// teammate comes to run here, one that was moved, its last number in
+    /// `homes`, waits for the user's word ([`waits_for`]). One that does not run
     /// here any more ([`Self::leaving`]) loses its channel chats, what
     /// waited for it and its secret, as do those of `gone`, this host's own
     /// until the log said otherwise. Each this host is the home of is kept as
     /// it is then, with its `stamps`. Returns whether the team changed; when
     /// it cannot be saved, it is as it was.
-    pub fn adopt(&self, synced: std::collections::BTreeSet<String>, from_log: Vec<Teammate>, gone: &[String], mut stamps: std::collections::BTreeMap<String, Stamps>, me: &str) -> Result<bool> {
+    pub fn adopt(&self, synced: std::collections::BTreeSet<String>, from_log: Vec<Teammate>, gone: &[String], mut stamps: std::collections::BTreeMap<String, Stamps>, homes: &Homes, me: &str) -> Result<bool> {
         let mut saved = self.saved.lock().unwrap();
         let before = saved.clone();
         saved.unsaved = None;
         // Each leaves its channel chats, what waited for it and its secret.
-        let left = leaving(&saved, &synced, &from_log, gone, me);
+        let left = leaving(&saved, &synced, &from_log, gone, homes, me);
         for id in &left {
             saved.tokens.remove(id);
             saved.channel_chats.retain(|c| &c.teammate != id);
@@ -875,27 +876,29 @@ impl Team {
             if off && !home {
                 continue;
             }
-            // A home moved here waits for the user's confirmation on this
-            // Mac, with no write folders: a grant starts empty.
-            let waits = home && !confirmed_here(&saved.confirmed, &t);
-            if waits {
-                t.home_wait = Some(moonlet_proto::types::HomeWait::Confirm);
-            }
-            t.runs_here = home && !waits;
+            t.runs_here = home;
             if let Some(kept) = old.iter().find(|o| o.id == t.id) {
-                t.write_dirs = if waits { Vec::new() } else { kept.write_dirs.clone() };
-                t.chat = if t.runs_here { kept.chat } else { None };
+                t.write_dirs = kept.write_dirs.clone();
+                t.chat = kept.chat.filter(|_| home);
                 for r in &mut t.routines {
                     r.last_ran = kept.routines.iter().find(|k| k.id == r.id).and_then(|k| k.last_ran);
                 }
             }
             if off {
                 t.same_name = None;
-                if !waits {
-                    own_again(&mut t);
-                }
             }
             rows.push(t);
+        }
+        for t in &mut rows {
+            if let Some((wait, number)) = waits_for(&saved.confirmed, homes, t) {
+                if wait == HomeWait::Confirm {
+                    // With no write folders: a grant starts empty.
+                    (t.home, t.home_epoch, t.write_dirs) = (Some(me.to_string()), number, Vec::new());
+                }
+                (t.home_wait, t.runs_here, t.chat) = (Some(wait), false, None);
+            } else if !synced.contains(&t.workspace) {
+                own_again(t);
+            }
         }
         rows.sort_by_key(|t| t.hired_at);
         without_circles(&mut rows);
@@ -937,8 +940,8 @@ impl Team {
 
     /// The ids of the teammates that will not run here once this host
     /// adopts `from_log` ([`Self::adopt`]): their chats end before.
-    pub fn leaving(&self, synced: &std::collections::BTreeSet<String>, from_log: &[Teammate], gone: &[String], me: &str) -> Vec<String> {
-        leaving(&self.saved.lock().unwrap(), synced, from_log, gone, me)
+    pub fn leaving(&self, synced: &std::collections::BTreeSet<String>, from_log: &[Teammate], gone: &[String], homes: &Homes, me: &str) -> Vec<String> {
+        leaving(&self.saved.lock().unwrap(), synced, from_log, gone, homes, me)
     }
 
     /// Keeps on this Mac that the user confirmed teammate `id`'s home here
@@ -975,12 +978,21 @@ impl Team {
     }
 }
 
-/// Whether synced teammate `t`, whose home is this host, runs here as far
-/// as the user's word goes (X127): a first home (number 1) is the host
-/// that hired it, and needs none; a home the central host moved here needs
-/// the user's confirmation of that number on this Mac, in `confirmed`.
-fn confirmed_here(confirmed: &std::collections::BTreeMap<String, u64>, t: &Teammate) -> bool {
-    t.home_epoch <= 1 || confirmed.get(&t.id) == Some(&t.home_epoch)
+/// The last home number of each teammate on the log, by id, and whether the
+/// log says that home, the last, is this host (X127).
+pub type Homes = std::collections::BTreeMap<String, (u64, bool)>;
+
+/// What teammate `t`, this host's own or at home here, waits for before it
+/// runs here (X127), whichever way this host came by it, with its home's
+/// number: a first home (number 1) is the host that hired it, and needs
+/// nothing; a later number needs the user's confirmation on this Mac, in
+/// `confirmed`, or, when the log does not say it is this host's, the user's
+/// choice of a home.
+fn waits_for(confirmed: &std::collections::BTreeMap<String, u64>, homes: &Homes, t: &Teammate) -> Option<(HomeWait, u64)> {
+    let waiting = Some(t.home_epoch).filter(|_| t.home_wait == Some(HomeWait::Confirm));
+    let (number, here) = homes.get(&t.id).copied().or(waiting.map(|n| (n, true)))?;
+    let wait = if here || waiting == Some(number) { HomeWait::Confirm } else { HomeWait::Claims };
+    ((here || waiting.is_some() || t.home.is_none()) && number > 1 && confirmed.get(&t.id) != Some(&number)).then_some((wait, number))
 }
 
 /// Makes teammate `t` this host's own, as with team sync off (X127).
@@ -1006,9 +1018,9 @@ fn left_unsaved(saved: &Saved, id: &str) -> bool {
 }
 
 /// [`Team::leaving`], of the team as `saved`.
-fn leaving(saved: &Saved, synced: &std::collections::BTreeSet<String>, from_log: &[Teammate], gone: &[String], me: &str) -> Vec<String> {
+fn leaving(saved: &Saved, synced: &std::collections::BTreeSet<String>, from_log: &[Teammate], gone: &[String], homes: &Homes, me: &str) -> Vec<String> {
     let on_log = |t: &Teammate| synced.contains(&t.workspace) || saved.synced.contains(&t.workspace);
-    let runs_here = |t: &Teammate| !on_log(t) || from_log.iter().any(|r| r.id == t.id && r.home.as_deref() == Some(me) && confirmed_here(&saved.confirmed, r));
+    let runs_here = |t: &Teammate| (!on_log(t) || from_log.iter().any(|r| r.id == t.id && r.home.as_deref() == Some(me))) && waits_for(&saved.confirmed, homes, t).is_none();
     saved.teammates.iter().filter(|t| gone.contains(&t.id) || !runs_here(t)).map(|t| t.id.clone()).collect()
 }
 
@@ -2946,12 +2958,12 @@ mod tests {
         let mira = team.hire(mira(), "t1".into(), 1).unwrap();
         let synced = || std::collections::BTreeSet::from([mira.workspace.clone()]);
         let at = |home: &str| vec![Teammate { home: Some(home.into()), home_epoch: 1, ..mira.clone() }];
-        team.adopt(synced(), at("air"), &[], Default::default(), "book").unwrap();
+        team.adopt(synced(), at("air"), &[], Default::default(), &Default::default(), "book").unwrap();
         assert_eq!(refusal(team.set_chat("t1", Some(7))), "Mira does not run on this host");
         assert_eq!(refusal(team.set_channel_chat("t1", "c1", 8)), "Mira does not run on this host");
         assert_eq!(refusal(team.wake_waits("t1", "c1", "hi")), "Mira does not run on this host");
         assert_eq!((team.get("t1").unwrap().chat, team.channel_chats()), (None, vec![]));
-        team.adopt(synced(), at("book"), &[], Default::default(), "book").unwrap();
+        team.adopt(synced(), at("book"), &[], Default::default(), &Default::default(), "book").unwrap();
         team.set_chat("t1", Some(7)).unwrap();
         team.set_channel_chat("t1", "c1", 8).unwrap();
         assert_eq!((team.get("t1").unwrap().chat, team.channel_chats().len()), (Some(7), 1));
