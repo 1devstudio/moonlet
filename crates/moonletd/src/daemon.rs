@@ -1959,12 +1959,12 @@ impl Daemon {
         }
         let at = self.locate(&design_ref_of(id)?).await?;
         let store = self.design.clone();
-        let info = blocking(move || store.design(&at)).await?;
+        let (info, at) = blocking(move || store.design(&at).map(|info| (info, at))).await?;
         Ok(ArtifactSource {
             name: info.name.clone(),
             kind: "design",
             folder: format!("design-{}", info.slug),
-            from: ArtifactFrom::Design(PathBuf::from(&info.path)),
+            from: ArtifactFrom::Design(Box::new(at), PathBuf::from(&info.path)),
             // A design's version is that of the copy made of it.
             version: String::new(),
         })
@@ -2085,7 +2085,11 @@ impl Daemon {
                 let (text, version) = (text.clone(), src.version.clone());
                 blocking(move || moonlet_core::artifact::refs::stage_plan(&folder, &text, &version)).await
             }
-            ArtifactFrom::Design(path) => {
+            ArtifactFrom::Design(at, path) => {
+                // Not while moonlet deletes, moves or saves it: half of it
+                // is never copied.
+                let pages = self.lock_of(at, DesignLock::Pages);
+                let _pages = pages.lock().await;
                 let path = path.clone();
                 blocking(move || moonlet_core::artifact::refs::stage_design(&path, &folder)).await
             }
@@ -11042,6 +11046,7 @@ struct ArtifactSource {
 
 enum ArtifactFrom {
     Plan(String),
-    Design(PathBuf),
+    /// A design, for its locks, and its folder.
+    Design(Box<DesignAt>, PathBuf),
 }
 

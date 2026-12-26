@@ -8602,6 +8602,68 @@ async fn a_reference_reaches_later_chats_says_once_its_artifact_was_deleted_and_
     assert!(!d.home.path().join(".moonlet/artifacts/refs").join(format!("{}.toml", reader.id)).exists());
 }
 
+/// X114: a design's delete waits for a reference copy of it in progress, so
+/// the referrer keeps the design as it last was.
+#[tokio::test]
+async fn a_design_delete_waits_for_a_reference_copy_in_progress() {
+    use moonlet_proto::types::Session;
+    let gates = tempfile::tempdir().unwrap();
+    let gate = gates.path().join("hold");
+    let env = vec![("MOONLET_TEST_HOLD_REF_COPY".to_string(), gate.display().to_string())];
+    let d = fake_claude_daemon_with(FAKE_PLANNER, env).await;
+    let mut c = d.client().await;
+    let (ws, project, _) = workspace_with_session(&d, &mut c, &[]).await;
+    let created: serde_json::Value = c
+        .request(methods::DESIGN_CREATE, serde_json::json!({"workspace": ws, "name": "Settings page", "system": "moonlet-desktop", "brief": "b"}))
+        .await
+        .unwrap();
+    let design = std::path::PathBuf::from(created["path"].as_str().unwrap());
+    std::fs::create_dir_all(design.join("pages")).unwrap();
+    std::fs::create_dir_all(design.join("assets")).unwrap();
+    std::fs::write(design.join("assets/logo.svg"), "<svg>v1</svg>").unwrap();
+    std::fs::write(design.join("pages/index.html"), "<p>v1</p>").unwrap();
+    let reader: Session = c
+        .request(methods::SESSION_CREATE, serde_json::json!({"project_id": project.id, "name": "Search results page", "agent": "claude", "workspace_id": ws}))
+        .await
+        .unwrap();
+    let id = format!("design:workspace:{ws}:settings-page");
+    let _: serde_json::Value = c.request(methods::ARTIFACT_ATTACH, serde_json::json!({"session": reader.id, "id": id})).await.unwrap();
+    let folder = d.home.path().join(".moonlet/artifacts/refs").join(&reader.id).join("design-settings-page");
+
+    // The design changes, and the copy of it stops with only its pages made.
+    std::fs::write(&gate, "hold").unwrap();
+    std::fs::write(design.join("assets/logo.svg"), "<svg>v2</svg>").unwrap();
+    std::fs::write(design.join("pages/index.html"), "<p>v2</p>").unwrap();
+    for _ in 0..200 {
+        if std::fs::read_to_string(&gate).is_ok_and(|s| s == "held") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(std::fs::read_to_string(&gate).unwrap(), "held");
+
+    // The delete asked for now waits while the copy is half made.
+    let mut remover = d.client().await;
+    let remove = serde_json::json!({"workspace": ws, "slug": "settings-page"});
+    let mut removing = tokio::spawn(async move { remover.request::<_, bool>(methods::DESIGN_REMOVE, remove).await.unwrap() });
+    let early = tokio::time::timeout(std::time::Duration::from_secs(1), &mut removing).await;
+    std::fs::remove_file(&gate).unwrap();
+
+    // The copy is finished and put in place, and then the design is deleted.
+    let copied = |file: &str| std::fs::read_to_string(folder.join(file)).unwrap_or_default();
+    for _ in 0..200 {
+        if copied("pages/index.html") == "<p>v2</p>" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(copied("pages/index.html"), "<p>v2</p>");
+    assert_eq!(copied("assets/logo.svg"), "<svg>v2</svg>");
+    assert!(early.is_err(), "the delete did not wait for the copy");
+    assert!(removing.await.unwrap());
+    assert!(!design.exists());
+}
+
 /// X114: a design changed while moonlet was not running is copied again
 /// once it starts, and the referring session is told.
 #[tokio::test]
