@@ -9,17 +9,21 @@
 # so splitting by file would not help.
 #
 # A stack of pull requests saves Macs. `plan` picks a mode for each run:
-#   full  every job. A pull request into main, the top of a stack (no open
-#         pull request is based on its branch), a push to main, a manual run.
+#   full  every job. A pull request into main or labelled full-ci, the top of a
+#         stack (no open pull request is based on its branch), a push to main.
 #   lite  the Linux jobs only: a lower pull request of a stack.
 #
-# Runs start as GitHub starts them by default, on pushes to main, and by hand.
-# Editing or labelling a pull request starts none: GitHub judges the required
-# checks by the workflow's latest run on a commit, so a later run without them
-# would block the pull request. `gh workflow run test.yml --ref <branch>`
-# forces the Mac tests; it tests the branch head, not its merge with the base.
-# A base change without a push starts no run either, so the pull request keeps
-# `check without Mac tests` until a push or a manual run.
+# Runs start as GitHub starts them by default, and on pushes to main. Editing
+# or labelling a pull request starts none: GitHub judges the required checks by
+# the workflow's latest run on a commit, so a later run without them would
+# block the pull request.
+#
+# To force the Mac tests on a pull request, add the full-ci label (that starts
+# nothing), then re-run its latest test run: `gh run rerun <id>`, or "Re-run
+# all jobs". The same re-run picks up a base that changed without a push; until
+# then the pull request keeps `check without Mac tests`. A re-run keeps its
+# `pull_request` event, so its checks count (those of a manual run would not),
+# and `plan` reads the base and labels as they are now, not from that event.
 #
 # The ruleset requires two checks, `check` and `linux-install`. GitHub counts
 # a skipped job as passing, so neither name may come from a skipped job. Their
@@ -34,7 +38,6 @@ on:
   pull_request:
   push:
     branches: [main]
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -63,7 +66,7 @@ jobs:
           REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
           ACTION: ${{ github.event.action }}
-          BASE_REF: ${{ github.base_ref }}
+          NUMBER: ${{ github.event.pull_request.number }}
           HEAD_REF: ${{ github.head_ref }}
         run: |
           decide() {
@@ -73,7 +76,13 @@ jobs:
           }
 
           [ "$EVENT" = pull_request ] || decide full "a $EVENT run."
-          [ "$BASE_REF" != main ] || decide full "the base is main."
+          # As the pull request is now: a re-run keeps its old event.
+          if ! pr=$(gh api "repos/$REPO/pulls/$NUMBER" --jq '.base.ref, .labels[].name'); then
+            decide full "could not read this pull request."
+          fi
+          base=$(head -n 1 <<< "$pr")
+          [ "$base" != main ] || decide full "the base is main."
+          ! tail -n +2 <<< "$pr" | grep -qxF full-ci || decide full "labelled full-ci."
 
           # A new stack opens its pull requests one by one: give the one
           # above this time to appear.
