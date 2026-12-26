@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+const src = join(import.meta.dirname, "..");
+const read = (p: string) => readFileSync(join(src, p), "utf8");
 
 const popover = "#232323";
 const panel2 = "#1a1a1a";
