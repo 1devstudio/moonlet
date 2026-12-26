@@ -2008,6 +2008,7 @@ impl SessionManager {
     pub fn hire_teammate(&self, req: TeamHire) -> Result<Teammate> {
         crate::chat::check_mode(req.mode.as_deref())?;
         self.check_team_projects(&req.workspace, &req.project_ids)?;
+        self.take_team_sync(&req.workspace)?;
         // Team sync turned on here meanwhile would miss this hire.
         let switch = self.team_switch.lock().unwrap_or_else(|e| e.into_inner());
         if self.team.is_synced(&req.workspace) {
@@ -2029,6 +2030,7 @@ impl SessionManager {
             bail!("a teammate's chat runs in manual, acceptEdits or auto");
         }
         let relaunch = req.chat_mode.is_some() || req.write_dirs.is_some() || req.connectors.is_some() || req.edits_team.is_some();
+        self.take_team_sync(&self.team.get(&req.id).map(|t| t.workspace).unwrap_or_default())?;
         let now = self.team.get(&req.id).with_context(|| format!("no teammate {}", req.id))?;
         if let Some(ids) = &req.project_ids {
             self.check_team_projects(&now.workspace, ids)?;
@@ -2502,6 +2504,7 @@ impl SessionManager {
 
     /// Lets a teammate go and ends its chat. The sessions it started stay.
     pub fn let_go_teammate(&self, id: &str) -> Result<()> {
+        self.take_team_sync(&self.team.get(id).map(|t| t.workspace).unwrap_or_default())?;
         // Team sync turned on here meanwhile would put it on the log as it
         // was.
         let switch = self.team_switch.lock().unwrap_or_else(|e| e.into_inner());

@@ -337,9 +337,15 @@ fn confirm_homes(before: &Log, log: &mut Log, central_here: bool, now: u64) -> V
 /// [`permission_counts`] takes once the central host referees them, and
 /// those [`kept_from_before`].
 fn permission_records(log: &Log, kind: RecordKind) -> Map<String, Record> {
+    records_by_order(log, kind, counting(log, kind))
+}
+
+/// Whether a change to permission `kind` counts in `log`: one
+/// [`permission_counts`] takes, or one [`kept_from_before`].
+fn counting(log: &Log, kind: RecordKind) -> impl Fn(&Change) -> bool + '_ {
     let gate = permission_gate(log);
     let homes = if kind == TEAMMATE_ACCESS { teammate_homes(log, gate.map(|(_, referee)| referee)) } else { Homes::new() };
-    records_by_order(log, kind, |c| {
+    move |c| {
         kept_from_before(log, c)
             || match gate {
                 // A teammate's access never counted from every member:
@@ -349,7 +355,7 @@ fn permission_records(log: &Log, kind: RecordKind) -> Map<String, Record> {
                 None => !central_only(kind.as_str()),
                 Some((me, referee)) => permission_counts(c, me, referee, &homes),
             }
-    })
+    }
 }
 
 /// The records of `kind` in `log` that the changes `keep` takes make, each
@@ -360,6 +366,20 @@ fn records_by_order(log: &Log, kind: RecordKind, keep: impl Fn(&Change) -> bool)
         if let ChangeOp::Set { value, .. } = &c.op {
             out.entry(id).or_default().insert(field, value.clone());
         }
+    }
+    out
+}
+
+/// The stamp of the change that counts for each field of each teammate and
+/// routine in `log` (X127), by record id. A pause and a resume are one
+/// thing, `paused_at`: the newest of the two.
+fn team_stamps(log: &Log) -> Map<String, crate::team::Stamps> {
+    let mut out: Map<String, crate::team::Stamps> = Map::new();
+    let all = [latest_where(log, TEAMMATE, |_| true).0, latest_where(log, TEAMMATE_ACCESS, counting(log, TEAMMATE_ACCESS)).0, latest_where(log, ROUTINE, |_| true).0];
+    for ((id, field), c) in all.into_iter().flatten() {
+        let field = if field == "resumed_at" { "paused_at".to_string() } else { field };
+        let slot = out.entry(id).or_default().entry(field).or_insert_with(|| c.stamp.clone());
+        *slot = slot.clone().max(c.stamp.clone());
     }
     out
 }
@@ -758,12 +778,22 @@ fn routine_of(r: &moonlet_proto::types::Routine) -> Vec<(&'static str, Value)> {
     ]
 }
 
+/// Each value of teammate `t` and its routines that changes after its hire,
+/// but a pause: its record's kind and id, its name in
+/// [`TeammateOnLog::stamps`], and itself.
+fn values_of(t: &Teammate, projects: Vec<String>) -> Vec<(RecordKind, String, String, Value)> {
+    let of = |kind, id: &str, at: &str, l: Vec<(&'static str, Value)>| l.into_iter().map(|(f, v)| (kind, id.to_string(), format!("{at}{f}"), v)).collect::<Vec<_>>();
+    let routines = t.routines.iter().flat_map(|r| of(ROUTINE, &r.id, &format!("{}/", r.id), routine_of(r).into_iter().chain([("teammate", json!(t.id)), ("since", json!(r.since))]).collect()));
+    of(TEAMMATE, &t.id, "", plain_of(t)).into_iter().chain(of(TEAMMATE_ACCESS, &t.id, "", access_of(t, projects))).chain(routines).collect()
+}
+
 /// `fields` of team record `kind` of `who`, each value as [`team_value`]
 /// keeps it; one that does not fit is left out, and said so.
-fn fitting(kind: RecordKind, who: &str, fields: impl IntoIterator<Item = (&'static str, Value)>) -> Vec<(String, Value)> {
+fn fitting<F: AsRef<str>>(kind: RecordKind, who: &str, fields: impl IntoIterator<Item = (F, Value)>) -> Vec<(String, Value)> {
     fields
         .into_iter()
         .filter_map(|(f, v)| {
+            let f = f.as_ref();
             let kept = team_value(kind, f, &v);
             if kept.is_none() {
                 tracing::warn!("{who}'s {f} is left off the account: it does not fit");
@@ -929,6 +959,8 @@ pub struct TeammateOnLog {
     pub access: AccessOnLog,
     /// Its routines, oldest first.
     pub routines: Vec<RoutineOnLog>,
+    /// The stamp of the change each of its values came from.
+    pub stamps: crate::team::Stamps,
 }
 
 /// What a teammate may reach and spend, as its home and the central host
@@ -976,6 +1008,7 @@ fn team_in(log: &Log) -> TeamOnLog {
     let claims = home_claims(log);
     let access = permission_records(log, TEAMMATE_ACCESS);
     let pauses = latest_pauses(log);
+    let mut stamps = team_stamps(log);
     let workspaces = teammate_workspaces(log, referee);
     let get = |kind: RecordKind, r: Option<&Record>, f: &str| r.and_then(|r| r.get(f)).and_then(|v| team_value(kind, f, v));
     let text = |kind: RecordKind, r: Option<&Record>, f: &str| get(kind, r, f).and_then(|v| v.as_str().map(String::from));
@@ -1026,6 +1059,7 @@ fn team_in(log: &Log) -> TeamOnLog {
                     .map_or(Some(crate::team::HIRED_SPEND_PER_DAY), |usd| Some(usd).filter(|usd| *usd > 0.0)),
             },
             routines: Vec::new(),
+            stamps: stamps.remove(id).unwrap_or_default(),
         });
     }
     teammates.sort_by(|a, b| (a.hired_at, &a.id).cmp(&(b.hired_at, &b.id)));
@@ -1072,6 +1106,9 @@ fn team_in(log: &Log) -> TeamOnLog {
             routines_cut.push(t.id.clone());
         }
         t.routines = own.into_iter().map(|(_, r)| r).collect();
+        for r in &t.routines {
+            t.stamps.extend(stamps.remove(&r.id).unwrap_or_default().into_iter().map(|(f, s)| (format!("{}/{f}", r.id), s)));
+        }
     }
 
     let mut same_name = Vec::new();
@@ -2250,21 +2287,23 @@ impl SessionManager {
     /// turns on for their workspace (X127), each with the identity keys of
     /// its projects, in one batch. A teammate the log has never held is
     /// written whole, with this host as its home and its hire's time,
-    /// pause and routines as they are. One this host is the home of, held
-    /// since team sync was on before, gets the fields that differ, so what
-    /// changed here while it was off counts: its project keys this host has
-    /// no project for (`known` holds those it has) stay, a routine no
-    /// longer here is deleted. One let go here while it was off, in `gone`,
-    /// is let go. A teammate let go elsewhere, or whose home is another
+    /// pause and routines as they are. One this host is the home of gets each
+    /// value, pause and routine changed or deleted here since it was last
+    /// taken from the log ([`crate::team::Kept`]), or of which an older
+    /// change counts there now, as under another central host; never one
+    /// changed there since team sync was turned on last. Its project keys
+    /// this host has no project for (`known` holds those it has) stay. One
+    /// let go here while it was off, in `gone`, is let go. A teammate let go elsewhere, or whose home is another
     /// host, is left as the log holds it. A value that does not fit is
     /// left out, and a teammate or a routine without what it needs is not
     /// written.
-    pub(super) fn bring_team_on_log(&self, own: &[(Teammate, Vec<String>)], known: &BTreeSet<String>, gone: &[String]) -> Result<()> {
+    pub(super) fn bring_team_on_log(&self, own: &[super::team_sync::OwnTeammate], known: &BTreeSet<String>, gone: &[String]) -> Result<()> {
         self.change_team(|now_log, log, me| {
             let now = now_ms();
             let team = team_in(now_log);
+            let switches = latest_where(now_log, TEAM_SYNC, counting(now_log, TEAM_SYNC)).0;
             let mut changes = Vec::new();
-            for (t, keys) in own {
+            for (t, keys, kept) in own {
                 let held = team.teammates.iter().find(|h| h.id == t.id);
                 if now_log.first_change(TEAMMATE, &t.id).is_none() {
                     let plain = fitting(TEAMMATE, &t.name, plain_of(t).into_iter().chain([("workspace", json!(t.workspace)), ("hired_at", json!(t.hired_at))]));
@@ -2288,29 +2327,30 @@ impl SessionManager {
                     }
                     continue;
                 }
-                let Some(held) = held.filter(|h| h.home.as_deref() == Some(me)) else { continue };
-                changes.extend(set_changed_team(now_log, log, now, TEAMMATE, &t.id, fitting(TEAMMATE, &t.name, plain_of(t))));
-                let theirs = held.access.projects.iter().filter(|k| !known.contains(*k)).cloned();
-                let keys: Vec<String> = keys.iter().cloned().chain(theirs).collect();
-                changes.extend(set_changed_team(now_log, log, now, TEAMMATE_ACCESS, &t.id, fitting(TEAMMATE_ACCESS, &t.name, access_of(t, keys))));
-                if t.paused && !held.paused {
-                    let resumed = permission_records(now_log, TEAMMATE_ACCESS).remove(&t.id).and_then(|r| counted(TEAMMATE_ACCESS, &r, "resumed_at")).and_then(|r| r.as_u64());
-                    let at = now.max(resumed.map_or(0, |r| r + 1));
-                    changes.push(log.set(at, TEAMMATE, &t.id, "paused_at", json!(at)));
-                } else if !t.paused && held.paused {
-                    let at = now.max(latest_pauses(now_log).get(t.id.as_str()).map_or(0, |p| p + 1));
-                    changes.push(log.set(at, TEAMMATE_ACCESS, &t.id, "resumed_at", json!(at)));
+                let (Some(held), Some((kept, kept_keys))) = (held.filter(|h| h.home.as_deref() == Some(me)), kept) else { continue };
+                let newer = |s: &Stamp| switches.get(&(t.workspace.clone(), "enabled".to_string())).is_some_and(|on| *s > on.stamp);
+                let offers = |field: &str, changed: bool| {
+                    let counts = held.stamps.get(field);
+                    let older = kept.stamps.get(field).is_some_and(|k| counts.is_none_or(|c| c < k));
+                    (changed || older) && !counts.is_some_and(newer)
+                };
+                let with_theirs = |keys: &[String]| keys.iter().chain(held.access.projects.iter().filter(|k| !known.contains(*k))).cloned().collect::<Vec<_>>();
+                let was = values_of(&kept.row, with_theirs(kept_keys));
+                for v in values_of(t, with_theirs(keys)).into_iter().filter(|v| offers(&v.2, !was.contains(v)) && !now_log.is_deleted(v.0, &v.1)) {
+                    let field = v.2.rsplit('/').next().unwrap_or_default().to_string();
+                    changes.extend(set_changed_team(now_log, log, now, v.0, &v.1, fitting(v.0, &t.name, [(field, v.3)])));
                 }
-                for r in &t.routines {
-                    let mut fields = fitting(ROUTINE, &r.name, routine_of(r).into_iter().chain([("since", json!(r.since))]));
-                    if now_log.first_change(ROUTINE, &r.id).is_none() {
-                        fields.push(("teammate".into(), json!(t.id)));
-                    } else if now_log.is_deleted(ROUTINE, &r.id) {
-                        continue;
-                    }
-                    changes.extend(set_changed_team(now_log, log, now, ROUTINE, &r.id, fields));
+                if offers("paused_at", t.paused != kept.row.paused) && t.paused != held.paused {
+                    let (kind, field, after) = match t.paused {
+                        true => (TEAMMATE, "paused_at", permission_records(now_log, TEAMMATE_ACCESS).remove(&t.id).and_then(|r| counted(TEAMMATE_ACCESS, &r, "resumed_at")).and_then(|r| r.as_u64())),
+                        false => (TEAMMATE_ACCESS, "resumed_at", latest_pauses(now_log).get(t.id.as_str()).copied()),
+                    };
+                    let at = now.max(after.map_or(0, |a| a + 1));
+                    changes.push(log.set(at, kind, &t.id, field, json!(at)));
                 }
-                for r in held.routines.iter().filter(|r| !t.routines.iter().any(|o| o.id == r.id)) {
+                let gone_here = |id: &str| kept.row.routines.iter().any(|k| k.id == id) && !t.routines.iter().any(|o| o.id == id);
+                let changed_since = |id: &str| held.stamps.iter().any(|(f, s)| f.split_once('/').is_some_and(|(r, _)| r == id) && newer(s));
+                for r in held.routines.iter().filter(|r| gone_here(&r.id) && !changed_since(&r.id)) {
                     changes.push(log.delete(now, ROUTINE, &r.id));
                 }
             }

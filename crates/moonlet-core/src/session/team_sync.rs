@@ -10,7 +10,26 @@ use serde_json::json;
 /// the workspaces a teammate belongs to, and where each runs.
 pub(super) const TEAM_KINDS: [&str; 7] = ["teammate", "teammate_access", "routine", "team_sync", "referee", "workspace", "teammate_home"];
 
+/// A teammate of this host's as team sync turns on (X127), and as last
+/// taken from the log, each with its projects' identity keys.
+pub(super) type OwnTeammate = (Teammate, Vec<String>, Option<(crate::team::Kept, Vec<String>)>);
+
 impl SessionManager {
+    /// Takes the team from the log first when team sync is on for workspace
+    /// `ws` there and was not taken here yet (X127), as one that could not
+    /// be saved: an edit then goes through the log. Refused while it cannot
+    /// be: an edit kept here alone would be lost.
+    pub(super) fn take_team_sync(&self, ws: &str) -> Result<()> {
+        let waits = || !self.team.is_synced(ws) && self.team_sync_on().is_some_and(|(on, _)| on.contains(ws));
+        if waits() {
+            self.sync_team();
+            if waits() {
+                bail!("team sync is on, and this Mac cannot take the team from the account yet, so nothing was changed; try again");
+            }
+        }
+        Ok(())
+    }
+
     /// Brings this host's team in step with the account log (X127): for
     /// each workspace the central host turned team sync on for, this host
     /// first writes its own teammates to the log
@@ -96,7 +115,8 @@ impl SessionManager {
         for t in before.iter().map(|(t, _)| t).filter(|t| leaving.contains(&t.id) && self.let_go_on_account(&t.id)) {
             self.leave_channels(t);
         }
-        match self.team.adopt(synced, rows, &me) {
+        let stamps = team.teammates.into_iter().map(|t| (t.id, t.stamps)).collect();
+        match self.team.adopt(synced, rows, stamps, &me) {
             Ok(changed) => changed.then_some((before, me)),
             Err(e) => {
                 tracing::warn!("the team from the account is not saved: {e:#}");
@@ -157,7 +177,8 @@ impl SessionManager {
             (keys, st.projects.iter().map(|p| (p.id.clone(), p.name.clone())).collect())
         };
         let known: BTreeSet<String> = keys.values().cloned().collect();
-        let own: Vec<(Teammate, Vec<String>)> = self
+        let kept = |id: &str| self.team.kept(id).map(|k| (k.clone(), k.row.project_ids.iter().filter_map(|p| keys.get(p).cloned()).collect()));
+        let own: Vec<OwnTeammate> = self
             .team
             .list()
             .into_iter()
@@ -174,7 +195,8 @@ impl SessionManager {
                         ),
                     }
                 }
-                (t, on_log)
+                let kept = kept(&t.id);
+                (t, on_log, kept)
             })
             .collect();
         self.bring_team_on_log(&own, &known, &self.team.gone_in(workspaces))
@@ -1276,6 +1298,127 @@ mod tests {
                 [("Stand-up", &moonlet_proto::types::RoutineWhen::Schedule { at: "10:00".into() }), ("Retro", &moonlet_proto::types::RoutineWhen::Schedule { at: "16:00".into() })]
             );
             assert_eq!(t.routines[0].id, standup);
+        }
+    }
+
+    fn fields(v: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        v.as_object().unwrap().clone()
+    }
+
+    /// Turns team sync on or off on the central host.
+    fn switch(h: &Hosts, on: bool) {
+        h.mini.set_team_sync(&ws(&h.mini), on).unwrap();
+    }
+
+    /// A team.json of host `n` that cannot be saved, until it is dropped.
+    struct NotSaved(std::path::PathBuf);
+
+    fn not_saved(h: &Hosts, n: usize) -> NotSaved {
+        let team = h._homes[n].path().join("team.json");
+        std::fs::rename(&team, team.with_extension("aside")).unwrap();
+        std::fs::create_dir_all(team.join("in-the-way")).unwrap();
+        NotSaved(team)
+    }
+
+    impl Drop for NotSaved {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).unwrap();
+            std::fs::rename(self.0.with_extension("aside"), &self.0).unwrap();
+        }
+    }
+
+    /// X127: what the central host changed since it turned team sync on
+    /// again stays, though the home hears of both at once, and what the home
+    /// changed meanwhile of other fields counts too.
+    #[tokio::test]
+    async fn a_home_that_comes_back_takes_what_changed_since_team_sync_was_on_again() {
+        let (h, mira, _chat, _chats) = running_on_book().await;
+        switch(&h, false);
+        h.sync();
+        h.book.update_teammate(TeamUpdate { id: mira.id.clone(), role: Some("QA lead".into()), instructions: Some("Mine.".into()), ..Default::default() }, Path::new("/opt/moonlet")).unwrap();
+        switch(&h, true);
+        let retro = RoutinesEdit::One { set: Some(routine("Retro", "16:00")), delete: None };
+        h.mini.update_on_log(&mira.id, &fields(serde_json::json!({ "connectors": [], "instructions": "Review every PR." })), Some(true), Some(retro)).unwrap();
+        h.sync();
+        for m in h.all() {
+            let t = m.list_team().remove(0);
+            assert_eq!((t.connectors, t.paused, t.instructions.as_str(), t.role.as_str()), (vec![], true, "Review every PR.", "QA lead"));
+            assert_eq!(t.routines.into_iter().map(|r| r.name).collect::<Vec<_>>(), ["Retro"]);
+        }
+    }
+
+    /// X127: a home offers what was changed on it, never a value it only
+    /// kept: one it missed the change of, before team sync was turned on
+    /// last, is taken.
+    #[tokio::test]
+    async fn a_value_a_home_only_kept_is_not_offered_as_team_sync_turns_on_again() {
+        let (h, mira, _chat, _chats) = running_on_book().await;
+        switch(&h, false);
+        h.sync();
+        h.book.update_teammate(TeamUpdate { id: mira.id.clone(), role: Some("QA lead".into()), ..Default::default() }, Path::new("/opt/moonlet")).unwrap();
+        switch(&h, true);
+        let retro = RoutinesEdit::One { set: Some(routine("Retro", "16:00")), delete: None };
+        h.mini.update_on_log(&mira.id, &fields(serde_json::json!({ "connectors": [] })), Some(true), Some(retro)).unwrap();
+        switch(&h, false);
+        switch(&h, true);
+        h.sync();
+        for m in h.all() {
+            let t = m.list_team().remove(0);
+            assert_eq!((t.connectors, t.paused, t.role.as_str(), t.routines.len()), (vec![], true, "QA lead", 1));
+        }
+    }
+
+    /// X127: a team that could not be saved is taken again without offering
+    /// over what another host changed since.
+    #[tokio::test]
+    async fn a_team_taken_again_after_a_failed_save_keeps_what_another_host_changed_since() {
+        let (h, mira, _chat, _chats) = running_on_book().await;
+        switch(&h, false);
+        h.sync();
+        h.book.update_teammate(TeamUpdate { id: mira.id.clone(), instructions: Some("Mine.".into()), ..Default::default() }, Path::new("/opt/moonlet")).unwrap();
+        switch(&h, true);
+        let blocked = not_saved(&h, 1);
+        h.sync();
+        assert_eq!(h.air.list_team()[0].instructions, "Mine.");
+        h.air.update_teammate(TeamUpdate { id: mira.id.clone(), instructions: Some("Later.".into()), ..Default::default() }, Path::new("/opt/moonlet")).unwrap();
+        h.sync();
+        drop(blocked);
+        h.book.save_team_again();
+        h.sync();
+        for m in h.all() {
+            assert_eq!(m.list_team()[0].instructions, "Later.");
+        }
+    }
+
+    /// X127: with team sync on and not taken here yet, because the team or
+    /// its routines' new ids cannot be saved, an edit and a let go are
+    /// refused and change nothing; once it can be saved they take the team
+    /// first and go through the log.
+    #[tokio::test]
+    async fn an_edit_on_a_host_that_has_not_taken_team_sync_yet_takes_it_first_or_is_refused() {
+        let bin = Path::new("/opt/moonlet");
+        for numbered in [false, true] {
+            let (h, mira, _chat, _chats) = running_on_book().await;
+            switch(&h, false);
+            h.sync();
+            if numbered {
+                h.book.update_teammate(TeamUpdate { id: mira.id.clone(), routines: Some(vec![routine("Stand-up", "9:00")]), ..Default::default() }, bin).unwrap();
+            }
+            switch(&h, true);
+            let blocked = not_saved(&h, 1);
+            h.sync();
+            let edit = TeamUpdate { id: mira.id.clone(), instructions: Some("Review every PR.".into()), ..Default::default() };
+            let refused = "team sync is on, and this Mac cannot take the team from the account yet, so nothing was changed; try again";
+            assert_eq!(h.book.update_teammate(edit.clone(), bin).unwrap_err().to_string(), refused);
+            assert_eq!(h.book.let_go_teammate(&mira.id).unwrap_err().to_string(), refused);
+            assert_eq!(h.book.hire_teammate(TeamHire { workspace: ws(&h.book), name: "Noa".into(), role: "QA".into(), ..Default::default() }).unwrap_err().to_string(), refused);
+            assert_eq!(h.book.list_team().into_iter().map(|t| (t.id, t.instructions)).collect::<Vec<_>>(), [(mira.id.clone(), String::new())]);
+            drop(blocked);
+            h.book.update_teammate(edit, bin).unwrap();
+            h.sync();
+            for m in h.all() {
+                assert_eq!(m.list_team()[0].instructions, "Review every PR.");
+            }
         }
     }
 

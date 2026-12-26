@@ -70,6 +70,11 @@ struct Saved {
     /// confirmed what the teammate may reach here. Never on the log.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     confirmed: std::collections::BTreeMap<String, u64>,
+    /// Each teammate this host is the home of as it last took it from the
+    /// log (X127), by id: once team sync is off or without a word, what was
+    /// changed here since is what differs from it.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    kept: std::collections::BTreeMap<String, Kept>,
     /// The teammates that were to leave this host by a team from the log
     /// that could not be saved (X127): none starts here until one is.
     /// `None` when the last one was saved. In memory only.
@@ -198,6 +203,17 @@ impl std::error::Error for Queued {}
 /// (X127): it moved meanwhile, so the user's choice was of an older one.
 #[derive(Debug)]
 pub struct StaleHome(pub String);
+
+/// The stamp of the change each value of a teammate came from (X127), by
+/// its field on the log, a routine's as `<routine id>/<field>`.
+pub type Stamps = std::collections::BTreeMap<String, moonlet_proto::types::Stamp>;
+
+/// A teammate as its home last took it from the account log (X127).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Kept {
+    pub row: Teammate,
+    pub stamps: Stamps,
+}
 
 impl std::fmt::Display for StaleHome {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -815,6 +831,11 @@ impl Team {
         Ok(())
     }
 
+    /// Teammate `id` as this host, its home, last took it from the log.
+    pub fn kept(&self, id: &str) -> Option<Kept> {
+        self.saved.lock().unwrap().kept.get(id).cloned()
+    }
+
     /// Takes `from_log`, the teammates of the workspaces in `synced` as the
     /// account log holds them (X127), as those workspaces' teammates, each
     /// with what stays on this host: its write folders, its chat while
@@ -824,9 +845,10 @@ impl Team {
     /// again, those of `from_log` this host is the home of; one that waits
     /// for the user's confirmation here still does. One that does not run
     /// here any more ([`Self::leaving`]) loses its channel chats, what
-    /// waited for it and its secret. Returns whether the team changed; when
+    /// waited for it and its secret. Each this host is the home of is kept as
+    /// it is then, with its `stamps`. Returns whether the team changed; when
     /// it cannot be saved, it is as it was.
-    pub fn adopt(&self, synced: std::collections::BTreeSet<String>, from_log: Vec<Teammate>, me: &str) -> Result<bool> {
+    pub fn adopt(&self, synced: std::collections::BTreeSet<String>, from_log: Vec<Teammate>, mut stamps: std::collections::BTreeMap<String, Stamps>, me: &str) -> Result<bool> {
         let mut saved = self.saved.lock().unwrap();
         let before = saved.clone();
         saved.unsaved = None;
@@ -839,6 +861,7 @@ impl Team {
         }
         let old = saved.teammates.clone();
         let was = std::mem::take(&mut saved.synced);
+        let mut homed = std::collections::BTreeSet::new();
         let mut rows: Vec<Teammate> = old
             .iter()
             .filter(|t| !synced.contains(&t.workspace) && !was.contains(&t.workspace))
@@ -849,6 +872,9 @@ impl Team {
             let off = !synced.contains(&t.workspace);
             if off && !home {
                 continue;
+            }
+            if home {
+                homed.insert(t.id.clone());
             }
             // A home moved here waits for the user's confirmation on this
             // Mac, with no write folders: a grant starts empty.
@@ -882,10 +908,16 @@ impl Team {
             saved.confirmed.remove(&gone.id);
         }
         saved.gone.retain(|_, ws| !synced.contains(ws));
+        saved.kept.retain(|id, _| rows.iter().any(|r| &r.id == id && (homed.contains(id) || !synced.contains(&r.workspace))));
+        for row in rows.iter().filter(|r| homed.contains(&r.id)) {
+            if let Some(stamps) = stamps.remove(&row.id) {
+                saved.kept.insert(row.id.clone(), Kept { row: row.clone(), stamps });
+            }
+        }
         saved.synced = synced;
         let changed = rows != old;
         saved.teammates = rows;
-        if changed || saved.synced != was {
+        if changed || saved.synced != was || saved.kept != before.kept {
             self.save_or(&mut saved, before).inspect_err(|_| saved.unsaved = Some(left))?;
         }
         Ok(changed)
@@ -2913,12 +2945,12 @@ mod tests {
         let mira = team.hire(mira(), "t1".into(), 1).unwrap();
         let synced = || std::collections::BTreeSet::from([mira.workspace.clone()]);
         let at = |home: &str| vec![Teammate { home: Some(home.into()), home_epoch: 1, ..mira.clone() }];
-        team.adopt(synced(), at("air"), "book").unwrap();
+        team.adopt(synced(), at("air"), Default::default(), "book").unwrap();
         assert_eq!(refusal(team.set_chat("t1", Some(7))), "Mira does not run on this host");
         assert_eq!(refusal(team.set_channel_chat("t1", "c1", 8)), "Mira does not run on this host");
         assert_eq!(refusal(team.wake_waits("t1", "c1", "hi")), "Mira does not run on this host");
         assert_eq!((team.get("t1").unwrap().chat, team.channel_chats()), (None, vec![]));
-        team.adopt(synced(), at("book"), "book").unwrap();
+        team.adopt(synced(), at("book"), Default::default(), "book").unwrap();
         team.set_chat("t1", Some(7)).unwrap();
         team.set_channel_chat("t1", "c1", 8).unwrap();
         assert_eq!((team.get("t1").unwrap().chat, team.channel_chats().len()), (Some(7), 1));
