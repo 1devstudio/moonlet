@@ -358,7 +358,7 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
               <ArrowUp size={18} />
             </button>
           </div>
-          <div className="px-1 pt-1.5 text-[12px] text-faint">{[sending ? "Sending…" : text.trim() && wakes.text, wakes.hint].filter(Boolean).join(" · ")}</div>
+          <div className="px-1 pt-1.5 text-[12px] text-faint">{[sending ? "Sending…" : (text.trim() || files.some((f) => f.ok)) && wakes.text, wakes.hint].filter(Boolean).join(" · ")}</div>
         </div>
         </>
       )}
