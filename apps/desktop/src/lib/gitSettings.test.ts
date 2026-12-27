@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { branchPreview, defaultStartLabel, fetchLabel, fetchOptions, gitHeading, gitHosts, gitSettingsOf, gitShown, prefixError, setThereText, tooOldText, unpushedParams, worktreesFolder, worktreesText } from "./gitSettings";
+import { archiveHint, branchPreview, defaultStartLabel, fetchLabel, fetchOptions, gitHeading, gitHosts, gitSettingsOf, gitShown, hasOtherMacs, prefixError, setThereText, tooOldText, unpushedParams, worktreesFolder, worktreesText } from "./gitSettings";
 import type { HostInfo } from "./protocol";
 
 const host = (id: string, label: string, remote: boolean, status: HostInfo["status"] = "connected"): HostInfo => ({
@@ -112,9 +112,29 @@ describe("unpushedParams", () => {
 });
 
 describe("the account's Git settings (X55, X127)", () => {
-  it("says which fields are the account's, on a host in an account", () => {
-    expect(gitHeading(true)).toBe("Branches, worktrees and archiving. The branch prefix is the same on every Mac of the account, and the archive settings are set by the central host. The rest each host keeps its own, so sessions an agent opens follow them too.");
+  it("says that a change to the account's fields counts on all Macs, where there are others", () => {
+    expect(gitHeading(true)).toBe("Branches, worktrees and archiving. A change to the branch prefix or the archive settings counts on all your Macs. The rest each Mac keeps its own, so sessions an agent opens follow them too.");
     expect(gitHeading(false)).toBe("Branches, worktrees and archiving. Each host keeps its own, so sessions an agent opens follow them too.");
+  });
+
+  it("knows other Macs by a central host, or on the central host by its members", () => {
+    const row = (worker: string, name: string) => ({ worker, name, heavy: false, slots: 4 });
+    const alone = [row("w-mini", "studio-mini")];
+    const two = [...alone, row("w-book", "Alex's MacBook Pro")];
+    expect(hasOtherMacs({ account: "w-mini", central: "studio-mini" }, null)).toBe(true);
+    expect(hasOtherMacs({ account: "w-mini", central: null }, two)).toBe(true);
+    // Its own account, with no other Mac in it.
+    expect(hasOtherMacs({ account: "w-mini", central: null }, alone)).toBe(false);
+    // Not read yet, or a daemon from before accounts.
+    expect(hasOtherMacs({ account: "w-mini", central: null }, null)).toBe(false);
+    expect(hasOtherMacs(undefined, two)).toBe(false);
+  });
+
+  it("says above the archive settings what a change does, or where to make it", () => {
+    expect(archiveHint("local", null, true)).toBe("A change here counts on all your Macs.");
+    expect(archiveHint("local", null, false)).toBeNull();
+    expect(archiveHint("studio", "Change these in moonlet on Studio Mini.", true)).toBe("Change these in moonlet on Studio Mini.");
+    expect(archiveHint("build-box", null, true)).toBeNull();
   });
 
   it("shows an archive field asked of the central host as asked, waiting until it is taken over", () => {

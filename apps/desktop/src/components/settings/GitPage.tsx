@@ -4,9 +4,9 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Folder, GitBranch } from "lucide-react";
-import { rpc } from "../../lib/daemon";
-import { ARCHIVE_BRANCHES, branchPreview, fetchOptions, gitHeading, gitHosts, gitSettingsOf, gitShown, prefixError, setThereText, tooOldText, worktreesFolder, worktreesText } from "../../lib/gitSettings";
-import { M, type DaemonInfo, type GitSettings } from "../../lib/protocol";
+import { onDaemonEvent, rpc } from "../../lib/daemon";
+import { ARCHIVE_BRANCHES, archiveHint, branchPreview, fetchOptions, gitHeading, gitHosts, gitSettingsOf, gitShown, hasOtherMacs, prefixError, setThereText, tooOldText, worktreesFolder, worktreesText } from "../../lib/gitSettings";
+import { EV, M, type DaemonInfo, type GitSettings, type WorkerSettingsEntry } from "../../lib/protocol";
 import { errorToast, setGitSettings, useStore } from "../../lib/store";
 import { Button, cx, selectCls } from "../ui";
 import { Card, PageHeading, Row, Section, Segmented, SwitchRow, fieldCls, radioProps } from "./controls";
@@ -157,6 +157,31 @@ const WORKTREE = [
   { id: "keep", label: "Keep" },
 ] as const;
 
+/** Whether `host`'s account has other Macs, read again as one joins. */
+function useOtherMacs(host: string): boolean {
+  const account = useStore((s) => s.accounts[host]);
+  const [members, setMembers] = useState<WorkerSettingsEntry[] | null>(null);
+  useEffect(() => {
+    // Answers from a host switched away from are dropped.
+    let live = true;
+    setMembers(null);
+    const read = () =>
+      void rpc<WorkerSettingsEntry[]>(host, M.workerSettings).then(
+        (m) => live && setMembers(m),
+        () => {},
+      );
+    read();
+    const off = onDaemonEvent((e) => {
+      if (e.host === host && e.name === EV.workerSettingsChanged) read();
+    });
+    return () => {
+      live = false;
+      void off.then((f) => f());
+    };
+  }, [host]);
+  return hasOtherMacs(account, members);
+}
+
 export function GitPage() {
   const [picked, setPicked] = useState("local");
   const connected = useStore((s) => gitHosts(s.hosts).some((o) => o.id === picked));
@@ -171,6 +196,7 @@ export function GitPage() {
   const tooOld = stored === null;
   const thereText = useStore((s) => setThereText(s.hosts[host]));
   const setThere = tooOld ? null : thereText;
+  const otherMacs = useOtherMacs(host) && !tooOld;
   // The account's fields: the branch prefix and the archive settings.
   const locked = tooOld || !!setThere;
   const set = (patch: Parameters<typeof setGitSettings>[1]) => void setGitSettings(host, patch);
@@ -179,7 +205,7 @@ export function GitPage() {
   return (
     <>
       <PageHeading title="Git" aside={<HostSwitch host={host} onChange={setPicked} />}>
-        {gitHeading(!!account)}
+        {gitHeading(otherMacs)}
       </PageHeading>
       {tooOld && <p className="m-0 rounded-md border border-[#4a3b17] bg-[#2a2210] px-3 py-2 ui-text-12.5 text-blocked">{tooOldText(label)}</p>}
       <Section title="New sessions">
@@ -189,7 +215,7 @@ export function GitPage() {
           <WorktreesRow host={host} />
         </Card>
       </Section>
-      <Section title="Archiving a session" hint={setThere}>
+      <Section title="Archiving a session" hint={archiveHint(host, setThere, otherMacs)}>
         <Card>
           <Row setting="git-archive-worktree" label="Worktree folder" labelId={worktreeId} hint={shown.waiting("archive_worktree") ?? "Kept folders stay on disk; unarchiving reuses them."}>
             <Segmented value={a.archive_worktree} options={WORKTREE} onChange={(v) => set({ archive_worktree: v })} labelledBy={worktreeId} disabled={locked} />
