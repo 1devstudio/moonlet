@@ -753,6 +753,10 @@ export async function startDesignAgent(host: string, workspace: string, slug: st
   useDesign.setState((s) => ({ agentStarts: [...s.agentStarts, key] }));
   try {
     const design = await rpc<DesignAgentStarted>(host, M.designAgentStart, { ...designRef(workspace, slug), mode: agentMode(), ...(fresh ? { fresh: true } : {}) });
+    // It was running already, only not listed yet, as while its design is
+    // being made: nothing started, so opening the design starts one once it
+    // is gone, which may be before the designs are listed again.
+    if (design.started === false) opened.delete(key);
     await loadDesigns(host, workspace, true).catch(() => {});
     return design;
   } finally {
@@ -779,18 +783,24 @@ export function agentStarting(s: DesignState, host: string, workspace: string, s
  *  a start that failed is not tried again on its own (Start agent is). */
 const opened = new Set<string>();
 
+/** The designs being removed: none gets an agent meanwhile. Each holds the
+ *  start that waited for it, tried when the removal fails. */
+const removing = new Map<string, (() => void) | null>();
+
 /** Opens a design's chat as its screen opens (X65): starts its agent when
  *  none runs (`agent`, the one its chat shows), unless it is another
  *  member's copy, or opening it started one already. */
 export async function openDesignAgent(host: string, workspace: string, design: Design, agent: number | null): Promise<void> {
   const key = itemKey(host, workspace, design.slug);
-  if (agent !== null || design.owner || opened.has(key)) return;
+  if (agent !== null || design.owner) return;
+  if (removing.has(key)) {
+    removing.set(key, () => void openDesignAgent(host, workspace, design, null));
+    return;
+  }
+  if (opened.has(key)) return;
   opened.add(key);
   try {
-    const { started } = await startDesignAgent(host, workspace, design.slug);
-    // It was running already, only not listed yet, as while its design is
-    // being made: nothing started, so one starts once it is gone.
-    if (started === false) opened.delete(key);
+    await startDesignAgent(host, workspace, design.slug);
   } catch (e) {
     toast(`${design.name}'s agent did not start: ${errorMessage(e)}`, "error");
   }
@@ -817,12 +827,17 @@ export async function createFromNewDesign(host: string, workspace: string, n: { 
 export async function removeDesign(host: string, workspace: string, slug: string): Promise<void> {
   // Its agent ends first, while its screen still shows: none starts for it.
   const item = itemKey(host, workspace, slug);
-  const had = opened.has(item);
-  opened.add(item);
+  removing.set(item, null);
   try {
     await rpc(host, M.designRemove, designRef(workspace, slug));
   } catch (e) {
-    if (!had) opened.delete(item);
+    const waited = removing.get(item);
+    removing.delete(item);
+    if (waited) {
+      // The removal ended its agent, so it gets one again.
+      opened.delete(item);
+      waited();
+    }
     throw e;
   }
   const key = wsKey(host, workspace);
@@ -833,6 +848,7 @@ export async function removeDesign(host: string, workspace: string, slug: string
   await loadDesigns(host, workspace, true).catch(() => {});
   // A design made later under its name is another one.
   opened.delete(item);
+  removing.delete(item);
 }
 
 /** **Update** (X65): a session design's two copies of its design system

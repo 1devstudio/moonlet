@@ -9,6 +9,7 @@
 //! The answer goes back to the daemon as `design.render.done`.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -83,8 +84,20 @@ impl Failure {
     }
 }
 
-/// How long a closed render window may take to go.
+/// How long the next card waits for a closed render window to go.
 const CLOSING: Duration = Duration::from_secs(5);
+
+/// Waits until `there` is false, for `limit` at most; whether it is.
+async fn gone(there: impl Fn() -> bool, limit: Duration) -> bool {
+    let end = Deadline::at(Instant::now(), limit);
+    while there() {
+        if end.left().is_zero() {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    true
+}
 
 /// The card painted, from its frame's post until the snapshot.
 const PAINT: Duration = Duration::from_millis(300);
@@ -105,6 +118,10 @@ pub struct Renderer {
     /// while it loads.
     /// (`send_replace`, so it holds without anyone waiting.)
     page_ready: watch::Sender<bool>,
+    /// The window was closed after a card spoiled its page. It goes a moment
+    /// later: a card given to it meanwhile would wait for a page that never
+    /// gets ready.
+    closing: AtomicBool,
 }
 
 impl Default for Renderer {
@@ -113,6 +130,7 @@ impl Default for Renderer {
             turn: Default::default(),
             waiting: Default::default(),
             page_ready: watch::Sender::new(false),
+            closing: AtomicBool::new(false),
         }
     }
 }
@@ -173,13 +191,10 @@ async fn render(app: &AppHandle, ask: DesignRender) -> Result<Value, Failure> {
     {
         tracing::warn!("closing the render window: {f}");
         if let Some(w) = app.get_webview_window(LABEL) {
+            // The next card waits for it to go, not this one's answer: that
+            // must reach the daemon before the daemon gives up.
+            renderer.closing.store(true, Ordering::Relaxed);
             let _ = w.destroy();
-            // It goes a moment later: until then the next card would be given
-            // to it, and wait for a page that never gets ready.
-            let gone = Deadline::at(Instant::now(), CLOSING);
-            while app.get_webview_window(LABEL).is_some() && !gone.left().is_zero() {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
         }
         renderer.page_ready.send_replace(false);
         renderer.waiting.lock().unwrap().clear();
@@ -193,6 +208,15 @@ async fn render_card(
     ask: DesignRender,
     deadline: Deadline,
 ) -> Result<Value, Failure> {
+    if renderer.closing.load(Ordering::Relaxed) {
+        if !gone(|| app.get_webview_window(LABEL).is_some(), CLOSING).await {
+            tracing::warn!("the closed render window is still there");
+            return Err(Failure::Other(
+                "the last render window is still closing: try again".into(),
+            ));
+        }
+        renderer.closing.store(false, Ordering::Relaxed);
+    }
     let window = window(app, renderer).map_err(Failure::Other)?;
     let mut ready = renderer.page_ready.subscribe();
     match tokio::time::timeout(deadline.left(), ready.wait_for(|r| *r)).await {
@@ -533,6 +557,17 @@ mod tests {
         assert_eq!(d.left_at(start + Duration::from_secs(40)), Duration::ZERO);
         // The app gives up on a card, and says why, before the daemon does.
         assert!(CARD_BUDGET < moonlet_proto::methods::RENDER_TIMEOUT);
+    }
+
+    #[tokio::test]
+    async fn a_card_waits_for_the_closed_window_to_go_but_not_forever() {
+        let looks = std::cell::Cell::new(0);
+        let goes = || {
+            looks.set(looks.get() + 1);
+            looks.get() < 3
+        };
+        assert!(gone(goes, Duration::from_secs(5)).await);
+        assert!(!gone(|| true, Duration::from_millis(50)).await);
     }
 
     #[test]

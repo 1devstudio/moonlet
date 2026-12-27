@@ -387,9 +387,41 @@ describe("a Design mode agent's permission mode", () => {
       throw new Error("busy");
     };
     await expect(removeDesign("local", "w-1devstudio", "to-remove")).rejects.toThrow("busy");
-    expect(calls.some((c) => c.method === "design.agent.start")).toBe(false);
-    await openDesignAgent("local", "w-1devstudio", gone, null);
-    expect(calls.some((c) => c.method === "design.agent.start")).toBe(true);
+    await settle();
+    expect(calls.map((c) => c.method).filter((m) => m !== "design.list" && m !== "design.check")).toEqual(["design.remove", "design.agent.start"]);
+  });
+
+  it("starts no agent for a design being removed when a start from before finds its agent running", async () => {
+    const gone = design({ slug: "opened-then-removed", agent: 12 });
+    answers["design.list"] = () => [gone];
+    let found = (_: unknown) => {};
+    answers["design.agent.start"] = () => new Promise((r) => (found = r));
+    const opening = openDesignAgent("local", "w-1devstudio", gone, null);
+    await settle();
+    answers["design.remove"] = async () => {
+      found({ ...gone, started: false });
+      await opening;
+      await openDesignAgent("local", "w-1devstudio", gone, null);
+      return {};
+    };
+    await removeDesign("local", "w-1devstudio", "opened-then-removed");
+    expect(calls.filter((c) => c.method === "design.agent.start")).toHaveLength(1);
+  });
+
+  it("starts an agent for one that ends while the designs are still being listed again", async () => {
+    const made = design({ slug: "ends-early", agent: 12 });
+    let list = (_: unknown) => {};
+    answers["design.list"] = () => new Promise((r) => (list = r));
+    answers["design.agent.start"] = () => ({ ...made, started: false });
+    const opening = openDesignAgent("local", "w-1devstudio", made, null);
+    await settle();
+    answers["design.list"] = () => [made];
+    answers["design.agent.start"] = () => ({ ...made, agent: 13, started: true });
+    const again = openDesignAgent("local", "w-1devstudio", made, null);
+    await settle();
+    list([made]);
+    await Promise.all([opening, again]);
+    expect(calls.filter((c) => c.method === "design.agent.start")).toHaveLength(2);
   });
 
   it("says a design's agent is starting until the last of two starts at once is over", async () => {
