@@ -5032,6 +5032,11 @@ impl SessionManager {
                 w.archived_restore = ws.restore.clone();
                 w.terminals.clear();
                 w.restore.clear();
+                // Archive-on-merge recorded it before archiving (X116): why
+                // origin kept the branch is said in the same change.
+                if let Some(a) = w.auto_archive.as_mut().filter(|a| a.state == moonlet_proto::types::AutoArchiveState::Archived) {
+                    a.reason = done.remote_error.clone().unwrap_or_default();
+                }
             }
             Ok(())
         })?;

@@ -6755,7 +6755,7 @@ impl Daemon {
                                 tracing::warn!(session = %s.id, "cannot record its archive: {e:#}");
                             }
                             match self.archive_session(req).await {
-                                Ok(_) => Some(archived),
+                                Ok(done) => Some(record(AutoArchiveState::Archived, done.remote_error.unwrap_or_default(), plan.pr, plan.merged)),
                                 Err(e) => Some(record(AutoArchiveState::Failed, format!("{e:#}"), plan.pr, plan.merged)),
                             }
                         }

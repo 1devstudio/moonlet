@@ -26,6 +26,13 @@ export function archivedReason(a: AutoArchive | null | undefined): string | null
   return a.merged ? `Archived when #${a.pr} merged` : `Archived when #${a.pr} was closed`;
 }
 
+/** The toast for an archive by its host that left the branch on origin,
+ * worded as the user's own Archive words it. */
+export function keptOnOriginNote(s: Session): string | null {
+  const a = s.auto_archive;
+  return a?.state === "archived" && a.reason ? `Couldn't delete ${s.branch} on origin: ${a.reason}` : null;
+}
+
 /** The sessions of `after` that `before` had live and the host has now
  * archived when their PR merged or closed. */
 export function autoArchivedNow(before: readonly Session[], after: readonly Session[]): Session[] {

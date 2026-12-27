@@ -2241,6 +2241,11 @@ async fn archive_on_merge_keeps_on_origin_a_branch_that_moved_on() {
         let after = session_once(&mut c, &s.id, |s| s.archived).await;
 
         assert!(after.archived, "moved: {moved}: {after:?}");
+        let mut record = serde_json::json!({"pr": 12, "state": "archived", "merged": true});
+        if moved {
+            record["reason"] = "kept on origin: it has commits its merged PR doesn't have".into();
+        }
+        assert_eq!(serde_json::to_value(&after.auto_archive).unwrap(), record, "moved: {moved}");
         assert_eq!(git_in(&repo, &["branch", "--list", &s.branch]).unwrap(), "");
         let on_origin = git_in(&origin, &["for-each-ref", "--format=%(subject)", &format!("refs/heads/{}", s.branch)]).unwrap();
         assert_eq!(on_origin, if moved { "later" } else { "" }, "moved: {moved}");

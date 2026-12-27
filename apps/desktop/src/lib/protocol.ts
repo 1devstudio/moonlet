@@ -858,7 +858,8 @@ export interface AutoFix {
 export interface AutoArchive {
   pr: number;
   state: "waiting" | "refused" | "failed" | "archived" | "restored";
-  /** Why it waits, was refused or failed. */
+  /** Why it waits, was refused or failed; once archived, why its branch
+   * was not deleted on origin. */
   reason?: string;
   /** Merged, rather than closed without merging. */
   merged: boolean;
