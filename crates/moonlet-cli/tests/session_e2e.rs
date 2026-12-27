@@ -1492,6 +1492,13 @@ async fn an_agent_sets_up_a_teammates_routines() {
         agent_runs(&d, &mut c, agent, "routine set Quinn Early --board Acme --column Doing").await,
         "Changed \"Early\" of Quinn (r3): when a task lands in Doing on Acme.\nmoonlet has shared no board of this workspace yet, so the board and the column are not checked.\nexit=0\n"
     );
+    // Nor has a board whose columns are not saved yet.
+    let bare = json!({"version": 1, "boards": [{"id": "b1", "name": "Acme"}], "boardData": {"b1": {"keys": []}}, "tasks": []});
+    let _: bool = c.request(methods::TASKS_SET_SNAPSHOT, json!({"workspace": ws[0]["id"], "snapshot": bare})).await.unwrap();
+    assert_eq!(
+        agent_runs(&d, &mut c, agent, "routine set Quinn Early --board acme --column Open").await,
+        "Changed \"Early\" of Quinn (r3): when a task lands in Open on Acme.\nmoonlet does not know the columns of Acme yet, so the column is not checked.\nexit=0\n"
+    );
     let snapshot = json!({"version": 1, "boards": [{"id": "b1", "name": "Acme", "columns": [{"name": "Todo"}, {"name": "Testing"}]}], "boardData": {"b1": {"keys": []}}, "tasks": []});
     let _: bool = c.request(methods::TASKS_SET_SNAPSHOT, json!({"workspace": ws[0]["id"], "snapshot": snapshot})).await.unwrap();
     assert_eq!(

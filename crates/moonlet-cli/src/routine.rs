@@ -143,14 +143,20 @@ pub fn find<'a>(of: &'a TeammateRoutines, named: &str) -> Result<&'a Routine> {
 }
 
 /// `r` with its board and column written as the shared boards of
-/// `snapshot` write them; refused when they have none such.
-pub fn on_a_board(mut r: Routine, snapshot: &Value) -> Result<Routine> {
+/// `snapshot` write them; refused when they have none such. A board whose
+/// columns are not known yet leaves the column as given, with a note.
+pub fn on_a_board(mut r: Routine, snapshot: &Value) -> Result<(Routine, Option<String>)> {
+    let mut note = None;
     if let RoutineWhen::Task { board, column } = &mut r.when {
         let (id, name) = task::board(snapshot, board)?;
-        *column = task::column(snapshot, &id, column)?;
+        if task::has_columns(snapshot, &id) {
+            *column = task::column(snapshot, &id, column)?;
+        } else {
+            note = Some(format!("moonlet does not know the columns of {name} yet, so the column is not checked."));
+        }
         *board = name;
     }
-    Ok(r)
+    Ok((r, note))
 }
 
 /// "every working day at 9:00", with "off" when it is.

@@ -129,6 +129,12 @@ pub fn board(snapshot: &Value, name: &str) -> Result<(String, String)> {
     }
 }
 
+/// Whether the columns of `board` are known: a board shows some before the
+/// app saves them.
+pub fn has_columns(snapshot: &Value, board: &str) -> bool {
+    boards(snapshot).any(|b| text(b, &["id"]) == Some(board) && b["columns"].as_array().is_some_and(|c| !c.is_empty()))
+}
+
 /// The column of `board` that `name` means, as the board writes it: the
 /// app matches a column by its exact name.
 pub fn column(snapshot: &Value, board: &str, name: &str) -> Result<String> {

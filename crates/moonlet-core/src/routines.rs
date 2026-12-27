@@ -199,15 +199,15 @@ fn status_keys(task: &Value) -> Vec<&str> {
     vec![given(&["tracker", "statusId"]).or_else(|| given(&["tracker", "state"])).unwrap_or_default()]
 }
 
-/// What a routine may call the place `task` is in on `board`: its state,
-/// and the name of the board's column that holds it.
-fn places<'a>(board: &'a Value, task: &'a Value) -> Vec<&'a str> {
+/// The name of the column of `board` that holds `task`, if one does.
+fn column_of<'a>(board: &'a Value, task: &Value) -> Option<&'a str> {
     let columns = board["columns"].as_array().map_or(&[][..], Vec::as_slice);
+    // A GitHub repository's board shows these before its own are saved.
+    if columns.is_empty() && task["github"].is_object() && !task["github"]["project"].is_object() {
+        return Some(if text(task, &["column"]) == Some("open") { "Open" } else { "Closed" });
+    }
     let holding = |key: &str| columns.iter().rfind(|c| c["statuses"].as_array().is_some_and(|s| s.iter().any(|s| s == key)));
-    let column = status_keys(task).into_iter().find_map(holding).and_then(|c| text(c, &["name"]));
-    let state = state(task);
-    let other = column.filter(|c| !c.eq_ignore_ascii_case(state));
-    [Some(state), other].into_iter().flatten().filter(|p| !p.is_empty()).collect()
+    text(status_keys(task).into_iter().find_map(holding)?, &["name"])
 }
 
 /// The tasks of `snapshot` on `board`, by their id.
@@ -220,24 +220,29 @@ fn tasks_on<'a>(snapshot: &'a Value, board: &Value) -> Option<BTreeMap<String, &
 
 /// The tasks that landed in a column between two snapshots of a
 /// workspace's boards: one whose state changed, and one new to a board
-/// that was already shared. A task that lands in a state and in a column
+/// that was already shared. A task that lands in a column and in a state
 /// of another name is there once for each, so a routine may wait for
-/// either. A board seen for the first time moves nothing.
+/// either; a name that is a column's means the column. A board seen for
+/// the first time moves nothing.
 pub fn task_moves(old: &Value, new: &Value) -> Vec<TaskMove> {
-    let boards = |s: &'_ Value| s["boards"].as_array().cloned().unwrap_or_default();
+    let boards = |s: &Value| s["boards"].as_array().cloned().unwrap_or_default();
     let before = boards(old);
     let mut moves = Vec::new();
     for board in &boards(new) {
-        let Some(name) = text(board, &["name"]) else { continue };
-        let was = before.iter().find(|b| text(b, &["name"]) == Some(name)).and_then(|b| tasks_on(old, b));
+        let (Some(id), Some(name)) = (text(board, &["id"]), text(board, &["name"])) else { continue };
+        let was = before.iter().find(|b| text(b, &["id"]) == Some(id)).and_then(|b| tasks_on(old, b));
         let (Some(was), Some(tasks)) = (was, tasks_on(new, board)) else { continue };
+        let a_column = |name: &str| board["columns"].as_array().into_iter().flatten().any(|c| text(c, &["name"]).is_some_and(|n| n.eq_ignore_ascii_case(name)));
         for (id, task) in tasks {
             // Where it was is read by the columns as they are now: a column
             // the user renamed or regrouped moves no task.
-            let from = was.get(&id).map(|t| places(board, t)).unwrap_or_default();
-            for column in places(board, task).into_iter().filter(|p| !from.contains(p)) {
+            let from = was.get(&id);
+            let (column, now) = (column_of(board, task), state(task));
+            let new_column = column.filter(|_| from.and_then(|t| column_of(board, t)) != column);
+            let new_state = Some(now).filter(|s| !s.is_empty() && from.is_none_or(|t| state(t) != *s) && (column.is_none() || !a_column(s)));
+            for landed in new_state.into_iter().chain(new_column) {
                 let of = |k: &str| text(task, &[k]).unwrap_or_default().to_string();
-                moves.push(TaskMove { board: name.to_string(), key: of("key"), title: of("title"), column: column.to_string() });
+                moves.push(TaskMove { board: name.to_string(), key: of("key"), title: of("title"), column: landed.to_string() });
             }
         }
     }
@@ -562,6 +567,40 @@ mod tests {
         // A column the user renamed moves no task.
         let renamed = json!([{"name": "Todo", "statuses": ["1"]}, {"name": "Underway", "statuses": ["2", "3"]}]);
         assert_eq!(landed(&task(&doing, "2", "In Progress"), &task(&renamed, "2", "In Progress")), Vec::<String>::new());
+    }
+
+    /// X132: a column and a tracker's state are never taken for each other.
+    #[test]
+    fn a_column_named_like_another_columns_state_is_the_column() {
+        let at = |columns: &Value, id: &str, state: &str| {
+            json!({"boards": [{"id": "b1", "name": "Acme", "columns": columns}], "tasks": [{"connection": "c", "key": "1", "tracker": {"statusId": id, "state": state}}], "boardData": {"b1": {"keys": ["c 1"]}}})
+        };
+        let landed = |old: &Value, new: &Value| task_moves(old, new).into_iter().map(|m| m.column).collect::<Vec<_>>();
+        let swapped = json!([{"name": "Done", "statuses": ["1"]}, {"name": "Released", "statuses": ["2"]}]);
+        assert_eq!(landed(&at(&swapped, "2", "Done"), &at(&swapped, "1", "Shipped")), ["Shipped", "Done"]);
+        assert_eq!(landed(&at(&swapped, "1", "Shipped"), &at(&swapped, "2", "Done")), ["Released"]);
+        // The same words in other letters: still in its column.
+        let upper = json!([{"name": "IN PROGRESS", "statuses": ["3", "4"]}]);
+        assert_eq!(landed(&at(&upper, "3", "In Progress"), &at(&upper, "4", "In Review")), ["In Review"]);
+    }
+
+    /// X132: two boards of one name are two boards.
+    #[test]
+    fn boards_that_share_a_name_move_nothing_by_themselves() {
+        let both = json!({
+            "boards": [{"id": "b1", "name": "Acme"}, {"id": "b2", "name": "Acme"}],
+            "tasks": [{"connection": "c", "key": "1", "tracker": {"state": "Todo"}}, {"connection": "d", "key": "2", "tracker": {"state": "Todo"}}],
+            "boardData": {"b1": {"keys": ["c 1"]}, "b2": {"keys": ["d 2"]}}
+        });
+        assert_eq!(task_moves(&both, &both), []);
+    }
+
+    /// A GitHub repository's board shows Open and Closed before its columns
+    /// are saved.
+    #[test]
+    fn a_repository_board_without_saved_columns_has_open_and_closed() {
+        let issue = |column: &str| json!({"boards": [{"id": "b1", "name": "Acme"}], "tasks": [{"connection": "c", "key": "1", "column": column, "github": {}}], "boardData": {"b1": {"keys": ["c 1"]}}});
+        assert_eq!(task_moves(&issue("open"), &issue("done")).into_iter().map(|m| m.column).collect::<Vec<_>>(), ["done", "Closed"]);
     }
 
     #[test]

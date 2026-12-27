@@ -1999,7 +1999,7 @@ async fn team_routine(c: &mut Client, terminal: TerminalId, token: String, actio
         return Ok(());
     }
     let of = read.into_iter().next().context("no such teammate")?;
-    let mut unchecked = false;
+    let mut unchecked = None;
     let (changes, name) = if let RoutineAction::Rm { routine, .. } = &action {
         let r = routine::find(&of, routine)?;
         (methods::TeamUpdate { delete_routine: Some(r.id.clone()), ..Default::default() }, r.name.clone())
@@ -2010,8 +2010,8 @@ async fn team_routine(c: &mut Client, terminal: TerminalId, token: String, actio
             let shared: Vec<methods::WorkspaceSnapshot> = c.request(methods::TEAM_TASKS, methods::TeamTerminal { terminal }).await.map_err(plain)?;
             // A workspace whose boards were all removed keeps an empty snapshot.
             match shared.into_iter().find(|s| s.snapshot["boards"].as_array().is_some_and(|b| !b.is_empty())) {
-                Some(s) => r = routine::on_a_board(r, &s.snapshot)?,
-                None => unchecked = true,
+                Some(s) => (r, unchecked) = routine::on_a_board(r, &s.snapshot)?,
+                None => unchecked = Some("moonlet has shared no board of this workspace yet, so the board and the column are not checked.".to_string()),
             }
         }
         // As the daemon keeps it, to find it by once added.
@@ -2033,8 +2033,8 @@ async fn team_routine(c: &mut Client, terminal: TerminalId, token: String, actio
     } else {
         println!("{verb} \"{name}\" from {}.", done.teammate);
     }
-    if unchecked {
-        println!("moonlet has shared no board of this workspace yet, so the board and the column are not checked.");
+    if let Some(note) = unchecked {
+        println!("{note}");
     }
     Ok(())
 }

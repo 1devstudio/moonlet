@@ -38,7 +38,7 @@ This spec adds `moonlet team routine ls|add|set|rm`, lets a session's agent list
 - [x] `<routine>` is an id, or a name in any letter case. A name two routines share is refused, listing their ids. An unknown one is refused, listing the teammate's routines.
 - [x] `add`, `set` and `rm` send one routine by its id, never the whole list: a routine made in the app after the agent read the list is kept.
 - [x] `add` with a name the teammate already has a routine by is refused ("Mira already has a routine Testing at 9; change it with `team routine set`"), so an agent that runs its command twice makes one routine. One that still waits for the user is not counted: asked for twice, it waits twice.
-- [x] A board or a column that no shared board of the workspace has is refused, listing those there are (in any letter case; it is kept as the board writes it), when the workspace has a shared board. With none shared yet, or all of them removed, the routine is added and the command says the board is not known yet.
+- [x] A board or a column that no shared board of the workspace has is refused, listing those there are (in any letter case; it is kept as the board writes it), when the workspace has a shared board. With none shared yet, or all of them removed, the routine is added and the command says the board is not known yet; the same for the column, on a board whose columns are not saved yet.
 
 ### Who may, and what waits
 
@@ -48,7 +48,7 @@ This spec adds `moonlet team routine ls|add|set|rm`, lets a session's agent list
 - [x] A change or a delete that waits is refused when the user allows it after the routine changed or went meanwhile ("Smoke changed after this was asked: deny it, and have it asked again"), so it never undoes what the user did.
 - [x] No name, board or column on the card hides or turns around text: such characters are dropped from every line. (`a_routines_name_board_and_column_hide_nothing_on_the_card`)
 - [x] What an agent gives as a routine's name and text is kept as the card shows it, so the teammate is sent nothing the user did not see; what the agent leaves as it was stays as the user wrote it. (`an_agent_sets_up_a_teammates_routines`, `what_the_user_wrote_in_a_routine_stays_when_an_agent_changes_the_rest`)
-- [x] A task routine runs when a task lands in the board's column it names, whatever the tracker calls the task's state there; one that names the state still runs. Renaming a column runs nothing. (`a_task_lands_in_the_column_that_holds_its_status`)
+- [x] A task routine runs when a task lands in the board's column it names, whatever the tracker calls the task's state there; one that names the state still runs, unless the board has a column of that name. Renaming a column runs nothing, and boards of one name are told apart. (`a_task_lands_in_the_column_that_holds_its_status`, `a_column_named_like_another_columns_state_is_the_column`, `boards_that_share_a_name_move_nothing_by_themselves`)
 - [x] A routine that could never be saved is refused at once, never asked for.
 - [x] A teammate let change profiles (X141) keeps X141's rule for its own routines and its teammates'.
 - [x] A session a teammate started changes no routine, as in X141.
