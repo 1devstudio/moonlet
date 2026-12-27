@@ -258,9 +258,14 @@ export async function decidePost(host: string, id: string, post: string, approve
   await rpc(host, M.channelDecide, { id, post, approve }).catch(errorToast);
 }
 
-/** Allows or refuses what a channel's session or chat asks to use, in the chat that asks; a question gets its `answers`. */
-export async function answerPermission(host: string, terminal: number, ask: string, approve: boolean, answers?: Record<string, string>) {
-  await rpc(host, M.chatPermission, { id: terminal, ask, decision: approve ? "allow" : "deny", ...(answers && { answers }) }).catch(errorToast);
+/** Allows or refuses what a channel's session or chat asks to use, in the chat that asks. */
+export async function answerPermission(host: string, terminal: number, ask: string, approve: boolean) {
+  await answerAsked(host, terminal, ask, { decision: approve ? "allow" : "deny" });
+}
+
+/** Answers what a teammate's chat in a channel asks: a question with its `answers`, a plan with the mode it goes on in or the feedback. */
+export async function answerAsked(host: string, terminal: number, ask: string, answer: { decision: "allow" | "deny"; answers?: Record<string, string>; mode?: string; message?: string }) {
+  await rpc(host, M.chatPermission, { id: terminal, ask, ...answer }).catch(errorToast);
 }
 
 export const pinnedOf = (s: ChannelsState, host: string, id: string): ChannelPinned | undefined => s.pinned[`${host}:${id}`];

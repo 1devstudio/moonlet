@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ChannelRow, Post, Teammate } from "@desktop/lib/protocol";
 import type { Task } from "@desktop/lib/tasks";
-import { channelHome, fileKind, linkable, memberRows, picked, postHead, shownChannels, summaryRow, taskAsk, toolAsks } from "./channelView";
+import { channelHome, fileKind, linkable, memberRows, picked, postHead, shownChannels, summaryRow, taskAsk, toolAsks, chatAsks } from "./channelView";
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = 100 * DAY;
@@ -72,6 +72,10 @@ describe("what a channel's feed offers to approve (X147)", () => {
     const row = { permissions: [asks("Bash"), asks("AskUserQuestion"), asks("ExitPlanMode")] } as unknown as ChannelRow;
     expect(toolAsks(row).map((p) => p.ask.id)).toEqual(["Bash"]);
     expect(toolAsks({})).toEqual([]);
+    expect(chatAsks(row, () => "Bob")).toEqual([
+      { id: "AskUserQuestion", terminal: 7, text: "Bob has a question for you" },
+      { id: "ExitPlanMode", terminal: 7, text: "Bob has a plan for you to approve" },
+    ]);
   });
 });
 

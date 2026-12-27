@@ -1,13 +1,15 @@
 // How a channel's posts look (X146), wherever one shows: in the feed, the
 // Inbox and the panel.
 import { ArrowLeftRight, CheckCheck, CircleCheck, MessageCircleQuestion, OctagonAlert } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
+import { resolvePlanMode } from "../lib/agents";
 import { fileSize } from "../lib/channelAttach";
-import { answerPermission, answerPost, openAttachment } from "../lib/channelStore";
+import { answerAsked, answerPermission, answerPost, openAttachment } from "../lib/channelStore";
+import { planAnswer, planApproveLabel, planOf } from "../lib/chat";
 import { cx } from "../lib/cx";
 import type { ChannelPermission, Post, PostKind, Teammate, WorkspaceColor } from "../lib/protocol";
-import { selectSession } from "../lib/store";
-import { PermissionCard, QuestionCard } from "./AgentView";
+import { selectSession, useStore } from "../lib/store";
+import { Markdown, PermissionCard, QuestionCard } from "./AgentView";
 import type { MenuItem } from "./Menu";
 import { Button, inputCls } from "./ui";
 import { WorkspaceMark } from "./WorkspaceSwitcher";
@@ -85,6 +87,7 @@ export function PostFiles({ host, p }: { host: string; p: Post }) {
 export function ChannelAsk({ host, p, team }: { host: string; p: ChannelPermission; team: readonly Teammate[] }) {
   const who: Poster = p.teammate ? posterOf(team, p.teammate) : { name: "Your session" };
   const question = p.ask.tool === "AskUserQuestion";
+  const plan = planOf(p.ask)?.plan;
   return (
     <PostFrame
       who={who}
@@ -104,11 +107,47 @@ export function ChannelAsk({ host, p, team }: { host: string; p: ChannelPermissi
         {p.session_name}: awaiting your {question ? "answer" : "approval"}
       </div>
       {question ? (
-        <QuestionCard ask={p.ask} onAnswer={(d, answers) => void answerPermission(host, p.terminal, p.ask.id, d === "allow", answers)} />
+        <QuestionCard ask={p.ask} onAnswer={(decision, answers) => void answerAsked(host, p.terminal, p.ask.id, { decision, answers })} />
+      ) : plan ? (
+        <PlanAsk host={host} p={p} plan={plan} />
       ) : (
         <PermissionCard ask={p.ask} cwd="" approval onAnswer={(d) => void answerPermission(host, p.terminal, p.ask.id, d === "allow")} />
       )}
     </PostFrame>
+  );
+}
+
+/** A plan of a teammate's chat in the channel: the whole of it, approved into a mode as in a chat, or sent back with feedback. */
+function PlanAsk({ host, p, plan }: { host: string; p: ChannelPermission; plan: string }) {
+  const mode = useStore((s) => resolvePlanMode(s.settings.planApproveMode));
+  const [feedback, setFeedback] = useState("");
+  const answer = (a: ReturnType<typeof planAnswer>) => a && void answerAsked(host, p.terminal, p.ask.id, a);
+  return (
+    <section aria-label="Plan" className="flex flex-col gap-2.5 rounded-[10px] border border-border bg-panel px-3.5 py-3">
+      <div className="max-h-[420px] overflow-y-auto">
+        <Markdown text={plan} />
+      </div>
+      <div className="flex flex-wrap gap-1.5 border-t border-border pt-2.5">
+        <Button size="sm" variant="primary" onClick={() => answer(planAnswer("approve", "", mode))}>
+          {planApproveLabel(mode)}
+        </Button>
+        <Button size="sm" onClick={() => answer(planAnswer("ask"))}>
+          Approve, ask before edits
+        </Button>
+      </div>
+      <form
+        className="flex items-center gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          answer(planAnswer("keepPlanning", feedback));
+        }}
+      >
+        <input aria-label="Feedback on the plan" className={cx(inputCls, "min-w-0 flex-1")} value={feedback} placeholder="What to change" onChange={(e) => setFeedback(e.target.value)} />
+        <Button size="sm" type="submit" disabled={!feedback.trim()}>
+          Keep planning
+        </Button>
+      </form>
+    </section>
   );
 }
 

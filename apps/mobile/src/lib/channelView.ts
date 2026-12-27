@@ -99,8 +99,14 @@ export function summaryRow(p: Pick<ChannelPinned, "goal" | "decisions" | "open" 
 }
 
 
-/** What the channel's feed offers to approve: requests to use a tool. A question or a plan of a teammate's chat there has its own card in the Inbox. */
-export const toolAsks = (c: Pick<ChannelRow, "permissions">): ChannelPermission[] => (c.permissions ?? []).filter((p) => p.ask.tool !== "AskUserQuestion" && p.ask.tool !== "ExitPlanMode");
+/** What the channel's feed offers to approve: requests to use a tool. A question or a plan is answered in the chat (`chatAsks`). */
+export const toolAsks = (c: Pick<ChannelRow, "permissions">): ChannelPermission[] => (c.permissions ?? []).filter((p) => !inChat(p));
+
+const inChat = (p: ChannelPermission) => p.ask.tool === "AskUserQuestion" || p.ask.tool === "ExitPlanMode";
+
+/** The questions and plans of teammates' chats in the channel, each as a line that opens the chat. */
+export const chatAsks = (c: Pick<ChannelRow, "permissions">, nameOf: (id: string) => string): { id: string; terminal: number; text: string }[] =>
+  (c.permissions ?? []).filter(inChat).map((p) => ({ id: p.ask.id, terminal: p.terminal, text: `${p.teammate ? nameOf(p.teammate) : p.session_name} has a ${p.ask.tool === "ExitPlanMode" ? "plan for you to approve" : "question for you"}` }));
 
 /** What a task's session waits for the user to allow. */
 export function taskAsk(c: Pick<ChannelRow, "permissions">, session: string | null): (ChannelPermission & { command: string }) | null {

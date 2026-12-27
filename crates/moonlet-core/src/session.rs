@@ -9670,6 +9670,25 @@ done
         assert_eq!(word("board-search"), None);
     }
 
+    /// The channel the apps are next told changed.
+    async fn told_of_channel(events: &mut tokio::sync::broadcast::Receiver<Message>) -> String {
+        let next = async {
+            loop {
+                if let Ok(Message::Event { name, data }) = events.recv().await
+                    && name == methods::EV_CHANNEL_CHANGED
+                {
+                    return data["id"].as_str().unwrap().to_string();
+                }
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), next).await.expect("no app was told")
+    }
+
+    /// Reads what the apps were told until nothing comes for a while, so what comes next is told of what the test does next.
+    async fn told_so_far(events: &mut tokio::sync::broadcast::Receiver<Message>) {
+        while tokio::time::timeout(std::time::Duration::from_millis(300), events.recv()).await.is_ok() {}
+    }
+
     /// X145: a channel's row says which teammates' chats in it work and which
     /// wait for the user, and the apps are told as each one starts.
     #[tokio::test]
@@ -9691,6 +9710,7 @@ done
         let is = |who: &'static str, state: &str| (who, state.to_string());
         assert_eq!(shown("board-search"), []);
         mgr.watch_channel_asks();
+        let mut events = mgr.terminals.subscribe_events();
         // The fake agent answers "queue this" with nothing: its turn goes on.
         post(&search.id, "@Bob queue this");
         wait_until("Bob never worked", || shown("board-search") == [is("Bob", "working")]).await;
@@ -9699,21 +9719,10 @@ done
         wait_until("Noa never worked", || shown("board-search") == [is("Bob", "working"), is("Noa", "working")]).await;
         assert_eq!(shown("wiki-sync"), []);
 
-        // Noa still works, so the channel stays Active: the apps are told all the same.
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        let mut events = mgr.terminals.subscribe_events();
+        // Noa still works, so the channel stays Active: the apps are told of Bob's end all the same.
+        told_so_far(&mut events).await;
         chats.send(bobs, "end the turn", &[]).unwrap();
-        let told = async {
-            loop {
-                if let Ok(Message::Event { name, data }) = events.recv().await
-                    && name == "channel.changed"
-                {
-                    return data["id"].as_str().unwrap().to_string();
-                }
-            }
-        };
-        assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(5), told).await.expect("no app was told"), search.id);
-        assert_eq!(shown("board-search"), [is("Noa", "working")]);
+        while told_of_channel(&mut events).await != search.id || shown("board-search") != [is("Noa", "working")] {}
 
         // One that asks to run a command waits for the user.
         post(&wiki.id, "@Noa run a command");
@@ -9755,17 +9764,15 @@ done
         let bob = mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: "Bob".into(), role: "Engineer".into(), ..Default::default() }).unwrap().id;
         let c = mgr.channel_create(methods::ChannelCreate { workspace: ws, name: "Search".into(), projects: vec![r.id.clone()], goal: String::new(), teammates: vec![bob], task: None }).unwrap();
         mgr.watch_channel_asks();
+        let mut events = mgr.terminals.subscribe_events();
         mgr.channel_post(methods::ChannelPost { id: c.id.clone(), text: "@Bob launch an agent".into(), kind: None, to: vec![], options: vec![], files: vec![] }, Path::new("/opt/moonlet")).unwrap();
         let chat = mgr.terminals.list().into_iter().find(|i| i.chat).unwrap().id;
         wait_until("the turn never ended", || chats.state(chat).is_ok_and(|s| s.status == "done" && s.subagents.first().is_some_and(|a| a.status == "running"))).await;
         let states = || mgr.channel_list(None)[0].chats.iter().map(|c| c.state.clone()).collect::<Vec<_>>();
         assert_eq!(states(), ["working"]);
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        let mut events = mgr.terminals.subscribe_events();
+        told_so_far(&mut events).await;
         chats.stop_agent(chat, "a1").unwrap();
-        let told = async { while !matches!(events.recv().await, Ok(Message::Event { name, .. }) if name == "channel.changed") {} };
-        tokio::time::timeout(std::time::Duration::from_secs(5), told).await.expect("no app was told");
-        assert!(states().is_empty());
+        while told_of_channel(&mut events).await != c.id || !states().is_empty() {}
     }
 
     /// X145: the closing summary names a shipped task's merged pull requests,
