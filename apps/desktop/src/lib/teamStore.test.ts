@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { rpc } from "./daemon";
-import { errorToast } from "./store";
-import { openOverview, readMemory, openTeammate, openWiki, saveMemory, startTeam, teamOf, teamPageShown, useTeam } from "./teamStore";
+import { errorToast, toast } from "./store";
+import { confirmHome, openOverview, readMemory, openTeammate, openWiki, runHere, saveMemory, startTeam, teamOf, teamPageShown, useTeam } from "./teamStore";
 
 /** What the daemon answers, by method. */
 const answers = vi.hoisted(() => ({}) as Record<string, () => unknown>);
@@ -127,5 +127,39 @@ describe("saveMemory (X133)", () => {
     };
     expect(await saveMemory("local", "4dd6fbb267eb", "MEMORY.md", "Mine.\n", "A\n")).toBe("failed");
     expect(errorToast).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Run here (X127)", () => {
+  const card = { epoch: 0, access: { mode: "manual", chat_mode: "manual", project_ids: ["p1"], all_projects: false, connectors: ["linear"], max_sessions: null, spend_per_day: null } };
+  const mira = { id: "t1", name: "Mira" };
+  const sent = (method: string) => vi.mocked(rpc).mock.calls.filter((c) => c[1] === method).map((c) => [c[0], c[2]]);
+
+  it("asks the central host for the home, then confirms its number here with the access the card showed", async () => {
+    vi.mocked(rpc).mockClear();
+    let listed = 0;
+    answers["link.get"] = () => ({ worker: { id: "w-air" } });
+    answers["team.move_home"] = () => ({ teammate: { id: "t1", home_epoch: 3 } });
+    // This Mac hears of its new home a moment later.
+    answers["team.list"] = () => [{ id: "t1", name: "Mira", home_epoch: listed++ === 0 ? 0 : 3 }];
+    answers["team.confirm_home"] = () => ({});
+    await runHere("local", "mini", mira, card, 1);
+    expect(sent("team.move_home")).toEqual([["mini", { teammate: "t1", to: "w-air", epoch: 0 }]]);
+    expect(sent("team.confirm_home")).toEqual([["local", { id: "t1", epoch: 3, access: card.access }]]);
+  });
+
+  it("confirms nothing when the central host gave the home to another Mac first, and says so", async () => {
+    vi.mocked(rpc).mockClear();
+    answers["team.move_home"] = () => Promise.reject({ code: "invalid", message: "Mira is already given to MacBook" });
+    await runHere("local", "mini", mira, card, 1);
+    expect(sent("team.confirm_home")).toEqual([]);
+    expect(toast).toHaveBeenLastCalledWith("Mira did not move: Mira is already given to MacBook", "error");
+  });
+
+  it("says so when what it may reach changed since the card was shown", async () => {
+    const stale = { code: "stale", message: "Mira's home changed meanwhile" };
+    answers["team.confirm_home"] = () => Promise.reject(stale);
+    await confirmHome("local", mira, card);
+    expect(errorToast).toHaveBeenLastCalledWith(stale);
   });
 });

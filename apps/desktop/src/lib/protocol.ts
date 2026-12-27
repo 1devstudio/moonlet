@@ -1094,8 +1094,11 @@ export interface TeamMoved {
   note?: string;
 }
 
-/** Why a synced teammate does not run yet (X127): its first home waits for the central host, two hosts claimed it at once, its home moved here and waits for the user's confirmation on this Mac, or its home is another member the central host does not reach now (since when, and whether it said it is going to sleep). */
-export type HomeWait = "central" | "claims" | "confirm" | { away: { since: number; asleep: boolean } };
+/** What the card on a new home says the teammate may reach there, sent with `team.confirm_home` (X127). */
+export type HomeAccess = Required<Pick<Teammate, "mode" | "chat_mode" | "project_ids" | "all_projects" | "connectors" | "max_sessions" | "spend_per_day">>;
+
+/** Why a synced teammate does not run yet (X127): its first home waits for the central host, two hosts claimed it at once, its home moved here and waits for the user's confirmation on this Mac, another host became the central host since it had a home, so the user chooses one again (`unheard`: its last home has not heard of that; `by` took the role at `at`, ms), or its home is another member the central host does not reach now (since when, and whether it said it is going to sleep). */
+export type HomeWait = "central" | "claims" | "confirm" | { choose: { unheard: boolean; by?: string | null; at: number } } | { away: { since: number; asleep: boolean } };
 
 export type RoutineWhen = { kind: "schedule"; at: string } | { kind: "task"; board: string; column: string } | { kind: "session"; change: "pr_ready" | "pr_merged" };
 

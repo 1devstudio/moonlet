@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Routine, Session, SettingsAsk, TeamAsk, Teammate } from "./protocol";
-import { approvalLine, approvalPatch, approvalPicks, CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, dollars, emptyRoutine, limitCard, limitPicks, reportsOptions, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, timeOfDay, withRoutine, withoutRoutine, teamRows, teammateMeta, teammateWork, queueHint, taskMates, teamDay, teamOverview, toggleProject, withTemplate, workspaceProjects, profileAsks, askLine, homeWaitTitle, askHome, confirmCard, moveHere, moveFailed } from "./team";
+import { approvalLine, approvalPatch, approvalPicks, CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, addWriteDir, canHire, chatMode, chatModeHint, connectorSwitches, noConnectors, toggleConnector, removeWriteDir, chatToStart, runHereOff, hireParams, nextColor, patched, profileEdit, sessionMode, projectSwitches, setAllProjects, startedBy, dollars, emptyRoutine, limitCard, limitPicks, reportsOptions, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, timeOfDay, withRoutine, withoutRoutine, teamRows, teammateMeta, teammateWork, queueHint, taskMates, teamDay, teamOverview, toggleProject, withTemplate, workspaceProjects, profileAsks, askLine, homeWaitTitle, askHome, confirmCard, moveHere, moveFailed } from "./team";
 
 const mate = (over: Partial<Teammate>): Teammate => ({
   id: "t1",
@@ -124,10 +124,11 @@ describe("the confirm card on a teammate's new home (X127)", () => {
   it("lists its projects here, those it cannot reach here, its connectors and no write folders", () => {
     expect(confirmCard(moved({ project_ids: ["p2", "p1"], projects_elsewhere: 2, connectors: ["linear", "sentry"] }), projects, true)).toEqual({
       title: "Confirm what Mira may reach on this Mac",
-      lines: ["Projects here: docs, shop", "2 projects are not on this Mac", "Connectors: linear, sentry", "Write folders: none. They start empty on a new home."],
+      lines: ["Projects here: docs, shop", "2 projects are not on this Mac", "Connectors: linear, sentry", "Chat: Manual · sessions: Manual", "Limits: none", "Write folders: none. They start empty on a new home."],
       epoch: 2,
+      access: { mode: null, chat_mode: null, project_ids: ["p2", "p1"], all_projects: false, connectors: ["linear", "sentry"], max_sessions: null, spend_per_day: null },
     });
-    expect(confirmCard(moved({ project_ids: [], projects_elsewhere: 1 }), projects, true)?.lines).toEqual(["Projects here: none", "1 project is not on this Mac", "Connectors: none", "Write folders: none. They start empty on a new home."]);
+    expect(confirmCard(moved({ project_ids: [], projects_elsewhere: 1 }), projects, true)?.lines).toEqual(["Projects here: none", "1 project is not on this Mac", "Connectors: none", "Chat: Manual · sessions: Manual", "Limits: none", "Write folders: none. They start empty on a new home."]);
     expect(confirmCard(moved({ all_projects: true }), projects, true)?.lines[0]).toBe("Projects: every project of its workspace");
   });
 
@@ -135,6 +136,46 @@ describe("the confirm card on a teammate's new home (X127)", () => {
     expect(confirmCard(moved({}), projects, false)).toBe(null);
     expect(confirmCard(mate({ runs_here: true, home: "w-air", home_epoch: 2 }), projects, true)).toBe(null);
     expect(confirmCard(mate({ runs_here: false, home: "w-book", home_name: "MacBook", home_epoch: 2 }), projects, true)).toBe(null);
+  });
+});
+
+describe("Run here, under a new central host (X127)", () => {
+  const at = new Date(2026, 11, 27, 14, 5).getTime();
+  const waits = (over: Partial<Teammate>, unheard = false) => mate({ runs_here: false, home_name: "MacBook", home_wait: { choose: { unheard, by: "Air", at } }, all_projects: false, project_ids: ["p1"], ...over });
+  const projects = [{ id: "p1", name: "shop" }];
+
+  it("says on every host what it waits for", () => {
+    expect(homeWaitTitle(waits({}))).toBe("Mira waits: choose where it runs. Last on MacBook.");
+  });
+
+  it("says under its chat why messages wait", () => {
+    expect(teammateNotice(waits({}))).toBe("Mira waits: choose where it runs. Last on MacBook. Messages wait.");
+  });
+
+  it("offers Run here with what it may reach in that Mac's own app", () => {
+    expect(confirmCard(waits({ connectors: ["linear"], mode: "acceptEdits", chat_mode: "auto", max_sessions: 4, spend_per_day: 20 }), projects, true)).toEqual({
+      title: "Confirm what Mira may reach on this Mac",
+      lines: [
+        "Projects here: shop",
+        "Connectors: linear",
+        "Chat: Auto · sessions: Accept edits",
+        "Limits: 4 sessions at once · $20 a day",
+        "Write folders: none. They start empty on a new home.",
+        "Air took the role of central host at 14:05",
+      ],
+      epoch: 0,
+      access: { mode: "acceptEdits", chat_mode: "auto", project_ids: ["p1"], all_projects: false, connectors: ["linear"], max_sessions: 4, spend_per_day: 20 },
+    });
+    expect(confirmCard(waits({}), projects, false)).toBe(null);
+  });
+
+  it("says that the last home has not heard of the change", () => {
+    expect(confirmCard(waits({}, true), projects, true)?.lines).toContain("Last on MacBook, which has not heard of the change yet: it may still run Mira there until it does.");
+  });
+
+  it("says why Run here is off while the central host is not reached", () => {
+    expect(runHereOff("Mira", null)).toBe("This app does not reach the central host now, which gives Mira its home");
+    expect(runHereOff("Mira", "mini")).toBe(undefined);
   });
 });
 

@@ -4,7 +4,7 @@ import { offlineSince } from "./follow";
 import { ago } from "./mobile";
 import { centralHere } from "./wikiSync";
 import { markdownHidesWords } from "./markdown";
-import type { AgentState, BoardAsk, Routine, SettingsAsk, RoutineWhen, Session, TeamAsk, TeamEvent, TeamHire, Teammate, WorkspaceColor } from "./protocol";
+import type { AgentState, BoardAsk, HomeAccess, Routine, SettingsAsk, RoutineWhen, Session, TeamAsk, TeamEvent, TeamHire, Teammate, WorkspaceColor } from "./protocol";
 
 /** What a teammate's row ends with: an icon each. */
 export type TeamEnd = "working" | "ask" | "rest" | "paused" | "limit";
@@ -345,17 +345,24 @@ export function homeWaitTitle(t: Teammate): string | null {
   if (t.home_wait === "claims") return `Two hosts claim ${t.name}: choose its home on the central host`;
   if (t.home_wait === "confirm") return "Waiting for your confirmation on this Mac";
   const home = t.home_name ?? "another host";
+  if (typeof t.home_wait === "object" && t.home_wait && "choose" in t.home_wait) return `${t.name} waits: choose where it runs. Last on ${home}.`;
   if (typeof t.home_wait === "object" && t.home_wait) return `Runs on ${home}, ${t.home_wait.away.asleep ? "asleep" : "offline"} since ${offlineSince(t.home_wait.away.since)}`;
   if (t.runs_here === false) return `Runs on ${home}`;
   return null;
 }
 
+/** What a wait for the user's choice of a home says (X127). */
+const chooses = (t: Teammate) => (typeof t.home_wait === "object" && t.home_wait && "choose" in t.home_wait ? t.home_wait.choose : null);
+
+export type HomeCard = { title: string; lines: string[]; epoch: number; access: HomeAccess };
+
 /** The card on a teammate's new home (X127): what it may reach on this
  *  Mac, of `projects` (this host's), for the user to confirm with its home
- *  number. Only while its home moved here and waits for that, and only in
- *  that Mac's own app (`onThisMac`): no other app may confirm it. */
-export function confirmCard(t: Teammate, projects: readonly { id: string; name: string }[], onThisMac: boolean): { title: string; lines: string[]; epoch: number } | null {
-  if (t.home_wait !== "confirm" || !onThisMac) return null;
+ *  number and `access`, or, at number 0, to choose this Mac with Run here.
+ *  Only in that Mac's own app (`onThisMac`): no other app may confirm it. */
+export function confirmCard(t: Teammate, projects: readonly { id: string; name: string }[], onThisMac: boolean): HomeCard | null {
+  const choose = chooses(t);
+  if ((t.home_wait !== "confirm" && !choose) || !onThisMac) return null;
   const here = t.project_ids.flatMap((id) => projects.find((p) => p.id === id)?.name ?? []);
   const elsewhere = t.projects_elsewhere ?? 0;
   const connectors = t.connectors ?? [];
@@ -365,9 +372,14 @@ export function confirmCard(t: Teammate, projects: readonly { id: string; name: 
       t.all_projects ? "Projects: every project of its workspace" : `Projects here: ${here.length > 0 ? here.join(", ") : "none"}`,
       ...(elsewhere > 0 ? [`${elsewhere} ${elsewhere === 1 ? "project is" : "projects are"} not on this Mac`] : []),
       `Connectors: ${connectors.length > 0 ? connectors.join(", ") : "none"}`,
+      `Chat: ${CHAT_MODES.find((m) => m.id === chatMode(t))?.label} · sessions: ${SESSION_MODES.find((m) => m.id === sessionMode(t))?.label}`,
+      `Limits: ${[t.max_sessions && `${t.max_sessions} sessions at once`, t.spend_per_day && `${dollars(t.spend_per_day)} a day`].filter(Boolean).join(" · ") || "none"}`,
       "Write folders: none. They start empty on a new home.",
+      ...(choose?.by ? [`${choose.by} took the role of central host at ${offlineSince(choose.at)}`] : []),
+      ...(choose?.unheard ? [`Last on ${t.home_name ?? "another host"}, which has not heard of the change yet: it may still run ${t.name} there until it does.`] : []),
     ],
     epoch: t.home_epoch ?? 0,
+    access: { mode: t.mode ?? null, chat_mode: t.chat_mode ?? null, project_ids: t.project_ids, all_projects: t.all_projects, connectors, max_sessions: t.max_sessions ?? null, spend_per_day: t.spend_per_day ?? null },
   };
 }
 
@@ -379,9 +391,14 @@ export function confirmCard(t: Teammate, projects: readonly { id: string; name: 
  *  null otherwise, and where the app reaches no central host. */
 export function moveHere(t: Teammate, host: string, s: Parameters<typeof centralHere>[2]): string | null {
   const elsewhere = t.home_wait === "claims" || (t.runs_here === false && t.home != null && t.home_wait !== "confirm" && t.home_wait !== "central");
-  if (!elsewhere) return null;
-  return s.accounts[host]?.central === null ? host : centralHere(host, t.workspace, s);
+  return elsewhere ? centralFor(t, host, s) : null;
 }
+
+/** The central host as this app reaches it, null when it does not. */
+export const centralFor = (t: Pick<Teammate, "workspace">, host: string, s: Parameters<typeof centralHere>[2]) => (s.accounts[host]?.central === null ? host : centralHere(host, t.workspace, s));
+
+/** Why Run here is off (X127). */
+export const runHereOff = (name: string, central: string | null): string | undefined => (central ? undefined : `This app does not reach the central host now, which gives ${name} its home`);
 
 /** What the app says when Move here failed (X127): a home that moved since
  *  the app read it (`stale`), or the central host's reason. */
@@ -545,6 +562,7 @@ export function limitCard(t: Teammate): { title: string; line: string; raiseTo: 
 export function teammateNotice(t: Teammate): string | null {
   if (t.paused) return "Paused · routines do not run, messages wait";
   if (t.at_limit) return "Stopped at the daily limit";
+  if (chooses(t)) return `${homeWaitTitle(t)} Messages wait.`;
   return null;
 }
 

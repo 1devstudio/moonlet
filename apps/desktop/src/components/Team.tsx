@@ -9,8 +9,8 @@ import { cx } from "../lib/cx";
 import { rpc } from "../lib/daemon";
 import { M, type AgentState, type Session, type SettingsAsk, type Teammate, type WorkspaceColor } from "../lib/protocol";
 import { errorMessage, selectSession, shownWorkspace, useStore } from "../lib/store";
-import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, type WorkLine, END_LABEL, teamDay, teamOverview, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, connectorSwitches, noConnectors, toggleConnector, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, limitCard, reportsOptions, sessionMode, teammateNotice, teammateWork, queueHint, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects, profileAsks, askLine, homeWaitTitle, askHome, confirmCard, moveHere } from "../lib/team";
-import { activityOf, answerBoardAsk, answerSettingsAsk, cancelQueued, asksOf, boardAsksOf, settingsAsksOf, confirmHome, hire, letGo, moveTeammateHere, openOverview, openTeammate, setPaused, startChat, stopAll, takeOver, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
+import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, type WorkLine, END_LABEL, teamDay, teamOverview, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, connectorSwitches, noConnectors, toggleConnector, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, limitCard, reportsOptions, sessionMode, teammateNotice, teammateWork, queueHint, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects, profileAsks, askLine, homeWaitTitle, askHome, confirmCard, centralFor, moveHere, runHereOff } from "../lib/team";
+import { activityOf, answerBoardAsk, answerSettingsAsk, cancelQueued, asksOf, boardAsksOf, settingsAsksOf, confirmHome, hire, letGo, moveTeammateHere, openOverview, openTeammate, runHere, setPaused, startChat, stopAll, takeOver, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
 import { AgentView, Markdown } from "./AgentView";
 import { Memory } from "./TeamMemory";
 import { Routines } from "./TeamRoutines";
@@ -426,6 +426,9 @@ function TeammateCards({ host, t, onLimits, onProfile }: { host: string; t: Team
   const notice = teammateNotice(t);
   const projects = useStore((s) => s.projects[host]);
   const confirm = useMemo(() => confirmCard(t, projects ?? [], host === "local"), [t, projects, host]);
+  const central = useStore((s) => centralFor(t, host, s));
+  const off = confirm?.epoch === 0 ? runHereOff(t.name, central) : undefined;
+  const [giving, setGiving] = useState(false);
   useEffect(() => {
     if (!t.at_limit) setHidden(false);
   }, [t.at_limit]);
@@ -445,8 +448,8 @@ function TeammateCards({ host, t, onLimits, onProfile }: { host: string; t: Team
             ))}
           </ul>
           <div className="flex gap-2">
-            <Button size="sm" variant="primary" onClick={() => void confirmHome(host, t, confirm.epoch)}>
-              Confirm
+            <Button size="sm" variant="primary" disabled={giving || !!off} title={off} onClick={() => (setGiving(true), void (confirm.epoch === 0 ? runHere(host, central ?? host, t, confirm) : confirmHome(host, t, confirm)).finally(() => setGiving(false)))}>
+              {confirm.epoch === 0 ? "Run here" : "Confirm"}
             </Button>
             <Button size="sm" variant="ghost" onClick={onProfile}>
               Change in Profile

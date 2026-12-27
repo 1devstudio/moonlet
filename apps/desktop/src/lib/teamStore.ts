@@ -6,7 +6,7 @@ import { onDaemonEvent, rpc } from "./daemon";
 import { EV, M, type LinkInfo, type TeamMoved, type BoardAsk, type SettingsAsk, type MemoryHit, type MemoryOverview, type Session, type TeamAsk, type TeamEvent, type TeamHire, type Teammate } from "./protocol";
 import type { FileRead } from "./teamMemory";
 import { errorToast, toast, useStore } from "./store";
-import { type TeamPatch, moveFailed, patched, stopTargets } from "./team";
+import { type HomeCard, type TeamPatch, moveFailed, patched, stopTargets } from "./team";
 
 interface TeamState {
   /** Teammates per host, in the order hired. */
@@ -161,14 +161,29 @@ export function stopAll(host: string, t: Teammate) {
 }
 
 /** The user confirms, in this Mac's app, what teammate `t` may reach on
- *  its new home here, at the home number the card showed (X127). */
-export async function confirmHome(host: string, t: Pick<Teammate, "id">, epoch: number) {
+ *  its new home here, at the number and with the access of `card` (X127). */
+export async function confirmHome(host: string, t: Pick<Teammate, "id">, card: Pick<HomeCard, "epoch" | "access">) {
   try {
-    await rpc(host, M.teamConfirmHome, { id: t.id, epoch });
+    await rpc(host, M.teamConfirmHome, { id: t.id, epoch: card.epoch, access: card.access });
   } catch (e) {
     errorToast(e);
   }
   await loadTeam(host);
+}
+
+/** Run here (X127): `central` gives `t` its home on `host`'s Mac, which
+ *  then confirms it. When only the first works, the confirm card stays. */
+export async function runHere(host: string, central: string, t: Pick<Teammate, "id" | "name">, card: Pick<HomeCard, "access">, wait = 500) {
+  try {
+    const link = await rpc<LinkInfo>(host, M.linkGet);
+    const { teammate } = await rpc<TeamMoved>(central, M.teamMoveHome, { teammate: t.id, to: link.worker.id, epoch: 0 });
+    const heard = () => teamOf(useTeam.getState(), host).find((m) => m.id === t.id)?.home_epoch === teammate.home_epoch;
+    for (let i = 0; i < 40 && !heard(); i++) await new Promise((r) => setTimeout(r, wait)).then(() => loadTeam(host));
+    if (heard()) return await confirmHome(host, t, { epoch: teammate.home_epoch ?? 0, access: card.access });
+  } catch (e) {
+    toast(moveFailed(e, t.name), "error");
+  }
+  await Promise.all([...new Set([host, central])].map(loadTeam));
 }
 
 /** Moves teammate `t`, as `host` lists it, to `host`'s Mac (X127): asked
