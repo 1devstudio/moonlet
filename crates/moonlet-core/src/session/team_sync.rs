@@ -4012,4 +4012,1148 @@ mod tests {
             confirm(&h.book, &mira.id, epoch + 2).unwrap();
         }
     }
+
+    /// One thing the user did to teammate `mate`: `field` is now `value`.
+    /// `over` holds what the host it was done on had heard of by then: an
+    /// edit two hosts made without hearing of each other's has no order.
+    struct Did {
+        mate: usize,
+        field: String,
+        value: String,
+        /// The teammate, also once it counts no more (`mate` is none then).
+        of: usize,
+        /// The host it was done on.
+        by: usize,
+        over: BTreeSet<usize>,
+    }
+
+    /// A teammate as the user knows it: where it was hired, the last home
+    /// they chose with its number, and the homes they confirmed.
+    struct Mate {
+        id: String,
+        hired_on: usize,
+        home: Option<(usize, u64)>,
+        confirmed: BTreeSet<(usize, u64)>,
+        let_go: bool,
+        /// Team sync was on since it was hired, so a central host may have
+        /// given it a home; and it surely did, as all hosts heard since.
+        may_have: bool,
+        has: bool,
+        /// Another central host took over since it had a home: until the user
+        /// chooses again it has none, and its access may be narrower since.
+        asked: bool,
+        /// A resume from before that, or of a central host that left, counts
+        /// no more.
+        resume_over: bool,
+    }
+
+    /// A host of the random test: awake or away, and whether its team can
+    /// be saved.
+    struct Mac {
+        // Dropped before the folder it is in.
+        not_saved: Option<NotSaved>,
+        dir: tempfile::TempDir,
+        m: Arc<SessionManager>,
+        awake: bool,
+        /// Has the central host's log since the last move or central host.
+        heard: bool,
+        /// The central host it links to, or is itself.
+        central: usize,
+        /// What the user did that its list shows, and what its log holds.
+        knows: BTreeSet<usize>,
+        log: BTreeSet<usize>,
+        /// What it heard with team sync on and could not save: what narrows
+        /// counts there once it can, the rest may.
+        due: BTreeSet<usize>,
+        /// The teammates it listed when last looked at.
+        lists: BTreeSet<usize>,
+        /// Those of them that waited for a choice then.
+        asks: BTreeSet<usize>,
+        /// Done here alone on teammates that left since: sent once team sync
+        /// is on.
+        aside: BTreeSet<usize>,
+        /// As the central host: the time of its last term, and what counted
+        /// before another took its place, until it hears of that.
+        term: (u64, u32),
+        counted: Option<(Vec<usize>, Vec<Asked>)>,
+    }
+
+    /// A teammate's home as the user knows it, and what [`Mate`] says of it.
+    type Asked = (Option<(usize, u64)>, bool, bool, bool);
+
+    /// Three hosts, one of them the central host, and the plain model of
+    /// what the user did on them, in order.
+    struct Random {
+        seed: u64,
+        next: u64,
+        macs: Vec<Mac>,
+        /// The three hosts of the account now, the central host first.
+        live: Vec<usize>,
+        mates: Vec<Mate>,
+        did: Vec<Did>,
+        steps: Vec<String>,
+        made: usize,
+        /// The central host changes also while a host is away or cannot save
+        /// its team; one away links to the new one as it is back.
+        roams: bool,
+        /// And they go back to one that never heard of the change, a host is
+        /// its own central host for a while, and access never set at the hire
+        /// is set later.
+        wide: bool,
+        /// How much was done each time team sync was turned on, and on which
+        /// central host.
+        ons: Vec<(usize, usize)>,
+        /// What was done, in the order it counts: one made with team sync off
+        /// counts from when it is sent, but for what its host knew by then.
+        sent: Vec<usize>,
+        /// What was done on a host with team sync off.
+        alone: BTreeSet<usize>,
+    }
+
+    /// The seeds that failed once, or fail with a fix missing.
+    const FAILED_ONCE: [u64; 112] = [
+        1, 2, 6, 12, 19, 32, 34, 40, 41, 42, 46, 47, 50, 52, 56, 57,
+        58, 63, 70, 82, 87, 89, 91, 101, 103, 112, 128, 131, 142, 147, 149, 150,
+        152, 158, 167, 169, 180, 190, 196, 197, 203, 206, 209, 217, 219, 229, 262, 263,
+        278, 332, 367, 392, 595, 630, 635, 663, 680, 690, 753, 764, 766, 861, 1104, 1128,
+        1339, 1371, 1425, 1427, 1538, 1649, 1678, 1823, 1849, 2140, 2154, 2259, 2370, 2532, 2675, 2694,
+        2813, 2879, 3018, 3094, 3170, 3286, 3352, 3500, 3577, 3798, 3912, 3927, 4213, 4250, 4418, 4420,
+        4425, 4581, 4774, 4980, 5314, 5399, 5443, 5912, 6589, 6598, 7202, 7956, 8032, 9564, 14170,
+        25828,
+    ];
+    /// Those that did where the central host changes with hosts away.
+    const FAILED_ROAMING: [u64; 247] = [
+        8, 51, 57, 73, 77, 80, 86, 108, 127, 133, 134, 154, 164, 206, 211, 232,
+        265, 273, 287, 307, 318, 357, 369, 374, 378, 382, 387, 392, 431, 444, 466, 488,
+        503, 512, 518, 525, 532, 557, 558, 564, 570, 574, 632, 661, 678, 691, 698, 724,
+        730, 786, 805, 813, 818, 820, 853, 907, 909, 920, 942, 951, 981, 1042, 1081, 1096,
+        1116, 1207, 1223, 1258, 1282, 1403, 1434, 1481, 1490, 1541, 1569, 1571, 1580, 1618, 1622, 1639,
+        1707, 1761, 1764, 1769, 1798, 1805, 1830, 1835, 1866, 1895, 1917, 1939, 1962, 1976, 2020, 2031,
+        2058, 2116, 2131, 2212, 2251, 2272, 2313, 2336, 2340, 2391, 2405, 2409, 2419, 2433, 2454, 2521,
+        2530, 2537, 2543, 2546, 2562, 2593, 2625, 2642, 2655, 2669, 2729, 2749, 2774, 2786, 2788, 2790,
+        2799, 2803, 2816, 2831, 2854, 2873, 2881, 2928, 2939, 2951, 2960, 2964, 3002, 3018, 3059, 3061,
+        3077, 3097, 3127, 3180, 3216, 3227, 3232, 3244, 3267, 3274, 3284, 3290, 3299, 3358, 3359, 3373,
+        3391, 3415, 3437, 3466, 3484, 3510, 3528, 3608, 3676, 3696, 3714, 3715, 3758, 3807, 3812, 3818,
+        3846, 3854, 3921, 3957, 3959, 3978, 3979, 3980, 4000, 4002, 4027, 4028, 4029, 4057, 4089, 4107,
+        4126, 4130, 4192, 4204, 4264, 4365, 4408, 4428, 4444, 4447, 4459, 4494, 4495, 4498, 4527, 4532,
+        4601, 4602, 4613, 4616, 4619, 4655, 4657, 4660, 4710, 4718, 4729, 4782, 4796, 4808, 4814, 4815,
+        4880, 4883, 4889, 4958, 4983, 4995, 5026, 5054, 5091, 6301, 7406, 7709, 7916, 7994, 9772, 13930,
+        16375, 18616, 21481, 21774, 22435, 26352,
+        69912,
+    ];
+
+    /// And of those where the Macs go back to a central host that never heard.
+    const FAILED_WIDE: [u64; 66] = [
+        41000, 41002, 41006, 41007, 41008, 41020, 41037, 41066, 41098, 41129, 41193, 41218, 41261, 41300,
+        41464, 41489, 42314, 42391, 42572, 42597, 43028, 43043, 43047, 43066, 43110, 43115, 43128, 43143,
+        43144, 43148, 43166, 43198, 43225, 43229, 43236, 43257, 43263, 43271, 43285, 43303, 43354, 43399,
+        43404, 43411, 43416, 43421, 44064, 44231, 44487, 44994, 46090, 46110, 46132, 46255, 44444, 45377,
+        70491, 71900, 73988, 74165, 74234, 91012, 91631, 91703, 93884, 94622,
+    ];
+
+    const NAMES: [&str; 8] = ["mini", "book", "air", "studio", "tower", "cube", "rack", "loft"];
+
+    impl Random {
+        async fn new(seed: u64, roams: bool, wide: bool) -> Self {
+            let mut r = Random { roams, wide, seed, next: seed, macs: vec![], live: vec![0, 1, 2], mates: vec![], did: vec![], steps: vec![], made: 0, ons: vec![], sent: vec![], alone: BTreeSet::new() };
+            for _ in 0..3 {
+                r.join().await;
+            }
+            for i in [1, 2] {
+                r.macs[i].m.set_central_account(Some("mini".into()));
+            }
+            r.macs[0].m.set_central_here(true);
+            r.macs[0].m.referee_permissions(None);
+            r.exchange();
+            r.macs[0].term = r.own_term(0);
+            r
+        }
+
+        async fn join(&mut self) -> usize {
+            let name = NAMES[self.macs.len()];
+            let (dir, m, _) = host(name).await;
+            m.name_member(name);
+            m.set_central_here(false);
+            self.macs.push(Mac { dir, m, awake: true, not_saved: None, heard: true, central: if self.macs.len() < 3 { 0 } else { self.macs.len() }, knows: BTreeSet::new(), log: BTreeSet::new(), due: BTreeSet::new(), lists: BTreeSet::new(), asks: BTreeSet::new(), aside: BTreeSet::new(), term: (0, 0), counted: None });
+            self.macs.len() - 1
+        }
+
+        /// A number below `n` (splitmix64), the same for a seed each time.
+        fn below(&mut self, n: usize) -> usize {
+            self.next = self.next.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.next;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            ((z ^ (z >> 31)) % n as u64) as usize
+        }
+
+        fn say(&mut self, what: String) {
+            self.steps.push(what);
+        }
+
+        fn fail(&self, why: String) -> ! {
+            panic!("seed {}: {why}\n  {}", self.seed, self.steps.join("\n  "));
+        }
+
+        fn central(&self) -> &Arc<SessionManager> {
+            &self.macs[self.live[0]].m
+        }
+
+        fn ws(&self) -> String {
+            ws(&self.macs[0].m)
+        }
+
+        fn on(&self) -> bool {
+            self.central().team_sync_enabled(&self.ws())
+        }
+
+        fn listed(&self, mac: usize, mate: usize) -> Option<Teammate> {
+            self.macs[mac].m.list_team().into_iter().find(|t| t.id == self.mates[mate].id)
+        }
+
+        /// What host `mac` shows of `field` of a teammate as listed there.
+        fn shown(t: &Teammate, field: &str) -> String {
+            match field {
+                "instructions" => t.instructions.clone(),
+                "paused" => t.paused.to_string(),
+                "connectors" => t.connectors.join(","),
+                "chat_mode" => t.chat_mode.clone().unwrap_or("manual".into()),
+                "mode" => t.mode.clone().unwrap_or("manual".into()),
+                "max_sessions" => t.max_sessions.unwrap_or(0).to_string(),
+                "all_projects" => t.all_projects.to_string(),
+                routine => t.routines.iter().find(|r| r.name == routine).map(|r| r.text.clone()).unwrap_or_default(),
+            }
+        }
+
+        fn is_access(field: &str) -> bool {
+            ["connectors", "chat_mode", "mode", "max_sessions", "all_projects"].contains(&field)
+        }
+
+        /// Whether access `shown` of `field` reaches no further than `set`.
+        fn within(field: &str, shown: &str, set: &str) -> bool {
+            let rank = |m: &str| ["manual", "acceptEdits", "auto"].iter().position(|o| *o == m).unwrap();
+            let limit = |n: &str| n.parse::<u32>().unwrap().wrapping_sub(1);
+            match field {
+                "connectors" => shown.split(',').all(|c| c.is_empty() || set.split(',').any(|s| s == c)),
+                "max_sessions" => limit(shown) <= limit(set),
+                "all_projects" => shown == "false" || set == "true",
+                _ => rank(shown) <= rank(set),
+            }
+        }
+
+        /// The time of host `i`'s own last word that it is the central host.
+        fn own_term(&self, i: usize) -> (u64, u32) {
+            let log = self.macs[i].m.account_changes_for(&Default::default());
+            let own = |c: &&Change| c.kind == "referee" && c.id == NAMES[i] && c.stamp.member.starts_with(&format!("{}.", NAMES[i])) && matches!(&c.op, moonlet_proto::types::ChangeOp::Set { field, .. } if field == "since");
+            log.iter().filter(own).map(|c| (c.stamp.ms, c.stamp.n)).max().unwrap_or_default()
+        }
+
+        /// Whether the log of host `at` says that another host took the place
+        /// of central host `c` since its last term.
+        fn replaced(&self, at: usize, c: usize) -> bool {
+            let by_another = |r: &Change| matches!(&r.op, moonlet_proto::types::ChangeOp::Set { field, value } if field == "replaced_by" && value.as_str().is_some_and(|by| by != NAMES[c]));
+            self.macs[at].m.account_changes_for(&Default::default()).iter().any(|r| r.kind == "referee" && r.id == NAMES[c] && (r.stamp.ms, r.stamp.n) >= self.macs[c].term && by_another(r))
+        }
+
+        /// The central host heard that another had taken its place: no home it
+        /// gave before counts.
+        fn hears(&mut self) {
+            let c = self.live[0];
+            if self.wide && self.replaced(c, c) {
+                self.say(format!("{} hears that it was replaced", NAMES[c]));
+                self.homes_over();
+                self.unheard();
+            }
+            self.macs[c].term = self.own_term(c);
+            self.macs[c].counted = None;
+        }
+
+        fn note(&mut self, mac: usize, mate: usize, field: &str, value: String) {
+            let over = self.macs[mac].knows.clone();
+            self.macs[mac].knows.insert(self.did.len());
+            self.did.push(Did { mate, of: mate, field: field.into(), value, by: mac, over });
+            self.brings(mac);
+            self.alone.extend(Some(self.did.len() - 1).filter(|d| !self.macs[mac].log.contains(d)));
+        }
+
+        /// The last home the user chose for `mate`, with its number, of the
+        /// choices `among` holds.
+        fn home(&self, mate: usize, among: impl Fn(usize) -> bool) -> Option<(usize, u64)> {
+            let last = self.did.iter().enumerate().rfind(|(i, d)| d.mate == mate && d.field == "home" && among(*i))?;
+            let (to, number) = last.1.value.split_once(' ')?;
+            Some((to.parse().unwrap(), number.parse().unwrap()))
+        }
+
+        /// What the user set `field` of `mate` to last, of what `among` holds:
+        /// one value, or each of those set on hosts that had not heard of the
+        /// others.
+        fn last(&self, mate: usize, field: &str, among: &BTreeSet<usize>) -> Vec<(usize, &str)> {
+            let of: Vec<(usize, &Did)> = self.did.iter().enumerate().filter(|(i, d)| d.mate == mate && d.field == field && among.contains(i)).collect();
+            of.iter().filter(|(i, _)| !of.iter().any(|(_, later)| later.over.contains(i))).map(|(i, d)| (*i, d.value.as_str())).collect()
+        }
+
+        /// Every awake member links to the central host, when that is awake.
+        fn exchange(&mut self) {
+            let c = self.live[0];
+            if !self.macs[c].awake {
+                return;
+            }
+            for _ in 0..2 {
+                for i in self.live[1..].to_vec() {
+                    if !self.macs[i].awake {
+                        continue;
+                    }
+                    match self.macs[i].central == c {
+                        true => self.link(i),
+                        false => self.link_anew(i),
+                    }
+                    self.macs[i].heard = true;
+                    if self.wide {
+                        self.hears();
+                    }
+                }
+            }
+            self.macs[c].heard = true;
+        }
+
+        /// As the daemon links anew: the one before referees until the new
+        /// one, asked for its log, names itself.
+        fn link_anew(&mut self, i: usize) {
+            let new = self.live[0];
+            self.macs[i].m.set_central_here(false);
+            self.macs[i].m.set_central_account(None);
+            for _ in 0..2 {
+                self.link(i);
+            }
+            self.macs[i].m.set_central_account(Some(NAMES[new].into()));
+            self.macs[i].central = new;
+            self.macs[i].counted = None;
+            self.arrived(i);
+        }
+
+        /// Member `i` and the central host take each other's changes. One
+        /// with team sync off keeps its teammates as its own, so it takes
+        /// what others changed, and they what it did, once it is on again.
+        fn link(&mut self, i: usize) {
+            let (c, ws) = (self.live[0], self.ws());
+            let (central, m) = (self.macs[c].m.clone(), self.macs[i].m.clone());
+            let was = m.team.is_synced(&ws);
+            m.apply_account(central.account_changes_for(&m.account_version()));
+            central.apply_account(m.account_changes_for(&central.account_version()));
+            // On for a moment, as an older word still counted, is on.
+            if self.wide && [&m, &central].iter().any(|m| m.team.is_synced(&ws)) {
+                self.mates.iter_mut().for_each(|m| m.may_have = true);
+            }
+            // Access changed on the log after team sync was turned on stays,
+            // so one set here alone before is over as it is on here.
+            for (at, from) in [(i, c), (c, i)] {
+                if !self.wide || !self.macs[at].m.team.is_synced(&ws) {
+                    continue;
+                }
+                // On since the central host it knows turned it on, until it
+                // has heard who that is now.
+                let on = |by: Option<usize>| self.ons.iter().rfind(|(_, c)| by.is_none_or(|b| b == *c)).map_or(0, |(d, _)| *d);
+                let on_at = on(None).min(on(Some(self.macs[at].central).filter(|b| self.ons.iter().any(|(_, c)| c == b))));
+                let (knows, theirs) = (&self.macs[at].knows, &self.macs[from].log);
+                let since = |d: &usize| theirs.iter().any(|x| *x >= on_at && !knows.contains(x) && self.did[*x].of == self.did[*d].of && self.did[*x].field == self.did[*d].field);
+                let gone: Vec<usize> = knows.difference(&self.macs[at].log).copied().filter(|d| Self::is_access(&self.did[*d].field) && since(d)).collect();
+                for d in gone {
+                    self.macs[at].knows.remove(&d);
+                    (self.did[d].mate, self.did[d].of) = (usize::MAX, usize::MAX);
+                }
+            }
+            let off = m.folder_turned_off(&crate::synced_store::TEAM, &ws);
+            let heard: BTreeSet<usize> = self.macs[i].log.union(&self.macs[c].log).copied().collect();
+            for at in [i, c] {
+                self.brings_after(at, &heard);
+            }
+            let both: BTreeSet<usize> = self.macs[i].log.union(&self.macs[c].log).copied().collect();
+            for at in [i, c] {
+                self.macs[at].log = both.clone();
+                self.brings(at);
+            }
+            if was && off {
+                self.macs[i].knows.extend(both.clone());
+            }
+            [i, c].into_iter().for_each(|at| self.arrived(at));
+        }
+
+        /// One moved here while this host was away, or could not save its team,
+        /// comes as the log has it.
+        fn arrived(&mut self, at: usize) {
+            let ws = self.ws();
+            let lists: BTreeSet<usize> = (0..self.mates.len()).filter(|n| self.listed(at, *n).is_some()).collect();
+            let mut new = &lists - &std::mem::replace(&mut self.macs[at].lists, lists.clone());
+            let left: BTreeSet<usize> = self.macs[at].knows.difference(&self.macs[at].log).copied().filter(|d| self.did[*d].of < self.mates.len() && !lists.contains(&self.did[*d].of)).collect();
+            self.macs[at].knows.retain(|d| !left.contains(d));
+            self.macs[at].aside.extend(left);
+            // One that waits follows the log, unless it was changed here alone.
+            let alone: BTreeSet<usize> = self.macs[at].knows.difference(&self.macs[at].log).map(|d| self.did[*d].of).collect();
+            let asks: BTreeSet<usize> = lists.iter().copied().filter(|n| self.listed(at, *n).is_some_and(|t| matches!(t.home_wait, Some(HomeWait::Choose { .. })))).collect();
+            let before = std::mem::replace(&mut self.macs[at].asks, asks.clone());
+            new.extend(asks.union(&before).filter(|n| lists.contains(n) && !alone.contains(n)));
+            if !self.macs[at].m.team.is_synced(&ws) {
+                let brought: Vec<usize> = self.macs[at].log.iter().copied().filter(|d| new.contains(&self.did[*d].mate)).collect();
+                self.macs[at].knows.extend(brought);
+            }
+        }
+
+        /// With team sync on, a host's list and its log hold the same. While
+        /// it cannot save the team, only the log has what it did; and not even
+        /// that while a routine of its own waits for its new id, which has to
+        /// be saved first.
+        fn brings(&mut self, i: usize) {
+            self.brings_after(i, &BTreeSet::new());
+        }
+
+        /// Whether host `i` sends its change `d` not: access, once its home
+        /// is another, or where it is no narrower than what was set since, or
+        /// than what was set last while the teammate waits for a home.
+        fn is_not_sent(&self, i: usize, d: usize, heard: &BTreeSet<usize>) -> bool {
+            let did = &self.did[d];
+            if did.of >= self.mates.len() || !Self::is_access(&did.field) {
+                return false;
+            }
+            let knows = |x: &usize| self.macs[i].log.contains(x) || heard.contains(x);
+            let moved = self.home(did.of, |x| knows(&x)).is_some_and(|(h, _)| h != i);
+            let since = self.sent.iter().rfind(|x| knows(x) && self.did[**x].of == did.of && self.did[**x].field == did.field);
+            let waits = self.listed(i, did.of).is_some_and(|t| matches!(t.home_wait, Some(HomeWait::Choose { .. })));
+            moved || since.is_some_and(|x| (waits || !did.over.contains(x)) && !Self::within(&did.field, &did.value, &self.did[*x].value))
+        }
+
+        /// As [`Self::brings`], having `heard` this first: what was done
+        /// later and is known there stays later.
+        fn brings_after(&mut self, i: usize, heard: &BTreeSet<usize>) {
+            self.takes(i);
+            let new: Vec<usize> = self.macs[i].log.iter().copied().filter(|d| !self.sent.contains(d)).collect();
+            for d in new {
+                if self.wide && self.alone.contains(&d) && self.is_not_sent(i, d, heard) {
+                    self.macs[i].knows.remove(&d);
+                    self.macs[i].log.remove(&d);
+                    (self.did[d].mate, self.did[d].of) = (usize::MAX, usize::MAX);
+                    continue;
+                }
+                let later = |x: &usize| *x > d && (self.macs[i].log.contains(x) || heard.contains(x)) && self.did[*x].of == self.did[d].of && self.did[*x].field == self.did[d].field;
+                let at = self.sent.iter().position(later).unwrap_or(self.sent.len());
+                self.sent.insert(at, d);
+            }
+        }
+
+        fn takes(&mut self, i: usize) {
+            let ws = self.ws();
+            let mac = &mut self.macs[i];
+            let on = mac.m.team.is_synced(&ws);
+            let own = |t: &Teammate| t.routines.iter().any(|r| r.id.starts_with('r'));
+            let waits = || mac.m.list_team().iter().any(own) || mac.m.team.unsent().iter().any(|(t, _)| own(t));
+            if on || (mac.m.team.is_unsaved() && mac.m.team_sync_enabled(&ws) && !waits()) {
+                mac.knows.append(&mut mac.aside);
+                mac.log.extend(mac.knows.clone());
+            }
+            let unsaved = mac.m.team.is_unsaved();
+            if on && !unsaved {
+                mac.knows = mac.log.clone();
+                mac.due.clear();
+            }
+            let mac = &self.macs[i];
+            let off = mac.m.folder_turned_off(&crate::synced_store::TEAM, &ws);
+            if unsaved && (off || mac.m.team_sync_enabled(&ws)) {
+                self.macs[i].due = self.macs[i].log.clone();
+                return;
+            }
+            if on || unsaved || !(off || !mac.due.is_empty()) {
+                return;
+            }
+            // With team sync off a home takes what was narrowed meanwhile: an
+            // access change, a pause nobody took back later, a deleted routine.
+            let narrows = |d: &Did| match (d.field.as_str(), d.value.as_str()) {
+                (f, _) if Self::is_access(f) => true,
+                ("paused", _) => self.last(d.mate, "paused", &mac.log).iter().any(|(_, v)| *v == "true"),
+                (field, value) => field.starts_with('R') && value.is_empty(),
+            };
+            let among = if off { &mac.log } else { &mac.due };
+            let taken: Vec<usize> = among.iter().copied().filter(|d| narrows(&self.did[*d])).collect();
+            self.macs[i].knows.extend(taken);
+        }
+
+        /// The host whose word on access and resumes counts for `mate`, beside
+        /// the central host's.
+        fn home_of(&self, mate: usize) -> Option<usize> {
+            let m = &self.mates[mate];
+            m.home.map(|h| h.0).or((!m.asked).then_some(m.hired_on))
+        }
+
+        /// Whether host `mac` knows that `mate` had a home from a central host
+        /// before this one.
+        fn had_home(&self, mac: usize, mate: usize) -> bool {
+            self.mates[mate].asked || self.did.iter().enumerate().any(|(i, d)| d.of == mate && d.field == "home" && d.mate != mate && self.macs[mac].log.contains(&i))
+        }
+
+        /// Another central host took over: no home from before counts, and no
+        /// resume of a teammate that had one.
+        fn homes_over(&mut self) {
+            let homes: Vec<usize> = (0..self.did.len()).filter(|d| self.did[*d].field == "home").collect();
+            for m in &mut self.mates {
+                m.asked |= m.has;
+                m.resume_over |= m.may_have || m.home.is_some();
+            }
+            self.over(&homes);
+        }
+
+        fn unheard(&mut self) {
+            self.macs.iter_mut().for_each(|m| m.heard = false);
+        }
+
+        /// At most one host runs each teammate, and only where the user put
+        /// it: the host that hired it, or the last home they chose, once
+        /// confirmed there at that number. A host away learns of a move only
+        /// as it links again, so only those that heard are looked at.
+        fn check_where(&self) {
+            for (n, mate) in self.mates.iter().enumerate() {
+                let runs: Vec<usize> = self.live.iter().copied().filter(|&i| self.macs[i].awake && self.macs[i].heard).filter(|&i| self.listed(i, n).is_some_and(|t| self.macs[i].m.runs_here(&t).is_ok())).collect();
+                let names: Vec<&str> = runs.iter().map(|&i| NAMES[i]).collect();
+                if runs.len() > 1 {
+                    self.fail(format!("T{n} runs on {names:?}"));
+                }
+                let may = |i: usize| match self.home(n, |d| self.macs[i].log.contains(&d)) {
+                    None => i == mate.hired_on && !self.had_home(i, n),
+                    // The first home, at the host that hired it, needs no confirm.
+                    Some(home) => home.0 == i && (mate.confirmed.contains(&home) || home == (mate.hired_on, 1)),
+                };
+                if let Some(i) = runs.iter().find(|i| !may(**i)) {
+                    self.fail(format!("T{n} runs on {}, where the user did not put it", NAMES[*i]));
+                }
+            }
+        }
+
+        /// All hosts back, every team saved, synced until nothing changes;
+        /// then what the hosts show is what the user did last.
+        fn settle(&mut self) {
+            self.say("settle".into());
+            for i in self.live.clone() {
+                self.macs[i].awake = true;
+                self.macs[i].not_saved = None;
+            }
+            let lists = |r: &Self| r.live.iter().map(|&i| r.macs[i].m.list_team()).collect::<Vec<_>>();
+            for round in 0.. {
+                let before = lists(self);
+                for i in self.live.clone() {
+                    self.macs[i].m.save_team_again();
+                    self.macs[i].m.sync_team();
+                    self.brings(i);
+                    self.arrived(i);
+                }
+                self.exchange();
+                if round > 0 && lists(self) == before {
+                    break;
+                }
+                if round > 9 {
+                    self.fail("the hosts never settle".into());
+                }
+            }
+            self.check_where();
+            let on = self.on();
+            let all: BTreeSet<usize> = (0..self.did.len()).collect();
+            for n in 0..self.mates.len() {
+                let shows: Vec<(usize, Teammate)> = self.live.iter().filter_map(|&i| Some((i, self.listed(i, n)?))).collect();
+                if self.mates[n].let_go {
+                    if let Some((i, _)) = shows.first() {
+                        self.fail(format!("T{n} was let go and is on {}", NAMES[*i]));
+                    }
+                    continue;
+                }
+                let waits = |t: &Teammate| t.home_wait.is_some();
+                let runs = shows.iter().any(|(i, t)| self.macs[*i].m.runs_here(t).is_ok());
+                if !runs && !shows.iter().any(|(_, t)| waits(t)) {
+                    self.fail(format!("NOWHERE T{n} runs nowhere and does not say why, listed on {:?}, on {on}", shows.iter().map(|(i, t)| (NAMES[*i], t.home.clone(), t.home_epoch, t.home_wait.clone())).collect::<Vec<_>>()));
+                }
+                if let Some((i, t)) = shows.iter().find(|(i, t)| t.home_wait == Some(HomeWait::Confirm) && self.mates[n].confirmed.contains(&(*i, t.home_epoch))) {
+                    self.fail(format!("TWICE T{n} asks again on {} for number {}", NAMES[*i], t.home_epoch));
+                }
+                let asks = shows.iter().filter(|(_, t)| matches!(t.home_wait, Some(HomeWait::Choose { .. }))).count();
+                let chosen = self.mates[n].home.is_some();
+                if (self.mates[n].asked && !chosen && asks != 3) || (asks > 0 && (chosen || !self.mates[n].may_have)) {
+                    self.fail(format!("ASKS T{n} waits for a choice on {asks} hosts, on {on}, of {:?}", shows.iter().map(|(i, t)| (NAMES[*i], t.home.clone(), t.home_epoch, t.home_wait.clone())).collect::<Vec<_>>()));
+                }
+                if on && shows.len() != 3 {
+                    self.fail(format!("T{n} is on {:?} alone, with team sync on", shows.iter().map(|(i, _)| NAMES[*i]).collect::<Vec<_>>()));
+                }
+                let mut fields: Vec<String> = self.did.iter().filter(|d| d.mate == n).map(|d| d.field.clone()).collect();
+                fields.retain(|f| f != "home");
+                fields.sort();
+                fields.dedup();
+                for f in fields {
+                    for (i, t) in &shows {
+                        let shown = Self::shown(t, &f);
+                        let mut last = self.last(n, &f, if on { &all } else { &self.macs[*i].knows });
+                        let due = self.last(n, &f, &self.macs[*i].knows.union(&self.macs[*i].due).copied().collect());
+                        // One that waits is as the log has it, with the access
+                        // it would have on this host.
+                        let asks = matches!(t.home_wait, Some(HomeWait::Choose { .. }));
+                        // What was changed here alone may have left with an
+                        // earlier home: it is sent once team sync is on.
+                        let sent = self.last(n, &f, &self.macs[*i].log);
+                        let none = shown.is_empty() && (last.is_empty() || (asks && sent.is_empty()));
+                        if asks {
+                            last.extend(sent);
+                            last.extend(self.last(n, &f, &self.macs[*i].log.union(&self.macs[*i].knows).copied().collect()));
+                            last.extend(self.did.iter().enumerate().rfind(|(_, d)| Self::is_access(&f) && d.of == n && d.field == f && (d.by == *i || d.by == self.live[0])).map(|(at, d)| (at, d.value.as_str())));
+                        }
+                        if asks && self.wide && Self::is_access(&f) {
+                            let at = *i;
+                            let when = |i: usize| (self.sent.iter().position(|s| *s == i).unwrap_or(usize::MAX), i);
+                            let heard = |by: &[usize]| self.did.iter().enumerate().filter(|(i, d)| d.of == n && d.field == f && (by.is_empty() || by.contains(&d.by)) && (self.macs[at].log.contains(i) || self.macs[at].knows.contains(i))).max_by_key(|(i, _)| when(*i)).map(|(i, d)| (i, d.value.as_str()));
+                            let words = [heard(&[]), heard(&[at, self.live[0]])];
+                            if let Some((_, set)) = words.iter().flatten().find(|(_, set)| !Self::within(&f, &shown, set)) {
+                                self.fail(format!("WAITS T{n}'s {f} is {shown:?} on {}, and was set {set:?}", NAMES[*i]));
+                            }
+                            last = words.into_iter().flatten().collect();
+                        }
+                        if !on && !Self::is_access(&f) && due.iter().any(|(_, v)| *v == shown) {
+                            last = due;
+                        }
+                        // A host with team sync off may have heard more than it
+                        // has to show: what was set last is right anywhere.
+                        let here = last.clone();
+                        if !on && !Self::is_access(&f) {
+                            last.extend(self.last(n, &f, &all).into_iter().filter(|(_, v)| *v != "false"));
+                        }
+                        let within = |set: &str| Self::within(&f, &shown, set);
+                        let fits: Vec<usize> = last
+                            .iter()
+                            .filter(|(_, v)| match f.as_str() {
+                                // One that waits for a choice runs nowhere, and
+                                // the choice takes the narrower.
+                                f if Self::is_access(f) => within(v) || t.home_wait == Some(HomeWait::Claims),
+                                // Its home's resume counts once that home is
+                                // chosen again under a new central host, and
+                                // another host's no more.
+                                "paused" => *v == shown || (t.paused && (self.mates[n].resume_over || t.home_wait == Some(HomeWait::Claims))),
+                                _ => *v == shown,
+                            })
+                            .map(|(i, _)| *i)
+                            .collect();
+                        // Off, the narrower of what this host did alone and
+                        // what the log says counts.
+                        let as_narrow = |v: &str| if f == "paused" { shown == "true" || v == "false" } else { !Self::is_access(&f) || within(v) || t.home_wait == Some(HomeWait::Claims) };
+                        let (logged, alone): (Vec<_>, Vec<_>) = here.iter().partition(|(d, _)| self.macs[*i].log.contains(d));
+                        let narrower = on || asks || (alone.iter().all(|(_, v)| as_narrow(v)) && (logged.is_empty() || logged.iter().any(|(_, v)| as_narrow(v))));
+                        // One made elsewhere since it was off is not here yet.
+                        if !narrower || (fits.is_empty() && !none) {
+                            self.fail(format!("T{n}'s {f} is {shown:?} on {}, and the user set {:?} last", NAMES[*i], last.iter().map(|l| l.1).collect::<Vec<_>>()));
+                        }
+                        // The order is settled now: the others are over.
+                        if let Some(d) = fits.last().copied().filter(|_| on && !asks) {
+                            let others: Vec<usize> = last.iter().map(|l| l.0).filter(|o| *o != d).collect();
+                            self.macs[*i].knows.insert(d);
+                            self.did[d].over.extend(others);
+                        }
+                    }
+                }
+            }
+            if on {
+                self.mates.iter_mut().for_each(|m| m.has = true);
+                self.macs.iter_mut().for_each(|m| (m.knows, m.log) = (all.clone(), all.clone()));
+            }
+        }
+
+        fn hire(&mut self, i: usize) {
+            let n = self.mates.len();
+            let may_have = self.macs[i].m.team.is_synced(&self.ws()) || self.on();
+            let Ok(t) = self.macs[i].m.hire_teammate(TeamHire { workspace: self.ws(), name: format!("T{n}"), role: "Reviewer".into(), ..Default::default() }) else { return };
+            self.say(format!("hire T{n} on {}", NAMES[i]));
+            self.mates.push(Mate { id: t.id, hired_on: i, home: None, confirmed: BTreeSet::new(), let_go: false, may_have, has: false, asked: false, resume_over: false });
+            for (f, v) in [("instructions", ""), ("paused", "false"), ("connectors", "")] {
+                self.note(i, n, f, v.into());
+            }
+            for (f, v) in [("chat_mode", "manual"), ("mode", "manual"), ("max_sessions", "4"), ("all_projects", "true")].into_iter().filter(|_| self.wide).collect::<Vec<_>>() {
+                self.note(i, n, f, v.into());
+            }
+        }
+
+        /// One edit of teammate `n` on host `i`; one that is refused changes
+        /// nothing.
+        fn edit(&mut self, i: usize, n: usize) {
+            let Some(t) = self.listed(i, n) else { return };
+            // An edit kept on this host alone needs a team it can save.
+            if self.macs[i].not_saved.is_some() && !self.macs[i].m.team_sync_enabled(&self.ws()) {
+                return;
+            }
+            self.made += 1;
+            let new = format!("v{}", self.made);
+            let of = |id: &str| TeamUpdate { id: id.into(), ..Default::default() };
+            let modes = ["manual", "acceptEdits", "auto"];
+            let odds = ["chat_mode", "mode"].map(|f| if self.did.iter().filter(|d| d.of == n && d.field == f).count() > 1 { 4 } else { 2 });
+            let what = match self.below(if self.wide { 11 } else { 7 }) {
+                // A mode never set here is set sooner, the more so once another
+                // host set it: two that did not hear of each other.
+                _ if self.wide && t.chat_mode.is_none() && self.below(odds[0]) != 1 => 7,
+                _ if self.wide && t.mode.is_none() && self.below(odds[1]) != 1 => 8,
+                what => what,
+            };
+            let (field, value, req) = match what {
+                7 => {
+                    let m = modes[self.below(3)];
+                    ("chat_mode".to_string(), m.into(), TeamUpdate { chat_mode: Some(m.into()), ..of(&t.id) })
+                }
+                8 => {
+                    let m = modes[self.below(3)];
+                    ("mode".to_string(), m.into(), TeamUpdate { mode: Some(m.into()), ..of(&t.id) })
+                }
+                9 => {
+                    let n = self.below(7);
+                    ("max_sessions".to_string(), n.to_string(), TeamUpdate { max_sessions: Some(n as u32), ..of(&t.id) })
+                }
+                10 => ("all_projects".to_string(), (!t.all_projects).to_string(), TeamUpdate { all_projects: Some(!t.all_projects), ..of(&t.id) }),
+                0 | 1 => ("instructions".to_string(), new.clone(), TeamUpdate { instructions: Some(new), ..of(&t.id) }),
+                2 => ("paused".to_string(), (!t.paused).to_string(), TeamUpdate { paused: Some(!t.paused), ..of(&t.id) }),
+                3 => {
+                    let fewer: Vec<String> = t.connectors.iter().skip(1).cloned().collect();
+                    ("connectors".to_string(), fewer.join(","), TeamUpdate { connectors: Some(fewer), ..of(&t.id) })
+                }
+                4 => {
+                    let mut more = t.connectors.clone();
+                    more.push(new);
+                    more.sort();
+                    ("connectors".to_string(), more.join(","), TeamUpdate { connectors: Some(more), ..of(&t.id) })
+                }
+                _ if t.routines.is_empty() || (t.routines.len() < 3 && self.below(2) == 0) => {
+                    let name = format!("R{}", self.made);
+                    (name.clone(), new.clone(), TeamUpdate { routine: Some(moonlet_proto::types::Routine { text: new, ..routine(&name, "9:00") }), ..of(&t.id) })
+                }
+                k => {
+                    let r = t.routines[self.below(t.routines.len())].clone();
+                    match k {
+                        5 => (r.name.clone(), new.clone(), TeamUpdate { routine: Some(moonlet_proto::types::Routine { text: new, ..r }), ..of(&t.id) }),
+                        _ => (r.name.clone(), String::new(), TeamUpdate { delete_routine: Some(r.id), ..of(&t.id) }),
+                    }
+                }
+            };
+            // A list that could not be saved is behind the log it writes to.
+            let behind = self.macs[i].m.team.is_unsaved() && self.macs[i].m.team_sync_enabled(&self.ws());
+            let on_log = self.macs[i].m.team_on_log().teammates.into_iter().find(|l| behind && l.id == t.id);
+            let was = match (field.as_str(), on_log) {
+                ("connectors", Some(l)) => l.access.connectors.join(","),
+                ("paused", Some(l)) => l.paused.to_string(),
+                ("chat_mode", Some(l)) => l.access.chat_mode.unwrap_or("manual".into()),
+                ("mode", Some(l)) => l.access.mode.unwrap_or("manual".into()),
+                ("max_sessions", Some(l)) => l.access.max_sessions.unwrap_or(0).to_string(),
+                ("all_projects", Some(l)) => l.access.all_projects.to_string(),
+                _ => Self::shown(&t, &field),
+            };
+            let stamp = |m: &SessionManager| m.team_on_log().teammates.into_iter().find(|l| l.id == t.id).and_then(|l| l.stamps.get(&field).cloned());
+            let stamped = stamp(&self.macs[i].m);
+            let took = self.macs[i].m.update_teammate(req, Path::new("/opt/moonlet"));
+            self.say(format!("T{n}'s {field} = {value:?} on {}{}", NAMES[i], took.as_ref().err().map(|e| format!(": refused, {e}")).unwrap_or_default()));
+            // One that sets what is there already is no edit.
+            if let Err(e) = &took {
+                let why = e.to_string();
+                // It may have taken a newer team first, without this one.
+                // Its log knows, though its list may be behind.
+                let now = self.macs[i].m.team_on_log().teammates.into_iter().find(|l| l.id == t.id);
+                let may = i == self.live[0] || now.as_ref().is_some_and(|t| t.home.as_deref() == Some(NAMES[i]));
+                let gone = why.starts_with("no teammate") && self.listed(i, n).is_none() || why.contains("no longer there") && now.is_some_and(|t| t.routines.iter().all(|r| r.name != field));
+                if !(why.contains("changes its") && !may || why.contains("cannot take the team") || !self.macs[i].m.team.is_synced(&self.ws()) && self.listed(i, n).is_some_and(|t| matches!(t.home_wait, Some(HomeWait::Choose { .. }))) || gone) {
+                    self.fail(format!("REFUSED T{n} {field} on {}: {why}", NAMES[i]));
+                }
+            }
+            // One set for the first time, or anew on the log, is an edit,
+            // whatever it was.
+            let first = self.wide && (field == "chat_mode" && t.chat_mode.is_none() || field == "mode" && t.mode.is_none() || Self::is_access(&field) && stamp(&self.macs[i].m) != stamped);
+            if took.is_ok() && (value != was || first) {
+                self.note(i, n, &field, value);
+                // Nor does a resume count from a home it moved away from.
+                let counts = i == self.live[0] || self.home_of(n) == Some(i);
+                let resumes = field == "paused" && t.paused;
+                if (resumes || self.roams && Self::is_access(&field)) && !counts {
+                    self.did.last_mut().unwrap().mate = usize::MAX;
+                    // A pause made here alone is taken back with it.
+                    let alone: Vec<usize> = self.macs[i].knows.difference(&self.macs[i].log).copied().filter(|d| resumes && self.did[*d].mate == n && self.did[*d].field == "paused").collect();
+                    alone.into_iter().for_each(|d| self.did[d].mate = usize::MAX);
+                }
+                let m = &self.mates[n];
+                let given = i == self.live[0] || !m.may_have || m.home.is_some_and(|h| h.0 == i);
+                self.mates[n].resume_over &= !(counts && given && self.macs[i].central == self.live[0] && resumes);
+            }
+        }
+
+        /// What the user did in `did` counts no more, by X127's rules.
+        fn over(&mut self, did: &[usize]) {
+            did.iter().for_each(|d| self.did[*d].mate = usize::MAX);
+            for n in 0..self.mates.len() {
+                self.mates[n].home = self.home(n, |_| true);
+            }
+        }
+
+        fn move_home(&mut self, n: usize) {
+            let c = self.live[0];
+            let at = self.below(3);
+            let to = self.live[at];
+            let Some(t) = self.listed(c, n).filter(|_| self.macs[c].awake && self.macs[c].not_saved.is_none()) else { return };
+            let behind = self.macs[c].m.team.is_unsaved();
+            let had_home = t.home.is_some() && !matches!(t.home_wait, Some(HomeWait::Choose { .. }));
+            if had_home && t.home.as_deref() == Some(NAMES[to]) {
+                return;
+            }
+            let Ok(moved) = self.macs[c].m.move_teammate_home(&t.id, NAMES[to], t.home_epoch) else { return };
+            // Its home is that host already.
+            let number = moved.home_epoch;
+            if number == 0 {
+                return;
+            }
+            self.say(format!("move T{n} to {}, number {number}", NAMES[to]));
+            let before = |(d, did): (usize, &Did)| (did.of == n && did.field == "home" && self.macs[c].log.contains(&d)).then(|| did.value.split_once(' ').unwrap().1.parse::<u64>().unwrap());
+            if self.did.iter().enumerate().filter_map(before).any(|before| number <= before) {
+                self.fail("the number does not go up".into());
+            }
+            // Given to a host again, what it set before counts again.
+            for d in self.did.iter_mut().filter(|d| !had_home && d.of == n && Self::is_access(&d.field) && [to, c].contains(&d.by)) {
+                d.mate = n;
+            }
+            // So does what was set last, wherever that was.
+            for f in ["connectors", "chat_mode", "mode", "max_sessions", "all_projects"].into_iter().filter(|_| self.wide && !had_home) {
+                if let Some(d) = self.did.iter_mut().rfind(|d| d.of == n && d.field == f) {
+                    d.mate = n;
+                }
+            }
+            // Each value is written, no wider than that host or the central
+            // host set it last, nor than anybody did, as far as it heard.
+            let chose = self.wide && matches!(t.home_wait, Some(HomeWait::Choose { .. }));
+            for f in ["connectors", "chat_mode", "mode", "max_sessions", "all_projects"].into_iter().filter(|_| chose) {
+                let heard = |by: &[usize]| self.did.iter().enumerate().rfind(|(i, d)| d.of == n && d.field == f && (by.is_empty() || by.contains(&d.by)) && self.macs[c].log.contains(i)).map(|(_, d)| d.value.clone());
+                let now = Self::shown(&moved, f);
+                if let Some(set) = [heard(&[]), heard(&[to, c])].into_iter().flatten().find(|set| !Self::within(f, &now, set)) {
+                    self.fail(format!("WIDER T{n}'s {f} is {now:?} as its home is given, and was {set:?}"));
+                }
+            }
+            let first = self.did.len();
+            self.note(c, n, "home", format!("{to} {number}"));
+            self.mates[n].home = Some((to, number));
+            self.mates[n].may_have = true;
+            self.mates[n].resume_over |= !had_home;
+            // Access goes with a move as the central host has it then, and so
+            // does a resume: one its old home made unheard is over. Its list
+            // may be behind its log until its team is saved again.
+            self.brings(c);
+            let heard = self.macs[c].log.clone();
+            let of = |d: &Did, f: &str| d.mate == n && d.field == f;
+            let resumed: Vec<usize> = (0..first).filter(|i| of(&self.did[*i], "paused") && self.did[*i].value == "false" && !heard.contains(i)).collect();
+            // With each, the pause it took back that nobody heard of either.
+            // One that is on the log is every member's, and stays.
+            let paused = |i: &usize| of(&self.did[*i], "paused") && !heard.contains(i) && !self.macs[self.did[*i].by].log.contains(i) && resumed.iter().any(|r| self.did[*r].over.contains(i));
+            let narrowed = |i: &usize| self.did[*i].mate == n && Self::is_access(&self.did[*i].field) && !heard.contains(i);
+            let over: Vec<usize> = (0..first).filter(|i| resumed.contains(i) || paused(i) || narrowed(i)).collect();
+            over.into_iter().for_each(|i| self.did[i].mate = usize::MAX);
+            let t = if behind || chose { moved } else { t };
+            if chose {
+                for f in ["connectors", "chat_mode", "mode", "max_sessions", "all_projects"] {
+                    self.note(c, n, f, Self::shown(&t, f));
+                }
+            }
+            if had_home {
+                for f in ["connectors", "chat_mode", "mode", "max_sessions", "all_projects"].into_iter().take(if self.wide { 5 } else { 1 }) {
+                    self.note(c, n, f, Self::shown(&t, f));
+                }
+                self.note(c, n, "paused", t.paused.to_string());
+            }
+            // The log has it at once, whatever team sync is.
+            let dids = first..self.did.len();
+            self.sent.extend(dids.clone());
+            self.macs[c].log.extend(dids);
+            // From here on it follows the log no more, unless team sync is on.
+            if self.wide {
+                self.arrived(c);
+            }
+            self.unheard();
+        }
+
+        fn confirm(&mut self, i: usize, n: usize) {
+            let Some(t) = self.listed(i, n).filter(|t| t.home_wait == Some(HomeWait::Confirm)) else { return };
+            let took = confirm(&self.macs[i].m, &t.id, t.home_epoch);
+            self.say(format!("confirm T{n} on {}, number {}{}", NAMES[i], t.home_epoch, took.as_ref().err().map(|e| format!(": refused, {e}")).unwrap_or_default()));
+            if took.is_ok() {
+                self.mates[n].confirmed.insert((i, t.home_epoch));
+            }
+        }
+
+        fn let_go(&mut self, i: usize, n: usize) {
+            if self.listed(i, n).is_none() || self.macs[i].not_saved.is_some() {
+                return;
+            }
+            let took = self.macs[i].m.let_go_teammate(&self.mates[n].id);
+            self.say(format!("let T{n} go on {}{}", NAMES[i], took.as_ref().err().map(|e| format!(": refused, {e}")).unwrap_or_default()));
+            self.mates[n].let_go |= took.is_ok();
+        }
+
+        /// The account gets another central host: a Mac new to it, in place of
+        /// the one before, or one of its members. No teammate runs on one
+        /// that leaves, and none was let go there that the log still holds:
+        /// that word would leave with it.
+        async fn change_central(&mut self) {
+            let old = self.live[0];
+            let never_heard = self.live[1..].iter().copied().find(|&i| self.wide && self.macs[i].central == i);
+            if let Some(i) = never_heard.filter(|_| self.below(4) > 0) {
+                self.back_to(i);
+                return;
+            }
+            if !self.roams && !self.live.iter().all(|&i| self.macs[i].awake && self.macs[i].not_saved.is_none()) {
+                return;
+            }
+            let lives_there = self.mates.iter().any(|m| m.home.map_or(m.hired_on, |h| h.0) == old && !self.macs[old].m.let_go_on_account(&m.id));
+            self.exchange();
+            // What only the one that leaves holds would leave with it.
+            let others = self.live[1..].to_vec();
+            let holds = |i: usize, id: &str| self.macs[i].m.team_on_log().teammates.iter().any(|t| t.id == id) || self.macs[i].m.list_team().iter().any(|t| t.id == id);
+            let leaves = |m: &Mate| if m.let_go { !others.iter().any(|&i| self.macs[i].m.let_go_on_account(&m.id)) } else { !others.iter().any(|&i| holds(i, &m.id)) };
+            let lives_there = lives_there || (self.roams && self.mates.iter().any(leaves));
+            // Nor on one that a central host from before may bring back.
+            let lives_there = lives_there || (self.wide && self.did.iter().any(|d| d.field == "home" && d.value.starts_with(&format!("{old} ")) && self.mates.get(d.of).is_some_and(|m| !m.let_go)) || self.mates.iter().any(|m| !m.let_go && m.hired_on == old));
+            let new = match self.below(2) {
+                0 if !lives_there && self.macs.len() < NAMES.len() => {
+                    let new = self.join().await;
+                    self.live[0] = new;
+                    self.macs[new].m.set_central_here(true);
+                    self.macs[new].m.referee_permissions(None);
+                    self.say(format!("{} joins as the central host, in place of {}", NAMES[new], NAMES[old]));
+                    let gone: Vec<usize> = (0..self.did.len()).filter(|d| !others.iter().any(|&i| [&self.macs[i].log, &self.macs[i].knows, &self.macs[i].aside].iter().any(|s| s.contains(d)))).collect();
+                    for d in &gone {
+                        if self.did[*d].field == "home" && self.did[*d].mate < self.mates.len() {
+                            let n = self.did[*d].mate;
+                            self.did[*d + 1..].iter_mut().filter(|l| l.of == n && l.field != "home" && l.mate == usize::MAX && l.by != old).for_each(|l| l.mate = n);
+                        }
+                    }
+                    self.over(&gone);
+                    gone.iter().for_each(|d| self.did[*d].of = usize::MAX);
+                    // A resume the one that leaves made may count no more there.
+                    let home = |n: usize| self.mates[n].home.map_or(self.mates[n].hired_on, |h| h.0);
+                    let resumed: Vec<usize> = self.did.iter().filter(|d| d.field == "paused" && d.value == "false" && d.mate < self.mates.len() && d.by != home(d.mate)).map(|d| d.mate).collect();
+                    resumed.into_iter().for_each(|n| self.mates[n].resume_over = true);
+                    new
+                }
+                _ => {
+                    let at = 1 + self.below(2);
+                    // One that never heard that another took its place is the
+                    // central host still, and takes over nothing.
+                    let new = self.live[at];
+                    if !self.macs[new].awake || self.macs[new].central == new {
+                        return;
+                    }
+                    self.live.swap(0, at);
+                    let new = self.live[0];
+                    let before = self.macs[new].central;
+                    self.macs[old].counted = Some(self.counted());
+                    self.macs[new].m.set_central_here(true);
+                    self.macs[new].m.set_central_account(None);
+                    self.macs[new].m.referee_permissions(Some(NAMES[before]));
+                    self.macs[new].central = new;
+                    if self.wide {
+                        self.brings(new);
+                    }
+                    self.say(format!("{} is the central host instead of {}", NAMES[new], NAMES[old]));
+                    // Its word on homes, access and resumes that the new one
+                    // has not heard of counts no more.
+                    let unheard: Vec<usize> = (0..self.did.len())
+                        .filter(|d| self.roams && self.did[*d].by == old && self.did[*d].mate < self.mates.len() && !self.macs[new].log.contains(d))
+                        .filter(|d| match self.did[*d].field.as_str() {
+                            "home" => true,
+                            f if Self::is_access(f) => self.mates[self.did[*d].mate].home.map_or(self.mates[self.did[*d].mate].hired_on, |h| h.0) != old,
+                            "paused" => self.did[*d].value == "false" && self.mates[self.did[*d].mate].home.map_or(self.mates[self.did[*d].mate].hired_on, |h| h.0) != old,
+                            _ => false,
+                        })
+                        .collect();
+                    self.over(&unheard);
+                    new
+                }
+            };
+            self.homes_over();
+            for i in self.live[1..].to_vec() {
+                if self.macs[i].awake {
+                    self.link_anew(i);
+                }
+            }
+            let _ = new;
+            self.unheard();
+            let c = self.live[0];
+            self.macs[c].term = self.own_term(c);
+        }
+
+        fn counted(&self) -> (Vec<usize>, Vec<Asked>) {
+            (self.did.iter().map(|d| d.mate).collect(), self.mates.iter().map(|m| (m.home, m.has, m.asked, m.resume_over)).collect())
+        }
+
+        /// The Macs link to host `i` again, back now, which never heard that
+        /// another central host took its place. What it gave counts again only
+        /// while no host that is here knows that another gave something.
+        fn back_to(&mut self, i: usize) {
+            let old = self.live[0];
+            let at = self.live.iter().position(|l| *l == i).unwrap();
+            self.live.swap(0, at);
+            self.macs[i].awake = true;
+            self.say(format!("back to {}, which never heard, instead of {}", NAMES[i], NAMES[old]));
+            let known = self.live.iter().any(|&m| self.macs[m].awake && self.replaced(m, i));
+            self.macs[old].counted = Some(self.counted());
+            if let Some((mates, asked)) = self.macs[i].counted.take().filter(|_| !known) {
+                let since = mates.len();
+                // What left with the only Mac that had it stays gone.
+                self.did.iter_mut().zip(mates).filter(|(d, _)| d.of != usize::MAX).for_each(|(d, mate)| d.mate = mate);
+                self.mates.iter_mut().zip(asked).for_each(|(m, was)| (m.home, m.has, m.asked, m.resume_over) = (was.0, was.1, was.2, was.3 || m.resume_over));
+                // What its home, or this host, set meanwhile counts here.
+                for d in since..self.did.len() {
+                    let (of, by) = (self.did[d].of, self.did[d].by);
+                    if of < self.mates.len() && self.did[d].mate == usize::MAX && self.did[d].field != "home" && (by == i || self.home_of(of) == Some(by)) {
+                        self.did[d].mate = of;
+                    }
+                }
+            }
+            // What the other gave that did not reach it counts no more there.
+            let unheard: Vec<usize> = (0..self.did.len()).filter(|d| self.did[*d].by == old && self.did[*d].field == "home" && !self.macs[i].log.contains(d)).collect();
+            self.over(&unheard);
+            for m in self.live[1..].to_vec() {
+                if self.macs[m].awake {
+                    self.link_anew(m);
+                    self.hears();
+                }
+            }
+            self.unheard();
+        }
+
+        /// Host `i` is its own central host for a moment, and links to the
+        /// same one again.
+        fn alone_for_a_while(&mut self, i: usize) {
+            let c = self.live[0];
+            if i == c || !self.macs[i].awake || !self.macs[c].awake || self.macs[i].central != c {
+                return;
+            }
+            self.say(format!("{} is its own central host, and links to {} again", NAMES[i], NAMES[c]));
+            self.macs[i].m.set_central_here(true);
+            self.macs[i].m.set_central_account(None);
+            self.macs[i].m.referee_permissions(None);
+            // Its own word on team sync from an earlier time counts meanwhile.
+            if self.macs[i].m.team.is_synced(&self.ws()) {
+                self.mates.iter_mut().for_each(|m| m.may_have = true);
+            }
+            self.link_anew(i);
+            self.hears();
+        }
+
+        async fn step(&mut self) {
+            if self.on() || self.live.iter().any(|&i| self.macs[i].m.team.is_synced(&self.ws())) {
+                self.mates.iter_mut().for_each(|m| m.may_have = true);
+            }
+            // Two edits of one moment have no order.
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            let at = self.below(3);
+            let i = self.live[at];
+            let here: Vec<usize> = (0..self.mates.len()).filter(|n| !self.mates[*n].let_go).collect();
+            if here.is_empty() || (here.len() < 2 && self.below(6) == 0) {
+                if self.macs[i].not_saved.is_none() {
+                    self.hire(i);
+                }
+                return;
+            }
+            let n = here[self.below(here.len())];
+            match self.below(if self.wide { 25 } else { 20 }) {
+                20 => self.alone_for_a_while(i),
+                21 | 22 => self.change_central().await,
+                // The central host goes, and another takes over without it.
+                23 | 24 => {
+                    let c = self.live[0];
+                    self.macs[c].awake = false;
+                    self.say(format!("{} is away", NAMES[c]));
+                    self.change_central().await;
+                }
+                0..=6 => self.edit(i, n),
+                7..=9 => {
+                    let on = !self.on();
+                    let c = self.live[0];
+                    if self.macs[c].m.set_team_sync(&self.ws(), on).is_ok() {
+                        self.ons.extend(on.then(|| (self.did.len(), self.live[0])));
+                        self.brings(c);
+                        self.say(format!("team sync {}", if on { "on" } else { "off" }));
+                    }
+                }
+                10 | 11 => self.move_home(n),
+                12 | 13 => {
+                    for i in self.live.clone() {
+                        self.confirm(i, n);
+                    }
+                }
+                14 | 15 => {
+                    let back = !self.macs[i].awake;
+                    self.macs[i].awake = back;
+                    self.say(format!("{} is {}", NAMES[i], if back { "back" } else { "away" }));
+                }
+                16 => match self.macs[i].not_saved.take() {
+                    Some(_) => {
+                        self.say(format!("{} can save its team again", NAMES[i]));
+                        self.macs[i].m.save_team_again();
+                        self.brings(i);
+                        self.arrived(i);
+                    }
+                    None => {
+                        self.macs[i].not_saved = Some(not_saved_in(self.macs[i].dir.path()));
+                        self.say(format!("{} cannot save its team", NAMES[i]));
+                    }
+                },
+                17 => self.change_central().await,
+                18 if self.below(3) == 0 => self.let_go(i, n),
+                _ => self.settle(),
+            }
+        }
+    }
+
+    /// Runs `seed`: 40 things the user does, looked at after each one and
+    /// each time all three hosts are back. What went wrong, if anything did.
+    fn random(seed: u64, roams: bool, wide: bool) -> std::result::Result<(), String> {
+        let run = || {
+            crate::paths::UNFLUSHED.set(true);
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(async {
+                let mut r = Random::new(seed, roams, wide).await;
+                for _ in 0..if wide { 60 } else { 40 } {
+                    r.step().await;
+                    r.exchange();
+                    r.check_where();
+                }
+                r.settle();
+            });
+        };
+        std::panic::catch_unwind(run).map_err(|e| e.downcast_ref::<String>().filter(|why| why.starts_with("seed ")).cloned().unwrap_or_else(|| format!("seed {seed}: the test itself failed, {:?}", e.downcast_ref::<String>())))
+    }
+
+    /// X127: whatever the user does on three hosts, in whatever order, with
+    /// hosts away, teams that cannot be saved and another central host: a
+    /// teammate runs on one host at most and only where the user put it, one
+    /// let go is gone, its access is never wider than they set last, and its
+    /// instructions, pause and routines are the last ones they set. A failure
+    /// prints the seed and the steps. The seeds are those that failed once,
+    /// with a fix of X127's missing; `TEAM_SEEDS=<from>..<to>` runs others,
+    /// with `TEAM_ROAMS=1` those with hosts away as the central host changes,
+    /// with `TEAM_WIDE=1` also those that go back to one that never heard,
+    /// `TEAM_THREADS` at a time, else one for each core.
+    #[test]
+    fn whatever_the_user_does_the_team_is_what_they_did_last() {
+        let wide = std::env::var("TEAM_WIDE").is_ok();
+        let roams = wide || std::env::var("TEAM_ROAMS").is_ok();
+        let given = std::env::var("TEAM_SEEDS").ok().filter(|s| !s.is_empty());
+        let seeds: Vec<(u64, bool, bool)> = match given.as_deref().and_then(|s| s.split_once("..")) {
+            Some((from, to)) => (from.parse().unwrap()..to.parse().unwrap()).map(|seed| (seed, roams, wide)).collect(),
+            None => FAILED_ONCE.map(|s| (s, false, false)).into_iter().chain(FAILED_ROAMING.map(|s| (s, true, false))).chain(FAILED_WIDE.map(|s| (s, true, true))).collect(),
+        };
+        let threads = std::env::var("TEAM_THREADS").map_or_else(|_| std::thread::available_parallelism().map_or(8, |n| n.get()), |n| n.parse().unwrap());
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let failed = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|s| {
+            for _ in 0..threads {
+                s.spawn(|| {
+                    while let Some((seed, roams, wide)) = seeds.get(next.fetch_add(1, std::sync::atomic::Ordering::SeqCst)) {
+                        if let Err(why) = random(*seed, *roams, *wide) {
+                            failed.lock().unwrap().push(why);
+                        }
+                    }
+                });
+            }
+        });
+        let failed = failed.into_inner().unwrap();
+        assert!(failed.is_empty(), "{} of {} seeds failed:\n{}", failed.len(), seeds.len(), failed.join("\n"));
+    }
 }

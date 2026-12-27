@@ -345,6 +345,7 @@ As drawn in the `team` design: `empty`, `hire`, `hire--projects-open`, `index`, 
 - A paused teammate reading no board, from its chat or a session of its: `a_teammates_chat_is_manual_and_its_sessions_run_in_its_mode_at_most` (`moonlet-core/src/session.rs`).
 - Daemon (`moonletd/tests/team.rs`): the chat mode and write folders saved over a restart.
 - CLI (`tests/session_e2e.rs`): a command from the chat's process tree is the teammate's, whatever terminal it names.
+- Unit (`moonlet-core/src/session/team_sync.rs`): `whatever_the_user_does_the_team_is_what_they_did_last` hires, edits, moves, confirms and lets go at random on up to eight hosts, while hosts are away, cannot save their team or change the central host, and holds each host against what the user did. It runs every seed that once failed; `TEAM_SEEDS=<from>..<to>` runs others.
 - Daemon (`moonletd/tests/team.rs`): the RPCs, `team.changed`, and a restart.
 - Daemon (`moonletd/tests/daemon.rs`): a teammate reads the board, and changes a task only with Board changes on and its secret.
 - CLI (`moonlet-cli/src/task.rs`, `tests/session_e2e.rs`): the listing, finding a task by key, and `moonlet task ls` from a session.
