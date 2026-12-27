@@ -438,6 +438,9 @@ fn counting(log: &Log, kind: RecordKind) -> impl Fn(&Change) -> bool + '_ {
     move |c| {
         kept_from_before(log, c)
             || match gate {
+                // A resume dated later than it was written is as never set,
+                // like a pause ([`latest_pauses`]).
+                _ if set_to(c).is_some_and(|(f, at)| f == "resumed_at" && at.as_u64().is_some_and(|at| at > c.stamp.ms)) => false,
                 // A teammate's access never counted from every member. It
                 // counts from its home, and from the central host since it
                 // took over (X127).
@@ -901,9 +904,10 @@ fn access_on(log: &Log, id: &str, host: Option<&str>, referee: Option<&str>) -> 
 /// it was `kept`, where it is `log` with `stamps` (X127): the narrower of each
 /// access value changed there, a pause, and a routine deleted there and not
 /// changed here. Each is taken once, but always while it waits for the
-/// user's choice of a home. Gives whether `t` changed.
+/// user's choice of a home. One never set, or that this version does not
+/// know, is as at a hire. Gives whether `t` changed.
 pub(crate) fn take_narrowed(t: &mut Teammate, kept: &mut crate::team::Kept, log: &Teammate, stamps: &crate::team::Stamps) -> Result<bool> {
-    let [here, was, theirs] = [&*t, &kept.row, log].map(|t| access_of(t, t.project_ids.clone()).into_iter().map(|(f, v)| (f.to_string(), v)).collect::<Record>());
+    let [here, was, theirs] = [&*t, &kept.row, log].map(|t| access_of(t, t.project_ids.clone()).into_iter().map(|(f, v)| (f.to_string(), v)).collect::<Record>()).map(|r| narrower_access(&r, &r));
     let (narrower, mut row, mut base) = (narrower_access(&here, &theirs), json!(t), json!(kept.row));
     let waits = matches!(log.home_wait, Some(HomeWait::Choose { .. }));
     for (f, stamp) in stamps.iter().filter(|(f, _)| *f != "paused_at" || log.paused) {
@@ -916,9 +920,10 @@ pub(crate) fn take_narrowed(t: &mut Teammate, kept: &mut crate::team::Kept, log:
         let Some(n) = n.filter(|_| waits || kept.stamps.get(f).is_none_or(|k| stamp > k)) else { continue };
         // What it keeps of its own differs from the log's; the rest does not.
         // While it waits, what was changed here stays to be sent.
-        let taken = if here.get(f) == was.get(f) { n } else if waits { &was[f] } else { &theirs[f] };
-        for (of, was, now) in [(&mut row, &here, n), (&mut base, &was, taken)] {
-            if was.get(f) != Some(now) {
+        let taken = if here.get(f) == was.get(f) { Some(n) } else if waits { was.get(f) } else { theirs.get(f) };
+        for (of, was, now) in [(&mut row, &here, Some(n)), (&mut base, &was, taken)] {
+            // A mode never set, once taken, is written out as the one it means.
+            if let Some(now) = now.filter(|now| was.get(f) != Some(now) || now.is_string() && of[at].is_null()) {
                 of[at] = now.clone();
             }
         }
@@ -1004,7 +1009,7 @@ fn paused_now(now_log: &Log, log: &mut Log, id: &str) -> Result<Vec<Change>> {
     }
     // After the resume that counts, though it was dated ahead.
     let resumed = permission_records(now_log, TEAMMATE_ACCESS).remove(id).and_then(|r| counted(TEAMMATE_ACCESS, &r, "resumed_at"));
-    let at = now_ms().max(resumed.and_then(|r| r.as_u64()).map_or(0, |r| r + 1));
+    let at = now_ms().max(resumed.and_then(|r| r.as_u64()).map_or(0, |r| r.saturating_add(1)));
     // Stamped no earlier than it says, or it reads as never set.
     Ok(vec![log.set(at, TEAMMATE, id, "paused_at", json!(at))])
 }
@@ -1020,7 +1025,7 @@ fn resumed_now(now_log: &Log, log: &mut Log, me: &str, central_here: bool, id: &
         return Ok(Vec::new());
     }
     // After the latest pause, though a member dated it ahead.
-    let at = now_ms().max(latest_pauses(now_log).get(id).map_or(0, |p| p + 1));
+    let at = now_ms().max(latest_pauses(now_log).get(id).map_or(0, |p| p.saturating_add(1)));
     Ok(vec![log.set(at, TEAMMATE_ACCESS, id, "resumed_at", json!(at))])
 }
 
@@ -2610,7 +2615,7 @@ impl SessionManager {
                         true => (TEAMMATE, "paused_at", permission_records(now_log, TEAMMATE_ACCESS).remove(&t.id).and_then(|r| counted(TEAMMATE_ACCESS, &r, "resumed_at")).and_then(|r| r.as_u64())),
                         false => (TEAMMATE_ACCESS, "resumed_at", latest_pauses(now_log).get(t.id.as_str()).copied()),
                     };
-                    let at = now.max(after.map_or(0, |a| a + 1));
+                    let at = now.max(after.map_or(0, |a| a.saturating_add(1)));
                     changes.push(log.set(at, kind, &t.id, field, json!(at)));
                 }
                 let gone_here = |id: &str| kept.row.routines.iter().any(|k| k.id == id) && !t.routines.iter().any(|o| o.id == id);

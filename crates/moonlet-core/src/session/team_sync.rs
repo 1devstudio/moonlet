@@ -1730,6 +1730,72 @@ mod tests {
         assert_eq!(h.all().map(|m| m.list_team()[0].max_sessions), [Some(2); 3]);
     }
 
+    /// X127: a chat mode never set at the hire, set on the last home with
+    /// team sync off and otherwise on another host, is the stricter of the two
+    /// as the teammate waits, and each host starts and lists it.
+    #[tokio::test]
+    async fn a_chat_mode_first_set_on_two_hosts_is_the_stricter_as_the_teammate_waits() {
+        let bin = Path::new("/opt/moonlet");
+        let (h, mira, _chat, _chats) = running_on_book().await;
+        let chat_mode = |m: &str| TeamUpdate { id: mira.id.clone(), chat_mode: Some(m.into()), ..Default::default() };
+        assert_eq!(h.book.list_team()[0].chat_mode, None);
+        switch(&h, false);
+        h.sync();
+        h.book.update_teammate(chat_mode("auto"), bin).unwrap();
+        takes_over(&h.air, "mini");
+        joined(&h.air, "air", &[&h.mini]);
+        h.air.set_team_sync(&ws(&h.air), true).unwrap();
+        h.air.update_teammate(chat_mode("acceptEdits"), bin).unwrap();
+        joined(&h.air, "air", &[&h.book, &h.mini]);
+        let again = reopen(h._homes[1].path(), "book");
+        again.sync_team();
+        for m in h.all().into_iter().chain([&again]) {
+            let t = m.list_team().remove(0);
+            assert_eq!((t.chat_mode.as_deref(), t.runs_here), (Some("acceptEdits"), false));
+        }
+    }
+
+    /// X127: a mode on the account that this version does not know is as
+    /// never set: the home that has its own takes the one of a hire.
+    #[tokio::test]
+    async fn a_mode_this_version_does_not_know_is_as_never_set_on_the_home_that_has_its_own() {
+        let (h, mira, _chat, _chats) = running_on_book().await;
+        switch(&h, false);
+        h.sync();
+        h.book.update_teammate(TeamUpdate { id: mira.id.clone(), mode: Some("auto".into()), ..Default::default() }, Path::new("/opt/moonlet")).unwrap();
+        written_by_itself(&h.mini, "teammate_access", &mira.id, "mode", serde_json::json!("warp"));
+        h.sync();
+        let t = h.book.list_team().remove(0);
+        assert_eq!((t.mode.as_deref(), t.runs_here), (Some("manual"), true));
+    }
+
+    /// X127: a resume dated later than it was written is as never set: a
+    /// teammate paused after it is paused on every host, whatever time it says.
+    #[tokio::test]
+    async fn a_resume_dated_later_than_it_was_written_keeps_no_pause_from_counting() {
+        for says in [u64::MAX, now_ms() + 48 * 3_600_000] {
+            let (h, mira, _chat, _chats) = running_on_book().await;
+            let bin = Path::new("/opt/moonlet");
+            let paused = |paused: bool| TeamUpdate { id: mira.id.clone(), paused: Some(paused), ..Default::default() };
+            written_by_itself(&h.book, "teammate_access", &mira.id, "resumed_at", serde_json::json!(says));
+            h.sync();
+            h.air.update_teammate(paused(true), bin).unwrap();
+            h.sync();
+            assert_eq!(h.all().map(|m| m.list_team()[0].paused), [true; 3], "{says}");
+            h.book.update_teammate(paused(false), bin).unwrap();
+            h.sync();
+            assert_eq!(h.all().map(|m| m.list_team()[0].paused), [false; 3], "{says}");
+            // Paused with team sync off, it goes on the account as it is on again.
+            switch(&h, false);
+            h.sync();
+            written_by_itself(&h.book, "teammate_access", &mira.id, "resumed_at", serde_json::json!(says));
+            h.book.update_teammate(paused(true), bin).unwrap();
+            switch(&h, true);
+            h.sync();
+            assert_eq!(h.all().map(|m| m.list_team()[0].paused), [true; 3], "{says}, team sync on again");
+        }
+    }
+
     /// X127: what a central host changed after a switch off no other host
     /// heard of goes to the others once it is a member, as nobody changed it
     /// since.
