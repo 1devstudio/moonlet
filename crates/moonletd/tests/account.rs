@@ -322,6 +322,48 @@ async fn account_git_settings_set_in_a_members_app_reach_the_central_host() {
     next_event(&mut minis_app, "git.settings_changed", |data| data["delete_remote_branch"] == true).await;
 }
 
+/// X55: an archive setting made in the app of a Mac that is its own central
+/// host stays that Mac's once it joins one that set nothing, and is no
+/// other Mac's.
+#[tokio::test]
+async fn an_archive_setting_made_before_a_mac_joins_a_central_host_stays_its_own() {
+    let (mini, addr) = central(&[]).await;
+    let book = mac(BOOK, "Alex's MacBook Pro").await;
+    let set: Value = book.call("git.set_settings", json!({ "archive_worktree": "keep" })).await;
+    assert_eq!(set["archive_worktree"], "keep");
+
+    link(&book, &mini, &addr, "Alex's MacBook Pro").await;
+    for d in [&mini, &book] {
+        within(Duration::from_secs(10), "both Personal on both", || async { d.names().await.len() == 2 }).await;
+    }
+    assert_eq!(git(&book).await["archive_worktree"], "keep");
+    assert_eq!(git(&mini).await["archive_worktree"], "remove");
+}
+
+/// X55: a central host's Keep outlives a Mac that joins with Always and
+/// the delete on origin, set in its app later while it was alone. The
+/// branch stays on both, so on origin too; the switch for origin is the
+/// Mac's own until the central host sets it.
+#[tokio::test]
+async fn a_mac_that_joins_brings_no_wider_archive_setting_to_its_central_host() {
+    let (mini, addr) = central(&[]).await;
+    let book = mac(BOOK, "Alex's MacBook Pro").await;
+    let _: Value = mini.call("git.set_settings", json!({ "archive_branch": "keep" })).await;
+    let _: Value = book.call("git.set_settings", json!({ "archive_branch": "always", "delete_remote_branch": true })).await;
+
+    link(&book, &mini, &addr, "Alex's MacBook Pro").await;
+    within(Duration::from_secs(10), "studio-mini's Keep on the MacBook", || async { git(&book).await["archive_branch"] == "keep" }).await;
+    // The prefix after it says the MacBook's changes arrived.
+    let _: Value = book.call("git.set_settings", json!({ "branch_prefix": "alex/" })).await;
+    within(Duration::from_secs(10), "the MacBook's prefix on studio-mini", || async { git(&mini).await["branch_prefix"] == "alex/" }).await;
+    let minis = git(&mini).await;
+    assert_eq!((&minis["archive_branch"], &minis["delete_remote_branch"]), (&json!("keep"), &json!(false)));
+    assert_eq!(git(&book).await["archive_branch"], "keep");
+
+    let _: Value = mini.call("git.set_settings", json!({ "delete_remote_branch": false })).await;
+    within(Duration::from_secs(10), "studio-mini's switch on the MacBook", || async { git(&book).await["delete_remote_branch"] == false }).await;
+}
+
 #[tokio::test]
 async fn a_member_that_missed_a_change_has_it_at_its_next_exchange() {
     let (mini, addr) = central(&[]).await;

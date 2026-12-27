@@ -10992,13 +10992,17 @@ impl Daemon {
                 let mut fields = p.as_object().cloned().unwrap_or_default();
                 // What waits for the central host is the daemon's to say.
                 fields.remove("asked");
-                let (account, own): (serde_json::Map<_, _>, serde_json::Map<_, _>) =
+                let (account, mut own): (serde_json::Map<_, _>, serde_json::Map<_, _>) =
                     fields.into_iter().partition(|(f, _)| moonlet_core::session::account_git_field(f));
                 if !account.is_empty() {
                     // The account's, on every member or asked of the
                     // central host (X55): only this Mac's app sets them.
                     app_only(conn, "the account's Git settings")?;
                     self.sessions.set_git_account(&account).map_err(|e| RpcError::new("invalid_params", format!("{e:#}")))?;
+                    // Its own once it is linked to a central host, too.
+                    if self.link.info().central.is_none() {
+                        own.extend(account);
+                    }
                 }
                 git_settings::update(&git_settings::path(), serde_json::Value::Object(own)).map_err(internal)?;
                 let saved = self.git_settings();

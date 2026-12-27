@@ -2825,7 +2825,9 @@ impl SessionManager {
                     into.push(log.set(now_ms(), kind, GIT, field, value.clone()));
                 }
             }
-            if !asked.is_empty() {
+            // What a host sets as its own central host is no other's: it is
+            // not asked of one it is linked to later.
+            if !asked.is_empty() && !self.central_here() {
                 ask(&mut log, &asked);
             }
             plain.extend(asked);
@@ -6257,6 +6259,7 @@ mod tests {
     async fn an_archive_setting_made_before_the_central_host_referees_counts_only_once_it_is_taken() {
         let (_a, mini) = member("mini").await;
         let (_b, book) = member("book").await;
+        book.set_central_here(false);
         book.set_central_account(Some("mini".into()));
         book.apply_account(vec![git_written_by_itself(&book, "git_archive", "warn_unpushed", serde_json::json!(false))]);
         book.set_git_account(&git_fields(serde_json::json!({ "archive_worktree": "keep" }))).unwrap();
