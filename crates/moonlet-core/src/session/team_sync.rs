@@ -2067,6 +2067,44 @@ mod tests {
         }
     }
 
+    /// X127: a central host whose worker id changed (link.json made again)
+    /// goes on in its term: its homes carry over, once, and what is given
+    /// later stays over a restart. A record that another host took its place
+    /// under its former id still ends that term, once it has read it.
+    #[tokio::test]
+    async fn a_central_host_under_a_new_worker_id_keeps_its_homes_unless_it_was_replaced_before() {
+        for replaced in [false, true] {
+            let (h, mira, _chat, _chats) = running_on_book().await;
+            if replaced {
+                takes_over(&h.air, "mini");
+                given_to_air_under(&h, &h.air, "air", &mira.id);
+            }
+            let start = || {
+                let mini = reopen(h._homes[0].path(), "mini2");
+                mini.set_central_here(true);
+                mini.referee_permissions(None);
+                joined(&mini, "mini2", &[&h.book, &h.air]);
+                mini
+            };
+            let mini = start();
+            for m in [&mini, &h.book, &h.air] {
+                let t = m.list_team().remove(0);
+                let is = (t.home.as_deref(), matches!(t.home_wait, Some(HomeWait::Choose { .. })), t.connectors.len());
+                assert_eq!(is, if replaced { (None, true, 0) } else { (Some("book"), false, 1) }, "replaced: {replaced}");
+            }
+            let epoch = mini.list_team()[0].home_epoch;
+            mini.move_teammate_home(&mira.id, "air", epoch).unwrap();
+            joined(&mini, "mini2", &[&h.book, &h.air]);
+            confirm(&h.air, &mira.id, listed(&h.air, &mira.id).unwrap().1).unwrap();
+            drop(mini);
+            let mini = start();
+            for m in [&mini, &h.book, &h.air] {
+                assert_eq!(m.list_team()[0].home.as_deref(), Some("air"), "after a restart, replaced: {replaced}");
+            }
+            assert_eq!(runs_on(&[&mini, &h.book, &h.air], &mira.id), 1);
+        }
+    }
+
     /// X127: a teammate's access never set counts as at a hire once its home
     /// moves: a value the new home wrote before, which did not count then,
     /// does not count by the move.

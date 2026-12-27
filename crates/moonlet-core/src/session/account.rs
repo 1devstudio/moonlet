@@ -195,14 +195,16 @@ fn set_to(c: &Change) -> Option<(&str, &Value)> {
 
 /// The change that decides central host `referee`'s term in `log` (X127):
 /// the one it last took over with, its own alone, or a record, by any
-/// member, that another host took its place since, which ends the term.
+/// member, that another host took its place since, which ends the term. To
+/// the central host itself that may be about a former worker id of its own.
 fn took_over<'a>(log: &'a Log, referee: Option<&str>) -> Option<&'a Change> {
     let decides = |c: &&Change| match set_to(c) {
         Some(("since", _)) => log_owner(&c.stamp.member) == referee,
         Some((REPLACED_BY, by)) => by.is_string() && by.as_str() != referee,
         _ => false,
     };
-    log.changes_of(REFEREE).filter(|c| referee == Some(c.id.as_str())).filter(decides).max_by_key(|c| (c.stamp.ms, c.stamp.n, since(c).is_none()))
+    let formerly = |id: &str| referee == log_owner(log.member()) && log.former().iter().any(|n| log_owner(n) == Some(id));
+    log.changes_of(REFEREE).filter(|c| referee == Some(c.id.as_str()) || formerly(&c.id)).filter(decides).max_by_key(|c| (c.stamp.ms, c.stamp.n, since(c).is_none()))
 }
 
 /// What names the term central host change `took` started; none if it ended one.
@@ -2938,7 +2940,7 @@ impl SessionManager {
             let own = a.log.changes_of(REFEREE).filter(|c| c.stamp.member == a.log.member()).filter(|c| c.id == me || set_to(c) == Some((REPLACED_BY, &json!(me))));
             let cut_short = own.max_by_key(|c| c.seq).map(|c| c.id.as_str()).filter(|id| *id != me);
             let previous = previous.or(cut_short).map(String::from);
-            let renamed = former.filter(|_| previous.is_none());
+            let renamed = former.filter(|_| previous.is_none() && !refereed_by(&a.log, &me));
             let previous = previous.or(renamed.clone());
             let again = previous.as_deref().is_some_and(|p| p != me);
             if !self.central_here() || (refereed_by(&a.log, &me) && !again) {
@@ -2977,7 +2979,9 @@ impl SessionManager {
                 }
             }
             let now = now_ms();
-            changes.push(log.set(now, REFEREE, &me, "since", json!(now)));
+            // Under a new worker id its term goes on, with that one's time.
+            let went_on = renamed.as_deref().and_then(|p| took_over(&a.log, Some(p))).filter(|t| since(t).is_some());
+            changes.push(if let Some(t) = went_on { log.set_at(t.stamp.ms, t.stamp.n, REFEREE, &me, "since", json!(now)) } else { log.set(now, REFEREE, &me, "since", json!(now)) });
             if let Some(p) = &renamed {
                 for ((id, field), c) in latest_where(&a.log, TEAMMATE_ACCESS, |c| log_owner(&c.stamp.member) == Some(p)).0 {
                     changes.extend(set_to(c).map(|(_, v)| log.set_at(c.stamp.ms, c.stamp.n, TEAMMATE_ACCESS, &id, &field, v.clone())));
