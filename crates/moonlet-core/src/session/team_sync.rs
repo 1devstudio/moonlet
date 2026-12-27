@@ -1730,6 +1730,39 @@ mod tests {
         assert_eq!(h.all().map(|m| m.list_team()[0].max_sessions), [Some(2); 3]);
     }
 
+    /// X127: a wider chat mode set on its home while team sync was off is
+    /// offered as team sync is on again. Where the central host wrote another
+    /// one meanwhile, as it gave the home, only a narrower one is, also when
+    /// this host could not save that it heard.
+    #[tokio::test]
+    async fn access_changed_on_the_account_since_it_was_kept_is_offered_only_where_narrower() {
+        let bin = Path::new("/opt/moonlet");
+        for (given, counts) in [(false, "auto"), (true, "manual")] {
+            let (h, mira, _chat, _chats) = running_on_book().await;
+            switch(&h, false);
+            h.sync();
+            h.book.update_teammate(TeamUpdate { id: mira.id.clone(), chat_mode: Some("auto".into()), ..Default::default() }, bin).unwrap();
+            if given {
+                takes_over(&h.air, "mini");
+                joined(&h.air, "air", &[&h.book, &h.mini]);
+                let blocked = not_saved(&h, 1);
+                h.air.move_teammate_home(&mira.id, "book", 0).unwrap();
+                joined(&h.air, "air", &[&h.book, &h.mini]);
+                h.air.set_team_sync(&ws(&h.air), true).unwrap();
+                joined(&h.air, "air", &[&h.book, &h.mini]);
+                drop(blocked);
+                h.book.save_team_again();
+                joined(&h.air, "air", &[&h.book, &h.mini]);
+            } else {
+                switch(&h, true);
+                h.sync();
+            }
+            for m in h.all() {
+                assert_eq!(m.list_team()[0].chat_mode.as_deref(), Some(counts), "given: {given}");
+            }
+        }
+    }
+
     /// X127: a chat mode never set at the hire, set on the last home with
     /// team sync off and otherwise on another host, is the stricter of the two
     /// as the teammate waits, and each host starts and lists it.

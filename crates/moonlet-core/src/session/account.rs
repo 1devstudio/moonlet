@@ -2588,13 +2588,14 @@ impl SessionManager {
                 let with_theirs = |keys: &[String]| keys.iter().chain(held.access.projects.iter().filter(|k| !known.contains(*k))).cloned().collect::<Vec<_>>();
                 let was = values_of(&kept.row, with_theirs(kept_keys));
                 let mut values = values_of(t, with_theirs(keys));
-                // Of one that waits for a home, what was narrowed here.
+                // Of one that waits for a home, or of a value changed on the
+                // log since it was kept, only what is narrower here.
                 let waits = held.waits.is_some();
-                if waits {
-                    let own = access_of(t, with_theirs(keys)).into_iter().map(|(f, v)| (f.to_string(), v)).collect();
-                    let last = now_log.records_where(TEAMMATE_ACCESS, |_| true).remove(&t.id).unwrap_or_default();
-                    let narrower = narrower_access(&own, &last);
-                    values.iter_mut().filter(|v| v.0 == TEAMMATE_ACCESS).for_each(|v| v.3 = narrower.get(&v.2).unwrap_or(&v.3).clone());
+                let own = access_of(t, with_theirs(keys)).into_iter().map(|(f, v)| (f.to_string(), v)).collect();
+                let last = now_log.records_where(TEAMMATE_ACCESS, |_| true).remove(&t.id).unwrap_or_default();
+                let narrower = narrower_access(&own, &last);
+                for v in values.iter_mut().filter(|v| v.0 == TEAMMATE_ACCESS && (waits || held.stamps.get(&v.2) != kept.stamps.get(&v.2))) {
+                    v.3 = narrower.get(&v.2).unwrap_or(&v.3).clone();
                 }
                 for v in values.into_iter().filter(|v| (reaches || waits || v.0 != TEAMMATE_ACCESS) && offers(&v.2, !was.contains(v)) && !now_log.is_deleted(v.0, &v.1)) {
                     changes.extend(set_changed_team(now_log, log, now, v.0, &v.1, fitting(v.0, &t.name, [(v.2.rsplit('/').next().unwrap_or_default(), v.3)])));
