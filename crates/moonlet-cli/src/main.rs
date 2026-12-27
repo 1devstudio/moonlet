@@ -2008,11 +2008,14 @@ async fn team_routine(c: &mut Client, terminal: TerminalId, token: String, actio
         let kept = of.routines.iter().find(|k| k.id == r.id);
         if matches!(r.when, moonlet_proto::types::RoutineWhen::Task { .. }) && kept.is_none_or(|k| k.when != r.when) {
             let shared: Vec<methods::WorkspaceSnapshot> = c.request(methods::TEAM_TASKS, methods::TeamTerminal { terminal }).await.map_err(plain)?;
-            match shared.into_iter().next() {
+            // A workspace whose boards were all removed keeps an empty snapshot.
+            match shared.into_iter().find(|s| s.snapshot["boards"].as_array().is_some_and(|b| !b.is_empty())) {
                 Some(s) => r = routine::on_a_board(r, &s.snapshot)?,
                 None => unchecked = true,
             }
         }
+        // As the daemon keeps it, to find it by once added.
+        r = moonlet_core::team::as_shown(r, &of.routines);
         let name = r.name.clone();
         (methods::TeamUpdate { routine: Some(r), ..Default::default() }, name)
     };

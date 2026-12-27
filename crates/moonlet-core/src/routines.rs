@@ -179,44 +179,66 @@ fn state(task: &Value) -> &str {
         .unwrap_or_default()
 }
 
-/// Each board's tasks by id, with their state: `board name → id → (state, key, title)`.
-fn placed(snapshot: &Value) -> BTreeMap<String, BTreeMap<String, (String, String, String)>> {
-    let mut out = BTreeMap::new();
-    for board in snapshot["boards"].as_array().into_iter().flatten() {
-        let (Some(id), Some(name)) = (text(board, &["id"]), text(board, &["name"])) else {
-            continue;
-        };
-        let Some(keys) = snapshot["boardData"][id]["keys"].as_array() else {
-            continue;
-        };
-        let mut tasks = BTreeMap::new();
-        for task in snapshot["tasks"].as_array().into_iter().flatten() {
-            let key = text(task, &["key"]).unwrap_or_default();
-            let task_id = format!("{} {key}", text(task, &["connection"]).unwrap_or_default());
-            if keys.iter().any(|k| k == task_id.as_str()) {
-                tasks.insert(task_id, (state(task).to_string(), key.to_string(), text(task, &["title"]).unwrap_or_default().to_string()));
-            }
-        }
-        out.insert(name.to_string(), tasks);
+/// The keys `task` sits in a column by, as `statusKeys` in the app's
+/// `boardColumns.ts` has them: the tracker's status id or name, a GitHub
+/// Project's option or its name, and for a GitHub repository's issue
+/// whether it is open and why it was closed.
+fn status_keys(task: &Value) -> Vec<&str> {
+    let given = |path: &[&str]| text(task, path).filter(|s| !s.is_empty());
+    if task["github"]["project"].is_object() {
+        let Some(status) = given(&["github", "project", "status"]) else { return vec![""] };
+        return given(&["github", "project", "option"]).into_iter().chain([status]).collect();
     }
-    out
+    if task["github"].is_object() {
+        return vec![match text(task, &["column"]) {
+            Some("open") => "open",
+            Some("done") => "completed",
+            _ => "not_planned",
+        }];
+    }
+    vec![given(&["tracker", "statusId"]).or_else(|| given(&["tracker", "state"])).unwrap_or_default()]
+}
+
+/// What a routine may call the place `task` is in on `board`: its state,
+/// and the name of the board's column that holds it.
+fn places<'a>(board: &'a Value, task: &'a Value) -> Vec<&'a str> {
+    let columns = board["columns"].as_array().map_or(&[][..], Vec::as_slice);
+    let holding = |key: &str| columns.iter().rfind(|c| c["statuses"].as_array().is_some_and(|s| s.iter().any(|s| s == key)));
+    let column = status_keys(task).into_iter().find_map(holding).and_then(|c| text(c, &["name"]));
+    let state = state(task);
+    let other = column.filter(|c| !c.eq_ignore_ascii_case(state));
+    [Some(state), other].into_iter().flatten().filter(|p| !p.is_empty()).collect()
+}
+
+/// The tasks of `snapshot` on `board`, by their id.
+fn tasks_on<'a>(snapshot: &'a Value, board: &Value) -> Option<BTreeMap<String, &'a Value>> {
+    let keys = snapshot["boardData"][text(board, &["id"])?]["keys"].as_array()?;
+    let id = |t: &Value| format!("{} {}", text(t, &["connection"]).unwrap_or_default(), text(t, &["key"]).unwrap_or_default());
+    let tasks = snapshot["tasks"].as_array().into_iter().flatten().map(|t| (id(t), t));
+    Some(tasks.filter(|(id, _)| keys.iter().any(|k| k == id.as_str())).collect())
 }
 
 /// The tasks that landed in a column between two snapshots of a
 /// workspace's boards: one whose state changed, and one new to a board
-/// that was already shared. A board seen for the first time moves nothing.
+/// that was already shared. A task that lands in a state and in a column
+/// of another name is there once for each, so a routine may wait for
+/// either. A board seen for the first time moves nothing.
 pub fn task_moves(old: &Value, new: &Value) -> Vec<TaskMove> {
-    let before = placed(old);
+    let boards = |s: &'_ Value| s["boards"].as_array().cloned().unwrap_or_default();
+    let before = boards(old);
     let mut moves = Vec::new();
-    for (board, tasks) in placed(new) {
-        let Some(was) = before.get(&board) else {
-            continue;
-        };
-        for (id, (column, key, title)) in tasks {
-            if column.is_empty() || was.get(&id).is_some_and(|(c, _, _)| *c == column) {
-                continue;
+    for board in &boards(new) {
+        let Some(name) = text(board, &["name"]) else { continue };
+        let was = before.iter().find(|b| text(b, &["name"]) == Some(name)).and_then(|b| tasks_on(old, b));
+        let (Some(was), Some(tasks)) = (was, tasks_on(new, board)) else { continue };
+        for (id, task) in tasks {
+            // Where it was is read by the columns as they are now: a column
+            // the user renamed or regrouped moves no task.
+            let from = was.get(&id).map(|t| places(board, t)).unwrap_or_default();
+            for column in places(board, task).into_iter().filter(|p| !from.contains(p)) {
+                let of = |k: &str| text(task, &[k]).unwrap_or_default().to_string();
+                moves.push(TaskMove { board: name.to_string(), key: of("key"), title: of("title"), column: column.to_string() });
             }
-            moves.push(TaskMove { board: board.clone(), key, title, column });
         }
     }
     moves
@@ -511,6 +533,35 @@ mod tests {
         // The first snapshot of a board, and the same one again, move nothing.
         assert_eq!(task_moves(&json!({}), &new), []);
         assert_eq!(task_moves(&new, &new), []);
+    }
+
+    /// X132: a routine waits for a board's column, whatever the tracker
+    /// calls the task's state in it.
+    #[test]
+    fn a_task_lands_in_the_column_that_holds_its_status() {
+        let landed = |old: &Value, new: &Value| task_moves(old, new).into_iter().map(|m| m.column).collect::<Vec<_>>();
+        let on = |columns: Value, task: Value| json!({"boards": [{"id": "b1", "name": "Acme", "columns": columns}], "tasks": [task], "boardData": {"b1": {"keys": ["c 1"]}}});
+
+        // A GitHub repository's issue, closed as completed.
+        let repo = json!([{"name": "Open", "statuses": ["open"]}, {"name": "Closed", "statuses": ["completed", "not_planned"]}]);
+        let issue = |column: &str| on(repo.clone(), json!({"connection": "c", "key": "1", "column": column, "github": {}}));
+        assert_eq!(landed(&issue("open"), &issue("done")), ["done", "Closed"]);
+
+        // A GitHub Project's item, by its option.
+        let project = json!([{"name": "Doing", "statuses": ["o1"]}, {"name": "Shipped", "statuses": ["o2"]}]);
+        let item = |option: &str, status: &str| on(project.clone(), json!({"connection": "c", "key": "1", "column": "x", "github": {"project": {"option": option, "status": status}}}));
+        assert_eq!(landed(&item("o1", "In progress"), &item("o2", "Done")), ["Done", "Shipped"]);
+
+        // Two of a tracker's statuses in one column: from one to the other
+        // the task stays in it.
+        let doing = json!([{"name": "Todo", "statuses": ["1"]}, {"name": "Doing", "statuses": ["2", "3"]}]);
+        let task = |columns: &Value, id: &str, state: &str| on(columns.clone(), json!({"connection": "c", "key": "1", "column": "x", "tracker": {"statusId": id, "state": state}}));
+        assert_eq!(landed(&task(&doing, "1", "Todo"), &task(&doing, "2", "In Progress")), ["In Progress", "Doing"]);
+        assert_eq!(landed(&task(&doing, "2", "In Progress"), &task(&doing, "3", "In Review")), ["In Review"]);
+
+        // A column the user renamed moves no task.
+        let renamed = json!([{"name": "Todo", "statuses": ["1"]}, {"name": "Underway", "statuses": ["2", "3"]}]);
+        assert_eq!(landed(&task(&doing, "2", "In Progress"), &task(&renamed, "2", "In Progress")), Vec::<String>::new());
     }
 
     #[test]

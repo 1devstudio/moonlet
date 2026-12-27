@@ -1166,7 +1166,7 @@ fn hidden(c: char) -> bool {
 }
 
 /// `text` as one line of an ask, with nothing in it that hides words.
-fn ask_line(text: &str) -> String {
+pub fn ask_line(text: &str) -> String {
     crate::routines::one_line(text).chars().filter(|c| !hidden(*c)).collect()
 }
 
@@ -1178,9 +1178,30 @@ fn ask_line(text: &str) -> String {
 /// Default_Ignorable_Code_Point, interlinear annotations, line and
 /// paragraph separators, private use), is dropped.
 fn markdown_block(label: &str, text: &str) -> String {
+    format!("{}:\n{}", ask_line(label), ask_text(text))
+}
+
+/// `text` as an ask shows it over its own lines: see [`markdown_block`].
+fn ask_text(text: &str) -> String {
     let keep = |c: &char| !c.is_control() && !hidden(*c);
-    let text = text.trim().replace('\t', "    ").lines().map(|l| l.chars().filter(keep).collect::<String>().trim_end().to_string()).collect::<Vec<_>>().join("\n");
-    format!("{}:\n{}", ask_line(label), text.trim())
+    let lines: Vec<String> = text.trim().replace('\t', "    ").lines().map(|l| l.chars().filter(keep).collect::<String>().trim_end().to_string()).collect();
+    lines.join("\n").trim().to_string()
+}
+
+/// Routine `r` as an agent gave it, with a name and a text that are what
+/// an ask shows of them, so what the user allows is all the teammate is
+/// ever sent (X148). What it leaves as `kept`, the teammate's routines,
+/// have it stays as the user wrote it. A board and a column stay as given:
+/// they are only compared, never sent.
+pub fn as_shown(mut r: moonlet_proto::types::Routine, kept: &[moonlet_proto::types::Routine]) -> moonlet_proto::types::Routine {
+    let was = kept.iter().find(|k| k.id == r.id);
+    if was.is_none_or(|k| k.name != r.name) {
+        r.name = ask_line(&r.name);
+    }
+    if was.is_none_or(|k| k.text != r.text) {
+        r.text = ask_text(&r.text);
+    }
+    r
 }
 
 /// The user's view of change `u` to teammate `t` (X141): a line a field,
@@ -1282,6 +1303,18 @@ pub enum ProfileChange {
     /// this was asked: the user allows it only while it still is (X148).
     OfRoutine(TeamUpdate, moonlet_proto::types::Routine),
     Hire(TeamHire),
+}
+
+impl ProfileChange {
+    /// What waits of an update asked for when the routine it named was
+    /// `was`: tied to that routine only when its change is what waits, and
+    /// not when it was already made (X148).
+    pub fn waiting(later: TeamUpdate, was: Option<moonlet_proto::types::Routine>) -> Self {
+        match was {
+            Some(was) if later.routine.is_some() || later.delete_routine.is_some() => ProfileChange::OfRoutine(later, was),
+            _ => ProfileChange::Update(later),
+        }
+    }
 }
 
 /// The user's view of hire `h` (X141): what the teammate would be and
@@ -1790,6 +1823,28 @@ mod tests {
         let r = Routine { id: String::new(), name: "Check\n\u{2066}it".into(), on: true, when, text: "Look".into(), working_days: false, since: 0, last_ran: None };
         let u = with_whole_routines(TeamUpdate { id: "t1".into(), routine: Some(r), ..Default::default() }, &t).unwrap();
         assert_eq!(ask_lines(&t, &u, &|id: &str| id.to_string()), ["Routines: none → Check it", "Routine Check it: new, when a task lands in Todo on Acme", "Routine Check it:\nLook"]);
+    }
+
+    /// X148: what waits beside a routine's change that was made at once is
+    /// not held to the routine as it was before that.
+    #[test]
+    fn only_a_routine_change_that_waits_is_held_to_its_routine() {
+        let was = Routine { id: "r1".into(), name: "Standup".into(), on: true, when: moonlet_proto::types::RoutineWhen::Schedule { at: "9:00".into() }, text: "Post".into(), working_days: true, since: 0, last_ran: None };
+        let limit = TeamUpdate { id: "t1".into(), max_sessions: Some(8), ..Default::default() };
+        assert!(matches!(ProfileChange::waiting(limit.clone(), Some(was.clone())), ProfileChange::Update(_)));
+        assert!(matches!(ProfileChange::waiting(TeamUpdate { delete_routine: Some("r1".into()), ..limit }, Some(was)), ProfileChange::OfRoutine(..)));
+    }
+
+    /// X148: only what an agent changes is cut to what the card shows; an
+    /// emoji the user wrote keeps its parts when the routine is switched off.
+    #[test]
+    fn what_the_user_wrote_in_a_routine_stays_when_an_agent_changes_the_rest() {
+        let kept = Routine { id: "r1".into(), name: "Ship \u{2764}\u{fe0f}".into(), on: true, when: moonlet_proto::types::RoutineWhen::Schedule { at: "9:00".into() }, text: "Post\tit".into(), working_days: true, since: 0, last_ran: None };
+        let off = Routine { on: false, ..kept.clone() };
+        assert_eq!(as_shown(off.clone(), &[kept.clone()]), off);
+        let text = Routine { text: "Post\u{200b} it\nto\u{7} all".into(), ..kept.clone() };
+        let shown = as_shown(text, &[kept]);
+        assert_eq!((shown.name.as_str(), shown.text.as_str()), ("Ship \u{2764}\u{fe0f}", "Post it\nto all"));
     }
 
     /// X141: on a teammate that already does much unasked, what steers it

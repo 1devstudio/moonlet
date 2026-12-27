@@ -1486,6 +1486,12 @@ async fn an_agent_sets_up_a_teammates_routines() {
         agent_runs(&d, &mut c, agent, "routine add Quinn --name Early --board Acme --column Todo --do 'Look at it.'").await,
         "Added \"Early\" to Quinn (r3): when a task lands in Todo on Acme.\nmoonlet has shared no board of this workspace yet, so the board and the column are not checked.\nexit=0\n"
     );
+    // A workspace whose boards were all removed has none to check it by either.
+    let _: bool = c.request(methods::TASKS_SET_SNAPSHOT, json!({"workspace": ws[0]["id"], "snapshot": {"version": 1, "boards": [], "boardData": {}, "tasks": []}})).await.unwrap();
+    assert_eq!(
+        agent_runs(&d, &mut c, agent, "routine set Quinn Early --board Acme --column Doing").await,
+        "Changed \"Early\" of Quinn (r3): when a task lands in Doing on Acme.\nmoonlet has shared no board of this workspace yet, so the board and the column are not checked.\nexit=0\n"
+    );
     let snapshot = json!({"version": 1, "boards": [{"id": "b1", "name": "Acme", "columns": [{"name": "Todo"}, {"name": "Testing"}]}], "boardData": {"b1": {"keys": []}}, "tasks": []});
     let _: bool = c.request(methods::TASKS_SET_SNAPSHOT, json!({"workspace": ws[0]["id"], "snapshot": snapshot})).await.unwrap();
     assert_eq!(
@@ -1506,7 +1512,7 @@ async fn an_agent_sets_up_a_teammates_routines() {
         "Quinn\n  r4  Check: when a task lands in Testing on Acme, never ran\n      Test it.\nexit=0\n"
     );
     assert_eq!(
-        agent_runs(&d, &mut c, quinn_chat, "routine add Quinn --name Smoke --at 18:00 --do 'Run the smoke test.'").await,
+        agent_runs(&d, &mut c, quinn_chat, "routine add Quinn --name 'Smo\u{200b}ke\u{e0041}' --at 18:00 --do 'Run the\u{e0041}\u{202e} smoke test.'").await,
         "Waiting for the user to allow it in moonlet, under Quinn's chat (ask s1):\n  Routines: Check → Check, Smoke\n  Routine Smoke: new, every day at 18:00\n  Routine Smoke:\nRun the smoke test.\nTell the user it waits for them; it is not changed until they allow it.\nexit=0\n"
     );
     let list: Value = c.request(methods::TEAM_LIST, json!({})).await.unwrap();
@@ -1514,6 +1520,9 @@ async fn an_agent_sets_up_a_teammates_routines() {
     let _: Value = c.request(methods::TEAM_SETTINGS_ANSWER, json!({"id": "s1", "allow": true})).await.unwrap();
     let list: Value = c.request(methods::TEAM_LIST, json!({})).await.unwrap();
     assert_eq!(routines(&list, "Quinn")[1], ("Smoke".to_string(), json!({"kind": "schedule", "at": "18:00"}), false, true));
+    // What was allowed is what is kept: nothing the card did not show.
+    let quinns = list.as_array().unwrap().iter().find(|t| t["name"] == "Quinn").unwrap();
+    assert_eq!(quinns["routines"][1]["text"], "Run the smoke test.");
 
     // A change that waits is not made over what the user did meanwhile.
     let waits = agent_runs(&d, &mut c, quinn_chat, "routine set Quinn Smoke --at 19:00").await;
@@ -1530,6 +1539,12 @@ async fn an_agent_sets_up_a_teammates_routines() {
     }
     let list: Value = c.request(methods::TEAM_LIST, json!({})).await.unwrap();
     assert_eq!(routines(&list, "Quinn")[1], ("Smoke".to_string(), json!({"kind": "schedule", "at": "18:00"}), false, false));
+
+    // The heading of a card hides and turns around nothing either (X141).
+    agent_runs(&d, &mut c, agent, "hire 'Rh\u{202e}ea\u{e0041}' --role QA").await;
+    let asks: Value = c.request(methods::TEAM_SETTINGS_ASKS, json!({})).await.unwrap();
+    assert_eq!((&asks[0]["id"], &asks[0]["title"]), (&json!("s4"), &json!("Billing export asks to hire Rhea")));
+    let _: Value = c.request(methods::TEAM_SETTINGS_ANSWER, json!({"id": "s4", "allow": false})).await.unwrap();
 
     // One that could never be saved is refused, not asked for.
     assert_eq!(agent_runs(&d, &mut c, quinn_chat, "routine add Quinn --name Late --at 25:00 --do x").await, "moonlet: 25:00 is no time of day; write it as 9:00\nexit=1\n");
