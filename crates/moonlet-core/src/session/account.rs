@@ -200,11 +200,21 @@ fn set_to(c: &Change) -> Option<(&str, &Value)> {
 fn took_over<'a>(log: &'a Log, referee: Option<&str>) -> Option<&'a Change> {
     let decides = |c: &&Change| match set_to(c) {
         Some(("since", _)) => log_owner(&c.stamp.member) == referee,
-        Some((REPLACED_BY, by)) => by.is_string() && by.as_str() != referee,
+        Some((REPLACED_BY, _)) => replaced_by(log, c).is_some_and(|by| Some(by) != referee),
         _ => false,
     };
     let formerly = |id: &str| referee == log_owner(log.member()) && log.former().iter().any(|n| log_owner(n) == Some(id));
     log.changes_of(REFEREE).filter(|c| referee == Some(c.id.as_str()) || formerly(&c.id)).filter(decides).max_by_key(|c| (c.stamp.ms, c.stamp.n, since(c).is_none()))
+}
+
+/// The host that took the place `c` says (X127): one a host says of itself
+/// counts only if it gave a home or access then, until its own place was taken.
+fn replaced_by<'a>(log: &Log, c: &'a Change) -> Option<&'a str> {
+    let by = set_to(c).filter(|(f, _)| *f == REPLACED_BY)?.1.as_str()?;
+    let after = |kind| log.changes_of(kind).filter(|x| x.stamp.member == c.stamp.member && x.seq > c.seq);
+    let end = after(REFEREE).filter(|x| set_to(x).is_some_and(|(f, _)| f == REPLACED_BY)).map(|x| x.seq).min().unwrap_or(u64::MAX);
+    let gave = [TEAMMATE_HOME, TEAMMATE_ACCESS].into_iter().flat_map(after).any(|x| x.seq < end);
+    Some(by).filter(|by| gave || log_owner(&c.stamp.member) != Some(by))
 }
 
 /// What names the term central host change `took` started; none if it ended one.
@@ -222,7 +232,7 @@ fn came_after(c: &Change, took: Option<&Change>) -> bool {
 /// `referee`, by worker id, and when: the one that took its place, where it
 /// has only heard of that, else itself.
 fn asked_by<'a>(log: &'a Log, referee: &'a str) -> (&'a str, u64) {
-    let said = log.changes_of(REFEREE).filter_map(|c| Some((c, set_to(c).filter(|(f, _)| *f == REPLACED_BY)?.1.as_str()?)));
+    let said = log.changes_of(REFEREE).filter_map(|c| Some((c, replaced_by(log, c)?)));
     let about = said.filter(|(c, by)| *by == referee || c.id == referee);
     let last = about.max_by_key(|(c, by)| (*by != referee || log_owner(&c.stamp.member) == Some(referee), c.stamp.ms));
     last.map_or((referee, took_over(log, Some(referee)).map_or(0, |t| t.stamp.ms)), |(c, by)| (by, c.stamp.ms))
@@ -1602,7 +1612,8 @@ impl SessionManager {
         let Some(a) = guard.as_mut() else {
             return false;
         };
-        let before = a.log.former_account().or(a.log.account()).map(String::from);
+        let itself = log_owner(a.log.member()).filter(|me| !here && refereed_by(&a.log, me));
+        let before = a.log.former_account().or(a.log.account()).or(itself).map(String::from);
         let former = before.clone().filter(|_| account.is_none() && !here);
         let changed = a.log.account() != account.as_deref();
         if !changed && a.log.former_account() == former.as_deref() {
