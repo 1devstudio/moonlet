@@ -95,6 +95,24 @@ pub fn clean(given: Vec<Routine>, kept: &[Routine], now: u64, mut new_id: impl F
     Ok(out)
 }
 
+/// `kept`, a teammate's routines as they are held now, with one routine
+/// edited by its id (X127): `set` added when its id is empty, else put in
+/// place of the one with its id, and `delete` taken out. Every other
+/// routine stays as held, so one made elsewhere after the app read the
+/// list is never dropped. A change of a routine no longer held is refused:
+/// a delete is final. The result goes through [`clean`] as a whole list.
+pub fn edited(kept: &[Routine], set: Option<Routine>, delete: Option<&str>) -> Result<Vec<Routine>> {
+    let mut out: Vec<Routine> = kept.iter().filter(|r| Some(r.id.as_str()) != delete).cloned().collect();
+    if let Some(r) = set {
+        match out.iter_mut().find(|k| !r.id.is_empty() && k.id == r.id) {
+            Some(slot) => *slot = r,
+            None if r.id.is_empty() => out.push(r),
+            None => bail!("that routine is no longer there"),
+        }
+    }
+    Ok(out)
+}
+
 /// Monday to Friday, for the day `local_s` (seconds since 1970 in the
 /// host's time) falls on.
 fn working_day(local_s: i64) -> bool {

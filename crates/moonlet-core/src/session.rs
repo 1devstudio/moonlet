@@ -2931,7 +2931,16 @@ impl SessionManager {
     pub fn team_set(&self, t: TerminalId, req: methods::TeamSet, bin: &Path) -> Result<methods::TeamSetDone> {
         let (ws, by) = self.team_editor(t, &req.token)?;
         let mate = self.teammate_named(&ws, &req.teammate)?;
-        let mut change = req.changes;
+        // One routine by its id is shown and split as the whole list it
+        // makes, and made on the routines as they are then.
+        let one = (req.changes.routine.clone(), req.changes.delete_routine.clone());
+        let as_asked = |mut u: TeamUpdate| {
+            if u.routines.is_some() && (one.0.is_some() || one.1.is_some()) {
+                (u.routines, u.routine, u.delete_routine) = (None, one.0.clone(), one.1.clone());
+            }
+            u
+        };
+        let mut change = crate::team::with_whole_routines(req.changes, &mate)?;
         change.id = mate.id.clone();
         // Projects and the teammate it reports to, by name.
         if let Some(given) = change.project_ids.take() {
@@ -2956,7 +2965,7 @@ impl SessionManager {
         }
         let mut name = mate.name.clone();
         if !changed.is_empty() {
-            let done = self.update_teammate(now, bin)?;
+            let done = self.update_teammate(as_asked(now), bin)?;
             self.note_team(&mate.id, &format!("{by} changed the profile: {}", changed.join(", ")));
             name = done.name;
         }
@@ -2964,7 +2973,7 @@ impl SessionManager {
             let current = self.team.get(&mate.id).unwrap_or(mate.clone());
             let lines = crate::team::ask_lines(&current, &later, &|id| self.project_name(id));
             let title = crate::routines::one_line(&format!("{by} asks to change {}'s profile", current.name));
-            let ask = self.settings_asks.ask(&ws, &by, crate::team::ProfileChange::Update(later), lines, &title, crate::paths::now_ms());
+            let ask = self.settings_asks.ask(&ws, &by, crate::team::ProfileChange::Update(as_asked(later)), lines, &title, crate::paths::now_ms());
             self.note_team(&mate.id, &format!("a profile change {by} asked for waits for you"));
             self.emit_team();
             ask
