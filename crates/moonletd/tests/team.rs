@@ -597,6 +597,9 @@ async fn only_it_is_refused(d: &Daemon, agent: &Agent, project: &Project) {
     assert_eq!(agent.calls(methods::PROJECT_LIST, json!({})).await, refused);
     assert_eq!(agent.calls(methods::SESSION_LIST, json!({})).await, refused);
     assert_eq!(agent.child_calls(methods::SESSION_LIST, json!({})).await, refused);
+    let asked = json!({"terminal": agent.terminal, "token": agent.token});
+    assert_eq!(agent.calls(methods::TEAM_ROSTER, asked.clone()).await, refused);
+    assert_eq!(agent.calls(methods::TEAM_ROUTINES, asked.clone()).await, refused);
 
     let own: TerminalInfo = d.call(methods::TERMINAL_CREATE, json!({"cwd": d.home.path(), "kind": "agent", "agent": "claude", "chat": true})).await;
     let own = Agent::of(d.home.path(), own.id.into()).await;
@@ -604,6 +607,9 @@ async fn only_it_is_refused(d: &Daemon, agent: &Agent, project: &Project) {
     let mut terminal = moonlet_core::client::Client::connect(&d.socket, "moonlet-cli").await.unwrap();
     let made: serde_json::Value = terminal.request(methods::SESSION_CREATE, new("Filters")).await.unwrap();
     assert_eq!(made["name"], json!("Filters"));
+    // Named by a process no terminal started, the chat shows no team (X148).
+    let named = terminal.request::<_, serde_json::Value>(methods::TEAM_ROSTER, asked).await.unwrap_err().to_string();
+    assert!(named.contains("only a teammate's chat lists its team"), "{named}");
     // The hook that links a PR gets its usual answer: the chat has no session.
     let pr = json!({"session": made["id"], "terminal": agent.terminal, "command": "gh pr view", "stdout": ""});
     assert_eq!(agent.child_calls(methods::SESSION_PR_CREATED, pr).await, Err("an agent's PRs are linked to its own session only".to_string()));
@@ -680,6 +686,31 @@ async fn an_agent_being_ended_starts_and_lists_no_session() {
     assert!(agent.lives(), "it was asked too late");
     let made: Vec<serde_json::Value> = d.call(methods::SESSION_LIST, json!({})).await;
     assert_eq!(made, Vec::<serde_json::Value>::new());
+}
+
+/// X127, X148: an agent being ended reads neither the team nor its
+/// routines, itself and what it started, also when it names the chat of a
+/// teammate still on the team, and when its teammate was the last.
+#[tokio::test]
+async fn an_agent_being_ended_reads_neither_the_team_nor_its_routines() {
+    let (d, ws) = with_callers().await;
+    let noa: Teammate = d.call(methods::TEAM_HIRE, json!({"workspace": ws, "name": "Noa", "role": "QA"})).await;
+    let noas: serde_json::Value = d.call(methods::TEAM_CHAT, json!({"id": noa.id})).await;
+    let (mira, agent) = mira_at_work(&d, &ws).await;
+    let team = json!({"terminal": noas["chat"]});
+    let routines = json!({"terminal": agent.terminal, "token": agent.token});
+    let seen = agent.calls(methods::TEAM_ROSTER, team.clone()).await.unwrap();
+    assert_eq!(seen.as_array().unwrap().iter().map(|m| (m["name"].clone(), m["you"].clone())).collect::<Vec<_>>(), [(json!("Noa"), json!(false)), (json!("Mira"), json!(true))]);
+    assert_eq!(agent.calls(methods::TEAM_ROUTINES, routines.clone()).await, Ok(json!([{"teammate": "Mira", "routines": []}])));
+
+    let refused = Err("this agent is being ended".to_string());
+    for left in [&mira, &noa] {
+        let _: serde_json::Value = d.call(methods::TEAM_LET_GO, json!({"id": left.id})).await;
+        assert_eq!(agent.calls(methods::TEAM_ROSTER, team.clone()).await, refused);
+        assert_eq!(agent.child_calls(methods::TEAM_ROSTER, team.clone()).await, refused);
+        assert_eq!(agent.calls(methods::TEAM_ROUTINES, routines.clone()).await, refused);
+        assert!(agent.lives(), "it was asked too late");
+    }
 }
 
 /// X3, X140: the hooks of an agent that ends to start again by new settings
