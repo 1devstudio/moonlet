@@ -239,7 +239,7 @@ pub fn task_moves(old: &Value, new: &Value) -> Vec<TaskMove> {
             let from = was.get(&id);
             let (column, now) = (column_of(board, task), state(task));
             let new_column = column.filter(|_| from.and_then(|t| column_of(board, t)) != column);
-            let new_state = Some(now).filter(|s| !s.is_empty() && from.is_none_or(|t| state(t) != *s) && (column.is_none() || !a_column(s)));
+            let new_state = Some(now).filter(|s| !s.is_empty() && from.is_none_or(|t| state(t) != *s) && column.is_none_or(|c| !c.eq_ignore_ascii_case(s) && !a_column(s)));
             for landed in new_state.into_iter().chain(new_column) {
                 let of = |k: &str| text(task, &[k]).unwrap_or_default().to_string();
                 moves.push(TaskMove { board: name.to_string(), key: of("key"), title: of("title"), column: landed.to_string() });
@@ -601,6 +601,8 @@ mod tests {
     fn a_repository_board_without_saved_columns_has_open_and_closed() {
         let issue = |column: &str| json!({"boards": [{"id": "b1", "name": "Acme"}], "tasks": [{"connection": "c", "key": "1", "column": column, "github": {}}], "boardData": {"b1": {"keys": ["c 1"]}}});
         assert_eq!(task_moves(&issue("open"), &issue("done")).into_iter().map(|m| m.column).collect::<Vec<_>>(), ["done", "Closed"]);
+        // One of the two names, not both: a routine for Open runs once.
+        assert_eq!(task_moves(&issue("done"), &issue("open")).into_iter().map(|m| m.column).collect::<Vec<_>>(), ["Open"]);
     }
 
     #[test]

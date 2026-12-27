@@ -149,8 +149,12 @@ pub fn on_a_board(mut r: Routine, snapshot: &Value) -> Result<(Routine, Option<S
     let mut note = None;
     if let RoutineWhen::Task { board, column } = &mut r.when {
         let (id, name) = task::board(snapshot, board)?;
-        if task::has_columns(snapshot, &id) {
-            *column = task::column(snapshot, &id, column)?;
+        // The daemon matches a board by its name, which two may share.
+        let ids = task::ids_named(snapshot, &name);
+        if let Some(c) = ids.iter().find_map(|id| task::column(snapshot, id, column).ok()) {
+            *column = c;
+        } else if ids.iter().all(|id| task::has_columns(snapshot, id)) {
+            task::column(snapshot, &id, column)?;
         } else {
             note = Some(format!("moonlet does not know the columns of {name} yet, so the column is not checked."));
         }
@@ -282,6 +286,15 @@ mod tests {
         for line in ["moonlet team routine add Mira --name New --at 9:00 --do '- Check the board'", "moonlet team routine set Mira r1 --do '- Check the board'"] {
             assert_eq!(made(&parsed(line), &miras()).unwrap().text, "- Check the board");
         }
+    }
+
+    /// Two boards may share a name: a column of either will do.
+    #[test]
+    fn a_column_of_any_board_of_that_name_is_taken() {
+        let boards = serde_json::json!({"boards": [{"id": "b1", "name": "Acme", "columns": [{"name": "Todo"}]}, {"id": "b2", "name": "Acme", "columns": [{"name": "Testing"}]}]});
+        let on = |column: &str| on_a_board(made(&parsed(&format!("moonlet team routine add Mira --name New --board acme --column {column} --do x")), &miras()).unwrap(), &boards);
+        assert_eq!(runs(&on("testing").unwrap().0), "when a task lands in Testing on Acme");
+        assert_eq!(on("Done").unwrap_err().to_string(), "Acme has no Done column. Its columns: Todo");
     }
 
     #[test]

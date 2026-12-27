@@ -129,6 +129,12 @@ pub fn board(snapshot: &Value, name: &str) -> Result<(String, String)> {
     }
 }
 
+/// The ids of every board called `name`, in any letter case.
+pub fn ids_named(snapshot: &Value, name: &str) -> Vec<String> {
+    let named = boards(snapshot).filter(|b| text(b, &["name"]).is_some_and(|n| n.eq_ignore_ascii_case(name)));
+    named.filter_map(|b| text(b, &["id"])).map(str::to_string).collect()
+}
+
 /// Whether the columns of `board` are known: a board shows some before the
 /// app saves them.
 pub fn has_columns(snapshot: &Value, board: &str) -> bool {
