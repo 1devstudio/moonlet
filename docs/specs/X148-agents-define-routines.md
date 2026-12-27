@@ -4,7 +4,7 @@
 - **Priority / phase:** P1 · phase 4
 - **PRD refs:** X127 teammates, X132 routines and limits, X141 agents change and hire teammates
 - **Related ADRs:** none
-- **Depends on:** pull request #967 (X127 Step 2), for `TeamUpdate.routine` and `TeamUpdate.delete_routine`: one routine added, changed or deleted by its id
+- **Shares with:** pull request #967 (X127 Step 2), `TeamUpdate.routine` and `TeamUpdate.delete_routine`: one routine added, changed or deleted by its id. They are here as they are there, for a teammate on one host.
 - **Followed by:** [X149](X149-where-a-routine-runs.md), which adds `--runs-on` to these commands
 
 ## Summary
@@ -45,6 +45,8 @@ This spec adds `moonlet team routine ls|add|set|rm`, lets a session's agent list
 - [x] A session's agent runs all four commands for its session's workspace, as `team set` does (X141).
 - [x] What X141 decides stays: on a teammate that already does much unasked the change waits for the user, and on any other it is made at once. `rm` and `set --off` follow the same rule.
 - [x] A teammate's chat reads and changes **its own** routines without "Change teammates' profiles": `ls` answers, and every change waits for the user. Another teammate's routines are refused as today.
+- [x] A change or a delete that waits is refused when the user allows it after the routine changed or went meanwhile ("Smoke changed after this was asked: deny it, and have it asked again"), so it never undoes what the user did.
+- [x] No name, board or column on the card hides or turns around text: such characters are dropped from every line. (`a_routines_name_board_and_column_hide_nothing_on_the_card`)
 - [x] A routine that could never be saved is refused at once, never asked for.
 - [x] A teammate let change profiles (X141) keeps X141's rule for its own routines and its teammates'.
 - [x] A session a teammate started changes no routine, as in X141.

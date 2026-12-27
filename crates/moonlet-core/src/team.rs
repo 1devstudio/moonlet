@@ -1098,6 +1098,16 @@ pub fn is_one_routine(u: &TeamUpdate) -> bool {
         && matches!(serde_json::to_value(&rest), Ok(serde_json::Value::Object(f)) if f.iter().all(|(k, v)| k == "id" || v.is_null()))
 }
 
+/// Refuses a change asked for when a routine was `was`, once teammate `t`
+/// has it otherwise or no more (X148). When it last ran does not count.
+pub fn check_routine_as_asked(t: Option<&Teammate>, was: &moonlet_proto::types::Routine) -> Result<()> {
+    let same = |r: &moonlet_proto::types::Routine| moonlet_proto::types::Routine { last_ran: was.last_ran, ..r.clone() } == *was;
+    if !t.is_some_and(|t| t.routines.iter().any(same)) {
+        bail!("{} changed after this was asked: deny it, and have it asked again", was.name);
+    }
+    Ok(())
+}
+
 /// The fields `u` changes, by name, in a fixed order.
 pub fn update_fields(u: &TeamUpdate) -> Vec<&'static str> {
     [
@@ -1141,6 +1151,25 @@ fn mode_label(mode: Option<&str>) -> String {
     .to_string()
 }
 
+/// Whether `c` hides, or turns around, the text beside it.
+fn hidden(c: char) -> bool {
+    matches!(c,
+        // Default_Ignorable_Code_Point, from Unicode's DerivedCoreProperties.txt,
+        // with the interlinear annotations (U+FFF9..FFFB) and line and
+        // paragraph separators.
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}'
+        | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
+        | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}'
+        | '\u{2028}'..='\u{2029}'
+        // Private use.
+        | '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{ffffd}' | '\u{100000}'..='\u{10fffd}')
+}
+
+/// `text` as one line of an ask, with nothing in it that hides words.
+fn ask_line(text: &str) -> String {
+    crate::routines::one_line(text).chars().filter(|c| !hidden(*c)).collect()
+}
+
 /// A line of an ask whose value is text an agent wrote over several lines,
 /// such as instructions (X141): `"<label>:\n<text>"`. The label is on one
 /// line, so the app splits at the first newline and shows the text as
@@ -1149,21 +1178,9 @@ fn mode_label(mode: Option<&str>) -> String {
 /// Default_Ignorable_Code_Point, interlinear annotations, line and
 /// paragraph separators, private use), is dropped.
 fn markdown_block(label: &str, text: &str) -> String {
-    let hidden = |c: char| {
-        matches!(c,
-            // Default_Ignorable_Code_Point, from Unicode's DerivedCoreProperties.txt,
-            // with the interlinear annotations (U+FFF9..FFFB) and line and
-            // paragraph separators.
-            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}'
-            | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
-            | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}'
-            | '\u{2028}'..='\u{2029}'
-            // Private use.
-            | '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{ffffd}' | '\u{100000}'..='\u{10fffd}')
-    };
     let keep = |c: &char| !c.is_control() && !hidden(*c);
     let text = text.trim().replace('\t', "    ").lines().map(|l| l.chars().filter(keep).collect::<String>().trim_end().to_string()).collect::<Vec<_>>().join("\n");
-    format!("{}:\n{}", crate::routines::one_line(label), text.trim())
+    format!("{}:\n{}", ask_line(label), text.trim())
 }
 
 /// The user's view of change `u` to teammate `t` (X141): a line a field,
@@ -1253,7 +1270,7 @@ pub fn ask_lines(t: &Teammate, u: &TeamUpdate, project: &dyn Fn(&str) -> String)
     if let Some(b) = u.edits_team {
         lines.push(format!("{name} may change teammates' profiles: {} → {}", on(t.edits_team), on(b)));
     }
-    lines.iter().map(|l| crate::routines::one_line(l)).chain(blocks).collect()
+    lines.iter().map(|l| ask_line(l)).chain(blocks).collect()
 }
 
 
@@ -1261,6 +1278,9 @@ pub fn ask_lines(t: &Teammate, u: &TeamUpdate, project: &dyn Fn(&str) -> String)
 #[derive(Debug, Clone)]
 pub enum ProfileChange {
     Update(TeamUpdate),
+    /// A change or a delete of one routine, with the routine as it was when
+    /// this was asked: the user allows it only while it still is (X148).
+    OfRoutine(TeamUpdate, moonlet_proto::types::Routine),
     Hire(TeamHire),
 }
 
@@ -1282,7 +1302,7 @@ pub fn hire_lines(h: &TeamHire, project: &dyn Fn(&str) -> String) -> Vec<String>
     }
     lines.push(format!("Sessions at once: {HIRED_MAX_SESSIONS}"));
     lines.push(format!("Spend a day: ${HIRED_SPEND_PER_DAY}"));
-    let mut lines: Vec<String> = lines.iter().map(|l| crate::routines::one_line(l)).collect();
+    let mut lines: Vec<String> = lines.iter().map(|l| ask_line(l)).collect();
     // Its instructions keep their lines, last, as in `ask_lines`.
     if !h.instructions.trim().is_empty() {
         lines.push(markdown_block("Instructions", &h.instructions));
@@ -1304,7 +1324,7 @@ impl SettingsAsks {
     pub fn ask(&self, workspace: &str, by: &str, change: ProfileChange, lines: Vec<String>, title: &str, now: u64) -> moonlet_proto::types::SettingsAsk {
         let n = self.made.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         let teammate = match &change {
-            ProfileChange::Update(u) => u.id.clone(),
+            ProfileChange::Update(u) | ProfileChange::OfRoutine(u, _) => u.id.clone(),
             ProfileChange::Hire(_) => String::new(),
         };
         let ask = moonlet_proto::types::SettingsAsk { id: format!("s{n}"), teammate, workspace: workspace.to_string(), title: title.to_string(), by: by.to_string(), lines, at: now };
@@ -1758,6 +1778,18 @@ mod tests {
             shown(Routine { when: RoutineWhen::Session { change: "pr_merged".into() }, ..kept }),
             ["Routines: Standup → Standup", "Routine Standup: every working day at 9:00 → when the pull request of a session it started merges, on working days", "Routine Standup:\nPost the board"]
         );
+    }
+
+    /// X148: a routine's name, board and column cannot hide or turn around
+    /// words on the card, nor start a line of their own.
+    #[test]
+    fn a_routines_name_board_and_column_hide_nothing_on_the_card() {
+        let team = Team::load(tempfile::tempdir().unwrap().path().join("team.json"));
+        let t = team.hire(mira(), "t1".into(), 1).unwrap();
+        let when = moonlet_proto::types::RoutineWhen::Task { board: "Ac\u{200b}me".into(), column: "To\u{202e}do".into() };
+        let r = Routine { id: String::new(), name: "Check\n\u{2066}it".into(), on: true, when, text: "Look".into(), working_days: false, since: 0, last_ran: None };
+        let u = with_whole_routines(TeamUpdate { id: "t1".into(), routine: Some(r), ..Default::default() }, &t).unwrap();
+        assert_eq!(ask_lines(&t, &u, &|id: &str| id.to_string()), ["Routines: none → Check it", "Routine Check it: new, when a task lands in Todo on Acme", "Routine Check it:\nLook"]);
     }
 
     /// X141: on a teammate that already does much unasked, what steers it

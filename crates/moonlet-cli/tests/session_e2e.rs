@@ -1515,6 +1515,22 @@ async fn an_agent_sets_up_a_teammates_routines() {
     let list: Value = c.request(methods::TEAM_LIST, json!({})).await.unwrap();
     assert_eq!(routines(&list, "Quinn")[1], ("Smoke".to_string(), json!({"kind": "schedule", "at": "18:00"}), false, true));
 
+    // A change that waits is not made over what the user did meanwhile.
+    let waits = agent_runs(&d, &mut c, quinn_chat, "routine set Quinn Smoke --at 19:00").await;
+    assert!(waits.contains("(ask s2):\n") && waits.contains("  Routine Smoke: every day at 18:00 → every day at 19:00\n"), "{waits}");
+    assert!(agent_runs(&d, &mut c, quinn_chat, "routine rm Quinn Smoke").await.contains("(ask s3):\n"));
+    let smoke = c.request::<_, Value>(methods::TEAM_LIST, json!({})).await.unwrap().as_array().unwrap().iter().find(|t| t["name"] == "Quinn").unwrap()["routines"][1].clone();
+    let mut off = smoke.clone();
+    off["on"] = json!(false);
+    let _: Value = c.request(methods::TEAM_UPDATE, json!({"id": quinn["id"], "routine": off})).await.unwrap();
+    for ask in ["s2", "s3"] {
+        let err = c.request::<_, Value>(methods::TEAM_SETTINGS_ANSWER, json!({"id": ask, "allow": true})).await.unwrap_err();
+        assert!(err.to_string().contains("Smoke changed after this was asked: deny it, and have it asked again"), "{err}");
+        let _: Value = c.request(methods::TEAM_SETTINGS_ANSWER, json!({"id": ask, "allow": false})).await.unwrap();
+    }
+    let list: Value = c.request(methods::TEAM_LIST, json!({})).await.unwrap();
+    assert_eq!(routines(&list, "Quinn")[1], ("Smoke".to_string(), json!({"kind": "schedule", "at": "18:00"}), false, false));
+
     // One that could never be saved is refused, not asked for.
     assert_eq!(agent_runs(&d, &mut c, quinn_chat, "routine add Quinn --name Late --at 25:00 --do x").await, "moonlet: 25:00 is no time of day; write it as 9:00\nexit=1\n");
     // Another teammate's, and anything else of its own profile, stay closed.

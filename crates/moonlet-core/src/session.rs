@@ -3036,7 +3036,14 @@ impl SessionManager {
             let current = self.team.get(&mate.id).unwrap_or(mate.clone());
             let lines = crate::team::ask_lines(&current, &later, &|id| self.project_name(id));
             let title = crate::routines::one_line(&format!("{by} asks to change {}'s profile", current.name));
-            let ask = self.settings_asks.ask(&ws, &by, crate::team::ProfileChange::Update(as_asked(later)), lines, &title, crate::paths::now_ms());
+            let of = one.0.as_ref().map(|r| r.id.clone()).or(one.1.clone());
+            let was = of.and_then(|id| mate.routines.iter().find(|r| r.id == id).cloned());
+            let later = as_asked(later);
+            let change = match was {
+                Some(was) => crate::team::ProfileChange::OfRoutine(later, was),
+                None => crate::team::ProfileChange::Update(later),
+            };
+            let ask = self.settings_asks.ask(&ws, &by, change, lines, &title, crate::paths::now_ms());
             self.note_team(&mate.id, &format!("a profile change {by} asked for waits for you"));
             self.emit_team();
             ask
@@ -3079,6 +3086,9 @@ impl SessionManager {
         let made = match (allow, &change) {
             (false, _) => Ok(None),
             (true, crate::team::ProfileChange::Update(u)) => self.update_teammate(u.clone(), bin).map(Some),
+            (true, crate::team::ProfileChange::OfRoutine(u, was)) => {
+                crate::team::check_routine_as_asked(before.as_ref(), was).and_then(|()| self.update_teammate(u.clone(), bin)).map(Some)
+            }
             (true, crate::team::ProfileChange::Hire(h)) => self.hire_teammate(h.clone()).map(Some),
         };
         // Not made: it waits on, for the user to deny or allow again. A
@@ -3086,7 +3096,7 @@ impl SessionManager {
         let done = match made {
             Ok(done) => done,
             Err(e) => {
-                let saved = matches!(change, crate::team::ProfileChange::Update(_)) && self.team.get(&ask.teammate) != before;
+                let saved = !matches!(change, crate::team::ProfileChange::Hire(_)) && self.team.get(&ask.teammate) != before;
                 if !saved {
                     self.settings_asks.put_back(ask, change);
                 }

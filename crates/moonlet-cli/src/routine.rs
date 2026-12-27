@@ -24,7 +24,7 @@ pub enum RoutineAction {
         #[arg(long)]
         name: String,
         /// What the teammate does at each run. It gets only this text.
-        #[arg(long = "do")]
+        #[arg(long = "do", allow_hyphen_values = true)]
         text: String,
         #[command(flatten)]
         when: WhenArgs,
@@ -39,7 +39,7 @@ pub enum RoutineAction {
         #[arg(long)]
         name: Option<String>,
         /// What the teammate does at each run, as a whole.
-        #[arg(long = "do")]
+        #[arg(long = "do", allow_hyphen_values = true)]
         text: Option<String>,
         #[command(flatten)]
         when: WhenArgs,
@@ -268,6 +268,14 @@ mod tests {
         assert_eq!(refused(&format!("{add} --at 9:00 --pr ready")), "a routine runs on one thing: --at, --board with --column, or --pr");
         assert_eq!(refused(&format!("{add} --board Acme")), "give --board and --column together");
         assert_eq!(refused("moonlet team routine set Mira Standup"), "nothing to change: give --name, --do, when it runs, --on or --off");
+    }
+
+    /// What to do may be a Markdown list.
+    #[test]
+    fn what_to_do_may_start_with_a_hyphen() {
+        for line in ["moonlet team routine add Mira --name New --at 9:00 --do '- Check the board'", "moonlet team routine set Mira r1 --do '- Check the board'"] {
+            assert_eq!(made(&parsed(line), &miras()).unwrap().text, "- Check the board");
+        }
     }
 
     #[test]
