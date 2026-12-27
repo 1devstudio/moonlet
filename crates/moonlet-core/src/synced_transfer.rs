@@ -646,8 +646,18 @@ pub fn load_mine(store: &Store, clock: &mut Log, now_ms: u64) -> anyhow::Result<
 pub fn offer_round(m: &mut Member, mine: &mut Manifest, folder: &Folder, clock: &mut Log, now_ms: u64, every_blob: bool) -> anyhow::Result<Offer> {
     let purged = purge_member(m, mine, folder)?;
     let (disk, sent, bundle, marks) = offered(m, mine, folder, clock, now_ms, every_blob)?;
-    let have = sent.values().filter_map(|v| v.blob).chain(m.seen.left_out.iter().copied()).collect();
+    let have = held(sent.values().filter_map(|v| v.blob).collect(), &m.seen.left_out, crate::synced_folder::MAX_FILES);
     Ok(Offer { bundle, disk, sent, have, purged, marks })
+}
+
+/// The blobs a member tells its central host it needs none of: those it
+/// sent, then those a purge left out, up to `most`, past which it refuses
+/// the fetch. One not named is sent again, and left out again.
+fn held(mut sent: BTreeSet<Blob>, left_out: &BTreeSet<Blob>, most: usize) -> BTreeSet<Blob> {
+    let room = most.saturating_sub(sent.len());
+    let more: Vec<Blob> = left_out.difference(&sent).take(room).copied().collect();
+    sent.extend(more);
+    sent
 }
 
 /// The purges in `folder` applied to a member's pages, then to its store,
@@ -1365,6 +1375,17 @@ mod tests {
         lap.round(&mut c, T0 + 142).unwrap();
         assert_eq!((mini.page("team/naming.md").as_deref(), lap.page("team/b.md").as_deref()), (Some("snake_case"), Some("from mini")));
         assert_eq!((mini.page("team/page.md"), lap.page("team/page.md").as_deref()), (None, Some("a text")));
+    }
+
+    /// X142: a central host refuses a member that names more blobs than a
+    /// folder has files, so those left out go only as far as there is room
+    /// beside the pages sent.
+    #[test]
+    fn the_blobs_a_member_names_are_never_more_than_a_folder_has_files() {
+        let of = |n: &[u8]| n.iter().map(|n| Blob([*n; 32])).collect::<BTreeSet<_>>();
+        assert_eq!(held(of(&[7, 8]), &of(&[1, 2, 8]), 3), of(&[1, 7, 8]));
+        assert_eq!(held(of(&[7, 8]), &of(&[1, 2, 8]), 2), of(&[7, 8]));
+        assert_eq!(held(of(&[7, 8]), &of(&[1, 2, 8]), 5), of(&[1, 2, 7, 8]));
     }
 
     /// X142: a page written anew under a purged page's name arrives as any

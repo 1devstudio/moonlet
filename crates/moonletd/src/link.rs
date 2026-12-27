@@ -1356,8 +1356,8 @@ impl WorkerLink {
     }
 
     /// One `account.sync` with the central host, from `version`: what it
-    /// answers, not taken in yet.
-    async fn exchange(&self, host: &Arc<Host>, version: moonlet_core::account::Version, changes: Vec<moonlet_proto::types::Change>) -> Result<m::AccountSynced, RpcError> {
+    /// answers, not taken in yet, and this host's time halfway through.
+    async fn exchange(&self, host: &Arc<Host>, version: moonlet_core::account::Version, changes: Vec<moonlet_proto::types::Change>) -> Result<(m::AccountSynced, u64), RpcError> {
         let sent = moonlet_core::account::now_ms();
         // Its app's approvals and copied files, until the central host made
         // them its own (X89, X74).
@@ -1383,7 +1383,7 @@ impl WorkerLink {
         if let Some((name, _)) = self.sessions.own_log() {
             self.sessions.set_own_counted(got.version.get(&name).copied().unwrap_or(0));
         }
-        Ok(got)
+        Ok((got, mid))
     }
 
     /// Sends `changes` with this member's version, takes in what the central
@@ -1400,13 +1400,13 @@ impl WorkerLink {
                 version_to_send(self.sessions.account_version(), c.central_version.as_ref(), c.central)
             };
             let theirs = loop {
-                let got = self.exchange(host, version.clone(), std::mem::take(&mut send)).await?;
+                let (got, mid) = self.exchange(host, version.clone(), std::mem::take(&mut send)).await?;
                 // A central host that says more is missing but sends none
                 // would otherwise be asked for ever.
                 let more = got.more && !got.changes.is_empty();
                 moonlet_core::account::seen_through(&mut version, &got.changes);
                 self.sessions.apply_account(got.changes);
-                if got.account.is_some() && self.sessions.central_account_named(got.account, got.now_ms) {
+                if got.account.is_some() && self.sessions.central_account_named(got.account, got.now_ms.map(|theirs| (mid, theirs))) {
                     (self.emit)(Message::event(m::EV_ACCOUNT_INFO, self.account_info()));
                 }
                 if !more {
@@ -1425,7 +1425,7 @@ impl WorkerLink {
     async fn exchange_all(&self, host: &Arc<Host>, mut version: moonlet_core::account::Version) -> Result<Vec<moonlet_proto::types::Change>, RpcError> {
         let mut all = Vec::new();
         loop {
-            let got = self.exchange(host, version.clone(), Vec::new()).await?;
+            let (got, _) = self.exchange(host, version.clone(), Vec::new()).await?;
             let more = got.more && !got.changes.is_empty();
             moonlet_core::account::seen_through(&mut version, &got.changes);
             all.extend(got.changes);

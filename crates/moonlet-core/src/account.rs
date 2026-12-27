@@ -150,8 +150,9 @@ pub struct LogFile {
 pub struct FormerCentral {
     /// Its worker id, the account it named.
     pub account: String,
-    /// When the link moved, by this member's clock (ms), or earlier by a
-    /// later central host's ([`Log::lower_moves`]).
+    /// When the link moved (ms), by this member's clock until the next
+    /// central host names its account, then by that one's
+    /// ([`Log::put_moves_right`]).
     pub at: u64,
     /// The last number of each log this member held then.
     pub held: Version,
@@ -266,25 +267,31 @@ impl Log {
 
     /// Names the account it shares, or none, at wall time `now_ms`. The one
     /// that gives way is kept with what this log holds now, until the same
-    /// central host names it again.
-    pub fn set_account(&mut self, now_ms: u64, account: Option<String>) {
+    /// central host names it again: true when it just did.
+    pub fn set_account(&mut self, now_ms: u64, account: Option<String>) -> bool {
+        let mut again = false;
         if let Some(before) = self.account.take().filter(|b| account.as_ref() != Some(b)) {
             // The keys are in order, so each log's last number stays.
             let held = self.changes.keys().cloned().collect();
             self.former_centrals.push(FormerCentral { account: before, at: now_ms, held });
         } else if account.is_some() && self.former_centrals.last().map(|f| &f.account) == account.as_ref() {
             self.former_centrals.pop();
+            again = true;
         }
         self.account = account;
         self.rev = next_rev();
+        again
     }
 
-    /// Counts every move as made just before `theirs`, the new central
-    /// host's time as it names its account, when this member's clock was
-    /// ahead of that: what is set there from then on is later. Never raised.
-    pub fn lower_moves(&mut self, theirs: u64) {
+    /// Puts the last move at its time by the new central host's clock, as
+    /// that names its account at `theirs`, this member's clock being
+    /// `ahead` of it: what is set there after the move is later. No move
+    /// before counts as later than that one. Never raised.
+    pub fn put_moves_right(&mut self, ahead: u64, theirs: u64) {
+        let Some(last) = self.former_centrals.last() else { return };
+        let at = last.at.saturating_sub(ahead).min(theirs.saturating_sub(1));
         for f in &mut self.former_centrals {
-            f.at = f.at.min(theirs.saturating_sub(1));
+            f.at = f.at.min(at);
         }
     }
 

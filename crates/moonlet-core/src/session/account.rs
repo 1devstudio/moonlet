@@ -173,15 +173,22 @@ fn records_by_order(log: &Log, kind: RecordKind, keep: impl Fn(&Change) -> bool)
 /// A change held as the link moved to another central host counts as made
 /// no later than that move, so a clock that ran ahead before it passes
 /// nothing set after it (X89); so does a central host's copy of one, which
-/// has its time and counter.
+/// says the same at its time and counter.
 fn latest_where<'a>(
     log: &'a Log,
     kind: RecordKind,
     keep: impl Fn(&Change) -> bool,
 ) -> (Map<(String, String), &'a Change>, BTreeSet<String>) {
-    let moved: Map<(u64, u32), u64> =
-        log.changes_of(kind).filter_map(|c| Some(((c.stamp.ms, c.stamp.n), log.ahead_of_move(c)?))).collect();
-    let order = |c: &'a Change| (moved.get(&(c.stamp.ms, c.stamp.n)).copied().unwrap_or(c.stamp.ms), &c.stamp);
+    let mut moved: Map<(u64, u32), Vec<(&Change, u64)>> = Map::new();
+    for c in log.changes_of(kind) {
+        if let Some(at) = log.ahead_of_move(c) {
+            moved.entry((c.stamp.ms, c.stamp.n)).or_default().push((c, at));
+        }
+    }
+    let order = |c: &'a Change| {
+        let same = moved.get(&(c.stamp.ms, c.stamp.n)).into_iter().flatten().filter(|(m, _)| m.id == c.id && m.op == c.op);
+        (same.map(|(_, at)| *at).min().unwrap_or(c.stamp.ms), &c.stamp)
+    };
     let mut latest: Map<(String, String), &Change> = Map::new();
     let mut deleted = BTreeSet::new();
     for c in log.changes_of(kind).filter(|c| keep(c)) {
@@ -550,9 +557,10 @@ impl SessionManager {
         self.central_account_named(account, None)
     }
 
-    /// [`Self::set_central_account`], as the central host names its account
-    /// at `theirs` by its own clock; none from an older one.
-    pub fn central_account_named(&self, account: Option<String>, theirs: Option<u64>) -> bool {
+    /// [`Self::set_central_account`], as the central host names its account:
+    /// `clocks` is the time then by this member's clock and by its own;
+    /// none from an older one.
+    pub fn central_account_named(&self, account: Option<String>, clocks: Option<(u64, u64)>) -> bool {
         let here = self.central_here();
         let mut guard = self.account.lock().unwrap();
         let Some(a) = guard.as_mut() else {
@@ -573,9 +581,10 @@ impl SessionManager {
             let open = |r: &&ChangeRef| a.log.get(&r.member, r.seq).is_some_and(|c| !taken_over(&a.log, c, before));
             log.set_asks(a.log.asks().iter().filter(open).cloned().collect());
         }
-        log.set_account(now_ms(), account);
-        if let Some(theirs) = theirs {
-            log.lower_moves(theirs);
+        let again = log.set_account(now_ms(), account);
+        if let Some((mine, theirs)) = clocks {
+            // Named again, it put the moves left right before.
+            log.put_moves_right(if again { 0 } else { mine.saturating_sub(theirs) }, theirs);
         }
         log.set_former_account(former);
         if let Err(e) = write_private(&a.path, &log) {
@@ -3065,11 +3074,13 @@ mod tests {
     /// and the member gets everything the central host holds, then the
     /// account's name.
     fn exchange(m: &SessionManager, central: &SessionManager) {
-        exchange_at(m, central, Some(now_ms()));
+        let now = now_ms();
+        exchange_at(m, central, Some((now, now)));
     }
 
-    /// [`exchange`], at `theirs` by the central host's clock.
-    fn exchange_at(m: &SessionManager, central: &SessionManager, theirs: Option<u64>) {
+    /// [`exchange`], at a time by the member's clock and by the central
+    /// host's.
+    fn exchange_at(m: &SessionManager, central: &SessionManager, clocks: Option<(u64, u64)>) {
         let me = worker_of(m);
         let asks = m.permission_asks();
         let mut own = m.account_changes_for(&central.account_version());
@@ -3077,7 +3088,7 @@ mod tests {
         central.apply_account(own);
         central.take_over(&me, &asks);
         m.apply_account(central.account_changes_for(&m.account_version()));
-        m.central_account_named(Some(worker_of(central)), theirs);
+        m.central_account_named(Some(worker_of(central)), clocks);
     }
 
     /// `m` linked to `central`, as `link.set` and the link's first
@@ -3097,8 +3108,12 @@ mod tests {
         m.referee_permissions(before.as_deref());
     }
 
+    /// Until the clock has passed the time of whatever was set before.
     async fn moment() {
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let before = now_ms();
+        while now_ms() <= before {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
     }
 
     /// Whether `m` knows a purge of `team/<page>` of workspace `ws-1`'s wiki
@@ -3321,7 +3336,44 @@ mod tests {
                 exchange(m, &studio);
                 assert_eq!(m.claude_defaults().mode.as_deref(), Some("plan"), "{ahead_ms} ms ahead");
             }
+            // Nor under one more, once studio's copy is an older central
+            // host's too.
+            let (_e, max) = central("max").await;
+            for m in [&book, &air] {
+                joins(m, &max).await;
+                assert_eq!(m.claude_defaults().mode.as_deref(), Some("plan"), "{ahead_ms} ms ahead, under max");
+            }
         }
+    }
+
+    /// A new central host's own change at the very time of a held one is no
+    /// copy of it: it counts at its own time, for another project and for
+    /// another value alike.
+    #[tokio::test]
+    async fn a_change_of_a_new_central_host_at_the_time_of_a_held_one_is_no_copy_of_it() {
+        let (_a, mini) = central("mini").await;
+        let (_b, book) = member("book").await;
+        let (_c, studio) = central("studio").await;
+        joins(&book, &mini).await;
+        let at = now_ms().saturating_add_signed(4 * HOUR);
+        let site = ProjectIdentity { origin: Some("git.invalid/acme/site".into()), ..shop() };
+        let of = |p: &ProjectIdentity| crate::account::identity_key(p).unwrap();
+        let approves = |m: &SessionManager, ms: u64, p: &ProjectIdentity, command: &str| {
+            writes_at(m, ms, "heavy_approval", &of(p), "approved", serde_json::json!({ "commands": [command], "env": [] }));
+        };
+        writes_at(&mini, at, "claude_defaults", "new_session", "mode", serde_json::json!("auto"));
+        writes_at(&mini, at + 5, "claude_defaults", "new_session", "mode", serde_json::json!("plan"));
+        approves(&mini, at, &shop(), "pnpm check");
+        approves(&mini, at + 5, &site, "pnpm check");
+        exchange(&book, &mini);
+        joins(&book, &studio).await;
+        assert_eq!(book.claude_defaults().mode.as_deref(), Some("plan"));
+        writes_at(&studio, at, "claude_defaults", "new_session", "mode", serde_json::json!("manual"));
+        approves(&studio, at, &site, "pnpm lint");
+        exchange(&book, &studio);
+        assert_eq!(book.claude_defaults().mode.as_deref(), Some("manual"));
+        assert_eq!(book.heavy_approval(&site), Some((words(&["pnpm lint"]), vec![])));
+        assert_eq!(book.heavy_approval(&shop()), Some((words(&["pnpm check"]), vec![])));
     }
 
     #[tokio::test]
@@ -3519,9 +3571,14 @@ mod tests {
     /// What `m` writes next, `ms` ahead of the wall clock, or behind it: its
     /// own clock is off by that much.
     fn ahead(m: &SessionManager, ms: i64, kind: &str, id: &str, field: &str, value: serde_json::Value) {
+        writes_at(m, now_ms().saturating_add_signed(ms), kind, id, field, value);
+    }
+
+    /// What `m` writes next, at `ms` by its own clock.
+    fn writes_at(m: &SessionManager, ms: u64, kind: &str, id: &str, field: &str, value: serde_json::Value) {
         let (name, count) = m.own_log().unwrap();
         m.apply_account(vec![Change {
-            stamp: moonlet_proto::types::Stamp { ms: now_ms().saturating_add_signed(ms), n: 0, member: name },
+            stamp: moonlet_proto::types::Stamp { ms, n: 0, member: name },
             seq: count + 1,
             kind: kind.into(),
             id: id.into(),
@@ -3543,7 +3600,8 @@ mod tests {
     async fn joins_one_four_hours_behind(book: &SessionManager, central: &SessionManager) {
         moment().await;
         linked_anew(book);
-        exchange_at(book, central, Some(now_ms().saturating_add_signed(-4 * HOUR)));
+        let now = now_ms();
+        exchange_at(book, central, Some((now, now.saturating_add_signed(-4 * HOUR))));
         moment().await;
     }
 
@@ -3573,6 +3631,64 @@ mod tests {
         exchange(&book, &studio);
         assert_eq!(book.heavy_approval(&shop()), Some((vec![], vec![])));
         joins(&book, &studio).await;
+        assert_eq!(book.heavy_approval(&shop()), Some((vec![], vec![])));
+    }
+
+    /// The MacBook, four hours ahead, was away for two hours between its
+    /// link's change and studio's first answer. The approval was removed on
+    /// studio an hour after the change, or widened an hour before it.
+    #[tokio::test]
+    async fn what_a_new_central_host_set_before_its_first_answer_counts_from_the_links_change_on() {
+        for (set_at, commands, then) in [(1, &[][..], &[][..]), (-1, &["pnpm check", "pnpm lint"][..], &["pnpm check"][..])] {
+            let (_homes, _mini, book) = approved_by_studio_mini(&["pnpm check"]).await;
+            let (_c, studio) = central("studio").await;
+            moment().await;
+            linked_anew(&book);
+            approves_four_hours_behind(&studio, set_at * HOUR, commands);
+            let mine = now_ms().saturating_add_signed(2 * HOUR);
+            exchange_at(&book, &studio, Some((mine, mine.saturating_add_signed(-4 * HOUR))));
+            assert_eq!(book.heavy_approval(&shop()), Some((words(then), vec![])), "set {set_at} h after the change");
+        }
+    }
+
+    /// Each change of central host is put right once: under a second one,
+    /// and with the second one named again, studio-mini's approval still
+    /// counts from its own link's change.
+    #[tokio::test]
+    async fn a_second_change_of_central_host_puts_the_first_ones_time_right_no_second_time() {
+        let (_c, max) = central("max").await;
+        let (_d, studio) = central("studio").await;
+        // Before either link's change, by their own clocks.
+        for m in [&max, &studio] {
+            approves_four_hours_behind(m, -HOUR, &["pnpm check", "pnpm lint"]);
+        }
+        let (_homes, _mini, book) = approved_by_studio_mini(&["pnpm check"]).await;
+        for m in [&max, &studio, &studio] {
+            joins_one_four_hours_behind(&book, m).await;
+            assert_eq!(book.heavy_approval(&shop()), Some((words(&["pnpm check"]), vec![])));
+        }
+        approves_four_hours_behind(&studio, 0, &[]);
+        exchange(&book, &studio);
+        assert_eq!(book.heavy_approval(&shop()), Some((vec![], vec![])));
+    }
+
+    /// The MacBook's clock, four hours ahead at its link's change, was put
+    /// right before studio's first answer, two hours later: what is set on
+    /// studio from that answer on counts, and what it had before the change
+    /// does not.
+    #[tokio::test]
+    async fn a_clock_put_right_before_the_first_answer_keeps_what_was_held_and_takes_what_is_set_next() {
+        let (_c, studio) = central("studio").await;
+        approves_four_hours_behind(&studio, -HOUR, &["pnpm check", "pnpm lint"]);
+        let (_homes, _mini, book) = approved_by_studio_mini(&["pnpm check"]).await;
+        moment().await;
+        linked_anew(&book);
+        let now = now_ms().saturating_add_signed(-2 * HOUR);
+        exchange_at(&book, &studio, Some((now, now)));
+        assert_eq!(book.heavy_approval(&shop()), Some((words(&["pnpm check"]), vec![])));
+        moment().await;
+        approves_four_hours_behind(&studio, 2 * HOUR, &[]);
+        exchange_at(&book, &studio, Some((now + 10, now + 10)));
         assert_eq!(book.heavy_approval(&shop()), Some((vec![], vec![])));
     }
 
